@@ -5,13 +5,13 @@ use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
 use std.tree.{TreeOption,TreeOptions,tree_options,tree_depth_limit,enable,EntryKind,decode_kind,is_kind}
 use std.io.{FileError,read}
 use std.encoding.{encoding}
-use apps.grep.style.{decode_path}
+use apps.grep.style.{decode_path,unescape}
 // The raw arguments are read once. The search loops use typed, immutable plans.
 // Patterns are interned, but keep every occurrence and its mode in order.
 // A later expanded alternative can override an earlier exclusion.
 pub type Globs = {patterns:WordMap,rules:Words}
 pub type Args = {flags:WordMap,exprs:WordMap,paths:Words,globs:Globs,types:WordMap,strings:WordMap,requests:WordMap,definitions:WordMap,cleared:WordMap,ignores:WordMap}
-pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:Globs,types:WordMap,include:Bool,typed:Bool,fold:Bool}
+pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:Globs,types:WordMap,include:Bool,exclude:Bool,typed:Bool,fold:Bool}
 
 pub fn new_args()->Args =
   Args(word_map(),word_map(),words(0),Globs(word_map(),words(0)),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
@@ -78,13 +78,25 @@ fn option(opts:WordMap,k:Bytes)->Bool = {
     map_put(opts,"u",level)
     map_put(opts,"no-ignore",1)
     if level>=2 { map_put(opts,".",1) }
-    if level>=3 { map_put(opts,"binary",1) }
+    if level>=3 {
+      map_put(opts,"binary",1)
+      map_put(opts,"a",0)
+    }
   } else if k=="i" || k=="S" || k=="s" then {
     map_put(opts,"i",if k=="i" then 1 else 0)
     map_put(opts,"S",if k=="S" then 1 else 0)
   } else if k=="I" || k=="H" then {
     map_put(opts,"I",if k=="I" then 1 else 0)
     map_put(opts,"H",if k=="H" then 1 else 0)
+  } else if k=="w" || k=="x" then {
+    map_put(opts,"w",if k=="w" then 1 else 0)
+    map_put(opts,"x",if k=="x" then 1 else 0)
+  } else if k=="a" || k=="binary" then {
+    map_put(opts,"a",if k=="a" then 1 else 0)
+    map_put(opts,"binary",if k=="binary" then 1 else 0)
+  } else if k=="null-data" || k=="crlf" then {
+    map_put(opts,"null-data",if k=="null-data" then 1 else 0)
+    map_put(opts,"crlf",if k=="crlf" then 1 else 0)
   } else if k=="l" || k=="c" || k=="count-matches" || k=="files-without-match" || k=="json" then {
     map_put(opts,"json",if k=="json" then 1 else 0)
     map_put(opts,"l",if k=="l" then 1 else 0)
@@ -125,14 +137,13 @@ fn option(opts:WordMap,k:Bytes)->Bool = {
     map_put(opts,k,1)
     if !map_has(opts,"n") { map_put(opts,"n",1) }
     map_put(opts,"column",1)
-  } else if (k.len==1 && contains("FUvwxaz.Loqnb0",k[0])) ||
+  } else if (k.len==1 && contains("FUvz.Loqnb0",k[0])) ||
       k=="type-list" || k=="stats" || k=="no-unicode" || k=="no-pcre2-unicode" ||
       k=="no-ignore-dot" || k=="no-ignore-exclude" || k=="no-ignore-files" ||
       k=="ignore-file-case-insensitive" || k=="one-file-system" ||
       k=="multiline-dotall" || k=="no-context-separator" || k=="max-columns-preview" || k=="glob-case-insensitive" ||
       k=="files" || k=="include-zero" || k=="no-ignore-vcs" || k=="no-ignore-parent" ||
-      k=="no-ignore" || k=="binary" || k=="null-data" || k=="crlf" || k=="trim" ||
-      k=="heading" || k=="no-messages" then map_put(opts,k,1)
+      k=="no-ignore" || k=="trim" || k=="heading" || k=="no-messages" then map_put(opts,k,1)
   else { return false }
   true
 }
@@ -231,7 +242,7 @@ fn add_glob(args:Args,value:Bytes,fold:Bool)->Bool = {
       word_push(g.rules,mode)
     }
   }
-  if !neg { map_put(args.flags,"include",1) }
+  map_put(args.flags,if neg then "exclude" else "include",1)
   true
 }
 
@@ -266,7 +277,7 @@ fn setting(args:Args,k value:Bytes)->Bool = {
     map_put(args.ignores,value,1)
   } else if k=="r" || k=="context-separator" || k=="field-match-separator" ||
             k=="field-context-separator" || k=="path-separator" then {
-    let val=if k=="path-separator" then decode_path(value) else value
+    let val=if k=="r" then value else if k=="path-separator" then decode_path(value) else unescape(value)
     if k=="path-separator" && val.len!=1 { return false }
     if !map_has(args.strings,val) { map_put(args.strings,val,map_len(args.strings)+1) }
     map_put(opts,k,map_get(args.strings,val))
@@ -336,7 +347,7 @@ pub fn parse_args(args:Args)->usize = {
         if takes_value(k) then {
           let mut value = ""
           if end<raw.len then {
-            let pos = if long then end+1 else end
+            let pos = if raw[end]==61 then end+1 else end
             value = raw[pos..raw.len]
           } else {
             if i==argc() { return bad_option(raw) }
@@ -420,7 +431,7 @@ pub fn walk_plan(args:Args)->Walk = {
   // Explicit positive globs are file selection overrides. A negative
   // glob by itself only removes entries from the type-selected set.
   let types = if include then word_map() else args.types
-  Walk(options,map_get(opts,"j"),depth,limit,args.globs,types,include,!include && on(opts,"typed"),on(opts,"glob-case-insensitive"))
+  Walk(options,map_get(opts,"j"),depth,limit,args.globs,types,include,on(opts,"exclude"),!include && on(opts,"typed"),on(opts,"glob-case-insensitive"))
 }
 
 fn strip_dot(path:Bytes)->Bytes =
@@ -497,8 +508,8 @@ pub fn name_allowed(policy:Rules,name:Bytes,code:usize)->Bool !{} = {
     let end = find_byte(rules,pos+1,0)
     let part = rules[pos+1..end]
     let mode = rules[pos]
-    if (!directory || mode>=5) && name_matches(part,name,mode==4 || mode==6) {
-      if directory || mode==2 { return false }
+    if (!directory || mode>=3) && name_matches(part,name,mode==4 || mode==6) {
+      if mode==2 { return false }
       keep = mode<5
     }
     pos = end+1
@@ -539,15 +550,23 @@ fn path_match(pat path:Bytes,fold:Bool)->Bool = {
   false
 }
 
-fn excluded_parent(tree:PathTree,id:usize,pat:Bytes,fold:Bool)->Bool = {
-  let mut i = tree_parent(tree,id)
-  while i!=0 decreases i {
-    let matched = if contains(pat,47) then path_match(pat,strip_dot(tree_path(tree,i)),fold)
-      else glob_test(pat,tree_name(tree,i),fold)
-    if matched { return true }
-    i = tree_parent(tree,i)
+// The last matching rule decides. A trailing slash limits a rule to
+// directories but, unlike any other slash, does not anchor it.
+fn glob_keep(w:Walk,tree:PathTree,i:usize,directory fallback:Bool)->Bool = {
+  let path = strip_dot(tree_path(tree,i))
+  let mut j = word_len(w.globs.rules)/2
+  while j>0 decreases j {
+    j = j-1
+    let raw = map_key(w.globs.patterns,word_get(w.globs.rules,j*2))
+    let mode = word_get(w.globs.rules,j*2+1)
+    let fold = w.fold || mode%2==0
+    let slash = raw.len>1 && raw[raw.len-1]==47
+    let pat = if slash then raw[0..raw.len-1] else raw
+    let matched = (directory || !slash) &&
+      (if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,tree_name(tree,i),fold))
+    if matched { return mode<5 }
   }
-  false
+  fallback
 }
 
 pub fn allowed(w:Walk,tree:PathTree,i:usize)->Bool = {
@@ -566,18 +585,13 @@ pub fn allowed(w:Walk,tree:PathTree,i:usize)->Bool = {
     if w.typed && !matched_type { return false }
   }
   if word_len(w.globs.rules)==0 { return true }
-  let path = strip_dot(tree_path(tree,i))
-  let mut keep = !w.include
-  for j in 0..word_len(w.globs.rules)/2 {
-    let pat=map_key(w.globs.patterns,word_get(w.globs.rules,j*2))
-    let mode=word_get(w.globs.rules,j*2+1)
-    let negative=mode>=5
-    let fold=w.fold || mode%2==0
-    if negative && excluded_parent(tree,i,pat,fold) { return false }
-    let matched = if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,name,fold)
-    if matched { keep=!negative }
+  if !glob_keep(w,tree,i,false,!w.include) { return false }
+  let mut parent = if w.exclude then tree_parent(tree,i) else 0
+  while parent!=0 decreases parent {
+    if !glob_keep(w,tree,parent,true,true) { return false }
+    parent = tree_parent(tree,parent)
   }
-  keep
+  true
 }
 
 pub type Ignored = {policy:IgnorePolicy,extra:Bytes}

@@ -1,22 +1,51 @@
-use apps.grep.dialect.{hexadecimal,scalar}
+use apps.grep.dialect.{hexadecimal}
 
-// Field separators are literal. Only path separators accept escapes.
+// Every separator accepts \\, \n, \r, \t, \0 and \xNN, where NN is one raw
+// byte. Any other backslash stays as it is.
+pub fn unescape(raw:Bytes)->Bytes !{alloc,state} = {
+  let mut text = byte_vec()
+  let mut i = 0
+  while i<raw.len decreases raw.len-i {
+    let mut byte = raw[i]
+    let mut size = 1
+    if byte==92 && i+1<raw.len {
+      let code = find_byte("\\nrt0",0,raw[i+1])
+      if code<5 then {
+        byte = if code==0 then 92 else if code==1 then 10 else if code==2 then 13 else if code==3 then 9 else 0
+        size = 2
+      } else if raw[i+1]==120 && !starts_with(raw,i+2,"{") {
+        match hexadecimal(raw,120,i+2) {
+          Ok(hex) => {
+            byte = narrow(hex.value)
+            size = 4
+          },
+          Err(e) => ()
+        }
+      }
+    }
+    vec_push(mut text,byte)
+    i = i+size
+  }
+  vec_bytes(text)
+}
+
 // Leave an invalid spelling longer than one byte for the option parser.
 pub fn decode_path(raw:Bytes)->Bytes !{alloc,state} = {
   if raw.len==0 { return "/" }
-  if raw.len==1 { return if raw[0]<128 then raw else "??" }
-  if raw=="\\\\" { return "\\" }
-  if raw=="\\n" { return "\n" }
-  if raw=="\\r" { return "\r" }
-  if raw=="\\t" { return "\t" }
-  if raw=="\\0" { return scalar(0) }
-  if raw.len==4 && starts_with(raw,0,"\\x") {
-    match hexadecimal(raw,120,2) {
-      Ok(code) => { if code.value<128 { return scalar(code.value) } },
-      Err(e) => ()
-    }
+  let text = unescape(raw)
+  if text.len==1 && text[0]>=128 then "??" else text
+}
+
+// The ASCII whitespace that --trim removes. Bytes that end a record stay,
+// since a replacement can start with one.
+pub fn blanks(delim:u8,crlf:Bool)->Bytes !{alloc,state} = {
+  let mut set = byte_vec()
+  vec_push(mut set,32)
+  for i in 9..14 {
+    let b = narrow(i)
+    if b!=delim && !(crlf && b==13) { vec_push(mut set,b) }
   }
-  raw
+  vec_bytes(set)
 }
 
 fn ansi(code:Bytes)->Unit !{io} = {

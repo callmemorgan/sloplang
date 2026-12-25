@@ -5,9 +5,9 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
-use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind,snapshot}
+use std.tree.{EntryKind,TreeOption,entry_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
 use std.ignore.{ignore_flags,filtered_snapshot}
-use std.io.{FileError,mapped}
+use std.io.{FileError,mapped,read}
 use std.fs.{last_file_walk}
 use std.encoding.{decode,utf16_marked}
 
@@ -61,6 +61,14 @@ fn can_map(path:Bytes,mode:usize)->Bool !{fs,alloc,state} = {
   if stat_path(path,info)!=0 { return false }
   let kind = mode_kind(word_get(info,0))
   is_kind(kind,Symlink) || (is_kind(kind,File) && (mode==1 || word_get(info,1)>=65536))
+}
+
+// A pipe, device or socket. Shells pass process substitutions as links.
+fn is_stream(path:Bytes)->Bool = {
+  let info = words(3)
+  if stat_path(path,info)!=0 { return false }
+  let kind = mode_kind(word_get(info,0))
+  is_kind(kind,Other) || (is_kind(kind,Symlink) && tree_is(inspect_root(path,FollowRoot),0,Other))
 }
 
 fn group_separator(job:Search)->Bytes !{alloc,state} = {
@@ -141,7 +149,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     if is_kind(kind,EntryError) then {
       if !on(opts,"no-messages") { file_error(display(tree_path(tree,i),implicit),tree_error(tree,i)) }
       failed = true
-    } else if is_kind(kind,File) &&
+    } else if (is_kind(kind,File) || (files && i==0 && is_kind(kind,Other))) &&
         (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {
       let path = display(tree_path(tree,i),implicit)
       if files then {
@@ -178,6 +186,14 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
       let matched = if !details && config.encoding==0 && streamable(job) then stream_lines(job,"<stdin>",flush)?
         else file_search(config,job,"<stdin>",read_file("-"),true,found)?
       if matched { found=true }
+    } else if !on(opts,"files") && is_stream(path) then {
+      match read(path) {
+        Ok(data) => { if file_search(config,plan(q,args,count>1),path,data,true,found)? { found=true } },
+        Err(problem) => {
+          if !on(opts,"no-messages") { file_error(path,problem.code) }
+          failed = true
+        }
+      }
     } else {
       let status = search_root(config,args,w,q,path,implicit,count>1,found)?
       found = found || status.found

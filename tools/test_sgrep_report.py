@@ -200,6 +200,10 @@ class SearchReportTests(AppTests):
         docs, info = self.events("--passthru", "missing", data=b"day\nnight", status=1)
         self.assertEqual([d["type"] for d in docs], ["begin", "context", "context", "end"])
         self.assertEqual((info["searches"], info["searches_with_match"]), (1, 0))
+        end = docs[-1]["data"]["stats"]
+        self.assertEqual((end["searches"], end["searches_with_match"], end["matched_lines"]), (1, 0, 0))
+        docs, info = self.events("--passthru", "day", data=b"day\nnight")
+        self.assertEqual((docs[-1]["data"]["stats"]["searches_with_match"], info["searches_with_match"]), (1, 1))
 
     def test_binary_offsets_and_null_records(self):
         data = b"bad\x00yea\nyea\n"

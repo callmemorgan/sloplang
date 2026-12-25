@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import subprocess
 import tempfile
 
@@ -54,6 +55,55 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-H", "--", "-tail", "-", data=data), b"<stdin>:err.code-tail\n")
         self.assertEqual(self.invoke("-v", "err", data=data), b"ERR.code!\n")
         self.assertEqual(self.invoke("-x", "foo", data=b"foo\nfoo bar\nfoo"), b"foo\nfoo\n")
+
+    def test_named_pipes_and_devices_are_searched_like_standard_input(self):
+        data = b"foo\nb\nfoo c\n"
+        self.assertEqual(self.invoke("-n", "foo", "/dev/stdin", data=data), b"1:foo\n3:foo c\n")
+        self.assertEqual(self.invoke("foo", "/dev/null", status=1), b"")
+        # A shell passes <(command) as a link to an open pipe.
+        for args, status, expected in ((("foo",), 0, b"foo\nfoo c\n"), (("-c", "foo"), 0, b"2\n"),
+                                       (("-m1", "foo"), 0, b"foo\n"), (("-l", "foo"), 0, None),
+                                       (("--files",), 0, None), (("-q", "foo"), 0, b""), (("nope",), 1, b"")):
+            with self.subTest(args=args):
+                reader, writer = os.pipe()
+                try:
+                    with os.fdopen(writer, "wb") as pipe:
+                        pipe.write(data)
+                    path = f"/dev/fd/{reader}"
+                    run = subprocess.run([self.exe, *args, path], cwd=self.root, pass_fds=[reader],
+                                         input=b"", capture_output=True, timeout=5)
+                finally:
+                    os.close(reader)
+                listed = path.encode() + b"\n"
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (status, listed if expected is None else expected, b""))
+        # A walk never opens a pipe, which could block.
+        self.write("d/reg", b"foo\n")
+        os.mkfifo(self.root / "d/pipe")
+        self.assertEqual(self.invoke("foo", "d"), b"d/reg:foo\n")
+        self.assertEqual(self.invoke("--files", "d"), b"d/reg\n")
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(self.root / "sock"))
+            error = b"sgrep: sock: " + os.fsencode(os.strerror(errno.ENXIO)) + b"\n"
+            for flags, err in (((), error), (("--no-messages",), b"")):
+                run = subprocess.run([self.exe, *flags, "foo", "d/reg", "sock"], cwd=self.root,
+                                     input=b"", capture_output=True, timeout=5)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/reg:foo\n", err))
+
+    def test_later_exclusive_switch_replaces_the_earlier_one(self):
+        for args, data, expected in (
+            (("-xw", "ab"), b"ab\nx ab\nab-\nabc\n", b"ab\nx ab\nab-\n"),
+            (("-wx", "ab"), b"ab\nx ab\nab-\nabc\n", b"ab\n"),
+            (("-a", "--binary", "foo"), b"foo\0bar\n", b'binary file matches (found "\\0" byte around offset 3)\n'),
+            (("-a", "-uuu", "foo"), b"foo\0bar\n", b'binary file matches (found "\\0" byte around offset 3)\n'),
+            (("--binary", "-a", "foo"), b"foo\0bar\n", b"foo\0bar\n"),
+            (("-uuu", "-a", "foo"), b"foo\0bar\n", b"foo\0bar\n"),
+            (("--null-data", "--crlf", "-c", "foo"), b"x\r\nfoo\r\nfoo", b"2\r\n"),
+            (("--null-data", "--crlf", "-x", "foo"), b"x\r\nfoo\r\nfoo", b"foo\r\nfoo\r\n"),
+            (("--crlf", "--null-data", "-c", "foo"), b"x\r\nfoo\r\nfoo", b"1\0"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, data=data), expected)
 
     def test_explicit_context_overrides_both_directions_default(self):
         data = b"a\nb\nc\nd\nx\n1\n2\n3\n4\n"
@@ -196,6 +246,22 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-ic", "needle", "inputs"), b"inputs/plain:2\n")
         self.assertEqual(self.invoke("-iac", "--sort", "path", "needle", "inputs"),
                          b"inputs/binary:2\ninputs/plain:2\n")
+        # An inverted walk drops a file with a NUL in its first 64 KiB. It
+        # prints the lines before a later one, like an ordinary search.
+        self.write("early/log", (b"line\n" * 13108)[:65535] + b"\0\n")
+        self.write("late/log", b"line\n" * 13107 + b"x\0\n")
+        notice = (b"late/log: WARNING: stopped searching binary file after match "
+                  b'(found "\\0" byte around offset 65536)\n')
+        for flags in ((), ("-F",), ("-i",), ("-U",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("-v", *flags, "zzz", "early", status=1), b"")
+                self.assertEqual(self.invoke("-v", *flags, "zzz", "late"), b"late/log:line\n" * 13107 + notice)
+                self.assertEqual(self.invoke("-v", *flags, "line", "late", status=1), b"")
+        self.write("late/log", b"HIT\n" + b"line\n" * 13107 + b"\0\n")
+        # Both alternatives fold case, so -l takes the literal set path.
+        self.assertEqual(self.invoke("-vil", "-e", "hit", "-e", "zzz", "late"), b"late/log\n")
+        self.assertEqual(self.invoke("-vq", "hit", "late"), b"")
+        self.assertEqual(self.invoke("-vl", "zzz", "early", status=1), b"")
 
     def test_folded_search_falls_back_on_high_bytes_at_chunk_boundaries(self):
         self.require_pcre()
@@ -291,6 +357,25 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-e", "^a", "-e", "i$", data=data), b"abc\nghi\n")
         self.assertEqual(self.invoke("-on", "^", data=data), b"1:\n2:\n3:\n")
         self.assertEqual(self.invoke("-on", "^$", data=b"x\n\ny\n"), b"2:\n")
+        # Short options accept one equals sign before an attached value.
+        self.assertEqual(self.invoke("-A=1", "-ne=def", data=data), b"2:def\n3-ghi\n")
+        self.assertEqual(self.invoke("-r==X", "-m=1", "b", data=data), b"a=Xc\n")
+        self.assertEqual(self.invoke("-e==b", data=b"a=b\nb\n"), b"a=b\n")
+
+    def test_empty_match_at_the_unterminated_end_shows_its_line(self):
+        data = b"ab\n  foo"
+        for args, expected in ((("-n",), b"1:\n2:  foo\n"), (("-nb", "--column"), b"1:3:2:\n2:3:  foo\n"),
+                               (("-r", "X"), b"X\n  foo\n"), (("-n", "--trim", "-m2"), b"1:\n2:foo\n"),
+                               (("-nM3",), b"1:\n2:[Omitted long matching line]\n"), (("-c",), b"2\n")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-o", *args, "$", data=data), expected)
+        self.assertEqual(self.invoke("--vimgrep", "x*$", data=data), b"<stdin>:1:3:ab\n<stdin>:2:  foo\n")
+        self.assertEqual(self.invoke("--vimgrep", "foo|$", data=b"foo"), b"<stdin>:1:1:foo\n")
+        for flags, expected in ((("--count-matches",), b"1\n"), (("-o",), b"foo\n"), (("-oq",), b""),
+                                (("-U", "-on"), b"1:foo\n"), (("-o", "--crlf"), b"foo\r\n")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, "$", data=b"foo"), expected)
+        self.assertEqual(self.invoke("-o", "$", data=b"", status=1), b"")
 
     def test_context_overlap_and_limits(self):
         data = b"before\nhit\nnear\nhit\nafter\n...\n...\n\nhit"
@@ -562,6 +647,31 @@ class GrepTests(AppTests):
                          b"src/ReportBlue.LOG\nsrc/report-blue-a.log\n")
         self.assertEqual(self.invoke(*flags, "--files", "src/archive/report-blue-a.log"),
                          b"src/archive/report-blue-a.log\n")
+
+    def test_directory_globs_match_at_any_depth_and_the_last_rule_wins(self):
+        for name in ("Makefile", "build/a.o", "lib/lib", "src/build/b.o", "src/lib/c.c"):
+            self.write(name, b"x\n")
+        for globs, expected in (
+            (["!build/"], ["Makefile", "lib/lib", "src/lib/c.c"]),
+            (["!BUILD/"], ["Makefile", "build/a.o", "lib/lib", "src/build/b.o", "src/lib/c.c"]),
+            (["!*/"], ["Makefile"]),
+            (["*/"], []),
+            (["!lib/"], ["Makefile", "build/a.o", "src/build/b.o"]),
+            (["lib"], ["lib/lib"]),
+            (["!Makefile/"], ["Makefile", "build/a.o", "lib/lib", "src/build/b.o", "src/lib/c.c"]),
+            (["!/build/"], ["Makefile", "lib/lib", "src/build/b.o", "src/lib/c.c"]),
+            (["!src/build/"], ["Makefile", "build/a.o", "lib/lib", "src/lib/c.c"]),
+            (["!{build,lib}/", "lib/"], []),
+            (["!src", "*"], ["Makefile", "build/a.o", "lib/lib", "src/build/b.o", "src/lib/c.c"]),
+            (["*", "!src"], ["Makefile", "build/a.o", "lib/lib"]),
+            (["!src", "*.c"], []),
+            (["!src/", "*", "!b*/"], ["Makefile", "lib/lib", "src/lib/c.c"]),
+        ):
+            args = [arg for glob in globs for arg in ("-g", glob)]
+            for mode in (("--files",), ("-l", "x"), ("--sort", "path", "-l", "x")):
+                with self.subTest(globs=globs, mode=mode):
+                    found = self.invoke(*mode, *args, ".", status=0 if expected else 1)
+                    self.assertEqual(sorted(found.decode().splitlines()), ["./" + name for name in expected])
 
     def test_case_folded_literal_alternatives_and_line_boundaries(self):
         data = b"Alpine\nBERRY RED\nquiet\nred pepper\nother\n"
@@ -839,6 +949,26 @@ class GrepTests(AppTests):
                 self.assertEqual(self.invoke("-U", expr, data=data), b"#!x\nx\n")
                 self.assertEqual(self.invoke("--engine=auto", expr, data=data, status=1), b"")
                 self.assertEqual(self.invoke("-Pc", "--include-zero", expr, data=data, status=1), b"0\n")
+
+    def test_multiline_vimgrep_rows_show_the_replacement(self):
+        self.require_pcre()
+        data = b"xa\nby a\nb\nc\na\nb"
+        for replacement, expected in (
+            ("Q", b"<stdin>:1:2:xQy Q\n<stdin>:1:5:xQy Q\n<stdin>:5:1:Q\n"),
+            ("<$0>", b"<stdin>:1:2:x<a\n<stdin>:2:5:b>y <a\n<stdin>:5:1:<a\n"),
+            ("p\nq", b"<stdin>:1:2:xp\n<stdin>:2:4:qy p\n<stdin>:5:1:p\n"),
+            ("\nq", b"<stdin>:1:2:x\n<stdin>:2:4:qy \n<stdin>:5:1:\n"),
+            ("", b"<stdin>:1:2:xy \n<stdin>:1:4:xy \n"),
+        ):
+            with self.subTest(replacement=replacement):
+                self.assertEqual(self.invoke("-U", "--vimgrep", "-r", replacement, r"a\nb", data=data), expected)
+        self.assertEqual(self.invoke("-U", "--vimgrep", "-b", "-r", "<$0>", r"a\nb", data=data),
+                         b"<stdin>:1:2:0:x<a\n<stdin>:2:5:4:b>y <a\n<stdin>:5:1:12:<a\n")
+        self.assertEqual(self.invoke("-U", "--vimgrep", "-M4", "-r", "Q", r"a\nb", data=data),
+                         b"<stdin>:1:2:[Omitted long line with 2 matches]\n"
+                         b"<stdin>:1:5:[Omitted long line with 2 matches]\n<stdin>:5:1:Q\n")
+        self.assertEqual(self.invoke("-U", "--vimgrep", "-r", "Q", r"a\n", data=b"a\na\nb\n"),
+                         b"<stdin>:1:1:QQ\n<stdin>:1:2:QQ\n")
 
     def test_file_failures_keep_the_path_and_partial_output(self):
         missing = os.fsencode(os.strerror(errno.ENOENT))

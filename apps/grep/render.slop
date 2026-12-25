@@ -3,13 +3,14 @@
 use apps.grep.query.{Query,Hit,following}
 use apps.grep.style.{paint,reset_color}
 
-pub type Format = {replace:Bool,template:Bytes,trim:Bool,limit:usize,preview:Bool}
+// trim holds the bytes to remove from the start of a row, if any.
+pub type Format = {replace:Bool,template:Bytes,trim:Bytes,limit:usize,preview:Bool}
 pub type Piece = {text:Bytes,next:usize}
-type Sink = {emit:Bool,trim:Bool,room:usize,size:usize,raw:usize,colored:Bool}
+type Sink = {emit:Bool,trim:Bytes,room:usize,size:usize,raw:usize,colored:Bool}
 type Result = {dest:Sink,hits:usize,more:usize}
 
 fn piece(dst:Sink,s:Bytes,highlight:Bool)->Sink = {
-  let start = if dst.trim then skip_any(s,0," \t\r") else 0
+  let start = skip_any(s,0,dst.trim)
   let mut end = start
   let mut room = dst.room
   if room==usize_max() then { end=s.len }
@@ -25,7 +26,7 @@ fn piece(dst:Sink,s:Bytes,highlight:Bool)->Sink = {
     }
   }
   let colored = if dst.emit then paint(s[start..end],dst.colored,highlight) else false
-  Sink(dst.emit,dst.trim && start==s.len,room,dst.size+(s.len-start),dst.raw+s.len,colored)
+  Sink(dst.emit,if start==s.len then dst.trim else "",room,dst.size+(s.len-start),dst.raw+s.len,colored)
 }
 
 fn group_index(name:Bytes)->usize = {
@@ -82,7 +83,7 @@ fn fragment(dst:Sink,f:Format,q:Query,s:Bytes,h:Hit,highlight:Bool)->Sink = {
 }
 
 pub fn rendered_size(f:Format,q:Query,s:Bytes,h:Hit)->usize =
-  if f.replace then fragment(Sink(false,false,usize_max(),0,0,false),f,q,s,h,false).raw else h.end-h.start
+  if f.replace then fragment(Sink(false,"",usize_max(),0,0,false),f,q,s,h,false).raw else h.end-h.start
 
 fn finish_parts(dst:Sink,hits more:usize)->Result = {
   if dst.colored { reset_color() }
@@ -136,14 +137,18 @@ fn preview_end(details:Bool,more:usize)->Unit = {
 // row before printing it. Retain a borrowed fragment and its continuation
 // so only that row is replayed, even if a capture contains many newlines.
 // index == 0 marks untouched text, otherwise it is the next template byte.
+// A nonzero focus picks one match on the row. Only that one is colored.
+// Its column is usize_max() if it began on an earlier row, or if it was
+// replaced with nothing at the very start of this one.
 pub type Rewrite = {text:Bytes,hit:Hit,left:usize,index:usize}
-pub type RewrittenRow = {next:Rewrite,raw:usize,size:usize,hits:usize,more:usize,terminated:Bool}
+pub type RewrittenRow = {next:Rewrite,raw:usize,size:usize,hits:usize,more:usize,terminated:Bool,column:usize}
 
-fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,emit color:Bool)->RewrittenRow = {
+fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,emit color:Bool,focus:usize)->RewrittenRow = {
   let mut cursor = start
-  let mut dst = Sink(emit,f.trim,if emit then f.limit else usize_max(),0,0,false)
+  let mut dst = Sink(emit,f.trim,if emit && f.limit!=0 then f.limit else usize_max(),0,0,false)
   let mut hits = 0
   let mut more = 0
+  let mut column = usize_max()
   while true decreases cursor.left {
     // All fragments of one replacement count as one match on this row.
     let mut counted = false
@@ -151,7 +156,7 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
       let text = cursor.text
       let end = find_byte(text,0,delim)
       let marked = cursor.index!=0
-      dst = piece(dst,text[0..end],color && marked)
+      dst = piece(dst,text[0..end],color && marked && (focus==0 || hits==focus))
       // A replacement starts just after its raw prefix, even if the
       // template expands to nothing. A carried match starts at column 1.
       let starts = !marked && cursor.left>0 && end==text.len
@@ -159,11 +164,12 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
         counted = true
         hits = hits+1
         if starts && dst.room==0 { more=more+1 }
+        if hits==focus && starts && (dst.raw>0 || rendered_size(f,q,s,cursor.hit)>0) { column=dst.raw }
       }
       if end<text.len {
         let next = Rewrite(text[end+1..text.len],cursor.hit,cursor.left,cursor.index)
         if dst.colored { reset_color() }
-        return RewrittenRow(next,dst.raw,dst.size,hits,more,true)
+        return RewrittenRow(next,dst.raw,dst.size,hits,more,true,column)
       }
       if cursor.left==0 || cursor.index==f.template.len { break }
       let part = expansion(q,s,cursor.hit,f.template,cursor.index)
@@ -175,17 +181,17 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
     cursor = Rewrite(s[cursor.hit.end..h.start],h,left,0)
   }
   if dst.colored { reset_color() }
-  RewrittenRow(cursor,dst.raw,dst.size,hits,more,false)
+  RewrittenRow(cursor,dst.raw,dst.size,hits,more,false,column)
 }
 
-pub fn measure_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8)->RewrittenRow =
-  scan_replacement(f,q,s,start,finish,delim,false,false)
+pub fn measure_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,focus:usize)->RewrittenRow =
+  scan_replacement(f,q,s,start,finish,delim,false,false,focus)
 
-pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,only color:Bool,row:RewrittenRow)->Bool = {
-  let too_long = row.size>f.limit || (row.size==f.limit && !only && row.terminated)
+pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,only color:Bool,row:RewrittenRow,focus:usize)->Bool = {
+  let too_long = f.limit!=0 && (row.size>f.limit || (row.size==f.limit && !only && focus==0 && row.terminated))
   if too_long && !f.preview then omitted(false,if only then 0 else row.hits)
   else {
-    let shown = scan_replacement(f,q,s,start,finish,delim,true,color)
+    let shown = scan_replacement(f,q,s,start,finish,delim,true,color,focus)
     if too_long { preview_end(shown.hits>0,shown.more) }
   }
   too_long
@@ -195,7 +201,7 @@ pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,deli
 // ASCII uses the byte limit directly. At the first non-ASCII byte, keep
 // counting whole characters as in the replacement renderer.
 pub fn plain(f:Format,s:Bytes,context terminated:Bool)->Unit = {
-  let first = if f.trim then skip_any(s,0," \t\r") else 0
+  let first = skip_any(s,0,f.trim)
   let size = s.len-first
   if f.limit==0 || size<f.limit || (size==f.limit && !terminated) then print_bytes(s[first..s.len])
   else if !f.preview then omitted(context,0)
@@ -210,7 +216,7 @@ pub fn plain(f:Format,s:Bytes,context terminated:Bool)->Unit = {
     }
     print_bytes(s[first..cut])
     if cut<end {
-      let rest = piece(Sink(true,false,end-cut,0,0,false),s[cut..s.len],false)
+      let rest = piece(Sink(true,"",end-cut,0,0,false),s[cut..s.len],false)
     }
     preview_end(false,0)
   }

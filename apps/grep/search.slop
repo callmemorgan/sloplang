@@ -1,7 +1,7 @@
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.query.{Query,Hit,next_hit,following,selected,find_literal,find_set,for_text,sequence_hit,count_folded}
-use apps.grep.render.{Format,expansion,render,rendered_size,render_hits,render_limited,Rewrite,measure_replacement,show_replacement}
-use apps.grep.style.{path_text,field_number,paint,reset_color,match_color}
+use apps.grep.render.{Format,expansion,plain,render,rendered_size,render_hits,render_limited,Rewrite,measure_replacement,show_replacement}
+use apps.grep.style.{blanks,path_text,field_number,paint,reset_color,match_color}
 
 pub type Style = {filename:Bool,numbered:Bool,column:Bool,byte:Bool,only:Bool,vim:Bool,heading:Bool,nul:Bool,delim:u8,crlf:Bool,format:Format,separate:Bool,separator:Bytes,match_sep:Bytes,context_sep:Bytes,path_sep:Bytes,color:Bool,hyperlink:Bool,details:Bool}
 pub type Search = {q:Query,style:Style,max:usize,before:usize,after:usize,pass:Bool,quiet:Bool,names:Bool,missing:Bool,count:Bool,total:Bool,zero:Bool,text:Bool,binary:Bool,packed:Bool}
@@ -12,7 +12,8 @@ pub fn plan(q:Query,args:Args,many:Bool)->Search = {
   let vim = on(opts,"vimgrep")
   let names = !on(opts,"I") && (many || on(opts,"H") || vim)
   let delim = if on(opts,"null-data") then narrow(0) else narrow(10)
-  let format = Format(on(opts,"r"),text_opt(args,"r",""),on(opts,"trim"),map_get(opts,"M"),on(opts,"max-columns-preview"))
+  let trim = if on(opts,"trim") then blanks(delim,on(opts,"crlf")) else ""
+  let format = Format(on(opts,"r"),text_opt(args,"r",""),trim,map_get(opts,"M"),on(opts,"max-columns-preview"))
   let style = Style(names,on(opts,"n"),on(opts,"column"),on(opts,"b"),only,vim,
     on(opts,"heading") && !vim,on(opts,"0"),delim,on(opts,"crlf"),format,
     !on(opts,"no-context-separator"),text_opt(args,"context-separator","--"),
@@ -84,7 +85,7 @@ fn emit_row(job:Search,path line:Bytes,first:Hit,n offset col:usize,context crlf
     render(f.format,job.q,line,first,only,context,terminated)
   } else {
     let body = if only then line[first.start..first.end] else line
-    let start = if f.format.trim then skip_any(body,0," \t\r") else 0
+    let start = skip_any(body,0,f.format.trim)
     print_bytes(body[start..body.len])
   }
   if crlf { write_byte(13) }
@@ -185,6 +186,14 @@ fn simple_lines(job:Search,path data:Bytes,emit invert_count ascii:Bool)->usize 
   count_byte(data,delim)+tail-hits
 }
 
+// An empty match at the end of an unterminated line has no text or
+// column of its own. If it is the only one, show the line instead.
+fn whole_row(f:Style,path line:Bytes,n offset:usize)->Unit = {
+  row_prefix(f,path,n,offset,0,false)
+  plain(f.format,line,false,false)
+  terminator(f)
+}
+
 fn occurrences(job:Search,path line:Bytes,first:Hit,n offset:usize,crlf emit terminated:Bool)->usize = {
   let f = job.style
   let mut h = first
@@ -239,7 +248,13 @@ fn matching_spans(job:Search,path data:Bytes)->usize = {
     let end = find_byte(data,pos,f.delim)
     let body = data[pos..end]
     let mut h = next_hit(job.q,body,0)
-    if h.found { lines=lines+1 }
+    if h.found {
+      lines = lines+1
+      if end==data.len && h.start==body.len {
+        whole_row(f,path,body,n,pos)
+        hits = hits+1
+      }
+    }
     while h.found && (end<data.len || h.start<body.len) decreases body.len-h.start {
       row_prefix(f,path,n,pos+h.start,h.start+1,false)
       span_text(body[h.start..h.end],f.color)
@@ -340,7 +355,9 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
         after = if context then job.after else 0
       } else { after=after-1 }
       if !q.invert && (job.total || (emit && (f.only || f.vim))) then {
-        count = count+occurrences(job,path,body,first,n,pos,crlf,emit,end<data.len)
+        let shown = occurrences(job,path,body,first,n,pos,crlf,emit,end<data.len)
+        if shown==0 && emit { whole_row(f,path,body,n,pos) }
+        count = count+(if shown==0 then 1 else shown)
       } else {
         count = count+1
         if emit {
@@ -363,7 +380,7 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
 // A replacement can create, consume, or preserve any number of line
 // breaks. Prefix output lines as they appear, including breaks in a
 // capture. Do not materialize a new copy of the whole subject.
-type Writer = {line:usize,offset:usize,column:usize,open:Bool,trim:Bool,colored:Bool}
+type Writer = {line:usize,offset:usize,column:usize,open:Bool,trim:Bytes,colored:Bool}
 
 fn write_chunk(f:Style,path chunk:Bytes,cursor:Writer,highlight:Bool)->Writer = {
   let mut i = 0
@@ -376,12 +393,12 @@ fn write_chunk(f:Style,path chunk:Bytes,cursor:Writer,highlight:Bool)->Writer = 
     if !opened { row_prefix(f,path,n,offset,cursor.column,false) }
     let end = find_byte(chunk,i,f.delim)
     let body = chunk[i..end]
-    let first = if trim then skip_any(body,0," \t\r") else 0
+    let first = skip_any(body,0,trim)
     colored = paint(body[first..body.len],colored,highlight)
     opened = end==chunk.len
     let next = if opened then end else end+1
     if !f.only { offset=offset+(next-i) }
-    if opened then { trim=trim && first==body.len }
+    if opened then { if first<body.len { trim="" } }
     else {
       if colored {
         reset_color()
@@ -423,10 +440,10 @@ fn limited_replacement(job:Search,path data:Bytes,first:Hit,begin finish hits li
   let mut offset = begin
   let mut continued = open
   while true decreases usize_max()-n {
-    let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim)
+    let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,0)
     if row.raw==0 && !row.terminated && (!f.only || n>line) { break }
     if !continued { row_prefix(f,path,n,offset,col,false) }
-    let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,f.only,f.color,row)
+    let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,f.only,f.color,row,0)
     continued = !row.terminated
     if !row.terminated {
       break
@@ -438,6 +455,33 @@ fn limited_replacement(job:Search,path data:Bytes,first:Hit,begin finish hits li
   }
   if continued && !joins { terminator(f) }
   continued && joins
+}
+
+// --vimgrep repeats a rewritten line for every match that starts on it
+// and counts columns in the new text. Like ripgrep, skip a match that
+// was replaced with nothing at the start or the unterminated end.
+fn rewritten_rows(job:Search,path data:Bytes,first:Hit,begin finish hits line:usize)->Unit = {
+  let f = job.style
+  let mut cursor = Rewrite(data[begin..first.start],first,hits,0)
+  let mut n = line
+  let mut offset = begin
+  while true decreases usize_max()-n {
+    let mut id = 1
+    let mut row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,id)
+    while id<=row.hits decreases row.hits+1-id {
+      if row.column<row.raw || (row.terminated && row.column!=usize_max()) {
+        row_prefix(f,path,n,offset,row.column+1,false)
+        let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,false,f.color,row,id)
+        if clipped || !row.terminated then terminator(f) else write_byte(f.delim)
+      }
+      id = id+1
+      if id<=row.hits { row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,id) }
+    }
+    if !row.terminated { break }
+    offset = offset+row.raw+1
+    n = n+1
+    cursor = row.next
+  }
 }
 
 // In multiline mode the matching unit is a span. -o uses the original
@@ -520,8 +564,8 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       if q.invert then { hits=hits+1 }
       else if !carried && f.column { column=h.start-pos+1 }
     }
-    let rewrite = emit && take && !q.invert && f.format.replace && !f.only && !f.vim
-    let stream = rewrite && f.format.limit==0
+    let rewrite = emit && take && !q.invert && f.format.replace && !f.only
+    let stream = rewrite && f.format.limit==0 && !f.vim
     let before = hits
     let mut joins = false
     let mut cursor = Writer(n,pos,column,false,f.format.trim,false)
@@ -532,7 +576,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       if !q.invert {
         hits = hits+1
         if emit && f.only then print_span(job,path,data,h,n,if f.column then h.start-block+1 else 0)
-        else if emit && f.vim {
+        else if emit && f.vim && !rewrite {
           let body = line_text(f,data,pos,end)
           if f.color || f.details then {
             row_prefix(f,path,n,h.start,h.start-pos+1,false)
@@ -563,7 +607,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       // row directly. Nonmatching lines never get pulled into the group.
       if rewrite && cover>end && cover<data.len && hits<job.max && h.found && h.start<data.len {
         let boundary = find_byte(data,cover,f.delim)
-        if h.start<=boundary && !stream then { joins=true }
+        if h.start<=boundary && !stream && !f.vim then { joins=true }
         else if h.start<=boundary {
           end = boundary
           n = n+1
@@ -576,7 +620,8 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       if stream then {
         cursor = write_chunk(f,path,data[copied..next],cursor,false)
         close_writer(f,cursor)
-      } else if rewrite then {
+      } else if rewrite && f.vim then rewritten_rows(job,path,data,first,pos,next,hits-before,row)
+      else if rewrite then {
         continued = limited_replacement(job,path,data,first,pos,next,hits-before,row,column,continued,joins)
       } else if !q.invert && !f.only && !f.vim && (f.color || f.details) then {
         let body = line_text(f,data,pos,end)
@@ -646,6 +691,14 @@ pub fn binary_match(q:Query,data:Bytes)->Bool = {
   false
 }
 
+// A walk searches the complete lines before a NUL. An inverted search
+// would print a binary file's header, so there the NUL has to come after
+// the first 64 KiB, as in ripgrep.
+pub fn text_prefix(q:Query,data:Bytes,zero:usize)->Bytes !{} = {
+  let end = rfind_byte(data,zero,10)
+  if end==data.len || (q.invert && zero<65536) then "" else data[0..end+1]
+}
+
 pub fn notice(f:Style,path:Bytes,zero:usize,stopped:Bool)->Unit = {
   if f.filename {
     path_text(path,f.path_sep,f.color,f.hyperlink)
@@ -669,7 +722,7 @@ fn simple_mode(job:Search,emit invert_count:Bool)->Bool !{} = {
   let plain = ((job.q.literal || job.q.sequence.len>0) && job.q.prefix.len>0 && !contains(job.q.prefix,f.delim)) ||
     (job.q.literals.terms.len>0 && (!job.q.literals.folded || (!emit && job.count)))
   plain && !job.q.word && (!job.q.invert || invert_count) && !job.total && !f.crlf &&
-    (!emit || (!f.color && !f.numbered && !f.column && !f.byte && !f.only && !f.format.trim && !f.heading &&
+    (!emit || (!f.color && !f.numbered && !f.column && !f.byte && !f.only && f.format.trim.len==0 && !f.heading &&
       !f.format.replace && f.format.limit==0 && !job.pass && job.before==0 && job.after==0))
 }
 
@@ -678,7 +731,7 @@ pub fn search(config:Search,path raw:Bytes,explicit prior:Bool)->Bool !{io} =
 
 fn matching_rows(job:Search,path data:Bytes,emit prior invert_count ascii:Bool)->usize !{io} = {
   let f = job.style
-  let spans = emit && f.only && !job.q.invert && !f.heading && !f.crlf && !f.format.trim &&
+  let spans = emit && f.only && !job.q.invert && !f.heading && !f.crlf && f.format.trim.len==0 &&
     !f.format.replace && f.format.limit==0 && !job.pass && job.before==0 && job.after==0 &&
     (job.q.prefix.len==0 || job.q.behind || job.q.initial)
   if spans then matching_spans(job,path,data)
@@ -735,10 +788,9 @@ pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !
   let by_record = !binary && config.q.fold && simple_mode(config,emit,invert_count)
   let job = if by_record then config else for_subject(config,data)
   if binary && !explicit && !job.binary {
-    let end = rfind_byte(data,zero,10)
-    if end==data.len || job.count || job.missing || job.q.invert { return false }
-    let prefix = data[0..end+1]
-    let found = if !emit && job.q.literals.folded then selected(job.q,prefix)
+    let prefix = text_prefix(job.q,data,zero)
+    if prefix.len==0 || job.count || job.missing { return false }
+    let found = if !emit && !job.q.invert && job.q.literals.folded then selected(job.q,prefix)
       else if job.q.multiline then multiline(job,path,prefix,emit,prior)>0
       else general_lines(job,path,prefix,emit,prior)>0
     if found && emit { notice(f,path,zero,true) }

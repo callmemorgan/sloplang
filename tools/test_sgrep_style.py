@@ -53,11 +53,15 @@ class GrepStyleTests(AppTests):
                                      "--field-match-separator", "::", "--path-separator", r"\x7c",
                                      "cat", "a/b"),
                          b"a|b ... 1 ... 0 ... before\na|b::2::2::7:: catcat!\na|b ... 3 ... 16 ... after\n")
-        for sep in ("", r"\t", "·"):
+        for sep, raw in (("", b""), ("·", "·".encode()), (r"\t\x7C", b"\t|"), (r"\\t\0", b"\\t\0"),
+                         (r"\xfF\r\n", b"\xff\r\n"), (r"\q\x4\x{41}\xg", rb"\q\x4\x{41}\xg"), ("a\\", b"a\\")):
             with self.subTest(separator=sep):
-                fields = [b"<stdin>", b"1", b"0", b"cat\n"]
                 self.assertEqual(self.invoke("-Hnb", "--field-match-separator", sep, "cat", data=b"cat"),
-                                 sep.encode().join(fields))
+                                 raw.join([b"<stdin>", b"1", b"0", b"cat\n"]))
+                self.assertEqual(self.invoke("-nB1", "--field-context-separator", sep, "cat", data=b"x\ncat"),
+                                 b"1" + raw + b"x\n2:cat\n")
+                self.assertEqual(self.invoke("-A1", "--context-separator", sep, "cat", data=b"cat\n1\n2\ncat"),
+                                 b"cat\n1\n" + raw + b"\ncat\n")
         self.assertEqual(self.invoke("-Hc", "--field-match-separator", "!", "cat", "a/b"), b"a/b:1\n")
         self.assertEqual(self.invoke("--files", "--path-separator", r"\t", "a"), b"a\tb\n")
         self.assertEqual(self.invoke("-0l", "--path-separator", r"\0", "cat", "a"), b"a\0b\0")
@@ -96,6 +100,20 @@ class GrepStyleTests(AppTests):
                          (hit(b"cat") + b"\n") * 2)
         self.assertEqual(self.invoke("--color=always", "^", data=b"x\n"), b"x\n")
 
+    def test_trim_removes_every_kind_of_ascii_space(self):
+        data = b" \t\v\f\rfoo \v\n\v \f\n\x1f \xc2\xa0foo\n"
+        self.assertEqual(self.invoke("--trim", "foo", data=data), b"foo \v\n\x1f \xc2\xa0foo\n")
+        self.assertEqual(self.invoke("--trim", "-n", "--passthru", "1", data=data, status=1),
+                         b"1-foo \v\n2-\n3-\x1f \xc2\xa0foo\n")
+        self.assertEqual(self.invoke("--trim", "-r", "X", "foo", data=b"\v\ffoo\n"), b"X\n")
+        self.assertEqual(self.invoke("--trim", "--null-data", "foo", data=b"\n\v foo\0\n\0"), b"foo\0")
+        # Bytes that end a record stay, even where a replacement adds them.
+        for flags, expected in (((), b"\nX\nb \nX\n"), (("-U",), b"\nX\nb \nX\n"), (("-o",), b"\nX\n\nX\n"),
+                                (("--null-data",), b"X\nb \nX\n\0")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("--trim", *flags, "-r", "\nX", "foo", data=b" \vfoo\nb foo\n"), expected)
+        self.assertEqual(self.invoke("--trim", "--crlf", "foo", data=b"\v\r foo\r\n"), b"\r foo\r\n")
+
     def test_long_line_preview_and_omitted_counts(self):
         data = b"  catcat!\n"
         self.assertEqual(self.invoke("--color=always", "-M5", "--max-columns-preview", "cat", data=data),
@@ -123,6 +141,12 @@ class GrepStyleTests(AppTests):
         self.assertEqual(self.invoke("-nbM5", *args, data=data), b"1:0:[cat\n2:5:" + omitted)
         self.assertEqual(self.invoke("-onbM5", *args, data=data),
                          b"1:0:[cat\n2:0:[Omitted long matching line]\n")
+        self.assertEqual(self.invoke("--vimgrep", "-IM4", *args, data=data), b"1:1:[cat\n")
+        self.assertEqual(self.invoke("--trim", "--vimgrep", "-IU", "-r", "\v[$0]", r"cat\nmouse", data=data),
+                         b"1:1:[cat\n")
+        colored = number(1) + b":" + RESET + b"%d" + RESET + b":%b\n"
+        self.assertEqual(self.invoke("--color=always", "--vimgrep", "-IU", "-r", "X", r"cat\n", data=b"a cat\ncat\n."),
+                         colored % (3, b"a " + hit(b"X") + b"X") + colored % (4, b"a X" + hit(b"X")))
 
     def test_wide_preview_preserves_replacement_offsets_and_colors(self):
         self.require_multiline_engine()

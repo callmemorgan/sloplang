@@ -1,6 +1,6 @@
 use apps.grep.events.{Events,Stats,events,begin_file,start_line,submatch,finish_line,end_file,summary}
 use apps.grep.query.{Query,Hit,for_text,next_hit,following}
-use apps.grep.search.{Search,search_decoded,line_text}
+use apps.grep.search.{Search,search_decoded,line_text,text_prefix}
 
 // The serial driver owns one accumulator for the whole invocation. File
 // scopes keep no references in it, so their input can be released at once.
@@ -196,11 +196,8 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
 // For a directory walk, stop before the first record containing a NUL.
 // JSON from an explicit binary file retains its original line bytes and
 // reports the first NUL separately from the last matching record.
-fn subject(data:Bytes,zero:usize,explicit:Bool)->Bytes = {
-  if zero==data.len || explicit { return data }
-  let cut=rfind_byte(data,zero,10)
-  if cut==data.len then "" else data[0..cut+1]
-}
+fn subject(q:Query,data:Bytes,zero:usize,explicit:Bool)->Bytes =
+  if zero==data.len || explicit then data else text_prefix(q,data,zero)
 
 // Stats mode lets the existing renderer produce every ordinary byte.
 // In JSON mode the counted range includes begin and all result records,
@@ -210,7 +207,7 @@ pub fn report(t:Totals,job:Search,path data:Bytes,explicit prior json:Bool)->Boo
   let base=stdout_bytes()
   let ordinary=if json then false else search_decoded(job,path,data,explicit,prior)
   let zero=if job.text then data.len else find_byte(data,0,0)
-  let input=subject(data,zero,explicit || job.binary)
+  let input=subject(job.q,data,zero,explicit || job.binary)
   let e=events(if json then path else "")
   let result=scan(e,job,input,json,path=="<stdin>")
   let summary_mode=job.count || job.names || job.missing
@@ -222,10 +219,7 @@ pub fn report(t:Totals,job:Search,path data:Bytes,explicit prior json:Bool)->Boo
   let stats=Stats(monotonic_ms()-start,1,files,searched,printed,
     if notice then files else result.lines,if notice then files else result.matches)
   if result.printed {
-    // The end event describes a single printed file, even when passthru
-    // printed only context. The invocation summary counts true matches.
-    let file=Stats(stats.elapsed,1,1,stats.searched,stats.printed,stats.lines,stats.matches)
-    end_file(e,file,if zero==data.len then usize_max() else zero)
+    end_file(e,stats,if zero==data.len then usize_max() else zero)
   }
   record(t,stats)
   if json then found else ordinary
