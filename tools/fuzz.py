@@ -96,7 +96,7 @@ class Test:
                     if decl is None or decl in seen or head.text in OPERATORS or decl.generics:
                         continue
                     seen.add(decl)
-                    helper = self.contracts.helper(decl)
+                    helper = self.program.instance(decl)
                     todo += [(helper.module, part) for part in (*helper.pre, *helper.post)]
                     if equation(helper) is None:
                         found.append(helper)

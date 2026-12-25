@@ -309,6 +309,10 @@ class Program:
         return {part.args[0].text: self.resolve(part.args[1], ty.decl.module, names) if len(part.args) > 1 else None
                 for part in ty.decl.parts if part.kind == "variant"}
 
+    def instance(self, decl, arguments=()):
+        """A function that a contract calls, with its type arguments."""
+        return self.remember("function", (decl, arguments), lambda key: Function(self, *key))
+
     def function(self, text):
         """Find a function by name. Type arguments are optional, as in first[u8]."""
         name, bracket, _ = text.partition("[")

@@ -5,8 +5,28 @@ the same weights as in an unsigned word. A right shift is floor division
 by a power of two, including for negative inputs.
 """
 
+from itertools import zip_longest
+
+if __package__:
+    from . import output_logic, storage
+    from .data_types import cases
+    from .induction import PROOF_ONLY
+else:
+    import output_logic
+    import storage
+    from data_types import cases
+    from induction import PROOF_ONLY
+
 BINARY = {"&", "|", "^", "<<", ">>"}
 SHIFTS = {"<<", ">>"}
+# No single type. An open expression can still take one from its context.
+OPEN, SIGNED, UNKNOWN, MIXED = "", "-", "?", "!"
+# What the compiler gives a literal that nothing else decides. Two types nearby decide nothing.
+DEFAULTS = {OPEN: "usize", SIGNED: "i64", MIXED: UNKNOWN}
+RESULTS = {"widen": "usize", "count_byte": "usize", "concat": "Bytes", "byte": "Bytes", "decimal": "Bytes"}
+ARGUMENTS = {"widen": ("u8",), "byte": ("u8",), "decimal": (OPEN,), "contains": (OPEN, "u8"),
+             "count_byte": (OPEN, "u8"), "starts_with": (OPEN, "usize"), "all": (OPEN, OPEN)}
+SCOPES = {"block", "loop", "range_loop"}
 
 
 def operation(node):
@@ -14,69 +34,188 @@ def operation(node):
             node.kind == "binary" and node.args[1].text in BINARY)
 
 
-def declared(check, node, env):
-    """Find a width in a logical expression, even at a substituted call.
+def join(*types):
+    """The one type of these operands. A literal or a generic constructor takes that of the others."""
+    found = {*types} - {OPEN}
+    if UNKNOWN in found:
+        return UNKNOWN
+    if len(found) > 1:
+        found.discard(SIGNED)
+    return OPEN if not found else found.pop() if len(found) == 1 else MIXED
 
-    Runtime nodes carry native types. Contracts use mathematical integers
-    and retain the names of their own formals and fields.
+
+class Types:
+    """Give each bit operation in a contract the type that it would have in a body.
+
+    The compiler leaves a contract as plain syntax. Settle its operations once, where they are
+    written. A recursive call, a proof call or a guess about linked code then reads the same word
+    as the first proof, whatever names and values it brings along.
     """
-    k, args = node.kind, node.args
-    scope = check.scope
-    if k in ("variable", "NAME"):
-        name = args[0].text if k == "variable" else node.text
-        if name == "out":
-            return getattr(scope, "result", None)
-        for param, ty, mode in getattr(scope, "params", ()):
-            if name == param:
-                return ty if mode != "borrowed" else None
-        if not hasattr(scope, "params"):
-            return check.program.records[scope.node.args[0].text].get(name)
-        if scope is check.fn:
-            return check.word_locals.get(name)
-    elif k == "proof_call":
-        return check.program.functions[node.text].result
-    elif k == "call":
-        name = args[0].text
-        if name == "old" and len(args) == 2:
-            return declared(check, args[1], env)
-        if name in check.program.bounds:
-            return name
-        if name == "widen":
-            return "usize"
-    elif k in ("index", "slot_index"):
-        base = args[0]
-        if base.kind == "NAME":
-            return getattr(env.get(base.text), "element", None)
-    elif k in ("field", "project", "length"):
-        base, name = args
-        if base.kind == "NAME" and base.text not in env and name.text in ("min", "max"):
-            return next((ty for key, ty, _ in getattr(scope, "substitution", ()) if key == base.text),
-                        base.text)
-        ty = declared(check, base, env)
-        if ty in check.program.records:
-            return check.program.records[ty].get(name.text)
-        if name.text == "len":
-            return "usize"
-    elif k in ("complement", "minus"):
-        return declared(check, args[0], env)
-    elif k in ("binary", "add", "sub"):
-        left = declared(check, args[0], env)
-        if left or (k == "binary" and args[1].text in SHIFTS):
-            return left
-        return declared(check, args[-1], env)
-    elif k == "branch" and len(args) == 3:
-        return declared(check, args[1], env) or declared(check, args[2], env)
-    return None
+
+    def __init__(self, program, file, substitution=()):
+        self.program = program
+        self.file = file
+        self.keys = {name: key for name, key, _ in substitution}
+        self.known = {}
+
+    def read(self, node, names):
+        """The type of an expression, before its context has a say."""
+        if id(node) not in self.known:
+            self.known[id(node)] = self.infer(node, names)
+        return self.known[id(node)]
+
+    def infer(self, node, names):
+        program, k, a = self.program, node.kind, node.args
+        if k in ("number", "minus"):
+            ty = OPEN if k == "number" else self.read(a[0], names)
+            return SIGNED if k == "minus" and ty == OPEN else ty
+        if k == "string":
+            return "Bytes"
+        if k == "complement" or k == "slice" or k == "binary" and a[1].text in SHIFTS:
+            return self.read(a[0], names)
+        if k in ("add", "sub", "binary", "branch"):
+            return join(self.read(a[1 if k == "branch" else 0], names), self.read(a[-1], names))
+        if k == "match":
+            return join(*[self.read(arm.args[-1], inner) for arm, inner in self.arms(node, names)])
+        if k in ("index", "slot_index"):
+            ty = self.read(a[0], names)
+            return "u8" if ty in ("Bytes", "ByteView") else storage.element(ty) or UNKNOWN
+        if k in ("field", "project", "length"):
+            name = a[1].text
+            if a[0].kind == "NAME" and a[0].text not in names and name in ("min", "max"):
+                return self.keys.get(a[0].text, a[0].text)
+            field = program.records.get(self.read(a[0], names), {}).get(name)
+            return field or ("usize" if name == "len" else UNKNOWN)
+        if k in ("call", "proof_call") and (target := self.signature(node, names)):
+            return target[1]
+        if k not in ("NAME", "variable", "call"):
+            return UNKNOWN
+        head = a[0] if a else node
+        name = head.args[0].text if head.kind == "type_apply" else head.text
+        if k != "call" and name in names:
+            return names[name]  # Only a function hides the operator or conversion that a call names.
+        if k == "call" and name in ("old", "trunc_div", "trunc_rem"):
+            return join(*[self.read(part, names) for part in a[1:]])
+        if k == "call" and (name in program.bounds or name in RESULTS):
+            return RESULTS.get(name, name)
+        owner = program.constructors[self.file].get(name) or program.types.visible[self.file].get(name)
+        if owner in program.unions or owner in program.records:
+            return owner
+        return OPEN if owner or name in ("None", "Some") or k == "variable" and node.text else UNKNOWN
+
+    def signature(self, node, names):
+        """The parameter and result types of a function that a contract calls."""
+        if node.kind == "proof_call":
+            fn = self.program.functions.get(node.text)
+            return fn and ([ty for _, ty, _ in fn.params], fn.result)
+        kind = self.program.static.types.get(names.get(node.args[0].text))
+        return kind and (kind.params, kind.result)
+
+    def arms(self, node, names):
+        """The arms of a match, each with the names that it can use."""
+        subject = node.args[0]
+        payloads = cases(self.program, subject.ty or self.read(subject, names))
+        for arm in node.args[1:]:
+            yield arm, names if len(arm.args) == 2 else {**names, arm.args[1].text: payloads.get(arm.text) or UNKNOWN}
+
+    def arguments(self, node, names, ty):
+        """The types that the arguments of a call take from it."""
+        program, head = self.program, node.args[0]
+        name = head.args[0].text if head.kind == "type_apply" else head.text
+        if target := self.signature(node, names):
+            return target[0]
+        if name in ("trunc_div", "trunc_rem"):
+            return ty, ty
+        if name in program.bounds or name in ARGUMENTS:
+            return ARGUMENTS.get(name, (OPEN,))
+        if ty in program.records:
+            return program.records[ty].values()
+        return (cases(program, ty).get(name) or UNKNOWN,)
+
+    def settle(self, node, names, want=OPEN):
+        """Store the type of each bit operation in its node. Pass a type on where the compiler does."""
+        k, a = node.kind, node.args
+        own = self.read(node, names) if a else UNKNOWN
+        ty = join(own, want)
+        if operation(node):
+            # A typed operand keeps its own type. A literal takes one from its context.
+            ty = own if own not in (OPEN, SIGNED) else DEFAULTS.get(ty, ty)
+            object.__setattr__(node, "ty", ty)
+            takes = (ty, OPEN, OPEN) if k == "binary" and a[1].text in SHIFTS else (ty,)*3
+        elif k in ("add", "sub", "binary", "minus"):
+            takes = (ty,)*3
+        elif k == "compare":
+            found = [self.read(part, names) if part.args else OPEN for part in a]
+            takes = [join(*found[max(i-2, 0):i+3]) for i in range(len(a))]
+        elif k == "branch":
+            takes = OPEN, ty, ty
+        elif k == "match":
+            self.settle(a[0], names)
+            for arm, inner in self.arms(node, names):
+                self.settle(arm.args[-1], inner, ty)
+            return
+        elif k in ("call", "proof_call"):
+            takes = [OPEN, *self.arguments(node, names, ty)]
+            takes += [UNKNOWN]*(len(a)-len(takes))
+        elif k in ("index", "slot_index", "slice"):
+            takes = OPEN, "usize", "usize"
+        elif k == "lambda":
+            # Only all(lo,hi,|i| claim) has one. Its index counts like that of a for loop.
+            self.settle(a[1], {**names, a[0].text: "usize"})
+            return
+        else:
+            takes = ()
+        for part, want in zip_longest(a, takes, fillvalue=OPEN):
+            if part:
+                self.settle(part, names, want)
+
+    def body(self, node, names):
+        """Find the proof steps in a body. The compiler has checked everything around them."""
+        k, a = node.kind, node.args
+        if k in PROOF_ONLY:
+            self.settle(node, names)
+            if k == "ghost":
+                ty = self.read(a[1], names)
+                names[a[0].text] = DEFAULTS.get(ty, ty)
+        elif k in storage.BINDINGS:
+            self.body(a[-1], names)
+            names[a[0].text] = node.ty or a[-1].ty
+        elif k == "match":
+            self.body(a[0], names)
+            for arm, inner in self.arms(node, names):
+                self.body(arm.args[-1], inner.copy())
+        else:
+            names = {**names, a[0].text: "usize"} if k == "range_loop" else names.copy() if k in SCOPES else names
+            for part in a:
+                self.body(part, names)
 
 
-def logical_width(check, node, env, expected):
-    operands = node.args[:1]
-    if node.kind == "binary" and node.args[1].text not in SHIFTS:
-        operands += node.args[-1:]
-    types = {declared(check, part, env) for part in operands} & check.program.bounds.keys()
-    if len(types) > 1:
+def annotate(program):
+    """Give every contract, record rule and proof step in a program its word types."""
+    for fn in program.functions.values():
+        types = Types(program, fn.file, fn.substitution)
+        names = {name: ty if mode in ("values", "shared", "exclusive") else "0V"+ty for name, ty, mode in fn.params}
+        types.body(fn.body, names.copy())
+        names = {**dict.fromkeys(output_logic.STREAMS, "Bytes"), **names, "out": fn.result}
+        for clause in fn.node.args[3:-1]:
+            types.settle(clause, names)
+    for ty, record in program.layouts.items():
+        if record.invariant:
+            Types(program, record.file).settle(record.invariant, program.records[ty])
+
+
+def word_type(check, node):
+    """The type of a bit operation, or an error that shows how to choose one."""
+    if node.ty == MIXED:
         check.reject(node, "contract_type", "bitwise operands need the same integer type")
-    return next(iter(types), expected if expected in check.program.bounds else "usize")
+    if node.ty == UNKNOWN:
+        part = node.args[0]
+        text = check.program.sources[check.scope.file][part.start:part.end].decode()
+        check.reject(node, "contract_type", f"the integer type of {text} is unclear here. Write the one you mean "
+                     f"around it, as in u8({text})")
+    if node.ty not in check.program.bounds:
+        check.unsupported(node, "bitwise operation on a non-integer")
+    return node.ty
 
 
 def operand(check, value, ty, node, guard):

@@ -52,7 +52,8 @@ NOTES = {("all",): "all(a,b,|i| rule) says that the rule holds for every i from 
          ("trunc_div", "trunc_rem"): "trunc_div rounds toward zero, and trunc_rem is what remains.",
          ("==",): "a==b==c means that a==b and b==c.",
          ("<<", ">>", "&", "|", "^", "~"):
-         "Bit operations keep the size of their first operand. << drops the bits that no longer fit."}
+         "Bit operations keep the size of their first operand. A plain number has the size of the value next to it. "
+         "Without one it has 32 bits, or 64 if it is negative. << drops the bits that no longer fit."}
 # JavaScript reads every result as a signed number.
 UNSIGNED = {"u32": "{}(...)>>>0", "usize": "{}(...)>>>0", "u64": "BigInt.asUintN(64,{}(...))"}
 LOCAL = {"same": "same as your copy", "different": "NOT the same as your copy",

@@ -20,7 +20,7 @@ import sys
 from . import bit_logic, chunk_logic, output_logic, proof_calls, storage
 from .byte_logic import decode_literal
 from .contracts import COMPARE, SLICE_ELEMENTS, Check, update
-from .data_types import Product
+from .data_types import Product, cases
 from .induction import PROOF_ONLY, loop_parts
 from .prove_chunks import CHUNK
 
@@ -122,15 +122,6 @@ def writable(fn):
     ordinary = {name for name, _, _ in fn.params}
     return tuple(name for name in output_logic.STREAMS if name not in ordinary
                  and any(name in output_logic.mentions(clause) for clause in fn.post))
-
-
-def cases(program, ty):
-    """Map each label to its payload type. Other types have no labels."""
-    if ty in program.options:
-        return {"None": None, "Some": program.options[ty][1]}
-    if ty in program.results:
-        return dict(zip(("Ok", "Err"), program.results[ty]))
-    return {"Overflow": None} if ty in program.markers else program.unions.get(ty, {})
 
 
 def plain(name):
@@ -298,7 +289,9 @@ class Frame:
             return self.special(node, want)
         base, name = a[0], a[1].text
         if k == "field" and base.text not in self.env and name in ("min", "max"):
-            if bounds := self.program.bounds.get(bit_logic.declared(self, node, self.env)):
+            types = getattr(self.scope, "substitution", ())
+            key = next((key for param, key, _ in types if param == base.text), base.text)
+            if bounds := self.program.bounds.get(key):
                 return bounds[name == "max"]
         value = self.expr(base) if k == "project" else self.name(base)
         if name == "len" and isinstance(value, Cells):
@@ -607,14 +600,13 @@ class Body(Frame):
 class Clause(Frame):
     """One contract expression over unbounded integers. It must be defined for these values."""
 
-    # A contract's tree has no types either. These rules of the verifier find
-    # the ones it spells out. The rule for widths also reads fn.
+    # A contract's tree has types only on its bit operations. These rules of
+    # the verifier find the others that it spells out.
     application = Check.application
     constructor_type = Check.constructor_type
     logical_constructor = Check.logical_constructor
     type_reference = Check.type_reference
     unsupported = Check.unsupported
-    fn = None
 
     def __init__(self, run, scope, env, old=None):
         super().__init__(run, scope, env)
@@ -645,7 +637,7 @@ class Clause(Frame):
         if k == "compare":
             return self.compare(node)
         if bit_logic.operation(node):
-            return self.bitwise(node, want)
+            return self.bitwise(node)
         if k == "minus":
             return -self.expect(int, a[0])
         if k in ("add", "sub", "binary"):
@@ -687,22 +679,17 @@ class Clause(Frame):
 
     def compare(self, node):
         terms, ops = list(node.args[::2]), [op.text for op in node.args[1::2]]
-        # A constructor, a function's name and a literal word take their
-        # type from the other side.
+        # A constructor or a function's name takes its type from the other side.
         if len(terms) == 2 and ops[0] in ("==", "!=") and terms[0].kind in ("variable", "call"):
             name, file = terms[0].args[0].text, self.scope.file
-            if name not in self.env and (name in ("None", "Some") or name in self.program.constructors[file]
+            if name not in self.env and (terms[0].text or name in ("None", "Some")
+                                         or name in self.program.constructors[file]
                                          or name in self.program.types.visible[file]):
                 terms.reverse()
-        first, second = terms[:2]
-        open_type = first.kind == "variable" and first.text or bit_logic.operation(first)
-        left = self.expr(first, bit_logic.declared(self, second, self.env) if open_type else None)
+        left = self.expr(terms[0])
         result = True
-        for prior, op, term in zip(terms, ops, terms[1:]):
-            hint = getattr(left, "ty", None)
-            if bit_logic.operation(term):
-                hint = bit_logic.declared(self, prior, self.env)
-            right = self.expr(term, hint)
+        for op, term in zip(ops, terms[1:]):
+            right = self.expr(term, getattr(left, "ty", None))
             result = self.relate(op, left, right) and result
             left = right
         return result
@@ -726,12 +713,12 @@ class Clause(Frame):
             raise Unsupported(f"operator {op} in a contract")
         return ARITHMETIC[op](left, right)
 
-    def bitwise(self, node, want):
-        ty = bit_logic.logical_width(self, node, self.env, want)
+    def bitwise(self, node):
+        ty = bit_logic.word_type(self, node)
         lo, hi = self.program.bounds[ty]
 
         def operand(part):
-            value = self.expect(int, part, ty)
+            value = self.expect(int, part)
             if not lo <= value <= hi:
                 self.fault(f"{value} is outside {ty}")
             return value
@@ -796,7 +783,7 @@ class Clause(Frame):
         definition = proof_calls.equation(target)
         if definition is None:
             raise Unsupported(f"{target.name} has no defining equation")
-        return Clause(self.run, target, env, env).expr(definition, target.result)
+        return Clause(self.run, target, env, env).expr(definition)
 
 
 @contextmanager

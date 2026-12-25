@@ -50,6 +50,15 @@ class Product(dict):
         return Product(self.ty, self)
 
 
+def cases(program, ty):
+    """Map each label to its payload type. Other types have no labels."""
+    if ty in program.options:
+        return {"None": None, "Some": program.options[ty][1]}
+    if ty in program.results:
+        return dict(zip(("Ok", "Err"), program.results[ty]))
+    return {"Overflow": None} if ty in program.markers else program.unions.get(ty, {})
+
+
 class DataTypes:
     def __init__(self, modules):
         self.templates = [tuple(module.get("union_templates", ())) for module in modules]

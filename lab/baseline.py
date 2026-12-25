@@ -506,7 +506,7 @@ def agrees(old, helper):
     for clause in helper.pre:
         check.add(check.predicate(clause, inputs))
     equation = old.equations.values[helper.symbol]
-    value = check.expr(equation, inputs, None, old=inputs, expected=helper.result)
+    value = check.expr(equation, inputs, None, old=inputs)
     if helper.result in old.bounds:
         lo, hi = old.bounds[helper.result]
         check.prove(check.ops.And(lo <= value, value <= hi), equation, "contradictory_helper",

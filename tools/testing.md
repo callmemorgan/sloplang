@@ -108,7 +108,7 @@ A run that finds nothing is not a proof, and no other command treats it as one. 
 
 [The harness](fuzzing/harness.py) is ordinary Slop code added to a copy of your file in memory. It can call private functions, and the compiler still checks its types and effects. The generated code may only use memory, plus stdout, stderr or worker threads if the function does. The compiler itself rejects a function that reaches anything else. Your file never changes.
 
-[The evaluator](fuzzing/contracts.py) reads a contract the way the verifier does. Integers have no limits, `/` rounds down and a call to a helper stands for the equation in the helper's contract. If the helper has no such equation, Slop runs it. The [tests](test_fuzz.py) compare the evaluator with [the verifier's own](../lab/evaluate.py) on random inputs and results.
+[The evaluator](fuzzing/contracts.py) reads a contract the way the verifier does. Integers have no limits, `/` rounds down and a call to a helper stands for the equation in the helper's contract. If the helper has no such equation, Slop runs it. Bit operations use the [same types](fuzzing/words.py) as [in a proof](../design/verification.md#bitwise-operations). The [tests](test_fuzz.py) compare the evaluator with [the verifier's own](../lab/evaluate.py) on random inputs and results.
 
 [The generator](fuzzing/inputs.py) favors numbers and strings that appear in your source, small numbers and values near the limits of a type. It often repeats a value with a small change, such as a word with one capital letter. It also reads the conditions in the function and its contract, and tries to make each one true for some inputs and false for others. The same steps can turn an input that breaks a `requires` clause into one that meets it. If Slop finds no valid input, it reports `NOT TESTED`.
 
@@ -119,4 +119,5 @@ Slop can't test a function in a few cases:
 - A parameter is a function, a map or another type that has no written form.
 - A type hides its fields and comes from another module. Test it in the file that defines it.
 - A type in the signature isn't imported into the file. Import it first.
+- A number in a bit operation could have two types. Write the one you mean, as in `u64(3)<<31`.
 - The contract calls a helper whose own contract doesn't say what it returns, and that helper isn't imported.

@@ -4,6 +4,7 @@ from itertools import product
 import json
 import operator
 import random
+import re
 import shlex
 import sys
 import unittest
@@ -11,7 +12,8 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (bit_logic, integer_kernel, integer_terms, replay_terms as rt,
+from lab import (bit_logic, contracts, evaluate as evaluator, focus_proof, integer_kernel, integer_terms,
+                 replay_terms as rt,
                  test_focus_proof as focus, test_policy as policy, test_verified as builds, verified)
 from tools import certify
 
@@ -165,6 +167,136 @@ class BitContracts(unittest.TestCase):
         self.check("fn f(x:u8)->u8 ensures out==u8(x+1) = x", code="contract_range")
         self.check("fn f(x:u8)->u8 ensures out==x+1 = x<<1", code="postcondition")
 
+    def verdict(self, source, target, no_z3):
+        self.entry.write_text(source)
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.entry, subject="f", target=target)
+        try:
+            verified.build_unit(command, library=True, no_z3=no_z3)
+        except verified.Failure as failure:
+            return failure.fields["code"]
+        return None
+
+    def test_a_word_keeps_its_type_through_every_binding_and_read(self):
+        # $n$ stands for ~n and then for n<<4. A contract that reads a u8 as a usize gives 272 for
+        # 17<<4, where the body gives 16.
+        types = """type Option[T] = None | Some(T)
+type Kind = Small(u8) | Large(u16)
+type Text = {src:Bytes}
+type Byte = {n:u8}
+type Step = static fn(u8)->u8 !{}
+fn same(x:u8)->u8 ensures out==x = x
+fn main()->Unit = { let g:Step=same }
+"""
+        for source in (
+                "fn f(n:u8)->u8 ensures out==$n$ = $n$",
+                "fn f(in s:[u8])->u8 requires s.len>1 ensures out==$s[1..2][0]$ = $s[1]$",
+                "fn f(s:Bytes)->u8 requires s.len>2 ensures out==$s[1..3][1..2][0]$ = $s[2]$",
+                "fn f(t:Text)->u8 requires t.src.len>0 ensures out==$t.src[0]$ = { let s=t.src\n $s[0]$ }",
+                "fn f(g:Step)->u8 ensures out==$g(17)$ = { let x=g(17)\n $x$ }",
+                "fn f(n:u8)->u8 ensures out==$same(n)$ = $n$",
+                "fn f(o:Option[u8])->u8 ensures match o { Some(n) => out==$n$, None => out==0 }\n"
+                "= match o { Some(m) => $m$, None => 0 }",
+                "fn f(o:Option[Byte])->u8 ensures out==(match o { Some(b) => $b.n$, None => 0 })\n"
+                "= match o { Some(b) => $b.n$, None => 0 }",
+                "fn f(o:Option[u8])->u8 ensures out==$(match o { Some(n) => n, None => 1 })$\n"
+                "= { let n=match o { Some(m) => m, None => 1 }\n $n$ }",
+                "fn f(n:u8)->u8 ensures out==(match Small(n) { Small(b) => $b$, Large(b) => 0 }) = $n$",
+                "fn f(n:u8)->Result[u8,u16] ensures match out { Ok(a) => a==$n$, Err(b) => $b$==$u16(n)$ }\n"
+                "= if n<9 then Ok($n$) else Err(u16(n))",
+                "fn f(k:Kind)->u16 ensures match k { Small(n) => out==$n$, Large(n) => out==$n$ }\n"
+                "= match k { Small(a) => u16($a$), Large(b) => $b$ }",
+                "fn f(o:Option[u8])->u8 ensures out==0 = match o { Some(a) => { let x=$a$\n ghost c=a\n"
+                " prove x==$a$ && x==$c$\n 0 }, None => 0 }"):
+            for operation in r"(~\1)", r"(\1<<4)":
+                text = re.sub(r"\$(.+?)\$", operation, source)
+                with self.subTest(source=text):
+                    self.check(types+text)
+        # A view of a vector holds bytes too.
+        self.check("""fn f(n:u8)->u8 !{alloc,state} ensures out==0 = {
+ let mut v=byte_vec()
+ vec_push(mut v,n)
+ let w=vec_view(v)
+ prove w[0]<<4==n<<4 && w[0..1][0]<<4==n<<4
+ 0
+}""")
+        # The index of a range is a usize, in a contract as in a loop.
+        self.check("""fn f(n:u8)->usize requires n<20 ensures out==0 && all(0,n,|i| i<<4==16*i) = {
+ for i in 0..usize(n) invariant i<<4==16*i { prove i<<4==16*i }
+ 0
+}""")
+
+    def test_a_literal_takes_the_type_that_it_has_in_a_body(self):
+        byte = "type Option[T] = None | Some(T)\ntype Byte = Missing | Value(u8)\n"
+        payload = byte+"fn f(n:u8)->u32 ensures out==(match Value(n) { Value(b) => b<<4, Missing => 0 }) = "
+        choice = "fn f(c:Bool)->u64 ensures out==(if c then ~0 else 0) = if c then "
+        part = "fn f(in s:[u8])->u32 requires s.len>0 ensures out==(s[0..1][0]<<4) = "
+        # h and f promise one number, so their bodies have to return the same one.
+        twins = "fn h(c:Bool)->u8 ensures out==(if c then (255<<4)>>4 else 0) = if c then %s else 0\n" \
+                "fn f(c:Bool)->u8 ensures out==h(c) = if c then 15 else 0"
+        same = "fn same(x:u8)->u8 ensures out==x = x\n"
+        cases = (
+            (payload+"u32(n)<<4", "postcondition"), (payload+"u32(n<<4)", None),
+            (part+"u32(s[0])<<4", "postcondition"), (part+"u32(s[0]<<4)", None),
+            (choice+"4294967295 else 0", "postcondition"), (choice+"~0 else 0", None),
+            (choice.replace("out==(if c then ~0 else 0)", "(if c then ~0 else 0)==out")+"~0 else 0", None),
+            (twins % 255, "postcondition"), (twins % 15, None),
+            ("fn f(n:u8)->u8 requires n<16 ensures out==n+(255<<4) = n+(255<<4)", None),
+            ("fn f(n:u8)->Bool ensures out==(0<=255<<4<n) = 255<<4<n", None),
+            (same+"fn f()->u8 ensures out==same(255<<4) = same(255<<4)", None),
+            ("fn f()->usize ensures out==widen(255<<4) = widen(255<<4)", None),
+            ("fn f()->Bool ensures out==(~-1==0) = ~-1==0", None),
+            (byte+"fn f(n:u8)->Option[u8] ensures out==(if n<9 then Some(255<<4) else None) "
+                  "= if n<9 then Some(240) else None", None),
+            # A number called widen or u8 does not hide the function that a call names.
+            (byte+"fn f(o:Option[u8],n:u8)->usize ensures out==(match o { Some(widen) => widen(n)<<4, None => 0 }) "
+                  "= match o { Some(w) => widen(n)<<4, None => 0 }", None),
+            (byte+"fn f(o:Option[u16],n:u8)->u8 ensures out==(match o { Some(u8) => u8(n)<<4, None => 0 }) "
+                  "= if o==None then 0 else n<<4", None),
+            # The argument of a conversion comes first. A literal there is a usize.
+            ("fn f()->u64 ensures out==u64(~0) = u64(~0)", None),
+            ("fn f()->u8 ensures out==u8(255<<4) = 240", "contract_range"),
+            ("fn f(n:u8)->u8 requires 0&1==0 && all(0,n,|i| i&1<2 && ~i<=usize.max) ensures out==n = n", None),
+            # No body could mix these types, so the clause needs a conversion.
+            ("fn f(n:u32)->u64 ensures out==(3<<31)+n = u64(n)+2147483648", "contract_type"),
+            ("fn f(n:u32)->u64 ensures out==(u64(3)<<31)+n = (3<<31)+u64(n)", None),
+            ("fn f(a:u8,b:u16)->u16 ensures out==(a+b)<<1 = 0", "contract_type"),
+            ("use std.arithmetic.{Overflow}\nfn f(n:u8)->Result[u8,Overflow] "
+             "ensures (match out { Ok(b) => b<<4==(n+1)*16%256, Err(e) => n==255 }) = n+?1", None),
+            (byte+"fn f(n:u8)->u8 ensures out==n = match Value(n) { "
+                  "Value(b) => { prove b<<1==2*n%256\n b }, Missing => 0 }", None),
+            ("fn f(n:u8)->u8 ensures out==n = { let mut k:u8=0\n"
+             " for i in 0..usize(n) invariant k==i && i&1==i%2 { k=k+1 }\n k }", None),
+        )
+        for source, code in cases:
+            for target, local in product(("native", WASM), (False, True)):
+                with self.subTest(source=source, target=target, local=local):
+                    self.assertEqual(self.verdict(source, target, local), code)
+        error = self.check("fn f(n:u32)->u64 ensures out==(3<<31)+n = 0", code="contract_type")
+        self.assertIn("the integer type of 3 is unclear here", error["message"])
+
+    def test_a_mistake_in_an_operand_keeps_its_own_message(self):
+        # Advice to write u8(flgas) would not help.
+        for clause, message in (("out==(flgas&1==1)", "unknown name flgas"), ("out==(1|flgas==1)", "unknown name flgas"),
+                                ("out==(b.m<<4==0)", "unknown name m"), ("out==(hlp(n)<<4==0)", "calls inside a contract"),
+                                ("out==((n==1)&(n==2))", "expected an integer"), ("out==(~(n==1)==0)", "expected an integer"),
+                                ("out==(kept<<1==0)", "unknown name kept")):
+            source = f"type B = {{n:u8}}\nfn f(b:B,n:u8)->Bool ensures {clause} = {{ let kept=n\n kept==0 }}"
+            with self.subTest(clause=clause):
+                self.entry.write_text(source)
+                self.assertIn(message, self.query("f", expect=1)["message"])
+
+    def test_the_evaluator_reads_the_same_words(self):
+        for clause, allowed, refused in (
+                ("out==(match Value(n) { Value(b) => b<<4, Missing => 0 })", 240, 4080),
+                ("out==(if n>0 then ~0 else 0)", 2**32-1, 255)):
+            self.entry.write_text("type Byte = Missing | Value(u8)\n"
+                                  f"pub fn f(n:u8)->u32 ensures {clause} = 0\nfn main()->Unit = ()\n")
+            program = contracts.Program(focus_proof.native(
+                [*verified.command_for(builds.COMPILER, builds.ROOT, self.entry), "--proof-input"]))
+            fn = next(f for f in program.functions.values() if f.name == "f")
+            for value in (allowed, refused):
+                self.assertEqual(evaluator.permits(program, fn, {"n": 255}, {"out": value}), value == allowed)
+
     def test_edit_changes_the_operation_and_keeps_the_original_file(self):
         for name, before, after in (("clear","flags & ~mask","flags ^ mask"),
                                     ("has","1<<bit","1>>bit"),
@@ -233,6 +365,26 @@ class BitBuilds(unittest.TestCase):
         self.assertEqual(checked["certificate"]["solver_queries"],0)
         self.call("check",FLAGS,"--proof",proof,"--recheck",self.output)
         self.call("run",FLAGS,"--proof",proof,"--require-code-proof")
+
+    @unittest.skipUnless(policy.ZIG, "Zig required for WebAssembly")
+    def test_linked_loops_know_the_types_of_their_locals(self):
+        self.source.write_text("""pub fn odd(in s:[u8])->usize !{}
+  ensures out<=s.len && all(0,out,|j| s[j]%2==0) && (out==s.len || s[out]%2==1)
+= {
+  let mut i=0
+  let mut seen:u8=0
+  while i<s.len && seen&1==0
+    invariant (i<=s.len && (if seen&1==1 then i>0 && s[i-1]%2==1 && all(0,i-1,|j| s[j]%2==0)
+                            else all(0,i,|j| s[j]%2==0)))
+    decreases s.len-i {
+    seen=s[i]
+    i=i+1
+  }
+  if seen&1==1 then i-1 else i
+}
+""")
+        self.call("wasm", self.source, "--library", "odd", "--no-z3", "-o", self.output, "--zig", policy.ZIG,
+                  timeout=120)
 
     @unittest.skipUnless(policy.ZIG, "Zig required for WebAssembly")
     def test_checked_wasi_exit_with_no_solver(self):

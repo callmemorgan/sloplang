@@ -11,8 +11,9 @@ import math
 import operator
 import sys
 
-from .syntax import BYTES, INTEGERS, Function, TooLong, Type, Unsupported, walk
+from .syntax import INTEGERS, Function, TooLong, Type, Unsupported, walk
 from .values import Case, Record, UNIT, equal, fits
+from .words import MIXED, SHIFTS, Words, of_function
 
 
 STEPS = 200_000
@@ -23,7 +24,6 @@ DEPTH, FRAMES = 1000, 25_000
 # The distance of an input for which a clause has no meaning at all
 FAR = 1e6
 COMPARE = {"==": None, "!=": None, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
-SHIFTS = {"<<", ">>"}
 BITS = {"&": operator.and_, "|": operator.or_, "^": operator.xor}
 # The verifier gives these names a meaning of their own in every contract.
 OPERATORS = {"old", "all", "byte", "decimal", "concat", "count_byte", "trunc_div", "trunc_rem"}
@@ -70,7 +70,6 @@ FUNCTIONS = {
 }
 STARTS = {"find_byte", "find_bytes", "find_any", "skip_any", "skip_range", "find_non_ascii"}
 BYTE_ARGUMENTS = {"count_byte": (1,), "byte": (0,), "find_byte": (2,), "skip_range": (2, 3)}
-RESULTS = {"widen": "usize", "count_byte": "usize", **dict.fromkeys(STARTS, "usize")}
 
 
 @dataclass(slots=True)
@@ -80,12 +79,12 @@ class Scope:
     fn: Function | None
     module: object
     values: dict
-    types: dict
+    words: Words
     old: "Scope | None" = None
 
-    def bind(self, name, value, ty=None):
-        old = self.old and self.old.bind(name, value, ty)
-        return Scope(self.fn, self.module, self.values | {name: value}, self.types | {name: ty}, old)
+    def bind(self, name, value):
+        old = self.old and self.old.bind(name, value)
+        return Scope(self.fn, self.module, self.values | {name: value}, self.words, old)
 
     def each(self, name, values):
         """Give the name each value in turn. This reuses one scope, so use it before taking the next."""
@@ -98,7 +97,7 @@ class Scope:
 
 
 def entry(fn, values):
-    return Scope(fn, fn.module, dict(values), dict(fn.params))
+    return Scope(fn, fn.module, dict(values), of_function(fn))
 
 
 def after(fn, before, outcome):
@@ -106,8 +105,7 @@ def after(fn, before, outcome):
     start = entry(fn, before)
     # A function that never writes leaves its streams empty.
     streams = {name: b"" for name in ("stdout", "stderr") if name not in fn.params}
-    types = dict(fn.params) | {"out": fn.result} | dict.fromkeys(streams, BYTES)
-    return Scope(fn, fn.module, start.values | streams | outcome, types, start)
+    return Scope(fn, fn.module, start.values | streams | outcome, start.words, start)
 
 
 @contextmanager
@@ -144,7 +142,6 @@ class Contracts:
     # The steps spent on earlier clauses
     work: int = 0
     depth: int = 0
-    helpers: dict = field(default_factory=dict)
     orders: dict = field(default_factory=dict)
     # Both sides of recent comparisons that differed
     misses: list = field(default_factory=list)
@@ -292,7 +289,7 @@ class Contracts:
         if op == "==>":
             return not self.boolean(left, scope) or self.boolean(right, scope)
         if op in BITS or op in SHIFTS:
-            return self.bitwise(node, op, scope, hint)
+            return self.bitwise(node, op, scope)
         return self.arithmetic(node, op, left, right, scope)
 
     def arithmetic(self, node, op, left, right, scope):
@@ -325,81 +322,33 @@ class Contracts:
             raise Undefined(node, "division by zero") from None
         raise Unsupported(f"the operator {op} can't be used on f64 in a contract")
 
-    # Bits. The operands need a width, and only a declared type has one. The
-    # verifier knows the types of names, their fields and their items. It gives
-    # no width to the value inside a union case or to an item of a longer path.
-
-    def width(self, node, scope):
-        kind, args = node.kind, node.args
-        if kind in ("variable", "NAME"):
-            ty = scope.types.get(args[0].text if args else node.text)
-            return ty
-        if kind == "call":
-            name = args[0].text
-            if name == "old" and len(args) == 2:
-                return self.width(args[1], scope)
-            if name in INTEGERS:
-                return Type("int", name)
-            if name in RESULTS and name not in scope.module.functions:
-                return Type("int", RESULTS[name])
-            decl = scope.module.functions.get(name)
-            return self.helper(decl).result if decl is not None and not decl.generics else None
-        if kind == "slice":
-            return self.width(args[0], scope)
-        if kind in ("index", "slot_index"):
-            base = self.width(args[0], scope) if args[0].kind == "NAME" else None
-            if base is not None and base.kind in ("vec", "slice"):
-                return base.args[0]
-            return Type("int", "u8") if base is not None and base.kind in ("bytes", "byte_vec") else None
-        if kind in ("field", "project", "length"):
-            base, name = args
-            if base.kind == "NAME" and base.text not in scope.values and name.text in ("min", "max"):
-                found = scope.fn.types.get(base.text) if scope.fn else None
-                return found or (Type("int", base.text) if base.text in INTEGERS else None)
-            ty = self.width(base, scope)
-            if ty is not None and ty.kind == "record":
-                return self.program.fields(ty).get(name.text)
-            return Type("int", "usize") if name.text == "len" else None
-        if kind in ("complement", "minus"):
-            return self.width(args[0], scope)
-        if kind in ("binary", "add", "sub"):
-            left = self.width(args[0], scope)
-            return left if left or kind == "binary" and args[1].text in SHIFTS else self.width(args[-1], scope)
-        if kind == "branch" and len(args) == 3:
-            return self.width(args[1], scope) or self.width(args[2], scope)
-        return None
-
-    def bitwise(self, node, op, scope, hint):
-        parts = [node.args[0]] + ([node.args[-1]] if op in BITS else [])
-        found = {ty.name for part in parts if (ty := self.width(part, scope)) is not None and ty.kind == "int"}
-        if len(found) > 1:
+    def bitwise(self, node, op, scope):
+        # An unknown name has a clearer error than the word without a type.
+        values = [self.integer(part, scope) for part in (node.args if op == "~" else node.args[::2])]
+        ty = scope.words.word(node)
+        if ty == MIXED:
             raise Unsupported(f"the operands of {node.text[:60]!r} have different integer types")
-        name = found.pop() if found else hint.name if hint is not None and hint.kind == "int" else "usize"
-        lo, hi = INTEGERS[name]
+        if not isinstance(ty, Type) or ty.kind != "int":
+            first = node.args[0].text[:60]
+            raise Unsupported(f"the integer type of {first} is unclear in a contract. Write the one you mean around it, "
+                              f"as in u8({first})")
+        lo, hi = INTEGERS[ty.name]
         size = (hi - lo).bit_length()
-
-        def operand(part):
-            value = self.value(part, scope, Type("int", name))
-            if type(value) is not int:
-                raise Unsupported(f"expected an integer in {node.text[:60]!r}")
+        for part, value in zip(node.args[::2], values if op in BITS else values[:1]):
             if not lo <= value <= hi:
-                raise Undefined(part, f"{value} is outside {name}")
-            return value
-
-        left = operand(node.args[0])
+                raise Undefined(part, f"{value} is outside {ty}")
         if op == "~":
-            raw = ~left
+            raw = ~values[0]
         elif op in SHIFTS:
-            count = self.integer(node.args[2], scope)
-            if not 0 <= count < size:
-                raise Undefined(node, f"a shift by {count} is outside {name}")
-            raw = left << count if op == "<<" else left >> count
+            if not 0 <= values[1] < size:
+                raise Undefined(node, f"a shift by {values[1]} is outside {ty}")
+            raw = values[0] << values[1] if op == "<<" else values[0] >> values[1]
         else:
-            raw = BITS[op](left, operand(node.args[2]))
+            raw = BITS[op](*values)
         return lo + (raw - lo) % 2**size
 
     def on_complement(self, node, scope, hint):
-        return self.bitwise(node, "~", scope, hint)
+        return self.bitwise(node, "~", scope)
 
     # Choices
 
@@ -456,10 +405,7 @@ class Contracts:
         for i in order:
             near = next((v for v in (values[i-1] if i else None, values[i+1] if i+1 < len(terms) else None)
                          if isinstance(v, Case)), None)
-            want = near.type if near is not None else None
-            if want is None and terms[i].kind in ("binary", "complement"):
-                want = self.width(terms[i-1 if i else 1], scope)
-            values[i] = self.value(terms[i], scope, want)
+            values[i] = self.value(terms[i], scope, near.type if near is not None else None)
         return values
 
     def relate(self, node, op, a, b):
@@ -531,7 +477,7 @@ class Contracts:
         built = self.construct(node, name, args, scope, hint, written)
         if built is not None:
             return built
-        values = [self.text(arg, scope, Type("int", name) if name in INTEGERS else None) for arg in args]
+        values = [self.text(arg, scope) for arg in args]
         if name in INTEGERS:
             lo, hi = INTEGERS[name]
             if len(values) != 1 or type(values[0]) is not int:
@@ -561,11 +507,10 @@ class Contracts:
             raise Undefined(node, f"{values[0]} doesn't fit 64 bits")
         return rule(*values)
 
-    def text(self, node, scope, hint):
+    def text(self, node, scope):
         """Work out an argument. A vector of u8 counts as bytes."""
-        value = self.value(node, scope, hint)
-        if type(value) is tuple and (ty := self.width(node, scope)) is not None and ty.kind in ("vec", "slice") and (
-                ty.args[0].name == "u8"):
+        value = self.value(node, scope)
+        if type(value) is tuple and isinstance(ty := scope.words.type(node), Type) and ty.args[0].name == "u8":
             return bytes(value)
         return value
 
@@ -582,25 +527,18 @@ class Contracts:
             self.spend(node, hi - lo)
         return answer
 
-    def helper(self, decl, arguments=()):
-        key = decl, arguments
-        if key not in self.helpers:
-            self.helpers[key] = Function(self.program, decl, arguments)
-        return self.helpers[key]
-
     def prepare(self, node, decl, written, args, scope):
         """Work out which helper a call means and what it gets. Its requires clauses have to hold."""
         types = scope.fn.types if scope.fn else None
         arguments = tuple(self.program.resolve(part, scope.module, types) for part in written or ())
         if decl.generics and not written:
             raise Unsupported(f"write the type arguments of {decl.name} in the contract")
-        target = self.helper(decl, arguments)
+        target = self.program.instance(decl, arguments)
         if len(args) != len(target.params) or target.writable:
             raise Unsupported(f"can't call {target.name} like this in a contract")
         values = {}
         for (name, ty), arg in zip(target.params.items(), args):
-            # An integer argument gets no hint, so ~0 is a usize whatever the parameter's type.
-            value = self.value(arg, scope, None if ty.kind == "int" else ty)
+            value = self.value(arg, scope, ty)
             if type(value) is bytes and ty.kind in ("vec", "slice"):
                 value = tuple(value)
             if not fits(self.program, value, ty):

@@ -702,9 +702,9 @@ double(c)==6 && odd(c)==3 && double(double(1))==4
 x*2.0==3.0 && x/0.5>=3.0 && 0.1+0.2!=0.3
 Pt(200,1)!=p && o!=Some(b+100) && k==High(Pt(~0,2))
 !contains(s,300) && !contains(s,0-1) && widen(0-1)==-1
-u8(~0)==255 && !(b>255)
+~u8(0)==255 && !(b>255) && same(~0)==255 && (if a<0 then ~0 else b)==255
 p.y<<7==0 && s[0]<<1==194 && 0<~0==18446744073709551615
-match o { None => false, Some(n) => n<<6==448 }
+match o { None => false, Some(n) => n<<6==192 && ~n==248 }
 after(b)==201 && stdout=="" && stderr==""
 contains(v,10) && concat(v,"x")=="\\nx" && v=="\\n" && starts_with(v[0..1],0,"\\n")
 length(s,5)==5 && length("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",100)==100
@@ -721,7 +721,7 @@ u8(b+100)==44
 odd(2)==2
 1<<64==0
 double(0-1)==0
-same(~0)==0
+u8(~0)==255
 x/0.0>1e300
 all(0,18446744073709551615,|i| xs[i]!=1)""".splitlines()
         unsupported = ["a==x", "unknown(a)", "missing==1", "a", "k<Low", "all(0,18446744073709551615,|i| i>=0)", "Some(1)==s"]
@@ -744,18 +744,41 @@ all(0,18446744073709551615,|i| xs[i]!=1)""".splitlines()
             with self.subTest(text), self.assertRaises(Unsupported):
                 contracts.holds(next(clauses), scope)
 
+    # The type of each bit operation depends on where the values around it come from.
+    WORDS = """type Maybe = Missing | Small(u8) | Wide(i16)
+type Pt = {x:i8,y:u8}
+type Line = {from:Pt,text:Bytes}
+fn same(x:u8)->u8 !{} ensures out==x = x
+fn wide(x:i16)->u32 !{} ensures out==(if x<0 then ~0 else 1<<9) = if x<0 then ~0 else 512
+fn payload(m:Maybe)->i32 !{} ensures out==(match m { Missing => 0, Small(b) => b<<4, Wide(w) => ~w>>2 })
+= match m { Missing => 0, Small(b) => i32(b<<4), Wide(w) => i32(~w>>2) }
+fn built(n:u8)->u16 !{} ensures out==(match Small(n) { Small(b) => ~b, Missing => 0, Wide(w) => 1 }) = u16(~n)
+fn argument(c:Bool,n:u8)->u8 !{} ensures out==same(if c then ~0 else n<<1) = if c then 255 else n<<1
+fn nested(w:i16)->u32 !{} ensures out==wide(~w)&wide(~0) = if w>=0 then ~0 else 512
+fn choice(c:Bool,n:u32)->u64 !{} ensures out==(if c then ~0 else 1<<40) && ~n<=u32.max = if c then ~0 else 1<<40
+fn swapped(c:Bool,n:i8)->i8 !{} ensures (if c then ~7 else n^3)==out = if c then -8 else n^3
+fn cells(s:Bytes,l:Line)->usize !{} requires s.len>2 && l.text.len>0
+  ensures out==(s[1..3][0]<<3)+(l.text[0]&~l.from.y)+(~l.from.x&1) = {
+  let t=l.text
+  let p=l.from
+  usize(s[1]<<3)+usize(t[0]&~p.y)+usize(~p.x&1)
+}
+"""
+
     def test_the_verifiers_evaluator_agrees(self):
         """Compare with lab/evaluate.py on random inputs and outcomes, some right and some wrong."""
         from lab import contracts as checked, evaluate, verified
 
         compared = {True: 0, False: 0}
-        for name in ("accept", "after_transfer", "byte_window", "cursor", "divide_or", "flags", "header", "lower_bound",
-                     "midpoint", "pairs", "parity", "peek", "row_byte", "scale", "split", "swap"):
-            path = CONTRACTS / f"{name}.slop"
-            command = verified.command_for(SLOPC, ROOT, path, CONTRACTS)
+        self.write(self.WORDS + "fn main()->Unit = ()\n", "words.slop")
+        for name in ("words", "accept", "after_transfer", "byte_window", "cursor", "divide_or", "flags", "header",
+                     "lower_bound", "midpoint", "pairs", "parity", "peek", "row_byte", "scale", "split", "swap"):
+            root = self.work if name == "words" else CONTRACTS
+            path = root / f"{name}.slop"
+            command = verified.command_for(SLOPC, ROOT, path, root)
             data = verified.native([*command, "--proof-unit"])
             old = checked.Program(data)
-            program = Program(SLOPC, ROOT, path, CONTRACTS)
+            program = Program(SLOPC, ROOT, path, root)
             mine = Contracts(program)
             for target in old.functions.values():
                 if target.file or target.symbol == "main" or not target.post or target.template:
@@ -849,10 +872,13 @@ class ExampleTests(FuzzCase):
             ("a payload out of range", option + "fn f(n:u8)->Option[u8] !{}\n  ensures out==Some(n+1) || n==255 && out==None\n"
              "= if n==255 then None else Some(n+1)\n"),
             ("bits of a payload", option + "fn f(o:Option[u8])->usize !{}\n"
-             "  ensures match o { None => out==0, Some(q) => out==q<<1 }\n= match o { None => 0, Some(q) => usize(q)<<1 }\n"),
+             "  ensures match o { None => out==0, Some(q) => out==q<<1 }\n= match o { None => 0, Some(q) => usize(q<<1) }\n"),
             ("bits of a field", "type P = {data:Bytes,at:usize}\nfn f(p:P)->usize !{}\n  requires p.data.len>0\n"
-             "  ensures out==p.data[0]<<8\n= {\n  let d=p.data\n  usize(d[0])<<8\n}\n"),
-            ("bits of a conversion", "fn f(n:u8)->usize !{}\n  ensures out==u8(~0)-n\n= usize(~n)\n"),
+             "  ensures out==p.data[0]<<4\n= {\n  let d=p.data\n  usize(d[0]<<4)\n}\n"),
+            ("bits of a conversion", "fn f(n:u8)->usize !{}\n  ensures out==~u8(0)-n\n= usize(~n)\n"),
+            ("bits of a choice", "fn f(c:Bool)->u64 !{}\n  ensures out==(if c then ~0 else 0)\n= if c then ~0 else 0\n"),
+            ("bits of an argument", "fn same(x:u8)->u8 !{}\n  ensures out==x\n= x\n"
+             "fn f(c:Bool)->u8 !{}\n  ensures out==same(~0)\n= 255\n"),
             ("a byte out of range", "fn f(in xs:[u8],c:u8)->Bool !{}\n  ensures out==contains(xs,c+1)\n"
              "= if c==255 then false else contains(xs,c+1)\n"),
             ("a rule of an argument", "type Span = private {lo:usize,hi:usize} where lo<=hi\n"

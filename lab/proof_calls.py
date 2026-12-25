@@ -231,6 +231,6 @@ def apply(check, node, evaluate, guard):
     previous = check.scope
     check.scope = target
     try:
-        return check.expr(equations.values[target.symbol], actual, None, old=actual, expected=target.result)
+        return check.expr(equations.values[target.symbol], actual, None, old=actual)
     finally:
         check.scope = previous

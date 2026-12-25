@@ -7,6 +7,7 @@ import math
 from .contracts import Scope, entry
 from .syntax import INTEGERS, Type, Unsupported, walk
 from .values import Case, Record, UNIT
+from .words import of_record
 
 
 U8 = Type("int", "u8")
@@ -101,8 +102,7 @@ def intact(contracts, value, ty):
 
 
 def inside(program, value, ty):
-    fields = program.fields(ty)
-    return Scope(None, ty.decl.module, dict(zip(fields, value.values)), fields)
+    return Scope(None, ty.decl.module, dict(zip(program.fields(ty), value.values)), of_record(program, ty))
 
 
 def distances(contracts, fn, values):

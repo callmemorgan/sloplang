@@ -855,7 +855,11 @@ Nonlinear queries can hit the solver budget and block the proof. A narrower prec
 
 ## Bitwise operations
 
-The [flag example](../GUIDE.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. The [proof model](../lab/bit_logic.py) reads the word type in a contract from its declared operands. A literal can take its type from the other operand or the value being compared, as in `out==~0`. If there is no width to infer, Slop uses `usize`. Write `~u8(0)` to choose eight bits explicitly. Slop checks that an integer expression fits the type you name.
+The [flag example](../GUIDE.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. It leaves a contract without types, so the [verifier](../lab/bit_logic.py) works them out by the same rules. It does this once, where the clause is written. A recursive call or a proof call can't change the meaning of a clause later.
+
+An operand keeps its own type. This includes a name from a `match`, a `ghost`, a cell of a subrange and the result of a helper. The index of `all` is a `usize`, like the index of a loop. A literal takes its type from its context, as in `out==~0` or `out==(if ready then ~0 else 0)`. If nothing around it has a type, it is a `usize`, or an `i64` if it is negative. The number inside a conversion has no context, so `u8(~0)` asks whether `usize.max` fits a byte. Write `~u8(0)` to choose eight bits. Slop checks that an integer expression fits the type you name.
+
+Unlike a body, a contract can add or compare numbers of different types. A literal between two types could mean either, as in `out==(3<<31)+n` with a 64-bit `out` and a 32-bit `n`. Slop then stops with `contract_type` and asks you to write the type, as in `u64(3)<<31`.
 
 Both operands of `&`, `|` and `^` must agree on a word type. A shift takes its width from the left operand. The count can have any integer type. Slop proves `0<=count<width` on every path that reaches the shift, including in a contract. Out-of-range counts give `shift_count`. A left shift discards bits past the top. A right shift divides by the corresponding power of two and rounds down, so a negative value keeps its sign.
 

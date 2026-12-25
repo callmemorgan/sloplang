@@ -314,6 +314,45 @@ fn f(n:usize)->usize requires n<=10 ensures out==n = {
         pre = DOWN.replace("ensures", "requires n>=1 ensures")
         self.check(pre, "down", "precondition")
 
+    def test_a_recursive_contract_never_takes_a_type_from_a_local(self):
+        # Each contract binds n, and so does the body, as a u8. Its type must not reach the contract
+        # at the recursive call. A local with another name shows what every clause really says.
+        option = "type Option[T] = None | Some(T)\n"
+        for source, code in ((option+"""fn f(o:Option[u8],k:usize)->usize requires k<100
+ ensures match o { Some(n) => out==n<<4, None => out==0 }
+ decreases k
+= {
+ let LOCAL:u8=17
+ if k>0 { if f(Some(LOCAL),k-1)!=16 { return 5 } }
+ match o { Some(m) => widen(m)<<4, None => 0 }
+}
+""", "postcondition"), ("""fn f(k:usize)->usize requires k<100
+ ensures out==(if all(17,18,|n| n<<4==272) then 1 else 0)
+ decreases k
+= {
+ let LOCAL:u8=17
+ if k>0 { return if f(k-1)==0 then 1 else 7 }
+ 1
+}
+""", "postcondition"), ("""fn f(x k:usize)->usize requires k<100 && x<100 && all(x,x+1,|n| n<<4<20)
+ ensures out==0
+ decreases k
+= {
+ let LOCAL:u8=17
+ if k>0 { return f(17,k-1) }
+ 1/(17-x)
+}
+""", "precondition"), (option+"""fn f(o:Option[u8])->usize ensures out==0
+ decreases match o { Some(n) => n<<4, None => 0 }
+= {
+ let LOCAL:u8=17
+ match o { Some(m) => if m==LOCAL then f(Some(LOCAL)) else 0, None => 0 }
+}
+""", "recursive_decrease")):
+            for name in ("c", "n"):
+                with self.subTest(source=source, local=name):
+                    self.check(source.replace("LOCAL", name), code=code)
+
     def test_mutual_recursion_and_early_exit(self):
         _, report = self.verify(PARITY)
         self.assertEqual({r["name"] for r in report["functions"] if r.get("recursive")}, {"even", "odd"})
