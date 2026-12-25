@@ -205,7 +205,7 @@ typedef struct {
 #ifdef SLOP_OUTPUT_GROUPS
     SlopOutputCount written;
 #endif
-    PtItem *failure;
+    PtItem *failure, *unread; // An entry, and an ignore file.
 } PtWorker;
 
 #ifdef SLOP_OUTPUT_GROUPS
@@ -894,7 +894,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     pthread_mutex_destroy(&pool.lock);
     pthread_cond_destroy(&pool.ready);
     if (team->scratch) pt_finish_worker(team);
-    PtItem *failure = root->error ? root : NULL;
+    PtItem *failure = root->error ? root : NULL, *unread = NULL;
     size_t total = 0;
     for (size_t i = 0; i < used; ++i) {
 #ifdef SLOP_OUTPUT_GROUPS
@@ -902,6 +902,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
         if (team[i].written.overflow) slop_written.overflow = true;
 #endif
         if (!failure) failure = team[i].failure;
+        if (!unread) unread = team[i].unread;
         total = add(total, team[i].sum);
         require(total != SIZE_MAX, "file sum overflow");
         free(team[i].items);
@@ -913,6 +914,11 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     }
     if ((flags & PT_SORT) && t->count > 1)
         qsort(t->items, t->count, sizeof *t->items, pt_path_compare);
+    // The other failures in a snapshot are entries in the tree.
+    if (!visit || !failure) failure = unread;
+#ifdef SLOP_OUTPUT_GROUPS
+    pt_record_walk(total, failure);
+#endif
     if (visit) {
         // As in immediate mode, successful files still produce output if
         // another file failed. SIZE_MAX reports the incomplete traversal.
@@ -925,9 +931,6 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
                 pool.wrote_group = true;
             }
         }
-#ifdef SLOP_OUTPUT_GROUPS
-        pt_record_walk(total, failure);
-#endif
         *sum = failure ? SIZE_MAX : total;
         pt_free_tree(t);
         return NULL;

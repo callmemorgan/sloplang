@@ -181,9 +181,12 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     else if prefilter then scan_tree_if(root,flags,w.jobs,rules,name_allowed)
     else if w.limit!=usize_max() then scan_tree_limited(root,flags,w.jobs,w.limit)
     else snapshot(root,w.options,w.jobs)
+  // An ignore file that cannot be read has no entry in the tree.
+  let unread = last_file_walk()
+  if unread.code!=0 { warn(run,display(unread.path,implicit),unread.code) }
   let job = plan(q,args,many || tree_is(tree,0,Directory))
   let mut found = false
-  let mut failed = false
+  let mut failed = unread.code!=0
   for index in 0..tree_len(tree) {
     let i = if backwards then tree_len(tree)-1-index else index
     let kind = entry_kind(tree,i)

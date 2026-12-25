@@ -1283,6 +1283,36 @@ class GrepTests(AppTests):
             self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/sub/hit:x\n", os.fsencode(error)))
             blocked.unlink()
 
+    def test_every_mode_reports_an_unreadable_ignore_file(self):
+        self.write("d/sub/hit", b"x\n")
+        self.write("d/sub/extra.log", b"x\n")
+        blocked = self.write("d/sub/.ignore", b"*.log\n")
+        blocked.chmod(0)
+        if os.access(blocked, os.R_OK):
+            self.skipTest("this account can read files with mode 000")
+        error = f"sgrep: d/sub/.ignore: {os.strerror(errno.EACCES)}\n".encode()
+        lines = b"d/sub/extra.log:x\nd/sub/hit:x\n"
+        for args, status, out in (
+                (("--sort=path", "x"), 2, lines), (("--sort=path", "--max-depth=3", "x"), 2, lines),
+                (("--sort=path", "--ignore-file-case-insensitive", "x"), 2, lines),
+                (("--sort=path", "--line-buffered", "x"), 2, lines),
+                (("--sort=path", "--stats", "x"), 2, lines), (("--json", "nope"), 2, b""),
+                (("--sortr=path", "x"), 2, b"d/sub/hit:x\nd/sub/extra.log:x\n"),
+                (("--sort=path", "--files"), 2, b"d/sub/extra.log\nd/sub/hit\n"),
+                (("-q", "nope"), 2, b""), (("-q", "x"), 0, b""), (("-q", "--max-depth=3", "x"), 0, b"")):
+            for quiet in ((), ("--no-messages",)):
+                with self.subTest(args=args, quiet=quiet):
+                    run = subprocess.run([self.exe, *quiet, *args, "d"], cwd=self.root,
+                                         input=b"", capture_output=True, timeout=5)
+                    shown = run.stdout
+                    if "--stats" in args or "--json" in args:
+                        # Totals follow the results.
+                        self.assertTrue(shown.startswith(out), shown)
+                        shown = out
+                    self.assertEqual((run.returncode, shown, run.stderr), (status, out, b"" if quiet else error))
+        blocked.chmod(0o600)
+        self.assertEqual(self.invoke("--files", "d"), b"d/sub/hit\n")
+
     @unittest.skipUnless(os.access("/proc/self/pagemap", os.R_OK), "needs Linux procfs")
     def test_a_file_without_an_end_is_an_error(self):
         # Its size is 0, but it covers the whole address space of this process.

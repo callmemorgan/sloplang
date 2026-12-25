@@ -160,14 +160,14 @@ static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
     if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) return rules;
     int error = 0;
     Bytes text = pt_read(w, fd, file, false, &error, false, NULL);
-    if (error && w->pool->visit && !w->failure) {
+    if (error && !w->unread) {
         // For inherited rules, prefix points just after the ancestor's
         // slash in the resolved path. Local rules use the displayed path.
         size_t n = prefix ? (size_t)(prefix - directory) : strlen(directory);
         PtItem *parent = pt_new(w, NULL, directory, n);
         const char *leaf = priority == PT_EXCLUDE ? ".git/info/exclude" : file;
-        w->failure = pt_new(w, parent, leaf, strlen(leaf));
-        pt_error(w->failure, error);
+        w->unread = pt_new(w, parent, leaf, strlen(leaf));
+        pt_error(w->unread, error);
     }
     return pt_parse_rules(w, rules, (char *)text.data, text.len, base, prefix, priority);
 }
