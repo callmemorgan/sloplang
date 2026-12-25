@@ -90,7 +90,7 @@ Native programs can switch between `stdin_chunk`, `input_chunk` on a borrowed st
 
 On a nonblocking pipe, `stdin_chunk` waits when no data is ready. For callers that handle `EAGAIN` themselves, `input_chunk` still reports it through `input_error` and `read_into` returns it without changing the destination buffer. A best-effort `read_prefix` returns empty if a path contains a NUL byte.
 
-On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and time values by default. That lets it inspect files dated after 2038 before clamping timestamps to the target `usize` range. Large-file handling still depends on target size limits.
+On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and time values by default. That lets it inspect files dated after 2038 before clamping timestamps to the target `usize` range. Large-file handling still depends on target size limits. During a directory walk on a 32-bit target, `tree_size` returns `usize_max()` when a file's size does not fit. Reading that file is still an error.
 
 [std.io](../std/io.slop) wraps file errors in `Result`. Keep regular files unchanged while a mapping from `mapped` is in use. Reading in chunks alone does not guarantee bounded memory. Release temporary allocations as you go.
 
