@@ -244,9 +244,10 @@ default: return true;
 }}
 typedef struct {
 ty_NodeId f_binding;
-ty_NodeId f_scope;
+ty_NodeId f_last;
+bool f_again;
 } ty_ViewOrigin;
-SL_LOCAL ty_ViewOrigin sl_ViewOrigin(ty_NodeId v_binding, ty_NodeId v_scope) { return (ty_ViewOrigin){v_binding, v_scope}; }
+SL_LOCAL ty_ViewOrigin sl_ViewOrigin(ty_NodeId v_binding, ty_NodeId v_last, bool v_again) { return (ty_ViewOrigin){v_binding, v_last, v_again}; }
 typedef struct { size_t tag; union { bool empty;
 ty_ViewOrigin p_DuringView;
 } data; } ty_AccessGuard;
@@ -1329,6 +1330,12 @@ static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, ty_A
 static bool sl_binds_name(const Compiler * v_self, size_t v_id, Bytes v_name);
 static void sl_check_transfers(Compiler * v_self, size_t v_scope, size_t v_slot, size_t v_expr, bool v_binding);
 static size_t sl_view_source(const Compiler * v_self, size_t v_id);
+static size_t sl_last_read(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_read_in_body(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_reborrows(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_repeats(const Compiler * v_self, size_t v_id, Bytes v_name);
+static void sl_protect_view(Compiler * v_self, size_t v_scope, size_t v_from, size_t v_view, size_t v_source);
+static void sl_protect_last(Compiler * v_self, size_t v_id, size_t v_view, size_t v_source);
 static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot);
 static bool sl_writes_receiver(const Compiler * v_self, size_t v_id);
 static bool sl_borrowed_receiver(const Compiler * v_self, size_t v_id);
@@ -9113,14 +9120,12 @@ static void sl_live_view_issue(Compiler * v_self, ty_Span v_here, size_t v_loan,
 (void)v_moving;
 size_t t_42;
 size_t t_47;
-ty_FileId t_72;
-ty_ByteOffset t_82;
-size_t t_78;
-size_t t_95;
-Bytes t_154;
-size_t t_163;
-Bytes t_173;
-ty_ByteOffset t_177;
+size_t t_75;
+size_t t_120;
+Bytes t_175;
+size_t t_184;
+Bytes t_194;
+ty_ByteOffset t_198;
 {
 sl_select_source(v_self, (v_here.f_file).f_raw);
 Bytes v_message = (v_moving ? SL_BYTES("cannot move an owner with a live view") : SL_BYTES("cannot mutate an owner with a live view"));
@@ -9129,11 +9134,9 @@ Buffer v_dst = (t_42 = (v_here.f_start).f_raw, t_47 = (v_here.f_end).f_raw, sl_b
 (void)v_dst;
 ty_Span v_created = sl_source_span(v_self, v_origin.f_binding);
 (void)v_created;
-ty_Span v_scope = sl_source_span(v_self, v_origin.f_scope);
-(void)v_scope;
-ty_Span v_close = (t_72 = v_scope.f_file, t_82 = sl_ByteOffset((t_78 = (v_scope.f_end).f_raw, sub(t_78, ((size_t)1)))), sl_Span(t_72, t_82, v_scope.f_end));
-(void)v_close;
-Bytes v_name = sl_original(v_self, (t_95 = (v_origin.f_binding).f_raw, sl_child(v_self, t_95, ((size_t)0))));
+ty_Span v_used = sl_source_span(v_self, v_origin.f_last);
+(void)v_used;
+Bytes v_name = sl_original(v_self, (t_75 = (v_origin.f_binding).f_raw, sl_child(v_self, t_75, ((size_t)0))));
 (void)v_name;
 Bytes v_owner = sl_protected_place(v_self, v_loan);
 (void)v_owner;
@@ -9141,13 +9144,15 @@ Bytes v_label = sl_join_bytes(SL_BYTES("view '"), sl_join_bytes(v_name, SL_BYTES
 (void)v_label;
 Bytes v_first = sl_join_bytes(v_label, sl_join_bytes(SL_BYTES(" borrows '"), sl_join_bytes(v_owner, SL_BYTES("' here"))));
 (void)v_first;
-Bytes v_last = sl_join_bytes(v_label, SL_BYTES(" stays live until this block ends"));
+bool v_later = (t_120 = (v_used.f_start).f_raw, (t_120>=(v_here.f_end).f_raw));
+(void)v_later;
+Bytes v_last = sl_join_bytes(v_label, (v_later ? SL_BYTES(" is used again here") : (v_origin.f_again ? SL_BYTES(" is used here in the same loop") : SL_BYTES(" is used here in the same statement"))));
 (void)v_last;
-Bytes v_hint = (v_moving ? SL_BYTES("Put the view and its uses in a smaller block before moving the owner.") : SL_BYTES("Put the view and its uses in a smaller block before the write."));
+Bytes v_hint = (v_later ? (v_moving ? SL_BYTES("Move the owner after the last use of the view.") : SL_BYTES("Write to the owner after the last use of the view.")) : (v_origin.f_again ? (v_moving ? SL_BYTES("Move the owner after the loop.") : SL_BYTES("Write to the owner after the loop, or create the view inside it.")) : SL_BYTES("Store what you need from the view in a local before this statement.")));
 (void)v_hint;
-if (((t_154 = v_self->f_diag_path, equal(t_154, SL_BYTES(""))) && (t_163 = (v_self->f_parts).len, (t_163==((size_t)0))))) {
+if (((t_175 = v_self->f_diag_path, equal(t_175, SL_BYTES(""))) && (t_184 = (v_self->f_parts).len, (t_184==((size_t)0))))) {
 {
-ty_SourcePosition v_pos = (t_173 = v_self->f_diag_source, t_177 = sl_ByteOffset(((size_t)0)), sl_line_column(t_173, t_177, v_here.f_start));
+ty_SourcePosition v_pos = (t_194 = v_self->f_diag_source, t_198 = sl_ByteOffset(((size_t)0)), sl_line_column(t_194, t_198, v_here.f_start));
 (void)v_pos;
 if ((v_self->f_config).f_json) {
 {
@@ -9177,7 +9182,7 @@ if ((v_self->f_config).f_json) {
 sl_buf_append(v_dst, SL_BYTES(","));
 }
 }
-sl_borrow_note(v_self, v_dst, v_close, SL_BYTES("scope_end"), v_last);
+sl_borrow_note(v_self, v_dst, v_used, SL_BYTES("view_used"), v_last);
 if ((v_self->f_config).f_json) {
 sl_buf_append(v_dst, SL_BYTES("]"));
 } else {
@@ -23167,12 +23172,180 @@ static size_t sl_view_source(const Compiler * v_self, size_t v_id) {
 size_t t_21;
 return ((sl_is_kind(v_self, v_id, sl_KSlice()) && (!(t_21 = sl_child(v_self, v_id, ((size_t)0)), sl_is_kind(v_self, t_21, sl_KName())))) ? sl_view_source(v_self, sl_child(v_self, v_id, ((size_t)0))) : (sl_is_kind(v_self, v_id, sl_KMethod()) ? sl_child(v_self, v_id, ((size_t)0)) : (sl_is_kind(v_self, v_id, sl_KCall()) ? sl_child(v_self, v_id, ((size_t)1)) : v_id)));
 }
+static size_t sl_last_read(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_60;
+size_t t_86;
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+bool v_read = (((((eq_NodeKind(v_k, sl_KVariable())) || (eq_NodeKind(v_k, sl_KIndex()))) || (eq_NodeKind(v_k, sl_KSlice()))) || (eq_NodeKind(v_k, sl_KField()))) || (eq_NodeKind(v_k, sl_KLength())));
+(void)v_read;
+size_t v_found = ((v_read && (t_60 = sl_place_root(v_self, v_id), equal(t_60, v_name))) ? v_id : ((size_t)0));
+(void)v_found;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+size_t v_inner = (t_86 = sl_child(v_self, v_id, v_i), sl_last_read(v_self, t_86, v_name));
+(void)v_inner;
+if (v_inner!=((size_t)0)) {
+{
+v_found = v_inner;
+}
+}
+}}
+return v_found;
+}
+static bool sl_read_in_body(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+size_t t_34;
+size_t t_31;
+bool v_found = false;
+(void)v_found;
+{
+size_t v_i = ((size_t)3);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+v_found = (v_found || (t_34 = (t_31 = sl_child(v_self, v_id, v_i), sl_last_read(v_self, t_31, v_name)), (t_34!=((size_t)0))));
+}}
+return v_found;
+}
+static bool sl_reborrows(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_32;
+return ((sl_is_binding(sl_node_kind(v_self, v_id)) && sl_view_type(sl_inferred_type(v_self, v_id))) && (t_32 = sl_place_root(v_self, sl_view_source(v_self, sl_initializer(v_self, v_id))), equal(t_32, v_name)));
+}
+static bool sl_repeats(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+return (sl_is_kind(v_self, v_id, sl_KLoop()) || (sl_is_kind(v_self, v_id, sl_KRangeLoop()) && sl_read_in_body(v_self, v_id, v_name)));
+}
+static void sl_protect_view(Compiler * v_self, size_t v_scope, size_t v_from, size_t v_view, size_t v_source) {
+(void)v_self;
+(void)v_scope;
+(void)v_from;
+(void)v_view;
+(void)v_source;
+size_t t_42;
+ty_NodeId t_73;
+ty_NodeId t_77;
+size_t t_99;
+size_t t_134;
+{
+Bytes v_name = sl_spelling(v_self, v_view, ((size_t)0));
+(void)v_name;
+size_t v_end = v_from;
+(void)v_end;
+size_t v_last = ((size_t)0);
+(void)v_last;
+{
+size_t v_i = v_from;
+size_t stop = sl_arity(v_self, v_scope);
+for (; v_i < stop; ++v_i) {
+size_t v_read = (t_42 = sl_child(v_self, v_scope, v_i), sl_last_read(v_self, t_42, v_name));
+(void)v_read;
+if (v_read!=((size_t)0)) {
+{
+v_end = SL_NEXT_PROVEN(v_i, ((size_t)1));
+v_last = v_read;
+}
+}
+}}
+ty_AccessGuard v_guard = sl_DuringView((t_73 = sl_NodeId(v_view), t_77 = sl_NodeId(v_last), sl_ViewOrigin(t_73, t_77, false)));
+(void)v_guard;
+{
+size_t v_i = v_from;
+size_t stop = v_end;
+for (; v_i < stop; ++v_i) {
+size_t v_site = sl_child(v_self, v_scope, v_i);
+(void)v_site;
+if (t_99 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_99<v_end)) {
+sl_forbid_access(v_self, v_site, v_source, v_guard);
+} else {
+sl_protect_last(v_self, v_site, v_view, v_source);
+}
+if (sl_reborrows(v_self, v_site, v_name)) {
+{
+(t_134 = SL_NEXT_PROVEN(v_i, ((size_t)1)), sl_protect_view(v_self, v_scope, t_134, v_site, v_source));
+}
+}
+}}
+}
+}
+static void sl_protect_last(Compiler * v_self, size_t v_id, size_t v_view, size_t v_source) {
+(void)v_self;
+(void)v_id;
+(void)v_view;
+(void)v_source;
+ty_NodeId t_31;
+ty_NodeId t_39;
+size_t t_91;
+size_t t_113;
+size_t t_110;
+size_t t_124;
+size_t t_163;
+size_t t_159;
+size_t t_189;
+size_t t_215;
+size_t t_227;
+{
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+Bytes v_name = sl_spelling(v_self, v_view, ((size_t)0));
+(void)v_name;
+ty_AccessGuard v_guard = sl_DuringView((t_31 = sl_NodeId(v_view), t_39 = sl_NodeId(sl_last_read(v_self, v_id, v_name)), sl_ViewOrigin(t_31, t_39, sl_repeats(v_self, v_id, v_name))));
+(void)v_guard;
+if (((eq_NodeKind(v_k, sl_KBlock())) || (eq_NodeKind(v_k, sl_KScratch())))) {
+sl_protect_view(v_self, v_id, ((size_t)0), v_view, v_source);
+} else {
+if (((eq_NodeKind(v_k, sl_KBranch())) || (eq_NodeKind(v_k, sl_KMatch())))) {
+{
+(t_91 = sl_child(v_self, v_id, ((size_t)0)), sl_forbid_access(v_self, t_91, v_source, v_guard));
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+if (t_113 = (t_110 = sl_child(v_self, v_id, v_i), sl_last_read(v_self, t_110, v_name)), (t_113!=((size_t)0))) {
+{
+(t_124 = sl_child(v_self, v_id, v_i), sl_protect_last(v_self, t_124, v_view, v_source));
+}
+}
+}}
+}
+} else {
+if ((((eq_NodeKind(v_k, sl_KArm())) || (eq_NodeKind(v_k, sl_KReturn()))) || sl_is_binding(v_k))) {
+(t_163 = sl_child(v_self, v_id, (t_159 = sl_arity(v_self, v_id), sub(t_159, ((size_t)1)))), sl_protect_last(v_self, t_163, v_view, v_source));
+} else {
+if (((eq_NodeKind(v_k, sl_KAssign())) && (!sl_overlaps(v_self, v_source, v_id)))) {
+(t_189 = sl_child(v_self, v_id, ((size_t)1)), sl_protect_last(v_self, t_189, v_view, v_source));
+} else {
+if (((eq_NodeKind(v_k, sl_KRangeLoop())) && (!sl_repeats(v_self, v_id, v_name)))) {
+{
+(t_215 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_215, v_source, v_guard));
+(t_227 = sl_child(v_self, v_id, ((size_t)2)), sl_forbid_access(v_self, t_227, v_source, v_guard));
+}
+} else {
+sl_forbid_access(v_self, v_id, v_source, v_guard);
+}
+}
+}
+}
+}
+}
+}
 static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot) {
 (void)v_self;
 (void)v_scope;
 (void)v_slot;
-ty_NodeId t_42;
-size_t t_66;
+Bytes t_70;
+size_t t_93;
 {
 size_t v_declaration = sl_child(v_self, v_scope, v_slot);
 (void)v_declaration;
@@ -23182,14 +23355,25 @@ if (sl_view_type(sl_inferred_type(v_self, v_declaration))) {
 {
 size_t v_source = sl_view_source(v_self, v_init);
 (void)v_source;
-ty_AccessGuard v_guard = sl_DuringView((t_42 = sl_NodeId(v_declaration), sl_ViewOrigin(t_42, sl_NodeId(v_scope))));
-(void)v_guard;
+bool v_first = true;
+(void)v_first;
 {
-size_t v_i = add(v_slot, ((size_t)1));
-size_t stop = sl_arity(v_self, v_scope);
+size_t v_i = ((size_t)0);
+size_t stop = v_slot;
 for (; v_i < stop; ++v_i) {
-(t_66 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_66, v_source, v_guard));
+size_t v_prior = sl_child(v_self, v_scope, v_i);
+(void)v_prior;
+if (((sl_is_binding(sl_node_kind(v_self, v_prior)) && sl_view_type(sl_inferred_type(v_self, v_prior))) && (t_70 = sl_spelling(v_self, v_prior, ((size_t)0)), equal(t_70, sl_place_root(v_self, v_source))))) {
+{
+v_first = false;
+}
+}
 }}
+if (v_first) {
+{
+(t_93 = add(v_slot, ((size_t)1)), sl_protect_view(v_self, v_scope, t_93, v_declaration, v_source));
+}
+}
 }
 } else {
 sl_check_transfers(v_self, v_scope, v_slot, v_init, true);

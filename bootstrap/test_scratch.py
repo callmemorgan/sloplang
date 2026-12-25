@@ -182,7 +182,9 @@ fn bad()->ByteVec = {
   scratch {
     let v = owned("held")
     let view = vec_view(v)
-    return move(v)
+    let kept = move(v)
+    print_view(view)
+    return move(kept)
   }
   byte_vec()
 }
@@ -192,6 +194,7 @@ fn main()->Unit = {
   let mut v = owned("held")
   let view = vec_view(v)
   scratch { vec_clear(mut v) }
+  print_view(view)
 }
 """, reason=b"live")
 
@@ -528,6 +531,23 @@ fn main()->usize = sum_files(".",0,1,0,visit)
 
 class NativeScratchTests(ScratchChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
+
+    def test_an_owner_can_leave_after_the_last_read_of_its_view(self):
+        self.check(OWNER + """
+fn good()->ByteVec = {
+  scratch {
+    let v = owned("held")
+    let view = vec_view(v)
+    print_view(view)
+    return move(v)
+  }
+  byte_vec()
+}
+fn main()->Unit = {
+  let v = good()
+  print_line(vec_bytes(v))
+}
+""", b"heldheld\n", ENTER + ALLOC + LEAVE + FREE)
 
     def test_flat_records_cross_by_assignment_loan_return_and_propagation(self):
         self.check("""

@@ -245,7 +245,7 @@ fn main()->Unit = {
             ('let result = lookup_by(ys,"x",by_usize)', "argument_type", '"x"'),
             ('put_by(mut ys,4,"x",noisy)', "callback_effect", "noisy"),
             ('let later = move(xs)\n put(mut xs,"x",9)', "use_after_move", "mut xs"),
-            ('let w = xs.entries.view()\n put(mut xs,"x",1)', "live_view", "mut xs"),
+            ('let w = xs.entries.view()\n put(mut xs,"x",1)\n print_num(w.len)', "live_view", "mut xs"),
             ('put(mut xs,"x",size(xs))', "loan_conflict", "xs"),
             ('let v = byte_vec()\n let w = vec_view(v)\n put(mut xs,w,3)', "compile", "w"),
             ('scratch { put(mut xs,number_text(8),4) }', "compile", "mut xs"),
@@ -262,6 +262,10 @@ fn main()->Unit = {
                 self.assertEqual(source[issue["start"]:issue["end"]], span.encode())
                 if body.startswith("scratch"):
                     self.assertIn("scratch value cannot escape", issue["message"])
+        # The write is fine after the last read of the view.
+        body = 'let w = xs.entries.view()\n print_num(w.len)\n put(mut xs,"x",1)'
+        result = compile_map((prefix + body + "\n}\n").encode())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_focus_reports_the_wrong_key_in_the_callers_body(self):
         result = compile_map(None, "--focus", "updated", "--replace",

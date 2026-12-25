@@ -182,9 +182,16 @@ fn main()->Unit = {
         conflict = FIELDS.replace("store.other.push(3)", "store.ids.push(3)")
         issue = self.compile(conflict, status=1)
         self.assertEqual((issue["code"], issue["owner"], issue["view"]), ("live_view", "store.ids", "window"))
-        self.assertEqual([r["role"] for r in issue["related"]], ["view_created", "scope_end"])
-        self.assertEqual(self.compile(NESTED.replace("print_num(section[0])", "rows[0].push(9)"),
-                                      status=1)["owner"], "rows")
+        self.assertEqual(conflict[issue["start"]:issue["end"]], "store.ids.push(3)")
+        self.assertEqual([(r["role"], conflict[r["start"]:r["end"]]) for r in issue["related"]],
+                         [("view_created", "let window=store.ids[0..2][1..2]"), ("view_used", "window")])
+        self.assertEqual(issue["related"][1]["start"], conflict.index("first(window)") + len("first("))
+        read = "print_num(first(window))"
+        after = conflict.replace("store.ids.push(3)\n  " + read, read + "\n  store.ids.push(3)")
+        self.assertEqual(self.run_checked(self.traced(after), 1), ["42", "2", "0212042", "3", "ll", "108"])
+        read = "print_num(section[0])"
+        self.assertEqual(self.compile(NESTED.replace(read, "rows[0].push(9)\n  " + read), status=1)["owner"], "rows")
+        self.compile(NESTED.replace(read, read + "\n  rows[0].push(9)"))
 
     def test_early_return_in_upper_bound_and_relative_error_position(self):
         self.assertEqual(self.run_checked(self.traced(INDEXED), 1), ["11", "3", "3", "2", "5"])
@@ -211,9 +218,10 @@ fn main()->Unit = {
                 self.assertEqual(self.compile(bad, status=1)["code"], "loan_conflict")
         bad = NESTED.replace("mark(1)..mark(2)", "0..rows[0].pop()")
         self.assertEqual(self.compile(bad, status=1)["code"], "loan_conflict")
-        source = CONFLICT.replace("use_range(xs[0..1],mut xs)", "let v=xs[0..1]\n let moved=move(xs)")
-        issue = self.compile(source, status=1)
+        view = CONFLICT.replace("use_range(xs[0..1],mut xs)", "let v=xs[0..1]\n BODY")
+        issue = self.compile(view.replace("BODY", "let moved=move(xs)\n print_num(v.len)"), status=1)
         self.assertEqual((issue["code"], issue["view"]), ("live_view", "v"))
+        self.compile(view.replace("BODY", "print_num(v.len)\n let moved=move(xs)"))
         source = CONFLICT.replace("use_range(xs[0..1],mut xs)", "let moved=move(xs)\n let v=xs[0..1]")
         self.assertEqual(self.compile(source, status=1)["code"], "use_after_move")
 

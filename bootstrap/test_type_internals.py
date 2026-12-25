@@ -213,12 +213,14 @@ fn main()->Unit = {
   print_num(view[0])
 """
         tail = b"\n }\n append(mut xs,read(other))\n print_num(xs[1])\n}"
-        self.execute(native(SLOPC, prefix + b"append(mut other,read(xs))" + tail), b"42\n42\n")
+        during = b"append(mut other,read(xs))\nprint_num(view[0])"
+        self.execute(native(SLOPC, prefix + during + tail), b"42\n42\n42\n")
+        self.execute(native(SLOPC, prefix + during + b"\nappend(mut xs,0)" + tail), b"42\n42\n0\n")
         for statement, code, span in (
             (b"print_num(read(view))", "compile", b"view"),
             (b"let stolen=move(view)", "compile", b"view"),
-            (b"append(mut xs,0)", "live_view", b"mut xs"),
-            (b"let stolen=move(xs)", "live_view", b"move(xs)"),
+            (b"append(mut xs,0)\nprint_num(view[0])", "live_view", b"mut xs"),
+            (b"let stolen=move(xs)\nprint_num(view[0])", "live_view", b"move(xs)"),
             (b"append(mut other,read(other))", "loan_conflict", b"other"),
         ):
             with self.subTest(statement=statement):

@@ -55,7 +55,7 @@ count.slop:5:11: Vec[usize] in count
   not first: cannot borrow an immutable place
   not rows: cannot mutate an owner with a live view
     line 4: view 'first' borrows 'rows' here
-    line 7: view 'first' stays live until this block ends
+    line 6: view 'first' is used again here
 ```
 
 A local that has to give up its value shows as `move(rows)`.

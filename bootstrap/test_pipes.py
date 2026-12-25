@@ -81,7 +81,9 @@ fn main()->Unit = {
         self.check(source, b"7\n")
         self.reject(source.replace("move(data)", "data"))
         self.reject(source.replace("store.data[0]", "data.len"))
-        self.reject(source.replace("7 |> save", "let v=data.view()\n  7 |> save"))
+        viewed = source.replace("7 |> save", "let v=data.view()\n  7 |> save")
+        self.reject(viewed.replace("save(mut data)", "save(mut data)\n  print_num(v.len)"))
+        self.check(viewed, b"7\n")
         self.reject(source.replace("save(mut data)", "save(data)"))
 
     def test_pipe_diagnostics_and_grouping(self):

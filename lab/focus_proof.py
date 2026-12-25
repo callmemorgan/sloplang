@@ -423,6 +423,9 @@ def explain(info):
         if difference := replay.get("difference"):
             lines.append(f'{difference["callee"]} allowed {json.dumps(difference["allowed"])}'
                          f' but computes {json.dumps(difference["computed"])} for this input.')
+    if info.get("code") == "live_view":
+        lines += [f'{note["file"]}:{note["line"]}:{note["column"]} {note["message"]}' for note in info.get("related", ()) if "file" in note]
+        lines += [info["help"]] if info.get("help") else []
     lines.extend(permitted(info.get("outcomes", ()), proved=False))
     return "\n".join(lines)
 

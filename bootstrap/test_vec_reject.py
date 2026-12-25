@@ -47,11 +47,11 @@ class NativeVecRejectionTests(unittest.TestCase):
         self.assertLessEqual(issue["end"], len((prefix + bad).encode()), issue)
         return issue
 
-    def reject_statements(self, setup, cases, declarations="", *, code=None):
+    def reject_statements(self, setup, cases, declarations="", suffix="\n}", *, code=None):
         prefix = TYPES + declarations + "fn main()->Unit = {\n" + setup
         for statement in cases:
             with self.subTest(statement=statement):
-                self.reject(prefix, statement, "\n}", code=code)
+                self.reject(prefix, statement, suffix, code=code)
 
     def test_element_type_keeps_nominal_identity(self):
         declarations = HELPERS + """
@@ -123,14 +123,24 @@ fn write(mut xs:Vec[Offset])->Unit = ()
         self.reject(TYPES + MAIN + "fn leak(in ids:Vec[NodeId])->NodeId = {\n"
                     "let w = ids.view()\n", "return w", "\n}")
 
-    def test_view_blocks_writes_and_transfer_until_block_exit(self):
-        self.reject_statements(VIEW + "let n = w.len\n", (
+    def test_view_blocks_writes_and_transfer_until_its_last_read(self):
+        statements = (
             "ids.push(NodeId(2))", "ids.set(0,NodeId(2))", "let x = ids.pop()",
             "ids.clear()", "let other = move(ids)", "append(mut ids,NodeId(2))",
             "if false then ids.clear() else ()", "{ let inner = ids.view() }\nids.clear()",
-        ), HELPERS, code="live_view")
-        self.reject(TYPES + MAIN + "fn bad()->Result[Vec[NodeId],Bytes] = {\n" + VIEW,
-                    "Ok(move(ids))", "\n}", code="live_view")
+        )
+        read = "let n = w.len\n"
+        self.reject_statements(VIEW + read, statements, HELPERS, "\nlet last = w[0]\n}", code="live_view")
+        for statement in statements:
+            with self.subTest(after_last_read=statement):
+                self.control(TYPES + HELPERS + "fn main()->Unit = {\n" + VIEW + read + statement + "\n}")
+        # The result reads the view after the move, so all of it is protected.
+        prefix = TYPES + MAIN + """type Sized = {ids:Vec[NodeId],n:usize}
+fn f()->Result[Sized,Bytes] = {
+""" + VIEW
+        self.reject(prefix, "Ok(Sized(move(ids),w.len))", "\n}", code="live_view")
+        self.control(prefix + read + "Ok(Sized(move(ids),n))\n}")
+        self.control(TYPES + MAIN + "fn f()->Result[Vec[NodeId],Bytes] = {\n" + VIEW + "Ok(move(ids))\n}")
 
     def test_mutation_requires_an_exclusive_loan(self):
         self.reject_statements("let ids = Vec[NodeId]()\n", (

@@ -76,6 +76,14 @@ fn main()->usize ensures out==0 = if read(true)==9 && read(false)==3 then 0 else
 """
 
 
+
+def tree_nodes(node):
+    yield node
+    for child in node[5:]:
+        if isinstance(child, list):
+            yield from tree_nodes(child)
+
+
 class StorageTests(unittest.TestCase):
     setUp = focus.FocusProofTests.setUp
     check = focus.FocusProofTests.check
@@ -176,7 +184,7 @@ int main(void) {
             self.assertLessEqual(failure["inputs"]["n"], 4)
 
     def test_live_view_overlap_and_read_after_move_stop_the_build(self):
-        invalid = COUNTDOWN.replace("first=view[0]", "first=xs.pop()")
+        invalid = COUNTDOWN.replace("first=view[0]", "first=xs.pop()+view[0]")
         problem = self.verify(invalid, "live_view")
         self.assertEqual((problem["owner"], problem["view"]), ("xs", "view"))
         invalid = COUNTDOWN.replace("let last=xs.pop()", "let ys=move(xs)\n  let last=xs.pop()")
@@ -188,14 +196,21 @@ int main(void) {
         data = focus_proof.native([focus.SLOPC, "--focus", "main", "--file", self.entry,
                                    "--json", "--proof-input"])
         main = next(f["node"][-1] for f in data["definitions"] if f["node"][5][4] == "main")
-        # Move the pop inside the view's block after compilation.
+        # Put the pop between the view and its read after compilation.
         scope = next(n for n in main[5:] if n[0] == "block")
         pop = next(n for n in main[5:] if n[0] == "bind")
-        scope.append(deepcopy(pop))
+        scope.insert(-1, deepcopy(pop))
         with self.assertRaises(contracts.Rejected) as caught:
             contracts.Program(data).verify()
         self.assertEqual(caught.exception.diagnostic["code"], "live_view")
-        scope.pop()
+        scope.pop(-2)
+        # Put it in the index, which the program evaluates before it reads the view.
+        index = next(n for n in tree_nodes(scope[-1]) if n[0] == "index")
+        index[-1], number = deepcopy(pop[-1]), index[-1]
+        with self.assertRaises(contracts.Rejected) as caught:
+            contracts.Program(data).verify()
+        self.assertEqual(caught.exception.diagnostic["code"], "live_view")
+        index[-1] = number
         producer = next(f["node"][-1] for f in data["definitions"] if f["node"][5][4] == "0_countdown")
         producer.append(deepcopy(producer[-1]))
         with self.assertRaises(contracts.Rejected) as caught:

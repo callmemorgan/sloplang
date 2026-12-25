@@ -489,14 +489,16 @@ process.exitCode = wasi.start(new WebAssembly.Instance(mod, {wasi_snapshot_previ
                 accepted += 1
         self.assertGreater(accepted, 100)
 
-    def test_a_named_view_blocks_every_write(self):
+    def test_a_named_view_blocks_every_write_before_its_last_read(self):
         for mode in ("[u32]", "Vec[u32]"):
             for write in ("v.set(0,1)", "take(mut v)", "take(mut v[1..2])", "let n=put(mut v,1)"):
                 for view in ("v[0..1]", "v[0..1][0..1]"):
-                    source = SIGNATURES + f"fn f(mut v:{mode})->Unit = {{\n let w={view}\n {write}\n}}" + MAIN
+                    head = SIGNATURES + f"fn f(mut v:{mode})->Unit = {{\n let w={view}\n"
+                    source = head + f" {write}\n let m=w.len\n}}" + MAIN
                     issue = self.reject(source, "cannot mutate an owner with a live view", "live_view")
                     self.assertEqual((issue["owner"], issue["view"]), ("v", "w"))
-                    self.compile(source.replace(f"let w={view}\n", f"{{ let w={view} }}\n"))
+                    self.compile(head + f" let m=w.len\n {write}\n}}" + MAIN)
+                    self.compile(head.replace(f"let w={view}\n", f"{{ let w={view} }}\n") + f" {write}\n}}" + MAIN)
 
     def test_a_function_that_keeps_nothing_can_read_the_bytes(self):
         self.assertEqual(self.outputs(READS), ["abaaa", "200", "10", "bba", "17", "", "2baaa", "bba", "0"])

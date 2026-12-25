@@ -82,15 +82,15 @@ fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Type)->Unit = {
  need(matches && borrow && (!compiler_mode() || vector(actual)),id,"scoped storage requires a named loan or move")
 }
 
-// A lexical loan protects all later statements in the same block, including
-// inner scopes. Active names cannot be shadowed. A move invalidates all
-// subsequent uses. No control-flow join can resurrect a consumed owner.
+// A view protects its source until its last use. Active names cannot be
+// shadowed. A move invalidates all subsequent uses. No control-flow join can
+// resurrect a consumed owner.
 fn mutating_method(in self:Compiler,id:usize)->Bool =
  is_kind(id,KMethod) && spelling(id,1)!="view"
 
-// Pass the lexical origin down the same walk that checks nested writes.
-// Only a named view lasts to a closing brace. A call loan ends sooner.
-type ViewOrigin = {binding:NodeId,scope:NodeId}
+// Pass the binding of a view and its last use down the same walk that checks
+// nested writes. In a loop, a use can come again. A call loan has none of this.
+type ViewOrigin = {binding:NodeId,last:NodeId,again:Bool}
 type AccessGuard = AfterMove | DuringCall | DuringView(ViewOrigin)
 
 fn guard_reads(guard:AccessGuard)->Bool = match guard {
@@ -162,13 +162,89 @@ fn view_source(in self:Compiler,id:usize)->usize =
  if is_kind(id,KSlice) && !is_kind(child(id,0),KName) then view_source(child(id,0))
  else if is_kind(id,KMethod) then child(id,0) else if is_kind(id,KCall) then child(id,1) else id
 
+// Find the last read of a name, or zero. A contract or a proof counts too,
+// because it talks about the view at that point.
+fn last_read(in self:Compiler,id:usize,name:Bytes)->usize = {
+ let k=node_kind(id)
+ let read=k==KVariable || k==KIndex || k==KSlice || k==KField || k==KLength
+ let mut found=if read && place_root(id)==name then id else 0
+ for i in 0..arity(id) {
+  let inner=last_read(child(id,i),name)
+  if inner!=0 { found=inner }
+ }
+ found
+}
+
+fn read_in_body(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let mut found=false
+ for i in 3..arity(id) { found=found || last_read(child(id,i),name)!=0 }
+ found
+}
+
+fn reborrows(in self:Compiler,id:usize,name:Bytes)->Bool =
+ is_binding(node_kind(id)) && view_type(inferred_type(id)) && place_root(view_source(initializer(id)))==name
+
+// A loop goes back to its start. A range loop reads only its bounds once.
+fn repeats(in self:Compiler,id:usize,name:Bytes)->Bool = is_kind(id,KLoop) || is_kind(id,KRangeLoop) && read_in_body(id,name)
+
+// Nothing may write to the source before the last statement that reads the
+// view. A view of the view reads the same storage, so it counts as well.
+fn protect_view(mut self:Compiler,scope from view source:usize)->Unit = {
+ let name=spelling(view,0)
+ let mut end=from
+ let mut last=0
+ for i in from..arity(scope) {
+  let read=last_read(child(scope,i),name)
+  if read!=0 {
+   end=i+1
+   last=read
+  }
+ }
+ let guard=DuringView(ViewOrigin(NodeId(view),NodeId(last),false))
+ for i in from..end {
+  let site=child(scope,i)
+  if i+1<end then forbid_access(site,source,guard) else protect_last(site,view,source)
+  if reborrows(site,name) { protect_view(scope,i+1,site,source) }
+ }
+}
+
+// Look inside the last statement that reads the view. Only one arm runs, and a
+// block runs once from top to bottom. A range loop reads its bounds once, before
+// the first round. A binding or a return does nothing else before its value is
+// ready. Protect every other statement as a whole. In particular, a loop can
+// come back to a read in its body.
+fn protect_last(mut self:Compiler,id view source:usize)->Unit = {
+ let k=node_kind(id)
+ let name=spelling(view,0)
+ let guard=DuringView(ViewOrigin(NodeId(view),NodeId(last_read(id,name)),repeats(id,name)))
+ if k==KBlock || k==KScratch then protect_view(id,0,view,source)
+ else if k==KBranch || k==KMatch then {
+  forbid_access(child(id,0),source,guard)
+  for i in 1..arity(id) {
+   if last_read(child(id,i),name)!=0 { protect_last(child(id,i),view,source) }
+  }
+ } else if k==KArm || k==KReturn || is_binding(k) then protect_last(child(id,arity(id)-1),view,source)
+ else if k==KAssign && !overlaps(source,id) then protect_last(child(id,1),view,source)
+ else if k==KRangeLoop && !repeats(id,name) then {
+  forbid_access(child(id,1),source,guard)
+  forbid_access(child(id,2),source,guard)
+ }
+ else forbid_access(id,source,guard)
+}
+
+// Nothing can write to a view itself, and protect_view goes on from a view to
+// the views of it. Start only at the first of them in a block.
 fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
  let declaration=child(scope,slot)
  let init=initializer(declaration)
  if view_type(inferred_type(declaration)) then {
   let source=view_source(init)
-  let guard=DuringView(ViewOrigin(NodeId(declaration),NodeId(scope)))
-  for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,guard) }
+  let mut first=true
+  for i in 0..slot {
+   let prior=child(scope,i)
+   if is_binding(node_kind(prior)) && view_type(inferred_type(prior)) && spelling(prior,0)==place_root(source) { first=false }
+  }
+  if first { protect_view(scope,slot+1,declaration,source) }
  } else check_transfers(scope,slot,init,true)
 }
 

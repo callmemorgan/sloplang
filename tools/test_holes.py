@@ -162,10 +162,12 @@ class HoleTests(unittest.TestCase):
         row = self.fits(source)
         self.assertIn({"text": "rows", "message": "cannot mutate an owner with a live view", "related": [
             {"message": "view 'first' borrows 'rows' here", "file": str(self.work / "main.slop"), "line": 3, "column": 3, "start": 48},
-            {"message": "view 'first' stays live until this block ends", "file": str(self.work / "main.slop"), "line": 6, "column": 1,
-             "start": 95}]}, row["blocked"])
+            {"message": "view 'first' is used again here", "file": str(self.work / "main.slop"), "line": 5, "column": 3,
+             "start": 85}]}, row["blocked"])
         # Without the view it fits.
         self.fits(source.replace("  let first=rows.view()\n", "").replace("first.len", "1"), "rows")
+        # It also fits after the last read of the view.
+        self.fits(source.replace("  add(mut _)\n  first.len\n", "  let n=first.len\n  add(mut _)\n  n\n"), "rows")
 
     def test_an_owner_has_to_move(self):
         self.fits("fn f(n:usize)->Vec[usize] = {\n  let mut v=Vec[usize]()\n  v.push(n)\n  _\n}\n", "move(v)", "Vec[usize]()", "f(_)")
@@ -318,9 +320,15 @@ class HoleTests(unittest.TestCase):
         self.assertEqual((row["type"], os.path.basename(row["use"]["file"]), row["use"]["line"]), ("integer", "big.slop", 6))
 
     def test_why_an_owner_cannot_move(self):
-        row, = self.find("fn f()->Vec[usize] = {\n  let mut rows=Vec[usize]()\n  let first=rows.view()\n  _\n}\n")
+        start = "fn f()->Vec[usize] = {\n  let mut rows=Vec[usize]()\n  let first=rows.view()\n"
+        row, = self.find(start + "  let all=_\n  print_num(first.len)\n  move(all)\n}\n")
         self.assertEqual([(item["text"], item["message"], len(item["related"])) for item in row["blocked"]],
                          [("first", "move requires an owner", 0), ("rows", "cannot move an owner with a live view", 2)])
+        # It can move after the last read of the view, or if nothing reads the view.
+        for read in ("  print_num(first.len)\n", ""):
+            with self.subTest(read=read):
+                row = self.fits(start + read + "  _\n}\n", "move(rows)", "Vec[usize]()", "f()")
+                self.assertEqual([item["text"] for item in row["blocked"]], ["first"])
         # A different order of type parameters is another type.
         row, = self.find("type Pair[A,B] = {first:A,second:B}\nfn swap[A,B](p:Pair[A,B])->Pair[B,A] = _\n")
         self.assertEqual(row["blocked"], [])
@@ -406,9 +414,13 @@ class HoleTests(unittest.TestCase):
         self.assertEqual([rows[1]["fits"][0]["text"], rows[2]["fits"][0]["text"]], ["x", "s.len"])
 
     def test_byte_vectors(self):
-        row, = self.find("fn g(b:Bytes)->ByteVec = {\n  let mut d=byte_vec()\n  vec_extend(mut d,b)\n  let v=vec_view(d)\n  _\n}\n")
+        start = "fn g(b:Bytes)->ByteVec = {\n  let mut d=byte_vec()\n  vec_extend(mut d,b)\n  let v=vec_view(d)\n"
+        row, = self.find(start + "  let all=_\n  print_view(v)\n  move(all)\n}\n")
         self.assertIn(("d", "cannot move an owner with a live view", 2),
                       [(item["text"], item["message"], len(item["related"])) for item in row["blocked"]])
+        for read in ("  print_view(v)\n", ""):
+            with self.subTest(read=read):
+                self.assertIn("move(d)", [item["text"] for item in self.find(start + read + "  _\n}\n")[0]["fits"]])
         self.fits("fn size(in b:ByteVec)->usize = vec_len(b)\nfn g()->usize = {\n  let mut d=byte_vec()\n  _\n}\n", "size(d)", "g()")
 
     def test_an_empty_vector_of_numbers(self):

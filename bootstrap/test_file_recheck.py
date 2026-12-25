@@ -541,8 +541,10 @@ fn main()->Unit = print_num(number(Number(7)))
         self.check(base, 4, reused=0)
         shifted = base.replace(b"Ok(move(v))", b"vec_push(mut v,33)\n Ok(move(v))")
         self.check(shifted, 4, reused=2)
-        self.reject(shifted.replace(b"Ok(move(v))", b"let live = vec_view(v)\n Ok(move(v))"),
-                    "live_view", b"move(v)")
+        self.reject(shifted.replace(b"Ok(move(v))", b"let live = vec_view(v)\n let w = move(v)\n"
+                                    b" let n = live.len\n Ok(move(w))"), "live_view", b"move(v)")
+        self.check(shifted.replace(b"Ok(move(v))", b"let live = vec_view(v)\n let n = live.len\n Ok(move(v))"),
+                   4, reused=2)
         self.check(base.replace(b"Ok(move(v))", b"Err(Fault(9))"), 4, reused=2)
         self.check(base, 4, reused=2)
 

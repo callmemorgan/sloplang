@@ -239,7 +239,7 @@ fn main()->usize = sum_files(".",0,2,Config(Missing),visit)
 """, b"mutable")
 
     def test_local_loans_and_predicates_keep_their_restrictions(self):
-        self.reject(FOLD.replace("rewrite(mut v,path)", "let w = vec_view(v)\n    rewrite(mut v,path)"),
+        self.reject(FOLD.replace("rewrite(mut v,path)", "let w = vec_view(v)\n    rewrite(mut v,path)\n    print_view(w)"),
                     b"live")
         self.reject(FOLD.replace("print_bytes(prefix)", "print_num(vec_len(v))"), b"after move")
         self.reject(FOLD.replace('name!="skip"', "{ let v = byte_vec()\nvec_len(v)==0 }")

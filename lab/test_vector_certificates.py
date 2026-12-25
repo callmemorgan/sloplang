@@ -157,7 +157,7 @@ class VectorCertificates(unittest.TestCase):
         for body, code in (
             (storage.COUNTDOWN.replace("xs.push(n)", "xs.push(n +% 1)"), "postcondition"),
             (storage.COUNTDOWN.replace("old(xs[j])", "old(xs[j+1])"), "contract_bounds"),
-            (storage.COUNTDOWN.replace("first=view[0]", "first=xs.pop()"), "live_view"),
+            (storage.COUNTDOWN.replace("first=view[0]", "first=xs.pop()+view[0]"), "live_view"),
             (storage.COUNTDOWN.replace("append(mut xs,left)", "append(mut xs,left-1)"), "invariant_step"),
             (storage.TABLE.replace("table.cols.push(6)", "table.vals.push(6)"), "live_view"),
             (storage.SUFFIX.replace(" && src.len<=isize.max-24", ""), "storage_limit"),

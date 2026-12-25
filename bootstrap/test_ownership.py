@@ -1,4 +1,7 @@
-"""Exercise affine vectors, lexical views and scope exits in both compilers."""
+"""Exercise affine vectors, views and scope exits in both compilers.
+
+The frozen Python compiler still protects the owner of a view until its block ends.
+"""
 
 import json
 import os
@@ -16,6 +19,20 @@ ALLOC = b"vec alloc\n"
 FREE = b"vec free\n"
 OWNER = "let mut v = byte_vec()\n"
 VIEW = OWNER + "let w = vec_view(v)\n"
+WRITES = [
+    "vec_clear(mut v)",
+    "vec_push(mut v,1)",
+    'vec_extend(mut v,"")',
+    "let x = move(v)",
+    "{ let other = vec_view(v) }\nvec_clear(mut v)",
+    "if false then vec_push(mut v,1) else ()",
+    "for i in 0..1 { vec_clear(mut v) }",
+]
+# How a function can return an owner that was viewed before
+RETURNS = [("ByteVec", "move(v)", "fresh()"), ("Result[ByteVec,Bytes]", "Ok(move(v))", "produce(true)")]
+VIEWED_RETURNS = [f"fn f()->{result} = {{ let v = fresh()\nlet w = vec_view(v)\nprint_view(w)\n{body} }}"
+                  for result, tail, fallback in RETURNS
+                  for body in (tail, f"return {tail}", f"if true then {{ return {tail} }} else ()\n{fallback}")]
 
 FACTORIES = """
 fn fresh()->ByteVec !{alloc} = byte_vec()
@@ -96,7 +113,7 @@ class OwnershipChecks:
             with self.subTest(case=case):
                 self.reject("fn main()->Unit = {\n" + prefix + case + "\n}")
 
-    def test_growth_clear_move_chain_and_lexical_views(self):
+    def test_growth_clear_move_chain_and_views(self):
         expected = b"Abc\x00\xff" * 4 + b"5\n4097\n"
         self.check(READS, expected, ALLOC + FREE)
         self.check(READS, expected)
@@ -566,16 +583,18 @@ fn main()->Unit = {
                     "fn f()->ByteVec = byte_vec()", "--compiler")
 
     def test_cannot_transfer_a_viewed_or_already_moved_owner(self):
-        for result, tail, fallback in (
-            ("ByteVec", "move(v)", "fresh()"),
-            ("Result[ByteVec,Bytes]", "Ok(move(v))", "produce(true)"),
-        ):
-            early = "if true then { return " + tail + " } else ()\n" + fallback
-            for previous in ("let w = vec_view(v)", "let x = move(v)"):
-                for body in (tail, "return " + tail, early):
+        for result, tail, fallback in RETURNS:
+            early = "if true then { return " + tail + " } else ()\n"
+            for previous, bodies in (
+                ("let w = vec_view(v)", ("let x = move(v)\nprint_view(w)\n" + tail.replace("(v)", "(x)"),
+                                         early + "print_view(w)\n" + fallback)),
+                ("let x = move(v)", (tail, "return " + tail, early + fallback)),
+            ):
+                for body in bodies:
                     with self.subTest(result=result, previous=previous, body=body):
                         self.reject(FACTORIES + "fn main()->Unit = ()\n"
-                                    f"fn f()->{result} = {{ let v = fresh()\n{previous}\n{body} }}")
+                                    f"fn f()->{result} = {{ let v = fresh()\n{previous}\n{body} }}",
+                                    reason=b"live" if "view" in previous else b"move")
         self.reject(FACTORIES + """
 fn f()->Result[ByteVec,Bytes] = {
   let v = fresh()
@@ -609,11 +628,13 @@ fn main()->Unit = ()
         self.reject(FACTORIES + """
 fn bad()->Result[ByteVec,Bytes] = match produce(true) {
   Ok(v) => { let w = vec_view(v)
-             Ok(move(v)) },
+             if true then { return Ok(move(v)) } else ()
+             print_view(w)
+             Err("no") },
   Err(e) => Err(e)
 }
 fn main()->Unit = ()
-""")
+""", reason=b"live")
 
     def test_storage_and_by_value_formals_cannot_contain_owners_or_views(self):
         for typ in ("ByteVec", "ByteView"):
@@ -729,7 +750,7 @@ fn main()->Unit = ()
         self.reject("type Choice = Take | Skip\nfn main()->Unit = {\n" + OWNER +
                     "match Take { Take => { let x = move(v) }, Skip => () }\n}")
 
-    def test_views_are_lexical_not_aliased_or_implicitly_copied(self):
+    def test_views_are_not_aliased_or_implicitly_copied(self):
         self.reject_statements(OWNER, [
             "let mut w = vec_view(v)",
             "let w = if true then vec_view(v) else vec_view(v)",
@@ -755,26 +776,25 @@ fn main()->Unit = ()
             "let mut dst = byte_vec()\nvec_extend(mut dst,w)",
         ])
 
-    def test_borrow_ends_at_block_exit_not_at_last_read(self):
-        self.reject_statements(VIEW + "print_view(w)\n", [
-            "vec_clear(mut v)",
-            "vec_push(mut v,1)",
-            'vec_extend(mut v,"")',
-            "let x = move(v)",
-            "{ let other = vec_view(v) }\nvec_clear(mut v)",
-            "if false then vec_push(mut v,1) else ()",
-            "for i in 0..1 { vec_clear(mut v) }",
-        ])
+    def test_no_write_before_the_last_read_of_a_view(self):
+        self.reject_statements(VIEW + "print_view(w)\n", [write + "\nprint_view(w)" for write in WRITES])
 
 
 class NativeOwnershipTests(OwnershipChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
 
+    def test_the_borrow_ends_at_the_last_read(self):
+        for source in (*("fn main()->Unit = {\n" + VIEW + "print_view(w)\n" + write + "\n}" for write in WRITES),
+                       *(FACTORIES + "fn main()->Unit = ()\n" + function for function in VIEWED_RETURNS)):
+            with self.subTest(source=source):
+                result = self.compile(source)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+
     def test_ownership_diagnostics_point_to_the_conflicting_access(self):
         for statement, code, span in [
             ("let x = move(v)\nprint_num(vec_len(v))", "use_after_move", b"v"),
-            ("let w = vec_view(v)\nvec_clear(mut v)", "live_view", b"mut v"),
-            ("let w = vec_view(v)\nlet x = move(v)", "live_view", b"move(v)"),
+            ("let w = vec_view(v)\nvec_clear(mut v)\nprint_view(w)", "live_view", b"mut v"),
+            ("let w = vec_view(v)\nlet x = move(v)\nprint_view(w)", "live_view", b"move(v)"),
             ("vec_extend(mut v,vec_bytes(v))", "loan_conflict", b"v"),
         ]:
             with self.subTest(statement=statement):
@@ -795,6 +815,12 @@ class NativeOwnershipTests(OwnershipChecks, unittest.TestCase):
 
 class PythonOwnershipTests(OwnershipChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_the_borrow_ends_with_its_block(self):
+        self.reject_statements(VIEW + "print_view(w)\n", WRITES)
+        for function in VIEWED_RETURNS:
+            with self.subTest(function=function):
+                self.reject(FACTORIES + "fn main()->Unit = ()\n" + function, reason=b"live")
 
     def test_frozen_compiler_rejects_owner_fields(self):
         self.reject("fn main()->Unit = ()\ntype Holder = {data:ByteVec}")

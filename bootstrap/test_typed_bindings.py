@@ -231,13 +231,17 @@ fn main()->Unit = {
             (owner, "{ let copy:ByteVec = move(data) }", None),
             (owner, "data = byte_vec()", None),
             (view, "let copy:ByteView = v", None),
-            (view, "let copy:ByteVec = move(data)", "live_view"),
-            (view, "vec_push(mut data,1)", "live_view"),
+            (view, "let copy:ByteVec = move(data)\nprint_view(v)", "live_view"),
+            (view, "vec_push(mut data,1)\nprint_view(v)", "live_view"),
             (MAIN + "let xs:Vec[i8] = Vec[i8]()\n", "let ys:Vec[i8] = xs", None),
             (MAIN + "let xs:Vec[i8] = Vec[i8]()\n", "xs.push(2)", None),
         ):
             with self.subTest(body=body):
                 self.reject(prefix + body + "\n}", code=code)
+        for body in ("let copy:ByteVec = move(data)", "vec_push(mut data,1)"):
+            with self.subTest(after_last_read=body):
+                result = self.compile(view + "print_view(v)\n" + body + "\n}")
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
         self.reject("fn bad(in xs:Vec[i8])->Unit = { let ys:Vec[i8] = move(xs) }\nfn main()->Unit = ()")
 
     def test_scopes_effects_and_unsupported_types(self):

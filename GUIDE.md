@@ -405,7 +405,7 @@ printf 'ab\n\ncd\n' | ./slop run --no-verify --root . examples/line_offsets.slop
 
 It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the line starts in reverse order, including the blank line. The final newline ends the last line. For a missing index, [`get(xs,i)`](std/vec.slop) returns `None`. See [vector operations and borrowing](design/card.md#growable-vectors).
 
-The example reads the vector without copying it. As long as the view is in scope, you can't grow the vector. [Try a write inside the loop](tools/focus.md#find-the-view-blocking-a-write) to see exactly where the borrow starts and ends.
+The example reads the vector without copying it. You can't grow the vector until after the last use of the view. [Try a write inside the loop](tools/focus.md#find-the-view-blocking-a-write) to see exactly where the borrow starts and ends.
 
 ## Borrow part of a vector
 
@@ -414,7 +414,7 @@ The example reads the vector without copying it. As long as the view is in scope
 ./slop focus main --file examples/pipeline.slop --at 121 --json
 ```
 
-The [pipeline](examples/pipeline.slop) passes `xs[1..xs.len]` to a helper taking `in xs:[u32]`. The helper reads every element after the first without allocating another vector. [The slice](design/card.md#typed-slices) lives in a smaller block so the caller can append another element afterward.
+The [pipeline](examples/pipeline.slop) passes `xs[1..xs.len]` to a helper taking `in xs:[u32]`. The helper reads every element after the first without allocating another vector. Nothing uses [the slice](design/card.md#typed-slices) after that, so the caller can append another element.
 
 To keep the original error along with its position, use [`at_row`](std/stream.slop) inside `try_fold_at`. Run [the example](examples/README.md#keep-the-error-and-its-row) to see how the row number changes when you pass a slice.
 
@@ -2219,7 +2219,7 @@ ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==n &&
 
 Here `old(xs[j])` reads slot `j` at function entry. Only the proof uses that earlier state. The executable never copies the vector for this clause. [Try an append that overwrites a previous value](tools/focus.md#prove-an-append).
 
-The inner block in `main` ends the view before the call to `pop`. Slop checks that the requested storage fits on the target and assumes allocation succeeds. You can also [replay the saved proof](examples/contracts/countdown-wasm.proof) for a 32-bit target without installing Z3 or Zig.
+The view in `main` isn't used after the call to `pop`. Slop checks that the requested storage fits on the target and assumes allocation succeeds. You can also [replay the saved proof](examples/contracts/countdown-wasm.proof) for a 32-bit target without installing Z3 or Zig.
 
 ```sh
 ./slop certify examples/contracts/countdown.slop --target wasm32-wasi \

@@ -298,7 +298,7 @@ The [echo program](../examples/contracts/echo.slop) calls a helper once per byte
 
 The first command checks 25 questions about the source and 50 about the [storage model](../design/verification.md#vector-certificates) without Z3. The edit always writes the right value at the end. It also overwrites the first slot. For a nonempty vector whose first value differs from `n`, that breaks [the promise to preserve earlier elements](../GUIDE.md#prove-what-an-append-preserves). Compare `inputs.xs` with `outcome.xs` in the failure report.
 
-Try replacing `first=view[0]` with `first=xs.pop()` in `main`. The compiler reports [the live view](#find-the-view-blocking-a-write) before any solver query.
+Try replacing `first=view[0]` with `first=xs.pop()+view[0]` in `main`. The compiler reports [the live view](#find-the-view-blocking-a-write) before any solver query.
 
 ### Prove a custom variant
 
@@ -495,22 +495,22 @@ The [line offsets example](../examples/line_offsets.slop) walks a vector through
   --replace 'print_num(offset.raw)' 'starts.push(offset)'
 ```
 
-Slop rejects the write on line 19. The view created on line 14 still points into `starts`. Growing that vector could move its storage. The closing brace on line 21 marks the end of the borrow, even if the last read comes earlier.
+Slop rejects the write on line 19. The view created on line 14 still points into `starts`, and growing that vector could move its storage. Line 18 uses the view again on the next iteration of the loop.
 
-Move the write past the closing brace when its inputs stay in scope, or enclose the view and its reads in a smaller block. For example, this compiles without copying the vector.
+Move the write below the last use of the view. For example, this compiles without copying the vector.
 
 ```slop
 fn main()->Unit = {
   let mut xs = Vec[usize]()
-  {
-    let items = xs.view()
-    print_num(items.len)
-  }
+  let items = xs.view()
+  print_num(items.len)
   xs.push(7)
 }
 ```
 
-Add `--json` to the failing command to see `code` set to `live_view`. The primary range marks the write, the `mut` argument or the move. The `owner` field identifies the protected place and `view` names the binding. The `related` entries mark `view_created` and `scope_end`. A view of `pair.left` still allows a write to `pair.right`. A view of one indexed row borrows the whole containing vector.
+Slop goes by statement order, so a `return` or `break` after the write makes no difference. A loop that uses the view counts as a whole, and so does an expression such as `xs.push(view[0])`. Write after the loop, or store the value in a local first.
+
+Add `--json` to the failing command to see `code` set to `live_view`. The primary range marks the write, the `mut` argument or the move. The `owner` field identifies the protected place and `view` names the binding. The `related` entries mark `view_created` and `view_used`. A view of `pair.left` still allows a write to `pair.right`. A view of one indexed row borrows the whole containing vector.
 
 ## Positions and revisions
 

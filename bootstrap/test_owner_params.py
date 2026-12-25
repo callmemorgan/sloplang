@@ -22,6 +22,9 @@ fn make(s:Bytes)->ByteVec = {
 """
 LENGTH = "fn length(in data:ByteVec)->usize !{} = vec_len(data)\n"
 PUSH = "fn push(mut data:ByteVec,c:u8)->Unit !{state,alloc} = vec_push(mut data,c)\n"
+WRITERS = [(head, call) for head in ("fn main()->Unit = {\n let mut x = byte_vec()\n",
+                                     MAIN + "fn f(mut x:ByteVec)->Unit = {\n")
+           for call in ("push(mut x,1)", "if false then push(mut x,1) else ()", "scratch { push(mut x,1) }")]
 
 
 class OwnerParamChecks:
@@ -332,14 +335,11 @@ fn main()->Unit = {
         self.reject(prefix.replace("vec_clear(mut other)", "vec_clear(mut self)") + "}\n",
                     reason=b"overlap|conflict")
 
-    def test_a_live_view_excludes_user_writers_until_block_exit(self):
-        for head in ("fn main()->Unit = {\n let mut x = byte_vec()\n",
-                     MAIN + "fn bad(mut x:ByteVec)->Unit = {\n"):
-            for call in ("push(mut x,1)", "if false then push(mut x,1) else ()",
-                         "scratch { push(mut x,1) }"):
-                with self.subTest(head=head, call=call):
-                    self.reject(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\n}",
-                                reason=b"live")
+    def test_a_live_view_excludes_user_writers_until_its_last_read(self):
+        for head, call in WRITERS:
+            with self.subTest(head=head, call=call):
+                self.reject(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\nprint_view(w)\n}",
+                            reason=b"live")
 
     def test_effect_rows_storage_callbacks_workers_and_compiler_mode(self):
         self.reject(MAIN + "fn idle(mut x:ByteVec)->Unit !{} = ()", reason=b"missing effect")
@@ -367,12 +367,22 @@ fn main()->usize = { let v = byte_vec()
 class NativeOwnerParamTests(OwnerParamChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
 
+    def test_user_writers_can_run_after_the_last_read_of_a_view(self):
+        for head, call in WRITERS:
+            with self.subTest(head=head, call=call):
+                self.generate(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\n}")
+
 
 class PythonOwnerParamTests(OwnerParamChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
 
     def test_the_reference_compiler_only_returns_unit_with_a_writable_parameter(self):
         self.reject(MAIN + "fn bad(mut x:ByteVec)->usize = vec_len(x)")
+
+    def test_the_reference_compiler_protects_the_owner_of_a_view_until_block_exit(self):
+        for head, call in WRITERS:
+            with self.subTest(head=head, call=call):
+                self.reject(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\n}", reason=b"live")
 
     def test_frozen_compiler_rejects_owner_fields(self):
         self.reject("fn main()->Unit = ()\ntype Box = {owner:ByteVec}")

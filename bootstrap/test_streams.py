@@ -198,7 +198,11 @@ fn main()->Unit = {
             "xs.push(2)", "other.push(2)").replace(",step)\n}", ",step)\n  xs.push(3)\n}")
         self.assertEqual(self.run_checked(self.traced(safe), 2), [])
         outer = TRACE.replace("match xs |>", "let v=xs.view()\n  match xs |>")
-        self.assertEqual(self.compile(outer, status=1)["code"], "live_view")
+        late = outer.replace("xs.push(7)", "xs.push(7)\n  print_num(v.len)")
+        issue = self.compile(late, status=1)
+        self.assertEqual((issue["code"], late[issue["start"]:issue["end"]]), ("live_view", "xs.push(7)"))
+        early = outer.replace("xs.push(7)", "print_num(v.len)\n  xs.push(7)")
+        self.assertEqual(self.run_checked(self.traced(early), 2), ["SAB1CD33", "7", "ABCDEFGH1357"])
         captured = STREAM.replace("x>=limit", "x>=xs[0]")
         self.assertIn("capture", self.compile(captured, status=1)["message"])
 

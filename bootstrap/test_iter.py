@@ -108,10 +108,14 @@ class Iteration(unittest.TestCase):
         self.assertEqual(self.run_checked(self.traced(EXITS), 3), ["0", "1", "2", "6", "0", "0"])
 
     def test_an_outer_view_is_still_live_after_the_fold(self):
-        bad = EXITS.replace("run(rows,usize_max())", "let outer=rows.view()\n  run(rows,usize_max())")
+        viewed = EXITS.replace("run(rows,usize_max())", "let outer=rows.view()\n  run(rows,usize_max())")
+        push = "rows.push(Request(500,2))"
+        bad = viewed.replace(push, push + "\n  print_num(outer.len)")
         issue = self.compile(bad, status=1)
         self.assertEqual(issue["code"], "live_view")
-        self.assertIn("rows", bad[issue["start"]:issue["end"]])
+        self.assertEqual(bad[issue["start"]:issue["end"]], push)
+        good = viewed.replace(push, "print_num(outer.len)\n  " + push)
+        self.assertEqual(self.run_checked(self.traced(good), 3), ["0", "1", "1", "2", "6", "0", "0"])
 
     def test_select_once_in_order_and_stop_at_first_error(self):
         # B and D are the only selected inputs before failure at row 3.

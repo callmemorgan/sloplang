@@ -248,9 +248,9 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 | `ids.clear()` | Empty the vector and keep its capacity | `state` |
 | `let w = ids.view()` | Borrow the contents for `w.len` and `w[i]` | None |
 
-A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper can take `mut xs:Vec[T]`, and its caller writes `mut` explicitly.
+A view prevents writes and moves until its last use. Reading a view of that view counts as a use, and so does a contract or `prove` that mentions it. If a loop uses a view created outside it, nothing in the loop can write to the owner. A `return` or `break` after the write makes no difference. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper can take `mut xs:Vec[T]`, and its caller writes `mut` explicitly.
 
-For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), look for the blocked operation, the view binding and its closing brace. Put the view and its reads in a smaller block if you need to write afterward.
+For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), look for the blocked operation, the view binding and the place that uses the view again. Move the write below that place, or read what you need into a local first.
 
 These helpers take copyable elements. `head` requires at least one element. Use [`first` from `std.vec`](../std/vec.slop) to handle an empty vector.
 
@@ -259,7 +259,7 @@ fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
 fn head[T](in xs:Vec[T])->T !{} = xs[0]
 ```
 
-A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the block ends because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
+A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the last use of the view because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
 
 Shared resource handles, views, scoped callbacks and `Unit` cannot be elements. [Stored functions](#stored-functions) can. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
 
@@ -280,7 +280,7 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-The [runnable pipeline](../examples/pipeline.slop) passes both the full input and smaller windows. A temporary slice lasts through the call. A named slice like `let window=xs[1..xs.len]` keeps the owner borrowed until the end of its block. You can index or reslice it. You cannot mutate, store, return or capture it. To keep independent storage, use [`copy(window)`](../std/vec.slop).
+The [runnable pipeline](../examples/pipeline.slop) passes both the full input and smaller windows. A temporary slice lasts through the call. A named slice like `let window=xs[1..xs.len]` keeps the owner borrowed until its last use. You can index or reslice it. You cannot mutate, store, return or capture it. To keep independent storage, use [`copy(window)`](../std/vec.slop).
 
 Use `in xs:[T]` in a generic helper for copyable vector elements, including `u8`. The literal spelling `in src:[u8]` keeps its original meaning of immutable `Bytes`. A range of a growable `Vec[u8]` cannot become `Bytes`. Use a generic slice helper to read it.
 
@@ -305,7 +305,7 @@ Each write goes straight to the caller's storage, so nothing is copied back and 
 
 - Two loans of one owner in the same call are an error, even if their ranges are apart. A call like `swap(mut xs,i,j)` with two indices is the usual way around this.
 - Read a value first if a later argument needs it. Write `let x=xs[j]` and then `xs.set(i,x)`.
-- A view such as `let w=xs[0..4]` blocks writes until the end of its block.
+- A view such as `let w=xs[0..4]` blocks writes until its last use.
 
 You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
 
@@ -426,7 +426,7 @@ Use [`std.history`](../std/history.slop) to keep several versions of a sorted ma
 
 ### Records with owned fields
 
-A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.
+A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until its last use, and a disjoint field such as `rows.data` can still change.
 
 Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
@@ -448,7 +448,7 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `run_copies(n,replies,ends,ctx,work)` calls `fn work(ctx:T,i:usize)->Bytes` for each `i<n` in its own copy of the program. A copy starts with everything in memory, including maps and buffers, and its changes never reach the caller unless [`heap_share`](../bootstrap/README.md#build-one-result-together) is in effect. On `true`, the replies are appended to the buffer `replies` in order and each reply's end position is pushed to the `Words` value `ends`. On `false`, neither changes. Allow `alloc`, `parallel`, `process` and the visitor's effects. It needs a native target and `--no-verify`. See [what a copy can do](../bootstrap/README.md#copies-of-a-program).
 
-`let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until the end of its block. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
+`let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until its last use. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 
 Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 

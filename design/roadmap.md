@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M48 to M51 and M55 to M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M51 and M55 to M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -33,7 +33,7 @@ V32a speeds up a native program only if Slop can prove all of it. That covers th
 | V32l · Text, command line and files | The verifier also handles the runtime calls for these, plus private records. Prove 29 of the 48. About half of those need contracts first, up to 31 lines each. |
 | M45 · [Skip unchanged tests](../tools/testing.md#skip-unchanged-tests) · Delivered | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
 | M46 · [Test contracts with generated inputs](../GUIDE.md#test-a-contract-on-generated-inputs) · Delivered | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
-| M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
+| M47 · [End a view at its last use](../tools/focus.md#find-the-view-blocking-a-write) · Delivered | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or proof can read that view. Compare the rule with every path through random programs. |
 | M48 · [Replace a service in a test](../GUIDE.md#replace-a-service-in-a-test) · Delivered | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
 | M61 · [Crash a program in a test](../GUIDE.md#crash-a-program-in-a-test) · Delivered | Crash a job runner at every step, start it again and check that no job is silently lost and no unsafe job runs twice. Plant crash bugs and find each one with a short input that always fails the same way. Stop the real file code at every step and compare what's left on disk. |
 

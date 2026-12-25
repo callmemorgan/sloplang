@@ -208,9 +208,9 @@ fn main()->Unit = match read_all() {
             ("let x=row(42)\nm.set(0,move(x))\nlet y=move(x)", "use_after_move"),
             ("let x=row(42)\nif true { m.push(move(x)) }", None),
             ("let x=row(42)\nfor i in 0..2 { m.push(move(x)) }", None),
-            ("let v=m[0].view()\nm.push(row(1))", "live_view"),
-            ("let v=m[0].view()\nm[1].clear()", "live_view"),
-            ("let v=m[0].view()\nlet x=move(m)", "live_view"),
+            ("let v=m[0].view()\nm.push(row(1))\nprint_num(v[0])", "live_view"),
+            ("let v=m[0].view()\nm[1].clear()\nprint_num(v[0])", "live_view"),
+            ("let v=m[0].view()\nlet x=move(m)\nprint_num(v[0])", "live_view"),
             ("let w=m.view()\nw[0].push(3)", "borrow_mode"),
             ("let w=m.view()\nlet x=w[0]", None),
             ("let x=see(m[0],m[1].pop())", "loan_conflict"),
@@ -226,6 +226,9 @@ fn main()->Unit = match read_all() {
         ):
             with self.subTest(bad=bad):
                 self.reject(prefix + bad + "\n}", code)
+        for write in ("m.push(row(1))", "m[1].clear()", "let x=move(m)"):
+            with self.subTest(after_last_read=write):
+                self.compile(prefix + "let v=m[0].view()\nprint_num(v[0])\n" + write + "\n}")
 
     def test_no_hidden_owners_or_escaped_scratch_storage(self):
         for bad in [

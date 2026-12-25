@@ -339,15 +339,19 @@ fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,movi
  let message=if moving then "cannot move an owner with a live view" else "cannot mutate an owner with a live view"
  let dst=begin_diagnostic("compile",here.start.raw,here.end.raw,"live_view",message)
  let created=source_span(origin.binding)
- let scope=source_span(origin.scope)
- let close=Span(scope.file,ByteOffset(scope.end.raw-1),scope.end)
+ let used=source_span(origin.last)
  let name=original(child(origin.binding.raw,0))
  let owner=protected_place(loan)
  let label=join_bytes("view '",join_bytes(name,"'"))
  let first=join_bytes(label,join_bytes(" borrows '",join_bytes(owner,"' here")))
- let last=join_bytes(label," stays live until this block ends")
- let hint=if moving then "Put the view and its uses in a smaller block before moving the owner."
-  else "Put the view and its uses in a smaller block before the write."
+ // The write can also come after the use in the text. Then a loop goes back to
+ // the use, or both are in one statement.
+ let later=used.start.raw>=here.end.raw
+ let last=join_bytes(label,if later then " is used again here" else if origin.again then " is used here in the same loop"
+  else " is used here in the same statement")
+ let hint=if later then (if moving then "Move the owner after the last use of the view." else "Write to the owner after the last use of the view.")
+  else if origin.again then (if moving then "Move the owner after the loop." else "Write to the owner after the loop, or create the view inside it.")
+  else "Store what you need from the view in a local before this statement."
  if self.diag_path=="" && self.parts.len==0 {
   let pos=line_column(self.diag_source,ByteOffset(0),here.start)
   if self.config.json then {
@@ -367,7 +371,7 @@ fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,movi
  }
  borrow_note(dst,created,"view_created",first)
  if self.config.json { buf_append(dst,",") }
- borrow_note(dst,close,"scope_end",last)
+ borrow_note(dst,used,"view_used",last)
  if self.config.json then buf_append(dst,"]")
  else {
   buf_append(dst,"\n")

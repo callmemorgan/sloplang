@@ -85,10 +85,17 @@ class NativeRecordOwnerTests(unittest.TestCase):
         self.assertLessEqual(issue["end"], len((prefix + bad).encode()), issue)
         return issue
 
-    def reject_cases(self, prefix, cases, *, code=None):
+    def reject_cases(self, prefix, cases, suffix="\n}", *, code=None):
         for case in cases:
             with self.subTest(case=case):
-                self.reject(prefix, case, "\n}", code=code)
+                self.reject(prefix, case, suffix, code=code)
+
+    def reject_before_last_read(self, prefix, read, cases):
+        """Each case must fail before a read of a live view, and compile after it."""
+        self.reject_cases(prefix, cases, f"\n{read}\n}}", code="live_view")
+        for case in cases:
+            with self.subTest(after_last_read=case):
+                self.generate(f"{prefix}{read}\n{case}\n}}")
 
     def test_fresh_and_moved_fields_reborrow_and_write_back_after_growth(self):
         self.check(FACTORIES + LOANS + """
@@ -361,8 +368,8 @@ fn main()->Unit = {
             "let p = Pair(move(ids),move(ids),move(data))",
             "let t = Table(move(ids),number_text(ids.len))",
         ), code="use_after_move")
-        self.reject_cases(prefix + "let w = ids.view()\n",
-                          ('let t = Table(move(ids),"bad")',), code="live_view")
+        self.reject_before_last_read(prefix + "let w = ids.view()\n", "print_num(w[0])",
+                                     ('let t = Table(move(ids),"bad")',))
 
     def test_mismatched_fields_report_exact_types_and_byte_offsets(self):
         prefix = "// π\r\n" + TABLE + "fn main()->Unit = { let t = Table("
@@ -487,21 +494,20 @@ fn main()->Unit = {
                 self.reject_cases(header, writes)
         self.reject(prefix + MAIN + "fn bad(in t:Table)->Table = ", "move(t)")
 
-    def test_views_exclude_writes_and_whole_moves_through_end_of_block(self):
+    def test_views_exclude_writes_and_whole_moves_until_their_last_read(self):
         prefix = FACTORIES + LOANS + "fn main()->Unit = { let mut t = table(1)\n"
-        self.reject_cases(prefix + "let w = t.ids.view()\nprint_num(w[0])\n", (
+        self.reject_before_last_read(prefix + "let w = t.ids.view()\nprint_num(w[0])\n", "print_num(w.len)", (
             "t.ids.push(1)", "t.ids.set(0,1)", "let x = t.ids.pop()", "t.ids.clear()",
             "append(mut t.ids,1)", "add(mut t,0)", "let frozen = move(t)",
             "if false then t.ids.clear() else ()", "{ let u = t.ids.view() }\nt.ids.clear()",
-        ), code="live_view")
+        ))
         self.reject_cases(prefix, ("let mut w = t.ids.view()", "let w = t.ids.view()\nlet copy = w"))
-        self.reject_cases(FACTORIES + PAIR + """
+        self.reject_before_last_read(FACTORIES + PAIR + """
 fn main()->Unit = {
   let mut p = Pair(single(1),single(2),text("a"))
   let w = vec_view(p.data)
   print_view(w)
-""", ("vec_push(mut p.data,1)", "vec_clear(mut p.data)", "p.data.clear()", "let frozen = move(p)"),
-                          code="live_view")
+""", "print_view(w)", ("vec_push(mut p.data,1)", "vec_clear(mut p.data)", "p.data.clear()", "let frozen = move(p)"))
 
     def test_overlapping_paths_conflict_in_both_orders_and_nested_calls(self):
         prefix = FACTORIES + LOANS + """
@@ -534,8 +540,8 @@ fn main()->Unit = {
   let w = n.a.ids.view()
 """
         self.generate(prefix + "add(mut n.b,1)\nn.b.ids.push(w[0])\n}")
-        self.reject_cases(prefix, ("add(mut n.a,1)", "n.a.ids.push(1)", "let x = move(n)"),
-                          code="live_view")
+        self.reject_before_last_read(prefix, "print_num(w[0])",
+                                     ("add(mut n.a,1)", "n.a.ids.push(1)", "let x = move(n)"))
 
     def test_scratch_cannot_leak_bytes_through_field_loans_or_return(self):
         defs = FACTORIES + LOANS + """

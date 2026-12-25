@@ -436,7 +436,7 @@ tests-modules:
 tests-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    bootstrap.test_callbacks bootstrap.test_generic_callbacks bootstrap.test_lambdas \
-	    bootstrap.test_ownership bootstrap.test_owner_params bootstrap.test_record_owners \
+	    bootstrap.test_ownership bootstrap.test_view_lifetimes bootstrap.test_owner_params bootstrap.test_record_owners \
 	    bootstrap.test_worker_owner bootstrap.test_scratch bootstrap.test_copy bootstrap.test_mut \
 	    bootstrap.test_mut_results bootstrap.test_result bootstrap.test_generics bootstrap.test_records \
 	    bootstrap.test_nested_vectors bootstrap.test_vector_programs bootstrap.test_slices bootstrap.test_writable_slices \

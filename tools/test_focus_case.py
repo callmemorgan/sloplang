@@ -349,6 +349,7 @@ pub fn handle(reply:Reply)->Unit = {
   {
     let items=p.left.view()
     match reply { Idle | Busy => print_num(items.len) }
+    print_num(items.len+1)
   }
 }
 """)
@@ -360,13 +361,19 @@ pub fn handle(reply:Reply)->Unit = {
         self.assertEqual((error["code"], error["view"], error["owner"]), ("live_view", "items", "p.left"))
         self.assertNotIn("edits", error)
         proposed = before[handler].replace(b"items.len) }", b"items.len), Cancelled => p.left.push(7) }")
-        for item, text in zip((error, *error["related"]), (b"p.left.push(7)", b"let items=p.left.view()", b"}"),
+        for item, text in zip((error, *error["related"]), (b"p.left.push(7)", b"let items=p.left.view()", b"items.len"),
                               strict=True):
             self.assertEqual(item["file"], str(handler))
             self.assertEqual(proposed[slice(*item["file_span"])], text)
         self.assertEqual([item["line"] for item in (error, *error["related"])], [7, 6, 8])
         self.assertEqual(self.sources(), before)
         ok = *args, "p.right.push(7)"
+        self.compare(self.query(*ok), *ok, output=b"0\n1\n1\n")
+        # The blocked write fits once nothing after the match reads the view.
+        # The arm that reads it never runs together with the new one.
+        handler.write_bytes(before[handler].replace(b"    print_num(items.len+1)\n", b""))
+        key = self.query("--matches")["revision"]
+        ok = *ADD, "--against", key, "--append-main", "handle(Cancelled)", "--arm", "p.left.push(7)"
         self.compare(self.query(*ok), *ok, output=b"0\n")
 
     def test_unused_union_and_an_integer_entry_do_not_require_an_exercise(self):
