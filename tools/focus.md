@@ -2,9 +2,36 @@
 
 Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. It never writes your files or runs the edited program. To change a name everywhere it's used, try [`slop rename`](rename.md). To see what fits in an unfinished expression, try [`slop holes`](holes.md).
 
-After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) calls Python and Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
+After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) and the [project view](#look-up-names-in-a-project) call Python. Proofs also need Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
-[Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Fix a blocked write](#find-the-view-blocking-a-write) · [Use JSON revisions](#positions-and-revisions)
+[Look up names](#look-up-names-in-a-project) · [Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Fix a blocked write](#find-the-view-blocking-a-write) · [Use JSON revisions](#positions-and-revisions)
+
+## Look up names in a project
+
+Run this in your project to see several functions or types at once, without knowing which files they're in:
+
+```sh
+slop focus pushed Bound
+slop focus eval.slop.pushed --callers
+```
+
+You get each one in full, then the types and signatures they use, the imports they need and what's declared nearby. This is the same view that [`slop mcp`](mcp.md#what-the-agent-gets) gives a coding agent.
+
+- Put the end of a file path before a name to pick between matches: `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work. For a variant, write `Reply.Ok`.
+- `--callers` adds what uses each one. `--suite FILE` runs the [tests](testing.md) that use them and lists the branches no test reaches.
+- `--seen FILE` doesn't repeat signatures, types and imports already shown by earlier commands with the same file. It only names or counts them, unless they changed. This saves a coding agent from reading the same types again and again. `--include-seen` repeats everything once.
+- `--no-context` leaves out everything but the names you asked for, and `--json` prints an object.
+- `--root DIR` chooses a project other than the current folder, and `--file FILE` only looks in one file. If that file is somewhere else, its Git repository is the project.
+
+Each agent session needs its own `--seen` file, because a new agent hasn't read what an earlier one has. To use one for every command in this view, start the session with:
+
+```sh
+export SLOP_FOCUS_SEEN=$(mktemp)
+```
+
+Slop can't tell if you cut off the output with a command like `head`, so read it in full.
+
+This view needs Python. With one name and `--file`, or with any option below, Focus runs in the compiler as described in the rest of this page. One name alone means the compiler's own code if you're inside Slop's checkout, if the current folder has no Slop files, or if it's far too large for one project. Add `--root .` to search the current folder anyway.
 
 ## Read a function in context
 

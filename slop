@@ -9,6 +9,7 @@ print_help() {
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
         '       slop check [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop run [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop focus NAME [NAME ...] [--root DIR] [--file FILE] [--std-root DIR] [--callers] [--suite FILE] [--no-context] [--seen FILE [--include-seen]] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -187,6 +188,44 @@ case ${1-} in
         # Keep ordinary Focus fully native, including when a literal edit
         # happens to contain "--prove". Only this option starts the lab.
         skip=0
+        # Several names, names in a whole project and --seen are for a Python tool. The compiler does everything else, also if
+        # SLOP_FOCUS_SEEN is set, so that this never changes where a name is looked up.
+        names=0
+        project=''
+        plain=yes
+        file=''
+        folder=''
+        for opt do
+            if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+            case $opt in
+                --file) file=yes; skip=1 ;;
+                --root) folder=yes; skip=1 ;;
+                --std-root) skip=1 ;;
+                --seen|--suite) project=yes; skip=1 ;;
+                --include-seen|--no-context) project=yes ;;
+                --json|--compact|--callers) ;;
+                -*) plain='' ;;
+                *) names=$((names + 1)) ;;
+            esac
+        done
+        python=${PYTHON:-"$root/.venv/bin/python"}
+        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        if [ "$names" -gt 1 ]; then project=yes; fi
+        if [ -z "$file" ]; then
+            project=$project$folder
+            # One name alone means the compiler's own code inside Slop's checkout, and also where there's no project.
+            checkout=$(cd "$root" && pwd -P)
+            case $(pwd -P)/ in
+                "$checkout"/*) ;;
+                *) if [ -z "$project" ] && command -v "$python" >/dev/null; then project=yes; SLOP_FOCUS_ELSE=yes; export SLOP_FOCUS_ELSE; fi ;;
+            esac
+        fi
+        if [ -n "$plain" ] && [ -n "$project" ]; then
+            command -v "$python" >/dev/null || fail 'Looking up names in a project needs Python. Pass one name and --file to do without.'
+            unset PYTHONPATH PYTHONHOME
+            exec "$python" "$root/tools/focus_names.py" "$@"
+        fi
+        skip=0
         for opt do
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
             case $opt in
@@ -195,8 +234,6 @@ case ${1-} in
                 --replace|--arm-at) skip=2 ;;
                 --range) skip=3 ;;
                 --prove)
-                    python=${PYTHON:-"$root/.venv/bin/python"}
-                    if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
                     command -v "$python" >/dev/null || fail 'Focus proofs need Python. See GUIDE.md.'
                     exec "$python" "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
             esac

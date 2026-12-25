@@ -2307,7 +2307,7 @@ Slop checks 30 questions about the source and 94 about the [runtime model](desig
 
 ## Work on one function
 
-After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
+After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3. To see several names from your own project at once, [leave out `--file`](tools/focus.md#look-up-names-in-a-project).
 
 ```sh
 ./slop focus show --file examples/reply.slop --with-callers
