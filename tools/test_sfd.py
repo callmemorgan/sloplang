@@ -745,6 +745,30 @@ class FinderTests(FinderCase):
         self.check_lines(["tree/bin/tool"], "--tracked", "-S", "3b", "", "tree")
         self.check_lines(["tree/empty"], "--tracked", "--changed-before", "2000-01-01", "", "tree")
 
+    @unittest.skipUnless(os.geteuid(), "root can search any directory")
+    def test_tracked_files_that_cannot_be_inspected_are_reported(self):
+        for name in ("src/a", "src/b.c", "lib/c", "module/d"):
+            self.put(name, b"data")
+        self.put(".git/index", git_index([("gone", 0o100644, 0), ("lib/c", 0o100644, 0), ("lib/c/d", 0o100644, 0),
+                                          ("module", 0o160000, 0), ("src/a", 0o100644, 0), ("src/b.c", 0o100644, 0)]))
+        for name, mode in (("src", 0o600), ("module", 0)):
+            self.addCleanup((self.root / name).chmod, 0o755)
+            (self.root / name).chmod(mode)
+        for args, shown, unseen in (
+                (("-S+1b",), ["lib/c"], ["src/a", "src/b.c"]), (("-tx",), [], ["src/a", "src/b.c"]),
+                (("--changed-within=9d", "-tf"), ["lib/c"], ["src/a", "src/b.c"]),
+                (("-S+1b", "-E*.c"), ["lib/c"], ["src/a"]), (("-S+1b", "--and", "c$"), ["lib/c"], ["src/b.c"]),
+                (("-te",), [], ["module", "src/a", "src/b.c"]),
+                (("-tf",), ["gone", "lib/c", "lib/c/d", "src/a", "src/b.c"], [])):
+            with self.subTest(args=args):
+                self.check_lines(["tree/" + name for name in shown], "--tracked", *args, ".", "tree")
+                proc = subprocess.run([self.exe, "--tracked", "--show-errors", *args, ".", "tree"], cwd=self.cwd,
+                                      env=self.env, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout.decode().splitlines()),
+                                 (0, ["tree/" + name for name in shown]))
+                self.assertEqual(proc.stderr.decode().splitlines(),
+                                 [f"sfd: tree/{name}: {os.strerror(errno.EACCES)}" for name in unseen])
+
     def test_gitdir_and_index_encodings(self):
         self.put(".git", b"gitdir: ../metadata\n")
         meta = self.cwd / "metadata"

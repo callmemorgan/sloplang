@@ -263,10 +263,17 @@ fn excluded_path(list:WordMap,path:Bytes,dir:Bool)->Bool = {
   false
 }
 
+// An index entry has no traversal error. Report a failed lookup in the same
+// way, but not for a deleted file (ENOENT or ENOTDIR).
+fn unseen(s:Search,path:Bytes,code:usize)->Bool = {
+  if s.report && code!=0 && code!=2 && code!=20 { describe_error(path,code) }
+  code!=0
+}
+
 // Kind comes from Git, even when a tracked file has been deleted. Size,
 // executable bits and timestamps need metadata from the working tree.
 fn worktree_matches(s:Search,path:Bytes,kind:EntryKind,info:Words)->Bool = {
-  if stat_path(path,info)!=0 { return false }
+  if unseen(s,path,stat_path(path,info)) { return false }
   if s.window.active && !in_window(s.window,word_get(info,2),word_get(info,3)) {
     return false
   }
@@ -274,13 +281,13 @@ fn worktree_matches(s:Search,path:Bytes,kind:EntryKind,info:Words)->Bool = {
   if s.k.empty {
     if is_kind(kind,Directory) then {
       let probe=inspect_root(path,Metadata)
-      if !tree_empty(probe,0) { return false }
+      if unseen(s,path,tree_error(probe,0)) || !tree_empty(probe,0) { return false }
     } else if !is_kind(kind,File) || size!=0 { return false }
   }
   if s.b.size_limit || s.k.executable {
     if is_kind(kind,Symlink) {
       let target=real_path(path)
-      if target=="" || stat_path(target,info)!=0 { return false }
+      if target=="" || unseen(s,target,stat_path(target,info)) { return false }
     }
     let mode=word_get(info,0)
     if s.k.executable && !is_executable(mode) { return false }
