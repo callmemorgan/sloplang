@@ -490,6 +490,8 @@ For the example filter, an export named `selected` becomes `uint32_t slop_export
 
 The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
 
+The loader does not read the section headers, but a C linker does. The reader checks that they describe the same tables and that the file has no other sections. Without this check a linker could connect the caller to a different library.
+
 The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of each direct branch. A 32-bit move can copy a partially defined result. A wider add can use two known low bytes when the code only needs the low byte of their sum. The other bits and the flags for the full sum stay unknown. An AND can produce a fully known word when one operand clears every unspecified bit of the other. [The tests](../lab/test_structured_results.py) cover these cases and reject an attempt to use a 16-bit mask to justify a 32-bit return.
 
 Branches can share an earlier return. The checker rejects a cycle on any path, overlapping instructions, a result that depends on unspecified bits or flags, ordinary memory access, calls and adjustments to the stack.

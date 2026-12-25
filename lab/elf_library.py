@@ -9,6 +9,7 @@ from .native_proof import HEADER, IDENT, MAX_SIZE, SEGMENT
 
 SYMBOL = struct.Struct("<IBBHQQ")
 DYNAMIC = struct.Struct("<QQ")
+SECTION = struct.Struct("<IIQQQQIIQQ")
 PREFIX = "slop_export_"
 START = HEADER.size + 4*SEGMENT.size
 
@@ -59,6 +60,35 @@ def layout(raw):
     return end, table[4], table[6], table[5], table[10]
 
 
+def sections(raw, end, count, hashes, symtab, strings, size):
+    """A linker reads these headers instead of the ones that the loader uses.
+
+    Both have to describe the same tables. Otherwise "cc caller.c ./filter.so"
+    could take a function from another file, or from code hidden in this one.
+    """
+    base = (end+4095) & ~4095
+    length = SEGMENT.unpack_from(raw, HEADER.size+SEGMENT.size)[5]
+    _, _, _, _, _, _, start, _, _, _, _, width, rows, last = HEADER.unpack_from(raw)
+    require((width, rows, last) == (SECTION.size, 7, 6) and start+rows*width <= len(raw),
+            "unexpected section header table")
+    table = list(SECTION.iter_unpack(raw[start:start+rows*width]))
+    names = raw[table[last][4]:table[last][4]+table[last][5]]
+    code = table[4]
+    # Type, flags, address, offset, size, links to other sections and the size of an entry.
+    # The alignment and the place of the names vary between linkers and change nothing.
+    for (name, *found, _, entry), (label, *expected) in zip(table, (
+            (b"", 0, 0, 0, 0, 0, 0, 0, 0),
+            (b".hash", 5, 2, START, START, hashes, 2, 0, 4),
+            (b".dynsym", 11, 2, symtab, symtab, count*SYMBOL.size, 3, 1, SYMBOL.size),
+            (b".dynstr", 3, 2, strings, strings, size, 0, 0, 0),
+            (b".text", 1, 6, code[3], code[3], code[5], 0, 0, 0),
+            (b".dynamic", 6, 3, base, base, length, 3, 0, DYNAMIC.size),
+            (b".shstrtab", 3, 0, 0, table[last][4], table[last][5], 0, 0, 0)), strict=True):
+        require([*found, entry] == expected and names.startswith(label+b"\0", name),
+                "unexpected section " + (label.decode() or "header"))
+    require(strings+size <= code[3] <= code[3]+code[5] <= end, "code section outside the code mapping")
+
+
 @dataclass(frozen=True)
 class Function:
     raw: bytes
@@ -88,6 +118,7 @@ def functions(raw, names):
     require(lookup + 4*(2+buckets+count) <= symtab and symtab % 8 == 0 and
             symtab + count*SYMBOL.size == strings and size >= 1 and strings+size < end,
             "invalid symbol or string table span")
+    sections(raw, end, count, 4*(2+buckets+count), symtab, strings, size)
     heads = struct.unpack_from(f"<{buckets}I", raw, lookup+8)
     chain = struct.unpack_from(f"<{count}I", raw, lookup+8+4*buckets)
     text = raw[strings:strings+size]

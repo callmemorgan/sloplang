@@ -118,6 +118,15 @@ class LibraryBuilds(unittest.TestCase):
         self.assertEqual((error["code"], error["inputs"]), ("code_mismatch", {"code":599}))
         self.assertFalse((self.work/"invoked").exists())
 
+    def test_headers_in_the_current_directory_are_never_compiled(self):
+        args = ("lib", STATUS, "--export", "selected", "-o", self.output)
+        self.call(*args)
+        clean = self.output.read_bytes()
+        for name in ("system.h", "runtime.h", "integers.h"):
+            (self.work/name).write_text("#error wrong header\n")
+        self.call(*args)
+        self.assertEqual(self.output.read_bytes(), clean)
+
     def test_c_caller_uses_a_function_proved_across_modules(self):
         self.build()
         main = self.work/"caller.c"
@@ -217,6 +226,51 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
         for n in (0, 40, elf_library.START-1, end-1, base+16):
             self.denied(data[:n], spec)
         self.denied(data+bytes(native_proof.MAX_SIZE), spec)
+
+    def test_section_headers_cannot_show_a_linker_another_library(self):
+        # "cc caller.c ./filter.so" follows these headers. The loader never reads them.
+        self.build()
+        spec = codeproof.library_profile(unit()[2], ["selected"])
+        data = self.output.read_bytes()
+        start, = struct.unpack_from("<Q", data, 40)
+        rows = [list(row) for row in elf_library.SECTION.iter_unpack(data[start:start+7*64])]
+        self.assertEqual(rows[5][1], 6)
+
+        def linked(extra, rows):
+            raw = data+extra
+            table = b"".join(elf_library.SECTION.pack(*row) for row in rows)
+            return changed(raw, 40, struct.pack("<Q", len(raw)))+table
+
+        x86_proof.validate(linked(b"", rows), spec)
+        # A name for the library makes the caller load that file instead.
+        renamed = [row.copy() for row in rows]
+        strings = data[rows[3][4]:rows[3][4]+rows[3][5]]+b"./other.so\0"
+        entries = data[rows[5][4]:rows[5][4]+80]+struct.pack("<4Q", 14, rows[3][5], 0, 0)
+        renamed[3][4:6] = len(data), len(strings)
+        renamed[5][4:6] = len(data)+len(strings), len(entries)
+        fake = linked(strings+entries, renamed)
+        self.denied(fake, spec)
+        main, path = self.work/"caller.c", self.work/"host"
+        main.write_text("extern unsigned slop_export_selected(unsigned);\n"
+                        "int main(void) { return slop_export_selected(1); }\n")
+        self.output.write_bytes(fake)
+        subprocess.run(["cc", main, self.output, "-o", path], check=True, timeout=10)
+        self.assertIn(b"./other.so", path.read_bytes())
+        # GCC takes bytecode sections as source code to compile into the caller.
+        names = data[rows[6][4]:rows[6][4]+rows[6][5]]+b".gnu.lto_.main\0"
+        extra = [row.copy() for row in rows]
+        extra[6][4:6] = len(data), len(names)
+        bytecode = [rows[6][5], 1, 0, 0, len(data), 8, 0, 0, 1, 0]
+        fake = changed(linked(names, [*extra, bytecode]), 60, struct.pack("<H", 8))
+        self.denied(fake, spec)
+        for i, row in enumerate(rows):
+            for j in range(len(row)):
+                # Alignment, the length of the code and the place of the names can vary.
+                if j != 8 and (i, j) not in ((4, 5), (6, 4), (6, 5)):
+                    with self.subTest(section=i, field=j):
+                        bad = [r.copy() for r in rows]
+                        bad[i][j] += 1 << 20
+                        self.denied(linked(b"", bad), spec)
 
     def test_changed_binary_or_source_never_replaces_a_good_library(self):
         self.source.write_text(FILTER)

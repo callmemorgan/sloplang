@@ -75,12 +75,14 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
     code = wrappers(code, spec)
     report["c_sha256"] = sha256(code).hexdigest()
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-lib-") as tmp:
-        candidate = Path(tmp) / "library.so"
+        candidate, unit = Path(tmp) / "library.so", Path(tmp) / "library.c"
+        # For standard input a compiler prefers a system.h in the current directory over the trusted one.
+        unit.write_bytes(code)
         subprocess.run([cc or os.environ.get("CC", "cc"), "-std=c11", "-O3", "-fPIC", "-shared",
                         "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables",
                         "-nostdlib", "-s", "-Wl,--hash-style=sysv,--gc-sections,--build-id=none,-z,defs,-e,0",
                         "-Xlinker", "-T", "-Xlinker", ROOT / "tools/library.ld", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", candidate], input=code, check=True)
+                        unit, "-o", candidate], stdin=subprocess.DEVNULL, check=True)
         validate(command, report, spec, candidate)
         verified.check_destination(report, output)
         os.replace(candidate, output)
