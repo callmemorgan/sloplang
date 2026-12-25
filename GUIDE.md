@@ -495,7 +495,9 @@ fn main()->Unit = {
 
 The root starts at depth 0, and `enable(mut options,MaxDepth(1))` stops at its immediate children. `MaxDepth` caps larger values at 65,534, and you can check that limit with `tree_depth_limit()`. Leave out `MaxDepth` when you want an unlimited walk.
 
-`SkipHidden` hides dotfiles. `UseIgnore` reads `.ignore` and repository rules. Add `enable_ignore(mut options,SkipVcs)` to keep `.ignore` and skip Git rules. The same module supplies `UseFdIgnore`, `UseRgIgnore`, `InheritIgnore` and `IgnoreDirsOnly`. For older code, change `enable(mut options,UseIgnore)` to `enable_ignore(mut options,UseIgnore)` and import `IgnoreOption` and `enable_ignore` from `std.ignore`.
+`SkipHidden` hides dotfiles unless an ignore rule like `!.github` includes them. A directory that can't be opened gets the kind `EntryError`, but `mode_kind(tree_mode(tree,i))` still returns `Directory`.
+
+`UseIgnore` reads `.ignore` and repository rules. Add `enable_ignore(mut options,SkipVcs)` to keep `.ignore` and skip Git rules. The same module supplies `UseFdIgnore`, `UseRgIgnore`, `InheritIgnore` and `IgnoreDirsOnly`. For older code, change `enable(mut options,UseIgnore)` to `enable_ignore(mut options,UseIgnore)` and import `IgnoreOption` and `enable_ignore` from `std.ignore`.
 
 ## Verify a program before you run it
 
