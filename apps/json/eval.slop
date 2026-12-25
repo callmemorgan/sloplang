@@ -1112,7 +1112,7 @@ fn local_key(j:Json,id:usize,scope:Scope,slot:usize,optional:Bool)->Access =
 
 fn access_key(j:Json,id:usize,key:Bytes,optional:Bool)->Access = {
  let c=kind(j,id)
- if c==110 { return Access(0,1) }
+ if c==110 && (key[0]==34 || key[0]==123 || numeric(key[0])) { return Access(0,1) }
  if c==123 && key[0]==34 { return Access(field(j,id,decoded(inner(key))),1) }
  if c==91 && numeric(key[0]) {
   let n=real_trunc(parse_real(key))

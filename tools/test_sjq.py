@@ -1016,6 +1016,13 @@ group_by(.team) | map({
         self.check(["-c", "def at(t; k): t[k]; at(.t; .k)"], data, b"7\n")
         self.check(["-c", "{b:4}[.i]"], data, b"", 5)
         self.check(["-c", "{b:4}[.i]?"], data, b"")
+        for key in (b"null", b"false", b"[1]"):
+            for query in (".a[.k]", ".k as $k | .a[$k]", "[.r[] | .x[.k]]", "[.k as $k | .r[] | .x[$k]]"):
+                with self.subTest(key=key, query=query):
+                    wrong = b'{"k":' + key + b',"r":[{"x":null,"k":' + key + b"}]}"
+                    self.check(["-c", query], wrong, b"", 5)
+                    self.check(["-c", query.replace("k]", "k]?")], wrong, b"[]\n" if query[0] == "[" else b"")
+        self.check(["-c", ".[] as $k | null | .[$k]"], b'["q",1,-1.5,{"a":1}]', b"null\n" * 4)
         self.check(["-c", ".t as $x | $x" + "[.k]?" * 60], data, b"")
         self.check(["-c", ".t as $x | $x" + "[.k]?" * 400], data, b"", 3)
 
