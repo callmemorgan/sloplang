@@ -156,6 +156,8 @@ class FormatTests(unittest.TestCase):
             ("f ( a , mut b.c , ! d )", "f(a,mut b.c,!d)"),
             ("a . b [ i ] . push ( 1 )", "a.b[i].push(1)"),
             ("a.b = c [ 0 .. n ]", "a.b=c[0..n]"),
+            ("swap( mut a [ 1 .. a . len ] , 0 )", "swap(mut a[1..a.len],0)"),
+            ("swap(0,mut r.xs[ lo+1..hi*2 ])", "swap(0,mut r.xs[lo+1..hi*2])"),
             ("return( 1 )", "return (1)"),
             ("let x=a&&! b||c==d", "let x=a && !b || c==d"),
             # An operator never looks tighter than one inside its operands.

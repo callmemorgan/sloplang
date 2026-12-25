@@ -245,6 +245,7 @@ fn part(self:Layout,entry:Entry)->Unit = match entry {
       advance()
       identifier()
     }
+    if on("[") { index() }
   } else {
     let mix=grouped()
   },
