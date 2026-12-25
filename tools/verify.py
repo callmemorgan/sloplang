@@ -6,6 +6,8 @@ trusted or run. This needs no Z3, linker, network or original source files.
 """
 
 import argparse
+from contextlib import nullcontext
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -22,10 +24,13 @@ if not __package__:
 
 from lab import baseline, bundle, certificates, codeproof, verified, wasm_proof
 from lab.contracts import Rejected
-from lab.focus_proof import assumptions, human, question_count
+from lab.focus_proof import assumptions, count, human, question_count
 from lab.induction import preorder
+from tools import limits
 
 
+# The exit status when a limit ends the check.
+GAVE_UP = 3
 # A comment is not a promise, and it could hide the end of a clause once
 # the lines are joined. Strings are the only place where spaces matter.
 TRIVIA = re.compile(r'("(?:[^"\\]|\\.)*")|(?:[ \t\r\n]|//[^\r\n]*)+')
@@ -238,10 +243,11 @@ def expect(program, exports, path, compiler):
             "not_mentioned": [name for name in exports if name not in names], "obligations": row["obligations"]}
 
 
-def check(raw, compiler, expected=None):
+def check(raw, compiler, expected=None, folder=None):
     """Return the engine's module, its proved interface and a report, or raise Failure.
 
-    The report is only text and numbers for a person or a script.
+    The report is only text and numbers for a person or a script. Nothing
+    here limits time or memory. A folder has to be empty and private.
     """
     code, document = bundle.split(raw)
     if document is None:
@@ -249,7 +255,7 @@ def check(raw, compiler, expected=None):
                                "--certified, or use --recheck with its sources")
     carried = bundle.decode(document)
     entry = carried.modules[0]
-    with tempfile.TemporaryDirectory(prefix=".slop-verify-") as tmp:
+    with nullcontext(folder) if folder else tempfile.TemporaryDirectory(prefix=".slop-verify-") as tmp:
         work = Path(tmp).resolve()
         files = {str(work/module.file): module for module in carried.modules}
         labels = {path: module.path for path, module in files.items()} | {str(work): "the carried files"}
@@ -360,30 +366,83 @@ def describe(report):
     return "\n".join(lines)
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="slop verify", description=__doc__, allow_abbrev=False)
-    parser.add_argument("file", type=Path, help="library built with slop wasm --library NAME --certified")
-    parser.add_argument("--expect", type=Path, metavar="CONTRACTS.slop",
-                        help="also check the library against contracts that you wrote")
-    parser.add_argument("--json", action="store_true", help="print one object instead of text")
-    args = parser.parse_args()
-    # Leave through the usual cleanup, so an interrupted check keeps no files.
-    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
-            signal.signal(number, lambda received, _: sys.exit(128+received))
+def job(args, folder):
+    """Check the file named on the command line, print what came of it and return the exit status."""
     try:
-        _, _, report = check(read(args.file), os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect)
-    except verified.Failure as exc:
-        return verified.diagnose(exc, args.json, allow_skip=False)
-    except OSError as exc:
-        return verified.diagnose(verified.Failure("bundle_input", f"cannot check this library. {exc}", 2),
-                                 args.json, allow_skip=False)
+        _, _, report = check(read(args.file), os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder)
+    except (verified.Failure, OSError) as exc:
+        if limits.cause(exc):
+            raise
+        failed = (exc if isinstance(exc, verified.Failure) else
+                  verified.Failure("bundle_input", f"cannot check this library. {exc}", 2))
+        return verified.diagnose(failed, args.json, allow_skip=False)
     report = {"file": str(args.file), **report}
     if args.json:
         print(json.dumps(report))
     else:
         human(describe(report), sys.stdout)
     return 0
+
+
+def unfinished(kind, args):
+    """Say which limit ended the check. That is no verdict on the file."""
+    most, flag = (args.max_memory, "--max-memory") if kind == "memory" else (args.max_seconds, "--max-seconds")
+    if kind == "clock":
+        allowed = limits.CLOCK*most
+        why = (f"took more than {count(allowed, 'second')}. That is {limits.CLOCK} times the limit on processor time, "
+               f"and {flag} raises both")
+    else:
+        found = limits.outside(kind)
+        allowed, flag = (most, flag) if most < found else (found, None)
+        why = ("ran out of " + (f"memory. The limit is {allowed} MiB" if kind == "memory" else
+                                f"processor time. The limit is {count(allowed, 'second')}") + " for each process, and " +
+               (f"{flag} raises it" if flag else "it comes from outside Slop. Raise it there, for example with ulimit"))
+    message = f"Slop gave up on this file. It neither accepted nor refused it. The check {why}"
+    return verified.Failure("verify_limit", message, GAVE_UP, fields={
+        "category": "limit", "code": "verify_limit", "message": message, "limit": kind, "allowed": allowed, "flag": flag})
+
+
+def whole(text):
+    if not text.isascii() or not text.isdigit() or not 0 < int(text) <= limits.MOST:
+        raise argparse.ArgumentTypeError(f"expected a whole number from 1 to {limits.MOST}, not {text!r}")
+    return int(text)
+
+
+def main():
+    # Python has no stream for a descriptor that the caller closed. A pipe must not take its number either.
+    for name, mode in ("stdin", "r"), ("stdout", "w"), ("stderr", "w"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, mode))
+    parser = argparse.ArgumentParser(prog="slop verify", description=__doc__, allow_abbrev=False)
+    parser.add_argument("file", type=Path, help="library built with slop wasm --library NAME --certified")
+    parser.add_argument("--expect", type=Path, metavar="CONTRACTS.slop",
+                        help="also check the library against contracts that you wrote")
+    parser.add_argument("--max-seconds", type=whole, metavar="N", default=limits.SECONDS,
+                        help="give up after N seconds of processor time in one process or "
+                             f"{limits.CLOCK} times as long on the clock (default: %(default)s)")
+    parser.add_argument("--max-memory", type=whole, metavar="MIB", default=limits.MEMORY,
+                        help="give up when one process needs more than MIB of memory (default: %(default)s)")
+    parser.add_argument("--json", action="store_true", help="print one object instead of text")
+    args = parser.parse_args()
+    # Leave through the usual cleanup, so an interrupted check keeps no files.
+    for number in limits.INTERRUPTS:
+        if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+            signal.signal(number, lambda received, _: sys.exit(128+received))
+    try:
+        status, parts = limits.run(partial(job, args), args.max_seconds, args.max_memory)
+    except limits.Exceeded as exc:
+        return verified.diagnose(unfinished(exc.kind, args), args.json, allow_skip=False)
+    except limits.Stopped as exc:
+        return verified.diagnose(verified.Failure(
+            "verify_stopped", f"the check stopped before it could finish ({exc}). Slop neither accepted nor refused "
+            "this file", 2), args.json, allow_skip=False)
+    except OSError as exc:
+        return verified.diagnose(verified.Failure("bundle_input", f"cannot check this library. {exc}", 2),
+                                 args.json, allow_skip=False)
+    stream = sys.stderr if status else sys.stdout
+    for part in parts:
+        stream.buffer.write(part)
+    return status
 
 
 if __name__ == "__main__":

@@ -500,9 +500,47 @@ The build runs the same check on the finished file before it replaces the output
 
 Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `refers_to` gives their full names, since two modules can use the same name for different things. `notes` explains the operators in the contracts. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
 
-A standard module that differs from the reader's copy produces a warning, because its names may not mean what the reader expects. The exit status is still 0, so scripts should check `warnings`. The file records no Slop version. A verifier that asks different questions rejects the certificate. Files can be up to 13 MiB with up to 256 modules. `verify` has no limit on time or memory, and a small hostile file can use a lot of both. Set your own limits if you check files from strangers automatically.
+A standard module that differs from the reader's copy produces a warning, because its names may not mean what the reader expects. The exit status is still 0, so scripts should check `warnings`. The file records no Slop version. A verifier that asks different questions rejects the certificate. Files can be up to 13 MiB with up to 256 modules. A small file can ask for a lot of work, so `verify` has [limits](#limits-on-a-check).
 
 The [tests](../lab/test_bundle.py) change each byte of the code and a sample of the bytes in the evidence, one at a time. They also edit the sources, proof, names and code. Slop must either refuse the file or make the same claims about it.
+
+#### Limits on a check
+
+`slop verify` does all its work in a [child process](../tools/limits.py). The parent only starts it, waits and prints its answer. Three limits apply.
+
+| Limit | Default | Who enforces it |
+| --- | --- | --- |
+| Processor time of each process | 300 seconds, or `--max-seconds` | The system |
+| Memory of each process | 1,024 MiB, or `--max-memory` | The system |
+| Time on the clock for the whole check | 12 times the limit on processor time, which makes an hour | The parent |
+
+A count of steps would give the same answer on every computer. The proof kernel already has one, but no single count covers the rest. A file can keep `slopc`, the JSON reader, the verifier, the instruction checker or the loop search busy. The system's limits cover all of them. The time limit counts processor time because a busy computer hardly changes it. While we measured this, the clock ran 3 to 8 times as long as the processor. The limit on the clock is much higher so a busy computer alone does not end an honest check. It covers several runs of `slopc`, which each get their own allowance, and a process that only waits.
+
+We measured 105 libraries from our examples and tests. The slowest took 8 seconds and none used more than 33 MiB. Larger and hostile files gave these results on a busy computer with 24 cores:
+
+| File | Size | Processor time | Memory in use |
+| --- | --- | --- | --- |
+| Four functions that search bytes | 17 KB | 7 seconds | 31 MiB |
+| 64 copies of one search | 189 KB | 39 seconds | 29 MiB |
+| 6,427 proof questions | 744 KB | 40 seconds | 223 MiB |
+| 60,000 small functions | 2.7 MB | 33 seconds | 489 MiB |
+| One loop with 60 locals that nothing uses | 1.3 KB | 216 seconds | 25 MiB |
+| 30 loops in each of 64 functions | 86 KB | Stopped at 300 seconds | 29 MiB |
+| 2,000 long functions | 7.6 MB | Stopped after 1 second | Stopped at the limit |
+
+The defaults leave a wide margin for honest files, even on a slow computer. They stop the last two. Without limits, the first of these was still running after 25 minutes and the second used more than 3.3 GiB. An accepted file can still take several minutes, so choose lower limits if you check many files from strangers.
+
+The memory limit counts addresses, which is more than a process really uses. The smallest check needs about 130 MiB of them. Python and `slopc` can each use the full amount at the same time, and the parent holds the report until it is complete. macOS does not enforce a limit on addresses, so we expect only the time limits to work there. We have not tested it.
+
+A stricter limit from your shell stays in force, and the message names it. With `ulimit -t`, the check stops one second early. At that limit, the system kills the process without giving a reason, so `verify` could not explain why it stopped. For the same reason, `ulimit -t 1` gives status 2.
+
+Reaching a limit has its own exit status, 3, and its own code, `verify_limit`. It is not a verdict on the file, and the message says so. This includes a limit that `slopc` reaches. The parent trusts an answer only if the child reports that it finished. If the child ends in any other way, the exit status is 2 and the code is `verify_stopped`. The message names the signal or the error.
+
+All processes in a check share a process group. The parent stops the group and deletes the private directory when the check ends, when it gives up and when someone interrupts it. If the parent itself is killed, the child notices and does the same. Ctrl-Z pauses the whole group, and that time does not count.
+
+A build checks its own finished file without limits. If that takes more than half of a default, the build adds a warning for the author to pass on. Its memory figure includes what the build still holds from earlier steps and leaves out `slopc`, so it is an estimate.
+
+The [tests](../lab/test_verify_limits.py) reach a limit while reading the evidence, compiling the sources, following a loop and comparing contracts. They also kill the checker and its parent, interrupt a check and pause it.
 
 ### What the checker reads
 

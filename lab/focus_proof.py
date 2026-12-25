@@ -87,7 +87,8 @@ def native(command, *, stdin=False):
     if run.returncode or run.stderr:
         lines = run.stderr[:512].decode(errors="replace").strip().splitlines()
         detail = lines[0] if lines else f"exit status {run.returncode}"
-        raise Failure("native_check", f"native proof request failed ({detail})", 2)
+        failed = subprocess.CalledProcessError(run.returncode, command, stderr=run.stderr)
+        raise Failure("native_check", f"native proof request failed ({detail})", 2) from failed
     return json.loads(run.stdout)
 
 

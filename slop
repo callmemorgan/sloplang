@@ -25,7 +25,7 @@ print_help() {
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
         '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
-        '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--json]' \
+        '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--max-seconds N] [--max-memory MIB] [--json]' \
         '       slop fuzz FILE [NAME ...] [--runs N] [--seed N] [--timeout MS] [--input JSON] [--root DIR] [--std-root DIR] [--json]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
@@ -52,6 +52,7 @@ print_help() {
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
         'Use --certified to put the sources and their proof inside a WebAssembly library.' \
         'Verify checks such a library with your own copy of Slop. It needs no Z3, Zig or original sources.' \
+        'It exits with status 3 if it reaches a limit on time or memory. Raise the limit with --max-seconds or --max-memory.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Fuzz calls functions on generated inputs and checks their contracts. Finding nothing proves nothing.' \
         'A verified native program drops overflow checks that its proof made redundant.' \

@@ -1742,6 +1742,27 @@ This library gives out=0 here. Your contract rules that out too.
 
 Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other.
 
+Checking takes work, and a small file can ask for a lot of it. `verify` gives up if Slop or its compiler needs more than 300 seconds of processor time or 1,024 MiB of memory. It also gives up after an hour on the clock, which is 12 times the limit on processor time. The library above takes about 7 seconds and 31 MiB. If you want to give a file more, raise the limits:
+
+```sh
+./slop verify build/bytes.wasm --max-seconds 900 --max-memory 4096
+```
+
+This also moves the limit on the clock to 12 times 900 seconds, which is three hours.
+
+Scripts should look at the exit status:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Slop accepted the file. Read the warnings and the contracts. |
+| 1 | Slop refused the file, or your contracts for `--expect` contain a mistake. Read the message. |
+| 2 | Slop could not check the file. It may be missing, an option may be wrong or the checker may have crashed. |
+| 3 | Slop gave up at a limit. It neither accepted nor refused the file. |
+
+If you interrupt a check, the status is 128 plus the number of the signal, such as 130 after Ctrl-C.
+
+With `--json`, giving up has the code `verify_limit`. `limit` says whether `memory`, `seconds` or `clock` ran out. `allowed` is that limit in MiB or seconds, so for `clock` it is 12 times `--max-seconds`. `flag` names the option that raises it. It is `null` if a stricter limit comes from outside Slop, for example from `ulimit`. If your own library needs more than half of a default, `--certified` prints a warning so you can tell its readers. Don't rely on the memory limit on macOS.
+
 A certified library contains the full source of every module it uses, including private functions and comments, so make sure you want to share them. Nothing in the file says who built it. A different version of Slop can refuse a good file, because it may ask different proof questions. Rebuild the file with the version its readers use. [See how the check works](design/verification.md#libraries-with-their-own-evidence).
 
 ## Prove a product and a division

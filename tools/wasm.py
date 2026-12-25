@@ -116,11 +116,13 @@ def recorded(command):
 def seal(report, candidate, document, compiler):
     """Add the evidence, then check the exact file to publish the way a stranger will."""
     from lab import bundle
-    from tools import verify
+    from tools import limits, verify
 
     code = candidate.read_bytes()
     data = bundle.attach(code, document)
     candidate.write_bytes(data)
+    # The author's own check has no limits. Measure it to say what a reader needs.
+    meter = limits.Meter()
     try:
         _, _, checked = verify.check(verify.read(candidate), compiler)
     except verified.Failure as exc:
@@ -132,7 +134,7 @@ def seal(report, candidate, document, compiler):
         raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     report["executable_sha256"] = checked["executable_sha256"]
     report["bundle"] = {"format": checked["format"], "bytes": len(document), "modules": checked["modules"],
-                        "warnings": checked["warnings"]}
+                        "warnings": [*checked["warnings"], *meter.warnings()]}
 
 
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
