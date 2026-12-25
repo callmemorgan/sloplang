@@ -89,7 +89,7 @@ The old version supplies its types and contracts. Its code has to compile, but S
 The comparison has limits.
 
 - It covers the public functions of one file. Compare an imported module by naming its own file. That matters most if it defines a private type with a stricter `where` clause, because its constructor may now refuse some inputs.
-- A generic function is only checked for the types that the old version uses it with. A contract that got weaker for other types still passes. So does a parameter or a field that changed from `T` to the one type that the old version uses.
+- A generic function is only checked for the types the old version uses it with. A contract that got weaker for other types still passes. So does a parameter or field that changed from `T` to the one type the old version uses.
 - A type is only checked if a compared function mentions it. Moving a type to another module changes the signature.
 - A signature with a [stored function](#stored-functions) stops the comparison.
 - Two contracts that say the same thing in very different ways can end as `unknown`.
@@ -448,7 +448,7 @@ After a broken promise, the result can even depend on the high bits that a narro
 
 If the finished code needs the promise to keep a load inside a slice or to end a loop, Slop rejects the library. The checks Slop leaves in the compiled code usually handle both. When Slop finds a failing input, the report shows it. If Slop can tell that the input breaks a `requires` clause, the report notes that too. When Slop can't show that a loop stops, the report names the function but doesn't include an input. In a JSON report, `precondition` marks each function that relies on a promise.
 
-Some call has to keep the promise with its slices inside memory. A module can declare a memory that is too small for that. Two slices that can't overlap may even need more than the 4 GiB that a 32-bit address can reach. Every careful call would then stop, and the proof would say nothing about results. Slop refuses such a library. It also refuses one if it can't find an allowed call. If a library reads slices and its memory can't grow to 4 GiB, the printed result states the limit.
+At least one call must keep the promise with its slices inside memory. A module can declare a memory that is too small for that. Two slices that can't overlap may even need more than the 4 GiB a 32-bit address can reach. Every careful call would then stop, and the proof would say nothing about results. Slop refuses such a library. It also refuses one if it can't find an allowed call. If a library reads slices and its memory can't grow to 4 GiB, the printed result states the limit.
 
 ### Reading a slice
 
@@ -477,7 +477,7 @@ A compiler can rename a loop's variables, combine them and move the test to the 
 
 Some facts need a [promise from the caller](#promises-from-a-caller). In `lower_bound`, every byte before `lo` is smaller than the key, but only if the bytes are sorted. The checker looks for those facts in a second pass and records each one with its condition.
 
-Step 5 says nothing about how long a call takes. A few nested counters can run for longer than anyone would wait, perhaps for a single input that no test tries. `./slop verify` says so whenever a library has a loop. Run code from someone you don't trust where you can stop it.
+Step 5 says nothing about how long a call takes. A few nested counters can run longer than anyone would wait, perhaps for a single input that no test tries. `./slop verify` says so whenever a library has a loop. Run untrusted code somewhere you can stop it.
 
 A wrong guess can stop a proof but never complete one. When a proof fails, the state that broke it might never occur. The report then says so, and the JSON has `witness: induction`. Slop also follows the first four iterations exactly as written. If that turns up an input that really fails, the report shows its arguments and the size of memory instead. The same run catches a loop that repeats without changing anything.
 
@@ -504,7 +504,7 @@ The build runs the same check on the finished file before it replaces the output
 | The proof kernel and the WebAssembly model | Z3, or the search that found the proof |
 | Your WebAssembly engine, Python and computer | The names and comments in the file |
 
-Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `refers_to` gives the full names of these functions and types, since two modules can use the same name for different things. `notes` explains the operators in the contracts. Quoted text is plain ASCII without comments. Any other character appears as its UTF-8 bytes, such as `\xc3\xa9` for `é`. A long string shows each space as `\x20`, because a terminal could fold it so that some of its words look like a line of the report. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
+Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `refers_to` gives the full names of these functions and types, since two modules can use the same name for different things. `notes` explains the operators in the contracts. Quoted text is plain ASCII without comments. Any other character appears as its UTF-8 bytes, such as `\xc3\xa9` for `é`. A long string shows each space as `\x20`, because a terminal could wrap it and make some of its words look like a line of the report. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
 
 A standard module that differs from the reader's copy produces a warning, because its names may not mean what the reader expects. The exit status is still 0, so scripts should check `warnings`. The file records no Slop version. A verifier that asks different questions rejects the certificate. Files can be up to 13 MiB with up to 256 modules. A small file can ask for a lot of work, so `verify` has [limits](#limits-on-a-check). If the file changes during the check, `verify` stops with `stale_context`. It can still change afterwards, so a script should compare `executable_sha256` with the bytes it loads.
 
