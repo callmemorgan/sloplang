@@ -1,0 +1,1832 @@
+diff --git a/design/verification.md b/design/verification.md
+index 1b45ccdb..21c0c9e1 100644
+--- a/design/verification.md
++++ b/design/verification.md
+@@ -61,7 +61,7 @@ An [evaluator](../lab/evaluate.py) then tests the example without a solver. It w
+ 
+ `check` covers `main`, each public function in the entry file and the function you name with `--library`. Focus covers the selected function. If the body fails its proof, Focus first checks whether the contract allows any outcome for the failing input. The evaluator must agree that the input meets the preconditions. The answers never change the exit status or replace a proof error. With `--no-z3` or `--proof`, the [local search](#local-proof-search) answers with a separate budget for each function. These questions never enter the source certificate.
+ 
+-Some contracts get no answer. A clause that can divide by zero or read past the end of a slice has no fixed meaning. A helper that a contract uses needs its own proof first. A result can also hold a [stored function](#stored-functions). The proof covers only the functions that the program currently stores, and another body could store a different one. In that case, Slop can still show two allowed results, but it never says that there is only one or none.
++Some contracts get no answer. A clause that can divide by zero or read past the end of a slice has no fixed meaning. A helper that a contract uses needs its own proof first. A result can also hold a [stored function](#stored-functions). The proof covers only the functions that the program currently stores, and another body could store a different one. In that case, Slop can still show two allowed results, but it never says that there is only one or none. An argument can hold one too, and a caller in another file could pass a function that this program never stores. Slop then says that there is only one result if the contract settles it for every function, and `unknown` otherwise. It doesn't try to settle a contract that calls the argument.
+ 
+ The [tests](../lab/test_outcomes.py) use both routes to ask about choices hidden in an error, a writable argument, written bytes and a string. They also check that Slop never shows an example that the evaluator rejects.
+ 
+@@ -625,9 +625,11 @@ A cycle involving a proof call is an error, even if part of the cycle runs at ru
+ 
+ The proof covers this set of possible targets. Adding another assignment anywhere in the program can enlarge the set, so the [cache](#when-a-proof-can-be-reused) includes it. A type used as a function value needs at least one target in the program. If the set is empty, Slop refuses the proof. The JSON report lists each type under `static_functions` with its effects and targets.
+ 
++With `--library`, the proof covers only the functions stored in the files that Slop checks. A caller in another file can pass a different one, and the library function could then break its promise. `check --library` and `certify --library` name each public function that can receive one. The JSON report lists them under `open_to_functions`. Check the library together with such a caller to cover both.
++
+ The caller evaluates the function and arguments once, from left to right. For each target, the verifier checks its preconditions when that target is selected. The same condition selects its result and any bytes it writes. A call has the effects listed on the function type. Storing the function alone has none. Executable code cannot compare functions. In a contract, `step==up` checks whether `step` refers to the `up` declaration. Mentioning a name in a comparison adds no runtime target.
+ 
+-A contract such as `ensures out==step(n)` uses each possible target's [checked equation](#proof-calls). This requires a pure function type with integer, Boolean or `Bytes` arguments and an integer or Boolean result. For a capture-free lambda made of scalar operators, branches and integer conversions, Slop can reuse the checked result expression directly. It checks the lambda on its entire input domain and rebuilds its expression even when other proofs are cached. The lambda itself has no written contract, so its function report still says `safety_only`.
++A contract such as `ensures out==step(n)` uses each possible target's [checked equation](#proof-calls). This requires a pure function type with integer, Boolean or `Bytes` arguments and an integer or Boolean result. The call has to go through a parameter, a local or `out`. Slop refuses a call through a function from a `match` or a `ghost`, even if a declared function or an operator has the same name. For a capture-free lambda made of scalar operators, branches and integer conversions, Slop can reuse the checked result expression directly. It checks the lambda on its entire input domain and rebuilds its expression even when other proofs are cached. The lambda itself has no written contract, so its function report still says `safety_only`.
+ 
+ The [tests](../lab/test_static_calls.py) cover stored values in parameters, results, locals, record fields and union payloads. [Vectors of functions](#vectors-of-functions) also have storage and bounds checks. Scoped callbacks and instruction proofs for indirect calls are outside these rules. Eligible source proofs can still [replay without Z3](#source-proof-certificates).
+ 
+@@ -831,7 +833,11 @@ Nonlinear queries can hit the solver budget and block the proof. A narrower prec
+ 
+ ## Bitwise operations
+ 
+-The [flag example](../GUIDE.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. The [proof model](../lab/bit_logic.py) reads the word type in a contract from its declared operands. A literal can take its type from the other operand or the value being compared, as in `out==~0`. If there is no width to infer, Slop uses `usize`. Write `~u8(0)` to choose eight bits explicitly. Slop checks that an integer expression fits the type you name.
++The [flag example](../GUIDE.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. It leaves a contract without types, so the [verifier](../lab/bit_logic.py) works them out by the same rules. It does this once, where the clause is written. A recursive call or a proof call can't change the meaning of a clause later.
++
++An operand keeps its own type. This includes a name from a `match`, a `ghost`, a cell of a subrange and the result of a helper. The index of `all` is a `usize`, like the index of a loop. A literal takes its type from its context, as in `out==~0` or `out==(if ready then ~0 else 0)`. If nothing around it has a type, it is a `usize`, or an `i64` if it is negative. The number inside a conversion has no context, so `u8(~0)` asks whether `usize.max` fits a byte. Write `~u8(0)` to choose eight bits. Slop checks that an integer expression fits the type you name.
++
++Unlike a body, a contract can add or compare numbers of different types. A literal between two types could mean either, as in `out==(3<<31)+n` with a 64-bit `out` and a 32-bit `n`. Slop then stops with `contract_type` and asks you to write the type, as in `u64(3)<<31`.
+ 
+ Both operands of `&`, `|` and `^` must agree on a word type. A shift takes its width from the left operand. The count can have any integer type. Slop proves `0<=count<width` on every path that reaches the shift, including in a contract. Out-of-range counts give `shift_count`. A left shift discards bits past the top. A right shift divides by the corresponding power of two and rounds down, so a negative value keeps its sign.
+ 
+diff --git a/lab/baseline.py b/lab/baseline.py
+index eb00df5c..0f0208a8 100644
+--- a/lab/baseline.py
++++ b/lab/baseline.py
+@@ -506,7 +506,7 @@ def agrees(old, helper):
+     for clause in helper.pre:
+         check.add(check.predicate(clause, inputs))
+     equation = old.equations.values[helper.symbol]
+-    value = check.expr(equation, inputs, None, old=inputs, expected=helper.result)
++    value = check.expr(equation, inputs, None, old=inputs)
+     if helper.result in old.bounds:
+         lo, hi = old.bounds[helper.result]
+         check.prove(check.ops.And(lo <= value, value <= hi), equation, "contradictory_helper",
+diff --git a/lab/bit_logic.py b/lab/bit_logic.py
+index 30b3b6df..04253380 100644
+--- a/lab/bit_logic.py
++++ b/lab/bit_logic.py
+@@ -5,8 +5,28 @@ the same weights as in an unsigned word. A right shift is floor division
+ by a power of two, including for negative inputs.
+ """
+ 
++from itertools import zip_longest
++
++if __package__:
++    from . import output_logic, storage
++    from .data_types import cases
++    from .induction import PROOF_ONLY
++else:
++    import output_logic
++    import storage
++    from data_types import cases
++    from induction import PROOF_ONLY
++
+ BINARY = {"&", "|", "^", "<<", ">>"}
+ SHIFTS = {"<<", ">>"}
++# No single type. An open expression can still take one from its context.
++OPEN, SIGNED, UNKNOWN, MIXED = "", "-", "?", "!"
++# What the compiler gives a literal that nothing else decides. Two types nearby decide nothing.
++DEFAULTS = {OPEN: "usize", SIGNED: "i64", MIXED: UNKNOWN}
++RESULTS = {"widen": "usize", "count_byte": "usize", "concat": "Bytes", "byte": "Bytes", "decimal": "Bytes"}
++ARGUMENTS = {"widen": ("u8",), "byte": ("u8",), "decimal": (OPEN,), "contains": (OPEN, "u8"),
++             "count_byte": (OPEN, "u8"), "starts_with": (OPEN, "usize"), "all": (OPEN, OPEN)}
++SCOPES = {"block", "loop", "range_loop"}
+ 
+ 
+ def operation(node):
+@@ -14,69 +34,188 @@ def operation(node):
+             node.kind == "binary" and node.args[1].text in BINARY)
+ 
+ 
+-def declared(check, node, env):
+-    """Find a width in a logical expression, even at a substituted call.
++def join(*types):
++    """The one type of these operands. A literal or a generic constructor takes that of the others."""
++    found = {*types} - {OPEN}
++    if UNKNOWN in found:
++        return UNKNOWN
++    if len(found) > 1:
++        found.discard(SIGNED)
++    return OPEN if not found else found.pop() if len(found) == 1 else MIXED
++
+ 
+-    Runtime nodes carry native types. Contracts use mathematical integers
+-    and retain the names of their own formals and fields.
++class Types:
++    """Give each bit operation in a contract the type that it would have in a body.
++
++    The compiler leaves a contract as plain syntax. Settle its operations once, where they are
++    written. A recursive call, a proof call or a guess about linked code then reads the same word
++    as the first proof, whatever names and values it brings along.
+     """
+-    k, args = node.kind, node.args
+-    scope = check.scope
+-    if k in ("variable", "NAME"):
+-        name = args[0].text if k == "variable" else node.text
+-        if name == "out":
+-            return getattr(scope, "result", None)
+-        for param, ty, mode in getattr(scope, "params", ()):
+-            if name == param:
+-                return ty if mode != "borrowed" else None
+-        if not hasattr(scope, "params"):
+-            return check.program.records[scope.node.args[0].text].get(name)
+-        if scope is check.fn:
+-            return check.word_locals.get(name)
+-    elif k == "proof_call":
+-        return check.program.functions[node.text].result
+-    elif k == "call":
+-        name = args[0].text
+-        if name == "old" and len(args) == 2:
+-            return declared(check, args[1], env)
+-        if name in check.program.bounds:
+-            return name
+-        if name == "widen":
+-            return "usize"
+-    elif k in ("index", "slot_index"):
+-        base = args[0]
+-        if base.kind == "NAME":
+-            return getattr(env.get(base.text), "element", None)
+-    elif k in ("field", "project", "length"):
+-        base, name = args
+-        if base.kind == "NAME" and base.text not in env and name.text in ("min", "max"):
+-            return next((ty for key, ty, _ in getattr(scope, "substitution", ()) if key == base.text),
+-                        base.text)
+-        ty = declared(check, base, env)
+-        if ty in check.program.records:
+-            return check.program.records[ty].get(name.text)
+-        if name.text == "len":
+-            return "usize"
+-    elif k in ("complement", "minus"):
+-        return declared(check, args[0], env)
+-    elif k in ("binary", "add", "sub"):
+-        left = declared(check, args[0], env)
+-        if left or (k == "binary" and args[1].text in SHIFTS):
+-            return left
+-        return declared(check, args[-1], env)
+-    elif k == "branch" and len(args) == 3:
+-        return declared(check, args[1], env) or declared(check, args[2], env)
+-    return None
+ 
++    def __init__(self, program, file, substitution=()):
++        self.program = program
++        self.file = file
++        self.keys = {name: key for name, key, _ in substitution}
++        self.known = {}
+ 
+-def logical_width(check, node, env, expected):
+-    operands = node.args[:1]
+-    if node.kind == "binary" and node.args[1].text not in SHIFTS:
+-        operands += node.args[-1:]
+-    types = {declared(check, part, env) for part in operands} & check.program.bounds.keys()
+-    if len(types) > 1:
++    def read(self, node, names):
++        """The type of an expression, before its context has a say."""
++        if id(node) not in self.known:
++            self.known[id(node)] = self.infer(node, names)
++        return self.known[id(node)]
++
++    def infer(self, node, names):
++        program, k, a = self.program, node.kind, node.args
++        if k in ("number", "minus"):
++            ty = OPEN if k == "number" else self.read(a[0], names)
++            return SIGNED if k == "minus" and ty == OPEN else ty
++        if k == "string":
++            return "Bytes"
++        if k == "complement" or k == "slice" or k == "binary" and a[1].text in SHIFTS:
++            return self.read(a[0], names)
++        if k in ("add", "sub", "binary", "branch"):
++            return join(self.read(a[1 if k == "branch" else 0], names), self.read(a[-1], names))
++        if k == "match":
++            return join(*[self.read(arm.args[-1], inner) for arm, inner in self.arms(node, names)])
++        if k in ("index", "slot_index"):
++            ty = self.read(a[0], names)
++            return "u8" if ty in ("Bytes", "ByteView") else storage.element(ty) or UNKNOWN
++        if k in ("field", "project", "length"):
++            name = a[1].text
++            if a[0].kind == "NAME" and a[0].text not in names and name in ("min", "max"):
++                return self.keys.get(a[0].text, a[0].text)
++            field = program.records.get(self.read(a[0], names), {}).get(name)
++            return field or ("usize" if name == "len" else UNKNOWN)
++        if k in ("call", "proof_call") and (target := self.signature(node, names)):
++            return target[1]
++        if k not in ("NAME", "variable", "call"):
++            return UNKNOWN
++        head = a[0] if a else node
++        name = head.args[0].text if head.kind == "type_apply" else head.text
++        if k != "call" and name in names:
++            return names[name]  # Only a function hides the operator or conversion that a call names.
++        if k == "call" and name in ("old", "trunc_div", "trunc_rem"):
++            return join(*[self.read(part, names) for part in a[1:]])
++        if k == "call" and (name in program.bounds or name in RESULTS):
++            return RESULTS.get(name, name)
++        owner = program.constructors[self.file].get(name) or program.types.visible[self.file].get(name)
++        if owner in program.unions or owner in program.records:
++            return owner
++        return OPEN if owner or name in ("None", "Some") or k == "variable" and node.text else UNKNOWN
++
++    def signature(self, node, names):
++        """The parameter and result types of a function that a contract calls."""
++        if node.kind == "proof_call":
++            fn = self.program.functions.get(node.text)
++            return fn and ([ty for _, ty, _ in fn.params], fn.result)
++        kind = self.program.static.types.get(names.get(node.args[0].text))
++        return kind and (kind.params, kind.result)
++
++    def arms(self, node, names):
++        """The arms of a match, each with the names that it can use."""
++        subject = node.args[0]
++        payloads = cases(self.program, subject.ty or self.read(subject, names))
++        for arm in node.args[1:]:
++            yield arm, names if len(arm.args) == 2 else {**names, arm.args[1].text: payloads.get(arm.text) or UNKNOWN}
++
++    def arguments(self, node, names, ty):
++        """The types that the arguments of a call take from it."""
++        program, head = self.program, node.args[0]
++        name = head.args[0].text if head.kind == "type_apply" else head.text
++        if target := self.signature(node, names):
++            return target[0]
++        if name in ("trunc_div", "trunc_rem"):
++            return ty, ty
++        if name in program.bounds or name in ARGUMENTS:
++            return ARGUMENTS.get(name, (OPEN,))
++        if ty in program.records:
++            return program.records[ty].values()
++        return (cases(program, ty).get(name) or UNKNOWN,)
++
++    def settle(self, node, names, want=OPEN):
++        """Store the type of each bit operation in its node. Pass a type on where the compiler does."""
++        k, a = node.kind, node.args
++        own = self.read(node, names) if a else UNKNOWN
++        ty = join(own, want)
++        if operation(node):
++            # A typed operand keeps its own type. A literal takes one from its context.
++            ty = own if own not in (OPEN, SIGNED) else DEFAULTS.get(ty, ty)
++            object.__setattr__(node, "ty", ty)
++            takes = (ty, OPEN, OPEN) if k == "binary" and a[1].text in SHIFTS else (ty,)*3
++        elif k in ("add", "sub", "binary", "minus"):
++            takes = (ty,)*3
++        elif k == "compare":
++            found = [self.read(part, names) if part.args else OPEN for part in a]
++            takes = [join(*found[max(i-2, 0):i+3]) for i in range(len(a))]
++        elif k == "branch":
++            takes = OPEN, ty, ty
++        elif k == "match":
++            self.settle(a[0], names)
++            for arm, inner in self.arms(node, names):
++                self.settle(arm.args[-1], inner, ty)
++            return
++        elif k in ("call", "proof_call"):
++            takes = [OPEN, *self.arguments(node, names, ty)]
++            takes += [UNKNOWN]*(len(a)-len(takes))
++        elif k in ("index", "slot_index", "slice"):
++            takes = OPEN, "usize", "usize"
++        elif k == "lambda":
++            # Only all(lo,hi,|i| claim) has one. Its index counts like that of a for loop.
++            self.settle(a[1], {**names, a[0].text: "usize"})
++            return
++        else:
++            takes = ()
++        for part, want in zip_longest(a, takes, fillvalue=OPEN):
++            if part:
++                self.settle(part, names, want)
++
++    def body(self, node, names):
++        """Find the proof steps in a body. The compiler has checked everything around them."""
++        k, a = node.kind, node.args
++        if k in PROOF_ONLY:
++            self.settle(node, names)
++            if k == "ghost":
++                ty = self.read(a[1], names)
++                names[a[0].text] = DEFAULTS.get(ty, ty)
++        elif k in storage.BINDINGS:
++            self.body(a[-1], names)
++            names[a[0].text] = node.ty or a[-1].ty
++        elif k == "match":
++            self.body(a[0], names)
++            for arm, inner in self.arms(node, names):
++                self.body(arm.args[-1], inner.copy())
++        else:
++            names = {**names, a[0].text: "usize"} if k == "range_loop" else names.copy() if k in SCOPES else names
++            for part in a:
++                self.body(part, names)
++
++
++def annotate(program):
++    """Give every contract, record rule and proof step in a program its word types."""
++    for fn in program.functions.values():
++        types = Types(program, fn.file, fn.substitution)
++        names = {name: ty if mode in ("values", "shared", "exclusive") else "0V"+ty for name, ty, mode in fn.params}
++        types.body(fn.body, names.copy())
++        names = {**dict.fromkeys(output_logic.STREAMS, "Bytes"), **names, "out": fn.result}
++        for clause in fn.node.args[3:-1]:
++            types.settle(clause, names)
++    for ty, record in program.layouts.items():
++        if record.invariant:
++            Types(program, record.file).settle(record.invariant, program.records[ty])
++
++
++def word_type(check, node):
++    """The type of a bit operation, or an error that shows how to choose one."""
++    if node.ty == MIXED:
+         check.reject(node, "contract_type", "bitwise operands need the same integer type")
+-    return next(iter(types), expected if expected in check.program.bounds else "usize")
++    if node.ty == UNKNOWN:
++        part = node.args[0]
++        text = check.program.sources[check.scope.file][part.start:part.end].decode()
++        check.reject(node, "contract_type", f"the integer type of {text} is unclear here. Write the one you mean "
++                     f"around it, as in u8({text})")
++    if node.ty not in check.program.bounds:
++        check.unsupported(node, "bitwise operation on a non-integer")
++    return node.ty
+ 
+ 
+ def operand(check, value, ty, node, guard):
+diff --git a/lab/contracts.py b/lab/contracts.py
+index 4f726bbb..15c6e65b 100644
+--- a/lab/contracts.py
++++ b/lab/contracts.py
+@@ -397,6 +397,7 @@ class Program:
+             self.logic = self.logic.replace("LIA", "NIA")
+         if not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets):
+             raise ValueError("invalid target in proof input")
++        bit_logic.annotate(self)
+ 
+     @property
+     def effects(self):
+@@ -406,7 +407,8 @@ class Program:
+         """Does this module define or import a function or type of that name? The proof input omits unused ones."""
+         if file not in self.declared:
+             text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", self.sources[file])
+-            found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
++            # The parser allows spaces and line breaks around every part of an import.
++            found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\b[^{]*\{([^}]*)\}", text)
+             self.declared[file] = {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
+         return name in self.declared[file]
+ 
+@@ -562,6 +564,7 @@ class Program:
+         return {
+             **({"runtime_functions": runtime} if runtime else {}),
+             **({"static_functions": self.static.report(self)} if self.static.types else {}),
++            **({"open_to_functions": takers} if library and (takers := self.static.takers(self)) else {}),
+             **({"storage": self.storage} if self.storage else {}),
+             **({"output": self.output.report()} if self.output.direct else {}),
+             **({"parallel": self.parallel} if self.parallel else {}),
+@@ -961,10 +964,10 @@ class Check:
+         self.jumps = []
+         self.heads = []
+         self.locals = {}
+-        self.word_locals = {}
+         self.words = bit_logic.Words(self.ops)
+         self.substituted = False
+         self.ghosts = {}
++        self.strangers = False
+         self.literals = {}
+         self.rank = None
+ 
+@@ -1857,6 +1860,15 @@ class Check:
+         equal = self.payload_equal(element, left.payload, right.payload, node)
+         return self.ops.And(tag, self.ops.Implies(left.present, equal))
+ 
++    def callee(self, node, env):
++        """A local, payload or ghost that holds a function hides any function or operator of that name.
++
++        The compiler resolves the calls in a contract without looking at these bindings.
++        """
++        name = node.args[0].text
++        if isinstance(env.get(name), static_calls.Reference) and id(node) not in self.program.equations.choices:
++            self.unsupported(node, f"a call through {name}, which holds a function here,")
++
+     def expr(self, node, env, path, old=None, logic=None, expected=None):
+         # None is contract logic. A Boolean guard (even false) is machine code.
+         k, a = node.kind, node.args
+@@ -1883,6 +1895,8 @@ class Check:
+                 return value
+             return self.expr(part, env, under(path), old, under(logic), want)
+ 
++        if path is None and k in ("call", "proof_call"):
++            self.callee(node, env)
+         if k == "proof_call" and path is None:
+             return proof_calls.apply(self, node, evaluate, logic)
+         if k == "function_ref" and path is not None:
+@@ -1897,7 +1911,7 @@ class Check:
+                 self.reject(node, "literal_out_of_range", "integer literal exceeds u64")
+             return self.ops.IntVal(digits)
+         if bit_logic.operation(node):
+-            return self.bitwise(node, env, path, logic, expected, evaluate)
++            return self.bitwise(node, path, logic, evaluate)
+         if k == "minus":
+             operand = self.integer(evaluate(a[0]), a[0])
+             if a[0].kind == "number":
+@@ -1976,7 +1990,7 @@ class Check:
+                             f"{a[0].text}. Rename yours")
+             if a[0].text in self.program.bounds and len(a) == 2:
+                 ty = a[0].text
+-                arg = self.integer(evaluate(a[1], want=ty), a[1])
++                arg = self.integer(evaluate(a[1]), a[1])
+                 return bit_logic.operand(self, arg, ty, node, logic)
+             if a[0].text == "count_byte":
+                 if len(a) != 3:
+@@ -2078,21 +2092,15 @@ class Check:
+             if path is None and len(a) == 3 and a[1].text in ("==", "!=") and a[0].kind in ("variable", "call"):
+                 head = a[0].args[0]
+                 name = head.args[0].text if head.kind == "type_apply" else head.text
+-                # A typed operand can select the other side's constructor.
++                # A typed operand can select the other side's constructor or function.
+                 if head.kind == "NAME" and name not in env and (
+-                        name in ("None", "Some") or name in self.program.constructors[self.scope.file]
++                        a[0].text or name in ("None", "Some") or name in self.program.constructors[self.scope.file]
+                         or name in self.program.types.visible[self.scope.file]):
+                     a = a[::-1]
+-            # A comparison such as out==~0 gives the literal its word
+-            # width from out. A named operand always keeps its own type.
+-            hint = (bit_logic.declared(self, a[2], env) if path is None and
+-                    (bit_logic.operation(a[0]) or self.program.static.types and a[0].text) else None)
+-            left = evaluate(a[0], want=hint)
++            left = evaluate(a[0])
+             facts = []
+-            for prior, op, term in zip(a[::2], a[1::2], a[2::2]):
++            for op, term in zip(a[1::2], a[2::2]):
+                 hint = left.ty if isinstance(left, (Option, Union, data_types.Product, static_calls.Reference)) else None
+-                if path is None and bit_logic.operation(term):
+-                    hint = bit_logic.declared(self, prior, env)
+                 right = evaluate(term, want=hint)
+                 if path is None and isinstance(left, static_calls.Reference) and op.text in ("==", "!="):
+                     equal = self.payload_equal(left.ty, left, right, op)
+@@ -2159,19 +2167,21 @@ class Check:
+             return value
+         self.unsupported(node, k)
+ 
+-    def bitwise(self, node, env, path, logic, expected, evaluate):
++    def bitwise(self, node, path, logic, evaluate):
+         args = node.args
+         op = "~" if node.kind == "complement" else args[1].text
+-        ty = node.ty if path is not None else bit_logic.logical_width(self, node, env, expected)
+-        if ty not in self.program.bounds:
+-            self.unsupported(node, "bitwise operation on a non-integer")
++        if node.ty not in self.program.bounds:
++            # An operand with a mistake of its own, such as a misspelled name, has a clearer error.
++            for part in args[::2]:
++                self.integer(evaluate(part), part)
++        ty = bit_logic.word_type(self, node)
+         lo, hi = self.program.bounds[ty]
+         width = (hi-lo).bit_length()
+ 
+         def word(part):
+             if path is not None and part.ty != ty:
+                 self.unsupported(part, "inconsistent bitwise operand type")
+-            value = self.integer(evaluate(part, want=ty), part)
++            value = self.integer(evaluate(part), part)
+             if path is None and not bit_logic.operation(part):
+                 return bit_logic.operand(self, value, ty, part, logic)
+             return value
+@@ -2603,16 +2613,13 @@ class Check:
+         # A block and one symbolic iteration each own their proof names.
+         # Back edges keep only the bindings visible at the loop header.
+         outer = self.ghosts
+-        words = self.word_locals
+         self.ghosts = outer.copy()
+-        self.word_locals = words.copy()
+         try:
+             for item in items[:-1] if returns else items:
+                 self.body(item, env, path, False)
+             return self.body(items[-1], env, path, True) if returns else None
+         finally:
+             self.ghosts = outer
+-            self.word_locals = words
+ 
+     def body(self, node, env, path, returns):
+         if node.kind == "block":
+@@ -2672,8 +2679,6 @@ class Check:
+             if node.args[0].text in self.ghosts:
+                 self.reject(node.args[0], "ghost_shadow", "a local cannot hide a proof binding")
+             env[node.args[0].text] = self.expr(node.args[-1], env, path)
+-            if node.kind != "assign":
+-                self.word_locals[node.args[0].text] = node.ty or node.args[-1].ty
+             if node.kind in ("mutable", "typed_mutable"):
+                 self.locals[node.args[0].text] = node.ty
+         elif node.kind == "store":
+diff --git a/lab/data_types.py b/lab/data_types.py
+index 55f9bd34..3f068358 100644
+--- a/lab/data_types.py
++++ b/lab/data_types.py
+@@ -50,6 +50,15 @@ class Product(dict):
+         return Product(self.ty, self)
+ 
+ 
++def cases(program, ty):
++    """Map each label to its payload type. Other types have no labels."""
++    if ty in program.options:
++        return {"None": None, "Some": program.options[ty][1]}
++    if ty in program.results:
++        return dict(zip(("Ok", "Err"), program.results[ty]))
++    return {"Overflow": None} if ty in program.markers else program.unions.get(ty, {})
++
++
+ class DataTypes:
+     def __init__(self, modules):
+         self.templates = [tuple(module.get("union_templates", ())) for module in modules]
+diff --git a/lab/evaluate.py b/lab/evaluate.py
+index eb6019b8..b668ebf7 100644
+--- a/lab/evaluate.py
++++ b/lab/evaluate.py
+@@ -20,7 +20,7 @@ import sys
+ from . import bit_logic, chunk_logic, output_logic, proof_calls, storage
+ from .byte_logic import decode_literal
+ from .contracts import COMPARE, SLICE_ELEMENTS, Check, update
+-from .data_types import Product
++from .data_types import Product, cases
+ from .induction import PROOF_ONLY, loop_parts
+ from .prove_chunks import CHUNK
+ 
+@@ -124,15 +124,6 @@ def writable(fn):
+                  and any(name in output_logic.mentions(clause) for clause in fn.post))
+ 
+ 
+-def cases(program, ty):
+-    """Map each label to its payload type. Other types have no labels."""
+-    if ty in program.options:
+-        return {"None": None, "Some": program.options[ty][1]}
+-    if ty in program.results:
+-        return dict(zip(("Ok", "Err"), program.results[ty]))
+-    return {"Overflow": None} if ty in program.markers else program.unions.get(ty, {})
+-
+-
+ def plain(name):
+     """Drop the module number that the compiler puts before a resolved name."""
+     module, _, label = name.partition("_")
+@@ -298,7 +289,9 @@ class Frame:
+             return self.special(node, want)
+         base, name = a[0], a[1].text
+         if k == "field" and base.text not in self.env and name in ("min", "max"):
+-            if bounds := self.program.bounds.get(bit_logic.declared(self, node, self.env)):
++            types = getattr(self.scope, "substitution", ())
++            key = next((key for param, key, _ in types if param == base.text), base.text)
++            if bounds := self.program.bounds.get(key):
+                 return bounds[name == "max"]
+         value = self.expr(base) if k == "project" else self.name(base)
+         if name == "len" and isinstance(value, Cells):
+@@ -607,14 +600,13 @@ class Body(Frame):
+ class Clause(Frame):
+     """One contract expression over unbounded integers. It must be defined for these values."""
+ 
+-    # A contract's tree has no types either. These rules of the verifier find
+-    # the ones it spells out. The rule for widths also reads fn.
++    # A contract's tree has types only on its bit operations. These rules of
++    # the verifier find the others that it spells out.
+     application = Check.application
+     constructor_type = Check.constructor_type
+     logical_constructor = Check.logical_constructor
+     type_reference = Check.type_reference
+     unsupported = Check.unsupported
+-    fn = None
+ 
+     def __init__(self, run, scope, env, old=None):
+         super().__init__(run, scope, env)
+@@ -645,7 +637,7 @@ class Clause(Frame):
+         if k == "compare":
+             return self.compare(node)
+         if bit_logic.operation(node):
+-            return self.bitwise(node, want)
++            return self.bitwise(node)
+         if k == "minus":
+             return -self.expect(int, a[0])
+         if k in ("add", "sub", "binary"):
+@@ -687,22 +679,17 @@ class Clause(Frame):
+ 
+     def compare(self, node):
+         terms, ops = list(node.args[::2]), [op.text for op in node.args[1::2]]
+-        # A constructor, a function's name and a literal word take their
+-        # type from the other side.
++        # A constructor or a function's name takes its type from the other side.
+         if len(terms) == 2 and ops[0] in ("==", "!=") and terms[0].kind in ("variable", "call"):
+             name, file = terms[0].args[0].text, self.scope.file
+-            if name not in self.env and (name in ("None", "Some") or name in self.program.constructors[file]
++            if name not in self.env and (terms[0].text or name in ("None", "Some")
++                                         or name in self.program.constructors[file]
+                                          or name in self.program.types.visible[file]):
+                 terms.reverse()
+-        first, second = terms[:2]
+-        open_type = first.kind == "variable" and first.text or bit_logic.operation(first)
+-        left = self.expr(first, bit_logic.declared(self, second, self.env) if open_type else None)
++        left = self.expr(terms[0])
+         result = True
+-        for prior, op, term in zip(terms, ops, terms[1:]):
+-            hint = getattr(left, "ty", None)
+-            if bit_logic.operation(term):
+-                hint = bit_logic.declared(self, prior, self.env)
+-            right = self.expr(term, hint)
++        for op, term in zip(ops, terms[1:]):
++            right = self.expr(term, getattr(left, "ty", None))
+             result = self.relate(op, left, right) and result
+             left = right
+         return result
+@@ -726,12 +713,12 @@ class Clause(Frame):
+             raise Unsupported(f"operator {op} in a contract")
+         return ARITHMETIC[op](left, right)
+ 
+-    def bitwise(self, node, want):
+-        ty = bit_logic.logical_width(self, node, self.env, want)
++    def bitwise(self, node):
++        ty = bit_logic.word_type(self, node)
+         lo, hi = self.program.bounds[ty]
+ 
+         def operand(part):
+-            value = self.expect(int, part, ty)
++            value = self.expect(int, part)
+             if not lo <= value <= hi:
+                 self.fault(f"{value} is outside {ty}")
+             return value
+@@ -796,7 +783,7 @@ class Clause(Frame):
+         definition = proof_calls.equation(target)
+         if definition is None:
+             raise Unsupported(f"{target.name} has no defining equation")
+-        return Clause(self.run, target, env, env).expr(definition, target.result)
++        return Clause(self.run, target, env, env).expr(definition)
+ 
+ 
+ @contextmanager
+diff --git a/lab/outcomes.py b/lab/outcomes.py
+index cb6fa7f9..d06917e5 100644
+--- a/lab/outcomes.py
++++ b/lab/outcomes.py
+@@ -13,6 +13,7 @@ much. If a body fails on some input, ask whether any result would do there.
+ from . import byte_logic, evaluate, static_calls, storage
+ from .contracts import Check, Marker, Option, Outcome, Rejected, Slice, Union, values
+ from .focus_proof import Failure
++from .induction import preorder
+ 
+ 
+ # Prefer an example that fits on a line. None of these limits affects a proof
+@@ -71,16 +72,35 @@ def leaves(value):
+         yield value
+ 
+ 
++def stored(state, names):
++    """The parts that hold a function. A proof knows only the ones that some body stores now."""
++    return [part for name in names for part in leaves(state[name])
++            if isinstance(part, static_calls.Reference) or isinstance(part, Slice) and part.labels]
++
++
+ def settled(fn, outcome):
+     """Refuse a claim about every outcome if one can hold a stored function.
+ 
+-    A proof knows only the functions that some body stores now. Another body
+-    could store a different one.
++    Another body could store a different one.
+     """
+-    for name in fn.output_slots:
+-        for part in leaves(outcome[name]):
+-            if isinstance(part, static_calls.Reference) or isinstance(part, Slice) and part.labels:
+-                raise Failure("unknown", "the result can hold a function that nothing stores yet")
++    if stored(outcome, fn.output_slots):
++        raise Failure("unknown", "the result can hold a function that nothing stores yet")
++
++
++def covered(check):
++    """Refuse a claim about every input if a caller elsewhere can pass a function that breaks it."""
++    program, fn = check.program, check.fn
++    held = stored(check.initial, check.initial)
++    if not held:
++        return
++    # Only the names of functions can be compared without knowing the function.
++    calls = any(id(n) in program.equations.choices for clause in (*fn.pre, *fn.post) for n in preorder(clause))
++    if not calls and not any(isinstance(part, Slice) for part in held):
++        wide = Check(program, fn)
++        wide.strangers = True
++        if example(wide, distinct(wide)[0]) is None:
++            return
++    raise Failure("unknown", "an argument can hold a function that nothing stores yet")
+ 
+ 
+ def equal(check, ty, left, right):
+@@ -138,17 +158,24 @@ def smallest(check, different, states, model):
+     return model
+ 
+ 
++def distinct(check):
++    """The claim that two permitted outcomes for one input differ, and those outcomes."""
++    inputs(check)
++    first, second = result(check), result(check)
++    ops = check.ops
++    return ops.Not(ops.And(*(equal(check, ty, first[name], second[name])
++                             for name, ty in slots(check.program, check.fn).items()))), first, second
++
++
+ def search(check):
+     """Two permitted outcomes for one input, or None if every input has one."""
+     program, fn = check.program, check.fn
+-    inputs(check)
+-    first, second = result(check), result(check)
+     parts = slots(program, fn)
+-    ops = program.ops
+-    different = ops.Not(ops.And(*(equal(check, ty, first[name], second[name]) for name, ty in parts.items())))
++    different, first, second = distinct(check)
+     model = example(check, different)
+     if model is None:
+         settled(fn, first)
++        covered(check)
+         return None
+     model = smallest(check, different, (check.initial, first, second), model)
+     return (values(model, check.initial),
+diff --git a/lab/proof_calls.py b/lab/proof_calls.py
+index ea084f61..70c7f438 100644
+--- a/lab/proof_calls.py
++++ b/lab/proof_calls.py
+@@ -192,6 +192,7 @@ def use_lemma(check, stmt, env, guard):
+     if site.kind != "proof_call" or site.text not in check.program.equations.lemmas:
+         return False
+     local = env | check.ghosts
++    check.callee(site, local)
+ 
+     def evaluate(arg):
+         return check.expr(arg, local, None, check.initial, guard)
+@@ -231,6 +232,6 @@ def apply(check, node, evaluate, guard):
+     previous = check.scope
+     check.scope = target
+     try:
+-        return check.expr(equations.values[target.symbol], actual, None, old=actual, expected=target.result)
++        return check.expr(equations.values[target.symbol], actual, None, old=actual)
+     finally:
+         check.scope = previous
+diff --git a/lab/static_calls.py b/lab/static_calls.py
+index 38594f3e..5e7f6b91 100644
+--- a/lab/static_calls.py
++++ b/lab/static_calls.py
+@@ -3,10 +3,11 @@
+ from dataclasses import dataclass
+ 
+ if __package__:
+-    from . import data_types
++    from . import data_types, storage
+     from .induction import preorder
+ else:
+     import data_types
++    import storage
+     from induction import preorder
+ 
+ 
+@@ -151,6 +152,23 @@ class Registry:
+                  "targets": [{"name": n, "file": f} for n, f in self.labels[ty][:len(self.targets[ty])]]}
+                 for ty, s in self.types.items()]
+ 
++    def takers(self, program):
++        """The public functions that a file outside this program could pass a function of its own."""
++        def holds(todo):
++            seen = set()
++            while todo:
++                ty = todo.pop()
++                if ty in self.types:
++                    return True
++                if ty is not None and ty not in seen:
++                    seen.add(ty)
++                    todo += (storage.element(ty), *data_types.cases(program, ty).values(),
++                             *program.records.get(ty, {}).values())
++            return False
++
++        return [fn.name for fn in program.functions.values() if fn.file == 0 and (fn.public or fn in program.targets)
++                and holds([ty for _, ty, _ in fn.params])]
++
+     def reference(self, check, node, ty):
+         if ty not in self.types or node.text not in self.names[ty]:
+             check.reject(node, "contract_type", "expected a named provider of this static function type")
+@@ -161,7 +179,10 @@ class Registry:
+         if not self.targets[ty]:
+             check.unsupported(site, "a static function type without a provider in the checked program")
+         tag = check.ops.Int(name)
+-        check.add(0 <= tag, tag < len(self.targets[ty]))
++        check.add(0 <= tag)
++        if not check.strangers:
++            check.add(tag < len(self.targets[ty]))
++        # Otherwise each tag past the known names is another function, so two strangers can differ.
+         return Reference(ty, tag, self.labels[ty])
+ 
+     def call_count(self, fn, graph):
+diff --git a/lab/test_bit_contracts.py b/lab/test_bit_contracts.py
+index bd9995da..1b9b3d06 100644
+--- a/lab/test_bit_contracts.py
++++ b/lab/test_bit_contracts.py
+@@ -4,6 +4,7 @@ from itertools import product
+ import json
+ import operator
+ import random
++import re
+ import shlex
+ import sys
+ import unittest
+@@ -11,7 +12,8 @@ from unittest.mock import patch
+ 
+ import z3
+ 
+-from lab import (bit_logic, integer_kernel, integer_terms, replay_terms as rt,
++from lab import (bit_logic, contracts, evaluate as evaluator, focus_proof, integer_kernel, integer_terms,
++                 replay_terms as rt,
+                  test_focus_proof as focus, test_policy as policy, test_verified as builds, verified)
+ from tools import certify
+ 
+@@ -165,6 +167,136 @@ class BitContracts(unittest.TestCase):
+         self.check("fn f(x:u8)->u8 ensures out==u8(x+1) = x", code="contract_range")
+         self.check("fn f(x:u8)->u8 ensures out==x+1 = x<<1", code="postcondition")
+ 
++    def verdict(self, source, target, no_z3):
++        self.entry.write_text(source)
++        command = verified.command_for(builds.COMPILER, builds.ROOT, self.entry, subject="f", target=target)
++        try:
++            verified.build_unit(command, library=True, no_z3=no_z3)
++        except verified.Failure as failure:
++            return failure.fields["code"]
++        return None
++
++    def test_a_word_keeps_its_type_through_every_binding_and_read(self):
++        # $n$ stands for ~n and then for n<<4. A contract that reads a u8 as a usize gives 272 for
++        # 17<<4, where the body gives 16.
++        types = """type Option[T] = None | Some(T)
++type Kind = Small(u8) | Large(u16)
++type Text = {src:Bytes}
++type Byte = {n:u8}
++type Step = static fn(u8)->u8 !{}
++fn same(x:u8)->u8 ensures out==x = x
++fn main()->Unit = { let g:Step=same }
++"""
++        for source in (
++                "fn f(n:u8)->u8 ensures out==$n$ = $n$",
++                "fn f(in s:[u8])->u8 requires s.len>1 ensures out==$s[1..2][0]$ = $s[1]$",
++                "fn f(s:Bytes)->u8 requires s.len>2 ensures out==$s[1..3][1..2][0]$ = $s[2]$",
++                "fn f(t:Text)->u8 requires t.src.len>0 ensures out==$t.src[0]$ = { let s=t.src\n $s[0]$ }",
++                "fn f(g:Step)->u8 ensures out==$g(17)$ = { let x=g(17)\n $x$ }",
++                "fn f(n:u8)->u8 ensures out==$same(n)$ = $n$",
++                "fn f(o:Option[u8])->u8 ensures match o { Some(n) => out==$n$, None => out==0 }\n"
++                "= match o { Some(m) => $m$, None => 0 }",
++                "fn f(o:Option[Byte])->u8 ensures out==(match o { Some(b) => $b.n$, None => 0 })\n"
++                "= match o { Some(b) => $b.n$, None => 0 }",
++                "fn f(o:Option[u8])->u8 ensures out==$(match o { Some(n) => n, None => 1 })$\n"
++                "= { let n=match o { Some(m) => m, None => 1 }\n $n$ }",
++                "fn f(n:u8)->u8 ensures out==(match Small(n) { Small(b) => $b$, Large(b) => 0 }) = $n$",
++                "fn f(n:u8)->Result[u8,u16] ensures match out { Ok(a) => a==$n$, Err(b) => $b$==$u16(n)$ }\n"
++                "= if n<9 then Ok($n$) else Err(u16(n))",
++                "fn f(k:Kind)->u16 ensures match k { Small(n) => out==$n$, Large(n) => out==$n$ }\n"
++                "= match k { Small(a) => u16($a$), Large(b) => $b$ }",
++                "fn f(o:Option[u8])->u8 ensures out==0 = match o { Some(a) => { let x=$a$\n ghost c=a\n"
++                " prove x==$a$ && x==$c$\n 0 }, None => 0 }"):
++            for operation in r"(~\1)", r"(\1<<4)":
++                text = re.sub(r"\$(.+?)\$", operation, source)
++                with self.subTest(source=text):
++                    self.check(types+text)
++        # A view of a vector holds bytes too.
++        self.check("""fn f(n:u8)->u8 !{alloc,state} ensures out==0 = {
++ let mut v=byte_vec()
++ vec_push(mut v,n)
++ let w=vec_view(v)
++ prove w[0]<<4==n<<4 && w[0..1][0]<<4==n<<4
++ 0
++}""")
++        # The index of a range is a usize, in a contract as in a loop.
++        self.check("""fn f(n:u8)->usize requires n<20 ensures out==0 && all(0,n,|i| i<<4==16*i) = {
++ for i in 0..usize(n) invariant i<<4==16*i { prove i<<4==16*i }
++ 0
++}""")
++
++    def test_a_literal_takes_the_type_that_it_has_in_a_body(self):
++        byte = "type Option[T] = None | Some(T)\ntype Byte = Missing | Value(u8)\n"
++        payload = byte+"fn f(n:u8)->u32 ensures out==(match Value(n) { Value(b) => b<<4, Missing => 0 }) = "
++        choice = "fn f(c:Bool)->u64 ensures out==(if c then ~0 else 0) = if c then "
++        part = "fn f(in s:[u8])->u32 requires s.len>0 ensures out==(s[0..1][0]<<4) = "
++        # h and f promise one number, so their bodies have to return the same one.
++        twins = "fn h(c:Bool)->u8 ensures out==(if c then (255<<4)>>4 else 0) = if c then %s else 0\n" \
++                "fn f(c:Bool)->u8 ensures out==h(c) = if c then 15 else 0"
++        same = "fn same(x:u8)->u8 ensures out==x = x\n"
++        cases = (
++            (payload+"u32(n)<<4", "postcondition"), (payload+"u32(n<<4)", None),
++            (part+"u32(s[0])<<4", "postcondition"), (part+"u32(s[0]<<4)", None),
++            (choice+"4294967295 else 0", "postcondition"), (choice+"~0 else 0", None),
++            (choice.replace("out==(if c then ~0 else 0)", "(if c then ~0 else 0)==out")+"~0 else 0", None),
++            (twins % 255, "postcondition"), (twins % 15, None),
++            ("fn f(n:u8)->u8 requires n<16 ensures out==n+(255<<4) = n+(255<<4)", None),
++            ("fn f(n:u8)->Bool ensures out==(0<=255<<4<n) = 255<<4<n", None),
++            (same+"fn f()->u8 ensures out==same(255<<4) = same(255<<4)", None),
++            ("fn f()->usize ensures out==widen(255<<4) = widen(255<<4)", None),
++            ("fn f()->Bool ensures out==(~-1==0) = ~-1==0", None),
++            (byte+"fn f(n:u8)->Option[u8] ensures out==(if n<9 then Some(255<<4) else None) "
++                  "= if n<9 then Some(240) else None", None),
++            # A number called widen or u8 does not hide the function that a call names.
++            (byte+"fn f(o:Option[u8],n:u8)->usize ensures out==(match o { Some(widen) => widen(n)<<4, None => 0 }) "
++                  "= match o { Some(w) => widen(n)<<4, None => 0 }", None),
++            (byte+"fn f(o:Option[u16],n:u8)->u8 ensures out==(match o { Some(u8) => u8(n)<<4, None => 0 }) "
++                  "= if o==None then 0 else n<<4", None),
++            # The argument of a conversion comes first. A literal there is a usize.
++            ("fn f()->u64 ensures out==u64(~0) = u64(~0)", None),
++            ("fn f()->u8 ensures out==u8(255<<4) = 240", "contract_range"),
++            ("fn f(n:u8)->u8 requires 0&1==0 && all(0,n,|i| i&1<2 && ~i<=usize.max) ensures out==n = n", None),
++            # No body could mix these types, so the clause needs a conversion.
++            ("fn f(n:u32)->u64 ensures out==(3<<31)+n = u64(n)+2147483648", "contract_type"),
++            ("fn f(n:u32)->u64 ensures out==(u64(3)<<31)+n = (3<<31)+u64(n)", None),
++            ("fn f(a:u8,b:u16)->u16 ensures out==(a+b)<<1 = 0", "contract_type"),
++            ("use std.arithmetic.{Overflow}\nfn f(n:u8)->Result[u8,Overflow] "
++             "ensures (match out { Ok(b) => b<<4==(n+1)*16%256, Err(e) => n==255 }) = n+?1", None),
++            (byte+"fn f(n:u8)->u8 ensures out==n = match Value(n) { "
++                  "Value(b) => { prove b<<1==2*n%256\n b }, Missing => 0 }", None),
++            ("fn f(n:u8)->u8 ensures out==n = { let mut k:u8=0\n"
++             " for i in 0..usize(n) invariant k==i && i&1==i%2 { k=k+1 }\n k }", None),
++        )
++        for source, code in cases:
++            for target, local in product(("native", WASM), (False, True)):
++                with self.subTest(source=source, target=target, local=local):
++                    self.assertEqual(self.verdict(source, target, local), code)
++        error = self.check("fn f(n:u32)->u64 ensures out==(3<<31)+n = 0", code="contract_type")
++        self.assertIn("the integer type of 3 is unclear here", error["message"])
++
++    def test_a_mistake_in_an_operand_keeps_its_own_message(self):
++        # Advice to write u8(flgas) would not help.
++        for clause, message in (("out==(flgas&1==1)", "unknown name flgas"), ("out==(1|flgas==1)", "unknown name flgas"),
++                                ("out==(b.m<<4==0)", "unknown name m"), ("out==(hlp(n)<<4==0)", "calls inside a contract"),
++                                ("out==((n==1)&(n==2))", "expected an integer"), ("out==(~(n==1)==0)", "expected an integer"),
++                                ("out==(kept<<1==0)", "unknown name kept")):
++            source = f"type B = {{n:u8}}\nfn f(b:B,n:u8)->Bool ensures {clause} = {{ let kept=n\n kept==0 }}"
++            with self.subTest(clause=clause):
++                self.entry.write_text(source)
++                self.assertIn(message, self.query("f", expect=1)["message"])
++
++    def test_the_evaluator_reads_the_same_words(self):
++        for clause, allowed, refused in (
++                ("out==(match Value(n) { Value(b) => b<<4, Missing => 0 })", 240, 4080),
++                ("out==(if n>0 then ~0 else 0)", 2**32-1, 255)):
++            self.entry.write_text("type Byte = Missing | Value(u8)\n"
++                                  f"pub fn f(n:u8)->u32 ensures {clause} = 0\nfn main()->Unit = ()\n")
++            program = contracts.Program(focus_proof.native(
++                [*verified.command_for(builds.COMPILER, builds.ROOT, self.entry), "--proof-input"]))
++            fn = next(f for f in program.functions.values() if f.name == "f")
++            for value in (allowed, refused):
++                self.assertEqual(evaluator.permits(program, fn, {"n": 255}, {"out": value}), value == allowed)
++
+     def test_edit_changes_the_operation_and_keeps_the_original_file(self):
+         for name, before, after in (("clear","flags & ~mask","flags ^ mask"),
+                                     ("has","1<<bit","1>>bit"),
+@@ -234,6 +366,26 @@ class BitBuilds(unittest.TestCase):
+         self.call("check",FLAGS,"--proof",proof,"--recheck",self.output)
+         self.call("run",FLAGS,"--proof",proof,"--require-code-proof")
+ 
++    @unittest.skipUnless(policy.ZIG, "Zig required for WebAssembly")
++    def test_linked_loops_know_the_types_of_their_locals(self):
++        self.source.write_text("""pub fn odd(in s:[u8])->usize !{}
++  ensures out<=s.len && all(0,out,|j| s[j]%2==0) && (out==s.len || s[out]%2==1)
++= {
++  let mut i=0
++  let mut seen:u8=0
++  while i<s.len && seen&1==0
++    invariant (i<=s.len && (if seen&1==1 then i>0 && s[i-1]%2==1 && all(0,i-1,|j| s[j]%2==0)
++                            else all(0,i,|j| s[j]%2==0)))
++    decreases s.len-i {
++    seen=s[i]
++    i=i+1
++  }
++  if seen&1==1 then i-1 else i
++}
++""")
++        self.call("wasm", self.source, "--library", "odd", "--no-z3", "-o", self.output, "--zig", policy.ZIG,
++                  timeout=120)
++
+     @unittest.skipUnless(policy.ZIG, "Zig required for WebAssembly")
+     def test_checked_wasi_exit_with_no_solver(self):
+         proof = FLAGS.with_name("flags-wasm.proof")
+diff --git a/lab/test_induction.py b/lab/test_induction.py
+index 50339b96..e363bcdd 100644
+--- a/lab/test_induction.py
++++ b/lab/test_induction.py
+@@ -314,6 +314,45 @@ fn f(n:usize)->usize requires n<=10 ensures out==n = {
+         pre = DOWN.replace("ensures", "requires n>=1 ensures")
+         self.check(pre, "down", "precondition")
+ 
++    def test_a_recursive_contract_never_takes_a_type_from_a_local(self):
++        # Each contract binds n, and so does the body, as a u8. Its type must not reach the contract
++        # at the recursive call. A local with another name shows what every clause really says.
++        option = "type Option[T] = None | Some(T)\n"
++        for source, code in ((option+"""fn f(o:Option[u8],k:usize)->usize requires k<100
++ ensures match o { Some(n) => out==n<<4, None => out==0 }
++ decreases k
++= {
++ let LOCAL:u8=17
++ if k>0 { if f(Some(LOCAL),k-1)!=16 { return 5 } }
++ match o { Some(m) => widen(m)<<4, None => 0 }
++}
++""", "postcondition"), ("""fn f(k:usize)->usize requires k<100
++ ensures out==(if all(17,18,|n| n<<4==272) then 1 else 0)
++ decreases k
++= {
++ let LOCAL:u8=17
++ if k>0 { return if f(k-1)==0 then 1 else 7 }
++ 1
++}
++""", "postcondition"), ("""fn f(x k:usize)->usize requires k<100 && x<100 && all(x,x+1,|n| n<<4<20)
++ ensures out==0
++ decreases k
++= {
++ let LOCAL:u8=17
++ if k>0 { return f(17,k-1) }
++ 1/(17-x)
++}
++""", "precondition"), (option+"""fn f(o:Option[u8])->usize ensures out==0
++ decreases match o { Some(n) => n<<4, None => 0 }
++= {
++ let LOCAL:u8=17
++ match o { Some(m) => if m==LOCAL then f(Some(LOCAL)) else 0, None => 0 }
++}
++""", "recursive_decrease")):
++            for name in ("c", "n"):
++                with self.subTest(source=source, local=name):
++                    self.check(source.replace("LOCAL", name), code=code)
++
+     def test_mutual_recursion_and_early_exit(self):
+         _, report = self.verify(PARITY)
+         self.assertEqual({r["name"] for r in report["functions"] if r.get("recursive")}, {"even", "odd"})
+diff --git a/lab/test_outcomes.py b/lab/test_outcomes.py
+index 94c0de89..40cb8058 100644
+--- a/lab/test_outcomes.py
++++ b/lab/test_outcomes.py
+@@ -178,6 +178,40 @@ fn down(n:u8)->u8 !{} ensures out==(if n==0 then 255 else n-1) = n-%1
+                 self.assertEqual([row["status"] for row in error["outcomes"]], ["unknown"])
+                 self.assertIn("nothing stores yet", error["outcomes"][0]["detail"])
+ 
++    def test_a_caller_elsewhere_could_pass_another_function(self):
++        source = """pub type Step = static fn(u8)->u8 !{}
++pub type Job = {step:Step,n:u8}
++fn up(n:u8)->u8 !{} ensures out==(if n==255 then 0 else n+1) = n+%1
++fn down(n:u8)->u8 !{} ensures out==(if n==0 then 255 else n-1) = n-%1
++pub fn pick(step:Step,n:u8)->u8 !{} RULE = n
++fn main()->usize !{} ensures out==0 = { let a=pick(up,0)
++ 0 }
++"""
++        second = source.replace("pick(up,0)", "pick(up,0)\n let b=pick(down,0)")
++        # Only up is stored. The contract says nothing about any other step.
++        rule = "ensures step==up ==> out==n"
++        self.answers(source.replace("RULE", rule), main="unique", pick="unknown")
++        self.answers(second.replace("RULE", rule), main="unique", pick="open")
++        for program in self.programs(source.replace("RULE", rule), "main"):
++            row = next(row for row in outcomes.review(program) if row["name"] == "pick")
++            self.assertIn("an argument can hold a function that nothing stores yet", row["detail"])
++        for rule, status in (("requires step==up ensures step==up ==> out==n", "unique"), ("ensures out==n", "unique"),
++                             ("ensures (if step==up then out==n else out==n)", "unique"),
++                             ("ensures step!=down ==> out==n", "unknown"),
++                             ("ensures step(0)==1 ==> out==n", "unknown")):
++            with self.subTest(rule=rule):
++                self.answers(source.replace("RULE", rule), main="unique", pick=status)
++        nested = source.replace("step:Step,n:u8)->u8 !{} RULE = n",
++                                "job:Job)->u8 !{} ensures job.step==up ==> out==job.n = job.n")
++        nested = nested.replace("pick(up,0)", "pick(Job(up,0))")
++        self.answers(nested, main="unique", pick="unknown")
++        # Two arguments can hold two functions that this program doesn't know.
++        two = source.replace("pick(step:Step", "pick(step also:Step").replace("pick(up,0)", "pick(up,up,0)")
++        for rule, status in (("ensures step==also || step==up || also==up ==> out==n", "unknown"),
++                             ("ensures step!=also || step==also ==> out==n", "unique")):
++            with self.subTest(rule=rule):
++                self.answers(two.replace("RULE", rule), main="unique", pick=status)
++
+     def test_a_draft_that_prints_nothing_says_nothing_about_the_output(self):
+         source = """pub fn tell(n:usize)->usize !{io}
+   ensures out==n && (stdout=="" || stdout=="!")
+diff --git a/lab/test_proof_calls.py b/lab/test_proof_calls.py
+index 980022aa..8072e5de 100644
+--- a/lab/test_proof_calls.py
++++ b/lab/test_proof_calls.py
+@@ -139,7 +139,10 @@ fn f(n:usize)->usize ensures out==n = {
+         # Rounds up, although the contract of pages means the operator, which rounds down.
+         up = "pub fn trunc_div(n d:u8)->u8 ensures out==(if n==0 then 0 else 1) = if n==0 then 0 else 1\n"
+         pages = "fn f(n:u8)->u8 ensures out==trunc_div(n,255) = n/255\n"
+-        for source in (up+pages, pages+up.replace("pub ", ""), "use round.{lower,trunc_div}\n"+pages):
++        # Spaces, comments and line breaks can surround any part of an import.
++        uses = ("round.{lower,trunc_div}", "round. {trunc_div}", "round .{trunc_div}",
++                "round\n .\n {lower,\n trunc_div}", "// {lower}\n round // {lower}\r.\n{ trunc_div }")
++        for source in (up+pages, pages+up.replace("pub ", ""), *(f"use {use}\n{pages}" for use in uses)):
+             (self.root/"round.slop").write_text(up+"pub fn lower(n:u8)->u8 = n\n")
+             with self.subTest(source=source):
+                 error = self.check(source, code="operator_shadow")
+diff --git a/lab/test_static_calls.py b/lab/test_static_calls.py
+index c4005080..b9dcc3f2 100644
+--- a/lab/test_static_calls.py
++++ b/lab/test_static_calls.py
+@@ -294,6 +294,78 @@ fn main()->usize ensures out==0 =
+         self.verify(DIRECTIONS.replace("step(n)\n= step(n)", "step(n+256)\n= step(n)"), "contract_range")
+         self.verify(DIRECTIONS.replace("then up else down)", "then up else choose)"), "contract_type")
+ 
++    def test_a_library_says_whose_functions_its_proof_covers(self):
++        # Another file can pass apply a function that doubles x. This proof has never seen it.
++        source = """pub type Step = static fn(u8)->u8 !{}
++pub type Job = Stop | Run(Step)
++pub type Todo = {job:Job,n:u8}
++fn same(x:u8)->u8 ensures out==x = x
++pub fn apply(f:Step,x:u8)->u8 ensures out==x = f(x)
++pub fn start(t:Todo)->u8 ensures out==t.n = match t.job { Run(f) => f(t.n), Stop => t.n }
++pub fn plain(x:u8)->u8 ensures out==x = apply(same,x)
++fn main()->Unit = ()
++"""
++        self.entry.write_text(source)
++        for name, no_z3 in (("apply", False), ("plain", True), ("main", False)):
++            command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry, subject=name)
++            _, report, _ = verified.build_unit(command, library=name != "main", no_z3=no_z3)
++            with self.subTest(name=name):
++                note = "The proof of apply, start covers only the functions stored in these files."
++                self.assertEqual(report.get("open_to_functions"), ["apply", "start"] if name != "main" else None)
++                self.assertEqual(note in verified.describe(report, False), name != "main")
++
++    def test_a_name_that_holds_a_function_hides_functions_and_operators(self):
++        # Slop once read plus(x,y) as the declared function, whatever op held. A body refuses the name.
++        payload = """type F = static fn(usize,usize)->usize !{}
++type Option[T] = None | Some(T)
++fn plus(x y:usize)->usize requires x<100 && y<100 ensures out==x+y = x+y
++fn minus(x y:usize)->usize requires y<=x && x<100 ensures out==x-y = x-y
++fn apply(op:Option[F],x y:usize)->usize requires 0<y<=x && x<100
++ ensures match op { Some(NAME) => out==CALL, None => out==0 }
++= match op { Some(f) => BODY, None => 0 }
++fn main()->Unit = {
++ let m:F=minus
++ let n=apply(Some(m),6,3)
++}
++"""
++        for name, call, body in (("plus", "plus(x,y)", "x+y"), ("trunc_div", "trunc_div(x,y)", "x/y"),
++                                 ("u8", "u8(x)", "x"), ("widen", "widen(x)", "x"), ("held", "held(x,y)", "x-y")):
++            source = payload.replace("CALL", call).replace("BODY", body)
++            with self.subTest(name=name):
++                self.verify(source.replace("NAME", name), "unsupported_proof")
++                if name != "held":
++                    self.verify(source.replace("NAME", "held"))
++        # A binding that holds no function cannot be called, so the declared one is meant. A body agrees.
++        number = payload.replace("Option[F],x", "Option[usize],x").replace("Some(m)", "Some(1)")
++        self.verify(number.replace("NAME", "plus").replace("CALL", "plus(x,y)").replace("BODY", "x+y"))
++        ghost = """type F = static fn(usize)->usize !{}
++type G = static fn(usize)->Unit !{}
++fn next(x:usize)->usize requires x<100 ensures out==x+1 = x+1
++fn same(x:usize)->usize ensures out==x = x
++fn grows(x:usize)->Unit requires x<100 ensures x<x+1 = ()
++fn skip(x:usize)->Unit ensures x==x = ()
++fn main()->Unit = {
++ let f:F=same
++ let g:G=skip
++ ghost NAME=HELD
++ prove CLAIM
++}
++"""
++        for name, held, claim in (("next", "f", "next(3)==4"), ("grows", "g", "grows(3)")):
++            source = ghost.replace("HELD", held).replace("CLAIM", claim)
++            with self.subTest(name=name):
++                self.verify(source.replace("NAME", "saved"))
++                self.verify(source.replace("NAME", name), "unsupported_proof")
++        self.verify("""type F = static fn(usize,usize)->usize !{}
++type G = static fn(usize,usize)->usize !{}
++fn minus(x y:usize)->usize requires y<=x && x<100 ensures out==x-y = x-y
++fn main()->Unit = {
++ if 1==2 { let trunc_div:G=minus }
++ let trunc_div:F=minus
++ prove trunc_div(7,2)==3
++}
++""", "unsupported_proof")
++
+     def test_reject_altered_signature_or_target_identity(self):
+         self.entry.write_text(DIRECTIONS)
+         data = verified.native([*verified.command_for(focus.SLOPC, focus.ROOT, self.entry), "--proof-unit"])
+diff --git a/lab/verified.py b/lab/verified.py
+index ea1c1176..a14433f3 100644
+--- a/lab/verified.py
++++ b/lab/verified.py
+@@ -216,6 +216,9 @@ def describe(report, as_json):
+         summary += "\n" + assumption
+     if safety:
+         summary += "\nSafety only for " + ", ".join(safety)
++    if (takers := report.get("open_to_functions")) and "executable_proof" not in report:
++        summary += (f'\nThe proof of {", ".join(takers)} covers only the functions stored in these files. '
++                    "Check it together with any file that passes another one")
+     if baseline := report.get("baseline"):
+         kept = baseline["functions"]
+         summary += f'\nKeeps every promise of {count(len(kept), "function")} in {baseline["baseline_file"]}'
+diff --git a/tools/fuzz.py b/tools/fuzz.py
+index 4adc76f9..f96632da 100644
+--- a/tools/fuzz.py
++++ b/tools/fuzz.py
+@@ -96,7 +96,7 @@ class Test:
+                     if decl is None or decl in seen or head.text in OPERATORS or decl.generics:
+                         continue
+                     seen.add(decl)
+-                    helper = self.contracts.helper(decl)
++                    helper = self.program.instance(decl)
+                     todo += [(helper.module, part) for part in (*helper.pre, *helper.post)]
+                     if equation(helper) is None:
+                         found.append(helper)
+diff --git a/tools/fuzzing/contracts.py b/tools/fuzzing/contracts.py
+index 6458b60b..5806b7ab 100644
+--- a/tools/fuzzing/contracts.py
++++ b/tools/fuzzing/contracts.py
+@@ -11,8 +11,9 @@ import math
+ import operator
+ import sys
+ 
+-from .syntax import BYTES, INTEGERS, Function, TooLong, Type, Unsupported, walk
++from .syntax import INTEGERS, Function, TooLong, Type, Unsupported, walk
+ from .values import Case, Record, UNIT, equal, fits
++from .words import MIXED, SHIFTS, Words, of_function
+ 
+ 
+ STEPS = 200_000
+@@ -23,7 +24,6 @@ DEPTH, FRAMES = 1000, 25_000
+ # The distance of an input for which a clause has no meaning at all
+ FAR = 1e6
+ COMPARE = {"==": None, "!=": None, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+-SHIFTS = {"<<", ">>"}
+ BITS = {"&": operator.and_, "|": operator.or_, "^": operator.xor}
+ # The verifier gives these names a meaning of their own in every contract.
+ OPERATORS = {"old", "all", "byte", "decimal", "concat", "count_byte", "trunc_div", "trunc_rem"}
+@@ -70,7 +70,6 @@ FUNCTIONS = {
+ }
+ STARTS = {"find_byte", "find_bytes", "find_any", "skip_any", "skip_range", "find_non_ascii"}
+ BYTE_ARGUMENTS = {"count_byte": (1,), "byte": (0,), "find_byte": (2,), "skip_range": (2, 3)}
+-RESULTS = {"widen": "usize", "count_byte": "usize", **dict.fromkeys(STARTS, "usize")}
+ 
+ 
+ @dataclass(slots=True)
+@@ -80,12 +79,12 @@ class Scope:
+     fn: Function | None
+     module: object
+     values: dict
+-    types: dict
++    words: Words
+     old: "Scope | None" = None
+ 
+-    def bind(self, name, value, ty=None):
+-        old = self.old and self.old.bind(name, value, ty)
+-        return Scope(self.fn, self.module, self.values | {name: value}, self.types | {name: ty}, old)
++    def bind(self, name, value):
++        old = self.old and self.old.bind(name, value)
++        return Scope(self.fn, self.module, self.values | {name: value}, self.words, old)
+ 
+     def each(self, name, values):
+         """Give the name each value in turn. This reuses one scope, so use it before taking the next."""
+@@ -98,7 +97,7 @@ class Scope:
+ 
+ 
+ def entry(fn, values):
+-    return Scope(fn, fn.module, dict(values), dict(fn.params))
++    return Scope(fn, fn.module, dict(values), of_function(fn))
+ 
+ 
+ def after(fn, before, outcome):
+@@ -106,8 +105,7 @@ def after(fn, before, outcome):
+     start = entry(fn, before)
+     # A function that never writes leaves its streams empty.
+     streams = {name: b"" for name in ("stdout", "stderr") if name not in fn.params}
+-    types = dict(fn.params) | {"out": fn.result} | dict.fromkeys(streams, BYTES)
+-    return Scope(fn, fn.module, start.values | streams | outcome, types, start)
++    return Scope(fn, fn.module, start.values | streams | outcome, start.words, start)
+ 
+ 
+ @contextmanager
+@@ -144,7 +142,6 @@ class Contracts:
+     # The steps spent on earlier clauses
+     work: int = 0
+     depth: int = 0
+-    helpers: dict = field(default_factory=dict)
+     orders: dict = field(default_factory=dict)
+     # Both sides of recent comparisons that differed
+     misses: list = field(default_factory=list)
+@@ -292,7 +289,7 @@ class Contracts:
+         if op == "==>":
+             return not self.boolean(left, scope) or self.boolean(right, scope)
+         if op in BITS or op in SHIFTS:
+-            return self.bitwise(node, op, scope, hint)
++            return self.bitwise(node, op, scope)
+         return self.arithmetic(node, op, left, right, scope)
+ 
+     def arithmetic(self, node, op, left, right, scope):
+@@ -325,81 +322,33 @@ class Contracts:
+             raise Undefined(node, "division by zero") from None
+         raise Unsupported(f"the operator {op} can't be used on f64 in a contract")
+ 
+-    # Bits. The operands need a width, and only a declared type has one. The
+-    # verifier knows the types of names, their fields and their items. It gives
+-    # no width to the value inside a union case or to an item of a longer path.
+-
+-    def width(self, node, scope):
+-        kind, args = node.kind, node.args
+-        if kind in ("variable", "NAME"):
+-            ty = scope.types.get(args[0].text if args else node.text)
+-            return ty
+-        if kind == "call":
+-            name = args[0].text
+-            if name == "old" and len(args) == 2:
+-                return self.width(args[1], scope)
+-            if name in INTEGERS:
+-                return Type("int", name)
+-            if name in RESULTS and name not in scope.module.functions:
+-                return Type("int", RESULTS[name])
+-            decl = scope.module.functions.get(name)
+-            return self.helper(decl).result if decl is not None and not decl.generics else None
+-        if kind == "slice":
+-            return self.width(args[0], scope)
+-        if kind in ("index", "slot_index"):
+-            base = self.width(args[0], scope) if args[0].kind == "NAME" else None
+-            if base is not None and base.kind in ("vec", "slice"):
+-                return base.args[0]
+-            return Type("int", "u8") if base is not None and base.kind in ("bytes", "byte_vec") else None
+-        if kind in ("field", "project", "length"):
+-            base, name = args
+-            if base.kind == "NAME" and base.text not in scope.values and name.text in ("min", "max"):
+-                found = scope.fn.types.get(base.text) if scope.fn else None
+-                return found or (Type("int", base.text) if base.text in INTEGERS else None)
+-            ty = self.width(base, scope)
+-            if ty is not None and ty.kind == "record":
+-                return self.program.fields(ty).get(name.text)
+-            return Type("int", "usize") if name.text == "len" else None
+-        if kind in ("complement", "minus"):
+-            return self.width(args[0], scope)
+-        if kind in ("binary", "add", "sub"):
+-            left = self.width(args[0], scope)
+-            return left if left or kind == "binary" and args[1].text in SHIFTS else self.width(args[-1], scope)
+-        if kind == "branch" and len(args) == 3:
+-            return self.width(args[1], scope) or self.width(args[2], scope)
+-        return None
+-
+-    def bitwise(self, node, op, scope, hint):
+-        parts = [node.args[0]] + ([node.args[-1]] if op in BITS else [])
+-        found = {ty.name for part in parts if (ty := self.width(part, scope)) is not None and ty.kind == "int"}
+-        if len(found) > 1:
++    def bitwise(self, node, op, scope):
++        # An unknown name has a clearer error than the word without a type.
++        values = [self.integer(part, scope) for part in (node.args if op == "~" else node.args[::2])]
++        ty = scope.words.word(node)
++        if ty == MIXED:
+             raise Unsupported(f"the operands of {node.text[:60]!r} have different integer types")
+-        name = found.pop() if found else hint.name if hint is not None and hint.kind == "int" else "usize"
+-        lo, hi = INTEGERS[name]
++        if not isinstance(ty, Type) or ty.kind != "int":
++            first = node.args[0].text[:60]
++            raise Unsupported(f"the integer type of {first} is unclear in a contract. Write the one you mean around it, "
++                              f"as in u8({first})")
++        lo, hi = INTEGERS[ty.name]
+         size = (hi - lo).bit_length()
+-
+-        def operand(part):
+-            value = self.value(part, scope, Type("int", name))
+-            if type(value) is not int:
+-                raise Unsupported(f"expected an integer in {node.text[:60]!r}")
++        for part, value in zip(node.args[::2], values if op in BITS else values[:1]):
+             if not lo <= value <= hi:
+-                raise Undefined(part, f"{value} is outside {name}")
+-            return value
+-
+-        left = operand(node.args[0])
++                raise Undefined(part, f"{value} is outside {ty}")
+         if op == "~":
+-            raw = ~left
++            raw = ~values[0]
+         elif op in SHIFTS:
+-            count = self.integer(node.args[2], scope)
+-            if not 0 <= count < size:
+-                raise Undefined(node, f"a shift by {count} is outside {name}")
+-            raw = left << count if op == "<<" else left >> count
++            if not 0 <= values[1] < size:
++                raise Undefined(node, f"a shift by {values[1]} is outside {ty}")
++            raw = values[0] << values[1] if op == "<<" else values[0] >> values[1]
+         else:
+-            raw = BITS[op](left, operand(node.args[2]))
++            raw = BITS[op](*values)
+         return lo + (raw - lo) % 2**size
+ 
+     def on_complement(self, node, scope, hint):
+-        return self.bitwise(node, "~", scope, hint)
++        return self.bitwise(node, "~", scope)
+ 
+     # Choices
+ 
+@@ -456,10 +405,7 @@ class Contracts:
+         for i in order:
+             near = next((v for v in (values[i-1] if i else None, values[i+1] if i+1 < len(terms) else None)
+                          if isinstance(v, Case)), None)
+-            want = near.type if near is not None else None
+-            if want is None and terms[i].kind in ("binary", "complement"):
+-                want = self.width(terms[i-1 if i else 1], scope)
+-            values[i] = self.value(terms[i], scope, want)
++            values[i] = self.value(terms[i], scope, near.type if near is not None else None)
+         return values
+ 
+     def relate(self, node, op, a, b):
+@@ -531,7 +477,7 @@ class Contracts:
+         built = self.construct(node, name, args, scope, hint, written)
+         if built is not None:
+             return built
+-        values = [self.text(arg, scope, Type("int", name) if name in INTEGERS else None) for arg in args]
++        values = [self.text(arg, scope) for arg in args]
+         if name in INTEGERS:
+             lo, hi = INTEGERS[name]
+             if len(values) != 1 or type(values[0]) is not int:
+@@ -561,11 +507,10 @@ class Contracts:
+             raise Undefined(node, f"{values[0]} doesn't fit 64 bits")
+         return rule(*values)
+ 
+-    def text(self, node, scope, hint):
++    def text(self, node, scope):
+         """Work out an argument. A vector of u8 counts as bytes."""
+-        value = self.value(node, scope, hint)
+-        if type(value) is tuple and (ty := self.width(node, scope)) is not None and ty.kind in ("vec", "slice") and (
+-                ty.args[0].name == "u8"):
++        value = self.value(node, scope)
++        if type(value) is tuple and isinstance(ty := scope.words.type(node), Type) and ty.args[0].name == "u8":
+             return bytes(value)
+         return value
+ 
+@@ -582,25 +527,18 @@ class Contracts:
+             self.spend(node, hi - lo)
+         return answer
+ 
+-    def helper(self, decl, arguments=()):
+-        key = decl, arguments
+-        if key not in self.helpers:
+-            self.helpers[key] = Function(self.program, decl, arguments)
+-        return self.helpers[key]
+-
+     def prepare(self, node, decl, written, args, scope):
+         """Work out which helper a call means and what it gets. Its requires clauses have to hold."""
+         types = scope.fn.types if scope.fn else None
+         arguments = tuple(self.program.resolve(part, scope.module, types) for part in written or ())
+         if decl.generics and not written:
+             raise Unsupported(f"write the type arguments of {decl.name} in the contract")
+-        target = self.helper(decl, arguments)
++        target = self.program.instance(decl, arguments)
+         if len(args) != len(target.params) or target.writable:
+             raise Unsupported(f"can't call {target.name} like this in a contract")
+         values = {}
+         for (name, ty), arg in zip(target.params.items(), args):
+-            # An integer argument gets no hint, so ~0 is a usize whatever the parameter's type.
+-            value = self.value(arg, scope, None if ty.kind == "int" else ty)
++            value = self.value(arg, scope, ty)
+             if type(value) is bytes and ty.kind in ("vec", "slice"):
+                 value = tuple(value)
+             if not fits(self.program, value, ty):
+diff --git a/tools/fuzzing/inputs.py b/tools/fuzzing/inputs.py
+index 212b5b87..b7db27ba 100644
+--- a/tools/fuzzing/inputs.py
++++ b/tools/fuzzing/inputs.py
+@@ -7,6 +7,7 @@ import math
+ from .contracts import Scope, entry
+ from .syntax import INTEGERS, Type, Unsupported, walk
+ from .values import Case, Record, UNIT
++from .words import of_record
+ 
+ 
+ U8 = Type("int", "u8")
+@@ -101,8 +102,7 @@ def intact(contracts, value, ty):
+ 
+ 
+ def inside(program, value, ty):
+-    fields = program.fields(ty)
+-    return Scope(None, ty.decl.module, dict(zip(fields, value.values)), fields)
++    return Scope(None, ty.decl.module, dict(zip(program.fields(ty), value.values)), of_record(program, ty))
+ 
+ 
+ def distances(contracts, fn, values):
+diff --git a/tools/fuzzing/syntax.py b/tools/fuzzing/syntax.py
+index db0805e6..cbb5ad00 100644
+--- a/tools/fuzzing/syntax.py
++++ b/tools/fuzzing/syntax.py
+@@ -309,6 +309,10 @@ class Program:
+         return {part.args[0].text: self.resolve(part.args[1], ty.decl.module, names) if len(part.args) > 1 else None
+                 for part in ty.decl.parts if part.kind == "variant"}
+ 
++    def instance(self, decl, arguments=()):
++        """A function that a contract calls, with its type arguments."""
++        return self.remember("function", (decl, arguments), lambda key: Function(self, *key))
++
+     def function(self, text):
+         """Find a function by name. Type arguments are optional, as in first[u8]."""
+         name, bracket, _ = text.partition("[")
+diff --git a/tools/fuzzing/words.py b/tools/fuzzing/words.py
+new file mode 100644
+index 00000000..58c95405
+--- /dev/null
++++ b/tools/fuzzing/words.py
+@@ -0,0 +1,220 @@
++"""Find the integer type of each bit operation in a contract.
++
++The compiler leaves a contract without types, so the verifier settles them
++once, where a clause is written. This module follows the rules of
++lab/bit_logic.py on the syntax tree. Both have to read a clause alike.
++"""
++
++from itertools import zip_longest
++
++from .syntax import BOOL, BYTES, INTEGERS, REAL, Type, Unsupported
++
++
++SHIFTS = {"<<", ">>"}
++BITS = {"&", "|", "^"}
++U8, I64, USIZE = (Type("int", name) for name in ("u8", "i64", "usize"))
++# No single type. An open expression can still take one from its context.
++OPEN, SIGNED, UNKNOWN, MIXED = "", "-", "?", "!"
++# What the compiler gives a literal that nothing else decides. Two types nearby decide nothing.
++DEFAULTS = {OPEN: USIZE, SIGNED: I64, MIXED: UNKNOWN}
++# The types of the arguments, as far as a literal needs them, and of the result
++FUNCTIONS = {
++    "all": ((), BOOL),
++    "contains": ((OPEN, U8), BOOL),
++    "starts_with": ((OPEN, USIZE), BOOL),
++    "is_ascii": ((), BOOL),
++    "ascii_eq": ((), BOOL),
++    "widen": ((U8,), USIZE),
++    "count_byte": ((OPEN, U8), USIZE),
++    "byte": ((U8,), BYTES),
++    "decimal": ((), BYTES),
++    "concat": ((), BYTES),
++    "find_byte": ((OPEN, USIZE, U8), USIZE),
++    "find_bytes": ((OPEN, USIZE), USIZE),
++    "find_any": ((OPEN, USIZE), USIZE),
++    "skip_any": ((OPEN, USIZE), USIZE),
++    "skip_range": ((OPEN, USIZE, U8, U8), USIZE),
++    "find_non_ascii": ((OPEN, USIZE), USIZE),
++    "real_finite": ((), BOOL),
++    "real": ((USIZE,), REAL),
++}
++# Their result has the type of their arguments.
++SAME = {"old", "trunc_div", "trunc_rem"}
++
++
++def operation(node):
++    return node.kind == "complement" or node.kind == "binary" and node.args[1].text in BITS | SHIFTS
++
++
++def join(*types):
++    """The one type of these operands. A literal or a generic constructor takes that of the others."""
++    found = {*types} - {OPEN}
++    if UNKNOWN in found:
++        return UNKNOWN
++    if len(found) > 1:
++        found.discard(SIGNED)
++    return OPEN if not found else found.pop() if len(found) == 1 else MIXED
++
++
++def callee(node):
++    """The name, the written type arguments and the arguments of a call. A pipe puts its first argument in front."""
++    first = node.args[:1] if node.kind == "pipe" else ()
++    head, *rest = node.args[len(first):]
++    name, written = (head.args[0].text, head.args[1:]) if head.kind == "type_apply" else (head.text, ())
++    return name, written, (*first, *rest)
++
++
++class Words:
++    """The types inside one function or the rule of one record."""
++
++    def __init__(self, program, module, names, roots, generics):
++        self.program, self.module, self.names, self.roots, self.generics = program, module, names, roots, generics
++        self.known, self.chosen = {}, None
++
++    def type(self, node):
++        """The type of an expression in a clause, before its context has a say."""
++        self.start()
++        return self.known.get(node, UNKNOWN)
++
++    def word(self, node):
++        """The type that a bit operation works with."""
++        self.start()
++        return self.chosen.get(node, UNKNOWN)
++
++    def start(self):
++        # Most contracts have no bit operations, so wait until something asks.
++        if self.chosen is None:
++            self.known, chosen = {}, {}
++            for root in self.roots:
++                self.settle(root, self.names, chosen)
++            self.chosen = chosen
++
++    def read(self, node, names):
++        if node not in self.known:
++            self.known[node] = self.infer(node, names)
++        return self.known[node]
++
++    def infer(self, node, names):
++        kind, args = node.kind, node.args
++        if kind in ("number", "minus"):
++            ty = OPEN if kind == "number" else self.read(args[0], names)
++            return SIGNED if kind == "minus" and ty == OPEN else ty
++        if kind in ("string", "real"):
++            return BYTES if kind == "string" else REAL
++        if kind in ("complement", "slice") or kind == "binary" and args[1].text in SHIFTS or (
++                kind == "block" and len(args) == 1):
++            return self.read(args[0], names)
++        if kind in ("add", "sub", "binary", "branch"):
++            return join(self.read(args[1 if kind == "branch" else 0], names), self.read(args[-1], names))
++        if kind == "match":
++            return join(*[self.read(arm.args[-1], inner) for arm, inner in self.arms(node, names)])
++        if kind in ("index", "slot_index"):
++            base = self.read(args[0], names)
++            if isinstance(base, Type):
++                return U8 if base.kind in ("bytes", "byte_vec") else base.args[0] if base.kind in ("vec", "slice") else UNKNOWN
++            return UNKNOWN
++        if kind in ("field", "project", "length"):
++            base, name = args[0], args[1].text
++            if base.kind == "NAME" and base.text not in names and name in ("min", "max"):
++                return self.generics.get(base.text) or (Type("int", base.text) if base.text in INTEGERS else UNKNOWN)
++            ty = self.read(base, names)
++            fields = self.program.fields(ty) if isinstance(ty, Type) and ty.kind == "record" else {}
++            return fields.get(name) or (USIZE if name == "len" else UNKNOWN)
++        if kind in ("NAME", "variable"):
++            name = args[0].text if args else node.text
++            return names[name] if name in names else self.constructor(name)
++        if kind not in ("call", "pipe"):
++            return UNKNOWN
++        name, written, parts = callee(node)
++        if target := self.signature(name, written):
++            return target.result
++        if name in SAME:
++            return join(*[self.read(part, names) for part in parts])
++        return Type("int", name) if name in INTEGERS else FUNCTIONS[name][1] if name in FUNCTIONS else self.constructor(name)
++
++    def constructor(self, name):
++        found = self.module.labels.get(name, ())
++        if len(found) != 1 or found[0].generics:
++            # Its context decides which type this is.
++            return OPEN if found or name in ("Ok", "Err") else UNKNOWN
++        decl = found[0]
++        return Type("union" if decl.node.kind == "tags" else "record", decl.name, (), decl)
++
++    def signature(self, name, written):
++        """A function that a clause calls, or None if its name or its type arguments say too little."""
++        decl = self.module.functions.get(name)
++        try:
++            return decl and self.program.instance(decl, tuple(self.program.resolve(part, self.module, self.generics)
++                                                              for part in written))
++        except Unsupported:
++            return None
++
++    def arms(self, node, names):
++        """The arms of a match, each with the names that it can use."""
++        payloads = self.payloads(self.read(node.args[0], names))
++        for arm in node.args[1:]:
++            head, *bound, _ = arm.args
++            yield arm, names | {name.text: payloads.get(head.text) or UNKNOWN for name in bound}
++
++    def payloads(self, ty):
++        return self.program.variants(ty) if isinstance(ty, Type) and ty.kind in ("union", "result") else {}
++
++    def arguments(self, name, written, ty):
++        """The types that the arguments of a call take from it."""
++        if target := self.signature(name, written):
++            return target.params.values()
++        if name in SAME:
++            return ty, ty
++        if name in INTEGERS or name in FUNCTIONS:
++            return FUNCTIONS[name][0] if name in FUNCTIONS else ()
++        if isinstance(ty, Type) and ty.kind == "record":
++            return self.program.fields(ty).values()
++        return (self.payloads(ty).get(name) or UNKNOWN,)
++
++    def settle(self, node, names, chosen, want=OPEN):
++        """Choose the type of each bit operation. Pass a type on where the compiler does."""
++        kind, args = node.kind, node.args
++        if not args:
++            return
++        own = self.read(node, names)
++        ty = join(own, want)
++        takes = ()
++        if operation(node):
++            # A typed operand keeps its own type. A literal takes one from its context.
++            ty = chosen[node] = own if own not in (OPEN, SIGNED) else DEFAULTS.get(ty, ty)
++            takes = (ty, OPEN, OPEN) if kind == "binary" and args[1].text in SHIFTS else (ty,) * 3
++        elif kind in ("add", "sub", "binary", "minus") or kind == "block" and len(args) == 1:
++            takes = (ty,) * 3
++        elif kind == "compare":
++            found = [self.read(part, names) if part.args else OPEN for part in args]
++            takes = [join(*found[max(i-2, 0):i+3]) for i in range(len(args))]
++        elif kind == "branch":
++            takes = OPEN, ty, ty
++        elif kind == "match":
++            self.settle(args[0], names, chosen)
++            for arm, inner in self.arms(node, names):
++                self.settle(arm.args[-1], inner, chosen, ty)
++            return
++        elif kind in ("call", "pipe"):
++            name, written, args = callee(node)
++            takes = self.arguments(name, written, ty)
++        elif kind in ("index", "slot_index", "slice"):
++            takes = OPEN, USIZE, USIZE
++        elif kind == "lambda":
++            # Only all(lo,hi,|i| claim) has one. Its index counts like that of a for loop.
++            names = names | {args[0].text: USIZE}
++        for part, want in zip_longest(args, takes, fillvalue=OPEN):
++            if part:
++                self.settle(part, names, chosen, want)
++
++
++def of_function(fn):
++    # The search also works out conditions from the body.
++    return fn.program.remember("words", fn, lambda fn: Words(
++        fn.program, fn.module, {"stdout": BYTES, "stderr": BYTES, **fn.params, "out": fn.result},
++        (*fn.pre, *fn.post, fn.body), fn.types))
++
++
++def of_record(program, ty):
++    return program.remember("words", ty, lambda ty: Words(
++        program, ty.decl.module, program.fields(ty), (program.invariant(ty),), dict(zip(ty.decl.generics, ty.args))))
+diff --git a/tools/test_fuzz.py b/tools/test_fuzz.py
+index a1953b81..92f76d2d 100644
+--- a/tools/test_fuzz.py
++++ b/tools/test_fuzz.py
+@@ -702,9 +702,9 @@ double(c)==6 && odd(c)==3 && double(double(1))==4
+ x*2.0==3.0 && x/0.5>=3.0 && 0.1+0.2!=0.3
+ Pt(200,1)!=p && o!=Some(b+100) && k==High(Pt(~0,2))
+ !contains(s,300) && !contains(s,0-1) && widen(0-1)==-1
+-u8(~0)==255 && !(b>255)
++~u8(0)==255 && !(b>255) && same(~0)==255 && (if a<0 then ~0 else b)==255
+ p.y<<7==0 && s[0]<<1==194 && 0<~0==18446744073709551615
+-match o { None => false, Some(n) => n<<6==448 }
++match o { None => false, Some(n) => n<<6==192 && ~n==248 }
+ after(b)==201 && stdout=="" && stderr==""
+ contains(v,10) && concat(v,"x")=="\\nx" && v=="\\n" && starts_with(v[0..1],0,"\\n")
+ length(s,5)==5 && length("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",100)==100
+@@ -721,7 +721,7 @@ u8(b+100)==44
+ odd(2)==2
+ 1<<64==0
+ double(0-1)==0
+-same(~0)==0
++u8(~0)==255
+ x/0.0>1e300
+ all(0,18446744073709551615,|i| xs[i]!=1)""".splitlines()
+         unsupported = ["a==x", "unknown(a)", "missing==1", "a", "k<Low", "all(0,18446744073709551615,|i| i>=0)", "Some(1)==s"]
+@@ -744,18 +744,41 @@ all(0,18446744073709551615,|i| xs[i]!=1)""".splitlines()
+             with self.subTest(text), self.assertRaises(Unsupported):
+                 contracts.holds(next(clauses), scope)
+ 
++    # The type of each bit operation depends on where the values around it come from.
++    WORDS = """type Maybe = Missing | Small(u8) | Wide(i16)
++type Pt = {x:i8,y:u8}
++type Line = {from:Pt,text:Bytes}
++fn same(x:u8)->u8 !{} ensures out==x = x
++fn wide(x:i16)->u32 !{} ensures out==(if x<0 then ~0 else 1<<9) = if x<0 then ~0 else 512
++fn payload(m:Maybe)->i32 !{} ensures out==(match m { Missing => 0, Small(b) => b<<4, Wide(w) => ~w>>2 })
++= match m { Missing => 0, Small(b) => i32(b<<4), Wide(w) => i32(~w>>2) }
++fn built(n:u8)->u16 !{} ensures out==(match Small(n) { Small(b) => ~b, Missing => 0, Wide(w) => 1 }) = u16(~n)
++fn argument(c:Bool,n:u8)->u8 !{} ensures out==same(if c then ~0 else n<<1) = if c then 255 else n<<1
++fn nested(w:i16)->u32 !{} ensures out==wide(~w)&wide(~0) = if w>=0 then ~0 else 512
++fn choice(c:Bool,n:u32)->u64 !{} ensures out==(if c then ~0 else 1<<40) && ~n<=u32.max = if c then ~0 else 1<<40
++fn swapped(c:Bool,n:i8)->i8 !{} ensures (if c then ~7 else n^3)==out = if c then -8 else n^3
++fn cells(s:Bytes,l:Line)->usize !{} requires s.len>2 && l.text.len>0
++  ensures out==(s[1..3][0]<<3)+(l.text[0]&~l.from.y)+(~l.from.x&1) = {
++  let t=l.text
++  let p=l.from
++  usize(s[1]<<3)+usize(t[0]&~p.y)+usize(~p.x&1)
++}
++"""
++
+     def test_the_verifiers_evaluator_agrees(self):
+         """Compare with lab/evaluate.py on random inputs and outcomes, some right and some wrong."""
+         from lab import contracts as checked, evaluate, verified
+ 
+         compared = {True: 0, False: 0}
+-        for name in ("accept", "after_transfer", "byte_window", "cursor", "divide_or", "flags", "header", "lower_bound",
+-                     "midpoint", "pairs", "parity", "peek", "row_byte", "scale", "split", "swap"):
+-            path = CONTRACTS / f"{name}.slop"
+-            command = verified.command_for(SLOPC, ROOT, path, CONTRACTS)
++        self.write(self.WORDS + "fn main()->Unit = ()\n", "words.slop")
++        for name in ("words", "accept", "after_transfer", "byte_window", "cursor", "divide_or", "flags", "header",
++                     "lower_bound", "midpoint", "pairs", "parity", "peek", "row_byte", "scale", "split", "swap"):
++            root = self.work if name == "words" else CONTRACTS
++            path = root / f"{name}.slop"
++            command = verified.command_for(SLOPC, ROOT, path, root)
+             data = verified.native([*command, "--proof-unit"])
+             old = checked.Program(data)
+-            program = Program(SLOPC, ROOT, path, CONTRACTS)
++            program = Program(SLOPC, ROOT, path, root)
+             mine = Contracts(program)
+             for target in old.functions.values():
+                 if target.file or target.symbol == "main" or not target.post or target.template:
+@@ -849,10 +872,13 @@ class ExampleTests(FuzzCase):
+             ("a payload out of range", option + "fn f(n:u8)->Option[u8] !{}\n  ensures out==Some(n+1) || n==255 && out==None\n"
+              "= if n==255 then None else Some(n+1)\n"),
+             ("bits of a payload", option + "fn f(o:Option[u8])->usize !{}\n"
+-             "  ensures match o { None => out==0, Some(q) => out==q<<1 }\n= match o { None => 0, Some(q) => usize(q)<<1 }\n"),
++             "  ensures match o { None => out==0, Some(q) => out==q<<1 }\n= match o { None => 0, Some(q) => usize(q<<1) }\n"),
+             ("bits of a field", "type P = {data:Bytes,at:usize}\nfn f(p:P)->usize !{}\n  requires p.data.len>0\n"
+-             "  ensures out==p.data[0]<<8\n= {\n  let d=p.data\n  usize(d[0])<<8\n}\n"),
+-            ("bits of a conversion", "fn f(n:u8)->usize !{}\n  ensures out==u8(~0)-n\n= usize(~n)\n"),
++             "  ensures out==p.data[0]<<4\n= {\n  let d=p.data\n  usize(d[0]<<4)\n}\n"),
++            ("bits of a conversion", "fn f(n:u8)->usize !{}\n  ensures out==~u8(0)-n\n= usize(~n)\n"),
++            ("bits of a choice", "fn f(c:Bool)->u64 !{}\n  ensures out==(if c then ~0 else 0)\n= if c then ~0 else 0\n"),
++            ("bits of an argument", "fn same(x:u8)->u8 !{}\n  ensures out==x\n= x\n"
++             "fn f(c:Bool)->u8 !{}\n  ensures out==same(~0)\n= 255\n"),
+             ("a byte out of range", "fn f(in xs:[u8],c:u8)->Bool !{}\n  ensures out==contains(xs,c+1)\n"
+              "= if c==255 then false else contains(xs,c+1)\n"),
+             ("a rule of an argument", "type Span = private {lo:usize,hi:usize} where lo<=hi\n"
+diff --git a/tools/testing.md b/tools/testing.md
+index f16b8a6e..ee77aea4 100644
+--- a/tools/testing.md
++++ b/tools/testing.md
+@@ -108,7 +108,7 @@ A run that finds nothing is not a proof, and no other command treats it as one.
+ 
+ [The harness](fuzzing/harness.py) is ordinary Slop code added to a copy of your file in memory. It can call private functions, and the compiler still checks its types and effects. The generated code may only use memory, plus stdout, stderr or worker threads if the function does. The compiler itself rejects a function that reaches anything else. Your file never changes.
+ 
+-[The evaluator](fuzzing/contracts.py) reads a contract the way the verifier does. Integers have no limits, `/` rounds down and a call to a helper stands for the equation in the helper's contract. If the helper has no such equation, Slop runs it. The [tests](test_fuzz.py) compare the evaluator with [the verifier's own](../lab/evaluate.py) on random inputs and results.
++[The evaluator](fuzzing/contracts.py) reads a contract the way the verifier does. Integers have no limits, `/` rounds down and a call to a helper stands for the equation in the helper's contract. If the helper has no such equation, Slop runs it. Bit operations use the [same types](fuzzing/words.py) as [in a proof](../design/verification.md#bitwise-operations). The [tests](test_fuzz.py) compare the evaluator with [the verifier's own](../lab/evaluate.py) on random inputs and results.
+ 
+ [The generator](fuzzing/inputs.py) favors numbers and strings that appear in your source, small numbers and values near the limits of a type. It often repeats a value with a small change, such as a word with one capital letter. It also reads the conditions in the function and its contract, and tries to make each one true for some inputs and false for others. The same steps can turn an input that breaks a `requires` clause into one that meets it. If Slop finds no valid input, it reports `NOT TESTED`.
+ 
+@@ -119,4 +119,5 @@ Slop can't test a function in a few cases:
+ - A parameter is a function, a map or another type that has no written form.
+ - A type hides its fields and comes from another module. Test it in the file that defines it.
+ - A type in the signature isn't imported into the file. Import it first.
++- A number in a bit operation could have two types. Write the one you mean, as in `u64(3)<<31`.
+ - The contract calls a helper whose own contract doesn't say what it returns, and that helper isn't imported.
+diff --git a/tools/verify.py b/tools/verify.py
+index b11adb56..11c6aaa9 100644
+--- a/tools/verify.py
++++ b/tools/verify.py
+@@ -52,7 +52,8 @@ NOTES = {("all",): "all(a,b,|i| rule) says that the rule holds for every i from
+          ("trunc_div", "trunc_rem"): "trunc_div rounds toward zero, and trunc_rem is what remains.",
+          ("==",): "a==b==c means that a==b and b==c.",
+          ("<<", ">>", "&", "|", "^", "~"):
+-         "Bit operations keep the size of their first operand. << drops the bits that no longer fit."}
++         "Bit operations keep the size of their first operand. A plain number has the size of the value next to it. "
++         "Without one it has 32 bits, or 64 if it is negative. << drops the bits that no longer fit."}
+ # JavaScript reads every result as a signed number.
+ UNSIGNED = {"u32": "{}(...)>>>0", "usize": "{}(...)>>>0", "u64": "BigInt.asUintN(64,{}(...))"}
+ LOCAL = {"same": "same as your copy", "different": "NOT the same as your copy",

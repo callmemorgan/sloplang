@@ -21,7 +21,11 @@ These measurements use the same checkout on Linux. The starting revision is `2d0
 
 **Language only.** The [adjustment example](../examples/adjust.slop) uses 155 tokens with a helper, 145 with a local match and 138 with an inline match on both encodings. A constant fallback also works with `unwrap_or` in 133 tokens. When the fallback prints a message, the inline match takes 147 tokens and prints only for a missing value. All counts cover the complete example in each version.
 
-**Editing cost.** Running the three scripted repairs at M33 took 3,026 tokens with separate commands, 2,326 in Focus sessions with detailed replies and 1,637 in Focus sessions with short replies on `o200k_base`. On `cl100k_base`, the counts were 3,065, 2,342 and 1,642. Paths and revisions can change the exact totals. These runs measure the cost of a fixed exchange. The [model evaluation](../design/lab.md#tests-that-could-change-the-design) still needs unseen tasks and actual model attempts.
+**Editing cost.** Running the three scripted repairs at M33 took 3,026 tokens with separate commands, 2,326 in Focus sessions with detailed replies and 1,637 in Focus sessions with short replies on `o200k_base`. On `cl100k_base`, the counts were 3,065, 2,342 and 1,642. Paths and revisions can change the exact totals. These runs measure the cost of a fixed exchange. The [blind trials](trials/README.md) measure what models do on unseen tasks.
+
+## Blind trials of models that write Slop
+
+In the [blind trials](trials/README.md), four Claude models wrote new programs and verified functions in Slop from a short card. Within five attempts they solved fewer verified functions in Slop than in Verus and Dafny. They got fewer programs right at the first attempt than in Rust, Go and Python, and in all but one case they used more output tokens.
 
 ## Small kernels in four languages
 

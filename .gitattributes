@@ -22,3 +22,7 @@ tools/ts/translate/*.proof text eol=lf linguist-generated=true
 tools/ts/translate/runtime.slop text eol=lf
 # A patch must match its source byte for byte.
 tools/ts/patches/*.patch text eol=lf -whitespace
+# The digests of the blind trials were made before the first call.
+benchmarks/trials/** text eol=lf
+benchmarks/trials/**/*.xz binary
+benchmarks/trials/verifier.patch text eol=lf -whitespace

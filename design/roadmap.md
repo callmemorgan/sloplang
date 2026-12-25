@@ -216,7 +216,7 @@ flowchart TD
     F --> R["M21 · Keep the error row"]
 ```
 
-[The latest measurements](../benchmarks/README.md#from-m6-to-m33) separate compiler size, language choices and editing cost. [The repair measurement](#m20-measure-a-complete-repair) includes failed attempts, diagnostics and a final proof. The tasks and proposals were scripted. Whether models solve unfamiliar tasks more reliably remains an [evaluation question](#how-we-judge-progress).
+[The latest measurements](../benchmarks/README.md#from-m6-to-m33) separate compiler size, language choices and editing cost. [The repair measurement](#m20-measure-a-complete-repair) includes failed attempts, diagnostics and a final proof. The tasks and proposals were scripted. Whether models solve unfamiliar tasks more reliably is an [evaluation question](#how-we-judge-progress). In the [first blind trials](../benchmarks/trials/README.md) they did not.
 
 ### Contracts and pattern matching
 
