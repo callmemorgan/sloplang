@@ -92,7 +92,7 @@ On a nonblocking pipe, `stdin_chunk` waits when no data is ready. For callers th
 
 On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and time values by default. That lets it inspect files dated after 2038 before clamping timestamps to the target `usize` range. Large-file handling still depends on target size limits. During a directory walk on a 32-bit target, `tree_size` returns `usize_max()` when a file's size does not fit. Reading that file is still an error.
 
-[std.io](../std/io.slop) wraps file errors in `Result`. Keep regular files unchanged while a mapping from `mapped` is in use. Reading in chunks alone does not guarantee bounded memory. Release temporary allocations as you go.
+[std.io](../std/io.slop) wraps file errors in `Result`. `read` returns an error for a file that doesn't fit in memory. It also stops at 64 MiB if a regular file reports no size, because some generated files are practically endless. Keep regular files unchanged while a mapping from `mapped` is in use. Reading in chunks alone does not guarantee bounded memory. Release temporary allocations as you go.
 
 `stdout_is_tty()` tests whether the output goes to a terminal, and `flush_stdout()` makes buffered output available. Use `input_chunk` for a pipe when you need short reads before EOF, since `stdin_chunk` can wait for the full request.
 

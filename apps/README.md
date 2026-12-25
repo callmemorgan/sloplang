@@ -157,7 +157,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - A `-g` glob with a slash starts from the working directory, even when you search an absolute path. A glob that matches everything, such as `-g '*'`, also includes hidden and ignored directories like `.git`. Any other glob that matches a hidden or ignored directory won't open it unless you add `--hidden` or `--no-ignore`.
 - `\p{Han}` and other script names match only that script. Use `\p{scx=Han}` to include shared punctuation, or `-P` for PCRE2's default behavior.
 - With `--null-data`, `$` and `-x` match only at the very end of a record, even if it ends with a newline. Add `-U` to match at each line inside a record. `-P` keeps PCRE2's own rule.
-- `--json`, `--stats`, `--sortr` and `--max-depth` search a folder one file at a time, which can be slower when the files aren't cached.
+- `--json`, `--stats`, `--sortr` and `--max-depth` search a folder one file at a time. When the files aren't cached, `grep` reads the rest of the folder ahead in parallel. It can't do that with `-j1`, `--ignore-file` or a glob such as `-g 'src/*.slop'`, so those searches can be slower.
 - Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. When a UTF-8 mark comes before valid UTF-8 text, a Latin-1 or Windows-1252 request keeps that text intact. Unicode and regular expression support is incomplete.
 - For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
 
@@ -223,6 +223,7 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 - Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
 - Operators can take multiple values on the left, as in `[.[] * 10]`, but only one on the right. Both sides of `//` take one value.
 - `as` binds everything on its left. In `.a, .b as $x | $x + 1`, both values go into `$x`, while jq binds only `.b`. Use parentheses to get the same result in both.
+- `tonumber` ignores spaces, tabs and line breaks around the number, as jq did before 1.8.
 - Overflowing results become ±1.7976931348623157e+308 and `nan` becomes `null` right away, so later steps see those ordinary values. Comparisons use exact decimal digits.
 - Memory use depends on the largest incomplete document or line, and slurp mode can hold the whole input in memory. Count-only filters like `length` or `map(.id) | length` only need the current document and cap an incomplete one at 64 MiB. When a comma joins counts that could fail, as in `length, (map(.id) | length)`, slurp mode reads the whole input first so it can print earlier results.
 - Stops on the first filter error after printing any results that came before it.

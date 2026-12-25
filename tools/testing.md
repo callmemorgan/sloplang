@@ -137,10 +137,10 @@ Slop can't test a function in a few cases:
 [The tests](test_sim.py) compare it with a real disk. They stop the real `replace_durable` before each of its steps or make that step fail, then check that the reply and the files left behind are the same. They also stop [the real job runner](../examples/jobs.slop) at each of the 36 steps of its saves and start it again. The commands run the same number of times as in the simulation and the record matches. We can't cut the power in a test, so the rules for power failures come from how journaling file systems such as ext4 and XFS work.
 
 - A synced file keeps its contents. Until then, a power failure can bring back the old contents or keep any prefix of the new ones. It never fills a file with zeros, which some real disks do.
-- A new name is safe once its folder is synced. Until then, a power failure can undo the latest changes to names. Syncing one folder doesn't help another.
+- A new name is safe once its folder is synced. Until then, a power failure can undo the latest changes to names. Syncing one folder doesn't help another. But if syncing a folder makes a rename safe, it also keeps all earlier changes to the same names, even in other folders. So a file moved away first is never lost, and no file ends up with two names.
 - A program crash alone loses no files, but a later power failure can still undo what wasn't synced. A program that reads a file after a crash can't rely on it until it saves it again.
 - An error during a rename can mean the rename happened anyway, so the reply is `DurabilityUnknown`.
-- With some seeds, an error persists until the next restart. On a full disk, you can still read, empty and remove files.
+- With some seeds, an error persists until the next restart. On a full disk, you can still read, empty and remove files, but you can't create, move or save one.
 - A sync always tells the truth, and synced data never goes bad.
 - Work from `work` happens completely or not at all, and a power failure doesn't undo it. Files a real command writes may not be synced when it finishes.
 - Only one program runs at a time. Any non-empty path works, even if a real disk would reject it.
