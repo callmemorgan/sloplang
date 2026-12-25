@@ -214,6 +214,12 @@ fn main()->Unit = {
         self.assertEqual(self.outcome(source), ["0", "0", "1", "goodgood"])
         self.assertLess(time.monotonic() - start, 30)
 
+    def test_a_caller_that_ignores_children(self):
+        """With SIGCHLD ignored, the system would drop the results of the copies."""
+        source = "fn work(n i:usize)->Bytes = number_text(n+i)\n"+CALL
+        ignore = lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        self.assertEqual(self.outcome(source, preexec_fn=ignore), ["1", "3", "3"])
+
     def test_types(self):
         for work, reason in (("fn work(c:usize,i:usize)->usize = i", "expected visitor(T,usize)->Bytes"),
                              ("fn work(c:usize)->Bytes = \"\"", "expected visitor(T,usize)->Bytes"),

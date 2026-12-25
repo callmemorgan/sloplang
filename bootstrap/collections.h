@@ -50,6 +50,16 @@ typedef struct SlWordHeap {
 _Static_assert(SLOP_HEAP_WORDS > 0 && SLOP_HEAP_WORDS <= PTRDIFF_MAX / sizeof(SlWord), "SLOP_HEAP_WORDS is out of range");
 #endif
 
+// slop_number_key explains the first of these, and sharing.h the second.
+#if defined(SLOP_NUMBERED_KEYS) && defined(__linux__) && defined(__LP64__) && defined(_GNU_SOURCE)
+#include <sys/mman.h>
+#define SLOP_KEY_SPACE ((size_t)1 << 36)
+#if defined(SLOP_HEAP_BASE) && defined(MFD_CLOEXEC)
+#define SLOP_SHARING
+static void slop_share_close(bool ok);
+#endif
+#endif
+
 typedef struct {
     Bytes key;
     size_t hash, value;
@@ -150,6 +160,9 @@ static inline void slop_clear_arena(SlopArena *a, bool reuse) {
 }
 
 static void slop_free_collections(void) {
+#ifdef SLOP_SHARING
+    slop_share_close(false);
+#endif
     // Heap frames remain valid even if a fatal check exits inside scratch.
     SlopArena *a = &slop_root_arena;
     while (a->child) a = a->child;
@@ -444,21 +457,24 @@ static inline WordMap sl_word_map(void) { return slop_word_map_in(slop_current_a
 // number of each entry just before its key. Looking up a key that came out of
 // the map then takes no hash. These keys share one range of addresses, so any
 // other text is recognized as such. The range takes memory only as it fills.
-#if defined(SLOP_NUMBERED_KEYS) && defined(__linux__) && defined(__LP64__) && defined(_GNU_SOURCE)
-#include <sys/mman.h>
-#define SLOP_KEY_SPACE ((size_t)1 << 36)
+#ifdef SLOP_KEY_SPACE
 static uint8_t *slop_keys;
-static size_t slop_keys_used;
+static size_t slop_keys_used, slop_keys_end = SLOP_KEY_SPACE;
+
+static void slop_more_keys(size_t size); // in sharing.h
+
+static void slop_open_keys(void) {
+    if (slop_keys) return;
+    void *p = mmap(NULL, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    require(p != MAP_FAILED, "out of memory");
+    slop_keys = p;
+}
 
 static Bytes slop_number_key(Bytes key, size_t number) {
-    if (!slop_keys) {
-        void *p = mmap(NULL, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        require(p != MAP_FAILED, "out of memory");
-        slop_keys = p;
-    }
+    slop_open_keys();
     require(key.len <= SLOP_KEY_SPACE / 2, "out of memory");
     size_t size = sizeof number + ((key.len + 7) & ~(size_t)7);
-    require(size <= SLOP_KEY_SPACE - slop_keys_used, "out of memory");
+    if (size > slop_keys_end - slop_keys_used) slop_more_keys(size);
     uint8_t *p = slop_keys + slop_keys_used;
     slop_keys_used += size;
     memcpy(p, &number, sizeof number);
@@ -471,7 +487,7 @@ static Bytes slop_number_key(Bytes key, size_t number) {
 static inline size_t slop_numbered_entry(WordMap m, Bytes key) {
     size_t at = (uintptr_t)key.data - (uintptr_t)slop_keys, number;
     if (!slop_keys || at - sizeof number >= SLOP_KEY_SPACE - sizeof number || at % 8) return 0;
-    memcpy(&number, key.data - sizeof number, sizeof number);
+    memcpy(&number, slop_keys + at - sizeof number, sizeof number);
     if (number >= m->len) return 0;
     Bytes found = m->entries[number].key;
     return found.data == key.data && found.len == key.len ? number + 1 : 0;
@@ -532,8 +548,14 @@ static inline void slop_map_grow(WordMap m) {
         slots[slop_map_probe(m, entries[i].key, entries[i].hash)] = i + 1;
 }
 
-static inline size_t sl_map_len(WordMap m) { return m->len; }
+#include "sharing.h"
+
+static inline size_t sl_map_len(WordMap m) {
+    require(!slop_is_shared(m), "copies can only number the keys of a map that they share");
+    return m->len;
+}
 static inline size_t slop_map_index(WordMap m, Bytes key) {
+    require(!slop_is_shared(m), "copies can only number the keys of a map that they share");
 #ifdef SLOP_KEY_SPACE
     size_t numbered = slop_numbered_entry(m, key);
     if (numbered) return numbered;
@@ -550,26 +572,44 @@ static inline bool sl_map_has(WordMap m, Bytes key) {
     return slop_map_index(m, key) != 0;
 }
 
-static inline size_t *slop_map_slot(WordMap m, Bytes key) {
+// The number of a key, counted from one. A new key gets the next number.
+static inline size_t slop_map_entry(WordMap m, Bytes key) {
     size_t hash = slop_key_hash(key);
     if (!m->cap) slop_map_grow(m);
     size_t slot = slop_map_probe(m, key, hash);
     if (m->slots[slot]) {
-        return &m->entries[m->slots[slot] - 1].value;
+        return m->slots[slot];
     }
     if (m->len == m->cap - m->cap / 4) {
         slop_map_grow(m);
         slot = slop_map_probe(m, key, hash);
     }
-    // A key copied to an older map must outlive the inserting scope.
+    // A key copied to an older map must outlive the inserting scope. While copies
+    // share one map, only its own keys go to the range that a failure empties.
 #ifdef SLOP_KEY_SPACE
-    Bytes saved = m->owner == &slop_root_arena ? slop_number_key(key, m->len) : slop_copy_bytes_in(m->owner, key.data, key.len);
+    Bytes saved = m->owner == &slop_root_arena && !slop_sharing() ? slop_number_key(key, m->len) : slop_copy_bytes_in(m->owner, key.data, key.len);
 #else
     Bytes saved = slop_copy_bytes_in(m->owner, key.data, key.len);
 #endif
     m->entries[m->len] = (SlMapEntry){saved, hash, 0};
-    m->slots[slot] = ++m->len;
-    return &m->entries[m->len - 1].value;
+    return m->slots[slot] = ++m->len;
+}
+
+static inline size_t *slop_map_slot(WordMap m, Bytes key) {
+    require(!slop_is_shared(m), "copies can only number the keys of a map that they share");
+    size_t number = slop_map_entry(m, key); // This can move the entries.
+    return &m->entries[number - 1].value;
+}
+
+static inline size_t sl_map_number(WordMap m, Bytes key) {
+#ifdef SLOP_KEY_SPACE
+    size_t numbered = slop_numbered_entry(m, key);
+    if (numbered) return numbered;
+#endif
+#ifdef SLOP_SHARING
+    if (slop_is_shared(m)) return slop_share_number(m, key);
+#endif
+    return slop_map_entry(m, key);
 }
 
 static inline void sl_map_put(WordMap m, Bytes key, size_t value) {

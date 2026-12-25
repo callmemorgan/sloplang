@@ -22,6 +22,7 @@ PROBE = b"""
 fn probe(self:G)->Unit = {
   heap_set(self.h,0,25)
   heap_set(self.h,1,128)
+  heap_set(self.h,38,heap_len(self.h))
   let tiny=new_map(0,0)
   print_num(stride(tiny))
   heap_set(self.h,tiny,8)
@@ -82,6 +83,7 @@ GROWTH = b"""
 fn check_map(self:G,cap gone:usize)->usize = {
   let reset=clear_frame(64,448)
   heap_set(self.h,1,128)
+  heap_set(self.h,38,heap_len(self.h))
   let m=new_map(2,1)
   let base=if cap==0 then 0 else alloc(cap*3)
   let table=if cap>8 then alloc(cap) else 0
@@ -271,17 +273,27 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         self.reject(proof.size_class, ((b"if n>>i<2", b"if n>>i<3", "size_class.*sat"),))
         classify = proof.size_class(Checks(), Runtime(self.source, self.compiler))
         self.reject(lambda c, r: proof.check_release(c, r, classify), (
-            (b"if n>1 && p!=0", b"if n>1", "skips nil.*sat"),
+            (b"if n>1 && p>heap_get(self.h,39)", b"if n>1", "skips nil.*sat"),
+            (b"if n>1 && p>heap_get(self.h,39)", b"if n>1 && p!=0", "skips nil.*sat"),
+            (b"if n>1 && p>heap_get(self.h,39)", b"if n>1 && p>=heap_get(self.h,39)", "skips nil.*sat"),
             (b"64+size_class(n)\n", b"65+size_class(n)\n", "own list.*sat"),
         ))
 
     def test_checked_allocator_and_frame_are_bound_to_their_own_limit(self):
         self.reject(proof.check_alloc, (
             (b"if !fits_range(p,n,", b"if fits_range(p,n,", "expected negate"),
-            (b"fits_range(p,n,heap_len", b"fits_range(p,n-1,heap_len", "request does not fit.*sat"),
-            (b"fits_range(p,n,heap_len", b"fits_range(p,n+1,heap_len", "request does not fit.*sat"),
-            (b"fits_range(p,n,heap_len", b"fits_range(p,0,heap_len", "request does not fit.*sat"),
-            (b"heap_set(self.h,1,p+n)", b"heap_set(self.h,1,p+n+1)", "within the limit.*sat"),
+            (b"fits_range(p,n,heap_get", b"fits_range(p,n-1,heap_get", "request does not fit.*sat"),
+            (b"fits_range(p,n,heap_get", b"fits_range(p,n+1,heap_get", "request does not fit.*sat"),
+            (b"fits_range(p,n,heap_get", b"fits_range(p,0,heap_get", "request does not fit.*sat"),
+            (b"return next_part(n)", b"return next_part(n-1)", "expected"),
+            (b"heap_set(self.h,1,p+n)\n  p\n}\n// Copies", b"heap_set(self.h,1,p+n+1)\n  p\n}\n// Copies", "within the limit.*sat"),
+            (b"if heap_get(self.h,39)==0 { trap", b"if heap_get(self.h,38)==0 { trap", "expected"),
+            (b"(if n>usual then n else usual)", b"usual", "at least what was asked.*sat"),
+            (b"if share<1 then 1 else", b"if share<1 then 0 else", "at least what was asked.*sat"),
+            (b"+262143)/262144*262144", b"+262143)", "at least what was asked.*sat"),
+            (b"let p=heap_part(self.h,size)", b"let p=heap_part(self.h,n)", "at least what was asked.*sat"),
+            (b"heap_set(self.h,1,p+n)\n  heap_set(self.h,38", b"heap_set(self.h,1,p)\n  heap_set(self.h,38", "keeps the rest.*sat"),
+            (b"heap_set(self.h,38,p+size)", b"heap_set(self.h,38,p+size+1)", "keeps the rest.*sat"),
             (b"fits_range(frame,n,heap_get(self.h,61))", b"fits_range(frame,n,heap_get(self.h,60))",
              "review Slop address"),
             (b"heap_set(self.h,60,frame+n)", b"heap_set(self.h,60,n)", "within the limit.*sat"),
@@ -351,6 +363,7 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         code, _ = runtime.compile(b"""
 fn exercise(self:G)->Unit = {
   heap_set(self.h,1,192)
+  heap_set(self.h,38,heap_len(self.h))
   heap_set(self.h,60,128)
   heap_set(self.h,61,192)
   let before=enter_frame(64)

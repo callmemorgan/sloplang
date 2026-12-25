@@ -104,7 +104,8 @@ func main() {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  heap_set(self.h,1,%d)\n  heap_set(self.h,60,%d)\n  heap_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
+	b.WriteString(c.plainStart())
+	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  heap_set(self.h,1,%d)\n  heap_set(self.h,38,heap_len(self.h))\n  heap_set(self.h,60,%d)\n  heap_set(self.h,61,%d)\n  plain_fns()\n%s\n  %s()\n%s}\n",
 		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), c.entry, ending)
 	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(word_heap(%d),word_map())\n  start(g)\n  let code=heap_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
 	if *out == "" {

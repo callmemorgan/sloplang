@@ -935,7 +935,8 @@ func (f *fn) methodOn(recv string, t types.Type, m *types.Func, index []int) fun
 	}
 }
 
-// funcValue makes a function that captures nothing into a value.
+// funcValue makes a function that captures nothing into a value. That is the
+// address of a global word that has the function's number from the start.
 func (f *fn) funcValue(e ast.Expr) ex {
 	sig, _ := f.typeOf(e).(*types.Signature)
 	name, ok := f.funcName(e)
@@ -965,9 +966,10 @@ func (f *fn) funcValue(e ast.Expr) ex {
 	n := f.c.helper(fmt.Sprintf("closure:%d", id), "fn_"+name, func(n string) string {
 		at := f.c.globalNext
 		f.c.globalNext++
-		return fmt.Sprintf("fn %s(self:G)->usize = plain_fn(%d,%d)", n, at, id)
+		f.c.plainFns[id] = at
+		return fmt.Sprintf("fn %s()->usize !{} = %d", n, at)
 	})
-	return atom(n+"()", 2, repPtr)
+	return atom(n+"()", 0, repPtr)
 }
 
 // funcName finds the function an expression names, with its type arguments.

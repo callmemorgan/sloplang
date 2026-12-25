@@ -139,6 +139,25 @@ A copy can use its own memory, read regular files by name, look at file metadata
 
 The program stops if it calls `run_copies` while its own workers are active. The proof tools have no rule for it yet, so verified builds reject it. [The tests](test_copies.py) cover these cases.
 
+#### Build one result together
+
+By default, a copy can only send back bytes. If the copies build something large, such as a project's syntax trees, they can put it straight into the caller's [`WordHeap`](#storage-and-borrowing) instead. This needs 64-bit Linux and a program built with both `-DSLOP_HEAP_WORDS=N` and `-DSLOP_NUMBERED_KEYS`.
+
+`heap_share(h,m,at)` shares the heap from word `at` on, along with the map `m`, with the copies that the next `run_copies` starts. `at` must be a multiple of 262,144, and the program must not have used any words from there on. The map must last until the program ends and have fewer than 1,572,864 keys. It returns `false` if the map doesn't, if no words are left or if this system can't share memory. When that happens, nothing changes.
+
+While the heap is shared, the caller and the copies use these operations:
+
+- `heap_part(h,n)` takes `n` words that nobody else has and returns the index of the first. The words start at zero, and every copy can read and write them.
+- `map_number(m,key)` returns the number of a key, starting at 1. A new key gets the next number, and all copies see the same one. The map can hold up to 3,145,728 keys. `map_key(m,i)` works too, for numbers `map_number` has returned. The map's other operations stop the program until the copies are done.
+- `heap_add(h,i,n)` adds to a word in one step and returns what it was before. `heap_swap(h,i,old,new)` changes a word only if it still equals `old` and says whether it did.
+- `heap_wait(h,i,old)` returns the value of a word as soon as it's no longer `old`, or after about a tenth of a second.
+
+Use the last three to read a word that another copy may change at the same time. A loop that waits with `heap_get` might never see the change. If one copy writes some words and then changes another one with `heap_add` or `heap_swap`, any copy that sees that change with one of these operations also sees the words written before it.
+
+Words before `at` work as usual, so what a copy writes there stays in the copy. That includes anything there that points to shared words. If several copies start with the same list of free blocks, for example, they all take the same block.
+
+If `run_copies` returns `true`, the caller has everything the copies wrote and all the new keys. `heap_part(h,0)` returns the end of the part they used. If it returns `false`, the words from `at` on are zero again and the map has only its earlier keys. Don't use a new key's number or its text after that. Either way, the memory belongs only to the caller again, so later copies start with their own view of it. A program can share its heap many times. [The tests](test_sharing.py) stop copies at different points and compare the numbers that eight copies give to the same keys.
+
 ### Running other programs
 
 The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` runs commands in groups of up to 32 and returns reports in submission order. Each deadline starts when its command launches. A zero timeout disables the deadline. Commands start even if the program's own stdin, stdout, or stderr is closed. Each command still gets its own input file and two output pipes. Both functions need the `process` effect and are unavailable in file workers and WebAssembly programs.

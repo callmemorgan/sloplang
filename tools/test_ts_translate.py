@@ -227,6 +227,23 @@ class TranslateTests(unittest.TestCase):
             "order true 3 40 2 0a|41 2 1ab|42 2 2abb", "40 1 true", "none true 0 ", "empty true 2 |", "panic false 3 ||",
             "print false 1 ", "write false 1 ", "true", "nested false 1 ", "again true 2 ab|abab", "true 400000 3"])
 
+    @unittest.skipUnless(sys.platform == "linux", "copies can only share memory on Linux")
+    def test_shared(self):
+        """Copies build one result together, and a failed one leaves nothing behind."""
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / "shared"
+            translate.translate(SOURCE / "testdata/shared", ".", built, heap=1 << 27, cflags=["-O1"])
+            for turn in range(3):
+                got = subprocess.run([built], cwd=temp, capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+                self.assertEqual((got.returncode, got.stderr), (0, ""))
+                first = "first true 16740 true 1 1 [0]"
+                self.assertEqual(got.stdout.splitlines(), [
+                    *(f"copy {i} after a new text 100" for i in range(4)), "before true 120",
+                    first, first, "panics false true", "prints false true", "reads outside false true",
+                    "fills the heap false true", first, "again true 2511 true 1 1 [0]", first,
+                    "no log false", "numbers true 2000 true", "nested false",
+                    "fails false false true", "many true 999000"])
+
     @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-profdata"), "needs Clang")
     def test_profile(self):
         """A build with counts from a first run prints the same."""

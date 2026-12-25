@@ -155,9 +155,25 @@ func (w *WaitGroup) Go(f func()) { go f() }
 type Pool struct {
 	New  func() any
 	kept []any
+	from uint
+}
+
+// shares changes when copies of the program start to share memory, in each of
+// the copies and when they are done.
+//
+//slop:heap_get(self.h,37)
+func shares() uint
+
+// fresh forgets what the pool kept before that. Otherwise several copies could
+// use the same thing, or it could be gone with the work of copies that failed.
+func (p *Pool) fresh() {
+	if now := shares(); p.from != now {
+		p.from, p.kept = now, nil
+	}
 }
 
 func (p *Pool) Get() any {
+	p.fresh()
 	if n := len(p.kept); n > 0 {
 		x := p.kept[n-1]
 		p.kept = p.kept[:n-1]
@@ -171,6 +187,7 @@ func (p *Pool) Get() any {
 
 func (p *Pool) Put(x any) {
 	if x != nil {
+		p.fresh()
 		p.kept = append(p.kept, x)
 	}
 }

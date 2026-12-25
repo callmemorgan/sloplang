@@ -4,3 +4,27 @@
 
 TEXT ·run(SB), NOSPLIT, $0
 	RET
+
+TEXT ·stop(SB), NOSPLIT, $0
+	RET
+
+TEXT ·openHeap(SB), NOSPLIT, $0
+	RET
+
+TEXT ·ownPart(SB), NOSPLIT, $0
+	RET
+
+TEXT ·runShared(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Add(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Claim(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Wait(SB), NOSPLIT, $0
+	RET
+
+TEXT ·TextID(SB), NOSPLIT, $0
+	RET

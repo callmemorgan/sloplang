@@ -82,27 +82,29 @@ func (w *ReplyWriter) Diagnostics(list []*Diagnostic) {
 	}
 }
 
+// Each text that the program cuts out is stored, so the reader keeps its place
+// in the whole reply instead of cutting off what it has read.
 type ReplyReader struct {
-	Rest  string
+	Reply string
+	At    int
 	Files []*SourceFile
 }
 
 func (r *ReplyReader) Int() int {
-	u, shift, i := uint(0), 0, 0
-	for ; r.Rest[i] > 127; i++ {
-		u |= uint(r.Rest[i]&127) << shift
+	u, shift := uint(0), 0
+	for ; r.Reply[r.At] > 127; r.At++ {
+		u |= uint(r.Reply[r.At]&127) << shift
 		shift += 7
 	}
-	u |= uint(r.Rest[i]) << shift
-	r.Rest = r.Rest[i+1:]
+	u |= uint(r.Reply[r.At]) << shift
+	r.At++
 	return int(u>>1) ^ -int(u&1)
 }
 
 func (r *ReplyReader) Text() string {
 	n := r.Int()
-	s := r.Rest[:n]
-	r.Rest = r.Rest[n:]
-	return s
+	r.At += n
+	return r.Reply[r.At-n : r.At]
 }
 
 // Node returns nil for a zero.

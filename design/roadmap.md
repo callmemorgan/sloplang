@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M48 to M51 and M56 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M46, M48 to M51 and M55 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -73,7 +73,7 @@ The times below are for a full check of that server on our test computer. For st
 | M56 · [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) · Delivered | 8.8 seconds with a profile-guided build. |
 | M57 · [Keep the heap at one address](#m57-keep-the-heap-at-one-address) · Delivered | 7.7 seconds with a profile-guided build. Reads and writes no longer look up where the heap is. |
 | M58 · [Do less in the checker](#m58-do-less-in-the-checker) · Delivered | 6.1 seconds with a profile-guided build. Members of a class or interface are created when something reads them, and cache keys take less work. |
-| M55 · Read files in parallel | 4.5 to 5.6 seconds. |
+| M55 · [Read files in parallel](#m55-read-files-in-parallel) · Delivered | Eight copies of the program read, parse and bind the files. On the server, the busiest copy runs 3 to 5 billion instructions. A single process used to run 29 billion. |
 | M59 · Share the checking evenly | 3.5 to 5 seconds. Today the slowest of four copies does over twice the work of the fastest. |
 | M60 · Check again after an edit | A few tenths of a second for a small edit. Save the loaded project and notice every change that makes it out of date. |
 | M54 · Skip more checking work | Count what each idea in ts-rust would save before building it. |
@@ -358,6 +358,19 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M56 | [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) |
 | M57 | [Keep the heap at one address](#m57-keep-the-heap-at-one-address) |
 | M58 | [Do less in the checker](#m58-do-less-in-the-checker) |
+| M55 | [Read files in parallel](#m55-read-files-in-parallel) |
+
+### M55. Read files in parallel
+
+`tsc` used several cores to check types, but it still read the whole project on one. Now eight copies of the program read, parse and bind the files. On T3 Code's server, that part used to run 29 billion instructions in a row. Now the busiest copy runs 3 to 5 billion, depending on which files it gets.
+
+M50's copies could only send back text, and syntax trees are far too large for that. The copies now build them [directly in shared memory](../bootstrap/README.md#build-one-result-together) that the original process keeps. Each copy takes the next file from a shared list and adds the files it imports. No file is sent, copied or parsed twice.
+
+Which copy gets which file changes from run to run, but the output doesn't. When the copies finish, the original process goes through the project in the order Go uses with `--singleThreaded`. For each file, it takes the finished tree instead of loading it. If any copy fails, the original process discards their work and loads everything itself.
+
+A copy that changes older memory only changes its own view of it, so anything stored there is lost. We compared that memory before and after to find every such place. All of them turned out to be caches, except for the list of `package.json` files that an incremental build saves. The copies now hand that list over.
+
+`tsc` reads files in one process with `--singleThreaded`, `--traceResolution`, `--generateTrace`, `preserveSymlinks` and content mappers. `tsc -b` does the same for a project with fewer than 16 files of its own once an earlier project has read the library, and whenever less than a quarter of the heap is left. The output matches Go's on TypeScript's 12,976 test files and all 40 of T3 Code's projects.
 
 ### M58. Do less in the checker
 

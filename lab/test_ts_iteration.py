@@ -21,6 +21,7 @@ fn compact(self:G,m turn:usize)->Unit = {
 }
 fn cursors(self:G)->usize = {
   heap_set(self.h,1,256)
+  heap_set(self.h,38,heap_len(self.h))
   let m=new_map(1,1)
   let other=new_map(1,1)
   if map_era(0)!=0 || map_first(0)!=0 || map_size(0)!=0 { return 1 }

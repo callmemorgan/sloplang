@@ -123,11 +123,8 @@ func (p *Program) total(pick func(counts) int) int {
 }
 
 func (p *Program) SymbolCount() int {
-	n := p.total(func(c counts) int { return c.symbols })
-	for _, file := range p.files {
-		n += file.SymbolCount
-	}
-	return n
+	n := p.fileSymbols() // before the first checker binds the files
+	return n + p.total(func(c counts) int { return c.symbols })
 }
 
 func (p *Program) TypeCount() int { return p.total(func(c counts) int { return c.types }) }
@@ -193,7 +190,7 @@ func (p *Program) collectInCopies(c *checker.Checker, s *shares, sourceFiles []*
 	}
 	out := make([][]*ast.Diagnostic, len(sourceFiles))
 	for _, reply := range replies {
-		r := &ast.ReplyReader{Rest: reply, Files: p.files}
+		r := &ast.ReplyReader{Reply: reply, Files: p.files}
 		for i := r.Int(); i > 0; i = r.Int() {
 			out[i-1] = r.Diagnostics()
 		}

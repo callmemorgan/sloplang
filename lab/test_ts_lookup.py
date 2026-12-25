@@ -15,6 +15,7 @@ DRIVER = b"""
 // keys. The keys [0,k] and [3,0,k] have the hash mixed(k), as k itself does.
 fn exercise(self:G)->usize = {
   heap_set(self.h,1,256)
+  heap_set(self.h,38,heap_len(self.h))
   let scalar=new_map(1,2)
   let pair=new_map(2,1)
   let present=new_map(1,0)

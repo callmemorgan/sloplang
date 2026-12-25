@@ -5,6 +5,8 @@
 // all memory, so nothing that it changes reaches the caller or a sibling. It
 // sends one reply through a pipe: the length, then the bytes. The caller adds
 // the replies only when every child sent a whole one and exited normally.
+// After heap_share, new heap words and new keys in one map belong to all of
+// them, and the caller keeps those under the same condition.
 enum { SLOP_COPY_LIMIT = 256 };
 typedef Bytes (*SlopCopyVisit)(const void *, size_t);
 
@@ -25,6 +27,9 @@ static _Noreturn void slop_copy_child(SlopCopy *copies, size_t i, int fd, pid_t 
     (void)parent;
 #endif
     for (size_t j = 0; j <= i; ++j) close(copies[j].fd);
+#ifdef SLOP_SHARING
+    slop_share_enter();
+#endif
     Bytes reply = visit(context, i);
     uint64_t size = reply.len;
     for (int part = 0; part < 2; ++part) {
@@ -85,8 +90,12 @@ static inline bool slop_run_copies(size_t count, Buffer out, Words ends,
     slop_parent_only();
     require(!slop_workers_active && !slop_out.active && !slop_crew && !slop_pool,
             "run_copies needs a program with no active workers");
-    if (count > SLOP_COPY_LIMIT) return false;
-    if (!count) return true;
+    if (count > SLOP_COPY_LIMIT || !count) {
+#ifdef SLOP_SHARING
+        slop_share_close(!count);
+#endif
+        return !count;
+    }
     // Whatever is still buffered would otherwise be in every copy.
     slop_check_write(fflush(stdout) == 0 && !ferror(stdout), "output error");
     SlopCopy copies[SLOP_COPY_LIMIT];
@@ -94,6 +103,10 @@ static inline bool slop_run_copies(size_t count, Buffer out, Words ends,
     pid_t parent = getpid();
     size_t started = 0;
     bool ok = true;
+    // A program that starts with SIGCHLD ignored can't see how a child ended.
+    struct sigaction was, usual = {.sa_handler = SIG_DFL};
+    (void)sigemptyset(&usual.sa_mask);
+    (void)sigaction(SIGCHLD, &usual, &was);
     while (ok && started < count) {
         SlopCopy *c = copies + started;
         *c = (SlopCopy){.fd = -1};
@@ -120,6 +133,10 @@ static inline bool slop_run_copies(size_t count, Buffer out, Words ends,
         }
     }
     ok = slop_copy_reap(copies, started, ok);
+    (void)sigaction(SIGCHLD, &was, NULL);
+#ifdef SLOP_SHARING
+    slop_share_close(ok);
+#endif
     // Check and reserve both destinations before changing either.
     size_t total = 0;
     for (size_t i = 0; ok && i < count; ++i) {

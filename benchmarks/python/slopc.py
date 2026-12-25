@@ -619,13 +619,15 @@ STANDARD = {
     "word_set": (VOID, "Words", SIZE, SIZE), "word_push": (VOID, "Words", SIZE),
     "word_pop": (SIZE, "Words"), "word_truncate": (VOID, "Words", SIZE),
     "word_heap": ("WordHeap", SIZE), "heap_len": (SIZE, "WordHeap"), "heap_get": (SIZE, "WordHeap", SIZE),
-    "heap_set": (VOID, "WordHeap", SIZE, SIZE),
+    "heap_set": (VOID, "WordHeap", SIZE, SIZE), "heap_share": (BOOL, "WordHeap", "WordMap", SIZE),
+    "heap_part": (SIZE, "WordHeap", SIZE), "heap_swap": (BOOL, "WordHeap", SIZE, SIZE, SIZE),
+    **dict.fromkeys(("heap_add", "heap_wait"), (SIZE, "WordHeap", SIZE, SIZE)),
     "strings": ("Strings",), "text_set": (VOID, "Strings", SIZE, DATA),
     "open_input": ("Input", DATA), "input_reopen": (VOID, "Input", DATA),
     "input_error": (SIZE, "Input"), "input_chunk": (DATA, "Input", SIZE), "input_close": (VOID, "Input"),
     "text_get": (DATA, "Strings", SIZE), "text_append": (VOID, "Buffer", "Strings", SIZE),
     "text_length": (SIZE, "Strings", SIZE),
-    "word_map": ("WordMap",), "map_len": (SIZE, "WordMap"), "map_get": (SIZE, "WordMap", DATA),
+    "word_map": ("WordMap",), "map_len": (SIZE, "WordMap"), "map_get": (SIZE, "WordMap", DATA), "map_number": (SIZE, "WordMap", DATA),
     "map_has": (BOOL, "WordMap", DATA), "map_put": (VOID, "WordMap", DATA, SIZE),
     "map_add": (VOID, "WordMap", DATA, SIZE), "map_key": (DATA, "WordMap", SIZE),
     "scan_tree": ("PathTree", DATA, SIZE, SIZE),
@@ -1114,7 +1116,7 @@ EFFECTS = {
                     words word_heap buffer strings text_get text_append text_set number_text real_text real_format
                     join_bytes error_text env_value unpack regex_compile pcre_compile regex_error pcre_error
                     pcre_bytes_compile pcre_bytes_error
-                    buf_bytes buf_take_bytes map_add map_put buf_push buf_append word_push
+                    buf_bytes buf_take_bytes map_add map_put map_number heap_share heap_part buf_push buf_append word_push
                     byte_vec vec_bytes view_bytes vec_push vec_extend""".split()) | set(PARALLEL_OPS),
     "args": {"argc", "arg"},
     "clock": {"monotonic_ms", "unix_seconds"},

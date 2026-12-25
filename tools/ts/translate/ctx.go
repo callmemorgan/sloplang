@@ -64,6 +64,7 @@ type ctx struct {
 	notes     []string        // about problems, not printed yet
 	gaps      map[string]bool // the code in their place
 	valueIDs  map[string]int
+	plainFns  map[int]int // the word for each function that captures nothing
 	initNames map[*types.Initializer]string
 	sameAny   bool // something compares interfaces
 	keyAny    bool // some map has them in its keys
@@ -109,7 +110,7 @@ func newCtx(p *program) *ctx {
 		repKeys: map[string]*rep{}, names: map[string]string{}, taken: map[string]bool{}, pkgOf: map[string]string{},
 		filled: map[string]bool{}, globals: map[*types.Var]int{}, inits: map[*types.Initializer]*pkg{},
 		typeIDs: map[string]int{}, boxed: map[int]bool{}, closures: map[string]*[]closure{}, sigs: map[string]*sigInfo{},
-		methods: map[string]*ifaceMethod{}, asserts: map[string]*ifaceAssert{}, problems: map[string]bool{}, gaps: map[string]bool{}, valueIDs: map[string]int{}, initNames: map[*types.Initializer]string{}, from: map[string]string{}, pkgFns: map[string][]string{}, uses: map[*types.Package]bool{}, globalFrom: map[*types.Initializer]string{}}
+		methods: map[string]*ifaceMethod{}, asserts: map[string]*ifaceAssert{}, problems: map[string]bool{}, gaps: map[string]bool{}, valueIDs: map[string]int{}, plainFns: map[int]int{}, initNames: map[*types.Initializer]string{}, from: map[string]string{}, pkgFns: map[string][]string{}, uses: map[*types.Package]bool{}, globalFrom: map[*types.Initializer]string{}}
 	for _, w := range strings.Fields(reservedWords + primitives) {
 		c.taken[w] = true
 	}
@@ -117,7 +118,7 @@ func newCtx(p *program) *ctx {
 		c.taken[m[1]] = true
 	}
 	// finish and main write these.
-	for _, name := range strings.Fields("same_any same_inside canonical_any put_error zero_any type_width type_kind type_name go_kind type_comparable plain_type borrows uncaught start") {
+	for _, name := range strings.Fields("same_any same_inside canonical_any put_error zero_any type_width type_kind type_name go_kind type_comparable plain_type borrows uncaught start plain_fns") {
 		c.taken[name] = true
 	}
 	return c
@@ -133,7 +134,7 @@ filter ascii_eq compare_bytes join_bytes real real_uint real_lo real_hi real_fit
 real_bits parse_real real_text real_format is_ascii find_non_ascii regex_compile regex_error regex_test regex_start
 regex_end regex_capture_start regex_capture_end glob_test buffer buf_push buf_truncate buf_append buf_clear buf_write
 buf_size buf_bytes buf_take_bytes words word_len word_pop word_get word_set word_push word_truncate word_heap heap_len heap_get heap_set strings text_set
-text_get text_append text_length word_map map_len map_get map_has map_put map_add map_key flush_stdout stdout_bytes
+text_get text_append text_length word_map map_len map_get map_has map_put map_add map_key map_number heap_share heap_part heap_add heap_swap heap_wait flush_stdout stdout_bytes
 env_value working_dir find_control skip_range regex_found byte_vec vec_push vec_extend vec_bytes number_text parse_num
 rfind_byte usize_max real_end core_require core_fold_ascii main baseline print_error open_read file_error input_chunk
 scan_tree sum_files sum_chunks walk_files probe_files try_sum_chunks sum_files_limited sum_files_joined capture_in run_copies
@@ -291,6 +292,34 @@ func (c *ctx) helper(key, want string, body func(name string) string) string {
 		c.helpers[i] = body(n)
 	}
 	return n
+}
+
+// plainStart writes a function that gives each function without captures its
+// word. Neighbors often have numbers in a row.
+func (c *ctx) plainStart() string {
+	ids := map[int]int{}
+	var words []int
+	for id, at := range c.plainFns {
+		ids[at] = id
+		words = append(words, at)
+	}
+	sort.Ints(words)
+	var b strings.Builder
+	b.WriteString("fn plain_fns(self:G)->Unit = {\n")
+	for i := 0; i < len(words); {
+		at, n := words[i], 1
+		for i+n < len(words) && words[i+n] == at+n && ids[at+n] == ids[at]+n {
+			n++
+		}
+		if n == 1 {
+			fmt.Fprintf(&b, "  heap_set(self.h,%d,%d)\n", at, ids[at])
+		} else {
+			fmt.Fprintf(&b, "  for i in 0..%d { heap_set(self.h,%d+i,%d+i) }\n", n, at, ids[at])
+		}
+		i += n
+	}
+	b.WriteString("  ()\n}\n")
+	return b.String()
 }
 
 // The heap stores each scalar in a word. These turn one into the other.

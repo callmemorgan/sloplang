@@ -21,8 +21,10 @@ from tools.ts import capacity
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
+SHARING = ROOT / "bootstrap/sharing.h"
 ASSERT_HELPERS = "4951bd50fc62311ec35dc13e183106c098f805c803d0428f2b4e9348946e9d3b"
 WORD_HELPERS = "fe75a211daa4254e5eca2c52e71160adb9e5be54c3e5401514ad3d31426ca89f"
+SHARING_HELPERS = "b70990c7cb13711fae0d7a11a64b72227bc1bcc844cda0dda88f15a0181fb73b"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64
 MASK = (1 << BITS)-1
@@ -40,6 +42,11 @@ def word_digest(data):
     # Both ways to keep the heap, up to the end of the function that writes.
     heap = reviewed_section(data, b"static inline WordHeap sl_word_heap(", b".value = value;\n}")
     return sha256(b"\0".join((word, layout, allocate, heap))).hexdigest()
+
+
+def sharing_digest(data):
+    """Pin how copies take parts of one heap, and how it gets back to the caller."""
+    return sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def assertion_digest(core, search):
@@ -63,6 +70,10 @@ def check_words():
     expect(BUILTINS.get("heap_set"), (["WordHeap", "usize", "usize"], "Unit"))
     if word_digest(WORDS.read_bytes()) != WORD_HELPERS:
         raise ValueError("review changed word storage helpers")
+    expect(BUILTINS.get("heap_part"), (["WordHeap", "usize"], "usize"))
+    expect(BUILTINS.get("heap_share"), (["WordHeap", "WordMap", "usize"], "Bool"))
+    if sharing_digest(SHARING.read_bytes()) != SHARING_HELPERS:
+        raise ValueError("review changed operations that share a heap")
 
 
 def expect(value, wanted):
@@ -279,6 +290,8 @@ class Checks:
                 result = self.nat(a, env) - self.nat(b, env)
             case ("binary", a, "*", b):
                 result = self.nat(a, env) * self.nat(b, env)
+            case ("binary", a, "/", ("number", token)) if token.isdecimal() and 0 < int(token) <= MASK:
+                result = self.nat(a, env) / int(token)
             case _:
                 raise ValueError(f"review Slop address expression {str(node)[:120]}")
         self.safety.append(z3.And(result >= 0, result <= MASK))

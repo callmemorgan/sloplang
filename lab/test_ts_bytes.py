@@ -27,6 +27,7 @@ fn exercise(self:G,in src:[u8])->Unit = {
   // The runtime keeps the first 128 words for itself, with the heap cursor in word 1.
   for i in 0..128 { heap_set(self.h,i,i+7) }
   heap_set(self.h,1,160)
+  heap_set(self.h,38,heap_len(self.h))
   for turn in 0..src.len/8 {
     let o=turn*8
     let a=widen(src[o+1])%8
@@ -100,6 +101,7 @@ def answers(data):
     heap, top, slots = bytearray(8*262144), 160, [(0, 0, 0)]*8
     for i in range(128):
         heap[8*i] = i+7
+    heap[8*38:8*39] = (262144).to_bytes(8, "little")  # Where the words that alloc can give out end.
 
     def block(n):
         nonlocal top

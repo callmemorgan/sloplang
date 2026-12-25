@@ -31,6 +31,7 @@ fn exercise(self:G,in src:[u8])->Unit = {
   // The runtime keeps the first 128 words for itself, with the heap cursor in word 1.
   for i in 0..128 { heap_set(self.h,i,i+7) }
   heap_set(self.h,1,160)
+  heap_set(self.h,38,heap_len(self.h))
   for turn in 0..src.len/8 {
     let o=turn*8
     let a=widen(src[o+1])%8
@@ -84,6 +85,7 @@ fn main(in src:[u8])->Unit = exercise(G(word_heap(2097152),word_map()),src)
 def answers(data, seen):
     """Run the operations on one list that stands for the whole heap. Count the cases that are easy to miss."""
     heap, top, slots = [i+7 for i in range(128)]+[0]*(WORDS-128), 160, [(0, 0, 0)]*8
+    heap[38] = WORDS  # Where the words that alloc can give out end.
 
     def block(n):
         nonlocal top

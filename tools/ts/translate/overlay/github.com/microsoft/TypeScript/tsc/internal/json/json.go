@@ -525,11 +525,22 @@ func (d *Decoder) anything() (any, error) {
 	return nil, nil
 }
 
-// An Encoder writes values without extra space.
+// An Encoder writes values without extra space, or with each item on a line of
+// its own if it has an indent.
 type Encoder struct {
-	out   []byte
-	stack []byte
-	count []int
+	out    []byte
+	stack  []byte
+	count  []int
+	indent string
+}
+
+func (e *Encoder) line() {
+	if e.indent != "" {
+		e.out = append(e.out, '\n')
+		for range e.stack {
+			e.out = append(e.out, e.indent...)
+		}
+	}
 }
 
 func (e *Encoder) before() {
@@ -539,8 +550,14 @@ func (e *Encoder) before() {
 	}
 	if e.stack[n-1] == '{' && e.count[n-1]%2 == 1 {
 		e.out = append(e.out, ':')
-	} else if e.count[n-1] > 0 {
-		e.out = append(e.out, ',')
+		if e.indent != "" {
+			e.out = append(e.out, ' ')
+		}
+	} else {
+		if e.count[n-1] > 0 {
+			e.out = append(e.out, ',')
+		}
+		e.line()
 	}
 	e.count[n-1]++
 }
@@ -552,7 +569,11 @@ func (e *Encoder) WriteToken(t Token) error {
 		if n == 0 {
 			return errSyntax
 		}
+		some := e.count[n-1] > 0
 		e.stack, e.count = e.stack[:n-1], e.count[:n-1]
+		if some {
+			e.line()
+		}
 		e.out = append(e.out, byte(t.kind))
 		return nil
 	case '"':
@@ -614,7 +635,12 @@ func MarshalWrite(out io.Writer, in any, opts ...Options) error {
 	return err
 }
 
-func MarshalIndent(in any, prefix, indent string) ([]byte, error) { return Marshal(in) }
+// MarshalIndent is never called with a prefix.
+func MarshalIndent(in any, prefix, indent string) ([]byte, error) {
+	e := &Encoder{indent: indent}
+	err := MarshalEncode(e, in)
+	return e.out, err
+}
 
 func MarshalEncode(e *Encoder, in any, opts ...Options) error {
 	switch in := in.(type) {
@@ -638,6 +664,8 @@ func MarshalEncode(e *Encoder, in any, opts ...Options) error {
 		return e.WriteValue(Value(strconv.Itoa(in)))
 	case float64:
 		return e.WriteValue(Value(strconv.FormatFloat(in, 'g', -1, 64)))
+	case []any:
+		return ListTo(e, in, func(x any) error { return MarshalEncode(e, x) })
 	case []string:
 		e.WriteToken(BeginArray)
 		for _, s := range in {
@@ -649,7 +677,11 @@ func MarshalEncode(e *Encoder, in any, opts ...Options) error {
 }
 
 func MarshalIndentWrite(out io.Writer, in any, prefix, indent string) error {
-	return MarshalWrite(out, in)
+	b, err := MarshalIndent(in, prefix, indent)
+	if err == nil {
+		_, err = out.Write(b)
+	}
+	return err
 }
 
 // Field writes one name and value of an object.

@@ -62,10 +62,12 @@ def check_release(c, runtime, classify):
     branch, = parts(body, "block", 1)
     test, yes = parts(branch, "branch", 2)
     slot, save, link = parts(yes, "block", 3)
-    base, size, limit = words("base size limit")
-    env = {"p": base, "n": size}
+    base, size, limit, shared = words("base size limit shared")
+    # Word 39 is 0, or where the part that copies share starts.
+    env = {"p": base, "n": size, ("call", "heap_get", ("field", "self", "h"), number(39)): shared}
     active = c.expr(test, env)
-    c.prove("release skips nil and single words", True, active == z3.And(base != 0, z3.UGT(size, 1)))
+    c.prove("release skips nil, single words and what copies found in place", True,
+            active == z3.And(base != 0, z3.UGT(base, shared), z3.UGT(size, 1)))
     which = classify(size)
     env[("call", "size_class", var("n"))] = which
     index = c.expr(value(slot, "list"), env)
@@ -82,12 +84,18 @@ def check_alloc(c, runtime):
     """Every successful reservation fits, even for a machine-sized request."""
     p, n, limit = z3.Ints("base n limit")
     for name, local, cursor, length in (
-        ("alloc", "p", 1, ("call", "heap_len", ("field", "self", "h"))),
+        ("alloc", "p", 1, ("call", "heap_get", ("field", "self", "h"), number(38))),
         ("enter_frame", "frame", 60, ("call", "heap_get", ("field", "self", "h"), number(61))),
     ):
         fetch, guard, save, result = parts(runtime.body(name, "n"), "block", 4)
         expect(read(value(fetch, local)), number(cursor))
-        condition, = parts(trap_guard(guard), "negate", 1)
+        if name == "alloc":
+            # Only next_part can go beyond the current part.
+            test, more = parts(guard, "branch", 2)
+            expect(more, ("block", ("return", ("call", "next_part", var("n")))))
+        else:
+            test = trap_guard(guard)
+        condition, = parts(test, "negate", 1)
         at, count, end = call(condition, "fits_range", 3)
         env = {local: p, "n": n, length: limit}
         # The imported Slop proof establishes this equation on the
@@ -101,10 +109,40 @@ def check_alloc(c, runtime):
         c.prove(name+" returns the previous cursor and advances within the limit", z3.And(valid, fits),
                 c.nat(target, env) == cursor, c.nat(result, env) == p,
                 updated == p+n, p <= updated, updated <= limit, logic="QF_LIA")
+    check_parts(c, runtime)
     target, frame = write(runtime.body("leave_frame", "frame", "Unit"))
     c.prove("leave_frame restores the saved frame pointer",
             z3.And(128 <= p, p <= limit, limit <= MAX_WORDS),
             c.nat(target, {}) == 60, c.nat(frame, {"frame": p}) == p, logic="QF_LIA")
+
+
+def check_parts(c, runtime):
+    """A part from heap_part belongs to one copy. It has to hold the request."""
+    p, n, limit = z3.Ints("base n limit")
+    guard, choice, fetch, save, bound, result = parts(runtime.body("next_part", "n"), "block", 6)
+    expect(trap_guard(guard), ("compare", ("call", "heap_get", ("field", "self", "h"), number(39)), "==", number(0)))
+    heap, amount = call(value(fetch, "p"), "heap_part", 2)
+    expect(heap, ("field", "self", "h"))
+    # Any share gives a part that is large enough. The sizes must be nonzero
+    # multiples of 2 MB, or two parts could have a large page in common.
+    share = z3.Int("share")
+    asked, share_of = call(value(choice, "size"), "part_size", 2)
+    expect(asked, var("n"))
+    least, whole = parts(runtime.body("part_size", "n share"), "block", 2)
+    env = {"n": n, "share": share}
+    env["usual"] = c.nat(value(least, "usual"), env)
+    size = c.nat(whole, env)
+    env["size"] = size
+    # A larger request stops at the sum, which Slop checks.
+    c.prove("next_part takes at least what was asked for", z3.And(0 <= n, n+262143 <= MASK, 0 <= share, share <= MASK),
+            c.nat(amount, env) == size, size >= n, size > 0, size % 262144 == 0, logic="QF_LIA")
+    # sl_heap_part stops unless all of its words are inside the heap.
+    env["p"] = p
+    (at, top), (index, end) = write(save), write(bound)
+    c.prove("next_part gives the start of the part and keeps the rest of it",
+            z3.And(128 <= p, 0 <= n, n+262143 <= MASK, 0 <= share, share <= MASK, p+size <= limit, limit <= MAX_WORDS),
+            c.nat(at, env) == 1, c.nat(index, env) == 38, c.nat(result, env) == p,
+            c.nat(top, env) == p+n, c.nat(end, env) == p+size, p+n <= p+size, logic="QF_LIA")
 
 
 def check_layout(c, runtime):
@@ -429,6 +467,7 @@ def verify(compiler=None, *, translated=None):
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
             "The reviewed assertion, allocation and word access helpers. Initial word storage must exist.",
+            "The reviewed operations that share a heap give each part of it to one copy.",
             "Pushing to a buffer adds one byte at its end.",
             "The heap cursor and frame bounds delimit valid, disjoint regions. Frames are released in order.",
         ],
