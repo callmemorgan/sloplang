@@ -668,6 +668,34 @@ fn odd(n:usize,m:usize)->Result[usize,usize] = {
         self.assertEqual(list(temporary.iterdir()), [])
         self.assertEqual(sorted(path.name for path in self.work.iterdir()), ["main.slop", "tests.tsv", "tmp"])
 
+    def test_a_signal_at_the_worst_moment(self):
+        """Right after a folder or a command is made, and while a folder goes away."""
+        for wrapped in ("tempfile.mkdtemp", "tempfile._get_default_tempdir", "tempfile.TemporaryDirectory._rmtree", "subprocess.Popen"):
+            place, _, name = wrapped.rpartition(".")
+            script = f"""
+import os, signal, subprocess, sys, tempfile
+sys.path.insert(0, {str(ROOT / "tools")!r})
+import cover
+real = {wrapped}
+def wrapper(*arguments, **options):
+    {place}.{name} = {"staticmethod(real)" if place.count(".") else "real"}
+    found = real(*arguments, **options) if {name != "_rmtree"} else None
+    os.kill(os.getpid(), signal.SIGTERM)
+    sum(range(1000))
+    return found if {name != "_rmtree"} else real(*arguments, **options)
+cover.handle_signals()
+{place}.{name} = {"staticmethod(wrapper)" if place.count(".") else "wrapper"}
+with cover.temporary(".test.") as folder:
+    cover.Commands(folder).run(["sleep", "3"] if {name == "Popen"} else ["true"])
+print("not stopped")
+"""
+            with self.subTest(wrapped=wrapped):
+                self.work.joinpath("temporary").mkdir(exist_ok=True)
+                started = time.monotonic()
+                done = subprocess.run([sys.executable, "-c", script], env={**os.environ, "TMPDIR": str(self.work / "temporary")}, capture_output=True, text=True, check=False)
+                self.assertEqual((done.returncode, done.stdout, done.stderr, list(self.work.joinpath("temporary").iterdir())), (143, "", "", []))
+                self.assertLess(time.monotonic() - started, 2.5)
+
     def test_a_signal_stops_the_tests(self):
         """Only the tool itself gets the signal. The test says that it runs by making a file."""
         source = """use std.fs.{replace_durable}

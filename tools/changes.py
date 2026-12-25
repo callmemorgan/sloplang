@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
 
@@ -907,7 +906,7 @@ class Changes:
         self.outside(base, head)
         # The temporary folder can be inside the project.
         before, now = self.tree(base), self.working() if head is None else self.tree(head)
-        with TemporaryDirectory(prefix=".slop-changes.", ignore_cleanup_errors=True) as folder:
+        with cover.temporary(".slop-changes.", ignore_cleanup_errors=True) as folder:
             folder = os.path.realpath(folder)
             for name in ("old", "new"):
                 os.mkdir(os.path.join(folder, name))

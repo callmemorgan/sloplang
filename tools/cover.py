@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import gc
 import json
 import os
@@ -13,7 +14,8 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Lock
+import threading
+from types import SimpleNamespace
 
 from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Program
 from rename import ROOT, complain, say, shown
@@ -380,25 +382,28 @@ class Commands:
     """
 
     def __init__(self, folder=None):
-        self.lock, self.stopped, self.running, self.folder = Lock(), False, set(), folder
+        self.lock, self.stopped, self.running, self.folder = threading.Lock(), False, set(), folder
 
     def run(self, command, folder=None):
-        with self.lock:
-            if self.stopped:
-                raise Problem("stopped", "stopped")
-            process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       env=dict(os.environ, TMPDIR=self.folder) if self.folder else None)
-            self.running.add(process)
-        with process:
-            try:
-                output, errors = process.communicate()
-            except BaseException:
-                # After Ctrl-C, Python itself wouldn't wait for the command to clean up.
+        process = None
+        try:
+            with held(), self.lock:
+                if self.stopped:
+                    raise Problem("stopped", "stopped")
+                process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           env=dict(os.environ, TMPDIR=self.folder) if self.folder else None)
+                self.running.add(process)
+            output, errors = process.communicate()
+        except BaseException:
+            # After Ctrl-C, Python itself wouldn't wait for the command to clean up.
+            if process:
                 process.terminate()
                 process.wait()
-                raise
-            finally:
-                self.running.discard(process)
+                process.stdout.close()
+                process.stderr.close()
+            raise
+        finally:
+            self.running.discard(process)
         return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
     def stop(self):
@@ -408,7 +413,43 @@ class Commands:
                 process.terminate()
 
 
+# How many parts of the program can't be interrupted now, and the signal that came in the meantime.
+HOLD = SimpleNamespace(depth=0, number=None)
+
+
+@contextlib.contextmanager
+def held():
+    """Let a signal wait until this is done. Otherwise it could come right after something is made, when nobody knows yet that it has to go."""
+    if threading.current_thread() is not threading.main_thread():
+        # Python handles every signal in the main thread.
+        yield
+        return
+    HOLD.depth += 1
+    try:
+        yield
+    finally:
+        HOLD.depth -= 1
+        if not HOLD.depth and HOLD.number:
+            number, HOLD.number = HOLD.number, None
+            leave(number, None)
+
+
+@contextlib.contextmanager
+def temporary(prefix, **options):
+    """A temporary folder that goes away again, whenever a signal comes."""
+    with held():
+        made = tempfile.TemporaryDirectory(prefix=prefix, **options)
+    try:
+        yield made.name
+    finally:
+        with held():
+            made.cleanup()
+
+
 def leave(number, frame):
+    if HOLD.depth:
+        HOLD.number = number
+        return
     # Another signal mustn't interrupt the cleanup. A command that starts now would inherit SIG_IGN, but not this.
     for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(each, lambda number, frame: None)
@@ -486,7 +527,7 @@ class Suite:
         programs = {}
         for name, source in self.tests.items():
             programs.setdefault(os.path.realpath(source), []).append(name)
-        with tempfile.TemporaryDirectory(prefix=".slop-cover.", dir=self.commands.folder) as folder:
+        with temporary(".slop-cover.", dir=self.commands.folder) as folder:
             # The compiler reports paths without links.
             folder = os.path.realpath(folder)
             for part in ("built", "data"):

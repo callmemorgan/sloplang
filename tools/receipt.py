@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import sys
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import cover
@@ -321,7 +320,7 @@ class Receipt:
 
     def result(self):
         # A signal can stop a command before it can clean up, so all of them put their files here.
-        with TemporaryDirectory(prefix=".slop-receipt.", ignore_cleanup_errors=True) as folder:
+        with cover.temporary(".slop-receipt.", ignore_cleanup_errors=True) as folder:
             self.commands = cover.Commands(folder)
             return self.check()
 
