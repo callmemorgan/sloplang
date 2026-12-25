@@ -106,6 +106,8 @@ Some sanitizer wrappers require a NUL-terminated string. With `REG_STARTEND` in 
 
 PCRE2 versions can behave differently on malformed UTF-8. For Unicode patterns that might look past the match, including lookahead, conditionals, and `\K`, the runtime uses the interpreter. Because this check is conservative, even a quoted spelling can turn off JIT. The interpreter checks the UTF-8 it receives on every call, so the runtime searches a short prefix of a long subject first and only expands it when the search reaches the end. A lookahead that reads far ahead can still make finding every match quadratic.
 
+If a PCRE2 search reaches its step limit, the runtime falls back to `pcre2_dfa_match`, which doesn't backtrack. The search still fails with `regex match failed` if the pattern has a backreference, an atomic group, a possessive repeat, `\K`, `\G`, `\X`, `\E`, `(?x)`, a comment or a verb, or if the text isn't valid UTF-8. It also fails if the match that takes too many steps starts at the search offset, or if a long line would take more than a few seconds.
+
 When a subject ends with malformed UTF-8, PCRE2 can miss an empty match after those bytes. The runtime checks that position too so `$` still matches there, except when the pattern contains `\G`.
 
 [File folds](../compiler/parallel.slop) can share immutable context and call a named visitor. `scan_tree_if` uses pure predicates on file name and kind. `walk_files` can filter files before reading, cap file size and insert separators between nonempty groups. The explicit root path is never filtered.
