@@ -1,0 +1,23 @@
+use std.lines.{next_line}
+use std.parse.{try_parse_nums}
+
+// Add up the integers on each line. Point at the first word that is not one.
+fn main(in src:[u8])->usize = {
+  let mut rest=src
+  while rest.len>0 decreases rest.len {
+    // Remember where the line starts, because next_line advances rest.
+    let start=src.len-rest.len
+    match try_parse_nums[i64](next_line(mut rest)) {
+      Ok(nums) => {
+        let mut total:i64=0
+        for i in 0..nums.len { total=total+nums[i] }
+        print_num(total)
+      },
+      Err(bad) => {
+        report_error(bad.reason,start+bad.at)
+        return 1
+      }
+    }
+  }
+  0
+}

@@ -12,6 +12,7 @@ generics	examples/generics.slop	host=localhost\nport=8080\n	8080\n		0	port	80
 line_offsets	examples/line_offsets.slop	ab\n\ncd\n	4\n3\n0\n		0
 deltas	examples/deltas.slop	\xff\x00\xff	byte deltas\n-255\n255\n		0
 inventory	examples/inventory.slop	washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n	bolts 5\ngaskets 0\nwashers 4\n	line 3: invalid quantity\n	1
+line_totals	examples/line_totals.slop	1 2 3\n-5 5\n\n4 x\n	6\n0\n0\n	not an integer at byte 14\n	1
 cheapest	examples/cheapest.slop		chair\n		0
 logbook_test	examples/logbook_test.slop		signed\nsigned\nnot signed\n1700000000 Ada\n1700000060 Grace\n		0
 accumulate	examples/accumulate.slop		3\n5\n8\n		0

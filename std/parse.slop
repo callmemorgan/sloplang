@@ -1,0 +1,75 @@
+use std.arithmetic.{Overflow}
+
+// Read integers from text. T can be any integer type. An integer is an optional
+// minus sign and decimal digits. Spaces, tabs and line breaks separate words, as
+// do VT and FF. Any other byte is part of a word.
+
+// The word that starts at byte at is "not an integer" or an "integer out of
+// range". Offsets count from the start of the text that was passed in.
+pub type NumError = {at:usize,reason:Bytes}
+
+fn is_space(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
+
+fn is_integer(word:Bytes)->Bool !{} = {
+  let start=if word.len>0 && word[0]==45 then 1 else 0
+  for i in start..word.len {
+    if word[i]<48 || word[i]>57 { return false }
+  }
+  start<word.len
+}
+
+// Generic code cannot convert a byte to T, so copy the four bits of a digit.
+fn digit[T](c:u8)->T !{} =
+  (if c&1!=0 then 1 else 0) | (if c&2!=0 then 2 else 0) |
+    (if c&4!=0 then 4 else 0) | (if c&8!=0 then 8 else 0)
+
+// Count down after a minus sign to reach the smallest signed value.
+fn value[T](word:Bytes)->Result[T,Overflow] !{} = {
+  let minus=word[0]==45
+  let start=if minus then 1 else 0
+  let mut n:T=0
+  // An unsigned T holds nothing below zero, so it takes no minus sign.
+  if minus { let below=(n -? 1)? }
+  for i in start..word.len {
+    let d=digit[T](word[i])
+    n=(n *? 10)?
+    n=(if minus then n -? d else n +? d)?
+  }
+  Ok(n)
+}
+
+// Read one integer without surrounding whitespace, such as an argument.
+pub fn try_parse_num[T](word:Bytes)->Result[T,Bytes] !{} = {
+  if !is_integer(word) { return Err("not an integer") }
+  match value[T](word) {
+    Ok(n) => Ok(n),
+    Err(e) => Err("integer out of range")
+  }
+}
+
+// Read every word as an integer. An error describes the first bad word.
+pub fn try_parse_nums[T](src:Bytes)->Result[Vec[T],NumError] !{alloc,state} = {
+  let mut found=Vec[T]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let at=i
+    while i<src.len && !is_space(src[i]) decreases src.len-i { i=i+1 }
+    if i==at { i=i+1 }
+    else {
+      match try_parse_num[T](src[at..i]) {
+        Ok(n) => found.push(n),
+        Err(reason) => { return Err(NumError(at,reason)) }
+      }
+    }
+  }
+  Ok(move(found))
+}
+
+// Stop the program at the first bad word, as parse_num does.
+pub fn parse_nums[T](src:Bytes)->Vec[T] !{alloc,state} = match try_parse_nums[T](src) {
+  Ok(found) => move(found),
+  Err(bad) => {
+    assert(false,join_bytes(bad.reason,join_bytes(" at byte ",number_text(bad.at))))
+    Vec[T]()
+  }
+}

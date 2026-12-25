@@ -1,0 +1,17 @@
+// Remove the next line from rest and return it without its LF or CRLF. Loop
+// while rest.len>0 to visit every line. A final line break ends the last line,
+// and a CR without an LF stays. The second clause follows from the third, but it
+// lets a loop prove that rest is always the end of the text.
+pub fn next_line(mut rest:Bytes)->Bytes !{state}
+  ensures !contains(out,10)
+  ensures rest.len<=old(rest.len) && starts_with(old(rest),old(rest.len)-rest.len,rest)
+  ensures (old(rest)==out && rest.len==0) ||
+    old(rest)==concat(out,concat("\r\n",rest)) ||
+    (old(rest)==concat(out,concat("\n",rest)) && (out.len==0 || out[out.len-1]!=13))
+= {
+  let end=find_byte(rest,0,10)
+  let stop=if end>0 && end<rest.len && rest[end-1]==13 then end-1 else end
+  let line=rest[0..stop]
+  rest=rest[if end<rest.len then end+1 else end .. rest.len]
+  line
+}

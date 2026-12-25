@@ -18,7 +18,7 @@ Ordinary integer arithmetic and conversions are checked. Convert explicitly with
 
 Decimal literals like `1.25` and `5e-3` have type `f64`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
 
-Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
+Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. To read [numbers and lines](../GUIDE.md#read-numbers-and-lines) from the whole input, import `parse_nums` from `std.parse` or `next_line` from `std.lines`. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
 
 `argc()` counts user arguments, `arg(0)` returns the first one, and `stdin_chunk(65536)` reads up to 64 KiB, returning empty at EOF. For files see [std.io](../std/io.slop) and [stream cursors](../bootstrap/README.md#streams-files-and-workers).
 

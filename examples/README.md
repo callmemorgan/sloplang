@@ -47,6 +47,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
 | [compare_files](compare_files.slop) | Count the bytes that differ. [Prove just the counting](../GUIDE.md#speed-up-one-part-of-a-program) to make it faster. | Two file arguments as above | `8`, exit 1 because the files differ |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
+| [line_totals](line_totals.slop) | Add up the integers on each line | `1 2 3\n-5 5\n` | `6`, `0` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [cheapest](cheapest.slop) | [Test a contract](../GUIDE.md#test-a-contract-on-generated-inputs) that the verifier can't check yet | None | `chair` |
 | [logbook](logbook.slop) | Add a line with the time to a file on Linux | A file and a name as arguments | Silent on success, exit 1 on a file error, 2 for usage |

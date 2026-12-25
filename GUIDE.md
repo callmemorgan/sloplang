@@ -119,6 +119,49 @@ The [example](examples/sum_even.slop) prints `6` and then `overflow at row 3`. F
 
 For a simple sum, `fn plus(a b:u32)->Result[u32,Overflow] = a +? b` replaces a guard like `if b>4294967295-a then Err(Overflow) else Ok(a+b)`. Both versions import `use std.arithmetic.{Overflow}`. See [the operator table](design/card.md#choose-an-overflow-policy) and [a token comparison](benchmarks/iteration/README.md#choosing-an-overflow-policy).
 
+## Read numbers and lines
+
+[`std.parse`](std/parse.slop) reads integers from text and [`std.lines`](std/lines.slop) splits it one line at a time. [This example](examples/line_totals.slop) adds up the integers on each line.
+
+```slop
+let mut rest=src
+while rest.len>0 decreases rest.len {
+  let start=src.len-rest.len
+  match try_parse_nums[i64](next_line(mut rest)) {
+    Ok(nums) => {
+      let mut total:i64=0
+      for i in 0..nums.len { total=total+nums[i] }
+      print_num(total)
+    },
+    Err(bad) => {
+      report_error(bad.reason,start+bad.at)
+      return 1
+    }
+  }
+}
+```
+
+```sh
+printf '1 2 3\n-5 5\n4 x\n' | ./slop run --no-verify examples/line_totals.slop
+```
+
+It prints `6` and `0`, writes `not an integer at byte 13` to stderr and exits with status 1. Offsets count from the start of the text you pass in. `next_line` advances `rest`, so the example saves the start of the line before the call and adds it to the offset.
+
+| Call | Result |
+| --- | --- |
+| `parse_nums[u32](text)` | A `Vec[u32]` with every integer in the text. A bad word stops the program with status 2 and a message like `not an integer at byte 4`. |
+| `try_parse_nums[u32](text)` | The same vector in a `Result`. The error is a `NumError` with a `reason` and the offset `at` where the first bad word starts. |
+| `try_parse_num[u32](word)` | A `Result` with one integer, such as an argument. Spaces around it are an error. The error is just the reason, so you can print it with `err_line(reason)`. |
+| `next_line(mut rest)` | The next line without its LF or CRLF. `rest` holds what comes after it. |
+
+You can use any integer type. Spaces, tabs and line breaks separate words. An integer is an optional minus sign followed by decimal digits, so `+5`, `1,000`, `1.5` and `0x10` are all `not an integer`. For decimals, see [`parse_real`](design/card.md#native-compiler). A number that doesn't fit the type gives `integer out of range`. Unsigned types don't allow a minus sign, not even in `-0`.
+
+A final line break doesn't add an empty line. Always pass the whole text, such as `src` or a file from `read`, because a chunk from `stdin_chunk` can end in the middle of a number or a line. In a `sum_chunks` visitor, use `try_parse_nums` because Slop can't compile `parse_nums` there yet.
+
+To pass on both kinds of error with `?`, turn a reason into a `NumError` with `map_error(try_parse_num[u32](word),|reason| NumError(0,reason))?`. The built-in `parse_num(word)` needs no import, but it only reads a `usize` and stops the program on anything else.
+
+Slop can [prove](#verify-a-program-before-you-run-it) what `next_line` returns, so a verified program can use it. The number readers don't have contracts yet, so a program that imports `std.parse` needs `--no-verify` or [`--partial`](#speed-up-one-part-of-a-program).
+
 ## Read files and handle errors
 
 [`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It imports `read` from `std.io` in the bundled standard library. Arguments after `--` go to the program.
@@ -461,6 +504,8 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Read or extend a vector of copyable values | [`std.vec`](std/vec.slop) | `get`, `first`, `last`, `extend`, `copy` |
 | Look up a value or read entries in key order | [`std.map`](std/map.slop) | `Map`, `empty`, `lookup`, `put`, `entry_at`, `size`, `clear` |
 | Pass work through a [bounded queue](design/card.md#bounded-queues) | [`std.queue`](std/queue.slop) | `bounded`, `queued`, `try_send`, `try_receive`, `close`, `stop` |
+| [Read integers from text](#read-numbers-and-lines) | [`std.parse`](std/parse.slop) | `parse_nums`, `try_parse_nums`, `try_parse_num`, `NumError` |
+| [Read text line by line](#read-numbers-and-lines) | [`std.lines`](std/lines.slop) | `next_line` |
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
