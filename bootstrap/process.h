@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include "descriptors.h"
 extern char **environ;
@@ -245,33 +246,41 @@ static inline size_t slop_drain(SlopChild *child, int i) {
     return 0;
 }
 
-// Read until a pass gains nothing. The stream limit bounds a writer that
-// survives its leader.
+// Read all that the pipe holds now. A writer that survives its leader could
+// refill it forever.
 static inline size_t slop_drain_rest(SlopChild *child, int i) {
-    size_t before, issue;
+    int held;
+    size_t before, issue, end = child->data[i].len;
+    end = ioctl(child->fd[i], FIONREAD, &held) ? SIZE_MAX : end + (size_t)held;
     do {
         before = child->data[i].len;
         issue = slop_drain(child, i);
-    } while (!issue && child->data[i].len > before);
+    } while (!issue && child->data[i].len > before && child->data[i].len < end);
     return issue;
+}
+
+static inline bool slop_reap_child(SlopChild *child) {
+    int status;
+    while (waitpid(child->pid, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        child->result = SLOP_CAPTURE + errno;
+        return false;
+    }
+    child->result = (size_t)(WIFEXITED(status) ?
+                    WEXITSTATUS(status) : SLOP_SIGNAL + WTERMSIG(status));
+    return true;
 }
 
 static inline void slop_finish_child(SlopChild *child, size_t forced) {
     // Keep the leader unreaped until its group is stopped so its PID cannot
     // be recycled between observing a crash and cleaning up the other writers.
     kill(-child->pid, SIGKILL);
-    int status;
-    while (waitpid(child->pid, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        child->result = SLOP_CAPTURE + errno;
-        return;
-    }
+    if (!slop_reap_child(child)) return;
     for (int i = 0; i < 2 && !forced; ++i) forced = slop_drain_rest(child, i);
-    child->result = forced ? forced : (size_t)(WIFEXITED(status) ?
-                    WEXITSTATUS(status) : SLOP_SIGNAL + WTERMSIG(status));
+    if (forced) child->result = forced;
 }
 
-static inline bool slop_child_ready(SlopChild *child, int *delay) {
+static inline bool slop_child_ready(SlopChild *child, int *delay, bool pooled) {
     size_t issue = slop_drain(child, 0);
     if (!issue) issue = slop_drain(child, 1);
     siginfo_t info = {0};
@@ -291,7 +300,11 @@ static inline bool slop_child_ready(SlopChild *child, int *delay) {
         return true;
     }
     if (!rc && info.si_pid) {
-        slop_finish_child(child, issue);
+        // Whatever a pooled job started may outlive it. Read the rest of its
+        // output first: an error or too much of it still stops the group.
+        for (int i = 0; i < 2 && pooled && !issue; ++i) issue = slop_drain_rest(child, i);
+        if (pooled && !issue) slop_reap_child(child);
+        else slop_finish_child(child, issue);
         return true;
     }
     if (child->timeout) {
@@ -331,7 +344,7 @@ static inline void slop_await(SlopChild *jobs, size_t count, size_t *elapsed) {
         for (size_t i = 0; i < count; ++i) {
             SlopChild *job = &jobs[i];
             if (!job->pid) continue;
-            if (slop_child_ready(job, &delay)) {
+            if (slop_child_ready(job, &delay, false)) {
                 if (elapsed) elapsed[i] = sl_monotonic_ms() - job->start;
                 job->pid = 0;
             } else {

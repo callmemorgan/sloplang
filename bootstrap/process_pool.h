@@ -48,12 +48,14 @@ static inline void slop_pool_release(uint8_t *data, size_t ignored) {
         if (pool->slots[i].watch >= 0) close(pool->slots[i].watch);
         SlopChild *child = &pool->slots[i].child;
         if (child->pid) {
-            // Do not signal a group if another reaper already took the PID.
+            // Do not signal a group if another reaper already took the PID or
+            // if the job exited by itself.
             siginfo_t info = {0};
             int rc;
             do { rc = waitid(P_PID, (id_t)child->pid, &info, WEXITED | WNOHANG | WNOWAIT); }
             while (rc && errno == EINTR);
-            if (!rc || errno != ECHILD) slop_finish_child(child, SLOP_CAPTURE + ECANCELED);
+            if (!rc && info.si_pid) slop_reap_child(child);
+            else if (!rc || errno != ECHILD) slop_finish_child(child, SLOP_CAPTURE + ECANCELED);
         }
         slop_collect(child, NULL, NULL);
     }
@@ -131,7 +133,7 @@ static inline size_t sl_0N_proc_pool_cancel(Words key, size_t id) {
         if (!slot->occupied || slot->id != id) continue;
         if (slot->child.pid) {
             int delay = 0;
-            if (!slop_child_ready(&slot->child, &delay)) slop_finish_child(&slot->child, 0);
+            if (!slop_child_ready(&slot->child, &delay, true)) slop_finish_child(&slot->child, 0);
             slop_pool_completed(pool, i);
         }
         return 0;
@@ -161,7 +163,7 @@ static inline size_t sl_0N_proc_pool_wait(Words key, size_t request, bool block,
             SlopSlot *slot = pool->slots + i;
             SlopChild *child = &slot->child;
             if (!child->pid) continue;
-            if (slop_child_ready(child, &delay)) slop_pool_completed(pool, i);
+            if (slop_child_ready(child, &delay, true)) slop_pool_completed(pool, i);
             else if (child->fd[0] < 0 && child->fd[1] < 0) {
                 if (slot->watch == -1) slot->watch = slop_pool_watch(child->pid);
                 if (slot->watch < 0) delay = 1;

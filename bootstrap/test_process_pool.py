@@ -10,10 +10,72 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import ROOT, build_c
+
+# helper() starts a process that adds a line to "late" once "go" exists. It
+# keeps the pipes of its job open and ends when its folder is removed. With
+# flood, it writes to stdout from the moment its job exits until that fails.
+HELPER = r'''
+import os, time
+def helper(flood=False):
+    ready = os.pipe()
+    leader = os.getpid()
+    if os.fork():
+        os.close(ready[1])
+        assert os.read(ready[0], 1)
+        return
+    with open("helpers", "a") as f:
+        print(os.getpid(), file=f)
+    os.write(ready[1], b"x")
+    until = time.monotonic() + 15
+    if flood:
+        os.close(2)
+        while os.getppid() == leader:
+            pass
+        open("flood", "w").close()
+        try:
+            while time.monotonic() < until:
+                os.write(1, b"y"*4096)
+        except BrokenPipeError:
+            pass
+    while os.path.exists("helpers") and time.monotonic() < until:
+        if os.path.exists("go"):
+            with open("late", "a") as f:
+                print("done", file=f)
+            break
+        time.sleep(.005)
+    os._exit(0)
+'''
+
+
+def finish_helpers(root):
+    """Let the helpers finish. Count those that started and those that were not killed."""
+    pids = (root / "helpers").read_text().split()
+    (root / "go").touch()
+    for pid in pids:
+        until = time.monotonic() + 20
+        while running(pid):
+            if time.monotonic() > until:
+                raise AssertionError(f"helper {pid} still runs")
+            time.sleep(.005)
+    late = root / "late"
+    finished = len(late.read_text().split()) if late.exists() else 0
+    for name in ("helpers", "go", "late"):
+        (root / name).unlink(missing_ok=True)
+    return len(pids), finished
+
+
+def running(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
 
 DRIVER = r'''
 use std.process.{Pool,Event,Status,Report,open_pool,submit,wait_event,poll_event,
@@ -103,6 +165,20 @@ fn drive(p:Pool,mode:Bytes)->Result[Unit,usize] = {
     display(wait_event(p,16)?)
     return Ok()
   }
+  if mode=="one" {
+    worker(p,1,arg(3),5000)?
+    display(wait_event(p,0)?)
+    return Ok()
+  }
+  if mode=="close-late" || mode=="cancel-late" {
+    worker(p,1,"leave",0)?
+    print_bytes(stdin_chunk(1))
+    if mode=="cancel-late" {
+      cancel_job(p,1)?
+      display(wait_event(p,0)?)
+    }
+    return Ok()
+  }
   if mode=="close" || mode=="trap" || mode=="signal" || mode=="scratch" {
     worker(p,1,"sleep",0)?
     worker(p,2,"started",5000)?
@@ -165,13 +241,22 @@ fn main()->usize = match exercise() {
 }
 '''
 
-WORKER = r'''
-import os, sys, time
+WORKER = HELPER + r'''
+import fcntl, sys
 mode = sys.argv[1]
 assert sys.stdin.buffer.read() == b"input"
-if mode == "sleep":
+if mode in ("sleep", "leave", "leave-error", "leave-signal", "leave-flood", "overflow", "late-output",
+            "late-overflow"):
+    helper(mode == "leave-flood")
     with open("attempts", "a") as f:
         print(os.getpid(), file=f)
+if mode == "leave":
+    pass
+elif mode in ("leave-error", "leave-flood"):
+    sys.exit(7)
+elif mode == "leave-signal":
+    os.kill(os.getpid(), 9)
+elif mode == "sleep":
     open("started", "w").close()
     while not os.path.exists("release"):
         time.sleep(.005)
@@ -186,6 +271,18 @@ elif mode == "streams":
         sys.stderr.buffer.write(b"e"*4096)
 elif mode == "overflow":
     sys.stdout.buffer.write(b"x"*1048577)
+elif mode in ("late-output", "late-overflow"):
+    if mode == "late-overflow":
+        os.write(1, b"x"*1048576)
+    open("full", "w").close()
+    while not os.path.exists("exiting"):
+        time.sleep(.005)
+    if mode == "late-overflow":
+        os.write(1, b"x")
+    else:
+        for fd in 1, 2:
+            fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 262144)
+            os.write(fd, b"x"*262144)
 elif mode in ("quiet", "quiet-error"):
     os.close(1)
     os.close(2)
@@ -277,6 +374,47 @@ __attribute__((destructor)) static void test_end(void) { if (test_open() != test
 #define posix_spawn(...) (test_refused() ? EMFILE : posix_spawn(__VA_ARGS__))
 '''
 
+# Report an error for one call as soon as the job runs. After it has created
+# "full", a job writes and exits between the last read and waitid.
+# With TEST_FAULT=flood, a helper always refills the pipe before the next read.
+FAULTS = rb'''
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static int test_named(const char *name) {
+    const char *fault = getenv("TEST_FAULT");
+    return fault && !strcmp(fault, name);
+}
+static int test_fault(const char *name) {
+    if (!test_named(name) || access("started", F_OK)) return 0;
+    errno = EIO;
+    return 1;
+}
+static int test_wait(idtype_t type, id_t id, siginfo_t *info, int flags) {
+    static int full;
+    if (test_fault("waitid")) return -1;
+    if (!access("full", F_OK) && full++) {
+        close(open("exiting", O_CREAT | O_WRONLY, 0600));
+        flags = WEXITED | WNOWAIT;
+    }
+    int rc = waitid(type, id, info, flags);
+    while (!rc && info->si_pid && test_named("flood") && access("flood", F_OK)) usleep(1000);
+    return rc;
+}
+static ssize_t test_read(int fd, void *data, size_t size) {
+    if (test_fault("read")) return -1;
+    if (test_named("flood") && !access("flood", F_OK)) poll(&(struct pollfd){fd, POLLIN, 0}, 1, 1000);
+    return read(fd, data, size);
+}
+#define waitid test_wait
+#define read(...) test_read(__VA_ARGS__)
+'''
+
 INSPECT = r'''
 import os, stat, sys
 from pathlib import Path
@@ -303,30 +441,34 @@ class PoolTests(unittest.TestCase):
         build_c(cls.exe, code.stdout)
         cls.fallback = tmp / "driver-fallback"
         build_c(cls.fallback, b"#define SLOP_NO_PIDFD\n" + code.stdout)
+        cls.faults = tmp / "driver-faults"
+        build_c(cls.faults, FAULTS + code.stdout)
         cls.script = tmp / "worker helper.py"
         cls.script.write_text(WORKER)
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def args(self, mode):
-        return [self.exe, mode, sys.executable, self.script]
+    def args(self, mode, *extra):
+        return [self.exe, mode, sys.executable, self.script, *extra]
 
-    def invoke(self, mode, status=0):
-        p = subprocess.run(self.args(mode), cwd=self.root, capture_output=True, input=b"", timeout=10)
+    def invoke(self, mode, *extra, status=0, exe=None, env=None):
+        p = subprocess.run(self.args(mode, *extra), executable=exe, cwd=self.root, env=env,
+                           capture_output=True, input=b"", timeout=10)
         self.assertEqual(p.returncode, status, p)
         if not status:
             self.assertFalse(p.stderr)
         return p.stdout.decode().splitlines()
 
-    def check_reaped(self):
+    def check_reaped(self, helpers=0):
+        self.assertEqual(finish_helpers(self.root), (1, helpers))
         attempts = (self.root / "attempts").read_text().splitlines()
         self.assertEqual(len(attempts), 1)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(attempts[0]), 0)
 
     def test_admission_errors_and_stale_handle(self):
-        self.assertEqual(self.invoke("invalid", 2), [str(errno.EINVAL)])
+        self.assertEqual(self.invoke("invalid", status=2), [str(errno.EINVAL)])
         self.assertEqual(self.invoke("admit"), [
             "idle", "idle", str(errno.EEXIST), str(errno.EAGAIN), str(errno.ENOENT),
             str(errno.EBUSY), "launch " + str(errno.EBUSY), "1 launch " + str(errno.ENOENT),
@@ -336,7 +478,7 @@ class PoolTests(unittest.TestCase):
         lines = self.invoke("replace")
         self.assertEqual(lines[:3], ["2 exit 0", "0", "0"])
         self.assertCountEqual(lines[3:], ["1 exit 0", "3 exit 0", "0", "0", "0", "0"])
-        self.check_reaped()
+        self.check_reaped(helpers=1)
 
     def test_cancel_after_side_effect_keeps_sibling_and_never_retries(self):
         self.assertEqual(self.invoke("cancel"), ["2 exit 0", "0", "0", f"1 signal {signal.SIGKILL}",
@@ -344,8 +486,9 @@ class PoolTests(unittest.TestCase):
         self.check_reaped()
 
     def test_dual_stream_limit_and_independent_timeout(self):
-        self.assertCountEqual(self.invoke("timeout"), ["2 exit 0", "1048576", "1048576", "1 timeout"])
         self.assertCountEqual(self.invoke("overflow"), ["1 limit", "2 exit 0", "8", "0"])
+        self.check_reaped()
+        self.assertCountEqual(self.invoke("timeout"), ["2 exit 0", "1048576", "1048576", "1 timeout"])
 
     def test_closed_pipes_still_wait_for_exit_and_recycle_descriptors(self):
         def low_limit():
@@ -364,10 +507,53 @@ class PoolTests(unittest.TestCase):
     def test_normal_close_scratch_exit_and_fatal_check_reap_children(self):
         for mode in ("close", "scratch", "trap"):
             with self.subTest(mode=mode):
-                self.assertEqual(self.invoke(mode, 2 if mode == "trap" else 0), ["2 exit 0", "0", "0"])
+                self.assertEqual(self.invoke(mode, status=2 if mode == "trap" else 0), ["2 exit 0", "0", "0"])
                 self.check_reaped()
                 (self.root / "attempts").unlink()
                 (self.root / "started").unlink()
+
+    def test_job_that_exits_by_itself_leaves_its_helper_running(self):
+        for mode, reply in [("leave", ["1 exit 0", "0", "0"]), ("leave-error", ["1 exit 7"]),
+                            ("leave-signal", [f"1 signal {signal.SIGKILL}"])]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke("one", mode), reply)
+                self.check_reaped(helpers=1)
+                (self.root / "attempts").unlink()
+
+    def test_close_and_cancel_leave_the_helper_of_a_job_that_already_exited(self):
+        attempts = self.root / "attempts"
+        for mode, reply in ("close-late", b"x"), ("cancel-late", b"x1 exit 0\n0\n0\n"):
+            with self.subTest(mode=mode):
+                p = self.start(mode)
+                until = time.monotonic() + 10
+                while not attempts.exists() or not attempts.read_text() or running(attempts.read_text().strip()):
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(.005)
+                self.assertEqual(p.communicate(b"x", timeout=5), (reply, b""))
+                self.check_reaped(helpers=1)
+                attempts.unlink()
+
+    def test_helper_that_fills_the_pipe_does_not_change_the_reply(self):
+        self.assertEqual(self.invoke("one", "leave-flood", exe=self.faults,
+                                     env=dict(os.environ, TEST_FAULT="flood")), ["1 exit 7"])
+        self.check_reaped(helpers=1)
+
+    def test_stream_and_wait_errors_stop_the_helper(self):
+        for call in ("read", "waitid"):
+            with self.subTest(call=call):
+                self.assertEqual(self.invoke("one", "sleep", exe=self.faults,
+                                             env=dict(os.environ, TEST_FAULT=call)), [f"1 capture {errno.EIO}"])
+                self.check_reaped()
+                (self.root / "attempts").unlink()
+                (self.root / "started").unlink()
+
+    def test_output_written_as_the_job_exits_is_complete(self):
+        self.assertEqual(self.invoke("one", "late-output", exe=self.faults), ["1 exit 0", "262144", "262144"])
+        self.check_reaped(helpers=1)
+
+    def test_output_limit_reached_as_the_job_exits_stops_the_helper(self):
+        self.assertEqual(self.invoke("one", "late-overflow", exe=self.faults), ["1 limit"])
+        self.check_reaped()
 
     def start(self, mode):
         p = subprocess.Popen(self.args(mode), cwd=self.root, bufsize=0, stdin=subprocess.PIPE,
@@ -435,6 +621,19 @@ class ClosedStandardDescriptors(unittest.TestCase):
                     self.assertEqual(self.invoke(closed, mode, sys.executable, "-IS", "-c", INSPECT, seen), 0)
                     self.assertCountEqual(seen.read_text().splitlines(),
                                           [f"[0, 1, 2, 3] True 2 input {name}" for name in folders])
+
+    def test_only_a_pool_leaves_helpers_of_finished_jobs_running(self):
+        script = HELPER + r'''
+import sys
+os.chdir(sys.argv[1])
+helper()
+sys.stdout.write("out")
+sys.stderr.write("err")
+'''
+        for mode in ("one", "directory", "batch", "pool"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke((), mode, sys.executable, "-IS", "-c", script, self.root), 0)
+                self.assertEqual(finish_helpers(self.root), (2, 2 if mode == "pool" else 0))
 
     def test_refused_calls_fail_one_job_and_release_its_descriptors(self):
         calls = {}

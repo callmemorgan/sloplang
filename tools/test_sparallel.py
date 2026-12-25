@@ -12,16 +12,19 @@ import sys
 import tempfile
 import time
 
+from bootstrap.test_process_pool import HELPER, finish_helpers
 from tools.app_test import AppTests
 
-WORKER = r'''
-import os, sys, time
+WORKER = HELPER + r'''
+import sys
 item = sys.argv[1]
 with open("attempts", "a") as f:
     print(item, os.getpid(), file=f)
 def wait(name):
     while not os.path.exists(name):
         time.sleep(.005)
+if item in ("first", "overflow") or item.startswith("leave"):
+    helper()
 if item == "first":
     open("started","w").close()
     wait("release")
@@ -41,7 +44,9 @@ if item == "overflow":
     sys.stdout.buffer.write(b"x"*1048577)
 if item == "slow":
     time.sleep(30)
-if item == "signal":
+if item == "leave-error":
+    sys.exit(7)
+if item in ("signal", "leave-signal"):
     import signal
     os.kill(os.getpid(), signal.SIGTERM)
 if item == "binary":
@@ -215,9 +220,17 @@ class ParallelTests(AppTests):
         p = self.invoke(*args)
         self.assertEqual(p.stdout.splitlines()[0], b"second")
         self.assertCountEqual(p.stdout.splitlines(), [b"first", b"second", b"third"])
+        self.assertEqual(finish_helpers(self.root), (1, 1))
         (self.root / "started").unlink()
         (self.root / "release").unlink()
         self.assertEqual(self.invoke("-k", *args).stdout, b"first\nsecond\nthird\n")
+
+    def test_a_finished_job_leaves_its_helper_running(self):
+        for flags, error, killed in [((), 1, 1), (("--xargs", "-n1"), 123, 125)]:
+            for item, status in ("leave", 0), ("leave-error", error), ("leave-signal", killed):
+                with self.subTest(flags=flags, item=item):
+                    self.invoke(*flags, *self.worker, data=item.encode(), status=status, errors=status)
+                    self.assertEqual(finish_helpers(self.root), (1, 1))
 
     def test_halt_now_cancels_earlier_work_and_discards_waiting_input(self):
         docs = self.docs("--json", "--halt", "now,fail=1", "-kj2", "--timeout", "4s",
@@ -226,6 +239,7 @@ class ParallelTests(AppTests):
                          [(1, "signal", signal.SIGKILL), (2, "exit", 7)])
         self.assertEqual(docs[1]["stderr"], "problem\n")
         self.assertCountEqual([name for name, pid in self.attempts()], ["first", "fail"])
+        self.assertEqual(finish_helpers(self.root), (1, 0))
         for name, pid in self.attempts():
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
@@ -265,7 +279,7 @@ class ParallelTests(AppTests):
         self.assertEqual(output.decode().splitlines(), args[args.index(":::") + 1:])
 
     def interrupt(self, sig, items, ready):
-        """Send a signal once ready(writer) holds, and check that no job outlives the runner."""
+        """Send a signal once ready(writer) holds, and check that no job or helper outlives the runner."""
         def prepare():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             signal.signal(sig, signal.SIG_DFL)
@@ -286,6 +300,7 @@ class ParallelTests(AppTests):
                 for item, pid in self.attempts():
                     with self.assertRaises(ProcessLookupError):
                         os.kill(pid, 0)
+                self.assertEqual(finish_helpers(self.root)[1], 0)
             finally:
                 p.kill()
                 (self.root / "release").touch()
@@ -332,12 +347,14 @@ class ParallelTests(AppTests):
         for item, pid in self.attempts():
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+        self.assertEqual(finish_helpers(self.root), (1, 0))
 
     def test_halt_soon_finishes_active_work_and_never_retries(self):
         docs = self.docs("--json", "--halt", "-kj2", "--timeout", "4s",
                          *self.worker, ":::", "first", "fail", "never", status=1)
         self.assertEqual([d["status"] for d in docs], ["timeout", "exit"])
         self.assertCountEqual([name for name, pid in self.attempts()], ["first", "fail"])
+        self.assertEqual(finish_helpers(self.root), (1, 0))
 
     def test_failure_isolation_and_statuses(self):
         rows = self.docs("--json", "-kj3", "--timeout=4s", *self.worker, "{}", ":::",
@@ -349,6 +366,7 @@ class ParallelTests(AppTests):
         self.assertEqual(rows[4]["stdout"], "last\n")
         self.assertCountEqual([item for item, pid in self.attempts()],
                               ["overflow", "signal", "ok", "slow", "last"])
+        self.assertEqual(finish_helpers(self.root), (1, 0))
         row, = self.docs("--json", "not-a-real-slop-command", ":::", "one", status=1)
         self.assertEqual((row["status"], row["code"]), ("launch_error", errno.ENOENT))
 
@@ -395,6 +413,7 @@ class ParallelTests(AppTests):
         for item, pid in self.attempts():
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+        self.assertEqual(finish_helpers(self.root), (1, 0))
 
     def test_usage_and_data_errors(self):
         for args in [(), ("-j33", "echo"), ("-n0", "echo"), ("--unknown", "echo"),
