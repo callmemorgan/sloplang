@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import edits, hard, large, native, projects, report, suite, tokens, trials
+from benchmarks.kernels import build_cost, edits, hard, large, native, projects, report, suite, tokens, trials
 from benchmarks.kernels.projects import desk, trials as project_trials
 
 
@@ -397,6 +397,57 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("Submissions left: 3", turns[2][2])
         # The agent stopped without submitting its last edit, so the runner did.
         self.assertEqual(outcomes, [False, True])
+
+
+class BuildCostTests(unittest.TestCase):
+    """These record the commands and run none of them, so they need no compiler and no counter."""
+
+    def record(self, steps):
+        """Return each key that some steps yield, and the command behind it."""
+        commands = []
+        with mock.patch.object(build_cost, "measure", lambda command, folder, **more: commands.append(list(map(str, command))) or (1_000_000, 1.0)), \
+                tempfile.TemporaryDirectory() as folder, mock.patch.object(build_cost, "BUILD", Path(folder)):
+            keys = [key for key, _ in steps]
+        return dict(zip(keys, commands, strict=True))
+
+    def test_every_row_has_a_command(self):
+        rows = {(phase, label) for phase, labels in build_cost.ROWS.items() for label in labels}
+        self.assertEqual(set(self.record(build_cost.kernel("lexer"))), rows)
+        self.assertEqual(set(self.record(build_cost.proof("hello"))), {("prove", label) for label in build_cost.PROOFS})
+        found = self.record(build_cost.project("ledger"))
+        self.assertEqual(set(found), {(stage, *row) for stage in build_cost.STAGES for row in rows})
+        # C++ compiles everything at first, then only what a change reaches.
+        compiled = {stage: found[stage, "build", "cpp-gcc-O2"][2].count(" -c ") for stage in build_cost.STAGES}
+        units = sum(name.endswith(".cpp") for name in projects.untouched("ledger", "cpp"))
+        self.assertEqual((compiled["clean"], compiled["small"]), (units, 1))
+        self.assertGreater(compiled["task"], 1)
+
+    def test_a_small_edit_fits_every_language(self):
+        for name, (word, old, new) in build_cost.SMALL.items():
+            for language in suite.LANGUAGES:
+                files = projects.untouched(name, language)
+                self.assertIn(old, files[f"{word}.{language}"], (name, language))
+                self.assertNotIn(new, "".join(files.values()), (name, language))
+
+    def test_a_header_reaches_the_files_that_use_it(self):
+        files = {"a.cpp": '#include "a.hpp"\n', "a.hpp": '#include "b.hpp"\n#include <vector>\n', "b.hpp": "", "c.cpp": ""}
+        self.assertEqual(build_cost.includes(files, "a.cpp"), {"a.hpp", "b.hpp"})
+        self.assertEqual(build_cost.includes(files, "c.cpp"), set())
+
+    def test_an_average_compares_ratios(self):
+        self.assertEqual(build_cost.cell({"a": [1_000_000, 2.0], "b": [4_000_000, 8.0]}), "2 (4 ms)")
+
+    def test_saved_costs_cover_every_program(self):
+        saved = json.loads(build_cost.SAVED.read_text())["results"]
+        self.assertEqual({group: set(phases) for group, phases in saved.items()}, {"proofs": {"prove"}, **{group: {*build_cost.ROWS} for group in ("kernels", *build_cost.STAGES)}})
+        for group, phases in saved.items():
+            wanted = suite.names() if group == "kernels" else build_cost.proved() if group == "proofs" else sorted(build_cost.PROJECTS)
+            for phase, labels in phases.items():
+                self.assertEqual({*labels}, {*(build_cost.PROOFS if group == "proofs" else build_cost.ROWS[phase])})
+                for label, programs in labels.items():
+                    self.assertEqual(sorted(programs), wanted, (group, phase, label))
+        page = report.PAGE.read_text()
+        self.assertEqual(page, report.update_page(page, saved, build_cost.TABLES), "run benchmarks.kernels.build_cost --save again")
 
 
 class GraphicTests(unittest.TestCase):

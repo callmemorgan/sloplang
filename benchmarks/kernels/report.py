@@ -319,9 +319,9 @@ TABLES = {"projects": project_table, "project tokens": project_token_table, "pro
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
-def update_page(page, results):
+def update_page(page, results, tables=TABLES):
     """Replace the text between a pair of markers for each table."""
-    for name, make in TABLES.items():
+    for name, make in tables.items():
         start, end = f"<!-- {name} -->\n", f"<!-- end {name} -->\n"
         if page.count(start) != 1 or page.count(end) != 1:
             raise ValueError(f"the page needs one pair of {name} markers")

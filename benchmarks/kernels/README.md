@@ -14,8 +14,9 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
 - **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
 - **Native code:** when all three check overflow and indices, Slop runs 25% more instructions than Rust and 24% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 14% and 11%.
+- **Checking and building:** Slop's own compiler finds mistakes with fewer instructions than the other three. A build with GCC takes more instructions than in Rust or Go, but fewer than in C++. The C compiler does nearly all of that work.
 
-These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
+These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json) and, for the cost of checking and building, in [build_cost.json](build_cost.json).
 
 ![Token and instruction counts for the kernels](../../assets/kernels.svg)
 
@@ -608,6 +609,56 @@ Kernels that don't build a result made no allocator calls in any build. The rest
 | range_merge | 12 | 14 | 16 | 256 | 256 | 384 |
 <!-- end memory -->
 
+### Checking and building
+
+An agent checks its work many times in a session. These tables show how much work the tools do for that. They count the instructions for a command and every process it starts, and show the CPU time in brackets. They say nothing about how fast the finished programs run, so don't combine them with the native counts above.
+
+For the projects, the one-line edit rewords a message in a file that no other file includes. The whole change is one of our [editing tasks](#whole-projects) and touches most files. Both start from the finished first build, so cargo and Go can reuse earlier work. For C++, we only check and compile the files affected by the change, as Make would. Slop always builds the whole program.
+
+<!-- build cost -->
+| Millions of instructions (CPU time) | 20 kernels | 3 projects, from scratch | 3 projects, one-line edit | 3 projects, whole change |
+| --- | ---: | ---: | ---: | ---: |
+| **Check** | | | | |
+| `slop check --no-verify` | 17 (3 ms) | 32 (6 ms) | 32 (6 ms) | 38 (7 ms) |
+| `rustc --emit=metadata`, `cargo check` for projects | 42 (24 ms) | 292 (106 ms) | 127 (43 ms) | 266 (83 ms) |
+| `go vet` | 413 (91 ms) | 405 (97 ms) | 472 (97 ms) | 513 (102 ms) |
+| `g++ -fsyntax-only` | 3,161 (561 ms) | 11,856 (1,923 ms) | 2,994 (504 ms) | 10,348 (1,784 ms) |
+| `clang++ -fsyntax-only` | 4,071 (786 ms) | 14,003 (2,750 ms) | 3,829 (722 ms) | 12,015 (2,379 ms) |
+| **Build** | | | | |
+| `slop build --no-verify` with GCC | 1,338 (235 ms) | 3,978 (617 ms) | 3,978 (611 ms) | 5,201 (753 ms) |
+| `slop build --no-verify` with Clang | 823 (175 ms) | 1,708 (362 ms) | 1,709 (340 ms) | 2,159 (409 ms) |
+| Rust, debug | 219 (80 ms) | 1,000 (327 ms) | 292 (109 ms) | 817 (237 ms) |
+| Rust, release | 422 (130 ms) | 1,391 (354 ms) | 1,346 (323 ms) | 1,685 (384 ms) |
+| `go build` | 998 (173 ms) | 1,178 (205 ms) | 1,126 (198 ms) | 1,265 (227 ms) |
+| `g++ -O0` | 3,629 (658 ms) | 17,233 (3,031 ms) | 4,597 (876 ms) | 14,935 (2,662 ms) |
+| `g++ -O2` | 3,954 (726 ms) | 29,999 (5,480 ms) | 8,581 (1,607 ms) | 24,868 (4,444 ms) |
+| `clang++ -O0` | 4,403 (890 ms) | 15,820 (3,205 ms) | 4,480 (898 ms) | 13,600 (2,767 ms) |
+| `clang++ -O2` | 4,589 (937 ms) | 20,317 (4,254 ms) | 5,882 (1,216 ms) | 17,251 (3,742 ms) |
+| **Prove** | | | | |
+| `slop check --partial` | 1,359 (226 ms) | 1,948 (336 ms) | 1,948 (316 ms) | 2,115 (354 ms) |
+| `slop build --partial` with GCC | 3,453 (592 ms) | 6,708 (1,064 ms) | 6,708 (1,091 ms) | 8,201 (1,269 ms) |
+<!-- end build cost -->
+
+- **Finding mistakes** takes Slop's compiler 17 million instructions for a kernel and 32 million for a project. Rust needs 2.5 times as many for a kernel and 4 times as many for a project after a one-line edit. Go and C++ need more than ten times as many.
+- **Building** in Slop is nearly all done by the C compiler. Slop's own part is about 1% of the work. With GCC, a kernel takes 1.3 times as many instructions as in Go and 6 times as many as a debug build in Rust. After a one-line edit to a project, it takes 3.5 times as many as in Go and 14 times as many as Rust's debug build, because Slop builds everything again. Clang does the same job with 1.6 times fewer instructions for the kernels and 2.3 times fewer for the projects. On average, C++ costs more than Slop with the same compiler, mostly because it reads large standard headers.
+- **Proving** costs much more than finding mistakes. `slop check --partial` takes about 80 times as many instructions as a check without proofs for a kernel, and 60 times as many for a project. On average, that is still less than a C++ check.
+
+Slop can't prove any of these programs as a whole yet. With `--partial`, it proves the functions it can. The next table shows what full proofs cost for the programs in [examples/contracts](../../examples/contracts). They are much smaller than the kernels, so don't compare the two tables.
+
+<!-- proof cost -->
+| Millions of instructions (CPU time) | 42 proved programs |
+| --- | ---: |
+| `slop focus main --json` | 372 (50 ms) |
+| `slop check --no-verify` | 13 (3 ms) |
+| `slop check` | 1,500 (245 ms) |
+| `slop check --no-z3` | 3,298 (441 ms) |
+| `slop build --no-verify` | 574 (103 ms) |
+| `slop build` | 2,937 (483 ms) |
+| `slop build --no-z3` | 4,810 (692 ms) |
+<!-- end proof cost -->
+
+About half of the work in a `slop check` with proofs goes to hashing the compiler. A proof has to notice if anything changes while it runs, including Slop itself, so it does two of these hashes. Each one costs about 360 million instructions, and so does every `slop focus --json`. Running without Z3 takes 2.2 times as many instructions for a check and 1.6 times as many for a build.
+
 ## What each number means
 
 We keep these measurements separate. They answer different questions, so a sum or an average across them would mean nothing.
@@ -618,6 +669,7 @@ We keep these measurements separate. They answer different questions, so a sum o
 - **Blind trials** count what models did, so those numbers never mix with the scripted ones. The easy trials, the harder trials and the comparison of cards each have a table of their own. The columns with thinking come from each model's own tokenizer. Don't compare them with the other columns.
 - **Trials with whole projects and large programs** add up everything an agent read and wrote. The trials above only count what it wrote. As before, the part with thinking comes from the model's own tokenizer, and the rest from `o200k_base`.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
+- **Checking and building** counts the work of the tools themselves: compilers, linkers and provers. It says nothing about the programs they build.
 
 Instruction counts hardly change on a busy computer, which is why we use them. They are not run times. A division counts as one instruction but takes much longer than an addition, and Slop checks some multiplications by dividing.
 
@@ -674,11 +726,12 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite focus
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite mcp
 .venv/bin/python -m benchmarks.kernels.native
+.venv/bin/python -m benchmarks.kernels.build_cost
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -720,5 +773,7 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - `varint_sum` runs fewer instructions in the checked builds than in the usual ones. The checks tell LLVM how long the loop can get, so it unrolls the loop into larger code.
 - The search in `lower_bound` assumes sorted input and doesn't check it.
 - The Slop code size includes a small function that prints runtime errors. The matching functions in Rust and C++ live in their libraries and aren't counted.
-- Go appears only in the token counts. Its runtime would need a different way to measure native code.
+- Go has no native counts. Its runtime would need a different way to measure them.
+- The instruction counts for checking and building leave out what the operating system does for a tool. That makes the counts look lower for tools that map large files into memory, such as Rust's compiler. CPU time includes that work, but it's only a rough guide because our computer was busy.
+- Go's standard library was already in its cache, and C++ didn't use precompiled headers or modules. `go vet` also looks for suspicious code, so it does more than find errors. Go's counts change the most between runs. In an earlier test, `go vet` varied by up to 63% and `go build` by up to 28%, while everything else stayed within 1%.
 - We haven't published run times. They need a quiet computer, several trials and different cache states, as the [evaluation plan](../../design/lab.md#tests-that-could-change-the-design) describes. Our [timing runner](times.py) is ready, but it won't start on a busy computer.
