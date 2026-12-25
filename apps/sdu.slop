@@ -91,6 +91,8 @@ fn run(c:Options)->Result[usize,Bytes] = {
   if follow {
     enable(mut defaults,FollowRoot)
     enable(mut defaults,FollowLinks)
+    // The first name of a directory owns its contents, so fix the order.
+    enable(mut defaults,SortPaths)
     // Detailed views count dangling links as names with no target bytes.
     if c.unit==0 { enable(mut defaults,KeepDangling) }
   }

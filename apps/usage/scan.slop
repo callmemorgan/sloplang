@@ -211,7 +211,7 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
       }
       if is_kind(kind,EntryError) { word_set(mark,i,1) }
     } else if device && tree_dev(t,i)!=tree_dev(t,0) then word_set(mark,i,1)
-    else if !links && (follow || (multi && (i==0 || dir)) || (!dir && tree_links(t,i)>1)) {
+    else if !links && (follow || multi || (!dir && tree_links(t,i)>1)) {
       mark_alias(Live(t),mark,seen,base,i,identity(t,i,!multi))
     }
   }

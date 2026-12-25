@@ -63,6 +63,10 @@ class DiskUsageTests(AppTests):
                          b"4\ttree/z\n1\ttree/a\n5\ttotal\n")
         self.assertEqual(self.invoke("-bsc", "tree/z/name", "tree/a/link"), b"4\ttree/z/name\n4\ttotal\n")
         self.assertEqual(self.invoke("-bscl", "tree/z", "tree/a"), b"4\ttree/z\n5\ttree/a\n9\ttotal\n")
+        # A file can be an operand and also lie inside another operand.
+        self.assertEqual(self.invoke("-bsc", "tree/a/other", "tree"), b"1\ttree/a/other\n4\ttree\n5\ttotal\n")
+        self.assertEqual(self.invoke("-bsc", "tree", "tree/a/other"), b"5\ttree\n5\ttotal\n")
+        self.assertEqual(self.invoke("-bscl", "tree/a/other", "tree"), b"1\ttree/a/other\n9\ttree\n10\ttotal\n")
 
     def test_filters_change_charges_before_folding(self):
         self.put("t/a/b/data", b"x" * 1000)
@@ -164,6 +168,18 @@ class DiskUsageTests(AppTests):
         self.assertEqual(self.rows("-Lbsl", "links"), {"links": 140})
         (links / "bad").symlink_to("../missing")
         self.assertEqual(self.invoke("-Ls", "-b", "links", status=1), b"70\tlinks\n")
+
+    def test_first_directory_name_owns_a_followed_tree(self):
+        # Workers finish in any order. The lexically first name still wins.
+        self.put("t/b/real/f", b"x" * 1000)
+        (self.work / "t/a").mkdir()
+        (self.work / "t/a/link").symlink_to("../b/real")
+        for i in range(6):
+            self.put(f"t/p{i}/q/f")
+        for _ in range(30):
+            rows = self.rows("-bL", "-j8", "t")
+            self.assertEqual([rows.get("t/" + name) for name in ("a/link", "a", "b/real", "b")],
+                             [1000, 1000, None, 0])
 
     def test_dangling_links_are_counted_without_charging_bytes(self):
         self.put("catalog/sub/data", b"sample")
@@ -371,6 +387,19 @@ class DiskUsageTests(AppTests):
             self.assertEqual(self.invoke("-ash", "sample"), f"{expected}\tsample\n".encode())
         self.put("sample", b"x" * 1950)
         self.assertEqual(self.invoke("-ash", "--si", "sample"), b"2K\tsample\n")
+        # A value that rounds up to a whole unit moves to the next one.
+        with open(self.work / "sample", "wb") as stream:
+            for n, flag, expected in ((1048524, "-ash", "1023K"), (1048525, "-ash", "1M"),
+                                      (2**30 - 1, "-ash", "1G"), (2**30, "-ash", "1.0G"),
+                                      (999949, "--si", "999K"), (999950, "--si", "1M"),
+                                      # These units set a row's size, not its style.
+                                      (1500000, "-sbh", "1.4M"), (1500000, "-asmh", "1.4M"),
+                                      (1500000, "--si", "1.5M")):
+                with self.subTest(n=n, flag=flag):
+                    stream.truncate(n)
+                    self.assertEqual(self.invoke("-as", flag, "sample"), f"{expected}\tsample\n".encode())
+            stream.truncate(2**20 - 1)
+        self.assertIn(b"total=1.0 MiB", self.invoke("-a", "sample"))
 
     @staticmethod
     def archive(root):

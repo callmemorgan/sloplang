@@ -52,7 +52,13 @@ pub fn human(n:usize,si compact:Bool)->Bytes = {
     divisor=divisor*unit
     i=i+1
   }
-  let tenths=scaled(n,divisor,10)
+  let mut tenths=scaled(n,divisor,10)
+  // A value that rounds up to a whole unit belongs to the next one.
+  if tenths>=10*unit && i<(if compact then 6 else 4) {
+    divisor=divisor*unit
+    i=i+1
+    tenths=scaled(n,divisor,10)
+  }
   let whole=compact && (tenths>=100 || tenths/10>n/divisor)
   let value=if whole then number_text(tenths/10) else fixed(tenths,10)
   let suffix=alphabet[i..i+1]
@@ -61,7 +67,7 @@ pub fn human(n:usize,si compact:Bool)->Bytes = {
 }
 
 pub fn du_line(buf:Buffer,c:Options,n:usize,path:Bytes)->Unit = {
-  if c.unit==1024 && enabled(c,"h") then buf_append(buf,human(n,enabled(c,"si"),true))
+  if enabled(c,"h") || enabled(c,"si") then buf_append(buf,human(n,enabled(c,"si"),true))
   else buf_append(buf,number_text(n/c.unit+(if n%c.unit==0 then 0 else 1)))
   buf_push(buf,9)
   buf_append(buf,path)
