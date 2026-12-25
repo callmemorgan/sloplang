@@ -5,15 +5,15 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
-use std.tree.{EntryKind,TreeOption,tree_depth_limit,entry_kind,decode_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
+use std.tree.{EntryKind,TreeOption,tree_depth_limit,entry_kind,decode_kind,tree_is,tree_options,enable,mode_kind,is_kind,snapshot,inspect_root,trim_slashes}
 use std.ignore.{ignore_flags,filtered_snapshot}
 use std.io.{FileError,mapped,read}
 use std.fs.{last_file_walk}
 use std.encoding.{decode,utf16_marked}
 
-type Visit = {root:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize,from:usize,to:usize}
+type Visit = {root:Bytes,own:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize,from:usize,to:usize}
 type Status = {found:Bool,failed:Bool}
-type Run = {encoding:usize,details:Bool,json:Bool,messages:Bool,stats:Totals,ignored:Ignored}
+type Run = {encoding:usize,details:Bool,json:Bool,messages:Bool,stats:Totals,ignored:Ignored,output:Bytes}
 
 fn display(path:Bytes,implicit:Bool)->Bytes =
   if implicit && starts_with(path,0,"./") then path[2..path.len] else path
@@ -21,6 +21,7 @@ fn display(path:Bytes,implicit:Bool)->Bytes =
 // Each worker gets a temporary view of one file. Only the 0/1 result
 // and output bytes leave the callback. Paths match the requested root.
 fn visit(v:Visit,path data:Bytes)->usize !{io,alloc,state} = {
+  if path==v.own { return 0 }
   let explicit = path==v.root
   let job = if explicit then v.single else v.batch
   let src = if job.packed then unpack(data) else data
@@ -46,7 +47,7 @@ fn walk_shares(root:Bytes,flags:usize,w:Walk,v:Visit)->usize = {
   let mut from = 0
   while from<64 decreases 64-from {
     let to = if from==0 then 1 else from*8
-    let part = Visit(v.root,v.implicit,v.single,v.batch,v.rules,v.encoding,from,to)
+    let part = Visit(v.root,v.own,v.implicit,v.single,v.batch,v.rules,v.encoding,from,to)
     let n = walk_files(root,flags,w.jobs,w.limit,"",part,accept_file,visit)
     if n>0 { return n }
     from = to
@@ -61,13 +62,37 @@ fn enough(v:Visit,data:Bytes,size:usize)->Bool !{} =
 
 fn warn(run:Run,path:Bytes,code:usize)->Unit = if run.messages { file_error(path,code) }
 
+fn was_read(root path data:Bytes)->usize !{} = 1
+
+// Read one input. A listed file may have become a pipe since, and opening
+// that must not wait. One bounded read covers most files. For a larger file,
+// a worker first finds out whether it fits in memory. The worker reports a
+// failure, where read() would end the whole search, and frees its own copy.
+fn contents(path:Bytes,explicit:Bool)->Result[Bytes,FileError] = {
+  if explicit && (path=="-" || is_stream(path)) { return read(path) }
+  let data = read_prefix(path,67108864)
+  if data.len>0 && data.len<67108864 { return Ok(data) }
+  let info = words(3)
+  if data.len==0 && stat_path(path,info)==0 && is_kind(mode_kind(word_get(info,0)),File) && word_get(info,1)==0 {
+    // Generated files report no size but hold data, sometimes without an end.
+    let input = open_input(path)
+    if input_chunk(input,1).len==0 && input_error(input)==0 { return Ok(data) }
+  }
+  let mut options = tree_options()
+  enable(mut options,FollowRoot)
+  enable(mut options,MaxDepth(0))
+  let n = sum_files(path,options.flags,1,path,was_read)
+  if n==1 { return if data.len==0 then read(path) else Ok(read_prefix(path,usize_max())) }
+  Err(FileError(path,if n==0 then 22 else last_file_walk().code)) // EINVAL, as in a parallel walk
+}
+
 // Read and search one input, then release it. Its shown path may differ.
 fn file_search(run:Run,job:Search,path source:Bytes,explicit prior:Bool)->Result[Status,Bytes] = {
   let mut code = 0
   let mut valid = true
   let mut matched = false
   scratch {
-    match read(source) {
+    match contents(source,explicit) {
       Err(problem) => { code=problem.code },
       Ok(raw) => {
         let data = decode(if job.packed then unpack(raw) else raw,run.encoding)
@@ -101,6 +126,18 @@ fn is_stream(path:Bytes)->Bool = {
   if stat_path(path,info)!=0 { return false }
   let kind = mode_kind(word_get(info,0))
   is_kind(kind,Other) || (is_kind(kind,Symlink) && tree_is(inspect_root(path,FollowRoot),0,Other))
+}
+
+// The path that a walk of root gives the file receiving standard output.
+// Like ripgrep, a search leaves that file out unless it is named. This
+// compares paths, so another hard link or a followed link to it is searched.
+fn own_output(output root:Bytes)->Bytes = {
+  if output=="" { return "" }
+  let top = real_path(root)
+  let from = if top=="/" then 1 else top.len+1
+  if top=="" || output.len<=from || !starts_with(output,0,top) || output[from-1]!=47 { return "" }
+  let start = trim_slashes(root)
+  join_bytes(if start=="/" then start else join_bytes(start,"/"),output[from..output.len])
 }
 
 fn group_separator(job:Search)->Bytes !{alloc,state} = {
@@ -153,6 +190,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     // normal traversal and its usual path-specific error handling.
     if handled { return Ok(Status(matched,false)) }
   }
+  let own = if files then "" else own_output(run.output,root)
   let rules = name_rules(w)
   let heading = on(opts,"heading") && !on(opts,"vimgrep")
   let groups = on(opts,"A") || on(opts,"B") || heading
@@ -161,7 +199,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   let custom = policy!=0 || run.ignored.extra.len!=0
   if !custom && !run.details && !files && !flush && rules.simple && !q.ascii_only && (q.literal || q.pcre || q.alternate.len>0) &&
       !backwards && !map_has(opts,"d") && (!groups || !many) && !(heading && on(opts,"binary")) {
-    let v = Visit(root,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding,0,0)
+    let v = Visit(root,own,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding,0,0)
     let separator = if groups then group_separator(v.batch) else ""
     let ordinary = rules.bytes.len==0 && separator.len==0 && w.limit==usize_max()
     let n = if quiet && tree_is(inspect_root(root,FollowRoot),0,Directory) then walk_shares(root,flags,w,v)
@@ -193,7 +231,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     if is_kind(kind,EntryError) then {
       warn(run,display(tree_path(tree,i),implicit),tree_error(tree,i))
       failed = true
-    } else if (is_kind(kind,File) || (files && i==0 && is_kind(kind,Other))) &&
+    } else if tree_path(tree,i)!=own && (is_kind(kind,File) || (files && i==0 && is_kind(kind,Other))) &&
         (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {
       let path = display(tree_path(tree,i),implicit)
       if files then {
@@ -237,7 +275,7 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let details = !on(opts,"files") && (on(opts,"json") || on(opts,"stats"))
   let flush = on(opts,"line-buffered")
   if details && map_has(opts,"m") && !on(opts,"m") { return Ok(1) }
-  let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),!on(opts,"no-messages"),totals(),ignore_rules(args)?)
+  let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),!on(opts,"no-messages"),totals(),ignore_rules(args)?,real_path("/proc/self/fd/1"))
   let mut found = false
   let mut failed = false
   for i in 0..(if implicit then 1 else count) {

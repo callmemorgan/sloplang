@@ -1269,6 +1269,83 @@ class GrepTests(AppTests):
                 err = b"" if "--no-messages" in flags else b"sgrep: d/broken.txt: " + missing + b"\n"
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (2, out, err))
 
+    def test_a_file_too_large_for_memory_does_not_end_the_search(self):
+        self.write("a", b"foo a\n")
+        self.write("z", b"foo z\n")
+        os.truncate(self.write("m", b""), 190 << 20)
+        rows, cap = (b"a:foo a\n", b"z:foo z\n"), (resource.RLIMIT_AS, 160 << 20)
+
+        def search(*args):
+            run = subprocess.run([self.exe, "-j2", *args], cwd=self.root, stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=60,
+                                 preexec_fn=lambda: resource.setrlimit(cap[0], (cap[1], cap[1])))
+            return run.returncode, run.stdout, run.stderr
+        error = f"sgrep: %s: {os.strerror(errno.ENOMEM)}\n"
+        for args in ((), ("-d3",), ("--line-buffered",), ("--type-add", "x:?", "-tx"), ("--sortr=path",)):
+            with self.subTest(args=args):
+                found = b"".join(rows[::-1] if "--sortr=path" in args else rows)
+                self.assertEqual(search("--sort=path", *args, "foo"), (2, found, (error % "m").encode()))
+        for args in (("--sort=path", "--stats", "foo"), ("--stats", "foo", "a", "m", "z")):
+            with self.subTest(args=args):
+                status, out, err = search(*args)
+                self.assertEqual((status, err), (2, (error % "m").encode()))
+                self.assertTrue(out.startswith(b"".join(rows) + b"\n2 matches\n"), out)
+        status, out, err = search("--json", "foo")
+        self.assertEqual((status, err, out.count(b'"type":"match"')), (2, (error % "m").encode(), 2))
+        # A quiet search reads this name before the others.
+        (self.root / "m").rename(self.root / "@")
+        self.assertEqual(search("-q", "foo"), (0, b"", (error % "@").encode()))
+
+    def test_a_listed_file_can_become_a_pipe(self):
+        # The output of m fills the pipe, so the search waits while its neighbours change.
+        long = b"foo\n" * 300000
+        for args, first, last in ((("--sort=path", "-d3"), "a", "z"), (("--sort=path", "--stats"), "a", "z"),
+                                  (("--sort=path", "--json"), "a", "z"), (("--sortr=path",), "z", "a")):
+            with self.subTest(args=args), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                for name, data in ((first, b"foo\n"), ("m", long), (last, b"foo\n")):
+                    self.write(f"{tmp}/{name}", data)
+                with subprocess.Popen([self.exe, *args, "foo", "."], cwd=tmp, stdin=subprocess.DEVNULL, bufsize=0,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+                    head = run.stdout.read(1)
+                    os.mkfifo(f"{tmp}/pipe")
+                    os.rename(f"{tmp}/pipe", f"{tmp}/{last}")
+                    try:
+                        out, err = run.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        run.kill()
+                        raise
+                self.assertEqual((run.returncode, err),
+                                 (2, f"sgrep: ./{last}: {os.strerror(errno.EINVAL)}\n".encode()))
+                if args[-1] in ("-d3", "--sortr=path"):
+                    self.assertEqual(head + out, f"./{first}:foo\n".encode() + b"./m:foo\n" * 300000)
+
+    def test_a_walk_leaves_out_the_file_that_receives_the_output(self):
+        if not os.path.exists("/proc/self/fd/1"):
+            self.skipTest("this system does not name the open standard output")
+        self.write("s/a", b"foo\nb\n")
+        (self.root / "link").symlink_to("s")
+        top = os.path.realpath(self.root / "s")
+
+        def search(*args):
+            log = self.write("s/log", b"foo old\n")
+            with log.open("ab") as out:
+                run = subprocess.run([self.exe, *args], cwd=self.root / "s", stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=subprocess.PIPE, timeout=10)
+            self.assertEqual((run.returncode, run.stderr), (0, b""))
+            return log.read_bytes().removeprefix(b"foo old\n")
+        for root, shown in ((".", "./"), ("../s//", "../s/"), ("../link", "../link/"), (top, top + "/")):
+            for args in ((), ("-d9",), ("--sort=path",), ("--sortr=path",)):
+                with self.subTest(root=root, args=args):
+                    self.assertEqual(search(*args, "foo", root), shown.encode() + b"a:foo\n")
+        self.assertEqual(search("foo"), b"a:foo\n")
+        self.assertEqual(search("-nA1", "foo"), b"a:1:foo\na-2-b\n")
+        self.assertEqual(search("--files-without-match", "none"), b"a\n")
+        self.assertEqual(search("--json", "foo").count(b'"type":"match"'), 1)
+        self.assertIn(b"\n1 files searched\n", search("--stats", "foo"))
+        # A name on the command line still counts, and a listing reads nothing.
+        self.assertEqual(search("-H", "old", "log"), b"log:foo old\n")
+        self.assertEqual(search("--sort=path", "--files"), b"a\nlog\n")
+
     def test_unreadable_file_and_inherited_ignore_file(self):
         self.write("d/sub/hit", b"x\n")
         for name in ("d/sub/blocked", "d/sub/.ignore", "d/.ignore", "d/.git/info/exclude"):
