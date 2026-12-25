@@ -188,7 +188,7 @@ typedef struct {
     PtVisit visit;
     PtAccept accept, enough;
     const void *context;
-    Bytes separator;
+    Bytes separator, cwd;
     bool wrote_group, custom_rules;
     pthread_mutex_t lock;
     pthread_cond_t ready;
@@ -387,6 +387,13 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
     enum { PT_PREFIX = 65536 };
     bool probe = transient && w->pool->enough && s.st_size > PT_PREFIX;
     size_t cap = probe ? PT_PREFIX + 1 : add((size_t)s.st_size, 1), len = 0;
+    // Generated files report no size, and some answer only one read at
+    // offset zero. Give it room in scratch, then keep just what came back.
+    bool keep = !s.st_size && !transient;
+    if (!s.st_size) {
+        cap = limit < 4096 ? limit + 1 : 4096;
+        transient = true;
+    }
     uint8_t *data = pt_buffer(w, cap, transient);
     for (;;) {
         if (probe && len == PT_PREFIX) {
@@ -432,6 +439,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         limited->stat->size = len;
         limited->empty = len == 0;
     }
+    if (keep && !*error) data = memcpy(pt_alloc(w, add(len, 1)), data, len);
     data[len] = 0;
     return *error ? empty : (Bytes){data, len};
 }
@@ -483,7 +491,9 @@ static inline void pt_file(PtWorker *w, PtItem *p, int at, const char *name, boo
 // Open relative to the original root. No descendant link may silently
 // replace a directory after enumeration unless the caller opted in.
 static int pt_open_dir(PtPool *pool, const PtItem *dir) {
-    if (!dir->depth) return openat(pool->rootfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    // Reopening "." would need search permission. The root is listed only
+    // once, so its duplicates can share an offset.
+    if (!dir->depth) return fcntl(pool->rootfd, F_DUPFD_CLOEXEC, 0);
     const PtItem *root = pool->root;
     const char *name = dir->path + root->len + (root->path[root->len - 1] != '/');
     int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
@@ -739,9 +749,18 @@ static inline void *pt_worker(void *context) {
     return NULL;
 }
 
+// Order by component, so that "a/x" comes before "a-b". A slash sorts
+// before every other byte, but after the end of a path.
 static int pt_path_compare(const void *a, const void *b) {
-    const PtItem *left = *(PtItem *const *)a, *right = *(PtItem *const *)b;
-    return strcmp(left->path, right->path);
+    const PtItem *p = *(PtItem *const *)a, *q = *(PtItem *const *)b;
+    size_t i = 0, n = p->len < q->len ? p->len : q->len;
+    // Paths in a deep tree share long prefixes. Skip them a word at a time.
+    while (n - i >= 8 && !memcmp(p->path + i, q->path + i, 8)) i += 8;
+    while (p->path[i] && p->path[i] == q->path[i]) ++i;
+    unsigned char left = (unsigned char)p->path[i], right = (unsigned char)q->path[i];
+    if (left == '/' && right) return -1;
+    if (right == '/' && left) return 1;
+    return left - right;
 }
 
 static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, size_t max_size,

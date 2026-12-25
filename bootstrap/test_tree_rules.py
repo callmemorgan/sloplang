@@ -15,6 +15,7 @@ LOCAL = HIDE_SORT | 2 | 64
 READ = 8
 NO_VCS = 256
 DIRS_ONLY = 2048
+INHERIT = 16384
 
 PROGRAM = """
 fn main(in rules:[u8])->Unit = {
@@ -49,9 +50,9 @@ class RuleChecks:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def scan(self, root="tree", flags=LOCAL, policy=0, rules=b"", cap=4, jobs=4):
+    def scan(self, root="tree", flags=LOCAL, policy=0, rules=b"", cap=4, jobs=4, cwd="."):
         result = subprocess.run([self.exe, root, str(flags), str(jobs), str(cap), str(policy)],
-                                cwd=self.work, input=rules, capture_output=True, timeout=10)
+                                cwd=self.work / cwd, input=rules, capture_output=True, timeout=10)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         # The Slop caller must be able to reuse its original byte slice.
         self.assertEqual(result.stdout[:len(rules)], rules)
@@ -62,7 +63,7 @@ class RuleChecks:
             self.assertNotIn(path, records)
             records[path] = (int(size), content)
         if flags & 32:
-            self.assertEqual(list(records), sorted(records, key=os.fsencode))
+            self.assertEqual(list(records), sorted(records, key=lambda p: os.fsencode(p).split(b"/")))
         return records
 
     def test_local_rule_switches_are_independent(self):
@@ -78,6 +79,55 @@ class RuleChecks:
             with self.subTest(flags=flags, policy=policy):
                 self.assertEqual(set(self.scan(flags=flags, policy=policy)),
                                  {"tree/ok"} | {"tree/" + n for n in extra})
+
+    def test_indirect_git_directories(self):
+        self.put("store/info/exclude", b"info\n")
+        self.put("store/worktrees/one/commondir", b"../..\n")
+        gitdir = os.fsencode(self.work / "store")
+        for name, marker, kept in [
+                ("worktree", b"gitdir: ../../store/worktrees/one\n", ["ok"]),
+                ("module", b"gitdir: ../../store\r\n", ["ok"]),
+                ("absolute", b"gitdir: " + gitdir, ["ok"]),
+                ("directory", self.work / "store", ["ok"]),
+                ("pointer", self.work / "tree/module/.git", ["ok"]),
+                ("missing", b"gitdir: ../../nowhere\n", ["info", "ok"]),
+                ("empty", b"gitdir: ", ["info", "ok"]),
+                ("other", b"../../store\n", ["info", "ok"]),
+                ("dangling", Path("nowhere"), ["info", "ok", "vcs"])]:
+            for leaf in ("info", "ok", "vcs"):
+                self.put(f"tree/{name}/{leaf}")
+            self.put(f"tree/{name}/.gitignore", b"vcs\n")
+            if isinstance(marker, bytes):
+                self.put(f"tree/{name}/.git", marker)
+            else:
+                (self.work / "tree" / name / ".git").symlink_to(marker)
+            expected = [f"tree/{name}/{leaf}" for leaf in kept]
+            for flags in (LOCAL, LOCAL | INHERIT):
+                with self.subTest(name=name, flags=flags):
+                    self.assertEqual(list(self.scan(f"tree/{name}", flags)), expected)
+
+    @unittest.skipUnless(hasattr(os, "O_PATH") and os.geteuid(), "needs O_PATH and an ordinary user")
+    def test_ancestors_only_need_search_permission(self):
+        self.put("tree/.git/info/exclude", b"info\n")
+        self.put("tree/.gitignore", b"outer\n")
+        self.put("tree/in/.gitignore", b"inner\n")
+        for name in ("info", "outer", "inner", "ok"):
+            self.put("tree/in/" + name)
+        dirs = [self.work / name for name in ("tree/.git/info", "tree/.git", "tree")]
+        for path in reversed(dirs):
+            self.addCleanup(path.chmod, 0o755)
+        for mode in (0o755, 0o311):
+            for path in dirs:
+                path.chmod(mode)
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(list(self.scan("tree/in", LOCAL | INHERIT)), ["tree/in/ok"])
+                self.assertEqual(list(self.scan("tree/in")), ["tree/in/info", "tree/in/ok", "tree/in/outer"])
+
+    def test_only_an_odd_run_of_backslashes_quotes_a_trailing_space(self):
+        for name in ("a", "a ", "b", "b ", "c\\", "c\\ ", "d\\", "d\\ "):
+            self.put("tree/" + name)
+        self.put("tree/.ignore", b"a  \nb\\ \nc\\\\ \nd\\\\\\ \n")
+        self.assertEqual(set(self.scan()), {"tree/" + n for n in ("a ", "b", "c\\ ", "d\\")})
 
     def test_repo_boundary_preserves_dot_and_explicit_rules(self):
         self.put("tree/.gitignore", b"git\n")
@@ -104,6 +154,18 @@ class RuleChecks:
         self.assertEqual(set(self.scan(rules=rules)), kept | {
             "tree/case." + ext for ext in ("RG", "GIT", "INFO", "DOT", "EXTRA")})
 
+    def test_case_folding_inside_bracket_classes(self):
+        names = {"[u]", "Q", "r", "7"}
+        for name in names:
+            self.put("tree/" + name)
+        for rule, hidden in [("[[:upper:]]", {"Q", "r"}), ("[[:lower:]]", {"Q", "r"}),
+                             ("[^[:upper:]]", {"7"}), ("[7[:upper:]]", {"Q", "r", "7"}),
+                             ("[P-Q]", {"Q"}), ("[[:UPPER:]]", set()),
+                             ("\\[[:upper:]]", {"[u]"})]:
+            with self.subTest(rule=rule):
+                self.assertEqual(set(self.scan(policy=8, rules=rule.encode())),
+                                 {"tree/" + n for n in names - hidden})
+
     def test_explicit_rules_use_working_directory_even_without_local_rules(self):
         for name in ("temporary", "sub/temporary", "sub/debug.LOG", "cache/file", "ok"):
             self.put("tree/" + name)
@@ -115,6 +177,15 @@ class RuleChecks:
         # A positive include glob may override a leaf but cannot reopen a pruned directory.
         self.assertEqual(list(self.scan(flags=LOCAL | DIRS_ONLY, policy=8, rules=rules)),
                          ["tree/ok", "tree/sub/debug.LOG", "tree/sub/temporary", "tree/temporary"])
+        # A root above the working directory does not move the anchor.
+        self.put("tree/sub2/temporary")
+        root = self.work.resolve() / "tree"
+        rules = b"/TEMPORARY\n" + os.fsencode(root / "ok")
+        names = ["cache/file", "ok", "sub/debug.LOG", "sub/temporary", "sub2/temporary", "temporary"]
+        for cwd, hidden in [("tree/sub", "sub/temporary"), ("tree/sub2", "sub2/temporary"), ("/", "ok")]:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(list(self.scan(str(root), HIDE_SORT, 8, rules, cwd=cwd)),
+                                 [str(root / n) for n in names if n != hidden])
 
     def test_parallel_rules_and_size_limit(self):
         expected = {}
@@ -182,6 +253,23 @@ class RuleChecks:
         self.assertEqual(set(self.scan(rules=rules)), {
             "tree/file7.rs", "tree/filea.c", "tree/xx.rs", "tree/literalx",
         })
+
+    def test_slash_in_a_bracket_class_does_not_split_the_pattern(self):
+        for name in ("docs/a.md", "docs/s/b.md", "docs/keep", "docs/[x/y", "docs/[x/z", "lib/x.c", "lib/y.c"):
+            self.put("tree/" + name)
+        # An escaped bracket does not open a class.
+        rules = (b"tree/docs/**/[^/]*.md\n"
+                 b"tree/docs/**/\\[x/[y]\n"
+                 b"tree/lib/[]/x].{c,h}\n")
+        self.assertEqual(set(self.scan(rules=rules)), {"tree/docs/keep", "tree/docs/[x/z", "tree/lib/y.c"})
+
+    def test_unclosed_brackets_do_not_rescan_the_line(self):
+        self.put("tree/ok")
+        for run in (b"[", b"[:"):
+            self.put("tree/.ignore", b"x/**/" + run * 30000 + b"\n")
+            for policy in (0, 8):
+                with self.subTest(run=run, policy=policy):
+                    self.assertEqual(list(self.scan(policy=policy)), ["tree/ok"])
 
     def test_many_flat_choices_share_matching_work(self):
         count = 24

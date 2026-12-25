@@ -1,5 +1,6 @@
 """Size-bounded parallel file snapshots, including deterministic file races."""
 
+import errno
 import os
 from pathlib import Path
 import subprocess
@@ -83,7 +84,7 @@ class LimitedChecks:
             self.assertNotIn(name, items)
             items[name] = (parent, int(kind), int(error), int(size), data)
         if flags & 32:
-            self.assertEqual(list(items), sorted(items))
+            self.assertEqual(list(items), sorted(items, key=lambda p: p.split(b"/")))
         return items
 
     def test_parallel_size_boundary_preserves_rows_and_metadata(self):
@@ -111,6 +112,52 @@ class LimitedChecks:
                              (1, 0, 6, b"larger"))
         self.assertEqual(self.scan("tree", 512+8, 4, 4)[b"tree/b"][1:], (1, 0, 6, b""))
 
+    @unittest.skipUnless(os.geteuid(), "root can search any directory")
+    def test_unsearchable_root_lists_like_a_child(self):
+        path = self.tree / "sub"
+        path.mkdir()
+        for i in range(300):
+            (path / str(i)).touch()
+        self.addCleanup(path.chmod, 0o755)
+        path.chmod(0o444)
+        for flags, jobs in [(0, 1), (32, 8), (4, 8), (8, 8)]:
+            with self.subTest(flags=flags, jobs=jobs):
+                child = self.scan("tree", flags, jobs, "all")
+                del child[b"tree"]
+                root = self.scan("tree/sub", flags, jobs, "all")
+                self.assertEqual({n: row[1:] for n, row in root.items()}, {n: row[1:] for n, row in child.items()})
+                self.assertEqual(len(root), 301)
+                # Names need no search permission. Contents and metadata do.
+                self.assertEqual(root[b"tree/sub/7"][1:3],
+                                 (0, errno.EACCES) if flags & (4+8) else (1, 0))
+
+    @unittest.skipUnless(os.access("/proc/sys/kernel/pid_max", os.R_OK), "needs Linux procfs")
+    def test_files_that_report_no_size_are_read_in_full(self):
+        # An integer sysctl answers only a read at offset zero.
+        sysctl = Path("/proc/sys/kernel/pid_max")
+        argv = ["sh", "-c", "echo; read line", "x" * 9000]
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.communicate)
+        child.stdout.read(1)
+        link = self.tree / "value"
+        for target, data in [(sysctl, sysctl.read_bytes()),
+                             (f"/proc/{child.pid}/cmdline", "\0".join([*argv, ""]).encode())]:
+            link.unlink(missing_ok=True)
+            link.symlink_to(target)
+            for limit in ("all", len(data), len(data) - 1, 0):
+                with self.subTest(target=target, limit=limit):
+                    kept = limit == "all" or len(data) <= limit
+                    groups = b"tree/value\t%b\ntree/value\t%d\n%d\n" % (data, len(data), len(data) + 1)
+                    self.assertEqual(self.run_fold(512, 1, limit, "tree"), groups if kept else b"0\n")
+                    out = subprocess.run([self.exe, "tree", str(512+8), "1", str(limit)], cwd=self.work,
+                                         capture_output=True, timeout=10, check=True).stdout
+                    head, content = out.split(b"\n", 1)[1].rsplit(b"\t", 1)
+                    self.assertEqual(content, (data if kept else b"") + b"\n")
+                    *names, size = head.split(b"\t")
+                    self.assertEqual(names, [b"tree/value", b"tree", b"1", b"0"])
+                    if limit != "all":
+                        self.assertEqual(int(size) > limit, not kept)
+
     def run_fold(self, flags, jobs, limit, *roots):
         result = subprocess.run([self.fold, str(flags), str(jobs), str(limit), *roots],
                                 cwd=self.work, capture_output=True, timeout=10)
@@ -125,7 +172,7 @@ class LimitedChecks:
         for name, data in files.items():
             (self.work / os.fsdecode(name)).write_bytes(data)
         for limit in ("all", 0, 5):
-            active = [(name, data) for name, data in sorted(files.items())
+            active = [(name, data) for name, data in sorted(files.items(), key=lambda f: f[0].split(b"/"))
                       if limit == "all" or len(data) <= limit]
             pairs = [(p + b"\t" + d, p + b"\t" + str(len(d)).encode())
                      for p, d in active if d != b"quiet"]

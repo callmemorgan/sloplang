@@ -34,9 +34,46 @@ static const PtFilter *pt_filter(PtWorker *w, PtRule *rules, bool repo) {
     return filter;
 }
 
+static const char *pt_class_end(const char *part) {
+    const char *p = part + 1;
+    if (*p == '!' || *p == '^') ++p;
+    if (*p == ']') ++p;
+    for (; *p; ++p) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            continue;
+        }
+        if (*p == '[' && (p[1] == ':' || p[1] == '.' || p[1] == '=')) {
+            char marker[3] = {p[1], ']', 0};
+            const char *end = strstr(p + 2, marker);
+            if (end) {
+                p = end + 1;
+                continue;
+            }
+        }
+        if (*p == ']') return p;
+    }
+    return NULL;
+}
+
 // Match ignore patterns bytewise, independent of the process locale.
 static void pt_lower(char *s) {
     for (; *s; ++s) if (*s >= 'A' && *s <= 'Z') *s += 'a' - 'A';
+}
+
+// Paths are lowered too, so [:upper:] has to accept lower case. A range
+// that spans both cases, such as [A-_], still changes meaning.
+static void pt_lower_pattern(char *pattern) {
+    for (char *s = pattern; *s; ++s) {
+        const char *close = *s == '[' ? pt_class_end(s) : NULL;
+        if (*s == '[' && !close) break;
+        if (*s == '\\' && s[1]) ++s;
+        while (close && ++s < close) {
+            if (*s == '\\') ++s;
+            else if (!strncmp(s, "[:upper:]", 9)) memcpy(s + 2, "lower", 5);
+        }
+    }
+    pt_lower(pattern);
 }
 
 // Match a rule against the basename or the path relative to its directory.
@@ -46,7 +83,6 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
                               size_t base, const char *prefix, unsigned priority) {
     if (!len) return rules;
     bool binary = memchr(line, 0, len) != NULL;
-    if (binary && !w->pool->custom_rules) return rules;
     char *limit = line + len;
     if (len >= 3 && !memcmp(line, "\xef\xbb\xbf", 3)) line += 3;
     while (line) {
@@ -59,7 +95,13 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
             continue;
         }
         if (n && line[n-1] == '\r') line[--n] = 0;
-        while (n && line[n-1] == ' ' && (n < 2 || line[n-2] != '\\')) line[--n] = 0;
+        while (n && line[n-1] == ' ') {
+            // Only an odd run of backslashes quotes the space after it.
+            size_t run = 0;
+            while (run + 1 < n && line[n-2-run] == '\\') ++run;
+            if (run % 2) break;
+            line[--n] = 0;
+        }
         bool include = *line == '!';
         if (include) ++line;
         if (*line && (include || *line != '#')) {
@@ -69,7 +111,7 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
             bool rooted = strchr(line, '/') != NULL;
             if (*line == '/') ++line;
             if (*line) {
-                if (w->pool->policy & PT_IGNORE_CASE) pt_lower(line);
+                if (w->pool->policy & PT_IGNORE_CASE) pt_lower_pattern(line);
                 PtRule *rule = pt_alloc(w, sizeof *rule);
                 // Split globstars and brace choices by component. Simple names
                 // and anchored patterns stay on the fnmatch fast path.
@@ -77,7 +119,17 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
                 bool choices = w->pool->custom_rules && strchr(line, '{');
                 if (choices || (rooted && strstr(line, "**"))) {
                     end = line + strlen(line);
-                    for (char *s = line; s != end; ++s) if (*s == '/') *s = 0;
+                    bool classes = true;
+                    for (char *s = line; s != end; ++s) {
+                        // A slash inside a bracket class is not a separator.
+                        // Stop at the first unclosed bracket, so that a long
+                        // run of them does not rescan the line each time.
+                        const char *close = classes && *s == '[' ? pt_class_end(s) : NULL;
+                        if (close) s += close - s;
+                        else if (*s == '[') classes = false;
+                        else if (*s == '\\' && s[1] && s[1] != '/') ++s;
+                        else if (*s == '/') *s = 0;
+                    }
                 }
                 *rule = (PtRule){rules, line, end, prefix, base, priority, include, dir, rooted, choices};
                 rules = rule;
@@ -109,15 +161,22 @@ static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
 
 // Explicit rules are anchored to the command's working directory. Keep
 // root-relative spellings (including "./") untouched in the returned tree.
-static size_t pt_explicit_base(const PtItem *root) {
+// An absolute path elsewhere keeps its first slash, so that a rule such as
+// "/etc" does not match it.
+static size_t pt_explicit_base(PtWorker *w, const PtItem *root) {
     const char *start = root->path;
     if (*start == '/') {
         char *cwd = getcwd(NULL, 0);
         if (cwd) {
             size_t n = strlen(cwd);
-            if (!strncmp(start, cwd, n) && (!start[n] || start[n] == '/')) start += n;
+            if (!strncmp(start, cwd, n) && (!start[n] || start[n] == '/' || n == 1)) start += n;
+            // The walk can also reach the working directory from above.
+            else if (!strncmp(cwd, start, root->len) &&
+                     (start[root->len - 1] == '/' || cwd[root->len] == '/'))
+                w->pool->cwd = (Bytes){memcpy(pt_alloc(w, n), cwd, n), n};
             free(cwd);
         }
+        if (start == root->path) return 0;
     }
     for (;;) {
         while (*start == '/') ++start;
@@ -127,28 +186,6 @@ static size_t pt_explicit_base(const PtItem *root) {
     if (!*start || !strcmp(start, "."))
         return (size_t)root->len + (root->path[root->len - 1] != '/');
     return (size_t)(start - root->path);
-}
-
-static const char *pt_class_end(const char *part) {
-    const char *p = part + 1;
-    if (*p == '!' || *p == '^') ++p;
-    if (*p == ']') ++p;
-    for (; *p; ++p) {
-        if (*p == '\\' && p[1]) {
-            ++p;
-            continue;
-        }
-        if (*p == '[' && (p[1] == ':' || p[1] == '.' || p[1] == '=')) {
-            char marker[3] = {p[1], ']', 0};
-            const char *end = strstr(p + 2, marker);
-            if (end) {
-                p = end + 1;
-                continue;
-            }
-        }
-        if (*p == ']') return p;
-    }
-    return NULL;
 }
 
 static const char *pt_group_end(const char *open) {
@@ -304,6 +341,10 @@ static bool pt_globstar(const PtRule *rule, char *path) {
     }
 }
 
+static bool pt_below(const PtItem *p, Bytes dir) {
+    return dir.len && p->len > dir.len && p->path[dir.len] == '/' && !memcmp(p->path, dir.data, dir.len);
+}
+
 static inline bool pt_ignored(PtWorker *w, const PtItem *p, const PtFilter *filter) {
     if (!filter || ((w->pool->flags & PT_IGNORE_DIRS) && p->kind != PT_DIR)) return false;
     PtRule *rule = filter->rules;
@@ -317,6 +358,8 @@ static inline bool pt_ignored(PtWorker *w, const PtItem *p, const PtFilter *filt
         if (!vcs && (rule->priority == PT_EXCLUDE || rule->priority == PT_GIT_RULE)) continue;
         if (best >= rule->priority || (rule->directory && p->kind != PT_DIR)) continue;
         size_t base = rule->rooted ? rule->base : p->offset;
+        if (rule->rooted && rule->priority == PT_EXPLICIT && pt_below(p, w->pool->cwd))
+            base = w->pool->cwd.len + 1;
         const char *path = p->path + base;
         char *full = NULL;
         bool fold = (w->pool->policy & PT_IGNORE_CASE) != 0;
@@ -341,10 +384,42 @@ static inline bool pt_ignored(PtWorker *w, const PtItem *p, const PtFilter *filt
     return ignored;
 }
 
+// A repository marker can be a link, but a rule file cannot.
 static bool pt_control(int fd, const char *name, bool directory) {
     struct stat st;
-    if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return false;
+    if (fstatat(fd, name, &st, directory ? 0 : AT_SYMLINK_NOFOLLOW) != 0) return false;
     return S_ISREG(st.st_mode) || (directory && S_ISDIR(st.st_mode));
+}
+
+// These directories are only a base for later lookups, which need search
+// permission but not read permission.
+#ifdef O_PATH
+enum { PT_LOOKUP = O_PATH | O_DIRECTORY | O_CLOEXEC };
+#else
+enum { PT_LOOKUP = O_RDONLY | O_DIRECTORY | O_CLOEXEC };
+#endif
+
+static const char *pt_pointer(PtWorker *w, int fd, const char *name, const char *tag) {
+    int error = 0;
+    Bytes text = pt_read(w, fd, name, true, &error, false, NULL);
+    size_t n = strlen(tag);
+    if (error || text.len <= n || memcmp(text.data, tag, n)) return NULL;
+    char *path = (char *)text.data + n;
+    path[strcspn(path, "\r\n")] = 0;
+    return path;
+}
+
+// Linked worktrees and submodules have a pointer file in place of .git.
+// A worktree shares its rules with the others through a common directory.
+static int pt_open_git(PtWorker *w, int fd) {
+    int git = openat(fd, ".git", PT_LOOKUP);
+    if (git >= 0 || errno != ENOTDIR) return git;
+    const char *path = pt_pointer(w, fd, ".git", "gitdir: ");
+    if (!path || (git = openat(fd, path, PT_LOOKUP)) < 0) return -1;
+    if (!(path = pt_pointer(w, git, "commondir", ""))) return git;
+    int common = openat(git, path, PT_LOOKUP);
+    close(git);
+    return common;
 }
 
 // A nested repository ends inheritance of Git rules, but leaves ordinary
@@ -364,10 +439,9 @@ static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *director
         }
         repo = true;
         if (!(policy & PT_NO_EXCLUDE) && (!prefix || (w->pool->flags & PT_INHERIT))) {
-            int mode = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-            int git = openat(fd, ".git", mode);
+            int git = pt_open_git(w, fd);
             if (git >= 0) {
-                int info = openat(git, "info", mode);
+                int info = openat(git, "info", PT_LOOKUP | O_NOFOLLOW);
                 if (info >= 0) {
                     rules = pt_rules(w, rules, info, base, directory, prefix, "exclude", PT_EXCLUDE);
                     close(info);
@@ -401,7 +475,7 @@ static void pt_ancestors(PtWorker *w, PtTask *job) {
     free(resolved);
     for (char *slash = path; slash && slash[1]; slash = strchr(slash + 1, '/')) {
         *slash = 0;
-        int fd = open(*path ? path : "/", O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = open(*path ? path : "/", PT_LOOKUP | O_NOFOLLOW);
         *slash = '/';
         if (fd < 0) continue;
         bool git = (flags & PT_IGNORE) && !(flags & PT_NO_VCS);
@@ -442,7 +516,7 @@ static inline void pt_filter_root(PtWorker *w, PtTask *job, const Bytes *rules) 
         memcpy(copy, rules->data, rules->len);
         copy[rules->len] = 0;
         PtRule *parsed = pt_parse_rules(w, NULL, copy, rules->len,
-                                        pt_explicit_base(job->dir), NULL, PT_EXPLICIT);
+                                        pt_explicit_base(w, job->dir), NULL, PT_EXPLICIT);
         if (parsed) job->filter = pt_filter(w, parsed, false);
     }
     pt_ancestors(w, job);

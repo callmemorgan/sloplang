@@ -141,7 +141,8 @@ class TreeChecks:
     def test_repository_rules_require_explicit_selection(self):
         tree = self.work / "tree"
         (tree / ".git").mkdir(parents=True)
-        (tree / ".gitignore").write_text("ignored.txt\n")
+        # A NUL spoils only its own line.
+        (tree / ".gitignore").write_bytes(b"\0other.txt\nignored.txt\n")
         (tree / "ignored.txt").write_text("omitted")
         (tree / "other.txt").write_text("shown")
 

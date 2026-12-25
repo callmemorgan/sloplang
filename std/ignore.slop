@@ -27,6 +27,8 @@ pub fn ignore_flags(policy:IgnorePolicy)->usize !{} =
   (if policy.skip_dot then 1 else 0) + (if policy.skip_exclude then 2 else 0) +
   (if policy.allow_outside_git then 4 else 0) + (if policy.fold_case then 8 else 0)
 
+// Extra rules use gitignore syntax, and any rule file can override them. A
+// leading or middle slash anchors one to the working directory, not to path.
 pub fn filtered_snapshot(path:Bytes,options:TreeOptions,jobs limit:usize,
                          policy:IgnorePolicy,extra:Bytes)->PathTree !{fs,alloc,parallel} =
   scan_tree_rules(path,options.flags,jobs,limit,ignore_flags(policy),extra)
