@@ -140,7 +140,7 @@ fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
 // switch engines for a real error, even one that comes after the limit.
 type Normal = {text:Bytes,limit:Bytes}
 
-fn normalize(s:Bytes,pcre extended allow_lf dotall bytes:Bool)->Result[Normal,Bytes] !{alloc,state} = {
+fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result[Normal,Bytes] !{alloc,state} = {
   if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len { return Ok(Normal(s,"")) }
   let mut dst = byte_vec()
   let mut i = 0
@@ -319,7 +319,10 @@ fn normalize(s:Bytes,pcre extended allow_lf dotall bytes:Bool)->Result[Normal,By
       if c!=94 || start==0 || s[start-1]!=91 { first=false }
     }
     // A POSIX dot matches a newline, but in glibc never a NUL.
-    if !pcre && !dotall && !bracket && c==46 then vec_extend(mut dst,"[^\n]") else vec_push(mut dst,c)
+    if !pcre && !dotall && !bracket && c==46 then vec_extend(mut dst,"[^\n]")
+    // PCRE2's $ also matches before a newline that ends the record.
+    else if pcre && !extended && !multiline && !bracket && c==36 then vec_extend(mut dst,"(?:\\z)")
+    else vec_push(mut dst,c)
   }
   // The guard that assemble() adds for -w would close the class.
   if !pcre && bracket { return Err("unfinished character class") }
@@ -332,7 +335,7 @@ fn checked(n:Normal)->Result[Bytes,Bytes] !{} = if n.limit.len>0 then Err(n.limi
 // [[:alpha:]] stays an ASCII class unless the pattern needs extensions.
 pub fn needs_perl(exprs:WordMap,allow_lf bytes:Bool)->Bool !{alloc,state} = {
   for i in 0..map_len(exprs) {
-    match normalize(map_key(exprs,i),true,false,allow_lf,false,bytes) {
+    match normalize(map_key(exprs,i),true,false,allow_lf,true,false,bytes) {
       Ok(valid) => (),
       Err(problem) => { return true }
     }
@@ -343,7 +346,7 @@ pub fn needs_perl(exprs:WordMap,allow_lf bytes:Bool)->Bool !{alloc,state} = {
 // A multiline probe must see the same escapes and POSIX classes as the
 // completed default expression. Extended syntax skips these probes.
 pub fn class_text(s:Bytes,bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} =
-  checked(normalize(s,true,false,true,false,bytes)?)
+  checked(normalize(s,true,false,true,true,false,bytes)?)
 
 // Escape directly into the caller's builder. Even if it grows, the
 // caller receives the updated storage when the exclusive loan ends.
@@ -367,7 +370,7 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
     if i>0 { vec_push(mut dst,124) }
     if fixed then append_literal(mut dst,term)
     else {
-      let prepared = checked(normalize(term,pcre,extended,allow_lf,dotall,bytes)?)?
+      let prepared = checked(normalize(term,pcre,extended,allow_lf,multiline,dotall,bytes)?)?
       // Inline flags belong to their own -e or -f pattern.
       if pcre && map_len(exprs)>1 && find_bytes(term,0,"(?")<term.len then {
         vec_extend(mut dst,"(?:")
@@ -378,7 +381,7 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
   }
   if pcre && word { vec_extend(mut dst,")(?!\\w)") }
   if !pcre && word && !whole { vec_extend(mut dst,")([^[:alnum:]_]|$)") }
-  if whole { vec_extend(mut dst,")$") }
+  if whole { vec_extend(mut dst,if pcre && !extended && !multiline then ")\\z" else ")$") }
   Ok(vec_bytes(dst))
 }
 

@@ -441,8 +441,10 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   }
   let literal = simple && (!fold || bytes || is_ascii(term))
   let multiline = wide && (extended || crosses(exprs,fixed,dotall,bytes)?)
+  // With -U the anchors also match at a newline inside a NUL-ended record.
+  let anchored = multiline || (wide && on(opts,"null-data"))
   // The tree only needs the engine to classify a character next to a match.
-  let tree = if literal || (whole && multiline) then "" else term_tree(exprs,fixed,Mode(fold,word,whole,!bytes))
+  let tree = if literal || (whole && anchored) then "" else term_tree(exprs,fixed,Mode(fold,word,whole,!bytes))
   // Literal patterns skip the dialect's own newline check. As in ripgrep,
   // a PCRE2 pattern with a newline is valid and simply never matches a line.
   if (literal || fixed || tree.len>0) && !allow_lf && !explicit && !on(opts,"auto") {
@@ -452,8 +454,8 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   }
   let text = if tree.len>0 then (if word && pcre && !bytes then "\\w" else "")
     else if literal && !word && !fold then ""
-    else if bytes then combine_bytes(exprs,fixed,whole,pcre,word,multiline,dotall,extended,allow_lf)?
-    else combine(exprs,fixed,whole,pcre,word,multiline,dotall,extended,allow_lf)?
+    else if bytes then combine_bytes(exprs,fixed,whole,pcre,word,anchored,dotall,extended,allow_lf)?
+    else combine(exprs,fixed,whole,pcre,word,anchored,dotall,extended,allow_lf)?
   let anchor = if extended && !multiline && !fold && !fixed && !word && !whole then lookbehind(term) else ""
   let head = if !literal && !multiline && !fold && !fixed && is_ascii(term) then first_literal(term) else ""
   let mut prefix = if literal then term else if extended || fold || fixed || multiline || !filter_safe(term) then anchor

@@ -93,6 +93,25 @@ class PortableGrepTests(DialectCase):
 
 
 class GrepDialectTests(DialectCase):
+    def test_the_end_of_a_null_record_is_not_before_its_last_newline(self):
+        self.require_pcre()
+        data = b"b\n\0b\0"
+        for args, expected in (
+            (("b$",), b"b\0"), (("-x", "b"), b"b\0"), (("-Fx", "b"), b"b\0"), (("-ix", "B"), b"b\0"),
+            (("-xc", "b"), b"1\0"), (("-v", "b$"), b"b\n\0"), (("-w", "b$"), b"b\0"), (("--no-unicode", "b$"), b"b\0"),
+            (("-o", "b$|x"), b"b\0"), (("-c", "[^\n]$"), b"1\0"), (("b$?",), data), (("[$]|b\n",), b"b\n\0"),
+            # PCRE2's own syntax keeps its own rule.
+            (("-P", "b$"), data), (("-Px", "b"), data),
+            # With -U, ^ and $ also match at each line of a record.
+            (("-U", "b$"), data), (("-Ux", "b"), data), (("-Uc", "^b"), b"2\0"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("--null-data", *args, data=data), expected)
+        for args in (("^b",), ("a$",), ("-x", "b"), ("-Fx", "b")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-U", "--null-data", *args, data=b"a\nb\n\0c\0"), b"a\nb\n\0")
+                self.invoke("--null-data", *args, data=b"a\nb\n\0c\0", status=1)
+
     def test_byte_switches_keep_non_ascii_literals_exact(self):
         data = "naïve 東京 ٢ 3 kK Café CAFÉ\n".encode()
         for switch in self.byte_flags:
