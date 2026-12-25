@@ -326,6 +326,13 @@ class FinderTests(FinderCase):
         self.check_names(["ab", "a\tb", "a b", "x"], [
             (r"(?x)a\tb", ["a\tb"]), (r"(?x) a [\t] b", ["a\tb"]), (r"(?x)a[ \t]b", ["a\tb"]), ("(?x)a[ b]+?$", ["ab"])])
 
+    def test_a_comment_in_a_verbose_pattern_does_not_affect_smart_case(self):
+        self.require_pcre()
+        both = ["foo", "FOO"]
+        self.check_names(both, [
+            ("(?x)foo # Bar", both), (r"(?x)foo # \x41 [ ( ) Z", both), ("(?x: foo # B\n)", both), ("(?x)(foo # B\n) # C", both),
+            ("(?x)foo # b\n|Q", ["foo"]), (r"(?x)foo|\#Q", ["foo"]), ("(?x:foo)|#Q", ["foo"]), ("(?x)foo|(?-x:#Q)", ["foo"])])
+
     def test_lazy_repeats_and_unicode_classes(self):
         self.require_pcre()
         self.check_names(self.NAMES, [

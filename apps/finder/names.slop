@@ -1,7 +1,7 @@
 // Compile the requested name filter once. Literal and suffix checks avoid
 // entering the regex engine for the common fixed parts of a filename.
 use apps.common.glob.{expand_glob,valid_glob,end_fits}
-use apps.grep.dialect.{hexadecimal,combine}
+use apps.grep.dialect.{hexadecimal,combine,open_group}
 use std.tree.{EntryKind,decode_kind}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern}
@@ -61,12 +61,21 @@ fn token(s:Bytes,i:usize,bracket:Bool)->Token = {
 fn in_class(c:u8,bracket:Bool)->Bool = if c==91 || c==93 then c==91 else bracket
 
 // Only uppercase literals affect regex smart case. Escapes such as \S or
-// \p{Lu} and the name in (?P<Name>...) are not literals, but \x41 is.
+// \p{Lu}, the name in (?P<Name>...) and (?x) comments are not literals, but \x41 is.
 fn uppercase(text:Bytes,syntax:usize)->Bool = {
   if syntax!=0 { return find_any(text,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=text.len }
   let mut i=0
   let mut bracket=false
+  let mut flags=0
+  let outer=words(0)
   while i<text.len decreases text.len-i {
+    let c=if bracket then 0 else text[i]
+    if c==40 then { flags=open_group(text,i+1,flags,outer) }
+    else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
+    else if c==35 && flags & 1 != 0 {
+      i=find_byte(text,i,10)
+      continue
+    }
     let next=token(text,i,bracket)
     if next.char>=65 && next.char<=90 { return true }
     bracket=in_class(text[i],bracket)
