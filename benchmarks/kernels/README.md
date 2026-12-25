@@ -10,6 +10,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
 - **Whole projects:** in nine changes across small multi-file projects, all 180 agents got their change right in the end, and 172 got it right on the first submission. A change cost about 1.6 times as many tokens in Slop as in Rust, partly because agents have to read a card about Slop first.
 - **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, Haiku used 26% more tokens than without it. Opus used 6% more, which could be chance.
+- **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
 - **Native code:** when all three check overflow and indices, Slop runs 32% more instructions than Rust and 30% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 21% and 17%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
@@ -340,6 +341,79 @@ Most of the remaining gap comes from four trials where the agent searched for a 
 
 **Haiku had trouble with the restriction.** In 6 of its 54 trials with Focus, it went around our commands and tried to read this repository's own copy of the program. We threw those trials out and repeated them until an agent followed the rules. So Haiku's numbers here favor the agents that coped. No Opus agent and no plain agent did this.
 
+### Tests and tools next to plain reading
+
+Next, we didn't forbid anything. Agents could read files however they liked and got more commands on top. `slop cover` needs tests to run, so there are three groups:
+
+- **Slop** has only the plain commands.
+- **Slop with tests** can also run the program's own tests and new ones the agent writes. A failed test shows what the program printed.
+- **Slop with tests and tools** also gets [`slop refs`](../../tools/refs.md), [`slop holes`](../../tools/holes.md) and [`slop cover`](../../tools/cover.md), along with a [card](cards/tools.md) that says when each one is worth using.
+
+Each group makes the eight changes six times with both models, for 288 trials in all. We set the rules in a [plan](large/PLAN.md) in [`dae7fe3`](https://github.com/callmemorgan/sloplang/commit/dae7fe3594b80c0769d53c4ec474a99df3371d6e) before the first trial. These trials use a newer compiler and a [corrected card](cards/short_v2.md), so don't compare them with the ones above.
+
+<!-- tools -->
+| Model and group | Right on the first submission | Right in the end | Submissions | Failed compilations | Commands | All tokens | All tokens without the card | All tokens, compared with plain Slop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 14 of 48 | 42 of 48 | 2.2 | 0.2 | 36.0 | 54,907 | 50,950 |  |
+| Haiku 5.5, Slop with tests | 25 of 48 | 46 of 48 | 1.6 | 0.2 | 44.1 | 58,150 | 54,193 | 1.06 (0.95–1.16) |
+| Haiku 5.5, Slop with tests and tools | 25 of 48 | 47 of 48 | 1.6 | 0.2 | 48.1 | 57,549 | 53,113 | 1.05 (0.92–1.18) |
+| Opus 5.6, Slop | 44 of 48 | 48 of 48 | 1.1 | 0.0 | 18.1 | 43,057 | 39,100 |  |
+| Opus 5.6, Slop with tests | 47 of 48 | 48 of 48 | 1.0 | 0.0 | 19.5 | 44,051 | 40,094 | 1.02 (0.98–1.08) |
+| Opus 5.6, Slop with tests and tools | 47 of 48 | 48 of 48 | 1.0 | 0.0 | 19.0 | 44,905 | 40,469 | 1.04 (1.00–1.08) |
+<!-- end tools -->
+
+<!-- tools steps -->
+| Groups | All tokens | Right on the first submission, out of 100 |
+| --- | ---: | ---: |
+| Haiku 5.5, Slop with tests, compared with Slop | 1.06 (0.95–1.16) | +23 (+8 to +42) |
+| Opus 5.6, Slop with tests, compared with Slop | 1.02 (0.98–1.08) | +6 (+0 to +19) |
+| Haiku 5.5, Slop with tests and tools, compared with Slop with tests | 0.99 (0.91–1.07) | +0 (-19 to +19) |
+| Opus 5.6, Slop with tests and tools, compared with Slop with tests | 1.02 (0.99–1.05) | +0 (+0 to +0) |
+| Haiku 5.5, Slop with tests and tools, compared with Slop | 1.05 (0.92–1.18) | +23 (+12 to +33) |
+| Opus 5.6, Slop with tests and tools, compared with Slop | 1.04 (1.00–1.08) | +6 (+0 to +19) |
+<!-- end tools steps -->
+
+**Tests helped Haiku.** With them, it got 25 of 48 changes right on the first submission instead of 14, and the whole 95% range is above zero. No single change explains this. If you leave out any one of the eight, the gain is still between 14 and 26 in 100. Opus went from 44 to 47, which could be by chance.
+
+**Tests didn't save tokens.** After its first submission, Haiku needed only half as many tokens as it did without tests. But it spent more before submitting, writing and running tests. Almost every agent did both: 189 of 192 ran tests, and 187 wrote some of their own. In 39 of its 96 trials with tests, Haiku changed its program after a failed test and before submitting. Opus never did.
+
+**Slop's tools added nothing, because almost nobody used them.** Only 6 of the 96 agents that had the tools used one. All 6 used refs, one of them also used holes, and nobody used cover. So these results show what it costs to offer the tools, not what they could save.
+
+<!-- tools use -->
+| Agents that used | `dev test` | `slop refs` | `slop holes` | `slop cover` | Tokens after the first submission |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop |  |  |  |  | 10,188 |
+| Haiku 5.5, Slop with tests | 46 of 48 |  |  |  | 4,957 |
+| Haiku 5.5, Slop with tests and tools | 47 of 48 | 5 of 48 | 1 of 48 | 0 of 48 | 3,304 |
+| Opus 5.6, Slop |  |  |  |  | 290 |
+| Opus 5.6, Slop with tests | 48 of 48 |  |  |  | 54 |
+| Opus 5.6, Slop with tests and tools | 48 of 48 | 1 of 48 | 0 of 48 | 0 of 48 | 64 |
+<!-- end tools use -->
+
+<!-- tools tokens -->
+| Tokens per change | Read: card | Read: request | Read: files and searches | Read: Slop's tools | Read: compiler, tests and edit replies | Written, with thinking | Part of it: edits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 3,957 | 736 | 12,280 | 0 | 186 | 37,748 | 1,343 |
+| Haiku 5.5, Slop with tests | 3,957 | 898 | 13,123 | 0 | 679 | 39,493 | 2,024 |
+| Haiku 5.5, Slop with tests and tools | 4,436 | 942 | 11,719 | 7 | 696 | 39,749 | 2,207 |
+| Opus 5.6, Slop | 3,957 | 736 | 30,139 | 0 | 34 | 8,190 | 1,104 |
+| Opus 5.6, Slop with tests | 3,957 | 898 | 29,678 | 0 | 202 | 9,317 | 1,784 |
+| Opus 5.6, Slop with tests and tools | 4,436 | 942 | 29,896 | 4 | 190 | 9,436 | 1,881 |
+<!-- end tools tokens -->
+
+<!-- tools tasks -->
+| Right on the first submission | Slop | Slop with tests | Slop with tests and tools |
+| --- | ---: | ---: | ---: |
+| [sawk/changed_rule](large/sawk/changed_rule.py) | 8 of 12 | 9 of 12 | 9 of 12 |
+| [sawk/new_builtin](large/sawk/new_builtin.py) | 3 of 12 | 11 of 12 | 8 of 12 |
+| [sawk/new_option](large/sawk/new_option.py) | 8 of 12 | 9 of 12 | 8 of 12 |
+| [sawk/shared_bug](large/sawk/shared_bug.py) | 11 of 12 | 11 of 12 | 12 of 12 |
+| [sjq/changed_rule](large/sjq/changed_rule.py) | 6 of 12 | 7 of 12 | 8 of 12 |
+| [sjq/new_builtin](large/sjq/new_builtin.py) | 6 of 12 | 6 of 12 | 9 of 12 |
+| [sjq/new_option](large/sjq/new_option.py) | 7 of 12 | 8 of 12 | 7 of 12 |
+| [sjq/shared_bug](large/sjq/shared_bug.py) | 9 of 12 | 11 of 12 | 11 of 12 |
+<!-- end tools tasks -->
+
 ### Native code
 
 The checked builds stop on overflow and bad indices like Slop does. The next two columns are the usual release builds without the overflow checks. In the last two columns, a number above 1 means Slop runs more instructions.
@@ -348,31 +422,33 @@ The checked builds stop on overflow and bad indices like Slop does. The next two
 | Instructions per input byte | Slop | Rust, checked | C++, checked | Rust | C++ | Slop, GCC | C++, GCC | Slop ÷ Rust, checked | Slop ÷ C++, checked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [bit_select](bit_select/kernel.slop) | 2.5 | 2.7 | 2.5 | 2.4 | 2.3 | 2.7 | 2.2 | 0.93 | 1.00 |
-| [brackets](brackets/kernel.slop) | 14.1 | 10.3 | 11.3 | 10.7 | 10.7 | 18.6 | 10.3 | 1.37 | 1.24 |
-| [byte_search](byte_search/kernel.slop) | 30.3 | 24.0 | 21.8 | 16.0 | 11.7 | 25.2 | 14.9 | 1.26 | 1.39 |
+| [brackets](brackets/kernel.slop) | 14.1 | 10.3 | 11.3 | 10.7 | 10.7 | 17.7 | 10.3 | 1.37 | 1.24 |
+| [byte_search](byte_search/kernel.slop) | 30.3 | 24.0 | 21.8 | 16.0 | 11.7 | 22.2 | 14.9 | 1.26 | 1.39 |
 | [csv_total](csv_total/kernel.slop) | 24.2 | 21.7 | 22.1 | 21.5 | 22.0 | 15.8 | 18.6 | 1.11 | 1.09 |
-| [decimal_parse](decimal_parse/kernel.slop) | 39.6 | 19.9 | 21.0 | 19.7 | 19.4 | 38.9 | 19.1 | 1.99 | 1.89 |
+| [decimal_parse](decimal_parse/kernel.slop) | 37.3 | 19.9 | 21.0 | 19.7 | 19.4 | 30.4 | 19.1 | 1.88 | 1.78 |
 | [escape_text](escape_text/kernel.slop) | 23.7 | 22.6 | 30.7 | 22.6 | 28.8 | 23.2 | 24.5 | 1.05 | 0.77 |
 | [even_sum](even_sum/kernel.slop) | 3.2 | 2.0 | 1.6 | 1.6 | 1.6 | 2.2 | 1.9 | 1.55 | 2.00 |
-| [grid_path](grid_path/kernel.slop) | 95.0 | 50.9 | 65.9 | 48.6 | 51.1 | 64.3 | 60.6 | 1.87 | 1.44 |
+| [grid_path](grid_path/kernel.slop) | 95.0 | 50.9 | 65.9 | 48.6 | 51.1 | 59.1 | 60.6 | 1.87 | 1.44 |
 | [hash_count](hash_count/kernel.slop) | 6.8 | 5.6 | 5.2 | 5.1 | 4.6 | 7.6 | 5.6 | 1.20 | 1.31 |
-| [lexer](lexer/kernel.slop) | 15.9 | 14.0 | 14.1 | 13.7 | 13.8 | 21.2 | 12.3 | 1.13 | 1.13 |
-| [log_report](log_report/kernel.slop) | 10.1 | 9.4 | 9.3 | 9.3 | 9.9 | 15.2 | 7.7 | 1.07 | 1.09 |
+| [lexer](lexer/kernel.slop) | 15.9 | 14.0 | 14.1 | 13.7 | 13.8 | 14.7 | 12.3 | 1.13 | 1.13 |
+| [log_report](log_report/kernel.slop) | 10.4 | 9.4 | 9.3 | 9.3 | 9.9 | 8.7 | 7.7 | 1.10 | 1.12 |
 | [lower_bound](lower_bound/kernel.slop) | 15.4 | 10.1 | 10.0 | 10.0 | 8.3 | 16.6 | 10.1 | 1.53 | 1.54 |
 | [minute_stats](minute_stats/kernel.slop) | 2.3 | 2.2 | 2.5 | 2.0 | 1.8 | 2.6 | 1.9 | 1.05 | 0.91 |
 | [money_format](money_format/kernel.slop) | 65.0 | 57.9 | 60.2 | 55.9 | 51.5 | 45.9 | 42.6 | 1.12 | 1.08 |
 | [order_total](order_total/kernel.slop) | 13.6 | 1.9 | 1.4 | 1.9 | 1.4 | 14.1 | 1.3 | 7.15 | 9.53 |
 | [range_merge](range_merge/kernel.slop) | 1.4 | 1.7 | 1.4 | 1.7 | 1.4 | 1.4 | 1.3 | 0.83 | 0.97 |
 | [stack_machine](stack_machine/kernel.slop) | 4.9 | 3.3 | 4.4 | 3.3 | 4.1 | 4.1 | 4.5 | 1.47 | 1.11 |
-| [tree_lookup](tree_lookup/kernel.slop) | 14.1 | 11.5 | 12.1 | 11.5 | 12.1 | 19.6 | 9.9 | 1.23 | 1.17 |
+| [tree_lookup](tree_lookup/kernel.slop) | 14.1 | 11.5 | 12.1 | 11.5 | 12.1 | 11.2 | 9.9 | 1.23 | 1.17 |
 | [utf8_scan](utf8_scan/kernel.slop) | 11.2 | 14.9 | 14.0 | 12.1 | 10.2 | 8.6 | 8.6 | 0.75 | 0.80 |
-| [varint_sum](varint_sum/kernel.slop) | 12.0 | 10.2 | 11.1 | 16.9 | 16.9 | 25.6 | 14.8 | 1.18 | 1.08 |
+| [varint_sum](varint_sum/kernel.slop) | 12.0 | 10.2 | 11.1 | 16.9 | 16.9 | 11.6 | 14.8 | 1.18 | 1.08 |
 | **Geometric mean** |  |  |  |  |  |  |  | **1.32** | **1.30** |
 <!-- end native -->
 
 Slop runs fewer instructions than checked Rust in three of the twenty kernels, and fewer than checked C++ in four. Compared with the usual release builds, it runs 37% more than Rust and 43% more than C++.
 
 Slop's compiler now leaves out the overflow check for a simple counter in a `for` loop, because the counter can't pass the loop's limit. That changed three kernels. `utf8_scan` runs 24% fewer instructions, `csv_total` runs 0.1% fewer, and `hash_count` runs 1.6% more. Before this change, the averages were 1.34 and 1.32.
+
+A later version does less work to check that a `while` loop makes progress. That barely moves the averages above, which come from Clang. With GCC, Slop runs 13% fewer instructions than before, and 55% fewer in `varint_sum`.
 
 To find out why, we removed one cost at a time from a copy of the runtime or the generated C code:
 
@@ -394,13 +470,13 @@ This covers all code the kernel can reach in its own file, without shared librar
 | brackets | 740 | 366 | 330 |
 | byte_search | 566 | 271 | 278 |
 | csv_total | 728 | 506 | 605 |
-| decimal_parse | 756 | 336 | 452 |
+| decimal_parse | 692 | 336 | 452 |
 | escape_text | 1,382 | 905 | 1,132 |
 | even_sum | 395 | 91 | 81 |
 | grid_path | 2,176 | 1,520 | 2,510 |
 | hash_count | 992 | 576 | 303 |
 | lexer | 786 | 602 | 632 |
-| log_report | 1,049 | 828 | 878 |
+| log_report | 1,044 | 828 | 878 |
 | lower_bound | 328 | 220 | 221 |
 | minute_stats | 1,007 | 889 | 1,153 |
 | money_format | 2,775 | 1,552 | 2,297 |
@@ -516,6 +592,9 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - The trials where agents read with Focus compare two whole setups. They can't tell how much of the difference comes from Focus, the shortened files, the search or the card. Our command also finds the file for a name and takes several names at once. `slop focus` needs the file and takes one name, so using it directly would take more commands.
 - The first 48 trials with Focus ran just before the other 144. Compared to the first half of the Focus group, the second half used 1.10 times (0.96–1.24) as many tokens with Haiku, and 0.96 times (0.92–1.01) as many with Opus.
 - Haiku often cut Focus's replies short with filters like `grep`. We count the whole reply. If we count only what Haiku saw, it used 21% more tokens with Focus (3–43%) instead of 26%.
+- In the trials with tests and tools, Haiku broke the rules in 22 of 166 trials. Most of those agents wrote a test file themselves instead of using our command, or opened this repository's copy of the program. One of them was in the plain group. We decided which trials to repeat by looking only at the commands. In the 18 trials we dropped at first, 10 of the first submissions were right. In the other 126 Haiku trials from that round, 54 were right. If we count them instead of their repeats, Haiku got 15 of 48 right without tests, 25 with tests and 24 with tests and tools. No Opus agent broke a rule.
+- In one Haiku trial with tests and tools, we stopped the server by mistake while the agent was still working. At first, we counted that trial as wrong. We noticed the mistake before publishing and restarted the server from its log. After a break of about five minutes, the same agent continued, and its first submission was right. We left out the three messages that failed during the break (3,469 tokens). We then checked all other trials with projects and large programs against their transcripts, and no other trial was cut short.
+- The tests that agents could see come from the programs' own test files, chosen by a fixed rule. We left out two tests that a correct change would break. A project with fewer or weaker tests might help an agent less.
 - We count each piece of text once. A real agent sends the whole conversation again with every message, and what that costs depends on the provider's cache. Shell output and system prompts aren't in the numbers.
 - We checked every command in every transcript. In two of the first 144 trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
 - Agents wrote the projects, the changes and the solutions. Other agents then checked them for unclear requests and missing tests, using hundreds of deliberately wrong solutions.

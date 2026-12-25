@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 2702" width="1600" height="2702" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
-<rect width="1600" height="2702" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 2932" width="1600" height="2932" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
+<rect width="1600" height="2932" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What code costs to read, change and run in Slop, Rust, C++ and Go</text>
 <text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">20 small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
@@ -109,21 +109,21 @@
 <path d="M1070.4 449.2H1055.8" stroke="#e4e4e4" stroke-width="2"/>
 <circle cx="1077.8" cy="439.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1055.8" cy="449.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="486.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
-<path d="M1070.4 475.8H1081.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 485.8H1084.0" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1081.8" cy="475.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1084.0" cy="485.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="523.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
-<path d="M1070.4 512.2H1089.3" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 522.2H1082.7" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1089.3" cy="512.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1082.7" cy="522.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="559.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
-<path d="M1070.4 548.8H1088.0" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 558.8H1084.8" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1088.0" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1084.8" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="486.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
+<path d="M1070.4 475.8H1089.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 485.8H1082.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1089.3" cy="475.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1082.7" cy="485.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="523.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
+<path d="M1070.4 512.2H1088.0" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 522.2H1084.8" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1088.0" cy="512.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1084.8" cy="522.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="559.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
+<path d="M1070.4 548.8H1086.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 558.8H1088.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1086.5" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1088.7" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="596.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
 <path d="M1070.4 585.2H1096.7" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1070.4 595.2H1083.0" stroke="#e4e4e4" stroke-width="2"/>
@@ -175,10 +175,10 @@
 <circle cx="1141.9" cy="913.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1182.6" cy="923.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="961.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">decimal parse</text>
-<path d="M1070.4 950.2H1182.3" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 960.2H1173.5" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1182.3" cy="950.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1173.5" cy="960.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<path d="M1070.4 950.2H1172.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 960.2H1163.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1172.3" cy="950.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1163.6" cy="960.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="997.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">order total</text>
 <path d="M1070.4 986.8H1389.3" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1070.4 996.8H1436.0" stroke="#e4e4e4" stroke-width="2"/>
@@ -465,6 +465,49 @@
 <path d="M1246.0 2564.0h19.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.5z" fill="#257de0"/>
 <g opacity="0.35"><path d="M1271.5 2564.0h96.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.5z" fill="#257de0"/></g>
 <text x="1382.0" y="2582.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,468 + 36,200</text>
-<text x="60.0" y="2640.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="2666.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 2624H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="2672.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">With tools: right on the first submission</text>
+<text x="60.0" y="2700.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Once more, with the program's own tests, or with tests, refs, holes and cover</text>
+<path d="M125.5 2714v114" stroke="#e4e4e4"/>
+<text x="114.0" y="2735.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 2718.0h255.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-255.8z" fill="#257de0"/>
+<text x="395.8" y="2736.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">58 of 96</text>
+<text x="114.0" y="2773.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tests</text>
+<path d="M126.0 2756.0h318.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-318.5z" fill="#257de0"/>
+<text x="458.5" y="2774.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">72 of 96</text>
+<text x="114.0" y="2811.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tools</text>
+<path d="M126.0 2794.0h318.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-318.5z" fill="#257de0"/>
+<text x="458.5" y="2812.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">72 of 96</text>
+<text x="800.0" y="2672.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">With tools: Haiku 5.5</text>
+<text x="800.0" y="2700.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M865.5 2714v114" stroke="#e4e4e4"/>
+<text x="854.0" y="2735.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 2718.0h76.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-76.5z" fill="#257de0"/>
+<g opacity="0.35"><path d="M948.5 2718.0h32.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-32.6z" fill="#257de0"/></g>
+<text x="995.1" y="2736.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">37,748 + 17,159</text>
+<text x="854.0" y="2773.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tests</text>
+<path d="M866.0 2756.0h80.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-80.2z" fill="#257de0"/>
+<g opacity="0.35"><path d="M952.2 2756.0h35.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-35.8z" fill="#257de0"/></g>
+<text x="1002.0" y="2774.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">39,493 + 18,657</text>
+<text x="854.0" y="2811.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tools</text>
+<path d="M866.0 2794.0h80.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-80.8z" fill="#257de0"/>
+<g opacity="0.35"><path d="M952.8 2794.0h34.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-34.0z" fill="#257de0"/></g>
+<text x="1000.7" y="2812.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">39,749 + 17,801</text>
+<text x="1180.0" y="2672.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">With tools: Opus 5.6</text>
+<text x="1180.0" y="2700.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M1245.5 2714v114" stroke="#e4e4e4"/>
+<text x="1234.0" y="2735.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 2718.0h18.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-18.6z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1270.6 2718.0h92.3q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-92.3z" fill="#257de0"/></g>
+<text x="1376.9" y="2736.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,190 + 34,866</text>
+<text x="1234.0" y="2773.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tests</text>
+<path d="M1246.0 2756.0h21.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-21.7z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1273.7 2756.0h91.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-91.9z" fill="#257de0"/></g>
+<text x="1379.6" y="2774.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">9,317 + 34,734</text>
+<text x="1234.0" y="2811.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tools</text>
+<path d="M1246.0 2794.0h22.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-22.1z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1274.1 2794.0h93.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-93.9z" fill="#257de0"/></g>
+<text x="1382.0" y="2812.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">9,436 + 35,469</text>
+<text x="60.0" y="2870.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="2896.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>
