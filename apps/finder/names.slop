@@ -279,8 +279,11 @@ fn foreign(s:Bytes)->usize = {
     } else if bracket then {
       if (c==91 && end==i+1) || (contains("&-~",c) && after==c) { return 2 }
     } else if (contains("*+?}",c) && after==63) || (c==41 && depth==0) then { return 2 }
-    else if c==40 then { depth=depth+1 }
-    else if c==41 { depth=depth-1 }
+    else if c==40 then {
+      // prepare() removes a leading (?i). An ERE has no other inline flags.
+      if after==63 && find_any(s,i+2,"imsx")==skip_any(s,i+2,"-") { return 2 }
+      depth=depth+1
+    } else if c==41 { depth=depth-1 }
     bracket=in_class(c,bracket)
     i=end
   }

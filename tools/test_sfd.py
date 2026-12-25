@@ -311,6 +311,16 @@ class FinderTests(FinderCase):
         self.check_names(["你。.txt", "a。b.txt"], [
             (r"\p{Han}", ["你。.txt"]), (r"^[^\p{Han}]*$", ["a。b.txt"]), (r"\p{scx=Han}", ["你。.txt", "a。b.txt"])])
 
+    def test_inline_flags_in_the_pattern(self):
+        self.require_pcre()
+        self.check_names(["ab", "aB", "a b", "a\nb"], [
+            ("(?x)a b", ["ab"]), ("(?x) a b # c", ["ab"]), ("(?x)a[ b]$", ["ab"]), ("(?x: a )b", ["ab"]),
+            ("a(?i)b", ["ab", "aB"]), ("a(?i:b)", ["ab", "aB"]), ("(?s-i)a.b", ["a b", "a\nb"]),
+            ("(?m)^b", ["a\nb"]), ("(?:a)b", ["ab"])], "-s")
+        for flags in ("?-", "?q", "?"):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.run_finder(f"({flags})a", status=2, error=True), b"")
+
     def test_verbose_patterns_keep_escaped_blanks_and_ignore_the_others(self):
         self.require_pcre()
         self.check_names(["ab", "a\tb", "a b", "x"], [
