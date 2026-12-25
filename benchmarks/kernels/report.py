@@ -13,7 +13,7 @@ import subprocess
 from xml.sax.saxutils import escape
 
 from benchmarks.encodings import counters
-from . import edits, native, tokens
+from . import edits, native, tokens, trials
 from .suite import CC, CXX, HERE, LANGUAGES, ROOT, RUSTC, names, version
 
 
@@ -25,7 +25,7 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 1180
+WIDTH, HEIGHT = 1600, 1470
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
@@ -53,7 +53,8 @@ def collect(chosen, extended):
             "tools": {"clang": version(CC), "clang++": version(CXX), "gcc": version(["gcc"]), "g++": version(["g++"]),
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
             "tokens": tokens.measure(chosen, encoders),
-            "edits": edits.measure(edits.scenarios(), encoders), "native": costs}
+            "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
+            "native": costs}
 
 
 def ratios(results, build, against, label="workload"):
@@ -147,7 +148,19 @@ def change_table(results):
     return table(["Written + read", *LANGUAGES.values()], rows)
 
 
-TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "native": native_table,
+def trial_table(results):
+    """Show how often each model got a change right. Tokens are averages per trial."""
+    rows = []
+    for model, languages in results["trials"].items():
+        for language, row in sorted(languages.items(), key=lambda item: list(LANGUAGES).index(item[0])):
+            count = row["trials"]
+            rows.append([f"{model}, {LANGUAGES[language]}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["repairs"]),
+                         *(f"{row[part] / count:,.0f}" for part in ("written", "read", "output"))])
+    return table(["Model and language", "Right on the first try", "Right in the end", "Repairs", "Written tokens", "Read tokens",
+                  "Written, with thinking"], rows)
+
+
+TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "native": native_table,
           "code": code_table, "memory": memory_table}
 
 
@@ -174,15 +187,15 @@ def bar(x, y, width, height, color):
             f'q0 {r:.1f} {-r:.1f} {r:.1f}h{r - width:.1f}z" fill="{color}"/>')
 
 
-def bars(x, y, width, step, title, subtitle, values, more=None):
+def bars(x, y, width, step, title, subtitle, values, more=None, unit=""):
     """Draw one measure as four labeled bars from zero. A paler part can follow, with its own number."""
     shapes = [text(x, y, title, 25, weight=600), text(x, y + 28, subtitle, 18, SOFT)]
-    top, left, room, thick = y + 46, x + 66, width - 66 - (170 if more else 90), step * 3 // 5
+    top, left, room, thick = y + 46, x + 66, width - 66 - (170 if more else 90) - 9 * len(unit), step * 3 // 5
     more = more or dict.fromkeys(values, 0)
     scale = room / max(values[language] + more[language] for language in values)
     shapes.append(f'<path d="M{left - .5} {top - 4}v{len(values) * step}" stroke="{GRID}"/>')
     for i, (language, value) in enumerate(values.items()):
-        middle, end, label = top + step * i + thick / 2, left + value * scale, f"{value:,}"
+        middle, end, label = top + step * i + thick / 2, left + value * scale, f"{value:,}{unit}"
         shapes += [text(left - 12, middle + 6, LANGUAGES[language], 19, anchor="end"),
                    bar(left, middle - thick / 2, value * scale, thick, COLORS[language])]
         if more[language]:
@@ -231,6 +244,20 @@ def dots(x, y, width, height, results):
     return shapes
 
 
+def trial_panels(x, y, results):
+    """Show the blind trials in a band of their own."""
+    models = results["trials"]
+    asked = sum(rows["slop"]["trials"] for rows in models.values())
+    right = {language: sum(rows[language]["first_try"] for rows in models.values()) for language in LANGUAGES}
+    shapes = [f'<path d="M{x} {y - 48}H{WIDTH - x}" stroke="{GRID}"/>',
+              *bars(x, y, 640, 38, "Blind trials: right on the first try",
+                    f"{' and '.join(models)} make the same changes without seeing any test", right, unit=f" of {asked}")]
+    for i, (model, rows) in enumerate(models.items()):
+        each = {language: round(rows[language]["output"] / rows[language]["trials"]) for language in LANGUAGES}
+        shapes += bars(800 + 380 * i, y, 360, 38, f"Blind trials: {model}", "Tokens per change: the reply and its thinking", each)
+    return shapes
+
+
 def draw(results):
     count = len(results["native"])
     whole = tokens.totals(results["tokens"]["whole"][ENCODING])
@@ -238,7 +265,7 @@ def draw(results):
     bare = tokens.totals(results["tokens"]["kernel_without_layout"][ENCODING])
     changes = results["edits"][ENCODING]
     shapes = [text(60, 72, f"What {count} small kernels cost in Slop, Rust, C++ and Go", 38, weight=700),
-              text(60, 106, "Each panel answers a different question. Fewer is better in all of them.", 21, SOFT)]
+              text(60, 106, "Each panel answers a different question. Fewer is better, except for first tries that are right.", 21, SOFT)]
     panels = [("Whole source", f"Tokens in {count} complete programs, with imports, input and output", whole, None),
               ("Language only", "Tokens in the kernels alone. Same algorithms, names and comments", kernel, None),
               ("Language only, without layout", "The same kernels without indentation and optional spaces", bare, None)]
@@ -249,8 +276,9 @@ def draw(results):
         shapes += bars(60, 176 + i * 920 / len(panels), 640, 44 if len(panels) < 4 else 38, *panel)
     shapes += dots(800, 176, 740, 880, results)
     note = " The editing count leaves out the request and the file being edited." if len(changes) >= ENOUGH else ""
-    shapes += [text(60, 1112, f"Token counts use {ENCODING}.{note}", 17, SOFT),
-               text(60, 1138, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
+    shapes += trial_panels(60, 1172, results)
+    shapes += [text(60, 1408, f"Token counts use {ENCODING}, except in the blind trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
+               text(60, 1434, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '
             f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels in four languages">\n'
             f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")

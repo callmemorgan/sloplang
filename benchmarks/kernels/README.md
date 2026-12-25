@@ -1,10 +1,11 @@
 # Small kernels in four languages
 
-We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs.
+We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs. We also had two models edit them.
 
 - **Whole programs:** Rust and Go need 3% fewer tokens than Slop, and C++ needs 10% more.
 - **Language only:** without imports, input and output, Rust and Go need 8% more tokens than Slop, and C++ needs 28% more. That lead comes from Slop's compact formatting. Without indentation and optional spaces, Slop, Rust and Go are within 1% of each other.
 - **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages are the shortest, partly because they say less.
+- **Blind trials:** two models made the same 14 changes without seeing our edits. They got 222 of 224 right on the first try, including 54 of 56 in Slop, which they only knew from a reference card. With thinking included, a change took about 1.5 times as many tokens in Slop as in Rust.
 - **Native code:** when all three check overflow and indices, Slop runs 34% more instructions than Rust and 32% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 23% and 19%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
@@ -22,6 +23,8 @@ These counts use `o200k_base`. The last column divides each total by Slop's on e
 | Language only | 6,797 | 7,310 | 8,690 | 7,314 | Rust 1.04–1.09, C++ 1.24–1.39, Go 0.96–1.12 |
 | Language only, without layout | 6,055 | 6,032 | 7,200 | 6,030 | Rust 0.98–1.05, C++ 1.15–1.36, Go 0.94–1.00 |
 <!-- end tokens -->
+
+Slop's kernels are shorter than Rust's, but the code around them is longer. Imports, input and output take 4,079 tokens in Slop and 3,208 in Rust. One loop explains most of that. Seven of the programs read a list of numbers, and Slop's library has no function for it, so each one repeats the same 96-token helper. Rust chains three library calls instead. With a library function for it, the Slop programs would be about 600 tokens shorter in total, or 2% below Rust.
 
 ### Editing costs
 
@@ -56,9 +59,32 @@ Each change starts with the same request in all four languages. Four of the 14 e
 | [windows_lines](edits/windows_lines.toml) | 54 | 77 | 58 | 63 |
 <!-- end changes -->
 
-Slop takes fewer written tokens than Rust in seven changes and more in the other seven. Two thirds of the total gap comes from `space_runs`. Slop has no short form like Rust's `if let`, so the change turns an `if` into a `match` and indents the whole branch again. In `checked_total`, Slop adds a `match` where Rust chains two calls. In `empty_as_zero`, a `match` has to be indented again.
+Slop takes fewer written tokens than Rust in seven changes and more in the other seven. Two thirds of the total gap comes from `space_runs`. Slop has no short form like Rust's `if let`, so the change turns an `if` into a `match` and indents the whole branch again. That repair takes 110 tokens. With an `if let` it would take 48, the same as in Rust. In `checked_total`, Slop adds a `match` where Rust chains two calls. In `empty_as_zero`, a `match` has to be indented again.
 
 Five of the slips are meant for a compiler to catch. For those five, Rust's messages add up to 967 tokens and Slop's to 93. Rust shows the code, explains the mistake and sometimes suggests a fix. Slop names the kind of error and its position, but for a type mismatch it doesn't say which types. This study can't tell whether a longer message leads to a better repair.
+
+### Blind trials
+
+Here two models make the 14 changes themselves, twice in each language. Each trial starts a fresh agent. It sees one program and one request, and it knows that hidden tests will follow. It doesn't see the tests, our scripted edits or the other languages. If a reply fails, a fresh agent gets the conversation so far and the real error message, for up to three repairs.
+
+Agents that edit Slop also get the main part of its [language card](../../design/card.md), because the models know the other three languages from training. Reading it takes another 10,064 tokens, which we leave out of the table. The token columns show averages per trial.
+
+<!-- trials -->
+| Model and language | Right on the first try | Right in the end | Repairs | Written tokens | Read tokens | Written, with thinking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 26 of 28 | 28 of 28 | 2 | 175 | 2 | 2,278 |
+| Haiku 5.5, Rust | 28 of 28 | 28 of 28 | 0 | 163 | 0 | 1,453 |
+| Haiku 5.5, C++ | 28 of 28 | 28 of 28 | 0 | 190 | 0 | 1,757 |
+| Haiku 5.5, Go | 28 of 28 | 28 of 28 | 0 | 158 | 0 | 1,772 |
+| Opus 5.6, Slop | 28 of 28 | 28 of 28 | 0 | 153 | 0 | 599 |
+| Opus 5.6, Rust | 28 of 28 | 28 of 28 | 0 | 146 | 0 | 402 |
+| Opus 5.6, C++ | 28 of 28 | 28 of 28 | 0 | 156 | 0 | 424 |
+| Opus 5.6, Go | 28 of 28 | 28 of 28 | 0 | 119 | 0 | 357 |
+<!-- end trials -->
+
+Both failures are the same mistake. Haiku gave a Slop variant two values, as Rust allows. Each time, one line from the compiler was enough to fix it: `expected a variant with at most one payload`.
+
+These changes are too easy to show which language leads to more mistakes. The token costs differ more. Slop's replies are 5% to 7% longer than Rust's, much like in the scripted changes. With thinking included, they take 1.5 to 1.6 times as many tokens as in Rust, and also more than in C++ and Go. We can't tell how much of that comes from the language itself and how much from meeting it for the first time.
 
 ### Native code
 
@@ -149,6 +175,7 @@ We keep these measurements separate. They answer different questions, so a sum o
 - **Whole source** counts each complete program as written, with imports, input and output. It depends on the standard library. Rust reads a list of numbers in one line, while Slop needs a small loop.
 - **Language only** counts the kernel's types and functions without imports. All four versions use the same algorithm, names and comments. A second count also drops indentation and optional spaces, because each language has its own formatter. We build and test those stripped versions too.
 - **Editing** counts the messages in a scripted change: the edit, the reply from the compiler or test, and the repair. The replies are real. The [edits](edits/plus_sign.toml) are written in advance, so this says nothing about how often a model gets them right. The [runner](edits.py) rejects an edit that quotes more of the file than it needs. The request and the file itself aren't in these numbers.
+- **Blind trials** count what models did, so those numbers never mix with the scripted ones. The last column of that table includes thinking and comes from each model's own tokenizer. Don't compare it with the other columns.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
 
 Instruction counts hardly change on a busy computer, which is why we use them. They are not run times. A division counts as one instruction but takes much longer than an addition, and Slop checks some multiplications by dividing.
@@ -194,12 +221,13 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.suite
 .venv/bin/python -m benchmarks.kernels.tokens --check
 .venv/bin/python -m benchmarks.kernels.edits
+.venv/bin/python -m benchmarks.kernels.trials
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The trials command tests the [saved replies](trials.json) again and doesn't call a model. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -213,6 +241,9 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - Slop has no library call to fill or pad a buffer, so it uses a loop in `money_format` and `hash_count`. Rust uses a library call in both, C++ in the first and Go in the second.
 - In `grid_path`, C++ and Go use a closure where Slop and Rust need a function. The C++ closure is marked `always_inline`. Without that, the checked build runs twice as many instructions.
 - The slips in the editing study are ours. Other mistakes would give other messages. C++ accepts two of the five slips meant for a compiler to catch, and in one of them it still gets the right answer. Go accepts one.
+- We ran the first round of blind trials with a file viewer that puts a number and a tab before each line. Haiku copied that tab into 8 of its 28 Go replies, so those edits didn't match the file. We threw out all of Haiku's replies, in every language, and ran them again with plain text. In that first round, it got 25 of 28 right in Slop, 28 in Rust, 28 in C++ and 20 in Go. Opus had passed all 112 of its trials, so we kept those.
+- The agents could have opened other files. We checked every transcript, and none did. They also saw this project's notes for maintainers and its latest commit titles, which say nothing about Slop's syntax or how to make these changes.
+- Both models come from one company, and two tries per change can't show small differences.
 - `log_report` adds up digits in 64 bits, which suits Slop and Go. Checked 32-bit arithmetic would make the Rust version slightly shorter.
 - `varint_sum` runs fewer instructions in the checked builds than in the usual ones. The checks tell LLVM how long the loop can get, so it unrolls the loop into larger code.
 - The search in `lower_bound` assumes sorted input and doesn't check it.

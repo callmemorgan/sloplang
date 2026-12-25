@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import edits, native, report, suite, tokens
+from benchmarks.kernels import edits, native, report, suite, tokens, trials
 
 
 TOOLS = {"rustc", "clang", "clang++", "go", "gcc", "g++", "ld", "size", "ar"}
@@ -159,6 +159,44 @@ class BuildTests(unittest.TestCase):
         self.assertIn("expected", messages["feedback"])
         self.assertTrue(messages["repair"])
 
+    def test_a_refused_reply_leaves_the_program_alone(self):
+        script = edits.load("plus_sign")["go"]
+        turns = trials.play("plus_sign", "go", ["No idea.", script["edit"], script["repair"]])
+        self.assertEqual([outcome for outcome, _ in turns], ["refused", "test", "passed"])
+
+
+class TrialTests(unittest.TestCase):
+    """These need no compiler."""
+
+    def test_a_fence_around_the_reply_is_forgiven(self):
+        edit = "<<<<<<<\n\ta\n=======\n\tb\n>>>>>>>\n"
+        for reply in (edit, edit.rstrip(), f"\n{edit}\n", f"```go\n{edit}```"):
+            self.assertEqual(trials.clean(reply), edit)
+        self.assertNotEqual(trials.clean("Here it is:\n" + edit), edit)
+
+    def test_agents_see_one_language_and_no_test(self):
+        for language in suite.LANGUAGES:
+            text = trials.prompt("plus_sign", language)
+            spec = edits.load("plus_sign")
+            self.assertIn((suite.HERE / spec["kernel"] / f"kernel.{language}").read_text(), text)
+            self.assertEqual("card.md" in text, language == "slop")
+            for case in spec["cases"]:
+                self.assertNotIn(repr(case["input"]), text)
+            for other in suite.LANGUAGES:
+                self.assertNotIn(spec[other]["edit"].strip(), text)
+                self.assertEqual(f"kernel.{other}:" in text, other == language)
+
+    def test_saved_trials_are_complete(self):
+        saved = trials.load()
+        self.assertEqual(len({trials.key(trial) for trial in saved}), len(saved))
+        for model in {trial["model"] for trial in saved}:
+            asked = [sorted((trial["trial"], trial["scenario"]) for trial in saved if (trial["model"], trial["language"]) == (model, language))
+                     for language in suite.LANGUAGES]
+            self.assertEqual(asked, [asked[0]] * len(asked), f"{model}: every language needs the same trials")
+        for trial in saved:
+            self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
+            self.assertEqual(len(trial["replies"]), len(trial["output_tokens"]))
+
 
 class GraphicTests(unittest.TestCase):
     def test_saved_results_match_the_sources(self):
@@ -170,6 +208,10 @@ class GraphicTests(unittest.TestCase):
         encoders = {report.ENCODING: tokens.counters()[report.ENCODING]}
         for measure, rows in tokens.measure(suite.names(), encoders).items():
             self.assertEqual(saved["tokens"][measure][report.ENCODING], rows[report.ENCODING], "run benchmarks.kernels.report again")
+        for model, languages in saved["trials"].items():
+            for language, row in languages.items():
+                replies = [trial["replies"] for trial in trials.load() if (trial["model"], trial["language"]) == (model, language)]
+                self.assertEqual((row["trials"], row["repairs"]), (len(replies), sum(len(reply) - 1 for reply in replies)))
         self.assertEqual(report.GRAPHIC.read_text(), report.draw(saved))
         page = report.PAGE.read_text()
         self.assertEqual(page, report.update_page(page, saved))

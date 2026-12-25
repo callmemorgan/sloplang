@@ -1,0 +1,2694 @@
+[
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Report = {lines:usize,failed:usize,slowest:u32}\n=======\ntype Report = {lines:usize,failed:usize,average:u64}\n>>>>>>>\n<<<<<<<\n  let mut slowest:u32=0\n=======\n  let mut sum:u64=0\n>>>>>>>\n<<<<<<<\n    if duration>slowest { slowest=duration }\n  }\n  Ok(Report(lines,failed,slowest))\n=======\n    sum=sum+u64(duration)\n  }\n  let average:u64=if lines==0 then 0 else sum/u64(lines)\n  Ok(Report(lines,failed,average))\n>>>>>>>\n<<<<<<<\n    print_num(total.slowest)\n=======\n    print_num(total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   481
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    slowest: u32,\n=======\n    average: u64,\n>>>>>>>\n<<<<<<<\n    let mut slowest = 0;\n=======\n    let mut sum: u64 = 0;\n>>>>>>>\n<<<<<<<\n        slowest = slowest.max(duration);\n=======\n        sum += u64::from(duration);\n>>>>>>>\n<<<<<<<\n        slowest,\n=======\n        average: if lines == 0 { 0 } else { sum / lines as u64 },\n>>>>>>>\n<<<<<<<\n            return println!(\"{} {} {}\", total.lines, total.failed, total.slowest);\n=======\n            return println!(\"{} {} {}\", total.lines, total.failed, total.average);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   257
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n#include <algorithm>\n#include <cstdint>\n=======\n#include <cstdint>\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest;\n=======\n    std::uint64_t average;\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest = 0;\n=======\n    std::uint64_t sum = 0;\n>>>>>>>\n<<<<<<<\n        slowest = std::max(slowest, *duration);\n=======\n        sum += *duration;\n>>>>>>>\n<<<<<<<\n    return Report{lines, failed, slowest};\n=======\n    return Report{lines, failed, lines == 0 ? 0 : sum / lines};\n>>>>>>>\n<<<<<<<\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->slowest << '\\n';\n=======\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->average << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   585
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tslowest       uint32\n=======\n\taverage       uint64\n>>>>>>>\n<<<<<<<\n\tslowest := uint32(0)\n=======\n\tsum := uint64(0)\n>>>>>>>\n<<<<<<<\n\t\tslowest = max(slowest, duration)\n\t}\n\treturn Report{lines, failed, slowest}, nil\n=======\n\t\tsum += uint64(duration)\n\t}\n\taverage := uint64(0)\n\tif lines > 0 {\n\t\taverage = sum / uint64(lines)\n\t}\n\treturn Report{lines, failed, average}, nil\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total.lines, total.failed, total.slowest)\n=======\n\tfmt.Println(total.lines, total.failed, total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   438
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Token = Name | Number | Text | Symbol | End\n=======\ntype Token = Name | Number | Text | Char | Symbol | End\n>>>>>>>\n<<<<<<<\n    if c==33 || c==38 || c>=40 && c<=47 || c>=58 && c<=62 || c==91 || c==93 || c>=123 && c<=125 {\n=======\n    if c==39 {\n      if at>=src.len { return Err(OpenText(start)) }\n      let close=at+(if src[at]==92 then 2 else 1)\n      if close>=src.len || src[close]!=39 { return Err(OpenText(start)) }\n      at=close+1\n      return Ok(Char)\n    }\n    if c==33 || c==38 || c>=40 && c<=47 || c>=58 && c<=62 || c==91 || c==93 || c>=123 && c<=125 {\n>>>>>>>\n<<<<<<<\n      Text => { texts=texts+1 },\n=======\n      Text | Char => { texts=texts+1 },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   678
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Text,\n=======\n    Text,\n    Char,\n>>>>>>>\n<<<<<<<\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n=======\n            b'\\'' => {\n                *at += if src.get(*at) == Some(&b'\\\\') { 2 } else { 1 };\n                if src.get(*at) != Some(&b'\\'') {\n                    return Err(Bad::OpenText(start));\n                }\n                *at += 1;\n                return Ok(Token::Char);\n            }\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n>>>>>>>\n<<<<<<<\n            Token::Text => counts.texts += 1,\n=======\n            Token::Text | Token::Char => counts.texts += 1,\n>>>>>>>"
+  ],
+  "output_tokens": [
+   582
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nenum class Token { Name, Number, Text, Symbol, End };\n=======\nenum class Token { Name, Number, Text, Char, Symbol, End };\n>>>>>>>\n<<<<<<<\n        if (c == '\"') {\n=======\n        if (c == '\\'') {\n            at += at < src.size() && src[at] == '\\\\' ? 2 : 1;\n            if (at >= src.size() || src[at] != '\\'') {\n                return std::unexpected(Bad{Bad::OpenText, start});\n            }\n            ++at;\n            return Token::Char;\n        }\n        if (c == '\"') {\n>>>>>>>\n<<<<<<<\n        case Token::Text:\n=======\n        case Token::Text:\n        case Token::Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   508
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tText\n\tSymbol\n=======\n\tText\n\tChar\n\tSymbol\n>>>>>>>\n<<<<<<<\n\t\treturn Text, at + 1, nil\n=======\n\t\treturn Text, at + 1, nil\n\t\tcase c == '\\'':\n\t\t\tif at < len(src) && src[at] == '\\\\' {\n\t\t\t\tat++\n\t\t\t}\n\t\t\tat++\n\t\t\tif at >= len(src) || src[at] != '\\'' {\n\t\t\t\treturn End, at, Bad{OpenText, start}\n\t\t\t}\n\t\t\treturn Char, at + 1, nil\n>>>>>>>\n<<<<<<<\n\t\tcase Text:\n=======\n\t\tcase Text, Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   458
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Truncated(usize) | TooLong(usize)\n=======\ntype Bad = Truncated(usize) | TooLong(usize) | TooBig(usize)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }\n=======\n  while at<src.len decreases src.len-at {\n    let start=at\n    let value=decode(src,mut at)?\n    if value>~total { return Err(TooBig(start)) }\n    total=total+value\n  }\n>>>>>>>\n<<<<<<<\n    TooLong(at) => fail(\"too long\",at)\n=======\n    TooLong(at) => fail(\"too long\",at),\n    TooBig(at) => fail(\"too big\",at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   641
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    TooLong(usize),\n=======\n    TooLong(usize),\n    TooBig(usize),\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n        total = total.wrapping_add(decode(src, &mut at)?);\n=======\n        let start = at;\n        let value = decode(src, &mut at)?;\n        total = total.checked_add(value).ok_or(Bad::TooBig(start))?;\n>>>>>>>\n<<<<<<<\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n=======\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n        Err(Bad::TooBig(at)) => (\"too big\", at),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   422
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    enum Kind { Truncated, TooLong } kind;\n=======\n    enum Kind { Truncated, TooLong, TooBig } kind;\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n        auto value = decode(src, at);\n=======\n        std::size_t start = at;\n        auto value = decode(src, at);\n>>>>>>>\n<<<<<<<\n        __builtin_add_overflow(total, *value, &total);\n=======\n        if (__builtin_add_overflow(total, *value, &total)) {\n            return std::unexpected(Bad{Bad::TooBig, start});\n        }\n>>>>>>>\n<<<<<<<\n    const char *reasons[] = {\"truncated\", \"too long\"};\n=======\n    const char *reasons[] = {\"truncated\", \"too long\", \"too big\"};\n>>>>>>>"
+  ],
+  "output_tokens": [
+   458
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tTooLong\n)\n=======\n\tTooLong\n\tTooBig\n)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n\t\ttotal += value\n=======\n\t\tif total+value < total {\n\t\t\treturn 0, Bad{TooBig, at}\n\t\t}\n\t\ttotal += value\n>>>>>>>\n<<<<<<<\n\treasons := [...]string{\"truncated\", \"too long\"}\n=======\n\treasons := [...]string{\"truncated\", \"too long\", \"too big\"}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   222
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Rest = {need:usize,lo:u8,hi:u8}\n=======\ntype Rest = {need:usize,lo:u8,hi:u8}\ntype Counts = {chars:usize,newlines:usize}\n>>>>>>>\n<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src:Bytes)->Result[usize,Bad] !{} = {\n=======\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src:Bytes)->Result[Counts,Bad] !{} = {\n>>>>>>>\n<<<<<<<\n  let mut total=0\n=======\n  let mut total=0\n  let mut newlines=0\n>>>>>>>\n<<<<<<<\n    if rest.need==0 { total=total+1 }\n=======\n    if rest.need==0 { total=total+1 }\n    if c==10 { newlines=newlines+1 }\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(total)\n=======\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(Counts(total,newlines))\n>>>>>>>\n<<<<<<<\n  Ok(total) => {\n    print_num(total)\n=======\n  Ok(counts) => {\n    write_num(counts.chars)\n    print_bytes(\" \")\n    print_num(counts.newlines)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   804
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n#[derive(Default)]\nstruct Rest {\n=======\n#[derive(Default)]\nstruct Counts {\n    chars: usize,\n    newlines: usize,\n}\n\n#[derive(Default)]\nstruct Rest {\n>>>>>>>\n<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<usize, Bad> {\n=======\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<Counts, Bad> {\n>>>>>>>\n<<<<<<<\n    let mut total = 0;\n=======\n    let mut counts = Counts::default();\n>>>>>>>\n<<<<<<<\n            total += 1;\n        }\n=======\n            counts.chars += 1;\n        }\n        if c == b'\\n' {\n            counts.newlines += 1;\n        }\n>>>>>>>\n<<<<<<<\n    Ok(total)\n}\n=======\n    Ok(counts)\n}\n>>>>>>>\n<<<<<<<\n        Ok(total) => return println!(\"{total}\"),\n=======\n        Ok(Counts { chars, newlines }) => return println!(\"{chars} {newlines}\"),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   443
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nstatic std::expected<std::size_t, Bad> count(Bytes src) {\n=======\nstruct Counts {\n    std::size_t chars, newlines;\n};\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nstatic std::expected<Counts, Bad> count(Bytes src) {\n>>>>>>>\n<<<<<<<\n    std::size_t start = 0, total = 0;\n=======\n    std::size_t start = 0;\n    Counts total{};\n>>>>>>>\n<<<<<<<\n            ++total;\n=======\n            ++total.chars;\n        }\n        if (c == '\\n') {\n            ++total.newlines;\n>>>>>>>\n<<<<<<<\n        std::cout << *total << '\\n';\n=======\n        std::cout << total->chars << ' ' << total->newlines << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   543
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfunc count(src []byte) (int, error) {\n\tvar rest Rest\n\tstart, total := 0, 0\n=======\ntype Counts struct {\n\tchars, newlines int\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfunc count(src []byte) (Counts, error) {\n\tvar rest Rest\n\tvar total Counts\n\tstart := 0\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, Bad{Invalid, start}\n=======\n\t\t\t\treturn Counts{}, Bad{Invalid, start}\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, err\n=======\n\t\t\t\treturn Counts{}, err\n>>>>>>>\n<<<<<<<\n\t\t\ttotal++\n\t\t}\n=======\n\t\t\ttotal.chars++\n\t\t}\n\t\tif c == '\\n' {\n\t\t\ttotal.newlines++\n\t\t}\n>>>>>>>\n<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn Counts{}, Bad{Truncated, start}\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total)\n=======\n\tfmt.Println(total.chars, total.newlines)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   596
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    } else { merged.push(x) }\n=======\n    } else if x.lo<x.hi { merged.push(x) }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   276
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n            return Err(Bad::Unsorted(i));\n        }\n=======\n            return Err(Bad::Unsorted(i));\n        }\n        if x.lo == x.hi {\n            continue;\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   184
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n=======\n        if (x.lo == x.hi) {\n            continue;\n        }\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   226
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tn := len(merged)\n=======\n\t\tif x.lo == x.hi {\n\t\t\tcontinue\n\t\t}\n\t\tn := len(merged)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   163
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nfn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {\n  if empty { return Err(BadNumber(row)) }\n=======\nfn add(sum n:u64,row:usize)->Result[u64,Bad] !{} = {\n>>>>>>>\n<<<<<<<\n  let mut n:u64=0\n  let mut empty=true\n=======\n  let mut n:u64=0\n>>>>>>>\n<<<<<<<\n        sum=add(sum,n,empty,row)?\n        n=0\n        empty=true\n=======\n        sum=add(sum,n,row)?\n        n=0\n>>>>>>>\n<<<<<<<\n          Err(e) => { return Err(TooBig(row)) }\n        }\n        empty=false\n=======\n          Err(e) => { return Err(TooBig(row)) }\n        }\n>>>>>>>\n<<<<<<<\n  if field==column then add(sum,n,empty,row) else Ok(sum)\n=======\n  if field==column then add(sum,n,row) else Ok(sum)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   773
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\nfn add(sum: u64, n: u64, empty: bool, row: usize) -> Result<u64, Bad> {\n    if empty {\n        return Err(Bad::BadNumber(row));\n    }\n=======\nfn add(sum: u64, n: u64, row: usize) -> Result<u64, Bad> {\n>>>>>>>\n<<<<<<<\n    let mut empty = true;\n=======\n>>>>>>>\n<<<<<<<\n                    sum = add(sum, n, empty, row)?;\n                    n = 0;\n                    empty = true;\n=======\n                    sum = add(sum, n, row)?;\n                    n = 0;\n>>>>>>>\n<<<<<<<\n                    empty = false;\n=======\n>>>>>>>\n<<<<<<<\n        add(sum, n, empty, row)\n=======\n        add(sum, n, row)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   676
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, bool empty,\n                                             std::size_t row) {\n    if (empty) {\n        return std::unexpected(Bad{Bad::BadNumber, row});\n    }\n=======\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, std::size_t row) {\n>>>>>>>\n<<<<<<<\n    std::uint64_t sum = 0, n = 0;\n    bool empty = true;\n=======\n    std::uint64_t sum = 0, n = 0;\n>>>>>>>\n<<<<<<<\n                auto next = add(sum, n, empty, row);\n=======\n                auto next = add(sum, n, row);\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n>>>>>>>\n<<<<<<<\n                n = *next;\n                empty = false;\n=======\n                n = *next;\n>>>>>>>\n<<<<<<<\n    return field == column ? add(sum, n, empty, row) : sum;\n=======\n    return field == column ? add(sum, n, row) : sum;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   784
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\nfunc add(sum, n uint64, empty bool, row int) (uint64, error) {\n\tif empty {\n\t\treturn 0, Bad{BadNumber, row}\n\t}\n=======\nfunc add(sum, n uint64, row int) (uint64, error) {\n>>>>>>>\n<<<<<<<\n\tempty := true\n=======\n>>>>>>>\n<<<<<<<\n\t\t\t\tnext, err := add(sum, n, empty, row)\n=======\n\t\t\t\tnext, err := add(sum, n, row)\n>>>>>>>\n<<<<<<<\n\t\t\t\tn = 0\n\t\t\t\tempty = true\n=======\n\t\t\t\tn = 0\n>>>>>>>\n<<<<<<<\n\t\t\t\tn = next\n\t\t\t\tempty = false\n=======\n\t\t\t\tn = next\n>>>>>>>\n<<<<<<<\n\t\treturn add(sum, n, empty, row)\n=======\n\t\treturn add(sum, n, row)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   659
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nuse std.stream.{try_fold_at,RowError,at_row}\n\n// Add the even numbers. An error carries the row that overflowed the total.\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =\n  xs |> filter(|x| x%2==0)\n    |> try_fold_at(0,|total x row| at_row(total +? x,row))\n=======\nuse std.stream.{RowError}\n\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} = {\n  let mut total:i64=0\n  for i in 0..xs.len {\n    if xs[i]%2==0 { total=total+i64(xs[i]) }\n  }\n  if total < -2147483648 || total>2147483647 { return Err(RowError(xs.len-1,Overflow)) }\n  Ok(i32(total))\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   993
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\n>>>>>>>\n<<<<<<<\n    xs.iter()\n        .enumerate()\n        .filter(|&(_, x)| x % 2 == 0)\n        .try_fold(0i32, |total, (row, &x)| {\n            total.checked_add(x).ok_or(Overflow { row })\n        })\n=======\n    let total: i64 = xs.iter().filter(|&x| x % 2 == 0).map(|&x| i64::from(x)).sum();\n    i32::try_from(total).map_err(|_| Overflow { row: xs.len() - 1 })\n>>>>>>>"
+  ],
+  "output_tokens": [
+   339
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n#include <span>\n=======\n#include <span>\n#include <utility>\n>>>>>>>\n<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\n>>>>>>>\n<<<<<<<\n    std::int32_t total = 0;\n    for (std::size_t row = 0; row < xs.size(); ++row) {\n        std::int32_t x = xs[row];\n        if (x % 2 == 0 && __builtin_add_overflow(total, x, &total)) {\n            return std::unexpected(Overflow{row});\n        }\n    }\n    return total;\n=======\n    std::int64_t total = 0;\n    for (std::int32_t x : xs) {\n        if (x % 2 == 0) {\n            total += x;\n        }\n    }\n    if (!std::in_range<std::int32_t>(total)) {\n        return std::unexpected(Overflow{xs.size() - 1});\n    }\n    return static_cast<std::int32_t>(total);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   601
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\n>>>>>>>\n<<<<<<<\n\tfor row, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\t\t\treturn 0, Overflow{row}\n\t\t\t}\n\t\t}\n\t}\n=======\n\tfor _, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t}\n\t}\n\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\treturn 0, Overflow{len(xs) - 1}\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   390
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n    if keys[mid]<key { lo=mid+1 } else { hi=mid }\n=======\n    if keys[mid]<=key { lo=mid+1 } else { hi=mid }\n>>>>>>>\n<<<<<<<\n    if at==keys.len || keys[at]!=key { return Err(Missing(row)) }\n    total=total+at\n=======\n    if at==0 || keys[at-1]!=key { return Err(Missing(row)) }\n    total=total+(at-1)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   378
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n        if keys[mid] < key {\n=======\n        if keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n        let at = locate(keys, key);\n=======\n        // The last occurrence is just before; with none before, this wraps out of range.\n        let at = locate(keys, key).wrapping_sub(1);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   372
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n        if (keys[mid] < key) {\n=======\n        if (keys[mid] <= key) {\n>>>>>>>\n<<<<<<<\n        std::size_t at = locate(keys, key);\n        if (at == keys.size() || keys[at] != key) {\n=======\n        std::size_t end = locate(keys, key);\n        if (end == 0 || keys[end - 1] != key) {\n>>>>>>>\n<<<<<<<\n        total += at;\n=======\n        total += end - 1;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   235
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the last position whose key is not above the wanted key, or -1.\n>>>>>>>\n<<<<<<<\n\t\tif keys[mid] < key {\n=======\n\t\tif keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n\treturn lo\n=======\n\treturn lo - 1\n>>>>>>>\n<<<<<<<\n\t\tif at == len(keys) || keys[at] != key {\n=======\n\t\tif at < 0 || keys[at] != key {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   304
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize)\n=======\ntype Cut = {at:usize,missing:usize}\ntype Bad = Invalid(usize) | Truncated(Cut)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n=======\n  if rest.need>0 { return Err(Truncated(Cut(start,rest.need))) }\n>>>>>>>\n<<<<<<<\n    Truncated(at) => fail(\"truncated\",at)\n=======\n    Truncated(cut) => {\n      print_bytes(\"truncated at \")\n      write_num(cut.at)\n      print_bytes(\", missing \")\n      print_num(cut.missing)\n      1\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   579
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Truncated(usize),\n=======\n    Truncated(usize, usize),\n>>>>>>>\n<<<<<<<\n        return Err(Bad::Truncated(start));\n=======\n        return Err(Bad::Truncated(start, rest.need));\n>>>>>>>\n<<<<<<<\n    let (reason, at) = match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => (\"invalid\", at),\n        Err(Bad::Truncated(at)) => (\"truncated\", at),\n    };\n    println!(\"{reason} at {at}\");\n=======\n    match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => println!(\"invalid at {at}\"),\n        Err(Bad::Truncated(at, need)) => println!(\"truncated at {at}, missing {need}\"),\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   322
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t at;\n};\n=======\n    std::size_t at;\n    std::size_t missing = 0;\n};\n>>>>>>>\n<<<<<<<\n        return std::unexpected(Bad{Bad::Truncated, start});\n=======\n        return std::unexpected(Bad{Bad::Truncated, start, rest.need});\n>>>>>>>\n<<<<<<<\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at << '\\n';\n=======\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at;\n    if (total.error().kind == Bad::Truncated) {\n        std::cout << \", missing \" << total.error().missing;\n    }\n    std::cout << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   265
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn 0, fmt.Errorf(\"%w, missing %d\", Bad{Truncated, start}, rest.need)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   247
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let start=if minus then lo+1 else lo\n=======\n  let plus=lo<hi && src[lo]==43\n  let start=if minus || plus then lo+1 else lo\n>>>>>>>"
+  ],
+  "output_tokens": [
+   204
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let start = if minus { lo + 1 } else { lo };\n=======\n    let plus = lo < hi && src[lo] == b'+';\n    let start = if minus || plus { lo + 1 } else { lo };\n>>>>>>>"
+  ],
+  "output_tokens": [
+   87
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t start = minus ? lo + 1 : lo;\n=======\n    bool plus = lo < hi && src[lo] == '+';\n    std::size_t start = minus || plus ? lo + 1 : lo;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   91
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tif minus {\n\t\tstart = lo + 1\n\t}\n=======\n\tif minus || lo < hi && src[lo] == '+' {\n\t\tstart = lo + 1\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   72
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if level==Error || status>=500 && status<=599 { failed=failed+1 }\n=======\n    if level==Error || status>=500 && status<=599 || duration>=1000 { failed=failed+1 }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   86
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        if matches!(level, Level::Error) || matches!(status, 500..=599) {\n=======\n        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   87
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (*level == Level::Error || (*status >= 500 && *status <= 599)) {\n=======\n        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration >= 1000) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   91
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif level == Error || status >= 500 && status <= 599 {\n=======\n\t\tif level == Error || status >= 500 && status <= 599 || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   73
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text needle:Bytes,at:usize)->Bool !{} = {\n  for i in 0..needle.len {\n    if text[at+i]!=needle[i] { return false }\n  }\n  true\n}\n=======\n// Compare the needle with the text at one position. A space matches a run of spaces.\n// Return the end of the matched text, or `at` if there is no match.\nfn match_end(text needle:Bytes,at:usize)->usize !{} = {\n  let mut pos=at\n  for i in 0..needle.len {\n    if pos>=text.len || text[pos]!=needle[i] { return at }\n    if needle[i]==32 { pos=skip_range(text,pos,32,32) } else { pos=pos+1 }\n  }\n  pos\n}\n>>>>>>>\n<<<<<<<\n    if matches(text,needle,at) {\n=======\n    let stop=match_end(text,needle,at)\n    if stop>at {\n>>>>>>>\n<<<<<<<\n      at=at+needle.len\n=======\n      at=stop\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1188
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> bool {\n    needle.iter().enumerate().all(|(i, &c)| text[at + i] == c)\n}\n=======\n// Compare the needle with the text at one position.\n// A space in the needle matches a whole run of spaces.\n// Returns the end of the matched text.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> Option<usize> {\n    let mut end = at;\n    for &c in needle {\n        if text.get(end) != Some(&c) {\n            return None;\n        }\n        end += 1;\n        if c == b' ' {\n            while text.get(end) == Some(&b' ') {\n                end += 1;\n            }\n        }\n    }\n    Some(end)\n}\n>>>>>>>\n<<<<<<<\n        if matches(text, needle, at) {\n=======\n        if let Some(end) = matches(text, needle, at) {\n>>>>>>>\n<<<<<<<\n            at += needle.len();\n=======\n            at = end;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   614
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nstatic bool matches(Bytes text, Bytes needle, std::size_t at) {\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (text[at + i] != needle[i]) {\n            return false;\n        }\n    }\n    return true;\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches a whole run of spaces. Returns the end of the match, or 0 if there\n// is none. The needle must not be empty.\nstatic std::size_t matches(Bytes text, Bytes needle, std::size_t at) {\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (at >= text.size() || text[at] != needle[i]) {\n            return 0;\n        }\n        ++at;\n        if (needle[i] == ' ') {\n            while (at < text.size() && text[at] == ' ') {\n                ++at;\n            }\n        }\n    }\n    return at;\n}\n>>>>>>>\n<<<<<<<\n        if (matches(text, needle, at)) {\n=======\n        if (const std::size_t end = matches(text, needle, at); end != 0) {\n>>>>>>>\n<<<<<<<\n            at += needle.size();\n=======\n            at = end;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   783
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfunc matches(text, needle []byte, at int) bool {\n\tfor i, c := range needle {\n\t\tif text[at+i] != c {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}\n=======\n// Compare the needle with the text at one position.\n// A space in the needle matches a whole run of spaces.\n// Return the end of the matched text, or -1.\nfunc matches(text, needle []byte, at int) int {\n\tfor _, c := range needle {\n\t\tif at >= len(text) || text[at] != c {\n\t\t\treturn -1\n\t\t}\n\t\tat++\n\t\tif c == ' ' {\n\t\t\tfor at < len(text) && text[at] == ' ' {\n\t\t\t\tat++\n\t\t\t}\n\t\t}\n\t}\n\treturn at\n}\n>>>>>>>\n<<<<<<<\n\t\tif matches(text, needle, at) {\n=======\n\t\tif end := matches(text, needle, at); end >= 0 {\n>>>>>>>\n<<<<<<<\n\t\t\tat += len(needle)\n=======\n\t\t\tat = end\n>>>>>>>"
+  ],
+  "output_tokens": [
+   554
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let mut empty=true\n=======\n  let mut empty=true\n  let mut spaced=false\n>>>>>>>\n<<<<<<<\n        n=0\n        empty=true\n=======\n        n=0\n        empty=true\n        spaced=false\n>>>>>>>\n<<<<<<<\n        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }\n        match extend(n,c-48) {\n          Ok(next) => { n=next },\n          Err(e) => { return Err(TooBig(row)) }\n        }\n        empty=false\n=======\n        if c==32 && !empty && state!=Closed { spaced=true }\n        else {\n          if state==Closed || spaced || c<48 || c>57 { return Err(BadNumber(row)) }\n          match extend(n,c-48) {\n            Ok(next) => { n=next },\n            Err(e) => { return Err(TooBig(row)) }\n          }\n          empty=false\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   875
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let mut empty = true;\n=======\n    let mut empty = true;\n    let mut spaced = false;\n>>>>>>>\n<<<<<<<\n                    empty = true;\n                }\n=======\n                    empty = true;\n                    spaced = false;\n                }\n>>>>>>>\n<<<<<<<\n            (State::Quoted, b'\"') => state = State::Closed,\n=======\n            (State::Quoted, b'\"') => state = State::Closed,\n            (State::Plain | State::Quoted, b' ') if field == column && !empty => spaced = true,\n>>>>>>>\n<<<<<<<\n                    if state == State::Closed || !c.is_ascii_digit() {\n=======\n                    if spaced || state == State::Closed || !c.is_ascii_digit() {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   794
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool empty = true;\n=======\n    bool empty = true, spaced = false;\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n                empty = true;\n                spaced = false;\n>>>>>>>\n<<<<<<<\n                if (state == State::Closed || c < '0' || c > '9') {\n=======\n                if (state != State::Closed && !empty && c == ' ') {\n                    spaced = true;\n                    continue;\n                }\n                if (state == State::Closed || spaced || c < '0' || c > '9') {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   515
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tempty := true\n=======\n\tempty, spaced := true, false\n>>>>>>>\n<<<<<<<\n\t\t\t\tempty = true\n=======\n\t\t\t\tempty = true\n\t\t\t\tspaced = false\n>>>>>>>\n<<<<<<<\n\t\t\t\tif state == Closed || c < '0' || c > '9' {\n=======\n\t\t\t\tif c == ' ' && !empty && state != Closed {\n\t\t\t\t\tspaced = true\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tif state == Closed || spaced || c < '0' || c > '9' {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   634
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    match total +? number(src,lo,hi)? {\n=======\n    let last=if hi>lo && src[hi-1]==13 then hi-1 else hi\n    match total +? number(src,lo,last)? {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   332
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        total = total\n            .checked_add(number(src, lo, hi)?)\n=======\n        let cr = hi > lo && src[hi - 1] == b'\\r';\n        let end = if cr { hi - 1 } else { hi };\n        total = total\n            .checked_add(number(src, lo, end)?)\n>>>>>>>\n<<<<<<<\n// Add one number per line. The last newline is optional.\n=======\n// Add one number per line. The last newline is optional, and so is one\n// carriage return at the end of each line.\n>>>>>>>"
+  ],
+  "output_tokens": [
+   377
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        auto n = number(src, lo, hi);\n=======\n        std::size_t end = hi > lo && src[hi - 1] == '\\r' ? hi - 1 : hi;\n        auto n = number(src, lo, end);\n>>>>>>>\n<<<<<<<\n// Add one number per line. The last newline is optional.\n=======\n// Add one number per line. The last newline is optional, and so is one\n// carriage return at the end of each line.\n>>>>>>>"
+  ],
+  "output_tokens": [
+   241
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tn, err := number(src, lo, hi)\n=======\n\t\tend := hi\n\t\tif end > lo && src[end-1] == '\\r' {\n\t\t\tend--\n\t\t}\n\t\tn, err := number(src, lo, end)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   202
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Report = {lines:usize,failed:usize,slowest:u32}\n=======\ntype Report = {lines:usize,failed:usize,average:u64}\n>>>>>>>\n<<<<<<<\n  let mut slowest:u32=0\n=======\n  let mut sum:u64=0\n>>>>>>>\n<<<<<<<\n    if duration>slowest { slowest=duration }\n=======\n    sum=sum+u64(duration)\n>>>>>>>\n<<<<<<<\n  Ok(Report(lines,failed,slowest))\n=======\n  let average:u64=if lines==0 then 0 else sum/u64(lines)\n  Ok(Report(lines,failed,average))\n>>>>>>>\n<<<<<<<\n    print_num(total.slowest)\n=======\n    print_num(total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   490
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    slowest: u32,\n=======\n    average: u64,\n>>>>>>>\n<<<<<<<\n    let mut slowest = 0;\n=======\n    let mut sum: u64 = 0;\n>>>>>>>\n<<<<<<<\n        slowest = slowest.max(duration);\n=======\n        sum += u64::from(duration);\n>>>>>>>\n<<<<<<<\n        slowest,\n=======\n        average: sum.checked_div(lines as u64).unwrap_or(0),\n>>>>>>>\n<<<<<<<\n            return println!(\"{} {} {}\", total.lines, total.failed, total.slowest);\n=======\n            return println!(\"{} {} {}\", total.lines, total.failed, total.average);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   256
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n#include <algorithm>\n#include <cstdint>\n=======\n#include <cstdint>\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest;\n=======\n    std::uint64_t average;\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest = 0;\n=======\n    std::uint64_t sum = 0;\n>>>>>>>\n<<<<<<<\n        slowest = std::max(slowest, *duration);\n=======\n        sum += *duration;\n>>>>>>>\n<<<<<<<\n    return Report{lines, failed, slowest};\n=======\n    return Report{lines, failed, lines == 0 ? 0 : sum / lines};\n>>>>>>>\n<<<<<<<\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->slowest << '\\n';\n=======\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->average << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   633
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tslowest       uint32\n=======\n\taverage       uint64\n>>>>>>>\n<<<<<<<\n\tslowest := uint32(0)\n=======\n\tsum := uint64(0)\n>>>>>>>\n<<<<<<<\n\t\tslowest = max(slowest, duration)\n\t}\n\treturn Report{lines, failed, slowest}, nil\n=======\n\t\tsum += uint64(duration)\n\t}\n\taverage := uint64(0)\n\tif lines > 0 {\n\t\taverage = sum / uint64(lines)\n\t}\n\treturn Report{lines, failed, average}, nil\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total.lines, total.failed, total.slowest)\n=======\n\tfmt.Println(total.lines, total.failed, total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   270
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Token = Name | Number | Text | Symbol | End\n=======\ntype Token = Name | Number | Text | Char | Symbol | End\n>>>>>>>\n<<<<<<<\n      return Ok(Text)\n    }\n=======\n      return Ok(Text)\n    }\n    if c==39 {\n      if at>=src.len { return Err(OpenText(start)) }\n      at=at+(if src[at]==92 then 2 else 1)\n      if at>=src.len || src[at]!=39 { return Err(OpenText(start)) }\n      at=at+1\n      return Ok(Char)\n    }\n>>>>>>>\n<<<<<<<\n      Text => { texts=texts+1 },\n=======\n      Text | Char => { texts=texts+1 },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   585
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Text,\n=======\n    Text,\n    Character,\n>>>>>>>\n<<<<<<<\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n=======\n            b'\\'' => {\n                *at += if src.get(*at) == Some(&b'\\\\') { 2 } else { 1 };\n                if src.get(*at) != Some(&b'\\'') {\n                    return Err(Bad::OpenText(start));\n                }\n                *at += 1;\n                return Ok(Token::Character);\n            }\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n>>>>>>>\n<<<<<<<\n            Token::Text => counts.texts += 1,\n=======\n            Token::Text | Token::Character => counts.texts += 1,\n>>>>>>>"
+  ],
+  "output_tokens": [
+   597
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nenum class Token { Name, Number, Text, Symbol, End };\n=======\nenum class Token { Name, Number, Text, Char, Symbol, End };\n>>>>>>>\n<<<<<<<\n            return Token::Text;\n        }\n=======\n            return Token::Text;\n        }\n        if (c == '\\'') {\n            at += at < src.size() && src[at] == '\\\\' ? 2 : 1;\n            if (at >= src.size() || src[at] != '\\'') {\n                return std::unexpected(Bad{Bad::OpenText, start});\n            }\n            ++at;\n            return Token::Char;\n        }\n>>>>>>>\n<<<<<<<\n        case Token::Text:\n=======\n        case Token::Text:\n        case Token::Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   500
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tText\n\tSymbol\n=======\n\tText\n\tChar\n\tSymbol\n>>>>>>>\n<<<<<<<\n\t\t\treturn Text, at + 1, nil\n=======\n\t\t\treturn Text, at + 1, nil\n\t\tcase c == '\\'':\n\t\t\tif at < len(src) && src[at] == '\\\\' {\n\t\t\t\tat++\n\t\t\t}\n\t\t\tat++\n\t\t\tif at >= len(src) || src[at] != '\\'' {\n\t\t\t\treturn End, at, Bad{OpenText, start}\n\t\t\t}\n\t\t\treturn Char, at + 1, nil\n>>>>>>>\n<<<<<<<\n\t\tcase Text:\n=======\n\t\tcase Text, Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   371
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Truncated(usize) | TooLong(usize)\n=======\ntype Bad = Truncated(usize) | TooLong(usize) | TooBig(usize)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }\n=======\n  while at<src.len decreases src.len-at {\n    let start=at\n    let value=decode(src,mut at)?\n    if value>~total { return Err(TooBig(start)) }\n    total=total+value\n  }\n>>>>>>>\n<<<<<<<\n    TooLong(at) => fail(\"too long\",at)\n=======\n    TooLong(at) => fail(\"too long\",at),\n    TooBig(at) => fail(\"too big\",at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   630
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    TooLong(usize),\n=======\n    TooLong(usize),\n    TooBig(usize),\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n        total = total.wrapping_add(decode(src, &mut at)?);\n=======\n        let start = at;\n        let value = decode(src, &mut at)?;\n        total = total.checked_add(value).ok_or(Bad::TooBig(start))?;\n>>>>>>>\n<<<<<<<\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n=======\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n        Err(Bad::TooBig(at)) => (\"too big\", at),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   300
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    enum Kind { Truncated, TooLong } kind;\n=======\n    enum Kind { Truncated, TooLong, TooBig } kind;\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n        auto value = decode(src, at);\n=======\n        std::size_t start = at;\n        auto value = decode(src, at);\n>>>>>>>\n<<<<<<<\n        __builtin_add_overflow(total, *value, &total);\n=======\n        if (__builtin_add_overflow(total, *value, &total)) {\n            return std::unexpected(Bad{Bad::TooBig, start});\n        }\n>>>>>>>\n<<<<<<<\n    const char *reasons[] = {\"truncated\", \"too long\"};\n=======\n    const char *reasons[] = {\"truncated\", \"too long\", \"too big\"};\n>>>>>>>"
+  ],
+  "output_tokens": [
+   455
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tTooLong\n)\n=======\n\tTooLong\n\tTooBig\n)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n\t\ttotal += value\n=======\n\t\tif total+value < total {\n\t\t\treturn 0, Bad{TooBig, at}\n\t\t}\n\t\ttotal += value\n>>>>>>>\n<<<<<<<\n\treasons := [...]string{\"truncated\", \"too long\"}\n=======\n\treasons := [...]string{\"truncated\", \"too long\", \"too big\"}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   222
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Rest = {need:usize,lo:u8,hi:u8}\n=======\ntype Rest = {need:usize,lo:u8,hi:u8}\ntype Counts = {chars:usize,newlines:usize}\n>>>>>>>\n<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src:Bytes)->Result[usize,Bad] !{} = {\n=======\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src:Bytes)->Result[Counts,Bad] !{} = {\n>>>>>>>\n<<<<<<<\n  let mut total=0\n=======\n  let mut total=0\n  let mut newlines=0\n>>>>>>>\n<<<<<<<\n    if rest.need==0 { total=total+1 }\n=======\n    if rest.need==0 { total=total+1 }\n    if c==10 { newlines=newlines+1 }\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(total)\n=======\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(Counts(total,newlines))\n>>>>>>>\n<<<<<<<\n  Ok(total) => {\n    print_num(total)\n=======\n  Ok(counts) => {\n    write_num(counts.chars)\n    print_bytes(\" \")\n    print_num(counts.newlines)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   809
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<usize, Bad> {\n=======\nstruct Counts {\n    chars: usize,\n    newlines: usize,\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<Counts, Bad> {\n>>>>>>>\n<<<<<<<\n    let mut total = 0;\n=======\n    let mut chars = 0;\n    let mut newlines = 0;\n>>>>>>>\n<<<<<<<\n            total += 1;\n        }\n=======\n            chars += 1;\n        }\n        if c == b'\\n' {\n            newlines += 1;\n        }\n>>>>>>>\n<<<<<<<\n    Ok(total)\n}\n=======\n    Ok(Counts { chars, newlines })\n}\n>>>>>>>\n<<<<<<<\n        Ok(total) => return println!(\"{total}\"),\n=======\n        Ok(Counts { chars, newlines }) => return println!(\"{chars} {newlines}\"),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   597
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nstatic std::expected<std::size_t, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0, total = 0;\n=======\nstruct Counts {\n    std::size_t characters, newlines;\n};\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nstatic std::expected<Counts, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0;\n    Counts total{};\n>>>>>>>\n<<<<<<<\n            ++total;\n        }\n=======\n            ++total.characters;\n        }\n        if (c == '\\n') {\n            ++total.newlines;\n        }\n>>>>>>>\n<<<<<<<\n        std::cout << *total << '\\n';\n=======\n        std::cout << total->characters << ' ' << total->newlines << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   588
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfunc count(src []byte) (int, error) {\n\tvar rest Rest\n\tstart, total := 0, 0\n=======\ntype Counts struct {\n\tchars, newlines int\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfunc count(src []byte) (Counts, error) {\n\tvar rest Rest\n\tvar total Counts\n\tstart := 0\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, Bad{Invalid, start}\n=======\n\t\t\t\treturn Counts{}, Bad{Invalid, start}\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, err\n=======\n\t\t\t\treturn Counts{}, err\n>>>>>>>\n<<<<<<<\n\t\t\ttotal++\n\t\t}\n=======\n\t\t\ttotal.chars++\n\t\t}\n\t\tif c == '\\n' {\n\t\t\ttotal.newlines++\n\t\t}\n>>>>>>>\n<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn Counts{}, Bad{Truncated, start}\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total)\n=======\n\tfmt.Println(total.chars, total.newlines)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   725
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    } else { merged.push(x) }\n=======\n    } else if x.lo<x.hi { merged.push(x) }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   208
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        match merged.last_mut() {\n=======\n        if x.lo == x.hi {\n            continue;\n        }\n        match merged.last_mut() {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   250
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n=======\n        if (x.lo == x.hi) {\n            continue;\n        }\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   221
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tn := len(merged)\n=======\n\t\tif x.lo == x.hi {\n\t\t\tcontinue\n\t\t}\n\t\tn := len(merged)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   155
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nfn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {\n  if empty { return Err(BadNumber(row)) }\n=======\nfn add(sum n:u64,row:usize)->Result[u64,Bad] !{} = {\n>>>>>>>\n<<<<<<<\n  let mut n:u64=0\n  let mut empty=true\n=======\n  let mut n:u64=0\n>>>>>>>\n<<<<<<<\n        sum=add(sum,n,empty,row)?\n        n=0\n        empty=true\n=======\n        sum=add(sum,n,row)?\n        n=0\n>>>>>>>\n<<<<<<<\n          Err(e) => { return Err(TooBig(row)) }\n        }\n        empty=false\n=======\n          Err(e) => { return Err(TooBig(row)) }\n        }\n>>>>>>>\n<<<<<<<\n  if field==column then add(sum,n,empty,row) else Ok(sum)\n=======\n  if field==column then add(sum,n,row) else Ok(sum)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   891
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Add the number from a finished field.\nfn add(sum: u64, n: u64, empty: bool, row: usize) -> Result<u64, Bad> {\n    if empty {\n        return Err(Bad::BadNumber(row));\n    }\n=======\n// Add the number from a finished field. An empty field counts as zero.\nfn add(sum: u64, n: u64, row: usize) -> Result<u64, Bad> {\n>>>>>>>\n<<<<<<<\n    let mut empty = true;\n=======\n>>>>>>>\n<<<<<<<\n                    sum = add(sum, n, empty, row)?;\n                    n = 0;\n                    empty = true;\n=======\n                    sum = add(sum, n, row)?;\n                    n = 0;\n>>>>>>>\n<<<<<<<\n                    empty = false;\n=======\n>>>>>>>\n<<<<<<<\n        add(sum, n, empty, row)\n    } else {\n=======\n        add(sum, n, row)\n    } else {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   651
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, bool empty,\n                                             std::size_t row) {\n    if (empty) {\n        return std::unexpected(Bad{Bad::BadNumber, row});\n    }\n=======\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, std::size_t row) {\n>>>>>>>\n<<<<<<<\n    bool empty = true;\n=======\n>>>>>>>\n<<<<<<<\n                auto next = add(sum, n, empty, row);\n=======\n                auto next = add(sum, n, row);\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n>>>>>>>\n<<<<<<<\n                n = *next;\n                empty = false;\n=======\n                n = *next;\n>>>>>>>\n<<<<<<<\n    return field == column ? add(sum, n, empty, row) : sum;\n=======\n    return field == column ? add(sum, n, row) : sum;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   678
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\nfunc add(sum, n uint64, empty bool, row int) (uint64, error) {\n\tif empty {\n\t\treturn 0, Bad{BadNumber, row}\n\t}\n=======\nfunc add(sum, n uint64, row int) (uint64, error) {\n>>>>>>>\n<<<<<<<\n\tempty := true\n\tstate := Start\n=======\n\tstate := Start\n>>>>>>>\n<<<<<<<\n\t\t\t\tnext, err := add(sum, n, empty, row)\n=======\n\t\t\t\tnext, err := add(sum, n, row)\n>>>>>>>\n<<<<<<<\n\t\t\t\tn = 0\n\t\t\t\tempty = true\n=======\n\t\t\t\tn = 0\n>>>>>>>\n<<<<<<<\n\t\t\t\tn = next\n\t\t\t\tempty = false\n=======\n\t\t\t\tn = next\n>>>>>>>\n<<<<<<<\n\t\treturn add(sum, n, empty, row)\n=======\n\t\treturn add(sum, n, row)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   602
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nuse std.stream.{try_fold_at,RowError,at_row}\n=======\nuse std.stream.{RowError}\n>>>>>>>\n<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =\n  xs |> filter(|x| x%2==0)\n    |> try_fold_at(0,|total x row| at_row(total +? x,row))\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} = {\n  let mut total:i64=0\n  for i in 0..xs.len {\n    if xs[i]%2==0 { total=total+i64(xs[i]) }\n  }\n  if total < -2147483648 || total > 2147483647 {\n    return Err(RowError(xs.len-1,Overflow))\n  }\n  Ok(i32(total))\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1107
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\n>>>>>>>\n<<<<<<<\n    xs.iter()\n        .enumerate()\n        .filter(|&(_, x)| x % 2 == 0)\n        .try_fold(0i32, |total, (row, &x)| {\n            total.checked_add(x).ok_or(Overflow { row })\n        })\n=======\n    let total: i64 = xs\n        .iter()\n        .filter(|&x| x % 2 == 0)\n        .map(|&x| i64::from(x))\n        .sum();\n    i32::try_from(total).map_err(|_| Overflow { row: xs.len() - 1 })\n>>>>>>>"
+  ],
+  "output_tokens": [
+   524
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total must fit in 32 bits. An error\n// carries the last row of the input.\n>>>>>>>\n<<<<<<<\n    std::int32_t total = 0;\n    for (std::size_t row = 0; row < xs.size(); ++row) {\n        std::int32_t x = xs[row];\n        if (x % 2 == 0 && __builtin_add_overflow(total, x, &total)) {\n            return std::unexpected(Overflow{row});\n        }\n    }\n    return total;\n=======\n    std::int64_t total = 0;\n    for (std::int32_t x : xs) {\n        if (x % 2 == 0) {\n            total += x;\n        }\n    }\n    if (total < INT32_MIN || total > INT32_MAX) {\n        return std::unexpected(Overflow{xs.size() - 1});\n    }\n    return static_cast<std::int32_t>(total);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   512
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\n=======\n// Add the even numbers. Only the final total has to fit in 32 bits.\n// An error carries the last row of the input.\n>>>>>>>\n<<<<<<<\n\tfor row, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\t\t\treturn 0, Overflow{row}\n\t\t\t}\n\t\t}\n\t}\n=======\n\tfor _, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t}\n\t}\n\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\treturn 0, Overflow{len(xs) - 1}\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   345
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n    if keys[mid]<key { lo=mid+1 } else { hi=mid }\n=======\n    if keys[mid]<=key { lo=mid+1 } else { hi=mid }\n>>>>>>>\n<<<<<<<\n    if at==keys.len || keys[at]!=key { return Err(Missing(row)) }\n    total=total+at\n=======\n    if at==0 || keys[at-1]!=key { return Err(Missing(row)) }\n    total=total+(at-1)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   398
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the last position whose key is not above the wanted key.\n// If there is none, the result wraps to usize::MAX, which is out of range.\n>>>>>>>\n<<<<<<<\n        if keys[mid] < key {\n=======\n        if keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n    lo\n}\n=======\n    lo.wrapping_sub(1)\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   385
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n        if (keys[mid] < key) {\n=======\n        if (keys[mid] <= key) {\n>>>>>>>\n<<<<<<<\n        if (at == keys.size() || keys[at] != key) {\n=======\n        if (at == 0 || keys[at - 1] != key) {\n>>>>>>>\n<<<<<<<\n        total += at;\n=======\n        total += at - 1;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   280
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n\t\tif keys[mid] < key {\n=======\n\t\tif keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n\t\tat := locate(keys, key)\n\t\tif at == len(keys) || keys[at] != key {\n=======\n\t\tat := locate(keys, key) - 1\n\t\tif at < 0 || keys[at] != key {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   312
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize)\n=======\ntype Cut = {at:usize,need:usize}\ntype Bad = Invalid(usize) | Truncated(Cut)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n=======\n  if rest.need>0 { return Err(Truncated(Cut(start,rest.need))) }\n>>>>>>>\n<<<<<<<\n    Truncated(at) => fail(\"truncated\",at)\n=======\n    Truncated(cut) => {\n      print_bytes(\"truncated at \")\n      write_num(cut.at)\n      print_bytes(\", missing \")\n      print_num(cut.need)\n      1\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   508
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Truncated(usize),\n=======\n    Truncated(usize, usize),\n>>>>>>>\n<<<<<<<\n        return Err(Bad::Truncated(start));\n=======\n        return Err(Bad::Truncated(start, rest.need));\n>>>>>>>\n<<<<<<<\n        Err(Bad::Truncated(at)) => (\"truncated\", at),\n=======\n        Err(Bad::Truncated(at, need)) => {\n            println!(\"truncated at {at}, missing {need}\");\n            std::process::exit(1);\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   200
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t at;\n=======\n    std::size_t at;\n    std::size_t missing = 0;\n>>>>>>>\n<<<<<<<\n        return std::unexpected(Bad{Bad::Truncated, start});\n=======\n        return std::unexpected(Bad{Bad::Truncated, start, rest.need});\n>>>>>>>\n<<<<<<<\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at << '\\n';\n=======\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at;\n    if (total.error().kind == Bad::Truncated) {\n        std::cout << \", missing \" << total.error().missing;\n    }\n    std::cout << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   424
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn 0, fmt.Errorf(\"%w, missing %d\", Bad{Truncated, start}, rest.need)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   330
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let start=if minus then lo+1 else lo\n=======\n  let plus=lo<hi && src[lo]==43\n  let start=if minus || plus then lo+1 else lo\n>>>>>>>"
+  ],
+  "output_tokens": [
+   253
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let start = if minus { lo + 1 } else { lo };\n=======\n    let plus = lo < hi && src[lo] == b'+';\n    let start = if minus || plus { lo + 1 } else { lo };\n>>>>>>>"
+  ],
+  "output_tokens": [
+   87
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t start = minus ? lo + 1 : lo;\n=======\n    bool plus = lo < hi && src[lo] == '+';\n    std::size_t start = minus || plus ? lo + 1 : lo;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   91
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tstart := lo\n\tif minus {\n=======\n\tstart := lo\n\tif minus || lo < hi && src[lo] == '+' {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   151
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if level==Error || status>=500 && status<=599 { failed=failed+1 }\n=======\n    if level==Error || status>=500 && status<=599 || duration>=1000 { failed=failed+1 }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   86
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        if matches!(level, Level::Error) || matches!(status, 500..=599) {\n=======\n        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   87
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (*level == Level::Error || (*status >= 500 && *status <= 599)) {\n=======\n        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration >= 1000) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   91
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif level == Error || status >= 500 && status <= 599 {\n=======\n\t\tif level == Error || status >= 500 && status <= 599 || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   73
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text needle:Bytes,at:usize)->Bool !{} = {\n  for i in 0..needle.len {\n    if text[at+i]!=needle[i] { return false }\n  }\n  true\n}\n=======\n// Match the needle at one position. A space matches a whole run of spaces.\n// Return the end of the matched text, or 0 if there is no match.\nfn matches(text needle:Bytes,at:usize)->usize !{} = {\n  let mut pos=at\n  for i in 0..needle.len {\n    if pos>=text.len || text[pos]!=needle[i] { return 0 }\n    if needle[i]==32 { pos=skip_range(text,pos,32,32) } else { pos=pos+1 }\n  }\n  pos\n}\n>>>>>>>\n<<<<<<<\n    if matches(text,needle,at) {\n=======\n    let next=matches(text,needle,at)\n    if next>at {\n>>>>>>>\n<<<<<<<\n      at=at+needle.len\n=======\n      at=next\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1202
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> bool {\n    needle.iter().enumerate().all(|(i, &c)| text[at + i] == c)\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches a whole run of spaces. Returns the end of the matched text.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> Option<usize> {\n    let mut end = at;\n    for &c in needle {\n        if text.get(end) != Some(&c) {\n            return None;\n        }\n        end += 1;\n        if c == b' ' {\n            while text.get(end) == Some(&b' ') {\n                end += 1;\n            }\n        }\n    }\n    Some(end)\n}\n>>>>>>>\n<<<<<<<\n        if matches(text, needle, at) {\n=======\n        if let Some(end) = matches(text, needle, at) {\n>>>>>>>\n<<<<<<<\n            at += needle.len();\n=======\n            at = end;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   659
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nstatic bool matches(Bytes text, Bytes needle, std::size_t at) {\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (text[at + i] != needle[i]) {\n            return false;\n        }\n    }\n    return true;\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches a whole run of spaces. Returns the end of the match, or `at` if\n// there is no match.\nstatic std::size_t match_end(Bytes text, Bytes needle, std::size_t at) {\n    std::size_t pos = at;\n    for (std::uint8_t c : needle) {\n        if (pos >= text.size() || text[pos] != c) {\n            return at;\n        }\n        ++pos;\n        if (c == ' ') {\n            while (pos < text.size() && text[pos] == ' ') {\n                ++pos;\n            }\n        }\n    }\n    return pos;\n}\n>>>>>>>\n<<<<<<<\n        if (matches(text, needle, at)) {\n=======\n        const std::size_t end = match_end(text, needle, at);\n        if (end != at) {\n>>>>>>>\n<<<<<<<\n            at += needle.size();\n=======\n            at = end;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   691
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfunc matches(text, needle []byte, at int) bool {\n\tfor i, c := range needle {\n\t\tif text[at+i] != c {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}\n=======\n// Compare the needle with the text at one position.\n// A space in the needle matches a whole run of spaces.\n// Return the end of the matched text, or -1.\nfunc matches(text, needle []byte, at int) int {\n\tfor _, c := range needle {\n\t\tif at >= len(text) || text[at] != c {\n\t\t\treturn -1\n\t\t}\n\t\tat++\n\t\tif c == ' ' {\n\t\t\tfor at < len(text) && text[at] == ' ' {\n\t\t\t\tat++\n\t\t\t}\n\t\t}\n\t}\n\treturn at\n}\n>>>>>>>\n<<<<<<<\n\t\tif matches(text, needle, at) {\n=======\n\t\tif end := matches(text, needle, at); end >= 0 {\n>>>>>>>\n<<<<<<<\n\t\t\tat += len(needle)\n=======\n\t\t\tat = end\n>>>>>>>"
+  ],
+  "output_tokens": [
+   595
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let mut empty=true\n=======\n  let mut empty=true\n  let mut spaced=false\n>>>>>>>\n<<<<<<<\n        n=0\n        empty=true\n=======\n        n=0\n        empty=true\n        spaced=false\n>>>>>>>\n<<<<<<<\n    else if state==Quoted && c==34 { state=Closed }\n=======\n    else if state==Quoted && c==34 { state=Closed }\n    else if field==column && c==32 && !empty && state!=Closed { spaced=true }\n>>>>>>>\n<<<<<<<\n        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }\n=======\n        if state==Closed || spaced || c<48 || c>57 { return Err(BadNumber(row)) }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   991
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let mut empty = true;\n=======\n    let mut empty = true;\n    let mut spaced = false;\n>>>>>>>\n<<<<<<<\n                    empty = true;\n                }\n=======\n                    empty = true;\n                    spaced = false;\n                }\n>>>>>>>\n<<<<<<<\n                    if state == State::Closed || !c.is_ascii_digit() {\n                        return Err(Bad::BadNumber(row));\n                    }\n                    n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                    empty = false;\n=======\n                    if state != State::Closed && c == b' ' && !empty {\n                        spaced = true;\n                    } else if state == State::Closed || spaced || !c.is_ascii_digit() {\n                        return Err(Bad::BadNumber(row));\n                    } else {\n                        n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                        empty = false;\n                    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   752
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool empty = true;\n=======\n    bool empty = true, spaced = false;\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n                empty = true;\n                spaced = false;\n>>>>>>>\n<<<<<<<\n                if (state == State::Closed || c < '0' || c > '9') {\n=======\n                if (c == ' ' && !empty && state != State::Closed) {\n                    spaced = true;\n                    continue;\n                }\n                if (state == State::Closed || spaced || c < '0' || c > '9') {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   678
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tempty := true\n=======\n\tempty := true\n\tspaced := false\n>>>>>>>\n<<<<<<<\n\t\t\t\tempty = true\n=======\n\t\t\t\tempty = true\n\t\t\t\tspaced = false\n>>>>>>>\n<<<<<<<\n\t\t\tstate = Closed\n=======\n\t\t\tstate = Closed\n\t\tcase field == column && c == ' ' && !empty && state != Closed:\n\t\t\tspaced = true\n>>>>>>>\n<<<<<<<\n\t\t\t\tif state == Closed || c < '0' || c > '9' {\n=======\n\t\t\t\tif state == Closed || spaced || c < '0' || c > '9' {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   640
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    match total +? number(src,lo,hi)? {\n=======\n    let last=if hi>lo && src[hi-1]==13 then hi-1 else hi\n    match total +? number(src,lo,last)? {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   325
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        total = total\n            .checked_add(number(src, lo, hi)?)\n=======\n        let end = if lo < hi && src[hi - 1] == b'\\r' { hi - 1 } else { hi };\n        total = total\n            .checked_add(number(src, lo, end)?)\n>>>>>>>\n<<<<<<<\n// Add one number per line. The last newline is optional.\n=======\n// Add one number per line. The last newline is optional, and so is one\n// carriage return at the end of each line.\n>>>>>>>"
+  ],
+  "output_tokens": [
+   359
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        auto n = number(src, lo, hi);\n=======\n        std::size_t end = hi > lo && src[hi - 1] == '\\r' ? hi - 1 : hi;\n        auto n = number(src, lo, end);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   91
+  ]
+ },
+ {
+  "model": "Opus 5.6",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tn, err := number(src, lo, hi)\n=======\n\t\tend := hi\n\t\tif end > lo && src[end-1] == '\\r' {\n\t\t\tend--\n\t\t}\n\t\tn, err := number(src, lo, end)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   197
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Report = {lines:usize,failed:usize,slowest:u32}\n=======\ntype Report = {lines:usize,failed:usize,average:u32}\n>>>>>>>\n<<<<<<<\n  let mut slowest:u32=0\n=======\n  let mut total:u64=0\n>>>>>>>\n<<<<<<<\n    if duration>slowest { slowest=duration }\n=======\n    total=total+u64(duration)\n>>>>>>>\n<<<<<<<\n  Ok(Report(lines,failed,slowest))\n=======\n  let average:u32 = if lines==0 then 0 else u32(total/u64(lines))\n  Ok(Report(lines,failed,average))\n>>>>>>>\n<<<<<<<\n    print_num(total.slowest)\n=======\n    print_num(total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1887
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    slowest: u32,\n=======\n    average: u32,\n>>>>>>>\n<<<<<<<\n    let mut slowest = 0;\n=======\n    let mut total: u64 = 0;\n>>>>>>>\n<<<<<<<\n        slowest = slowest.max(duration);\n=======\n        total += u64::from(duration);\n>>>>>>>\n<<<<<<<\n    Ok(Report {\n        lines,\n        failed,\n        slowest,\n    })\n=======\n    let average = if lines == 0 { 0 } else { total / lines as u64 };\n    Ok(Report {\n        lines,\n        failed,\n        average: average as u32,\n    })\n>>>>>>>\n<<<<<<<\n            return println!(\"{} {} {}\", total.lines, total.failed, total.slowest);\n=======\n            return println!(\"{} {} {}\", total.lines, total.failed, total.average);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1524
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t lines, failed;\n    std::uint32_t slowest;\n=======\n    std::size_t lines, failed;\n    std::uint32_t average;\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest = 0;\n=======\n    std::uint64_t total = 0;\n>>>>>>>\n<<<<<<<\n        slowest = std::max(slowest, *duration);\n=======\n        total += *duration;\n>>>>>>>\n<<<<<<<\n    return Report{lines, failed, slowest};\n=======\n    return Report{lines, failed, static_cast<std::uint32_t>(lines == 0 ? 0 : total / lines)};\n>>>>>>>\n<<<<<<<\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->slowest << '\\n';\n=======\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->average << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1663
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "average_duration",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tslowest       uint32\n=======\n\taverage       uint32\n>>>>>>>\n<<<<<<<\n\tslowest := uint32(0)\n=======\n\ttotal := uint64(0)\n>>>>>>>\n<<<<<<<\n\t\tslowest = max(slowest, duration)\n=======\n\t\ttotal += uint64(duration)\n>>>>>>>\n<<<<<<<\n\treturn Report{lines, failed, slowest}, nil\n=======\n\taverage := uint32(0)\n\tif lines > 0 {\n\t\taverage = uint32(total / uint64(lines))\n\t}\n\treturn Report{lines, failed, average}, nil\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total.lines, total.failed, total.slowest)\n=======\n\tfmt.Println(total.lines, total.failed, total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1557
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Token = Name | Number | Text | Symbol | End\n=======\ntype Token = Name | Number | Text | Char | Symbol | End\n>>>>>>>\n<<<<<<<\n    if c==33 || c==38 || c>=40 && c<=47 || c>=58 && c<=62 || c==91 || c==93 || c>=123 && c<=125 {\n=======\n    if c==39 {\n      if at<src.len && src[at]==92 { at=at+1 }\n      if at<src.len { at=at+1 }\n      if at<src.len && src[at]==39 {\n        at=at+1\n        return Ok(Char)\n      }\n      return Err(OpenText(start))\n    }\n    if c==33 || c==38 || c>=40 && c<=47 || c>=58 && c<=62 || c==91 || c==93 || c>=123 && c<=125 {\n>>>>>>>\n<<<<<<<\n      Text => { texts=texts+1 },\n=======\n      Text | Char => { texts=texts+1 },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2680
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Text,\n    Symbol,\n=======\n    Text,\n    Char,\n    Symbol,\n>>>>>>>\n<<<<<<<\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n=======\n            b'\\'' => {\n                if src.get(*at) == Some(&b'\\\\') {\n                    *at += 2;\n                } else {\n                    *at += 1;\n                }\n                if src.get(*at) != Some(&b'\\'') {\n                    return Err(Bad::OpenText(start));\n                }\n                *at += 1;\n                return Ok(Token::Char);\n            }\n            b'!' | b'&' | b'('..=b'/' | b':'..=b'>' | b'[' | b']' | b'{'..=b'}' => {\n>>>>>>>\n<<<<<<<\n            Token::Text => counts.texts += 1,\n=======\n            Token::Text | Token::Char => counts.texts += 1,\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1998
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nenum class Token { Name, Number, Text, Symbol, End };\n=======\nenum class Token { Name, Number, Text, Char, Symbol, End };\n>>>>>>>\n<<<<<<<\n            return Token::Text;\n        }\n=======\n            return Token::Text;\n        }\n        if (c == '\\'') {\n            if (at >= src.size()) {\n                return std::unexpected(Bad{Bad::OpenText, start});\n            }\n            at += src[at] == '\\\\' ? 2 : 1;\n            if (at >= src.size() || src[at] != '\\'') {\n                return std::unexpected(Bad{Bad::OpenText, start});\n            }\n            ++at;\n            return Token::Char;\n        }\n>>>>>>>\n<<<<<<<\n        case Token::Text:\n            ++counts.texts;\n=======\n        case Token::Text:\n        case Token::Char:\n            ++counts.texts;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1947
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "char_literals",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tText\n\tSymbol\n=======\n\tText\n\tChar\n\tSymbol\n>>>>>>>\n<<<<<<<\n\t\t\treturn Text, at + 1, nil\n=======\n\t\t\treturn Text, at + 1, nil\n\t\tcase c == '\\'':\n\t\t\tif at < len(src) && src[at] == '\\\\' {\n\t\t\t\tat++\n\t\t\t}\n\t\t\tat++\n\t\t\tif at >= len(src) || src[at] != '\\'' {\n\t\t\t\treturn End, at, Bad{OpenText, start}\n\t\t\t}\n\t\t\treturn Char, at + 1, nil\n>>>>>>>\n<<<<<<<\n\t\tcase Text:\n=======\n\t\tcase Text, Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2158
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Truncated(usize) | TooLong(usize)\n=======\ntype Bad = Truncated(usize) | TooLong(usize) | TooBig(usize)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }\n=======\n  while at<src.len decreases src.len-at {\n    let start=at\n    let n=decode(src,mut at)?\n    if n>~total { return Err(TooBig(start)) }\n    total=total+n\n  }\n>>>>>>>\n<<<<<<<\n    TooLong(at) => fail(\"too long\",at)\n=======\n    TooLong(at) => fail(\"too long\",at),\n    TooBig(at) => fail(\"too big\",at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2441
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\nenum Bad {\n    Truncated(usize),\n    TooLong(usize),\n}\n=======\nenum Bad {\n    Truncated(usize),\n    TooLong(usize),\n    TooBig(usize),\n}\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n    while at < src.len() {\n        total = total.wrapping_add(decode(src, &mut at)?);\n    }\n=======\n    while at < src.len() {\n        let start = at;\n        let number = decode(src, &mut at)?;\n        total = total.checked_add(number).ok_or(Bad::TooBig(start))?;\n    }\n>>>>>>>\n<<<<<<<\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n=======\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n        Err(Bad::TooBig(at)) => (\"too big\", at),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1574
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nenum Kind { Truncated, TooLong } kind;\n=======\nenum Kind { Truncated, TooLong, TooBig } kind;\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. A total past 64 bits is an error.\n>>>>>>>\n<<<<<<<\n    while (at < src.size()) {\n        auto value = decode(src, at);\n        if (!value) {\n            return value;\n        }\n        __builtin_add_overflow(total, *value, &total);\n    }\n=======\n    while (at < src.size()) {\n        std::size_t start = at;\n        auto value = decode(src, at);\n        if (!value) {\n            return value;\n        }\n        if (__builtin_add_overflow(total, *value, &total)) {\n            return std::unexpected(Bad{Bad::TooBig, start});\n        }\n    }\n>>>>>>>\n<<<<<<<\n    const char *reasons[] = {\"truncated\", \"too long\"};\n=======\n    const char *reasons[] = {\"truncated\", \"too long\", \"too big\"};\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1695
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "checked_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tTruncated Kind = iota\n\tTooLong\n)\n=======\n\tTruncated Kind = iota\n\tTooLong\n\tTooBig\n)\n>>>>>>>\n<<<<<<<\n\tfor at < len(src) {\n\t\tvalue, next, err := decode(src, at)\n\t\tif err != nil {\n\t\t\treturn 0, err\n\t\t}\n\t\ttotal += value\n\t\tat = next\n\t}\n=======\n\tfor at < len(src) {\n\t\tstart := at\n\t\tvalue, next, err := decode(src, at)\n\t\tif err != nil {\n\t\t\treturn 0, err\n\t\t}\n\t\tif value > ^uint64(0)-total {\n\t\t\treturn 0, Bad{TooBig, start}\n\t\t}\n\t\ttotal += value\n\t\tat = next\n\t}\n>>>>>>>\n<<<<<<<\n\treasons := [...]string{\"truncated\", \"too long\"}\n=======\n\treasons := [...]string{\"truncated\", \"too long\", \"too big\"}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1456
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Rest = {need:usize,lo:u8,hi:u8}\n=======\ntype Rest = {need:usize,lo:u8,hi:u8}\ntype Counts = {chars:usize,newlines:usize}\n>>>>>>>\n<<<<<<<\nfn count(src:Bytes)->Result[usize,Bad] !{} = {\n=======\nfn count(src:Bytes)->Result[Counts,Bad] !{} = {\n>>>>>>>\n<<<<<<<\n  let mut total=0\n=======\n  let mut total=0\n  let mut newlines=0\n>>>>>>>\n<<<<<<<\n    let c=src[i]\n=======\n    let c=src[i]\n    if c==10 { newlines=newlines+1 }\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(total)\n=======\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(Counts(total,newlines))\n>>>>>>>\n<<<<<<<\n  Ok(total) => {\n    print_num(total)\n    0\n  },\n=======\n  Ok(counts) => {\n    write_num(counts.chars)\n    print_bytes(\" \")\n    print_num(counts.newlines)\n    0\n  },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2449
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<usize, Bad> {\n    let mut rest = Rest::default();\n    let mut start = 0;\n    let mut total = 0;\n=======\nstruct Counts {\n    chars: usize,\n    newlines: usize,\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<Counts, Bad> {\n    let mut rest = Rest::default();\n    let mut start = 0;\n    let mut total = 0;\n    let mut newlines = 0;\n>>>>>>>\n<<<<<<<\n        if rest.need == 0 {\n            total += 1;\n        }\n    }\n    if rest.need > 0 {\n        return Err(Bad::Truncated(start));\n    }\n    Ok(total)\n=======\n        if rest.need == 0 {\n            total += 1;\n            if c == b'\\n' {\n                newlines += 1;\n            }\n        }\n    }\n    if rest.need > 0 {\n        return Err(Bad::Truncated(start));\n    }\n    Ok(Counts { chars: total, newlines })\n>>>>>>>\n<<<<<<<\n        Ok(total) => return println!(\"{total}\"),\n=======\n        Ok(counts) => return println!(\"{} {}\", counts.chars, counts.newlines),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1978
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nstruct Rest {\n    std::size_t need;\n    std::uint8_t lo, hi;\n};\n=======\nstruct Rest {\n    std::size_t need;\n    std::uint8_t lo, hi;\n};\n\nstruct Counts {\n    std::size_t chars;\n    std::size_t newlines;\n};\n>>>>>>>\n<<<<<<<\nstatic std::expected<std::size_t, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0, total = 0;\n    for (std::size_t i = 0; i < src.size(); ++i) {\n        std::uint8_t c = src[i];\n        if (rest.need > 0) {\n=======\nstatic std::expected<Counts, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0, total = 0, newlines = 0;\n    for (std::size_t i = 0; i < src.size(); ++i) {\n        std::uint8_t c = src[i];\n        if (c == '\\n') {\n            ++newlines;\n        }\n        if (rest.need > 0) {\n>>>>>>>\n<<<<<<<\n    return total;\n}\n=======\n    return Counts{total, newlines};\n}\n>>>>>>>\n<<<<<<<\n    auto total = count(src);\n    if (total) {\n        std::cout << *total << '\\n';\n=======\n    auto total = count(src);\n    if (total) {\n        std::cout << total->chars << ' ' << total->newlines << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2165
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "count_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfunc count(src []byte) (int, error) {\n\tvar rest Rest\n\tstart, total := 0, 0\n\tfor i, c := range src {\n\t\tif rest.need > 0 {\n\t\t\tif c < rest.lo || c > rest.hi {\n\t\t\t\treturn 0, Bad{Invalid, start}\n\t\t\t}\n\t\t\trest = Rest{rest.need - 1, 128, 191}\n\t\t} else if c > 127 {\n\t\t\tnext, err := lead(c, i)\n\t\t\tif err != nil {\n\t\t\t\treturn 0, err\n\t\t\t}\n\t\t\trest = next\n\t\t\tstart = i\n\t\t}\n\t\tif rest.need == 0 {\n\t\t\ttotal++\n\t\t}\n\t}\n\tif rest.need > 0 {\n\t\treturn 0, Bad{Truncated, start}\n\t}\n\treturn total, nil\n}\n=======\ntype Counts struct {\n\tchars, newlines int\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfunc count(src []byte) (Counts, error) {\n\tvar rest Rest\n\tvar counts Counts\n\tstart := 0\n\tfor i, c := range src {\n\t\tif rest.need > 0 {\n\t\t\tif c < rest.lo || c > rest.hi {\n\t\t\t\treturn Counts{}, Bad{Invalid, start}\n\t\t\t}\n\t\t\trest = Rest{rest.need - 1, 128, 191}\n\t\t} else if c > 127 {\n\t\t\tnext, err := lead(c, i)\n\t\t\tif err != nil {\n\t\t\t\treturn Counts{}, err\n\t\t\t}\n\t\t\trest = next\n\t\t\tstart = i\n\t\t}\n\t\tif rest.need == 0 {\n\t\t\tcounts.chars++\n\t\t}\n\t\tif c == '\\n' {\n\t\t\tcounts.newlines++\n\t\t}\n\t}\n\tif rest.need > 0 {\n\t\treturn Counts{}, Bad{Truncated, start}\n\t}\n\treturn counts, nil\n}\n>>>>>>>\n<<<<<<<\n\ttotal, err := count(src)\n\tif err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(1)\n\t}\n\tfmt.Println(total)\n=======\n\tcounts, err := count(src)\n\tif err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(1)\n\t}\n\tfmt.Println(counts.chars, counts.newlines)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2616
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if i>0 && x.lo<xs[i-1].lo { return Err(Unsorted(i)) }\n=======\n    if i>0 && x.lo<xs[i-1].lo { return Err(Unsorted(i)) }\n    if x.lo==x.hi { continue }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   773
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        if i > 0 && x.lo < xs[i - 1].lo {\n            return Err(Bad::Unsorted(i));\n        }\n=======\n        if i > 0 && x.lo < xs[i - 1].lo {\n            return Err(Bad::Unsorted(i));\n        }\n        if x.lo == x.hi {\n            continue;\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   509
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n            merged.back().hi = std::max(merged.back().hi, x.hi);\n        } else {\n            merged.push_back(x);\n        }\n=======\n        if (x.lo == x.hi) {\n            continue;\n        }\n        if (!merged.empty() && x.lo <= merged.back().hi) {\n            merged.back().hi = std::max(merged.back().hi, x.hi);\n        } else {\n            merged.push_back(x);\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   671
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "drop_empty",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif i > 0 && x.lo < xs[i-1].lo {\n\t\t\treturn nil, Bad{Unsorted, i}\n\t\t}\n=======\n\t\tif i > 0 && x.lo < xs[i-1].lo {\n\t\t\treturn nil, Bad{Unsorted, i}\n\t\t}\n\t\tif x.lo == x.hi {\n\t\t\tcontinue\n\t\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   805
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nfn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {\n  if empty { return Err(BadNumber(row)) }\n  match sum +? n {\n=======\nfn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {\n  match sum +? n {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1275
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\nfn add(sum: u64, n: u64, empty: bool, row: usize) -> Result<u64, Bad> {\n    if empty {\n        return Err(Bad::BadNumber(row));\n    }\n=======\nfn add(sum: u64, n: u64, empty: bool, row: usize) -> Result<u64, Bad> {\n    if empty {\n        return Ok(sum);\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1174
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    if (empty) {\n        return std::unexpected(Bad{Bad::BadNumber, row});\n    }\n=======\n    if (empty) {\n        return sum;\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1565
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "empty_as_zero",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tif empty {\n\t\treturn 0, Bad{BadNumber, row}\n\t}\n=======\n\tif empty {\n\t\treturn sum, nil\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1222
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nuse std.stream.{try_fold_at,RowError,at_row}\n=======\nuse std.stream.{RowError}\n>>>>>>>\n<<<<<<<\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =\n  xs |> filter(|x| x%2==0)\n    |> try_fold_at(0,|total x row| at_row(total +? x,row))\n=======\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} = {\n  let mut total:i64=0\n  let mut i=0\n  while i<xs.len decreases xs.len-i {\n    if xs[i]%2==0 { total=total+i64(xs[i]) }\n    i=i+1\n  }\n  if total>=-2147483648 && total<=2147483647 then Ok(i32(total)) else Err(RowError(xs.len-1,Overflow))\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3626
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\nfn sum_even(xs: &[i32]) -> Result<i32, Overflow> {\n    xs.iter()\n        .enumerate()\n        .filter(|&(_, x)| x % 2 == 0)\n        .try_fold(0i32, |total, (row, &x)| {\n            total.checked_add(x).ok_or(Overflow { row })\n        })\n}\n=======\nfn sum_even(xs: &[i32]) -> Result<i32, Overflow> {\n    let total: i64 = xs.iter().filter(|&&x| x % 2 == 0).map(|&x| x as i64).sum();\n    i32::try_from(total).map_err(|_| Overflow { row: xs.len() - 1 })\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1103
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::int32_t total = 0;\n    for (std::size_t row = 0; row < xs.size(); ++row) {\n        std::int32_t x = xs[row];\n        if (x % 2 == 0 && __builtin_add_overflow(total, x, &total)) {\n            return std::unexpected(Overflow{row});\n        }\n    }\n    return total;\n=======\n    std::int64_t total = 0;\n    for (std::int32_t x : xs) {\n        if (x % 2 == 0) {\n            total += x;\n        }\n    }\n    if (total < INT32_MIN || total > INT32_MAX) {\n        return std::unexpected(Overflow{xs.size() - 1});\n    }\n    return static_cast<std::int32_t>(total);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1697
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "final_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\ttotal := int64(0)\n\tfor row, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\t\t\treturn 0, Overflow{row}\n\t\t\t}\n\t\t}\n\t}\n\treturn int32(total), nil\n=======\n\ttotal := int64(0)\n\tfor _, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t}\n\t}\n\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\treturn 0, Overflow{len(xs) - 1}\n\t}\n\treturn int32(total), nil\n>>>>>>>"
+  ],
+  "output_tokens": [
+   917
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n    if keys[mid]<key { lo=mid+1 } else { hi=mid }\n=======\n    if keys[mid]<=key { lo=mid+1 } else { hi=mid }\n>>>>>>>\n<<<<<<<\n    if at==keys.len || keys[at]!=key { return Err(Missing(row)) }\n    total=total+at\n=======\n    if at==0 || keys[at-1]!=key { return Err(Missing(row)) }\n    total=total+at-1\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1450
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        let at = locate(keys, key);\n        if keys.get(at) != Some(&key) {\n            return Err(Missing { row });\n        }\n        total += at;\n=======\n        let past = keys.partition_point(|&k| k <= key);\n        if past == 0 || keys[past - 1] != key {\n            return Err(Missing { row });\n        }\n        total += past - 1;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   906
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n        if (keys[mid] < key) {\n=======\n        if (keys[mid] <= key) {\n>>>>>>>\n<<<<<<<\n        std::size_t at = locate(keys, key);\n        if (at == keys.size() || keys[at] != key) {\n            return std::unexpected(Missing{row});\n        }\n        total += at;\n=======\n        std::size_t at = locate(keys, key);\n        if (at == 0 || keys[at - 1] != key) {\n            return std::unexpected(Missing{row});\n        }\n        total += at - 1;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1356
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "last_position",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n\t\tif keys[mid] < key {\n=======\n\t\tif keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n\t\tat := locate(keys, key)\n\t\tif at == len(keys) || keys[at] != key {\n\t\t\treturn 0, Missing{row}\n\t\t}\n\t\ttotal += at\n=======\n\t\tat := locate(keys, key)\n\t\tif at == 0 || keys[at-1] != key {\n\t\t\treturn 0, Missing{row}\n\t\t}\n\t\ttotal += at - 1\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1539
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize)\n=======\ntype Bad = Invalid(usize) | Truncated(usize,usize)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n=======\n  if rest.need>0 { return Err(Truncated(start,rest.need)) }\n>>>>>>>\n<<<<<<<\n    Truncated(at) => fail(\"truncated\",at)\n=======\n    Truncated(at,missing) => {\n      print_bytes(\"truncated at \")\n      write_num(at)\n      print_bytes(\", missing \")\n      print_num(missing)\n      1\n    }\n>>>>>>>",
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize,usize)\n=======\ntype Gap = {at:usize,missing:usize}\ntype Bad = Invalid(usize) | Truncated(Gap)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start,rest.need)) }\n=======\n  if rest.need>0 { return Err(Truncated(Gap(start,rest.need))) }\n>>>>>>>\n<<<<<<<\n    Truncated(at,missing) => {\n      print_bytes(\"truncated at \")\n      write_num(at)\n      print_bytes(\", missing \")\n      print_num(missing)\n      1\n    }\n=======\n    Truncated(gap) => {\n      print_bytes(\"truncated at \")\n      write_num(gap.at)\n      print_bytes(\", missing \")\n      print_num(gap.missing)\n      1\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1704,
+   1753
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Truncated(usize),\n=======\n    Truncated(usize, usize),\n>>>>>>>\n<<<<<<<\n        return Err(Bad::Truncated(start));\n=======\n        return Err(Bad::Truncated(start, rest.need));\n>>>>>>>\n<<<<<<<\n    let (reason, at) = match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => (\"invalid\", at),\n        Err(Bad::Truncated(at)) => (\"truncated\", at),\n    };\n    println!(\"{reason} at {at}\");\n=======\n    let text = match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => format!(\"invalid at {at}\"),\n        Err(Bad::Truncated(at, missing)) => format!(\"truncated at {at}, missing {missing}\"),\n    };\n    println!(\"{text}\");\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2065
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t at;\n=======\n    std::size_t at;\n    std::size_t missing = 0;\n>>>>>>>\n<<<<<<<\n        return std::unexpected(Bad{Bad::Truncated, start});\n=======\n        return std::unexpected(Bad{Bad::Truncated, start, rest.need});\n>>>>>>>\n<<<<<<<\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at << '\\n';\n=======\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at;\n    if (total.error().kind == Bad::Truncated) {\n        std::cout << \", missing \" << total.error().missing;\n    }\n    std::cout << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2169
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "missing_bytes",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\ntype Bad struct {\n\tkind Kind\n\tat   int\n}\n=======\ntype Bad struct {\n\tkind    Kind\n\tat      int\n\tmissing int\n}\n>>>>>>>\n<<<<<<<\n\treturn Rest{}, Bad{Invalid, at}\n=======\n\treturn Rest{}, Bad{Invalid, at, 0}\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, Bad{Invalid, start}\n=======\n\t\t\t\treturn 0, Bad{Invalid, start, 0}\n>>>>>>>\n<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn 0, Bad{Truncated, start, rest.need}\n>>>>>>>\n<<<<<<<\n\treasons := [...]string{\"invalid\", \"truncated\"}\n\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at)\n=======\n\treasons := [...]string{\"invalid\", \"truncated\"}\n\tif bad.kind == Truncated {\n\t\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at, \", missing \", bad.missing)\n\t}\n\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2714
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let minus=lo<hi && src[lo]==45\n  let start=if minus then lo+1 else lo\n=======\n  let minus=lo<hi && src[lo]==45\n  let plus=lo<hi && src[lo]==43\n  let start=if minus || plus then lo+1 else lo\n>>>>>>>"
+  ],
+  "output_tokens": [
+   351
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let minus = lo < hi && src[lo] == b'-';\n    let start = if minus { lo + 1 } else { lo };\n=======\n    let minus = lo < hi && src[lo] == b'-';\n    let plus = lo < hi && src[lo] == b'+';\n    let start = if minus || plus { lo + 1 } else { lo };\n>>>>>>>"
+  ],
+  "output_tokens": [
+   829
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool minus = lo < hi && src[lo] == '-';\n    std::size_t start = minus ? lo + 1 : lo;\n=======\n    bool minus = lo < hi && src[lo] == '-';\n    bool plus = lo < hi && src[lo] == '+';\n    std::size_t start = (minus || plus) ? lo + 1 : lo;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   858
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "plus_sign",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tstart := lo\n\tif minus {\n\t\tstart = lo + 1\n\t}\n=======\n\tstart := lo\n\tif minus || lo < hi && src[lo] == '+' {\n\t\tstart = lo + 1\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   880
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if level==Error || status>=500 && status<=599 { failed=failed+1 }\n=======\n    if level==Error || status>=500 && status<=599 || duration>=1000 { failed=failed+1 }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   362
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        if matches!(level, Level::Error) || matches!(status, 500..=599) {\n=======\n        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   474
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (*level == Level::Error || (*status >= 500 && *status <= 599)) {\n=======\n        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration >= 1000) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   275
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "slow_requests",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif level == Error || status >= 500 && status <= 599 {\n=======\n\t\tif level == Error || status >= 500 && status <= 599 || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   357
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Hits = {count:usize,first:usize,last:usize}\n=======\nuse std.option.{Option}\n\ntype Hits = {count:usize,first:usize,last:usize}\n>>>>>>>\n<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text needle:Bytes,at:usize)->Bool !{} = {\n  for i in 0..needle.len {\n    if text[at+i]!=needle[i] { return false }\n  }\n  true\n}\n=======\n// Compare the needle with the text at one position.\n// A space in the needle matches one or more spaces in the text.\n// Returns the position just after the matched text.\nfn matches(text needle:Bytes,at:usize)->Option[usize] !{} = {\n  let space:u8=32\n  let mut p=at\n  for i in 0..needle.len {\n    if p>=text.len { return None[usize]() }\n    if needle[i]==space {\n      if text[p]!=space { return None[usize]() }\n      while p<text.len && text[p]==space decreases text.len-p {\n        p=p+1\n      }\n    } else {\n      if text[p]!=needle[i] { return None[usize]() }\n      p=p+1\n    }\n  }\n  Some(p)\n}\n>>>>>>>\n<<<<<<<\n  while at+needle.len<=text.len decreases text.len-at {\n    if matches(text,needle,at) {\n      if count==0 { first=at }\n      last=at\n      count=count+1\n      at=at+needle.len\n    } else { at=at+1 }\n  }\n=======\n  while at<text.len decreases text.len-at {\n    match matches(text,needle,at) {\n      Some(after) => {\n        if count==0 { first=at }\n        last=at\n        count=count+1\n        at=after\n      },\n      None => { at=at+1 }\n    }\n  }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   6232
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> bool {\n    needle.iter().enumerate().all(|(i, &c)| text[at + i] == c)\n}\n=======\n// Compare the needle with the text at one position.\n// A space in the needle matches one or more spaces in the text.\n// Returns the position just after the match.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> Option<usize> {\n    let mut pos = at;\n    for &c in needle {\n        if c == b' ' {\n            if pos >= text.len() || text[pos] != b' ' {\n                return None;\n            }\n            while pos < text.len() && text[pos] == b' ' {\n                pos += 1;\n            }\n        } else {\n            if pos >= text.len() || text[pos] != c {\n                return None;\n            }\n            pos += 1;\n        }\n    }\n    Some(pos)\n}\n>>>>>>>\n<<<<<<<\n    while at + needle.len() <= text.len() {\n        if matches(text, needle, at) {\n            if count == 0 {\n                first = at;\n            }\n            last = at;\n            count += 1;\n            at += needle.len();\n        } else {\n=======\n    while at < text.len() {\n        if let Some(end) = matches(text, needle, at) {\n            if count == 0 {\n                first = at;\n            }\n            last = at;\n            count += 1;\n            at = end;\n        } else {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1984
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nstatic bool matches(Bytes text, Bytes needle, std::size_t at) {\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (text[at + i] != needle[i]) {\n            return false;\n        }\n    }\n    return true;\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches a run of one or more spaces. Returns the length of the matched text,\n// or 0 when there is no match.\nstatic std::size_t matches(Bytes text, Bytes needle, std::size_t at) {\n    std::size_t pos = at;\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (needle[i] == ' ') {\n            if (pos >= text.size() || text[pos] != ' ') {\n                return 0;\n            }\n            while (pos < text.size() && text[pos] == ' ') {\n                ++pos;\n            }\n        } else {\n            if (pos >= text.size() || text[pos] != needle[i]) {\n                return 0;\n            }\n            ++pos;\n        }\n    }\n    return pos - at;\n}\n>>>>>>>\n<<<<<<<\n        if (matches(text, needle, at)) {\n            if (count == 0) {\n                first = at;\n            }\n            last = at;\n            ++count;\n            at += needle.size();\n=======\n        std::size_t len = matches(text, needle, at);\n        if (len != 0) {\n            if (count == 0) {\n                first = at;\n            }\n            last = at;\n            ++count;\n            at += len;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2420
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "space_runs",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfunc matches(text, needle []byte, at int) bool {\n\tfor i, c := range needle {\n\t\tif text[at+i] != c {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches a whole run of one or more spaces. It returns the length of the text\n// that matched.\nfunc matches(text, needle []byte, at int) (int, bool) {\n\tpos := at\n\tfor _, c := range needle {\n\t\tif c == ' ' {\n\t\t\tif pos >= len(text) || text[pos] != ' ' {\n\t\t\t\treturn 0, false\n\t\t\t}\n\t\t\tfor pos < len(text) && text[pos] == ' ' {\n\t\t\t\tpos++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tif pos >= len(text) || text[pos] != c {\n\t\t\treturn 0, false\n\t\t}\n\t\tpos++\n\t}\n\treturn pos - at, true\n}\n>>>>>>>\n<<<<<<<\n\t\tif matches(text, needle, at) {\n\t\t\tif count == 0 {\n\t\t\t\tfirst = at\n\t\t\t}\n\t\t\tlast = at\n\t\t\tcount++\n\t\t\tat += len(needle)\n\t\t} else {\n=======\n\t\tif n, ok := matches(text, needle, at); ok {\n\t\t\tif count == 0 {\n\t\t\t\tfirst = at\n\t\t\t}\n\t\t\tlast = at\n\t\t\tcount++\n\t\t\tat += n\n\t\t} else {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1626
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let mut empty=true\n=======\n  let mut empty=true\n  let mut spaced=false\n>>>>>>>\n<<<<<<<\n        n=0\n        empty=true\n=======\n        n=0\n        empty=true\n        spaced=false\n>>>>>>>\n<<<<<<<\n      if field==column {\n        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }\n        match extend(n,c-48) {\n          Ok(next) => { n=next },\n          Err(e) => { return Err(TooBig(row)) }\n        }\n        empty=false\n      }\n=======\n      if field==column {\n        if c==32 && empty==false && state!=Closed {\n          spaced=true\n        }\n        else {\n          if state==Closed || spaced || c<48 || c>57 { return Err(BadNumber(row)) }\n          match extend(n,c-48) {\n            Ok(next) => { n=next },\n            Err(e) => { return Err(TooBig(row)) }\n          }\n          empty=false\n        }\n      }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4678
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let mut empty = true;\n=======\n    let mut empty = true;\n    let mut spaced = false;\n>>>>>>>\n<<<<<<<\n                    n = 0;\n                    empty = true;\n=======\n                    n = 0;\n                    empty = true;\n                    spaced = false;\n>>>>>>>\n<<<<<<<\n                if field == column {\n                    if state == State::Closed || !c.is_ascii_digit() {\n                        return Err(Bad::BadNumber(row));\n                    }\n                    n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                    empty = false;\n                }\n=======\n                if field == column {\n                    if state == State::Closed {\n                        return Err(Bad::BadNumber(row));\n                    }\n                    if c == b' ' && !empty {\n                        spaced = true;\n                    } else if c.is_ascii_digit() && !spaced {\n                        n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                        empty = false;\n                    } else {\n                        return Err(Bad::BadNumber(row));\n                    }\n                }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3404
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool empty = true;\n=======\n    bool empty = true;\n    bool spaced = false;\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n                empty = true;\n                spaced = false;\n>>>>>>>\n<<<<<<<\n            if (field == column) {\n                if (state == State::Closed || c < '0' || c > '9') {\n                    return std::unexpected(Bad{Bad::BadNumber, row});\n                }\n                auto next = extend(n, c - '0');\n                if (!next) {\n                    return std::unexpected(Bad{Bad::TooBig, row});\n                }\n                n = *next;\n                empty = false;\n            }\n=======\n            if (field == column) {\n                if (c == ' ' && state != State::Closed && !empty) {\n                    spaced = true;\n                } else {\n                    if (state == State::Closed || spaced || c < '0' || c > '9') {\n                        return std::unexpected(Bad{Bad::BadNumber, row});\n                    }\n                    auto next = extend(n, c - '0');\n                    if (!next) {\n                        return std::unexpected(Bad{Bad::TooBig, row});\n                    }\n                    n = *next;\n                    empty = false;\n                }\n            }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4888
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "trailing_spaces",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tempty := true\n\tstate := Start\n=======\n\tempty := true\n\tspaced := false\n\tstate := Start\n>>>>>>>\n<<<<<<<\n\t\t\t\tempty = true\n=======\n\t\t\t\tempty = true\n\t\t\t\tspaced = false\n>>>>>>>\n<<<<<<<\n\t\t\tif field == column {\n\t\t\t\tif state == Closed || c < '0' || c > '9' {\n=======\n\t\t\tif field == column && c == ' ' && !empty && state != Closed {\n\t\t\t\tspaced = true\n\t\t\t} else if field == column {\n\t\t\t\tif state == Closed || spaced || c < '0' || c > '9' {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4459
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    while hi<src.len && src[hi]!=10 decreases src.len-hi { hi=hi+1 }\n    match total +? number(src,lo,hi)? {\n=======\n    while hi<src.len && src[hi]!=10 decreases src.len-hi { hi=hi+1 }\n    let stop=if hi>lo && src[hi-1]==13 then hi-1 else hi\n    match total +? number(src,lo,stop)? {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1790
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\nfn number(src: &[u8], lo: usize, hi: usize) -> Result<i64, Bad> {\n    let minus = lo < hi && src[lo] == b'-';\n=======\nfn number(src: &[u8], lo: usize, hi: usize) -> Result<i64, Bad> {\n    let hi = if lo < hi && src[hi - 1] == b'\\r' { hi - 1 } else { hi };\n    let minus = lo < hi && src[lo] == b'-';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1097
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        auto n = number(src, lo, hi);\n=======\n        std::size_t end = (hi > lo && src[hi - 1] == '\\r') ? hi - 1 : hi;\n        auto n = number(src, lo, end);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1171
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 1,
+  "scenario": "windows_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tn, err := number(src, lo, hi)\n=======\n\t\tend := hi\n\t\tif end > lo && src[end-1] == '\\r' {\n\t\t\tend--\n\t\t}\n\t\tn, err := number(src, lo, end)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   847
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let mut slowest:u32=0\n=======\n  let mut total:u64=0\n>>>>>>>\n<<<<<<<\n    if duration>slowest { slowest=duration }\n=======\n    total=total+u64(duration)\n>>>>>>>\n<<<<<<<\n  Ok(Report(lines,failed,slowest))\n=======\n  let average:u32 = if lines==0 then 0 else u32(total/u64(lines))\n  Ok(Report(lines,failed,average))\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1782
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    slowest: u32,\n=======\n    average: u64,\n>>>>>>>\n<<<<<<<\n    let mut slowest = 0;\n=======\n    let mut total: u64 = 0;\n>>>>>>>\n<<<<<<<\n        slowest = slowest.max(duration);\n=======\n        total += u64::from(duration);\n>>>>>>>\n<<<<<<<\n    Ok(Report {\n        lines,\n        failed,\n        slowest,\n    })\n=======\n    let average = if lines == 0 { 0 } else { total / lines as u64 };\n    Ok(Report {\n        lines,\n        failed,\n        average,\n    })\n>>>>>>>\n<<<<<<<\n            return println!(\"{} {} {}\", total.lines, total.failed, total.slowest);\n=======\n            return println!(\"{} {} {}\", total.lines, total.failed, total.average);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1593
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::uint32_t slowest;\n=======\n    std::uint32_t average;\n>>>>>>>\n<<<<<<<\n    std::uint32_t slowest = 0;\n=======\n    std::uint64_t total = 0;\n>>>>>>>\n<<<<<<<\n        slowest = std::max(slowest, *duration);\n=======\n        total += *duration;\n>>>>>>>\n<<<<<<<\n    return Report{lines, failed, slowest};\n=======\n    return Report{lines, failed, lines == 0 ? 0 : static_cast<std::uint32_t>(total / lines)};\n>>>>>>>\n<<<<<<<\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->slowest << '\\n';\n=======\n    std::cout << total->lines << ' ' << total->failed << ' ' << total->average << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1410
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "average_duration",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tslowest       uint32\n=======\n\taverage       uint64\n>>>>>>>\n<<<<<<<\n\tslowest := uint32(0)\n=======\n\tsum := uint64(0)\n>>>>>>>\n<<<<<<<\n\t\tslowest = max(slowest, duration)\n=======\n\t\tsum += uint64(duration)\n>>>>>>>\n<<<<<<<\n\treturn Report{lines, failed, slowest}, nil\n=======\n\taverage := uint64(0)\n\tif lines > 0 {\n\t\taverage = sum / uint64(lines)\n\t}\n\treturn Report{lines, failed, average}, nil\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total.lines, total.failed, total.slowest)\n=======\n\tfmt.Println(total.lines, total.failed, total.average)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1617
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Token = Name | Number | Text | Symbol | End\n=======\ntype Token = Name | Number | Text | Char | Symbol | End\n>>>>>>>\n<<<<<<<\n      at=at+1\n      return Ok(Text)\n    }\n=======\n      at=at+1\n      return Ok(Text)\n    }\n    if c==39 {\n      if at>=src.len { return Err(OpenText(start)) }\n      let width=if src[at]==92 then 2 else 1\n      if at+width>=src.len { return Err(OpenText(start)) }\n      if src[at+width]!=39 { return Err(OpenText(start)) }\n      at=at+width+1\n      return Ok(Char)\n    }\n>>>>>>>\n<<<<<<<\n      Text => { texts=texts+1 },\n=======\n      Text | Char => { texts=texts+1 },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2468
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Text,\n    Symbol,\n=======\n    Text,\n    Char,\n    Symbol,\n>>>>>>>\n<<<<<<<\n                return Ok(Token::Text);\n            }\n=======\n                return Ok(Token::Text);\n            }\n            b'\\'' => {\n                if src.get(*at) == Some(&b'\\\\') {\n                    *at += 2;\n                } else {\n                    *at += 1;\n                }\n                if src.get(*at) != Some(&b'\\'') {\n                    return Err(Bad::OpenText(start));\n                }\n                *at += 1;\n                return Ok(Token::Char);\n            }\n>>>>>>>\n<<<<<<<\n            Token::Text => counts.texts += 1,\n=======\n            Token::Text | Token::Char => counts.texts += 1,\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2299
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nenum class Token { Name, Number, Text, Symbol, End };\n=======\nenum class Token { Name, Number, Text, Char, Symbol, End };\n>>>>>>>\n<<<<<<<\n        if (c == '!' || c == '&' || (c >= '(' && c <= '/') || (c >= ':' && c <= '>') || c == '[' ||\n            c == ']' || (c >= '{' && c <= '}')) {\n            return Token::Symbol;\n        }\n=======\n        if (c == '\\'') {\n            at += (at < src.size() && src[at] == '\\\\') ? 2 : 1;\n            if (at >= src.size() || src[at] != '\\'') {\n                return std::unexpected(Bad{Bad::OpenText, start});\n            }\n            ++at;\n            return Token::Char;\n        }\n        if (c == '!' || c == '&' || (c >= '(' && c <= '/') || (c >= ':' && c <= '>') || c == '[' ||\n            c == ']' || (c >= '{' && c <= '}')) {\n            return Token::Symbol;\n        }\n>>>>>>>\n<<<<<<<\n        case Token::Text:\n            ++counts.texts;\n            break;\n=======\n        case Token::Text:\n        case Token::Char:\n            ++counts.texts;\n            break;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2984
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "char_literals",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tSymbol\n\tEnd\n=======\n\tSymbol\n\tChar\n\tEnd\n>>>>>>>\n<<<<<<<\n\t\t\treturn Text, at + 1, nil\n=======\n\t\t\treturn Text, at + 1, nil\n\t\tcase c == '\\'':\n\t\t\tif at < len(src) && src[at] == '\\\\' {\n\t\t\t\tat++\n\t\t\t}\n\t\t\tat++\n\t\t\tif at >= len(src) || src[at] != '\\'' {\n\t\t\t\treturn End, at, Bad{OpenText, start}\n\t\t\t}\n\t\t\treturn Char, at + 1, nil\n>>>>>>>\n<<<<<<<\n\t\tcase Text:\n=======\n\t\tcase Text, Char:\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2146
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Truncated(usize) | TooLong(usize)\n=======\ntype Bad = Truncated(usize) | TooLong(usize) | TooBig(usize)\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\nfn sum(src:Bytes)->Result[u64,Bad] = {\n  let mut total:u64=0\n  let mut at=0\n  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }\n  Ok(total)\n}\n=======\n// Add every number. A total past 64 bits is an error.\nfn sum(src:Bytes)->Result[u64,Bad] = {\n  let mut total:u64=0\n  let mut at=0\n  while at<src.len decreases src.len-at {\n    let start=at\n    let n=decode(src,mut at)?\n    if n>~total { return Err(TooBig(start)) }\n    total=total+n\n  }\n  Ok(total)\n}\n>>>>>>>\n<<<<<<<\n    TooLong(at) => fail(\"too long\",at)\n=======\n    TooLong(at) => fail(\"too long\",at),\n    TooBig(at) => fail(\"too big\",at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1528
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    TooLong(usize),\n}\n=======\n    TooLong(usize),\n    TooBig(usize),\n}\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\nfn sum(src: &[u8]) -> Result<u64, Bad> {\n    let mut total: u64 = 0;\n    let mut at = 0;\n    while at < src.len() {\n        total = total.wrapping_add(decode(src, &mut at)?);\n    }\n=======\n// Add every number. The total must fit in 64 bits.\nfn sum(src: &[u8]) -> Result<u64, Bad> {\n    let mut total: u64 = 0;\n    let mut at = 0;\n    while at < src.len() {\n        let start = at;\n        let n = decode(src, &mut at)?;\n        total = match total.checked_add(n) {\n            Some(next) => next,\n            None => return Err(Bad::TooBig(start)),\n        };\n    }\n>>>>>>>\n<<<<<<<\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n=======\n        Err(Bad::TooLong(at)) => (\"too long\", at),\n        Err(Bad::TooBig(at)) => (\"too big\", at),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1764
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    enum Kind { Truncated, TooLong } kind;\n=======\n    enum Kind { Truncated, TooLong, TooBig } kind;\n>>>>>>>\n<<<<<<<\n// Add every number. The total wraps at 64 bits.\n=======\n// Add every number. The total must fit in 64 bits.\n>>>>>>>\n<<<<<<<\n    while (at < src.size()) {\n        auto value = decode(src, at);\n        if (!value) {\n            return value;\n        }\n        __builtin_add_overflow(total, *value, &total);\n    }\n=======\n    while (at < src.size()) {\n        std::size_t start = at;\n        auto value = decode(src, at);\n        if (!value) {\n            return value;\n        }\n        if (__builtin_add_overflow(total, *value, &total)) {\n            return std::unexpected(Bad{Bad::TooBig, start});\n        }\n    }\n>>>>>>>\n<<<<<<<\n    const char *reasons[] = {\"truncated\", \"too long\"};\n=======\n    const char *reasons[] = {\"truncated\", \"too long\", \"too big\"};\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1807
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "checked_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tTooLong\n)\n=======\n\tTooLong\n\tTooBig\n)\n>>>>>>>\n<<<<<<<\n\treasons := [...]string{\"truncated\", \"too long\"}\n=======\n\treasons := [...]string{\"truncated\", \"too long\", \"too big\"}\n>>>>>>>\n<<<<<<<\n\t\ttotal += value\n=======\n\t\tif value > ^uint64(0)-total {\n\t\t\treturn 0, Bad{TooBig, at}\n\t\t}\n\t\ttotal += value\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1455
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize)\ntype Rest = {need:usize,lo:u8,hi:u8}\n=======\ntype Bad = Invalid(usize) | Truncated(usize)\ntype Rest = {need:usize,lo:u8,hi:u8}\ntype Counts = {scalars:usize,newlines:usize}\n>>>>>>>\n<<<<<<<\nfn count(src:Bytes)->Result[usize,Bad] !{} = {\n  let mut rest=Rest(0,0,0)\n  let mut start=0\n  let mut total=0\n=======\nfn count(src:Bytes)->Result[Counts,Bad] !{} = {\n  let mut rest=Rest(0,0,0)\n  let mut start=0\n  let mut total=0\n  let mut newlines=0\n>>>>>>>\n<<<<<<<\n    let c=src[i]\n=======\n    let c=src[i]\n    if c==10 { newlines=newlines+1 }\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(total)\n=======\n  if rest.need>0 { return Err(Truncated(start)) }\n  Ok(Counts(total,newlines))\n>>>>>>>\n<<<<<<<\n  Ok(total) => {\n    print_num(total)\n    0\n  },\n=======\n  Ok(counts) => {\n    write_num(counts.scalars)\n    print_bytes(\" \")\n    print_num(counts.newlines)\n    0\n  },\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2115
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<usize, Bad> {\n=======\n// Both counts, named, for a valid input.\nstruct Counts {\n    chars: usize,\n    newlines: usize,\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfn count(src: &[u8]) -> Result<Counts, Bad> {\n>>>>>>>\n<<<<<<<\n    Ok(total)\n}\n=======\n    let newlines = src.iter().filter(|&&c| c == b'\\n').count();\n    Ok(Counts { chars: total, newlines })\n}\n>>>>>>>\n<<<<<<<\n        Ok(total) => return println!(\"{total}\"),\n=======\n        Ok(counts) => return println!(\"{} {}\", counts.chars, counts.newlines),\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1449
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nstatic std::expected<std::size_t, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0, total = 0;\n    for (std::size_t i = 0; i < src.size(); ++i) {\n        std::uint8_t c = src[i];\n=======\nstruct Counts {\n    std::size_t chars;\n    std::size_t newlines;\n};\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nstatic std::expected<Counts, Bad> count(Bytes src) {\n    Rest rest{};\n    std::size_t start = 0, total = 0, newlines = 0;\n    for (std::size_t i = 0; i < src.size(); ++i) {\n        std::uint8_t c = src[i];\n        if (c == '\\n') {\n            ++newlines;\n        }\n>>>>>>>\n<<<<<<<\n    if (rest.need > 0) {\n        return std::unexpected(Bad{Bad::Truncated, start});\n    }\n    return total;\n=======\n    if (rest.need > 0) {\n        return std::unexpected(Bad{Bad::Truncated, start});\n    }\n    return Counts{total, newlines};\n>>>>>>>\n<<<<<<<\n    if (total) {\n        std::cout << *total << '\\n';\n        return 0;\n    }\n=======\n    if (total) {\n        std::cout << total->chars << ' ' << total->newlines << '\\n';\n        return 0;\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2030
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "count_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Count Unicode scalar values. An error tells where the bad sequence starts.\nfunc count(src []byte) (int, error) {\n\tvar rest Rest\n\tstart, total := 0, 0\n\tfor i, c := range src {\n\t\tif rest.need > 0 {\n\t\t\tif c < rest.lo || c > rest.hi {\n\t\t\t\treturn 0, Bad{Invalid, start}\n\t\t\t}\n\t\t\trest = Rest{rest.need - 1, 128, 191}\n\t\t} else if c > 127 {\n\t\t\tnext, err := lead(c, i)\n\t\t\tif err != nil {\n\t\t\t\treturn 0, err\n\t\t\t}\n\t\t\trest = next\n\t\t\tstart = i\n\t\t}\n\t\tif rest.need == 0 {\n\t\t\ttotal++\n\t\t}\n\t}\n\tif rest.need > 0 {\n\t\treturn 0, Bad{Truncated, start}\n\t}\n\treturn total, nil\n}\n=======\ntype Counts struct {\n\tchars    int\n\tnewlines int\n}\n\n// Count Unicode scalar values and newlines. An error tells where the bad sequence starts.\nfunc count(src []byte) (Counts, error) {\n\tvar rest Rest\n\tstart, total, newlines := 0, 0, 0\n\tfor i, c := range src {\n\t\tif c == '\\n' {\n\t\t\tnewlines++\n\t\t}\n\t\tif rest.need > 0 {\n\t\t\tif c < rest.lo || c > rest.hi {\n\t\t\t\treturn Counts{}, Bad{Invalid, start}\n\t\t\t}\n\t\t\trest = Rest{rest.need - 1, 128, 191}\n\t\t} else if c > 127 {\n\t\t\tnext, err := lead(c, i)\n\t\t\tif err != nil {\n\t\t\t\treturn Counts{}, err\n\t\t\t}\n\t\t\trest = next\n\t\t\tstart = i\n\t\t}\n\t\tif rest.need == 0 {\n\t\t\ttotal++\n\t\t}\n\t}\n\tif rest.need > 0 {\n\t\treturn Counts{}, Bad{Truncated, start}\n\t}\n\treturn Counts{total, newlines}, nil\n}\n>>>>>>>\n<<<<<<<\n\tfmt.Println(total)\n}\n=======\n\tfmt.Println(total.chars, total.newlines)\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3278
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if i>0 && x.lo<xs[i-1].lo { return Err(Unsorted(i)) }\n=======\n    if i>0 && x.lo<xs[i-1].lo { return Err(Unsorted(i)) }\n    if x.lo==x.hi { continue }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   530
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        match merged.last_mut() {\n=======\n        if x.lo == x.hi {\n            continue;\n        }\n        match merged.last_mut() {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   396
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (i > 0 && x.lo < xs[i - 1].lo) {\n            return std::unexpected(Bad{Bad::Unsorted, i});\n        }\n=======\n        if (i > 0 && x.lo < xs[i - 1].lo) {\n            return std::unexpected(Bad{Bad::Unsorted, i});\n        }\n        if (x.lo == x.hi) {\n            continue;\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   627
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "drop_empty",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif i > 0 && x.lo < xs[i-1].lo {\n\t\t\treturn nil, Bad{Unsorted, i}\n\t\t}\n=======\n\t\tif i > 0 && x.lo < xs[i-1].lo {\n\t\t\treturn nil, Bad{Unsorted, i}\n\t\t}\n\t\tif x.lo == x.hi {\n\t\t\tcontinue\n\t\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1025
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  if empty { return Err(BadNumber(row)) }\n  match sum +? n {\n=======\n  match sum +? n {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   854
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    if empty {\n        return Err(Bad::BadNumber(row));\n    }\n=======\n    if empty {\n        return Ok(sum);\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1316
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, bool empty,\n                                             std::size_t row) {\n    if (empty) {\n        return std::unexpected(Bad{Bad::BadNumber, row});\n    }\n    if (__builtin_add_overflow(sum, n, &sum)) {\n=======\nstatic std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, std::size_t row) {\n    if (__builtin_add_overflow(sum, n, &sum)) {\n>>>>>>>\n<<<<<<<\n    std::uint64_t sum = 0, n = 0;\n    bool empty = true;\n=======\n    std::uint64_t sum = 0, n = 0;\n>>>>>>>\n<<<<<<<\n                auto next = add(sum, n, empty, row);\n                if (!next) {\n                    return next;\n                }\n                sum = *next;\n                n = 0;\n                empty = true;\n=======\n                auto next = add(sum, n, row);\n                if (!next) {\n                    return next;\n                }\n                sum = *next;\n                n = 0;\n>>>>>>>\n<<<<<<<\n                n = *next;\n                empty = false;\n=======\n                n = *next;\n>>>>>>>\n<<<<<<<\n    return field == column ? add(sum, n, empty, row) : sum;\n=======\n    return field == column ? add(sum, n, row) : sum;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2665
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "empty_as_zero",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tif empty {\n\t\treturn 0, Bad{BadNumber, row}\n\t}\n=======\n\tif empty {\n\t\treturn sum, nil\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1160
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\nuse std.stream.{try_fold_at,RowError,at_row}\n=======\nuse std.stream.{try_fold,RowError}\n>>>>>>>\n<<<<<<<\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =\n  xs |> filter(|x| x%2==0)\n    |> try_fold_at(0,|total x row| at_row(total +? x,row))\n=======\nfn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} = {\n  let zero:i64 = 0\n  let low:i64 = -2147483648\n  let high:i64 = 2147483647\n  let sum = xs |> filter(|x| x%2==0)\n    |> try_fold(zero,|acc x| acc +? i64(x))\n  match sum {\n    Ok(total) => if (total<low) || (total>high) then Err(RowError(xs.len-1,Overflow)) else Ok(i32(total)),\n    Err(e) => Err(RowError(xs.len-1,e))\n  }\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4822
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Add the even numbers. An error carries the row that overflowed the total.\nfn sum_even(xs: &[i32]) -> Result<i32, Overflow> {\n    xs.iter()\n        .enumerate()\n        .filter(|&(_, x)| x % 2 == 0)\n        .try_fold(0i32, |total, (row, &x)| {\n            total.checked_add(x).ok_or(Overflow { row })\n        })\n}\n=======\n// Add the even numbers. Only the final total must fit in 32 bits.\n// An error carries the last row of the input.\nfn sum_even(xs: &[i32]) -> Result<i32, Overflow> {\n    let total: i64 = xs\n        .iter()\n        .filter(|&&x| x % 2 == 0)\n        .map(|&x| x as i64)\n        .sum();\n    i32::try_from(total).map_err(|_| Overflow {\n        row: xs.len().saturating_sub(1),\n    })\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1323
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\nstatic std::expected<std::int32_t, Overflow> sum_even(std::span<const std::int32_t> xs) {\n    std::int32_t total = 0;\n    for (std::size_t row = 0; row < xs.size(); ++row) {\n        std::int32_t x = xs[row];\n        if (x % 2 == 0 && __builtin_add_overflow(total, x, &total)) {\n            return std::unexpected(Overflow{row});\n        }\n    }\n    return total;\n=======\nstatic std::expected<std::int32_t, Overflow> sum_even(std::span<const std::int32_t> xs) {\n    std::int64_t total = 0;\n    for (std::size_t row = 0; row < xs.size(); ++row) {\n        std::int32_t x = xs[row];\n        if (x % 2 == 0) {\n            total += x;\n        }\n    }\n    if (total < INT32_MIN || total > INT32_MAX) {\n        return std::unexpected(Overflow{xs.size() - 1});\n    }\n    return static_cast<std::int32_t>(total);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2298
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "final_total",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\nfunc sum_even(xs []int32) (int32, error) {\n\ttotal := int64(0)\n\tfor row, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\t\t\treturn 0, Overflow{row}\n\t\t\t}\n\t\t}\n\t}\n\treturn int32(total), nil\n}\n=======\nfunc sum_even(xs []int32) (int32, error) {\n\ttotal := int64(0)\n\tfor _, x := range xs {\n\t\tif x%2 == 0 {\n\t\t\ttotal += int64(x)\n\t\t}\n\t}\n\tif total < math.MinInt32 || total > math.MaxInt32 {\n\t\treturn 0, Overflow{len(xs) - 1}\n\t}\n\treturn int32(total), nil\n}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   897
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n    if keys[mid]<key { lo=mid+1 } else { hi=mid }\n=======\n    if keys[mid]>key { hi=mid } else { lo=mid+1 }\n>>>>>>>\n<<<<<<<\n    if at==keys.len || keys[at]!=key { return Err(Missing(row)) }\n    total=total+at\n=======\n    if at==0 || keys[at-1]!=key { return Err(Missing(row)) }\n    total=total+at-1\n>>>>>>>"
+  ],
+  "output_tokens": [
+   996
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n        if keys[mid] < key {\n=======\n        if keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n        let at = locate(keys, key);\n        if keys.get(at) != Some(&key) {\n            return Err(Missing { row });\n        }\n        total += at;\n=======\n        let end = locate(keys, key);\n        if end == 0 || keys[end - 1] != key {\n            return Err(Missing { row });\n        }\n        total += end - 1;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1290
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        total += at;\n=======\n        std::size_t last = at;\n        while (last + 1 < keys.size() && keys[last + 1] == key) {\n            ++last;\n        }\n        total += last;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   630
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "last_position",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n// Find the first position whose key is not below the wanted key.\n=======\n// Find the first position whose key is above the wanted key.\n>>>>>>>\n<<<<<<<\n\t\tif keys[mid] < key {\n=======\n\t\tif keys[mid] <= key {\n>>>>>>>\n<<<<<<<\n\t\tat := locate(keys, key)\n\t\tif at == len(keys) || keys[at] != key {\n=======\n\t\tat := locate(keys, key) - 1\n\t\tif at < 0 || keys[at] != key {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1837
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize)\n=======\ntype Bad = Invalid(usize) | Truncated(usize,usize)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start)) }\n=======\n  if rest.need>0 { return Err(Truncated(start,rest.need)) }\n>>>>>>>\n<<<<<<<\n    Truncated(at) => fail(\"truncated\",at)\n=======\n    Truncated(at,missing) => {\n      print_bytes(\"truncated at \")\n      write_num(at)\n      print_bytes(\", missing \")\n      print_num(missing)\n      1\n    }\n>>>>>>>",
+   "<<<<<<<\ntype Bad = Invalid(usize) | Truncated(usize,usize)\n=======\ntype Cut = {at:usize,missing:usize}\ntype Bad = Invalid(usize) | Truncated(Cut)\n>>>>>>>\n<<<<<<<\n  if rest.need>0 { return Err(Truncated(start,rest.need)) }\n=======\n  if rest.need>0 { return Err(Truncated(Cut(start,rest.need))) }\n>>>>>>>\n<<<<<<<\n    Truncated(at,missing) => {\n      print_bytes(\"truncated at \")\n      write_num(at)\n      print_bytes(\", missing \")\n      print_num(missing)\n      1\n    }\n=======\n    Truncated(cut) => {\n      print_bytes(\"truncated at \")\n      write_num(cut.at)\n      print_bytes(\", missing \")\n      print_num(cut.missing)\n      1\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1719,
+   1882
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    Truncated(usize),\n=======\n    Truncated(usize, usize),\n>>>>>>>\n<<<<<<<\n        return Err(Bad::Truncated(start));\n=======\n        return Err(Bad::Truncated(start, rest.need));\n>>>>>>>\n<<<<<<<\n    let (reason, at) = match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => (\"invalid\", at),\n        Err(Bad::Truncated(at)) => (\"truncated\", at),\n    };\n    println!(\"{reason} at {at}\");\n=======\n    let (reason, at, missing) = match count(&src) {\n        Ok(total) => return println!(\"{total}\"),\n        Err(Bad::Invalid(at)) => (\"invalid\", at, String::new()),\n        Err(Bad::Truncated(at, need)) => (\"truncated\", at, format!(\", missing {need}\")),\n    };\n    println!(\"{reason} at {at}{missing}\");\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1716
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    std::size_t at;\n=======\n    std::size_t at;\n    std::size_t missing = 0;\n>>>>>>>\n<<<<<<<\n        return std::unexpected(Bad{Bad::Truncated, start});\n=======\n        return std::unexpected(Bad{Bad::Truncated, start, rest.need});\n>>>>>>>\n<<<<<<<\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at << '\\n';\n=======\n    std::cout << reasons[total.error().kind] << \" at \" << total.error().at;\n    if (total.error().kind == Bad::Truncated) {\n        std::cout << \", missing \" << total.error().missing;\n    }\n    std::cout << '\\n';\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2311
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "missing_bytes",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tkind Kind\n\tat   int\n=======\n\tkind Kind\n\tat   int\n\tneed int\n>>>>>>>\n<<<<<<<\n\t\treturn Rest{}, Bad{Invalid, at}\n=======\n\t\treturn Rest{}, Bad{Invalid, at, 0}\n>>>>>>>\n<<<<<<<\n\t\t\t\treturn 0, Bad{Invalid, start}\n=======\n\t\t\t\treturn 0, Bad{Invalid, start, 0}\n>>>>>>>\n<<<<<<<\n\t\treturn 0, Bad{Truncated, start}\n=======\n\t\treturn 0, Bad{Truncated, start, rest.need}\n>>>>>>>\n<<<<<<<\n\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at)\n=======\n\tif bad.kind == Truncated {\n\t\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at, \", missing \", bad.need)\n\t}\n\treturn fmt.Sprint(reasons[bad.kind], \" at \", bad.at)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3107
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let minus=lo<hi && src[lo]==45\n  let start=if minus then lo+1 else lo\n=======\n  let minus=lo<hi && src[lo]==45\n  let plus=lo<hi && src[lo]==43\n  let start=if minus || plus then lo+1 else lo\n>>>>>>>"
+  ],
+  "output_tokens": [
+   891
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let minus = lo < hi && src[lo] == b'-';\n    let start = if minus { lo + 1 } else { lo };\n=======\n    let minus = lo < hi && src[lo] == b'-';\n    let plus = lo < hi && src[lo] == b'+';\n    let start = if minus || plus { lo + 1 } else { lo };\n>>>>>>>"
+  ],
+  "output_tokens": [
+   432
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool minus = lo < hi && src[lo] == '-';\n    std::size_t start = minus ? lo + 1 : lo;\n=======\n    bool minus = lo < hi && src[lo] == '-';\n    bool plus = !minus && lo < hi && src[lo] == '+';\n    std::size_t start = minus || plus ? lo + 1 : lo;\n>>>>>>>"
+  ],
+  "output_tokens": [
+   552
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "plus_sign",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tminus := lo < hi && src[lo] == '-'\n\tstart := lo\n\tif minus {\n\t\tstart = lo + 1\n\t}\n=======\n\tminus := lo < hi && src[lo] == '-'\n\tplus := lo < hi && src[lo] == '+'\n\tstart := lo\n\tif minus || plus {\n\t\tstart = lo + 1\n\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   566
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    if level==Error || status>=500 && status<=599 { failed=failed+1 }\n=======\n    if level==Error || status>=500 && status<=599 || duration>=1000 { failed=failed+1 }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   512
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        if matches!(level, Level::Error) || matches!(status, 500..=599) {\n=======\n        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   344
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        if (*level == Level::Error || (*status >= 500 && *status <= 599)) {\n=======\n        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration >= 1000) {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   303
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "slow_requests",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\tif level == Error || status >= 500 && status <= 599 {\n=======\n\t\tif level == Error || status >= 500 && status <= 599 || duration >= 1000 {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   289
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text needle:Bytes,at:usize)->Bool !{} = {\n  for i in 0..needle.len {\n    if text[at+i]!=needle[i] { return false }\n  }\n  true\n}\n=======\n// Match the needle at one position and return where the match ends.\n// A needle space matches one or more text spaces. Returns text.len+1 when there is no match.\nfn match_end(text needle:Bytes,at:usize)->usize !{} = {\n  let space:u8=32\n  let mut t=at\n  for i in 0..needle.len {\n    if needle[i]==space {\n      if t>=text.len || text[t]!=space { return text.len+1 }\n      while t<text.len && text[t]==space decreases text.len-t { t=t+1 }\n    } else {\n      if t>=text.len || text[t]!=needle[i] { return text.len+1 }\n      t=t+1\n    }\n  }\n  t\n}\n>>>>>>>\n<<<<<<<\n    if matches(text,needle,at) {\n      if count==0 { first=at }\n      last=at\n      count=count+1\n      at=at+needle.len\n    } else { at=at+1 }\n=======\n    let finish=match_end(text,needle,at)\n    if finish<=text.len {\n      if count==0 { first=at }\n      last=at\n      count=count+1\n      at=finish\n    } else { at=at+1 }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4633
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> bool {\n    needle.iter().enumerate().all(|(i, &c)| text[at + i] == c)\n}\n=======\n// Compare the needle with the text at one position. A space in the needle\n// matches one or more spaces in the text. Returns how many text bytes matched.\nfn matches(text: &[u8], needle: &[u8], at: usize) -> Option<usize> {\n    let mut pos = at;\n    for &c in needle {\n        if c == b' ' {\n            if text.get(pos) != Some(&b' ') {\n                return None;\n            }\n            while text.get(pos) == Some(&b' ') {\n                pos += 1;\n            }\n        } else {\n            if text.get(pos) != Some(&c) {\n                return None;\n            }\n            pos += 1;\n        }\n    }\n    Some(pos - at)\n}\n>>>>>>>\n<<<<<<<\n        if matches(text, needle, at) {\n            if count == 0 {\n                first = at;\n            }\n            last = at;\n            count += 1;\n            at += needle.len();\n        } else {\n=======\n        if let Some(len) = matches(text, needle, at) {\n            if count == 0 {\n                first = at;\n            }\n            last = at;\n            count += 1;\n            at += len;\n        } else {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1786
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n// Compare the needle with the text at one position.\nstatic bool matches(Bytes text, Bytes needle, std::size_t at) {\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (text[at + i] != needle[i]) {\n            return false;\n        }\n    }\n    return true;\n}\n=======\n// Return how many text bytes the needle covers at one position, or 0 if it does not match.\n// A space in the needle matches a whole run of one or more spaces in the text.\nstatic std::size_t matches(Bytes text, Bytes needle, std::size_t at) {\n    std::size_t pos = at;\n    for (std::size_t i = 0; i < needle.size(); ++i) {\n        if (needle[i] == ' ') {\n            if (pos >= text.size() || text[pos] != ' ') {\n                return 0;\n            }\n            while (pos < text.size() && text[pos] == ' ') {\n                ++pos;\n            }\n        } else {\n            if (pos >= text.size() || text[pos] != needle[i]) {\n                return 0;\n            }\n            ++pos;\n        }\n    }\n    return pos - at;\n}\n>>>>>>>\n<<<<<<<\n    while (at + needle.size() <= text.size()) {\n        if (matches(text, needle, at)) {\n            if (count == 0) {\n                first = at;\n            }\n            last = at;\n            ++count;\n            at += needle.size();\n        } else {\n            ++at;\n        }\n    }\n=======\n    while (at < text.size()) {\n        std::size_t len = matches(text, needle, at);\n        if (len > 0) {\n            if (count == 0) {\n                first = at;\n            }\n            last = at;\n            ++count;\n            at += len;\n        } else {\n            ++at;\n        }\n    }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2462
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "space_runs",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\nfunc matches(text, needle []byte, at int) bool {\n\tfor i, c := range needle {\n\t\tif text[at+i] != c {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}\n=======\nfunc matches(text, needle []byte, at int) (int, bool) {\n\tpos := at\n\tfor _, c := range needle {\n\t\tif c == ' ' {\n\t\t\tif pos >= len(text) || text[pos] != ' ' {\n\t\t\t\treturn 0, false\n\t\t\t}\n\t\t\tfor pos < len(text) && text[pos] == ' ' {\n\t\t\t\tpos++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tif pos >= len(text) || text[pos] != c {\n\t\t\treturn 0, false\n\t\t}\n\t\tpos++\n\t}\n\treturn pos - at, true\n}\n>>>>>>>\n<<<<<<<\n\tfor at+len(needle) <= len(text) {\n\t\tif matches(text, needle, at) {\n=======\n\tfor at < len(text) {\n\t\tif n, ok := matches(text, needle, at); ok {\n>>>>>>>\n<<<<<<<\n\t\t\tat += len(needle)\n=======\n\t\t\tat += n\n>>>>>>>"
+  ],
+  "output_tokens": [
+   2017
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n  let mut empty=true\n=======\n  let mut empty=true\n  let mut spaced=false\n>>>>>>>\n<<<<<<<\n        n=0\n        empty=true\n=======\n        n=0\n        empty=true\n        spaced=false\n>>>>>>>\n<<<<<<<\n        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }\n        match extend(n,c-48) {\n          Ok(next) => { n=next },\n          Err(e) => { return Err(TooBig(row)) }\n        }\n        empty=false\n=======\n        if state==Closed { return Err(BadNumber(row)) }\n        if c==32 {\n          if empty { return Err(BadNumber(row)) }\n          spaced=true\n        } else {\n          if c<48 || c>57 || spaced { return Err(BadNumber(row)) }\n          match extend(n,c-48) {\n            Ok(next) => { n=next },\n            Err(e) => { return Err(TooBig(row)) }\n          }\n          empty=false\n        }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   4197
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n    let mut empty = true;\n    let mut state = State::Start;\n=======\n    let mut empty = true;\n    let mut spaced = false;\n    let mut state = State::Start;\n>>>>>>>\n<<<<<<<\n                    sum = add(sum, n, empty, row)?;\n                    n = 0;\n                    empty = true;\n=======\n                    sum = add(sum, n, empty, row)?;\n                    n = 0;\n                    empty = true;\n                    spaced = false;\n>>>>>>>\n<<<<<<<\n                if field == column {\n                    if state == State::Closed || !c.is_ascii_digit() {\n                        return Err(Bad::BadNumber(row));\n                    }\n                    n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                    empty = false;\n                }\n=======\n                if field == column {\n                    if state == State::Closed {\n                        return Err(Bad::BadNumber(row));\n                    }\n                    if c == b' ' && !empty {\n                        spaced = true;\n                    } else if !c.is_ascii_digit() || spaced {\n                        return Err(Bad::BadNumber(row));\n                    } else {\n                        n = extend(n, c - b'0').ok_or(Bad::TooBig(row))?;\n                        empty = false;\n                    }\n                }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3220
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n    bool empty = true;\n=======\n    bool empty = true;\n    bool spaced = false;\n>>>>>>>\n<<<<<<<\n                n = 0;\n                empty = true;\n=======\n                n = 0;\n                empty = true;\n                spaced = false;\n>>>>>>>\n<<<<<<<\n            if (field == column) {\n                if (state == State::Closed || c < '0' || c > '9') {\n                    return std::unexpected(Bad{Bad::BadNumber, row});\n                }\n                auto next = extend(n, c - '0');\n                if (!next) {\n                    return std::unexpected(Bad{Bad::TooBig, row});\n                }\n                n = *next;\n                empty = false;\n            }\n=======\n            if (field == column) {\n                if (state == State::Closed) {\n                    return std::unexpected(Bad{Bad::BadNumber, row});\n                }\n                if (c == ' ' && !empty) {\n                    spaced = true;\n                } else if (c < '0' || c > '9' || spaced) {\n                    return std::unexpected(Bad{Bad::BadNumber, row});\n                } else {\n                    auto next = extend(n, c - '0');\n                    if (!next) {\n                        return std::unexpected(Bad{Bad::TooBig, row});\n                    }\n                    n = *next;\n                    empty = false;\n                }\n            }\n>>>>>>>"
+  ],
+  "output_tokens": [
+   3563
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "trailing_spaces",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\tempty := true\n\tstate := Start\n=======\n\tempty := true\n\tstate := Start\n\tspaced := false\n>>>>>>>\n<<<<<<<\n\t\t\t\tn = 0\n\t\t\t\tempty = true\n=======\n\t\t\t\tn = 0\n\t\t\t\tempty = true\n\t\t\t\tspaced = false\n>>>>>>>\n<<<<<<<\n\t\t\tif field == column {\n\t\t\t\tif state == Closed || c < '0' || c > '9' {\n\t\t\t\t\treturn 0, Bad{BadNumber, row}\n\t\t\t\t}\n\t\t\t\tnext, ok := extend(n, c-'0')\n\t\t\t\tif !ok {\n\t\t\t\t\treturn 0, Bad{TooBig, row}\n\t\t\t\t}\n\t\t\t\tn = next\n\t\t\t\tempty = false\n\t\t\t}\n=======\n\t\t\tif field == column {\n\t\t\t\tif c == ' ' && state != Closed && !empty {\n\t\t\t\t\tspaced = true\n\t\t\t\t} else {\n\t\t\t\t\tif state == Closed || spaced || c < '0' || c > '9' {\n\t\t\t\t\t\treturn 0, Bad{BadNumber, row}\n\t\t\t\t\t}\n\t\t\t\t\tnext, ok := extend(n, c-'0')\n\t\t\t\t\tif !ok {\n\t\t\t\t\t\treturn 0, Bad{TooBig, row}\n\t\t\t\t\t}\n\t\t\t\t\tn = next\n\t\t\t\t\tempty = false\n\t\t\t\t}\n\t\t\t}\n>>>>>>>"
+  ],
+  "output_tokens": [
+   5971
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "slop",
+  "replies": [
+   "<<<<<<<\n    while hi<src.len && src[hi]!=10 decreases src.len-hi { hi=hi+1 }\n    match total +? number(src,lo,hi)? {\n=======\n    while hi<src.len && src[hi]!=10 decreases src.len-hi { hi=hi+1 }\n    let stop=if hi>lo && src[hi-1]==13 then hi-1 else hi\n    match total +? number(src,lo,stop)? {\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1404
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "rs",
+  "replies": [
+   "<<<<<<<\n        total = total\n            .checked_add(number(src, lo, hi)?)\n=======\n        let end = if hi > lo && src[hi - 1] == b'\\r' { hi - 1 } else { hi };\n        total = total\n            .checked_add(number(src, lo, end)?)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1150
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "cpp",
+  "replies": [
+   "<<<<<<<\n        auto n = number(src, lo, hi);\n=======\n        std::size_t end = hi;\n        if (end > lo && src[end - 1] == '\\r') {\n            --end;\n        }\n        auto n = number(src, lo, end);\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1012
+  ]
+ },
+ {
+  "model": "Haiku 5.5",
+  "trial": 2,
+  "scenario": "windows_lines",
+  "language": "go",
+  "replies": [
+   "<<<<<<<\n\t\thi := lo\n\t\tfor hi < len(src) && src[hi] != '\\n' {\n\t\t\thi++\n\t\t}\n\t\tn, err := number(src, lo, hi)\n=======\n\t\thi := lo\n\t\tfor hi < len(src) && src[hi] != '\\n' {\n\t\t\thi++\n\t\t}\n\t\tend := hi\n\t\tif end > lo && src[end-1] == '\\r' {\n\t\t\tend--\n\t\t}\n\t\tn, err := number(src, lo, end)\n>>>>>>>"
+  ],
+  "output_tokens": [
+   1102
+  ]
+ }
+]

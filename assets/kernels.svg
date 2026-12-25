@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1180" width="1600" height="1180" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels in four languages">
-<rect width="1600" height="1180" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1470" width="1600" height="1470" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels in four languages">
+<rect width="1600" height="1470" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What 20 small kernels cost in Slop, Rust, C++ and Go</text>
-<text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">Each panel answers a different question. Fewer is better in all of them.</text>
+<text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">Each panel answers a different question. Fewer is better, except for first tries that are right.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
 <text x="60.0" y="204.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens in 20 complete programs, with imports, input and output</text>
 <path d="M125.5 218.0v152" stroke="#e4e4e4"/>
@@ -185,6 +185,52 @@
 <circle cx="1389.3" cy="986.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1436.0" cy="996.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="800.0" y="1044.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 1.34x Rust and 1.32x C++. Left of the dashed line, Slop runs fewer.</text>
-<text x="60.0" y="1112.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="1138.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 1124H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="1172.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Blind trials: right on the first try</text>
+<text x="60.0" y="1200.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Haiku 5.5 and Opus 5.6 make the same changes without seeing any test</text>
+<path d="M125.5 1214v152" stroke="#e4e4e4"/>
+<text x="114.0" y="1235.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 1218.0h410.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-410.6z" fill="#257de0"/>
+<text x="550.6" y="1236.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">54 of 56</text>
+<text x="114.0" y="1273.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M126.0 1256.0h426.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-426.0z" fill="#f47230"/>
+<text x="566.0" y="1274.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">56 of 56</text>
+<text x="114.0" y="1311.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M126.0 1294.0h426.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-426.0z" fill="#00b894"/>
+<text x="566.0" y="1312.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">56 of 56</text>
+<text x="114.0" y="1349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M126.0 1332.0h426.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-426.0z" fill="#f2a600"/>
+<text x="566.0" y="1350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">56 of 56</text>
+<text x="800.0" y="1172.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Blind trials: Haiku 5.5</text>
+<text x="800.0" y="1200.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: the reply and its thinking</text>
+<path d="M865.5 1214v152" stroke="#e4e4e4"/>
+<text x="854.0" y="1235.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 1218.0h200.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-200.0z" fill="#257de0"/>
+<text x="1080.0" y="1236.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">2,278</text>
+<text x="854.0" y="1273.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M866.0 1256.0h126.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-126.1z" fill="#f47230"/>
+<text x="1006.1" y="1274.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">1,453</text>
+<text x="854.0" y="1311.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M866.0 1294.0h153.3q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-153.3z" fill="#00b894"/>
+<text x="1033.3" y="1312.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">1,757</text>
+<text x="854.0" y="1349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M866.0 1332.0h154.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-154.7z" fill="#f2a600"/>
+<text x="1034.7" y="1350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">1,772</text>
+<text x="1180.0" y="1172.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Blind trials: Opus 5.6</text>
+<text x="1180.0" y="1200.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: the reply and its thinking</text>
+<path d="M1245.5 1214v152" stroke="#e4e4e4"/>
+<text x="1234.0" y="1235.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 1218.0h200.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-200.0z" fill="#257de0"/>
+<text x="1460.0" y="1236.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">599</text>
+<text x="1234.0" y="1273.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M1246.0 1256.0h132.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-132.9z" fill="#f47230"/>
+<text x="1392.9" y="1274.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">402</text>
+<text x="1234.0" y="1311.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M1246.0 1294.0h140.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-140.4z" fill="#00b894"/>
+<text x="1400.4" y="1312.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">424</text>
+<text x="1234.0" y="1349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M1246.0 1332.0h117.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-117.6z" fill="#f2a600"/>
+<text x="1377.6" y="1350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">357</text>
+<text x="60.0" y="1408.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the blind trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="1434.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>

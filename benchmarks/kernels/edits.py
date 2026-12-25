@@ -39,6 +39,7 @@ new text
 >>>>>>>
 
 """
+LIMIT = ["prlimit", f"--data={4 << 30}"]  # Stop a program that would fill the memory.
 MIDDLE = 3  # A longer run of unchanged lines inside one edit is cheaper as two edits.
 EDIT = re.compile(r"<<<<<<<\n((?:.*\n)*?)=======\n((?:.*\n)*?)>>>>>>>\n")
 
@@ -135,7 +136,10 @@ def attempt(language, source, tests):
     if message:
         return message
     for data, output, status in tests:
-        done = subprocess.run([path], input=data, capture_output=True, timeout=10)
+        try:
+            done = subprocess.run([*LIMIT, path], input=data, capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return f"input {data.decode('latin-1')!r}\nexpected {output.decode()!r} and exit status {status}\nreceived no answer within 10 seconds\n"
         if (done.stdout, done.returncode) != (output, status):
             return (f"input {data.decode('latin-1')!r}\nexpected {output.decode()!r} and exit status {status}\n"
                     f"received {(done.stdout + done.stderr).decode('latin-1')!r} and exit status {done.returncode}\n")
