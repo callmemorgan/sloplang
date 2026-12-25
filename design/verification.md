@@ -74,8 +74,8 @@ An edit can weaken a contract and its code together, and the proof still passes.
 | `stronger_precondition` | The new version refuses an input that the baseline accepted. |
 | `weaker_postcondition` | The new contract allows an outcome that the baseline ruled out, including output on a stream that the baseline left empty. |
 | `weaker_invariant` | A type that only its own module can construct can now hold a value that its `where` clause ruled out. |
-| `changed_type` | A record or union in a signature has different fields, cases or access. |
-| `changed_signature` | The number, order, types or modes of the parameters changed, or the result type changed. Parameter names can change. |
+| `changed_type` | A record or union in a signature has different fields, cases or access, or one of its type parameters accepts fewer types. |
+| `changed_signature` | The number, order, types or modes of the parameters changed, the result type changed or a type parameter accepts fewer types. Parameter names can change. |
 | `added_effect` | The function gained an effect such as `io`. |
 | `removed_function` | The function is gone or no longer public. |
 | `missing_instance` | The old version uses a generic function with a type that the new version never uses, so there is no proof to compare. |
@@ -84,12 +84,12 @@ An edit can weaken a contract and its code together, and the proof still passes.
 
 The first three show an input. After a `weaker_postcondition`, Slop also runs the new code on that input and reports its result under `replay`. The `status` there is `reproduced` if the baseline rules out what the code returned, `not_reproduced` if the baseline allows it and `unknown` if the code couldn't run.
 
-The old version supplies its types and contracts. Its code has to compile, but Slop never proves it, so a false contract in an old file still counts as a promise. If the old code writes to a stream that its contract never mentions, the baseline promised nothing about that stream. A clause that can divide by zero or read past the end of a slice has no fixed meaning, so the comparison stops there. A passing report lists the compared functions under `functions` and new public ones under `added`. It adds a `warning` if the baseline promised nothing about a function's results or about what it prints. With `--no-z3` or `--proof`, the comparison finds its own steps and then checks them again from their saved form. These steps never enter the source certificate.
+The old version supplies its types and contracts. Its code has to compile, but Slop never proves it, so a false contract in an old file still counts as a promise. If the old code writes to a stream that its contract never mentions, the baseline promised nothing about that stream. A clause that can divide by zero or read past the end of a slice has no fixed meaning, so the comparison stops there. A passing report lists the compared functions under `functions` and new public ones under `added`. It adds a `warning` if the baseline promised nothing about a function's results or about what it prints. A clause that is always true promises nothing. With `--no-z3` or `--proof`, the comparison finds its own steps and then checks them again from their saved form. These steps never enter the source certificate.
 
 The comparison has limits.
 
 - It covers the public functions of one file. Compare an imported module by naming its own file. That matters most if it defines a private type with a stricter `where` clause, because its constructor may now refuse some inputs.
-- A generic function is only checked for the types that the old version uses it with. A contract that got weaker for other types still passes.
+- A generic function is only checked for the types that the old version uses it with. A contract that got weaker for other types still passes. So does a parameter or a field that changed from `T` to the one type that the old version uses.
 - A type is only checked if a compared function mentions it. Moving a type to another module changes the signature.
 - A signature with a [stored function](#stored-functions) stops the comparison.
 - Two contracts that say the same thing in very different ways can end as `unknown`.

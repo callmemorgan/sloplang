@@ -303,6 +303,11 @@ pub fn both(in xs:[u16])->usize ensures out==xs.len = size(xs)
         self.keeps(size, copied)
         info = self.breaks(copied, size, "changed_signature", "fn size[T](in xs:[T])->usize")
         self.assertEqual((info["message"], info["line"]), ("size now accepts fewer types", 1))
+        # A carriage return ends a comment too, so this bound counts.
+        hidden = size.replace("[T](", "[T // Any type.\r:Copy\n](")
+        info = self.breaks(hidden, size, "changed_signature", "fn size[T](in xs:[T])->usize")
+        self.assertEqual(info["message"], "size now accepts fewer types")
+        self.keeps(copied, hidden)
 
 
 class PromiseTests(Versions):
@@ -431,6 +436,20 @@ class PromiseTests(Versions):
                     seen = bytes(plain(info["outcome"])[stream]).decode()
                     self.assertTrue(seen in allowed and seen not in promised, info)
                     self.assertEqual(info["replay"]["status"], "not_reproduced" if text in promised else "reproduced")
+
+    def test_an_old_contract_that_allows_every_result(self):
+        # An ordinary proof refuses these clauses, but nobody proved the old version.
+        new = "pub fn f(n:u8)->u8 ensures out==0 = 0"
+        for clause, warning in (("ensures n<=255", "no_postcondition"),
+                                ("requires n<9 ensures n<10", "no_postcondition"),
+                                ("ensures out<=255 ensures n>=0", "no_postcondition"),
+                                ("ensures n>3 ==> out<255", None)):
+            with self.subTest(clause=clause):
+                row, = self.keeps(new, f"pub fn f(n:u8)->u8 {clause} = n")["functions"]
+                self.assertEqual(row.get("warning"), warning)
+        lemma = "pub fn half(n:u8)->Unit !{} ensures n/2<=n = ()"
+        row, = self.keeps(lemma, lemma)["functions"]
+        self.assertNotIn("warning", row)
 
     def test_output_that_the_baseline_never_described(self):
         # Printing another byte or nothing breaks no promise here. The report must not hide that.
@@ -670,6 +689,16 @@ pub fn fault(r:Result[Kind,Overflow])->Fault
         some = "pub fn some(n:u8)->Option[u8] ensures out==Some(n) = Some(n)\n"
         twin = "pub fn twin(n:u8)->Option[Pair] ensures out==Some(Pair(n,n)) = Some(Pair(n,n))\n"
         self.keeps(head+some+twin, head+twin+some)
+        # Every use here still works with a plain value. Another client may need a buffer.
+        use = "pub fn f(n:u8)->NAME[u8] ensures out==WRAP(n) = WRAP(n)\n"
+        for name, wrap, fields in (("Option", "Some", "None | Some(T)"), ("Either", "Left", "Left(T) | Right(u8)"),
+                                   ("Box", "Box", "{v:T}")):
+            old = f"// type {name}[T:Copy]\npub type {name}[T] = {fields}\n"+use.replace("NAME", name).replace("WRAP", wrap)
+            new = old.replace(f"pub type {name}[T]", f"pub type {name}[E:Copy]").replace("(T)", "(E)").replace("v:T", "v:E")
+            goal = None if name == "Option" else f"type {name}[T] = {fields}"
+            info = self.breaks(new, old, "changed_type", goal)
+            self.assertRegex(focus_proof.explain(info).splitlines()[0], rf":\d+:\d+ {name} now accepts fewer types$")
+            self.keeps(old, new)
 
 
 class DecisionTests(Versions):

@@ -92,7 +92,7 @@ class Types:
 
     def layout(self, new, old, name, fn, site):
         a, b = self.new, self.old
-        goal = {}
+        goal = {"instance": name}  # The key of a generic type means nothing to a reader.
         if decl := a.layouts.get(new) or a.union_decls.get(new):
             fn, site = decl, decl.node.args[0]
         if before := b.layouts.get(old) or b.union_decls.get(old):
@@ -102,6 +102,8 @@ class Types:
                 (x is None) != (y is None) or x is not None and not self.same(x, y, fn, site)
                 for x, y in zip(now.values(), then.values()))):
             a.reject(fn, site, "changed_type", f"the declaration of {name} no longer matches the baseline", **goal)
+        if narrower(*(bounds(p, declaration(p, ty)[0], name) for p, ty in ((a, new), (b, old)))):
+            a.reject(fn, site, "changed_type", f"{name} now accepts fewer types", **goal)
         if kind == "record":
             if a.layouts[new].private and not b.layouts[old].private:
                 a.reject(fn, site, "changed_type", f"only its own module can construct {name} now", **goal)
@@ -352,11 +354,15 @@ def heading(program, fn):
     return program.sources[fn.file][fn.node.start:fn.node.args[2].end].decode()
 
 
-def bounds(program, fn):
-    """The bound on each type parameter. Proof input lists only instances, so read the source."""
-    text = program.sources[fn.file][fn.node.args[0].end:fn.node.args[2].end].decode()
-    found = re.match(r"\s*\[(.*?)\]", re.sub("//.*", "", text), re.S)
-    return [part.partition(":")[2].strip() for part in found[1].split(",")] if found else []
+def bounds(program, file, name):
+    """The bound on each type parameter of a declaration. Proof input lists only instances, so read the source."""
+    text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", program.sources[file])
+    found = re.search(rb"\b(?:fn|type)\s+%s\s*\[([^]]*)\]" % name.encode(), text)
+    return [part.partition(b":")[2].strip() for part in found[1].split(b",")] if found else []
+
+
+def narrower(now, then):
+    return any(a and a != b for a, b in zip(now, then))
 
 
 def counterpart(types, base):
@@ -367,9 +373,9 @@ def counterpart(types, base):
     if not any(f.public or f.symbol == "main" for f in found):
         old.reject(base, name, "removed_function",
                    f"{base.base} is no longer public" if found else f"the new version has no {base.base}")
-    now, then, site = bounds(new, found[0]), bounds(old, base), found[0].node.args[0]
+    now, then, site = bounds(new, 0, base.base), bounds(old, 0, base.base), found[0].node.args[0]
     change = (f"takes {count(len(now), 'type argument')} instead of {len(then)}" if len(now) != len(then) else
-              "now accepts fewer types" if any(a not in ("", b) for a, b in zip(now, then)) else None)
+              "now accepts fewer types" if narrower(now, then) else None)
     if change:
         new.reject(found[0], site, "changed_signature", f"{base.base} {change}", goal=heading(old, base))
     for fn in found:
@@ -505,17 +511,43 @@ def agrees(old, helper):
                     f"{helper.name} contradicts itself", goal=old.source(helper, clause), outcome={"out": value})
 
 
-def restricts(old, base):
-    """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet."""
+def vacuous(old, base):
+    """Does this contract allow every result?"""
+    if not base.post:
+        return True
     check = Question(old, base)
     inputs = check.arguments()
     for clause in base.pre:
         check.add(check.predicate(clause, inputs))
     changes, written = check.outcomes()
     claim = check.ops.And(*[check.predicate(c, {**inputs, **changes, **written}, inputs) for c in base.post])
-    if not base.post or check.model(check.ops.Not(claim), base.post[0]) is None:
-        check.reject(base.post[0] if base.post else base.node.args[0], "vacuous_postcondition",
-                     f"the contract of {base.name} allows every result, so it asks for nothing")
+    return check.model(check.ops.Not(claim), base.post[0]) is None
+
+
+def restricts(old, base):
+    """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet."""
+    if vacuous(old, base):
+        old.reject(base, base.post[0] if base.post else base.node.args[0], "vacuous_postcondition",
+                   f"the contract of {base.name} allows every result, so it asks for nothing")
+
+
+def promises_nothing(new, old, base):
+    """This only adds a warning, so an open question adds none. An equation for the result needs no question."""
+    if not base.post:
+        return True
+    if proof_calls.equation(base) or not (base.output_slots or streams(old, base)):
+        return False
+    # The comparison doesn't depend on the answer. Keep it out of the certificate and its budget.
+    probe = copy(old)
+    probe.evidence = None
+    if old.replaying:
+        from .certificates import Evidence
+        probe.evidence = Evidence(no_z3=True)
+        begin(probe.evidence, new, old)
+    try:
+        return vacuous(probe, base)
+    except (Failure, Rejected):
+        return False
 
 
 def compare(new, old, *, evidence=None, names=None, linked=False):
@@ -569,7 +601,7 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
                 "name": fn.name, "file": new.paths[fn.file], "obligations": obligations,
                 **({"type_arguments": {p: label for p, _, label in fn.substitution}} if fn.template else {}),
                 # Without a promise about results or about its output there was nothing to keep.
-                **({"warning": "no_postcondition"} if not base.post else
+                **({"warning": "no_postcondition"} if not linked and promises_nothing(new, old, base) else
                    {"warning": "missing_output_contract", "streams": silent} if silent else {}),
             })
         sealed = {} if evidence is None else {"certificate": evidence.finish()}
