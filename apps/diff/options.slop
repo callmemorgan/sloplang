@@ -1,7 +1,7 @@
 use apps.common.decimal.{number}
 
 pub type Format = Unified | Brief | Summary | JsonDiff
-pub type Options = {left:Bytes,right:Bytes,from_name:Bytes,to_name:Bytes,mode:Format,
+pub type Options = {left:Bytes,right:Bytes,from_name:Bytes,to_name:Bytes,labels:usize,mode:Format,
                    context:usize,identical:Bool,text:Bool,minimal:Bool,
                    slop:Bool,checked:Bool,root:Bytes,library:Bytes}
 
@@ -88,6 +88,6 @@ pub fn parse()->Result[Options,Bytes] = {
   if slop && (mode==Brief || mode==Summary || patch || same || text) {
     return Err("use --slop on its own or with --json")
   }
-  Ok(Options(a,b,name(labels,0,count,a),name(labels,1,count,b),mode,ctx,same,text,minimal,
+  Ok(Options(a,b,name(labels,0,count,a),name(labels,1,count,b),count,mode,ctx,same,text,minimal,
              slop,checked,root,library))
 }

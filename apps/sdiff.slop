@@ -80,7 +80,7 @@ fn run(o:Options)->Result[usize,FileError] = {
     print_bytes(" added, ")
     write_num(counts.removed)
     print_line(" removed")
-  } else unified(a,b,edits,o.from_name,o.to_name,o.context)
+  } else unified(a,b,edits,o.from_name,o.to_name,o.labels,o.context)
   Ok(status)
 }
 

@@ -65,7 +65,7 @@ printf 'red\ngreen\n' > build/after
 ./slop diff --json build/before build/after
 ```
 
-Use `-U N` to set the context size and pass `-L NAME` twice to label the old and new files. Use `-q` for a brief report, `-s` to report identical files or `--stat` to count added and removed lines. In patch mode, a NUL byte triggers a binary file notice unless you pass `-a`.
+Use `-U N` to set the context size and pass `-L NAME` twice to label the old and new files. A tab ends the file name in a label, and any date or revision after it is printed as is. Use `-q` for a brief report, `-s` to report identical files or `--stat` to count added and removed lines. In patch mode, a NUL byte triggers a binary file notice unless you pass `-a`.
 
 `--json` returns line counts and an ordered list of `edits`. Each edit replaces the original bytes from `start` up to `end`, excluding `end`. Offsets start at zero. Encode `text` as UTF-8 or decode `hex` when a replacement contains invalid UTF-8. Apply edits from last to first so the offsets stay valid. In the example, replacing bytes 4 through 7 with `green` leaves the final newline in place.
 

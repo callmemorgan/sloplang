@@ -19,7 +19,19 @@ fn escaped(c:u8)->Unit = {
   }
 }
 
-fn header(prefix name:Bytes)->Unit = {
+// In a label, a tab ends the file name and a date or revision can follow.
+// With another control character there, the whole label counts as the name.
+fn name_end(label:Bytes)->usize = {
+  let tab=find_byte(label,0,9)
+  for i in tab..label.len {
+    if (label[i]<32 && label[i]!=9) || label[i]==127 { return label.len }
+  }
+  tab
+}
+
+fn header(prefix text:Bytes,labeled:Bool)->Unit = {
+  let end=if labeled then name_end(text) else text.len
+  let name=text[0..end]
   print_bytes(prefix)
   let mut escape=false
   for i in 0..name.len {
@@ -28,8 +40,9 @@ fn header(prefix name:Bytes)->Unit = {
   if escape then {
     write_byte(34)
     for i in 0..name.len { escaped(name[i]) }
-    print_line("\"")
-  } else print_line(name)
+    write_byte(34)
+  } else print_bytes(name)
+  print_line(text[end..text.len])
 }
 
 fn interval(start stop:usize)->Unit = {
@@ -74,11 +87,11 @@ fn hunk(a b:Lines,edits:Words,first stop context:usize)->Unit = {
   emit(a,pos,pos+after,32)
 }
 
-pub fn unified(a b:Lines,edits:Words,from_name to_name:Bytes,context:usize)->Unit = {
+pub fn unified(a b:Lines,edits:Words,from_name to_name:Bytes,labels context:usize)->Unit = {
   let n=changes(edits)
   if n==0 { return () }
-  header("--- ",from_name)
-  header("+++ ",to_name)
+  header("--- ",from_name,labels>0)
+  header("+++ ",to_name,labels>1)
   let mut first=0
   for i in 1..n {
     let gap=get(edits,i).a-get(edits,i-1).end_a

@@ -145,19 +145,36 @@ class DiffTests(AppTests):
     @unittest.skipUnless(shutil.which("patch"), "needs a patch executable")
     def test_patch_finds_files_with_unusual_names(self):
         # Patch and Git read C escapes in a quoted name, not JSON escapes.
+        (self.root / "new").mkdir()
         for name in (b"c\x01d", b"tab\there", b'a "b" \\c', b"long name \xff", b"\x7f\x1b[0m", "é ü".encode()):
-            with self.subTest(name=name):
-                path = os.path.join(os.fsencode(self.root), name)
-                Path(os.fsdecode(path)).write_bytes(b"one\n")
-                self.b.write_bytes(b"two\n")
-                patch = self.invoke("-L", name, "-L", name, name, "b")
-                self.assertNotIn(b"\\u", patch)
-                subprocess.run(["patch", "-p0", "--batch", "-s"], cwd=self.root, input=patch,
-                               capture_output=True, check=True, timeout=10)
-                self.assertEqual(Path(os.fsdecode(path)).read_bytes(), b"two\n")
+            path = os.path.join(os.fsencode(self.root), name)
+            other = b"new/" + name
+            Path(os.fsdecode(os.path.join(os.fsencode(self.root), other))).write_bytes(b"two\n")
+            # A tab ends the name in a label, so only a path can contain one.
+            for labels in ([],) if b"\t" in name else ([], ["-L", name, "-L", name]):
+                with self.subTest(name=name, labels=labels):
+                    Path(os.fsdecode(path)).write_bytes(b"one\n")
+                    patch = self.invoke(*labels, name, other)
+                    self.assertNotIn(b"\\u", patch)
+                    subprocess.run(["patch", "-p0", "--batch", "-s"], cwd=self.root, input=patch,
+                                   capture_output=True, check=True, timeout=10)
+                    self.assertEqual(Path(os.fsdecode(path)).read_bytes(), b"two\n")
         self.files(b"x", b"y")
         self.assertTrue(self.invoke("-L", b"\x01\x7f7", "-L", b"\xff\r ", "a", "b")
                         .startswith(b'--- "\\001\\1777"\n+++ "\xff\\r "\n'))
+
+    @unittest.skipUnless(shutil.which("patch"), "needs a patch executable")
+    def test_labels_keep_a_date_or_revision_after_a_tab(self):
+        self.files(b"one\n", b"two\n")
+        patch = self.invoke("-L", "a\t(revision 1)", "-L", "a\t2026-12-24 21:00:00", "a", "b")
+        self.assertTrue(patch.startswith(b"--- a\t(revision 1)\n+++ a\t2026-12-24 21:00:00\n"))
+        subprocess.run(["patch", "-p0", "--batch", "-s"], cwd=self.root, input=patch,
+                       capture_output=True, check=True, timeout=10)
+        self.assertEqual(self.a.read_bytes(), b"two\n")
+        self.files(b"one\n", b"two\n")
+        # Only the name is quoted, and a label can never add a line.
+        self.assertTrue(self.invoke("-L", 'my "a"\tnow\t"x"', "-L", "a\tb\nc", "a", "b")
+                        .startswith(b'--- "my \\"a\\""\tnow\t"x"\n+++ "a\\tb\\nc"\n'))
 
     def test_slop_declarations_and_source_order(self):
         left = (b"// ignored fake()\npub type Item = None | Some(usize)\n"
