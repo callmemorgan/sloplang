@@ -41,7 +41,7 @@ static std::expected<std::uint64_t, TooFew> nth(std::span<const std::uint64_t> w
 int main() {
     std::uint64_t k;
     std::cin >> k;
-    std::vector<std::uint64_t> words(std::istream_iterator<std::uint64_t>(std::cin), {});
+    std::vector words(std::istream_iterator<std::uint64_t>(std::cin), {});
     auto position = nth(words, k);
     if (!position) {
         std::cout << "only " << position.error().total << " bits\n";

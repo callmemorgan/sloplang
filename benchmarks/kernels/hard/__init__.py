@@ -17,7 +17,7 @@ from pathlib import Path
 from random import Random
 
 from .. import edits
-from ..suite import HERE, JOBS, LANGUAGES, cases, check_layout
+from ..suite import JOBS, LANGUAGES, cases, check_layout
 
 
 RANDOM = 60  # Random inputs per task, the same ones for every language and every trial.
@@ -35,7 +35,7 @@ def load(name):
 def source(name, language):
     """Return the program that an agent starts from."""
     task = load(name)
-    text = (HERE / task.KERNEL / f"kernel.{language}").read_text()
+    text = edits.original(task.KERNEL, language)
     planted = getattr(task, "PLANTED", None)
     return edits.apply(text, planted[language].lstrip("\n")) if planted else text
 

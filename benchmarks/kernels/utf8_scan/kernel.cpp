@@ -60,13 +60,12 @@ static std::expected<std::size_t, Bad> count(Bytes src) {
 #include <vector>
 
 int main() {
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> src(std::istreambuf_iterator(std::cin), {});
     auto total = count(src);
-    if (total) {
-        std::cout << *total << '\n';
-        return 0;
+    if (!total) {
+        const char *reasons[] = {"invalid", "truncated"};
+        std::cout << reasons[total.error().kind] << " at " << total.error().at << '\n';
+        return 1;
     }
-    const char *reasons[] = {"invalid", "truncated"};
-    std::cout << reasons[total.error().kind] << " at " << total.error().at << '\n';
-    return 1;
+    std::cout << *total << '\n';
 }

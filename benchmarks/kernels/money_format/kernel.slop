@@ -1,3 +1,5 @@
+use std.parse.{parse_nums}
+
 type TooWide = {row:usize}
 
 // Count the characters of an amount. Every three digits add a comma or the point.
@@ -45,25 +47,8 @@ fn format(in amounts:[i64],mut buffer:Vec[u8],width:usize)->Result[Unit,TooWide]
 }
 
 // Program
-fn number(src:Bytes)->i64 = {
-  if src[0]!=45 { return i64(parse_num(src)) }
-  let n=parse_num(src[1..src.len])
-  if n==0 then 0 else -1-i64(n-1)
-}
-
-fn read(src:Bytes)->Vec[i64] = {
-  let mut found=Vec[i64]()
-  let mut i=0
-  while i<src.len decreases src.len-i {
-    let lo=i
-    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
-    if i>lo { found.push(number(src[lo..i])) } else { i=i+1 }
-  }
-  move(found)
-}
-
 fn main(in src:[u8])->usize = {
-  let amounts=read(src)
+  let amounts=parse_nums[i64](src)
   let mut buffer=Vec[u8]()
   match format(amounts,mut buffer,16) {
     Ok => {

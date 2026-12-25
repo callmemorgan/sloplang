@@ -63,16 +63,17 @@ fn main() {
             discount: x[2],
         })
         .collect();
-    let Rejected { row, reason } = match total(&orders) {
-        Ok(sum) => return println!("{sum}"),
-        Err(rejected) => rejected,
-    };
-    let reason = match reason {
-        Reason::NoQuantity => "no quantity",
-        Reason::TooLarge => "too large",
-        Reason::BadDiscount => "bad discount",
-        Reason::Full => "full",
-    };
-    println!("row {row}: {reason}");
-    std::process::exit(1);
+    match total(&orders) {
+        Ok(sum) => println!("{sum}"),
+        Err(Rejected { row, reason }) => {
+            let reason = match reason {
+                Reason::NoQuantity => "no quantity",
+                Reason::TooLarge => "too large",
+                Reason::BadDiscount => "bad discount",
+                Reason::Full => "full",
+            };
+            println!("row {row}: {reason}");
+            std::process::exit(1);
+        }
+    }
 }

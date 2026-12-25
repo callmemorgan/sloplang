@@ -83,10 +83,12 @@ fn scan(src: &[u8]) -> Result<Counts, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let (reason, at) = match scan(&src) {
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    match scan(&src) {
         Ok(counts) => {
             println!(
                 "{} {} {} {}",
@@ -94,9 +96,8 @@ fn main() {
             );
             return;
         }
-        Err(Bad::BadByte(at)) => ("bad byte", at),
-        Err(Bad::OpenText(at)) => ("open text", at),
-    };
-    println!("{reason} at {at}");
+        Err(Bad::BadByte(at)) => println!("bad byte at {at}"),
+        Err(Bad::OpenText(at)) => println!("open text at {at}"),
+    }
     std::process::exit(1);
 }

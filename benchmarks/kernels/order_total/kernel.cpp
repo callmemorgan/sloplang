@@ -58,12 +58,11 @@ int main() {
         orders.push_back(order);
     }
     auto sum = total(orders);
-    if (sum) {
-        std::cout << *sum << '\n';
-        return 0;
+    if (!sum) {
+        const char *reasons[] = {"no quantity", "too large", "bad discount", "full"};
+        std::cout << "row " << sum.error().row << ": "
+                  << reasons[static_cast<int>(sum.error().reason)] << '\n';
+        return 1;
     }
-    const char *reasons[] = {"no quantity", "too large", "bad discount", "full"};
-    auto [row, reason] = sum.error();
-    std::cout << "row " << row << ": " << reasons[static_cast<int>(reason)] << '\n';
-    return 1;
+    std::cout << *sum << '\n';
 }

@@ -45,21 +45,20 @@ static std::expected<Hits, Bad> search(Bytes text, Bytes needle) {
 }
 
 // Program
-#include <algorithm>
 #include <iostream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 int main() {
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
-    auto cut = std::ranges::find(src, '\n');
-    Bytes needle(src.begin(), cut);
-    Bytes text(cut == src.end() ? cut : cut + 1, src.end());
+    std::string line;
+    std::getline(std::cin, line);
+    std::vector<std::uint8_t> needle(line.begin(), line.end());
+    std::vector<std::uint8_t> text(std::istreambuf_iterator(std::cin), {});
     auto hits = search(text, needle);
-    if (hits) {
-        std::cout << hits->count << ' ' << hits->first << ' ' << hits->last << '\n';
-        return 0;
+    if (!hits) {
+        std::cout << (hits.error() == Bad::EmptyNeedle ? "empty needle\n" : "missing\n");
+        return 1;
     }
-    std::cout << (hits.error() == Bad::EmptyNeedle ? "empty needle" : "missing") << '\n';
-    return 1;
+    std::cout << hits->count << ' ' << hits->first << ' ' << hits->last << '\n';
 }

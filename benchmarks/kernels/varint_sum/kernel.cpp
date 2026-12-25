@@ -46,13 +46,12 @@ static std::expected<std::uint64_t, Bad> sum(Bytes src) {
 #include <vector>
 
 int main() {
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> src(std::istreambuf_iterator(std::cin), {});
     auto total = sum(src);
-    if (total) {
-        std::cout << *total << '\n';
-        return 0;
+    if (!total) {
+        const char *reasons[] = {"truncated", "too long"};
+        std::cout << reasons[total.error().kind] << " at " << total.error().at << '\n';
+        return 1;
     }
-    const char *reasons[] = {"truncated", "too long"};
-    std::cout << reasons[total.error().kind] << " at " << total.error().at << '\n';
-    return 1;
+    std::cout << *total << '\n';
 }

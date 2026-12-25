@@ -1,3 +1,4 @@
+use std.lines.{next_line}
 use std.arithmetic.{Overflow}
 
 type Op = Push(i32) | Add | Sub | Mul | Dup | Swap | Drop
@@ -64,12 +65,8 @@ fn decode(word:Bytes)->Op = {
 
 fn read(src:Bytes)->Vec[Op] = {
   let mut ops=Vec[Op]()
-  let mut lo=0
-  while lo<src.len decreases src.len+1-lo {
-    let hi=find_byte(src,lo,10)
-    ops.push(decode(src[lo..hi]))
-    lo=hi+1
-  }
+  let mut rest=src
+  while rest.len>0 decreases rest.len { ops.push(decode(next_line(mut rest))) }
   move(ops)
 }
 

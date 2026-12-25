@@ -89,7 +89,6 @@ static std::expected<std::int32_t, Bad> execute(std::span<const Op> ops, Stack &
 // Program
 #include <algorithm>
 #include <iostream>
-#include <iterator>
 #include <string>
 
 std::vector<Op> read(std::istream &in) {
@@ -108,15 +107,14 @@ std::vector<Op> read(std::istream &in) {
 int main() {
     Stack stack;
     auto value = execute(read(std::cin), stack, 64);
-    if (value) {
-        std::cout << *value << '\n';
-        return 0;
-    }
-    if (value.error().kind == Bad::Empty) {
-        std::cout << "empty stack\n";
+    if (!value) {
+        if (value.error().kind == Bad::Empty) {
+            std::cout << "empty stack\n";
+        } else {
+            const char *reasons[] = {"", "underflow", "stack full", "overflow"};
+            std::cout << reasons[value.error().kind] << " at op " << value.error().at << '\n';
+        }
         return 1;
     }
-    const char *reasons[] = {"", "underflow", "stack full", "overflow"};
-    std::cout << reasons[value.error().kind] << " at op " << value.error().at << '\n';
-    return 1;
+    std::cout << *value << '\n';
 }

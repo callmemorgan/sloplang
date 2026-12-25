@@ -1,0 +1,86 @@
+use std.arithmetic.{Overflow}
+
+type Bad = MissingColumn(usize) | BadNumber(usize) | TooBig(usize) | OpenQuote(usize)
+type State = Start | Plain | Quoted | Closed
+
+// Append one decimal digit.
+fn extend(n:u64,digit:u8)->Result[u64,Overflow] !{} = (n *? 10)? +? u64(digit)
+
+// Add the number from a finished field.
+fn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {
+  if empty { return Err(BadNumber(row)) }
+  match sum +? n {
+    Ok(next) => Ok(next),
+    Err(e) => Err(TooBig(row))
+  }
+}
+
+// Sum one column. An error carries the row of the first mistake.
+fn total(src:Bytes,column:usize)->Result[u64,Bad] !{} = {
+  let mut sum:u64=0
+  let mut n:u64=0
+  let mut empty=true
+  let mut state=Start
+  let mut field=0
+  let mut row=0
+  for i in 0..src.len {
+    let c=src[i]
+    if state!=Quoted && (c==44 || c==10) {
+      if field==column {
+        sum=add(sum,n,empty,row)?
+        n=0
+        empty=true
+      }
+      state=Start
+      if c==44 { field=field+1 }
+      else if field<column { return Err(MissingColumn(row)) }
+      else {
+        field=0
+        row=row+1
+      }
+    }
+    else if state==Start && c==34 { state=Quoted }
+    else if state==Quoted && c==34 { state=Closed }
+    else {
+      if field==column {
+        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }
+        match extend(n,c-48) {
+          Ok(next) => { n=next },
+          Err(e) => { return Err(TooBig(row)) }
+        }
+        empty=false
+      }
+      if state==Closed && c==34 { state=Quoted }
+      else if state!=Quoted { state=Plain }
+    }
+  }
+  if state==Quoted { return Err(OpenQuote(row)) }
+  if field==0 && state==Start { return Ok(sum) }
+  if field<column { return Err(MissingColumn(row)) }
+  if field==column then add(sum,n,empty,row) else Ok(sum)
+}
+
+// Program
+fn fail(reason:Bytes,row:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at row ")
+  print_num(row)
+  1
+}
+
+fn main(in src:[u8])->usize = {
+  let cut=find_byte(src,0,10)
+  let start=if cut<src.len then cut+1 else cut
+  match total(src[start..src.len],parse_num(src[0..cut])) {
+    Ok(sum) => {
+      print_num(sum)
+      0
+    },
+    Err(bad) => match bad {
+      MissingColumn(row) => fail("missing column",row),
+      BadNumber(row) => fail("bad number",row),
+      TooBig(row) => fail("too big",row),
+      OpenQuote(row) => fail("open quote",row)
+    }
+  }
+}

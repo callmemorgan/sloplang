@@ -57,6 +57,7 @@ static std::expected<std::vector<Window>, OutOfOrder> summarize(std::span<const 
 }
 
 // Program
+#include <format>
 #include <iostream>
 
 std::vector<Sample> read(std::istream &in) {
@@ -74,7 +75,6 @@ int main() {
         return 1;
     }
     for (const Window &w : *windows) {
-        std::cout << w.minute << ' ' << w.count << ' ' << w.low << ' ' << w.high << ' ' << w.total
-                  << '\n';
+        std::cout << std::format("{} {} {} {} {}\n", w.minute, w.count, w.low, w.high, w.total);
     }
 }

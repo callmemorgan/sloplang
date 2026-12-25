@@ -59,9 +59,11 @@ fn depth(src: &[u8]) -> Result<usize, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
+    std::io::stdin().read_to_end(&mut src).unwrap();
     match depth(&src) {
         Ok(deepest) => return println!("{deepest}"),
         Err(Bad::Mismatch(at)) => println!("mismatch at {at}"),

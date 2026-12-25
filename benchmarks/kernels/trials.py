@@ -93,7 +93,7 @@ def start(name, language):
     if name in hard.names():
         return hard.source(name, language), hard.load(name).TASK, hard.tests(name)
     spec = edits.load(name)
-    return (HERE / spec["kernel"] / f"kernel.{language}").read_text(), spec["task"], edits.tests(spec)
+    return edits.original(spec["kernel"], language), spec["task"], edits.tests(spec)
 
 
 def play(name, language, replies):

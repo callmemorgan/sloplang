@@ -42,17 +42,18 @@ fn search(text: &[u8], needle: &[u8]) -> Result<Hits, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
+    std::io::stdin().read_to_end(&mut src).unwrap();
     let mut lines = src.splitn(2, |&c| c == b'\n');
-    let needle = lines.next().unwrap_or_default();
+    let needle = lines.next().unwrap();
     let text = lines.next().unwrap_or_default();
-    let reason = match search(text, needle) {
+    match search(text, needle) {
         Ok(hits) => return println!("{} {} {}", hits.count, hits.first, hits.last),
-        Err(Bad::EmptyNeedle) => "empty needle",
-        Err(Bad::Missing) => "missing",
-    };
-    println!("{reason}");
+        Err(Bad::EmptyNeedle) => println!("empty needle"),
+        Err(Bad::Missing) => println!("missing"),
+    }
     std::process::exit(1);
 }

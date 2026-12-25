@@ -54,7 +54,7 @@ def collect(chosen, extended):
     return {"base_revision": revision, "machine": f"{platform.system()} {platform.machine()}",
             "tools": {"clang": version(CC), "clang++": version(CXX), "gcc": version(["gcc"]), "g++": version(["g++"]),
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
-            "tokens": tokens.measure(chosen, encoders),
+            "tokens": tokens.measure(chosen, encoders), "tokens_before": tokens.measure(chosen, encoders, edits.original)["whole"],
             "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
             **collect_hard(encoders[ENCODING]), **collect_projects("projects", encoders[ENCODING]), **collect_projects("large", encoders[ENCODING]), "native": costs}
 
@@ -103,17 +103,26 @@ def table(header, rows):
 
 
 def token_table(results):
-    """Show each measure on one tokenizer, and how far the ratio to Slop moves across all of them."""
     labels = {"whole": "Whole source", "kernel": "Language only", "kernel_without_layout": "Language only, without layout"}
+    return count_table("Tokens", {label: results["tokens"][measure] for measure, label in labels.items()})
+
+
+def library_table(results):
+    """Compare whole programs before and after Slop's library learned to read lines and numbers."""
+    return count_table("Whole source", {"Before": results["tokens_before"], "Now": results["tokens"]["whole"]})
+
+
+def count_table(title, measures):
+    """Show each measure on one tokenizer, and how far the ratio to Slop moves across all of them."""
     others = [language for language in LANGUAGES if language != "slop"]
     rows = []
-    for measure, label in labels.items():
-        by_encoding = {encoding: tokens.totals(counts) for encoding, counts in results["tokens"][measure].items()}
+    for label, counted in measures.items():
+        by_encoding = {encoding: tokens.totals(counts) for encoding, counts in counted.items()}
         chosen = by_encoding[ENCODING]
         spreads = [[total[language] / total["slop"] for total in by_encoding.values()] for language in others]
         rows.append([label, f"{chosen['slop']:,}", *(f"{chosen[language]:,}" for language in others),
                      ", ".join(f"{LANGUAGES[language]} {min(spread):.2f}–{max(spread):.2f}" for language, spread in zip(others, spreads))])
-    return table(["Tokens", *LANGUAGES.values(), f"Compared with Slop on {len(results['tokens']['whole'])} tokenizers"], rows)
+    return table([title, *LANGUAGES.values(), f"Compared with Slop on {len(by_encoding)} tokenizers"], rows)
 
 
 def native_table(results):
@@ -247,7 +256,7 @@ def project_task_table(results, suite="projects"):
 
 TABLES = {"projects": project_table, "project tokens": project_token_table, "project tasks": project_task_table,
           "large": lambda results: project_table(results, "large"), "large tokens": lambda results: project_token_table(results, "large"),
-          "large tasks": lambda results: project_task_table(results, "large"), "tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
+          "large tasks": lambda results: project_task_table(results, "large"), "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 

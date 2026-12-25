@@ -1,0 +1,101 @@
+use std.arithmetic.{Overflow}
+
+type Op = Push(i32) | Add | Sub | Mul | Dup | Swap | Drop
+type Bad = Empty | Underflow(usize) | Full(usize) | TooBig(usize)
+
+// Add, subtract or multiply. The answer must fit in 32 bits.
+fn calculate(op:Op,a b:i32)->Result[i32,Overflow] !{} =
+  if op==Add then a +? b else if op==Sub then a -? b else a *? b
+
+// Run every operation on a cleared stack that may hold at most limit values.
+fn execute(in ops:[Op],mut stack:Vec[i32],limit:usize)->Result[i32,Bad] = {
+  stack.clear()
+  for at in 0..ops.len {
+    let op=ops[at]
+    let n=stack.len
+    match op {
+      Push(value) => {
+        if n==limit { return Err(Full(at)) }
+        stack.push(value)
+      },
+      Add | Sub | Mul => {
+        if n<2 { return Err(Underflow(at)) }
+        let b=stack.pop()
+        match calculate(op,stack[n-2],b) {
+          Ok(value) => stack.set(n-2,value),
+          Err(e) => { return Err(TooBig(at)) }
+        }
+      },
+      Dup => {
+        if n==0 { return Err(Underflow(at)) }
+        if n==limit { return Err(Full(at)) }
+        let top=stack[n-1]
+        stack.push(top)
+      },
+      Swap => {
+        if n<2 { return Err(Underflow(at)) }
+        let a=stack[n-2]
+        let b=stack[n-1]
+        stack.set(n-2,b)
+        stack.set(n-1,a)
+      },
+      Drop => {
+        if n==0 { return Err(Underflow(at)) }
+        let top=stack.pop()
+      }
+    }
+  }
+  if stack.len==0 { return Err(Empty) }
+  Ok(stack[stack.len-1])
+}
+
+// Program
+fn decode(word:Bytes)->Op = {
+  if word=="add" { return Add }
+  if word=="sub" { return Sub }
+  if word=="mul" { return Mul }
+  if word=="dup" { return Dup }
+  if word=="swap" { return Swap }
+  if word=="drop" { return Drop }
+  let number=word[5..word.len]
+  if number[0]==45 { return Push(i32(0-i64(parse_num(number[1..number.len])))) }
+  Push(i32(parse_num(number)))
+}
+
+fn read(src:Bytes)->Vec[Op] = {
+  let mut ops=Vec[Op]()
+  let mut lo=0
+  while lo<src.len decreases src.len+1-lo {
+    let hi=find_byte(src,lo,10)
+    ops.push(decode(src[lo..hi]))
+    lo=hi+1
+  }
+  move(ops)
+}
+
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at op ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = {
+  let ops=read(src)
+  let mut stack=Vec[i32]()
+  match execute(ops,mut stack,64) {
+    Ok(value) => {
+      print_num(value)
+      0
+    },
+    Err(bad) => match bad {
+      Empty => {
+        print_line("empty stack")
+        1
+      },
+      Underflow(at) => fail("underflow",at),
+      Full(at) => fail("stack full",at),
+      TooBig(at) => fail("overflow",at)
+    }
+  }
+}

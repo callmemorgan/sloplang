@@ -1,3 +1,5 @@
+use std.parse.{parse_nums}
+
 type TooFew = {total:u64}
 
 // Count the set bits. The constants repeat the bytes 0x55, 0x33, 0x0F and 0x01.
@@ -24,19 +26,8 @@ fn nth(in words:[u64],k:u64)->Result[u64,TooFew] !{} = {
 }
 
 // Program
-fn numbers(src:Bytes)->Vec[u64] = {
-  let mut found=Vec[u64]()
-  let mut i=0
-  while i<src.len decreases src.len-i {
-    let lo=i
-    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
-    if i>lo { found.push(u64(parse_num(src[lo..i]))) } else { i=i+1 }
-  }
-  move(found)
-}
-
 fn main(in src:[u8])->usize = {
-  let fields=numbers(src)
+  let fields=parse_nums[u64](src)
   match nth(fields[1..fields.len],fields[0]) {
     Ok(position) => {
       print_num(position)

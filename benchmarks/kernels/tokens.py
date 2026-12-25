@@ -71,11 +71,15 @@ def without_layout(source, language):
     return "".join(kept)
 
 
-def versions(name):
+def current(name, language):
+    return (HERE / name / f"kernel.{language}").read_text()
+
+
+def versions(name, read=current):
     """Return the text behind each measure, by language."""
     result = {}
     for language in LANGUAGES:
-        source = (HERE / name / f"kernel.{language}").read_text()
+        source = read(name, language)
         kernel = without_imports(split(source)[0], language)
         result[language] = {"whole": source, "kernel": kernel, "kernel_without_layout": without_layout(kernel, language)}
     return result
@@ -100,11 +104,11 @@ def check(name, count=20):
                     raise AssertionError(f"{name}, {kind} without layout: wrong answer for {label}")
 
 
-def measure(chosen, encoders):
+def measure(chosen, encoders, read=current):
     """Return tokens as measure -> encoding -> kernel -> language."""
     result = {}
     for name in chosen:
-        for language, texts in versions(name).items():
+        for language, texts in versions(name, read).items():
             for label, text in texts.items():
                 for encoding, count in encoders.items():
                     result.setdefault(label, {}).setdefault(encoding, {}).setdefault(name, {})[language] = count(text)

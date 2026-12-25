@@ -33,14 +33,15 @@ fn sum(src: &[u8]) -> Result<u64, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let (reason, at) = match sum(&src) {
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    match sum(&src) {
         Ok(total) => return println!("{total}"),
-        Err(Bad::Truncated(at)) => ("truncated", at),
-        Err(Bad::TooLong(at)) => ("too long", at),
-    };
-    println!("{reason} at {at}");
+        Err(Bad::Truncated(at)) => println!("truncated at {at}"),
+        Err(Bad::TooLong(at)) => println!("too long at {at}"),
+    }
     std::process::exit(1);
 }

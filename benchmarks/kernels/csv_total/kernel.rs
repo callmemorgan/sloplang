@@ -87,12 +87,14 @@ fn total(src: &[u8], column: usize) -> Result<u64, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
+    let mut column = String::new();
+    std::io::stdin().read_line(&mut column).unwrap();
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let mut parts = src.splitn(2, |&c| c == b'\n');
-    let column = str::from_utf8(parts.next().unwrap()).unwrap();
-    let (reason, row) = match total(parts.next().unwrap_or_default(), column.parse().unwrap()) {
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    let (reason, row) = match total(&src, column.trim().parse().unwrap()) {
         Ok(sum) => return println!("{sum}"),
         Err(Bad::MissingColumn(row)) => ("missing column", row),
         Err(Bad::BadNumber(row)) => ("bad number", row),

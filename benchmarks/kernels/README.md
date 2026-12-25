@@ -2,7 +2,7 @@
 
 We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs. We also had two models edit them, first with small changes and then with harder ones. Finally, the models changed small projects in all four languages and two large Slop programs.
 
-- **Whole programs:** Rust and Go need 3% fewer tokens than Slop, and C++ needs 10% more.
+- **Whole programs:** Slop needs the fewest tokens. Rust needs 4% more, Go 6% more and C++ 19% more. Before Slop's library could read lines and lists of numbers, Rust and Go needed 3% fewer tokens than Slop. Those functions exist because of this benchmark.
 - **Language only:** without imports, input and output, Rust and Go need 8% more tokens than Slop, and C++ needs 28% more. That lead comes from Slop's compact formatting. Without indentation and optional spaces, Slop, Rust and Go are within 1% of each other.
 - **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages are the shortest, partly because they say less.
 - **Blind trials:** two models made the same 14 changes without seeing our edits. They got 222 of 224 right on the first try, including 54 of 56 in Slop, which they only knew from a reference card. With thinking included, a change took about 1.5 times as many tokens in Slop as in Rust.
@@ -23,12 +23,27 @@ These counts use `o200k_base`. The last column divides each total by Slop's on e
 <!-- tokens -->
 | Tokens | Slop | Rust | C++ | Go | Compared with Slop on 8 tokenizers |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Whole source | 10,876 | 10,518 | 12,011 | 10,575 | Rust 0.93–1.00, C++ 1.07–1.20, Go 0.93–1.04 |
+| Whole source | 9,961 | 10,408 | 11,899 | 10,543 | Rust 1.01–1.09, C++ 1.16–1.31, Go 1.01–1.14 |
 | Language only | 6,797 | 7,310 | 8,690 | 7,314 | Rust 1.04–1.09, C++ 1.24–1.39, Go 0.96–1.12 |
 | Language only, without layout | 6,055 | 6,032 | 7,200 | 6,030 | Rust 0.98–1.05, C++ 1.15–1.36, Go 0.94–1.00 |
 <!-- end tokens -->
 
-Slop's kernels are shorter than Rust's, but the code around them is longer. Imports, input and output take 4,079 tokens in Slop and 3,208 in Rust. One loop explains most of that. Seven of the programs read a list of numbers, and Slop's library has no function for it, so each one repeats the same 96-token helper. Rust chains three library calls instead. With a library function for it, the Slop programs would be about 600 tokens shorter in total, or 2% below Rust.
+Slop's kernels are shorter than Rust's, while the code around them is about the same size. Imports, input and output cost 3,164 tokens in Slop and 3,098 in Rust.
+
+#### Reading input with the library
+
+Slop's programs used to be longer than Rust's. Slop had no library function to read a list of numbers, so seven programs repeated the same 96-token helper. We reported that, and Slop's library got [`parse_nums`](../../std/parse.slop) and [`next_line`](../../std/lines.slop). Twelve programs now use them and are 915 tokens shorter in total.
+
+<!-- library -->
+| Whole source | Slop | Rust | C++ | Go | Compared with Slop on 8 tokenizers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before | 10,876 | 10,518 | 12,011 | 10,575 | Rust 0.93–1.00, C++ 1.07–1.20, Go 0.93–1.04 |
+| Now | 9,961 | 10,408 | 11,899 | 10,543 | Rust 1.01–1.09, C++ 1.16–1.31, Go 1.01–1.14 |
+<!-- end library -->
+
+**This change favors Slop, because its library grew to fit these programs.** So we also gave the other three languages a second look. Agents searched their programs for shorter ways to read input and print results, and another agent kept only what a reviewer would accept. That saved 110 tokens in Rust, 112 in C++ and 32 in Go. No kernel changed, so the language-only counts are the same as before. The instruction counts changed by less than 0.02%.
+
+Just like with the other languages, we don't count the library itself. The two files have 757 and 251 tokens.
 
 ### Editing costs
 
@@ -329,7 +344,7 @@ This covers all code the kernel can reach in its own file, without shared librar
 | decimal_parse | 756 | 336 | 452 |
 | escape_text | 1,382 | 905 | 1,132 |
 | even_sum | 395 | 91 | 81 |
-| grid_path | 2,176 | 1,514 | 2,510 |
+| grid_path | 2,176 | 1,520 | 2,510 |
 | hash_count | 1,018 | 576 | 303 |
 | lexer | 786 | 602 | 632 |
 | log_report | 1,049 | 828 | 878 |
@@ -360,9 +375,9 @@ Kernels that don't build a result made no allocator calls in any build. The rest
 
 We keep these measurements separate. They answer different questions, so a sum or an average across them would mean nothing.
 
-- **Whole source** counts each complete program as written, with imports, input and output. It depends on the standard library. Rust reads a list of numbers in one line, while Slop needs a small loop.
+- **Whole source** counts each complete program as written, with imports, input and output. It depends on the standard library, so a new library function can change it without any change to the language.
 - **Language only** counts the kernel's types and functions without imports. All four versions use the same algorithm, names and comments. A second count also drops indentation and optional spaces, because each language has its own formatter. We build and test those stripped versions too.
-- **Editing** counts the messages in a scripted change: the edit, the reply from the compiler or test, and the repair. The replies are real. The [edits](edits/plus_sign.toml) are written in advance, so this says nothing about how often a model gets them right. The [runner](edits.py) rejects an edit that quotes more of the file than it needs. The request and the file itself aren't in these numbers.
+- **Editing** counts the messages in a scripted change: the edit, the reply from the compiler or test, and the repair. The replies are real. The [edits](edits/plus_sign.toml) are written in advance, so this says nothing about how often a model gets them right. All scripted changes and trials start from the programs as they were before the library change. [before/](before/) holds the older versions of the programs that changed. The [runner](edits.py) rejects an edit that quotes more of the file than it needs. The request and the file itself aren't in these numbers.
 - **Blind trials** count what models did, so those numbers never mix with the scripted ones. The easy trials, the harder trials and the comparison of cards each have a table of their own. The columns with thinking come from each model's own tokenizer. Don't compare them with the other columns.
 - **Trials with whole projects and large programs** add up everything an agent read and wrote. The trials above only count what it wrote. As before, the part with thinking comes from the model's own tokenizer, and the rest from `o200k_base`.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
@@ -447,6 +462,8 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - We count each piece of text once. A real agent sends the whole conversation again with every message, and what that costs depends on the provider's cache. Shell output and system prompts aren't in the numbers.
 - We checked every command in all 324 transcripts. In two trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
 - Agents wrote the projects, the changes and the solutions. Other agents then checked them for unclear requests and missing tests, using hundreds of deliberately wrong solutions.
+- Rust, C++ and Go could get shorter or longer with other choices. In C++, `std::println` would save about 100 tokens, but the GCC 13 on our test server doesn't have it. In `range_merge` and `minute_stats`, Rust prints without a buffer. Using a buffer would cost 70 tokens more.
+- The programs treat a broken list of numbers differently. The Slop and Rust programs stop with an error. The C++ programs, and seven of the nine Go programs, use the numbers before the bad one instead. Stopping with an error would cost Go 141 more tokens. The suite never sends a list like that.
 - `log_report` adds up digits in 64 bits, which suits Slop and Go. Checked 32-bit arithmetic would make the Rust version slightly shorter.
 - `varint_sum` runs fewer instructions in the checked builds than in the usual ones. The checks tell LLVM how long the loop can get, so it unrolls the loop into larger code.
 - The search in `lower_bound` assumes sorted input and doesn't check it.

@@ -1,3 +1,5 @@
+use std.parse.{parse_nums}
+
 type Interval = {lo:u32,hi:u32}
 type Bad = Reversed(usize) | Unsorted(usize)
 
@@ -18,19 +20,8 @@ fn merge(in xs:[Interval])->Result[Vec[Interval],Bad] = {
 }
 
 // Program
-fn numbers(src:Bytes)->Vec[u32] = {
-  let mut found=Vec[u32]()
-  let mut i=0
-  while i<src.len decreases src.len-i {
-    let lo=i
-    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
-    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
-  }
-  move(found)
-}
-
 fn read(src:Bytes)->Vec[Interval] = {
-  let fields=numbers(src)
+  let fields=parse_nums[u32](src)
   let mut xs=Vec[Interval]()
   for i in 0..fields.len/2 { xs.push(Interval(fields[2*i],fields[2*i+1])) }
   move(xs)

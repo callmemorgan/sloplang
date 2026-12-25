@@ -48,15 +48,16 @@ fn sum(src: &[u8]) -> Result<i64, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let (reason, at) = match sum(&src) {
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    match sum(&src) {
         Ok(total) => return println!("{total}"),
-        Err(Bad::Empty(at)) => ("empty number", at),
-        Err(Bad::BadDigit(at)) => ("bad digit", at),
-        Err(Bad::TooBig(at)) => ("too big", at),
-    };
-    println!("{reason} at {at}");
+        Err(Bad::Empty(at)) => println!("empty number at {at}"),
+        Err(Bad::BadDigit(at)) => println!("bad digit at {at}"),
+        Err(Bad::TooBig(at)) => println!("too big at {at}"),
+    }
     std::process::exit(1);
 }

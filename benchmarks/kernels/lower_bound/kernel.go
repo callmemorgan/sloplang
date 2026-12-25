@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -42,11 +42,7 @@ func (missing Missing) Error() string {
 	return fmt.Sprint("missing query ", missing.row)
 }
 
-func numbers(in *bufio.Reader) []uint32 {
-	line, err := in.ReadString('\n')
-	if err != nil {
-		panic(err)
-	}
+func numbers(line string) []uint32 {
 	var found []uint32
 	for _, field := range strings.Fields(line) {
 		n, err := strconv.ParseUint(field, 10, 32)
@@ -59,10 +55,12 @@ func numbers(in *bufio.Reader) []uint32 {
 }
 
 func main() {
-	in := bufio.NewReader(os.Stdin)
-	keys := numbers(in)
-	queries := numbers(in)
-	total, err := join(keys, queries)
+	src, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		panic(err)
+	}
+	keys, queries, _ := strings.Cut(string(src), "\n")
+	total, err := join(numbers(keys), numbers(queries))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)

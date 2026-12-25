@@ -93,7 +93,7 @@ static std::expected<Report, Bad> report(std::string_view src) {
 #include <string>
 
 int main() {
-    std::string src(std::istreambuf_iterator<char>(std::cin), {});
+    std::string src(std::istreambuf_iterator(std::cin), {});
     auto total = report(src);
     if (!total) {
         const char *fields[] = {"level", "status", "duration", "path"};

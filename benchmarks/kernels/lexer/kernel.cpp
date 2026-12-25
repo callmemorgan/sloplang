@@ -99,14 +99,13 @@ static std::expected<Counts, Bad> scan(Bytes src) {
 #include <vector>
 
 int main() {
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> src(std::istreambuf_iterator(std::cin), {});
     auto counts = scan(src);
-    if (counts) {
-        std::cout << counts->names << ' ' << counts->numbers << ' ' << counts->texts << ' '
-                  << counts->marks << '\n';
-        return 0;
+    if (!counts) {
+        const char *reasons[] = {"bad byte", "open text"};
+        std::cout << reasons[counts.error().kind] << " at " << counts.error().at << '\n';
+        return 1;
     }
-    const char *reasons[] = {"bad byte", "open text"};
-    std::cout << reasons[counts.error().kind] << " at " << counts.error().at << '\n';
-    return 1;
+    std::cout << counts->names << ' ' << counts->numbers << ' ' << counts->texts << ' '
+              << counts->marks << '\n';
 }

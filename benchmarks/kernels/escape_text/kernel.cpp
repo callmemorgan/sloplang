@@ -65,7 +65,7 @@ static std::expected<std::size_t, Full> escape(Bytes text, std::vector<std::uint
 int main() {
     std::string limit;
     std::getline(std::cin, limit);
-    std::vector<std::uint8_t> text(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> text(std::istreambuf_iterator(std::cin), {});
     std::vector<std::uint8_t> buffer;
     auto size = escape(text, buffer, std::stoull(limit));
     if (!size) {

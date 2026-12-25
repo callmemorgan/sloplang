@@ -126,7 +126,7 @@ func main() {
 		}
 		ops = append(ops, op)
 	}
-	value, err := execute(ops, make([]int32, 0, 64), 64)
+	value, err := execute(ops, nil, 64)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)

@@ -6,17 +6,17 @@
 <text x="60.0" y="204.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens in 20 complete programs, with imports, input and output</text>
 <path d="M125.5 218.0v152" stroke="#e4e4e4"/>
 <text x="114.0" y="239.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
-<path d="M126.0 222.0h434.3q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-434.3z" fill="#257de0"/>
-<text x="574.3" y="240.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">10,876</text>
+<path d="M126.0 222.0h401.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-401.2z" fill="#257de0"/>
+<text x="541.2" y="240.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">9,961</text>
 <text x="114.0" y="277.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
-<path d="M126.0 260.0h419.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-419.8z" fill="#f47230"/>
-<text x="559.8" y="278.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">10,518</text>
+<path d="M126.0 260.0h419.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-419.4z" fill="#f47230"/>
+<text x="559.4" y="278.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">10,408</text>
 <text x="114.0" y="315.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
 <path d="M126.0 298.0h480.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-480.0z" fill="#00b894"/>
-<text x="620.0" y="316.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">12,011</text>
+<text x="620.0" y="316.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">11,899</text>
 <text x="114.0" y="353.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
-<path d="M126.0 336.0h422.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-422.1z" fill="#f2a600"/>
-<text x="562.1" y="354.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">10,575</text>
+<path d="M126.0 336.0h424.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-424.8z" fill="#f2a600"/>
+<text x="564.8" y="354.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">10,543</text>
 <text x="60.0" y="406.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Language only</text>
 <text x="60.0" y="434.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens in the kernels alone. Same algorithms, names and comments</text>
 <path d="M125.5 448.0v152" stroke="#e4e4e4"/>

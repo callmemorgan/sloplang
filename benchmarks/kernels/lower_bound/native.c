@@ -1,9 +1,12 @@
+// The generated C numbers the versions of generic functions. This is parse_nums[u32].
+#define parse_nums sl_0G0
+
 static SlopVec keys, queries;
 
 void bench_prepare(const uint8_t *data, size_t len) {
     size_t cut = (size_t)((const uint8_t *)memchr(data, '\n', len) - data);
-    keys = sl_0_numbers((Bytes){data, cut});
-    queries = sl_0_numbers((Bytes){data + cut, len - cut});
+    keys = parse_nums((Bytes){data, cut});
+    queries = parse_nums((Bytes){data + cut, len - cut});
 }
 
 int bench_run(int64_t *out) {

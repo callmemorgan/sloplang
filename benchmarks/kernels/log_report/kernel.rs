@@ -88,13 +88,13 @@ fn report(src: &[u8]) -> Result<Report, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
+    std::io::stdin().read_to_end(&mut src).unwrap();
     let (field, line) = match report(&src) {
-        Ok(total) => {
-            return println!("{} {} {}", total.lines, total.failed, total.slowest);
-        }
+        Ok(total) => return println!("{} {} {}", total.lines, total.failed, total.slowest),
         Err(Bad::BadLevel(line)) => ("level", line),
         Err(Bad::BadStatus(line)) => ("status", line),
         Err(Bad::BadDuration(line)) => ("duration", line),

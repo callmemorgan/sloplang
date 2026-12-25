@@ -1,0 +1,69 @@
+type Kind = Missing | BadLink
+type Bad = {kind:Kind,row:usize}
+
+// Links are one-based positions, and 0 means there is no child.
+type Node = {key:u32,value:u32,left:u32,right:u32}
+
+// Walk down from node 1. Visiting more nodes than there are means a cycle.
+fn lookup(in nodes:[Node],key:u32)->Result[u32,Kind] !{} = {
+  let mut at=if nodes.len==0 then 0 else 1
+  let mut visits=0
+  while at!=0 decreases nodes.len-visits {
+    if at>nodes.len || visits==nodes.len { return Err(BadLink) }
+    let node=nodes[at-1]
+    if key==node.key { return Ok(node.value) }
+    at=usize(if key<node.key then node.left else node.right)
+    visits=visits+1
+  }
+  Err(Missing)
+}
+
+// Add up the values of all queries. The total wraps at 32 bits.
+fn total(in nodes:[Node],in queries:[u32])->Result[u32,Bad] !{} = {
+  let mut sum:u32=0
+  for row in 0..queries.len {
+    match lookup(nodes,queries[row]) {
+      Ok(value) => { sum=sum +% value },
+      Err(kind) => { return Err(Bad(kind,row)) }
+    }
+  }
+  Ok(sum)
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u32] = {
+  let mut found=Vec[u32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn tree(in fields:[u32])->Vec[Node] = {
+  let mut nodes=Vec[Node]()
+  for i in 0..usize(fields[0]) {
+    let at=4*i+1
+    nodes.push(Node(fields[at],fields[at+1],fields[at+2],fields[at+3]))
+  }
+  move(nodes)
+}
+
+fn main(in src:[u8])->usize = {
+  let fields=numbers(src)
+  let nodes=tree(fields)
+  match total(nodes,fields[4*nodes.len+1..fields.len]) {
+    Ok(sum) => {
+      print_num(sum)
+      0
+    },
+    Err(bad) => {
+      print_bytes(match bad.kind { Missing => "missing", BadLink => "bad link in" })
+      print_bytes(" query ")
+      print_num(bad.row)
+      1
+    }
+  }
+}

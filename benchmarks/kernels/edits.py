@@ -157,10 +157,16 @@ def tests(spec):
     return [(data, *expected) for data, expected in [*changed.items(), *kept.items()]]
 
 
+def original(kernel, language):
+    """Return the program that every editing experiment starts from. before/ keeps the ones that have changed since."""
+    kept = HERE / f"before/{kernel}.{language}"
+    return (kept if kept.exists() else HERE / kernel / f"kernel.{language}").read_text()
+
+
 def exchange(name, language):
     """Run one scenario. Return its messages."""
     spec = load(name)
-    source = (HERE / spec["kernel"] / f"kernel.{language}").read_text()
+    source = original(spec["kernel"], language)
     checks = tests(spec)
     replies = spec[language]
     messages = {"request": REQUEST.format(language=LANGUAGES[language], task=spec["task"].strip()), "source": source,

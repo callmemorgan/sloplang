@@ -1,0 +1,67 @@
+use std.arithmetic.{Overflow}
+use std.result.{and_then,map_error}
+
+type Order = {quantity:u32,price:u32,discount:u32}
+type Reason = NoQuantity | TooLarge | BadDiscount | Full
+type Rejected = {row:usize,reason:Reason}
+
+// Reject an order without a quantity.
+fn check(order:Order)->Result[Order,Reason] !{} =
+  if order.quantity==0 then Err(NoQuantity) else Ok(order)
+
+// Work out the price of one order and take off the discount.
+fn charge(order:Order)->Result[u32,Reason] !{} = {
+  let cost=map_error(order.quantity *? order.price,|e| TooLarge)?
+  map_error(cost -? order.discount,|e| BadDiscount)
+}
+
+// Add up all charges. An error carries the first bad row.
+fn total(in orders:[Order])->Result[u32,Rejected] !{} = {
+  let mut sum:u32=0
+  for row in 0..orders.len {
+    let cost=check(orders[row]) |> and_then(charge) |> map_error(|reason| Rejected(row,reason))?
+    sum=map_error(sum +? cost,|e| Rejected(row,Full))?
+  }
+  Ok(sum)
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u32] = {
+  let mut found=Vec[u32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn read(src:Bytes)->Vec[Order] = {
+  let fields=numbers(src)
+  let mut orders=Vec[Order]()
+  for i in 0..fields.len/3 { orders.push(Order(fields[3*i],fields[3*i+1],fields[3*i+2])) }
+  move(orders)
+}
+
+fn main(in src:[u8])->usize = {
+  let orders=read(src)
+  match total(orders) {
+    Ok(sum) => {
+      print_num(sum)
+      0
+    },
+    Err(rejected) => {
+      print_bytes("row ")
+      write_num(rejected.row)
+      print_bytes(": ")
+      print_line(match rejected.reason {
+        NoQuantity => "no quantity",
+        TooLarge => "too large",
+        BadDiscount => "bad discount",
+        Full => "full"
+      })
+      1
+    }
+  }
+}

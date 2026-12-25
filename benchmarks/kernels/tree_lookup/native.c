@@ -1,7 +1,10 @@
+// The generated C numbers the versions of generic functions. This is parse_nums[u32].
+#define parse_nums sl_0G0
+
 static SlopVec fields, nodes;
 
 void bench_prepare(const uint8_t *data, size_t len) {
-    fields = sl_0_numbers((Bytes){data, len});
+    fields = parse_nums((Bytes){data, len});
     nodes = sl_0_tree(slop_vec_view(fields));
 }
 

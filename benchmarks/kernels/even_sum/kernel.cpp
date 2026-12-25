@@ -20,13 +20,11 @@ static std::expected<std::int32_t, Overflow> sum_even(std::span<const std::int32
 
 // Program
 #include <iostream>
+#include <iterator>
 #include <vector>
 
 int main() {
-    std::vector<std::int32_t> xs;
-    for (std::int32_t x; std::cin >> x;) {
-        xs.push_back(x);
-    }
+    std::vector xs(std::istream_iterator<std::int32_t>(std::cin), {});
     auto total = sum_even(xs);
     if (!total) {
         std::cout << "overflow at row " << total.error().row << '\n';

@@ -2,7 +2,7 @@ static mut CELLS: Vec<u8> = Vec::new();
 static mut WIDTH: usize = 0;
 
 unsafe fn prepare(data: &'static [u8]) {
-    unsafe { (CELLS, WIDTH) = read(data.to_vec()) };
+    unsafe { (CELLS, WIDTH) = read(data) };
 }
 
 unsafe fn run(out: &mut [i64; 4]) -> bool {

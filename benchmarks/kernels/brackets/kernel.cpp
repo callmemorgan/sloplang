@@ -74,18 +74,17 @@ static std::expected<std::size_t, Bad> depth(Bytes src) {
 #include <vector>
 
 int main() {
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> src(std::istreambuf_iterator(std::cin), {});
     auto deepest = depth(src);
-    if (deepest) {
-        std::cout << *deepest << '\n';
-        return 0;
+    if (!deepest) {
+        auto [kind, value] = deepest.error();
+        if (kind == Bad::OpenBracket) {
+            std::cout << value << " left open\n";
+        } else {
+            const char *reasons[] = {"mismatch", "too deep", "", "open text"};
+            std::cout << reasons[kind] << " at " << value << '\n';
+        }
+        return 1;
     }
-    auto [kind, value] = deepest.error();
-    if (kind == Bad::OpenBracket) {
-        std::cout << value << " left open\n";
-    } else {
-        const char *reasons[] = {"mismatch", "too deep", "", "open text"};
-        std::cout << reasons[kind] << " at " << value << '\n';
-    }
-    return 1;
+    std::cout << *deepest << '\n';
 }

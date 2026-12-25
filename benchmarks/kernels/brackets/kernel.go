@@ -80,7 +80,7 @@ func (bad Bad) Error() string {
 	if bad.kind == OpenBracket {
 		return fmt.Sprint(bad.value, " left open")
 	}
-	reasons := map[Kind]string{Mismatch: "mismatch", TooDeep: "too deep", OpenText: "open text"}
+	reasons := [...]string{Mismatch: "mismatch", TooDeep: "too deep", OpenText: "open text"}
 	return fmt.Sprint(reasons[bad.kind], " at ", bad.value)
 }
 

@@ -1,6 +1,9 @@
+// The generated C numbers the versions of generic functions. This is parse_nums[i64].
+#define parse_nums sl_0G0
+
 static SlopVec amounts, buffer;
 
-void bench_prepare(const uint8_t *data, size_t len) { amounts = sl_0_read((Bytes){data, len}); }
+void bench_prepare(const uint8_t *data, size_t len) { amounts = parse_nums((Bytes){data, len}); }
 
 int bench_run(int64_t *out) {
     __auto_type result = sl_0_format(slop_vec_view(amounts), &buffer, 16);

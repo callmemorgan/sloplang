@@ -61,18 +61,17 @@ static std::expected<std::uint32_t, Bad> steps(Bytes cells, std::size_t width) {
 #include <iterator>
 
 int main() {
-    std::vector<std::uint8_t> cells(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> cells(std::istreambuf_iterator(std::cin), {});
     std::size_t width = std::ranges::find(cells, '\n') - cells.begin();
     std::erase(cells, '\n');
     auto moves = steps(cells, width);
-    if (moves) {
-        std::cout << *moves << '\n';
-        return 0;
+    if (!moves) {
+        if (moves.error().kind == Bad::NoPath) {
+            std::cout << "no path, " << moves.error().reached << " cells reached\n";
+        } else {
+            std::cout << (moves.error().kind == Bad::Ragged ? "ragged grid\n" : "blocked\n");
+        }
+        return 1;
     }
-    if (moves.error().kind == Bad::NoPath) {
-        std::cout << "no path, " << moves.error().reached << " cells reached\n";
-    } else {
-        std::cout << (moves.error().kind == Bad::Ragged ? "ragged grid\n" : "blocked\n");
-    }
-    return 1;
+    std::cout << *moves << '\n';
 }

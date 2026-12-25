@@ -1,3 +1,4 @@
+use std.lines.{next_line}
 use std.arithmetic.{Overflow}
 
 type Bad = MissingColumn(usize) | BadNumber(usize) | TooBig(usize) | OpenQuote(usize)
@@ -69,9 +70,9 @@ fn fail(reason:Bytes,row:usize)->usize = {
 }
 
 fn main(in src:[u8])->usize = {
-  let cut=find_byte(src,0,10)
-  let start=if cut<src.len then cut+1 else cut
-  match total(src[start..src.len],parse_num(src[0..cut])) {
+  let mut rest=src
+  let column=parse_num(next_line(mut rest))
+  match total(rest,column) {
     Ok(sum) => {
       print_num(sum)
       0

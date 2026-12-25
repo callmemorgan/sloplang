@@ -131,13 +131,17 @@ class EditTests(unittest.TestCase):
         # The same line appears twice, so the edit has to quote its neighbor.
         edits.check_size("a\nb\nc\nb\n", reply("c\nb\n", "c\nx\n"))
 
+    def test_kept_programs_have_changed(self):
+        for path in (suite.HERE / "before").iterdir():
+            self.assertNotEqual(path.read_text(), (suite.HERE / path.stem / f"kernel{path.suffix}").read_text(), path.name)
+
     def test_scenarios_cover_every_language_and_kind(self):
         found = {name: edits.load(name) for name in edits.scenarios()}
         for name, spec in found.items():
             with self.subTest(name):
                 self.assertEqual(any("repair" in spec[language] for language in suite.LANGUAGES), spec["kind"] != "clean")
                 for language in suite.LANGUAGES:
-                    source = (suite.HERE / spec["kernel"] / f"kernel.{language}").read_text()
+                    source = edits.original(spec["kernel"], language)
                     edited = edits.apply(source, spec[language]["edit"])
                     edits.check_size(source, spec[language]["edit"])
                     if "repair" in spec[language]:
@@ -210,7 +214,7 @@ class TrialTests(unittest.TestCase):
         for language in suite.LANGUAGES:
             text = trials.prompt("plus_sign", language)
             spec = edits.load("plus_sign")
-            self.assertIn((suite.HERE / spec["kernel"] / f"kernel.{language}").read_text(), text)
+            self.assertIn(edits.original(spec["kernel"], language), text)
             self.assertEqual("card.md" in text, language == "slop")
             for case in spec["cases"]:
                 self.assertNotIn(repr(case["input"]), text)
@@ -315,6 +319,8 @@ class GraphicTests(unittest.TestCase):
         encoders = {report.ENCODING: tokens.counters()[report.ENCODING]}
         for measure, rows in tokens.measure(suite.names(), encoders).items():
             self.assertEqual(saved["tokens"][measure][report.ENCODING], rows[report.ENCODING], "run benchmarks.kernels.report again")
+        before = tokens.measure(suite.names(), encoders, edits.original)["whole"][report.ENCODING]
+        self.assertEqual(saved["tokens_before"][report.ENCODING], before, "run benchmarks.kernels.report again")
         for part, rows in (("trials", trials.load()), ("hard_trials", trials.load("hard")), ("card_trials", trials.load("hard"))):
             for model, groups in saved[part].items():
                 for group, row in groups.items():

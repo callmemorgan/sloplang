@@ -1,0 +1,55 @@
+type Full = {at:usize}
+
+// Return 0 to copy a byte, u to write it as \u00XX, or the letter that follows a backslash.
+fn classify(c:u8)->u8 !{} =
+  if c==34 || c==92 then c
+  else if c==10 then 110
+  else if c==9 then 116
+  else if c==13 then 114
+  else if c<32 then 117
+  else 0
+
+// Escape text for a JSON string. The buffer never holds more than limit bytes.
+fn escape(text:Bytes,mut buffer:Vec[u8],limit:usize)->Result[usize,Full] = {
+  let digits="0123456789abcdef"
+  buffer.clear()
+  for at in 0..text.len {
+    let c=text[at]
+    let kind=classify(c)
+    if kind==0 {
+      if buffer.len>=limit { return Err(Full(at)) }
+      buffer.push(c)
+    } else {
+      let size=if kind==117 then 6 else 2
+      if buffer.len+size>limit { return Err(Full(at)) }
+      buffer.push(92)
+      buffer.push(kind)
+      if kind==117 {
+        buffer.push(48)
+        buffer.push(48)
+        buffer.push(digits[usize(c>>4)])
+        buffer.push(digits[usize(c&15)])
+      }
+    }
+  }
+  Ok(buffer.len)
+}
+
+// Program
+fn main(in src:[u8])->usize = {
+  let mut cut=0
+  while src[cut]!=10 decreases src.len-cut { cut=cut+1 }
+  let mut buffer=Vec[u8]()
+  match escape(src[cut+1..src.len],mut buffer,parse_num(src[0..cut])) {
+    Ok(size) => {
+      for i in 0..size { write_byte(buffer[i]) }
+      print_bytes("\n")
+      0
+    },
+    Err(full) => {
+      print_bytes("full at ")
+      print_num(full.at)
+      1
+    }
+  }
+}

@@ -43,12 +43,12 @@ fn escape(text: &[u8], buffer: &mut Vec<u8>, limit: usize) -> Result<usize, Full
 use std::io::{Read, Write};
 
 fn main() {
-    let mut src = Vec::new();
-    std::io::stdin().read_to_end(&mut src).unwrap();
-    let cut = src.iter().position(|&c| c == b'\n').unwrap();
-    let limit = str::from_utf8(&src[..cut]).unwrap().parse().unwrap();
+    let mut limit = String::new();
+    std::io::stdin().read_line(&mut limit).unwrap();
+    let mut text = Vec::new();
+    std::io::stdin().read_to_end(&mut text).unwrap();
     let mut buffer = Vec::new();
-    if let Err(full) = escape(&src[cut + 1..], &mut buffer, limit) {
+    if let Err(full) = escape(&text, &mut buffer, limit.trim().parse().unwrap()) {
         println!("full at {}", full.at);
         std::process::exit(1);
     }

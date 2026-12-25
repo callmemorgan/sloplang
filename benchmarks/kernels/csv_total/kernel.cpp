@@ -102,13 +102,12 @@ static std::expected<std::uint64_t, Bad> total(Bytes src, std::size_t column) {
 int main() {
     std::string column;
     std::getline(std::cin, column);
-    std::vector<std::uint8_t> src(std::istreambuf_iterator<char>(std::cin), {});
+    std::vector<std::uint8_t> src(std::istreambuf_iterator(std::cin), {});
     auto sum = total(src, std::stoull(column));
-    if (sum) {
-        std::cout << *sum << '\n';
-        return 0;
+    if (!sum) {
+        const char *reasons[] = {"missing column", "bad number", "too big", "open quote"};
+        std::cout << reasons[sum.error().kind] << " at row " << sum.error().row << '\n';
+        return 1;
     }
-    const char *reasons[] = {"missing column", "bad number", "too big", "open quote"};
-    std::cout << reasons[sum.error().kind] << " at row " << sum.error().row << '\n';
-    return 1;
+    std::cout << *sum << '\n';
 }

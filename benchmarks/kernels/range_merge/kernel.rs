@@ -38,16 +38,15 @@ fn main() {
         .chunks(2)
         .map(|x| Interval { lo: x[0], hi: x[1] })
         .collect();
-    let (reason, row) = match merge(&xs) {
+    match merge(&xs) {
         Ok(merged) => {
             for x in merged {
                 println!("{} {}", x.lo, x.hi);
             }
             return;
         }
-        Err(Bad::Reversed(row)) => ("reversed", row),
-        Err(Bad::Unsorted(row)) => ("unsorted", row),
-    };
-    println!("{reason} at row {row}");
+        Err(Bad::Reversed(row)) => println!("reversed at row {row}"),
+        Err(Bad::Unsorted(row)) => println!("unsorted at row {row}"),
+    }
     std::process::exit(1);
 }

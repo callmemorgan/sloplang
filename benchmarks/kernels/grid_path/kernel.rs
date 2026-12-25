@@ -53,16 +53,17 @@ fn visit(cells: &[u8], at: usize, moves: u32, distances: &mut [u32], queue: &mut
 }
 
 // Program
-fn read(mut src: Vec<u8>) -> (Vec<u8>, usize) {
-    let width = src.iter().take_while(|&&c| c != b'\n').count();
-    src.retain(|&c| c != b'\n');
-    (src, width)
+use std::io::Read;
+
+fn read(src: &[u8]) -> (Vec<u8>, usize) {
+    let lines: Vec<&[u8]> = src.split(|&c| c == b'\n').collect();
+    (lines.concat(), lines[0].len())
 }
 
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let (cells, width) = read(src);
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    let (cells, width) = read(&src);
     match steps(&cells, width) {
         Ok(moves) => return println!("{moves}"),
         Err(Bad::Ragged) => println!("ragged grid"),

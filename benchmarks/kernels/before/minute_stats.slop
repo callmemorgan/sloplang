@@ -1,0 +1,78 @@
+type Sample = {second:u32,value:u32}
+type Window = {count:usize,minute:u32,low:u32,high:u32,total:u32}
+type OutOfOrder = {row:usize}
+
+// Open an empty window for one minute.
+fn start(minute:u32)->Window !{} = Window(0,minute,4294967295,0,0)
+
+// Add one sample to a window. A total that no longer fits stays at the largest u32.
+fn add(mut window:Window,value:u32)->Unit = {
+  let low=if value<window.low then value else window.low
+  let high=if value>window.high then value else window.high
+  window=Window(window.count+1,window.minute,low,high,window.total +| value)
+}
+
+// Make one window for each minute that has samples. Seconds must not go down.
+fn summarize(in samples:[Sample])->Result[Vec[Window],OutOfOrder] = {
+  let mut windows=Vec[Window]()
+  let mut open=start(0)
+  let mut before:u32=0
+  for row in 0..samples.len {
+    let sample=samples[row]
+    if sample.second<before { return Err(OutOfOrder(row)) }
+    before=sample.second
+    let minute=sample.second/60
+    if minute!=open.minute {
+      if open.count>0 { windows.push(open) }
+      open=start(minute)
+    }
+    add(mut open,sample.value)
+  }
+  if open.count>0 { windows.push(open) }
+  Ok(move(windows))
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u32] = {
+  let mut found=Vec[u32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn read(src:Bytes)->Vec[Sample] = {
+  let fields=numbers(src)
+  let mut samples=Vec[Sample]()
+  for i in 0..fields.len/2 { samples.push(Sample(fields[2*i],fields[2*i+1])) }
+  move(samples)
+}
+
+fn main(in src:[u8])->usize = {
+  let samples=read(src)
+  match summarize(samples) {
+    Ok(windows) => {
+      for i in 0..windows.len {
+        let window=windows[i]
+        write_num(window.minute)
+        write_byte(32)
+        write_num(window.count)
+        write_byte(32)
+        write_num(window.low)
+        write_byte(32)
+        write_num(window.high)
+        write_byte(32)
+        print_num(window.total)
+      }
+      0
+    },
+    Err(e) => {
+      print_bytes("out of order at row ")
+      print_num(e.row)
+      1
+    }
+  }
+}

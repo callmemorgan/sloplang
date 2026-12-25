@@ -1,3 +1,4 @@
+use std.parse.{parse_nums}
 use std.arithmetic.{Overflow}
 use std.result.{and_then,map_error}
 
@@ -26,19 +27,8 @@ fn total(in orders:[Order])->Result[u32,Rejected] !{} = {
 }
 
 // Program
-fn numbers(src:Bytes)->Vec[u32] = {
-  let mut found=Vec[u32]()
-  let mut i=0
-  while i<src.len decreases src.len-i {
-    let lo=i
-    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
-    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
-  }
-  move(found)
-}
-
 fn read(src:Bytes)->Vec[Order] = {
-  let fields=numbers(src)
+  let fields=parse_nums[u32](src)
   let mut orders=Vec[Order]()
   for i in 0..fields.len/3 { orders.push(Order(fields[3*i],fields[3*i+1],fields[3*i+2])) }
   move(orders)

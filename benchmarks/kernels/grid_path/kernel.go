@@ -83,8 +83,8 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	first, _, _ := bytes.Cut(src, []byte("\n"))
-	moves, err := steps(bytes.ReplaceAll(src, []byte("\n"), nil), len(first))
+	rows := bytes.Split(src, []byte("\n"))
+	moves, err := steps(bytes.Join(rows, nil), len(rows[0]))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)

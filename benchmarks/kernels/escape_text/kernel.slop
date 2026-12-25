@@ -1,3 +1,5 @@
+use std.lines.{next_line}
+
 type Full = {at:usize}
 
 // Return 0 to copy a byte, u to write it as \u00XX, or the letter that follows a backslash.
@@ -37,10 +39,10 @@ fn escape(text:Bytes,mut buffer:Vec[u8],limit:usize)->Result[usize,Full] = {
 
 // Program
 fn main(in src:[u8])->usize = {
-  let mut cut=0
-  while src[cut]!=10 decreases src.len-cut { cut=cut+1 }
+  let mut rest=src
+  let limit=parse_num(next_line(mut rest))
   let mut buffer=Vec[u8]()
-  match escape(src[cut+1..src.len],mut buffer,parse_num(src[0..cut])) {
+  match escape(rest,mut buffer,limit) {
     Ok(size) => {
       for i in 0..size { write_byte(buffer[i]) }
       print_bytes("\n")

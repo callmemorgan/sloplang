@@ -76,5 +76,5 @@ func main() {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	os.Stdout.Write(append(buffer, '\n'))
+	fmt.Println(string(buffer))
 }

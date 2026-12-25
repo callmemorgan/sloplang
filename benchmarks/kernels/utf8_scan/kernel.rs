@@ -59,14 +59,15 @@ fn count(src: &[u8]) -> Result<usize, Bad> {
 }
 
 // Program
+use std::io::Read;
+
 fn main() {
     let mut src = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut src).unwrap();
-    let (reason, at) = match count(&src) {
+    std::io::stdin().read_to_end(&mut src).unwrap();
+    match count(&src) {
         Ok(total) => return println!("{total}"),
-        Err(Bad::Invalid(at)) => ("invalid", at),
-        Err(Bad::Truncated(at)) => ("truncated", at),
-    };
-    println!("{reason} at {at}");
+        Err(Bad::Invalid(at)) => println!("invalid at {at}"),
+        Err(Bad::Truncated(at)) => println!("truncated at {at}"),
+    }
     std::process::exit(1);
 }

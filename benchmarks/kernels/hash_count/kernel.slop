@@ -1,3 +1,4 @@
+use std.parse.{parse_nums}
 use std.option.{Option}
 
 // A slot is empty while its count is 0.
@@ -37,17 +38,6 @@ fn tally(in keys:[u32],mut slots:Vec[Slot])->Result[Summary,Full] = {
 }
 
 // Program
-fn numbers(src:Bytes)->Vec[u32] = {
-  let mut found=Vec[u32]()
-  let mut i=0
-  while i<src.len decreases src.len-i {
-    let lo=i
-    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
-    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
-  }
-  move(found)
-}
-
 fn table()->Vec[Slot] = {
   let mut slots=Vec[Slot]()
   for i in 0..1024 { slots.push(Slot(0,0)) }
@@ -55,7 +45,7 @@ fn table()->Vec[Slot] = {
 }
 
 fn main(in src:[u8])->usize = {
-  let keys=numbers(src)
+  let keys=parse_nums[u32](src)
   let mut slots=table()
   match tally(keys,mut slots) {
     Ok(summary) => {

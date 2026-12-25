@@ -1,0 +1,52 @@
+type TooFew = {total:u64}
+
+// Count the set bits. The constants repeat the bytes 0x55, 0x33, 0x0F and 0x01.
+fn ones(word:u64)->u64 !{} = {
+  let pairs=word-(word>>1 & 6148914691236517205)
+  let fours=(pairs&3689348814741910323)+(pairs>>2 & 3689348814741910323)
+  let bytes=fours+(fours>>4) & 1085102592571150095
+  bytes *% 72340172838076673 >> 56
+}
+
+// Find the position of set bit k. Both count from zero, starting at the lowest bit.
+fn nth(in words:[u64],k:u64)->Result[u64,TooFew] !{} = {
+  let mut total:u64=0
+  for index in 0..words.len {
+    let mut word=words[index]
+    let next=total+ones(word)
+    if k<next {
+      for i in 0..usize(k-total) { word=word & word-1 }
+      return Ok(64*u64(index)+ones(~word & word-1))
+    }
+    total=next
+  }
+  Err(TooFew(total))
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u64] = {
+  let mut found=Vec[u64]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u64(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn main(in src:[u8])->usize = {
+  let fields=numbers(src)
+  match nth(fields[1..fields.len],fields[0]) {
+    Ok(position) => {
+      print_num(position)
+      0
+    },
+    Err(few) => {
+      print_bytes("only ")
+      write_num(few.total)
+      print_line(" bits")
+      1
+    }
+  }
+}
