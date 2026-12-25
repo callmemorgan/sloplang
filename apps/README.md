@@ -132,6 +132,8 @@ The [process pool](../bootstrap/README.md#refill-a-process-pool) supports 1 to 3
 
 Use `--timeout 500` for a 500 ms deadline per job, or `--timeout 2s` for two seconds. By default, there is no deadline. `--halt` stops new submissions after a failure and lets active jobs finish. `--halt=now` cancels active jobs too. A cancelled or timed-out job may already have changed a file. The runner never retries jobs.
 
+If a job exits by itself, processes it left in the background keep running. The runner doesn't wait for them, and their exit statuses don't count. It also stops reading the job's output at that point, so a background process that prints something later gets `SIGPIPE` and may stop. Redirect its output to a file or `/dev/null`. A timeout, too much output, `--halt=now` or a signal to the runner stops a running job along with everything in its process group. `Ctrl-C` doesn't reach processes left behind by a job that already finished.
+
 `parallel` returns 0 on success, 1 if any job fails and 2 for runner or input errors. In `xargs` mode, ordinary child failures return 123. A child exit of 255 stops new submissions and returns 124. A signal, timeout or capture failure returns 125. Launch failures return 126, or 127 if the executable is missing.
 
 ## grep
@@ -196,6 +198,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total. A root fails when it can't be measured at all, such as a missing path. A directory that can be measured but not opened keeps its own row and size, and `du` exits with status 1.
 - The last of `-h`, `--si`, `-b`, `-k` and `-m` controls how sizes are printed. `-b` always counts file lengths instead of disk blocks.
 - Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
+- `-E` compares bytes, as `fd` does, so `?` or a set like `[!a]` matches only one byte of a letter such as `é`. Use `*` there instead.
 - With `--exclude-caches`, a cache whose `CACHEDIR.TAG` can't be read stays in the total. `du` names the file and exits with status 1.
 - In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.
