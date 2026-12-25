@@ -6,11 +6,11 @@ import re
 
 if __package__:
     from . import linked_memory
-    from .contracts import Check, Function, Program, Rejected, Slice, values
+    from .contracts import Check, Function, Products, Program, Rejected, Slice, values
     from .focus_proof import Failure
     from .induction import loops
 else:
-    from contracts import Check, Function, Program, Rejected, Slice, values
+    from contracts import Check, Function, Products, Program, Rejected, Slice, values
     from focus_proof import Failure
     from induction import loops
 
@@ -293,6 +293,7 @@ class Obligation:
         self.product_guards = split and fn.node.nonlinear()
         self.split_paths = self.product_guards or any(linked_slice(ty, mode) for _, ty, mode in params)
         self.integer_refutations = 0
+        self.products = None if spec.program.replaying else Products(self.ops)
         self.result_check = None
         self.expected = None
         self.memory = self.ops.Array("machine_memory", self.ops.IntSort(), self.ops.IntSort())
@@ -419,7 +420,8 @@ class Obligation:
                 context = z3.Context()
                 probe = z3.Solver(ctx=context)
                 probe.set(random_seed=0, rlimit=20_000)
-                probe.add(z3.And(*domain, value != original).translate(context))
+                question, = self.products.hide(z3.And(*domain, value != original))
+                probe.add(question.translate(context))
                 if probe.check() == z3.unsat:
                     return original
         return value
@@ -448,7 +450,7 @@ class Obligation:
 
         # The ABI domain bounds each input part. Remove only redundant
         # truncations to that width, including ones exposed by a move.
-        query = z3.And(*self.domain, z3.Not(condition))
+        query, = self.products.hide(z3.And(*self.domain, z3.Not(condition)))
         identities = [(x % (1 << bits), x) for x, bits in self.parts]
         if identities:
             for _ in range(4):
@@ -467,7 +469,7 @@ class Obligation:
         for fact in (z3.And(*self.ranges), self.every_byte()) if self.regions else ():
             if outcome == z3.unsat:
                 break
-            solver.add(fact.translate(context))
+            solver.add(self.products.hide(fact)[0].translate(context))
             outcome = solver.check()
         if outcome == z3.unknown:
             fail("code_unknown", f"could not decide the code proof for {self.name}",
@@ -481,7 +483,9 @@ class Obligation:
                     model = solver.model()
                     break
             model = model.translate(query.ctx)
-            if original is not condition and not self.breaks(model, original):
+            facts = (*self.domain, *self.ranges, z3.Not(original))
+            if (not self.products.confirm(model, facts) or
+                    original is not condition and not self.breaks(model, original)):
                 fail("code_unknown", "could not confirm the original instruction witness", function=self.name)
             self.mismatch(model, message, observed)
 
@@ -564,14 +568,15 @@ class Obligation:
         context = z3.Context()
         probe = z3.Solver(ctx=context)
         probe.set(random_seed=0, rlimit=20_000 if quick else 200_000)
-        probe.add(z3.And(*self.domain, guard, ops.Not(claim)).translate(context))
+        question, = self.products.hide(z3.And(*self.domain, guard, ops.Not(claim)))
+        probe.add(question.translate(context))
         if probe.check() == z3.unsat:
             return True
         if not ranges:
             return False
         # A range takes more steps to use than a plain fact.
         probe.set(rlimit=1_000_000)
-        probe.add(z3.And(*ranges).translate(context))
+        probe.add(self.products.hide(z3.And(*ranges))[0].translate(context))
         return probe.check() == z3.unsat
 
     def unwrapped(self, word, guard, otherwise):

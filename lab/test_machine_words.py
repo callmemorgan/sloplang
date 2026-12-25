@@ -3,6 +3,7 @@
 from itertools import product
 import json
 import operator
+import random
 import shutil
 import sys
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (codeproof, elf_library, linked_integer, machine_words, native_proof,
+from lab import (codeproof, contracts, elf_library, linked_integer, machine_words, native_proof,
                  replay_terms, test_byte_contracts as binary, test_linked_proof as linked,
                  test_policy as policy, test_verified as builds, test_wasm_proof as wasm,
                  verified, wasm_proof, x86_proof)
@@ -45,6 +46,28 @@ class WordTests(unittest.TestCase):
                 # Neither of these is known to be 0 or 1.
                 self.assertIsNone(machine_words.with_flag(ops, name, word, flag))
 
+    def test_a_shared_word_is_read_once_for_its_low_zeros(self):
+        # Each step uses the last word twice, so a walk over every path to it would never end.
+        visits, read = 0, machine_words.low_zeros
+
+        def counted(*args):
+            nonlocal visits
+            visits += 1
+            self.assertLess(visits, 1000)
+            return read(*args)
+
+        for ops, scale in product((replay_terms, z3), (1, 4)):
+            word = ops.Int("x") * scale
+            for k in range(60):
+                word = ops.If(word < k, word * 3, word + 8*k) % 2**32
+            visits = 0
+            with patch.object(machine_words, "low_zeros", counted):
+                whole = machine_words.joined(ops, word, ops.IntVal(3), ())
+            if scale == 1:
+                self.assertIsNone(whole)  # The word can be odd.
+            else:
+                self.assertTrue(whole.eq(word+3))
+
     def test_low_bit_simplifications_preserve_the_original_terms(self):
         # Compare both expression builders to ordinary arithmetic over
         # complete small words. Include negative values and nonpower moduli.
@@ -70,6 +93,55 @@ class WordTests(unittest.TestCase):
                     for i, j in product(range(8), repeat=2):
                         env = {"x": i, "y": j}
                         self.assertEqual(linked_integer.value(term, env), linked_integer.value(simplified, env))
+
+    def test_repeated_squares_do_not_repeat_the_search_for_low_zeros(self):
+        for ops in (replay_terms, z3):
+            odd = ops.Int("x")
+            even = odd*2
+            for _ in range(16):
+                odd, even = odd*odd, even*even
+            with patch.object(ops, "is_int_value", wraps=ops.is_int_value) as asked:
+                self.assertEqual(machine_words.low_zeros(ops, odd), 1)
+                self.assertEqual(machine_words.low_zeros(ops, even), 1 << 64)
+            self.assertLess(asked.call_count, 100)
+
+    def test_a_named_product_can_hide_an_answer_but_never_change_one(self):
+        x, y = z3.Ints("x y")
+        inputs = tuple(product(range(5), repeat=2))
+        chooser, named, open_, proved = random.Random(1), 0, 0, 0
+        for _ in range(150):
+            term = x
+            for _ in range(chooser.randrange(2, 5)):
+                other = chooser.choice((x, y, term, term+y, z3.IntVal(3)))
+                term = chooser.choice((term*other, term*other % 7, z3.If(y < 2, term*other, term-other), term*other/2))
+            claim = chooser.choice((term % 7 != 3, term % 5 < 4, term*0 == 0, term % 7 < 7))
+            facts = 0 <= x, x < 5, 0 <= y, y < 5, z3.Not(claim)
+            with patch.object(contracts, "FACTORS", 2):
+                products = contracts.Products(z3)
+                hidden = products.hide(*facts)
+                self.assertEqual(contracts.Products(z3).hide(*hidden), hidden)  # Nothing large is left.
+            named += bool(products.names)
+            solver = z3.Solver()
+            solver.set(rlimit=100_000)
+            solver.add(*hidden)
+            answer = solver.check()
+            fails = [pair for pair in inputs if z3.is_true(z3.simplify(z3.substitute(
+                z3.Not(claim), (x, z3.IntVal(pair[0])), (y, z3.IntVal(pair[1])))))]
+            if answer == z3.unsat:
+                self.assertFalse(fails, claim)
+                proved += bool(products.names)
+            elif answer == z3.sat:
+                model = solver.model()
+                pair = tuple(model.eval(n, model_completion=True).as_long() for n in (x, y))
+                self.assertEqual(products.confirm(model, facts), pair in fails, claim)
+                open_ += pair not in fails
+        self.assertTrue(named > 50 and open_ and proved, (named, open_, proved))
+        # An index of all() means nothing outside it.
+        i = z3.Int("i")
+        inside = z3.ForAll(i, z3.Implies(0 < i, i*x*x*x*x*x*x*x*x*x*x > y))
+        products = contracts.Products(z3)
+        products.hide(inside)
+        self.assertFalse(any(i in z3.z3util.get_vars(part) for part, _ in products.names))
 
     def test_division_guards_and_large_products_keep_their_full_operands(self):
         for ops in (replay_terms, z3):

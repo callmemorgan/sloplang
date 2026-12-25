@@ -129,7 +129,7 @@ def target_checks(program, report):
 
 def prove_unit(command, cache=None, *, library=False, evidence=None):
     unknown = solver_errors(evidence is not None and evidence.uses_kernel)
-    from lab.contracts import Program, Rejected
+    from lab.contracts import Program, Rejected, solver_problem
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
@@ -148,7 +148,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         confirm(command, revision)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     except unknown as exc:
-        raise Failure("unknown", f"solver error: {exc}") from exc
+        raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
 
     confirm(command, revision, storage=report.get("storage"), output=report.get("output"),
             parallel=report.get("parallel"))

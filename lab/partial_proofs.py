@@ -18,7 +18,7 @@ import re
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
 from lab import certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage, versions
-from lab.contracts import OPTIONS, Program, Rejected
+from lab.contracts import OPTIONS, Program, Rejected, solver_problem
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, proof_order
 from lab.versions import walk
@@ -239,7 +239,7 @@ def prove(tree, checked, *, no_z3=False):
         except Failure as exc:
             reasons[symbol] = exc.fields
         except unknown as exc:
-            reasons[symbol] = reason("unknown", f"solver error: {exc}")
+            reasons[symbol] = reason("unknown", f"solver error: {solver_problem(exc)}")
         except Exception as exc:  # Without a proof the checks simply stay.
             reasons[symbol] = reason("proof_input", f"could not read this function: {exc}")
         else:

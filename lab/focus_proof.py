@@ -123,9 +123,9 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
                           "for supported edits", 2) from exc
         solver_errors = (z3.Z3Exception,)
     if __package__:
-        from .contracts import Program, Rejected
+        from .contracts import Program, Rejected, solver_problem
     else:
-        from contracts import Program, Rejected
+        from contracts import Program, Rejected, solver_problem
 
     def snapshot(data):
         return Program(data, evidence=Evidence(no_z3=True)) if no_z3 else Program(data)
@@ -149,7 +149,7 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
     except Rejected as exc:
         failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
     except solver_errors as exc:
-        failure = Failure("unknown", f"solver error: {exc}")
+        failure = Failure("unknown", f"solver error: {solver_problem(exc)}")
     if failure and outcomes:
         # The question is about the contract. It helps most while the body
         # is still wrong or only a placeholder.

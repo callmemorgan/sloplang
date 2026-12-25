@@ -10,6 +10,14 @@ from . import replay_terms
 from .integer_kernel import MAX_NODES
 
 
+def constant(ops, term):
+    """The value of a term without unknowns, or None."""
+    # By default Z3 also flattens products. A square of a square of a square
+    # and so on would become a list with millions of factors.
+    n = ops.simplify(term) if ops is replay_terms else ops.simplify(term, flat=False)
+    return n.as_long() if ops.is_int_value(n) else None
+
+
 def xor_sign(x, y, bits):
     """The sign bit of an XOR depends only on the two bits at that position."""
     modulus = 1 << bits
@@ -82,10 +90,9 @@ def or_parts(value, disjunction, bits):
 def masked_or_zero(ops, x, y, disjunction, bits):
     """Test a run of bits in x | y, preserving unrelated bits in the word."""
     for word, mask in ((x, y), (y, x)):
-        value = ops.simplify(mask)
-        if not ops.is_int_value(value):
+        n = constant(ops, mask)
+        if n is None:
             continue
-        n = value.as_long()
         lo = n & -n
         hi = n + lo
         if n > 0 and hi & (hi-1) == 0:
@@ -104,10 +111,10 @@ def unsigned_less(ops, x, y, disjunction, bits=None):
     """
     if disjunction is not None:
         for word, other, reverse in ((x, y, False), (y, x, True)):
-            constant = ops.simplify(other)
-            if not ops.is_int_value(constant):
+            n = constant(ops, other)
+            if n is None:
                 continue
-            limit = constant.as_long() + int(reverse)
+            limit = n + int(reverse)
             if limit > 0 and limit & (limit-1) == 0:
                 pair = or_parts(word, disjunction, bits)
                 if pair is not None:
@@ -117,25 +124,31 @@ def unsigned_less(ops, x, y, disjunction, bits=None):
     return x < y
 
 
-def low_zeros(ops, term):
+def low_zeros(ops, term, seen=None):
     """A power of two that divides this integer. One is always a safe answer."""
+    # Instructions share operands. Without the earlier answers, each step
+    # that uses the last word twice would double the work.
+    seen = {} if seen is None else seen
     if ops is replay_terms:
-        op, args = term.op, term.args
+        key, op, args = id(term), term.op, term.args
     else:
         from .integer_terms import OPS
-        op, args = OPS.get(term.decl().kind(), (None,))[0], term.children()
+        key, op, args = term.get_id(), OPS.get(term.decl().kind(), (None,))[0], term.children()
+    if key in seen:
+        return seen[key]
+    zeros = 1
     if ops.is_int_value(term):
         n = term.as_long()
-        return n & -n or 1 << 64
-    if op == "*":
-        return low_zeros(ops, args[0]) * low_zeros(ops, args[1])
-    if op in ("+", "-"):
-        return min(low_zeros(ops, args[0]), low_zeros(ops, args[1]))
-    if op == "if":
-        return min(low_zeros(ops, args[1]), low_zeros(ops, args[2]))
-    if op == "mod" and ops.is_int_value(args[1]) and args[1].as_long() > 0:
-        return min(low_zeros(ops, args[0]), low_zeros(ops, args[1]))
-    return 1
+        zeros = n & -n or 1 << 64
+    elif op == "*":
+        zeros = low_zeros(ops, args[0], seen) * low_zeros(ops, args[1], seen)
+    elif op in ("+", "-") or op == "mod" and ops.is_int_value(args[1]) and args[1].as_long() > 0:
+        zeros = min(low_zeros(ops, args[0], seen), low_zeros(ops, args[1], seen))
+    elif op == "if":
+        zeros = min(low_zeros(ops, args[1], seen), low_zeros(ops, args[2], seen))
+    # No word has more. Without a limit the answer for a repeated square doubles in length.
+    seen[key] = min(zeros, 1 << 64)
+    return seen[key]
 
 
 def joined(ops, x, y, parts):

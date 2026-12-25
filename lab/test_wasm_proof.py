@@ -452,6 +452,16 @@ assert.equal(f.diff(0n, -1n), -1n)
 assert.equal(f.diff(1n << 61n, 7n), (1n << 61n)-7n)
 """, self.output], check=True, timeout=30)
 
+    def test_a_small_module_with_long_products_gets_an_answer(self):
+        # Z3 would multiply these steps out and never come back.
+        square = b"\x20\x00\x20\x00\x6c"
+        for step, count, code in ((square + b"\x41\x01\x6a", 25, "code_mismatch"), (square, 40, "code_unknown")):
+            self.output.write_bytes(library_module((step + b"\x21\x00")*count + b"\x20\x00"))
+            result = self.call("wasm", builds.EXAMPLES/"validated.slop", "--library", "selected", "--json",
+                               "--recheck", self.output, status=1, timeout=60)
+            error = json.loads(result.stderr)
+            self.assertEqual(error["code"], code, error)
+
     def test_real_linked_module_and_direct_abi_calls(self):
         self.source.write_text(TYPED)
         names = [flag for name in EXPORTS for flag in ("--export", name)]

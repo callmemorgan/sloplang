@@ -5,6 +5,8 @@ import shutil
 import unittest
 from unittest.mock import patch
 
+import z3
+
 from lab import (contracts, focus_proof, native_proof, proof_calls, test_byte_contracts as binary,
                  test_focus_proof as focus, test_induction as induction, test_verified as builds, verified)
 from tools import certify, library, wasm
@@ -87,6 +89,29 @@ fn f(in xs:[u8],h:usize)->Bool requires h==8 && xs.len==4
             for flags in ((), ("--no-z3",)):
                 error = self.query("f", *flags, expect=1)
                 self.assertEqual((error["code"], error["arguments"]), ("precondition", {"b": holds, "n": 9}), error)
+
+    def test_a_range_that_an_argument_repeats_is_decided_once(self):
+        # A nested call can use its argument twice. That doubles the paths to a range, not the ranges.
+        i, term = z3.Int("i"), z3.BoolVal(True)
+        for k in range(12):
+            above, beyond = (z3.ForAll(i, z3.Implies(i > k, i > limit)) for limit in (k, k+1))
+            term = z3.If(above, z3.Or(term, beyond), z3.And(term, beyond))
+        with patch.object(z3, "Solver", wraps=z3.Solver) as solver:
+            self.assertTrue(z3.is_true(contracts.settled(z3, term)))
+        self.assertEqual(solver.call_count, 24)
+
+    def test_long_chains_of_products_get_an_answer(self):
+        # Without names Z3 multiplies the steps out and never comes back.
+        steps = "".join(f" let a{i+1}=a{i}*%a{i}+%1\n" for i in range(25))
+        source = "fn f(x:u32)->u32 ensures {} = {{\n let a0=x\n"+steps+" {}\n}}"
+        self.check(source.format("out<100", "a25%100"))
+        error = self.check(source.format("out==7", "a25"), code="postcondition")
+        n = error["inputs"]["x"]
+        for _ in range(25):
+            n = (n*n+1) % 2**32
+        self.assertEqual(error["outcome"], {"out": n})
+        # The remainder of a name can be 5. That says nothing about the product.
+        self.check(source.format("out!=5", "a25"), code="unknown")
 
     def test_guarded_domain_in_a_specification_is_not_the_caller_domain(self):
         source = NEXT+"""fn f(x:u8)->u8 requires x<255 && step(x)>0 ensures out==step(x) = x+1"""

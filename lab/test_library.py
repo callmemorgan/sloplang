@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import codeproof, elf_library, native_proof, test_policy as policy, test_verified as builds
+from lab import codeproof, contracts, elf_library, native_proof, test_policy as policy, test_verified as builds
 from lab import test_wasm_proof as wasm, verified, x86_proof
 from tools import library
 
@@ -287,6 +287,20 @@ class Instructions(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises(verified.Failure) as error:
                 x86_proof.Machine(codeproof.Obligation(self.spec, "selected"), bytes.fromhex(code)).verify()
             self.assertEqual(error.exception.fields["code"], "code_format")
+
+    def test_z3_stops_at_its_memory_limit(self):
+        # Without names for large products and without a limit, these forty squares take many gigabytes.
+        with patch.object(contracts, "MEMORY", 256):
+            spec = codeproof.library_profile(unit()[2], ["selected"])
+        self.addCleanup(z3.set_param, "memory_max_size", contracts.MEMORY)
+        self.assertEqual(z3.get_param("memory_max_size"), "256")
+        raw = bytes.fromhex("0f af ff "*40 + "89 f8 21 f8 c3")
+        image = elf_library.Function(raw, 0, len(raw), ())
+        with (patch.object(elf_library, "functions", return_value={"selected": image}),
+              patch.object(contracts, "FACTORS", 1 << 64), self.assertRaises(verified.Failure) as error):
+            x86_proof.validate(raw, spec)
+        self.assertEqual((error.exception.fields["code"], str(error.exception)),
+                         ("code_unknown", "could not decide a native function obligation. Z3 ran out of memory"))
 
     def test_both_conditional_paths_and_their_join_are_checked(self):
         # Compare against zero, default to n and set the output to 1

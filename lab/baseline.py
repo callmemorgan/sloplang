@@ -15,7 +15,8 @@ import re
 from .focus_proof import Failure, count, native
 from . import evaluate, proof_calls, storage
 from .codeproof import byte_slice
-from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, values)
+from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union,
+                        solver_problem, values)
 from .data_types import Product
 from .output_logic import mentions
 
@@ -639,7 +640,7 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
             fields["code"] = "unknown"
         raise
     except solver_errors as exc:
-        failure = Failure("unknown", f"solver error: {exc}")
+        failure = Failure("unknown", f"solver error: {solver_problem(exc)}")
         failure.fields["baseline_file"] = old.paths[0]
         raise failure from exc
     return {

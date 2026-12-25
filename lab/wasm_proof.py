@@ -10,8 +10,9 @@ from dataclasses import dataclass, field, replace
 import operator
 
 from . import bit_logic, codeproof, linked_memory, machine_words, wasm_loops
-from .contracts import truncating_division
+from .contracts import solver_problem, truncating_division
 from .focus_proof import Failure
+from .machine_words import constant
 from .wasm_binary import Invalid, Reader, read
 
 
@@ -65,11 +66,6 @@ class Block:
 def signed(ops, n, bits):
     half = 1 << (bits-1)
     return ops.If(n < half, n, n - (1 << bits))
-
-
-def constant(ops, term):
-    n = ops.simplify(term)
-    return n.as_long() if ops.is_int_value(n) else None
 
 
 def square_word(ops, value):
@@ -690,7 +686,7 @@ def validate(data, spec):
     except Invalid as exc:
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
-        codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
+        codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {solver_problem(exc)}")
     except too_deep:
         codeproof.fail("code_unknown", "could not decide a WebAssembly obligation. It chains too many operations")
     entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}

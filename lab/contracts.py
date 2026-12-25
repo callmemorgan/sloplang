@@ -37,6 +37,8 @@ else:
     from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
+MEMORY = 4096  # megabytes for Z3
+FACTORS = 8  # unknowns multiplied in one product
 LOGIC = "QF_LIA"
 SLICE_ELEMENTS = {"u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
 COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
@@ -286,6 +288,8 @@ class Program:
             from . import replay_terms as operations
         else:
             import z3 as operations
+            # Nested products can use up all memory long before they reach the step limit.
+            operations.set_param("memory_max_size", MEMORY)
         self.ops = operations
         if data.get("proof_ir") != 1 or data["usize_bits"] not in (32, 64):
             raise ValueError("unsupported native proof input")
@@ -720,9 +724,12 @@ def settled(ops, term):
 
     No unknowns are left in it, so each range is either true or false.
     """
-    ranges, todo = [], [term]
+    ranges, todo, seen = [], [term], set()
     while todo:
         part = todo.pop()
+        if part.get_id() in seen:
+            continue  # Nested calls can repeat an argument many times.
+        seen.add(part.get_id())
         if ops.is_quantifier(part):
             ranges.append(part)
         else:
@@ -737,6 +744,67 @@ def settled(ops, term):
             raise ValueError("found a failing case, but could not work out all of its values")
         answers.append((claim, ops.BoolVal(answer == ops.sat)))
     return ops.simplify(ops.substitute(term, *answers))
+
+
+def solver_problem(error):
+    """What stopped a solver, in words. Z3 gives its own reason as bytes."""
+    reason = getattr(error, "value", error)
+    reason = reason.decode(errors="replace") if isinstance(reason, bytes) else str(reason)
+    return "Z3 ran out of memory" if reason == "out of memory" else reason
+
+
+class Products:
+    """Give each large product a name before Z3 sees it.
+
+    Z3 multiplies nested products out, even through the remainder of a word.
+    After 25 squares in a row it works on a polynomial with millions of terms,
+    where neither its step limit nor a timeout stops it. The name can stand for
+    any integer. So whatever holds for the name also holds for the product, but
+    a failing case may not be real.
+    """
+
+    def __init__(self, ops):
+        self.ops, self.seen, self.names = ops, {}, []
+
+    def hide(self, *terms):
+        for term in terms:
+            self.read(term)
+        return [self.ops.substitute(term, *self.names) if self.names else term for term in terms]
+
+    def read(self, term):
+        """Find out how many unknowns each part multiplies. A name counts as one."""
+        ops, todo = self.ops, [term]
+        while todo:
+            part = todo[-1]
+            args = [] if part.get_id() in self.seen else part.children()
+            if missing := [arg for arg in args if arg.get_id() not in self.seen]:
+                todo.extend(missing)
+                continue
+            todo.pop()
+            if part.get_id() in self.seen:
+                continue
+            kind = part.decl().kind() if ops.is_app(part) else None
+            sizes = [self.seen[arg.get_id()][1] for arg in args]
+            # An index bound by all() has no meaning outside, so nothing can name it.
+            bound = ops.is_var(part) or any(self.seen[arg.get_id()][2] for arg in args)
+            size = 1
+            if kind == ops.Z3_OP_MUL:
+                size = sum(sizes)
+                if size > FACTORS and not bound:
+                    self.names.append((part, ops.Int(f"product{len(self.names)}")))
+                    size = 1
+            elif kind in (ops.Z3_OP_ADD, ops.Z3_OP_SUB, ops.Z3_OP_UMINUS, ops.Z3_OP_MOD):
+                size = max(sizes)
+            elif kind == ops.Z3_OP_ITE:
+                size = max(sizes[1:])
+            elif ops.is_int_value(part):
+                size = 0
+            # Keep the part, or a later one could get its identity.
+            self.seen[part.get_id()] = part, size, bound
+
+    def confirm(self, model, facts):
+        """Whether these facts really hold in a model, and not just for some value of a name."""
+        return not self.names or self.ops.is_true(model.eval(self.ops.And(*facts), model_completion=True))
 
 
 def values(model, value):
@@ -1022,6 +1090,7 @@ class Check:
         self.heads = []
         self.locals = {}
         self.words = bit_logic.Words(self.ops)
+        self.products = Products(self.ops) if "NIA" in program.logic and not program.replaying else None
         self.substituted = False
         self.ghosts = {}
         self.strangers = False
@@ -1169,6 +1238,8 @@ class Check:
         return x
 
     def terms(self, facts):
+        if self.products is not None:
+            facts = self.products.hide(*facts)
         # Reduce reads through concatenation and decimal formatting before
         # the array solver sees them. This is an exact rewrite, including
         # under a quantifier over a symbolic output position.
@@ -1178,7 +1249,7 @@ class Check:
 
     def add(self, *facts):
         if (self.program.evidence is not None or "count_byte" in self.program.called_names or
-                self.program.writable_slices):
+                self.program.writable_slices or self.products is not None):
             self.facts.extend(facts)
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
@@ -1260,9 +1331,13 @@ class Check:
                     evidence.probe()
                 if probe.check() == self.ops.sat:
                     model = probe.model()
+        reason = solver.reason_unknown() if result == self.ops.unknown else None
         if model is not None:
             if self.context is not None:
                 model = model.translate(test.ctx)
+            if self.products is not None and not self.products.confirm(model, (*self.facts, test, *assumptions)):
+                model, result, reason = None, self.ops.unknown, "it depends on a product of too many unknowns"
+        if model is not None:
             if evidence is not None and not defer_failure:
                 if not evidence.record(self.fn, site, question, model):
                     # A checked refutation can rule out an abstract count.
@@ -1288,7 +1363,6 @@ class Check:
                 evidence.record(self.fn, site, question, None)
             return None
         if site is not None or evidence is not None:
-            reason = solver.reason_unknown()
             # Finding a counterexample can be expensive with an arbitrary
             # loop head or several related byte counts. A bounded witness
             # can refute the full claim. An empty search proves nothing.

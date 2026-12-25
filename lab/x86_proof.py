@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 import operator
 
 from . import bit_logic, codeproof, elf_library, machine_words, replay_terms
-from .contracts import truncating_division
+from .contracts import solver_problem, truncating_division
 
 
 ARGUMENTS = (7, 6, 2, 1, 8, 9)
@@ -30,8 +30,8 @@ def product(ops, left, right):
     # Preserve the structure of open terms. Reassociating an addition
     # can hide the high-word multiple from a later narrowing operation.
     def fold(term):
-        reduced = ops.simplify(term)
-        return reduced if ops.is_int_value(reduced) else term
+        n = machine_words.constant(ops, term)
+        return term if n is None else ops.IntVal(n)
 
     return fold(left) * fold(right)
 
@@ -41,13 +41,12 @@ def logical(ops, op, x, y, bits):
         return ops.IntVal(0) if op == "xor" else x
     if (result := machine_words.combine_flags(ops, op, x, y)) is not None:
         return result
-    mask = ops.simplify(y)
-    if not ops.is_int_value(mask) and ops.is_int_value(first := ops.simplify(x)):
-        x, mask = y, first  # A compiler can load the constant first. The result is the same.
-    if ops.is_int_value(mask):
+    m = machine_words.constant(ops, y)
+    if m is None and (first := machine_words.constant(ops, x)) is not None:
+        x, m = y, first  # A compiler can load the constant first. The result is the same.
+    if m is not None:
         # Extract a run of set bits by dividing and taking a remainder.
         # Constant sign and extension masks then stay in integer logic.
-        m = mask.as_long()
         both = ops.IntVal(0)
         i = 0
         while i < bits:
@@ -168,8 +167,8 @@ class Machine:
         previous, available, _, _ = self.regs.get(reg, (None, 0, None, 0))
         value = low
         if available > bits:
-            prior = self.ops.simplify(previous)
-            if not (self.ops.is_int_value(prior) and 0 <= prior.as_long() < 1 << bits):
+            prior = machine_words.constant(self.ops, previous)
+            if prior is None or not 0 <= prior < 1 << bits:
                 value = previous - previous % (1 << bits) + low
         self.regs[reg] = (value, max(available, bits), low, bits)
 
@@ -702,7 +701,7 @@ def validate(raw, spec):
             rows.append(Machine(proof, image.code, external_trap=image.external_trap).verify())
             count += proof.integer_refutations
     except errors as exc:
-        codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
+        codeproof.fail("code_unknown", f"could not decide a native function obligation. {solver_problem(exc)}")
     except too_deep:
         codeproof.fail("code_unknown", "could not decide a native function obligation. It chains too many operations")
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
