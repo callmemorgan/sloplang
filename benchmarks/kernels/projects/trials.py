@@ -11,8 +11,9 @@ server's side. trials.json holds every command of every trial. This runner
 carries them out again and counts what the agent read.
 
 The large suite asks for changes to two large Slop programs. Only the groups
-that edit Slop take part. One of them can't print a file. It reads by name, with
-Focus as the only way to see what is inside a function.
+that edit Slop take part. The reading suite asks for the same changes in two
+groups of its own. One is plain. The other can't print a file. It reads by name,
+with Focus as the only way to see what is inside a function.
 """
 
 import argparse
@@ -30,8 +31,8 @@ from ..suite import JOBS
 from .desk import ARMS, KINDS, SUBMISSIONS, TOOLS, Desk, cards, prompt
 
 
-SUITES = {"projects": projects, "large": large}
-GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes")}
+SUITES = {"projects": projects, "large": large, "reading": large}
+GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader")}
 SLOTS = 4  # Builds and tools that may run at once.
 CLIENT = """#!/usr/bin/python3 -SE
 import json, os, socket, sys
@@ -51,16 +52,16 @@ def key(trial):
 
 
 def saved(suite):
-    return SUITES[suite].HERE / "trials.json"
+    return SUITES[suite].HERE / ("reading.json" if suite == "reading" else "trials.json")
 
 
 def load(suite="projects"):
     return json.loads(saved(suite).read_text()) if saved(suite).exists() else []
 
 
-def plan(suite, models, repeat, groups=()):
+def plan(suite, models, repeat):
     return [{"model": model, "trial": trial, "task": task, "arm": arm}
-            for model in models for trial in range(1, repeat + 1) for task in SUITES[suite].names() for arm in groups or GROUPS[suite]]
+            for model in models for trial in range(1, repeat + 1) for task in SUITES[suite].names() for arm in GROUPS[suite]]
 
 
 def prepare(trials, work, socket):
@@ -161,13 +162,12 @@ def main():
     parser.add_argument("--suite", choices=SUITES, default="projects", help="the changes to ask for (default: projects)")
     parser.add_argument("--start", nargs="+", metavar="MODEL", help="plan new trials for these models")
     parser.add_argument("--repeat", type=int, default=1, help="trials per model, change and group (default: 1)")
-    parser.add_argument("--groups", nargs="+", choices=ARMS, default=(), help="plan trials for these groups only")
     parser.add_argument("--prepare", type=Path, metavar="DIR", help="write a folder per planned trial, and DIR.json that lists them")
     parser.add_argument("--serve", type=Path, metavar="DIR", help="answer the agents in the folders under DIR")
     parser.add_argument("--collect", nargs=2, type=Path, metavar=("DIR", "TOKENS"), help="save the logs for DIR, with the output tokens per folder in a JSON file")
     args = parser.parse_args()
     if args.prepare:
-        print(f"{len(prepare(plan(args.suite, args.start, args.repeat, args.groups), args.prepare, args.prepare.with_name(args.prepare.name + '.sock')))} trials")
+        print(f"{len(prepare(plan(args.suite, args.start, args.repeat), args.prepare, args.prepare.with_name(args.prepare.name + '.sock')))} trials")
         return
     if args.serve or args.collect:
         work = args.serve or args.collect[0]
