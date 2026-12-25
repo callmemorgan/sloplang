@@ -41,15 +41,39 @@ fn month_length(year month:usize)->usize !{} =
   if month==2 then (if year%4==0 && (year%100!=0 || year%400==0) then 29 else 28)
   else if month==4 || month==6 || month==9 || month==11 then 30 else 31
 
+fn day_number(year month day:usize)->usize !{} = {
+  let prior=year-1
+  let mut n=prior*365+prior/4-prior/100+prior/400+day-1
+  for m in 1..month { n=n+month_length(year,m) }
+  n
+}
+
+// Go back by whole calendar months. The 31st becomes the last day of a
+// shorter month.
+fn months_before(day count:usize)->Result[usize,Bytes] !{} = {
+  let mut year=day/366+1
+  while day_number(year+1,1,1)<=day decreases day+2-year { year=year+1 }
+  let mut month=1
+  let mut rest=day-day_number(year,1,1)
+  while rest>=month_length(year,month) decreases 13-month {
+    rest=rest-month_length(year,month)
+    month=month+1
+  }
+  let index=(year-1)*12+month-1
+  if count>index { return Err("duration too large") }
+  let y=(index-count)/12+1
+  let m=(index-count)%12+1
+  let last=month_length(y,m)
+  Ok(day_number(y,m,if rest<last then rest+1 else last))
+}
+
 fn date(text:Bytes)->Result[Moment,Bytes] !{} = {
   if text.len<10 || text[4]!=45 || text[7]!=45 { return Err("invalid date") }
   let y=number(text,0,4)?
   let m=number(text,5,7)?
   let d=number(text,8,10)?
   if y==0 || m==0 || m>12 || d==0 || d>month_length(y,m) { return Err("invalid date") }
-  let prior=y-1
-  let mut day=prior*365+prior/4-prior/100+prior/400+d-1
-  for month in 1..m { day=day+month_length(y,month) }
+  let day=day_number(y,m,d)
   if text.len==10 { return checked(Moment(day,0,0)) }
   if text.len<16 || !contains("Tt ",text[10]) || text[13]!=58 { return Err("invalid time") }
   let hour=number(text,11,13)?
@@ -90,8 +114,11 @@ fn scale(unit:Bytes)->usize !{} =
   else if unit=="h" || unit=="hr" || unit=="hrs" || unit=="hour" || unit=="hours" then 3600
   else if unit=="d" || unit=="day" || unit=="days" then 86400
   else if unit=="w" || unit=="wk" || unit=="wks" || unit=="week" || unit=="weeks" then 7*86400
-  else if unit=="mo" || unit=="mos" || unit=="month" || unit=="months" then 30*86400
-  else if unit=="y" || unit=="yr" || unit=="yrs" || unit=="year" || unit=="years" then 365*86400
+  else 0
+
+fn months(unit:Bytes)->usize !{} =
+  if unit=="mo" || unit=="mos" || unit=="month" || unit=="months" then 1
+  else if unit=="y" || unit=="yr" || unit=="yrs" || unit=="year" || unit=="years" then 12
   else 0
 
 fn duration(text:Bytes,now:Moment)->Result[Moment,Bytes] !{} = {
@@ -104,6 +131,13 @@ fn duration(text:Bytes,now:Moment)->Result[Moment,Bytes] !{} = {
     let stop=skip_any(text,start,"abcdefghijklmnopqrstuvwxyz")
     let unit=text[start..stop]
     i=skip_any(text,stop," \t\r\n")
+    let span=months(unit)
+    if span>0 {
+      if n>at.day { return Err("duration too large") }
+      let day=months_before(at.day,n*span)?
+      at=Moment(day,at.seconds,at.ns)
+      continue
+    }
     let fraction=if unit=="ns" then 1000000000 else if unit=="us" then 1000000
                  else if unit=="ms" then 1000 else 1
     let factor=if fraction>1 then 1 else scale(unit)

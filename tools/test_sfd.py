@@ -1,5 +1,7 @@
 """Check the native Slop finder on local trees. No external finder is needed."""
 
+import calendar
+import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -420,6 +422,22 @@ class FinderTests(AppTests):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.run_finder("--changed-before", invalid, status=1, error=True), b"")
         self.assertEqual(self.run_finder("--changed-within", status=2, error=True), b"")
+
+    def test_months_and_years_follow_the_calendar(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for text, months in (("1mo", 1), ("3 months", 3), ("11mos", 11), ("1y", 12), ("4years", 48),
+                             ("1y 13months", 25), ("30yrs", 360)):
+            index = now.year * 12 + now.month - 1 - months
+            year, month = index // 12, index % 12 + 1
+            day = min(now.day, calendar.monthrange(year, month)[1])
+            cutoff = now.replace(year=year, month=month, day=day).timestamp()
+            for name, offset in (("before", -600), ("after", 600)):
+                os.utime(self.put(name), (cutoff + offset,) * 2)
+            with self.subTest(text=text):
+                self.check_lines(["tree/after"], "--changed-within", text, "", "tree")
+                self.check_lines(["tree/before"], "--changed-before", text, "", "tree")
+        for text in ("2100y", "99999months", "9" * 18 + "y"):
+            self.assertEqual(self.run_finder("--changed-within", text, status=1, error=True), b"")
 
     def test_pre_epoch_file_seconds_are_clamped(self):
         os.utime(self.put("old"), (-30, -30))
