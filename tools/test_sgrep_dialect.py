@@ -57,6 +57,34 @@ class PortableGrepTests(DialectCase):
         self.assertEqual(self.invoke("-wxr", "$1", r"([0-9]+)\.?", data=b"12.\n12.x\n"), b"12\n")
         self.assertEqual(self.invoke("-wo", r"a.|a", data=b"a.b aa.b\n"), b"a\naa\n")
 
+    def test_unfinished_classes_and_stray_parentheses_are_errors(self):
+        # The guards around a word or a line must not complete them.
+        for expr in ("[", "[a", "foo[", "[^", "[]", "[[:alpha:]", "a)", "a|b)", "(a)b)", "(a"):
+            for flags in ((), ("-w",), ("-x",), ("-i",)):
+                with self.subTest(expr=expr, flags=flags):
+                    self.invoke(*flags, expr, data=b"a+b\n{x} y\nfoo b\n(a) y\n", status=2)
+        self.assertEqual(self.invoke("-o", r"\)|[])]|\[", data=b"a) ]b [ c\n"), b")\n]\n[\n")
+
+    def test_escaped_quotes_are_no_anchors(self):
+        data = b"don't\nplain\n`x`\n"
+        for expr, expected in ((r"don\'t", b"don't\n"), (r"\'", b"'\n"), (r"\`x", b"`x\n"), (r"[\'\`]", b"'\n`\n`\n")):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-o", expr, data=data), expected)
+
+    def test_dot_matches_nul_but_no_newline(self):
+        self.assertEqual(self.invoke("-ao", "a.b", data=b"a\0b\nab\n"), b"a\0b\n")
+        self.invoke("--null-data", "a.b", data=b"a\nb\0", status=1)
+        self.invoke("--null-data", "--multiline-dotall", "a.b", data=b"a\nb\0", status=1)
+        self.assertEqual(self.invoke("--null-data", r"^.\..$", data=b"a.b\0axb\0"), b"a.b\0")
+
+    def test_folded_ranges_keep_the_characters_between_the_cases(self):
+        data = b"a[b\na_b\naZb\na~b\na7b\n"
+        for expr, expected in (("a[0-z]b", b"a[b\na_b\naZb\na7b\n"), ("a[A-z]b", b"a[b\na_b\naZb\n"),
+                               ("a[_-~]b", b"a_b\naZb\na~b\n"), ("a[^0-z]b", b"a~b\n"), ("[a-~][a-~]b", b"aZb\na~b\n"),
+                               ("a[[:digit:]Z-a]b", b"a[b\na_b\naZb\na7b\n")):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-i", expr, data=data), expected)
+
     def test_many_literals_need_no_engine(self):
         words = "|".join(f"n{i}" for i in range(60)) + r"|n1\.5|x1|x"
         self.assertEqual(self.invoke("-o", words, data=b"n1.5 n12 X\nx10\n"), b"n1\nn1\nx1\n")

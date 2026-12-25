@@ -1,41 +1,45 @@
-// Print ordinary matching lines from stdin as complete records arrive.
-// More complex searches keep the whole-subject path.
+// Print ordinary matching lines from a pipe as complete records arrive, and
+// stop after the last one wanted. Other searches read the whole subject.
 use apps.grep.query.{Hit,selected,for_text,next_hit}
 use apps.grep.render.{plain,render_hits}
-use apps.grep.search.{Search,final_crlf,line_text,row_prefix,unmark,binary_match,notice,search_decoded}
+use apps.grep.search.{Search,Style,final_crlf,line_text,row_prefix,unmark,notice,heading,search_decoded}
 use std.encoding.{decode,utf16_marked}
+
+// Does the search only ask if any line matches?
+fn existence(job:Search)->Bool = job.quiet || job.names || job.missing
 
 pub fn streamable(job:Search)->Bool = {
   let f = job.style
-  !job.packed && !job.q.ascii_only && !job.q.multiline && !job.quiet && !job.names && !job.missing &&
-    !job.count && !job.pass && job.max==usize_max() && job.before==0 && job.after==0 &&
+  let lines = !job.count && !job.pass && job.before==0 && job.after==0 &&
     !f.heading && !f.column && !f.only && !f.format.replace
+  !job.packed && !job.q.ascii_only && !job.q.multiline && (lines || existence(job))
 }
 
-fn rows(job:Search,path data:Bytes,lines base:usize,flush:Bool)->Bool = {
+fn rows(job:Search,path data:Bytes,lines base limit:usize,flush:Bool)->usize = {
+  if job.quiet { return if search_decoded(job,path,data,true,false) then 1 else 0 }
   let f = job.style
-  let mut found = false
+  let mut hits = 0
   let mut pos = 0
   let q = for_text(job.q,data)
   let spans = !q.invert && (f.color || f.details)
   let mut n = lines
-  while pos<data.len decreases data.len-pos {
+  while pos<data.len && hits<limit decreases data.len-pos {
     let end = find_byte(data,pos,f.delim)
     let body = line_text(f,data,pos,end)
     n = n+1
     let first = if spans then next_hit(q,body,0) else Hit(false,0,0,0)
     if (if spans then first.found else selected(q,body)) {
-      row_prefix(f,path,n,base+pos,0,false)
+      row_prefix(f,path,n,if f.byte then base+pos else 0,0,false)
       if spans then render_hits(f.format,q,body,first,0,body.len,false,false,end<data.len,f.color,usize_max())
       else plain(f.format,body,false,end<data.len)
       if final_crlf(f,data,pos,end) { write_byte(13) }
       write_byte(f.delim)
       if flush { flush_stdout() }
-      found = true
+      hits = hits+1
     }
     pos = if end==data.len then end else end+1
   }
-  found
+  hits
 }
 
 // Take what the pipe already has. Read ahead only for an incomplete
@@ -50,40 +54,59 @@ fn first_block(cursor:Input)->Bytes = {
   else prefix
 }
 
+// UTF-16 is converted all at once.
+fn remainder(start:Bytes,cursor:Input)->Bytes = {
+  let mut all = byte_vec()
+  let mut block = start
+  let mut chunks = usize_max()
+  while block.len>0 decreases chunks {
+    chunks = chunks-1
+    vec_extend(mut all,block)
+    block = input_chunk(cursor,65536)
+  }
+  vec_bytes(all)
+}
+
+// A 32-bit usize cannot count past 4 GiB of input. Only -b needs the exact
+// offset. A binary notice gives a rough one.
+fn advance(f:Style,base n:usize)->usize = if f.byte then base+n else base+|n
+
 fn stream_body(job:Search,path:Bytes,cursor:Input,flush:Bool)->Bool = {
   let f = job.style
+  let probe = Search(job.q,f,job.max,0,0,false,true,false,false,job.count,job.total,job.zero,job.text,job.binary,false)
+  let mut wanted = if existence(job) && job.max>0 then 1 else job.max
   let mut pending = byte_vec()
-  let mut total = 0
+  let mut chunks = usize_max()
   let mut base = 0
   let mut lines = 0
   let mut found = false
-  while true decreases usize_max()-total {
+  let mut binary = false
+  let mut zero = 0
+  while wanted>0 decreases chunks {
     // The unfinished line is owned outside scratch. All complete input
     // chunks and snapshots are released before the next read.
     scratch {
-      let block = if total==0 then first_block(cursor) else input_chunk(cursor,65536)
+      let first = chunks==usize_max()
+      chunks = chunks-1
+      let block = if first then first_block(cursor) else input_chunk(cursor,65536)
       if block.len==0 { break }
-      if total==0 && utf16_marked(block) {
-        let text = decode(join_bytes(block,read_file("-")),0)
-        return search_decoded(job,path,text,true,false)
+      if first && utf16_marked(block) {
+        return search_decoded(job,path,decode(remainder(block,cursor),0),true,false)
       }
-      let data = if total==0 then unmark(block) else block
-      total = total+block.len
-      if !job.text {
-        let zero = find_byte(data,0,0)
-        if zero<data.len {
-          let offset = base+vec_len(pending)+zero
-          if !found {
-            vec_extend(mut pending,data)
-            vec_extend(mut pending,read_file("-"))
-            let all = vec_bytes(pending)
-            found = binary_match(for_text(job.q,all),all)
-          }
-          if found { notice(f,path,offset,false) }
-          return found
+      let data = if first then unmark(block) else block
+      if !job.text && !binary && !existence(job) {
+        let at = find_byte(data,0,0)
+        if at<data.len {
+          // Only a notice is left to print, if any record matches.
+          binary = true
+          zero = advance(f,base,vec_len(pending)+at)
+          if found { break }
+          wanted = 1
         }
       }
+      let task = if binary || existence(job) then probe else job
       let mut pos = 0
+      let mut hits = 0
       // Only records split across reads require copying. Newlines,
       // byte offsets and UTF-8 sequences survive arbitrary boundaries.
       if vec_len(pending)>0 {
@@ -96,29 +119,39 @@ fn stream_body(job:Search,path:Bytes,cursor:Input,flush:Bool)->Bool = {
         vec_extend(mut pending,data[0..pos])
         let merged = vec_bytes(pending)
         vec_clear(mut pending)
-        if rows(job,path,merged,lines,base,flush) { found=true }
+        hits = rows(task,path,merged,lines,base,wanted,flush)
         lines = lines+1
-        base = base+merged.len
+        base = advance(f,base,merged.len)
       }
       let last = rfind_byte(data,data.len,f.delim)
-      if last!=data.len && last>=pos {
+      if last!=data.len && last>=pos && hits<wanted {
         let complete = data[pos..last+1]
-        if rows(job,path,complete,lines,base,flush) { found=true }
+        hits = hits+rows(task,path,complete,lines,base,wanted-hits,flush)
         if f.numbered { lines=lines+count_byte(complete,f.delim) }
         pos = last+1
-        base = base+complete.len
+        base = advance(f,base,complete.len)
       }
       if pos<data.len { vec_extend(mut pending,data[pos..data.len]) }
+      if hits>0 { found=true }
+      wanted = wanted-hits
     }
   }
-  if vec_len(pending)>0 && input_error(cursor)==0 && rows(job,path,vec_bytes(pending),lines,base,flush) { found=true }
-  found
+  if input_error(cursor)!=0 { return false }
+  if wanted>0 && vec_len(pending)>0 {
+    let task = if binary || existence(job) then probe else job
+    if rows(task,path,vec_bytes(pending),lines,base,wanted,flush)>0 { found=true }
+  }
+  if binary && found { notice(f,path,zero,false) }
+  let answer = found!=(job.missing && job.max>0)
+  if answer && !job.quiet && (job.names || job.missing) { heading(f,path) }
+  answer
 }
 
-pub fn stream_lines(job:Search,path:Bytes,flush:Bool)->Result[Bool,Bytes] = {
-  let input = open_input("-")
+// The error is a system error number.
+pub fn stream_lines(job:Search,path source:Bytes,flush:Bool)->Result[Bool,usize] = {
+  let input = open_input(source)
   let matched = stream_body(job,path,input,flush)
   input_close(input)
   let code = input_error(input)
-  if code!=0 then Err(error_text(code)) else Ok(matched)
+  if code!=0 then Err(code) else Ok(matched)
 }

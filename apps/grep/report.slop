@@ -8,7 +8,8 @@ pub type Totals = {started:usize,values:Words}
 
 pub fn totals()->Totals = Totals(monotonic_ms(),words(7))
 
-fn add_field(w:Words,i n:usize)->Unit = word_set(w,i,word_get(w,i)+n)
+// A 32-bit usize stops at 4 GiB. The search goes on past it.
+fn add_field(w:Words,i n:usize)->Unit = word_set(w,i,word_get(w,i)+|n)
 
 fn record(t:Totals,s:Stats)->Unit = {
   add_field(t.values,0,s.elapsed)

@@ -38,7 +38,7 @@ fn terminator(f:Style)->Unit = {
   write_byte(f.delim)
 }
 
-fn heading(f:Style,path:Bytes)->Unit = {
+pub fn heading(f:Style,path:Bytes)->Unit = {
   path_text(path,f.path_sep,f.color,f.hyperlink)
   if f.nul then write_byte(0) else terminator(f)
 }

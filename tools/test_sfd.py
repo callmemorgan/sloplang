@@ -103,12 +103,20 @@ class FinderCase(AppTests):
         # A backtracking engine gives up on the longest name here.
         (r"^(\w+\s?)*$", ["a7b", "atb", "b", "end", "aab", "a\tb", "new\nline", "end\n"]),
     )
+    RANGES = (
+        ("^[0-z]+$", ["a_b", "ab", "README", "a[b"]), ("^[.-z]+$", ["a_b", "ab", "README", "a[b"]),
+        ("^a[a-~]b$", []), ("^[_-z]+$", ["a_b", "ab", "README"]), (r"^[^A-z\s]+$", ["7~"]),
+        (r"(?i)^[\w][A-_]", ["a_b", "ab", "README", "a[b"]),
+    )
     NAMES = ("foo.txt", "a]b", "b.log", "b", "a\tb", "a7b", "atb", "aab", "-x", "don't", r"a\b",
              "new\nline", "end", "end\n", "x" * 200 + ".")
 
 
 class PortableFinderTests(FinderCase):
     cppflags = ("-DSLOP_NO_PCRE2",)
+
+    def test_folded_ranges_without_pcre(self):
+        self.check_names(("a_b", "ab", "README", "a[b", "7~"), self.RANGES)
 
     def test_escapes_without_pcre(self):
         self.check_names(self.NAMES, self.ESCAPES)
@@ -251,6 +259,13 @@ class FinderTests(FinderCase):
         nested = "nested classes and the class operators && -- ~~ are unsupported (escape a literal [ & - or ~)"
         self.check_problems([(r"\q", "unsupported escape in default syntax"), ("[a[bc]]", nested),
                              ("[a&&b]", nested), (r"\x4", "incomplete character escape")])
+
+    def test_folded_ranges_keep_the_characters_between_the_cases(self):
+        names = ("a_b", "ab", "README", "a[b", "7~")
+        self.check_names(names, self.RANGES)
+        self.check_names([], [("[ -_]*", names), ("a[A-z]b", ["a_b", "a[b"]), ("?[!A-z]", ["7~"]),
+                              ("[^0-z]*", []), ("{[_-z],x}*", ["a_b", "ab", "README", "a[b"])], "-g")
+        self.check_names([], [("a[Z-_]b", ["a_b", "a[b"])], "-g", "-s")
 
     def test_lazy_repeats_and_unicode_classes(self):
         self.require_pcre()

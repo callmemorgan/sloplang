@@ -3,7 +3,7 @@
 use apps.common.glob.{expand_glob,valid_glob}
 use apps.grep.dialect.{hexadecimal,combine}
 use std.tree.{EntryKind,decode_kind}
-use std.regex.{pattern}
+use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern}
 
 pub type Suffix = {text:Bytes,whole:Bool,range:Bytes}
@@ -305,17 +305,15 @@ fn translated(expr:Bytes,pcre:Bool)->Result[Bytes,Bytes] = {
   let mut bracket=false
   while i<expr.len decreases expr.len-i {
     let end=token(expr,i,bracket).end
-    // An ERE takes an escaped quote or backquote for an anchor.
-    let quote=starts_with(expr,i,"\\'") || starts_with(expr,i,"\\`")
     buf_append(text,if pcre && !bracket && expr[i]==36 then "(?:\\z)"
                     else if !pcre && expr[i]==40 then "("
-                    else expr[if !pcre && quote then i+1 else i..end])
+                    else expr[i..end])
     bracket=in_class(expr[i],bracket)
     i=end
   }
   let terms=word_map()
   map_put(terms,buf_bytes(text),1)
-  let source=combine(terms,false,false,pcre,false,false,false,false,true)?
+  let source=combine(terms,false,false,pcre,false,false,true,false,true)?
   Ok(if pcre then join_bytes("(?s)",source) else source)
 }
 
@@ -364,7 +362,7 @@ fn in_range(c:u8,range:Bytes,fold:Bool)->Bool = {
 
 fn ordinary(text:Bytes,source:Result[Bytes,Bytes],fold:Bool)->Result[Query,Bytes] = {
   let expr=source?
-  let engine=pattern(expr,fold)?
+  let engine=pattern(if fold then fold_ranges(expr) else expr,fold)?
   Ok(Query(text,fold,false,required_suffix(expr),word_map(),engine,engine,false))
 }
 

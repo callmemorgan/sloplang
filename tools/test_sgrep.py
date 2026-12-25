@@ -9,6 +9,7 @@ import select
 import socket
 import subprocess
 import tempfile
+import unittest
 
 from tools.app_test import AppTests
 
@@ -89,6 +90,51 @@ class GrepTests(AppTests):
                 run = subprocess.run([self.exe, *flags, "foo", "d/reg", "sock"], cwd=self.root,
                                      input=b"", capture_output=True, timeout=5)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/reg:foo\n", err))
+
+    def test_reading_an_open_pipe_stops_once_the_answer_is_known(self):
+        text = b"no\nneed 1\nno\nneed 2\nrest"
+        notice = b'binary file matches (found "\\0" byte around offset 3)\n'
+        for data, args, status, expected in (
+            (text, ("-m1", "need"), 0, b"need 1\n"), (text, ("-nm2", "need"), 0, b"2:need 1\n4:need 2\n"),
+            (text, ("-bm1", "-v", "need"), 0, b"0:no\n"), (text, ("-m0", "need"), 1, b""),
+            (text, ("-q", "need"), 0, b""), (text, ("-l", "need"), 0, None),
+            (text, ("--files-without-match", "need"), 1, b""), (text, ("-lC1", "need"), 0, None),
+            (b"no\n\0need\nrest", ("need",), 0, notice), (b"no\n\0need\nrest", ("-q", "need"), 0, b""),
+            (b"no\n\0need\nrest", ("-m1", "need"), 0, notice),
+        ):
+            with self.subTest(args=args, data=data):
+                reader, writer = os.pipe()
+                try:
+                    os.write(writer, data)
+                    for path, name in (("-", b"<stdin>"), (f"/dev/fd/{reader}", f"/dev/fd/{reader}".encode())):
+                        # The reader before this one left nothing in the pipe.
+                        if path != "-":
+                            os.write(writer, data)
+                        run = subprocess.run([self.exe, *args, path], cwd=self.root, stdin=reader,
+                                             pass_fds=[reader], capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (status, name + b"\n" if expected is None else expected, b""))
+                finally:
+                    os.close(reader)
+                    os.close(writer)
+
+    def test_unreadable_standard_input_does_not_stop_the_search(self):
+        self.write("hit", b"needle\n")
+        error = b"sgrep: <stdin>: " + os.fsencode(os.strerror(errno.EISDIR)) + b"\n"
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            for args, status, expected in ((("needle",), 2, b"hit:needle\n"), (("-c", "needle"), 2, b"hit:1\n"),
+                                           (("-C1", "needle"), 2, b"hit:needle\n"), (("-q", "needle"), 0, b""),
+                                           (("--files-without-match", "nope"), 2, b"hit\n")):
+                with self.subTest(args=args):
+                    run = subprocess.run([self.exe, *args, "-", "hit"], cwd=self.root, stdin=fd,
+                                         capture_output=True, timeout=5)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (status, expected, error))
+            run = subprocess.run([self.exe, "--no-messages", "--json", "needle", "-", "hit"], cwd=self.root,
+                                 stdin=fd, capture_output=True, timeout=5)
+        finally:
+            os.close(fd)
+        self.assertEqual((run.returncode, run.stderr, run.stdout.count(b'"type":"match"')), (2, b"", 1))
 
     def test_later_exclusive_switch_replaces_the_earlier_one(self):
         for args, data, expected in (
@@ -604,6 +650,15 @@ class GrepTests(AppTests):
         for bad in ("{a,b}" * 32, "unclosed{a,b"):
             self.invoke("--files", "-g", bad, "src", status=2)
 
+    def test_folded_glob_ranges_keep_the_characters_between_the_cases(self):
+        for name in ("a_b", "ab", "aZb", "a[b", "a~b", "a7b"):
+            self.write(name, b"x\n")
+        for glob, expected in (("a[A-z]b", b"aZb\na[b\na_b\n"), ("a[!A-z]b", b"a7b\na~b\n"),
+                               ("a[_-~]b", b"aZb\na_b\na~b\n"), ("{a[0-_]b,x}", b"a7b\naZb\na[b\na_b\n")):
+            with self.subTest(glob=glob):
+                self.assertEqual(self.invoke("--files", "--sort", "path", "--iglob", glob), expected)
+        self.assertEqual(self.invoke("--files", "--sort", "path", "-g", "a[_-~]b"), b"a_b\na~b\n")
+
     def test_sorted_worker_output_with_combined_suffix_filters(self):
         self.write("src/b.RS", b"warn\n")
         self.write("src/c.rs", b"warn 3\nfail\n")
@@ -1010,3 +1065,35 @@ class GrepTests(AppTests):
                      ("--max-filesize", "18446744073709551615G", "x"), ("--engine", "fake", "x")):
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, status=2), b"")
+
+
+class NarrowGrepTests(AppTests):
+    """A 32-bit size cannot count these inputs. The search has to go on anyway."""
+
+    name = "grep"
+    cppflags = ("-m32",)
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            super().setUpClass()
+        except subprocess.CalledProcessError as error:
+            raise unittest.SkipTest("this C compiler cannot link a 32-bit program") from error
+
+    def test_a_pipe_can_carry_more_than_4_gib(self):
+        script = 'yes "$1" | head -c 4300M; echo needle'
+        with subprocess.Popen(["sh", "-c", script, "sh", "x" * 4095], stdout=subprocess.PIPE) as pipe:
+            run = subprocess.run([self.exe, "-n", "needle"], stdin=pipe.stdout, capture_output=True, timeout=300)
+            pipe.stdout.close()
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"1100801:needle\n", b""))
+
+    def test_totals_stop_at_the_largest_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "big").write_bytes(b"a" * (1 << 22))
+            (root / "last").write_bytes(b"needle\n")
+            run = subprocess.run([self.exe, "--stats", "needle", *["big"] * 1030, "last"], cwd=root,
+                                 capture_output=True, timeout=300)
+        self.assertEqual((run.returncode, run.stderr), (0, b""))
+        self.assertTrue(run.stdout.startswith(b"last:needle\n"), run.stdout[:200])
+        self.assertIn(b"\n4294967295 bytes searched\n", run.stdout)

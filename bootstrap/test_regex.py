@@ -189,6 +189,42 @@ fn main(in src:[u8])->Unit = match pattern(src,false) {
                 self.assertEqual((got.returncode, got.stdout, got.stderr), (0, answer, b""),
                                  (name, expr[:40], len(expr)))
 
+    def test_folded_ranges_keep_their_other_members(self):
+        # libc reads [0-z] as [0-Z] to ignore case.
+        source = b"""
+use std.regex.{pattern,fold_ranges}
+fn main(in src:[u8])->Unit = {
+  let expr = fold_ranges(src)
+  print_line(expr)
+  match pattern(expr,true) {
+    Ok(p) => { for i in 0..argc() { print_line(if regex_test(p,arg(i)) then "match" else "miss") } },
+    Err(why) => print_line("error")
+  }
+}
+"""
+        members = "/ 0 A Z [ _ ` a z { ~".split()
+        cases = (
+            ("^[0-z]$", "^[0-@A-Z[-`a-z]$", "0AZ[_`az"), ("^[_-z]$", "^[_-`a-z]$", "AZ_`az"),
+            ("^[a-~]$", "^[a-z{-~]$", "AZaz{~"), ("^[^A-z]$", "^[^A-Z[-`a-z]$", "/0{~"),
+            ("^[Z-a]$", "^[Z-Z[-`a-a]$", "AZ[_`az"), ("^[]-a]$", "^[]-`a-a]$", "A_`a"),
+            # A name, an escape and a range inside one case stay as they are.
+            ("^[[:digit:]a-f]$", None, "0Aa"), ("^[a-z0-9-]$", None, "0AZaz"), (r"^(\[0-z]|~)$", None, "~"),
+            ("^[[.a.]-c]$", None, "Aa"),
+        )
+        for name, compiler in COMPILERS:
+            code = subprocess.check_output([*compiler, *EXAMPLE, "--overlay-stdin"], input=source,
+                                           cwd=self.work, timeout=20)
+            exe = self.work / f"{name}-fold"
+            build(code, exe)
+            for expr, cut, found in cases:
+                got = subprocess.run([exe, *members], input=expr.encode(), capture_output=True, timeout=20)
+                answers = "".join("match\n" if c in found else "miss\n" for c in members)
+                self.assertEqual((got.returncode, got.stdout.decode(), got.stderr),
+                                 (0, f"{cut or expr}\n{answers}", b""), (name, expr))
+            for expr in ("[z-a]", "[a", "[0-z"):
+                got = subprocess.run([exe], input=expr.encode(), capture_output=True, timeout=20)
+                self.assertTrue(got.stdout.endswith(b"\nerror\n"), (name, expr, got.stdout))
+
     def test_pcre_groups(self):
         self.cases("pcre")
         self.probe("pcre", "(a|ab)", b"ab", {0: (0, 1), 1: (0, 1)})

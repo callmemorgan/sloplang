@@ -181,16 +181,18 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let mut failed = false
   for i in 0..(if implicit then 1 else count) {
     let path = if implicit then (if piped then "-" else ".") else arg(word_get(args.paths,first+i))
-    if path=="-" && !on(opts,"files") then {
+    if !on(opts,"files") && (path=="-" || is_stream(path)) then {
+      let name = if path=="-" then "<stdin>" else path
       let job = plan(q,args,count>1)
-      let matched = if !details && config.encoding==0 && streamable(job) then stream_lines(job,"<stdin>",flush)?
-        else file_search(config,job,"<stdin>",read_file("-"),true,found)?
-      if matched { found=true }
-    } else if !on(opts,"files") && is_stream(path) then {
-      match read(path) {
-        Ok(data) => { if file_search(config,plan(q,args,count>1),path,data,true,found)? { found=true } },
-        Err(problem) => {
-          if !on(opts,"no-messages") { file_error(path,problem.code) }
+      let result = if !details && config.encoding==0 && streamable(job) then stream_lines(job,name,path,flush)
+        else match read(path) {
+          Ok(data) => Ok(file_search(config,job,name,data,true,found)?),
+          Err(problem) => Err(problem.code)
+        }
+      match result {
+        Ok(matched) => { found=found || matched },
+        Err(code) => {
+          if !on(opts,"no-messages") { file_error(name,code) }
           failed = true
         }
       }

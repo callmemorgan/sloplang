@@ -2,7 +2,7 @@ use apps.grep.sequence.{sequence,sequence_end}
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags}
 use apps.grep.terms.{Mode,term_tree,term_hit}
-use std.regex.{pattern}
+use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern,byte_pattern}
 use std.result.{map_error}
 
@@ -420,7 +420,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   let word = on(opts,"w")
   let wide = on(opts,"U")
   let explicit = on(opts,"P")
-  let dotall = on(opts,"multiline-dotall")
+  let dotall = wide && on(opts,"multiline-dotall")
   let allow_lf = wide || on(opts,"null-data")
   let source = sources(args.exprs,fixed,on(opts,"no-unicode") || on(opts,"no-pcre2-unicode"))
   let exprs = source.exprs
@@ -481,7 +481,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
       }
     }
   }
-  let compiled = if !pcre then pattern(text,fold)?
+  let compiled = if !pcre then pattern(if fold then fold_ranges(text) else text,fold)?
     else map_error(if bytes then byte_pattern(text,fold) else perl_pattern(text,fold),explain)?
   let template = text_opt(args,"r","")
   if !fixed && contains(template,36) {
