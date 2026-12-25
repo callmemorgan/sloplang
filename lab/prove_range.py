@@ -9,7 +9,7 @@ import z3
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "0afc40561c8f22f57d4d2372d8c2eb09b3b165908c7b9e247f9f8d8e475f3dea"
+HELPERS = "85997eae13bf51ab5b5ac5672157ffe092afa0dab77a91ac36ead3d0d9e9a02f"
 OPTIONS = {"rlimit": 200_000, "random_seed": 0}
 
 
