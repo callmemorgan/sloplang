@@ -498,7 +498,7 @@ tests-runtime:
 	    bootstrap.test_numbered_keys bootstrap.test_word_heap bootstrap.test_sharing bootstrap.test_history bootstrap.test_real \
 	    bootstrap.test_real_format bootstrap.test_integers bootstrap.test_integer_modes bootstrap.test_bitwise
 
-tests-tools:
+tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    tools.test_cli tools.test_fmt tools.test_rename tools.test_refs tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
 	    tools.test_tree_library \
