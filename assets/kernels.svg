@@ -84,31 +84,31 @@
 <path d="M1407.6 280V1010.0" stroke="#e4e4e4"/>
 <text x="1520.0" y="270.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">16x</text>
 <path d="M1520.0 280V1010.0" stroke="#e4e4e4"/>
-<text x="944.0" y="304.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">escape text</text>
-<path d="M1070.4 293.2H1078.2" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 303.2H1028.4" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1078.2" cy="293.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1028.4" cy="303.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="340.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">range merge</text>
-<path d="M1070.4 329.8H1040.4" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 339.8H1066.3" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1040.4" cy="329.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1066.3" cy="339.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="377.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">bit select</text>
-<path d="M1070.4 366.2H1058.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 376.2H1070.4" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1058.8" cy="366.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1070.4" cy="376.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="413.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">minute stats</text>
-<path d="M1070.4 402.8H1077.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 412.8H1055.8" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1077.8" cy="402.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1055.8" cy="412.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="450.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">utf8 scan</text>
-<path d="M1070.4 439.2H1067.7" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 449.2H1077.9" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1067.7" cy="439.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1077.9" cy="449.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="304.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">utf8 scan</text>
+<path d="M1070.4 293.2H1023.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 303.2H1033.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1023.4" cy="293.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1033.7" cy="303.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="340.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">escape text</text>
+<path d="M1070.4 329.8H1078.2" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 339.8H1028.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1078.2" cy="329.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1028.4" cy="339.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="377.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">range merge</text>
+<path d="M1070.4 366.2H1040.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 376.2H1066.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1040.4" cy="366.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1066.3" cy="376.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="413.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">bit select</text>
+<path d="M1070.4 402.8H1058.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 412.8H1070.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1058.8" cy="402.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1070.4" cy="412.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="450.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">minute stats</text>
+<path d="M1070.4 439.2H1077.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 449.2H1055.8" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1077.8" cy="439.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1055.8" cy="449.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="486.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
 <path d="M1070.4 475.8H1081.8" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1070.4 485.8H1084.0" stroke="#e4e4e4" stroke-width="2"/>
@@ -120,10 +120,10 @@
 <circle cx="1089.3" cy="512.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1082.7" cy="522.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="559.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
-<path d="M1070.4 548.8H1088.2" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 558.8H1085.0" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1088.2" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1085.0" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<path d="M1070.4 548.8H1088.0" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 558.8H1084.8" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1088.0" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1084.8" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="596.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
 <path d="M1070.4 585.2H1096.7" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1070.4 595.2H1083.0" stroke="#e4e4e4" stroke-width="2"/>
@@ -140,10 +140,10 @@
 <circle cx="1103.5" cy="658.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1095.4" cy="668.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="705.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">hash count</text>
-<path d="M1070.4 694.8H1097.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1070.4 704.8H1111.1" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1097.8" cy="694.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1111.1" cy="704.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<path d="M1070.4 694.8H1100.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1070.4 704.8H1113.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1100.4" cy="694.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1113.7" cy="704.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="742.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">stack machine</text>
 <path d="M1070.4 731.2H1132.7" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1070.4 741.2H1087.8" stroke="#e4e4e4" stroke-width="2"/>
@@ -184,7 +184,7 @@
 <path d="M1070.4 996.8H1436.0" stroke="#e4e4e4" stroke-width="2"/>
 <circle cx="1389.3" cy="986.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1436.0" cy="996.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="800.0" y="1044.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 1.34x Rust and 1.32x C++. Left of the dashed line, Slop runs fewer.</text>
+<text x="800.0" y="1044.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 1.32x Rust and 1.30x C++. Left of the dashed line, Slop runs fewer.</text>
 <path d="M60 1124H1540" stroke="#e4e4e4"/>
 <text x="60.0" y="1172.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Blind trials: right on the first try</text>
 <text x="60.0" y="1200.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Haiku 5.5 and Opus 5.6 make the same changes without seeing any test</text>
