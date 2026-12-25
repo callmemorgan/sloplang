@@ -158,6 +158,18 @@ class DriverTests(unittest.TestCase):
                 path.chmod(0o755)
                 self.assertEqual(Path(wasm.find_zig()), path)
 
+    def test_a_wrong_program_is_reported_even_without_zig(self):
+        def build(source):
+            self.source.write_text(source)
+            wasm.build(self.source, self.output, root=None, compiler=str(SLOPC), zig=None, verify=False)
+
+        with patch.object(wasm, "find_zig", side_effect=ValueError("cannot find Zig")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build("fn main()->Unit = missing()")
+            with self.assertRaisesRegex(ValueError, "cannot find Zig"):
+                build("fn main()->Unit = ()")
+        self.assertEqual(self.output.read_bytes(), b"previous build")
+
     def test_no_source_overwrite(self):
         source = "fn main()->Unit = ()"
         self.source.write_text(source)

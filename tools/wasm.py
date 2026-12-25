@@ -184,8 +184,6 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         raise ValueError("a certified build needs a new library and source verification")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
-    if zig is None and recheck is None:
-        zig = find_zig()
 
     spec = None
     if verify:
@@ -247,7 +245,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
     # Keep the last good module on proof, compiler or linker failure.
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-wasm-") as tmp:
         candidate = Path(tmp) / "program.wasm"
-        compile_module(zig, code, candidate, spec is not None)
+        compile_module(zig or find_zig(), code, candidate, spec is not None)
         if verify:
             confirm(command, report, candidate, spec)
             if certified:
