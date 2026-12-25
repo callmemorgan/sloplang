@@ -91,6 +91,22 @@ class GrepStyleTests(AppTests):
                 with self.subTest(args=args, walk=walk):
                     self.assertEqual(self.invoke("--sort", "path", "--heading", *walk, *args, "cat", "a"), expected)
 
+    def test_headings_separate_files_that_passthru_prints_without_a_match(self):
+        for name in "xyz":
+            (self.root / "a" / name).write_bytes(name.encode() + b"\n")
+        (self.root / "a/empty").write_bytes(b"")
+        (self.root / "a/b").unlink()
+        rows = [f"a/{name}\n{name}\n".encode() for name in "xyz"]
+        for expr, status in (("none", 1), ("y", 0)):
+            for args in (("a",), ("-d5", "a"), ("--line-buffered", "a"), ("a/empty", "a/x", "a/y", "a/z")):
+                with self.subTest(expr=expr, args=args):
+                    self.assertEqual(self.invoke("--sort=path", "--heading", "--passthru", expr, *args, status=status),
+                                     b"\n".join(rows))
+            self.assertEqual(self.invoke("--sortr=path", "--heading", "--passthru", expr, "a", status=status),
+                             b"\n".join(rows[::-1]))
+            out = self.invoke("--sort=path", "--heading", "--passthru", "--stats", expr, "a", status=status)
+            self.assertTrue(out.startswith(b"\n".join(rows) + b"\n"), out)
+
     def test_null_after_path_only_and_colors_per_field(self):
         prefix = PATH + b"a/b" + RESET + b"\0" + number(2)
         fields = [prefix, RESET + b"2" + RESET, RESET + b"7" + RESET, b" " + hit(b"catcat") + b"!\n"]

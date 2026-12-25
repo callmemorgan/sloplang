@@ -225,6 +225,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   let job = plan(q,args,many || tree_is(tree,0,Directory))
   let mut found = false
   let mut failed = unread.code!=0
+  let mut shown = prior
   for index in 0..tree_len(tree) {
     let i = if backwards then tree_len(tree)-1-index else index
     let kind = entry_kind(tree,i)
@@ -238,7 +239,9 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
         if !quiet { print_name(path,job.style.nul,job.style.path_sep,job.style.color,job.style.hyperlink) }
         found = true
       } else {
-        let status = file_search(run,job,path,tree_path(tree,i),i==0,found || prior)?
+        // --passthru can print a file without a match.
+        shown = shown || stdout_bytes()>0
+        let status = file_search(run,job,path,tree_path(tree,i),i==0,shown)?
         found = found || status.found
         failed = failed || status.failed
       }
@@ -278,13 +281,15 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),!on(opts,"no-messages"),totals(),ignore_rules(args)?,real_path("/proc/self/fd/1"))
   let mut found = false
   let mut failed = false
+  let mut shown = false
   for i in 0..(if implicit then 1 else count) {
     let path = if implicit then (if piped then "-" else ".") else arg(word_get(args.paths,first+i))
     let name = if path=="-" then "<stdin>" else path
     let job = plan(q,args,count>1)
+    shown = shown || stdout_bytes()>0
     let status = if on(opts,"files") || (path!="-" && !is_stream(path)) then
-        search_root(config,args,w,q,path,implicit,count>1,found)?
-      else if details || config.encoding!=0 || !streamable(job) then file_search(config,job,name,path,true,found)?
+        search_root(config,args,w,q,path,implicit,count>1,shown)?
+      else if details || config.encoding!=0 || !streamable(job) then file_search(config,job,name,path,true,shown)?
       else match stream_lines(job,name,path,flush) {
         Ok(matched) => Status(matched,false),
         Err(code) => {
