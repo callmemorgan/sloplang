@@ -234,6 +234,9 @@ def describe(report, as_json):
         summary += "\n" + assumption
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
+    if (takers := report.get("open_to_functions")) and "executable_proof" not in report:
+        summary += (f'\nThe proof of {", ".join(takers)} covers only the functions stored in these files. '
+                    "Check it together with any file that passes another one")
     if baseline := report.get("baseline"):
         kept = baseline["functions"]
         summary += f'\nKeeps every promise of {count(len(kept), "function")} in {baseline["baseline_file"]}'

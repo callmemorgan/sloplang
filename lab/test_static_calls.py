@@ -294,6 +294,26 @@ fn main()->usize ensures out==0 =
         self.verify(DIRECTIONS.replace("step(n)\n= step(n)", "step(n+256)\n= step(n)"), "contract_range")
         self.verify(DIRECTIONS.replace("then up else down)", "then up else choose)"), "contract_type")
 
+    def test_a_library_says_whose_functions_its_proof_covers(self):
+        # Another file can pass apply a function that doubles x. This proof has never seen it.
+        source = """pub type Step = static fn(u8)->u8 !{}
+pub type Job = Stop | Run(Step)
+pub type Todo = {job:Job,n:u8}
+fn same(x:u8)->u8 ensures out==x = x
+pub fn apply(f:Step,x:u8)->u8 ensures out==x = f(x)
+pub fn start(t:Todo)->u8 ensures out==t.n = match t.job { Run(f) => f(t.n), Stop => t.n }
+pub fn plain(x:u8)->u8 ensures out==x = apply(same,x)
+fn main()->Unit = ()
+"""
+        self.entry.write_text(source)
+        for name, no_z3 in (("apply", False), ("plain", True), ("main", False)):
+            command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry, subject=name)
+            _, report, _ = verified.build_unit(command, library=name != "main", no_z3=no_z3)
+            with self.subTest(name=name):
+                note = "The proof of apply, start covers only the functions stored in these files."
+                self.assertEqual(report.get("open_to_functions"), ["apply", "start"] if name != "main" else None)
+                self.assertEqual(note in verified.describe(report, False), name != "main")
+
     def test_a_name_that_holds_a_function_hides_functions_and_operators(self):
         # Slop once read plus(x,y) as the declared function, whatever op held. A body refuses the name.
         payload = """type F = static fn(usize,usize)->usize !{}

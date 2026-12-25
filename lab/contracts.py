@@ -590,6 +590,7 @@ class Program:
         return {
             **({"runtime_functions": runtime} if runtime else {}),
             **({"static_functions": self.static.report(self)} if self.static.types else {}),
+            **({"open_to_functions": takers} if library and (takers := self.static.takers(self)) else {}),
             **({"storage": self.storage} if self.storage else {}),
             **({"output": self.output.report()} if self.output.direct else {}),
             **({"parallel": self.parallel} if self.parallel else {}),

@@ -3,10 +3,11 @@
 from dataclasses import dataclass
 
 if __package__:
-    from . import data_types
+    from . import data_types, storage
     from .induction import preorder
 else:
     import data_types
+    import storage
     from induction import preorder
 
 
@@ -150,6 +151,23 @@ class Registry:
         return [{"name": s.name, "file": program.paths[s.file], "effects": list(s.effects),
                  "targets": [{"name": n, "file": f} for n, f in self.labels[ty][:len(self.targets[ty])]]}
                 for ty, s in self.types.items()]
+
+    def takers(self, program):
+        """The public functions that a file outside this program could pass a function of its own."""
+        def holds(todo):
+            seen = set()
+            while todo:
+                ty = todo.pop()
+                if ty in self.types:
+                    return True
+                if ty is not None and ty not in seen:
+                    seen.add(ty)
+                    todo += (storage.element(ty), *data_types.cases(program, ty).values(),
+                             *program.records.get(ty, {}).values())
+            return False
+
+        return [fn.name for fn in program.functions.values() if fn.file == 0 and (fn.public or fn in program.targets)
+                and holds([ty for _, ty, _ in fn.params])]
 
     def reference(self, check, node, ty):
         if ty not in self.types or node.text not in self.names[ty]:
