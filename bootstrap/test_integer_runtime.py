@@ -1,6 +1,8 @@
 """Compare checked integer arithmetic with Python's unbounded integers."""
 
 import os
+import platform
+import re
 import shlex
 import subprocess
 import tempfile
@@ -84,12 +86,14 @@ def compile_harness(exe, source):
                     "-x", "c", "-", "-o", exe], cwd=ROOT, input=source, check=True, timeout=60)
 
 
+# Exercise the freestanding guards even on builders without Zig.
+# Keep the hosted test harness so we can observe checked traps.
+STANDALONE = HARNESS.replace(b'#include "integers.h"',
+                             b'#define SLOP_WASM_STANDALONE 1\n#include "integers.h"')
+
+
 class IntegerRuntimeTests(unittest.TestCase):
     def test_standalone_guard_at_unsigned_64_bit_limits(self):
-        # Exercise the freestanding guard even on builders without Zig.
-        # Keep the hosted test harness so we can observe checked traps.
-        source = HARNESS.replace(b'#include "integers.h"',
-                                 b'#define SLOP_WASM_STANDALONE 1\n#include "integers.h"')
         high = 2**64-1
         pairs = {(a, 0) for a in (0, 1, high)}
         for i in range(65):
@@ -99,16 +103,22 @@ class IntegerRuntimeTests(unittest.TestCase):
                     pairs.update((a, b) for a in (0, 1, high, edge-1, edge, edge+1) if a <= high)
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "standalone"
-            compile_harness(exe, source)
+            compile_harness(exe, STANDALONE)
             data = "".join(f"u64 {a} {b}\n" for a, b in sorted(pairs))
             results = subprocess.check_output([exe], input=data, text=True, timeout=30).splitlines()[1:]
             for (a, b), line in zip(sorted(pairs), results, strict=True):
                 self.assertEqual(line, reference(a, b, 0, high), (a, b))
 
     def test_all_byte_pairs_and_wider_boundaries(self):
+        # One reads the overflow flag if it can. The other compares with the limits.
+        for name, source in (("hosted", HARNESS), ("standalone", STANDALONE)):
+            with self.subTest(build=name):
+                self.check_all_types(source)
+
+    def check_all_types(self, source):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "arithmetic"
-            compile_harness(exe, HARNESS)
+            compile_harness(exe, source)
             widths = subprocess.check_output([exe], input=b"", timeout=10).split()
             for prefix, width in zip("iu", widths, strict=True):
                 for size in ("8", "16", "32", "64", "size"):
@@ -122,6 +132,26 @@ class IntegerRuntimeTests(unittest.TestCase):
                                                     timeout=30).splitlines()[1:]
                     for (a, b), line in zip(product(points, repeat=2), lines, strict=True):
                         self.assertEqual(line, reference(a, b, low, high), (name, a, b))
+
+    @unittest.skipUnless(platform.machine() in ("x86_64", "aarch64"), "knows only two instruction sets")
+    def test_signed_products_need_no_division(self):
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        macros = subprocess.run([*cc, "-dM", "-E", "-x", "c", "-"], input=b"", stdout=subprocess.PIPE, check=True, timeout=60)
+        if b"__SIZEOF_INT128__" not in macros.stdout:
+            self.skipTest("32-bit programs compare signed operands with the limits")
+        code = b"""
+#include "integers.h"
+int64_t product(int64_t a, int64_t b) { return slop_int_i64_mul(a, b); }
+"""
+        # WebAssembly has no overflow flag, and the check of a linked command doesn't know one.
+        for name in ("", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_COMMAND"):
+            with self.subTest(define=name):
+                define = f"#define {name} 1\n".encode() if name else b""
+                assembly = subprocess.run([*cc, "-std=c11", "-O2", "-Ibootstrap", "-S",
+                                           "-x", "c", "-", "-o", "-"], cwd=ROOT, input=b'#include "runtime.h"\n' + define + code,
+                                          stdout=subprocess.PIPE, check=True, timeout=60).stdout.decode()
+                body = assembly[assembly.index("product:"):]
+                self.assertEqual(bool(re.search(r"^\s+[isu]?div", body, re.M)), bool(name))
 
 
 if __name__ == "__main__":

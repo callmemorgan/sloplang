@@ -15,6 +15,37 @@ static inline int64_t slop_int_signed_bits(uint64_t bits, int64_t hi) {
     return bits <= (uint64_t)hi ? (int64_t)bits : -1 - (int64_t)(mask - bits);
 }
 
+// Does the result of a signed operation fit? GCC and Clang can read the
+// processor's overflow flag, which needs no division for a product. Otherwise
+// compare the operands with the limits. WebAssembly has no such flag, and
+// neither has the model that checks the code of a linked command.
+#if defined(__SIZEOF_INT128__) && !defined(__wasm__) && !defined(SLOP_WASM_STANDALONE) && \
+    !defined(SLOP_VERIFIED_COMMAND)
+#define SLOP_INT_FITS(T, kind, a, b, compare) (!__builtin_##kind##_overflow(a, b, &(T){0}))
+// A compiler that knows the sign of an operand can drop half of the comparison
+// for a sum or difference. A loop over bytes can then use SIMD instructions,
+// which no compiler manages with the flag.
+#define SLOP_INT_SUM_FITS(T, kind, a, b, compare) \
+    (__builtin_constant_p((a) >= 0) || __builtin_constant_p((b) >= 0) \
+     ? (compare) : SLOP_INT_FITS(T, kind, a, b, compare))
+// Processors have a saturating SIMD instruction for i8 and i16. Clang and
+// GCC 15 recognize this form. Wider types use SIMD only for comparisons.
+#if defined(__clang__) || __GNUC__ >= 15
+#define SLOP_INT_SATURATE(T, kind, a, b, lo, hi) \
+    if (sizeof(T) < 4) { \
+        T n; \
+        if (__builtin_##kind##_overflow(a, b, &n)) return (T)(a < 0 ? lo : hi); \
+        return n; \
+    }
+#endif
+#else
+#define SLOP_INT_FITS(T, kind, a, b, compare) (compare)
+#define SLOP_INT_SUM_FITS SLOP_INT_FITS
+#endif
+#ifndef SLOP_INT_SATURATE
+#define SLOP_INT_SATURATE(T, kind, a, b, lo, hi)
+#endif
+
 // Only divide the lower bound by a positive number. MIN / -1 overflows.
 static inline bool slop_int_can_mul(int64_t a, int64_t b, int64_t lo, int64_t hi) {
     if (a > 0) return b > 0 ? a <= hi / b : b >= lo / a;
@@ -22,15 +53,19 @@ static inline bool slop_int_can_mul(int64_t a, int64_t b, int64_t lo, int64_t hi
     return true;
 }
 
-// Evaluate operands once. Checked and saturating operations share a guard.
+// Evaluate operands once. `fits` guards the operations that stop or fail.
 // For wrapping, widen before arithmetic so even u16 products avoid signed
 // integer promotion. Keeping the low bits commutes with reduction mod 2^64.
-#define SLOP_INT_OP(name, T, kind, op, limit, message) \
+#define SLOP_INT_OP(name, T, kind, op, fits, saturate, limit, message) \
+static inline bool slop_int_##name##_fits_##kind(T a, T b) { \
+    return fits; \
+} \
 static inline T slop_int_##name##_##kind(T a, T b) { \
-    require(slop_int_##name##_can_##kind(a, b), message); \
+    require(slop_int_##name##_fits_##kind(a, b), message); \
     return (T)(a op b); \
 } \
 static inline T slop_int_##name##_sat_##kind(T a, T b) { \
+    saturate \
     if (!slop_int_##name##_can_##kind(a, b)) return (T)(limit); \
     return (T)(a op b); \
 } \
@@ -61,7 +96,7 @@ static inline T slop_int_##name##_shl(T a, uint64_t n) { \
 // payload is an ordinary, single-variant sum with no data.
 #define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
 SL_LOCAL R slop_try_##R##_##kind(T a, T b) { \
-    if (!slop_int_##name##_can_##kind(a, b)) \
+    if (!slop_int_##name##_fits_##kind(a, b)) \
         return (R){.tag=2, .data.p_Err={.tag=1}}; \
     return (R){.tag=1, .data.p_Ok=(T)(a op b)}; \
 }
@@ -81,7 +116,7 @@ static inline bool slop_int_##name##_can_sub(T a, T b) { \
     return b > 0 ? a >= lo + b : a <= hi + b; \
 } \
 static inline bool slop_int_##name##_can_mul(T a, T b) { \
-    return slop_int_can_mul(a, b, lo, hi); \
+    return SLOP_INT_FITS(T, mul, a, b, slop_int_can_mul(a, b, lo, hi)); \
 } \
 SLOP_INT_BITS(name, T) \
 static inline T slop_int_##name##_shr(T a, uint64_t n) { \
@@ -90,9 +125,12 @@ static inline T slop_int_##name##_shr(T a, uint64_t n) { \
     /* Copy the sign down, without relying on what C does. */ \
     return slop_int_##name##_bits(a < 0 ? ~(~bits >> n) : bits >> n); \
 } \
-SLOP_INT_OP(name, T, add, +, b > 0 ? hi : lo, "addition overflow") \
-SLOP_INT_OP(name, T, sub, -, b > 0 ? lo : hi, "subtraction overflow") \
-SLOP_INT_OP(name, T, mul, *, (a < 0) == (b < 0) ? hi : lo, "multiplication overflow") \
+SLOP_INT_OP(name, T, add, +, SLOP_INT_SUM_FITS(T, add, a, b, slop_int_##name##_can_add(a, b)), \
+            SLOP_INT_SATURATE(T, add, a, b, lo, hi), b > 0 ? hi : lo, "addition overflow") \
+SLOP_INT_OP(name, T, sub, -, SLOP_INT_SUM_FITS(T, sub, a, b, slop_int_##name##_can_sub(a, b)), \
+            SLOP_INT_SATURATE(T, sub, a, b, lo, hi), b > 0 ? lo : hi, "subtraction overflow") \
+SLOP_INT_OP(name, T, mul, *, slop_int_##name##_can_mul(a, b), , \
+            (a < 0) == (b < 0) ? hi : lo, "multiplication overflow") \
 static inline T slop_int_##name##_div(T a, T b) { \
     require(b != 0, "division by zero"); \
     require(a != lo || b != -1, "division overflow"); \
@@ -122,6 +160,9 @@ SLOP_SIGNED_INT(i32, int32_t, INT32_MIN, INT32_MAX)
 SLOP_SIGNED_INT(i64, int64_t, INT64_MIN, INT64_MAX)
 SLOP_SIGNED_INT(isize, ptrdiff_t, PTRDIFF_MIN, PTRDIFF_MAX)
 #undef SLOP_SIGNED_INT
+#undef SLOP_INT_FITS
+#undef SLOP_INT_SUM_FITS
+#undef SLOP_INT_SATURATE
 
 // LLVM may turn x <= UINT64_MAX / d into a double-width multiply
 // that needs __multi3. A standalone Wasm module has no such helper.
@@ -153,9 +194,9 @@ static inline T slop_int_##name##_shr(T a, uint64_t n) { \
     require(n < 8 * sizeof(T), "shift count out of range"); \
     return (T)((uint64_t)a >> n); \
 } \
-SLOP_INT_OP(name, T, add, +, hi, "addition overflow") \
-SLOP_INT_OP(name, T, sub, -, 0, "subtraction underflow") \
-SLOP_INT_OP(name, T, mul, *, hi, "multiplication overflow") \
+SLOP_INT_OP(name, T, add, +, slop_int_##name##_can_add(a, b), , hi, "addition overflow") \
+SLOP_INT_OP(name, T, sub, -, slop_int_##name##_can_sub(a, b), , 0, "subtraction underflow") \
+SLOP_INT_OP(name, T, mul, *, slop_int_##name##_can_mul(a, b), , hi, "multiplication overflow") \
 static inline T slop_int_##name##_div(T a, T b) { \
     require(b != 0, "division by zero"); \
     return (T)SLOP_UINT_DIV(a, b, hi); \

@@ -236,7 +236,7 @@ These figures exclude prompts, reasoning and retries. Neither compiler is verifi
 
 The sums speed up because the C compiler can now use SIMD. The searches barely change. These loops don't predict whole-program speed.
 
-We measured these times before Slop had [versions for AVX2](../design/verification.md#versions-for-newer-processors). With AVX2, the sum of `u8` runs half as many instructions with GCC and 3.5 times fewer with Clang. The sum of `i16` runs 6 times fewer with Clang. GCC doesn't use SIMD for that one, with or without AVX2.
+We measured these times before Slop had [versions for AVX2](../design/verification.md#versions-for-newer-processors) and before programs could [read the processor's overflow flag](../bootstrap/README.md#runtime-checks). With AVX2, the `u8` sum runs half as many instructions with GCC and 3.5 times fewer with Clang. The `i16` sum runs 6 times fewer with Clang. GCC doesn't use SIMD for that one, with or without AVX2. With the overflow flag, the checked `i16` sum takes as long as the checked `u8` sum. That's about 12 times faster than before with GCC and 3 times faster with Clang. GCC's version no longer gains anything when the checks are gone.
 
 An earlier version of this table showed binary search about 10% slower with GCC once the checks were gone. That was an accident of where the code landed in memory. Moving the same instructions to other addresses gave anything from 2% faster to 9% slower than the checked build.
 

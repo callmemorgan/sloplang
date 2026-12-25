@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "81e981c4d9d3b15d5067beb5aa909478c18ca6f82525881885ea38894f2503d0"
+HELPERS = "547be77360028d1e000b471c2fcc6d0ffdb48efa0e8e0e71e65ef00aac80d956"
 
 
 def source_digest():
@@ -220,6 +220,7 @@ def verify():
         "ensures": "Guards are exact, saturation selects the correct bound, "
                    "wrapping keeps the low bits and bitwise results match the machine operation",
         "assumes": ["the hand translation and Z3", "failed checks stop before the operation",
+                    "GCC and Clang report signed overflow exactly when the guard fails, as they document",
                     "C11 integer promotions preserve inputs and conditional evaluation short-circuits",
                     "for d != 0, n = q*d + r with |r| < |d| and r zero or the same sign as n"],
         "unproved": ["conversions, Result layouts, tag construction and formatting", "callers, preprocessing, compilers and machine code"],
