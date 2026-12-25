@@ -511,7 +511,7 @@ class Suite:
     def cc(self, folder, *options, input=None):
         """Run the C compiler in a folder of ours. It would prefer a header in the current folder, such as one called runtime.h, to Slop's own."""
         command = os.environ.get("CC") or "cc"
-        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, "-std=c11", "-O2", "-ftree-vectorize", "-pthread", *options], folder, input, group=True)
+        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, "-std=c11", "-O2", "-ftree-vectorize", "-fstack-clash-protection", "-pthread", *options], folder, input, group=True)
         if result.returncode:
             text = result.stderr.decode(errors="replace").strip()
             raise Problem("build", f"the C compiler failed: {text[:4000]}")

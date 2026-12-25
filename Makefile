@@ -15,6 +15,11 @@ else
 FILE ?= examples/contracts/hello.slop
 endif
 APPFLAGS ?= -O3 -march=native
+# Touch each page of a large frame, so a thread that runs out of stack stops at
+# its guard page instead of writing into the stack of another thread. Clang
+# would warn on targets where it has no probes. Clear this for a compiler that
+# doesn't know the flags.
+PROBES = -fstack-clash-protection -Wno-unused-command-line-argument
 APPS := sgrep sfd sdu sjq sawk scsv sdiff sparallel
 
 # Match bootstrap.sources.compiler_source(), including original line endings.
@@ -22,7 +27,7 @@ FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 # Refresh can put the staged runtime first on the include path.
-NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
+NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
@@ -600,14 +605,14 @@ check-apps: apps
 build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
 build/sts: apps/sts.slop apps/ts/modules.json tools/ts/compile.py | ready
 	@SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py --no-verify --build \
-	    $(CC) -std=c11 $(CPPFLAGS) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm
+	    $(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm
 
 TRANSLATE = "$(SLOPC)" --root . --file "$<"
 $(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	$(TRANSLATE) > "$$tmp.c"; \
-	$(CC) -std=c11 $(CPPFLAGS) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o "$$tmp.bin" < "$$tmp.c"; \
+	$(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" "$@"
 
 # Network access is opt-in. Ordinary builds and tests need no Blood binaries.

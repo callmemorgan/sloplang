@@ -101,7 +101,8 @@ exec "$REAL_{key}" "$@"
         self.assertEqual((self.work / "SLOPC.args").read_text().splitlines(),
                          ["--file", "src dir/main file.slop", "--no-verify"])
         flags = (self.work / "CC.args").read_text().splitlines()
-        self.assertTrue({"-std=c11", "-O2", "-pthread"}.issubset(flags))
+        self.assertTrue({"-std=c11", "-O2", "-pthread", "-fstack-clash-protection",
+                         "-Wno-unused-command-line-argument"}.issubset(flags))
 
     def test_check_imports_and_json_without_cc(self):
         self.env.update(CC="/no-cc", PATH="")

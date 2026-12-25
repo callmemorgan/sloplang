@@ -113,7 +113,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             # Clang would round x*y+z once when it knows the numbers or the
             # processor can. Go and JavaScript on x86-64 round twice.
             subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
-                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", *saving, "-fPIE", "-pie",
+                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", *saving,
+                            "-fstack-clash-protection", "-fPIE", "-pie",
                             "-pthread", code, "-lm", "-o", target], check=True)
             check_frames(target.parent)
 

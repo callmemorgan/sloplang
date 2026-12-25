@@ -6,6 +6,9 @@
 #include <fnmatch.h>
 #include <limits.h>
 #include <regex.h>
+#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET)
+#include <pthread.h>
+#endif
 #if defined(__AVX2__)
 #include <immintrin.h>
 
@@ -443,7 +446,7 @@ typedef struct SlopPattern {
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
     size_t copy_span;
 #endif
-    size_t groups;
+    size_t groups, references;
 #ifdef SLOP_PCRE_NATIVE
     SlopPcreCode *pcre;
     bool byte_mode, jit;
@@ -495,6 +498,115 @@ static inline bool sl_pcre_available(void) {
 }
 #endif
 
+// Part of a POSIX pattern. It is empty if it can match nothing, and hollow
+// counts the back references that can.
+typedef struct {
+    uint32_t cost, references, hollow;
+    bool empty;
+} SlopErePart;
+
+static inline SlopErePart slop_ere_join(SlopErePart a, SlopErePart b, bool either) {
+    uint32_t cost = either ? (a.cost > b.cost ? a.cost : b.cost) : a.cost + b.cost;
+    return (SlopErePart){cost, a.references + b.references, a.hollow + b.hollow,
+                         either ? a.empty || b.empty : a.empty && b.empty};
+}
+
+// glibc recurses for each nested group and through every run of parts that
+// can match nothing. It also copies the part before an interval, so a pattern
+// as short as (a?){30000} can use up the stack. Bound the longest run after
+// copying. An anchor and one more copy or alternative cost 1, for at most one
+// stack frame. A group, ?, * or + costs 10, because the memory that glibc
+// needs grows with the square of a run.
+//
+// Matching recurses for each back reference on the way back through the text.
+// If two of them in one repeat can both match nothing, it never stops. Set
+// references to how many a repeat can match at each byte. The others match
+// at most once.
+static inline bool slop_ere_fits(Bytes s, size_t *references) {
+    enum { COST = 40000, GROUPS = 1000, REFERENCES = 1000 };
+    struct { SlopErePart all, row; uint32_t choices, number; } group[GROUPS + 1], *g = group;
+    memset(g, 0, sizeof *g);
+    g->row.empty = true;
+    // The last part stays apart until we know whether it repeats.
+    SlopErePart last = g->row;
+    bool hollow[10] = {false};
+    uint32_t groups = 0;
+    for (size_t i = 0; i < s.len; ++i) {
+        uint8_t c = s.data[i];
+        if (c == '*' || c == '?' || c == '+' || c == '{') {
+            // a+ is a followed by a*. In the same way, {m,} makes m copies
+            // and one more that repeats. glibc reads {,n} as {0,n} and allows
+            // a backslash before the comma.
+            uint32_t least = c == '+', most = 0;
+            bool open = c == '*' || c == '+';
+            for (; c == '{' && i + 1 < s.len; ++i) {
+                uint8_t d = s.data[i + 1];
+                if (d == ',') {
+                    least = most;
+                    most = 0;
+                    open = true;
+                } else if (d >= '0' && d <= '9') {
+                    most = most * 10 + d - '0';
+                    if (most > COST) most = COST;
+                } else if (d != '\\') {
+                    if (d == '}') ++i;
+                    break;
+                }
+            }
+            if (c == '{' && !open) least = most;
+            else if (most) open = false;
+            uint32_t copies = open ? least + 1 : most > least ? most : c == '?' ? 1 : least;
+            if (open && last.references) {
+                if (last.hollow > 1) return false;
+                if (*references <= last.hollow) *references = last.hollow + 1;
+            }
+            last.cost = c == '{' ? (last.cost + 1) * copies : last.cost * copies + 10;
+            last.references *= copies;
+            last.hollow *= copies;
+            last.empty |= !least;
+        } else {
+            g->row = slop_ere_join(g->row, last, false);
+            last = (SlopErePart){0};
+            if (c == '(') {
+                if (g == group + GROUPS) return false;
+                memset(++g, 0, sizeof *g);
+                g->row.empty = last.empty = true;
+                g->number = ++groups;
+            } else if (c == ')' && g > group) {
+                last = slop_ere_join(g->all, g->row, true);
+                last.cost += g->choices + 10;
+                if (g->number < 10) hollow[g->number] = last.empty;
+                --g;
+            } else if (c == '|') {
+                g->all = slop_ere_join(g->all, g->row, true);
+                g->row = (SlopErePart){.empty = true};
+                last.empty = true;
+                g->choices += g > group;  // Only a group makes glibc step along the list.
+            } else if (c == '^' || c == '$') {
+                last = (SlopErePart){.cost = 1, .empty = true};
+            } else if (c == '\\' && ++i < s.len) {
+                c = s.data[i];
+                if (c >= '1' && c <= '9') {
+                    last = (SlopErePart){0, 1, hollow[c - '0'], hollow[c - '0']};
+                } else if (c && strchr("<>bB`'", c)) last = (SlopErePart){.cost = 1, .empty = true};
+            } else if (c == '[') {
+                if (i + 1 < s.len && s.data[i + 1] == '^') ++i;
+                if (i + 1 < s.len && s.data[i + 1] == ']') ++i;
+                while (++i < s.len && s.data[i] != ']') {
+                    // [:name:], [.x.] and [=x=] each end in the same mark and a bracket.
+                    uint8_t mark = i + 1 < s.len ? s.data[i + 1] : 0;
+                    if (s.data[i] != '[' || (mark != ':' && mark != '.' && mark != '=')) continue;
+                    for (i += 2; i + 1 < s.len && (s.data[i] != mark || s.data[i + 1] != ']'); ++i) {}
+                    ++i;
+                }
+            }
+        }
+        if (g->row.cost + last.cost > COST ||
+            g->all.references + g->row.references + last.references > REFERENCES) return false;
+    }
+    return true;
+}
+
 static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternMode mode, Bytes *error) {
     bool pcre = mode != SLOP_ERE;
     if (source.len > INT_MAX) return slop_pattern_failure(error, "regular expression too large");
@@ -507,6 +619,9 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
     WordMap *keys = &slop_patterns.keys[2 * mode + fold];
     size_t index = *keys ? sl_map_get(*keys, source) : 0;
     if (index) return slop_patterns.items[index - 1];
+    size_t references = 0;
+    if (!pcre && !slop_ere_fits(source, &references))
+        return slop_pattern_failure(error, "regular expression too complex");
     slop_prepare_patterns();
 
     Pattern p;
@@ -544,6 +659,7 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
             return slop_pattern_failure(error, reason);
         }
         p->groups = p->regex.re_nsub;
+        p->references = references;
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
         p->copy_span = slop_ere_copy_span(source);
 #endif
@@ -590,6 +706,48 @@ static inline Bytes sl_pcre_bytes_error(Bytes source, bool fold) {
 
 enum { SLOP_CAPTURE_SLOTS = 33 };
 
+typedef struct {
+    const regex_t *regex;
+    const char *text;
+    regmatch_t *matches;
+    size_t count;
+    int flags, result;
+} SlopRegexSearch;
+
+static inline void *slop_regex_search(void *data) {
+    SlopRegexSearch *search = data;
+    search->result = regexec(search->regex, search->text, search->count, search->matches, search->flags);
+    return NULL;
+}
+
+// Search in a thread with a stack of its own. Only the pages it uses take memory.
+static inline bool slop_regex_apart(SlopRegexSearch *search, size_t stack) {
+#if defined(__wasi__) || defined(SLOP_WASM_TARGET)
+    (void)search, (void)stack;
+    return false;
+#else
+    pthread_t thread;
+    pthread_attr_t options;
+    if (pthread_attr_init(&options)) return false;
+    bool started = !pthread_attr_setstacksize(&options, stack) &&
+                   !pthread_create(&thread, &options, slop_regex_search, search);
+    pthread_attr_destroy(&options);
+    return started && !pthread_join(thread, NULL);
+#endif
+}
+
+// glibc can use about 420 bytes of stack for each back reference that a repeat
+// matches. The caller's stack has room for 8,192 of them.
+static inline int slop_regexec(Pattern p, const char *text, size_t len, size_t count,
+                               regmatch_t *matches, int flags) {
+    SlopRegexSearch search = {&p->regex, text, matches, count, flags, 0};
+    if (!p->references || len <= 8192 / p->references) slop_regex_search(&search);
+    else require(len <= ((size_t)1 << 20) / p->references &&
+                 slop_regex_apart(&search, len * p->references * 1024),
+                 "text too long for a pattern that repeats a back reference");
+    return search.result;
+}
+
 // ^ and $ refer to the entire slice. Searching from a later byte does not
 // create a new beginning. Reporting an empty capture is different from a
 // missing one, including when it lies precisely at the end of the slice.
@@ -633,7 +791,8 @@ static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool termina
         matches[0].rm_eo = (regoff_t)n;
         flags |= REG_STARTEND;
 #endif
-        rc = regexec(&p->regex, subject, count, matches, flags | (n < length ? REG_NOTEOL : 0));
+        rc = slop_regexec(p, subject, n - (from - base), count, matches,
+                          flags | (n < length ? REG_NOTEOL : 0));
         free(copy);
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
         if (n == length || (rc && rc != REG_NOMATCH)) break;

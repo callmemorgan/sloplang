@@ -10279,18 +10279,28 @@ sl_buf_write(v_dst);
 }
 static void sl_session_header(const Compiler * v_self) {
 (void)v_self;
-size_t t_29;
-size_t t_77;
+size_t t_37;
+size_t t_98;
 {
 size_t v_specializations = ((size_t)0);
 (void)v_specializations;
+size_t v_lambdas = ((size_t)0);
+(void)v_lambdas;
 {
 size_t v_i = ((size_t)0);
 size_t stop = (v_self->f_definitions).len;
 for (; v_i < stop; ++v_i) {
-if (t_29 = sl_template_of(v_self, ((SL_VEC_AT(ty_Definition, v_self->f_definitions, (v_i))).f_node).f_raw), (t_29!=((size_t)0))) {
+size_t v_d = ((SL_VEC_AT(ty_Definition, v_self->f_definitions, (v_i))).f_node).f_raw;
+(void)v_d;
+if (t_37 = sl_template_of(v_self, v_d), (t_37!=((size_t)0))) {
 {
 v_specializations = SL_NEXT_PROVEN(v_specializations, ((size_t)1));
+}
+} else {
+if (sl_lambda_function(v_self, v_d)) {
+{
+v_lambdas = SL_NEXT_PROVEN(v_lambdas, ((size_t)1));
+}
 }
 }
 }}
@@ -10298,10 +10308,15 @@ Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_driver_number(v_dst, SL_BYTES("{\"bytes\":"), sl_buf_size(v_self->f_output));
 sl_driver_number(v_dst, SL_BYTES(",\"reused\":"), v_self->f_reused);
-sl_driver_number(v_dst, SL_BYTES(",\"checked\":"), (t_77 = (v_self->f_definitions).len, sub(t_77, v_self->f_reused)));
+sl_driver_number(v_dst, SL_BYTES(",\"checked\":"), (t_98 = (v_self->f_definitions).len, sub(t_98, v_self->f_reused)));
 if (v_specializations>((size_t)0)) {
 {
 sl_driver_number(v_dst, SL_BYTES(",\"specializations\":"), v_specializations);
+}
+}
+if (v_lambdas>((size_t)0)) {
+{
+sl_driver_number(v_dst, SL_BYTES(",\"lambdas\":"), v_lambdas);
 }
 }
 sl_buf_append(v_dst, SL_BYTES("}\n"));

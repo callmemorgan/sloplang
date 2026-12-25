@@ -605,9 +605,13 @@ if [ "$link" = standalone ]; then
 else
     # GCC 14 and older rarely use SIMD at -O2 unless asked to. The flag also
     # speeds up simple loops in programs without proofs, even with GCC 16.
+    # The probes touch each page of a large frame, so a worker that runs out
+    # of stack stops at its guard page instead of writing into the stack of
+    # another thread. Clang has none for some targets, such as 32-bit ARM,
+    # and would warn about the unused flag on every build.
     compile() {
         TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
-            "$@" "$program.c" -lm -o "$program" </dev/null
+            -fstack-clash-protection -Wno-unused-command-line-argument "$@" "$program.c" -lm -o "$program" </dev/null
     }
     if ! grep -q '^#include "versions.h"' "$program.c"; then
         compile

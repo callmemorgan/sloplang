@@ -141,7 +141,7 @@ def measure(compilers, runs):
             def build(key):
                 label, offset = key
                 exe = work / f"{Path(shlex.split(cc)[0]).name}-{label}-{offset}"
-                subprocess.run([*shlex.split(cc), "-std=gnu11", "-O2", "-ftree-vectorize", "-w", "-pthread",
+                subprocess.run([*shlex.split(cc), "-std=gnu11", "-O2", "-ftree-vectorize", "-fstack-clash-protection", "-w", "-pthread",
                                 f"-DOFFSET={offset}", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
                                input="#define main slop_main\n" + programs[label] + HARNESS, text=True, check=True)
                 return key, exe

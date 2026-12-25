@@ -225,7 +225,7 @@ These figures exclude prompts, reasoning and retries. Neither compiler is verifi
 
 ## Dropping proved overflow checks
 
-`python3 -m benchmarks.proven_arithmetic --cc gcc --cc clang` times [four verified functions](proven_arithmetic.slop) with and without `--keep-checks`. Both builds use the same proof, and the [runner](proven_arithmetic.py) checks that their answers match. It stays on one core, hides the arguments from the optimizer and tries each build at eight code addresses. Times are medians across those addresses, per call at `-O2 -ftree-vectorize`, as in `slop build`, on 64 KiB of data in memory.
+`python3 -m benchmarks.proven_arithmetic --cc gcc --cc clang` times [four verified functions](proven_arithmetic.slop) with and without `--keep-checks`. Both builds use the same proof, and the [runner](proven_arithmetic.py) checks that their answers match. It stays on one core, hides the arguments from the optimizer and tries each build at eight code addresses. Times are medians across those addresses, per call at `-O2 -ftree-vectorize -fstack-clash-protection`, as in `slop build`, on 64 KiB of data in memory.
 
 | Function | GCC 16.2.1, kept | Removed | Clang 23.1.7, kept | Removed |
 | --- | ---: | ---: | ---: | ---: |

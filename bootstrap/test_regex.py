@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import resource
 import shlex
 import subprocess
 import sys
@@ -224,6 +225,36 @@ fn main(in src:[u8])->Unit = {
             for expr in ("[z-a]", "[a", "[0-z"):
                 got = subprocess.run([exe], input=expr.encode(), capture_output=True, timeout=20)
                 self.assertTrue(got.stdout.endswith(b"\nerror\n"), (name, expr, got.stdout))
+
+    def test_posix_work_that_could_exhaust_the_stack(self):
+        # The compiler's own functions refuse the same patterns, and matching
+        # has limits too. libc recurses for each back reference in a repeat.
+        complicated, long = b"regular expression too complex", b"text too long for a pattern that repeats a back reference"
+        text = b"ab" * 30000
+        cases = [(expr, b"", complicated) for expr in (
+            "(a?){30000}", "(a?){200}{200}", "((a*){200,}){200}", "a" + "^" * 60000, r"(a)\1{2000}",
+            # Two references that can both match nothing go around forever,
+            # even on empty input.
+            r"^()(\1\1)*$", r"^()((\1)+)+$", r"(a*)(b?)((\1\2){2}|c)*")]
+        words = b"one six " * (1 << 17)
+        cases += [(r"([a-z]+)( \1)+", words + b"s", long), (r"([a-z]*)( \1)+", words[:1 << 19] + b"s", long)]
+        for app in self.apps.values():
+            for expr, data, reason in cases:
+                run = subprocess.run([app, "posix", expr, "-", "0"], input=data, capture_output=True, timeout=30)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, b"", b"Slop runtime error: " + reason + b"\n"), (app.name, expr[:20]))
+        self.probe("posix", "(a|b)*$", text, {0: (0, 60000)})
+        # A reference outside every repeat matches once, so any text will do.
+        self.probe("posix", r"([a-z])\1", text + b"cc", {0: (60000, 60002)})
+        self.probe("posix", r"([a-z]+)( \1)+", words[:-12] + b"two two two ", {0: (len(words)-12, len(words)-1)})
+        self.probe("posix", r"^(a)(\1|b)*$", text[:8192], {0: (0, 8192)})
+        # A longer search gets a stack of its own. This one needs 3.4 MB.
+        def small_stack():
+            resource.setrlimit(resource.RLIMIT_STACK, (1 << 20, 1 << 20))
+        run = subprocess.run([self.apps["native"], "posix", r"^(a)(\1)*", "-", "0"], input=b"a" * 8200,
+                             capture_output=True, timeout=30, preexec_fn=small_stack)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"1\n0\n8200\n", b""))
+        self.probe("posix", r"(['x])([^'x]|\1\1)*\1", b"= 'it''s'", {0: (2, 9)})
 
     def test_pcre_groups(self):
         self.cases("pcre")
