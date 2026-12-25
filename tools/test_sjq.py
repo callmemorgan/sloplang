@@ -34,16 +34,16 @@ class JsonCase(AppTests):
         else:
             self.assertEqual(result.stderr, b"")
 
-
-class PortableJsonTests(JsonCase):
-    cppflags = ("-DSLOP_NO_PCRE2",)
-
     def check_matches(self, cases):
         for text, pattern, flags, expected in cases:
             with self.subTest(text=text, pattern=pattern, flags=flags):
                 query = f"test({json.dumps(pattern)};{json.dumps(flags)})"
                 answer = b"" if expected is None else json.dumps(expected).encode() + b"\n"
                 self.check([query], json.dumps(text).encode(), answer, 5 if expected is None else 0)
+
+
+class PortableJsonTests(JsonCase):
+    cppflags = ("-DSLOP_NO_PCRE2",)
 
     def test_escapes_and_classes_without_pcre(self):
         self.check(["-c", r'map(select(test("^\\d+$")))'], b'["404","4d","add","7"]', b'["404","7"]\n')
@@ -948,6 +948,20 @@ group_by(.team) | map({
         self.check(["-c", query], b'"a\\nb"', b"[true,true,true,false,false]\n")
         self.check(["-c", 'test("a*";"nl")'], b'"xxa" "xx" ""', b"true\nfalse\nfalse\n")
         self.check(["-c", '[test("^b"),test("a$";"p")]'], b'"a\\nb"', b"[false,false]\n")
+
+    def test_spellings_that_pcre_reads_differently(self):
+        probe = subprocess.run([self.exe, r'test("\\p{L}")'], input=b'"a"', capture_output=True, timeout=10)
+        if b"needs PCRE2" in probe.stderr:
+            self.skipTest("PCRE2 unavailable")
+        self.check_matches((
+            ("h", r"^\h$", "", True), (" ", r"\h", "", False), ("v", r"^[\v]$", "", True), ("\n", r"\v", "", False),
+            ("HV", r"^\H\V$", "", True), ("x", r"\H|[\V]", "", False), (r"\h", r"^\\h$", "", True),
+            ("a{,2}", "^a{,2}$", "", True), ("aa", "^a{,2}$", "", False), ("a{ 1}", "^a{ 1}$", "", True),
+            ("a{1, 2}", "^a{1, 2}$", "", True), ("aa", "^a{1, 2}$", "", False), ("aa", "^a{1,2}$", "", True),
+            (r"\h{,2}", r"^\Q\h{,2}\E$", "", True), ("日h", r"^\p{Han}{1,}\h$", "", True), ("A", r"^\x{41}$", "", True),
+            ("a", "^[[:upper:]]$", "i", True), ("É", "^[^a[:lower:]]$", "i", False), ("1A", "^[[:digit:][:lower:]]+$", "i", True),
+            ("日", "[[:upper:]]", "i", False), ("a", "[[:upper:]]", "", False), ("A", "^[^[:lower:]]$", "", True),
+            ("x", "[:upper:]", "i", None), ("x", "[[:upper", "i", None)))
 
     def test_reduce_preserves_source_and_computed_number_spellings(self):
         self.check(["-c", "reduce .[] as $x (0; $x)"], b"[1e3] [1e-8]", b"1E+3\n1E-8\n")
