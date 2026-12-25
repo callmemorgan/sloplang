@@ -120,6 +120,38 @@ static void reference(Bytes pattern, bool fold, Bytes s, size_t from) {
 }
 #endif
 
+#ifdef SLOP_PCRE_NATIVE
+// PCRE2 checks the UTF-8 it is given on every call, so count those bytes.
+static size_t offered;
+static int (*pcre_match)(const SlopPcreCode *, const uint8_t *, size_t, size_t, uint32_t,
+                         SlopPcreData *, struct pcre2_real_match_context_8 *);
+static int counted_match(const SlopPcreCode *code, const uint8_t *text, size_t n, size_t from,
+                         uint32_t options, SlopPcreData *data,
+                         struct pcre2_real_match_context_8 *context) {
+    offered += n - from;
+    return pcre_match(code, text, n, from, options, data, context);
+}
+
+// Search the whole subject on the interpreter with one direct call each.
+static void whole(Pattern p, Bytes s, size_t from) {
+    SlopPcreData *data = slop_pcre.match_data_create_from_pattern(p->pcre, NULL);
+    if (!data) abort();
+    for (int i = 0; i < 64 && from <= s.len; ++i) {
+        while (from && from < s.len && (s.data[from] & 0xc0) == 0x80) ++from;
+        int rc = slop_pcre.match(p->pcre, s.data, s.len, from, 0x2000, data, NULL);
+        if (rc == -1 || (rc <= -3 && rc >= -23)) break;
+        if (rc <= 0) abort();
+        size_t *at = slop_pcre.get_ovector_pointer(data);
+        printf(" %zu:%zu", at[0], at[1]);
+        endpoint(rc > 1 ? at[2] : SIZE_MAX);
+        endpoint(rc > 1 ? at[3] : SIZE_MAX);
+        if (at[1] == s.len) break;
+        from = at[1] > at[0] ? at[1] : at[1] + 1;
+    }
+    slop_pcre.match_data_free(data);
+}
+#endif
+
 static int work(const char *what, size_t n) {
     uint8_t *buf = malloc(n);
     if (!buf) abort();
@@ -136,6 +168,16 @@ static int work(const char *what, size_t n) {
             if (sl_regex_start(p, s, from) == n) break;
             from = sl_regex_end(p, s, from);
         }
+#ifdef SLOP_PCRE_NATIVE
+    } else if (!strcmp(what, "pcre-ahead") || !strcmp(what, "pcre-miss")) {
+        if (!sl_pcre_available()) { puts("nopcre"); return 0; }
+        for (size_t i = 0; i < n; ++i) buf[i] = i % 8 || what[5] == 'm' ? 'b' : 'a';
+        Pattern p = sl_pcre_compile((Bytes){(const uint8_t *)"a(?=b)", 6}, false);
+        pcre_match = slop_pcre.match;
+        slop_pcre.match = counted_match;
+        for (size_t from = 0; sl_regex_found(p, s, from); ++count) from = sl_regex_end(p, s, from);
+        validated = offered;
+#endif
     } else if (!strcmp(what, "ere-tail")) {
         memset(buf, 'a', n);
         Pattern p = sl_regex_compile((Bytes){(const uint8_t *)"a$", 2}, false);
@@ -214,9 +256,10 @@ int main(int argc, char **argv) {
                                       : sl_pcre_bytes_compile(pattern, fold), s, from);
         }
 #ifdef SLOP_PCRE_NATIVE
+        else if (kind == 'W' && sl_pcre_available()) whole(sl_pcre_compile(pattern, fold), s, from);
         else if (kind == 'J' && sl_pcre_available()) printf(" %d", sl_pcre_compile(pattern, fold)->jit);
 #endif
-        else if (kind == 'J') printf(" nopcre");
+        else if (kind == 'J' || kind == 'W') printf(" nopcre");
         else if (kind == 'F') printf(" %zu", sl_find_bytes(s, from, pattern));
         else if (kind == 'f') printf(" %zu", sl_find_ascii_fold(s, from, pattern));
         else abort();
@@ -443,6 +486,27 @@ class SearchRuntimeTests(unittest.TestCase):
         for pattern in (rb"(?=.*?\b)", rb"(?!.*?\B)", rb"a\K(?=.*?\b)", rb"(?(?=.+\b)a|b)"):
             for start in (0, 1, 4):
                 out.append((pattern, b"abc\xffdz", start, False))
+        # Long valid stretches, where the interpreter can stop early. Some of
+        # these patterns must read far ahead, or to the end of the subject.
+        patterns = [b"a(?=b)", b"b(?!a)", rb"a\K(?=(b))", b"(?(?=ab)a|\xc3\xa9)", b"(?=.{300}(b))",
+                    b"(?s)c(?=.*(a))", b"(?s)a(?!.*c)", b"(?=x)|$", rb"(?=x)|\z", rb"(?=x)|\Z",
+                    rb"(?m)(?=x)|$", rb"(?=x)|a\R", rb"(?=x)|\X\b", rb"\Ga(?=b)|c",
+                    b"(*CRLF)(?m)(?=x)|b$", b"(*LIMIT_MATCH=100000)a(?=b)", b"(*COMMIT)(?=c)c",
+                    b"((?=a)a(?1)?b)", b"(?<=\xc3\xa9)(?=(b))", rb"(?m)b(?=\s)(\s^a)?",
+                    rb"(*ANY)(?m)b(?=(\R^b)?)", rb"(?=c)|b$\s"]
+        pieces = [b"a", b"b", b"b", b"ab", b"\xc3\xa9", b"\xe2\x82\xac", b"\r\n", b"\r", b" ", b"\n"]
+        for subject in subjects(rng, pieces, 900, 9000):
+            cut = rng.randrange(0, len(subject) + 1)
+            subject = subject[:cut] + rng.choice((b"", b"c", b"\xff", b"\n")) + subject[cut:]
+            out.append((rng.choice(patterns), subject, rng.randrange(0, len(subject) + 1), False))
+        # The interpreter stops early near offset 256. Multiline ^ must still
+        # see a newline just before that point.
+        for line in (b"\n", b"\r", b"\r\n", b"\v", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9"):
+            for pad in range(248, 257):
+                subject = b"x" * pad + b"a" + line + b"b" + b"x" * 4000
+                for pattern in (rb"(*ANY)(?m)a(?=\R)(\R^b)?", rb"(*ANY)(?m)a(?!\R^b)|b"):
+                    out.append((pattern, subject, 0, False))
+        out.append((rb"(*NUL)(?m)a(?=\0)(\0^b)?", b"x" * 254 + b"a\0b" + b"x" * 4000, 0, False))
         return out
 
     def test_utf_forward_probes_do_not_trust_a_short_jit_window(self):
@@ -460,15 +524,14 @@ class SearchRuntimeTests(unittest.TestCase):
         # Every find-all walk must match the interpreter-only build exactly.
         rng = random.Random(4)
         cases = self.pcre_cases(rng)
-        data = b"".join(record("P", *c) for c in cases) + \
-            b"".join(record("B", *c) for c in cases)
+        data = b"".join(record(kind, *c) for kind in "PBW" for c in cases)
         fast = self.run_records(self.build("plain", "-DSEARCH_GNU"), data)
         if fast[0] == b"P nopcre":
             self.skipTest("no PCRE2-8 library for this C target")
         slow = self.run_records(self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT"),
                                 data)
         checked = self.run_records(self.sanitized(), data)
-        self.assertEqual(len(fast), 2 * len(cases))
+        self.assertEqual(len(fast), 3 * len(cases))
         self.assertEqual(len(slow), len(fast))
         self.assertEqual(len(checked), len(fast))
         for i, (got, want, asan) in enumerate(zip(fast, slow, checked)):
@@ -476,6 +539,39 @@ class SearchRuntimeTests(unittest.TestCase):
             with self.subTest(pattern=pattern, size=len(subject), start=start, fold=fold):
                 self.assertEqual(got, want)
                 self.assertEqual(asan, want)
+        # The runtime also finds an empty match after malformed bytes at the
+        # end of a subject. In every other case one direct call must agree.
+        for case, got, want in zip(cases, slow, slow[2 * len(cases):]):
+            if not case[1].decode(errors="replace").endswith("\ufffd"):
+                with self.subTest(pattern=case[0], size=len(case[1]), start=case[2]):
+                    self.assertEqual(got[1:], want[1:])
+
+    def require_malformed_search(self, exe):
+        # PCRE2 10.34 added searches of subjects that hold malformed UTF-8.
+        if self.run_records(exe, record("P", b"b", b"\xffb")) != [b"P 1:2 - -"]:
+            self.skipTest("no PCRE2-8 library that searches malformed UTF-8")
+
+    def test_pcre_empty_match_after_malformed_bytes_at_the_end(self):
+        cases = (
+            (b"$", b"caf\xe9", 0, b" 4:4 - -"), (rb"\z", b"caf\xe9", 1, b" 4:4 - -"),
+            (b"(?m)$", b"a\ncaf\xe9", 0, b" 1:1 - - 6:6 - -"), (b"(x)?$", b"\xe2\x82", 0, b" 2:2 - -"),
+            (b"(?=x)|$", b"a" * 900 + b"\xff", 0, b" 901:901 - -"), (b"$", b"\xc3\xa9\xa9", 0, b" 3:3 - -"),
+            (b"f|$", b"f\x80\x80\x80\x80\x80", 0, b" 0:1 - - 6:6 - -"),
+            # The malformed bytes themselves never match.
+            (b"f.*$", b"caf\xe9", 0, b""), (b"(?<=f)$", b"caf\xe9", 0, b""), (b"^$", b"\xff", 0, b""),
+            (b"(?<!f)$", b"caf\xe9", 0, b" 4:4 - -"), (b"x", b"caf\xe9", 0, b""),
+            # \G stands for the offset where the search began.
+            (rb"\G$", b"caf\xe9", 0, b""), (rb"\G$", b"caf\xe9", 4, b" 4:4 - -"),
+            (b"$", b"caf\xc3\xa9", 0, b" 5:5 - -"), (b"$", b"caf\xe9\n", 0, b" 4:4 - - 5:5 - -"),
+        )
+        data = b"".join(record("P", *case[:3]) for case in cases)
+        for exe in (self.build("plain", "-DSEARCH_GNU"), self.sanitized(),
+                    self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT")):
+            self.require_malformed_search(exe)
+            lines = self.run_records(exe, data)
+            for (pattern, subject, start, want), got in zip(cases, lines, strict=True):
+                with self.subTest(build=exe.name, pattern=pattern, subject=subject[-6:], start=start):
+                    self.assertEqual(got, b"P" + want)
 
     def test_pcre_find_all_bounds_repeated_utf8_checks(self):
         size = 512 * 1024
@@ -486,6 +582,18 @@ class SearchRuntimeTests(unittest.TestCase):
         count, _, _, validated = map(int, out.split())
         self.assertEqual(count, (size + 999) // 1000)
         self.assertLessEqual(validated, size * 3)
+        # Lookahead always runs on the interpreter.
+        self.require_malformed_search(exe)
+        size = 64 * 1024
+        out = subprocess.check_output([exe, "work", "pcre-ahead", str(size)], timeout=30)
+        count, _, _, offered = map(int, out.split())
+        self.assertEqual(count, size // 8)
+        self.assertLessEqual(offered, count * 1024)
+        # A search that finds nothing costs little more than one full pass.
+        out = subprocess.check_output([exe, "work", "pcre-miss", str(size)], timeout=30)
+        count, _, _, offered = map(int, out.split())
+        self.assertEqual(count, 0)
+        self.assertLessEqual(offered, size * 5 // 4)
 
 
 if __name__ == "__main__":

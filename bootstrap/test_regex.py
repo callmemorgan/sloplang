@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.test_file_input import EXAMPLE
+
 
 ROOT = Path(__file__).resolve().parent.parent
 CC = shlex.split(os.environ.get("CC", "cc"))
@@ -137,6 +139,55 @@ fn main()->usize = sum_files(".",0,2,0,visit)
         self.cases("posix")
         # POSIX leftmost-longest semantics.
         self.probe("posix", "(a|ab)", b"ab", {0: (0, 2), 1: (0, 2)})
+
+    def test_std_pattern_rejects_what_would_exhaust_the_stack(self):
+        # libc recurses through nested groups and through runs of parts that
+        # can be empty. An interval repeats those parts.
+        source = b"""
+use std.regex.{pattern}
+fn main(in src:[u8])->Unit = match pattern(src,false) {
+  Ok(p) => print_line(if regex_test(p,arg(0)) then "match" else "miss"),
+  Err(why) => print_line(why)
+}
+"""
+        a = b"a" * 40
+        choices = b"|".join([b"x{100}(y)?z*"] * 1000)
+        accepted = (
+            (b"^a{0,200}$", a), (b"a?" * 4000, a), (b"(" * 1000 + b"a" + b")" * 1000, a),
+            (b"^((a{1,9}){1,9}){1,9}$", a), (b"^a{2}{4}{5}$", a),
+            # Alternatives do not add up. sgrep wraps a long list for -x and -w.
+            (choices, b"x" * 100), (b"^(" + choices + b"|a+)$", a),
+            (b"(" + choices + b"|a{40})([^[:alnum:]_]|$)", a),
+            # None of these characters is an operator.
+            (rb"\(\*" * 5000, b"(*" * 5000), (b"[](?+*{|]" * 5000, b"(" * 5000),
+            (b"[^](?+*{|]" * 5000, b"b" * 5000), (b"[[:alpha:](*{]" * 5000, b"b" * 5000),
+        )
+        # Other libraries stop at 255 copies and lack these collating forms.
+        if os.sysconf("SC_RE_DUP_MAX") >= 30000:
+            accepted += ((b"^a{30000}$", b"a" * 30000), (b"[[.].](]" * 5000, b"]" * 5000),
+                         (b"[[=]=](]" * 5000, b"]" * 5000))
+        refused = (
+            b"(" * 20000 + b")" * 20000, b"()" * 30000, b"(a?){30000}", b"(){30000}",
+            b"(a*){20000}", b"(a?){,30000}", b"(a?){20000,}", b"a?" * 80000,
+            b"(a?){200}{200}", b"(a?){20}{20}{20}{20}", b"(a?){1000}++++",
+            b"(a?" + b"|b" * 1500 + b"){40}", b"((a|b?|[(]){300}c?){300}",
+            b"[]]" + b"()" * 5000, b"[^]]" + b"()" * 5000, rb"\\" + b"()" * 5000,
+            b"[[:alpha:]]" + b"()" * 5000, b"((((a+)+)+)+)" + b"+" * 40,
+            b"((a{30000}){30000}){30000}", b"a{30000}{30000}{30000}",
+        )
+        for name, compiler in COMPILERS:
+            code = subprocess.check_output([*compiler, *EXAMPLE, "--overlay-stdin"], input=source,
+                                           cwd=self.work, timeout=20)
+            exe = self.work / f"{name}-std"
+            build(code, exe)
+            cases = [(*case, b"match\n") for case in accepted]
+            cases += [(expr, a, b"regular expression too complex\n") for expr in refused]
+            for expr, text, answer in cases:
+                # Stop at the first failure. The last few expressions need
+                # many gigabytes if they do reach libc.
+                got = subprocess.run([exe, text], input=expr, capture_output=True, timeout=20)
+                self.assertEqual((got.returncode, got.stdout, got.stderr), (0, answer, b""),
+                                 (name, expr[:40], len(expr)))
 
     def test_pcre_groups(self):
         self.cases("pcre")

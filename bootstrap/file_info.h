@@ -90,6 +90,18 @@ static inline FileMapping sl_try_mapping(Bytes path) {
             else if (!n) error = EIO;
             else if (errno != EINTR) error = errno;
         }
+    } else if (!error) {
+        // procfs reports a size of zero for files that hold data.
+        uint8_t chunk[8192];
+        size_t cap = 0;
+        ssize_t n;
+        while (!error && (n = read(fd, chunk, sizeof chunk)) != 0) {
+            if (n > 0) {
+                data = slop_grow_array(data, &cap, add(size, (size_t)n), 1);
+                memcpy(data + size, chunk, (size_t)n);
+                size += (size_t)n;
+            } else if (errno != EINTR) error = errno;
+        }
     }
     if (close(fd) < 0 && !error) error = errno;
     if (error) {

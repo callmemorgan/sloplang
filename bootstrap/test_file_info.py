@@ -59,9 +59,9 @@ class FileInfoChecks:
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-    def invoke(self, *args, path=b""):
+    def invoke(self, *args, path=b"", env=None):
         result = subprocess.run([self.exe, *args], input=os.fsencode(path), cwd=self.work,
-                                capture_output=True, timeout=10)
+                                capture_output=True, timeout=10, env=env)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         return result.stdout
 
@@ -126,13 +126,24 @@ class FileInfoChecks:
             for path in ("file", "link", "-"):
                 with self.subTest(size=n, path=path):
                     self.assertEqual(self.invoke("map", path=path), b"0\n" + data)
+        # procfs reports a size of zero for this file, which holds the
+        # environment of the program that reads it.
+        if os.path.exists("/proc/self/environ"):
+            for n in (1, 4094, 70000):
+                with self.subTest(size=n, path="environ"):
+                    got = self.invoke("map", path="/proc/self/environ", env={"X": "y" * n})
+                    self.assertEqual(got, b"0\nX=" + b"y" * n + b"\0")
 
     def test_mapping_errors_preserve_path_and_do_not_wait_for_fifo(self):
         (self.work / "file").touch()
         (self.work / "dangling").symlink_to("missing")
         os.mkfifo(self.work / "pipe")
-        for path, code in ((b"file\0bad", errno.EINVAL), (b".", errno.EISDIR), (b"pipe", errno.EINVAL),
-                           (b"missing", errno.ENOENT), (b"dangling", errno.ENOENT)):
+        cases = [(b"file\0bad", errno.EINVAL), (b".", errno.EISDIR), (b"pipe", errno.EINVAL),
+                 (b"missing", errno.ENOENT), (b"dangling", errno.ENOENT)]
+        # No page is mapped at address zero, so the first read fails.
+        if os.path.exists("/proc/self/mem"):
+            cases.append((b"/proc/self/mem", errno.EIO))
+        for path, code in cases:
             with self.subTest(path=path):
                 self.assertEqual(self.invoke("map", path=path), f"{code}\n".encode() + path)
 
