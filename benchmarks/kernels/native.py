@@ -104,14 +104,17 @@ def code_bytes(name, build, library):
     return sum(int(size) for section, size, *_ in sizes if section.startswith(".text"))
 
 
-def measure(name, builds=BUILDS, runs=5):
-    """Return each build's costs. Raise an error if any two builds disagree."""
+def measure(name, builds=BUILDS, runs=5, counted=True):
+    """Return each build's costs. Raise an error if any two builds disagree.
+
+    With counted=False, a computer that doesn't allow counting only leaves out the instruction, branch and cycle counts.
+    """
     built = {build: executable(name, build) for build in builds}
     result = {"code_bytes": {build: code_bytes(name, build, library) for build, (library, _) in built.items()}}
     for label in WORKLOADS:
         data = getattr(cases(name), label)(Random(f"{name} {label}"))
         path = cached(f"{name}-{label}", [data.hex()], lambda made: made.write_bytes(data))
-        rows = {build: json.loads(run([program, path, str(runs)])) for build, (_, program) in built.items()}
+        rows = {build: json.loads(run([program, path, str(runs), *([] if counted else ["uncounted"])])) for build, (_, program) in built.items()}
         answers = {(row["status"], *row["out"], row["digest"]) for row in rows.values()}
         if len(answers) != 1:
             raise AssertionError(f"{name}, {label}: the builds disagree: {[(b, r['status'], r['out'], r['digest']) for b, r in rows.items()]}")

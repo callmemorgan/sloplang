@@ -1,6 +1,7 @@
 // Run one kernel on one workload and report what it cost. Linux only.
 // The adapters decode the workload before any measurement starts.
 #define _GNU_SOURCE
+#include <errno.h>
 #include <inttypes.h>
 #include <linux/perf_event.h>
 #include <malloc.h>
@@ -78,11 +79,13 @@ void bench_use(const void *data, size_t bytes) {
     digest = (digest ^ bytes) * 1099511628211u;
 }
 
-static int counter(uint64_t event) {
+// Open a hardware counter. If the caller can do without, return -1 where the computer doesn't allow or have one.
+static int counter(uint64_t event, int optional) {
     struct perf_event_attr attr = {.type = PERF_TYPE_HARDWARE, .size = sizeof attr, .config = event,
         .disabled = 1, .exclude_kernel = 1, .exclude_hv = 1,
         .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING};
     int fd = (int)syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0);
+    if (fd < 0 && optional && (errno == EACCES || errno == EPERM || errno == ENOENT || errno == ENOSYS || errno == EOPNOTSUPP)) return -1;
     if (fd < 0) {
         perror("cannot count instructions. See /proc/sys/kernel/perf_event_paranoid");
         exit(3);
@@ -119,10 +122,10 @@ static void chill(void) {
     for (size_t i = 0; i < bytes; i += 64) ++((volatile uint8_t *)other)[i];
 }
 
-// Usage: program FILE RUNS [cold]
+// Usage: program FILE RUNS [cold | uncounted]
 int main(int argc, char **argv) {
-    int cold = argc == 4 && !strcmp(argv[3], "cold");
-    int runs = argc == 3 || cold ? atoi(argv[2]) : 0;
+    int cold = argc == 4 && !strcmp(argv[3], "cold"), optional = argc == 4 && !strcmp(argv[3], "uncounted");
+    int runs = argc == 3 || cold || optional ? atoi(argv[2]) : 0;
     FILE *file = runs ? fopen(argv[1], "rb") : NULL;
     if (!file || runs < 1 || runs > 1000) return 3;
     fseek(file, 0, SEEK_END);
@@ -143,7 +146,7 @@ int main(int argc, char **argv) {
     static const uint64_t events[EVENTS] = {PERF_COUNT_HW_INSTRUCTIONS, PERF_COUNT_HW_BRANCH_INSTRUCTIONS,
         PERF_COUNT_HW_BRANCH_MISSES, PERF_COUNT_HW_CPU_CYCLES};
     int fds[EVENTS];
-    for (int e = 0; e < EVENTS; ++e) fds[e] = counter(events[e]);
+    for (int e = 0; e < EVENTS; ++e) fds[e] = counter(events[e], optional);
     static uint64_t counts[EVENTS + 1][1000];
     for (int i = 0; i < runs; ++i) {
         memset(again, 0, sizeof again);
@@ -159,7 +162,7 @@ int main(int argc, char **argv) {
         counts[EVENTS][i] = now() - start;
         observing = 0;
         for (int e = 0; e < EVENTS; ++e) ioctl(fds[e], PERF_EVENT_IOC_DISABLE, 0);
-        for (int e = 0; e < EVENTS; ++e) counts[e][i] = total(fds[e]);
+        for (int e = 0; e < EVENTS; ++e) counts[e][i] = fds[e] < 0 ? 0 : total(fds[e]);
         if (result != status || memcmp(again, out, sizeof out)) {
             fputs("a repeated run gave another answer\n", stderr);
             return 3;
@@ -169,6 +172,10 @@ int main(int argc, char **argv) {
     printf("{\"status\":%d,\"out\":[%" PRId64 ",%" PRId64 ",%" PRId64 ",%" PRId64 "],\"digest\":\"%016" PRIx64 "\"",
            status, out[0], out[1], out[2], out[3], digest);
     for (int e = 0; e <= EVENTS; ++e) {
+        if (e < EVENTS && fds[e] < 0) {
+            printf(",\"%s\":null", labels[e]);
+            continue;
+        }
         qsort(counts[e], (size_t)runs, sizeof **counts, compare);
         printf(",\"%s\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]", labels[e], counts[e][0],
                counts[e][runs / 2], counts[e][runs - 1]);

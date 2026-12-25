@@ -1,5 +1,7 @@
 """Check the kernel benchmark itself: matching sources, separate measures and honest failures."""
 
+import json
+import os
 from pathlib import Path
 from random import Random
 import shutil
@@ -12,6 +14,16 @@ from benchmarks.kernels import edits, hard, native, report, suite, tokens, trial
 
 
 TOOLS = {"rustc", "clang", "clang++", "go", "gcc", "g++", "ld", "size", "ar"}
+# Refuse to open hardware counters, as many virtual machines do.
+BLOCK = """#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/syscall.h>
+long syscall(long number, long a, long b, long c, long d, long e, long f) {
+    if (number == SYS_perf_event_open) return errno = EACCES, -1;
+    return ((long (*)(long, ...))dlsym(RTLD_NEXT, "syscall"))(number, a, b, c, d, e, f);
+}
+"""
 missing = sorted(tool for tool in TOOLS if not shutil.which(tool))
 
 
@@ -148,11 +160,26 @@ class BuildTests(unittest.TestCase):
         tokens.check("decimal_parse", 5)
 
     def test_native_builds_agree_without_allocating(self):
-        result = native.measure("decimal_parse", ("slop", "rust-checked", "cpp-checked"), runs=2)
+        # Virtual machines often don't allow instruction counts. Everything else has to work there too.
+        result = native.measure("decimal_parse", ("slop", "rust-checked", "cpp-checked"), runs=2, counted=False)
         for label in native.WORKLOADS:
             for build, row in result[label]["builds"].items():
                 self.assertEqual((row["allocations"], row["resizes"]), (0, 0), build)
-                self.assertGreater(row["instructions"][0], 100000, build)
+                if row["instructions"]:
+                    self.assertGreater(row["instructions"][0], 100000, build)
+
+    def test_a_measurement_stops_without_instruction_counts(self):
+        with tempfile.TemporaryDirectory() as work:
+            block = Path(work) / "block.so"
+            subprocess.run(["clang", "-shared", "-fPIC", "-x", "c", "-", "-o", block], input=BLOCK, text=True, check=True)
+            _, program = native.executable("decimal_parse", "slop")
+            (Path(work) / "input").write_bytes(suite.cases("decimal_parse").workload(Random(1)))
+            for option, status in ((), 3), (("uncounted",), 0):
+                done = subprocess.run([program, Path(work) / "input", "1", *option], env={**os.environ, "LD_PRELOAD": str(block)}, capture_output=True, text=True)
+                self.assertEqual(done.returncode, status, done.stderr)
+                self.assertEqual("cannot count instructions" in done.stderr, status == 3)
+            row = json.loads(done.stdout)
+            self.assertEqual((row["instructions"], row["cycles"], row["allocations"]), (None, None, 0))
 
     def test_scenario_feedback_comes_from_the_failure(self):
         messages = edits.exchange("plus_sign", "slop")
@@ -227,9 +254,6 @@ class TrialTests(unittest.TestCase):
 
 class GraphicTests(unittest.TestCase):
     def test_saved_results_match_the_sources(self):
-        if not report.RESULTS.exists():
-            self.skipTest("no saved results")
-        import json
         saved = json.loads(report.RESULTS.read_text())
         self.assertEqual(sorted(saved["native"]), suite.names())
         encoders = {report.ENCODING: tokens.counters()[report.ENCODING]}
