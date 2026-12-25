@@ -347,6 +347,8 @@ class Obligation:
                                       *(self.apart(a, b) for a, b in combinations(self.outputs.values(), 2)))
         self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts] + limits
         self.arguments = tuple(self.domain)
+        self.skipped = False   # whether the search for loop facts passed over a local that no iteration reads
+        self.thorough = False  # and whether to try those as well
         self.samples = []  # states that short runs of the loops got to
         self.ranges = []  # loop facts that use all(...), kept apart because they cost the most
         self.count = 0

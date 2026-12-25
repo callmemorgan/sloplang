@@ -341,6 +341,9 @@ def ranked(proof, entry, changed, start, source, name, places, runs):
             same = (loop_samples.holds(proof.ops, claim, [run.states[0] for run in runs])
                     and proof.implied(entry, claim))
         (first if same else rest).append(reading)
+    if proof.skipped and not proof.thorough:
+        # A flag that ends the loop has its first value whenever another iteration begins.
+        first += usable([lambda state: source.initial[name].build({MEMORY: start[MEMORY][1]})], start)
     return first, rest
 
 
@@ -577,6 +580,11 @@ def enter(proof, live, slots, changed, needed, follow):
     known = source(proof)
     near = places(proof, known)
     order = changed[:needed]
+    if needed < sum(i != MEMORY for i in changed):
+        if proof.thorough:
+            order = tuple(i for i in changed if i != MEMORY)
+        else:
+            proof.skipped = True
     tried = (*order, *(i for i in changed if i == MEMORY))
     ratios = {(order[i], order[j]): ratio
               for (i, j), ratio in loop_samples.ratios(ops, [head[i][1] for i in order], runs).items()}

@@ -687,7 +687,16 @@ def check(spec, name, data, exits, pages, errors):
         # before spending any time on the loops.
         proof.settle()
     try:
-        report = body(proof, data, exits)
+        try:
+            report = body(proof, data, exits)
+        except Failure:
+            if not proof.skipped:
+                raise
+            # The source may say something about a local that this code no longer reads.
+            again = codeproof.Obligation(spec, name, pages)
+            again.result_check, again.expected, again.thorough = proof.result_check, proof.expected, True
+            proof = again
+            report = body(proof, data, exits)
     except Failure as error:
         if not proof.loops and error.fields["code"] != "code_loop":
             raise
