@@ -91,6 +91,13 @@ fn after_recursion(in v:[u32])->u32 = {
   for i in 0..v.len { h=h^v[i]^u32(k) }
   h
 }
+// A second test of the first loop on every level would double the work each time.
+fn nested(in v:[u32],depth:usize)->usize = {
+  let mut n=0
+  if depth>0 { while n<nested(v,depth-|1) decreases 9-|n { n=n+|1 } }
+  for i in 0..v.len { n=n+%usize(v[i]) }
+  n
+}
 fn while_sum(in v:[u32])->u32 = {
   let mut h:u32=0
   let mut i=0
@@ -138,6 +145,7 @@ fn main(in src:[u8])->Unit = {
     x=x*%1103515245+%12345
     v.push(x/3)
   }
+  print_num(nested(v[0..0],60))
   for n in 0..300 {
     print_num(differ(a[0..n],b[0..n]))
     print_num(blocks(a[0..n+400]))
@@ -216,7 +224,7 @@ class Versions(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             programs = pool.map(lambda job: self.compile(job[0], *job[1], **job[2]), jobs)
             checked, *others = pool.map(lambda program: self.run_program(program, data), programs)
-        self.assertEqual((checked[0], checked[1].count(b"\n")), (0, 300 * 18))
+        self.assertEqual((checked[0], checked[1].count(b"\n")), (0, 1 + 300 * 18))
         self.assertEqual(others, [checked] * len(others))
 
     def test_which_functions_move_and_where(self):
@@ -224,7 +232,7 @@ class Versions(unittest.TestCase):
         at_a_loop = ("differ", "block", "blocks", "sevens", "largest", "range", "same", "after_cheap", "while_sum",
                      "grid", "between", "skip", "sum")
         self.assertEqual(self.places(code), dict.fromkeys(at_a_loop, "loop")
-                         | {"after_loop": "start", "after_recursion": "start"})
+                         | dict.fromkeys(("after_loop", "after_recursion", "nested"), "start"))
         # Code without a proof calls this one. It has no overflow check, so there is no version that relies on the clause.
         self.assertNotIn(b"clause", re.search(rb"slop_body_0_sevens\(.*?^}$", code, re.M | re.S)[0])
         # GCC can't use SIMD for a loop that could leave for another version.

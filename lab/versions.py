@@ -143,13 +143,13 @@ def for_avx2(function, quick):
     """Return the function and a copy of it for processors with AVX2.
 
     A function without effects can always start over. Before a long loop, it
-    does so in the copy if the code up to there only calls functions in
-    `quick`. Any other function decides when it starts.
+    does so in the copy if the code up to there and the test of the loop only
+    call functions in `quick`. Any other function decides when it starts.
     """
     wide = copy(function, b"slop_avx2_", b"SLOP_AVX2")
     start, loop = function.index(b"\n") + 1, LOOP.search(function)
     test = b"slop_avx2"
-    if loop and all(name in quick or CHEAP.fullmatch(name) for name in calls(function[start:loop.start()])):
+    if loop and all(name in quick or CHEAP.fullmatch(name) for name in calls(function[start:loop.end()])):
         i, passes, measure, inner = loop.groups()
         # GCC can't use SIMD for a loop that could leave for the copy, so ask before the loop if possible.
         start = loop.end() if inner else loop.start()

@@ -890,9 +890,11 @@ fn main()->Unit = {
             with patch.object(partial.storage, "verify_model", wraps=partial.storage.verify_model) as model:
                 self.assertEqual(self.states(text, no_z3=no_z3), dict(doubled="removed", pushed="removed"))
             self.assertEqual(model.call_count, times)
-        code, report = self.prepare()
-        for fact in (b"sizeof(size_t) * CHAR_BIT == 64", b"PTRDIFF_MAX == SIZE_MAX/2"):
-            self.assertIn(b"_Static_assert(%s" % fact, code)
+        # A slice alone needs both facts too.
+        for program in (re.sub(r"fn pushed.*\n|\+pushed\(v\)", "", text), text):
+            code, report = self.prepare(program)
+            for fact in (b"sizeof(size_t) * CHAR_BIT == 64", b"PTRDIFF_MAX == SIZE_MAX/2"):
+                self.assertIn(b"_Static_assert(%s" % fact, code)
         inputs = str(builds.COMPILER), self.source, None, builds.ROOT/"std"
         partial.confirm(*inputs, report)
         with patch.object(prove_vector, "source_digest", return_value="changed"):
