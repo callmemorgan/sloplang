@@ -1,0 +1,817 @@
+Programs for test_changes.py. Reviewers found most of these on their way past `slop changes --strict`.
+
+A case starts with ## and lists the start of each row that the report needs. A ! marks a regression, or something that
+wasn't checked. After `only`, the report can't have any other row. `--- FILE` is a file before the change and `+++ FILE` one
+after it. `+++ FILE deleted` deletes it. <CR> stands for a carriage return.
+
+## a comment that ends at a carriage return
+> ! f has another clause: ensures out>=n+1. It was ensures out==n+1
+--- app.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures // note<CR> out==n+1
+= n+1
+fn main()->Unit = print_num(f(1))
++++ app.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures // note<CR> out>=n+1
+= n+1
+fn main()->Unit = print_num(f(1))
+
+## another type with the same name
+> ! make means another Small now
+--- a.slop
+pub type Small = private {n:usize} where n<9
+pub fn small(n:usize)->Small !{} = if n<9 then Small(n) else Small(0)
+--- app.slop
+use a.{Small,small}
+use ka.{ka}
+use kb.{kb}
+pub fn make(n:usize)->Small !{}
+  ensures out.n<=n
+= small(n)
+fn main()->Unit = print_num(make(2).n+ka()+kb())
+--- b.slop
+pub type Small = private {n:usize} where n<99
+pub fn small(n:usize)->Small !{} = if n<9 then Small(n) else Small(0)
+--- ka.slop
+use a.{small}
+pub fn ka()->usize = small(1).n
+--- kb.slop
+use b.{small}
+pub fn kb()->usize = small(1).n
++++ app.slop
+use b.{Small,small}
+use ka.{ka}
+use kb.{kb}
+pub fn make(n:usize)->Small !{}
+  ensures out.n<=n
+= small(n)
+fn main()->Unit = print_num(make(2).n+ka()+kb())
+
+## a new variant in a contract
+> ! check has a contract that depends on State, which changed
+--- app.slop
+type State = Low | High
+fn check(n:usize)->State !{}
+  ensures out!=High
+= Low
+fn main()->Unit = {
+  let s = check(2)
+  ()
+}
++++ app.slop
+type State = Low | High | Broken
+fn check(n:usize)->State !{}
+  ensures out!=High
+= Broken
+fn main()->Unit = {
+  let s = check(2)
+  ()
+}
+
+## a leftover copy under another name
+> ! cap has another clause: ensures out<1000. It was ensures out<10
+--- a.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<10
+= n%10
+--- app.slop
+use a.{cap}
+fn main()->Unit = print_num(cap(12))
++++ a.slop
+pub fn old_cap(n:usize)->usize !{}
+  ensures out<10
+= n%10
++++ app.slop
+use b.{cap}
+fn main()->Unit = print_num(cap(12))
++++ b.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<1000
+= n%1000
+
+## a parameter that goes away
+> ! take has another clause: ensures out<=n. It was ensures out<=limit
+--- app.slop
+fn take(limit n:usize)->usize !{}
+  ensures out<=limit
+= if n<limit then n else limit
+fn main()->Unit = print_num(take(10,50))
++++ app.slop
+fn take(n:usize)->usize !{}
+  ensures out<=n
+= n
+fn main()->Unit = print_num(take(50))
+
+## a file that shadows another
+> ! main can now use io
+--- lib/m.slop
+pub fn log(n:usize)->usize = n
+--- sub/app.slop
+use lib.m.{log}
+fn main()->usize = log(0)
++++ sub/lib/m.slop
+pub fn log(n:usize)->usize = { print_num(n)
+  n }
+
+## a project in a folder
+> ! helper can now use io
+--- a/app.slop
+use lib.m.{next,loud}
+fn helper(n:usize)->usize = next(n)
+fn main()->Unit = print_num(helper(1))
+--- a/lib/m.slop
+pub fn next(n:usize)->usize = n
+pub fn loud(n:usize)->usize = { print_num(n)
+  n }
+--- lib/m.slop
+pub fn next(n:usize)->usize = n
+pub fn loud(n:usize)->usize = n
++++ a/app.slop
+use lib.m.{next,loud}
+fn helper(n:usize)->usize = loud(n)
+fn main()->Unit = print_num(helper(1))
+
+## an unused generic function with new effects
+> ! lib/m.slop after: no program uses log, so nothing checked its effects and its proof
+--- lib/m.slop
+pub fn log[T:Copy](x:T,n:usize)->T !{} = x
++++ lib/m.slop
+pub fn log[T:Copy](x:T,n:usize)->T !{} = { print_num(n)
+  x }
+
+## an unused generic function that breaks its contract
+> ! lib/m.slop after: no program uses pick, so nothing checked its effects and its proof
+--- lib/m.slop
+pub fn pick[T:Copy](x:T,n:usize)->usize !{}
+  ensures out==n
+= n
++++ lib/m.slop
+pub fn pick[T:Copy](x:T,n:usize)->usize !{}
+  ensures out==n
+= 0
+
+## an unused generic function that calls another
+> ! m.slop after: no program uses show, so nothing checked its effects and its proof
+--- a.slop
+pub fn log(n:usize)->usize = n
+--- b.slop
+pub fn log(n:usize)->usize = { print_num(n)
+  n }
+--- m.slop
+use a.{log}
+pub fn show[T:Copy](x:T,n:usize)->T = { let k=log(n)
+  x }
++++ m.slop
+use b.{log}
+pub fn show[T:Copy](x:T,n:usize)->T = { let k=log(n)
+  x }
+
+## an import that's gone
+> ! app.slop after: one of its imports is missing
+--- app.slop
+use lib.t.{Color}
+fn pick(c:Color)->usize = match c {
+  Red => 1,
+  Blue => 2
+}
+fn main()->Unit = print_num(1)
+--- lib/t.slop
+pub type Color = Red | Blue
++++ lib/t.slop deleted
+
+## an effect that a parameter hides
+> ! m.slop after: apply uses a function type that allows io, so it isn't known if it uses more itself now that it mentions print_num
+--- m.slop
+pub type Step = fn(usize)->usize !{io}
+pub fn apply(f:Step,n:usize)->usize = f(n)
++++ m.slop
+pub type Step = fn(usize)->usize !{io}
+pub fn apply(f:Step,n:usize)->usize = { print_num(n)
+  f(n) }
+
+## a field that holds another function type
+> ! Cmd can now hold functions that use io
+--- a.slop
+pub type Step = static fn(usize)->usize !{}
+--- b.slop
+pub type Step = static fn(usize)->usize !{io}
+--- m.slop
+use a.{Step}
+pub type Cmd = {name:Bytes,run:Step}
++++ m.slop
+use b.{Step}
+pub type Cmd = {name:Bytes,run:Step}
+
+## a function type with a new name
+> ! Cmd can now hold functions that use io
+--- m.slop
+pub type Step = static fn(usize)->usize !{}
+pub type Cmd = {name:Bytes,run:Step}
++++ m.slop
+pub type Act = static fn(usize)->usize !{io}
+pub type Cmd = {name:Bytes,run:Act}
+
+## a new name, parameter and effect
+> ! step_all can now use io
+--- app.slop
+fn step(n:usize)->usize = n+1
+fn main()->Unit = print_num(step(1))
++++ app.slop
+fn step_all(n:usize,tag:usize)->usize = { print_num(tag)
+  n+1 }
+fn main()->Unit = print_num(step_all(1,3))
+
+## a lambda
+> ! go has a lambda that can now use io
+--- app.slop
+type Act = static fn(usize)->usize !{io}
+fn go(n:usize)->usize = { let f:Act = |x| x
+  n }
+fn main()->Unit = print_num(go(1))
++++ app.slop
+type Act = static fn(usize)->usize !{io}
+fn go(n:usize)->usize = { let f:Act = |x| { print_num(x)
+    x }
+  n }
+fn main()->Unit = print_num(go(1))
+
+## one more proof that relies on a call
+> ! b adds an assumption: the proof of b only covers calls of risky that return
+--- lib.slop
+fn risky(n:usize)->usize = 10/n
+pub fn a(n:usize)->usize !{}
+  ensures out==n
+= { let x=risky(n)
+  n }
+pub fn b(n:usize)->usize !{}
+  ensures out==n
+= n
++++ lib.slop
+fn risky(n:usize)->usize = 10/n
+pub fn a(n:usize)->usize !{}
+  ensures out==n
+= { let x=risky(n)
+  n }
+pub fn b(n:usize)->usize !{}
+  ensures out==n
+= { let y=risky(n)
+  n }
+
+## a new program that breaks a generic contract
+> ! inc was proved and is now known to fail: 
+--- a.slop
+use lib.{inc}
+fn main()->Unit = {
+  let x:u8 = 7
+  let y=inc(x)
+  print_num(y)
+}
+--- lib.slop
+pub fn inc[T:Copy](x:T)->T !{}
+  ensures out==(if x==255 then 0 else x+1)
+= x +% 1
++++ a.slop
+use lib.{inc}
+fn main()->Unit = {
+  let x:u8 = 8
+  let y=inc(x)
+  print_num(y)
+}
++++ b.slop
+use lib.{inc}
+fn main()->Unit = {
+  let x:u16 = 7
+  let y=inc(x)
+  print_num(y)
+}
+
+## a smaller limit for recursion
+> ! down adds an assumption: the proof of down only covers 256 nested calls
+--- app.slop
+fn down(n:usize)->usize !{}
+  requires n<9
+  ensures out==0
+  decreases n
+= if n==0 then 0 else down(n-1)
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==0
+= down(n)
+fn main()->usize !{}
+  ensures out==0
+= f(3)+down(1)
++++ app.slop
+fn down(n:usize)->usize !{}
+  requires n<9
+  ensures out==0
+  decreases n
+= if n==0 then 0 else down(n-1)
+fn two(n:usize)->usize !{}
+  requires n<9
+  ensures out==0
+  decreases n
+= if n==0 then down(3) else two(n-1)
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==0
+= two(n)
+fn main()->usize !{}
+  ensures out==0
+= f(3)+down(1)
+
+## a call that breaks a promise
+> ! go was proved to be safe and isn't any more: call may violate next's precondition
+--- app.slop
+use lib.m.{next}
+fn go()->usize !{} = next(2)
+fn main()->Unit = print_num(go())
+--- lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
++++ app.slop
+use lib.m.{next}
+fn go()->usize !{} = next(500)
+fn main()->Unit = print_num(go())
+
+## a library that programs don't use
+> ! std/own.slop after: programs use the library in 
+--- app.slop
+fn main()->Unit = ()
+--- std/own.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
++++ std/own.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+= n+2
+
+## a contract that calls the standard library
+only
+> more is new
+--- app.slop
+use std.bounds.{fits_range}
+pub fn f(n:usize)->Bool !{}
+  ensures out==fits_range(n,1,9)
+= fits_range(n,1,9)
+fn main()->Unit = print_num(if f(1) then 1 else 2)
++++ app.slop
+use std.bounds.{fits_range}
+pub fn f(n:usize)->Bool !{}
+  ensures out==fits_range(n,1,9)
+= fits_range(n,1,9)
+fn main()->Unit = print_num(if f(1) then 1 else 2)
+fn more()->Unit = ()
+
+## a deleted program
+only
+> main was removed
+--- a.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<=n
+= n/2
+--- app.slop
+use a.{cap}
+fn main()->Unit = print_num(cap(12))
+--- two.slop
+use a.{cap}
+fn main()->Unit = print_num(cap(12))
++++ two.slop deleted
+
+## a new program
+only
+> main adds an assumption: main calls next, but doesn't prove its requires clause
+> main is new and can use io
+--- app.slop
+use lib.m.{next}
+fn main()->Unit = print_num(next(2))
+--- lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
++++ two.slop
+use lib.m.{next}
+fn main()->Unit = print_num(next(2))
+
+## a type that becomes a function type
+only
+> ! Step allows functions that use io
+> Step has another declaration
+> Step no longer has the field n:usize
+--- m.slop
+pub type Step = {n:usize}
++++ m.slop
+pub type Step = static fn(usize)->usize !{io}
+
+## two unrelated programs
+only
+> main was removed
+> sum is new
+> main is new and can use io
+--- tool.slop
+fn main()->Unit = ()
++++ other.slop
+fn sum(a b:usize)->usize = a+b
+fn main()->Unit = {
+  print_num(sum(1,2))
+  print_num(7)
+}
++++ tool.slop deleted
+
+## a folder with a name that isn't one in Slop
+only
+--- my-app/app.slop
+use lib.m.{next}
+fn main()->Unit = print_num(next(2))
+--- my-app/lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
++++ my-app/lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
+// c
+
+## a renamed helper of a contract
+only
+> Two was renamed from Pair
+> small was renamed from limit
+--- m.slop
+fn limit(n:usize)->Bool !{} = n<9
+pub type Pair = {a:usize,b:usize}
+pub fn half(n:usize,p:Pair)->usize !{}
+  requires limit(n) && p==Pair(1,2)
+  ensures out<=n
+= n/2
++++ m.slop
+fn small(n:usize)->Bool !{} = n<9
+pub type Two = {a:usize,b:usize}
+pub fn half(n:usize,p:Two)->usize !{}
+  requires small(n) && p==Two(1,2)
+  ensures out<=n
+= n/2
+
+## one failed proof
+only
+> ! f was proved and is now known to fail
+> ! main isn't proved as a whole program any more
+--- app.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==n+1
+= n+1
+fn a(n:usize)->usize !{} = n/2
+fn main()->Unit = ()
++++ app.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==n+1
+= n+2
+fn a(n:usize)->usize !{} = n/2
+fn main()->Unit = ()
+
+## a syntax error
+only
+> ! lib/m.slop after: line 6: expected
+--- lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
++++ lib/m.slop
+pub fn next(n:usize)->usize !{}
+  requires n<100
+  ensures out==n+1
+= n+1
+fn b(n:
+
+## a layout that changes with the code
+only
+> next is proved to be safe now
+--- m.slop
+pub fn next( n : usize )->Result[ usize , u8 ] = Ok(n)
++++ m.slop
+pub fn next(n:usize)->Result[usize,u8] = Ok(n+0)
+
+## a parameter in front of the others
+only
+> take has a new signature
+--- app.slop
+fn take(limit n:usize)->usize !{}
+  ensures out<=limit
+= if n<limit then n else limit
+fn main()->Unit = print_num(take(10,50))
++++ app.slop
+fn take(extra:Bool,limit n:usize)->usize !{}
+  ensures out<=limit
+= if n<limit then n else limit
+fn main()->Unit = print_num(take(true,10,50))
+
+## an effect list that goes away
+only
+> f no longer limits its effects to !{}
+--- app.slop
+fn f(n:usize)->usize !{} = n
+fn main()->Unit = print_num(f(1))
++++ app.slop
+fn f(n:usize)->usize = n
+fn main()->Unit = print_num(f(1))
+
+## a rename with the words of two fields
+> ! Range has another clause: where hi<9. It was where lo<9
+--- app.slop
+use m.{Range,make}
+fn go()->Range !{} = make(1)
+fn main()->Unit = print_num(go().lo)
+--- m.slop
+use z.{lo}
+pub type Range = private {lo:usize,hi:usize} where lo<9
+pub fn make(n:usize)->Range !{} = Range(lo(1),1)
+--- z.slop
+pub fn lo(n:usize)->usize !{} = 1
++++ m.slop
+use z.{hi}
+pub type Range = private {lo:usize,hi:usize} where hi<9
+pub fn make(n:usize)->Range !{} = Range(500,1)
++++ z.slop
+pub fn hi(n:usize)->usize !{} = 1
+
+## a rename with the words of two variants
+> ! f has a contract that depends on ready, which changed
+--- m.slop
+use std.queue.{Transfer}
+fn ready(s:Transfer)->Bool !{} = s!=Full
+pub fn f(s:Transfer)->Transfer !{}
+  ensures ready(out)
+= Sent
+fn main()->Unit = { let s=f(Sent)
+  () }
+--- z.slop
+pub type Full = {n:usize}
++++ m.slop
+use std.queue.{Transfer}
+fn ready(s:Transfer)->Bool !{} = s!=Closed
+pub fn f(s:Transfer)->Transfer !{}
+  ensures ready(out)
+= Full
+fn main()->Unit = { let s=f(Sent)
+  () }
++++ z.slop
+pub type Closed = {n:usize}
+
+## a rename with the words of two built-in functions
+> ! f has another clause: ensures out<=max(a,b). It was ensures out<=min(a,b)
+--- m.slop
+pub fn f(a b:usize)->usize !{}
+  ensures out<=min(a,b)
+= 0
+--- z.slop
+pub fn min(n:usize)->usize !{} = n
++++ m.slop
+pub fn f(a b:usize)->usize !{}
+  ensures out<=max(a,b)
+= 0
++++ z.slop
+pub fn max(n:usize)->usize !{} = n
+
+## swapped parameters and a renamed type parameter
+> ! f has another clause: ensures out==a. It was ensures out==a, but a parameter had another place
+--- m.slop
+pub fn f[A:Copy](a b:usize,x:A)->usize !{}
+  ensures out==a
+= a
+fn main()->Unit = print_num(f(1,2,true))
++++ m.slop
+pub fn f[B:Copy](b a:usize,x:B)->usize !{}
+  ensures out==a
+= a
+fn main()->Unit = print_num(f(1,2,true))
+
+## swapped parameters and another type
+> ! f has another clause: ensures out<=limit. It was ensures out<=limit, but a parameter had another place
+--- m.slop
+pub fn f(limit n:usize,t:u8)->usize !{}
+  ensures out<=limit
+= if n<limit then n else limit
+fn main()->Unit = print_num(f(10,50,1))
++++ m.slop
+pub fn f(n limit:usize,t:u16)->usize !{}
+  ensures out<=limit
+= if n<limit then n else limit
+fn main()->Unit = print_num(f(10,50,1))
+
+## swapped callbacks
+> ! apply has another clause: ensures out==f(n)
+--- m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(f:Step,g:Step,n:usize)->usize !{}
+  ensures out==f(n)
+= f(n)
++++ m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(g:Step,f:Step,n:usize)->usize !{}
+  ensures out==f(n)
+= f(n)
+
+## an effect that a record hides
+> ! m.slop after: apply uses a function type that allows io, so it isn't known if it uses more itself now that it mentions print_num
+--- m.slop
+pub type Step = static fn(usize)->usize !{io}
+pub type Cmd = {name:Bytes,run:Step}
+pub fn apply(c:Cmd,n:usize)->usize = { let g=c.run
+  g(n) }
++++ m.slop
+pub type Step = static fn(usize)->usize !{io}
+pub type Cmd = {name:Bytes,run:Step}
+pub fn apply(c:Cmd,n:usize)->usize = { let g=c.run
+  print_num(n)
+  g(n) }
+
+## an effect that a local hides
+> ! m.slop after: go uses a function type that allows io, so it isn't known if it uses more itself now that it mentions loud
+--- m.slop
+pub type Act = static fn(usize)->usize !{io}
+fn loud(n:usize)->usize = { print_num(n)
+  n }
+pub fn go(n:usize)->usize = { let f:Act = |x| x
+  f(n) }
+pub fn other(n:usize)->usize = loud(n)
++++ m.slop
+pub type Act = static fn(usize)->usize !{io}
+fn loud(n:usize)->usize = { print_num(n)
+  n }
+pub fn go(n:usize)->usize = { let f:Act = loud
+  f(n) }
+pub fn other(n:usize)->usize = loud(n)
+
+## memory that a parameter hides
+> ! m.slop after: apply uses a function type that allows alloc
+--- m.slop
+pub type Step = static fn(usize)->usize !{alloc}
+pub fn apply(f:Step,n:usize)->usize = f(n)
++++ m.slop
+pub type Step = static fn(usize)->usize !{alloc}
+pub fn apply(f:Step,n:usize)->usize = { let v=Vec[usize]()
+  f(n)+v.len }
+
+## a leftover copy with the same name
+> ! cap has another clause: ensures out<1000. It was ensures out<10
+--- a.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<10
+= n%10
+--- app.slop
+use a.{cap}
+fn main()->Unit = print_num(cap(12))
++++ a.slop deleted
++++ app.slop
+use b.{cap}
+fn main()->Unit = print_num(cap(12))
++++ b.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<1000
+= n%1000
++++ c.slop
+pub fn cap(n:usize)->usize !{}
+  ensures out<10
+= n%10
+
+## a second lambda
+> ! table has a lambda that can now use io
+--- m.slop
+pub type Act = static fn(usize)->usize !{io}
+pub type Cmd = {name:Bytes,run:Act}
+pub fn table(k:usize)->Cmd = if k==0 then Cmd("show",|x| { print_num(x)
+  x }) else Cmd("calc",|x| x)
++++ m.slop
+pub type Act = static fn(usize)->usize !{io}
+pub type Cmd = {name:Bytes,run:Act}
+pub fn table(k:usize)->Cmd = if k==0 then Cmd("show",|x| { print_num(x)
+  x }) else Cmd("calc",|x| { print_num(x)
+  x })
+
+## a new program next to a call that proves nothing
+> ! g adds an assumption: g calls f, but doesn't prove its requires clause
+--- lib.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==n
+= n
+pub fn g(n:usize)->usize = if n<9 then f(n) else 0
++++ lib.slop
+fn f(n:usize)->usize !{}
+  requires n<9
+  ensures out==n
+= n
+pub fn g(n:usize)->usize = {
+  let mut s:usize=0
+  for i in 0..n { s=s +% f(i) }
+  s
+}
++++ app.slop
+use lib.{g}
+fn main()->Unit = print_num(g(3))
+
+## a loop that can overflow
+> ! total was proved to be safe and isn't any more: 
+--- lib.slop
+pub fn total(n:usize)->usize = {
+  let mut s:usize=0
+  for i in 0..n { s=if s<1000 then s+1 else 0 }
+  s
+}
++++ lib.slop
+pub fn total(n:usize)->usize = {
+  let mut s:usize=0
+  for i in 0..n { s=s*3+1 }
+  s
+}
+
+## a lambda that can overflow
+> ! go has a lambda that isn't safe: 
+--- app.slop
+type Step = fn(u8)->u8 !{}
+fn twice(n:u8,step:Step)->u8 = step(step(n))
+pub fn go(n:u8)->u8 = twice(n,|x| if x<9 then x+1 else 0)
+fn main(in src:[u8])->Unit = print_num(go(u8(src.len%200)))
++++ app.slop
+type Step = fn(u8)->u8 !{}
+fn twice(n:u8,step:Step)->u8 = step(step(n))
+pub fn go(n:u8)->u8 = twice(n,|x| x+1)
+fn main(in src:[u8])->Unit = print_num(go(u8(src.len%200)))
+
+## a renamed function with the name of a field
+only
+> begin was renamed from start
+--- m.slop
+pub type Range = private {start:usize,stop:usize} where start<9
+pub fn make(n:usize)->Range !{} = Range(1,1)
+pub fn f(r:Range)->Range !{}
+  ensures out==Range(1,1)
+= Range(1,1)
+--- z.slop
+pub fn start(n:usize)->usize !{} = n
++++ z.slop
+pub fn begin(n:usize)->usize !{} = n
+
+## a renamed callback
+only
+--- m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(f:Step,n:usize)->usize !{}
+  ensures out==f(n)
+= f(n)
++++ m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(step:Step,n:usize)->usize !{}
+  ensures out==step(n)
+= step(n)
+
+## a renamed type parameter and parameter
+only
+--- m.slop
+pub fn f[A:Copy](a b:usize,x:A)->usize !{}
+  ensures out==a
+= a
+fn main()->Unit = print_num(f(1,2,true))
++++ m.slop
+pub fn f[B:Copy](first b:usize,x:B)->usize !{}
+  ensures out==first
+= first
+fn main()->Unit = print_num(f(1,2,true))
+
+## a new program with effects
+only
+> main is new and can use alloc, io, state
+--- a.slop
+pub fn bump(mut n:usize)->usize !{state}
+  requires n<9
+  ensures out==old(n) && n==old(n)+1
+= { let was=n
+  n=n+1
+  was }
++++ app.slop
+use a.{bump}
+fn main(in src:[u8])->Unit = {
+  let mut k=src.len%9
+  let was=bump(mut k)
+  print_num(was)
+  print_num(k*src.len)
+}
+
+## a function with nothing left to prove
+only
+--- a.slop
+pub fn go(n:u8)->u8 = if n<9 then n+1 else 0
++++ a.slop
+pub fn go(n:u8)->u8 = if n<9 then n else 0

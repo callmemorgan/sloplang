@@ -2,7 +2,7 @@
 
 Start with a program that counts digits in piped input. Then try [tagged unions](#handle-every-possible-reply), [vectors](#growable-vectors) and [modules](#share-types-between-files). The examples here use the native compiler on `main` unless marked as experiments.
 
-[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Receipts](tools/receipt.md) · [Testing](tools/testing.md)
+[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Receipts](tools/receipt.md) · [Changes](tools/changes.md) · [Testing](tools/testing.md)
 
 ## Build and run
 
@@ -630,6 +630,8 @@ A function also fails if it stops with a runtime error, such as an overflow, or 
 Random inputs should never reach your files. If a function can use files, other programs, the clock, environment variables or the program's arguments, Slop refuses to run it. It prints `NOT TESTED` for these and for types it can't generate. The exit status is 0 if nothing failed, 1 after a failure and 2 if a function couldn't be tested. `--json` prints a report with `"proof": false`. See [how the tests work](tools/testing.md#test-contracts-on-generated-inputs).
 
 To see proofs, tests and generated inputs in one report, run `./slop receipt FILE --suite tests.tsv`. The [receipt](tools/receipt.md) also lists what wasn't checked.
+
+Before you commit or merge an edit, run `./slop changes`. It [compares your files with the last commit](tools/changes.md) and shows every function that can do more than before, every contract that changed and every proof that no longer works. In CI, `./slop changes origin/main...HEAD --strict` fails if it finds a regression.
 
 ## Replace a service in a test
 

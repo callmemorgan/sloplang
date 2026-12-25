@@ -382,11 +382,11 @@ class Commands:
     def __init__(self, folder=None):
         self.lock, self.stopped, self.running, self.folder = Lock(), False, set(), folder
 
-    def run(self, command):
+    def run(self, command, folder=None):
         with self.lock:
             if self.stopped:
                 raise Problem("stopped", "stopped")
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        env=dict(os.environ, TMPDIR=self.folder) if self.folder else None)
             self.running.add(process)
         with process:

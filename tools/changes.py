@@ -1,0 +1,1056 @@
+"""Show what a change means for a program: effects, contracts, proofs, types and signatures, tests and coverage."""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import difflib
+from heapq import nlargest
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+from types import SimpleNamespace
+
+import cover
+from names import CONTRACT_CALLS, NUMBERS, Binding, File, Problem, Program
+from receipt import UNUSED, Receipt, explained, listed, number
+from rename import complain, say
+
+JOBS = 4
+ENTRY = "slop_changes_entry.slop"
+UNTESTED = "Tests and coverage weren't compared. Add --suite FILE to include them."
+TITLES = {"effects": "Effects", "contract": "Contracts", "proof": "Proofs", "api": "Types and signatures", "tests": "Tests", "coverage": "Coverage"}
+TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|//[^\r\n]*|\w+|[^\s\w]')
+CLAUSES = ("requires", "ensures", "decreases")
+# Built-in names that certainly do nothing but compute.
+PURE = {*NUMBERS, "Ok", "Err", "Bool", "Bytes", "Unit", "Result", "Option", "len", "min", "max", "move", "old", "out"}
+# From best to worst. A function without a contract can't lose a proof, but it can lose its contract.
+RANKS = ("proved", "safe", "no contract", "unproved", "refuted")
+STATUS = {"proved": "proved", "safe": "proved to be safe", "no contract": "without a contract", "unproved": "not proved", "refuted": "known to fail"}
+
+
+def tokens(source, start, end, names=(), places=()):
+    """The words of some source without comments and layout. Parameters become numbers, so that a new name for one isn't a change."""
+    return tuple(names.index(match[0]) if match[0] in names and match.start() in places else match[0]
+                 for match in TOKEN.finditer(source, start, end) if not match[0].startswith(b"//"))
+
+
+def places(node):
+    """Where a name can mean a parameter. After a dot or as the name of a built-in call, the same word means something else."""
+    found, waiting = set(), [node]
+    while waiting:
+        node = waiting.pop()
+        if node.kids and node.kids[0].kind == "NAME" and node.kind not in ("arm", "patterns", "type_apply") and (
+                node.kind != "call" or node.kids[0].text not in PURE | set(CONTRACT_CALLS)):
+            found.add(node.kids[0].start)
+        waiting += node.kids
+    return found
+
+
+def shape(node):
+    return node.kind, tuple(map(shape, node.kids))
+
+
+def text(source, start, end):
+    return " ".join(b" ".join(word for word in re.split(rb"\s+", re.sub(rb'("(?:\\.|[^"\\])*")|//[^\r\n]*', lambda match: match[1] or b" ", source[start:end])))
+                    .decode(errors="replace").split())
+
+
+class Item:
+    """One declaration, in a form that doesn't depend on layout, comments or the names of parameters."""
+
+    def __init__(self, path, file, node, public):
+        self.path, self.node, self.public, source = path, node, public, file.source
+        self.name, self.line, self.kind = node.kids[0].text, file.position(node.start)[0], "function" if node.kind == "function" else "type"
+        self.key = path, self.name
+        self.words, self.shape = tokens(source, node.kids[0].end, node.end), shape(node)
+        self.clauses, self.effects, self.parts, self.fields = [], None, {}, set()
+
+        def cut(part, names=()):
+            # Without the same parameters, only the names tell which one a clause means.
+            return (tokens(source, part.start, part.end, names, places(part)), shape(part)), text(source, part.start, part.end), tokens(source, part.start, part.end)
+
+        def words(part):
+            return tokens(source, part.start, part.end)
+        if self.kind == "type":
+            for kid in node.kids[1:]:
+                if kid.kind == "where":
+                    self.clauses.append(("where", *cut(kid)))
+                elif kid.kind in ("variant", "field_decl"):
+                    self.parts[kid.kids[0].text] = words(kid), text(source, kid.start, kid.end)
+                elif kid.kind == "effects":
+                    self.effects = sorted(leaf.text for leaf in kid.kids)
+            rest = [kid for kid in node.kids[1:] if kid.kind not in ("where", "variant", "field_decl", "effects")]
+            self.fields = {name.encode() for name in self.parts}
+            self.head = node.kind, tuple(map(words, rest))
+            return
+        generics = node.kids[1] if node.kids[1].kind == "generics" else None
+        formals = [kid.kids[0].text.encode() for kid in generics.kids] if generics else []
+
+        def words(part):
+            # A new name for a type parameter isn't another type.
+            return tuple(formals.index(word) if word in formals else word for word in tokens(source, part.start, part.end))
+        params, result = node.kids[1 + bool(generics):][:2]
+        names, types = [], []
+        for group in params.kids:
+            for leaf in group.kids[:-1]:
+                names.append(leaf.text.encode())
+                types.append((group.kind, words(group.kids[-1])))
+        for kid in node.kids:
+            if kid.kind in CLAUSES:
+                self.clauses.append((kid.kind, *cut(kid, names)))
+            elif kid.kind == "effects":
+                self.effects = sorted(leaf.text for leaf in kid.kids)
+        self.names = tuple(names)
+        self.head = generics and words(generics), tuple(types), words(result)
+        self.code = tokens(source, node.kids[-1].start, node.kids[-1].end, names)
+        self.signature = text(source, node.kids[0].start, result.end)
+
+
+class Side:
+    """All Slop files of one version, in a folder of their own."""
+
+    def __init__(self, tool, label, folder, files, links):
+        self.tool, self.label, self.folder, self.files, self.links = tool, label, folder, files, links
+        self.items, self.uses, self.listed, self.mains, self.broken = {}, {}, {}, set(), {}
+        # The programs whose imports are missing with what they would need, and the files whose imports can mean several things.
+        self.partial, self.unclear, self.bases = {}, set(), {}
+        self.program = Program(tool.compiler, folder, tool.std, trees=tool.trees)
+        for path in sorted(files):
+            file = File(path, files[path])
+            try:
+                root = self.program.tree(file.source, path)[0]
+            except Problem as problem:
+                self.broken[path] = problem
+                continue
+            self.uses[path] = [tuple(part.text for part in node.kids[0].kids) for node in root.kids if node.kind == "use"]
+            self.listed[path] = [[leaf.text for leaf in node.kids[1:]] for node in root.kids if node.kind == "use"]
+            for node in root.kids:
+                if node.kind != "use":
+                    item = Item(path, file, node.kids[0] if node.kind == "public" else node, node.kind == "public")
+                    self.items[item.key] = item
+            if (path, "main") in self.items:
+                self.mains.add(path)
+
+    def closure(self, path, base):
+        """The files that a program is made of if its imports start at a folder. None if one is missing."""
+        found, waiting, start = set(), [path], path
+        while waiting:
+            path = waiting.pop()
+            if path in found:
+                continue
+            found.add(path)
+            for parts in self.uses.get(path, ()):
+                if parts[0] == "std" and self.tool.library is None:
+                    continue
+                target, real = self.target(parts, base)
+                if real not in self.files:
+                    self.partial.setdefault(start, set()).update(found, (target, real))
+                    return None
+                waiting.append(real)
+        return found
+
+    def target(self, parts, base):
+        """The file that an import means, as written and without links."""
+        inside = parts[0] == "std" and self.tool.library is not None
+        target = os.path.normpath(os.path.join(self.tool.library, *parts[1:]) if inside else os.path.join(base, *parts)) + ".slop"
+        return target, target if target in self.files else os.path.relpath(os.path.realpath(os.path.join(self.folder, target)), self.folder)
+
+    def imports(self, path):
+        """The declarations of other files that a file names in its use lines."""
+        base = self.base(path)[0]
+        return set() if base is None else {(self.target(parts, base)[1], name) for parts, names in zip(self.uses[path], self.listed[path]) for name in names}
+
+    def imported(self, path):
+        """How a file is spelled in a use line, or None if it can't be."""
+        spelled = ".".join(path[:-5].split(os.sep))
+        try:
+            self.program.tree(f"use {spelled}.{{x}}\n".encode(errors="surrogateescape"), path)
+        except Problem:
+            return None
+        return spelled
+
+    def base(self, path):
+        """The folder where the imports of a file start, and the files that it uses. Without --root, a program tries its own folder first."""
+        if path not in self.bases:
+            folder, folders, main = os.path.dirname(path), [], path in self.mains
+            while folder:
+                folders.append(folder)
+                folder = os.path.dirname(folder)
+            works = [(base, found) for base in (*folders, "") if (main or self.imported(os.path.relpath(path, base or ".")))
+                     and (found := self.closure(path, base)) is not None]
+            if not works:
+                self.bases[path] = None, None
+            elif works[-1][0] == "" and (self.tool.args.root is not None or all(found == works[0][1] for _, found in works)):
+                self.bases[path] = works[-1]
+            elif main or len(works) == 1:
+                self.bases[path] = works[0]
+            else:
+                # The programs that import this file decide.
+                known = {base for base, found in map(self.base, self.mains) if found and path in found}
+                self.bases[path] = next((work for work in works if work[0] in known), works[0])
+                if not known & {base for base, _ in works}:
+                    self.unclear.add(path)
+        return self.bases[path]
+
+
+class Changes:
+    def __init__(self, args):
+        self.args, self.trees, self.rows, self.unchecked, self.receipts, self.failed = args, {}, [], [], [], []
+        self.compiler = cover.compiler()
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
+        if top.returncode:
+            raise Problem("usage", "this needs a Git repository with files. " + top.stderr.decode(errors="replace").strip().partition("\n")[0])
+        self.top = os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\n")))
+        self.root = os.path.realpath(args.root or ".")
+        if not os.path.isdir(self.root) or args.root == "":
+            raise Problem("usage", f"--root needs a folder, and {args.root or 'an empty path'} is not one")
+        self.prefix = os.path.relpath(self.root, self.top)
+        if self.prefix.split(os.sep)[0] == "..":
+            raise Problem("usage", f"the root {self.root} is outside the repository {self.top}")
+        self.prefix = "" if self.prefix == "." else self.prefix + os.sep
+        self.std = os.path.realpath(cover.library(args.std_root))
+        # A library inside the project has its own old and new version.
+        inside = os.path.relpath(self.std, self.root)
+        self.library = None if inside.split(os.sep)[0] == ".." else inside
+
+    def git(self, *command, problem=None, input=None):
+        done = subprocess.run(["git", "--no-replace-objects", *command], input=input, capture_output=True, check=False)
+        if done.returncode:
+            raise Problem("usage", problem or done.stderr.decode(errors="replace").strip() or f"git {command[0]} failed")
+        return done.stdout
+
+    def commit(self, name):
+        found = self.git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}", problem=f"{name or 'an empty name'} is not a Git revision")
+        return found.decode().strip()
+
+    # Reading both versions
+
+    def contents(self, names):
+        """What Git stores under some object names."""
+        output, found, at = self.git("cat-file", "--batch", input=b"".join(name + b"\n" for name in names)), [], 0
+        for _ in names:
+            end = output.index(b"\n", at)
+            size = int(output[at:end].split()[2])
+            found.append(output[end + 1:end + 1 + size])
+            at = end + size + 2
+        return found
+
+    def tree(self, commit):
+        """The files of a commit below the root, by path. Git's own settings and attributes can't hide one."""
+        rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if row]
+        rows = [(head.split(), os.fsdecode(path)[len(self.prefix):]) for head, path in rows if os.fsdecode(path).startswith(self.prefix)]
+        found = {path: ("module", head[2]) for head, path in rows if head[1] == b"commit"}
+        rows = [(head, path) for head, path in rows if head[1] == b"blob" and self.wanted(path, head[0] == b"120000")]
+        for (head, path), data in zip(rows, self.contents([head[2] for head, _ in rows])):
+            found[path] = "link" if head[0] == b"120000" else "file", data
+        return found
+
+    def wanted(self, path, link=False):
+        return path.endswith(".slop") or link or bool(self.args.suite)
+
+    def working(self):
+        """The files in the folder, also new ones, but not those that Git ignores."""
+        found, sparse = {}, {}
+        rows = [(row[:1], *row[2:].split(b"\t", 1)) for row in self.git("-C", self.top, "ls-files", "-z", "-t", "-s").split(b"\0") if row]
+        rows += [(b"?", b"", path) for path in self.git("-C", self.top, "ls-files", "-z", "-o", "--exclude-standard").split(b"\0") if path]
+        for tag, head, path in rows:
+            path = os.fsdecode(path)
+            file, short = os.path.join(self.top, path), path[len(self.prefix):]
+            # Another run can keep its copies in this repository.
+            if not path.startswith(self.prefix) or any(part.startswith(".slop-changes.") for part in path.split(os.sep)):
+                continue
+            if head.startswith(b"160000"):
+                found[short] = "module", self.module(file, head.split()[1])
+            elif os.path.islink(file):
+                found[short] = "link", os.fsencode(os.readlink(file))
+            elif os.path.isfile(file):
+                if self.wanted(path):
+                    found[short] = "file", Path(file).read_bytes()
+            elif tag == b"S" and self.wanted(path, head.startswith(b"120000")):
+                # A sparse checkout leaves out files that nobody deleted.
+                sparse[short] = "link" if head.startswith(b"120000") else "file", head.split()[1]
+        for (path, (kind, _)), data in zip(sparse.items(), self.contents([name for _, name in sparse.values()])):
+            found[path] = kind, data
+        return found
+
+    def module(self, folder, name):
+        """The commit of a submodule, or something else if its files differ from that."""
+        if not os.path.lexists(os.path.join(folder, ".git")):
+            return name
+        return self.git("-C", folder, "rev-parse", "HEAD").strip() + self.git("-C", folder, "status", "--porcelain", "-z")
+
+    def side(self, label, folder, files):
+        sources, links = {}, {}
+        for path, (kind, data) in files.items():
+            if kind == "module":
+                links[path] = kind, data
+                continue
+            target = Path(folder, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if kind == "link":
+                target.symlink_to(os.fsdecode(data))
+                links[path] = kind, data
+                continue
+            target.write_bytes(data)
+            if path.endswith(".slop"):
+                try:
+                    path.encode()
+                except UnicodeEncodeError:
+                    self.skip(SimpleNamespace(label=label), path, "its name isn't UTF-8")
+                    continue
+                sources[path] = data
+        return Side(self, label, folder, sources, links)
+
+    # What to check
+
+    def match(self):
+        """Pairs of the old and the new version of each declaration. A new name or place doesn't make it a new one."""
+        old, new = dict(self.old.items), dict(self.new.items)
+        self.pairs = {key: key for key in old if key in new and old[key].kind == new[key].kind}
+        for key in self.pairs:
+            del old[key], new[key]
+
+        def closest(a, count=5):
+            """The new functions that share the most words with an old one, whatever their order."""
+            matcher = difflib.SequenceMatcher(None, (), old[a].code, False)
+
+            def shared(b):
+                matcher.set_seq1(new[b].code)
+                return matcher.quick_ratio()
+            return nlargest(count, (b for b in new if new[b].kind == "function"), key=shared)
+        # Comparing the order takes long, so after a big change only do that for the best choices.
+        chosen = {(a, b) for a in old if old[a].kind == "function" for b in closest(a)} if len(old) * len(new) > 1000 else None
+
+        def alike(a, b, least):
+            """How much of the code is the same, from 0 to 1. Added code doesn't matter within one file, because it can hide what was there."""
+            if chosen is not None and (a.key, b.key) not in chosen:
+                return 0
+            matcher = difflib.SequenceMatcher(None, b.code, a.code, False)
+            near = a.path == b.path and len(a.code) > 2
+            most = matcher.quick_ratio()
+            if most < least and not near or len(a.code) * len(b.code) > 1_000_000:
+                return most
+            ratio = matcher.ratio()
+            kept = sum(block.size for block in matcher.get_matching_blocks()) / len(a.code) if near else 0
+            return max(ratio, kept if kept >= .8 else 0)
+
+        def pair(score, least):
+            choices = sorted(((value, a, b) for a in old for b in new if old[a].kind == new[b].kind and (value := score(old[a], new[b])) >= least),
+                             key=lambda row: (-row[0], row[1:]))
+            for _, a, b in choices:
+                if a in old and b in new:
+                    self.pairs[a] = b
+                    del old[a], new[b]
+
+        def same(a, b):
+            return (a.words, a.shape) == (b.words, b.shape)
+        # The same name in another file, then the same text, then something similar. Every program has a main, so that name alone says nothing.
+        pair(lambda a, b: a.name == b.name and (3 if same(a, b) else 1 if a.kind == "type" else (1 + alike(a, b, 0)) * (a.name != "main" or alike(a, b, .5) >= .5)), 1)
+        pair(same, 1)
+        pair(lambda a, b: a.kind == "function" and "main" not in (a.name, b.name) and alike(a, b, .6) + (a.path == b.path and a.head == b.head), .6)
+        self.removed, self.added = old, new
+        self.back = {b: a for a, b in self.pairs.items()}
+        # Everything that names a renamed declaration changes with it.
+        self.renames, kept = {}, {name for _, name in self.new.items}
+        for a, b in self.pairs.items():
+            old, new = a[1].encode(), b[1].encode()
+            if old != new and a[1] not in kept and not {a[1], b[1]} & (PURE | set(CONTRACT_CALLS)):
+                for path in self.old.uses:
+                    if path == a[0] or a in self.old.imports(path):
+                        self.renames.setdefault(path, {})[old] = new
+
+    def same(self, item, old, new):
+        """Tell whether two versions of some code are the same, apart from other declarations that were renamed. A name after a dot is a field."""
+        names = self.renames.get(item.path, {})
+
+        def renamed(at, word):
+            return names.get(word, word) == new[at] and (old[at - 1:at] != (b".",) or old[at - 2:at] == (b".", b".")) and word not in item.fields
+        if old is None or new is None or len(old) != len(new):
+            return old == new
+        return all(word == new[at] or (self.same(item, word, new[at]) if isinstance(word, tuple) else renamed(at, word)) for at, word in enumerate(old))
+
+    def moved(self):
+        """Links and submodules that lead to other files now. Those files don't have to change themselves."""
+        found = set()
+        for path in sorted({*self.old.links, *self.new.links}):
+            old, new = self.old.links.get(path), self.new.links.get(path)
+            if old == new:
+                continue
+            if "module" in (old or [""])[0] + (new or [""])[0]:
+                self.skip(self.new, path, "this Git submodule changed, and its files aren't compared")
+                continue
+            if old and new and not path.endswith(".slop"):
+                self.skip(self.new, path, "this link leads to another folder now")
+            for side in (self.old, self.new):
+                real = os.path.relpath(os.path.realpath(os.path.join(side.folder, path)), side.folder)
+                found |= {file for file in side.files if file == real or file.startswith(real + os.sep)}
+        return found
+
+    def entries(self):
+        """The programs that a changed file is part of. Files without a main get one that imports them."""
+        changed = {path for path in {*self.old.files, *self.new.files} if self.old.files.get(path) != self.new.files.get(path)}
+        moved = changed | self.moved()
+        chosen = None
+        if self.args.entry:
+            chosen = {os.path.relpath(os.path.realpath(path), self.root) for path in self.args.entry}
+            for path in sorted(chosen - self.new.mains):
+                raise Problem("usage", f"{path} is not a program in this version")
+            chosen |= {self.back[path, "main"][0] for path in chosen if (path, "main") in self.back}
+        plans, covered, libraries, left = {self.old: {}, self.new: {}}, {self.old: set(), self.new: set()}, {}, set()
+        for side in (self.old, self.new):
+            libraries[side] = []
+            for path in sorted(set(side.files) - set(side.broken)):
+                files = side.base(path)[1]
+                if self.library is not None and path == os.path.normpath(os.path.join(self.library, "core.slop")):
+                    # The compiler has a copy of this file and refuses to import another one.
+                    if path in changed and any(not self.new.items.get(key) or item.words != self.new.items[key].words for key, item in self.old.items.items() if key[0] == path) \
+                            or any(key[0] == path for key in self.added):
+                        self.skip(side, path, "the compiler has its own copy of this file, so nothing checked the change")
+                    covered[side].add(path)
+                elif files is None:
+                    if path in changed or side.partial.get(path, set()) & moved:
+                        missing = path in side.partial
+                        self.skip(side, path, "one of its imports is missing" if missing else "no program can import a file with this name")
+                elif files & moved and path in side.unclear:
+                    self.skip(side, path, "its imports can start in more than one folder. Use --root to choose one")
+                elif files & moved and path not in side.mains:
+                    libraries[side].append(path)
+                elif files & moved and (chosen is None or path in chosen):
+                    plans[side][path] = side.base(path)[0], os.path.join(side.folder, path)
+                elif files & moved and side is self.new:
+                    left.add(path)
+        # Look at the same programs in both versions, even if one of them doesn't use a changed file.
+        for side, other, pairs in ((self.old, self.new, self.back), (self.new, self.old, self.pairs)):
+            for path in [path for path in plans[other] if isinstance(path, str) and (path, "main") in pairs]:
+                path = pairs[path, "main"][0]
+                if path not in plans[side] and side.base(path)[1] is not None:
+                    plans[side][path] = side.base(path)[0], os.path.join(side.folder, path)
+        for side in (self.old, self.new):
+            for path in plans[side]:
+                covered[side] |= side.base(path)[1]
+            if chosen is None:
+                covered[side] |= self.bundle(side, libraries[side], plans[side])
+        for side, other in ((self.old, self.new), (self.new, self.old)):
+            more = covered[other] - covered[side] - side.mains - set(side.broken)
+            covered[side] |= self.bundle(side, sorted(more & set(side.files)), plans[side])
+        for side in (self.old, self.new):
+            missed = sorted(changed & set(side.files) - covered[side] - set(side.broken))
+            for path in missed if chosen is None else missed[:1]:
+                own = "std" in path.split(os.sep)[:-1] and self.library is None
+                more = f", and {len(missed) - 1} more" if len(missed) > 1 else ""
+                self.skip(side, path, f"--entry leaves it out{more}" if chosen else f"programs use the library in {self.std}, not this file. Choose one with --std-root"
+                          if own else "no program and no other file can use it")
+            for path in sorted(changed & set(side.broken)):
+                problem = side.broken[path]
+                self.skip(side, path, f"line {problem.module.position(problem.start)[0]}: {problem}" if problem.module else str(problem))
+        if left:
+            self.skip(self.new, min(left), f"--entry leaves out this program, which uses a changed file{f', and {len(left) - 1} more' if len(left) > 1 else ''}", False)
+        return changed, moved, plans
+
+    def bundle(self, side, paths, plans):
+        """Plan programs that import these files. One program can import many files, but only one thing with each name."""
+        groups, seen = {}, set()
+        for path in paths:
+            base, files = side.base(path)
+            names = sorted((item for item in side.items.values() if item.path == path and item.public), key=lambda item: item.kind != "function")
+            # Without a library in the project, `use std` never means one of its files.
+            if not names or files is None or self.library is None and os.path.relpath(path, base or ".").startswith("std" + os.sep):
+                continue
+            here = groups.setdefault(base, [])
+            group = next(((group, item) for group in here for item in names if item.name not in group), None)
+            if not group:
+                here.append({})
+                group = here[-1], names[0]
+            group[0][group[1].name] = path
+            seen |= files
+        for base, here in groups.items():
+            for group in here:
+                plans["", base, len(plans)] = base, group
+        return seen
+
+    def skip(self, side, path, message, strict=True):
+        row = {"version": side.label, "file": path, "message": message, "blocks": strict}
+        if row not in self.unchecked:
+            self.unchecked.append(row)
+
+    def miss(self, side, path, message):
+        """Something wasn't checked. If part of this version doesn't compile, that's already known, and it's the likely reason."""
+        if not any(row["blocks"] and row["version"] == side.label for row in self.failed):
+            self.skip(side, path, message)
+
+    def program(self, side, name, base, group):
+        """Write a program that only imports files, and return its path."""
+        path = os.path.join(side.folder, base, f"{name}_{ENTRY}")
+        lines = []
+        for item, file in group.items():
+            standard = self.library is not None and file.startswith(self.library + os.sep)
+            spelled = side.imported(os.path.relpath(file, self.library if standard else base or "."))
+            lines.append(f"use {'std.' * standard}{spelled}.{{{item}}}\n")
+        Path(path).write_text("".join(lines) + "fn main()->Unit = ()\n")
+        return path
+
+    def check(self, side, key, base, file):
+        """The receipt of one program, or of several if its files can't be imported together."""
+        files = [file]
+        if isinstance(file, dict):
+            files = [self.program(side, f"g{key[2]}", base, file)]
+        found = []
+        while files:
+            path = files.pop()
+            std = os.path.join(side.folder, self.library) if self.library is not None else self.args.std_root
+            args = SimpleNamespace(file=path, root=os.path.join(side.folder, base), std_root=std, suite=None, jobs=1, timeout=None,
+                                   skip=["tests", "inputs"], library=self.library is not None)
+            receipt = Receipt(args)
+            self.receipts.append(receipt)
+            try:
+                found.append((receipt, receipt.result()))
+            except Problem as problem:
+                if problem.code == "stopped":
+                    raise
+                if isinstance(file, dict) and len(file) > 1:
+                    files = [self.program(side, f"s{key[2]}_{index}", base, {name: path}) for index, (name, path) in enumerate(file.items())]
+                    file = None
+                    continue
+                where = os.path.relpath(problem.module.path, side.folder) if problem.module else path
+                line = f"line {problem.module.position(problem.start)[0]}: " if problem.module else ""
+                where = next(iter(file.values())) if where.endswith(ENTRY) and isinstance(file, dict) else os.path.relpath(os.path.join(side.folder, where), side.folder)
+                self.skip(side, where, line + str(problem))
+        return found
+
+    def facts(self, side, results):
+        """What the receipts say about each function: its effects, its proof in each program and what its contract refers to."""
+        facts = SimpleNamespace(effects={}, lambdas={}, proofs={}, whole={}, assumed={}, claims={}, calls={}, types={}, words={}, terms={}, doubts={}, broken={})
+
+        def key(file, name):
+            return os.path.relpath(file, side.folder), name
+        for entry, found in results.items():
+            for receipt, result in found:
+                facts.whole[entry] = next(row for row in result["checks"] if row["check"] == "proof")
+                for module in receipt.source.modules.values():
+                    if module.path.startswith(side.folder + os.sep):
+                        for item, _ in module.declarations():
+                            self.names(facts, module, item, key)
+                proved = set()
+                for row in result["functions"]:
+                    at = key(row["file"], row["function"])
+                    if "effects" in row:
+                        facts.effects.setdefault(at, set()).update(row["effects"])
+                    if row["proof"]:
+                        facts.proofs[entry, at] = row["proof"]
+                        if row["proof"]["status"] in RANKS[:2]:
+                            proved.add(at)
+                for (file, name), message in receipt.doubts.items():
+                    facts.doubts.setdefault(key(file, name), message)
+                for file, offset, effects, message in receipt.lambdas:
+                    module = receipt.source.modules.get(file)
+                    if owner := module and module.inside(offset):
+                        facts.lambdas.setdefault(key(file, owner.name), {}).setdefault(offset, set()).update(effects)
+                        if message:
+                            facts.broken.setdefault(key(file, owner.name), set()).add(message)
+                # A caller can add an assumption that another one already made.
+                for row in result["assumed"]:
+                    if row["code"] == "requires":
+                        at = key(row["file"], row["function"])
+                        callers = {caller for caller, called in facts.calls.items() if at in called and caller not in proved} or {at}
+                        for caller in callers:
+                            facts.assumed[entry, "requires", at, caller] = f"{caller[1]} calls {at[1]}, but doesn't prove its requires clause"
+                    for called in row.get("calls", ()):
+                        at = key(called["file"], called["function"])
+                        for caller in (key(name["file"], name["function"]) for name in row["functions"]):
+                            if at in facts.calls.get(caller, ()):
+                                facts.assumed[entry, "returns", at, caller] = f"the proof of {caller[1]} only covers calls of {at[1]} that return"
+                    if row["code"] == "recursion":
+                        for name in row["functions"]:
+                            at = key(name["file"], name["function"])
+                            facts.assumed[entry, row["limit"], at, at] = f"the proof of {at[1]} only covers {row['limit']} nested calls"
+        return facts
+
+    def names(self, facts, module, item, key):
+        """Which other declarations one refers to: in its contract, in its signature and anywhere."""
+        at, claims, types, calls, words, terms = key(module.path, item.kids[0].text), set(), set(), set(), set(), set()
+        waiting = [(kid, "claim" if kid.kind in (*CLAUSES, "where") else "code" if item.kind == "function" and kid is item.kids[-1] else "type") for kid in item.kids[1:]]
+        while waiting:
+            node, part = waiting.pop()
+            waiting += [(kid, part) for kid in node.kids]
+            name = module.table[node.index] if node.kind == "NAME" else None
+            if part == "claim" and (isinstance(name, str) or isinstance(name, Binding) and name.kind in ("variant", "field")):
+                terms.add(name if isinstance(name, str) else name.name)
+            if isinstance(name, Binding) and name.kind == "variant":
+                name = name.owner
+            if isinstance(name, Binding) and name.kind in ("function", "record", "union", "callback type"):
+                (claims if part == "claim" else types if part == "type" else calls).add(key(name.module.path, name.name))
+            elif isinstance(name, str) and part == "code":
+                words.add(name)
+        for found, more in ((facts.claims, claims), (facts.types, types), (facts.calls, calls | claims | types), (facts.words, words), (facts.terms, terms)):
+            found.setdefault(at, set()).update(more)
+
+    def reach(self, facts, keys):
+        found, waiting = set(), list(keys)
+        while waiting:
+            key = waiting.pop()
+            if key not in found:
+                found.add(key)
+                waiting += facts.calls.get(key, ())
+        return found
+
+    def later(self, keys):
+        """The same declarations in the new version. None stands for one that's gone. One of a library outside the project stays the same."""
+        return {self.pairs.get(key, None if key in self.old.items else key) for key in keys}
+
+    # Comparing them
+
+    def tell(self, kind, item, message, worse=False, **details):
+        row = {"kind": kind, "regression": bool(worse), "file": item.path, "line": item.line, "name": item.name, "message": message, **details}
+        if row not in self.rows:
+            self.rows.append(row)
+
+    def compare(self, before, after):
+        altered = {b for a, b in self.pairs.items() if not self.same(self.old.items[a], self.old.items[a].words, self.new.items[b].words) or self.old.items[a].shape != self.new.items[b].shape}
+        for a, b in sorted(self.pairs.items(), key=lambda pair: pair[1]):
+            old, new = self.old.items[a], self.new.items[b]
+            if a != b:
+                verb = "takes the place of" if b in altered and old.name != new.name else "moved from" if old.name == new.name else "was renamed from"
+                self.tell("api", new, f"{verb} {old.path + ':' if old.path != new.path else ''}{old.name}", before=old.name)
+            if b in altered or old.public != new.public:
+                self.signature(old, new)
+                self.clauses(old, new)
+            self.effects(a, b, old, new, before, after, altered)
+            self.meaning(a, b, old, new, before, after, altered)
+        # Nobody knows what's in a file that can't be read.
+        for item in self.removed.values():
+            if item.clauses and item.path not in self.new.broken:
+                self.tell("contract", item, f"was removed, with its contract: {'; '.join(clause[2] for clause in item.clauses)}", True)
+            elif item.path not in self.new.broken:
+                self.tell("api", item, "was removed")
+        for item in self.added.values():
+            # An old copy elsewhere doesn't hide that another version took its place.
+            old = next((self.old.items[a] for a in self.pairs if a[1] == item.name != "main" and self.old.items[a].kind == item.kind and a not in self.new.items), None)
+            if old and item.path not in self.old.broken:
+                self.clauses(old, item)
+                if set(after.effects.get(item.key, ())) - set(before.effects.get(old.key, after.effects.get(item.key, ()))):
+                    self.gained(item, before.effects[old.key], after.effects[item.key], ("can now use", "can no longer use"))
+            if item.path not in self.old.broken:
+                effects = sorted(after.effects.get(item.key, ()) or item.effects or ())
+                self.tell("api", item, "is new" + (f" and can use {', '.join(effects)}" if effects else ""), effects=effects)
+        self.proofs(before, after, altered)
+
+    def signature(self, old, new):
+        if old.public != new.public:
+            self.tell("api", new, "is public now" if new.public else "is no longer public")
+        if old.kind == "function":
+            if not self.same(old, old.head, new.head):
+                self.tell("api", new, f"has a new signature: {new.signature}. It was {old.signature}", before=old.signature, after=new.signature)
+            if old.effects is not None and new.effects is None:
+                self.tell("api", new, f"no longer limits its effects to !{{{','.join(old.effects)}}}")
+            return
+        what = {"variant": "variant", "field_decl": "field"}.get(next((kid.kind for kid in (*new.node.kids[1:], *old.node.kids[1:]) if kid.kind in ("variant", "field_decl")), ""), "part")
+        for name in [*old.parts, *(name for name in new.parts if name not in old.parts)]:
+            was, now = old.parts.get(name, (None, None)), new.parts.get(name, (None, None))
+            if not self.same(old, was[0], now[0]):
+                message = f"has a new {what} {now[1]}" if name not in old.parts else f"no longer has the {what} {was[1]}" if name not in new.parts \
+                    else f"has another {what}: {now[1]}. It was {was[1]}"
+                self.tell("api", new, message, before=was[1], after=now[1])
+        if not self.same(old, old.head, new.head):
+            self.tell("api", new, "has another declaration")
+        elif list(old.parts) != list(new.parts) and set(old.parts) == set(new.parts):
+            self.tell("api", new, f"has its {what}s in another order")
+
+    def clauses(self, old, new):
+        """A clause that's gone or different is a regression. Nobody has shown that a new one says as much."""
+        numbered = old.kind == "type" or self.same(old, old.head[1], new.head[1])
+        # With other parameters, only their names tell which one a clause means. A name that moved tells nothing.
+        both = [] if numbered else [name for name in old.names if name in new.names]
+        moved = [] if numbered else [name for name in both if old.names.index(name) != new.names.index(name)] if len(old.names) == len(new.names) \
+            else both if both != [name for name in new.names if name in both] else []
+
+        def equal(one, other):
+            words = (one[1][0], other[1][0]) if numbered else (one[3], other[3])
+            return one[0] == other[0] and one[1][1] == other[1][1] and self.same(old, *words) and not set(one[3]) & set(moved)
+        left = list(new.clauses)
+        gone = []
+        for clause in old.clauses:
+            match = next((other for other in left if equal(clause, other)), None)
+            if match:
+                left.remove(match)
+            else:
+                gone.append(clause)
+        for kind, _, words, _ in gone:
+            other = next((clause for clause in left if clause[0] == kind), None)
+            if other:
+                left.remove(other)
+                self.tell("contract", new, f"has another clause: {other[2]}. It was {words}" + (", but a parameter had another place" if other[2] == words else ""), True,
+                          before=words, after=other[2])
+            else:
+                self.tell("contract", new, f"no longer has {words}", True, before=words, after=None)
+        for kind, _, words, _ in left:
+            # A new requires clause makes every other promise cover fewer inputs.
+            self.tell("contract", new, f"has a new clause: {words}" + (". Its contract now covers fewer inputs" if kind == "requires" else ""), kind == "requires",
+                      before=None, after=words)
+
+    def allowed(self, side, keys):
+        """What the function types among some declarations can do."""
+        return {effect for key in keys if key in side.items and side.items[key].kind == "type" for effect in side.items[key].effects or ()}
+
+    def gained(self, new, was, now, told, why=""):
+        more, both = sorted(set(now) - set(was)), sorted(set(was) & set(now))
+        if more:
+            self.tell("effects", new, f"{told[0]} {', '.join(more)}" + (f", besides {', '.join(both)}" if both else "") + why, True, before=sorted(was), after=sorted(now))
+        if lost := sorted(set(was) - set(now)):
+            self.tell("effects", new, f"{told[1]} {', '.join(lost)}", before=sorted(was), after=sorted(now))
+
+    def effects(self, a, b, old, new, before, after, altered):
+        types = before.types.get(a, set()), after.types.get(b, set())
+        if old.kind == "type":
+            if old.effects != new.effects:
+                self.gained(new, old.effects or (), new.effects or (), ("allows functions that use", "no longer allows functions that use"))
+        given = self.allowed(self.old, self.kinds(self.old, before, types[0])), self.allowed(self.new, self.kinds(self.new, after, types[1]))
+        if self.later(types[0]) != types[1]:
+            self.gained(new, *given, ("can now hold functions that use" if new.kind == "type" else "can now be given or return functions that use",
+                                      "can no longer hold functions that use" if new.kind == "type" else "can no longer be given or return functions that use"))
+        if old.kind == "type":
+            return
+        was, now = before.effects.get(a, old.effects), after.effects.get(b, new.effects)
+        if a not in before.effects or b not in after.effects:
+            reach = self.reach(before, [a]), self.reach(after, [b])
+            touched = reach[1] | self.later(reach[0])
+            # The compiler doesn't look at a generic function that nothing calls, so what it declares isn't known to be true.
+            if b in altered or touched & (altered | set(self.added)) or None in touched or a in before.calls and b in after.calls and self.later(reach[0]) != reach[1]:
+                self.miss(self.new if b not in after.effects else self.old, new.path, f"no program uses {new.name}, so nothing checked its effects and its proof")
+        if was is not None and now is not None:
+            self.gained(new, was, now, ("can now use", "can no longer use"), "" if b in altered else ", because of what it calls")
+        # Each lambda counts, because a function can have one that did this before.
+        was, now = (Counter(effect for effects in facts.lambdas.get(key, {}).values() for effect in effects) for facts, key in ((before, a), (after, b)))
+        if more := sorted(effect for effect in now if now[effect] > was[effect]):
+            self.tell("effects", new, f"has a lambda that can now use {', '.join(more)}", True)
+        # The compiler adds the effects of a function type to those of a function that uses it, so more of its own wouldn't show.
+        near = after.calls.get(b, set())
+        hidden = self.allowed(self.new, self.kinds(self.new, after, near.union(*(after.types.get(key, ()) for key in near)))) & after.effects.get(b, set())
+        if b in altered and hidden:
+            more = {key[1] for key in near - self.later(before.calls.get(a, set())) if after.effects.get(key, set()) & hidden}
+            more |= {word for word in after.words.get(b, set()) - before.words.get(a, set()) if word not in PURE}
+            if more:
+                self.miss(self.new, new.path, f"{new.name} uses a function type that allows {', '.join(sorted(hidden))}, so it isn't known if it uses more itself now that it "
+                          f"mentions {listed(sorted(more))}")
+
+    def kinds(self, side, facts, keys):
+        """Some types, and the types inside them."""
+        found, waiting = set(), list(keys)
+        while waiting:
+            key = waiting.pop()
+            if key not in found and key in side.items and side.items[key].kind == "type":
+                found.add(key)
+                waiting += facts.types.get(key, ())
+        return found
+
+    def meaning(self, a, b, old, new, before, after, altered):
+        """A declaration can stay the same while the ones that it names change."""
+        was, now = self.later(before.types.get(a, ())), after.types.get(b, set())
+        if was != now and self.same(old, old.head, new.head) and b not in altered and a in before.types and b in after.types:
+            self.tell("contract" if new.clauses else "api", new, f"means another {listed(sorted(key[1] for key in now - was)) or 'type'} now", bool(new.clauses))
+        if new.clauses and a in before.claims and b in after.claims:
+            was, now = self.later(self.reach(before, before.claims[a])), self.reach(after, after.claims[b])
+            # Another file can declare the same name, so a contract with the same words can call something else.
+            other = sorted({key[1] for key in now if key in altered or key not in was})
+            # Words can look the same and mean another field, variant or built-in function.
+            terms = before.terms[a] ^ after.terms[b]
+            if terms and len(old.clauses) == len(new.clauses) and not any(row["kind"] == "contract" and (row["file"], row["line"]) == (new.path, new.line) for row in self.rows):
+                self.tell("contract", new, f"has a contract that means something else, because of {listed(sorted(terms))}", True)
+            if other or was - now:
+                self.tell("contract", new, f"has a contract that depends on {listed(other) if other else 'something that is gone'}, which changed", True)
+
+    def proofs(self, before, after, altered):
+        entries = {}
+        for entry, now in after.whole.items():
+            entries[entry] = self.back.get((entry, "main"), (None,))[0] if isinstance(entry, str) else entry
+            was = before.whole.get(entries[entry])
+            if was and was["whole_program"] and not now["whole_program"] and isinstance(entry, str):
+                self.tell("proof", self.new.items[entry, "main"], "isn't proved as a whole program any more: " + explained(now["reason"]), True)
+        best = [{}, {}]
+        for found, facts in zip(best, (before, after)):
+            for (_, key), proof in facts.proofs.items():
+                if key not in found or RANKS.index(proof["status"]) < RANKS.index(found[key]["status"]):
+                    found[key] = proof
+        for key, proof in best[0].items():
+            if key in self.pairs and self.pairs[key] not in best[1] and proof["status"] in RANKS[:2]:
+                self.miss(self.new, self.pairs[key][0], f"no proof looked at {self.pairs[key][1]} any more")
+        # Compare what's known about a function overall, and then program by program. Both can get worse alone.
+        pairs = [(key, best[0].get(self.back.get(key)), now, None) for key, now in best[1].items()]
+        for (entry, key), now in after.proofs.items():
+            old = self.back.get(key)
+            if was := before.proofs.get((entries[entry], old)):
+                pairs.append((key, was, now, entry))
+            elif now["status"] == "refuted" and old in best[0]:
+                # A new program can use a generic function with another type.
+                pairs.append((key, best[0][old], now, entry))
+        for key, was, now, entry in pairs:
+            if key not in self.new.items or was and was["status"] == now["status"]:
+                continue
+            new = self.new.items[key]
+            reason = f": {explained(now)}" if "message" in now else f": {after.doubts[key]}" if now["status"] == "no contract" and key in after.doubts else ""
+            if was is None:
+                if now["status"] in ("unproved", "refuted"):
+                    self.tell("proof", new, f"is {STATUS[now['status']]}{reason}", now["status"] == "refuted", before=None, after=now["status"])
+            elif (now.get("message") == UNUSED or now.get("message", "").endswith("needs a proof of the whole program")) and not self.reach(after, [key]) & (altered | set(self.added)):
+                # Nothing in it changed. It's only checked as a part of something else now.
+                continue
+            elif {was["status"], now["status"]} == {"safe", "no contract"}:
+                # Without a contract, a function is only proved along with a whole program.
+                if now["status"] == "safe":
+                    if key in altered:
+                        self.tell("proof", new, "is proved to be safe now", before="no contract", after="safe")
+                elif reason:
+                    self.tell("proof", new, f"was proved to be safe and isn't any more{reason}", True, before="safe", after="no contract")
+            else:
+                worse = RANKS.index(now["status"]) > RANKS.index(was["status"])
+                self.tell("proof", new, f"was {STATUS[was['status']]} and is now {STATUS[now['status']]}{reason if now['status'] != 'no contract' else ''}", worse,
+                          before=was["status"], after=now["status"])
+        for a, b in self.pairs.items():
+            for message in sorted(after.broken.get(b, set()) - before.broken.get(a, set())):
+                self.tell("proof", self.new.items[b], f"has a lambda that isn't safe: {message}", True)
+        known = {(code, self.pairs.get(key), self.pairs.get(caller)) for _, code, key, caller in before.assumed}
+        limits = {}
+        for _, code, key, _ in before.assumed:
+            if isinstance(code, int):
+                limits[self.pairs.get(key)] = min(code, limits.get(self.pairs.get(key), code))
+        for (entry, code, key, caller), message in sorted(after.assumed.items(), key=repr):
+            place = self.new.items.get(caller) or self.new.items.get(key)
+            if not place or (code, key, caller) in known or isinstance(code, int) and code >= limits.get(key, code + (key in self.back)):
+                continue
+            # A new function that assumes something is only a new function. Of the old ones, only the first that doesn't prove a clause makes a proof worse.
+            first = code != "requires" or key in self.back and not any(row[:2] == (code, key) for row in known)
+            self.tell("proof", place, f"adds an assumption: {message}", caller in self.back and first)
+
+    # Tests
+
+    def suite(self, side, *options):
+        path = os.path.relpath(os.path.realpath(self.args.suite), self.root)
+        if not os.path.isfile(os.path.join(side.folder, path)):
+            return None
+        std = os.path.join(side.folder, self.library) if self.library is not None else self.args.std_root
+        command = [str(cover.ROOT / "tools/cover.py"), "--suite", path, "--root", ".", "--json", "--jobs", str(self.args.jobs), *options,
+                   *(["--std-root", std] if std else []), *(["--timeout", str(self.args.timeout)] if self.args.timeout is not None else [])]
+        commands = cover.Commands(side.folder + ".tmp")
+        os.makedirs(side.folder + ".tmp", exist_ok=True)
+        self.receipts.append(SimpleNamespace(commands=commands))
+        done = commands.run([sys.executable, *command], side.folder)
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            problem = json.loads(done.stderr)["message"] if done.stderr.startswith(b"{") else done.stderr.decode(errors="replace").strip()
+            self.skip(side, path, problem)
+            return None
+
+    def tests(self):
+        before, after = self.suite(self.old), self.suite(self.new)
+        if after is None:
+            return self.skip(self.new, self.args.suite, "this version has no such suite") if not self.unchecked else None
+        was = {row["name"]: row["status"] for row in before["tests"]} if before else {}
+        now = {row["name"]: row for row in after["tests"]}
+        here = SimpleNamespace(path=os.path.relpath(os.path.realpath(self.args.suite), self.root), line=1)
+        for name, row in now.items():
+            here.name = name
+            if row["status"] != "passed":
+                self.tell("tests", here, f"{row['status']}" + (", like before" if was.get(name) not in (None, "passed") else ", and passed before" if name in was else " and is new"),
+                          was.get(name) in (None, "passed"))
+        for name in sorted(was.keys() - now.keys()):
+            here.name = name
+            self.tell("tests", here, "was removed", was[name] == "passed")
+        old, new = ({row[0]: row[1:] for row in (line.split(b"\t") for line in Path(side.folder, here.path).read_bytes().splitlines()) if len(row) > 1}
+                    if before else {} for side in (self.old, self.new))
+        for name in sorted(old.keys() & new.keys()):
+            here.name = name.decode(errors="replace")
+            if old[name] != new[name]:
+                self.tell("tests", here, "isn't the same test any more. Its program, input or expected result is different")
+        seen = {os.path.relpath(row["file"], self.new.folder) for row in after["branches"]}
+        for path in sorted({item.path for item in self.new.items.values() if item.kind == "function"} - seen):
+            if self.old.files.get(path) != self.new.files[path]:
+                self.tell("coverage", SimpleNamespace(path=path, line=1, name=""), "changed, and no test in the suite runs a program that uses it")
+        for row in after["branches"]:
+            path = os.path.relpath(row["file"], self.new.folder)
+            old, new = self.old.files.get(path, b"").splitlines(), self.new.files.get(path, b"").splitlines()
+            if row["covered"] or old == new:
+                continue
+            last = File(path, self.new.files[path]).position(max(row["start"], row["end"] - 1))[0]
+            lines = self.lines.setdefault(path, [block for block in difflib.SequenceMatcher(None, old, new, False).get_opcodes() if block[0] != "equal"])
+            if any(start < last and row["line"] <= max(end, start + 1) for _, _, _, start, end in lines):
+                place = SimpleNamespace(path=path, line=row["line"], name=row["function"])
+                told = "can't be measured" if row["covered"] is None else f"never {cover.RAN[row['branch']]} in a test"
+                self.tell("coverage", place, f"{row['text']}: {told}", branch=row["branch"])
+
+    def outside(self, base, head):
+        """The library can be in the same repository, but outside the root. Then both versions are checked with the new one."""
+        path = os.path.relpath(self.std, self.top)
+        if self.library is not None or path.split(os.sep)[0] == "..":
+            return
+        found = self.git("-C", self.top, "diff", "--name-only", "--no-ext-diff", "--no-renames", "-z", base, *([head] if head else []), "--", path)
+        if not head:
+            found += self.git("-C", self.top, "ls-files", "-z", "-o", "--exclude-standard", "--", path)
+        if b".slop\0" in found:
+            self.skip(SimpleNamespace(label="after"), os.path.relpath(self.std, self.root), "the standard library changed too. Use a --root that contains it")
+
+    def result(self):
+        first, dots, second = ("HEAD" if self.args.base is None else self.args.base).partition("..")
+        if dots and self.args.head is not None:
+            raise Problem("usage", "write BASE..HEAD or BASE HEAD, not both")
+        if second.startswith("."):
+            second = second[1:] or "HEAD"
+            first = self.git("merge-base", self.commit(first or "HEAD"), self.commit(second), problem=f"{first or 'HEAD'} and {second} have no commit in common. "
+                             "If this is a shallow clone, fetch more of its history").decode().strip()
+        head = (second or "HEAD" if dots else None) if self.args.head is None else self.args.head
+        base, head = self.commit(first or ("HEAD" if dots else "")), None if head is None else self.commit(head)
+        self.lines = {}
+        self.outside(base, head)
+        # The temporary folder can be inside the project.
+        before, now = self.tree(base), self.working() if head is None else self.tree(head)
+        with TemporaryDirectory(prefix=".slop-changes.", ignore_cleanup_errors=True) as folder:
+            folder = os.path.realpath(folder)
+            for name in ("old", "new"):
+                os.mkdir(os.path.join(folder, name))
+            self.old = self.side("before", os.path.join(folder, "old"), before)
+            self.new = self.side("after", os.path.join(folder, "new"), now)
+            self.match()
+            changed, moved, plans = self.entries()
+            results = {self.old: {}, self.new: {}}
+            with ThreadPoolExecutor(JOBS) as pool:
+                try:
+                    running = [(side, key, pool.submit(self.check, side, key, *plan)) for side, plan_of in plans.items() for key, plan in plan_of.items()]
+                    for side, key, done in running:
+                        results[side][key] = done.result()
+                    self.failed = list(self.unchecked)
+                    if moved:
+                        self.compare(self.facts(self.old, results[self.old]), self.facts(self.new, results[self.new]))
+                    if self.args.suite:
+                        self.tests()
+                except BaseException:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    for receipt in self.receipts:
+                        if receipt.commands:
+                            receipt.commands.stop()
+                    raise
+        # What couldn't be checked in either version only needs one line.
+        self.unchecked = [row for row in self.unchecked if row["version"] == "after" or {**row, "version": "after"} not in self.unchecked]
+        order = list(TITLES)
+        self.rows.sort(key=lambda row: (order.index(row["kind"]), not row["regression"], row["file"], row["line"], row["name"], row["message"]))
+        worse = sum(row["regression"] for row in self.rows)
+        return {"base": base, "head": head, "files": sorted(changed), "regressions": worse,
+                "passed": not worse and not any(row["blocks"] for row in self.unchecked), "tested": bool(self.args.suite), "changes": self.rows, "unchecked": self.unchecked}
+
+
+# The report
+
+def sentence(row):
+    return " ".join(filter(None, (f"{row['file']}:{row['line']}", row["name"], row["message"])))
+
+
+def folded(rows):
+    """What wasn't checked, with files that share a reason on one line."""
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["blocks"], row["version"], row["message"]), []).append(row["file"])
+    for (blocks, version, message), files in groups.items():
+        yield blocks, f"{', '.join(files[:3])}{f' and {len(files) - 3} more' if len(files) > 3 else ''} {version} the change: {message}"
+
+
+def heading(result):
+    to = result["head"][:12] if result["head"] else "the working tree"
+    worse = f"{number(result['regressions'], 'regression')}" if result["regressions"] else "no regressions"
+    return f"{result['base'][:12]} to {to}: {number(len(result['files']), 'Slop file')} changed, {worse}" + ("" if result["passed"] or result["regressions"] else " found, but not everything was checked")
+
+
+def clean(line):
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in line)
+
+
+def report(result):
+    print(clean(heading(result)))
+    for kind, title in TITLES.items():
+        rows = [row for row in result["changes"] if row["kind"] == kind]
+        if rows:
+            print(f"\n{title}\n" + "\n".join(("! " if row["regression"] else "  ") + clean(sentence(row)) for row in rows))
+    if result["unchecked"]:
+        print("\nNot checked\n" + "\n".join(("! " if blocks else "  ") + clean(line) for blocks, line in folded(result["unchecked"])))
+    if result["files"] and not result["tested"]:
+        print(f"\n{UNTESTED}")
+
+
+def code(words):
+    """Text from the source can't leave its code span."""
+    words = clean(words)
+    ticks = "`" * (max(map(len, re.findall("`+", words)), default=0) + 1)
+    space = " " if words.startswith("`") or words.endswith("`") else ""
+    return f"{ticks}{space}{words}{space}{ticks}"
+
+
+def markdown(result):
+    print(f"### Slop changes\n\n{heading(result)}")
+    for kind, title in TITLES.items():
+        rows = [row for row in result["changes"] if row["kind"] == kind]
+        if rows:
+            print(f"\n**{title}**\n")
+            for row in rows:
+                print(f"- {'❌ ' if row['regression'] else ''}{code(sentence(row))}")
+    if result["unchecked"]:
+        print("\n**Not checked**\n")
+        for blocks, line in folded(result["unchecked"]):
+            print(f"- {'❌ ' if blocks else ''}{code(line)}")
+    if result["files"] and not result["tested"]:
+        print(f"\n{UNTESTED}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="slop changes", description=__doc__)
+    parser.add_argument("base", metavar="BASE", nargs="?", help="the old version (default: HEAD). BASE..HEAD also works")
+    parser.add_argument("head", metavar="HEAD", nargs="?", help="the new version (default: the files in the folder)")
+    parser.add_argument("--entry", metavar="FILE", action="append", help="only check this program")
+    parser.add_argument("--root", metavar="DIR", help="the folder where imports start (default: the current folder)")
+    parser.add_argument("--std-root", metavar="DIR", help="the standard library to check with")
+    parser.add_argument("--suite", metavar="FILE", help="also run the tests in this suite, for both versions")
+    parser.add_argument("--jobs", metavar="N", type=int, default=1, help="run up to N tests at once")
+    parser.add_argument("--timeout", metavar="MS", type=int, help="stop a test after this many milliseconds")
+    parser.add_argument("--strict", action="store_true", help="exit with 1 after a regression, or if part of the change couldn't be checked")
+    form = parser.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
+    form.add_argument("--markdown", action="store_true", help="print a comment for a pull request")
+    args = parser.parse_args()
+    cover.handle_signals()
+    # Trees can be deep, and the checks run in threads.
+    threading.stack_size(256 * 1024 * 1024)
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+    try:
+        if sys.stdout is None:
+            raise Problem("usage", "standard output must be open")
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        result = Changes(args).result()
+    except Problem as problem:
+        complain(args, problem, "changes")
+        return 2
+    except OSError as error:
+        complain(args, Problem("usage", f"{error.filename}: {error.strerror}" if error.filename else str(error)), "changes")
+        return 2
+    try:
+        if args.json:
+            print(json.dumps(result, separators=(",", ":")), flush=True)
+        else:
+            (markdown if args.markdown else report)(result)
+            sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 141
+    except OSError as error:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        say(f"slop changes: the report could not be written: {error.strerror}")
+        return 2
+    return int(args.strict and not result["passed"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

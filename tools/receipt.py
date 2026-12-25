@@ -24,6 +24,7 @@ CHECKS = ("proof", "tests", "inputs")
 MISSED = 5
 # A function that does one of these breaks a claim of another declaration, even if it has no contract itself.
 BROKEN = ("precondition", "record_invariant")
+UNUSED = "this program never uses it, so no proof looked at it"
 
 
 class Receipt:
@@ -36,6 +37,8 @@ class Receipt:
         except UnicodeDecodeError:
             raise Problem("usage", f"the name of {os.fsencode(args.file).decode(errors='replace')} is not UTF-8") from None
         self.library = cover.library(args.std_root) + os.sep
+        # slop changes also compares the functions of a library that is part of the project.
+        self.hidden = "\0" if getattr(args, "library", False) else self.library
         # Every check starts imports at the same folder. By itself, slop test would use the current one.
         self.root = args.root or os.path.dirname(self.file)
         self.folders = ["--root", self.root, *(["--std-root", args.std_root] if args.std_root else [])]
@@ -78,6 +81,7 @@ class Receipt:
         """Find the program's files, functions and calls."""
         program = Program(cover.compiler(), os.path.realpath(self.root), self.library.rstrip(os.sep), chosen=True)
         program.find(self.file)
+        self.source = program
         self.program["modules"] = [{"path": path, "sha256": sha256(module.source).hexdigest()} for path, module in sorted(program.modules.items())]
         try:
             program.resolve()
@@ -90,7 +94,7 @@ class Receipt:
                     continue
                 key = module.path, item.kids[0].text
                 self.lines[key] = module.position(item.start)[0]
-                if not module.standard and any(kid.kind in ("requires", "ensures") for kid in item.kids):
+                if not module.path.startswith(self.hidden) and any(kid.kind in ("requires", "ensures") for kid in item.kids):
                     self.claims.add(key)
                 if self.calls is None:
                     continue
@@ -132,6 +136,10 @@ class Receipt:
         lambdas = {}
         for row in result["functions"]:
             lambdas.setdefault(row["name"], []).append(f"a lambda on line {row.get('line')} of {shown(row['file'])}")
+        # What slop changes needs besides: more about lambdas, and problems in functions without a contract that no input shows yet.
+        self.doubts = {(row["file"], row["name"].partition("[")[0]): row["reason"]["message"] for row in result["functions"] if row.get("reason", {}).get("witness")}
+        self.lambdas = [(row["file"], int(row["name"].partition("[")[0].removeprefix("lambda@")), row["effects"], self.doubts.get((row["file"], row["name"].partition("[")[0])))
+                        for row in result["functions"] if re.match(r"lambda@\d+(\[|\Z)", row["name"])]
         for row in result["functions"]:
             file, name, verdict = row["file"], row["name"].partition("[")[0], self.verdict(row)
             # The name of a lambda is `lambda@` and a byte offset.
@@ -142,11 +150,12 @@ class Receipt:
             key = file, name
             (proved if row.get("verification", "source") == "source" else unproved).add(key)
             # Nobody asked about the standard library, but a contract there that can fail matters to every program.
-            if file.startswith(self.library) and verdict["status"] != "refuted" or anonymous and "message" not in verdict:
+            if file.startswith(self.hidden) and verdict["status"] != "refuted" or anonymous and "message" not in verdict:
                 continue
             found = self.function(*key, row.get("line"))
             if anonymous:
                 found["function"] = "lambda"
+            found["effects"] = sorted({*found.get("effects", ()), *row["effects"]})
             if key == (self.file, "main"):
                 self.program["effects"] = row["effects"]
             # The worst instance speaks for a generic function.
@@ -160,7 +169,7 @@ class Receipt:
         for key in self.claims:
             if not self.function(*key)["proof"]:
                 # The compiler leaves out a generic function that nothing calls.
-                self.function(*key)["proof"] = {"status": "unproved", "message": "this program never uses it, so no proof looked at it"}
+                self.function(*key)["proof"] = {"status": "unproved", "message": UNUSED}
         if problem:
             # Only a proof of the whole program looks at functions with effects.
             found = self.functions.get((problem.get("file"), problem.get("function", "").partition("[")[0]))

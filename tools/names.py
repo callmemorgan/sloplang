@@ -25,7 +25,7 @@ BOOL, BYTES, USIZE, INTEGER, NUMBER = ("Bool", ()), ("Bytes", ()), ("usize", ())
 
 USE = re.compile(r"\buse\s+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)")
 # These read the bytes of a file that may not even parse.
-QUOTED = re.compile(rb'"(?:\\.|[^"\\\n])*"|//[^\n]*')
+QUOTED = re.compile(rb'"(?:\\.|[^"\\\n])*"|//[^\r\n]*')
 MAIN = re.compile(rb"\bfn\s+main\b")
 STORED = re.compile(rb"\bstatic\s+fn\b")
 MESSAGES = {"nesting": "this is nested too deeply", "tree depth": "this is nested too deeply", "Invalid": "unknown character",
