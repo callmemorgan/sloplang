@@ -110,9 +110,20 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+// Push the workload out of every cache by writing to more memory than they hold.
+static void chill(void) {
+    static uint8_t *other;
+    const size_t bytes = (size_t)256 << 20;
+    if (!other) other = __libc_malloc(bytes);
+    if (!other) exit(3);
+    for (size_t i = 0; i < bytes; i += 64) ++((volatile uint8_t *)other)[i];
+}
+
+// Usage: program FILE RUNS [cold]
 int main(int argc, char **argv) {
-    int runs = argc == 3 ? atoi(argv[2]) : 0;
-    FILE *file = argc == 3 ? fopen(argv[1], "rb") : NULL;
+    int cold = argc == 4 && !strcmp(argv[3], "cold");
+    int runs = argc == 3 || cold ? atoi(argv[2]) : 0;
+    FILE *file = runs ? fopen(argv[1], "rb") : NULL;
     if (!file || runs < 1 || runs > 1000) return 3;
     fseek(file, 0, SEEK_END);
     size_t len = (size_t)ftell(file);
@@ -136,6 +147,7 @@ int main(int argc, char **argv) {
     static uint64_t counts[EVENTS + 1][1000];
     for (int i = 0; i < runs; ++i) {
         memset(again, 0, sizeof again);
+        if (cold) chill();
         allocations = resizes = releases = live = peak = 0;
         for (int e = 0; e < EVENTS; ++e) {
             ioctl(fds[e], PERF_EVENT_IOC_RESET, 0);
