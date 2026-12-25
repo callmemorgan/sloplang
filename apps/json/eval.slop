@@ -1,9 +1,9 @@
-use apps.json.query.{Query,Scope,after}
+use apps.json.query.{Query,Scope,Bound,unbound,after}
 use apps.json.arithmetic.{CalcError,add_values,arithmetic,to_number,numeric,rounded,retained,settled,negated,absolute}
 use apps.json.update.{Step,computed,target,replace_child,replace_slice}
 use apps.json.edit.{delete_paths,explode,find_index,trimmed,regex_matches}
 use apps.json.data.{Json,synthetic,rendered,next_rendered,children_end,field,item,kind,truth,value,inner,object_keys,json,next_json,name_of}
-use apps.json.strings.{decoded,skip_space,quote}
+use apps.json.strings.{decoded,skip_space,quote,put_num}
 use apps.json.transforms.{segment,split_text,join_row,string_result,convert}
 use apps.json.ordering.{compare,compare_nodes,predicate}
 use apps.json.output.{Output,capture_output,publish,show,keys_of,type_name,scalar,line,member_name,separator,length,from_entries,to_entries}
@@ -59,7 +59,10 @@ fn locate(j:Json,q:Query,id start stop:usize)->Place = {
    let path=lookup(place.data,q,place.id,pc,next)
    place=Place(place.data,path.id,path.status)
   } else if op==19 then { place=Place(q.vars,arg0,1) }
-  else if op==62 then { place=Place(q.scope.data,local_id(q.scope,arg0),1) }
+  else if op==62 then {
+   let local=variable(q.scope,arg0)
+   place=Place(local.data,local.id,1)
+  }
   else { place=subscript(place.data,q,place.id,pc) }
   if place.status!=1 { break }
   pc=next
@@ -267,7 +270,6 @@ fn project(j:Json,q:Query,f:Output,id start stop depth:usize)->usize = {
 }
 
 fn output(j:Json,q:Query,f:Output,id pc stop depth:usize)->usize = {
- if pc==stop { return show(f,j,id,depth) }
  let code=word_get(q.code,pc)
  let op=code%100
  if op==6 { return project(j,q,f,id,pc+3,stop,depth) }
@@ -405,8 +407,9 @@ fn eval(input:Json,q:Query,f:Output,root start stop depth mark:usize)->usize = {
    let status=binding(j,q,tmp,id,pc,next,0,0)
    return drained(status,tmp.b,q,f,next,stop,depth,mark)
   } else if op==62 then {
-   j=q.scope.data
-   id=local_id(q.scope,word_get(q.code,pc+2))
+   let local=variable(q.scope,word_get(q.code,pc+2))
+   j=local.data
+   id=local.id
   } else if op==27 then {
    let status=peek(j,q,id,pc+3,next).status
    if status!=1 { return if status==5 then 5 else 0 }
@@ -434,7 +437,7 @@ fn eval(input:Json,q:Query,f:Output,root start stop depth mark:usize)->usize = {
  // Roll back only the current value, including any array separator.
  let before=buf_size(f.b)
  if mark!=0 { separator(f,depth,before>mark) }
- let result=output(j,q,f,id,pc,stop,depth)
+ let result=if pc==stop then show(f,j,id,depth) else output(j,q,f,id,pc,stop,depth)
  if result==0 || result==5 then buf_truncate(f.b,before)
  else if depth==0 {
   if f.ending<256 { buf_push(f.b,narrow(f.ending)) }
@@ -504,8 +507,9 @@ pub fn resolve(input:Json,q:Query,id start stop:usize)->Operand = {
    j=q.vars
    node=word_get(q.code,pc+2)
   } else if op==62 then {
-   j=q.scope.data
-   node=local_id(q.scope,word_get(q.code,pc+2))
+   let local=variable(q.scope,word_get(q.code,pc+2))
+   j=local.data
+   node=local.id
   } else if (op==71 || op==72) && next==stop then { return constant(q,pc) }
   else if op==5 then {
    let selected=select_value(j,q,node,pc,next)
@@ -732,31 +736,77 @@ fn emit_operand(f:Output,depth:usize,result:Operand)->usize = {
  scalar(f,depth,s)
 }
 
-fn local_id(scope:Scope,n:usize)->usize =
- if scope.level==1 then scope.slot else item(scope.data,1,n-1,false)
-
 fn append_node(b:Buffer,j:Json,id:usize)->Unit = {
  let status=show(capture_output(b,false,256),j,id,0)
 }
 
-// One lexical binding can use the original node directly. Only nested
-// bindings from potentially different sources need a common backing array.
-fn pushed(previous:Scope,j:Json,id:usize)->Scope = {
- let mut scope=Scope(j,id,1)
- if previous.level>0 {
-  let b=buffer()
-  buf_push(b,91)
-  for k in 0..previous.level {
-   append_node(b,previous.data,local_id(previous,k+1))
-   buf_push(b,44)
-  }
-  append_node(b,j,id)
-  buf_push(b,93)
-  let data=json(buf_take_bytes(b))
-  let end=next_rendered(data,0)
-  scope=Scope(data,1,if end==0 then 0 else previous.level+1)
+fn variable(s:Scope,n:usize)->Bound = {
+ if s.a.level==n { return s.a }
+ if s.b.level==n { return s.b }
+ let skipped=(if s.a.level<n then 1 else 0)+(if s.b.level<n then 1 else 0)
+ let place=item(s.rest,1,(n-1-skipped)*2,false)
+ let next=children_end(s.rest,place)
+ let c=kind(s.rest,place)
+ if c==50 { return Bound(s.rest,next,n) }
+ Bound(if c==48 then s.a.data else s.b.data,parse_num(value(s.rest,next)),n)
+}
+
+fn variable_text(s:Scope,n:usize)->Bytes = {
+ let local=variable(s,n)
+ value(local.data,local.id)
+}
+
+// Copies of a document share its tape, so a change to one shows in both.
+fn same_document(a b:Json)->Bool = {
+ let saved=word_get(a.tape,0)
+ word_set(a.tape,0,2)
+ let same=word_get(b.tape,0)==2
+ word_set(a.tape,0,saved)
+ same
+}
+
+fn extent(x:Bound)->usize =
+ if x.id==0 then 0 else word_get(x.data.tape,x.id+1)-word_get(x.data.tape,x.id)
+
+// The cost of moving x to the array while y and z stay in place.
+fn weight(x y z:Bound)->usize = {
+ let n=extent(x)
+ if n<=extent(y) && same_document(x.data,y.data) { return 0 }
+ if n<=extent(z) && same_document(x.data,z.data) then 0 else n+1
+}
+
+fn pushed(s:Scope,j:Json,id:usize)->Scope = {
+ let last=Bound(j,id,s.level+1)
+ if s.a.level==0 then Scope(last,s.b,s.rest,last.level)
+ else if s.b.level==0 then Scope(s.a,last,s.rest,last.level)
+ else gathered(s,last)
+}
+
+// A row loop binds its variables again for every row, so avoid copying any
+// large value here. Two variables stay in place. The array has the others in
+// the order of levels, two entries each: 0 and the number of a node in the
+// document of a, 1 and the same for b, or 2 and a copy of any other value.
+fn gathered(s:Scope,last:Bound)->Scope = {
+ let cost=weight(last,s.a,s.b)
+ let cost_a=weight(s.a,s.b,last)
+ let cost_b=weight(s.b,s.a,last)
+ let a=if cost_a<cost && cost_a<=cost_b then last else s.a
+ let b=if cost_b<cost && cost_b<cost_a then last else s.b
+ let text=buffer()
+ buf_push(text,91)
+ for n in 1..last.level+1 {
+  if n==a.level || n==b.level { continue }
+  if buf_size(text)>1 { buf_push(text,44) }
+  let x=if n==last.level then last else variable(s,n)
+  let place=if same_document(x.data,a.data) then 0 else if same_document(x.data,b.data) then 1 else 2
+  put_num(text,place)
+  buf_push(text,44)
+  if place<2 then put_num(text,x.id) else append_node(text,x.data,x.id)
  }
- scope
+ buf_push(text,93)
+ let rest=json(buf_take_bytes(text))
+ let end=next_rendered(rest,0)
+ Scope(a,b,rest,if end==0 then 0 else last.level)
 }
 
 fn bound(q:Query,j:Json,id:usize)->Query =
@@ -768,7 +818,7 @@ fn bound(q:Query,j:Json,id:usize)->Query =
 type Pending = {ranges:Words,at:usize,inputs:Scope}
 
 fn empty_result(j:Json,q:Query,id start stop:usize)->Operand = {
- let rest=Pending(words(1),0,Scope(j,0,0))
+ let rest=Pending(words(1),0,unbound(j))
  let result=seek(j,q,id,start,stop,rest)
  if result==5 then Operand("",5) else boolean(result==0)
 }
@@ -784,8 +834,15 @@ fn pending(rest:Pending,start stop level:usize,bind:Bool)->Pending = {
  Pending(w,pos,rest.inputs)
 }
 
-fn scoped(s:Scope,level:usize)->Scope =
- if s.level==level then s else Scope(s.data,if level==1 then local_id(s,1) else 0,level)
+fn scoped(s:Scope,level:usize)->Scope = {
+ if s.level==level { return s }
+ let mut outer=unbound(s.rest)
+ for n in 1..level+1 {
+  let x=variable(s,n)
+  outer=pushed(outer,x.data,x.id)
+ }
+ outer
+}
 
 fn yielded(j:Json,q:Query,id:usize,rest:Pending)->usize = {
  let p=rest.at
@@ -802,9 +859,9 @@ fn yielded(j:Json,q:Query,id:usize,rest:Pending)->usize = {
  // the original input and the new lexical binding.
  let nested=bound(outer,j,id)
  if nested.scope.level==0 { return 5 }
- let root=local_id(saved,saved.level)
+ let root=variable(saved,saved.level)
  let tail=Pending(w,word_get(w,p),scoped(saved,saved.level-1))
- seek(saved.data,nested,root,start,stop,tail)
+ seek(root.data,nested,root.id,start,stop,tail)
 }
 
 fn seek_branch(j:Json,q:Query,id pc next stop op:usize,rest:Pending)->usize = {
@@ -877,8 +934,9 @@ fn seek(input:Json,q:Query,root start stop:usize,rest:Pending)->usize = {
   } else if op==14 then { return 0 }
   else if op==19 || op==62 then {
    let slot=word_get(q.code,pc+2)
-   j=if op==19 then q.vars else q.scope.data
-   id=if op==19 then slot else local_id(q.scope,slot)
+   let bound_value=if op==19 then Bound(q.vars,slot,0) else variable(q.scope,slot)
+   j=bound_value.data
+   id=bound_value.id
   } else if op==39 || op==49 || op==61 then {
    return seek_branch(j,q,id,pc,next,stop,op,rest)
   } else {
@@ -912,10 +970,10 @@ fn seek_results(j:Json,q:Query,id pc next stop:usize,rest:Pending)->usize = {
 
 fn binding(j:Json,q:Query,f:Output,id pc stop depth mark:usize)->usize = {
  let right=pc+word_get(q.code,pc+2)
- if plain_path(q,pc+3,right) {
-  let path=lookup(j,q,id,pc+3,right)
-  if path.status!=1 { return path.status }
-  let nested=bound(q,j,path.id)
+ if stored(q,pc+3,right,false) {
+  let place=locate(j,q,id,pc+3,right)
+  if place.status!=1 { return place.status }
+  let nested=bound(q,place.data,place.id)
   if nested.scope.level==0 { return 5 }
   return eval(j,nested,f,id,right,stop,depth,mark)
  }
@@ -1016,7 +1074,7 @@ fn reduce_step(q:Query,j:Json,id:usize,cache:Json,slot:Strings,update stop:usize
 }
 
 fn local_key(j:Json,id:usize,scope:Scope,slot:usize,optional:Bool)->Access =
- access_key(j,id,value(scope.data,local_id(scope,slot)),optional)
+ access_key(j,id,variable_text(scope,slot),optional)
 
 fn access_key(j:Json,id:usize,key:Bytes,optional:Bool)->Access = {
  let c=kind(j,id)
@@ -1092,7 +1150,7 @@ fn update(j:Json,q:Query,edit:Assignment,id pc depth:usize)->Operand = {
  let mut key=Step(0,"",0)
  if code==1 then { key=Step(1,map_key(q.names,arg0),0) }
  else if code==2 || code==3 then { key=Step(code,"",arg0) }
- else if code==73 then { key=computed(value(q.scope.data,local_id(q.scope,arg0))) }
+ else if code==73 then { key=computed(variable_text(q.scope,arg0)) }
  else if code==77 then {
   let sub=resolve(j,q,word_get(q.inputs,pc),pc+3,next)
   if sub.status==5 { return sub }

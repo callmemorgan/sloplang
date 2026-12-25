@@ -227,7 +227,7 @@ pub fn retained(s:Bytes)->Bytes = {
 fn plain_document(j:Json)->Bool = {
  if rendered(j) { return true }
  if word_get(j.tape,5)==0 {
-  word_set(j.tape,5,if plain_numbers(j,1,word_len(j.tape)) then 2 else 3)
+  word_set(j.tape,5,if plain_numbers(j,1,children_end(j,1)) then 2 else 3)
  }
  word_get(j.tape,5)==2
 }
@@ -263,7 +263,8 @@ pub fn put_settled(b:Buffer,j:Json,first start end:usize)->Unit = {
  let mut copied=start
  if !plain_document(j) {
   let mut id=first
-  while id<word_len(j.tape) && word_get(j.tape,id)<end decreases word_len(j.tape)-id {
+  let stop=children_end(j,1)
+  while id<stop && word_get(j.tape,id)<end decreases stop-id {
    if numeric(kind(j,id)) && !plain_number(value(j,id)) {
     buf_append(b,s[copied..word_get(j.tape,id)])
     put_number(b,value(j,id))

@@ -144,38 +144,124 @@ pub fn slurp(j:Json)->Bool = {
 
 pub fn synthetic(j:Json,id:usize)->Bool = id==1 && word_get(j.tape,4)!=0
 
+// A join looks up one key or index per row in the same container. Index a
+// container of 64 or more children at its 128th lookup, when walking it has
+// cost about as much as the index will. The indexes follow the last node on
+// the tape, so they go when the next value is read. First comes a hash table
+// with the id of each such container and its number of lookups, or later the
+// start of its index. A container this wide fills more than 320 words, so
+// the table always has a free entry.
+fn entry(j:Json,id:usize)->usize = {
+ let t=j.tape
+ let first=children_end(j,1)
+ let size=first/320+1
+ let mut k=id/320
+ for i in 0..size {
+  let owner=word_get(t,first+k*2)
+  if owner==0 || owner==id { break }
+  k=(k+1)%size
+ }
+ first+k*2
+}
+
+fn indexed(j:Json,id:usize)->usize = {
+ if word_len(j.tape)==children_end(j,1) { return 0 }
+ let state=word_get(j.tape,entry(j,id)+1)
+ if state<128 then 0 else state
+}
+
+// An index is a length and the ids of the elements, or of the members in
+// the order of their names.
+fn looked_up(j:Json,id:usize)->Unit = {
+ let t=j.tape
+ if word_len(t)==children_end(j,1) {
+  for i in 0..(word_len(t)/320+1)*2 { word_push(t,0) }
+ }
+ let at=entry(j,id)
+ let count=word_get(t,at+1)+1
+ word_set(t,at,id)
+ word_set(t,at+1,if count<128 then count else word_len(t))
+ if count<128 { return () }
+ let start=word_len(t)
+ word_push(t,0)
+ if kind(j,id)==123 then {
+  let base=object_keys(j,id,true)
+  for k in base..word_len(j.scratch) { word_push(t,word_get(j.scratch,k)) }
+  word_truncate(j.scratch,base)
+ } else {
+  let end=children_end(j,id)
+  let mut i=id+5
+  while i<end decreases end-i {
+   word_push(t,i)
+   i=children_end(j,i)
+  }
+ }
+ word_set(t,start,word_len(t)-start-1)
+}
+
+fn search(j:Json,index:usize,name:Bytes)->usize = {
+ let mut lo=index+1
+ let mut hi=lo+word_get(j.tape,index)
+ while lo<hi decreases hi-lo {
+  let mid=lo+(hi-lo)/2
+  let id=word_get(j.tape,mid)
+  let order=compare_bytes(name_of(j,id),name)
+  if order==1 { return id }
+  if order==0 then { lo=mid+1 } else { hi=mid }
+ }
+ 0
+}
+
 pub fn field(j:Json,id:usize,name:Bytes)->usize = {
  let end=children_end(j,id)
+ if end-id>320 {
+  let index=indexed(j,id)
+  if index!=0 { return search(j,index,name) }
+ }
  let mut i=id+5
+ let mut n=0
  let mut result=0
- if word_get(j.tape,0)==0 {
+ if word_get(j.tape,0)==0 then {
   let s=j.src
   while i<end decreases end-i {
    let lo=word_get(j.tape,i+3)
    if word_get(j.tape,i+4)-lo==name.len && starts_with(s,lo,name) { result=i }
    i=children_end(j,i)
+   n=n+1
   }
-  return result
+ } else {
+  while i<end decreases end-i {
+   if name_of(j,i)==name { result=i }
+   i=children_end(j,i)
+   n=n+1
+  }
  }
- while i<end decreases end-i {
-  if name_of(j,i)==name { result=i }
-  i=children_end(j,i)
- }
+ if n>=64 { looked_up(j,id) }
  result
 }
 
 pub fn item(j:Json,id nth:usize,negative:Bool)->usize = {
  let end=children_end(j,id)
+ if end-id>320 {
+  let index=indexed(j,id)
+  if index!=0 {
+   let size=word_get(j.tape,index)
+   if nth>size || nth==(if negative then 0 else size) { return 0 }
+   return word_get(j.tape,if negative then index+1+size-nth else index+1+nth)
+  }
+ }
  let mut i=id+5
  let mut n=0
  let mut back=id+5
  while i<end decreases end-i {
-  if !negative && n==nth { return i }
+  if !negative && n==nth { break }
   if negative && n>=nth { back=children_end(j,back) }
   i=children_end(j,i)
   n=n+1
  }
- if negative && nth>0 && n>=nth then back else 0
+ if n>=64 { looked_up(j,id) }
+ if !negative { return if i<end then i else 0 }
+ if nth>0 && n>=nth then back else 0
 }
 
 // Retain the last value for each key in its original insertion position.

@@ -1,4 +1,4 @@
-use apps.json.query.{Query,Scope,compile_query}
+use apps.json.query.{Query,unbound,compile_query}
 use apps.json.data.{Json,json,next_json,slurp}
 use apps.json.output.{Output,publish}
 use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count,first_chunk}
@@ -337,7 +337,7 @@ fn main()->usize = {
   err_line("sjq: invalid argument value")
   return 2
  }
- let q=Query(filter,words(0),word_map(),vars,Scope(vars,0,0),words(0))
+ let q=Query(filter,words(0),word_map(),vars,unbound(vars),words(0))
  if !compile_query(q) {
   err_line("sjq: invalid or unsupported filter")
   return 3

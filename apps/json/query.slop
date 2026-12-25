@@ -22,7 +22,13 @@ use apps.json.numbers.{number_end}
 // 88      placeholder while checking definitions and arguments, discarded
 //         before evaluation.
 // 89      isempty, whose argument may produce a stream.
-pub type Scope = {data:Json,slot:usize,level:usize}
+
+// Variables are numbered by level, starting at 1. Two of them stay in their
+// own documents. The array 'rest' holds the others, see gathered().
+pub type Bound = {data:Json,id:usize,level:usize}
+pub type Scope = {a:Bound,b:Bound,rest:Json,level:usize}
+pub fn unbound(j:Json)->Scope = Scope(Bound(j,0,0),Bound(j,0,0),j,0)
+
 // While a subscript is active, inputs holds its input node at the position
 // of its key. No filter is recursive, so each position has one user at a time.
 pub type Query = {src:Bytes,code:Words,names:WordMap,vars:Json,scope:Scope,inputs:Words}

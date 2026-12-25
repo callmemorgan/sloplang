@@ -14,15 +14,18 @@ from tools.app_test import AppTests
 class JsonTests(AppTests):
     name = "jq"
 
-    def check(self, argv, source, expected, status=0, memory=None):
-        def limit_memory():
+    def check(self, argv, source, expected, status=0, memory=None, seconds=None):
+        def limit():
             import resource
 
-            resource.setrlimit(resource.RLIMIT_AS, (memory << 20, memory << 20))
+            if memory:
+                resource.setrlimit(resource.RLIMIT_AS, (memory << 20, memory << 20))
+            if seconds:
+                resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
 
-        limited = memory and sys.platform.startswith("linux")
-        result = subprocess.run([self.exe, *argv], input=source, capture_output=True, timeout=10,
-                                preexec_fn=limit_memory if limited else None)
+        limited = (memory or seconds) and sys.platform.startswith("linux")
+        result = subprocess.run([self.exe, *argv], input=source, capture_output=True,
+                                timeout=60 if seconds else 10, preexec_fn=limit if limited else None)
         self.assertEqual(result.returncode, status, (argv, source[:120], result.stderr))
         self.assertEqual(result.stdout, expected)
         if status in (2, 3, 5):
@@ -68,6 +71,95 @@ class JsonTests(AppTests):
             with self.subTest(query=query):
                 self.check(["-c", ". as $r | " + query], data,
                            json.dumps(expected, separators=(",", ":")).encode() + b"\n", memory=96)
+
+    def test_nested_bindings_do_not_copy_outer_values_for_each_row(self):
+        rows = [{"id": f"k{i}", "n": i % 7} for i in range(12000)]
+        table = {row["id"]: row["n"] + 1 for row in rows}
+        data = json.dumps({"rate": 2, "rows": rows, "table": table}).encode()
+        doubled = b"%d\n" % sum(row["n"] * 2 for row in rows)
+        tripled = b"%d\n" % sum(row["n"] * 3 for row in rows)
+        total = b"%d\n" % sum(table.values())
+        for query, expected in (
+                ("[. as $d | .rows[] as $r | $r.n * $d.rate] | add", doubled),
+                ("[. as $d | .rows[] | .n as $n | $n * $d.rate] | add", doubled),
+                (". as $d | reduce .rows[] as $r (0; . + $r.n * $d.rate)", doubled),
+                (". as $d | .rows | map(. as $r | $r.n * $d.rate) | add", doubled),
+                ("def f($r; $d): $r.n * $d.rate; . as $d | [.rows[] | f(.; $d)] | add", doubled),
+                # Two large values from different documents, and one inside the other.
+                (". as $d | (.rows | map(.n * 3)) as $m | .table as $t | "
+                 "[$d.rows[] as $r | $r.n as $n | ($n * $d.rate) as $x | $x + $n] | add", tripled),
+                (".table as $t | (.rows | map(.n)) as $m | [.rows[].id as $k | $t[$k]] | add", total),
+                (". as $d | .rows as $rows | .table as $t | .rate as $k | "
+                 "[$rows[] as $r | $t[$r.id] as $v | $v * $k - $v * ($d.rate - 1)] | add", total)):
+            with self.subTest(query=query):
+                self.check(["-c", query], data, expected, seconds=4)
+
+    def test_nested_bindings_keep_their_own_documents(self):
+        data = (b'{"r":[{"a":1,"b":"x","l":[1,2]},{"a":2,"b":"y","l":[]},{"a":3,"b":"z","l":[7]}],'
+                b'"t":{"x":10,"y":20,"z":30},"w":[[1,2],{"k":[3]},"s"],"n":2}')
+        for query, expected in (
+                (". as $d | (.t | to_entries | from_entries) as $m | (.r | map(.b)) as $k | .r[] as $x | "
+                 "(.n + $x.a) as $s | [$m[$x.b], $k[$x.a - 1], $s, $d.n, $x.l]",
+                 b'[10,"x",3,2,[1,2]]\n[20,"y",4,2,[]]\n[30,"z",5,2,[7]]\n'),
+                (".r as $a | .t as $b | .w as $c | .n as $e | .r[0] as $f | (.n | tostring) as $g | .r[1] as $h | "
+                 "[$a[0].a, $b.x, $c[2], $e, $f.b, $g, $h.b]", b'[1,10,"s",2,"x","2","y"]\n'),
+                ("(.n | tostring) as $a | (.t | tojson) as $b | (.r | tojson) as $c | . as $d | .n as $e | "
+                 "(.w | tojson) as $f | [$a, ($b | length), ($c | length), $d.n, $e, $f]",
+                 b'["2",22,74,2,2,"[[1,2],{\\"k\\":[3]},\\"s\\"]"]\n'),
+                (".missing as $a | .n as $b | .nope as $c | (.n + 1) as $d | .also as $e | [$a, $b, $c, $d, $e]",
+                 b"[null,2,null,3,null]\n"),
+                (". as $x | .n as $x | (.n + 5) as $x | .t.y as $x | [$x] as $y | [$x, $y]", b"[20,[20]]\n"),
+                # isempty() returns to the variables of an outer branch.
+                (". as $d | [isempty((.r[] as $x | .w[] as $y | $x.a, $y) as $z | ($d.t | tojson) as $s | "
+                 '($z | tojson) as $p | select($p == "3" and $s != "" and $d.n == 2))]', b"[false]\n"),
+                ("[isempty((.r[] as $x | .w[] as $y | ($x.a | tostring) as $q | $x.a, $y, $q) as $z | .n as $m | "
+                 'select($z == "4" and $m == 2))]', b"[true]\n")):
+            with self.subTest(query=query):
+                self.check(["-c", query], data, expected)
+        # A copied variable may be nested as deeply as any other value in an array.
+        self.check(["-c", '.[0] as $a | [1,2] as $b | ("x" * 3000) as $c | ("y" * 4000) as $d | '
+                    "[$a == .[0], ($b | length), ($c + $d | length)]"],
+                   b"[" + b"[" * 255 + b"1" + b"]" * 256, b"[true,2,7000]\n")
+
+    def test_repeated_lookups_do_not_walk_the_container_again(self):
+        count = 60000
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        table = root / "table.json"
+        keys = [f"u{i}" for i in range(count)]
+        table.write_text(json.dumps({key: i for i, key in enumerate(keys)}))
+        rows = "".join(f'{{"id":"{key}"}}\n' for key in keys).encode()
+        numbers = b"".join(b"%d\n" % i for i in range(count))
+        for query in (".id as $k | $m[0][$k]", "$m[0][.id]"):
+            with self.subTest(query=query):
+                self.check(["--slurpfile", "m", table, query], rows, numbers, seconds=4)
+        data = b'{"keys":' + json.dumps(keys).encode() + b',"table":' + table.read_bytes() + b"}"
+        total = b"%d\n" % sum(range(count))
+        for query, expected in ((". as $d | [.keys[] | $d.table[.]] | add", total),
+                                (". as $d | .keys | map(select(. as $k | $d.table | has($k))) | length", b"%d\n" % count),
+                                ("[.table[] as $i | .keys[-1 - $i] | length] | add", b"%d\n" % sum(map(len, keys)))):
+            with self.subTest(query=query):
+                self.check(["-c", query], data, expected, seconds=4)
+
+    def test_repeated_lookups_find_the_same_member_every_time(self):
+        # The way to find a member changes after many lookups in one container.
+        for size in (63, 64, 100):
+            members = [f'"k{i}":{i}' for i in range(size)] + ['"caf\\u00e9":"e"', '"k3":"last"', '"in":{"k1":"inner"}']
+            table = "{" + ",".join(members) + "}"
+            array = json.dumps(list(range(size)))
+            keys = ["k0", "k3", "caf\u00e9", "missing", "", f"k{size - 1}"] * 40
+            found = [0, "last", "e", None, None, size - 1] * 40
+            places = [0, 1, -1, size - 1, size, -size, -size - 1] * 40
+            items = [0, 1, size - 1, size - 1, None, 0, None] * 40
+            data = f'{{"t":{table},"a":{array},"keys":{json.dumps(keys)},"places":{places}}}'.encode() * 2
+            for query, expected in ((". as $d | [.keys[] | $d.t[.]]", found),
+                                    ("[.keys[] as $k | .t | has($k)]", [x is not None for x in found]),
+                                    ("[.keys[] as $k | .t.in.k1] | unique", ["inner"]),
+                                    (". as $d | [.places[] | $d.a[.]]", items),
+                                    (". as $d | [.keys[] | $d.t[.]] | [length, ($d.t | length), ($d.a | add)]",
+                                     [240, size + 2, sum(range(size))])):
+                with self.subTest(size=size, query=query):
+                    self.check(["-c", query], data,
+                               (json.dumps(expected, separators=(",", ":")).encode() + b"\n") * 2)
 
     def test_sorting_releases_memory_after_each_comparison(self):
         # A comparison may decode two strings or keys, or index two wide objects.
