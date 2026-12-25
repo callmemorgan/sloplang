@@ -25,7 +25,7 @@ These measurements use the same checkout on Linux. The starting revision is `2d0
 
 ## Small kernels in four languages
 
-The [kernel suite](kernels/README.md) compares twenty small programs in Slop, Rust, C++ and Go. All four versions of a program use the same algorithm and must give the same answers. The page keeps whole-source counts, language-only counts, editing costs and blind trials with two models separate. The trials come in an easy and a harder set, and a third set tries out a shorter reference card for Slop. It also compares instruction counts, code size and allocator calls against Rust and C++ builds with the same runtime checks.
+The [kernel suite](kernels/README.md) compares twenty small programs in Slop, Rust, C++ and Go. All four versions of a program use the same algorithm and must give the same answers. The page keeps whole-source counts, language-only counts, editing costs and blind trials with two models separate. The trials come in an easy and a harder set, and a third set tries out a shorter reference card for Slop. In two more sets, agents change [small projects](kernels/README.md#whole-projects) in all four languages and [two large Slop programs](kernels/README.md#large-slop-programs), with and without Slop's own tools. It also compares instruction counts, code size and allocator calls against Rust and C++ builds with the same runtime checks.
 
 ## Copying binary files
 

@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1970" width="1600" height="1970" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels in four languages">
-<rect width="1600" height="1970" fill="#ffffff"/>
-<text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What 20 small kernels cost in Slop, Rust, C++ and Go</text>
-<text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">Each panel answers a different question. Fewer is better, except for first tries that are right.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 2510" width="1600" height="2510" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
+<rect width="1600" height="2510" fill="#ffffff"/>
+<text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What code costs to read, change and run in Slop, Rust, C++ and Go</text>
+<text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">20 small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
 <text x="60.0" y="204.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens in 20 complete programs, with imports, input and output</text>
 <path d="M125.5 218.0v152" stroke="#e4e4e4"/>
@@ -325,6 +325,114 @@
 <text x="1234.0" y="1851.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">None</text>
 <path d="M1246.0 1834.0h200.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-200.0z" fill="#257de0"/>
 <text x="1460.0" y="1852.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">4,056</text>
-<text x="60.0" y="1908.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="1934.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 1896H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="1944.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole projects: right on the first submission</text>
+<text x="60.0" y="1972.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">9 changes across several files. None of 36 agents with Focus used it</text>
+<path d="M125.5 1986v190" stroke="#e4e4e4"/>
+<text x="114.0" y="2007.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 1990.0h378.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-378.2z" fill="#257de0"/>
+<text x="518.2" y="2008.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">32 of 36</text>
+<text x="114.0" y="2045.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M126.0 2028.0h402.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-402.1z" fill="#257de0"/>
+<text x="542.1" y="2046.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">34 of 36</text>
+<text x="114.0" y="2083.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M126.0 2066.0h426.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-426.0z" fill="#f47230"/>
+<text x="566.0" y="2084.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">36 of 36</text>
+<text x="114.0" y="2121.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M126.0 2104.0h414.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-414.1z" fill="#00b894"/>
+<text x="554.1" y="2122.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">35 of 36</text>
+<text x="114.0" y="2159.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M126.0 2142.0h414.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-414.1z" fill="#f2a600"/>
+<text x="554.1" y="2160.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">35 of 36</text>
+<text x="800.0" y="1944.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole projects: Haiku 5.5</text>
+<text x="800.0" y="1972.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M865.5 1986v190" stroke="#e4e4e4"/>
+<text x="854.0" y="2007.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 1990.0h94.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-94.0z" fill="#257de0"/>
+<g opacity="0.35"><path d="M966.0 1990.0h19.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.0z" fill="#257de0"/></g>
+<text x="999.0" y="2008.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">33,796 + 7,934</text>
+<text x="854.0" y="2045.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M866.0 2028.0h96.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.2z" fill="#257de0"/>
+<g opacity="0.35"><path d="M968.2 2028.0h19.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.8z" fill="#257de0"/></g>
+<text x="1002.0" y="2046.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">34,543 + 8,226</text>
+<text x="854.0" y="2083.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M866.0 2066.0h56.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-56.9z" fill="#f47230"/>
+<g opacity="0.35"><path d="M928.9 2066.0h8.3q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-8.3z" fill="#f47230"/></g>
+<text x="951.2" y="2084.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">20,998 + 4,247</text>
+<text x="854.0" y="2121.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M866.0 2104.0h62.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-62.8z" fill="#00b894"/>
+<g opacity="0.35"><path d="M934.8 2104.0h9.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-9.9z" fill="#00b894"/></g>
+<text x="958.7" y="2122.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">23,032 + 4,797</text>
+<text x="854.0" y="2159.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M866.0 2142.0h52.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-52.4z" fill="#f2a600"/>
+<g opacity="0.35"><path d="M924.4 2142.0h8.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-8.1z" fill="#f2a600"/></g>
+<text x="946.5" y="2160.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">19,453 + 4,181</text>
+<text x="1180.0" y="1944.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole projects: Opus 5.6</text>
+<text x="1180.0" y="1972.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M1245.5 1986v190" stroke="#e4e4e4"/>
+<text x="1234.0" y="2007.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 1990.0h45.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-45.4z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1297.4 1990.0h67.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-67.9z" fill="#257de0"/></g>
+<text x="1379.3" y="2008.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">5,395 + 7,846</text>
+<text x="1234.0" y="2045.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M1246.0 2028.0h44.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-44.6z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1296.6 2028.0h71.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-71.4z" fill="#257de0"/></g>
+<text x="1382.0" y="2046.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">5,305 + 8,226</text>
+<text x="1234.0" y="2083.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M1246.0 2066.0h33.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-33.5z" fill="#f47230"/>
+<g opacity="0.35"><path d="M1285.5 2066.0h33.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-33.0z" fill="#f47230"/></g>
+<text x="1332.6" y="2084.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">4,097 + 4,042</text>
+<text x="1234.0" y="2121.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">C++</text>
+<path d="M1246.0 2104.0h35.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-35.6z" fill="#00b894"/>
+<g opacity="0.35"><path d="M1287.6 2104.0h38.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-38.7z" fill="#00b894"/></g>
+<text x="1340.2" y="2122.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">4,316 + 4,657</text>
+<text x="1234.0" y="2159.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M1246.0 2142.0h28.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-28.7z" fill="#f2a600"/>
+<g opacity="0.35"><path d="M1280.7 2142.0h32.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-32.0z" fill="#f2a600"/></g>
+<text x="1326.7" y="2160.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">3,570 + 3,926</text>
+<path d="M60 2202H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="2250.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Large programs: right on the first submission</text>
+<text x="60.0" y="2278.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">8 changes to 40,000 or 49,000 tokens of Slop. 11 of 96 agents with Focus used it</text>
+<path d="M125.5 2292v114" stroke="#e4e4e4"/>
+<text x="114.0" y="2313.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 2296.0h291.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-291.6z" fill="#257de0"/>
+<text x="431.6" y="2314.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">33 of 48</text>
+<text x="114.0" y="2351.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M126.0 2334.0h246.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-246.8z" fill="#257de0"/>
+<text x="386.8" y="2352.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">28 of 48</text>
+<text x="114.0" y="2389.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Holes</text>
+<path d="M126.0 2372.0h291.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-291.6z" fill="#257de0"/>
+<text x="431.6" y="2390.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">33 of 48</text>
+<text x="800.0" y="2250.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Large programs: Haiku 5.5</text>
+<text x="800.0" y="2278.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M865.5 2292v114" stroke="#e4e4e4"/>
+<text x="854.0" y="2313.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 2296.0h71.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-71.2z" fill="#257de0"/>
+<g opacity="0.35"><path d="M943.2 2296.0h33.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-33.6z" fill="#257de0"/></g>
+<text x="990.8" y="2314.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">34,482 + 17,228</text>
+<text x="854.0" y="2351.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M866.0 2334.0h81.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-81.6z" fill="#257de0"/>
+<g opacity="0.35"><path d="M953.6 2334.0h34.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-34.4z" fill="#257de0"/></g>
+<text x="1002.0" y="2352.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">39,268 + 17,587</text>
+<text x="854.0" y="2389.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Holes</text>
+<path d="M866.0 2372.0h66.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-66.7z" fill="#257de0"/>
+<g opacity="0.35"><path d="M938.7 2372.0h33.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-33.1z" fill="#257de0"/></g>
+<text x="985.8" y="2390.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">32,404 + 17,004</text>
+<text x="1180.0" y="2250.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Large programs: Opus 5.6</text>
+<text x="1180.0" y="2278.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M1245.5 2292v114" stroke="#e4e4e4"/>
+<text x="1234.0" y="2313.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 2296.0h19.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.6z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1271.6 2296.0h96.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.0z" fill="#257de0"/></g>
+<text x="1381.6" y="2314.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,243 + 35,001</text>
+<text x="1234.0" y="2351.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M1246.0 2334.0h20.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-20.1z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1272.1 2334.0h95.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-95.9z" fill="#257de0"/></g>
+<text x="1382.0" y="2352.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,418 + 34,977</text>
+<text x="1234.0" y="2389.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Holes</text>
+<path d="M1246.0 2372.0h19.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.0z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1271.0 2372.0h94.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-94.1z" fill="#257de0"/></g>
+<text x="1379.1" y="2390.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,050 + 34,316</text>
+<text x="60.0" y="2448.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="2474.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>

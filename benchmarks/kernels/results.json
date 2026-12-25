@@ -3959,6 +3959,318 @@
    }
   }
  },
+ "large_holes_ratios": {
+  "Haiku 5.5": {
+   "slop-focus": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-holes": [
+    0.869,
+    0.725,
+    1.025
+   ]
+  },
+  "Opus 5.6": {
+   "slop-focus": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-holes": [
+    0.976,
+    0.911,
+    1.035
+   ]
+  }
+ },
+ "large_ratios": {
+  "Haiku 5.5": {
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-focus": [
+    1.099,
+    0.907,
+    1.29
+   ],
+   "slop-holes": [
+    0.955,
+    0.827,
+    1.082
+   ]
+  },
+  "Opus 5.6": {
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-focus": [
+    1.003,
+    0.965,
+    1.046
+   ],
+   "slop-holes": [
+    0.98,
+    0.919,
+    1.033
+   ]
+  }
+ },
+ "large_tasks": {
+  "sawk/changed_rule": {
+   "slop": {
+    "first_try": 3,
+    "solved": 5,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 5,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sawk/new_builtin": {
+   "slop": {
+    "first_try": 5,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 1,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 2,
+    "solved": 5,
+    "trials": 6
+   }
+  },
+  "sawk/new_option": {
+   "slop": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sawk/shared_bug": {
+   "slop": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/changed_rule": {
+   "slop": {
+    "first_try": 3,
+    "solved": 5,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/new_builtin": {
+   "slop": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 3,
+    "solved": 5,
+    "trials": 6
+   }
+  },
+  "sjq/new_option": {
+   "slop": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 5,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/shared_bug": {
+   "slop": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-focus": {
+    "first_try": 5,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-holes": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   }
+  }
+ },
+ "large_trials": {
+  "Haiku 5.5": {
+   "slop": {
+    "calls": 816,
+    "card": 91104,
+    "edits": 29389,
+    "failed_checks": 1,
+    "first_try": 10,
+    "messages": 3750,
+    "output": 827566,
+    "read": 300937,
+    "solved": 22,
+    "submissions": 50,
+    "task": 17676,
+    "tools": 0,
+    "total": 1241033,
+    "trials": 24
+   },
+   "slop-focus": {
+    "calls": 893,
+    "card": 103104,
+    "edits": 30570,
+    "failed_checks": 5,
+    "first_try": 7,
+    "messages": 3632,
+    "output": 942428,
+    "read": 296340,
+    "solved": 23,
+    "submissions": 50,
+    "task": 18948,
+    "tools": 58,
+    "total": 1364510,
+    "trials": 24,
+    "used_focus": 2,
+    "used_rename": 0
+   },
+   "slop-holes": {
+    "calls": 875,
+    "card": 108480,
+    "edits": 27464,
+    "failed_checks": 6,
+    "first_try": 11,
+    "messages": 3123,
+    "output": 777692,
+    "read": 277031,
+    "solved": 22,
+    "submissions": 42,
+    "task": 19356,
+    "tools": 97,
+    "total": 1185779,
+    "trials": 24,
+    "used_focus": 1,
+    "used_holes": 0,
+    "used_rename": 0
+   }
+  },
+  "Opus 5.6": {
+   "slop": {
+    "calls": 412,
+    "card": 91104,
+    "edits": 26736,
+    "failed_checks": 0,
+    "first_try": 23,
+    "messages": 621,
+    "output": 197833,
+    "read": 730634,
+    "solved": 24,
+    "submissions": 25,
+    "task": 17676,
+    "tools": 0,
+    "total": 1037868,
+    "trials": 24
+   },
+   "slop-focus": {
+    "calls": 446,
+    "card": 103104,
+    "edits": 28635,
+    "failed_checks": 2,
+    "first_try": 21,
+    "messages": 1008,
+    "output": 202020,
+    "read": 713844,
+    "solved": 24,
+    "submissions": 27,
+    "task": 18948,
+    "tools": 2555,
+    "total": 1041479,
+    "trials": 24,
+    "used_focus": 5,
+    "used_rename": 0
+   },
+   "slop-holes": {
+    "calls": 399,
+    "card": 108480,
+    "edits": 26829,
+    "failed_checks": 1,
+    "first_try": 22,
+    "messages": 843,
+    "output": 193209,
+    "read": 693802,
+    "solved": 24,
+    "submissions": 26,
+    "task": 19356,
+    "tools": 1100,
+    "total": 1016790,
+    "trials": 24,
+    "used_focus": 3,
+    "used_holes": 0,
+    "used_rename": 0
+   }
+  }
+ },
  "machine": "Linux x86_64",
  "native": {
   "bit_select": {
@@ -6619,6 +6931,477 @@
      }
     },
     "input_bytes": 331492
+   }
+  }
+ },
+ "projects_ratios": {
+  "Haiku 5.5": {
+   "cpp": [
+    0.667,
+    0.629,
+    0.709
+   ],
+   "go": [
+    0.566,
+    0.523,
+    0.617
+   ],
+   "rs": [
+    0.605,
+    0.572,
+    0.644
+   ],
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-focus": [
+    1.025,
+    0.987,
+    1.068
+   ]
+  },
+  "Opus 5.6": {
+   "cpp": [
+    0.678,
+    0.659,
+    0.697
+   ],
+   "go": [
+    0.566,
+    0.543,
+    0.59
+   ],
+   "rs": [
+    0.615,
+    0.583,
+    0.643
+   ],
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-focus": [
+    1.022,
+    0.996,
+    1.047
+   ]
+  }
+ },
+ "projects_tasks": {
+  "ledger/batches": {
+   "cpp": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "ledger/holds": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "ledger/lost_cents": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sched/crews": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 2,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sched/cycle_path": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sched/deadlines": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sheet/choices": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sheet/error_values": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   }
+  },
+  "sheet/ranges": {
+   "cpp": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   },
+   "slop-focus": {
+    "first_try": 3,
+    "solved": 4,
+    "trials": 4
+   }
+  }
+ },
+ "projects_trials": {
+  "Haiku 5.5": {
+   "cpp": {
+    "calls": 120,
+    "card": 0,
+    "edits": 35326,
+    "failed_checks": 0,
+    "first_try": 17,
+    "messages": 435,
+    "output": 414575,
+    "read": 73560,
+    "solved": 18,
+    "submissions": 19,
+    "task": 12344,
+    "tools": 0,
+    "total": 500914,
+    "trials": 18
+   },
+   "go": {
+    "calls": 111,
+    "card": 0,
+    "edits": 30768,
+    "failed_checks": 0,
+    "first_try": 17,
+    "messages": 574,
+    "output": 350158,
+    "read": 63066,
+    "solved": 18,
+    "submissions": 19,
+    "task": 11624,
+    "tools": 0,
+    "total": 425422,
+    "trials": 18
+   },
+   "rs": {
+    "calls": 102,
+    "card": 0,
+    "edits": 32183,
+    "failed_checks": 2,
+    "first_try": 18,
+    "messages": 668,
+    "output": 377963,
+    "read": 63863,
+    "solved": 18,
+    "submissions": 18,
+    "task": 11912,
+    "tools": 0,
+    "total": 454406,
+    "trials": 18
+   },
+   "slop": {
+    "calls": 139,
+    "card": 68328,
+    "edits": 34493,
+    "failed_checks": 5,
+    "first_try": 14,
+    "messages": 841,
+    "output": 608326,
+    "read": 61972,
+    "solved": 18,
+    "submissions": 22,
+    "task": 11672,
+    "tools": 0,
+    "total": 751139,
+    "trials": 18
+   },
+   "slop-focus": {
+    "calls": 134,
+    "card": 77328,
+    "edits": 34810,
+    "failed_checks": 4,
+    "first_try": 16,
+    "messages": 664,
+    "output": 621768,
+    "read": 57867,
+    "solved": 18,
+    "submissions": 20,
+    "task": 12212,
+    "tools": 0,
+    "total": 769839,
+    "trials": 18,
+    "used_focus": 0,
+    "used_rename": 0
+   }
+  },
+  "Opus 5.6": {
+   "cpp": {
+    "calls": 68,
+    "card": 0,
+    "edits": 32393,
+    "failed_checks": 0,
+    "first_try": 18,
+    "messages": 298,
+    "output": 77693,
+    "read": 71183,
+    "solved": 18,
+    "submissions": 18,
+    "task": 12344,
+    "tools": 0,
+    "total": 161518,
+    "trials": 18
+   },
+   "go": {
+    "calls": 60,
+    "card": 0,
+    "edits": 26584,
+    "failed_checks": 0,
+    "first_try": 18,
+    "messages": 270,
+    "output": 64259,
+    "read": 58776,
+    "solved": 18,
+    "submissions": 18,
+    "task": 11624,
+    "tools": 0,
+    "total": 134929,
+    "trials": 18
+   },
+   "rs": {
+    "calls": 70,
+    "card": 0,
+    "edits": 29360,
+    "failed_checks": 1,
+    "first_try": 18,
+    "messages": 459,
+    "output": 73747,
+    "read": 60393,
+    "solved": 18,
+    "submissions": 18,
+    "task": 11912,
+    "tools": 0,
+    "total": 146511,
+    "trials": 18
+   },
+   "slop": {
+    "calls": 73,
+    "card": 68328,
+    "edits": 32628,
+    "failed_checks": 0,
+    "first_try": 18,
+    "messages": 334,
+    "output": 97105,
+    "read": 60899,
+    "solved": 18,
+    "submissions": 18,
+    "task": 11672,
+    "tools": 0,
+    "total": 238338,
+    "trials": 18
+   },
+   "slop-focus": {
+    "calls": 71,
+    "card": 77328,
+    "edits": 31899,
+    "failed_checks": 0,
+    "first_try": 18,
+    "messages": 334,
+    "output": 95494,
+    "read": 58187,
+    "solved": 18,
+    "submissions": 18,
+    "task": 12212,
+    "tools": 0,
+    "total": 243555,
+    "trials": 18,
+    "used_focus": 0,
+    "used_rename": 0
    }
   }
  },

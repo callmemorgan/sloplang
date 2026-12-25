@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 
 from benchmarks.encodings import counters
 from . import edits, native, tokens, trials
+from .projects import desk, trials as projects
 from .suite import CC, CXX, HERE, LANGUAGES, ROOT, RUSTC, names, version
 
 
@@ -26,7 +27,7 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 1970
+WIDTH, HEIGHT = 1600, 2510
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
@@ -55,7 +56,7 @@ def collect(chosen, extended):
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
             "tokens": tokens.measure(chosen, encoders),
             "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
-            **collect_hard(encoders[ENCODING]), "native": costs}
+            **collect_hard(encoders[ENCODING]), **collect_projects("projects", encoders[ENCODING]), **collect_projects("large", encoders[ENCODING]), "native": costs}
 
 
 def collect_hard(encoder):
@@ -68,6 +69,26 @@ def collect_hard(encoder):
             "card_trials": trials.summarize(slop, encoder, trials.carried),
             "card_ratios": trials.compare(slop, trials.carried, "full"),
             "card_tokens": trials.CARD_TOKENS}
+
+
+def collect_projects(suite, encoder):
+    """Summarize the trials with whole projects or with large programs. Every kind of token keeps its own sum."""
+    summary, tasks, costs = {}, {}, []
+    for trial, row in projects.measured(projects.load(suite), encoder):
+        total = summary.setdefault(trial["model"], {}).setdefault(trial["arm"], {"trials": 0})
+        total["trials"] += 1
+        for part, value in row.items():
+            total[part] = total.get(part, 0) + value
+        cell = tasks.setdefault(trial["task"], {}).setdefault(trial["arm"], {"trials": 0, "first_try": 0, "solved": 0})
+        for part, value in (("trials", 1), ("first_try", row["first_try"]), ("solved", row["solved"])):
+            cell[part] += value
+        costs.append({"model": trial["model"], "scenario": trial["task"], "arm": trial["arm"], "output_tokens": [row["total"]]})
+    found = {f"{suite}_trials": summary, f"{suite}_tasks": tasks, f"{suite}_ratios": trials.compare(costs, lambda trial: trial["arm"], "slop")}
+    # What one more tool adds to Focus and rename.
+    more = [cost for cost in costs if cost["arm"] in ("slop-focus", "slop-holes")]
+    if any(cost["arm"] == "slop-holes" for cost in more):
+        found[f"{suite}_holes_ratios"] = trials.compare(more, lambda trial: trial["arm"], "slop-focus")
+    return found
 
 
 def ratios(results, build, against, label="workload"):
@@ -194,7 +215,39 @@ def task_table(results):
     return table(["Right on the first try", *columns.values()], rows)
 
 
-TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
+def project_table(results, suite="projects"):
+    """Show how often each group got a change right, and what a change took in all."""
+    rows = []
+    for model, summary in results[f"{suite}_trials"].items():
+        for arm in (arm for arm in desk.ARMS if arm in summary):
+            row, (middle, low, high) = summary[arm], results[f"{suite}_ratios"][model][arm]
+            count = row["trials"]
+            rows.append([f"{model}, {desk.ARMS[arm]}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}",
+                         *(f"{row[part] / count:.1f}" for part in ("submissions", "failed_checks", "calls")), f"{row['total'] / count:,.0f}",
+                         f"{(row['total'] - row['card']) / count:,.0f}", "" if arm == "slop" else f"{middle:.2f} ({low:.2f}–{high:.2f})"])
+    return table(["Model and group", "Right on the first submission", "Right in the end", "Submissions", "Failed compilations", "Commands", "All tokens",
+                  "All tokens without the card", "All tokens, compared with plain Slop"], rows)
+
+
+def project_token_table(results, suite="projects"):
+    """Show where the tokens of a change go. The columns before the last one add up to all tokens."""
+    parts = {"card": "Read: card", "task": "Read: request", "read": "Read: files and searches", "tools": "Read: Slop's tools",
+             "messages": "Read: compiler, tests and edit replies", "output": "Written, with thinking", "edits": "Part of it: edits"}
+    rows = [[f"{model}, {desk.ARMS[arm]}", *(f"{summary[arm][part] / summary[arm]['trials']:,.0f}" for part in parts)]
+            for model, summary in results[f"{suite}_trials"].items() for arm in desk.ARMS if arm in summary]
+    return table(["Tokens per change", *parts.values()], rows)
+
+
+def project_task_table(results, suite="projects"):
+    arms = projects.GROUPS[suite]
+    rows = [[f"[{name}]({suite}/{name.replace('/', '/tasks/') if suite == 'projects' else name}.py)",
+             *(f"{row[arm]['first_try']} of {row[arm]['trials']}" for arm in arms)] for name, row in sorted(results[f"{suite}_tasks"].items())]
+    return table(["Right on the first submission", *(desk.ARMS[arm] for arm in arms)], rows)
+
+
+TABLES = {"projects": project_table, "project tokens": project_token_table, "project tasks": project_task_table,
+          "large": lambda results: project_table(results, "large"), "large tokens": lambda results: project_token_table(results, "large"),
+          "large tasks": lambda results: project_task_table(results, "large"), "tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
@@ -237,7 +290,7 @@ def bars(x, y, width, step, title, subtitle, values, more=None, whole=0, labels=
         shapes += [text(left - 12, middle + 6, labels[language], 19, anchor="end"),
                    *([bar(left, middle - thick / 2, value * scale, thick, colors[language])] if value else [])]
         if more[language]:
-            shapes.append(f'<g opacity="0.35">{bar(end + 2, middle - thick / 2, more[language] * scale, thick, COLORS[language])}</g>')
+            shapes.append(f'<g opacity="0.35">{bar(end + 2, middle - thick / 2, more[language] * scale, thick, colors[language])}</g>')
             end, label = end + 2 + more[language] * scale, f"{label} + {more[language]:,}"
         shapes.append(text(end + 10, middle + 7, label, 19))
     return shapes
@@ -320,14 +373,35 @@ def card_panels(x, y, results):
             *spending(800, y, models, "By card", "Tokens per change: reply and thinking", labels, colors)]
 
 
+def focused(models):
+    """Say how many of the agents that had Focus used it. Otherwise the panel would seem to compare agents who did."""
+    rows = [row for arms in models.values() for row in arms.values() if "used_focus" in row]
+    return f"{sum(row['used_focus'] for row in rows) or 'None'} of {sum(row['trials'] for row in rows)} agents with Focus used it"
+
+
+def project_panels(x, y, results, suite, title, subtitle):
+    """Show the trials with whole projects or with large programs. All groups that edit Slop have its color."""
+    models = results[f"{suite}_trials"]
+    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes"}.items() if arm in next(iter(models.values()))}
+    labels = dict(sorted(labels.items(), key=lambda item: list(desk.ARMS).index(item[0])))
+    colors = {arm: COLORS[arm.split("-")[0]] for arm in labels}
+    right, whole = first_tries(models, labels)
+    shapes = [rule(x, y), *bars(x, y, 640, 38, f"{title}: right on the first submission", subtitle, right, whole=whole, labels=labels, colors=colors)]
+    for i, (model, rows) in enumerate(models.items()):
+        written = {arm: round(rows[arm]["output"] / rows[arm]["trials"]) for arm in labels}
+        read = {arm: round((rows[arm]["total"] - rows[arm]["output"]) / rows[arm]["trials"]) for arm in labels}
+        shapes += bars(800 + 380 * i, y, 360, 38, f"{title}: {model}", "Tokens per change: written + read (pale)", written, read, labels=labels, colors=colors)
+    return shapes
+
+
 def draw(results):
     count = len(results["native"])
     whole = tokens.totals(results["tokens"]["whole"][ENCODING])
     kernel = tokens.totals(results["tokens"]["kernel"][ENCODING])
     bare = tokens.totals(results["tokens"]["kernel_without_layout"][ENCODING])
     changes = results["edits"][ENCODING]
-    shapes = [text(60, 72, f"What {count} small kernels cost in Slop, Rust, C++ and Go", 38, weight=700),
-              text(60, 106, "Each panel answers a different question. Fewer is better, except for first tries that are right.", 21, SOFT)]
+    shapes = [text(60, 72, "What code costs to read, change and run in Slop, Rust, C++ and Go", 38, weight=700),
+              text(60, 106, f"{count} small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.", 21, SOFT)]
     panels = [("Whole source", f"Tokens in {count} complete programs, with imports, input and output", whole, None),
               ("Language only", "Tokens in the kernels alone. Same algorithms, names and comments", kernel, None),
               ("Language only, without layout", "The same kernels without indentation and optional spaces", bare, None)]
@@ -342,10 +416,14 @@ def draw(results):
     if results["hard_trials"]:
         shapes += trial_panels(60, 1442, results["hard_trials"], "Harder trials", f"{len(results['hard_tasks'])} larger changes and bug fixes, with the same rules")
         shapes += card_panels(60, 1712, results)
+    if results["projects_trials"]:
+        shapes += project_panels(60, 1944, results, "projects", "Whole projects", f"{len(results['projects_tasks'])} changes across several files. {focused(results['projects_trials'])}")
+    if results["large_trials"]:
+        shapes += project_panels(60, 2250, results, "large", "Large programs", f"{len(results['large_tasks'])} changes to 40,000 or 49,000 tokens of Slop. {focused(results['large_trials'])}")
     shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
                text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '
-            f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels in four languages">\n'
+            f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels, three projects and two large programs">\n'
             f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")
 
 
