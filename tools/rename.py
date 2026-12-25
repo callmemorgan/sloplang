@@ -623,7 +623,8 @@ def leftovers(program, target, changed):
     return rows
 
 
-def rename(args, folder):
+def start(args):
+    """Check the options that every tool here shares."""
     chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
     compiler = os.path.realpath(shutil.which(chosen) or "")
     if not shutil.which(chosen):
@@ -636,12 +637,16 @@ def rename(args, folder):
     file = os.path.realpath(args.file)
     root = repository(file) if args.root is None else os.path.realpath(args.root)
     std = os.path.realpath(args.std_root or Path(compiler).parents[1] / "std")
-    program = Program(compiler, root, std, chosen=args.root is not None)
+    return Program(compiler, root, std, chosen=args.root is not None), file
+
+
+def rename(args, folder):
+    program, file = start(args)
     module = program.find(file)
     if not module.has_main and next(program.others(module), None):
         # Only a program can tell where the imports of a library start.
         program.modules = {}
-        for path, source in sources(root, (file,)):
+        for path, source in sources(program.root, (file,)):
             if isinstance(source, bytes) and MAIN.search(source):
                 with contextlib.suppress(Problem):
                     program.find(path)
@@ -713,16 +718,16 @@ def say(text):
         sys.stderr = open(os.devnull, "w")
 
 
-def complain(args, problem):
+def complain(args, problem, tool="rename"):
     details = dict(problem.details)
     if problem.module is not None:
         line, column = problem.module.position(problem.start)
         details = {"file": problem.module.path, "line": line, "column": column, "start": problem.start, "end": problem.end, **details}
     if args.json:
-        row = {"category": "rename", "code": problem.code, "message": str(problem), **details}
+        row = {"category": tool, "code": problem.code, "message": str(problem), **details}
         say(json.dumps(row, separators=(",", ":")))
         return
-    say(("slop rename: " if problem.module is None else "") + explain(problem))
+    say((f"slop {tool}: " if problem.module is None else "") + explain(problem))
     for row in details.get("choices", ()):
         file = ""
         if row["file"] != os.path.realpath(args.file):

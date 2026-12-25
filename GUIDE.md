@@ -2,7 +2,7 @@
 
 Start with a program that counts digits in piped input. Then try [tagged unions](#handle-every-possible-reply), [vectors](#growable-vectors) and [modules](#share-types-between-files). The examples here use the native compiler on `main` unless marked as experiments.
 
-[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Testing](tools/testing.md)
+[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Testing](tools/testing.md)
 
 ## Build and run
 
@@ -83,6 +83,8 @@ The [outline tool](tools/outline.slop) lists each top-level function name, a tab
 Run `./slop fmt FILE` to give a file consistent spacing and indentation, or add `--diff` to see the changes first. The [formatter](tools/fmt.md) keeps every token, comment and line break.
 
 To rename a function, type, field or local everywhere it's used, run `./slop rename OLD NEW --file FILE`. Add `--preview` to see the changes first. The [rename tool](tools/rename.md) follows scopes, types and imports, so other things with the same name stay as they are.
+
+If you don't know what to write next, put `_` there and run `./slop holes FILE`. It shows [which type the place needs and what fits](tools/holes.md).
 
 ```sh
 printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run --no-verify examples/log_offsets.slop

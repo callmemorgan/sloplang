@@ -16,10 +16,12 @@ import sys
 RECORDS = {"record", "private_record", "opaque_record"}
 CALLBACKS = {"callback", "static_callback"}
 BINDS = {"bind", "mutable", "typed_bind", "typed_mutable", "ghost"}
+SHIFTS = {"<<", ">>"}
+BITWISE = SHIFTS | {"&", "|", "^", "%"}
 CLAUSES = {"requires", "ensures", "decreases", "invariant", "prove"}
 CONTRACT_CALLS = {"old", "all", "byte", "decimal", "concat", "count_byte", "trunc_div", "trunc_rem"}
 NUMBERS = {"u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f64"}
-BOOL, BYTES, USIZE = ("Bool", ()), ("Bytes", ()), ("usize", ())
+BOOL, BYTES, USIZE, INTEGER, NUMBER = ("Bool", ()), ("Bytes", ()), ("usize", ()), ("integer", ()), ("number", ())
 
 USE = re.compile(r"\buse\s+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)")
 # These read the bytes of a file that may not even parse.
@@ -53,11 +55,13 @@ class Node:
 class Binding:
     """One declaration. `leaf` is the name where it is declared."""
 
-    __slots__ = ("kind", "module", "leaf", "owner", "node", "type", "formals", "members", "result", "public")
+    __slots__ = ("kind", "module", "leaf", "owner", "node", "type", "formals", "members", "result", "public", "mutable", "hole")
 
     def __init__(self, kind, module, leaf, owner=None, node=None, type=None):
         self.kind, self.module, self.leaf, self.owner, self.node, self.type = kind, module, leaf, owner, node, type
         self.formals, self.members, self.result, self.public = [], [], None, False
+        # Whether it can change, and the hole that it starts as.
+        self.mutable, self.hole = False, None
 
     @property
     def name(self):
@@ -66,6 +70,17 @@ class Binding:
     @property
     def key(self):
         return self.module.path, self.leaf.index
+
+
+class Hole:
+    """An expression that is still written as `_`, with the names and effects that it can use. No list of effects means that
+    any are allowed."""
+
+    def __init__(self, leaf, owner, names, logic, kind, effects):
+        self.leaf, self.owner, self.names, self.logic, self.kind, self.effects = leaf, owner, names, logic, kind, effects
+        # What the code around it says about its type, the fields that it reads from it, and what later lines say about a
+        # local that starts as it.
+        self.type, self.fields, self.hints = None, set(), []
 
 
 class File:
@@ -90,7 +105,7 @@ class Module(File):
     def clear(self):
         # A name refers to a Binding, or keeps its text if nothing declares it.
         self.table = [None] * len(self.names)
-        self.types, self.values, self.own, self.clashes, self.unknown = {}, {}, {}, {}, {}
+        self.types, self.values, self.own, self.clashes, self.unknown, self.holes = {}, {}, {}, {}, {}, {}
 
     def declarations(self):
         for node in self.root.kids:
@@ -347,6 +362,19 @@ class Program:
         """Tell whether a value can be a function. The compiler finds out what a T is only once something calls the owner."""
         return is_callback(type) or (is_formal(type) or type is None and bool(owner.formals)) and self.stores
 
+    def matched(self, module, node):
+        """The type that the arms of a match belong to."""
+        for arm in node.kids[1:]:
+            for label in arm.kids[0].kids or arm.kids[:1]:
+                found = module.table[label.index]
+                if isinstance(found, Binding) and found.kind == "variant":
+                    return found.owner, (None,) * len(found.owner.formals)
+                if found in ("Ok", "Err"):
+                    # Without a name for its value, an arm stands for an empty one.
+                    empty = {other.kids[0].text for other in node.kids[1:] if len(other.kids) == 2}
+                    return "Result", tuple(("Unit", ()) if name in empty else None for name in ("Ok", "Err"))
+        return None
+
     def resolve(self):
         for step in (declare, import_names, signatures, bodies):
             for module in self.modules.values():
@@ -497,11 +525,24 @@ def is_callback(type):
 
 def join(left, right):
     """Combine what two expressions with one type say about it."""
-    if left is None or left[0] in ("number", "plain") and right is not None:
+    if left is None or right is not None and (left[0] in ("number", "plain") or left == INTEGER and right[0] in NUMBERS - {"f64"}):
         return right
     if right is None or left[0] != right[0] or len(left[1]) != len(right[1]):
         return left
     return left[0], tuple(map(join, left[1], right[1]))
+
+
+def could(have, want):
+    """Tell whether a type can be another one, as far as both are known."""
+    if have is None or want is None or is_formal(have) or have[0] == "plain":
+        return True
+    if have[0] in ("number", "integer") and want[0] in NUMBERS:
+        return want[0] != "f64" or have == NUMBER
+    if want[0] in ("number", "plain"):
+        return want[0] == "plain" or have[0] in NUMBERS or have[0] == "integer"
+    if want == INTEGER:
+        return have[0] in NUMBERS - {"f64"} or have[0] == "number"
+    return have[0] == want[0] and len(have[1]) == len(want[1]) and all(map(could, have[1], want[1]))
 
 
 def fill(type, known):
@@ -552,9 +593,10 @@ def signatures(program, module):
             for group in kids[first].kids:
                 type = written(module, group.kids[-1], formals)
                 if group.kind in ("borrowed", "exclusive_slice"):
-                    type = "Vec", (type,)
+                    type = BYTES if type == ("u8", ()) and group.kind == "borrowed" else ("Vec", (type,))
                 for leaf in group.kids[:-1]:
                     parameter = Binding("parameter", module, leaf, item, type=type)
+                    parameter.mutable = group.kind in ("exclusive", "exclusive_slice")
                     module.table[leaf.index] = parameter
                     item.members.append(parameter)
             item.result = written(module, kids[first + 1], formals)
@@ -580,13 +622,24 @@ def bodies(program, module):
                     scope.read(kid.kids[0], frames, True)
             scope.out = None
             scope.read(node.kids[-1], frames, False)
+            scope.expect(node.kids[-1], item.result)
         elif node.kids[-1].kind == "where":
             scope.read(node.kids[-1].kids[0], [{field.name: field for field in item.members}], True)
+
+
+def limited(outer, effects):
+    """The effects that both lists allow. No list allows any effect."""
+    return outer if effects is None else effects if outer is None else [effect for effect in effects if effect in outer]
+
+
+def declared_effects(item):
+    return next(([leaf.text for leaf in kid.kids] for kid in item.node.kids if kid.kind == "effects"), None)
 
 
 class Scope:
     def __init__(self, program, module, owner):
         self.program, self.module, self.owner, self.out = program, module, owner, None
+        self.effects = declared_effects(owner)
         self.formals = {formal.name: formal for formal in owner.formals}
 
     def find(self, frames, name, logic):
@@ -608,14 +661,22 @@ class Scope:
         frames[-1][leaf.text] = binding
 
     def new(self, kind, leaf, frames, type=None):
-        self.bind(frames, Binding(kind, self.module, leaf, self.owner, type=type))
+        binding = Binding(kind, self.module, leaf, self.owner, type=type)
+        self.bind(frames, binding)
+        return binding
 
     def note(self, leaf, meaning):
         self.module.table[leaf.index] = meaning
 
-    def place(self, leaf, frames, logic, bound=False):
+    def hole(self, leaf, frames, logic, kind):
+        names = {name: binding for frame in frames for name, binding in frame.items() if logic or binding.kind != "ghost"}
+        self.module.holes[leaf.index] = Hole(leaf, self.owner, names, logic, kind, self.effects)
+
+    def place(self, leaf, frames, logic, bound=False, kind="place"):
         """The name before a dot or bracket is a local, or the type in a claim about T.max."""
         local = self.find(frames, leaf.text, logic)
+        if not local and leaf.text == "_":
+            self.hole(leaf, frames, logic, kind)
         if not local and bound and leaf.text != "out":
             self.note(leaf, logic and (self.formals.get(leaf.text) or self.module.types.get(leaf.text)) or leaf.text)
             return leaf.text, ()
@@ -644,6 +705,8 @@ class Scope:
             # In a claim these are what the function writes.
             found = None
         self.note(leaf, found or leaf.text)
+        if not found and leaf.text == "_":
+            self.hole(leaf, frames, logic, "value")
         if local:
             return local.type
         if not found:
@@ -684,13 +747,19 @@ class Scope:
             hint = USIZE if name == "all" else None
             if name == "filter" and arguments:
                 first = self.read(arguments[0], frames, logic)
+                self.expect(arguments[0], ("Vec", (None,)))
+                outer, self.effects = self.effects, limited(self.effects, ["io", "alloc", "state"])
                 for argument in arguments[1:]:
                     self.argument(argument, frames, logic, (element(first),))
+                self.effects = outer
                 return first
             types = [self.argument(argument, frames, logic, (hint,)) for argument in arguments]
             first = types[0] if types else None
-            if name == "Vec":
-                return "Vec", tuple(given)
+            if name == "move" and arguments and arguments[0].kind == "variable" and arguments[0].kids[0].index in self.module.holes:
+                # Only a name can move.
+                self.module.holes[arguments[0].kids[0].index].kind = "move"
+            if name in ("Vec", "byte_vec"):
+                return ("Vec", tuple(given)) if name == "Vec" else ("ByteVec", ())
             if name in ("Ok", "Err"):
                 return "Result", (first, None) if name == "Ok" else (None, first)
             if name in ("move", "old") or name in NUMBERS:
@@ -722,10 +791,64 @@ class Scope:
             if argument.kind == "lambda" and is_callback(type):
                 inner = dict(zip(type[0].formals, (fill(part, known) for part in type[1])))
                 hints = tuple(fill(part, inner) for part in type[0].type)
+            outer = self.effects
+            if argument.kind == "lambda" and is_callback(type) and type[0] != "fn":
+                # Only a stored function has effects of its own. Any other callback runs as part of the function around it.
+                stored = type[0].node.kind == "static_callback"
+                self.effects = limited(None if stored else outer, declared_effects(type[0]))
             learn(type, self.argument(argument, frames, logic, hints), known)
+            self.effects = outer
+        for argument, type in zip(arguments, wanted):
+            self.expect(argument, fill(type, known))
         if found.kind in ("variant", "record"):
             return owner, tuple(known.get(formal) for formal in owner.formals)
         return fill(result, known)
+
+    def operator(self, node):
+        return next((self.module.source[kid.start:kid.end].decode() for kid in node.kids if kid.kind in ("OP", "CMP")), "")
+
+    def expect(self, node, type):
+        """Record what the holes that give this node its value have to be."""
+        if type is None:
+            return
+        if node.kind in ("variable", "borrow_mut"):
+            hole, local = self.module.holes.get(node.kids[0].index), self.module.table[node.kids[0].index]
+            if hole:
+                hole.type = type if hole.type in (None, INTEGER, NUMBER) else join(hole.type, type)
+            elif isinstance(local, Binding) and local.hole:
+                local.hole.hints.append((type, node.start))
+        elif node.kind in ("add", "sub", "minus", "binary", "complement") and type[0] in NUMBERS:
+            # What a shift counts by has a type of its own.
+            for kid in node.kids[:1] if self.operator(node) in SHIFTS else node.kids:
+                self.expect(kid, type)
+        elif node.kind in ("call", "pipe"):
+            callee, arguments = node.kids[0], node.kids[1:]
+            if node.kind == "pipe":
+                callee, arguments = node.kids[1], [node.kids[0], *node.kids[2:]]
+            head = callee.kids[0] if callee.kids else callee
+            found = self.module.table[head.index] if head.kind == "NAME" else None
+            if found == "move":
+                wanted = [type]
+            elif type[0] == "Result" and found in ("Ok", "Err"):
+                wanted = type[1][found == "Err":][:1]
+            elif isinstance(found, Binding) and found.kind in ("record", "variant") and type[0] is (found.owner or found):
+                parts = [found.type] if found.kind == "variant" else [member.type for member in found.members]
+                wanted = [fill(part, dict(zip(type[0].formals, type[1]))) for part in parts]
+            elif isinstance(found, Binding) and found.kind == "function" and found.formals:
+                known = {}
+                learn(found.result, type, known)
+                wanted = [fill(member.type, known) for member in found.members]
+                if found.module.label == "std/stream.slop" and len(arguments) == len(wanted) - 1:
+                    wanted = [wanted[0], *wanted[2:]]
+            else:
+                return
+            for kid, part in zip(arguments, wanted):
+                self.expect(kid, part)
+        elif node.kind in ("block", "scratch", "arm"):
+            self.expect(node.kids[-1], type)
+        elif node.kind in ("branch", "match"):
+            for kid in node.kids[1:]:
+                self.expect(kid, type)
 
     def argument(self, node, frames, logic, hints):
         if node.kind != "lambda":
@@ -768,12 +891,16 @@ class Scope:
         if kind in ("call", "pipe"):
             return self.call(node, frames, logic)
         if kind in ("field", "length", "borrow_mut"):
-            type = self.place(kids[0], frames, logic, kind == "field" and kids[1].text in ("min", "max"))
+            type = self.place(kids[0], frames, logic, kind == "field" and kids[1].text in ("min", "max"),
+                              "mut" if kind == "borrow_mut" and len(kids) == 1 else "place")
             for leaf in kids[1:]:
                 type = self.member(type, leaf, logic)
             return type
         if kind == "project":
-            return self.member(self.read(kids[0], frames, logic), kids[1], logic)
+            type = self.read(kids[0], frames, logic)
+            if kids[0].kind == "variable" and kids[0].kids[0].index in self.module.holes:
+                self.module.holes[kids[0].kids[0].index].fields.add(kids[1].text)
+            return self.member(type, kids[1], logic)
         if kind in ("index", "slot_index", "slice"):
             named = kids[0].kind == "NAME"
             type = self.place(kids[0], frames, logic) if named else self.read(kids[0], frames, logic)
@@ -783,6 +910,10 @@ class Scope:
             type = self.read(kids[0], frames, logic)
             self.note(kids[1], kids[1].text)
             self.sequence(kids[2:], frames, logic)
+            if kids[0].kind == "borrow_mut" and kids[0].kids[0].index in self.module.holes:
+                self.module.holes[kids[0].kids[0].index].kind = "place"
+            if kids[1].text in ("push", "set"):
+                self.expect(kids[-1], element(type))
             return type if kids[1].text == "view" else element(type) if kids[1].text == "pop" else None
         if kind in ("block", "scratch"):
             return self.sequence(kids, [*frames, {}], logic)
@@ -790,11 +921,22 @@ class Scope:
             type = self.read(kids[-1], frames, logic or kind == "ghost")
             if len(kids) == 3:
                 type = written(self.module, kids[1], self.formals)
-            self.new("ghost" if kind == "ghost" else "local", kids[0], frames, type)
+                self.expect(kids[-1], type)
+            local = self.new("ghost" if kind == "ghost" else "local", kids[0], frames, type)
+            local.mutable = kind in ("mutable", "typed_mutable")
+            if kids[-1].kind == "variable":
+                local.hole = self.module.holes.get(kids[-1].kids[0].index)
             return None
         if kind == "assign":
-            self.place(kids[0], frames, logic)
+            type = self.place(kids[0], frames, logic)
             self.read(kids[1], frames, logic)
+            self.expect(kids[1], type)
+            return None
+        if kind in ("return", "store"):
+            type = self.read(kids[0], frames, logic) if kind == "store" else self.owner.result
+            self.sequence(kids[kind == "store":], frames, logic)
+            for kid in kids[-1:]:
+                self.expect(kid, type)
             return None
         if kind in CLAUSES:
             self.read(kids[0], frames, True)
@@ -815,6 +957,7 @@ class Scope:
             subject, result = self.read(kids[0], frames, logic), None
             for arm in kids[1:]:
                 result = join(result, self.arm(arm, subject, frames, logic))
+            self.expect(kids[0], self.program.matched(self.module, node))
             return result
         if kind == "branch":
             self.read(kids[0], frames, logic)
@@ -829,14 +972,27 @@ class Scope:
         if kind in ("number", "real"):
             return "number", ()
         if kind == "try":
-            type = self.read(kids[0], frames, logic)
+            type, result = self.read(kids[0], frames, logic), self.owner.result
+            if result and result[0] == "Result" and len(result[1]) == 2:
+                self.expect(kids[0], ("Result", (None, result[1][1])))
             return type[1][0] if type and type[0] == "Result" and type[1] else None
-        result, policy = None, False
+        result, policy, types = None, False, []
         for kid in kids:
             if kid.kids or kid.kind not in ("NAME", "NUMBER", "REAL", "STRING", "OP", "CMP"):
-                result = join(result, self.read(kid, frames, logic))
+                types.append((kid, self.read(kid, frames, logic)))
+                result = join(result, types[-1][1])
             elif kid.kind == "OP":
                 policy = self.module.source[kid.end - 1:kid.end] == b"?"
+        if self.module.holes and kind in ("add", "sub", "minus", "binary", "complement", "compare"):
+            # Both sides have one type. Any kind of value can be equal to another, and only integers have bits.
+            operator = self.operator(node)
+            rest = None if operator in ("==", "!=") else INTEGER if kind == "complement" or operator in BITWISE else NUMBER
+            if operator in SHIFTS:
+                # The two numbers of a shift can have different types.
+                result = None
+            for kid, _ in types:
+                self.expect(kid, rest if result is None or result[0] in ("number", "plain") else result)
+            result = types[0][1] if operator in SHIFTS else result
         if kind in ("compare", "both", "either", "negate", "yes", "no"):
             return BOOL
         if policy:

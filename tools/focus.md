@@ -1,6 +1,6 @@
 # Native Focus
 
-Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. It never writes your files or runs the edited program. To change a name everywhere it's used, try [`slop rename`](rename.md).
+Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. It never writes your files or runs the edited program. To change a name everywhere it's used, try [`slop rename`](rename.md). To see what fits in an unfinished expression, try [`slop holes`](holes.md).
 
 After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) calls Python and Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
