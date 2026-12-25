@@ -15,7 +15,7 @@ python3 -m venv .venv
 ./slop run examples/contracts/hello.slop
 ```
 
-`make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The final command checks [the greeting](#prove-what-a-program-prints) and prints `Hello from Slop!`. Run `./slop --help` for the available commands.
+`make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The final command checks [the greeting](#prove-what-a-program-prints) and prints `Hello from Slop!`. Run `./slop --help` for the available commands or `./slop guide` for [the language in one document](design/short-guide.md).
 
 If you checked out a release tag, use the guide that came with it. The [changelog](CHANGELOG.md) explains which commands and features came after `v0.1.0`.
 

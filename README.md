@@ -90,7 +90,7 @@ The first command builds and runs the [verified examples](examples/contracts/tes
 
 ## Where to go next
 
-- **Write a program.** [Read a first function](GUIDE.md#read-a-slop-function), [look up syntax](design/card.md#native-compiler) or [find a library helper](GUIDE.md#standard-library).
+- **Write a program.** [Read a first function](GUIDE.md#read-a-slop-function), [look up syntax](design/card.md#native-compiler) or [find a library helper](GUIDE.md#standard-library). `./slop guide` prints [the language in one document](design/short-guide.md) for a coding agent.
 - **Use the command-line tools.** Run `make check-apps` to build and test [`grep`, `fd`, `du`, `jq`, `awk`, `csv`, `diff` and `parallel`](apps/README.md). Try [counting two CSV files in parallel](apps/README.md#parallel-and-xargs).
 - **Follow the roadmap.** Browse [the milestones](design/roadmap.md) from the first report through streaming UTF-8, or see [how we judge progress](design/roadmap.md#how-we-judge-progress).
 - **Explore the compiler.** A [checked-in C snapshot](bootstrap/snapshot/) builds the first compiler. The [native build](bootstrap/README.md#self-hosting) then compiles Slop with itself and compares successive generations of C. A shared C runtime handles memory, I/O and worker threads. The system C compiler optimizes and links the result.

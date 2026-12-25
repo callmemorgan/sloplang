@@ -5,10 +5,15 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        'Run slop guide before you write Slop. It explains the language, contracts, loops and failure messages in one document.' \
+        '' \
+        'usage: slop build [--verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        '       slop build (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop check [--verify] [--no-z3 | --proof FILE] [--library NAME | --keep-checks | --recheck EXECUTABLE] [--outcomes] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop check (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop run (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [NAME ...] [--root DIR] [--file FILE] [--std-root DIR] [--callers] [--suite FILE] [--no-context] [--seen FILE [--include-seen]] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
@@ -35,7 +40,8 @@ print_help() {
         '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--max-seconds N] [--max-memory MIB] [--json]' \
         '       slop fuzz FILE [NAME ...] [--runs N] [--seed N] [--timeout MS] [--input JSON] [--root DIR] [--std-root DIR] [--json]' \
-        '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
+        '       slop grep|fd|du|jq|awk|csv|diff|parallel|xargs [arguments...]' \
+        '       slop guide' \
         '       slop --version' \
         '' \
         'Use --partial with check, build or run to prove the functions that can be proved on their own.' \
@@ -80,8 +86,32 @@ print_help() {
         'Use --std-root DIR to select a trusted std/ directory for std.* imports.' \
         'Use --json for compiler diagnostics on stderr. Pass program arguments after --.'
 }
+# Show how to call one command, or list them all. The whole help is long, and most of it is about other commands.
+# An argument says what was wrong.
 usage() {
-    print_help >&2
+    if [ "$#" -gt 0 ]; then printf 'slop: %s\n' "$1" >&2; fi
+    print_help | {
+        show='' found='' commands=''
+        while IFS= read -r line; do
+            case $line in 'usage: slop '*) line="       ${line#usage: }" ;; esac
+            case $line in
+                '       slop '*)
+                    show=''
+                    name=${line#       slop }
+                    name=${name%% *}
+                    case " $commands " in *" $name "*) ;; *) commands="$commands $name" ;; esac
+                    if [ "$name" = "$asked" ]; then show=yes; fi ;;
+                '') show='' ;;
+            esac
+            if [ -n "$show" ]; then
+                if [ -z "$found" ]; then line="usage: ${line#       }"; fi
+                found=yes
+                printf '%s\n' "$line"
+            fi
+        done
+        if [ -z "$found" ]; then printf 'usage: slop COMMAND [ARGUMENT ...]\nThe commands are%s.\n' "$commands"; fi
+        printf '%s\n' 'Run slop --help for all options or slop guide for the language.'
+    } >&2
     exit 2
 }
 fail() {
@@ -177,8 +207,10 @@ except m.PackageNotFoundError:
     printf '%s\n' "$cc" "$libraries" "$about" | hash
 }
 
-case ${1-} in
-    -h|--help) print_help; exit 0 ;;
+asked=${1-}
+case $asked in
+    -h|--help|help) print_help; exit 0 ;;
+    guide) [ "$#" -eq 1 ] || usage; exec cat -- "$root/design/short-guide.md" ;;
     --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.1.0'; exit 0 ;;
     focus)
         shift
@@ -276,19 +308,33 @@ case ${1-} in
                 printf '%s\n' "slop focus: this only lists callers in that file, and other files mention $name too. For the whole project, run slop refs FILE --symbol $name --callers" >&2 ;;
             esac
         fi
+        # The compiler answers a mistake with its own usage, so look for the common ones here.
         skip=0
+        names=0
+        unknown=''
+        misplaced=''
         for opt do
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
             case $opt in
+                -h|--help) print_help; exit 0 ;;
                 --body|--arm|--bind|--add-case|--append-main) skip=1 ;;
+                --file|--root|--std-root|--import|--at|--against|--target) skip=1 ;;
                 --proof-unit|--proof-library) usage ;;
                 --replace|--arm-at) skip=2 ;;
                 --range) skip=3 ;;
                 --prove)
                     command -v "$python" >/dev/null || fail 'Focus proofs need Python. See GUIDE.md.'
                     exec "$python" "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
+                --json|--compact|--callers|--with-callers|--checked|--all-files|--transitive|--matches) ;;
+                --preview|--emit-c|--no-verify|--patch|--proof-input|--overlay-stdin|--compiler|--core) ;;
+                # These need --prove or go only with the options of a search in a project.
+                --no-z3|--outcomes|--session|--details|--cache-dir|--cache-stats|--suite|--seen|--include-seen|--no-context) misplaced=yes ;;
+                -*) unknown=${unknown:-$opt} ;;
+                *) names=$((names + 1)) ;;
             esac
         done
+        if [ -n "$unknown" ]; then usage "unknown option $unknown"; fi
+        if [ -n "$misplaced" ] || [ "$names" -ne 1 ] || [ "$skip" -gt 0 ]; then usage; fi
         exec "$compiler" --project "$root" --focus "$@" ;;
     test)
         shift
@@ -476,7 +522,8 @@ while [ "$#" -gt 0 ]; do
         --json) [ -z "$json" ] || usage; json=--json ;;
         --verify|--partial|--no-verify) [ -z "$verify" ] || usage; verify=$1 ;;
         --) [ "$mode" = run ] && [ -n "$file" ] || usage; shift; break ;;
-        ''|-*) usage ;;
+        '') usage ;;
+        -*) usage "unknown option $1" ;;
         *) [ -z "$file" ] || usage; file=$1 ;;
     esac
     shift

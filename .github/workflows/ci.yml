@@ -5,10 +5,13 @@ name: Native smoke test
 on:
   push: &changes
     branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'assets/**'
-      - LICENSE
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!assets/**'
+      - '!LICENSE'
+      # tools.test_guide checks the examples in this one.
+      - design/short-guide.md
   pull_request: *changes
 
 permissions:
