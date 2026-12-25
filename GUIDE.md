@@ -2,7 +2,7 @@
 
 Start with a program that counts digits in piped input. Then try [tagged unions](#handle-every-possible-reply), [vectors](#growable-vectors) and [modules](#share-types-between-files). The examples here use the native compiler on `main` unless marked as experiments.
 
-[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Testing](tools/testing.md)
+[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Receipts](tools/receipt.md) · [Testing](tools/testing.md)
 
 ## Build and run
 
@@ -628,6 +628,8 @@ By default, `fuzz` tests every function in the file that has a contract. Name on
 A function also fails if it stops with a runtime error, such as an overflow, or if a clause has no meaning for an input, such as `xs[0]` for an empty list. An input that takes more than a second or uses too much memory counts as neither a pass nor a failure. The report shows one of these inputs. Change the time limit with `--timeout MS`.
 
 Random inputs should never reach your files. If a function can use files, other programs, the clock, environment variables or the program's arguments, Slop refuses to run it. It prints `NOT TESTED` for these and for types it can't generate. The exit status is 0 if nothing failed, 1 after a failure and 2 if a function couldn't be tested. `--json` prints a report with `"proof": false`. See [how the tests work](tools/testing.md#test-contracts-on-generated-inputs).
+
+To see proofs, tests and generated inputs in one report, run `./slop receipt FILE --suite tests.tsv`. The [receipt](tools/receipt.md) also lists what wasn't checked.
 
 ## Replace a service in a test
 

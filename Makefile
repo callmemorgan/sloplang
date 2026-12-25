@@ -459,7 +459,7 @@ tests-runtime:
 
 tests-tools:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    tools.test_cli tools.test_fmt tools.test_rename tools.test_holes tools.test_cover tools.test_outline tools.test_encoding \
+	    tools.test_cli tools.test_fmt tools.test_rename tools.test_holes tools.test_cover tools.test_receipt tools.test_outline tools.test_encoding \
 	    tools.test_tree_library \
 	    tools.test_wasm tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \

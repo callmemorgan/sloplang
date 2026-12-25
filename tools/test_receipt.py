@@ -1,0 +1,473 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import cover  # noqa: E402
+from names import Problem  # noqa: E402
+import receipt  # noqa: E402
+
+COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
+
+
+class ReceiptTests(unittest.TestCase):
+    """The proofs work with Z3 and without it, so these tests don't need it."""
+
+    maxDiff = None
+    NEXT = "pub fn next(n:usize)->usize !{}\n  requires n<100\n  ensures out==n+1\n= n+1\n"
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop receipt "))).resolve()
+        self.enterContext(mock.patch.dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable))
+
+    def receipt(self, source, tests=(), **options):
+        (self.work / "main.slop").write_text(source)
+        rows = ["\t".join([name, str(self.work / program), "", output, "", str(code), *arguments]) for name, program, output, code, *arguments in tests]
+        (self.work / "tests.tsv").write_text("\n".join(rows) + "\n")
+        args = SimpleNamespace(**{"file": str(self.work / "main.slop"), "suite": str(self.work / "tests.tsv") if tests else None, "json": False,
+                                  "root": str(self.work), "std_root": None, "jobs": 2, "timeout": None, "skip": [], **options})
+        return receipt.Receipt(args).result()
+
+    def checks(self, result):
+        return {row["check"]: (row["status"], row["message"]) for row in result["checks"]}
+
+    def test_a_program_that_is_proved(self):
+        source = self.NEXT + "pub fn main()->usize !{}\n  ensures out==0\n= if next(2)==3 then 0 else 1\n"
+        result = self.receipt(source, [("t", "main.slop", "", 0)])
+        self.assertEqual(self.checks(result), {
+            "types": ("passed", "Types, ownership and effects are valid."),
+            "proof": ("passed", "The whole program is proved: 2 contracts for every input."),
+            "tests": ("passed", "1 of 1 test passed. They ran 1 of 2 branches."),
+            "inputs": self.checks(result)["inputs"]})
+        self.assertEqual(self.checks(result)["inputs"][0], "passed")
+        self.assertEqual((result["failed"], result["effects"], result["usize_bits"]), (False, [], 64))
+        self.assertEqual(result["modules"], [{"path": str(self.work / "main.slop"), "sha256": hashlib.sha256(source.encode()).hexdigest()}])
+        self.assertEqual([(row["function"], row["line"], row["proof"]["status"], row["tests"]["ran"], row["tests"]["branches"]) for row in result["functions"]],
+                         [("next", 1, "proved", 0, 0), ("main", 5, "proved", 1, 2)])
+        self.assertEqual([row["code"] for row in result["assumed"]], ["trusted"])
+
+    def test_a_contract_that_fails(self):
+        source = self.NEXT.replace("= n+1", "= n+2") + "fn main()->Unit = print_num(next(3))\n"
+        result = self.receipt(source, [("t", "main.slop", "5\\n", 0)])
+        self.assertTrue(result["failed"])
+        checks = self.checks(result)
+        self.assertEqual(checks["proof"], ("failed", "0 of 1 contract proved. 1 function can fail."))
+        self.assertEqual(checks["tests"], ("passed", "1 of 1 test passed. They ran 0 of 0 branches."))
+        self.assertEqual(checks["inputs"], ("failed", "1 function failed."))
+        row = result["functions"][0]
+        self.assertEqual((row["proof"]["status"], row["proof"]["goal"]), ("refuted", "ensures out==n+1"))
+        self.assertLess(row["proof"]["inputs"]["n"], 100)
+        self.assertEqual(row["inputs"]["status"], "failed")
+        failures = [*receipt.failures(result)]
+        self.assertEqual(len(failures), 2)
+        self.assertRegex(failures[0], r"main\.slop:1 next: the result can violate the postcondition for n=\d+$")
+        self.assertRegex(failures[1], r"main\.slop:1 next: this ensures clause is false for n=\d+$")
+
+    def test_what_a_proof_leaves_out(self):
+        source = self.NEXT + "fn twice(n:usize)->usize = n*2\nfn main()->Unit = {\n  for i in 0..argc() { print_num(next(i)) }\n  print_num(twice(4))\n}\n"
+        result = self.receipt(source)
+        self.assertFalse(result["failed"])
+        checks = self.checks(result)
+        self.assertEqual(checks["proof"], ("passed", "1 of 1 contract proved."))
+        self.assertEqual(checks["tests"], ("skipped", "Pass --suite FILE to run tests."))
+        self.assertEqual({row["function"]: row["proof"]["status"] for row in result["functions"]},
+                         {"next": "proved", "twice": "no contract", "main": "no contract"})
+        self.assertEqual(sorted(result["effects"]), ["args", "io"])
+        assumed = [row for row in result["assumed"] if row["code"] == "requires"]
+        self.assertEqual([(row["function"], row["line"]) for row in assumed], [("next", 1)])
+        self.assertIn("main calls it without a proof of its requires clause", assumed[0]["message"])
+        gaps = [*receipt.gaps(result)]
+        self.assertRegex(gaps[0], r"^The whole program isn't proved: .*main\.slop:6 main: ")
+        self.assertRegex(gaps[1], r"^A function without a contract can fail on some input\. .*main\.slop:5 twice: operation can leave the usize range for n=\d+\.$")
+
+    def test_what_only_the_proof_of_the_whole_program_finds(self):
+        """A proof of one function at a time leaves out main if it has effects."""
+        result = self.receipt("fn main()->Unit\n  ensures stdout==\"hello\\n\"\n= print_line(\"goodbye\")\n")
+        self.assertTrue(result["failed"])
+        self.assertEqual(self.checks(result)["proof"], ("failed", "0 of 1 contract proved. 1 function can fail."))
+        self.assertEqual(self.checks(result)["inputs"],
+                         ("skipped", "Slop doesn't generate inputs for main, and no other function in this file has a contract."))
+        self.assertRegex("\n".join(receipt.failures(result)), r"^\S.*main\.slop:1 main: the result can violate the postcondition$")
+        result = self.receipt("pub fn main(in input:[u8])->usize !{io,alloc}\n  ensures out==input.len\n= if input.len==3 then 0 else input.len\n")
+        self.assertRegex("\n".join(receipt.failures(result)), r"main: the result can violate the postcondition for input=\[\d+, \d+, \d+\]$")
+
+    def test_a_call_that_may_not_return(self):
+        for body, name in (("n-5", "over"), ("over(n)", "over")):
+            with self.subTest(body=body):
+                result = self.receipt(f"fn over(n:usize)->usize !{{}} = {body}\npub fn main()->usize !{{}}\n  ensures out==0\n= if over(3)==1 then 0 else 0\n",
+                                      skip=["inputs"])
+                self.assertEqual(self.checks(result)["proof"], ("passed", "1 of 1 contract proved."))
+                assumed = {row["code"]: row for row in result["assumed"]}
+                self.assertEqual(assumed["returns"]["message"], f"main calls {name}, which has no proof. What is proved only covers calls that return.")
+                self.assertEqual(assumed["returns"]["calls"], [{"function": name, "file": str(self.work / "main.slop"), "line": 1}])
+
+    def test_what_a_contract_only_allows(self):
+        """If the contract of a helper is too weak, nobody knows that the caller is wrong."""
+        source = ("fn some(n:usize)->usize !{}\n  ensures out<=n\n= n\nfn same(n:usize)->usize !{}\n  ensures out==n\n= some(n)\n"
+                  "fn main()->Unit = print_num(same(3))\n")
+        result = self.receipt(source, skip=["inputs"])
+        self.assertFalse(result["failed"])
+        self.assertEqual(self.checks(result)["proof"], ("incomplete", "1 of 2 contracts proved."))
+        self.assertEqual([row["proof"]["status"] for row in result["functions"]], ["proved", "unproved", "no contract"])
+        self.assertRegex("\n".join(receipt.gaps(result)), r"main\.slop:4 same isn't proved: the result can violate the postcondition\.")
+
+    def test_breaking_the_contract_of_another_function(self):
+        source = self.NEXT + "fn plus(n:usize)->usize !{}\n  ensures out==n+1\n= next(n)\nfn bad()->usize !{} = next(200)\nfn main()->Unit = print_num(plus(bad()))\n"
+        result = self.receipt(source, skip=["inputs"])
+        self.assertEqual([row["proof"]["status"] for row in result["functions"]], ["proved", "refuted", "no contract", "no contract"])
+        self.assertRegex("\n".join(receipt.failures(result)), r"main\.slop:5 plus: call may violate next's precondition for n=\d+$")
+        self.assertIn("main.slop:8 bad has no contract, but Slop found a problem: call may violate next's precondition for n=200.",
+                      "\n".join(receipt.gaps(result)))
+
+    def test_a_contract_that_says_nothing(self):
+        result = self.receipt("fn half(n:usize)->usize !{}\n  ensures out==out\n= n/2\nfn main()->Unit = print_num(half(3))\n", skip=["inputs"])
+        self.assertEqual(result["functions"][0]["proof"], {"status": "safe"})
+        self.assertEqual(self.checks(result)["proof"], ("passed", "Only safety is proved for 1 function."))
+        self.assertIn("trusted", [row["code"] for row in result["assumed"]])
+        source = "fn half(n:usize)->usize !{}\n  requires n<100\n= n*2\npub fn main()->usize !{}\n  ensures out==0\n= if half(2)==4 then 0 else 0\n"
+        self.assertEqual(self.checks(self.receipt(source, skip=["inputs"]))["proof"],
+                         ("passed", "The whole program is proved: 1 contract for every input. Only safety is proved for 1 function."))
+        # Nobody asked for anything here, so a proof of safety isn't a passed check.
+        result = self.receipt("fn next(n:u8)->usize !{} = widen(n)+1\nfn main()->Unit = print_num(next(3))\n", skip=["inputs"])
+        self.assertEqual(self.checks(result)["proof"], ("skipped", "No function has a contract. Only safety is proved for 1 function."))
+
+    def test_what_the_proof_itself_assumes(self):
+        for source, message in (
+            ("fn main()->Unit\n  ensures stdout==\"hello\\n\"\n= print_line(\"hello\")\n", "Writes and flushing succeed."),
+            ("pub fn main(in src:[u8])->usize !{io,alloc}\n  ensures out==0\n= if src.len==1 then 0 else 0\n", "Stdin was read successfully."),
+        ):
+            with self.subTest(message=message):
+                result = self.receipt(source, skip=["inputs"])
+                self.assertEqual(self.checks(result)["proof"], ("passed", "The whole program is proved: 1 contract for every input."))
+                self.assertIn({"code": "runtime", "message": message}, result["assumed"])
+
+    def test_a_limit_on_recursion(self):
+        source = "fn down(n:usize)->usize !{}\n  ensures out==0\n  decreases n\n= if n==0 then 0 else down(n-1)\n"
+        result = self.receipt(source + "pub fn main()->usize !{}\n  ensures out==0\n= down(30)\n")
+        self.assertFalse(result["failed"])
+        checks = self.checks(result)
+        self.assertEqual(checks["proof"], ("passed", "The whole program is proved: 2 contracts for every input."))
+        self.assertEqual(checks["inputs"], ("incomplete", "1 function reached the recursion limit that the proof assumes."))
+        assumed = {row["code"]: row["message"] for row in result["assumed"]}
+        self.assertEqual(assumed["recursion"], "down can nest up to 512 calls. A deeper call stops the program, and the proof doesn't cover it.")
+        self.assertRegex("\n".join(receipt.gaps(result)), r"main\.slop:1 down stops for n=\d+, which nests too many calls\. Slop tried no other")
+        # Without a proof, nothing says that the limit is fine.
+        result = self.receipt(source + "fn main()->Unit = print_num(down(argc()))\n")
+        self.assertEqual(self.checks(result)["inputs"], ("failed", "1 function failed."))
+
+    def test_a_library_that_someone_changed(self):
+        shutil.copytree(ROOT / "std", self.work / "std")
+        (self.work / "std/extra.slop").write_text("pub fn wrongly(n:usize)->usize !{}\n  ensures out==n+1\n= n\npub fn plain(n:usize)->usize !{} = n\n")
+        result = self.receipt("use std.extra.{wrongly,plain}\n" + self.NEXT + "fn main()->Unit = print_num(next(3)+wrongly(3)+plain(1))\n",
+                              skip=["inputs"], std_root=str(self.work / "std"))
+        self.assertEqual(self.checks(result)["proof"], ("failed", "1 of 2 contracts proved. 1 function can fail."))
+        self.assertEqual([row["function"] for row in result["functions"]], ["next", "main", "wrongly"])
+        # A compiler from another checkout brings its own library.
+        (self.work / "build").mkdir()
+        shutil.copy(COMPILER, self.work / "build/slopc")
+        with mock.patch.dict(os.environ, SLOPC=str(self.work / "build/slopc")):
+            result = self.receipt("use std.extra.{plain}\nfn main()->Unit = print_num(plain(1))\n", skip=["proof", "inputs"])
+        self.assertIn(str(self.work / "std/extra.slop"), [row["path"] for row in result["modules"]])
+
+    def test_a_crash_with_the_message_of_another_function(self):
+        source = """fn down(n:usize)->usize !{}
+  decreases n
+= if n==0 then 0 else down(n-2)
+fn bad(n:usize)->usize !{}
+  ensures out==n+1
+= n+1
+pub fn main()->usize !{}
+  ensures out==0
+= if down(3)==1 then 0 else 0
+"""
+        gaps = [*receipt.gaps(self.receipt(source, skip=["inputs"]))]
+        self.assertRegex(gaps[0], r"^The whole program isn't proved: .*main\.slop:3 down: operation can leave the usize range for n=1\.$")
+
+    def test_a_generic_function_that_nothing_calls(self):
+        (self.work / "lib").mkdir()
+        (self.work / "lib/bad.slop").write_text("""pub fn ok(n:usize)->usize !{}
+  ensures out==n
+= n
+fn a[T:Copy](x:T)->T !{} = x
+pub fn wrong[T:Copy](x:T,n:u8)->u8 !{}
+  ensures out==n
+= 3
+""")
+        result = self.receipt("use lib.bad.{ok}\nfn main()->Unit = print_num(ok(3))\n")
+        self.assertEqual(self.checks(result)["proof"], ("incomplete", "1 of 2 contracts proved."))
+        gaps = "\n".join(receipt.gaps(result))
+        self.assertRegex(gaps, r"lib/bad\.slop:5 wrong isn't proved: this program never uses it, so no proof looked at it\.")
+        # This reason has a place, but names no function.
+        self.assertRegex(gaps, r"The whole program isn't proved: \S.*lib/bad\.slop:4( a)?: ")
+
+    def test_lambdas(self):
+        source = """type Step = fn(usize)->usize !{}
+fn some(n:usize)->usize !{}
+  requires n<100
+  ensures out==n
+= n
+fn apply(f:Step,n:usize)->usize !{} = f(n)
+fn main()->Unit = {
+  print_num(apply(|x| some(500),3))
+  print_num(apply(|x| x-5,argc()))
+  print_num(apply(|x| x,argc()))
+}
+"""
+        result = self.receipt(source, skip=["inputs"])
+        self.assertIn("but a lambda on line 8 of ", result["assumed"][0]["message"])
+        gaps = "\n".join(receipt.gaps(result))
+        self.assertRegex(gaps, r"main\.slop:8 lambda has no contract, but Slop found a problem: call may violate some's precondition for x=\d+\.")
+        self.assertRegex(gaps, r"main\.slop:9 lambda: operation can leave the usize range for x=\d\.")
+        self.assertEqual([row["line"] for row in result["functions"] if row["function"] == "lambda"], [8, 9])
+
+    def test_only_generated_inputs(self):
+        """No other check has made a row for the function."""
+        result = self.receipt(self.NEXT.replace("= n+1", "= n+2") + "fn main()->Unit = print_num(next(3))\n", skip=["proof"])
+        self.assertTrue(result["failed"])
+        self.assertEqual([(row["function"], row["line"], row["inputs"]["status"]) for row in result["functions"]], [("next", 1, "failed")])
+        self.assertRegex("\n".join(receipt.failures(result)), r"^\S.*main\.slop:1 next: this ensures clause is false for n=\d+$")
+        self.assertEqual(len(result["modules"]), 1)
+
+    def test_inputs_without_a_result(self):
+        result = self.receipt("""fn slow(n:usize)->usize !{}
+  ensures out==0
+= {
+  let mut i=0
+  let top=if n==7 then 900000000000 else n%100
+  let mut sum=0
+  while i<top decreases top-i { sum=(sum*31+i)%1000003
+    i=i+1 }
+  if sum==1000004 then 1 else 0
+}
+fn huge(b:Bool)->usize !{}
+  requires b && !b
+  ensures out==0
+= 1
+fn main()->Unit = print_num(slow(3))
+""", skip=["proof"])
+        self.assertEqual(result["functions"][0]["inputs"]["status"], "no_failure_found")
+        gaps = "\n".join(receipt.gaps(result))
+        self.assertRegex(gaps, r"slow gave no result for [\d,]+ more generated inputs?: it took longer than")
+        self.assertRegex(gaps, r"huge got no generated inputs: ")
+
+    def test_functions_with_one_name(self):
+        """The text of a comment isn't a declaration, and a row says which file it's about."""
+        (self.work / "lib").mkdir()
+        (self.work / "lib/m.slop").write_text("fn next(n:usize)->usize !{}\n  ensures out==n\n= n\npub fn two()->usize = next(2)\n")
+        result = self.receipt("// fn next\nuse lib.m.{two}\nuse std.option.{Option,unwrap_or}\n" + self.NEXT +
+                              "fn main()->Unit = print_num(next(unwrap_or(Some(two()),4)))\n", skip=["inputs"])
+        # The standard library has no rows.
+        self.assertEqual([(receipt.cells(row, result["file"])[0], row["line"]) for row in result["functions"]],
+                         [("next", 4), ("main", 8), (f"next ({receipt.shown(str(self.work / 'lib/m.slop'))})", 1),
+                          (f"two ({receipt.shown(str(self.work / 'lib/m.slop'))})", 4)])
+
+    def test_a_file_that_changes(self):
+        class Changing(receipt.Receipt):
+            def run_proof(self):
+                Path(self.file).write_text(ReceiptTests.NEXT + "fn main()->Unit = ()\n")
+                return super().run_proof()
+        with mock.patch.object(receipt, "Receipt", Changing), self.assertRaises(Problem) as caught:
+            self.receipt(self.NEXT + "fn main()->Unit = print_num(next(3))\n", skip=["inputs"])
+        self.assertEqual(caught.exception.code, "changed")
+
+    def test_a_program_without_contracts(self):
+        result = self.receipt("fn main()->Unit = if argc()==0 then print_num(1) else print_num(2)\n", [("t", "main.slop", "1\\n", 0)])
+        checks = self.checks(result)
+        self.assertEqual(checks["proof"], ("skipped", "No function has a contract."))
+        self.assertEqual(checks["inputs"], ("skipped", "No function in this file has a contract."))
+        self.assertEqual(result["assumed"], [])
+        self.assertIn("if argc()==0: never false in a test.", "\n".join(receipt.gaps(result)))
+
+    def test_tests(self):
+        source = "fn main()->Unit = if argc()==0 then print_num(1) else print_num(2)\n"
+        (self.work / "other.slop").write_text(source)
+        tests = [("a", "main.slop", "1\\n", 0), ("b", "main.slop", "1\\n", 0, "x"), ("c", "other.slop", "1\\n", 0)]
+        result = self.receipt(source, tests, skip=["proof", "inputs"])
+        checks = self.checks(result)
+        self.assertEqual(checks["tests"], ("failed", "1 of 2 tests passed. They ran 2 of 2 branches."))
+        self.assertEqual(checks["proof"], ("skipped", "You asked to skip this."))
+        self.assertTrue(result["failed"])
+        self.assertEqual([*receipt.failures(result)], ["FAIL b  stdout byte 0 expected 49, got 50"])
+        self.assertEqual(self.checks(self.receipt(source, tests[2:], skip=["proof"]))["tests"],
+                         ("skipped", f"No test in {self.work}/tests.tsv runs this program."))
+
+    def test_tests_that_stop_or_never_reach_a_function(self):
+        source = """fn lost(n:usize)->usize = if n==0 then 1 else 2
+fn main()->Unit = {
+  let mut i=0
+  let mut sum=0
+  if argc()==1 { while i<900000000000 decreases 900000000000-i { sum=(sum*31+i)%1000003
+    i=i+argc() }
+    print_num(sum) }
+  if argc()==2 { print_num(lost(1)) }
+}
+"""
+        result = self.receipt(source, [("slow", "main.slop", "", 0, "x"), ("fine", "main.slop", "", 0)], skip=["proof", "inputs"], timeout=700)
+        self.assertEqual(self.checks(result)["tests"][0], "failed")
+        self.assertRegex("\n".join(receipt.failures(result)), r"^TIMEOUT slow\b")
+        self.assertEqual([receipt.cells(row, result["file"])[2] for row in result["functions"]], ["never called", "4 of 5 branches"])
+        gaps = [*receipt.gaps(result)]
+        self.assertEqual(len(gaps), 2)
+        self.assertRegex(gaps[0], r"main\.slop:1 fn lost: never called in a test\.$")
+
+    def test_a_test_that_only_passes_once(self):
+        """Another run records the branches. The receipt can't leave out what happened there."""
+        source = """use std.fs.{copy_new}
+pub fn main()->usize = match copy_new(arg(0),arg(1)) { Ok => 0, Err(e) => 1 }
+"""
+        result = self.receipt(source, [("once", "main.slop", "", 0, str(self.work / "main.slop"), str(self.work / "made"))], skip=["proof", "inputs"])
+        self.assertEqual(self.checks(result)["tests"], ("failed", "0 of 1 test passed. They ran 1 of 2 branches."))
+        self.assertEqual([*receipt.failures(result)], ["FAIL once  expected exit 0, got 1 (only in the second run, which records branches)"])
+
+    def test_a_test_that_is_too_slow_to_record(self):
+        run = cover.Suite.run
+
+        def slow(suite, *options):
+            done = run(suite, *options)
+            if "--built" in options:
+                done.stdout = done.stdout.replace(b"PASS a", b"TIMEOUT a")
+            return done
+        with mock.patch.object(cover.Suite, "run", slow):
+            result = self.receipt("fn main()->Unit = print_num(1)\n", [("a", "main.slop", "1\\n", 0)], skip=["proof", "inputs"])
+        self.assertEqual(self.checks(result)["tests"][0], "incomplete")
+        self.assertFalse(result["failed"])
+        self.assertEqual([*receipt.gaps(result)], ["a passed, but then took too long in the second run, which records branches and is slower. "
+                                                   "Try a longer --timeout."])
+
+    def test_unchanged_tests(self):
+        """Whether the runner skips a test depends on the computer, so this only changes what it says."""
+        run = cover.Suite.run
+
+        def skip(suite, *options):
+            done = run(suite, *options)
+            done.stdout = done.stdout.replace(b"PASS a", b"PASS a  unchanged")
+            return done
+        with mock.patch.object(cover.Suite, "run", skip):
+            result = self.receipt("fn main()->Unit = print_num(1)\n", [("a", "main.slop", "1\\n", 0), ("b", "main.slop", "1\\n", 0)], skip=["proof", "inputs"])
+        self.assertEqual(self.checks(result)["tests"], ("passed", "2 of 2 tests passed, 1 unchanged since an earlier run. They ran 0 of 0 branches."))
+
+    def test_instances_of_a_generic_function(self):
+        source = ("fn same[T:Copy](x:T)->T !{}\n  ensures out==x\n= x\n"
+                  "pub fn main()->usize !{}\n  ensures out==0\n= if same(3)==3 && same(true) then 0 else 1\n")
+        result = self.receipt(source)
+        self.assertEqual([(row["function"], row["proof"]["status"]) for row in result["functions"]], [("same", "proved"), ("main", "proved")])
+        source = """type Item = {name:Bytes,price:u32}
+fn size[T](in items:Vec[T],n:usize)->usize !{}
+  ensures out==n
+= if n==123456789 then 0 else n
+fn main()->Unit = {
+  let mut a=Vec[usize]()
+  a.push(4)
+  let mut b=Vec[Item]()
+  b.push(Item("lamp",40))
+  print_num(size(a,1)+size(b,1))
+}
+"""
+        for text in (source, source.replace("size(a,1)+size(b,1)", "size(b,1)+size(a,1)")):
+            # One version is wrong, and Slop can't prove the other.
+            result = self.receipt(text, skip=["inputs"])
+            self.assertEqual(result["functions"][0]["proof"]["status"], "refuted")
+        result = self.receipt("fn tag[T:Copy](x:T,n:u8)->u8 !{}\n  ensures out<250\n= if n<250 then n else 249\nfn main()->Unit = print_num(usize(tag(true,3)))\n")
+        self.assertEqual(result["functions"][0]["inputs"]["function"], "tag[usize]")
+        self.assertIn("tag only got generated inputs as tag[usize].", receipt.gaps(result))
+
+    def test_problems(self):
+        for source, options, code, message in (
+            ("fn main()->Unit = one()\n", {}, "does_not_compile", "unknown function"),
+            ("fn main()->Unit = {\n  let a=\n}\n", {}, "does_not_compile", "expected expression"),
+            ("fn main()->Unit = ()\n", {"file": "/nope"}, "usage", "cannot find /nope"),
+            ("fn main()->Unit = ()\n", {"suite": "/nope"}, "usage", "/nope: cannot read suite: No such file or directory"),
+        ):
+            with self.subTest(message=message), self.assertRaises(Problem) as caught:
+                self.receipt(source, **options)
+            self.assertEqual((caught.exception.code, str(caught.exception)), (code, message))
+
+    def test_command(self):
+        (self.work / "main.slop").write_text(self.NEXT + "fn main()->Unit = print_num(next(3))\n")
+        (self.work / "tests.tsv").write_text(f"t\t{self.work}/main.slop\t\t4\\n\t\t0\n")
+
+        def run(*options):
+            return subprocess.run([ROOT / "slop", "receipt", "main.slop", *options], cwd=self.work, text=True, capture_output=True, check=False)
+        done = run("--suite", "tests.tsv")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        lines = done.stdout.split("\n")
+        self.assertEqual(lines[:7], [
+            "main.slop: no check failed",
+            "  main can use io.",
+            "  Types   passed  Types, ownership and effects are valid.",
+            "  Proof   passed  1 of 1 contract proved.",
+            "  Tests   passed  1 of 1 test passed. They ran 0 of 0 branches.",
+            lines[5],
+            ""])
+        self.assertRegex(lines[5], r"^  Inputs  passed  No failure with \d+ generated inputs for 1 function\.$")
+        self.assertRegex(lines[8], r"^  next      proved       called  \d+ inputs$")
+        self.assertIn("\nNot checked\n", done.stdout)
+        done = run("--skip", "inputs")
+        self.assertIn("\n\n  Function  Contract  Tests  Generated inputs\n  next      proved\n\n  1 other function has no contract.\n\nNot checked\n", done.stdout)
+        self.assertIn("\nAssumed\n", done.stdout)
+        (self.work / "main.slop").write_text(self.NEXT.replace("= n+1", "= n") + "fn main()->Unit = print_num(next(3))\n")
+        done = run("--json", "--skip", "inputs")
+        self.assertEqual((done.returncode, done.stderr, json.loads(done.stdout)["failed"]), (1, "", True))
+        (self.work / "-dash.slop").write_text("fn main()->Unit = ()\n")
+        done = subprocess.run([ROOT / "slop", "receipt", "--skip", "inputs", "--", "-dash.slop"], cwd=self.work, text=True, capture_output=True, check=False)
+        self.assertEqual((done.returncode, done.stderr, done.stdout.split("\n")[0]), (0, "", "-dash.slop: no check failed"))
+        name = os.fsencode(self.work) + b"/bad\xff.slop"
+        with open(name, "w") as file:
+            file.write("fn main()->Unit = ()\n")
+        done = subprocess.run([ROOT / "slop", "receipt", name], capture_output=True, check=False)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, b"", f"slop receipt: the name of {self.work}/bad\ufffd.slop is not UTF-8\n".encode()))
+        done = subprocess.run(["sh", "-c", f"exec '{ROOT}/slop' receipt main.slop --json >&-"], cwd=self.work, capture_output=True, check=False)
+        self.assertEqual((done.returncode, json.loads(done.stderr)["message"]), (2, "standard output must be open"))
+        (self.work / "main.slop").write_text("fn main()->Unit = one()\n")
+        done = run()
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function\n"))
+
+    def test_a_signal_stops_every_check(self):
+        """The proof, the test and the generated inputs all run when only the tool itself gets the signal."""
+        source = """use std.fs.{replace_durable}
+fn slow(n:usize)->usize !{}
+  ensures out==0
+= {
+  let mut i=0
+  let mut sum=0
+  while i<900000000000 decreases 900000000000-i { sum=(sum*31+i)%1000003
+    i=i+1 }
+  if sum==1000004 then 1 else 0
+}
+fn main()->Unit = {
+  match replace_durable(arg(0),"") { Ok => (), Err(e) => print_line("no") }
+  print_num(slow(1))
+}
+"""
+        temporary, ready = self.work / "tmp", self.work / "ready"
+        temporary.mkdir()
+        (self.work / "main.slop").write_text(source)
+        (self.work / "tests.tsv").write_text(f"t\t{self.work}/main.slop\t\t\t\t0\t{ready}\n")
+        for number, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            with self.subTest(number=number):
+                process = subprocess.Popen([sys.executable, ROOT / "tools/receipt.py", "main.slop", "--suite", "tests.tsv",
+                                            "--timeout", "90000"], cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           env=dict(os.environ, TMPDIR=str(temporary)), preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                while not ready.exists() and process.poll() is None:
+                    time.sleep(.02)
+                process.send_signal(number)
+                output, errors = process.communicate(timeout=30)
+                self.assertEqual((process.returncode, output, errors), (code, b"", b""))
+                self.assertEqual(list(temporary.iterdir()), [])
+                ready.unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()

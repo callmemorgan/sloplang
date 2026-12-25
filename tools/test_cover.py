@@ -207,6 +207,30 @@ fn main()->Unit = {
             (7, "digit(s,mut at)?", "succeeded", "half yes"), (7, "digit(s,mut at)?", "failed", "no"),
             (9, "digit(s,mut at)?", "succeeded", "yes"), (9, "digit(s,mut at)?", "failed", "half")])
 
+    def test_a_question_mark_in_a_function_with_a_writable_slice(self):
+        source = """fn digit(s:Bytes,at:usize)->Result[u8,Bytes] = if at<s.len then Ok(s[at]) else Err("end")
+fn fill(src:Bytes,mut dst:[u8],mut done:usize)->Result[usize,Bytes] = {
+  dst.set(0,digit(src,0)?)
+  done=done+1
+  if dst.len>1 { dst.set(1,digit(src,1)?) }
+  Ok(done)
+}
+fn main()->Unit = {
+  let mut row=Vec[u8]()
+  for i in 0..4 { row.push(7) }
+  let mut done=0
+  match fill(arg(0),mut row[1..3],mut done) { Ok(n) => print_num(n), Err(e) => print_line(e) }
+  print_num(widen(row[1])+widen(row[2]))
+}
+"""
+        rows = self.rows({"main.slop": source}, [("no", "main.slop", "end\\n14\\n", ""), ("half", "main.slop", "end\\n55\\n", "0"),
+                                                 ("yes", "main.slop", "1\\n97\\n", "01")], function=["fill"])
+        self.assertEqual(rows, [
+            (2, "fn fill", "called", "no half yes"),
+            (3, "digit(src,0)?", "succeeded", "half yes"), (3, "digit(src,0)?", "failed", "no"),
+            (5, "if dst.len>1", "true", "half yes"), (5, "if dst.len>1", "false", ""),
+            (5, "digit(src,1)?", "succeeded", "yes"), (5, "digit(src,1)?", "failed", "half")])
+
     def test_the_measure_of_a_loop_runs(self):
         source = """use std.result.{and_then}
 fn left(i:usize)->Result[usize,usize] = if i<=2 then Ok(2-i) else Err(i)

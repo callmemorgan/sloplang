@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 
 from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Program
 from rename import ROOT, complain, say, shown
@@ -331,19 +332,18 @@ class Build:
             for mark in marks:
                 if mark.form:
                     found.update({mark.id + index: branch for index, branch in enumerate(mark.branches)})
-        # Only declarations come before the first mark of a function. A mut parameter also gets its value there.
-        enter = re.compile(rb"SL_LOCAL [^\n]*\{\n(?:\(void\)[^\n]*\n|[\w *]+(?: = \*slot_\w+)?;\n|\{\n)*"
-                           rb"sl_\d+_" + self.any.encode() + rb"m\(\(\(size_t\)(\d+)\)\);")
+        # The first mark in a C function is the one at its start.
+        entered = re.compile(self.any.encode() + rb"m\(\(\(size_t\)(\d+)\)\);")
 
         # The compiler leaves out functions that a program can't reach.
-        written = {int(id) for id in re.findall(self.any.encode() + rb"m\(\(\(size_t\)(\d+)\)\);", code)}
+        written = {int(id) for id in entered.findall(code)}
         for id, (entry, asked) in self.asks.items():
             if entry.form and id not in written:
                 found.update({id + index: branch for id, pair in asked for index, branch in enumerate(pair)})
 
         def function(match):
             text = match[0]
-            entry = enter.match(text)
+            entry = entered.search(text)
             asked = self.asks.get(int(entry[1]), (None, ()))[1] if entry else ()
             # The C asks for the tag of each result in the order in which the source has its question marks.
             if not asked or len(ASKED.findall(text)) != len(asked):
@@ -373,17 +373,75 @@ class Build:
                 yield from pair
 
 
+class Commands:
+    """Long commands that clean up when they're told to stop. A signal or an error in one thread has to stop those of all threads.
+
+    They put their temporary files in the folder, if there is one.
+    """
+
+    def __init__(self, folder=None):
+        self.lock, self.stopped, self.running, self.folder = Lock(), False, set(), folder
+
+    def run(self, command):
+        with self.lock:
+            if self.stopped:
+                raise Problem("stopped", "stopped")
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       env=dict(os.environ, TMPDIR=self.folder) if self.folder else None)
+            self.running.add(process)
+        with process:
+            try:
+                output, errors = process.communicate()
+            except BaseException:
+                # After Ctrl-C, Python itself wouldn't wait for the command to clean up.
+                process.terminate()
+                process.wait()
+                raise
+            finally:
+                self.running.discard(process)
+        return subprocess.CompletedProcess(command, process.returncode, output, errors)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            for process in self.running.copy():
+                process.terminate()
+
+
+def leave(number, frame):
+    # Another signal mustn't interrupt the cleanup. A command that starts now would inherit SIG_IGN, but not this.
+    for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(each, lambda number, frame: None)
+    sys.exit(128 + number)
+
+
+def handle_signals():
+    """Leave like after an error, so that commands stop and temporary files go away. A signal that's ignored stays ignored."""
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+            signal.signal(number, leave)
+
+
+def compiler():
+    chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
+    if not shutil.which(chosen):
+        raise Problem("usage", f"cannot find {chosen}. Run make check or set SLOPC")
+    return os.path.realpath(shutil.which(chosen))
+
+
+def library(chosen=None):
+    """The standard library. Without a choice, the compiler uses the one in its own checkout."""
+    return os.path.realpath(chosen or Path(compiler()).parents[1] / "std")
+
+
 class Suite:
-    def __init__(self, args):
-        chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
-        self.compiler = os.path.realpath(shutil.which(chosen) or "")
-        if not shutil.which(chosen):
-            raise Problem("usage", f"cannot find {chosen}. Run make check or set SLOPC")
+    def __init__(self, args, commands=None):
+        self.compiler, self.commands = compiler(), commands or Commands()
         for option, path in (("--root", args.root), ("--std-root", args.std_root)):
             if path is not None and not os.path.isdir(path):
                 raise Problem("usage", f"{option} needs a folder, and {path or 'an empty path'} is not one")
         self.args, self.root, self.library = args, args.root or ".", args.std
-        self.std = os.path.realpath(args.std_root or Path(self.compiler).parents[1] / "std")
+        self.std = library(args.std_root)
         self.found = os.path.isdir(self.std)
         self.options = ["--jobs", str(args.jobs)] + (["--timeout", str(args.timeout)] if args.timeout is not None else [])
         listed = self.run("--list", *self.options, *args.tests)
@@ -398,16 +456,7 @@ class Suite:
         self.specified = set()
 
     def run(self, *options):
-        command = [str(ROOT / "slop"), "test", "--no-verify", "--suite", self.args.suite, *options]
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-            try:
-                output, errors = process.communicate()
-            except BaseException:
-                # The runner stops its tests and cleans up. After Ctrl-C, Python itself wouldn't wait for that.
-                process.terminate()
-                process.wait()
-                raise
-        return subprocess.CompletedProcess(command, process.returncode, output, errors)
+        return self.commands.run([str(ROOT / "slop"), "test", "--no-verify", "--suite", self.args.suite, *options])
 
     def cc(self, *options, **input):
         command = [os.environ.get("CC") or "cc", "-std=c11", "-O2", "-ftree-vectorize", "-pthread", *options]
@@ -437,7 +486,7 @@ class Suite:
         programs = {}
         for name, source in self.tests.items():
             programs.setdefault(os.path.realpath(source), []).append(name)
-        with tempfile.TemporaryDirectory(prefix=".slop-cover.") as folder:
+        with tempfile.TemporaryDirectory(prefix=".slop-cover.", dir=self.commands.folder) as folder:
             # The compiler reports paths without links.
             folder = os.path.realpath(folder)
             for part in ("built", "data"):
@@ -583,8 +632,8 @@ def describe(branch):
             "covered": bool(branch.tests) if branch.measured else None, "tests": branch.tests}
 
 
-def cover(args):
-    suite = Suite(args)
+def cover(args, commands=None):
+    suite = Suite(args, commands)
     branches, status = suite.measure()
     rows = [describe(branch) for branch in choose(args, suite, branches)]
     count = Counter(("functions" if row["kind"] == "function" else "branches", row["covered"]) for row in rows)
@@ -646,9 +695,7 @@ def main():
     parser.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     args = parser.parse_args()
     gc.disable()
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(number) == signal.SIG_DFL:
-            signal.signal(number, lambda number, frame: sys.exit(128 + number))
+    handle_signals()
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
     try:
