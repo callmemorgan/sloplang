@@ -163,6 +163,13 @@ fn is_stream(path:Bytes)->Bool = {
   is_kind(kind,Other) || (is_kind(kind,Symlink) && tree_is(inspect_root(path,FollowRoot),0,Other))
 }
 
+// A followed link that leads nowhere, unlike a directory that cannot be read.
+fn dead_link(tree:PathTree,i:usize)->Bool = {
+  let info = words(3)
+  !is_kind(mode_kind(tree_mode(tree,i)),Directory) && stat_path(tree_path(tree,i),info)==0 &&
+    is_kind(mode_kind(word_get(info,0)),Symlink)
+}
+
 // The path that a walk of root gives the file receiving standard output.
 // Like ripgrep, a search leaves that file out unless it is named. This
 // compares paths, so another hard link or a followed link to it is searched.
@@ -269,6 +276,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     // With --hidden, the ignore file named above is also an entry here.
     let entry_run = if unread.code!=0 && tree_path(tree,i)==unread.path then silent(run) else run
     if is_kind(kind,EntryError) then {
+      if i!=0 && dead_link(tree,i) && !allowed(w,tree,i) { continue }
       warn(entry_run,display(tree_path(tree,i),implicit),tree_error(tree,i))
       failed = true
     } else if tree_path(tree,i)!=own && (is_kind(kind,File) || (files && i==0 && is_kind(kind,Other))) &&

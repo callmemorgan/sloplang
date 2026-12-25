@@ -1443,6 +1443,56 @@ class GrepTests(AppTests):
         self.assertEqual(search("-H", "old", "log"), b"log:foo old\n")
         self.assertEqual(search("--sort=path", "--files"), b"a\nlog\n")
 
+    def test_excluded_links_that_lead_nowhere_are_no_failures(self):
+        self.write("d/a.c", b"foo\n")
+        self.write("d/sub/b.c", b"foo\n")
+        for name, target in (("d/dead.txt", "absent"), ("d/self.txt", "self.txt"), ("d/.dead", "absent"),
+                             ("d/sub/dead.txt", "absent")):
+            (self.root / name).symlink_to(target)
+        missing, loop = (os.fsencode(os.strerror(e)) for e in (errno.ENOENT, errno.ELOOP))
+        dead = [b"d/dead.txt: " + missing, b"d/self.txt: " + loop, b"d/sub/dead.txt: " + missing]
+
+        def problems(*args):
+            run = subprocess.run([self.exe, "-L", "--sort=path", *args], cwd=self.root,
+                                 input=b"", capture_output=True, timeout=10)
+            files = "--files" in args
+            self.assertEqual(run.stdout, b"d/a.c\nd/sub/b.c\n" if files else b"d/a.c:foo\nd/sub/b.c:foo\n")
+            self.assertEqual(run.returncode, 2 if run.stderr else 0)
+            return [line.removeprefix(b"sgrep: ") for line in run.stderr.splitlines()]
+        parallel = ("foo",), ("--max-filesize=1K", "foo")
+        for walk in (*parallel, ("-d9", "foo"), ("--ignore-file-case-insensitive", "foo"), ("--files",)):
+            for flags in (("-tc",), ("-Ttxt",), ("-g*.c",), ("-g!*.txt",), ("-g", "d/**/*.c")):
+                with self.subTest(walk=walk, flags=flags):
+                    self.assertEqual(problems(*flags, *walk, "d"), [])
+            with self.subTest(walk=walk):
+                found = problems(*walk, "d")
+                # A parallel search names only one failure.
+                self.assertEqual(found, [e for e in dead if e in found] if walk in parallel else dead)
+                self.assertTrue(found)
+        # A directory can hold selected files, so a type or glob does not hide its failure.
+        for name in ("d/dead.txt", "d/self.txt", "d/sub/dead.txt"):
+            (self.root / name).unlink()
+        (self.root / "d/sub/up").symlink_to("..")
+        for walk in (("foo",), ("-d9", "foo"), ("--files",)):
+            for flags in ((), ("-tc",), ("-g*.c",)):
+                with self.subTest(walk=walk, flags=flags):
+                    self.assertEqual(problems(*flags, *walk, "d"), [b"d/sub/up: " + loop])
+        # Filters never exclude a path that is named.
+        for walk in ("foo", "--files"):
+            with self.subTest(walk=walk):
+                run = subprocess.run([self.exe, "-L", "-tc", walk, "d/.dead"], cwd=self.root,
+                                     input=b"", capture_output=True, timeout=5)
+                self.assertEqual((run.returncode, run.stderr), (2, b"sgrep: d/.dead: " + missing + b"\n"))
+        if os.geteuid():
+            # Without a kind, an entry may be a directory.
+            (self.root / "d/sub/deep").mkdir()
+            (self.root / "d/sub").chmod(0o444)
+            self.addCleanup((self.root / "d/sub").chmod, 0o755)
+            run = subprocess.run([self.exe, "-L", "--files", "--max-filesize=1K", "-tc", "d"], cwd=self.root,
+                                 input=b"", capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout), (2, b"d/a.c\n"))
+            self.assertIn(b"sgrep: d/sub/deep: " + os.fsencode(os.strerror(errno.EACCES)), run.stderr)
+
     def test_unreadable_file_and_inherited_ignore_file(self):
         self.write("d/sub/hit", b"x\n")
         for name in ("d/sub/blocked", "d/sub/.ignore", "d/.ignore", "d/.git/info/exclude"):

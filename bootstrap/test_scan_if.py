@@ -45,6 +45,14 @@ fn scan()->PathTree !{fs,alloc,parallel} = scan_tree_if(".",4,2,1,accept)
 fn main()->Unit = ()
 """
 
+WALK = """fn accept(skip name:Bytes,kind:usize)->Bool !{} = kind!=1 || !starts_with(name,0,skip)
+fn visit(skip path data:Bytes)->usize !{} = 1
+fn main()->Unit = {
+  let n = walk_files("tree",512,2,usize_max(),"",arg(0),accept,visit)
+  if n==usize_max() then print_line("failed") else print_num(n)
+}
+"""
+
 
 class ScanIfChecks:
     @classmethod
@@ -136,6 +144,26 @@ class ScanIfChecks:
             self.assertEqual(kept[b"tree/okbroken"][1:3], (3, 0))
             # A loop is a failure, not a missing target.
             self.assertEqual(kept[b"tree/okself"][1:3], (0, errno.ELOOP))
+
+    def test_a_file_walk_filters_links_that_lead_nowhere(self):
+        exe = self.work / "walk"
+        build_c(exe, self.compile(WALK).stdout)
+
+        def walk(skip):
+            out = subprocess.run([exe, skip], cwd=self.work, capture_output=True, timeout=10)
+            self.assertEqual((out.returncode, out.stderr), (0, b""))
+            return out.stdout
+        (self.tree / "sub").mkdir()
+        for name in ("a", "sub/b"):
+            (self.tree / name).touch()
+        for name, target in (("dead", "missing"), ("sub/deadlock", "deadlock")):
+            (self.tree / name).symlink_to(target)
+            self.assertEqual((walk("dead"), walk("deadl")), (b"2\n", b"failed\n"))
+        # A loop leads to a directory, and those always report their failures.
+        (self.tree / "dead").unlink()
+        self.assertEqual(walk("deadl"), b"2\n")
+        (self.tree / "deadloop").symlink_to(".")
+        self.assertEqual(walk("dead"), b"failed\n")
 
     def test_explicit_roots_are_never_filtered(self):
         (self.tree / "drop").write_bytes(b"root")

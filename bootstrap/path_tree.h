@@ -593,10 +593,12 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
                  (p->kind == PT_LINK && follow))
             pt_stat(w, p, fd, name, follow);
         // Unknown and followed entries now have their final kind. Recheck
-        // a changed kind too, since the path may have been replaced.
-        if (w->pool->accept && p->kind && p->kind != listed &&
+        // a changed kind too, since the path may have been replaced. A walk
+        // tests a link that leads nowhere like a file. A snapshot returns it.
+        unsigned char kind = w->pool->visit && p->error && !p->stat && !listed ? PT_FILE : p->kind;
+        if (w->pool->accept && kind && kind != listed &&
             !w->pool->accept(w->pool->context,
-                             (Bytes){(const uint8_t *)name, p->len - p->offset}, p->kind))
+                             (Bytes){(const uint8_t *)name, p->len - p->offset}, kind))
             continue;
         // A failed stat does not make a listed directory something else.
         bool directory = p->kind == PT_DIR || (!p->kind && listed == PT_DIR);
