@@ -79,11 +79,15 @@ def cached(label, inputs, make):
     return path
 
 
+def library():
+    """Return the files of Slop's standard library. A program that imports one changes with it."""
+    return sorted((ROOT / "std").glob("*.slop"))
+
+
 def translate(source):
-    """Return the C that Slop generates for one source file."""
-    slopc = compiler_path()
-    return cached(f"{source.parent.name}-c", [source, slopc],
-                  lambda made: made.write_bytes(run([slopc, "--file", source])))
+    """Return the C that Slop generates for one source file. As in `slop build --no-verify`, contracts are ignored."""
+    command = [compiler_path(), "--no-verify", "--file", source]
+    return cached(f"{source.parent.name}-c", [source, command[0], *command[1:2], *library()], lambda made: made.write_bytes(run(command)))
 
 
 def program(name, kind, folder=None):

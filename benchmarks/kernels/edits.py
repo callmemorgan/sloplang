@@ -23,7 +23,7 @@ import tomllib
 
 from benchmarks.encodings import counters, tokenizer_options
 from bootstrap.sources import compiler_path
-from .suite import BUILD, CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, cases, check_layout, version
+from .suite import BUILD, CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, cases, check_layout, library, version
 
 
 SCENARIOS = HERE / "edits"
@@ -104,8 +104,8 @@ def build(language, source):
     key = sha256(repr((source, command, version(command[:1], "version" if language == "go" else "--version"))).encode())
     if language == "slop":
         key.update(compiler_path().read_bytes())
-        for header in sorted((ROOT / "bootstrap").glob("*.h")):
-            key.update(header.read_bytes())
+        for path in [*sorted((ROOT / "bootstrap").glob("*.h")), *library()]:
+            key.update(path.read_bytes())
     path = BUILD / f"edit-{language}-{key.hexdigest()[:20]}"
     if not path.is_dir():
         BUILD.mkdir(parents=True, exist_ok=True)
@@ -116,7 +116,7 @@ def build(language, source):
             (folder / f"kernel.{language}").write_text(source)
             translated, message = None, b""
             if language == "slop":
-                done = subprocess.run([compiler_path(), "--file", "kernel.slop"], cwd=folder, capture_output=True, timeout=60)
+                done = subprocess.run([compiler_path(), "--no-verify", "--file", "kernel.slop"], cwd=folder, capture_output=True, timeout=60)
                 translated, message = done.stdout, done.stderr if done.returncode else b""
             if not message:
                 done = subprocess.run(list(map(str, command)), input=translated, cwd=folder, capture_output=True, timeout=300)
