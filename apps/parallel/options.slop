@@ -172,7 +172,7 @@ pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
     }
   }
   let split=xargs && !map_has(flags,"delim") && !replace && !pipe
-  let skip=xargs && replace && !map_has(flags,"delim")
+  let skip=if xargs then replace && !map_has(flags,"delim") else map_has(flags,"r")
   let empty=xargs && !replace && !pipe && !map_has(flags,"r")
   Ok(Options(xargs,jobs,batch,limit,ms,split,skip,narrow(delim),pipe,marker,empty,
              map_has(flags,"k"),halt,map_has(flags,"json"),map_has(flags,"dry"),map_has(flags,"t"),

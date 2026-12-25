@@ -24,7 +24,8 @@ fn help(xargs:Bool)->Unit = {
   print_line("  -0, --null             read NUL-delimited items")
   print_line("  -d, --delimiter C      read literal items delimited by C, \\t, \\r, \\n or \\0")
   print_line("  -I, --replace STRING   replace STRING in command arguments")
-  print_line("  -r, --no-run-if-empty  skip empty input (default in parallel)")
+  print_line(if xargs then "  -r, --no-run-if-empty  skip empty input"
+             else "  -r, --no-run-if-empty  skip blank items (empty input never runs a job)")
   print_line("      --pipe             send records including delimiters to child stdin")
   print_line("      --timeout MS       per-job deadline (0 disables it, 2s means 2000 ms)")
   print_line("      --halt[=soon|now]  stop on failure, finish active jobs or cancel them now")

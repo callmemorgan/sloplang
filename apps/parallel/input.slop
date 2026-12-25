@@ -72,11 +72,13 @@ fn finish(r:Reader)->Bytes = {
   buf_take_bytes(r.group)
 }
 
-// With -I, GNU xargs runs nothing for a line that is empty or holds only
-// spaces, tabs, carriage returns, vertical tabs and form feeds.
-fn blank(line:Bytes)->Bool = {
-  for i in 0..line.len {
-    if line[i]!=32 && (line[i]<9 || line[i]>13) { return false }
+// GNU xargs -I and GNU parallel -r run nothing for an item that is empty or
+// holds only spaces, tabs, line feeds, carriage returns, vertical tabs and
+// form feeds. A record for --pipe still ends with its delimiter.
+fn blank(o:Options,item:Bytes)->Bool = {
+  for i in 0..item.len {
+    let ch=item[i]
+    if ch!=32 && (ch<9 || ch>13) && !(o.pipe && ch==o.delim) { return false }
   }
   true
 }
@@ -84,7 +86,7 @@ fn blank(line:Bytes)->Bool = {
 // Back-to-back NUL-terminated strings encode an argument list without
 // losing empty arguments. Pipe mode keeps the exact original record bytes.
 fn add_item(r:Reader,o:Options,item:Bytes)->Result[Bytes,Bytes] = {
-  if o.skip && blank(item) { return Ok("") }
+  if o.skip && blank(o,item) { return Ok("") }
   let size=if o.pipe then item.len else item.len+1
   if size>r.space || r.items==0 { return Err("input item exceeds the job size limit") }
   let prior=if size>r.space-buf_size(r.group) then finish(r) else ""

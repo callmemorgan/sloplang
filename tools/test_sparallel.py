@@ -203,6 +203,24 @@ class ParallelTests(AppTests):
         # A command without the marker runs once per nonblank line.
         self.assertEqual(self.invoke("--xargs", "-I{}", "echo", "hi", data=b"a\n\n \nb").stdout, b"hi\nhi\n")
 
+    def test_no_run_if_empty_skips_blank_items(self):
+        # GNU parallel prints the same for every row, with --recend instead of -d and -0 for --pipe.
+        data = b"\na\n\n \t\nb \n\r\nc\n\n"
+        for flags, rest, text, output in [
+                ((), (), data, b"1[a]\n2[b ]\n3[c]\n"), ((), (), b"\n", b""), ((), (), b"a\n \v\f", b"1[a]\n"),
+                (("-0",), (), data.replace(b"\n", b"\0"), b"1[a]\n2[b ]\n3[c]\n"),
+                (("-n2",), (), data, b"1[a]\n1[b ]\n2[c]\n"),
+                ((), (":::", "a", "", " ", "b"), b"", b"1[a]\n2[b]\n"), ((), (":::", ""), b"", b"")]:
+            with self.subTest(flags=flags, rest=rest, text=text):
+                p = self.invoke("-kr", *flags, "printf", "{#}[%s]\\n", "{}", *rest, data=text)
+                self.assertEqual(p.stdout, output)
+        for flags, end in [((), b"\n"), (("-d,",), b","), (("-0",), b"\0")]:
+            with self.subTest(flags=flags):
+                p = self.invoke("--pipe", "--no-run-if-empty", "-kn2", *flags, "cat", data=data.replace(b"\n", end))
+                self.assertEqual(p.stdout, end.join([b"a", b"b ", b"c", b""]))
+        # Without -r a blank item still gets a job.
+        self.assertEqual(self.invoke("-k", "echo", "x/{}", data=b"a\n\nb\n").stdout, b"x/a\nx/\nx/b\n")
+
     def test_quoted_word_and_records_across_reads(self):
         data = b"x" * 65534
         for word in (b"'" + data + b" y'", data + b"\\ y", b"'" + data + b"'" + b"\\ y"):
