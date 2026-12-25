@@ -69,7 +69,8 @@ fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,joi
   let mut h=if joined then following(q,data,first) else first
   let mut next=false
   let mut hits=0
-  while h.found && h.start<stop && (q.invert || hits<limit) decreases data.len-h.start {
+  // Beyond the limit, keep only the matches that end on a selected line.
+  while h.found && h.start<stop && (q.invert || hits<limit || (hits>0 && h.end<=stop)) decreases data.len-h.start {
     if store { remember(w,h) }
     hits=hits+1
     if h.end>stop {
@@ -147,7 +148,7 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
     // A final NUL record is matched with a logical terminator even when
     // the last NUL is absent. Its JSON lines field still uses the source.
     let null_tail=f.delim==0 && end==data.len
-    let block=if q.multiline then wide_hits(w,q,data,pos,job.max-hits,f.delim,h,joined,emit_json)
+    let block=if q.multiline then wide_hits(w,q,data,pos,job.max-|hits,f.delim,h,joined,emit_json)
       else line_hits(w,q,body,end<data.len || null_tail,emit_json,stop)
     h=block.cursor
     joined=block.joined
@@ -192,13 +193,13 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
     }
     pos=block.stop
     n=n+block.height
-    if hits==job.max && trailing==0 && !pass { break }
+    if hits>=job.max && trailing==0 && !pass { break }
   }
   // Context beyond a match limit is printed but does not advance the
   // reported search endpoint. Inverted file searches and exhausted
   // multiline iterators have already inspected the complete subject.
   let exhausted=(q.invert && (!stdin || q.multiline)) || (q.multiline && !h.found)
-  let limited=hits==job.max && !pass && !exhausted
+  let limited=hits>=job.max && !pass && !exhausted
   Counts(printed,if limited then match_end else data.len,lines,matches,limited)
 }
 

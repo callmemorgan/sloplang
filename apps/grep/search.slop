@@ -562,9 +562,12 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut h = next_hit(q,data,0)
   let mut hits = 0
   if !emit && !q.invert {
-    while h.found && h.start<data.len && hits<job.max decreases data.len-h.start {
+    // A limit still includes the other matches on the line that reaches it.
+    let mut edge = data.len
+    while h.found && h.start<data.len && (hits<job.max || (h.start<=edge && h.end<=edge+1)) decreases data.len-h.start {
       hits = hits+1
-      if job.quiet || job.names || job.missing || hits==job.max { break }
+      if job.quiet || job.names || job.missing { break }
+      if hits==job.max { edge=find_byte(data,if h.end>h.start then h.end-1 else h.end,f.delim) }
       h = following(q,data,h)
     }
     if !at_edge(h,data,f.delim) { return hits }
@@ -593,9 +596,6 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     let mut end = find_byte(data,pos,f.delim)
     let carried = cover>pos
     let first = if carried then active else h
-    // The active span already counted against -m on its first row.
-    // A renderer replaying it must stop before the next excluded hit.
-    let remaining = job.max-(if carried && hits>0 then hits-1 else hits)
     if !carried { block=pos }
     let starts = h.found && h.start<=end && (h.start<data.len || at_edge(h,data,f.delim)) && (q.invert || hits<job.max)
     let take = if q.invert then !carried && !starts && hits<job.max else starts || carried
@@ -614,7 +614,10 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     let mut cursor = Writer(n,pos,column,false,f.format.trim,false)
     let mut copied = pos
     let mut extent = Extent(false,0,0)
-    while h.found && h.start<=end && h.start<data.len && (q.invert || hits<job.max) decreases data.len-h.start {
+    // -m applies between rows. Beyond the limit, a selected row keeps its
+    // other matches except for one that goes on to the next row.
+    while h.found && h.start<=end && h.start<data.len &&
+        (q.invert || hits<job.max || ((carried || hits>before) && h.end<=end+1)) decreases data.len-h.start {
       active = h
       cover = h.end
       if !q.invert {
@@ -624,7 +627,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
           let body = line_text(f,data,pos,end)
           if f.color || f.details then {
             // -r never gets here.
-            if hits==before+1 { extent=measure(f.format,q,data,first,pos,pos+body.len,false,end<data.len,remaining) }
+            if hits==before+1 { extent=measure(f.format,q,data,first,pos,pos+body.len,false,end<data.len,usize_max()) }
             row_prefix(f,path,n,h.start,h.start-pos+1,false)
             let start = if h.start-pos<body.len then h.start-pos else body.len
             show_copy(f.format,body,extent,start,if h.end-pos<body.len then h.end-pos else body.len,f.color)
@@ -677,7 +680,9 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       } else if !q.invert && !f.only && !f.vim && (f.color || f.details) then {
         let body = line_text(f,data,pos,end)
         row_prefix(f,path,row,pos,column,false)
-        render_limited(f.format,q,data,first,pos,pos+body.len,false,false,end<data.len,f.color,usize_max(),remaining)
+        // An active span counted on its first row, but shows up here again.
+        let shown = hits-before+(if carried then 1 else 0)
+        render_limited(f.format,q,data,first,pos,pos+body.len,false,false,end<data.len,f.color,usize_max(),shown)
         if crlf { write_byte(13) }
         write_byte(f.delim)
       } else if q.invert || (!f.only && !f.vim) {
@@ -695,7 +700,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     }
     joined = take || pos==skipped
     pos = next
-    if hits==job.max && !pass && after==0 && pos>=cover { break }
+    if hits>=job.max && !pass && after==0 && pos>=cover { break }
   }
   hits
 }

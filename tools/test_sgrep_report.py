@@ -259,6 +259,18 @@ class SearchReportTests(AppTests):
         self.assertEqual([doc["data"]["line_number"] for doc in docs[1:-1]], [1, 5, 8])
         self.assertEqual((stats["matched_lines"], stats["matches"]), (3, 0))
 
+    def test_multiline_limit_reports_every_match_on_its_last_line(self):
+        for limit, rows in ((1, [2]), (2, [2]), (3, [2, 2]), (5, [2, 2, 1])):
+            with self.subTest(limit=limit):
+                docs, stats = self.events("-U", f"-m{limit}", r"foo\s?", data=b"foo foo\n\nfoo foo\n\nfoo\n")
+                self.assertEqual([len(doc["data"]["submatches"]) for doc in docs[1:-1]], rows)
+                self.assertEqual((stats["matched_lines"], stats["matches"]), (len(rows), sum(rows)))
+        # A match that goes on past the last selected line stays out.
+        docs, stats = self.events("-Um1", r"cat\nmouse", data=b"x cat\nmouse cat\nmouse!\n")
+        self.assertEqual((docs[1]["data"]["lines"]["text"], stats["matches"]), ("x cat\nmouse cat\n", 1))
+        docs, stats = self.events("-Um1", "-A1", r"foo\s?", data=b"foo foo\nbar\n")
+        self.assertEqual([doc["type"] for doc in docs], ["begin", "match", "context", "end"])
+
     def test_multiline_reports_an_unterminated_line_selected_at_its_end(self):
         for args, rows, counts in (((r"\s*$",), [(1, "a\n", 1), (2, "b", 0)], (2, 1)),
                                    ((r"\s*\z",), [(2, "b", 0)], (1, 0)), ((r"\z",), [(2, "b", 0)], (1, 0)),

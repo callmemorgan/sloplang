@@ -1263,6 +1263,33 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uno", "(?x)[ ]x]", data=b"a]\n"), b"1:]\n")
         self.assertEqual(self.invoke("-Ur", "", "(?i)foo", data=b"foo"), b"\n")
 
+    def test_multiline_limit_finishes_its_last_line(self):
+        self.require_pcre()
+        data = b"foo foo\nfoo\n"
+        for args, expected in (
+            (("-r", "X"), b"XX\n"), (("-o",), b"foo \nfoo\n"), (("-c",), b"2\n"), (("--count-matches",), b"2\n"),
+            (("--vimgrep", "-I"), b"1:1:foo foo\n1:5:foo foo\n"), (("-r", "X", "-M9"), b"XX\n"),
+            (("--vimgrep", "-Ir", "X"), b"1:1:XX\n1:2:XX\n"), (("-n",), b"1:foo foo\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-Um1", *args, r"foo\s?", data=data), expected)
+        for limit, count in ((1, 2), (2, 2), (3, 4), (4, 4), (5, 5), (6, 5)):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.invoke("-Uc", f"-m{limit}", r"foo\s?", data=b"foo foo\nfoo foo\nfoo"),
+                                 b"%d\n" % count)
+        self.assertEqual(self.invoke("-Ucm1", r"foo|\n", data=data), b"3\n")
+        # The first match ends on the last selected line.
+        for args, expected in (("-o", b"cat\nmouse\ncat\n"), ("-c", b"2\n"), ("-rX", b"X X\n"),
+                               ("--color=always", b"[cat]\n[mouse] [cat]\n")):
+            with self.subTest(args=args):
+                found = self.invoke("-Um1", args, r"cat\nmouse|cat", data=b"cat\nmouse cat\ncat\n")
+                found = found.replace(b"\x1b[0m\x1b[1m\x1b[31m", b"[").replace(b"\x1b[0m", b"]")
+                self.assertEqual(found, expected)
+        # A match that goes on past the last selected line stays out.
+        data = b"x cat\nmouse cat\nmouse cat\nmouse!\n"
+        self.assertEqual(self.invoke("-Unm1", r"cat\nmouse", data=data), b"1:x cat\n2:mouse cat\n")
+        self.assertEqual(self.invoke("-Ucm1", r"cat\nmouse", data=data), b"1\n")
+
     def test_multiline_caret_matches_after_the_final_newline(self):
         self.require_pcre()
         for expr in (r"o\n^", r"foo\n^$", r"o\n(^|x)", r"o\n^*", r"(?i)O\n^", r"o\n(?-m)(?m:^)",
