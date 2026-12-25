@@ -267,14 +267,14 @@ The table shows how many instructions (in millions) the program runs on two 16 M
 
 With a check after each addition, both compilers handle one byte at a time. Without it, they can use SIMD. The size of the counter then decides how much that helps. A 128-bit register holds 16 `u8` counters but only two `usize` counters. With the simple library, GCC still gains, but Clang compares just four bytes at a time. Its build without the checks is about 10% slower on nearly equal files and no faster on different ones.
 
-The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. The runner can show 7 to 10 times fewer cycles for Clang on different files, but that is an accident of where the loop with checks lands in memory.
+The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. With Clang on different files, it can take 5 to 10 times fewer cycles. The exact gain depends on where the loop with checks lands in memory, how much cache the core has and what else runs on it.
 
 With checks enabled, the simple library is usually faster than the example. Even against that version, the finished example runs about 1.5 times as fast.
 
 Two other details matter with GCC:
 
 - Both libraries first take two slices of the same length, so the loop needs no index checks. If it reads `a[i]` and `b[i]` directly instead, those checks stay and GCC gains almost nothing from dropping the overflow checks.
-- At `-O2`, GCC 14 and older rarely use SIMD, so the launcher now passes `-ftree-vectorize` as well. With it, all eight versions from GCC 9 to 16 run the example with 7 to 12 times fewer instructions. Without it, GCC 9 to 14 gain little or nothing. The flag also affects code without a proof. With GCC 11, `sjq` takes about 15% more cycles to sort or group a large JSON file, though GCC 9, 10, 12 and 13 don't slow down there.
+- At `-O2`, GCC 14 and older rarely use SIMD, so the launcher also passes `-ftree-vectorize` when a build uses proofs. With it, all eight versions from GCC 9 to 16 run the example with 7 to 12 times fewer instructions. Without it, GCC 9 to 14 gain little or nothing. A build without proofs keeps plain `-O2`, because with that flag GCC 11 made `sjq` about 15% slower at sorting and grouping.
 
 ## Earlier measurements
 
