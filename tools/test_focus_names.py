@@ -80,7 +80,7 @@ class FocusNamesTests(unittest.TestCase):
         """One name with a file, any other option, and names of the compiler itself."""
         nothing = {"PYTHON": "/nowhere/python"}
         self.assertIn("fn pick", self.focus("pick", "--file", "main.slop", **nothing))
-        self.assertIn("main", self.focus("pick", "--file", "main.slop", "--callers", **nothing))
+        self.assertIn("main", self.run_tool("pick", "--file", "main.slop", "--callers", **nothing).stdout)
         self.assertIn("fn check_op", self.focus("check_op", folder=ROOT, **nothing))
         self.assertIn("fn check_op", self.focus("check_op", folder=ROOT / "tools", **nothing))
         (self.outside / "empty").mkdir()
@@ -94,6 +94,37 @@ class FocusNamesTests(unittest.TestCase):
         shutil.copy(COMPILER, self.outside / "slopc")
         self.assertIn("fn check_op", self.focus("check_op", folder=self.outside / "empty", SLOPC=str(self.outside / "slopc")))
         self.assertIn(PICK, self.focus("pick", SLOPC=str(self.outside / "slopc")))
+
+    def test_callers_that_are_hard_to_find(self):
+        # A parameter or a field on the same line can have the name of the function.
+        self.write({"lib/view.slop": "pub type View = {ofs:usize,len:usize}\npub fn ofs(v:View)->usize = v.ofs\npub fn twice(v:View)->usize = ofs(v)+ofs(v)\n"})
+        self.assertRegex(self.focus("ofs", "--callers"), r"Used by:\n  .*twice calls it at 3:31, 3:38\n")
+        # A file that can't be read might use it, so it's named right there.
+        self.write({"broken.slop": "use lib.gone.{x}\nuse lib.view.{twice,View}\nfn main()->Unit = print_num(twice(View(1,2)))\n"})
+        text = self.focus("twice", "--callers")
+        self.assertIn("Nothing that could be read uses it.\nNot searched: broken.slop (", text)
+        self.assertNotIn("Nothing uses it.", text)
+        self.assertIn("lib.gone", text.partition("Not searched")[2].partition("\n")[0])
+
+    def test_the_order_of_options(self):
+        nothing = {"PYTHON": "/nowhere/python"}
+        want = self.focus("pick", "--file", "main.slop", "--root", ".", **nothing)
+        for order in (("--file", "main.slop", "pick", "--root", "."), ("--root", ".", "--file", "main.slop", "pick")):
+            self.assertEqual(self.focus(*order, **nothing), want)
+        self.assertIn(PICK, self.focus("--callers", "pick", "half"))
+        self.assertIn(PICK, self.focus("--callers", "pick"))
+        for wrong in ((), ("--callers",), ("--file", "main.slop"), ("--at", "3", "--file", "main.slop", "pick")):
+            # An agent pays for every word of the full help.
+            self.assertRegex(self.problem(2, *wrong, **nothing), r"^slop: Write the name of a function or type\b.*\n$")
+        # One file isn't the whole project.
+        done = self.run_tool("double", "--file", "lib/math.slop", "--callers")
+        self.assertEqual((done.returncode, done.stderr), (0, "slop focus: this only lists callers in that file, and other files mention double too. For the whole project, run slop refs FILE --symbol double --callers\n"))
+        self.assertEqual(self.run_tool("double", "--file", "lib/math.slop", "--callers", "--json").stderr, "")
+        self.assertEqual(self.run_tool("pick", "--file", "main.slop", "--callers").stderr, "")
+        # In a repository, also from somewhere else, but not in its hidden folders.
+        self.write({".git": "", "more/one.slop": "// pick\n", "more/two.slop": "fn lone()->Unit = ()\n", ".hidden/two.slop": "// lone\n"})
+        self.assertIn("other files mention pick too", self.run_tool("pick", "--file", str(self.work / "main.slop"), "--callers", folder=self.outside).stderr)
+        self.assertEqual(self.run_tool("lone", "--file", "more/two.slop", "--callers").stderr, "")
 
     def test_a_folder_that_is_too_large(self):
         """Such as a home folder. Looking for a project there would take long."""

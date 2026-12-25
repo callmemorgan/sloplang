@@ -182,7 +182,7 @@ case ${1-} in
     --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.1.0'; exit 0 ;;
     focus)
         shift
-        case ${1-} in -h|--help) print_help; exit 0 ;; ''|-*) usage ;; esac
+        case ${1-} in -h|--help) print_help; exit 0 ;; '') fail 'Write the name of a function or type. For every option, run slop focus --help.' ;; esac
         compiler=${SLOPC:-$root/build/slopc}
         command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
         SLOP_FOCUS_EXE=$(command -v "$compiler")
@@ -196,18 +196,29 @@ case ${1-} in
         project=''
         plain=yes
         file=''
+        last=''
         folder=''
+        name=''
+        callers=''
+        json=''
         for opt do
-            if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+            if [ "$skip" -gt 0 ]; then
+                skip=$((skip - 1))
+                if [ "$last" = --file ]; then file=$opt; fi
+                continue
+            fi
+            last=$opt
             case $opt in
                 --file) file=yes; skip=1 ;;
                 --root) folder=yes; skip=1 ;;
                 --std-root) skip=1 ;;
                 --seen|--suite) project=yes; skip=1 ;;
                 --include-seen|--no-context) project=yes ;;
-                --json|--compact|--callers) ;;
+                --json) json=yes ;;
+                --callers) callers=yes ;;
+                --compact) ;;
                 -*) plain='' ;;
-                *) names=$((names + 1)) ;;
+                *) [ "$names" -gt 0 ] || name=$opt; names=$((names + 1)) ;;
             esac
         done
         python=${PYTHON:-"$root/.venv/bin/python"}
@@ -226,6 +237,44 @@ case ${1-} in
             command -v "$python" >/dev/null || fail 'Looking up names in a project needs Python. Pass one name and --file to do without.'
             unset PYTHONPATH PYTHONHOME
             exec "$python" "$root/tools/focus_names.py" "$@"
+        fi
+        case $1 in -*)
+            # The compiler wants the name first.
+            if [ -z "$plain" ] || [ -z "$name" ]; then fail 'Write the name of a function or type before the options. For every option, run slop focus --help.'; fi
+            left=$#
+            skip=0
+            while [ "$left" -gt 0 ]; do
+                opt=$1
+                shift
+                left=$((left - 1))
+                if [ "$skip" -gt 0 ]; then skip=0; set -- "$@" "$opt"; continue; fi
+                case $opt in
+                    --file|--root|--std-root) skip=1; set -- "$@" "$opt" ;;
+                    -*) set -- "$@" "$opt" ;;
+                esac
+            done
+            set -- "$name" "$@" ;;
+        esac
+        if [ -n "$plain" ] && [ -n "$callers" ] && [ -f "$file" ] && [ -z "$json" ]; then
+            # Look in its repository. Without one, the folders between here and the file have to do, because this one can be a home folder.
+            case $file in */*) near=${file%/*}/ ;; *) near=. ;; esac
+            near=$(CDPATH='' cd "$near" 2>/dev/null && pwd -P) || near=''
+            here=$(pwd -P)
+            others=''
+            above=$near
+            while [ -n "$above" ] && [ ! -e "$above/.git" ]; do
+                case $above/ in "$near/"|"$here"/*)
+                    found=$(grep -lwF -e "$name" "$above"/*.slop 2>/dev/null) || :
+                    others="$others${others:+${found:+
+}}$found" ;;
+                esac
+                above=${above%/*}
+            done
+            if [ -n "$above" ]; then others=$(cd "$above" 2>/dev/null && grep -rlwF --include='*.slop' --exclude-dir='.?*' -e "$name" . 2>/dev/null) || :; fi
+            case $others in *"
+"*)
+                printf '%s\n' "slop focus: this only lists callers in that file, and other files mention $name too. For the whole project, run slop refs FILE --symbol $name --callers" >&2 ;;
+            esac
         fi
         skip=0
         for opt do

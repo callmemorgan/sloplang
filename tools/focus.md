@@ -130,6 +130,7 @@ Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-file
 ```
 
 - By default, `--callers` searches the entry unit. For compiler queries the combined compiler sources form one unit.
+- If you name one function and only add `--file` and `--callers`, Focus only searches that file. If other files mention the name, a note says so. To search the whole project, leave out `--file` or run [`slop refs`](refs.md) with `--callers`.
 - `--all-files` includes direct callers in the program's reachable imports. It skips unrelated files on disk.
 - `--transitive` also searches across files and follows callers back through their callers, nearest first. Each function appears once, even if there is a cycle.
 - Names visible at the entry point take precedence. If multiple helpers share a private name, pass the exact name Focus prints, such as `std/process.slop.run_batch`. A path starting with `std/` belongs to the selected library, and Focus adds `./` to a project path like `./std/same.slop` to keep the two files distinct.

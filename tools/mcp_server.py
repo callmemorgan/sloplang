@@ -125,7 +125,8 @@ class Declaration:
         self.name, self.public, self.kind = inner.kids[0].text, public, KINDS.get(inner.kind, "record")
         self.start, self.end, self.node = node.start, node.end, inner
         # The name isn't always on the first line.
-        self.line, self.last, self.at = (file.position(offset)[0] for offset in (node.start, max(node.start, node.end - 1), inner.kids[0].start))
+        self.line, self.last = (file.position(offset)[0] for offset in (node.start, max(node.start, node.end - 1)))
+        self.at = file.position(inner.kids[0].start)
         self.members = [kid.kids[0].text for kid in inner.kids if kid.kind in ("variant", "field_decl")]
         # Only functions have a body that isn't part of what others can see.
         self.body = inner.kids[-1] if self.kind == "function" else None
@@ -584,9 +585,15 @@ class Tools:
                     near.update({(entry["file"], one["name"]): {"file": entry["file"], **one} for one in entry["nearby"]})
                 if callers and (result := tried(row.name, "nobody knows what uses it", self.references, path, row.at, row.name, True)):
                     entry["callers"] = result["callers"]
-                    unread.update(self.skipped(result))
+                    closed = self.skipped(result)
+                    unread.update(closed)
                     told = refs.lines(SimpleNamespace(callers=True), result)[1:-1] if result["callers"] else []
-                    out += ["Used by:", *("  " + self.plain(one) for one in told)] if told else ["Nothing uses it."]
+                    out += ["Used by:", *("  " + self.plain(one) for one in told)] if told else ["Nothing that could be read uses it." if closed else "Nothing uses it."]
+                    if closed:
+                        # A use in one of these would be easy to miss if only a note at the end told about it.
+                        first = [f"{name} ({why.strip()})" for name, why in list(closed.items())[:3]]
+                        more = f" and {changes.number(len(closed) - 3, 'more file')}" if len(closed) > 3 else ""
+                        out.append(f"Not searched: {', '.join(first)}{more}.")
                 if report and row.kind == "function":
                     entry["untested"], told = self.untested(report, path, row)
                     out += told
@@ -740,8 +747,9 @@ class Tools:
         self.programs(path)
         return os.path.relpath(self.project.inside(path), self.project.root)
 
-    def references(self, path, line, name, callers):
-        return refs.refs(SimpleNamespace(place=path if line is None else f"{path}:{line}", symbol=name, callers=callers, root=None, std_root=self.project.std_root,
+    def references(self, path, at, name, callers):
+        """The uses of a name. The line alone isn't enough if a parameter or a field on it has the same name."""
+        return refs.refs(SimpleNamespace(place=path if at is None else f"{path}:{at[0]}:{at[1]}" if isinstance(at, tuple) else f"{path}:{at}", symbol=name, callers=callers, root=None, std_root=self.project.std_root,
                                          json=True, trees=self.project.trees))
 
     def refs(self, symbol, file=None, line=None, callers=False):
