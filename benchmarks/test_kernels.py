@@ -293,6 +293,21 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(files, {"main.go": "a\nb\na\n"})
         self.assertEqual(projects.apply(files, "Here is my edit:\n" + reply, "go")[1], 0)
 
+    def test_the_reader_finds_names_and_prints_no_bodies(self):
+        for task in ("sheet/ranges", "ledger/holds"):
+            project = desk.Desk(task, "slop-reader")
+            for file, source in project.files.items():
+                self.assertIn("use focus NAME", project.run(["show", file, "1-40"]))
+                shown = project.run(["show", file]).splitlines()
+                self.assertEqual([line for line in shown if line.lstrip().startswith(("let ", "if ", "while ", "for ", "match "))], [], "a function's body")
+                names = [found[1] for line in source.splitlines() if (found := desk.DECLARED.match(line))]
+                for name in names[:3]:
+                    self.assertIn(name, project.run(["focus", f"{file}.{name}"]))
+                    self.assertIn(f"{file}:", project.run(["find", name]))
+            self.assertIn("No file declares", project.run(["focus", "nothing"]))
+            self.assertNotIn("print whole files", desk.prompt(task, "slop-reader", "dev"))
+            self.assertIn("print whole files", desk.prompt(task, "slop-focus", "dev"))
+
     def test_saved_trials_are_complete(self):
         for suite, arms in project_trials.GROUPS.items():
             saved = project_trials.load(suite)

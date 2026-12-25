@@ -3,6 +3,7 @@
 An agent can list, print and search the files, apply edits, compile, and submit
 the project to the hidden tests. It never sees this repository or the tests.
 Some arms also get Slop's own tools: `slop focus`, `slop rename` and `slop holes`.
+In the reader arm, Focus takes the place of printing files.
 
 Running the same commands again gives the same replies, so a saved trial is
 just its list of commands.
@@ -19,9 +20,10 @@ from . import LANGUAGES, LONGEST, ROOT, apply, attempt, build, compiler_path, la
 from ..suite import CXX, HERE, RUSTC, version
 
 
-ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "rs": "Rust", "cpp": "C++", "go": "Go"}
-CARDS = {"slop": ("short", "modules"), "slop-focus": ("short", "modules", "focus"), "slop-holes": ("short", "modules", "focus", "holes")}
-TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes")}
+ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "slop-reader": "Slop, read with Focus", "rs": "Rust", "cpp": "C++", "go": "Go"}
+CARDS = {"slop": ("short", "modules"), "slop-focus": ("short", "modules", "focus"), "slop-holes": ("short", "modules", "focus", "holes"),
+         "slop-reader": ("short", "modules", "reader", "holes")}
+TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes"), "slop-reader": ("focus", "rename", "holes")}
 SUBMISSIONS = 4
 LIMIT = 28000  # Characters in one reply. The agent's shell would cut a longer one.
 # What each command costs is reported under one of these headings.
@@ -38,9 +40,7 @@ The project is a program that reads stdin and writes to stdout. {built}{entry}
 Work only through one command named dev. Its full path is {dev}. Always write the full path, and run it alone, without pipes or other commands.
 
 dev list            list the files with their number of lines
-dev show FILE...    print whole files, or a part with dev show FILE 10-40
-dev find TEXT       print every line that contains TEXT
-dev edit            read edits from stdin and apply them
+{reading}dev edit            read edits from stdin and apply them
 dev check           compile the project and print the compiler's messages
 dev submit          run the hidden tests on the project
 {more}
@@ -62,9 +62,33 @@ The files:
 {files}"""
 
 
+PRINTING = """dev show FILE...    print whole files, or a part with dev show FILE 10-40
+dev find TEXT       print every line that contains TEXT
+"""
+# Reading by name. Only Focus prints what is inside a function.
+NAMING = """dev show FILE...    print files without what is inside their functions
+dev focus NAME...   print whole functions or types, with the signatures and types that they use
+dev find TEXT       print every line that contains TEXT, with the function or type that it is in
+"""
+DECLARED = re.compile(r"(?:pub )?(?:opaque )?(?:fn|type) (\w+)")
+
+
 def cards(arm):
     """Return the reference cards that come with a task. Only Slop needs any."""
     return "\n".join((HERE / f"cards/{name}.md").read_text() for name in CARDS.get(arm, ()))
+
+
+def folded(source):
+    """Leave out the lines inside each function."""
+    kept, inside = [], False
+    for line in source.splitlines():
+        found = DECLARED.match(line)
+        if inside and (not line or line[0].isspace() or line[0] in "})"):
+            continue
+        inside = bool(found) and "fn " in line[:found.start(1)]
+        body = inside and re.search(r" = ?(\{)?$", line)
+        kept.append(line[:body.start()] + " = ..." if body else line)
+    return "\n".join(kept) + "\n"
 
 
 def home(task):
@@ -74,13 +98,15 @@ def home(task):
 
 def prompt(task, arm, dev):
     """Return everything that an agent gets to see at the start, without the cards."""
-    language, entry = arm.split("-")[0], ""
+    language, entry, tools = arm.split("-")[0], "", TOOLS.get(arm, ())
+    if arm == "slop-reader":
+        tools = [name for name in tools if name != "focus"]
     if home(task) is large:
         entry = f" The entry file is {large.entry(task)}, and imports start at the project's root."
-        if arm in TOOLS:
-            entry += f" Where the card says main.slop, use the entry file. {', '.join(TOOLS[arm][:-1]).capitalize()} and {TOOLS[arm][-1]} get --root . by themselves."
-    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, submissions=SUBMISSIONS,
-                       suffix=language, more="".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in TOOLS.get(arm, ())), files=Desk(task, arm).list())
+        if tools:
+            entry += f" Where the card says main.slop, use the entry file. {', '.join(tools[:-1]).capitalize()} and {tools[-1]} get --root . by themselves."
+    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm == "slop-reader" else PRINTING, submissions=SUBMISSIONS,
+                       suffix=language, more="".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in tools), files=Desk(task, arm).list())
 
 
 class Desk:
@@ -90,6 +116,7 @@ class Desk:
         self.task, self.arm, self.language = task, arm, arm.split("-")[0]
         self.entry = large.entry(task) if home(task) is large else ""
         self.files, self.tried = home(task).source(task, self.language), None
+        self.reader = arm == "slop-reader"
         self.submitted, self.passed, self.refused = 0, False, False
 
     def run(self, args, text=""):
@@ -120,12 +147,24 @@ class Desk:
         unknown = [name for name in names if name not in self.files]
         if unknown:
             return f"There is no file named {unknown[0]}.\n"
+        if self.reader:
+            if part:
+                return "Give only files. To see what is inside a function, use focus NAME.\n"
+            return "\n".join((f"=== {name}\n" if len(names) > 1 else "") + folded(self.files[name]) for name in names)
         if part:
             return "".join(self.files[names[0]].splitlines(keepends=True)[max(int(part[1]), 1) - 1:int(part[2])]) or "No such lines.\n"
         return self.files[names[0]] if len(names) == 1 else "\n".join(f"=== {name}\n{self.files[name]}" for name in names)
 
     def find(self, wanted):
-        lines = [f"{name}:{i}: {line.strip()}\n" for name in self.order() for i, line in enumerate(self.files[name].splitlines(), 1) if wanted in line]
+        lines = []
+        for name in self.order():
+            around = ""
+            for i, line in enumerate(self.files[name].splitlines(), 1):
+                found = DECLARED.match(line)
+                if found or line and not line[0].isspace() and line[0] not in "})":
+                    around = f" {found[1]}" if found else ""
+                if wanted in line:
+                    lines.append(f"{name}:{i}{around if self.reader else ''}: {line.strip()}\n")
         return "".join(lines) or "No line contains this text.\n"
 
     def edit(self, text):
@@ -169,7 +208,24 @@ class Desk:
         return reply or f"No output. Exit status {done.returncode}.\n", files
 
     def focus(self, *args, text=""):
-        return self.slop("focus", args, text)[0]
+        if not self.reader or "--file" in args:
+            return self.slop("focus", args, text)[0]
+        # Find the file for each name, so that nobody has to look it up first.
+        wanted, options = [arg for arg in args if not arg.startswith("--")], [arg for arg in args if arg.startswith("--")]
+        callers = bool({"--callers", "--with-callers"} & set(options))
+        replies = []
+        for symbol in wanted:
+            path, _, name = symbol.rpartition(".slop.")
+            places = [file for file, source in self.files.items() if (not path or file == f"{path}.slop")
+                      and any((found := DECLARED.match(line)) and found[1] == name for line in source.splitlines())]
+            if len(places) != 1:
+                replies.append(f"Several files declare {name}: {' '.join(f'{place}.{name}' for place in places)}\n" if places else f"No file declares {symbol}. Try dev find.\n")
+            elif callers:
+                entry = self.entry or f"main.{self.language}"
+                replies.append(self.slop("focus", [name if places[0] == entry else f"{places[0]}.{name}", "--file", entry, "--all-files", *options])[0])
+            else:
+                replies.append(self.slop("focus", [name, "--file", places[0], *options])[0])
+        return "\n".join(replies) or "Give one or more names.\n"
 
     def holes(self, *args):
         return self.slop("holes", args)[0]
