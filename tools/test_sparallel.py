@@ -238,6 +238,14 @@ class ParallelTests(AppTests):
         row, = self.docs("--json", "not-a-real-slop-command", ":::", "one", status=1)
         self.assertEqual((row["status"], row["code"]), ("launch_error", errno.ENOENT))
 
+    def test_closed_standard_descriptors_do_not_stop_jobs(self):
+        for closed in [(0,), (2,), (0, 2)]:
+            with self.subTest(closed=closed):
+                p = subprocess.run([self.exe, "-k", *self.worker, ":::", "copy", "one", "two"], cwd=self.root,
+                                   preexec_fn=lambda: [os.close(fd) for fd in closed],
+                                   capture_output=True, timeout=15)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"one\ntwo\n", b""))
+
     def test_xargs_exit_codes_and_paths(self):
         self.invoke("--xargs", "/bin/false", data=b"x", status=123)
         self.invoke("--xargs", "-n1", sys.executable, "-S", "-c", "raise SystemExit(255)",

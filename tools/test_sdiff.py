@@ -221,6 +221,12 @@ class DiffTests(AppTests):
         self.invoke("--slop", a, "-", data=b"fn broken(", status=2)
         self.invoke("--slop", a, "-", data=src + src, status=2)
 
+    def test_slop_runs_with_stdin_closed(self):
+        self.files(b"fn main()->Unit = ()\n", b"fn main()->Unit = print_num(2)\n")
+        p = subprocess.run([self.exe, "--slop", "a", "b"], cwd=self.root, env=self.env, timeout=15,
+                           preexec_fn=lambda: os.close(0), capture_output=True)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"modified main\n", b""))
+
     def test_slop_requires_valid_focus_data_only_when_requested(self):
         self.files(b"fn main()->Unit = ()\n", b"fn main()->Unit = print_num(2)\n")
         self.env["SLOPC"] = str(self.root / "missing")

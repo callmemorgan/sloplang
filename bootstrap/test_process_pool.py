@@ -1,6 +1,7 @@
 """Live process slots, independent deadlines, input readiness and cleanup."""
 
 import errno
+from itertools import combinations, count
 import os
 from pathlib import Path
 import resource
@@ -196,6 +197,99 @@ else:
     raise AssertionError(mode)
 '''
 
+# Runs two jobs and returns the sum of their launch errors, because stdout
+# may be closed. Any other wrong reply counts 100.
+CLOSED = r'''
+use std.process.{Report,Event,Status,capture,capture_in,batch,enqueue,enqueue_in,run_batch,
+                 open_pool,submit,wait_event,close_pool}
+
+fn score(r:Report)->usize = match r.status {
+  Exited(n) => if n==0 && r.stdout=="out" && r.stderr=="err" then 0 else 100,
+  LaunchError(n) => n,
+  Signalled(n) => 100,
+  CaptureError(n) => 100,
+  TimedOut | OutputLimit => 100
+}
+
+fn pooled(in cmd:Vec[Bytes])->Result[usize,usize] = {
+  let p=open_pool(2)?
+  submit(p,1,cmd,"input",0)?
+  submit(p,2,cmd,"input",0)?
+  let mut total=0
+  for i in 0..2 {
+    match wait_event(p,0)? {
+      Completed(job) => { total=total+score(job.report) },
+      InputData(bytes) => { total=total+100 },
+      EndOfInput | Idle => { total=total+100 }
+    }
+  }
+  close_pool(p)?
+  Ok(total)
+}
+
+fn main()->usize = {
+  let mode=arg(0)
+  let mut cmd=Vec[Bytes]()
+  for i in 1..argc() { cmd.push(arg(i)) }
+  if mode=="one" { return score(capture(cmd,"input"))+score(capture(cmd,"input")) }
+  if mode=="directory" {
+    return score(capture_in("child",cmd,"input",0))+score(capture_in("child",cmd,"input",0))
+  }
+  if mode=="batch" {
+    let mut jobs=batch()
+    enqueue(mut jobs,cmd,"input")
+    enqueue_in(mut jobs,"child",cmd,"input")
+    let replies=run_batch(jobs,0)
+    return score(replies[0])+score(replies[1])
+  }
+  match pooled(cmd) { Ok(total) => total, Err(code) => 100+code }
+}
+'''
+
+# Refuse the chosen call that opens or changes a descriptor. Exit with 99 if
+# the program ends with other descriptors than it started with.
+REFUSAL = rb'''
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+static int test_calls;
+static int test_refused(void) {
+    const char *turn = getenv("TEST_REFUSE");
+    if (!turn || ++test_calls != atoi(turn)) return 0;
+    errno = EMFILE;
+    return 1;
+}
+static unsigned test_open(void) {
+    unsigned found = 0;
+    for (int fd = 0; fd < 32; ++fd) found |= (unsigned)(fcntl(fd, F_GETFD) >= 0) << fd;
+    return found;
+}
+static unsigned test_before;
+__attribute__((constructor)) static void test_start(void) { test_before = test_open(); }
+__attribute__((destructor)) static void test_end(void) { if (test_open() != test_before) _exit(99); }
+#define tmpfile() (test_refused() ? NULL : tmpfile())
+#define pipe(fds) (test_refused() ? -1 : pipe(fds))
+#define fcntl(...) (test_refused() ? -1 : fcntl(__VA_ARGS__))
+#define posix_spawn(...) (test_refused() ? EMFILE : posix_spawn(__VA_ARGS__))
+'''
+
+INSPECT = r'''
+import os, stat, sys
+from pathlib import Path
+# The listing holds descriptor 3 itself.
+found = sorted(map(int, os.listdir("/proc/self/fd")))
+modes = [os.fstat(fd).st_mode for fd in range(3)]
+pipes = {os.fstat(fd).st_ino for fd in (1, 2) if stat.S_ISFIFO(modes[fd])}
+with open(sys.argv[1], "a") as f:
+    print(found, stat.S_ISREG(modes[0]), len(pipes), sys.stdin.read(), Path.cwd().name, file=f)
+sys.stdout.write("out")
+sys.stderr.write("err")
+'''
+
 
 class PoolTests(unittest.TestCase):
     @classmethod
@@ -303,3 +397,57 @@ class PoolTests(unittest.TestCase):
         p.communicate(timeout=5)
         self.assertEqual(p.returncode, -signal.SIGTERM)
         self.check_reaped()
+
+
+class ClosedStandardDescriptors(unittest.TestCase):
+    closed = [fds for n in range(4) for fds in combinations(range(3), n)]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "driver"
+        code = subprocess.run([compiler_path(), "--file", ROOT / "examples/dispatch.slop", "--overlay-stdin"],
+                              input=CLOSED.encode(), capture_output=True, timeout=20)
+        if code.returncode:
+            raise RuntimeError(code.stderr.decode())
+        build_c(cls.exe, REFUSAL + code.stdout)
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "child").mkdir()
+
+    def invoke(self, closed, *args, refuse=0):
+        def close():
+            for fd in closed:
+                os.close(fd)
+
+        p = subprocess.run([self.exe, *args], cwd=self.root, preexec_fn=close, input=b"", timeout=20,
+                           capture_output=True, env=dict(os.environ, TEST_REFUSE=str(refuse)))
+        self.assertEqual((p.stdout, p.stderr), (b"", b""))
+        return p.returncode
+
+    def test_jobs_get_their_own_streams_and_nothing_else(self):
+        seen = self.root / "seen"
+        for mode, folders in [("one", [self.root.name]*2), ("directory", ["child"]*2),
+                              ("batch", [self.root.name, "child"]), ("pool", [self.root.name]*2)]:
+            for closed in self.closed:
+                with self.subTest(mode=mode, closed=closed):
+                    seen.write_bytes(b"")
+                    self.assertEqual(self.invoke(closed, mode, sys.executable, "-IS", "-c", INSPECT, seen), 0)
+                    self.assertCountEqual(seen.read_text().splitlines(),
+                                          [f"[0, 1, 2, 3] True 2 input {name}" for name in folders])
+
+    def test_refused_calls_fail_one_job_and_release_its_descriptors(self):
+        calls = {}
+        for closed in self.closed:
+            with self.subTest(closed=closed):
+                for turn in count(1):
+                    status = self.invoke(closed, "pool", "/bin/sh", "-c", "printf out; printf err >&2",
+                                         refuse=turn)
+                    if not status:
+                        break
+                    self.assertEqual(status, errno.EMFILE, turn)
+                calls[closed] = turn - 1
+        # Each launch opens three things, changes four descriptors and
+        # spawns. Only a closed descriptor may cost more than that.
+        self.assertLessEqual(calls[()], 2*8)
+        self.assertEqual(max(calls, key=calls.get), (0, 1, 2))

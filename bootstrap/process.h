@@ -133,12 +133,24 @@ static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
 #endif
 }
 
+// With stdin, stdout or stderr closed, a new descriptor can take its number.
+// Move it out of the way of the child's streams. The old one is closed even
+// on failure, which keeps errno.
+static inline int slop_above_stdio(int fd) {
+    if (fd > 2) return fd;
+    int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    int error = errno;
+    close(fd);
+    errno = error;
+    return moved;
+}
+
 static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,
                               Bytes input, size_t timeout, const Bytes *dir) {
     slop_parent_only();
     if (!count || count > 4096 || first > SIZE_MAX - count) return EINVAL;
     *child = (SlopChild){.fd = {-1, -1}, .timeout = timeout};
-    int send[2] = {-1, -1};
+    int send[2] = {-1, -1}, copy = -1;
     char **argv = slop_zero_array(count + 1, sizeof *argv);
     char **env = NULL;
     FILE *source = NULL;
@@ -165,7 +177,11 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
     source = tmpfile();
     if (!source) { rc = errno; goto done; }
     int file = fileno(source);
-    if (file <= 2) { rc = EBADF; goto done; }
+    if (file <= 2) {
+        // The stream still owns the low descriptor.
+        file = copy = fcntl(file, F_DUPFD_CLOEXEC, 3);
+        if (file < 0) { rc = errno; goto done; }
+    }
     if ((input.len && fwrite(input.data, 1, input.len, source) != input.len) ||
         fseek(source, 0, SEEK_SET)) { rc = EIO; goto done; }
     if ((rc = posix_spawn_file_actions_adddup2(&actions, file, 0)) ||
@@ -173,11 +189,11 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
     for (int i = 0; i < 2; ++i) {
         int fds[2];
         if (pipe(fds)) { rc = errno; goto done; }
-        child->fd[i] = fds[0];
-        send[i] = fds[1];
-        if (fds[0] <= 2 || fds[1] <= 2) { rc = EBADF; goto done; }
-        if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) ||
-            fcntl(fds[0], F_SETFL, O_NONBLOCK)) { rc = errno; goto done; }
+        child->fd[i] = slop_above_stdio(fds[0]);
+        send[i] = slop_above_stdio(fds[1]);
+        if (child->fd[i] < 0 || send[i] < 0 ||
+            fcntl(child->fd[i], F_SETFD, FD_CLOEXEC) ||
+            fcntl(child->fd[i], F_SETFL, O_NONBLOCK)) { rc = errno; goto done; }
         if ((rc = posix_spawn_file_actions_adddup2(&actions, send[i], i + 1)) ||
             (rc = posix_spawn_file_actions_addclose(&actions, send[i]))) goto done;
     }
@@ -193,6 +209,7 @@ done:
     free(argv);
     if (env) { free(env[0]); free(env); }
     if (source) fclose(source);
+    if (copy >= 0) close(copy);
     for (int i = 0; i < 2; ++i) {
         if (send[i] >= 0) close(send[i]);
         if (rc && child->fd[i] >= 0) close(child->fd[i]);

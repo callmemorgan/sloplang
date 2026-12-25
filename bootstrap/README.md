@@ -141,7 +141,7 @@ The program stops if it calls `run_copies` while its own workers are active. The
 
 ### Running other programs
 
-The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` runs commands in groups of up to 32 and returns reports in submission order. Each deadline starts when its command launches. A zero timeout disables the deadline. Both need the `process` effect and are unavailable in file workers and WebAssembly programs.
+The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` runs commands in groups of up to 32 and returns reports in submission order. Each deadline starts when its command launches. A zero timeout disables the deadline. Commands start even if the program's own stdin, stdout, or stderr is closed. Each command still gets its own input file and two output pipes. Both functions need the `process` effect and are unavailable in file workers and WebAssembly programs.
 
 The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. For a [per-command working directory](../tools/testing.md#choose-a-working-directory), the Linux runtime uses a child-only spawn action and gives the child its own `PWD`, leaving the parent unchanged. Only run trusted commands. The runner provides no sandbox.
 
