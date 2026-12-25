@@ -59,15 +59,15 @@ def files(paths, report):
                 yield item
 
 
-def replace(path, before, after):
-    """Swap in the whole file at once, unless someone else changed it."""
+def stage(path, after, prefix=".slop-fmt-"):
+    """Write the new contents beside a file, with the same owner and permissions."""
     target = os.path.realpath(path)
     old = os.stat(target)
     if not stat.S_ISREG(old.st_mode):
         raise Failed(f"{path}: not a regular file")
     if not os.access(target, os.W_OK):
         raise Failed(f"{path}: the file is read-only")
-    descriptor, staged = tempfile.mkstemp(prefix=".slop-fmt-", dir=os.path.dirname(target))
+    descriptor, staged = tempfile.mkstemp(prefix=prefix, dir=os.path.dirname(target))
     try:
         with open(descriptor, "wb") as out:
             out.write(after)
@@ -80,12 +80,26 @@ def replace(path, before, after):
             for key in os.listxattr(target) if hasattr(os, "listxattr") else ():
                 os.setxattr(out.fileno(), key, os.getxattr(target, key))
             os.fsync(out.fileno())
-        if Path(target).read_bytes() != before:
-            raise Failed(f"{path}: the file changed while it was being formatted")
-        os.replace(staged, target)
     except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(staged)
+        discard(staged)
+        raise
+    return staged
+
+
+def discard(staged):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(staged)
+
+
+def replace(path, before, after):
+    """Swap in the whole file at once, unless someone else changed it."""
+    staged = stage(path, after)
+    try:
+        if Path(path).read_bytes() != before:
+            raise Failed(f"{path}: the file changed while it was being formatted")
+        os.replace(staged, os.path.realpath(path))
+    except BaseException:
+        discard(staged)
         raise
 
 
@@ -150,7 +164,8 @@ def main():
 if __name__ == "__main__":
     # An ordinary request to stop also removes the file being staged.
     for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, lambda number, frame: sys.exit(128 + number))
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, lambda number, frame: sys.exit(128 + number))
     try:
         sys.exit(main())
     except KeyboardInterrupt:

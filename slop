@@ -21,6 +21,7 @@ print_help() {
         '       slop focus NAME --file FILE --prove [--no-z3] [--outcomes] --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop fmt [--check | --diff] [PATH ...]' \
+        '       slop rename NAME NEW --file FILE [--at LINE:COLUMN] [--root DIR] [--std-root DIR] [--preview] [--json] [--against REVISION]' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
         '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
@@ -46,6 +47,7 @@ print_help() {
         'Use check --baseline OLD to make sure that a new version keeps the promises in the contracts of an old one.' \
         'Check, build, run, test and wasm require source verification by default.' \
         'Use fmt to lay out files in place. Add --check or --diff to leave them alone, or omit PATH to use stdin and stdout.' \
+        'Use rename to change a name and everything that refers to it, in every file under the root. Add --preview to see the changes first.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
         'Use --certified to put the sources and their proof inside a WebAssembly library.' \
@@ -111,7 +113,7 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm|lib|certify|verify|fmt|fuzz)
+    wasm|lib|certify|verify|fmt|fuzz|rename)
         mode=$1
         shift
         # Only the options and paths of fmt need Python.
@@ -124,6 +126,10 @@ case ${1-} in
         if [ "$mode" = fmt ]; then
             command -v "$python" >/dev/null || fail 'Formatting a path needs Python. slop fmt < FILE does not.'
             exec "$python" "$root/tools/fmt.py" "$@"
+        fi
+        if [ "$mode" = rename ]; then
+            command -v "$python" >/dev/null || fail 'Renaming needs Python.'
+            exec "$python" "$root/tools/rename.py" "$@"
         fi
         if [ "$mode" = fuzz ]; then exec "$python" "$root/tools/fuzz.py" "$@"; fi
         exec "$python" "$root/tools/wasm.py" "$@" ;;
