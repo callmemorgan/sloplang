@@ -202,7 +202,8 @@ class Desk:
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
             folder = Path(work) / "project"
             lay_out(self.files, self.language, folder)
-            done = subprocess.run([ROOT / "slop", name, *args, *(["--root", "."] if self.entry else [])], cwd=folder, input=text.encode(), capture_output=True, timeout=120)
+            done = subprocess.run([ROOT / "slop", name, *args, *(["--root", "."] if self.entry else [])], cwd=folder, input=text.encode(), capture_output=True, timeout=120,
+                                  env={**os.environ, "SLOPC": str(compiler_path())})  # A relative path from the environment wouldn't work in this folder.
             files = {str(path.relative_to(folder)): path.read_text() for path in sorted(folder.rglob("*.slop"))}
         reply = (done.stdout + done.stderr).decode(errors="replace").replace(f"{folder}/", "").replace(f"{ROOT}/", "")
         return reply or f"No output. Exit status {done.returncode}.\n", files
