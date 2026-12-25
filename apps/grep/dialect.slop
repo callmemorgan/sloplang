@@ -131,7 +131,7 @@ fn flag_bits(s:Bytes)->usize !{} =
 
 // Which of those flags are on inside the parenthesis that ends at i? Leave
 // the ones that are on after the group on the stack outer.
-fn open_group(s:Bytes,i flags:usize,outer:Words)->usize = {
+pub fn open_group(s:Bytes,i flags:usize,outer:Words)->usize = {
   let mut inside = flags
   let mut after = flags
   if starts_with(s,i,"?") {

@@ -1,6 +1,6 @@
 use apps.grep.sequence.{Scan,sequence,sequence_end}
 use apps.grep.options.{Args,on,text_opt}
-use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags}
+use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags,open_group}
 use apps.grep.terms.{Mode,term_tree,term_hit}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern,byte_pattern}
@@ -32,15 +32,16 @@ fn required_literal(s:Bytes)->Bytes = {
     else if c==40 then { depth=depth+1 }
     else if c==41 && depth>0 then { depth=depth-1 }
     else if c==92 && i<s.len then { i=i+1 }
-    else if c==91 then { i=class_end(s,stop) }
+    else if c==91 then { i=class_end(s,stop,false) }
     else if c==123 { i=find_byte(s,i,125) }
   }
   best
 }
 
-fn class_end(s:Bytes,start:usize)->usize = {
-  let mut i = start+1
-  if i<s.len && s[i]==94 { i=i+1 }
+fn class_end(s:Bytes,start:usize,verbose:Bool)->usize = {
+  let skip = if verbose then " \t\r\n" else ""
+  let mut i = skip_any(s,start+1,skip)
+  if i<s.len && s[i]==94 { i=skip_any(s,i+1,skip) }
   if i<s.len && s[i]==93 { i=i+1 }
   while i<s.len decreases s.len-i {
     let c = s[i]
@@ -56,25 +57,38 @@ fn class_end(s:Bytes,start:usize)->usize = {
   s.len
 }
 
-// -U permits cross-line matches. Plain line-local expressions keep
-// line-based -c and -m. Ask the regex engine whether each bracketed
-// class can consume LF, including negation, escapes and POSIX classes.
+// -U permits cross-line matches. Line-local expressions keep line-based -c
+// and -m. Ask the regex engine whether each bracketed class, property or
+// numeric escape can consume LF, including negation and POSIX classes.
 fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+  let outer = words(0)
+  // -U itself turns on m, and -U --multiline-dotall also s.
+  let mut flags = if dotall then 6 else 2
   let mut i = 0
   while i<s.len decreases s.len-i {
+    let start = i
     let c = s[i]
     i = i+1
-    if c==92 && i<s.len then {
-      if contains("nsDWRXxupPo0CQAz",s[i]) { return Ok(true) }
+    let verbose = flags & 1 != 0
+    let mut set = c==91
+    if set then { i=class_end(s,start,verbose) }
+    else if c==92 && i<s.len then {
+      let e = s[i]
+      if contains("nsDWRXo0CQAz\n",e) { return Ok(true) }
       i = i+1
-    } else if c==91 then {
-      let end = class_end(s,i-1)
-      let text = class_text(s[i-1..end],bytes)?
-      let bracket = if bytes then byte_pattern(text,false)? else perl_pattern(text,false)?
-      if regex_test(bracket,"\n") { return Ok(true) }
-      i = end
-    } else if (dotall && c==46) || (c==40 && starts_with(s,i,"?") && !starts_with(s,i,"?:")) {
-      return Ok(true)
+      set = contains("xuUpP",e)
+      if contains("pP",e) then { i=(if starts_with(s,i,"{") then find_byte(s,i,125) else i)+1 }
+      else if set { i=hexadecimal(s,e,i)?.end }
+      // Leave an unfinished property to the dialect.
+      if i>s.len { break }
+    } else if c==40 then { flags=open_group(s,i,flags,outer) }
+    else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
+    else if verbose && c==35 then { i=find_byte(s,i,10) }
+    else if (c==10 && !verbose) || (c==46 && flags & 4 != 0) || (contains("^$",c) && flags & 2 == 0) { return Ok(true) }
+    if set {
+      let text = class_text(join_bytes(if verbose then "(?x)" else "",s[start..i]),bytes)?
+      let chars = if bytes then byte_pattern(text,false)? else perl_pattern(text,false)?
+      if regex_test(chars,"\n") { return Ok(true) }
     }
   }
   Ok(false)
@@ -83,8 +97,7 @@ fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
 fn crosses(exprs:WordMap,fixed dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
-    if contains(s,10) { return Ok(true) }
-    if !fixed && may_span(s,dotall,bytes)? { return Ok(true) }
+    if (if fixed then contains(s,10) else may_span(s,dotall,bytes)?) { return Ok(true) }
   }
   Ok(false)
 }
@@ -332,7 +345,7 @@ fn scalar_classes(s:Bytes)->Bool !{} = {
   let mut pos = 0
   while pos<s.len decreases s.len-pos {
     let c = s[pos]
-    if c==91 && pos>=close { close=class_end(s,pos) }
+    if c==91 && pos>=close { close=class_end(s,pos,false) }
     if c>=128 && pos<close { found=true }
     if c==92 && pos+1<s.len then {
       let e = s[pos+1]
@@ -368,7 +381,7 @@ fn number_names(s text:Bytes,extended:Bool)->Result[Bytes,Bytes] !{alloc,state} 
     if c==92 && i<s.len then {
       let close = if extended && s[i]==81 then find_bytes(s,i,"\\E") else i
       i = if close==s.len then close else close+1
-    } else if c==91 then { i=class_end(s,i-1) }
+    } else if c==91 then { i=class_end(s,i-1,false) }
     else if c==35 && verbose then { unsure=true }
     else if c==40 && starts_with(s,i,"?") then {
       let body = if starts_with(s,i,"?P<") then i+3

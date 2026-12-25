@@ -1241,6 +1241,28 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Un", r"\z", data=b"a\nb\n", status=1), b"")
         self.assertEqual(self.invoke("-Un", r"\s*$", data=b"a\nb\n"), b"1:a\n2:b\n")
 
+    def test_multiline_counts_lines_unless_a_match_can_cross_them(self):
+        self.require_pcre()
+        data = b"foo foo\nfoo foo\nfoo\n"
+        for expr in ("foo", "(?:foo)", "(?i)FOO", "(?i:FOO)", "(?s)foo", "(?m)foo", "(?x) foo", "(?x)[ f] oo", "(?-i:foo)",
+                     "(?-m)foo", "(?P<n>foo)", "(?<n>foo)", r"\x66oo", r"\u{66}oo", r"\U00000066oo", r"\p{L}oo",
+                     r"\pLoo", "(?s:x|)foo.?", "(?s)(?-s)foo.?", "(?s)(?-s:foo.)?foo", r"(?x)foo # .\n", "(?x)\nfoo # .\n",
+                     "^foo|foo"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-Uc", expr, data=data), b"3\n")
+                self.assertEqual(self.invoke("-Um2", expr, data=data), b"foo foo\nfoo foo\n")
+        self.assertEqual(self.invoke("-Uc", "--multiline-dotall", "(?-s:foo.)|foo", data=data), b"3\n")
+        # Each of these can match a line break or sees all of the input at once.
+        for expr in (r"foo\x0A?", r"foo\u{a}?", r"foo\U0000000A?", r"foo\p{Cc}?", r"foo\P{L}?", "foo(?s:.)?",
+                     "(?s)foo.?", "(?s:foo.?)", "(?s)(?-s)(?s:foo.)?", "foo(?-m:$)|foo", "(?x)foo[ ^b]?",
+                     "(?x)foo(?-x:\n)?", "(?x)foo\\\n?"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-Uc", expr, data=data), b"5\n")
+        # Brackets in a comment are not a class.
+        self.assertEqual(self.invoke("-Un", "(?x)foo|bar # [", data=data), b"1:foo foo\n2:foo foo\n3:foo\n")
+        self.assertEqual(self.invoke("-Uno", "(?x)[ ]x]", data=b"a]\n"), b"1:]\n")
+        self.assertEqual(self.invoke("-Ur", "", "(?i)foo", data=b"foo"), b"\n")
+
     def test_multiline_caret_matches_after_the_final_newline(self):
         self.require_pcre()
         for expr in (r"o\n^", r"foo\n^$", r"o\n(^|x)", r"o\n^*", r"(?i)O\n^", r"o\n(?-m)(?m:^)",
