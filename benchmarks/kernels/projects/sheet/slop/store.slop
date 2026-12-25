@@ -1,0 +1,21 @@
+use model.{Cell,Formula,Step,columns,rows}
+use std.option.{Option}
+
+// The formulas of all cells by position, and the steps that they share.
+pub type Sheet = {formulas:Vec[Option[Formula]],steps:Vec[Step]}
+
+// Number the cells from 0, by column and then by row.
+pub fn position(cell:Cell)->usize = widen(cell.column-65)*rows()+cell.row-1
+
+pub fn cell_at(position:usize)->Cell = Cell(65+u8(position/rows()),position%rows()+1)
+
+pub fn new_sheet()->Sheet = {
+  let mut formulas=Vec[Option[Formula]]()
+  for i in 0..columns()*rows() { formulas.push(None) }
+  Sheet(move(formulas),Vec[Step]())
+}
+
+pub fn find(in sheet:Sheet,cell:Cell)->Option[Formula] = sheet.formulas[position(cell)]
+
+pub fn set(mut sheet:Sheet,cell:Cell,formula:Formula)->Unit =
+  sheet.formulas.set(position(cell),Some(formula))

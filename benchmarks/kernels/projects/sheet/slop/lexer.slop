@@ -1,0 +1,68 @@
+use model.{Cell,Mistake,TextError,Token,columns,rows}
+use std.arithmetic.{Overflow}
+use std.option.{Option}
+use std.result.{map_error}
+
+// One line of the text without its newline.
+pub type Line = {text:Bytes,number:usize}
+
+// A token and its place in the line. The end is the byte after it.
+pub type Lexeme = {token:Token,start:usize,end:usize}
+
+// Describe a mistake in the token that starts here.
+pub fn mistake_at(line:Line,start:usize,mistake:Mistake)->TextError =
+  TextError(line.number,start+1,mistake)
+
+fn is_digit(c:u8)->Bool = c>=48 && c<=57
+
+fn read_number(line:Line,start:usize)->Result[Lexeme,TextError] = {
+  let text=line.text
+  let too_big=mistake_at(line,start,NumberTooBig)
+  let mut n:i64=0
+  let mut end=start
+  while end<text.len && is_digit(text[end]) decreases text.len-end {
+    n=map_error(n *? 10,|e| too_big)?
+    n=map_error(n +? i64(text[end]-48),|e| too_big)?
+    end=end+1
+  }
+  Ok(Lexeme(Number(n),start,end))
+}
+
+// Read a capital letter and all digits after it. A row can't start with a zero.
+fn read_cell(line:Line,start:usize)->Result[Lexeme,TextError] = {
+  let text=line.text
+  let mut row=0
+  let mut end=start+1
+  while end<text.len && is_digit(text[end]) decreases text.len-end {
+    row=row*10+widen(text[end]-48)
+    if row==0 || row>rows() { return Err(mistake_at(line,start,NoSuchCell)) }
+    end=end+1
+  }
+  if row==0 || widen(text[start]-65)>=columns() { return Err(mistake_at(line,start,NoSuchCell)) }
+  Ok(Lexeme(Name(Cell(text[start],row)),start,end))
+}
+
+fn symbol(c:u8)->Option[Token] =
+  if c==43 then Some(Plus)
+  else if c==45 then Some(Minus)
+  else if c==42 then Some(Star)
+  else if c==47 then Some(Slash)
+  else if c==40 then Some(Open)
+  else if c==41 then Some(Close)
+  else if c==61 then Some(Equals)
+  else None
+
+// Skip spaces and read one token.
+pub fn next_token(line:Line,from:usize)->Result[Lexeme,TextError] = {
+  let text=line.text
+  let mut start=from
+  while start<text.len && text[start]==32 decreases text.len-start { start=start+1 }
+  if start==text.len { return Ok(Lexeme(End,start,start)) }
+  let c=text[start]
+  if is_digit(c) { return read_number(line,start) }
+  if c>=65 && c<=90 { return read_cell(line,start) }
+  match symbol(c) {
+    Some(token) => Ok(Lexeme(token,start,start+1)),
+    None => Err(mistake_at(line,start,UnknownCharacter))
+  }
+}

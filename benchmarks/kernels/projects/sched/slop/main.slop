@@ -1,0 +1,58 @@
+use graph.{link_jobs}
+use model.{Bad,Reason}
+use plan.{plan}
+use reader.{read_project}
+use report.{report}
+
+// Say what is wrong.
+fn explain(reason:Reason)->Unit = match reason {
+  UnknownEntry => print_line("expected start, workers or job"),
+  LateSetting => print_line("settings must come before the first job"),
+  RepeatedSetting => print_line("repeated setting"),
+  BadStart => print_line("expected start H:MM"),
+  BadWorkers => print_line("expected workers N, with N from 1 to 9"),
+  TooManyJobs => print_line("more than 200 jobs"),
+  BadJob => print_line("expected job NAME DURATION or job NAME DURATION after NAMES"),
+  BadName => print_line("bad job name"),
+  BadDuration => print_line("bad duration"),
+  TooManyDependencies => print_line("more than 10 dependencies"),
+  BadDependency => print_line("bad dependency name"),
+  RepeatedJob(name) => {
+    print_bytes("repeated job ")
+    print_line(name)
+  },
+  UnknownJob(name) => {
+    print_bytes("unknown job ")
+    print_line(name)
+  },
+  SelfDependency(name) => {
+    print_bytes("job ")
+    print_bytes(name)
+    print_line(" depends on itself")
+  },
+  Stuck(name) => {
+    print_bytes("job ")
+    print_bytes(name)
+    print_line(" can never start")
+  }
+}
+
+// Read, check, plan and print. Nothing is printed before the whole file is fine.
+fn run(src:Bytes)->Result[Unit,Bad] = {
+  let project=read_project(src)?
+  let needs=link_jobs(project.jobs)?
+  let runs=plan(project,needs)
+  report(project,runs)
+  Ok()
+}
+
+fn main(in src:[u8])->usize = match run(src) {
+  Ok => 0,
+  Err(bad) => {
+    print_bytes("line ")
+    write_num(bad.line)
+    print_bytes(": ")
+    explain(bad.reason)
+    1
+  }
+}

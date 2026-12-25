@@ -1,0 +1,25 @@
+use clock.{show_time,show_duration}
+use model.{Project,Run}
+
+// Print a line for each run. Then print the end of the last one and the sum of all durations.
+pub fn report(in project:Project,in runs:Vec[Run])->Unit = {
+  let mut end=project.start
+  let mut work=0
+  for i in 0..runs.len {
+    let run=runs[i]
+    show_time(run.start)
+    print_bytes(" to ")
+    show_time(run.end)
+    print_bytes(" on worker ")
+    write_num(run.worker+1)
+    print_bytes(": ")
+    print_line(project.jobs[run.job].name)
+    if run.end>end { end=run.end }
+    work=work+run.end-run.start
+  }
+  print_bytes("done at ")
+  show_time(end)
+  print_bytes(" after ")
+  show_duration(work)
+  print_line(" of work")
+}

@@ -1,0 +1,70 @@
+use model.{Bad,Job,Reason}
+use std.option.{Option}
+
+// Find the first job with this name.
+fn find(in jobs:Vec[Job],name:Bytes)->Option[usize] = {
+  for i in 0..jobs.len {
+    if jobs[i].name==name { return Some(i) }
+  }
+  None
+}
+
+// Report the first job whose name an earlier job already has.
+fn check_names(in jobs:Vec[Job])->Result[Unit,Bad] = {
+  for i in 0..jobs.len {
+    let name=jobs[i].name
+    if find(jobs,name)!=Some(i) { return Err(Bad(jobs[i].line,RepeatedJob(name))) }
+  }
+  Ok()
+}
+
+// Turn the dependencies of one job into job numbers.
+fn find_needs(in jobs:Vec[Job],job:usize)->Result[Vec[usize],Bad] = {
+  let mut needs=Vec[usize]()
+  for i in 0..jobs[job].after.len {
+    let name=jobs[job].after[i]
+    match find(jobs,name) {
+      None => { return Err(Bad(jobs[job].line,UnknownJob(name))) },
+      Some(need) => {
+        if need==job { return Err(Bad(jobs[job].line,SelfDependency(name))) }
+        needs.push(need)
+      }
+    }
+  }
+  Ok(move(needs))
+}
+
+// Check whether all of these dependencies have finished.
+pub fn is_ready(in needs:Vec[usize],in finished:Vec[Bool])->Bool = {
+  for i in 0..needs.len {
+    if !finished[needs[i]] { return false }
+  }
+  true
+}
+
+// Find the first job that is part of a cycle or has to wait for one.
+fn find_stuck(in needs:Vec[Vec[usize]])->Option[usize] = {
+  let mut finished=Vec[Bool]()
+  for i in 0..needs.len { finished.push(false) }
+  // Each round finishes at least one more job, unless only stuck ones are left.
+  for round in 0..needs.len {
+    for i in 0..needs.len {
+      if is_ready(needs[i],finished) { finished.set(i,true) }
+    }
+  }
+  for i in 0..needs.len {
+    if !finished[i] { return Some(i) }
+  }
+  None
+}
+
+// Check all names and return the numbers of the jobs that each job depends on.
+pub fn link_jobs(in jobs:Vec[Job])->Result[Vec[Vec[usize]],Bad] = {
+  check_names(jobs)?
+  let mut needs=Vec[Vec[usize]]()
+  for i in 0..jobs.len { needs.push(find_needs(jobs,i)?) }
+  match find_stuck(needs) {
+    None => Ok(move(needs)),
+    Some(job) => Err(Bad(jobs[job].line,Stuck(jobs[job].name)))
+  }
+}

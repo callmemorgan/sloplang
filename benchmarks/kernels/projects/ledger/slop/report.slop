@@ -1,0 +1,24 @@
+use model.{Book}
+use money.{show}
+
+// Add up all balances. The balance of a closed account is zero.
+fn total(in book:Book)->u64 !{} = {
+  let mut sum:u64=0
+  for i in 0..book.accounts.len { sum=sum+book.accounts[i].balance }
+  sum
+}
+
+// Print one line for each account, then the total.
+pub fn print_report(in book:Book)->Unit = {
+  for i in 0..book.accounts.len {
+    let account=book.accounts[i]
+    print_bytes(account.name)
+    write_byte(32)
+    if account.closed { print_bytes("closed") } else { show(account.balance) }
+    write_byte(32)
+    print_num(account.operations)
+  }
+  print_bytes("total ")
+  show(total(book))
+  write_byte(10)
+}

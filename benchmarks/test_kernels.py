@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import edits, hard, native, report, suite, tokens, trials
+from benchmarks.kernels import edits, hard, native, projects, report, suite, tokens, trials
+from benchmarks.kernels.projects import desk, trials as project_trials
 
 
 TOOLS = {"rustc", "clang", "clang++", "go", "gcc", "g++", "ld", "size", "ar"}
@@ -250,6 +251,61 @@ class TrialTests(unittest.TestCase):
             for trial in saved:
                 self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
                 self.assertEqual(len(trial["replies"]), len(trial["output_tokens"]))
+
+
+class ProjectTests(unittest.TestCase):
+    """The last test needs compilers, the others don't."""
+
+    def test_every_language_has_the_same_files(self):
+        for project in projects.projects():
+            wanted = {name.split(".")[0] for name in projects.untouched(project, "slop")}
+            for language in suite.LANGUAGES:
+                files = projects.untouched(project, language)
+                self.assertEqual({name.split(".")[0] for name in files}, wanted, f"{project}, {language}")
+                self.assertLessEqual({name.split(".")[1] for name in files}, set(projects.SUFFIXES[language]))
+
+    def test_an_agent_sees_no_solution_and_no_other_language(self):
+        for task in projects.names():
+            spec = projects.load(task)
+            for arm in project_trials.GROUPS["projects"]:
+                language = arm.split("-")[0]
+                text = desk.prompt(task, arm, "dev")
+                self.assertIn(spec.TASK.strip(), text)
+                self.assertEqual("focus" in text, arm == "slop-focus")
+                self.assertNotIn(task.split("/")[1], text.replace(spec.TASK.strip(), ""))
+                for other in set(suite.LANGUAGES) - {language}:
+                    self.assertNotIn(f".{projects.SUFFIXES[other][0]}", text)
+                everything = text + desk.cards(arm) + "".join(projects.source(task, language).values())
+                for _, _, new in projects.PART.findall(spec.SOLUTION[language]):
+                    if new.count("\n") > 2:
+                        self.assertNotIn(new, everything, f"{task}, {arm}")
+
+    def test_edits_that_fit_apply_without_the_others(self):
+        files = {"main.go": "a\nb\na\n"}
+        reply = "=== main.go\n<<<<<<<\nb\n=======\nc\n>>>>>>>\n<<<<<<<\na\n=======\nd\n>>>>>>>\n=== more.go\n<<<<<<<\n=======\ne\n>>>>>>>\n=== ../x.go\n<<<<<<<\n=======\ne\n>>>>>>>"
+        after, done, failures = projects.apply(files, reply, "go")
+        self.assertEqual((after, done), ({"main.go": "a\nc\na\n", "more.go": "e\n"}, 2))
+        self.assertEqual([failure.split("\n")[0] for failure in failures], ["main.go: the old text matches 2 times:", "There is no file named ../x.go."])
+        self.assertEqual(files, {"main.go": "a\nb\na\n"})
+        self.assertEqual(projects.apply(files, "Here is my edit:\n" + reply, "go")[1], 0)
+
+    def test_saved_trials_are_complete(self):
+        for suite, arms in project_trials.GROUPS.items():
+            saved = project_trials.load(suite)
+            self.assertEqual(len({project_trials.key(trial) for trial in saved}), len(saved))
+            for model in {trial["model"] for trial in saved}:
+                asked = {arm: sorted((trial["trial"], trial["task"]) for trial in saved if (trial["model"], trial["arm"]) == (model, arm)) for arm in arms}
+                self.assertEqual(len(set(map(str, asked.values()))), 1, f"{model}: every group needs the same trials")
+
+    def test_a_slip_in_an_edit_does_not_use_up_a_submission(self):
+        task = projects.names()[0]
+        solution = projects.load(task).SOLUTION["slop"].lstrip("\n")
+        calls = [(["edit"], "=== main.slop\n<<<<<<<\nnot there\n=======\n>>>>>>>\n"), (["submit"], ""), (["submit"], ""), (["edit"], solution)]
+        turns, outcomes = project_trials.replay({"task": task, "arm": "slop", "calls": calls})
+        self.assertTrue(turns[1][2].startswith("Not submitted"))
+        self.assertIn("Submissions left: 3", turns[2][2])
+        # The agent stopped without submitting its last edit, so the runner did.
+        self.assertEqual(outcomes, [False, True])
 
 
 class GraphicTests(unittest.TestCase):

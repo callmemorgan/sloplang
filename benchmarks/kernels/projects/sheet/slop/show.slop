@@ -1,0 +1,69 @@
+use model.{Cell,CellError,Entry,Failure,Mistake,TextError,Token}
+
+fn show_cell(cell:Cell)->Unit = {
+  write_byte(cell.column)
+  write_num(cell.row)
+}
+
+fn show_token(token:Token)->Unit = match token {
+  Number(n) => write_num(n),
+  Name(cell) => show_cell(cell),
+  Plus => print_bytes("+"),
+  Minus => print_bytes("-"),
+  Star => print_bytes("*"),
+  Slash => print_bytes("/"),
+  Open => print_bytes("("),
+  Close => print_bytes(")"),
+  Equals => print_bytes("="),
+  End => print_bytes("the end")
+}
+
+fn show_expected(wanted:Bytes,found:Token)->Unit = {
+  print_bytes("expected ")
+  print_bytes(wanted)
+  print_bytes(" but found ")
+  show_token(found)
+}
+
+fn show_mistake(mistake:Mistake)->Unit = match mistake {
+  UnknownCharacter => print_bytes("unknown character"),
+  NoSuchCell => print_bytes("no such cell"),
+  NumberTooBig => print_bytes("number too big"),
+  AlreadySet => print_bytes("cell already set"),
+  TooDeep => print_bytes("nesting too deep"),
+  ExpectedCell(token) => show_expected("a cell",token),
+  ExpectedEquals(token) => show_expected("=",token),
+  ExpectedValue(token) => show_expected("a value",token),
+  ExpectedOperator(token) => show_expected("an operator",token),
+  ExpectedClose(token) => show_expected(")",token)
+}
+
+pub fn show_text_error(error:TextError)->Unit = {
+  print_bytes("line ")
+  write_num(error.line)
+  print_bytes(": ")
+  show_mistake(error.mistake)
+  print_bytes(" at column ")
+  print_num(error.column)
+}
+
+fn show_failure(failure:Failure)->Unit = match failure {
+  DependsOnItself => print_bytes("depends on itself"),
+  DivisionByZero => print_bytes("division by zero"),
+  ResultTooBig => print_bytes("number too big")
+}
+
+pub fn show_cell_error(error:CellError)->Unit = {
+  show_cell(error.cell)
+  print_bytes(": ")
+  show_failure(error.failure)
+  print_bytes("\n")
+}
+
+pub fn show_entries(in entries:Vec[Entry])->Unit = {
+  for i in 0..entries.len {
+    show_cell(entries[i].cell)
+    print_bytes(" = ")
+    print_num(entries[i].value)
+  }
+}

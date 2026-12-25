@@ -1,0 +1,34 @@
+use std.option.{Option}
+
+// The highest balance in cents. Multiplied by any rate, it still fits in 64 bits.
+pub fn max_balance()->u64 !{} = 100000000000000
+
+// Read a number like 12.05 as hundredths. With up to 13 digits before the point, it always fits.
+pub fn read_hundredths(field:Bytes)->Option[u64] !{} = {
+  let point=find_byte(field,0,46)
+  if point==0 || point>13 || field.len!=point+3 { return None }
+  let mut hundredths:u64=0
+  for i in 0..field.len {
+    if i==point { continue }
+    let c=field[i]
+    if c<48 || c>57 { return None }
+    hundredths=hundredths*10+u64(c-48)
+  }
+  Some(hundredths)
+}
+
+// Work out the interest to the nearest cent. A half goes to the even cent.
+pub fn interest(balance rate:u64)->u64 !{} = {
+  let product=balance*rate
+  let cents=product/10000
+  let rest=product%10000
+  if rest>5000 || rest==5000 && cents%2==1 then cents+1 else cents
+}
+
+// Write cents as an amount like 12.05.
+pub fn show(cents:u64)->Unit = {
+  write_num(cents/100)
+  write_byte(46)
+  write_num(cents/10%10)
+  write_num(cents%10)
+}

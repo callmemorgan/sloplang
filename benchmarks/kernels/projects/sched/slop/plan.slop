@@ -1,0 +1,85 @@
+use graph.{is_ready}
+use model.{Project,Run}
+use std.option.{Option}
+
+// What every worker and every job is doing. A busy worker has a run.
+type State = {workers:Vec[Option[Run]],started:Vec[Bool],finished:Vec[Bool]}
+
+// Make a state in which every worker is free and no job has started.
+fn idle(in project:Project)->State = {
+  let mut state=State(Vec[Option[Run]](),Vec[Bool](),Vec[Bool]())
+  for i in 0..project.workers { state.workers.push(None) }
+  for i in 0..project.jobs.len {
+    state.started.push(false)
+    state.finished.push(false)
+  }
+  move(state)
+}
+
+// Find the free worker with the lowest number.
+fn find_worker(in workers:Vec[Option[Run]])->Option[usize] = {
+  for i in 0..workers.len {
+    if workers[i]==None { return Some(i) }
+  }
+  None
+}
+
+// Start the ready jobs in the order of the file until no worker is free.
+fn start_jobs(in project:Project,in needs:Vec[Vec[usize]],now:usize,mut state:State,mut runs:Vec[Run])->Unit = {
+  for i in 0..project.jobs.len {
+    if state.started[i] || !is_ready(needs[i],state.finished) { continue }
+    match find_worker(state.workers) {
+      None => { return () },
+      Some(worker) => {
+        let run=Run(i,worker,now,now+project.jobs[i].minutes)
+        state.workers.set(worker,Some(run))
+        state.started.set(i,true)
+        runs.push(run)
+      }
+    }
+  }
+}
+
+// Find the earliest end of the running jobs. There has to be one.
+fn next_end(in workers:Vec[Option[Run]])->usize = {
+  let mut end=usize_max()
+  for i in 0..workers.len {
+    match workers[i] {
+      None => (),
+      Some(run) => { if run.end<end { end=run.end } }
+    }
+  }
+  end
+}
+
+// Finish the jobs that end now and free their workers. Return the number of these jobs.
+fn finish_jobs(now:usize,mut state:State)->usize = {
+  let mut count=0
+  for i in 0..state.workers.len {
+    match state.workers[i] {
+      None => (),
+      Some(run) => {
+        if run.end==now {
+          state.finished.set(run.job,true)
+          state.workers.set(i,None)
+          count=count+1
+        }
+      }
+    }
+  }
+  count
+}
+
+// Go through the clock from one end to the next. Return the runs in the order of their starts.
+pub fn plan(in project:Project,in needs:Vec[Vec[usize]])->Vec[Run] = {
+  let mut runs=Vec[Run]()
+  let mut state=idle(project)
+  let mut now=project.start
+  let mut left=project.jobs.len
+  while left>0 decreases left {
+    start_jobs(project,needs,now,mut state,mut runs)
+    now=next_end(state.workers)
+    left=left-finish_jobs(now,mut state)
+  }
+  move(runs)
+}

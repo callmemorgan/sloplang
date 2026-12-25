@@ -1,0 +1,59 @@
+use book.{apply}
+use model.{Reason,Failure,Account,Book}
+use parse.{read_operation}
+use report.{print_report}
+
+// Put a reason into words.
+fn describe(reason:Reason)->Bytes = match reason {
+  UnknownOperation => "unknown operation",
+  WrongFieldCount => "wrong number of fields",
+  BadName => "bad name",
+  BadAmount => "bad amount",
+  BadPercentage => "bad percentage",
+  NameUsed(name) => join_bytes("name already used: ",name),
+  TooManyAccounts => "too many accounts",
+  UnknownAccount(name) => join_bytes("unknown account: ",name),
+  ClosedAccount(name) => join_bytes("closed account: ",name),
+  SameAccount => "transfer to the same account",
+  NotEnoughMoney(name) => join_bytes("not enough money: ",name),
+  OverLimit(name) => join_bytes("balance over the limit: ",name),
+  NotEmpty(name) => join_bytes("balance is not zero: ",name)
+}
+
+// Carry out one line. Empty lines and comments do nothing.
+fn run_line(mut book:Book,line:Bytes)->Result[Unit,Reason] = {
+  if line.len==0 || line[0]==35 { return Ok() }
+  let operation=read_operation(line)?
+  apply(mut book,operation)
+}
+
+// Carry out all lines in order. Stop at the first one that fails.
+fn run(src:Bytes)->Result[Book,Failure] = {
+  let mut book=Book(Vec[Account]())
+  let mut line=1
+  let mut start=0
+  while start<src.len decreases src.len+1-start {
+    let end=find_byte(src,start,10)
+    match run_line(mut book,src[start..end]) {
+      Ok => (),
+      Err(reason) => { return Err(Failure(line,reason)) }
+    }
+    line=line+1
+    start=end+1
+  }
+  Ok(move(book))
+}
+
+fn main(in src:[u8])->usize = match run(src) {
+  Ok(book) => {
+    print_report(book)
+    0
+  },
+  Err(failure) => {
+    print_bytes("line ")
+    write_num(failure.line)
+    print_bytes(": ")
+    print_line(describe(failure.reason))
+    1
+  }
+}

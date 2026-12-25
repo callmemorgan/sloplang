@@ -1,0 +1,104 @@
+use model.{Cell,CellError,Entry,Failure,Operator,Step}
+use std.arithmetic.{Overflow}
+use std.option.{Option,is_some}
+use std.result.{map_error}
+use store.{Sheet,cell_at,find,position}
+
+// How far the work on a cell is. A cell that isn't set stays new.
+type Progress = New | Started | Done(i64)
+
+// A formula at work. The steps before next are done.
+type Frame = {cell:Cell,next:usize,end:usize}
+
+// Combine two operands. Division rounds toward zero.
+fn calculate(op:Operator,a b:i64)->Result[i64,Failure] = match op {
+  Add => map_error(a +? b,|e| ResultTooBig),
+  Subtract => map_error(a -? b,|e| ResultTooBig),
+  Multiply => map_error(a *? b,|e| ResultTooBig),
+  Divide => {
+    if b==0 { return Err(DivisionByZero) }
+    if b== -1 then map_error(0 -? a,|e| ResultTooBig) else Ok(a/b)
+  }
+}
+
+// The progress of all cells by position, and the operands of the formulas at work.
+type Machine = {progress:Vec[Progress],operands:Vec[i64]}
+
+// Load the value of a cell, or 0 if it isn't set. Return its frame if it isn't known yet.
+fn load(mut m:Machine,in sheet:Sheet,cell:Cell)->Result[Option[Frame],Failure] = {
+  match m.progress[position(cell)] {
+    Done(value) => m.operands.push(value),
+    Started => { return Err(DependsOnItself) },
+    New => match find(sheet,cell) {
+      Some(formula) => { return Ok(Some(Frame(cell,formula.start,formula.end))) },
+      None => m.operands.push(0)
+    }
+  }
+  Ok(None)
+}
+
+// Run a formula until it ends or needs a cell that isn't known yet. Return that cell's frame.
+fn run(mut m:Machine,in sheet:Sheet,mut frame:Frame)->Result[Option[Frame],Failure] = {
+  while frame.next<frame.end decreases frame.end-frame.next {
+    match sheet.steps[frame.next] {
+      Push(n) => m.operands.push(n),
+      Load(cell) => {
+        let needed=load(mut m,sheet,cell)?
+        if is_some(needed) { return Ok(needed) }
+      },
+      Apply(op) => {
+        let b=m.operands.pop()
+        let a=m.operands.pop()
+        m.operands.push(calculate(op,a,b)?)
+      }
+    }
+    frame=Frame(frame.cell,frame.next+1,frame.end)
+  }
+  Ok(None)
+}
+
+// Work out a cell and all that it needs. A list holds the frames, as chains can be very long.
+fn work_out(mut m:Machine,in sheet:Sheet,first:Frame)->Result[Unit,CellError] = {
+  let mut frames=Vec[Frame]()
+  frames.push(first)
+  let mut left=2*m.progress.len
+  while frames.len>0 decreases left {
+    left=left-1
+    let mut frame=frames.pop()
+    m.progress.set(position(frame.cell),Started)
+    match run(mut m,sheet,mut frame) {
+      Ok(needed) => match needed {
+        Some(next) => {
+          frames.push(frame)
+          frames.push(next)
+        },
+        None => m.progress.set(position(frame.cell),Done(m.operands.pop()))
+      },
+      Err(failure) => { return Err(CellError(frame.cell,failure)) }
+    }
+  }
+  Ok()
+}
+
+// Work out every cell that is set, by column and then by row.
+pub fn evaluate(in sheet:Sheet)->Result[Vec[Entry],CellError] = {
+  let mut m=Machine(Vec[Progress](),Vec[i64]())
+  for i in 0..sheet.formulas.len { m.progress.push(New) }
+  let mut entries=Vec[Entry]()
+  for i in 0..sheet.formulas.len {
+    let cell=cell_at(i)
+    match sheet.formulas[i] {
+      Some(formula) => {
+        if m.progress[i]==New {
+          work_out(mut m,sheet,Frame(cell,formula.start,formula.end))?
+        }
+      },
+      None => ()
+    }
+    match m.progress[i] {
+      Done(value) => entries.push(Entry(cell,value)),
+      New | Started => ()
+    }
+  }
+  Ok(move(entries))
+}

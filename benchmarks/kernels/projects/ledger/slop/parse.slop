@@ -1,0 +1,74 @@
+use model.{Posting,Movement,Operation,Reason}
+use money.{read_hundredths}
+use std.option.{Option}
+
+fn split(line:Bytes)->Vec[Bytes] = {
+  let mut fields=Vec[Bytes]()
+  let mut start=0
+  while start<=line.len decreases line.len+1-start {
+    let end=find_byte(line,start,32)
+    fields.push(line[start..end])
+    start=end+1
+  }
+  move(fields)
+}
+
+// A name has 1 to 12 lowercase letters.
+fn read_name(field:Bytes)->Result[Bytes,Reason] !{} = {
+  if field.len==0 || field.len>12 || skip_range(field,0,97,122)<field.len { return Err(BadName) }
+  Ok(field)
+}
+
+// An amount is at least one cent.
+fn read_amount(field:Bytes)->Result[u64,Reason] !{} = match read_hundredths(field) {
+  Some(cents) => if cents>0 then Ok(cents) else Err(BadAmount),
+  None => Err(BadAmount)
+}
+
+// A percentage is at most 100.00.
+fn read_percentage(field:Bytes)->Result[u64,Reason] !{} = match read_hundredths(field) {
+  Some(rate) => if rate<=10000 then Ok(rate) else Err(BadPercentage),
+  None => Err(BadPercentage)
+}
+
+// Read the fields after open or close.
+fn read_account(in fields:Vec[Bytes])->Result[Bytes,Reason] !{} = {
+  if fields.len!=2 { return Err(WrongFieldCount) }
+  read_name(fields[1])
+}
+
+// Read the fields after deposit or withdraw.
+fn read_posting(in fields:Vec[Bytes])->Result[Posting,Reason] !{} = {
+  if fields.len!=3 { return Err(WrongFieldCount) }
+  let name=read_name(fields[1])?
+  let cents=read_amount(fields[2])?
+  Ok(Posting(name,cents))
+}
+
+// Read the fields after transfer.
+fn read_movement(in fields:Vec[Bytes])->Result[Movement,Reason] !{} = {
+  if fields.len!=4 { return Err(WrongFieldCount) }
+  let from=read_name(fields[1])?
+  let to=read_name(fields[2])?
+  let cents=read_amount(fields[3])?
+  Ok(Movement(from,to,cents))
+}
+
+// Read the field after interest.
+fn read_rate(in fields:Vec[Bytes])->Result[u64,Reason] !{} = {
+  if fields.len!=2 { return Err(WrongFieldCount) }
+  read_percentage(fields[1])
+}
+
+// Read a line that holds an operation.
+pub fn read_operation(line:Bytes)->Result[Operation,Reason] = {
+  let fields=split(line)
+  let kind=fields[0]
+  if kind=="open" { return Ok(Open(read_account(fields)?)) }
+  if kind=="deposit" { return Ok(Deposit(read_posting(fields)?)) }
+  if kind=="withdraw" { return Ok(Withdraw(read_posting(fields)?)) }
+  if kind=="transfer" { return Ok(Transfer(read_movement(fields)?)) }
+  if kind=="interest" { return Ok(Interest(read_rate(fields)?)) }
+  if kind=="close" { return Ok(Close(read_account(fields)?)) }
+  Err(UnknownOperation)
+}

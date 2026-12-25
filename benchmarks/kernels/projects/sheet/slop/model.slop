@@ -1,0 +1,42 @@
+// The sheet has the columns A to H and the rows 1 to 99.
+pub fn columns()->usize = 8
+
+pub fn rows()->usize = 99
+
+// The column is a capital letter. Rows count from 1.
+pub type Cell = {column:u8,row:usize}
+
+pub type Token =
+  Number(i64) | Name(Cell) | Plus | Minus | Star | Slash | Open | Close | Equals | End
+
+pub type Operator = Add | Subtract | Multiply | Divide
+
+// One step of a formula in postfix order. An operator replaces the two operands before it.
+pub type Step = Push(i64) | Load(Cell) | Apply(Operator)
+
+// The place of one formula in the list of steps that all formulas share.
+pub type Formula = {start:usize,end:usize}
+
+// What is wrong with the text. If a token doesn't fit, the mistake holds that token.
+pub type Mistake =
+  UnknownCharacter
+  | NoSuchCell
+  | NumberTooBig
+  | AlreadySet
+  | TooDeep
+  | ExpectedCell(Token)
+  | ExpectedEquals(Token)
+  | ExpectedValue(Token)
+  | ExpectedOperator(Token)
+  | ExpectedClose(Token)
+
+// Lines and columns count from 1.
+pub type TextError = {line:usize,column:usize,mistake:Mistake}
+
+// Why a formula has no value.
+pub type Failure = DependsOnItself | DivisionByZero | ResultTooBig
+
+pub type CellError = {cell:Cell,failure:Failure}
+
+// The value of a cell that is set.
+pub type Entry = {cell:Cell,value:i64}

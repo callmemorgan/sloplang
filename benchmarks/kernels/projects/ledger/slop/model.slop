@@ -1,0 +1,37 @@
+// An account and an amount in cents.
+pub type Posting = {name:Bytes,cents:u64}
+
+// An amount in cents that goes from one account to another.
+pub type Movement = {from:Bytes,to:Bytes,cents:u64}
+
+// What one line asks for. The rate of interest is in hundredths of a percent.
+pub type Operation = Open(Bytes)
+  | Deposit(Posting)
+  | Withdraw(Posting)
+  | Transfer(Movement)
+  | Interest(u64)
+  | Close(Bytes)
+
+// Why a line fails, with the name of the account if there is one to blame.
+pub type Reason = UnknownOperation
+  | WrongFieldCount
+  | BadName
+  | BadAmount
+  | BadPercentage
+  | NameUsed(Bytes)
+  | TooManyAccounts
+  | UnknownAccount(Bytes)
+  | ClosedAccount(Bytes)
+  | SameAccount
+  | NotEnoughMoney(Bytes)
+  | OverLimit(Bytes)
+  | NotEmpty(Bytes)
+
+// The first line that fails. Lines count from one.
+pub type Failure = {line:usize,reason:Reason}
+
+// A closed account keeps its place in the book, with a balance of zero.
+pub type Account = {name:Bytes,balance:u64,operations:usize,closed:Bool}
+
+// All accounts in the order of opening.
+pub type Book = {accounts:Vec[Account]}

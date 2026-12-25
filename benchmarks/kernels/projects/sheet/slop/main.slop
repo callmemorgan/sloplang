@@ -1,0 +1,20 @@
+use eval.{evaluate}
+use parser.{parse}
+use show.{show_cell_error,show_entries,show_text_error}
+
+fn main(in src:[u8])->usize = match parse(src) {
+  Ok(sheet) => match evaluate(sheet) {
+    Ok(entries) => {
+      show_entries(entries)
+      0
+    },
+    Err(error) => {
+      show_cell_error(error)
+      1
+    }
+  },
+  Err(error) => {
+    show_text_error(error)
+    1
+  }
+}

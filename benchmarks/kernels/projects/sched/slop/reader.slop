@@ -1,0 +1,93 @@
+use clock.{read_time,read_duration}
+use model.{Bad,Job,Project,Reason}
+use std.option.{Option,unwrap_or}
+use std.result.{map_error}
+
+// Split a text at every separator.
+fn split(text:Bytes,separator:u8)->Vec[Bytes] = {
+  let mut parts=Vec[Bytes]()
+  let mut at=0
+  while at<=text.len decreases text.len+1-at {
+    let end=find_byte(text,at,separator)
+    parts.push(text[at..end])
+    at=end+1
+  }
+  move(parts)
+}
+
+// Settings come before the first job, and each one comes only once.
+fn check_setting(line jobs:usize,repeated:Bool)->Result[Unit,Bad] = {
+  if jobs>0 { return Err(Bad(line,LateSetting)) }
+  if repeated { return Err(Bad(line,RepeatedSetting)) }
+  Ok()
+}
+
+// Read a line such as start 8:30.
+fn read_start(line:usize,in fields:Vec[Bytes])->Result[usize,Bad] = {
+  if fields.len!=2 { return Err(Bad(line,BadStart)) }
+  map_error(read_time(fields[1]),|e| Bad(line,BadStart))
+}
+
+// Read a line such as workers 3. The number is a single digit.
+fn read_workers(line:usize,in fields:Vec[Bytes])->Result[usize,Bad] = {
+  if fields.len!=2 || fields[1].len!=1 { return Err(Bad(line,BadWorkers)) }
+  let text=fields[1]
+  if text[0]<49 || text[0]>57 { return Err(Bad(line,BadWorkers)) }
+  Ok(widen(text[0]-48))
+}
+
+// Check that a job name has 1 to 12 lowercase letters.
+fn is_name(text:Bytes)->Bool = {
+  for i in 0..text.len {
+    if text[i]<97 || text[i]>122 { return false }
+  }
+  text.len>0 && text.len<=12
+}
+
+// Read the list of names at the end of a job line. It can be missing.
+fn read_names(line:usize,in fields:Vec[Bytes])->Result[Vec[Bytes],Bad] = {
+  if fields.len==3 { return Ok(Vec[Bytes]()) }
+  let names=split(fields[4],44)
+  if names.len>10 { return Err(Bad(line,TooManyDependencies)) }
+  for i in 0..names.len {
+    if !is_name(names[i]) { return Err(Bad(line,BadDependency)) }
+  }
+  Ok(move(names))
+}
+
+// Read a line such as job test 20m after build,docs.
+fn read_job(line:usize,in fields:Vec[Bytes])->Result[Job,Bad] = {
+  if fields.len!=3 && (fields.len!=5 || fields[3]!="after") { return Err(Bad(line,BadJob)) }
+  if !is_name(fields[1]) { return Err(Bad(line,BadName)) }
+  let minutes=map_error(read_duration(fields[2]),|e| Bad(line,BadDuration))?
+  let after=read_names(line,fields)?
+  Ok(Job(line,fields[1],minutes,move(after)))
+}
+
+// Read the whole file. The first bad line stops the reader.
+pub fn read_project(src:Bytes)->Result[Project,Bad] = {
+  let mut start:Option[usize]=None
+  let mut workers:Option[usize]=None
+  let mut jobs=Vec[Job]()
+  let lines=split(src,10)
+  for i in 0..lines.len {
+    let line=i+1
+    let text=lines[i]
+    if text.len==0 || text[0]==35 { continue }
+    let fields=split(text,32)
+    if fields[0]=="start" {
+      check_setting(line,jobs.len,start!=None)?
+      start=Some(read_start(line,fields)?)
+    }
+    else if fields[0]=="workers" {
+      check_setting(line,jobs.len,workers!=None)?
+      workers=Some(read_workers(line,fields)?)
+    }
+    else if fields[0]=="job" {
+      if jobs.len==200 { return Err(Bad(line,TooManyJobs)) }
+      jobs.push(read_job(line,fields)?)
+    }
+    else { return Err(Bad(line,UnknownEntry)) }
+  }
+  Ok(Project(unwrap_or(start,0),unwrap_or(workers,1),move(jobs)))
+}

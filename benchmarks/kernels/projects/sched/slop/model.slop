@@ -1,0 +1,17 @@
+// A job waits until all the jobs named in after have finished.
+pub type Job = {line:usize,name:Bytes,minutes:usize,after:Vec[Bytes]}
+
+// Everything from the file. Times are minutes since the first midnight.
+pub type Project = {start:usize,workers:usize,jobs:Vec[Job]}
+
+// One job on one worker. Jobs and workers count from 0.
+pub type Run = {job:usize,worker:usize,start:usize,end:usize}
+
+// What is wrong with a line. The last four come with a job name.
+pub type Reason =
+  UnknownEntry | LateSetting | RepeatedSetting | BadStart | BadWorkers | TooManyJobs | BadJob
+  | BadName | BadDuration | TooManyDependencies | BadDependency | RepeatedJob(Bytes)
+  | UnknownJob(Bytes) | SelfDependency(Bytes) | Stuck(Bytes)
+
+// A line, counted from 1, and what is wrong with it.
+pub type Bad = {line:usize,reason:Reason}

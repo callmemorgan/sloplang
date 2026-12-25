@@ -1,0 +1,82 @@
+// The text isn't a time or a duration.
+pub type Malformed = Malformed
+
+// Read a text that is all digits. The caller limits its length.
+fn digits(text:Bytes)->Result[usize,Malformed] = {
+  let mut n=0
+  for i in 0..text.len {
+    if text[i]<48 || text[i]>57 { return Err(Malformed) }
+    n=n*10+widen(text[i]-48)
+  }
+  Ok(n)
+}
+
+// Read a number with one or two digits and no leading zero.
+fn number(text:Bytes)->Result[usize,Malformed] = {
+  if text.len==0 || text.len>2 || text.len==2 && text[0]==48 { return Err(Malformed) }
+  digits(text)
+}
+
+// Read the two digits of a minute, 00 to 59.
+fn minute(text:Bytes)->Result[usize,Malformed] = {
+  if text.len!=2 { return Err(Malformed) }
+  let n=digits(text)?
+  if n<60 then Ok(n) else Err(Malformed)
+}
+
+// Read a time on day 1, such as 9:05.
+pub fn read_time(text:Bytes)->Result[usize,Malformed] = {
+  let colon=find_byte(text,0,58)
+  if colon==text.len { return Err(Malformed) }
+  let hours=number(text[0..colon])?
+  let rest=minute(text[colon+1..text.len])?
+  if hours<24 then Ok(hours*60+rest) else Err(Malformed)
+}
+
+// Read a duration, such as 45m, 2h or 1h05m.
+pub fn read_duration(text:Bytes)->Result[usize,Malformed] = {
+  let h=find_byte(text,0,104)
+  if h==text.len {
+    if text.len==0 || text[text.len-1]!=109 { return Err(Malformed) }
+    let n=number(text[0..text.len-1])?
+    return if n>0 && n<60 then Ok(n) else Err(Malformed)
+  }
+  let hours=number(text[0..h])?
+  if hours==0 { return Err(Malformed) }
+  if h+1==text.len { return Ok(hours*60) }
+  if text[text.len-1]!=109 { return Err(Malformed) }
+  Ok(hours*60+minute(text[h+1..text.len-1])?)
+}
+
+// Show a number below 100 with two digits.
+fn show_pair(n:usize)->Unit = {
+  write_num(n/10)
+  write_num(n%10)
+}
+
+// Show a time, such as 9:05 or day 2 0:30.
+pub fn show_time(minutes:usize)->Unit = {
+  if minutes>=1440 {
+    print_bytes("day ")
+    write_num(minutes/1440+1)
+    write_byte(32)
+  }
+  write_num(minutes/60%24)
+  write_byte(58)
+  show_pair(minutes%60)
+}
+
+// Show a duration in its shortest form, such as 45m, 2h or 1h05m.
+pub fn show_duration(minutes:usize)->Unit = {
+  if minutes<60 {
+    write_num(minutes)
+    write_byte(109)
+    return ()
+  }
+  write_num(minutes/60)
+  write_byte(104)
+  if minutes%60>0 {
+    show_pair(minutes%60)
+    write_byte(109)
+  }
+}

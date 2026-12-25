@@ -1,0 +1,109 @@
+use lexer.{Lexeme,Line,mistake_at,next_token}
+use model.{Cell,Formula,Mistake,Operator,Step,TextError,Token}
+use std.option.{is_some}
+use store.{Sheet,find,new_sheet,set}
+
+// How many parentheses can be open at once.
+fn max_depth()->usize = 50
+
+// A line and the token in it that comes next.
+type Reader = {line:Line,next:Lexeme}
+
+fn advance(mut r:Reader)->Result[Unit,TextError] = {
+  r=Reader(r.line,next_token(r.line,r.next.end)?)
+  Ok()
+}
+
+// Describe a mistake in the next token.
+fn wrong(r:Reader,mistake:Mistake)->TextError = mistake_at(r.line,r.next.start,mistake)
+
+// Read a number, a cell or a sum in parentheses.
+fn value(mut r:Reader,mut sheet:Sheet,depth:usize)->Result[Unit,TextError] = {
+  match r.next.token {
+    Number(n) => sheet.steps.push(Push(n)),
+    Name(cell) => sheet.steps.push(Load(cell)),
+    Open => {
+      if depth==max_depth() { return Err(wrong(r,TooDeep)) }
+      advance(mut r)?
+      sum(mut r,mut sheet,depth+1)?
+      if r.next.token!=Close { return Err(wrong(r,ExpectedClose(r.next.token))) }
+    },
+    Plus | Minus | Star | Slash | Close | Equals | End => {
+      return Err(wrong(r,ExpectedValue(r.next.token)))
+    }
+  }
+  advance(mut r)
+}
+
+// Read a value with an optional sign. A minus sign subtracts the value from zero.
+fn factor(mut r:Reader,mut sheet:Sheet,depth:usize)->Result[Unit,TextError] = {
+  let sign=r.next.token
+  if sign==Minus { sheet.steps.push(Push(0)) }
+  if sign==Plus || sign==Minus { advance(mut r)? }
+  value(mut r,mut sheet,depth)?
+  if sign==Minus { sheet.steps.push(Apply(Subtract)) }
+  Ok()
+}
+
+// Read factors joined by * and /.
+fn product(mut r:Reader,mut sheet:Sheet,depth:usize)->Result[Unit,TextError] = {
+  factor(mut r,mut sheet,depth)?
+  while r.next.token==Star || r.next.token==Slash decreases r.line.text.len-r.next.end {
+    let op=if r.next.token==Star then Multiply else Divide
+    advance(mut r)?
+    factor(mut r,mut sheet,depth)?
+    sheet.steps.push(Apply(op))
+  }
+  Ok()
+}
+
+// Read products joined by + and -.
+fn sum(mut r:Reader,mut sheet:Sheet,depth:usize)->Result[Unit,TextError] = {
+  product(mut r,mut sheet,depth)?
+  while r.next.token==Plus || r.next.token==Minus decreases r.line.text.len-r.next.end {
+    let op=if r.next.token==Plus then Add else Subtract
+    advance(mut r)?
+    product(mut r,mut sheet,depth)?
+    sheet.steps.push(Apply(op))
+  }
+  Ok()
+}
+
+// Read what follows the name of a cell and set the cell.
+fn define(mut r:Reader,mut sheet:Sheet,cell:Cell)->Result[Unit,TextError] = {
+  if is_some(find(sheet,cell)) { return Err(wrong(r,AlreadySet)) }
+  advance(mut r)?
+  if r.next.token!=Equals { return Err(wrong(r,ExpectedEquals(r.next.token))) }
+  advance(mut r)?
+  let start=sheet.steps.len
+  sum(mut r,mut sheet,0)?
+  if r.next.token!=End { return Err(wrong(r,ExpectedOperator(r.next.token))) }
+  let formula=Formula(start,sheet.steps.len)
+  set(mut sheet,cell,formula)
+  Ok()
+}
+
+// Read one line. A blank line changes nothing.
+fn parse_line(line:Line,mut sheet:Sheet)->Result[Unit,TextError] = {
+  let mut r=Reader(line,next_token(line,0)?)
+  match r.next.token {
+    Name(cell) => define(mut r,mut sheet,cell),
+    End => Ok(),
+    Number(n) => Err(wrong(r,ExpectedCell(r.next.token))),
+    Plus | Minus | Star | Slash | Open | Close | Equals => Err(wrong(r,ExpectedCell(r.next.token)))
+  }
+}
+
+// Read the whole text and stop at the first mistake.
+pub fn parse(src:Bytes)->Result[Sheet,TextError] = {
+  let mut sheet=new_sheet()
+  let mut number=1
+  let mut start=0
+  while start<src.len decreases src.len+1-start {
+    let end=find_byte(src,start,10)
+    parse_line(Line(src[start..end],number),mut sheet)?
+    number=number+1
+    start=end+1
+  }
+  Ok(move(sheet))
+}

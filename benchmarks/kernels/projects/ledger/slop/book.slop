@@ -1,0 +1,103 @@
+use model.{Posting,Movement,Operation,Reason,Account,Book}
+use money.{max_balance,interest}
+use std.option.{Option,is_some}
+
+// Closed accounts count too.
+fn max_accounts()->usize !{} = 100
+
+// Work out the balance after money comes in.
+fn credited(account:Account,cents:u64)->Result[u64,Reason] !{} = {
+  let balance=account.balance+cents
+  if balance>max_balance() { return Err(OverLimit(account.name)) }
+  Ok(balance)
+}
+
+// Work out the balance after money goes out.
+fn debited(account:Account,cents:u64)->Result[u64,Reason] !{} = {
+  if cents>account.balance { return Err(NotEnoughMoney(account.name)) }
+  Ok(account.balance-cents)
+}
+
+// Find an account by its name, whether it is open or closed.
+fn find(in book:Book,name:Bytes)->Option[usize] !{} = {
+  for i in 0..book.accounts.len {
+    if book.accounts[i].name==name { return Some(i) }
+  }
+  None
+}
+
+// Find an account that has to be open.
+fn find_open(in book:Book,name:Bytes)->Result[usize,Reason] !{} = match find(book,name) {
+  Some(i) => if book.accounts[i].closed then Err(ClosedAccount(name)) else Ok(i),
+  None => Err(UnknownAccount(name))
+}
+
+// Store the new balance and count the operation.
+fn settle(mut book:Book,i:usize,balance:u64)->Unit = {
+  let account=book.accounts[i]
+  book.accounts.set(i,Account(account.name,balance,account.operations+1,account.closed))
+}
+
+fn open(mut book:Book,name:Bytes)->Result[Unit,Reason] = {
+  if is_some(find(book,name)) { return Err(NameUsed(name)) }
+  if book.accounts.len==max_accounts() { return Err(TooManyAccounts) }
+  book.accounts.push(Account(name,0,1,false))
+  Ok()
+}
+
+fn deposit(mut book:Book,posting:Posting)->Result[Unit,Reason] = {
+  let i=find_open(book,posting.name)?
+  let balance=credited(book.accounts[i],posting.cents)?
+  settle(mut book,i,balance)
+  Ok()
+}
+
+fn withdraw(mut book:Book,posting:Posting)->Result[Unit,Reason] = {
+  let i=find_open(book,posting.name)?
+  let balance=debited(book.accounts[i],posting.cents)?
+  settle(mut book,i,balance)
+  Ok()
+}
+
+// Check both accounts before either of them changes.
+fn transfer(mut book:Book,movement:Movement)->Result[Unit,Reason] = {
+  let from=find_open(book,movement.from)?
+  let to=find_open(book,movement.to)?
+  if from==to { return Err(SameAccount) }
+  let less=debited(book.accounts[from],movement.cents)?
+  let more=credited(book.accounts[to],movement.cents)?
+  settle(mut book,from,less)
+  settle(mut book,to,more)
+  Ok()
+}
+
+// Add interest to every open account. Work out all balances before any of them changes.
+fn add_interest(mut book:Book,rate:u64)->Result[Unit,Reason] = {
+  let mut balances=Vec[u64]()
+  for i in 0..book.accounts.len {
+    let account=book.accounts[i]
+    balances.push(credited(account,interest(account.balance,rate))?)
+  }
+  for i in 0..balances.len {
+    if !book.accounts[i].closed { settle(mut book,i,balances[i]) }
+  }
+  Ok()
+}
+
+fn close(mut book:Book,name:Bytes)->Result[Unit,Reason] = {
+  let i=find_open(book,name)?
+  let account=book.accounts[i]
+  if account.balance!=0 { return Err(NotEmpty(name)) }
+  book.accounts.set(i,Account(name,0,account.operations+1,true))
+  Ok()
+}
+
+// Carry out an operation. One that fails changes nothing.
+pub fn apply(mut book:Book,operation:Operation)->Result[Unit,Reason] = match operation {
+  Open(name) => open(mut book,name),
+  Deposit(posting) => deposit(mut book,posting),
+  Withdraw(posting) => withdraw(mut book,posting),
+  Transfer(movement) => transfer(mut book,movement),
+  Interest(rate) => add_interest(mut book,rate),
+  Close(name) => close(mut book,name)
+}
