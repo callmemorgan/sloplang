@@ -9,7 +9,7 @@ Run [`make check`](../README.md#build-and-run) first. Renaming also needs Python
 ./slop rename Failed Refused --file examples/reply.slop           # make them
 ```
 
-`--file` can be any file that declares or uses the name. By default, `slop rename` searches the file's Git repository for other uses, or just the file's own folder outside a repository. Pass `--root DIR` to choose another folder. Hidden files and folders are left out unless `--file` is inside one.
+`--file` can be any file that declares or uses the name. By default, `slop rename` searches the file's Git repository for other uses, or just the file's own folder outside a repository. Pass `--root DIR` to choose another folder. Hidden files and folders are left out unless `--file` is inside one. To see the uses without renaming anything, run [`slop refs`](refs.md).
 
 One repository can hold programs with different [import roots](../bootstrap/README.md#local-modules). For each file, `slop rename` looks for imports in the file's own folder first, then in the ones above it. It picks the first folder the compiler would accept. If you pass `--root DIR`, it tries that folder first for every file.
 

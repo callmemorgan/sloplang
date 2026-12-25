@@ -25,6 +25,7 @@ print_help() {
         '       slop holes FILE [--root DIR] [--std-root DIR] [--all] [--json]' \
         '       slop cover [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--file FILE] [--function NAME] [--variant NAME] [--since REVISION] [--std] [--all] [--check] [--json] [NAME ...]' \
         '       slop receipt FILE [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--skip proof|tests|inputs] [--json]' \
+        '       slop refs FILE[:LINE[:COLUMN]] [--symbol NAME] [--callers] [--root DIR] [--std-root DIR] [--json]' \
         '       slop changes [BASE [HEAD]] [--strict] [--entry FILE] [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--json | --markdown]' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
@@ -57,6 +58,7 @@ print_help() {
         'Write _ in place of an unfinished expression and use holes to see which type it needs and what fits there.' \
         'Use cover to see which branches the tests in a suite run. Add --check to fail if one never ran.' \
         'Use receipt to run every check on a program and see what each one found, assumed or left out.' \
+        'Use refs to find where a name is declared, every place that uses it, or the functions that do.' \
         'Use changes to see what an edit or a branch does to effects, contracts, proofs and signatures. Add --strict to fail after a regression.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
@@ -241,7 +243,7 @@ case ${1-} in
             done
         fi
         exit "$status" ;;
-    wasm|lib|certify|verify|fmt|fuzz|rename|holes|cover|receipt|changes)
+    wasm|lib|certify|verify|fmt|fuzz|rename|holes|cover|receipt|changes|refs)
         mode=$1
         shift
         # Only the options and paths of fmt need Python.
@@ -270,6 +272,10 @@ case ${1-} in
         if [ "$mode" = receipt ]; then
             command -v "$python" >/dev/null || fail 'A receipt needs Python.'
             exec "$python" "$root/tools/receipt.py" "$@"
+        fi
+        if [ "$mode" = refs ]; then
+            command -v "$python" >/dev/null || fail 'Finding uses needs Python.'
+            exec "$python" "$root/tools/refs.py" "$@"
         fi
         if [ "$mode" = changes ]; then
             command -v "$python" >/dev/null || fail 'Comparing versions needs Python.'

@@ -53,9 +53,14 @@ def refuse(code, message, module, leaf):
 
 # Which declaration
 
-def undeclared(program, module, leaf):
-    """Explain a name that no declaration in the program accounts for."""
+def undeclared(program, module, leaf, explain=True):
+    """Explain a name that no declaration in the program accounts for. Or only tell whether it should have one."""
     name = leaf.text
+    if not explain:
+        try:
+            undeclared(program, module, leaf)
+        except Problem as problem:
+            return str(problem).startswith("nothing in this program declares")
     if any(leaf in use.kids[0].kids for use, _, _ in module.uses):
         refuse("unknown_name", f"{name} is part of a file's name. Rename the file and change its use lines", module, leaf)
     known = {"Ok", "Err", "Result", "Copy", "filter", "len", "out", "stdout", "stderr", *CONTRACT_CALLS}
@@ -208,9 +213,10 @@ def explain(problem):
     return where + str(problem)
 
 
-def search(program, module, target):
+def search(program, module, target, strict=True):
     """Load every other file that can refer to the target. Return the target again, the modules that decide what its
-    name means, the files left out and the files that contain the name."""
+    name means, the files left out and the files that contain the name. If a file that refers to it doesn't work, stop,
+    or else leave it out."""
     key, name, field, failed = target.key, target.name, target.kind == "field", {}
     files, mains, skipped = mentions(program.root, target, (module.path, key[0]))
     names, hubs, readers = {target.owner.name if target.kind == "variant" else name}, {key[0]}, set()
@@ -269,13 +275,22 @@ def search(program, module, target):
     contested = any(path not in mains and any(map(asks, [listed(program.modules[path].uses), *(row for _, row in found)]))
                     for path, found in others.items() if found)
     for path, problem in failed.items():
-        if problem.code == "unsupported":
+        if not strict:
+            files[path] = files[path] or bool(wanted[path])
+        elif problem.code == "unsupported":
             if wanted[path] or contested:
                 raise problem
         elif wanted[path] and path.startswith(program.root.rstrip(os.sep) + os.sep):
             raise Problem(problem.code, f"fix this first: {problem}", problem.module, problem.start, problem.end)
         if files[path]:
             skipped.append({"file": path, "message": explain(problem)})
+    if not strict:
+        # A file can use the name before anyone has written the import.
+        program.resolve()
+        for path, item in program.modules.items():
+            leaf = next((leaf for leaf in item.names if files.get(path) and leaf.text == name and item.table[leaf.index] == name), None)
+            if leaf and not item.standard and leaf.index not in item.unknown and undeclared(program, item, leaf, False):
+                skipped.append({"file": path, "message": f"line {item.position(leaf.start)[0]} uses {name}, but nothing there declares or imports it"})
     keep = program.reach(module)
     for item in program.modules.values():
         reach = program.reach(item)
@@ -640,7 +655,8 @@ def start(args):
     return Program(compiler, root, std, chosen=args.root is not None), file
 
 
-def rename(args, folder):
+def load(args):
+    """The program, and the module of the file in it."""
     program, file = start(args)
     module = program.find(file)
     if not module.has_main and next(program.others(module), None):
@@ -652,14 +668,22 @@ def rename(args, folder):
                     program.find(path)
         module = program.modules.get(file) or program.find(file)
     program.resolve()
-    target = choose(program, module, args.name, args.at)
-    hubs, skipped, known = set(), [], None
+    return program, module
+
+
+def spread(program, module, target, strict=True):
+    """Load everything that can refer to the target, like search."""
     if target.kind == "field" or target.kind in TOP and target.public:
-        target, hubs, skipped, known = search(program, module, target)
-        module = program.modules[module.path]
-    else:
-        # Nothing outside this file can see it.
-        program.modules = {**program.reach(target.module), **program.reach(module)}
+        return search(program, module, target, strict)
+    # Nothing outside this file can see it.
+    program.modules = {**program.reach(target.module), **program.reach(module)}
+    return target, set(), [], None
+
+
+def rename(args, folder):
+    program, module = load(args)
+    target, hubs, skipped, known = spread(program, module, choose(program, module, args.name, args.at))
+    module = program.modules[module.path]
     key = revision(program, target, args.new, skipped, known or ())
     if args.against is not None and args.against != key:
         raise Problem("stale_context", "the sources or the request changed after that revision. Preview the rename again")

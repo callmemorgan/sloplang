@@ -48,7 +48,7 @@ Comments, layout and new names for parameters don't matter. Neither does a new n
 
 ## What wasn't checked
 
-A report without regressions only means something if Slop could look at everything. If it couldn't, the report ends with a list under Not checked. For example, a file may not compile, or an import may be missing. If you change a generic function that no program uses, nothing checks its effects or its proof. If a function uses a function type that allows `io`, the compiler always counts `io` as one of its effects, so Slop can't tell when the function starts to print something itself. It lists the function here if you add a call that could do that. Files in a Git submodule are never compared.
+A report without regressions only means something if Slop could look at everything. If it couldn't, the report ends with a list under Not checked. For example, a file may not compile, or an import may be missing. If you change a generic function that no program uses, nothing checks its effects or its proof. If a function uses a function type that allows `io`, the compiler always counts `io` as one of its effects. Because of that, Slop can't tell when the function starts printing something itself. It lists the function here if you add a call that could do that. Files in a Git submodule are never compared.
 
 Slop checks every program that a changed file is part of. It checks a file without a `main` as a library. Both versions are checked with the compiler you have now, so a new compiler version never shows up as a change.
 
