@@ -204,8 +204,11 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 - A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
 - Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
 - Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
-- Memory use depends on the largest incomplete document or line. Slurp mode can hold a whole input in memory, while the count-only path caps incomplete inputs at 64 MiB.
-- Stops at the first filter error.
+- Operators can take multiple values on the left, as in `[.[] * 10]`, but only one on the right. Both sides of `//` take one value.
+- `as` binds everything on its left. In `.a, .b as $x | $x + 1`, both values go into `$x`, while jq binds only `.b`. Use parentheses to get the same result in both.
+- Overflowing results become ±1.7976931348623157e+308 and `nan` becomes `null` right away, so later steps see those ordinary values. Comparisons use exact decimal digits.
+- Memory use depends on the largest incomplete document or line, and slurp mode can hold the whole input in memory. Count-only filters like `length` or `map(.id) | length` only need the current document and cap an incomplete one at 64 MiB. When a comma joins counts that could fail, as in `length, (map(.id) | length)`, slurp mode reads the whole input first so it can print earlier results.
+- Stops on the first filter error after printing any results that came before it.
 
 ## awk
 
