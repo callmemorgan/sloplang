@@ -161,7 +161,10 @@ class Registry:
         if not self.targets[ty]:
             check.unsupported(site, "a static function type without a provider in the checked program")
         tag = check.ops.Int(name)
-        check.add(0 <= tag, tag < len(self.targets[ty]))
+        check.add(0 <= tag)
+        if not check.strangers:
+            check.add(tag < len(self.targets[ty]))
+        # Otherwise each tag past the known names is another function, so two strangers can differ.
         return Reference(ty, tag, self.labels[ty])
 
     def call_count(self, fn, graph):

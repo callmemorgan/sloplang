@@ -178,6 +178,40 @@ fn down(n:u8)->u8 !{} ensures out==(if n==0 then 255 else n-1) = n-%1
                 self.assertEqual([row["status"] for row in error["outcomes"]], ["unknown"])
                 self.assertIn("nothing stores yet", error["outcomes"][0]["detail"])
 
+    def test_a_caller_elsewhere_could_pass_another_function(self):
+        source = """pub type Step = static fn(u8)->u8 !{}
+pub type Job = {step:Step,n:u8}
+fn up(n:u8)->u8 !{} ensures out==(if n==255 then 0 else n+1) = n+%1
+fn down(n:u8)->u8 !{} ensures out==(if n==0 then 255 else n-1) = n-%1
+pub fn pick(step:Step,n:u8)->u8 !{} RULE = n
+fn main()->usize !{} ensures out==0 = { let a=pick(up,0)
+ 0 }
+"""
+        second = source.replace("pick(up,0)", "pick(up,0)\n let b=pick(down,0)")
+        # Only up is stored. The contract says nothing about any other step.
+        rule = "ensures step==up ==> out==n"
+        self.answers(source.replace("RULE", rule), main="unique", pick="unknown")
+        self.answers(second.replace("RULE", rule), main="unique", pick="open")
+        for program in self.programs(source.replace("RULE", rule), "main"):
+            row = next(row for row in outcomes.review(program) if row["name"] == "pick")
+            self.assertIn("an argument can hold a function that nothing stores yet", row["detail"])
+        for rule, status in (("requires step==up ensures step==up ==> out==n", "unique"), ("ensures out==n", "unique"),
+                             ("ensures (if step==up then out==n else out==n)", "unique"),
+                             ("ensures step!=down ==> out==n", "unknown"),
+                             ("ensures step(0)==1 ==> out==n", "unknown")):
+            with self.subTest(rule=rule):
+                self.answers(source.replace("RULE", rule), main="unique", pick=status)
+        nested = source.replace("step:Step,n:u8)->u8 !{} RULE = n",
+                                "job:Job)->u8 !{} ensures job.step==up ==> out==job.n = job.n")
+        nested = nested.replace("pick(up,0)", "pick(Job(up,0))")
+        self.answers(nested, main="unique", pick="unknown")
+        # Two arguments can hold two functions that this program doesn't know.
+        two = source.replace("pick(step:Step", "pick(step also:Step").replace("pick(up,0)", "pick(up,up,0)")
+        for rule, status in (("ensures step==also || step==up || also==up ==> out==n", "unknown"),
+                             ("ensures step!=also || step==also ==> out==n", "unique")):
+            with self.subTest(rule=rule):
+                self.answers(two.replace("RULE", rule), main="unique", pick=status)
+
     def test_a_draft_that_prints_nothing_says_nothing_about_the_output(self):
         source = """pub fn tell(n:usize)->usize !{io}
   ensures out==n && (stdout=="" || stdout=="!")

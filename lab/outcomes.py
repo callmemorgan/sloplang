@@ -13,6 +13,7 @@ much. If a body fails on some input, ask whether any result would do there.
 from . import byte_logic, evaluate, static_calls, storage
 from .contracts import Check, Marker, Option, Outcome, Rejected, Slice, Union, values
 from .focus_proof import Failure
+from .induction import preorder
 
 
 # Prefer an example that fits on a line. None of these limits affects a proof
@@ -71,16 +72,35 @@ def leaves(value):
         yield value
 
 
+def stored(state, names):
+    """The parts that hold a function. A proof knows only the ones that some body stores now."""
+    return [part for name in names for part in leaves(state[name])
+            if isinstance(part, static_calls.Reference) or isinstance(part, Slice) and part.labels]
+
+
 def settled(fn, outcome):
     """Refuse a claim about every outcome if one can hold a stored function.
 
-    A proof knows only the functions that some body stores now. Another body
-    could store a different one.
+    Another body could store a different one.
     """
-    for name in fn.output_slots:
-        for part in leaves(outcome[name]):
-            if isinstance(part, static_calls.Reference) or isinstance(part, Slice) and part.labels:
-                raise Failure("unknown", "the result can hold a function that nothing stores yet")
+    if stored(outcome, fn.output_slots):
+        raise Failure("unknown", "the result can hold a function that nothing stores yet")
+
+
+def covered(check):
+    """Refuse a claim about every input if a caller elsewhere can pass a function that breaks it."""
+    program, fn = check.program, check.fn
+    held = stored(check.initial, check.initial)
+    if not held:
+        return
+    # Only the names of functions can be compared without knowing the function.
+    calls = any(id(n) in program.equations.choices for clause in (*fn.pre, *fn.post) for n in preorder(clause))
+    if not calls and not any(isinstance(part, Slice) for part in held):
+        wide = Check(program, fn)
+        wide.strangers = True
+        if example(wide, distinct(wide)[0]) is None:
+            return
+    raise Failure("unknown", "an argument can hold a function that nothing stores yet")
 
 
 def equal(check, ty, left, right):
@@ -138,17 +158,24 @@ def smallest(check, different, states, model):
     return model
 
 
+def distinct(check):
+    """The claim that two permitted outcomes for one input differ, and those outcomes."""
+    inputs(check)
+    first, second = result(check), result(check)
+    ops = check.ops
+    return ops.Not(ops.And(*(equal(check, ty, first[name], second[name])
+                             for name, ty in slots(check.program, check.fn).items()))), first, second
+
+
 def search(check):
     """Two permitted outcomes for one input, or None if every input has one."""
     program, fn = check.program, check.fn
-    inputs(check)
-    first, second = result(check), result(check)
     parts = slots(program, fn)
-    ops = program.ops
-    different = ops.Not(ops.And(*(equal(check, ty, first[name], second[name]) for name, ty in parts.items())))
+    different, first, second = distinct(check)
     model = example(check, different)
     if model is None:
         settled(fn, first)
+        covered(check)
         return None
     model = smallest(check, different, (check.initial, first, second), model)
     return (values(model, check.initial),

@@ -992,6 +992,7 @@ class Check:
         self.words = bit_logic.Words(self.ops)
         self.substituted = False
         self.ghosts = {}
+        self.strangers = False
         self.literals = {}
         self.rank = None
 
