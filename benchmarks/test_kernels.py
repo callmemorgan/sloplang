@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import edits, native, report, suite, tokens, trials
+from benchmarks.kernels import edits, hard, native, report, suite, tokens, trials
 
 
 TOOLS = {"rustc", "clang", "clang++", "go", "gcc", "g++", "ld", "size", "ar"}
@@ -164,6 +164,10 @@ class BuildTests(unittest.TestCase):
         turns = trials.play("plus_sign", "go", ["No idea.", script["edit"], script["repair"]])
         self.assertEqual([outcome for outcome, _ in turns], ["refused", "test", "passed"])
 
+    def test_a_hard_task_can_be_done_and_starts_out_wrong(self):
+        self.assertGreater(hard.check("merge_bug", "slop", 10, 1), 20)
+        self.assertEqual(trials.play("merge_bug", "slop", [hard.load("merge_bug").SOLUTION["slop"]]), [("passed", "")])
+
 
 class TrialTests(unittest.TestCase):
     """These need no compiler."""
@@ -186,16 +190,39 @@ class TrialTests(unittest.TestCase):
                 self.assertNotIn(spec[other]["edit"].strip(), text)
                 self.assertEqual(f"kernel.{other}:" in text, other == language)
 
+    def test_hard_tasks_hide_their_solution(self):
+        for name in hard.names():
+            task = hard.load(name)
+            self.assertEqual(set(task.SOLUTION), set(suite.LANGUAGES), name)
+            self.assertNotIn(name, edits.scenarios())
+            for language in suite.LANGUAGES:
+                text = trials.prompt(name, language)
+                self.assertIn(hard.source(name, language), text)
+                self.assertNotIn(name, text)
+                for part in ("SOLUTION", "PLANTED"):
+                    self.assertNotIn(getattr(task, part, {language: "\0"})[language].strip(), text)
+
+    def test_another_card_changes_nothing_else(self):
+        full, short, none = (trials.prompt("merge_bug", "slop", kind=kind) for kind in trials.CARDS)
+        self.assertEqual(full, short)
+        self.assertEqual(full, none + trials.CARD)
+
     def test_saved_trials_are_complete(self):
-        saved = trials.load()
-        self.assertEqual(len({trials.key(trial) for trial in saved}), len(saved))
-        for model in {trial["model"] for trial in saved}:
-            asked = [sorted((trial["trial"], trial["scenario"]) for trial in saved if (trial["model"], trial["language"]) == (model, language))
-                     for language in suite.LANGUAGES]
-            self.assertEqual(asked, [asked[0]] * len(asked), f"{model}: every language needs the same trials")
-        for trial in saved:
-            self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
-            self.assertEqual(len(trial["replies"]), len(trial["output_tokens"]))
+        for suite_name, scenarios in (("easy", edits.scenarios()), ("hard", hard.names())):
+            saved = trials.load(suite_name)
+            self.assertEqual(len({trials.key(trial) for trial in saved}), len(saved))
+            for model in {trial["model"] for trial in saved}:
+                groups = {}
+                for trial in saved:
+                    if trial["model"] == model:
+                        self.assertIn(trial["scenario"], scenarios)
+                        groups.setdefault((trial["language"], trials.carried(trial)), []).append((trial["trial"], trial["scenario"]))
+                asked = [sorted(rows) for rows in groups.values()]
+                self.assertLessEqual(set(suite.LANGUAGES), {language for language, _ in groups})
+                self.assertEqual(asked, [asked[0]] * len(asked), f"{model}: every language and card needs the same trials")
+            for trial in saved:
+                self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
+                self.assertEqual(len(trial["replies"]), len(trial["output_tokens"]))
 
 
 class GraphicTests(unittest.TestCase):

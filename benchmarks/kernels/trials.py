@@ -1,32 +1,40 @@
 """Show how often a model gets a change right, and what the exchange costs.
 
-Each trial is a fresh agent with one program and one request from edits/. It
-knows how the program is built, and that hidden tests compare the output and
-the exit status. An agent that edits Slop also gets the native part of Slop's
-language card, because no model learned Slop in training. No agent sees the
-repository, the tests, a scripted edit or another language.
+Each trial is a fresh agent with one program and one request. It knows how the
+program is built, and that hidden tests compare the output and the exit status.
+An agent that edits Slop also gets the native part of Slop's language card,
+because no model learned Slop in training. No agent sees the repository, the
+tests, a scripted edit or another language.
+
+There are two suites, and their results never mix. The easy one asks for the
+changes in edits/, the hard one for those in hard/. The hard suite also asks
+for the Slop changes with a shorter card and with no card at all.
 
 When a reply fails, a new agent gets the whole exchange so far, followed by the
 real compiler output or one failing test. A trial ends after three repairs.
 
-trials.json holds every reply and the output tokens of the message that carried
-it, thinking included. This runner applies, builds and tests the replies again.
+Each suite's trials.json holds every reply and the output tokens of the message
+that carried it, thinking included. This runner applies, builds and tests the
+replies again.
 The scripted edits in edits.py are a separate measure, and so are the source
 counts in tokens.py.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
+from random import Random
 import re
 
 from benchmarks.encodings import counters
-from . import edits
-from .suite import CC, CXX, HERE, LANGUAGES, ROOT, RUSTC, version
+from . import edits, hard
+from .suite import CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, version
 
 
-SAVED = HERE / "trials.json"
+SAVED = {"easy": HERE / "trials.json", "hard": HERE / "hard/trials.json"}
+CARDS = {"full": "full card", "short": "short card", "none": "no card"}
 REPAIRS = 3
 BUILT = {
     "slop": "The Slop compiler translates the file to C. Only the modules in Slop's standard library are available.",
@@ -57,8 +65,10 @@ APPLIED = "Your edits were applied, but the program still fails. The next edits 
 REFUSED = "None of these edits were applied, so the program is as it was before this reply."
 
 
-def card():
-    """Return the part of the language card that describes the native compiler."""
+def card(kind="full"):
+    """Return the part of the language card that describes the native compiler, or the shorter card."""
+    if kind == "short":
+        return (HERE / "cards/short.md").read_text()
     return re.search(r"^## Native compiler\n.*?(?=^## )", (ROOT / "design/card.md").read_text(), re.M | re.S)[0]
 
 
@@ -77,11 +87,18 @@ def tested(language, source, checks, program):
     return saved.read_text()
 
 
+def start(name, language):
+    """Return the program to change, the request and the hidden tests."""
+    if name in hard.names():
+        return hard.source(name, language), hard.load(name).TASK, hard.tests(name)
+    spec = edits.load(name)
+    return (HERE / spec["kernel"] / f"kernel.{language}").read_text(), spec["task"], edits.tests(spec)
+
+
 def play(name, language, replies):
     """Apply the replies in order. Return each one's outcome and the message that it led to."""
-    spec = edits.load(name)
-    source = (HERE / spec["kernel"] / f"kernel.{language}").read_text()
-    checks, turns = edits.tests(spec), []
+    source, _, checks = start(name, language)
+    turns = []
     for reply in replies:
         try:
             source = edits.apply(source, clean(reply))
@@ -95,13 +112,12 @@ def play(name, language, replies):
     return turns
 
 
-def prompt(name, language, replies=()):
+def prompt(name, language, replies=(), kind="full"):
     """Return the task for this trial's next agent, with the exchange so far."""
-    spec = edits.load(name)
-    source = (HERE / spec["kernel"] / f"kernel.{language}").read_text()
-    text = TASK.format(request=edits.REQUEST.format(language=LANGUAGES[language], task=spec["task"].strip()),
+    source, task, _ = start(name, language)
+    text = TASK.format(request=edits.REQUEST.format(language=LANGUAGES[language], task=task.strip()),
                        built=BUILT[language], language=language, source=source)
-    if language == "slop":
+    if language == "slop" and kind != "none":
         text += CARD
     for number, (reply, (outcome, feedback)) in enumerate(zip(replies, play(name, language, replies)), 1):
         text += FAILED.format(number=number, reply=clean(reply), feedback=feedback,
@@ -109,22 +125,30 @@ def prompt(name, language, replies=()):
     return text
 
 
+def carried(trial):
+    """Name the card that came with a trial. Only Slop has one, and only a trial of another card says which."""
+    return trial.get("card", "full")
+
+
 def key(trial):
-    return "-".join(str(trial[part]) for part in ("model", "trial", "scenario", "language"))
+    parts = [trial["model"], trial["trial"], trial["scenario"], trial["language"]]
+    return "-".join(map(str, parts + [carried(trial)] * ("card" in trial)))
 
 
-def load():
-    return json.loads(SAVED.read_text()) if SAVED.exists() else []
+def load(suite="easy"):
+    return json.loads(SAVED[suite].read_text()) if SAVED[suite].exists() else []
+
+
+def played(trials):
+    """Play every trial, a few at a time."""
+    with ThreadPoolExecutor(JOBS) as pool:
+        return list(pool.map(lambda trial: play(trial["scenario"], trial["language"], trial["replies"]), trials))
 
 
 def unfinished(trials):
     """Return the trials that still need a reply."""
-    waiting = []
-    for trial in trials:
-        turns = play(trial["scenario"], trial["language"], trial["replies"])
-        if not turns or turns[-1][0] != "passed" and len(turns) <= REPAIRS:
-            waiting.append(trial)
-    return waiting
+    return [trial for trial, turns in zip(trials, played(trials))
+            if not turns or turns[-1][0] != "passed" and len(turns) <= REPAIRS]
 
 
 def prepare(trials, work):
@@ -133,9 +157,10 @@ def prepare(trials, work):
     index = {f"{i:03}": key(trial) for i, trial in enumerate(order, 1)}
     for name, trial in zip(index, order):
         (work / name).mkdir(parents=True)
-        (work / name / "task.md").write_text(prompt(trial["scenario"], trial["language"], trial["replies"]))
-        if trial["language"] == "slop":
-            (work / name / "card.md").write_text(card())
+        kind = carried(trial)
+        (work / name / "task.md").write_text(prompt(trial["scenario"], trial["language"], trial["replies"], kind))
+        if trial["language"] == "slop" and kind != "none":
+            (work / name / "card.md").write_text(card(kind))
     (work / "index.json").write_text(json.dumps(index, indent=1))
     return index
 
@@ -148,12 +173,11 @@ def collect(trials, replies):
             trial["output_tokens"].append(reply["output_tokens"])
 
 
-def summarize(trials, encoder):
-    """Return the outcomes and the tokens per model and language."""
+def summarize(trials, encoder, group=lambda trial: trial["language"]):
+    """Return the outcomes and the tokens per model and language, or per model and another group."""
     result = {}
-    for trial in trials:
-        turns = play(trial["scenario"], trial["language"], trial["replies"])
-        row = result.setdefault(trial["model"], {}).setdefault(trial["language"], {
+    for trial, turns in zip(trials, played(trials)):
+        row = result.setdefault(trial["model"], {}).setdefault(group(trial), {
             "trials": 0, "first_try": 0, "solved": 0, "repairs": 0, "refused": 0, "compiler": 0, "test": 0, "written": 0, "read": 0, "output": 0})
         row["trials"] += 1
         row["first_try"] += turns[0][0] == "passed"
@@ -169,30 +193,73 @@ def summarize(trials, encoder):
     return result
 
 
+def compare(trials, group, base):
+    """Divide each group's output tokens by the base group's, per model. Add the middle 95% over resampled changes.
+
+    Every group makes the same changes, so a resample picks whole changes and compares like with like.
+    """
+    spent = {}
+    for trial in trials:
+        by_task = spent.setdefault(trial["model"], {}).setdefault(group(trial), {})
+        by_task[trial["scenario"]] = by_task.get(trial["scenario"], 0) + sum(trial["output_tokens"])
+    result = {}
+    for model, groups in spent.items():
+        tasks, rng = sorted(groups[base]), Random(1)
+        picks = [rng.choices(tasks, k=len(tasks)) for _ in range(4000)]
+        for name, rows in groups.items():
+            ratios = sorted(sum(rows[task] for task in pick) / sum(groups[base][task] for task in pick) for pick in [tasks, *picks])
+            middle = sum(rows.values()) / sum(groups[base].values())
+            result.setdefault(model, {})[name] = [round(n, 3) for n in (middle, ratios[100], ratios[-101])]
+    return result
+
+
+def by_task(trials):
+    """Count the first tries that were right for each change, by language and card."""
+    result = {}
+    for trial, turns in zip(trials, played(trials)):
+        name = trial["language"] if carried(trial) == "full" else f"slop, {trial['card']}"
+        row = result.setdefault(trial["scenario"], {}).setdefault(name, {"trials": 0, "first_try": 0})
+        row["trials"] += 1
+        row["first_try"] += turns[0][0] == "passed"
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--suite", choices=SAVED, default="easy", help="the changes to ask for (default: easy)")
     parser.add_argument("--start", nargs="+", metavar="MODEL", help="add new trials for these models")
+    parser.add_argument("--card", choices=CARDS, default="full", help="start Slop trials only, with another card or none")
     parser.add_argument("--repeat", type=int, default=1, help="trials per model, change and language (default: 1)")
     parser.add_argument("--prepare", type=Path, metavar="DIR", help="write a prompt for every unfinished trial")
     parser.add_argument("--collect", type=Path, metavar="FILE", help="add the replies in this JSON file, by trial")
     args = parser.parse_args()
-    trials = load()
+    trials = load(args.suite)
     known = {key(trial) for trial in trials}
-    new = [{"model": model, "trial": trial, "scenario": scenario, "language": language, "replies": [], "output_tokens": []} for model in args.start or []
-           for trial in range(1, args.repeat + 1) for scenario in edits.scenarios() for language in LANGUAGES]
+    other = {"card": args.card} if args.card != "full" else {}
+    new = [{"model": model, "trial": trial, "scenario": scenario, "language": language, **other, "replies": [], "output_tokens": []}
+           for model in args.start or [] for trial in range(1, args.repeat + 1)
+           for scenario in (hard.names() if args.suite == "hard" else edits.scenarios()) for language in (["slop"] if other else LANGUAGES)]
     trials += [trial for trial in new if key(trial) not in known]
     if args.collect:
         collect(trials, json.loads(args.collect.read_text()))
     if args.start or args.collect:
-        SAVED.write_text(json.dumps(trials, indent=1) + "\n")
+        SAVED[args.suite].write_text(json.dumps(trials, indent=1) + "\n")
     if args.prepare:
         print(f"{len(prepare(trials, args.prepare))} trials need a reply")
         return
     finished = [trial for trial in trials if trial["replies"]]
-    for model, rows in summarize(finished, counters(False)["o200k_base"]).items():
-        print(f"\n{model}\n  {'':6}" + "".join(f"{label:>11}" for label in rows["slop"]))
-        for language, row in rows.items():
-            print(f"  {LANGUAGES[language]:6}" + "".join(f"{n:11,}" for n in row.values()))
+    encoder = counters(False)["o200k_base"]
+    show(summarize([trial for trial in finished if "card" not in trial], encoder), LANGUAGES)
+    if args.suite == "hard":
+        show(summarize([trial for trial in finished if trial["language"] == "slop"], encoder, carried), CARDS)
+
+
+def show(summary, labels):
+    for model, rows in summary.items():
+        print(f"\n{model}\n  {'':16}" + "".join(f"{label:>11}" for label in next(iter(rows.values()))))
+        for group, label in labels.items():
+            if group in rows:
+                print(f"  {label:16}" + "".join(f"{n:11,}" for n in rows[group].values()))
 
 
 if __name__ == "__main__":
