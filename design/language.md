@@ -124,7 +124,7 @@ Spacing and indentation are style choices within the layout rules above. Check [
 
 ## Ownership without stored loans
 
-Native code lends owners to functions with `in` or `mut` and uses `move` for explicit transfers. A [typed slice](card.md#typed-slices) borrows a range of copyable elements. The table below describes a broader design. See [storage and borrowing](../bootstrap/README.md#storage-and-borrowing) for the rules enforced today.
+Native code lends owners to functions with `in` or `mut` and uses `move` for explicit transfers. A [typed slice](card.md#typed-slices) borrows a range of copyable elements, and a [writable slice](card.md#writable-slices) lets a function replace them. The table below describes a broader design. See [storage and borrowing](../bootstrap/README.md#storage-and-borrowing) for the rules enforced today.
 
 Ordinary values have one owner. Moving a value invalidates the source until reinitialized. `Copy` is restricted to plain duplicable values with no destructor or unique state. Only the compiler can establish this property. Larger structural copies must be visible in the cost report. Other duplication requires a named operation with declared effects.
 

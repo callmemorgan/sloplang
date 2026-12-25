@@ -14,6 +14,13 @@ typedef struct SlopView {
     size_t len;
 } SlopView;
 
+// A writable loan of existing elements. It lasts for one call and never
+// owns or grows the storage behind it.
+typedef struct SlopSlice {
+    void *data;
+    size_t len;
+} SlopSlice;
+
 static inline SlopVec slop_vec_take(SlopVec *owner) {
     SlopVec moved = *owner;
     *owner = (SlopVec){0};
@@ -49,6 +56,33 @@ static inline SlopView slop_vec_slice(SlopView view, size_t lo, size_t hi, size_
     require(lo <= hi && hi <= view.len, "vector slice out of range");
     if (lo == hi) return (SlopView){0};
     return (SlopView){(const unsigned char *)view.data + lo * width, hi - lo};
+}
+
+static inline SlopSlice slop_vec_loan(SlopVec owner) {
+    return (SlopSlice){owner.data, owner.len};
+}
+
+static inline SlopSlice slop_byte_loan(ByteVec owner) {
+    return (SlopSlice){owner.data, owner.len};
+}
+
+static inline SlopView slop_slice_view(SlopSlice slice) {
+    return (SlopView){slice.data, slice.len};
+}
+
+static inline Bytes slop_view_bytes(SlopView view) {
+    return (Bytes){view.len ? view.data : (const void *)"", view.len};
+}
+
+// The pointer of an empty slice can be null, and C does not define adding
+// zero to it. A checked module keeps the plain sum. Its address zero is
+// ordinary memory and the linked code stays easy to follow.
+static inline SlopSlice slop_slice_range(SlopSlice slice, size_t lo, size_t hi, size_t width) {
+    require(lo <= hi && hi <= slice.len, "vector slice out of range");
+#ifndef SLOP_WASM_STANDALONE
+    if (!slice.len) return slice;
+#endif
+    return (SlopSlice){(unsigned char *)slice.data + lo * width, hi - lo};
 }
 
 static inline void slop_drop_vector_item(void *data, size_t i) {
@@ -92,6 +126,11 @@ static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *va
     memcpy((unsigned char *)owner->data + i * width, value, width);
 }
 
+static inline void slop_slice_replace(SlopSlice slice, size_t index, const void *value, size_t width) {
+    size_t i = slop_vec_index(slice.len, index);
+    memcpy((unsigned char *)slice.data + i * width, value, width);
+}
+
 // Capture the element before growth can move storage. The compiler passes
 // locals for vectors and their addresses for mutations. The comma operator
 // makes each read a value, so callers cannot take the address of a slot.
@@ -99,6 +138,8 @@ static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *va
     slop_vec_append((ptr), (T[]){(value)}, sizeof(T))
 #define SL_VEC_SET(T, ptr, index, value) \
     slop_vec_replace((ptr), (index), (T[]){(value)}, sizeof(T))
+#define SL_SLICE_SET(T, slice, index, value) \
+    slop_slice_replace((slice), (index), (T[]){(value)}, sizeof(T))
 #define SL_VEC_AT(T, vector, index) \
     ((void)0, ((T const *)(vector).data)[slop_vec_index((vector).len, (index))])
 // Only an exclusive, non-escaping receiver can use this lvalue.

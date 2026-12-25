@@ -416,6 +416,14 @@ The [pipeline](examples/pipeline.slop) passes `xs[1..xs.len]` to a helper taking
 
 To keep the original error along with its position, use [`at_row`](std/stream.slop) inside `try_fold_at`. Run [the example](examples/README.md#keep-the-error-and-its-row) to see how the row number changes when you pass a slice.
 
+A helper can also write into part of a vector. In [this example](examples/columns.slop), `first_line` takes `mut dst:[u8]` and copies one line of text into it. The caller lends eight bytes of a row with `mut row[0..8]`, so the rest of the row can't change.
+
+```sh
+./slop run --no-verify examples/columns.slop
+```
+
+It prints `bolts.......42  |` and then `7`, the number of bytes copied. See [writable slices](design/card.md#writable-slices) for the rules.
+
 ## Count items by name
 
 An [ordered map](std/map.slop) pairs each key with one value. In `Map[Bytes,usize]`, the key is an item name and the value is its count. A count of zero means someone counted the item. A missing key means nobody has entered it yet.

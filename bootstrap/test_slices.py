@@ -222,7 +222,7 @@ fn main()->Unit = {
             "fn bad(in xs:[usize])->Vec[usize] = xs",
             "fn bad(in xs:[usize])->Vec[usize] = move(xs)",
             "fn bad(in xs:[usize])->Unit = xs.clear()",
-            "fn bad(mut xs:[usize])->Unit = ()",
+            "fn bad(mut xs:[Vec[usize]])->Unit = ()",
             "fn bad(in xs:[Vec[usize]])->usize = xs.len",
             "fn bad(in xs:[Buffer])->usize = xs.len",
             "type R = {handle:Buffer}\nfn bad(in xs:[R])->usize = xs.len",

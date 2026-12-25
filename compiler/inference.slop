@@ -263,7 +263,10 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize,mode:NodeKind)->
  if !is_kind(arg,KLambda) && inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
   if target!=0 && is_kind(target,KCallback) && (is_kind(arg,KVariable) || !static_callback(target)) then infer_provider(site,pattern,arg,target)
-  else if !compiler_mode() && mode==KBorrowed then {
+  else if !compiler_mode() && mode==KExclusiveSlice then {
+   check_slice_loan(arg,TUnknown,"",0)
+   infer_pattern(site,pattern,element(lent_type(inferred_type(if lent_range(arg) then child(arg,0) else arg))),arg)
+  } else if !compiler_mode() && mode==KBorrowed then {
    check_slice_argument(arg,TUnknown,"",0)
    infer_pattern(site,pattern,element(inferred_type(arg)),arg)
   } else {
@@ -294,7 +297,7 @@ fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
  if skip && binding_type("self")!=TUnknown {
   let g=child(params,0)
   let receiver=read_type(binding_type("self"))
-  let t=if is_kind(g,KBorrowed) && vector_view(receiver) then element(receiver) else receiver
+  let t=if (is_kind(g,KBorrowed) || is_kind(g,KExclusiveSlice)) && vector_view(receiver) then element(receiver) else receiver
   infer_pattern(site,child(g,arity(g)-1),t,site)
  }
  for pass in 0..(if compiler_mode() then 4 else 5) {

@@ -99,6 +99,14 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
      identifier()
     }
     finish(m,"borrow_mut")
+    if at("[") then {
+     advance()
+     grouped()
+     expect("..")
+     grouped()
+     expect("]")
+     finish(m,"slice")
+    } else ()
    } else grouped()
   } else if item=="param" then group()
   else if item=="name" then identifier()

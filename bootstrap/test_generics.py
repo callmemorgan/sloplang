@@ -515,8 +515,8 @@ fn main()->usize !{} = relay(10)
         error = json.loads(result.stderr)
         self.assertEqual(error["via"], ["main", "relay[usize]", "trace[usize]", "print_line"])
 
-    def test_generic_slices_cannot_be_mutable_or_store_handles(self):
-        for mode in ("mut x:[T]", "in x:[Buffer]", "mut x:[u8]"):
+    def test_generic_slices_cannot_store_handles(self):
+        for mode in ("in x:[Buffer]", "mut x:[Buffer]"):
             with self.subTest(mode=mode):
                 self.reject(MAIN + f"fn bad[T]({mode})->Unit = ()")
 

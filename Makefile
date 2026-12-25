@@ -182,7 +182,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory line_totals cheapest logbook_test jobs_test accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory line_totals cheapest logbook_test jobs_test accumulate status report history workers worker_filter threshold sum_even stream pipeline columns row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -288,7 +288,8 @@ verified-contracts:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts \
 	    lab.test_union_contracts lab.test_generic_contracts lab.test_focus_proof lab.test_proof_cache \
-	    lab.test_proof_session tools.test_focus_preview tools.test_fuzz
+	    lab.test_proof_session lab.test_writable_slices \
+	    tools.test_focus_preview tools.test_fuzz
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
 
@@ -438,7 +439,7 @@ tests-language:
 	    bootstrap.test_ownership bootstrap.test_owner_params bootstrap.test_record_owners \
 	    bootstrap.test_worker_owner bootstrap.test_scratch bootstrap.test_copy bootstrap.test_mut \
 	    bootstrap.test_mut_results bootstrap.test_result bootstrap.test_generics bootstrap.test_records \
-	    bootstrap.test_nested_vectors bootstrap.test_vector_programs bootstrap.test_slices \
+	    bootstrap.test_nested_vectors bootstrap.test_vector_programs bootstrap.test_slices bootstrap.test_writable_slices \
 	    bootstrap.test_static_functions bootstrap.test_typed_bindings bootstrap.test_value_equality \
 	    bootstrap.test_match_alternatives bootstrap.test_match_expressions bootstrap.test_match_values \
 	    bootstrap.test_guards bootstrap.test_guarded bootstrap.test_flow bootstrap.test_iter \

@@ -181,8 +181,10 @@ class Function:
             for name in names:
                 found = program.resolve(ty, self.module, self.types)
                 if view:
-                    # The literal spelling [u8] means bytes. A type parameter that becomes u8 does not.
-                    found = BYTES if ty.text == "u8" and "u8" not in self.types else Type("slice", "", (found,))
+                    # The literal spelling in xs:[u8] means bytes. A type parameter that becomes u8 does not,
+                    # and neither does a slice that the function can write to.
+                    plain = group.kind == "borrowed" and ty.text == "u8" and "u8" not in self.types
+                    found = BYTES if plain else Type("slice", "", (found,))
                 self.params[name.text] = found
                 self.modes[name.text] = "mut" if group.kind.startswith("exclusive") else "in" if (
                     group.kind != "values") else ""

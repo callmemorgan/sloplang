@@ -212,6 +212,7 @@ fn param_type(in self:Compiler,g:usize)->Type = {
  // Literal [u8] keeps the immutable byte API, including stdin.
  else if mode==KBorrowed && t==TU8 && original(child(g,arity(g)-1))=="u8" then TBytes
  else if mode==KBorrowed && !compiler_mode() then slice_type(t)
+ else if mode==KExclusiveSlice && !compiler_mode() then writable_slice(t)
  else if !compiler_mode() && (mode==KExclusive || mode==KShared) && owner(t) then t
  else if mode==KExclusive && !compiler_mode() && value_type(t) && !resource(t) then t
  else if !compiler_mode() then TUnknown
@@ -258,9 +259,9 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   let t=param_type(g)
   if wasm_mode() && host_type(t) { unavailable(child(g,arity(g)-1)) }
   need(t!=TUnknown,g,"unsupported parameter type or mode")
-  if header && vector_view(t) { note_vector_element(element(t),child(g,arity(g)-1)) }
+  if header && (vector_view(t) || slice_loan(t)) { note_vector_element(element(t),child(g,arity(g)-1)) }
   let count=arity(g)-1
-  let slot=!compiler_mode() && is_kind(g,KExclusive)
+  let slot=!compiler_mode() && writable_group(g)
   if compiler_mode() && (is_kind(g,KExclusive) || is_kind(g,KShared)) {
    contexts=contexts+count
    writes=writes || is_kind(g,KExclusive)

@@ -111,7 +111,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    let mode=node_kind(g)
    let ref=child(g,arity(g)-1)
    validate_pattern(d,ref,false,mode==KValues,mode==KShared || mode==KExclusive)
-   if mode==KExclusive && !compiler_mode() then {
+   if writable_group(g) && !compiler_mode() then {
     need(!resource(type_at(ref)),ref,"unsupported writable parameter type")
     if effects { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
    } else need(mode==KValues || (mode==KBorrowed && (text(ref)=="u8" || (!compiler_mode() && !resource(type_at(ref))))) ||

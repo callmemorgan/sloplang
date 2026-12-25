@@ -329,6 +329,7 @@ def check_state_writes(functions):
     ty = scan.var("ty")
     key = ("call", "type_key", ty)
     read = ("branch", ("call", "record_loan", ty), ("call", "parse_type", key), ty)
+    read = ("branch", ("call", "slice_loan", ty), ("call", "TVectorView", key), read)
     read = ("branch", ("call", "vector_loan", ty), ("call", "TVector", key), read)
     read = ("branch", ("either", type_is(ty, "TByteSlot"), type_is(ty, "TByteLoan")), scan.var("TByteVec"), read)
     for context in ("TCompiler", "TParser"):
@@ -617,16 +618,24 @@ def check_loans(functions):
     view = ("call", "TVectorView", ("call", "join_bytes", string("0V"), ("call", "type_key", t)))
     match functions["param_type"][-1]:
         case ("block", ("bind", "mode", kind), ("bind", "t", ty),
-              ("branch", value, result, ("branch", borrowed, byte_slice, ("branch", typed, form, _)))) if (
+              ("branch", value, result, ("branch", borrowed, byte_slice, ("branch", typed, form,
+               ("branch", lent, loan, _))))) if (
                 kind == ("call", "node_kind", g) and ty == reference
                 and value == ("both", kind_is(mode, "values"), plain) and result == t
                 and borrowed == legacy and byte_slice == scan.var("TBytes")
                 and typed == slice_mode and form == ("call", "slice_type", t)
-                and functions["slice_type"][-1] == ("branch", slice_input, view, scan.var("TUnknown"))):
+                and functions["slice_type"][-1] == ("branch", slice_input, view, scan.var("TUnknown"))
+                and lent == ("both", kind_is(mode, "exclusive_slice"), ("negate", ("call", "compiler_mode")))
+                and loan == ("call", "writable_slice", t)
+                and functions["writable_slice"][-1] == ("block", ("bind", "view", form), (
+                    "branch", type_is(scan.var("view"), "TUnknown"), scan.var("TUnknown"),
+                    ("call", "TSliceLoan", ("call", "type_key", scan.var("view")))))):
             pass
         case _:
             raise ValueError("review parameter type conversion")
-    slot = ("both", ("negate", ("call", "compiler_mode")), node_is(scan.var("g"), "exclusive"))
+    slot = ("both", ("negate", ("call", "compiler_mode")), ("call", "writable_group", g))
+    if functions["writable_group"][-1] != ("either", node_is(g, "exclusive"), node_is(g, "exclusive_slice")):
+        raise ValueError("review writable parameter modes")
     inspect = list(nodes(functions["inspect"]))
     parameter = ("call", "child", scan.var("g"), scan.var("j"))
     bindings = [n for n in inspect if n[:3] == ("call", "bind", parameter)]
@@ -640,8 +649,24 @@ def check_loans(functions):
     index = scan.var("i")
     loan = ("call", "mutable_arg", scan.var("decl"), ("add", index, scan.var("skip")))
     check = ("call", "check_place", ("field", "arg", "raw"), scan.var("t"), scan.var("name"), ("add", index, ONE))
-    if not any(n[:3] == ("branch", loan, check) for n in nodes(functions["check_call"])):
+    lend = ("branch", ("call", "slice_loan", scan.var("t")), ("call", "check_slice_loan", *check[2:]))
+    if not any(n[:3] == lend and n[3][:3] == ("branch", loan, check) for n in nodes(functions["check_call"])):
         raise ValueError("review mutable argument dispatch")
+    # A writable slice goes through the same permission check as any other
+    # loan. The type test then keeps every Bytes binding out.
+    place, given = scan.var("place"), ("call", "child", ID, ZERO)
+    borrowed = ("call", "check_place", place, scan.var("TUnknown"), scan.var("name"), INDEX)
+    kinds = ("either", ("either", ("call", "vector", t), type_is(t, "TByteVec")), ("call", "slice_loan", t))
+    match functions["check_slice_loan"][-1]:
+        case ("block", ("bind", "range", span), ("bind", "place", source),
+              ("branch", fresh, ("block", permission, ("bind", "t", kind), ("call", "need", storage, _, _), *_)), *_) if (
+                span == ("call", "lent_range", ID) and source == ("branch", scan.var("range"), given, ID)
+                and functions["lent_range"][-1] == ("both", node_is(ID, "slice"), node_is(given, "borrow_mut"))
+                and fresh == type_is(("call", "inferred_type", place), "TUnknown") and permission == borrowed
+                and kind == ("call", "inferred_type", place) and storage == kinds):
+            pass
+        case _:
+            raise ValueError("review writable slice loans")
     match functions["check_place"][-1]:
         case ("block", _, ("bind", "name", read), *body) if read == ("call", "spelling", ID, ZERO):
             immutable = ("negate", ("call", "writable", scan.var("name")))

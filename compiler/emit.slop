@@ -240,10 +240,14 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  for i in first..stop {
   if call then {
    if i>first || receiver { write(", ") }
-   let borrow=!compiler_mode() && vector(inferred_type(child(id,i))) &&
-     vector_view(argument_type(spelling(id,0),if receiver then i else i-1))
-   if borrow { write("slop_vec_view(") }
-   operand(id,i)
+   let arg=child(id,i)
+   let given=inferred_type(arg)
+   let lent=is_kind(arg,KBorrowMut)
+   let want=if !compiler_mode() && (lent || vector(given) || vector_view(given)) then
+     argument_type(spelling(id,0),if receiver then i else i-1) else TUnknown
+   let borrow=(vector(given) && vector_view(want)) || (vector_view(given) && want==TBytes)
+   if borrow { write(if want==TBytes then "slop_view_bytes(" else "slop_vec_view(") }
+   if lent && slice_loan(want) then emit_slice_loan(arg) else operand(id,i)
    if borrow { write(")") }
   } else {
    let n=child(id,i)
@@ -360,6 +364,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    let g=child(params,i)
    let t=param_type(g)
    let slot=!compiler && is_kind(g,KExclusive)
+   let lent=slice_loan(t)
    if slot {
     need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource")
    }
@@ -371,10 +376,17 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
      write(" v_")
      write(arg)
      write(" = *slot_")
+    } else if discard && lent then {
+     // Reads go through a view, so only a method can change an element.
+     write("SlopView v_")
+     write(arg)
+     write(" = slop_slice_view(slot_")
+     write(arg)
+     write(");\n(void)v_")
     } else if discard then write("(void)v_") else {
      if i>0 || j>0 { write(", ") }
      write_type(t)
-     write(if slot then " *slot_" else " v_")
+     write(if slot then " *slot_" else if lent then " slot_" else " v_")
     }
     write(arg)
     if discard { write(";\n") }
@@ -388,7 +400,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write_type(result)
    write(" slop_return_type;\n(void)sizeof(slop_return_type);\n")
   }
-  set_slot_result(!compiler && result!=TUnit && writes_slots(id))
+  set_slot_result(!compiler && result!=TUnit && copies_back(params))
   if slot_result() {
    write_type(result)
    write(" slop_result;\n")

@@ -1,7 +1,7 @@
 // Both vector families have one owner. Only their read-only views and
 // parameter loans may alias the array, never an ordinary copied value.
 fn storage_type(t:Type)->Bool =
- t==TByteVec || vector(t) || view_type(t) || t==TByteLoan || vector_loan(t) || record_loan(t)
+ t==TByteVec || vector(t) || view_type(t) || t==TByteLoan || vector_loan(t) || record_loan(t) || slice_loan(t)
 
 fn scoped_type(in self:Compiler,t:Type)->Bool = storage_type(t) || record_owner(t)
 
@@ -18,7 +18,7 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   need(arity(value)==2 && is_kind(child(value,1),KVariable),value,"move requires an owner name")
   let arg=child(value,1)
   let t=binding_type(spelling(arg,0))
-  need(t!=TByteLoan && !vector_loan(t) && !record_loan(t),value,"cannot move a borrowed owner")
+  need(t!=TByteLoan && !vector_loan(t) && !record_loan(t) && !slice_loan(t),value,"cannot move a borrowed owner")
   need(owner(t),arg,"move requires an owner")
   check(arg,t)
   annotate(value,t)
@@ -177,11 +177,13 @@ fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
 // can invalidate an earlier argument even though its outer type is Result.
 // A value receiver normally needs no loan. If an argument can write
 // self before the implicit read in C, require an explicit argument.
+// A view receiver would also see what the callee writes through mut self.
 fn writes_receiver(in self:Compiler,id:usize)->Bool = {
+ let view=view_type(argument_type(spelling(id,0),0))
  let mut found=false
  for i in 1..arity(id) {
   let arg=child(id,i)
-  found=found || (!is_kind(arg,KBorrowMut) && writes_name(arg,"self"))
+  found=found || ((view || !is_kind(arg,KBorrowMut)) && writes_name(arg,"self"))
  }
  found
 }
@@ -208,8 +210,9 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
   for i in 1..arity(id) {
    let arg=child(id,i)
    if implicit { forbid_access(arg,0,DuringCall) }
-   if is_kind(arg,KBorrowMut) then {
-    for j in i+1..arity(id) { check_disjoint(arg,child(id,j)) }
+   let range=lent_range(arg)
+   if range || is_kind(arg,KBorrowMut) then {
+    for j in i+1..arity(id) { check_disjoint(if range then child(arg,0) else arg,child(id,j)) }
    } else if vector_view(inferred_type(arg)) then {
     for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
    } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
@@ -246,7 +249,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
 // independent of the temporary arena. ByteVec owns its storage separately.
 fn independent(t:Type)->Bool =
  integer_type(t) || t==TF64 || t==TBool || t==TUnit || t==TByteVec ||
- (vector(t) && independent(element(t)))
+ ((vector(t) || slice_loan(t)) && independent(element(t)))
 
 // A flat record of numbers and booleans cannot retain a pointer into
 // scratch. Inspect the concrete field types, including hidden fields.

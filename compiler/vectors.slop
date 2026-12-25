@@ -3,6 +3,7 @@
 fn vector(t:Type)->Bool = same_form(t,TVector(""))
 fn vector_view(t:Type)->Bool = same_form(t,TVectorView(""))
 fn vector_loan(t:Type)->Bool = same_form(t,TVectorLoan(""))
+fn slice_loan(t:Type)->Bool = same_form(t,TSliceLoan(""))
 fn owner(in self:Compiler,t:Type)->Bool = t==TByteVec || vector(t) || record_owner(t)
 fn view_type(t:Type)->Bool = t==TByteView || vector_view(t)
 fn element(t:Type)->Type = vector_element(type_key(t))
@@ -60,15 +61,18 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  let field=is_kind(receiver,KField) || is_kind(receiver,KProject) || is_kind(receiver,KLength) ||
    (!compiler_mode() && indexed_path(receiver))
  need(field || is_kind(receiver,KBorrowMut) || is_kind(receiver,KVariable),receiver,"expected a named Vec owner")
+ let slice=!field && slice_loan(binding_type(spelling(receiver,0)))
  if field && compiler_mode() then check_table(receiver,true)
  else if field { check_named_path(receiver) }
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
  let bytes=field && t==TByteVec
  need(!function_field(t,name),id,"bind the stored function to a local before calling it")
- need(vector(t) || bytes,receiver,if field then "non-vector fields are read-only" else "expected a named Vec owner")
+ need(vector(t) || bytes || slice,receiver,
+  if field then "non-vector fields are read-only" else if vector_view(t) then "a read-only slice cannot change" else "expected a named Vec owner")
  let item=if bytes then TU8 else element(t)
  let view=name=="view"
  need(view || name=="push" || name=="pop" || name=="set" || name=="clear",child(id,1),"unknown Vec method")
+ need(!slice || name=="set",child(id,1),if view then "pass a writable slice by name or take a range" else "a writable slice has a fixed length")
  let count=if name=="push" then 3 else if name=="set" then 4 else 2
  need(arity(id)==count,id,"wrong number of Vec arguments")
  if view then {
@@ -76,7 +80,7 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
   if !field { check(receiver,t) }
  }
  else {
-  if !field then check_place(receiver,t,name,0)
+  if !field then check_place(receiver,if slice then TUnknown else t,name,0)
   else if !compiler_mode() && !writable(place_root(receiver)) {
    report(source_span(NodeId(receiver)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),name,0)
   }
@@ -136,7 +140,11 @@ fn prepare_slot(mut self:Compiler,id:usize)->Unit = {
 
 fn emit_method(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,1)
- if inferred_type(child(id,0))==TByteVec then
+ if slice_loan(inferred_type(child(id,0))) then {
+  write("SL_SLICE_SET(")
+  write_type(element(inferred_type(child(id,0))))
+  render(id,", $0, ($2), ($3))")
+ } else if inferred_type(child(id,0))==TByteVec then
   render(id,if name=="view" then "sl_vec_view($0)" else if name=="clear" then "sl_vec_clear($0)"
    else if name=="push" then "sl_vec_push($0, $2)" else if name=="pop" then "slop_byte_pop($0)"
    else "slop_byte_set($0, $2, $3)")
@@ -156,6 +164,7 @@ fn emit_vector_read(mut self:Compiler,id:usize)->Unit =
 // an already structured place. A byte slice always keeps its Bytes origin.
 fn check_slice(mut self:Compiler,id:usize)->Unit = {
  let base=child(id,0)
+ need(!lent_range(id),id,"a mut range needs a writable slice parameter")
  if is_kind(base,KName) then annotate(base,read_type(binding_type(text(base))))
  else if is_kind(base,KSlice) then check_slice(base)
  else check_named_path(base)
@@ -185,10 +194,84 @@ fn check_slice_argument(mut self:Compiler,id:usize,want:Type,name:Bytes,index:us
  }
 }
 
+// A writable slice covers a whole owner, another writable slice or one
+// range of either. A bound can read the place but never change it.
+fn writable_slice(in self:Compiler,t:Type)->Type = {
+ let view=slice_type(t)
+ if view==TUnknown then TUnknown else TSliceLoan(type_key(view))
+}
+
+fn lent_range(in self:Compiler,id:usize)->Bool = is_kind(id,KSlice) && is_kind(child(id,0),KBorrowMut)
+
+fn check_slice_loan(mut self:Compiler,id:usize,want:Type,name:Bytes,index:usize)->Unit = {
+ let range=lent_range(id)
+ let place=if range then child(id,0) else id
+ if inferred_type(place)==TUnknown {
+  check_place(place,TUnknown,name,index)
+  let t=inferred_type(place)
+  need(vector(t) || t==TByteVec || slice_loan(t),place,"expected a vector or a writable slice")
+  need(t==TByteVec || !owner(element(t)),place,"a slice needs copyable elements")
+  if range {
+   check(child(id,1),TUsize)
+   check(child(id,2),TUsize)
+   annotate(id,lent_type(t))
+  }
+ }
+ let actual=lent_type(inferred_type(place))
+ if want!=TUnknown && type_key(actual)!=type_key(want) {
+  report(source_span(NodeId(id)),"argument_type","type mismatch",diagnostic_type(want),diagnostic_type(actual),name,index)
+ }
+}
+
+// A function can read a writable [u8] as Bytes while it runs. The caller may
+// change the storage right after, so the callee must have no way to keep it.
+fn written_bytes(in self:Compiler,id:usize)->Bool =
+ if is_kind(id,KSlice) && !is_kind(child(id,0),KName) then written_bytes(child(id,0))
+ else (is_kind(id,KSlice) || is_kind(id,KVariable)) && lends_bytes(binding_type(spelling(id,0)))
+
+fn lends_bytes(t:Type)->Bool = slice_loan(t) && element(t)==TU8
+
+fn keeps_no_bytes(in self:Compiler,decl:Option[NodeId],name:Bytes)->Bool = {
+ let mut safe=independent(return_type(name))
+ for i in 0..arg_count(name) {
+  let t=argument_type(name,i)
+  let read=t==TBytes || (vector_view(t) && independent(element(t)))
+  safe=safe && (independent(t) || t==TByteSlot || (read && !mutable_arg(decl,i)))
+ }
+ safe
+}
+
+fn check_written_bytes(mut self:Compiler,id:usize,decl:Option[NodeId],name:Bytes,index:usize)->Unit = {
+ if !keeps_no_bytes(decl,name) {
+  report(source_span(NodeId(id)),"byte_loan","this function could keep bytes that change after the call",
+   "Bytes",diagnostic_type(TSliceLoan("0Vu8")),name,index)
+ }
+ check_slice_argument(id,TUnknown,name,index)
+}
+
+fn lent_type(t:Type)->Type = TSliceLoan(if t==TByteVec then "0Vu8" else type_key(t))
+
+// The callee writes straight through this pointer. Nothing is copied back.
+fn emit_slice_loan(mut self:Compiler,id:usize)->Unit = {
+ let t=inferred_type(id)
+ if slice_loan(t) then write_place(id)
+ else {
+  write(if t==TByteVec then "slop_byte_loan(" else "slop_vec_loan(")
+  write_path(id)
+  write(")")
+ }
+}
+
 fn emit_slice(mut self:Compiler,id:usize)->Unit = {
  let t=inferred_type(id)
  let named=is_kind(child(id,0),KName)
- if !vector_view(t) then render(id,if named then "slice(v_$0, $1, $2)" else "slice($0, $1, $2)")
+ if slice_loan(t) then {
+  write("slop_slice_range(")
+  emit_slice_loan(child(id,0))
+  render(id,", $1, $2, sizeof(")
+  write_type(element(t))
+  write("))")
+ } else if !vector_view(t) then render(id,if named then "slice(v_$0, $1, $2)" else "slice($0, $1, $2)")
  else {
   let whole=vector(inferred_type(child(id,0)))
   write("slop_vec_slice(")

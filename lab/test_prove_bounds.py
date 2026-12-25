@@ -176,8 +176,12 @@ class RangeProof(unittest.TestCase):
             ("param_type", "then TBytes", "then TByteView", "parameter type conversion"),
             ("param_type", '=="u8"', '!="u8"', "parameter type conversion"),
             ("slice_type", "TVectorView(", "TVector(", "parameter type conversion"),
+            ("param_type", "then writable_slice(t)", "then slice_type(t)", "parameter type conversion"),
+            ("writable_slice", "TSliceLoan(type_key(view))", "TBytes", "parameter type conversion"),
+            ("slice_loan", "TSliceLoan(", "TVectorView(", "slice_loan type test"),
             ("vector", "TVector(", "TVectorLoan(", "vector type test"),
             ("read_type", "then TCompilerIn", "then TCompilerMut", "context or loan read type"),
+            ("read_type", "then TVectorView(type_key(ty))", "then TBytes", "context or loan read type"),
             ("inspect", "TRecordLoan(type_key(t))", "TBytes", "writable parameter bindings"),
             ("is_fact", "==fact_code(f)", "!=fact_code(f)", "NodeFact equality"),
             ("fact_code", "NoFact => 0", "NoFact => 2", "duplicate NodeFact code"),
@@ -308,6 +312,11 @@ class RangeProof(unittest.TestCase):
             ("spelling", "child(id,index)", "child(id,0)", "review spelling lookup"),
             ("check_call", "mutable_arg(decl,i+skip)", "false", "review mutable argument"),
             ("check_place", "!writable(name)", "false", "review mutable loans"),
+            ("check_call", "slice_loan(t)", "vector_view(t)", "review mutable argument"),
+            ("check_slice_loan", "check_place(place,TUnknown,name,index)", "check(place,TUnknown)", "review writable slice"),
+            ("check_slice_loan", "t==TByteVec || slice_loan(t)", "t==TBytes || slice_loan(t)", "review writable slice"),
+            ("lent_range", "is_kind(id,KSlice)", "is_kind(id,KIndex)", "review writable slice"),
+            ("writable_group", "is_kind(g,KExclusiveSlice)", "is_kind(g,KBorrowed)", "review writable parameter modes"),
             ("inspect", ",slot,i==0", ",false,i==0", "review writable parameter"),
             ("check_as", "check_op(id,k,want)", "check_op(id,KEither,want)",
              "unsupported guarded read hook"),
@@ -595,18 +604,14 @@ fn main(in s:[u8])->Unit = {
                 bounds.native(bounds.DEFAULT_COMPILER, data.encode())
 
     def test_writable_parameters_never_receive_a_marker(self):
-        # Writable Bytes slots may be rebound. The slice form may instead
-        # be rejected as an unsupported parameter mode.
-        for param in ("mut s:Bytes", "mut s:[u8]"):
+        # Writable Bytes slots may be rebound. A writable slice keeps its
+        # length, but its reads belong to vectors and stay checked too.
+        for param, read in (("mut s:Bytes", b"at(v_s, v_i)"),
+                            ("mut s:[u8]", b"SL_VEC_AT(uint8_t, v_s, (v_i))")):
             data = f"fn sweep({param})->Unit = {{ for i in 0..s.len {{ write_byte(s[i]) }} }}\n"
-            try:
-                code = bounds.native(bounds.DEFAULT_COMPILER, data.encode() + b"fn main()->Unit = ()")
-            except ValueError as error:
-                self.assertEqual(param, "mut s:[u8]")
-                self.assertIn("unsupported parameter type or mode", str(error))
-            else:
-                self.assertNotIn(b"SL_AT_PROVEN(", code)
-                self.assertIn(b"at(v_s, v_i)", code)
+            code = bounds.native(bounds.DEFAULT_COMPILER, data.encode() + b"fn main()->Unit = ()")
+            self.assertNotIn(b"SL_AT_PROVEN(", code)
+            self.assertIn(read, code)
 
     @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
     def test_native_empty_reversed_and_varying_ranges(self):

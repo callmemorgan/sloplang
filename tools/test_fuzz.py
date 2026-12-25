@@ -189,6 +189,13 @@ class FailureTests(FuzzCase):
         ("a changed argument", "fn f(mut xs:Vec[i16],i:usize)->Unit !{state}\n  requires i<xs.len\n"
          "  ensures all(0,xs.len,|j| xs[j]==old(xs[j]) || j==i)\n= { if i>0 { xs.set(0,9) }\n  xs.set(i,1) }\n",
          "ensures", {"xs": [0, 0], "i": 1}),
+        ("a byte after the text", "fn f(in src:[u8],mut dst:[u8])->Unit !{state}\n"
+         "  ensures all(0,dst.len,|i| dst[i]==(if i<src.len then src[i] else old(dst[i])))\n= {\n"
+         "  for i in 0..src.len { if i<dst.len { dst.set(i,src[i]) } }\n"
+         "  if src.len<dst.len { dst.set(src.len,0) }\n}\n", "ensures", {"src": "", "dst": [1]}),
+        ("a swap that forgets", "fn f(mut a b:[u16])->Unit !{state}\n  requires a.len==b.len\n"
+         "  ensures all(0,a.len,|i| a[i]==old(b[i]) && b[i]==old(a[i]))\n= {\n"
+         "  for i in 0..a.len { a.set(i,b[i])\n  b.set(i,a[i]) }\n}\n", "ensures", {"a": [0], "b": [1]}),
         ("two equal items", "type R = {k:u16,v:Bytes}\nfn f(in rows:Vec[R])->Bool !{}\n"
          "  ensures out==!all(0,rows.len,|i| all(0,i,|j| rows[j].k!=rows[i].k))\n= {\n"
          "  for i in 1..rows.len { if rows[i-1].k==rows[i].k { return true } }\n  false\n}\n", "ensures",

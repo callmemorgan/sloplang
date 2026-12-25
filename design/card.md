@@ -6,7 +6,7 @@ For a body-only edit, use ASCII and return just the expression after `=`. Keep t
 
 ## Native compiler
 
-[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Slices](#typed-slices) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
+[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Slices](#typed-slices) · [Writable slices](#writable-slices) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
 
 Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
@@ -283,6 +283,33 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
 The [runnable pipeline](../examples/pipeline.slop) passes both the full input and smaller windows. A temporary slice lasts through the call. A named slice like `let window=xs[1..xs.len]` keeps the owner borrowed until the end of its block. You can index or reslice it. You cannot mutate, store, return or capture it. To keep independent storage, use [`copy(window)`](../std/vec.slop).
 
 Use `in xs:[T]` in a generic helper for copyable vector elements, including `u8`. The literal spelling `in src:[u8]` keeps its original meaning of immutable `Bytes`. A range of a growable `Vec[u8]` cannot become `Bytes`. Use a generic slice helper to read it.
+
+### Writable slices
+
+Use `mut xs:[T]` to write into storage that the caller already has. The function can read `xs.len` and `xs[i]` and replace an element with `xs.set(i,x)`. Every index is checked. Writing needs the `state` effect.
+
+```slop
+fn first_line(in src:[u8],mut dst:[u8])->usize !{state} = {
+  let mut n=0
+  while n<src.len && n<dst.len && src[n]!=10 && src[n]!=13 decreases src.len-n {
+    dst.set(n,src[n])
+    n=n+1
+  }
+  n
+}
+```
+
+Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(line,mut row[4..12])`. The bounds follow the same rules as for a read. The callee can change nothing outside the range, and index 0 is the first element it received. A `mut xs:[T]` parameter takes a `Vec[T]`, a vector in a record field or another writable slice. A `ByteVec` works as a `mut dst:[u8]`. Elements need the `Copy` property. Try [the runnable example](../examples/columns.slop).
+
+Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
+
+- Two loans of one owner in the same call are an error, even if their ranges are apart. A call like `swap(mut xs,i,j)` with two indices is the usual way around this.
+- Read a value first if a later argument needs it. Write `let x=xs[j]` and then `xs.set(i,x)`.
+- A view such as `let w=xs[0..4]` blocks writes until the end of its block.
+
+You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
+
+Verification has no rule for writable slices yet. `check` and `focus --prove` name the parameter and stop, so run these programs with `--no-verify`.
 
 ### Filter and fold a vector
 

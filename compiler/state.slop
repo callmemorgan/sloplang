@@ -132,7 +132,7 @@ fn check_table_index(mut self:Compiler,table id:usize)->Unit = {
 }
 
 fn check_store(mut self:Compiler,id:usize)->Unit = {
- need(hosted(),id,"fields and slices are read-only")
+ need(hosted(),id,if indexed_path(child(id,0)) then "write an element with xs.set(i,x)" else "fields and slices are read-only")
  let place=child(id,0)
  let value=child(id,1)
  if is_kind(place,KProject) && is_kind(child(place,0),KSlotIndex) then {

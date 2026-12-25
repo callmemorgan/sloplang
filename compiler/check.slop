@@ -139,6 +139,7 @@ fn read_type(ty:Type)->Type =
  if ty==TParserMut then TParserIn else if ty==TCompilerMut then TCompilerIn
  else if ty==TByteSlot || ty==TByteLoan then TByteVec
  else if vector_loan(ty) then TVector(type_key(ty))
+ else if slice_loan(ty) then TVectorView(type_key(ty))
  else if record_loan(ty) then parse_type(type_key(ty)) else ty
 
 // A missing first argument is only a candidate until both signatures agree.
@@ -187,8 +188,10 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  for i in 0..given {
   let arg=child_at(site.node,ChildIndex(i+1))
   let t=argument_type(name,i+skip)
-  if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
+  if slice_loan(t) then check_slice_loan(arg.raw,t,name,i+1)
+  else if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
   else if vector_view(t) then check_slice_argument(arg.raw,t,name,i+1)
+  else if t==TBytes && !compiler_mode() && written_bytes(arg.raw) then check_written_bytes(arg.raw,decl,name,i+1)
   else if !compiler_mode() && integer_output(name) then check_integer_argument(arg.raw,name)
   else if constructor && owner(t) then {
    // An inferred field was already checked as a transfer.
@@ -219,7 +222,7 @@ fn check_local(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
   let read=read_type(ty)
   annotate(id,if k==KVariable then read else if read==TByteVec && writable(spelling(id,0)) then TByteSlot else ty)
  } else if !compiler_mode() && k==KSlice then check_slice(id)
- else if k==KIndex && (vector(read_type(ty)) || vector_view(ty)) then {
+ else if k==KIndex && (vector(read_type(ty)) || vector_view(read_type(ty))) then {
   let t=read_type(ty)
   annotate(child(id,0),t)
   check(child(id,1),TUsize)

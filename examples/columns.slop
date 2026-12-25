@@ -1,0 +1,25 @@
+// Lay out two values in one row of fixed width. Each call receives a range
+// of the row and can change nothing outside it.
+fn first_line(in src:[u8],mut dst:[u8])->usize !{state} = {
+  let mut n=0
+  while n<src.len && n<dst.len && src[n]!=10 && src[n]!=13 decreases src.len-n {
+    dst.set(n,src[n])
+    n=n+1
+  }
+  n
+}
+
+fn fill[T:Copy](mut xs:[T],x:T)->Unit !{state} = {
+  for i in 0..xs.len { xs.set(i,x) }
+}
+
+fn main()->Unit = {
+  let mut row=Vec[u8]()
+  for i in 0..16 { row.push(32) }
+  let name=first_line("bolts\nand nuts",mut row[0..8])
+  fill(mut row[name..12],46)
+  let count=first_line("42",mut row[12..row.len])
+  for i in 0..row.len { write_byte(row[i]) }
+  print_line("|")
+  print_num(name+count)
+}

@@ -12,7 +12,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "201e77fd643bcc0b2d9c78631c00e3f6959e5d196a5c9dd33c74f731524b1aff"
+HELPERS = "0945a0c77e21bd36f23ac781d5814551949e6ae07656a4435efcaca52085e810"
 
 
 def source_digest():
@@ -60,6 +60,22 @@ def byte_arithmetic(evidence=None):
     p.prove("nonempty slice offset and byte span fit the allocation", span,
             ops.And(0 <= offset, 0 < size, offset + size == hi * width,
                     offset + size <= cap * width, offset + size <= maximum))
+    return p.goals
+
+
+def range_arithmetic(evidence=None):
+    """A writable range can be empty, so its pointer may sit right after the last element."""
+    ops, p = model("vector", "QF_NIA", evidence)
+    width, maximum, cap, length, lo, hi, i = ops.Ints("width maximum cap length lo hi i")
+    span = ops.And(width > 0, 0 <= lo, valid_slice(ops, lo, hi, length), length <= cap, cap * width <= maximum)
+    # Name each product on the way, so that the check without a solver can compare them one by one.
+    p.prove("writable range stays inside the allocation", span,
+            ops.And(0 <= lo * width, lo * width <= hi * width, hi * width <= length * width,
+                    length * width <= cap * width, hi * width <= maximum))
+    at = lo + i
+    p.prove("replacement through a writable range stays inside it",
+            ops.And(width > 0, 0 <= lo, 0 <= i, valid_index(i, slice_length(lo, hi)), hi * width <= maximum),
+            ops.And(lo * width <= at * width, at * width + width <= hi * width, at * width + width <= maximum))
     return p.goals
 
 
@@ -178,7 +194,7 @@ def verify():
         raise ValueError("review changed vector helpers and their model")
     return {
         "proved": "Vec storage arithmetic model", "runtime_helpers_sha256": HELPERS,
-        "byte_goals": byte_arithmetic(), "checks": {bits: check_width(bits) for bits in (32, 64)},
+        "byte_goals": byte_arithmetic(), "range_goals": range_arithmetic(), "checks": {bits: check_width(bits) for bits in (32, 64)},
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_LIA", "QF_NIA"], **OPTIONS},
         "requires": "0 <= len <= cap <= PTRDIFF_MAX / sizeof(T) and a valid element type",
         "assumes": ["the hand translation and Z3", "matching size_t and ptrdiff_t widths",

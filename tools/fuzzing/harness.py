@@ -209,7 +209,7 @@ class Writer:
             code = f"{{\n  {number}(dst,v.len)\n  buf_append(dst,v)\n  buf_push(dst,32)\n}}"
         elif kind == "byte_vec":
             code = f"{{\n  let data=vec_bytes(v)\n  {self.writer(BYTES)}(dst,data)\n}}"
-        elif kind == "vec":
+        elif kind in ("vec", "slice"):
             code = (f"{{\n  {number}(dst,v.len)\n  for i in 0..v.len {{ {self.writer(ty.args[0])}(dst,v[i]) }}\n}}")
         elif kind == "record":
             code = "{\n" + "".join(f"  {self.writer(part)}(dst,v.{field})\n"

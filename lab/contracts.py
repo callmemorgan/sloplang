@@ -506,6 +506,10 @@ class Program:
                 for n in preorder(fn.node):
                     if n.kind == "call" and n.args[0].text == "run_copies":
                         self.reject(fn, n, "unsupported_operation", "run_copies has no proof rule yet")
+        for fn in self.functions.values():
+            for group in fn.node.args[1].args:
+                if group.kind == "exclusive_slice":
+                    self.reject(fn, group, "unsupported_operation", "a writable slice has no proof rule yet")
         self.static.check(self)
         if self.evidence is not None:
             if cache is not None or not deployed and not self.evidence.uses_kernel:

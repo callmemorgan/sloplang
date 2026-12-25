@@ -57,6 +57,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
 | [row_error](row_error.slop) | Keep an error and its position in a filtered slice | None | `6`, `overflow at row 3`, `overflow at row 2` |
 | [pipeline](pipeline.slop) | Borrow a window without copying | None | `overflow`, `10`, `3`, `4`, `8`, `0` |
+| [columns](columns.slop) | [Write into part of a vector](../design/card.md#writable-slices) | None | `bolts.......42  \|`, `7` |
 | [stream](stream.slop) | Sum even values and collect a subset | None | `6`, `3`, `4`, `overflow` |
 | [sum_even](sum_even.slop) | Return the first row that overflows a sum | None | `6`, `overflow at row 3` |
 | [threshold](threshold.slop) | Capture a minimum duration in a callback | None | `8`, `5`, `0` |

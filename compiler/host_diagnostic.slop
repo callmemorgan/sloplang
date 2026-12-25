@@ -102,7 +102,8 @@ fn display_name(in self:Compiler,name:Bytes)->Bytes = {
 // A view and its owner have the same storage key. Retain the access
 // mode when the text diagnostic is created at the end of checking.
 fn diagnostic_type(in self:Compiler,t:Type)->Bytes =
- if vector_view(t) then join_bytes("view ",display_name(type_key(t))) else type_key(t)
+ if vector_view(t) then join_bytes("view ",display_name(type_key(t)))
+ else if slice_loan(t) then join_bytes("mut [",join_bytes(display_name(type_key(element(t))),"]")) else type_key(t)
 
 fn json_string(dst:Buffer,s:Bytes)->Unit = {
  let hex="0123456789abcdef"

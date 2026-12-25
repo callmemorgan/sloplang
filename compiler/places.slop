@@ -1,11 +1,20 @@
 // Ordinary mutable parameters name disjoint writable places. The caller
 // lends a slot for the invocation. No pointer is a first-class Slop value.
+fn writable_group(in self:Compiler,g:usize)->Bool = is_kind(g,KExclusive) || is_kind(g,KExclusiveSlice)
+
 fn writes_slots(in self:Compiler,d:usize)->Bool = {
  let mut found=false
  if d!=0 {
   let params=child(d,1)
-  for i in 0..arity(params) { found=found || is_kind(child(params,i),KExclusive) }
+  for i in 0..arity(params) { found=found || writable_group(child(params,i)) }
  }
+ found
+}
+
+// A slice shares its elements with the caller, so only a slot needs a copy.
+fn copies_back(in self:Compiler,params:usize)->Bool = {
+ let mut found=false
+ for i in 0..arity(params) { found=found || is_kind(child(params,i),KExclusive) }
  found
 }
 
@@ -18,7 +27,7 @@ fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
   for i in 0..arity(params) {
    let g=child(params,i)
    let next=first+(arity(g)-1)
-   if index>=first && index<next { found=is_kind(g,KExclusive) }
+   if index>=first && index<next { found=writable_group(g) }
    first=next
   }
   found
@@ -26,7 +35,7 @@ fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
 }
 
 fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)->Unit = {
- need(is_kind(id,KBorrowMut),id,"expected an explicit mut argument")
+ need(is_kind(id,KBorrowMut),id,if lent_range(id) then "a mut range needs a writable slice parameter" else "expected an explicit mut argument")
  let name=spelling(id,0)
  let mut t=binding_type(name)
  need(t!=TUnknown,id,"unknown local")
@@ -117,8 +126,15 @@ fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
  }
 }
 
-fn write_place(mut self:Compiler,id:usize)->Unit = {
- render(id,"&v_$0")
+fn write_place(mut self:Compiler,id:usize)->Unit =
+ if slice_loan(inferred_type(id)) then render(id,"slot_$0")
+ else {
+  write("&")
+  write_path(id)
+ }
+
+fn write_path(mut self:Compiler,id:usize)->Unit = {
+ render(id,"v_$0")
  for i in 1..arity(id) {
   write(".f_")
   write(spelling(id,i))

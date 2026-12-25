@@ -22,6 +22,7 @@ class VectorProof(unittest.TestCase):
     def test_concrete_targets_and_arbitrary_element_width(self):
         report = vector.verify()
         self.assertIn("complete element fits allocation", report["byte_goals"])
+        self.assertEqual(len(report["range_goals"]), 2)
         self.assertEqual(set(report["checks"]), {32, 64})
         for bits, result in report["checks"].items():
             self.assertEqual(result["usize_max"], 2**bits - 1)
@@ -50,6 +51,16 @@ class VectorProof(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, reason + ".*counterexample"):
                         vector.check_width(bits)
 
+    def test_broken_writable_ranges_have_counterexamples(self):
+        for name, change, reason in (
+            ("valid_index", lambda i, n: i <= n, "replacement"),
+            ("valid_slice", lambda ops, lo, hi, n: lo <= hi, "writable range"),
+            ("slice_length", lambda lo, hi: hi - lo + 1, "replacement"),
+        ):
+            with self.subTest(name=name), patch.object(vector, name, change):
+                with self.assertRaisesRegex(ValueError, reason + ".*counterexample"):
+                    vector.range_arithmetic()
+
     def test_modified_c_needs_review(self):
         original = Path.read_bytes
         for file, before, after in (
@@ -61,6 +72,8 @@ class VectorProof(unittest.TestCase):
             ("vector.h", b"lo * width", b"hi * width"),
             ("vector.h", b"lo <= hi", b"lo >= hi"),
             ("vector.h", b"lo == hi", b"lo > hi"),
+            ("vector.h", b"hi <= slice.len", b"hi >= slice.len"),
+            ("vector.h", b"slop_vec_index(slice.len, index)", b"index"),
             ("runtime.h", b"SIZE_MAX - b", b"SIZE_MAX"),
             ("collections.h", b"PTRDIFF_MAX / width / 2", b"PTRDIFF_MAX / width"),
         ):

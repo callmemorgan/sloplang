@@ -31,6 +31,11 @@ class VectorParserTests(unittest.TestCase):
         self.assertEqual(self.body("ids.pop()?.raw"),
                          ("project", ("try", ("method", owner, "pop")), "raw"))
 
+    def test_a_writable_range_keeps_mut_on_the_place(self):
+        row = ("borrow_mut", "table", "row")
+        self.assertEqual(self.body("f(mut table.row,mut table.row[0..n+1])"),
+                         ("call", "f", row, ("slice", row, ("number", "0"), ("add", ("variable", "n"), ("number", "1")))))
+
     def test_fields_and_line_breaks(self):
         self.assertEqual(self.body("ids.len"), ("length", "ids", "len"))
         self.assertEqual(self.body("ids.view.len"), ("project", ("field", "ids", "view"), "len"))

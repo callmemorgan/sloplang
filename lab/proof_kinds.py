@@ -211,6 +211,7 @@ TYPES = {
 KEYED = {
     "TNamed": None, "TInstance": None, "TResult": None, "TRecordLoan": None,
     "TVector": "SlopVec", "TVectorView": "SlopView", "TVectorLoan": "SlopVec",
+    "TSliceLoan": "SlopSlice",
 }
 
 
@@ -476,7 +477,8 @@ def check_types(program, functions, records):
             or functions["parameter"][-1] != ("call", "add_parameter", ("call", "parse_type", key))):
         raise ValueError("review prelude type conversion")
     for fn, tag in (("vector", "TVector"), ("vector_view", "TVectorView"),
-                    ("vector_loan", "TVectorLoan"), ("record_loan", "TRecordLoan")):
+                    ("vector_loan", "TVectorLoan"), ("slice_loan", "TSliceLoan"),
+                    ("record_loan", "TRecordLoan")):
         if functions[fn][-1] != ("call", "same_form", t, ("call", tag, string(""))):
             raise ValueError(f"review {fn} type test")
     if functions["view_type"][-1] != ("either", type_is(t, "TByteView"), ("call", "vector_view", t)):
