@@ -13,7 +13,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from lab import module_proofs as modules, prove_vector, proven_arithmetic, test_policy as policy
+from lab import module_proofs as modules, prove_vector, test_policy as policy
 from lab import test_verified as builds, verified
 from tools import certify
 
@@ -359,6 +359,7 @@ fn main()->usize = {
 }
 """
 CHANGE = re.compile(r"^#(define|undef) (add|sub|sl_mul|slop_int_\w+)\b.*\n", re.M)
+VERSION = re.compile(r"^SL_LOCAL [^\n;]*\b(slop_(?:body|proved)_\w+)\([^\n]*\) \{$")
 
 
 class DroppedChecks(unittest.TestCase):
@@ -388,8 +389,8 @@ class DroppedChecks(unittest.TestCase):
         for line in code.splitlines():
             if change := CHANGE.match(line + "\n"):
                 (active.add if change[1] == "define" else active.discard)(change[2])
-            elif body := proven_arithmetic.BODY.match(line.encode()):
-                name = body[1].decode().removeprefix("slop_body_")
+            elif body := VERSION.match(line):
+                name = body[1].removeprefix("slop_body_")
             else:
                 for op in re.findall(r"\b(add|sub|sl_mul|slop_int_\w+?_(?:add|sub|mul))\(", line):
                     (dropped if op in active else kept).add(name)

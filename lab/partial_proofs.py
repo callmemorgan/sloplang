@@ -3,7 +3,9 @@
 A proof reads one body, the types it uses and the contracts that were proved
 before it. A call to any other function can return any value of its type. The C
 of a proved function then drops the overflow checks that its proof rules out,
-as long as no code without a proof can break what the proof relies on.
+as long as no code without a proof can break what the proof relies on. If such
+code can only break a requires clause, the function keeps its checks and gets
+a second version without them.
 """
 
 from bisect import bisect_right
@@ -15,7 +17,7 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import bit_logic, certificates, module_proofs, prove_vector, proven_arithmetic, storage
+from lab import bit_logic, certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage
 from lab.contracts import OPTIONS, Program, Rejected
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, proof_order
@@ -212,6 +214,8 @@ class Proof:
     checks: str
     # Whether it relies on the limit on the length of a vector.
     vectors: bool
+    # See promises.condition.
+    test: str | None
 
 
 def attempt(unit, symbol, no_z3, model):
@@ -233,7 +237,8 @@ def attempt(unit, symbol, no_z3, model):
         raise Unproved("storage_model", "review changed vector helpers and their model")
     return Proof(report, contracts={name for name, fn in program.functions.items() if fn.post and name != symbol},
                  rules={name for name, record in program.layouts.items() if record.invariant},
-                 checks=verified.target_checks(program, report), vectors=vectors)
+                 checks=verified.target_checks(program, report), vectors=vectors,
+                 test=promises.condition(program, program.functions[symbol]))
 
 
 def prove(tree, *, no_z3=False):
@@ -331,6 +336,27 @@ def settle(tree, proofs):
     return holding, released, failing, kept
 
 
+def second_versions(tree, proofs, holding, released, sites, tests):
+    """Choose the functions that keep their checks and get a second version without them.
+
+    A call without a proof of the requires clauses can go there after a test.
+    Any other second version is for callers without checks. Also return the
+    functions that only run their checks after a call breaks a requires
+    clause. One without a test of its own can still have callers that do test.
+    """
+    second, tested = [], set()
+    for symbol in proofs:  # These start with the functions that call no other one.
+        if symbol in holding - released and (sites[symbol] or any(symbol in tree.callers[name] for name in second)):
+            second.append(symbol)
+    for symbol in reversed(list(second)):
+        callers = tree.callers[symbol]
+        if symbol in tests or symbol != "main" and symbol not in tree.passed and callers <= released | tested:
+            tested.add(symbol)
+        elif callers.isdisjoint(released.union(second)):
+            second.remove(symbol)
+    return second, tested
+
+
 def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     app = module_proofs.application(compiler, file, root, std_root, tree=True)
     code = app["candidate_c"].encode()
@@ -344,9 +370,13 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
         raise Failure("module_map", "the C and the checked tree hold different functions")
     proofs, reasons = prove(tree, no_z3=no_z3)
     holding, released, failing, kept = settle(tree, proofs)
+    tests = {symbol: proofs[symbol].test.encode() for symbol in holding if proofs[symbol].test}
+    second, tested = second_versions(tree, proofs, holding, released, sites, tests)
     if not keep:
+        names = {symbol: name for name, symbol in slots.items()}
         code, _ = proven_arithmetic.release_functions(
-            code, parts, {name for name, symbol in slots.items() if symbol in released})
+            code, parts, {names[symbol] for symbol in released}, {names[symbol] for symbol in second},
+            {names[symbol]: test for symbol, test in tests.items()})
     guards = dict.fromkeys(line for symbol in tree.functions if symbol in holding
                            for line in proofs[symbol].checks.splitlines(keepends=True))
     if guards:
@@ -363,14 +393,23 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
             row["reason"] = failing[symbol] if symbol in failing else reasons[symbol]
         if sites[symbol]:
             row["arithmetic"] = proven_arithmetic.row(sites[symbol], keep or symbol not in released)
+            if symbol in tested and not keep:
+                row["arithmetic"]["overflow_checks"] = "tested"
+            elif symbol in kept and not keep:
+                if proofs[symbol].test is None:
+                    kept[symbol]["message"] += ". The clause has no quick test"
+                if symbol in second:
+                    kept[symbol]["message"] += ". Calls with a proof skip the check" + "s" * (sites[symbol] > 1)
         rows.append(row)
     total = sum(sites.values())
+    arithmetic = proven_arithmetic.row(total if keep else sum(sites[symbol] for symbol in released), keep)
+    if tested and not keep:
+        arithmetic["tested"] = sum(sites[symbol] for symbol in tested)
     report = dict(version=1, verification="partial", target="native", usize_bits=app["usize_bits"],
                   file=app["modules"][0]["path"], revision=app["revision"], functions=rows,
                   modules=[{"path": m["path"], "sha256": sha256(m["source"].encode()).hexdigest()}
                            for m in app["modules"]],
-                  arithmetic={**proven_arithmetic.row(total if keep else sum(sites[symbol] for symbol in released), keep),
-                              "total": total},
+                  arithmetic={**arithmetic, "total": total},
                   application_sha256=module_proofs.fingerprint(app), c_sha256=sha256(code).hexdigest())
     if not no_z3:
         import z3
@@ -402,18 +441,23 @@ def describe(report):
     rows, arithmetic = report["functions"], report["arithmetic"]
     proved = [row for row in rows if row["verification"] == "source"]
     lines = [f"Partial verification (--partial) · {len(proved)} of {count(len(rows), 'function')} proved"]
+    kept = arithmetic["overflow_checks"] == "kept"
     if arithmetic["total"]:
-        total = count(arithmetic["total"], "overflow check")
-        removed = arithmetic["overflow_checks"] == "removed"
-        lines[0] += f' · {arithmetic["sites"]} of {total} removed' if removed else f" · {total} kept"
+        total, tested = count(arithmetic["total"], "overflow check"), arithmetic.get("tested", 0)
+        lines[0] += (f" · {total} kept" if kept else f' · {arithmetic["sites"]} of {total} removed'
+                     + f", {tested} skipped after a test" * bool(tested))
     for module in report["modules"]:
         if found := [row["name"] for row in proved if row["file"] == module["path"]]:
             lines.append(f'{module["path"]} · {", ".join(found)}')
     if safety := [row["name"] for row in proved if row["guarantee"] == "safety_only"]:
         lines.append("Safety only for " + ", ".join(safety))
     for row in proved:
-        if "reason" in row:
-            what = (f'{row["name"]} keeps {count(row["arithmetic"]["sites"], "overflow check")}' if "arithmetic" in row
+        checks = row.get("arithmetic", {}).get("overflow_checks")
+        if checks == "tested":
+            lines.append(f'{row["name"]} runs {count(row["arithmetic"]["sites"], "overflow check")} only if a call '
+                         "breaks a requires clause")
+        elif "reason" in row:
+            what = (f'{row["name"]} keeps {count(row["arithmetic"]["sites"], "overflow check")}' if checks and not kept
                     else f'The proof of {row["name"]} may not cover every call')
             lines.append(f'{what} because {row["reason"]["message"]}')
     rest = [row for row in rows if row["verification"] == "disabled" and row["reason"]["code"] != "nothing_to_prove"]

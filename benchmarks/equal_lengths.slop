@@ -1,0 +1,36 @@
+// Count the differences in [lo,hi), as in examples/contracts/differences.slop.
+fn in_block(in a b:[u8],lo hi:usize)->u8 !{}
+  requires lo<=hi && hi<=a.len && hi<=b.len && hi-lo<=192
+  ensures out<=hi-lo
+  ensures (out==0)==all(lo,hi,|i| a[i]==b[i])
+= {
+  let x=a[lo..hi]
+  let y=b[lo..hi]
+  let mut n:u8=0
+  for i in 0..x.len
+    invariant n<=i
+    invariant (n==0)==all(lo,lo+i,|j| a[j]==b[j]) {
+    if x[i]!=y[i] { n=n+1 }
+  }
+  n
+}
+
+// This version only takes inputs of the same length. A caller without a
+// proof can still break that promise, so the program tests it on each call.
+pub fn differences(in a b:[u8])->usize !{}
+  requires a.len==b.len
+  ensures (out==0)==(a==b)
+  ensures out<=a.len
+= {
+  let mut n=0
+  let mut i=0
+  while i<a.len
+    invariant i<=a.len && n<=i
+    invariant (n==0)==all(0,i,|j| a[j]==b[j])
+    decreases a.len-i {
+    let end=if a.len-i<192 then a.len else i+192
+    n=n+usize(in_block(a,b,i,end))
+    i=end
+  }
+  n
+}

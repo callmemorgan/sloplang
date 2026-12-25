@@ -2,6 +2,7 @@
 
 import re
 
+from . import versions
 from .contracts import checked_arithmetic
 
 HEADERS = b'#include "system.h"\n'
@@ -28,16 +29,54 @@ def checks(code):
     return [name.decode() for name in CALLS.findall(code) if name]
 
 
-def release_part(code):
-    """Wrap the arithmetic in one part of a translation and restore the checks after it. Count them too."""
-    calls = checks(code)
-    used = [name for name in NAMES if name in calls]
-    restore = "".join(f"#undef {name}\n" for name in used).encode()
-    return aliases(used) + code + restore, len(calls)
+# A while loop reads its measure before and after each pass.
+MEASURE = re.compile(rb'^((?:size_t )?before = |require\()(.+?)(;| < before, "loop measure did not decrease"\);)$', re.M)
+# It often has the form limit-i, with the limit in a temporary variable unless it is short.
+DISTANCE = re.compile(rb"\((t_\d+) = (.+), sub\(\1, (v_[\w.]+)\)\)|sub\((\S+), (v_[\w.]+)\)")
+CONSTANT = re.compile(rb"f_\w+|len|size_t|UINT64_C|add|sub|sl_mul|sl_usize_max|sl_argc")
+
+
+def progress(function):
+    """Test the progress of a while loop in a way that a C compiler can check in advance.
+
+    If the limit never changes, limit-i falls exactly when i moves toward the
+    limit and not past it. Without overflow checks, C compilers rarely see
+    that the difference falls, but they do see that i rises. Both tests give
+    the same answer for every number, even if a proof is wrong.
+    """
+    def fixed(name):
+        if not name.startswith(b"v_"):
+            return CONSTANT.fullmatch(name)
+        # A type comes before the name in its declaration.
+        return not re.search(rb"(?<!\w )\b%s\b[\w.]* = |&%s\b" % (name, name), function)
+
+    def rises(line):
+        if not (distance := DISTANCE.fullmatch(line[2])):
+            return line[0]
+        limit, i = distance[2] or distance[4], distance[3] or distance[5]
+        if not all(map(fixed, re.findall(rb"[A-Za-z_]\w*", limit))):
+            return line[0]
+        return line[1] + i + line[3].replace(b" < before", b" - before - 1 < (%s) - before" % limit)
+
+    return MEASURE.sub(rises, function)
+
+
+def release_part(code, second=()):
+    """Wrap the arithmetic in one part of a translation and restore the checks after it. Count them too.
+
+    A call to a function that has a second version goes there directly.
+    """
+    calls, code = checks(code), progress(code)
+    used = [name for name in NAMES if name in checks(code)]
+    direct = [name for name in dict.fromkeys(CALLED.findall(code)) if name in second]
+    routes = b"".join(b"#define %s(...) %s(__VA_ARGS__)\n" % (name, second[name]) for name in direct)
+    restore = b"".join(b"#undef %s\n" % name for name in (*map(str.encode, used), *direct))
+    return aliases(used) + routes + code + restore, len(calls)
 
 
 # The compiler gives the body of each function a range of its own.
 BODY = re.compile(rb"^SL_LOCAL [^\n;]*\b(slop_body_\w+)\([^\n]*\) \{$", re.M)
+CALLED = re.compile(rb'"(?:[^"\\]|\\.)*"|\b(sl_\w+)\(')
 
 
 def bodies(code, parts, owners=None):
@@ -49,18 +88,35 @@ def bodies(code, parts, owners=None):
             yield (owner, names[0]), first, last
 
 
-def release_functions(code, parts, proved):
+def release_functions(code, parts, proved, second=(), tests={}):
     """Drop the overflow checks from these functions and count them. All other C stays the same.
 
-    Each function is a module number and the C name of its body.
+    Each function is a module number and the C name of its body. A function in
+    `second` keeps its checks and gets a second version without them. Only
+    code without checks calls that one directly. `tests` has a C condition for
+    the requires clauses of some functions. Any other call to such a function
+    goes to the second version if the condition holds.
     """
-    pieces, pos, sites = [], 0, 0
-    for name, first, last in bodies(code, parts, {owner for owner, _ in proved}):
-        if name in proved:
-            part, found = release_part(code[first:last])
-            pieces += code[pos:first], part
-            pos = last
-            sites += found
+    routes = {b"sl_" + versions.symbol(name): b"slop_proved_" + versions.symbol(name) for _, name in second}
+    owners = {owner for owner, _ in (*proved, *second)}
+    pieces, declared, pos, sites = [], [], 0, 0
+    for key, first, last in bodies(code, parts, owners):
+        if key not in proved and key not in second:
+            continue
+        part, checked = code[first:last], b""
+        if key in second:
+            checked, part = part, versions.copy(part, b"slop_proved_")
+            declared.append(versions.declare(part))
+        if key in tests and (checked or versions.indexes_parameter(part)):
+            if checked:
+                checked = versions.hand_over(checked, part, tests[key])
+            part = versions.rely(part, tests[key])
+        part, count = release_part(part, routes)
+        pieces += code[pos:first], part, checked
+        pos = last
+        sites += count * (key in proved)
+    # The C declares every type and function before the first body.
+    pieces[1:1] = declared
     return b"".join([*pieces, code[pos:]]), sites
 
 

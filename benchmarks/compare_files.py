@@ -2,8 +2,8 @@
 
 Only the library that counts differing bytes is proved. The rest of
 examples/compare_files.slop reads its arguments and files, which Slop can't
-prove yet. The benchmark builds it with two versions of that library. They have
-the same contract.
+prove yet. The benchmark builds it with three versions of that library. The
+last one requires inputs of the same length, which the program tests itself.
 """
 
 import argparse
@@ -24,9 +24,9 @@ from bootstrap.sources import compiler_path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("examples/compare_files.slop")
-LISTING = APP.with_suffix(".modules.json")
 LIBRARY = Path("examples/contracts/differences.slop")
-LIBRARIES = {"one counter": ROOT / "benchmarks/one_counter.slop", "a counter per block": ROOT / LIBRARY}
+LIBRARIES = {"one counter": ROOT / "benchmarks/one_counter.slop", "a counter per block": ROOT / LIBRARY,
+             "equal lengths": ROOT / "benchmarks/equal_lengths.slop"}
 SIZE = 1 << 24
 
 
@@ -46,21 +46,17 @@ def inputs(work):
 
 
 def project(folder, library):
-    """Copy the program, swap in a library and prove it."""
+    """Copy the program and swap in a library."""
     (folder / LIBRARY).parent.mkdir(parents=True)
-    for path in (APP, LISTING):
-        shutil.copy(ROOT / path, folder / path)
+    shutil.copy(ROOT / APP, folder / APP)
     shutil.copy(library, folder / LIBRARY)
-    row, = json.loads((folder / LISTING).read_bytes())
-    subprocess.run([sys.executable, ROOT / "tools/certify.py", folder / LIBRARY, "--library", row["entry"], "--no-z3",
-                    "-o", folder / LISTING.parent / row["proof"]], check=True, stdout=subprocess.DEVNULL)
 
 
 def build(folder, number, cc, keep):
     # Two compilers can have the same file name.
     exe = folder / f"{number}-{'kept' if keep else 'removed'}"
-    subprocess.run([ROOT / "slop", "build", folder / APP, "--root", folder, "--no-verify",
-                    "--module-proofs", folder / LISTING, *["--keep-checks"] * keep, "-o", exe],
+    subprocess.run([ROOT / "slop", "build", "--partial", "--no-z3", folder / APP, "--root", folder,
+                    *["--keep-checks"] * keep, "-o", exe],
                    env={**os.environ, "CC": cc, "SLOPC": str(compiler_path()), "PYTHON": sys.executable},
                    check=True, stdout=subprocess.DEVNULL)
     return exe
@@ -100,8 +96,9 @@ def main():
         work = Path(name)
         files, answers = inputs(work)
         folders = {label: work / str(i) for i, label in enumerate(LIBRARIES)}
+        for label, folder in folders.items():
+            project(folder, LIBRARIES[label])
         with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-            list(pool.map(project, folders.values(), LIBRARIES.values()))
             jobs = {(cc, label, keep): pool.submit(build, folders[label], number, cc, keep)
                     for number, cc in enumerate(compilers) for label in LIBRARIES for keep in (True, False)}
             exes = {key: job.result() for key, job in jobs.items()}

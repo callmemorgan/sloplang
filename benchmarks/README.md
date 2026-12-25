@@ -258,14 +258,16 @@ The runner also times a build without index and loop measure checks. Slop never 
 
 ## Dropping checks in part of a program
 
-`python3 -m benchmarks.compare_files --cc gcc --cc clang` builds [a program that compares two files](../examples/compare_files.slop) with and without `--keep-checks`. Only [the library that counts](../examples/contracts/differences.slop) is proved. The [runner](compare_files.py) also swaps in [a simpler library](one_counter.slop) with one `usize` counter, and it checks every answer. It needs Linux and permission to read the processor's counters.
+`python3 -m benchmarks.compare_files --cc gcc --cc clang` builds [a program that compares two files](../examples/compare_files.slop) with and without `--keep-checks`. Only [the library that counts](../examples/contracts/differences.slop) is proved. The [runner](compare_files.py) also swaps in [a simpler library](one_counter.slop) with one `usize` counter and [one that requires inputs of the same length](equal_lengths.slop). It checks every answer. It needs Linux and permission to read the processor's counters.
 
 The table shows how many instructions (in millions) the program runs on two 16 MiB files. Nearly equal files differ in 1,024 bytes. Different files hold unrelated random bytes. The counts leave out work done by the kernel and barely change between runs, even on a busy computer.
 
 | Library | Files | GCC 16.2.1, kept | Removed | Clang 23.1.7, kept | Removed |
 | --- | --- | ---: | ---: | ---: | ---: |
-| A `u8` per block | Nearly equal | 105.3 | 13.9 | 105.1 | 11.2 |
-| A `u8` per block | Different | 155.5 | 13.9 | 171.9 | 11.2 |
+| A `u8` per block | Nearly equal | 105.4 | 13.7 | 105.1 | 11.2 |
+| A `u8` per block | Different | 155.5 | 13.7 | 172.0 | 11.2 |
+| Equal lengths | Nearly equal | 105.2 | 14.3 | 105.0 | 11.2 |
+| Equal lengths | Different | 155.3 | 14.3 | 171.9 | 11.2 |
 | One `usize` | Nearly equal | 102.7 | 60.8 | 102.7 | 106.9 |
 | One `usize` | Different | 152.9 | 60.8 | 169.6 | 106.9 |
 
@@ -273,11 +275,13 @@ With a check after each addition, both compilers handle one byte at a time. With
 
 The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. With Clang on different files, it can take 5 to 10 times fewer cycles. The exact gain depends on where the loop with checks lands in memory, how much cache the core has and what else runs on it.
 
+The library with equal lengths also uses a `u8` per block. Nothing proves that the two files have the same length, so the program tests that when the call starts and again for each block. That adds 0.6 million instructions with GCC and none with Clang.
+
 With checks enabled, the simple library is usually faster than the example. Even against that version, the finished example runs about 1.5 times as fast.
 
 Two other details matter with GCC:
 
-- Both libraries first take two slices of the same length, so the loop needs no index checks. If it reads `a[i]` and `b[i]` directly instead, those checks stay and GCC gains almost nothing from dropping the overflow checks.
+- The loops read two slices of the same length, so they need no index checks. Otherwise, a loop that reads `a[i]` and `b[i]` keeps those checks and GCC gains almost nothing from dropping the overflow checks. A tested `requires a.len==b.len` also removes the index checks.
 - At `-O2`, GCC 14 and older rarely use SIMD, so the launcher also passes `-ftree-vectorize`. With it, all eight versions from GCC 9 to 16 run the example with 7 to 12 times fewer instructions. Without it, GCC 9 to 14 gain little or nothing. The flag also affects programs without proofs. One that finds the largest byte in its input takes 11 to 14 times fewer cycles with GCC 9 to 14 and GCC 16. With GCC 11, an `sjq` built this way takes about 15% more cycles to sort or group a large JSON file.
 
 ## Earlier measurements

@@ -12,7 +12,7 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import proven_arithmetic, prove_vector
+from lab import promises, proven_arithmetic, prove_vector
 from lab.focus_proof import Failure, count, native
 
 
@@ -193,12 +193,15 @@ def release(code, app, programs):
     value that the range proofs ruled out.
     """
     slots = {item["path"]: i for i, item in enumerate(app["modules"])}
-    proved = set()
+    proved, tests = set(), {}
     for program in programs:
         numbers = [slots[path] for path in program.paths]
-        proved.update((numbers[f.file], renumber(f"slop_body_{f.symbol}".encode(), numbers))
-                      for f in program.functions.values())
-    return proven_arithmetic.release_functions(code, app["module_map"]["parts"], proved)
+        for f in program.functions.values():
+            name = numbers[f.file], renumber(f"slop_body_{f.symbol}".encode(), numbers)
+            proved.add(name)
+            if f.pre and (test := promises.condition(program, f)):
+                tests[name] = test.encode()
+    return proven_arithmetic.release_functions(code, app["module_map"]["parts"], proved, tests=tests)
 
 
 def fingerprint(app):

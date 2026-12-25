@@ -5,6 +5,7 @@ import ctypes
 import json
 from pathlib import Path
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -38,9 +39,13 @@ class PartialProofs(unittest.TestCase):
         """Return a row for each function in the entry file. Also check which ones really lost their checks."""
         code, report = self.prepare(text, **options)
         rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
-        removed = {name for name, row in rows.items() if row.get("arithmetic", {}).get("overflow_checks") == "removed"}
-        dropped, _ = self.unchecked(code.decode())
-        self.assertEqual({name.removeprefix("0_") for name in dropped if name.startswith(("0_", "main"))}, removed)
+        names = [re.fullmatch(r"(slop_proved_)?(?:0_)?([A-Za-z]\w*)", name) for name in self.unchecked(code.decode())[0]]
+        dropped, second = ({name[2] for name in names if name and bool(name[1]) == version} for version in (False, True))
+        found = {state: {name for name, row in rows.items() if row.get("arithmetic", {}).get("overflow_checks") == state}
+                 for state in ("removed", "tested", "kept")}
+        self.assertEqual(dropped, found["removed"])
+        # A function that keeps its checks can have a second version for callers with a proof.
+        self.assertTrue(found["tested"] <= second <= found["tested"] | found["kept"])
         return rows
 
     def states(self, text, **options):
@@ -49,8 +54,8 @@ class PartialProofs(unittest.TestCase):
         self.assertEqual(rows.pop("main")["verification"], "disabled")
         result = {}
         for name, row in rows.items():
-            result[name] = (row["reason"]["code"] if "reason" in row
-                            else row.get("arithmetic", {}).get("overflow_checks", "proved"))
+            checks = row.get("arithmetic", {}).get("overflow_checks", "proved")
+            result[name] = row["reason"]["code"] if "reason" in row and checks != "tested" else checks
         return result
 
     def report(self, text):
@@ -140,7 +145,11 @@ fn main()->Unit = match read(arg(0)) {
         self.assertEqual(self.states(text), dict(step="unproved_call", safe="proved"))
         built = self.call("build", "--partial", self.source, "-o", self.output).stdout
         self.assertIn(b"2 of 3 functions proved \xc2\xb7 0 of 2 overflow checks removed\n", built)
-        self.assertIn(b"step keeps 1 overflow check because main calls it without a proof of its requires clause\n", built)
+        self.assertIn(b"step keeps 1 overflow check because main calls it without a proof of its requires clause. "
+                      b"Calls with a proof skip the check\n", built)
+        # That other caller goes to a second version without the check.
+        self.assertIn(b"#define sl_0_step(...) slop_proved_0_step(__VA_ARGS__)\n", self.prepare(text)[0])
+        self.assertNotIn(b"slop_proved_", self.prepare(step + SHOW.format("widen(step(255))"))[0])
         self.assertIn(b"addition overflow", subprocess.run([self.output], capture_output=True, timeout=5).stderr)
         # A caller with a proof of its own may be the one whose condition nobody checks.
         text = (step + "fn both(n:u8)->u8 requires n<100 ensures out==n+2 = step(step(n))\n"
@@ -160,6 +169,268 @@ The proof of both may not cover every call because main calls it without a proof
         self.assertEqual(self.states(text), dict(step="unproved_call", plain="precondition"))
         self.assertIn("No proof for 1 function that needs one\n2:22 plain — call may violate step's precondition\n",
                       self.report(text))
+
+    def compare(self, text):
+        """Run a program with and without its checks. Nobody may see a difference."""
+        self.source.write_text(text)
+        results = []
+        for options in ((), ("--keep-checks",)):
+            self.call("build", "--partial", *options, self.source, "-o", self.output)
+            ran = subprocess.run([self.output], capture_output=True, timeout=5)
+            results.append((ran.returncode, ran.stdout, ran.stderr))
+        self.assertEqual(*results)
+        return results[0]
+
+    def calls(self, *calls):
+        return "fn main()->Unit = {\n" + "".join(f"  print_num(widen({call}))\n" for call in calls) + "}\n"
+
+    def test_a_loop_tests_its_promise_first(self):
+        total = """fn total(in a b:[u8])->usize requires a.len==b.len ensures out<=a.len = {
+  let mut n=0
+  for i in 0..a.len invariant n<=i { if a[i]!=b[i] { n=n+1 } }
+  n
+}
+"""
+        twice = "fn twice(in a:[u8])->usize ensures out<=a.len = total(a,a)\n"
+        text = total + twice + SHOW.format('total("abc","axc")+twice("abc")+total("ab","axcd")')
+        self.assertEqual(self.states(text), dict(total="tested", twice="proved"))
+        code, report = self.prepare()
+        self.assertEqual(report["arithmetic"], {"sites": 0, "overflow_checks": "removed", "tested": 1, "total": 3})
+        test = b"((uint64_t)v_a.len==(uint64_t)v_b.len)"
+        # Without the hint, GCC may take the second version for unlikely and leave out SIMD.
+        self.assertEqual(code.count(b"if (__builtin_expect((" + test + b"), 1)) return slop_proved_0_total(v_a, v_b);\n"), 1)
+        # The second version has the same body and tests the promise again. The proved caller goes straight there.
+        self.assertEqual(code.count(b"require((" + test + b'), "requires clause");\n'), 1)
+        self.assertEqual(code.count(b"#define sl_0_total(...) slop_proved_0_total(__VA_ARGS__)\n"), 1)
+        self.assertEqual(self.compare(text), (0, b"2\n", b""))
+        # A shorter second input stops at the same place as before.
+        status, out, error = self.compare(total + SHOW.format('total("abc","ab")'))
+        self.assertEqual((status, out), (2, b""))
+        self.assertIn(b"index out of range", error)
+        shown = self.call("check", "--partial", self.source).stdout
+        self.assertIn(b"1 of 2 functions proved \xc2\xb7 0 of 1 overflow check removed, 1 skipped after a test\n", shown)
+        self.assertIn(b"total runs 1 overflow check only if a call breaks a requires clause\n", shown)
+        kept, report = self.prepare(keep=True)
+        self.assertNotIn(b"slop_proved_", kept)
+        self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "kept", "total": 1})
+        self.assertNotIn("total keeps", partial.describe(report))
+
+    def test_a_broken_promise_still_overflows(self):
+        grow = """fn grow(n by:u8)->u8 requires n<=100 && by<=100 ensures out==n+by = {
+  let mut m=n
+  for i in 0..usize(by) invariant m==n+i { m=m+1 }
+  m
+}
+"""
+        text = grow + self.calls("grow(100,100)", "grow(100,99)", "grow(101,100)", "grow(200,100)", "grow(1,1)")
+        self.assertEqual(self.states(text), dict(grow="tested"))
+        status, out, error = self.compare(text)
+        self.assertEqual((status, out), (2, b"200\n199\n201\n"))
+        self.assertIn(b"addition overflow", error)
+        # A stored function has no caller with a proof, but it can test too.
+        text = "type Grow = static fn(u8,u8)->u8 !{}\n" + grow + """fn main()->Unit = {
+  let f:Grow=grow
+  print_num(widen(f(100,100)))
+  print_num(widen(f(250,9)))
+}
+"""
+        self.assertEqual(self.states(text), dict(grow="tested"))
+        self.assertEqual(self.compare(text)[:2], (2, b"200\n"))
+
+    def test_calls_between_loops_that_test(self):
+        # Without its promise, outer runs its own checks. Then inner tests its own promise again.
+        text = """fn inner(n:u8)->u8 requires n<=100 ensures out==n+n = {
+  let mut m=n
+  for i in 0..usize(n) invariant m==n+i { m=m+1 }
+  m
+}
+fn outer(n:u8)->u8 requires n<=9 ensures out==10*n = {
+  let mut m:u8=0
+  for i in 0..5 invariant m==2*n*i { m=m+inner(n) }
+  m
+}
+"""
+        text += self.calls("outer(9)", "outer(20)", "outer(30)", "outer(9)")
+        self.assertEqual(self.states(text), dict(inner="tested", outer="tested"))
+        self.assertEqual(self.compare(text)[:2], (2, b"90\n200\n"))
+        # climb has no check of its own, but its loop can skip the one in next.
+        text = """fn next(n:u8)->u8 requires n<200 ensures out==n+1 = n+1
+fn climb(times:usize)->u8 requires times<=200 ensures out==times = {
+  let mut n:u8=0
+  for i in 0..times invariant n==i { n=next(n) }
+  n
+}
+"""
+        text += self.calls("climb(200)", "climb(255)", "climb(256)", "climb(1)")
+        # The check in next can only run after a call breaks the promise of climb.
+        self.assertEqual(self.states(text), dict(next="tested", climb="unproved_call"))
+        code = self.prepare()[0]
+        self.assertEqual(code.count(b"return slop_proved_0_climb(v_times);\n"), 1)
+        self.assertEqual(code.count(b"#define sl_0_next(...) slop_proved_0_next(__VA_ARGS__)\n"), 1)
+        self.assertEqual(self.compare(text)[:2], (2, b"200\n255\n"))
+
+    def test_every_clause_counts(self):
+        text = """fn grow(n by:u8)->u8 requires n<=100 requires by<=100 ensures out==n+by = {
+  let mut m=n
+  for i in 0..usize(by) invariant m==n+i { m=m+1 }
+  m
+}
+""" + self.calls("grow(100,100)", "grow(100,155)", "grow(100,156)")
+        self.assertEqual(self.states(text), dict(grow="tested"))
+        self.assertEqual(self.compare(text)[:2], (2, b"200\n255\n"))
+        # One clause without a quick test takes the test away from the other.
+        for name in ("n", "by"):
+            slow = text.replace(f"requires {name}<=100", f"requires all(0,1,|i| {name}+i<=100)")
+            self.assertEqual(self.states(slow), dict(grow="unproved_call"))
+            self.assertEqual(self.compare(slow)[:2], (2, b"200\n255\n"))
+        # A while loop is a loop too, and three parameters are more than two.
+        text = """fn grow(n by:u8,most:usize)->u8 requires n<=100 && by<=most && most<=100 ensures out==n+by = {
+  let mut m=n
+  let mut left=usize(by)
+  while left>0 invariant m+left==n+by decreases left {
+    m=m+1
+    left=left-1
+  }
+  m
+}
+""" + self.calls("grow(100,99,100)", "grow(200,55,3)", "grow(200,56,100)")
+        self.assertEqual(self.states(text), dict(grow="tested"))
+        self.assertEqual(self.compare(text)[:2], (2, b"199\n255\n"))
+
+    def test_a_proved_caller_reaches_every_second_version(self):
+        text = """fn step(n:u8)->u8 requires n<200 ensures out==n+1 = n+1
+fn leap(n:u8)->u8 requires n<100 ensures out==n+9 = n+9
+fn both(n:u8)->u8 ensures out<=60 = if n<50 then step(leap(n)) else 0
+""" + self.calls("both(9)", "step(9)", "leap(9)")
+        self.assertEqual(self.states(text), dict(step="unproved_call", leap="unproved_call", both="proved"))
+        code = self.prepare()[0]
+        for name in (b"step", b"leap"):
+            self.assertEqual(code.count(b"#define sl_0_%s(...) slop_proved_0_%s(__VA_ARGS__)\n" % (name, name)), 1)
+            self.assertEqual(code.count(b"#undef sl_0_%s\n" % name), 1)
+        self.assertEqual(self.compare(text), (0, b"19\n10\n18\n", b""))
+        # `twice` has no check and no loop of its own. A proved caller still gets through it to `step`.
+        text = """fn step(n:u8)->u8 requires n<200 ensures out==n+1 = n+1
+fn twice(n:u8)->u8 requires n<100 ensures out==n+2 = step(step(n))
+fn safe(n:u8)->u8 ensures out<=60 = if n<50 then twice(n) else 0
+""" + self.calls("safe(9)", "twice(253)", "twice(254)")
+        self.assertEqual(self.states(text), dict(step="unproved_call", twice="unproved_call", safe="proved"))
+        code = self.prepare()[0]
+        for name in (b"step", b"twice"):
+            self.assertEqual(code.count(b"#define sl_0_%s(...) slop_proved_0_%s(__VA_ARGS__)\n" % (name, name)), 1)
+        self.assertEqual(self.compare(text)[:2], (2, b"11\n255\n"))
+
+    def test_a_second_version_needs_the_same_target_and_helpers(self):
+        # Every check can still run here. Only the second version of `total` has none.
+        text = """fn total(in v:[usize],n:usize)->usize requires v.len+v.len==n ensures out==n = {
+  let mut m=v.len
+  for i in 0..v.len invariant m==v.len+i { m=m+1 }
+  m
+}
+fn main()->Unit = {
+  let mut v=Vec[usize]()
+  v.push(1)
+  print_num(total(v,2))
+}
+"""
+        self.assertEqual(self.states(text), dict(total="tested"))
+        code, report = self.prepare()
+        self.assertEqual(code.count(b"\n_Static_assert(sizeof(size_t) * CHAR_BIT == 64,"), 1)
+        self.assertEqual(report["storage"], {"runtime_helpers_sha256": prove_vector.HELPERS})
+        rows = self.prove(text, keep=True)
+        self.assertEqual(rows["total"]["arithmetic"]["overflow_checks"], "kept")
+
+    def test_a_promise_without_a_result(self):
+        text = """fn tick(times:usize)->Unit requires times<=200 ensures times<=200 = {
+  let mut n:u8=0
+  for i in 0..times invariant n==i { n=n+1 }
+}
+fn main()->Unit = {
+  tick(200)
+  print_num(1)
+  tick(256)
+}
+"""
+        self.assertEqual(self.states(text), dict(tick="tested"))
+        self.assertIn(b") { slop_proved_0_tick(v_times); return; }\n", self.prepare()[0])
+        self.assertEqual(self.compare(text)[:2], (2, b"1\n"))
+
+    def test_a_proved_loop_relies_on_its_promise(self):
+        # Every caller has a proof, so there is only one version. GCC needs the clause to drop the index check.
+        text = """fn total(in a b:[u8])->usize requires a.len==b.len ensures out<=a.len = {
+  let mut n=0
+  for i in 0..a.len invariant n<=i { if a[i]!=b[i] { n=n+1 } }
+  n
+}
+fn twice(in a:[u8])->usize ensures out<=a.len = total(a,a)
+"""
+        self.assertEqual(self.states(text + SHOW.format('twice("abc")')), dict(total="removed", twice="proved"))
+        code = self.prepare()[0]
+        self.assertEqual(code.count(b'require((((uint64_t)v_a.len==(uint64_t)v_b.len)), "requires clause");\n'), 1)
+        self.assertNotIn(b"slop_proved_", code)
+        # This loop has no index check on a parameter that the clause could rule out.
+        self.assertEqual(self.states(text.replace("a[i]!=b[i]", "i%3==1") + SHOW.format('twice("abc")')),
+                         dict(total="removed", twice="proved"))
+        self.assertNotIn(b'"requires clause"', self.prepare()[0])
+
+    def test_a_proved_loop_still_shows_its_progress(self):
+        text = """fn skip(in a:[u8],from:usize)->usize requires from<=a.len ensures from<=out && out<=a.len = {
+  let mut i=from
+  while i<a.len && a[i]==32 invariant from<=i && i<=a.len decreases a.len-i { i=i+1 }
+  i
+}
+fn meet(n goal:usize)->usize ensures out<=n = {
+  let mut lo=0
+  let mut hi=n
+  while lo<hi invariant lo<=hi && hi<=n decreases hi-lo { if lo<goal then { lo=lo+1 } else { hi=hi-1 } }
+  lo
+}
+fn exact(n:usize)->usize ensures out==n = {
+  let mut k=0
+  while k!=n invariant k<=n decreases n-k { k=k+1 }
+  k
+}
+"""
+        text += SHOW.format('skip("  x",0)+10*skip("  ",1)+100*meet(9,4)+1000*meet(3,8)+10000*exact(5)')
+        self.assertEqual(self.compare(text), (0, b"53422\n", b""))
+        self.assertEqual(self.states(text), dict(skip="tested", meet="removed", exact="removed"))
+        code = self.prepare()[0]
+        # The checked version of skip keeps the general form. So does a loop whose limit moves.
+        for line in (b"size_t before = v_i;\n",
+                     b'require(v_i - before - 1 < (v_a.len) - before, "loop measure did not decrease");\n',
+                     b"size_t before = sub(v_a.len, v_i);\n", b"size_t before = sub(v_hi, v_lo);\n"):
+            self.assertEqual(code.count(line), 1, line)
+        # Stand in for a wrong proof. The loop may not run forever, not even past its limit.
+        for right, wrong in ((b"v_i = add(v_i, ((size_t)1));", b"v_i = v_i;"), (b"v_i = add(v_i, ((size_t)1));", b"v_i = 0;"),
+                             (b"v_k = add(v_k, ((size_t)1));", b"v_k = add(v_k, ((size_t)2));")):
+            broken = code.replace(right, wrong)
+            self.assertNotEqual(broken, code)
+            subprocess.run(["cc", "-std=c11", "-O2", "-pthread", "-I", builds.ROOT / "bootstrap", "-x", "c", "-", "-lm",
+                            "-o", self.output], input=broken, check=True, timeout=60)
+            ran = subprocess.run([self.output], capture_output=True, timeout=5)
+            self.assertEqual(ran.returncode, 2)
+            self.assertIn(b"loop measure did not decrease", ran.stderr)
+
+    def test_a_type_named_like_a_function(self):
+        text = """type slop_body_0_grow = {n:u8}
+fn grow(n:u8)->slop_body_0_grow requires n<9 ensures out.n==n+1 = {
+  let mut m=n
+  for i in 0..1 invariant m==n+i { m=m+1 }
+  slop_body_0_grow(m)
+}
+"""
+        self.assertEqual(self.compare(text + SHOW.format("widen(grow(3).n)")), (0, b"4\n", b""))
+        self.assertEqual(self.states(text + SHOW.format("widen(grow(3).n)")), dict(grow="tested"))
+
+    def test_a_promise_without_a_quick_test(self):
+        text = """fn small(in s:[u8])->usize requires all(0,s.len,|i| s[i]<10) ensures out<=s.len = {
+  let mut n=0
+  for i in 0..s.len invariant n<=i { if s[i]==9 { n=n+1 } }
+  n
+}
+"""
+        self.assertEqual(self.states(text + SHOW.format('small("abc")')), dict(small="unproved_call"))
+        self.assertIn(b"small keeps 1 overflow check because main calls it without a proof of its requires clause. "
+                      b"The clause has no quick test\n", self.call("check", "--partial", self.source).stdout)
 
     def test_a_stored_function_or_main_can_break_a_promise(self):
         text = """type Step = static fn(u8)->u8 !{}
@@ -195,7 +466,8 @@ fn small(self:Pair)->u8 ensures out<200 = if self.a<100 && self.b<100 then sum()
         rows = self.prove(text + SHOW.format("widen(go(Pair(200,200)))+widen(small(Pair(1,2)))"))
         self.assertEqual({name: row["verification"] for name, row in rows.items()},
                          dict(sum="source", go="disabled", small="source", main="disabled"))
-        self.assertEqual(rows["sum"]["reason"]["message"], "go calls it without a proof of its requires clause")
+        self.assertEqual(rows["sum"]["reason"]["message"],
+                         "go calls it without a proof of its requires clause. Calls with a proof skip the check")
         self.stops(b"addition overflow")
 
     def test_a_record_rule_needs_every_builder(self):
@@ -220,6 +492,28 @@ fn double(d:Digit)->u8 ensures out<20 = d.n*2
         text += SHOW.format("widen(double(digit(200)))")
         self.assertEqual(self.states(text), dict(digit="unproved_rule", double="unproved_rule"))
         self.assertIn("double — digit builds a Digit without a proof of its rule\n", self.report(text))
+        # The clause of `times` holds here, but its proof also needs the rule.
+        text = """type Digit = private {n:u8} where n<10
+fn times(d:Digit,count:u8)->u8 requires count<=20 ensures out==d.n*count = {
+  let mut m:u8=0
+  for i in 0..usize(count) invariant m==d.n*i { m=m+d.n }
+  m
+}
+"""
+        self.assertEqual(self.states(text + SHOW.format("widen(times(Digit(200),2))")), dict(times="unproved_rule"))
+        self.assertIn(b"addition overflow", self.compare(text + SHOW.format("widen(times(Digit(200),2))"))[2])
+        # A test at the start does not help, because the function still runs after a broken promise.
+        text = """type Digit = private {n:u8} where n<10
+fn digit(n:u8)->Digit requires n<10 = {
+  let mut m:u8=0
+  for i in 0..usize(n) invariant m==i { m=m+1 }
+  Digit(m)
+}
+fn double(d:Digit)->u8 ensures out<20 = d.n*2
+"""
+        self.assertEqual(self.states(text + SHOW.format("widen(double(digit(200)))")),
+                         dict(digit="unproved_rule", double="unproved_rule"))
+        self.assertIn(b"multiplication overflow", self.compare(text + SHOW.format("widen(double(digit(200)))"))[2])
         # No value meets this rule, so a proof about one would mean nothing.
         text = """type Odd = private {n:u8} where n<10 && n>20
 fn odd(n:u8)->Odd = Odd(n)
@@ -309,7 +603,7 @@ fn a(n:u8)->u8 ensures out<=10 = if n<5 then b(n)+1 else 0
             few = rng.choice([.05, .15, .3])
             callers = defaultdict(set, {name: some(functions, few) for name in functions + records})
             tree = SimpleNamespace(callers=callers, passed=some(functions, few/2), strict=some(functions, .4), name=str)
-            proofs = {name: partial.Proof({}, some(functions, few) - {name}, some(records, few), "", False)
+            proofs = {name: partial.Proof({}, some(functions, few) - {name}, some(records, few), "", False, None)
                       for name in some(functions, .85)}
             holding, released, failing, kept = partial.settle(tree, proofs)
             self.assertTrue(released <= holding <= proofs.keys())
