@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import resource
 import select
 import signal
 import subprocess
@@ -262,6 +263,49 @@ class ParallelTests(AppTests):
                 output, errors = p.communicate(timeout=10)
         self.assertEqual((p.returncode, errors), (0, b""))
         self.assertEqual(output.decode().splitlines(), args[args.index(":::") + 1:])
+
+    def interrupt(self, sig, items, ready):
+        """Send a signal once ready(writer) holds, and check that no job outlives the runner."""
+        def prepare():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            signal.signal(sig, signal.SIG_DFL)
+        self.root = Path(tempfile.mkdtemp(dir=self.root))
+        reader, writer = os.pipe()
+        with (os.fdopen(reader, "rb"), os.fdopen(writer, "wb"),
+              subprocess.Popen([self.exe, "-j2", *self.worker, ":::", *items], cwd=self.root,
+                               preexec_fn=prepare, stdout=writer, stderr=subprocess.PIPE) as p):
+            try:
+                until = time.monotonic() + 10
+                while not ready(writer):
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(.005)
+                p.send_signal(sig)
+                _, errors = p.communicate(timeout=10)
+                self.assertEqual(p.returncode, -sig)
+                self.assertCountEqual([item for item, pid in self.attempts()], items)
+                for item, pid in self.attempts():
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(pid, 0)
+            finally:
+                p.kill()
+                (self.root / "release").touch()
+        return errors
+
+    def test_every_fatal_signal_stops_the_jobs_and_keeps_its_status(self):
+        def running(writer):
+            return (self.root / "started").exists() and len(self.attempts()) == 2
+        for sig in (signal.SIGQUIT, signal.SIGALRM, signal.SIGUSR1, signal.SIGUSR2,
+                    signal.SIGXCPU, signal.SIGXFSZ):
+            with self.subTest(sig=sig.name):
+                self.assertEqual(self.interrupt(sig, ["first", "first"], running), b"")
+
+    def test_first_signal_ends_a_write_to_a_stalled_reader(self):
+        def full(writer):
+            return not select.select([], [writer], [], 0)[1]
+        for sig in signal.SIGINT, signal.SIGTERM:
+            with self.subTest(sig=sig.name):
+                self.assertEqual(self.interrupt(sig, ["first", "large-failure"], full),
+                                 b"Slop runtime error: output error\n")
 
     def test_malformed_input_still_reports_every_accepted_job(self):
         p = self.invoke("--json", "-j2", "printf", "%s", data=b"good\nnot\0valid\nnever\n",

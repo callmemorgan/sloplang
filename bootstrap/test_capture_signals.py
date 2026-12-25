@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import resource
 import signal
 import subprocess
 import tempfile
@@ -19,9 +20,10 @@ SH = "/bin/sh"
 
 # arg(0) is the mode, arg(1) the job count, arg(2) the timeout and the rest
 # the argument list. Each job gets its index as stdin. The program then shows
-# its own ignored-signal mask, so a test can check what was restored.
+# its own masks of ignored and caught signals, so a test can check what was
+# restored. In the mode "idle" it waits for input with an open pool.
 PROGRAM = r'''
-use std.process.{Status,Report,capture_for,batch,enqueue,run_batch}
+use std.process.{Status,Report,capture_for,batch,enqueue,run_batch,open_pool}
 
 fn show(r:Report)->Unit = {
   match r.status {
@@ -43,6 +45,11 @@ fn main()->Unit = {
   let ms=parse_num(arg(2))
   if arg(0)=="one" {
     for i in 0..count { show(capture_for(cmd,number_text(i),ms)) }
+  } else if arg(0)=="idle" {
+    let pool=open_pool(1)
+    print_line("ready")
+    flush_stdout()
+    print_bytes(stdin_chunk(1))
   } else {
     let mut jobs=batch()
     for i in 0..count { enqueue(mut jobs,cmd,number_text(i)) }
@@ -55,12 +62,18 @@ fn main()->Unit = {
   let mut line=0
   for i in 0..status.len {
     if status[i]==10 {
-      if starts_with(status,line,"SigIgn:") { print_bytes(status[line..i+1]) }
+      if starts_with(status,line,"SigIgn:") || starts_with(status,line,"SigCgt:") {
+        print_bytes(status[line..i+1])
+      }
       line=i+1
     }
   }
 }
 '''
+
+CANCEL = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+# These also end a process that has no handler for them.
+FATAL = (signal.SIGQUIT, signal.SIGALRM, signal.SIGUSR1, signal.SIGUSR2, signal.SIGXCPU, signal.SIGXFSZ)
 
 # Inject the two failure paths deterministically. These tests use tiny
 # outputs that fit in the pipes before a blocking wait for the leader.
@@ -86,9 +99,9 @@ static int test_signal(pid_t pid, int sig) {
 '''
 
 
-def ignored_mask(output):
-    """Read the last SigIgn line, the program's own mask."""
-    return int(output.rpartition(b"SigIgn:")[2].split()[0], 16)
+def ignored_mask(output, name=b"SigIgn:"):
+    """Read the last line with this name, the program's own mask."""
+    return int(output.rpartition(name)[2].split()[0], 16)
 
 
 def bit(sig):
@@ -119,13 +132,14 @@ class CaptureSignals(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def start(self, mode, count, ms, *argv, ignore=(), exe=None, env=None):
+    def start(self, mode, count, ms, *argv, ignore=(), exe=None, env=None, stdin=None):
         def prepare():
-            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGCHLD):
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            for sig in (*CANCEL, *FATAL, signal.SIGCHLD):
                 signal.signal(sig, signal.SIG_IGN if sig in ignore else signal.SIG_DFL)
         return subprocess.Popen([exe or self.bin, mode, str(count), str(ms), *argv],
                                 cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                preexec_fn=prepare, env=env)
+                                preexec_fn=prepare, env=env, stdin=stdin)
 
     def run_program(self, *args, **kw):
         proc = self.start(*args, **kw)
@@ -246,22 +260,59 @@ __attribute__((constructor)) static void enable_notifications(void) {
     # the program with 128 + signal while a capture was running.
 
     def test_ignored_cancellation_signal_does_not_end_capture(self):
-        script = 'read n; kill -{} $PPID; sleep 0.2; printf "done$n"'
-        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        script = 'read n; for s in {}; do kill -$s $PPID; done; sleep 0.2; printf "done$n"'
+        for ignore in (*((sig,) for sig in CANCEL), FATAL):
+            names = " ".join(sig.name[3:] for sig in ignore)
             for mode in ("one", "many"):
-                with self.subTest(sig=sig.name, mode=mode):
-                    cmd = script.format(sig.name[3:])
-                    rc, out, err = self.run_program(mode, 2, 5000, SH, "-c", cmd, ignore=(sig,))
+                with self.subTest(ignore=names, mode=mode):
+                    cmd = script.format(names)
+                    rc, out, err = self.run_program(mode, 2, 5000, SH, "-c", cmd, ignore=ignore)
                     self.assertEqual((rc, err), (0, b""))
                     head = b"reports 2\n" if mode == "many" else b""
                     self.assertEqual(strip_mask(out), head + b"exit 0\ndone0exit 0\ndone1")
-                    self.assertTrue(ignored_mask(out) & bit(sig))
+                    self.assertEqual([sig for sig in ignore if not ignored_mask(out) & bit(sig)], [])
+
+    def test_no_handler_is_left_before_the_first_command_or_after_the_last(self):
+        for mode, count in (("one", 0), ("one", 1), ("many", 0), ("many", 1)):
+            with self.subTest(mode=mode, count=count):
+                rc, out, err = self.run_program(mode, count, 0, "/bin/true")
+                self.assertEqual((rc, err), (0, b""))
+                caught = ignored_mask(out, b"SigCgt:")
+                self.assertEqual([sig for sig in (*CANCEL, *FATAL, signal.SIGPIPE) if caught & bit(sig)], [])
+
+    def test_signal_ends_a_pool_without_commands_while_it_waits_for_input(self):
+        for sig in FATAL:
+            with (self.subTest(sig=sig.name),
+                  self.start("idle", 0, 0, stdin=subprocess.PIPE) as proc):
+                try:
+                    self.assertEqual(proc.stdout.readline(), b"ready\n")
+                    proc.send_signal(sig)
+                    self.assertEqual(proc.wait(timeout=10), -sig)
+                finally:
+                    proc.kill()
+
+    def test_c_code_keeps_its_own_alarm_and_handlers(self):
+        program = self.work / "alarm"
+        build_c(program, self.source + rb'''
+static volatile sig_atomic_t alarms, others;
+static void notify(int sig) { if (sig == SIGALRM) ++alarms; else ++others; }
+static void check_kept(void) {
+    if (alarms != 2 || others != 2 || !alarm(0)) abort();
+    if (signal(SIGALRM, SIG_DFL) != notify || signal(SIGUSR1, SIG_DFL) != notify) abort();
+}
+__attribute__((constructor)) static void use_alarm(void) {
+    if (signal(SIGALRM, notify) || signal(SIGUSR1, notify) || alarm(1000) || atexit(check_kept)) abort();
+}
+''')
+        script = 'read n; kill -ALRM $PPID; kill -USR1 $PPID; printf "done$n"'
+        rc, out, err = self.run_program("one", 2, 0, SH, "-c", script, exe=program)
+        self.assertEqual((rc, strip_mask(out), err), (0, b"exit 0\ndone0exit 0\ndone1", b""))
 
     def test_handled_cancellation_signal_still_propagates_after_cleanup(self):
         # Control: without SIG_IGN the signal still ends the program, after
         # the whole child group is stopped and reaped.
         script = 'echo $$ > pid; sleep 30 & echo $! >> pid; kill -{} $PPID; wait'
-        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        for sig in (*CANCEL, *FATAL):
             for mode in ("one", "many"):
                 for ignore in ((), (signal.SIGCHLD,)):
                     with self.subTest(sig=sig.name, mode=mode, ignore=ignore):
@@ -281,7 +332,7 @@ __attribute__((constructor)) static void enable_notifications(void) {
                                                     ignore=ignore)
                     self.assertEqual((rc, err), (0, b""))
                     child = ignored_mask(strip_mask(out))
-                    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                    for sig in CANCEL:
                         self.assertEqual(bool(child & bit(sig)), sig in ignore, sig.name)
 
     def test_wait_errors_keep_both_streams_and_never_signal_a_reused_pid(self):

@@ -195,6 +195,11 @@ void slop_crew_trace(const char *event, size_t id, size_t worker, const void *da
     char log[150];
     int n=snprintf(log,sizeof log,"trace %s %zu %zu %d %p %zu\n",event,id,worker,getpid(),data,count);
     if (n<0 || n>=(int)sizeof log || write(2,log,n)!=n) abort();
+    if (!strcmp(event,"send")) {
+        // Workers end with their dispatcher, so SIGQUIT may still kill it.
+        struct sigaction now;
+        if (sigaction(SIGQUIT,NULL,&now) || now.sa_handler==slop_cancel_signal) abort();
+    }
     if (!strcmp(event,"receive") && !id) {
         if (test("before")) _Exit(9);
         if (test("order")) {

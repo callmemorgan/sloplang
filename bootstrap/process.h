@@ -29,15 +29,28 @@ typedef struct {
 // Auto-reaping (SIGCHLD ignored or SA_NOCLDWAIT) is suspended until every
 // child is reaped: it would discard the status and free a PID that the
 // group cleanup still signals.
-static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE};
-enum { SLOP_SIGNAL_COUNT = sizeof slop_signals / sizeof *slop_signals };
+// A command runs in its own process group, so the other signals that would end
+// this process have to stop it first. They keep their default action until the
+// first launch, and are left alone when C code around Slop handles them.
+static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE,
+                                   SIGQUIT, SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ};
+enum { SLOP_SIGNAL_COUNT = sizeof slop_signals / sizeof *slop_signals, SLOP_LAUNCH_SIGNALS = 5 };
 static struct sigaction slop_previous[SLOP_SIGNAL_COUNT];
 static bool slop_replaced[SLOP_SIGNAL_COUNT];
 static bool slop_watching;
 
-static inline void slop_cancel_signal(int sig) { slop_interrupt = sig; }
+// A write that has moved some bytes returns their count, not EINTR, and stdio
+// then waits to write the rest. An alarm interrupts that wait too. Its own
+// signal must not replace the first one, which gives the exit status.
+static inline void slop_cancel_signal(int sig) {
+    if (sig != SIGALRM || !slop_interrupt) slop_interrupt = sig;
+    struct sigaction now;
+    if (sig != SIGPIPE && !sigaction(SIGALRM, NULL, &now) &&
+        now.sa_handler == slop_cancel_signal) alarm(1);
+}
 
 static inline void slop_restore_signals(void) {
+    if (slop_interrupt) alarm(0);
     for (int i = SLOP_SIGNAL_COUNT; i--;) {
         if (slop_replaced[i]) sigaction(slop_signals[i], &slop_previous[i], NULL);
         slop_replaced[i] = false;
@@ -51,19 +64,13 @@ static inline void slop_restore_signals(void) {
     }
 }
 
-static inline int slop_watch_signals(void) {
-    slop_parent_only();
-    // A live pool owns signal handling across calls. A nested capture or
-    // batch must not reset its interruption flag or overwrite its handlers.
-    if (slop_watching) return EBUSY;
-    slop_watching = true;
-    slop_interrupt = 0;
+static inline int slop_catch_signals(int first, int end) {
     struct sigaction cancel = {.sa_handler = slop_cancel_signal};
     sigemptyset(&cancel.sa_mask);
-    for (int i = 0; i < SLOP_SIGNAL_COUNT; ++i) {
+    for (int i = first; i < end; ++i) {
         int sig = slop_signals[i];
         struct sigaction now;
-        if (sigaction(sig, NULL, &now)) goto fail;
+        if (sigaction(sig, NULL, &now)) return errno;
         bool ignored = now.sa_handler == SIG_IGN;
         if (sig == SIGCHLD) {
             if (!ignored && !(now.sa_flags & SA_NOCLDWAIT)) continue;
@@ -72,16 +79,24 @@ static inline int slop_watch_signals(void) {
             now.sa_flags &= ~SA_NOCLDWAIT;
             if (ignored) now.sa_handler = SIG_DFL;
         } else {
-            if (ignored) continue;
+            if (ignored || (i >= SLOP_LAUNCH_SIGNALS && now.sa_handler != SIG_DFL)) continue;
             now = cancel;
         }
-        if (sigaction(sig, &now, &slop_previous[i])) goto fail;
+        if (sigaction(sig, &now, &slop_previous[i])) return errno;
         slop_replaced[i] = true;
     }
     return 0;
-fail:;
-    int error = errno;
-    slop_restore_signals();
+}
+
+static inline int slop_watch_signals(void) {
+    slop_parent_only();
+    // A live pool owns signal handling across calls. A nested capture or
+    // batch must not reset its interruption flag or overwrite its handlers.
+    if (slop_watching) return EBUSY;
+    slop_watching = true;
+    slop_interrupt = 0;
+    int error = slop_catch_signals(0, SLOP_LAUNCH_SIGNALS);
+    if (error) slop_restore_signals();
     return error;
 }
 
@@ -199,7 +214,8 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
     }
     // Group ownership makes a timeout cover descendants that inherit pipes.
     if ((rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP)) ||
-        (rc = posix_spawnattr_setpgroup(&attr, 0))) goto done;
+        (rc = posix_spawnattr_setpgroup(&attr, 0)) ||
+        (rc = slop_catch_signals(SLOP_LAUNCH_SIGNALS, SLOP_SIGNAL_COUNT))) goto done;
     child->start = sl_monotonic_ms();
     rc = posix_spawn(&child->pid, argv[0], &actions, &attr, argv, env ? env : environ);
 done:
