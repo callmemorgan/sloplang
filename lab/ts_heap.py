@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
 SHARING = ROOT / "bootstrap/sharing.h"
+DESCRIPTORS = ROOT / "bootstrap/descriptors.h"
 ASSERT_HELPERS = "4951bd50fc62311ec35dc13e183106c098f805c803d0428f2b4e9348946e9d3b"
 WORD_HELPERS = "fe75a211daa4254e5eca2c52e71160adb9e5be54c3e5401514ad3d31426ca89f"
-SHARING_HELPERS = "b70990c7cb13711fae0d7a11a64b72227bc1bcc844cda0dda88f15a0181fb73b"
+SHARING_HELPERS = "2b7dc0a8374c1158fea941ecfdeeab4e986af8570d2c1d9e681343d10b587cbe"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64
 MASK = (1 << BITS)-1
@@ -72,7 +73,7 @@ def check_words():
         raise ValueError("review changed word storage helpers")
     expect(BUILTINS.get("heap_part"), (["WordHeap", "usize"], "usize"))
     expect(BUILTINS.get("heap_share"), (["WordHeap", "WordMap", "usize"], "Bool"))
-    if sharing_digest(SHARING.read_bytes()) != SHARING_HELPERS:
+    if sharing_digest(DESCRIPTORS.read_bytes() + SHARING.read_bytes()) != SHARING_HELPERS:
         raise ValueError("review changed operations that share a heap")
 
 

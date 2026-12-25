@@ -16,6 +16,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#include "descriptors.h"
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
@@ -80,7 +81,7 @@ static inline bool sl_heap_share(WordHeap h, WordMap m, size_t at) {
     // Some systems insist on the second flag, and those before Linux 6.3 don't know it.
     int fd = memfd_create("slop", MFD_CLOEXEC | MFD_NOEXEC_SEAL);
     if (fd < 0 && errno == EINVAL) fd = memfd_create("slop", MFD_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0 || (fd = slop_above_stdio(fd)) < 0) return false;
     SlopShared *table = ftruncate(fd, (off_t)size) ? MAP_FAILED
         : slop_share_map(NULL, sizeof *table, MAP_SHARED, fd, SLOP_SHARE_HEAP + SLOP_KEY_SPACE);
     if (table == MAP_FAILED) { close(fd); return false; }

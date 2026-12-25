@@ -257,6 +257,32 @@ fn run(g:G)->Unit = {{
         for at in ("100", "101"):
             self.assertEqual(self.printed(exe, at), ["no"])
 
+    def test_text_for_a_closed_stream_never_reaches_the_heap(self):
+        exe = self.native("""
+fn quiet(g:G,me:usize)->Bytes = ""
+fn run(g:G)->Unit = {
+  let shared=heap_share(g.h,g.names,0)
+  heap_set(g.h,heap_part(g.h,1),7)
+  let first=arg(0)=="out"
+  if first then {
+    print_line("text")
+    flush_stdout()
+  } else err_line("text")
+  let kept=run_copies(2,buffer(),words(0),g,quiet) && shared && heap_get(g.h,0)==7
+  let answer=if kept then "kept" else "lost"
+  if first then err_line(answer) else print_line(answer)
+}
+""")
+        for number, stream in ((1, "out"), (2, "err")):
+            for closed in ((), (0,), (number,), (0, number)):
+                with self.subTest(stream=stream, closed=closed):
+                    p = subprocess.run([exe, stream], cwd=self.work, stdin=subprocess.DEVNULL, capture_output=True,
+                                       text=True, timeout=60, preexec_fn=lambda: [os.close(fd) for fd in closed])
+                    want = (0, "text\n", "kept\n") if stream == "out" else (0, "kept\n", "text\n")
+                    if number in closed:
+                        want = (2, "", "Slop runtime error: output error\n" if stream == "out" else "")
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), want)
+
     def test_other_builds_say_no(self):
         work = f"""fn run(g:G)->Unit = {{
   say(heap_share(g.h,g.names,{PAGE}))
@@ -271,6 +297,12 @@ fn run(g:G)->Unit = {{
         # A limit on the size of files covers this memory too. Passing it would end the program.
         limited = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 30, 1 << 30))
         self.assertEqual(self.printed(self.native(work), preexec_fn=limited), ["no", "1402", "8", "yes"])
+
+        # So does a memory file that gets descriptor 0 and can't move above 2.
+        def full():
+            os.close(0)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (3, 3))
+        self.assertEqual(self.printed(self.work / "program", preexec_fn=full), ["no", "1402", "8", "yes"])
 
 
 if __name__ == "__main__":

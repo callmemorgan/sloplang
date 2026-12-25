@@ -2,9 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import errno
+from itertools import combinations
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import stat
 import subprocess
@@ -81,6 +83,22 @@ fn main()->Unit = {
         }
       }
     }
+  }
+}
+'''
+# Prints to the chosen stream after each chunk. The exit status is the first error.
+PROGRESS = r'''use std.fs.{create_new,write_chunk,finish_new}
+fn main()->usize = match create_new("dst") {
+  Err(e)=>e.code,
+  Ok(file)=>{
+    for i in 0..2 {
+      match write_chunk(file,"data\n") { Err(e)=>{ return e.code }, Ok=>() }
+      if arg(0)=="out" then {
+        print_line("progress")
+        flush_stdout()
+      } else err_line("progress")
+    }
+    match finish_new(file) { Err(e)=>1, Ok=>0 }
   }
 }
 '''
@@ -220,11 +238,12 @@ class FileSinkTests(unittest.TestCase):
     def setUpClass(cls):
         folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.cli, cls.session, cls.inject = folder / "copy", folder / "session", folder / "faults"
-        cls.trace, cls.repeat = folder / "scratch", folder / "repeat"
+        cls.trace, cls.repeat, cls.progress = folder / "scratch", folder / "repeat", folder / "progress"
         build_c(cls.cli, generate(CLI))
         build_c(cls.session, generate(SESSION))
         generated = generate(PROGRAM)
         build_c(cls.repeat, generated)
+        build_c(cls.progress, generate(PROGRESS))
         build_c(cls.inject, generated.replace(b'#include "system.h"', FAULTS))
         build_c(cls.trace, b"#define SLOP_SCRATCH_TRACE\n" + generated)
 
@@ -241,6 +260,39 @@ class FileSinkTests(unittest.TestCase):
 
     def clean(self):
         self.assertEqual(list(self.work.rglob(".slop-out-*")), [])
+
+    def test_text_for_a_closed_stream_never_reaches_the_new_file(self):
+        def start(stream, closed, files=None):
+            def prepare():
+                for fd in closed:
+                    os.close(fd)
+                if files:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+            return subprocess.run([self.progress, stream], cwd=self.work, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=20, preexec_fn=prepare)
+
+        for closed in (fds for n in range(4) for fds in combinations(range(3), n)):
+            for number, stream in ((1, "out"), (2, "err")):
+                with self.subTest(closed=closed, stream=stream):
+                    self.dst.unlink(missing_ok=True)
+                    p = start(stream, closed)
+                    if number in closed:
+                        said = b"" if 2 in closed else b"Slop runtime error: output error\n"
+                        self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b"", said))
+                        self.assertFalse(self.dst.exists())
+                    else:
+                        text = b"progress\n"*2
+                        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                         (0, *((text, b"") if stream == "out" else (b"", text))))
+                        self.assertEqual(self.dst.read_bytes(), b"data\n"*2)
+                    self.clean()
+        # The directory and the file take 0 and 1. With a limit of 3, the file can't move.
+        self.dst.unlink(missing_ok=True)
+        for limit, code in ((3, errno.EINVAL), (4, 0)):
+            with self.subTest(limit=limit):
+                self.assertEqual(start("err", (0, 1), limit).returncode, code)
+                self.assertEqual(self.dst.exists(), not code)
+                self.clean()
 
     def test_binary_sizes_stdin_and_empty_input(self):
         target = self.work / "with spaces"

@@ -18,7 +18,7 @@ CONTEXT = "8a8095e497fbae14c890e82304403fd735414e4b6f34b1fa9825803160442c68"
 EMITTED = "c76b1d9c69500a090bdd3c1a99651037c199fede44071d24e5e5a0af546daac3"
 # The copy never calls slice, never makes a word heap and never numbers the
 # keys of a map.
-RUNTIME = "5bbb8348138c78d9b81c77f8b660aa16f930811cbf4ddae869f64a8f72b81509"
+RUNTIME = "3104ce41a89938a34e819508ee008b4da1143f0b712b07c65b7c096a294488e2"
 
 
 def extract(compiler):
@@ -30,7 +30,7 @@ def runtime():
     # Include the scratch release order, read/close behavior, the arithmetic
     # helpers and what turns a full read into a chunk. The only byte search
     # operation here is SIZE_MAX.
-    names = ("file_sink.h", "staging.h", "stream.h", "collections.h", "sharing.h", "runtime.h")
+    names = ("file_sink.h", "staging.h", "descriptors.h", "stream.h", "collections.h", "sharing.h", "runtime.h")
     parts = [(ROOT / "bootstrap" / name).read_text() for name in names]
     limits = (ROOT / "bootstrap/byte_search.h").read_text().splitlines()
     parts.extend(line for line in limits if "sl_usize_max(" in line)

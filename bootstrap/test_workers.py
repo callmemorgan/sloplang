@@ -1,9 +1,12 @@
 """Exercise process isolation, linear ownership and the publication boundary."""
 
 from collections import Counter
+import errno
+from itertools import combinations
 import json
 import os
 from pathlib import Path
+import resource
 import signal
 import subprocess
 import tempfile
@@ -180,6 +183,56 @@ fn reserve_old()->Result[Batch,ReserveError] = match start(1,1,sum) {
 }
 
 fn main()->Unit = match exercise() { Ok=>(),Err(e)=>print_line("error") }
+"""
+
+# Prints to the chosen stream while its workers wait. Every wrong answer counts 1.
+PROGRESS = BASE + """
+fn say(text:Bytes)->Unit = if arg(0)=="out" then {
+  print_line(text)
+  flush_stdout()
+} else err_line(text)
+
+fn count(in team:Team)->Result[usize,ReserveError] = {
+  let mut wrong=0
+  for i in 0..3 {
+    submit(team,Row(503,i),Row(599,7))?
+    say("progress")
+    match wait(team) {
+      Next(r) => { if r.outcome!=Confirmed(Value(i+7)) { wrong=wrong+1 } },
+      Idle | Stopped | Waiting => { wrong=wrong+1 }
+    }
+  }
+  Ok(wrong)
+}
+
+fn main()->usize = match start(2,2,sum) {
+  Ok(t) => match count(t) { Ok(n) => n, Err(e) => 100 },
+  Err(code) => code
+}
+"""
+
+# A failed check in a worker process, with the caller's text still buffered.
+BROKEN = """use std.option.{Option}
+use std.workers.{Batch,Team,Job,Answer,Row,Submission,Event,Outcome,ReserveError,start,reserve,push,send,wait}
+fn broken(job:Job)->Answer !{} = {
+  assert(1+1==3,"broken worker")
+  Value(0)
+}
+fn ask(in team:Team)->Result[Bool,ReserveError] = {
+  let mut b=reserve(team)?
+  let mut ok=false
+  let mut sent=Empty
+  push(mut b,Row(1,1),mut ok)
+  send(mut b,mut sent)
+  match wait(team) { Next(r)=>Ok(r.outcome==Uncertain(None)), Idle | Stopped | Waiting=>Ok(false) }
+}
+fn main()->Unit = {
+  print_line("before")
+  match start(1,1,broken) {
+    Ok(t)=>{ match ask(t) { Ok(lost)=>print_line(if lost then "lost" else "bad"), Err(e)=>print_line("bad") } },
+    Err(code)=>print_num(code)
+  }
+}
 """
 
 # Test-only instrumentation runs in the actual process after sending the
@@ -410,6 +463,45 @@ fn main()->Unit = {
         result, trace = self.invoke(self.driver, "short", status=2)
         self.assertGreater(int(result[0]), 0)
         self.assertIn("map", [e[0] for e in trace])
+
+    def plain(self, name, source):
+        result = self.translate(source)
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        build_c(self.work / name, result.stdout)
+        return self.work / name
+
+    def test_text_for_a_closed_stream_never_reaches_a_worker(self):
+        exe = self.plain("progress", PROGRESS)
+
+        def start(stream, closed, files=None):
+            def prepare():
+                for fd in closed:
+                    os.close(fd)
+                if files:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+            return subprocess.run([exe, stream], stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                                  preexec_fn=prepare)
+
+        for closed in (fds for n in range(4) for fds in combinations(range(3), n)):
+            for number, stream in ((1, "out"), (2, "err")):
+                with self.subTest(closed=closed, stream=stream):
+                    p = start(stream, closed)
+                    if number in closed:
+                        said = b"" if 2 in closed else b"Slop runtime error: output error\n"
+                        self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b"", said))
+                    else:
+                        text = b"progress\n"*3
+                        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                         (0, *((text, b"") if stream == "out" else (b"", text))))
+        # Neither end of the first socket can move, then only one of them.
+        for limit, code in ((3, errno.EINVAL), (4, errno.EMFILE)):
+            with self.subTest(limit=limit):
+                self.assertEqual(start("err", (0, 1), limit).returncode, code)
+
+    def test_a_failed_worker_does_not_repeat_buffered_text(self):
+        p = subprocess.run([self.plain("broken", BROKEN)], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                         (0, b"before\nlost\n", b"Slop runtime error: broken worker\n"))
 
     def test_inline_worker_keeps_an_immutable_cutoff_in_each_child(self):
         source = PROGRAM.replace("let mut team=start(2,2,sum)?",

@@ -17,7 +17,8 @@ MODEL = "352c753096d980acf76057fde3f1ca564f1975e62ded73ae5973f7706973eff4"
 
 def sources():
     root = crew.ROOT / "bootstrap"
-    return ((root / "workers.h").read_text(), (root / "supervised_chunks.h").read_text())
+    protocol = "\n".join((root / name).read_text() for name in ("workers.h", "descriptors.h"))
+    return protocol, (root / "supervised_chunks.h").read_text()
 
 
 def digest(protocol, consumer):

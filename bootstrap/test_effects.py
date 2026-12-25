@@ -391,6 +391,36 @@ fn main(in src:[u8])->Unit = {
                     output = self.run_program(jobs, mode, data=data, error=b"division by zero")
                     self.assertEqual(output, b"before\n")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "sets the size of a pipe")
+    def test_worker_failure_ends_the_program_even_if_nobody_reads(self):
+        """Flushing the finished chunk here would wait for a reader forever."""
+        import fcntl
+        self.build("""
+fn chunk(limit:usize,part:Bytes,offset:usize)->usize = {
+  assert(offset<limit,"second chunk")
+  print_bytes(part[0..8000])
+  1
+}
+fn main(in src:[u8])->Unit = {
+  print_line("before")
+  print_num(sum_chunks(src,10,parse_num(arg(0)),1,chunk))
+}
+""")
+        for jobs in ("1", "4"):
+            with self.subTest(jobs=jobs):
+                reader, writer = os.pipe()
+                fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
+                with open(reader, "rb") as output:
+                    with open(writer, "wb") as full:
+                        program = subprocess.Popen([self.exe, jobs], stdin=subprocess.PIPE, stdout=full,
+                                                   stderr=subprocess.PIPE)
+                    try:
+                        _, problem = program.communicate(b"x" * 262144 + b"\ny", timeout=20)
+                    finally:
+                        program.kill()
+                    self.assertEqual((program.returncode, problem), (2, b"Slop runtime error: second chunk\n"))
+                    self.assertEqual(output.read(), b"before\n")
+
     def test_failed_traversal_sentinel_and_overflow(self):
         self.build("""
 fn visit(c:usize,p data:Bytes)->usize = c

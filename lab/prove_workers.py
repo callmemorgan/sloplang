@@ -23,8 +23,8 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "d77843293a61ee93d8b8615706ad03c51297a993673382d12f8b916e67eef5b9"
-RUNTIME = "2627cbaa465d31b450e460058e94d311c9b4cef9c343b714d26f86f112f9edc6"
+MODEL = "8c4d485f2c5ff58bd664685bfa32c721271ce37b19f71b54ed168bf84ed19840"
+RUNTIME = "cf8ab9912d808e3160039e2a048376e9259da257c54c3c8745e7b31ffb9c3af5"
 CMP = r"(==|!=|<=|>=|<|>)"
 LIMIT = 32
 
@@ -37,7 +37,7 @@ def check_limit():
 
 def read_sources():
     return "\n".join((ROOT / name).read_text() for name in (
-        "bootstrap/workers.h", "std/workers.slop", "examples/worker_filter.slop"))
+        "bootstrap/workers.h", "bootstrap/descriptors.h", "std/workers.slop", "examples/worker_filter.slop"))
 
 
 def extract(source, *, runtime_only=False):

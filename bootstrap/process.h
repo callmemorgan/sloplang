@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include "descriptors.h"
 extern char **environ;
 
 enum {
@@ -146,18 +147,6 @@ static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
     (void)env;
     return ENOTSUP;
 #endif
-}
-
-// With stdin, stdout or stderr closed, a new descriptor can take its number.
-// Move it out of the way of the child's streams. The old one is closed even
-// on failure, which keeps errno.
-static inline int slop_above_stdio(int fd) {
-    if (fd > 2) return fd;
-    int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-    int error = errno;
-    close(fd);
-    errno = error;
-    return moved;
 }
 
 static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,

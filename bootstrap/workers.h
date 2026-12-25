@@ -168,9 +168,10 @@ static inline size_t sl_0N_crew_start(size_t workers, size_t rows, bool filter) 
         }
         int sockets[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) { error = errno; break; }
-        s->fd = sockets[0];
-        pid_t pid = fork();
-        if (pid < 0) { error = errno; close(sockets[1]); break; }
+        s->fd = slop_above_stdio(sockets[0]);
+        sockets[1] = slop_above_stdio(sockets[1]);
+        pid_t pid = s->fd < 0 || sockets[1] < 0 ? -1 : fork();
+        if (pid < 0) { error = errno; if (sockets[1] >= 0) close(sockets[1]); break; }
         if (pid == 0) {
             slop_crew_child = s;
             // Fatal checks in a child must bypass the parent's atexit handlers.
@@ -180,7 +181,7 @@ static inline size_t sl_0N_crew_start(size_t workers, size_t rows, bool filter) 
 #endif
             slop_interrupt = 0;
             slop_restore_signals();
-            close(sockets[0]);
+            close(s->fd);
             s->fd = sockets[1];
             for (size_t j = 0; j < i; ++j) {
                 close(p->slots[j].fd);

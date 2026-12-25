@@ -4,6 +4,7 @@
 #include "staging.h"
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include "descriptors.h"
 #endif
 
 // All aliases share a single staging file and terminal result. Keep the
@@ -91,7 +92,8 @@ static inline int slop_stage_open(FileSink sink, Bytes path) {
     sink->fd = slop_record_temp(sink->dir, sink->leaf, ".slop-out-", sink->tmp);
     if (sink->fd < 0) return errno;
     sink->staged = true;
-    return 0;
+    sink->fd = slop_above_stdio(sink->fd);
+    return sink->fd < 0 ? errno : 0;
 #else
     (void)sink;
     (void)path;
