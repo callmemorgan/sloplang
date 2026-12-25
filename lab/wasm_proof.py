@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 import operator
 
 from . import bit_logic, codeproof, linked_memory, machine_words, wasm_loops
-from .contracts import solver_problem, truncating_division
+from .contracts import Rejected, solver_problem, truncating_division
 from .focus_proof import Failure
 from .machine_words import constant
 from .wasm_binary import Invalid, Reader, read
@@ -223,26 +223,56 @@ def unsupported(op, code):
 def written(code):
     """Locals assigned before the end of the loop that starts here, then the memory if it writes any.
 
-    Any that the loop reads first come first. The rest usually hold
-    temporary values, which say little about the next iteration.
+    Any whose value at the start of an iteration can matter come first, and
+    the second result counts them. Each iteration replaces the others before
+    it reads them, so they say nothing about the next one. That count only
+    guides a search. The main pass still forgets every local listed here.
     """
     scan = Reader(code.data)
     scan.pos = code.pos
-    first, found, stores, depth = {}, set(), (), 1
-    while depth:
+    found, exposed, stores = {}, set(), ()
+    # The locals that every path to this point has replaced, or None after a jump.
+    # Each open block has those on every branch to its end, with those before an if.
+    now, blocks, leaving = frozenset(), [["loop", None, None]], None
+
+    def meet(left, right):
+        return right if left is None else left if right is None else left & right
+
+    while blocks:
         op = scan.byte()
-        if op in (0x02, 0x03, 0x04, 0x3f):
+        if op in (0x02, 0x03, 0x04):
             scan.byte()
-            depth += op != 0x3f
+            blocks.append([{0x02: "block", 0x03: "loop", 0x04: "if"}[op], None, now])
+        elif op == 0x05:
+            blocks[-1][1] = meet(blocks[-1][1], now)
+            now, blocks[-1][0] = blocks[-1][2], "else"
         elif op == 0x0b:
-            depth -= 1
-        elif op in (0x0c, 0x0d, 0x10):
+            kind, ends, before = blocks.pop()
+            if kind != "loop":
+                now = meet(ends, now)
+            if kind == "if":
+                now = meet(now, before)
+        elif op in (0x0c, 0x0d):
+            depth = scan.integer()
+            if depth >= len(blocks):
+                leaving = meet(leaving, now)
+            elif blocks[-depth-1][0] != "loop":
+                blocks[-depth-1][1] = meet(blocks[-depth-1][1], now)
+            if op == 0x0c:
+                now = None
+        elif op in (0x00, 0x0f):
+            now = None
+        elif op == 0x3f:
+            scan.byte()
+        elif op == 0x10:
             scan.integer()
         elif 0x20 <= op <= 0x22:
             index = scan.integer()
-            first.setdefault(index, op)
             if op != 0x20:
-                found.add(index)
+                found.setdefault(index)
+                now = None if now is None else now | {index}
+            elif now is not None and index not in now:
+                exposed.add(index)
         elif op in (0x41, 0x42):
             scan.integer(32 if op == 0x41 else 64, signed=True)
         elif op in LOADS or op in STORES:
@@ -255,7 +285,12 @@ def written(code):
         elif op not in BARE:
             raise unsupported(op, scan)
         # The main pass stops at any write that this scan missed.
-    return *sorted(found, key=lambda i: (first[i] != 0x20, i)), *stores
+    leaving = meet(leaving, now)
+    if leaving is not None:
+        # The code after the loop may still read what an iteration left alone.
+        exposed.update(found.keys() - leaving)
+    needed = sorted(found.keys() & exposed)
+    return (*needed, *sorted(found.keys() - exposed), *stores), len(needed)
 
 
 def bulk(code):
@@ -268,7 +303,7 @@ def bulk(code):
 
 def loop_start(proof, code, exits, live, slots):
     """Learn what every iteration preserves, then continue from an arbitrary one."""
-    changed = written(code)
+    changed, needed = written(code)
     if any(i >= len(slots)-1 for i in changed):
         raise Invalid("invalid local index")
 
@@ -280,7 +315,7 @@ def loop_start(proof, code, exits, live, slots):
     new = not proof.trial and code.pos not in proof.loops
     if new:
         proof.loops.add(code.pos)
-    loop = wasm_loops.enter(proof, live, slots, changed, follow)
+    loop = wasm_loops.enter(proof, live, slots, changed, needed, follow)
     if new and loop.measure is None:
         proof.loops.remove(code.pos)  # Nothing branches back to it.
     return loop
@@ -362,7 +397,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             if len(frames) >= MAX_DEPTH or code.byte() != 0x40 or stack:
                 raise Invalid("expected a loop without operands or results")
             if rounds:
-                frames.append(wasm_loops.Rounds(code.pos, rounds, frozenset(written(code)), slots.copy()))
+                frames.append(wasm_loops.Rounds(code.pos, rounds, frozenset(written(code)[0]), slots.copy()))
                 continue
             if not proof.trial:
                 live = proof.admitted(live)
@@ -689,6 +724,11 @@ def validate(data, spec):
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {solver_problem(exc)}")
     except too_deep:
         codeproof.fail("code_unknown", "could not decide a WebAssembly obligation. It chains too many operations")
+    except Rejected as exc:
+        # The source proof got past this contract, but the linked code asks for more.
+        codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. The contract has {exc}"
+                       if exc.diagnostic["code"] == "proof_limit" else f"could not decide a WebAssembly obligation. {exc}",
+                       **{key: value for key, value in exc.diagnostic.items() if key not in ("category", "code", "message")})
     entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}
     return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages[0], "memory_limit_pages": module.pages[1],
             **codeproof.engine(spec, count),

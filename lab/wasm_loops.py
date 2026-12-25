@@ -201,8 +201,14 @@ def source(proof):
             guessed = [name for name in sorted(words) if name in known]
             settled = {name: given[name] for name in sorted(words) if name in given and name not in known}
             used = [*((frame, name) for name in guessed), *(key for claim in settled.values() for key in claim.used)]
-            return Claim(tuple(dict.fromkeys(used)), lambda env: build(
-                {**values(settled, env), **{name: env[frame, name] for name in guessed if (frame, name) in env}}, env))
+
+            def filled(env):
+                scope = {**values(settled, env), **{name: env[frame, name] for name in guessed if (frame, name) in env}}
+                # The limit on proof calls is for one claim. Every guess about this function shares the same check.
+                check.expansions = 0
+                return build(scope, env)
+
+            return Claim(tuple(dict.fromkeys(used)), filled)
 
         def value(node):
             return claim([node], lambda scope, _: check.expr(node, scope, None, scope))
@@ -531,8 +537,11 @@ def inductive(proof, entry, start, head, edges, guesses, known=(), proved=None):
     return kept
 
 
-def enter(proof, live, slots, changed, follow):
-    """Replace what the loop changes by arbitrary values, then learn about them."""
+def enter(proof, live, slots, changed, needed, follow):
+    """Replace what the loop changes by arbitrary values, then learn about them.
+
+    Only the first few locals, as many as needed, matter to the next iteration.
+    """
     from .codeproof import fail
 
     ops = proof.ops
@@ -567,10 +576,11 @@ def enter(proof, live, slots, changed, follow):
     proof.samples.extend(state for run in runs for state in run.states)
     known = source(proof)
     near = places(proof, known)
-    order = [i for i in changed if i != MEMORY]
+    order = changed[:needed]
+    tried = (*order, *(i for i in changed if i == MEMORY))
     ratios = {(order[i], order[j]): ratio
               for (i, j), ratio in loop_samples.ratios(ops, [head[i][1] for i in order], runs).items()}
-    choices = {name: ranked(proof, live, changed, start, known, name, near, runs)
+    choices = {name: ranked(proof, live, tried, start, known, name, near, runs)
                for name in dict.fromkeys(name for claim in (*known.facts, *known.measures) for name in claim.used)}
     likely = {name: first for name, (first, _) in choices.items()}
     others = {name: rest for name, (_, rest) in choices.items()}
@@ -582,9 +592,9 @@ def enter(proof, live, slots, changed, follow):
 
     def suggest(likely, wanted=None):
         guesses = [*(fact for claim in known.facts for fact in translate(claim, likely, olds)),
-                   *(untouched(proof, start) if MEMORY in changed else ()),
-                   *(lockstep(proof, changed, start, head, near, runs) if proof.outputs else ()),
-                   *islice(bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
+                   *(untouched(proof, start) if MEMORY in tried else ()),
+                   *(lockstep(proof, tried, start, head, near, runs) if proof.outputs else ()),
+                   *islice(bounds(proof, tried, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
                    *(fact for claim in single for fact in translate(claim, others))]
         if wanted is not None:
             guesses = [guess for guess in usable(guesses, start) if noted(ops, guess, start, head).ranged == wanted]
@@ -617,7 +627,7 @@ def enter(proof, live, slots, changed, follow):
             for guard, state in trial.edges)
 
     options = [*(m for claim in known.measures for m in translate(claim, likely)),
-               *readings(proof, changed, start, "usize", near)]
+               *readings(proof, tried, start, "usize", near)]
     measure = next(filter(shrinks, usable(options, start)), None)
     forget()
     if measure is None:

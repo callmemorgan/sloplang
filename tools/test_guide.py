@@ -18,7 +18,7 @@ GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 GUIDE = (ROOT / "design/short-guide.md").read_text()
 EXAMPLES = re.findall(r"^```slop\n(.*?)^```", GUIDE, re.M | re.S)
-LIMIT = 8_000
+LIMIT = 8_200
 MAIN = "fn main()->Unit = ()\n"
 # A library needs a public function that promises something.
 ANSWER = "\npub fn answer()->usize !{}\n  ensures out==0\n= 0\n"
@@ -33,6 +33,9 @@ FILES = {
     "shapes.slop": "pub fn area(w h:u32)->u64 !{}\n  ensures out==w*h\n= u64(w)*u64(h)\n\npub fn weight(n:u32)->u64 !{}\n  ensures out==n\n= u64(n)\n",
     "geo/shapes.slop": "pub type Size = {w:u32,h:u32}\npub fn area(w h:u32)->u64 = u64(w)*u64(h)\n",
     "geo/walls.slop": "use option.{Option}\n\npub fn wall(n:u32)->Option[u32] !{}\n  ensures out==Some(n)\n= Some(n)\n",
+    "grid.slop": "pub fn clear(mut xs:[u8])->Unit !{state}\n  ensures all(0,xs.len,|i| xs[i]==0)\n= {\n  for i in 0..xs.len\n"
+                 "    invariant all(0,i,|j| xs[j]==0) { xs.set(i,0) }\n}\n\npub fn step(in xs:[u8],i:usize)->u8 !{}\n"
+                 "  ensures out==(if i<xs.len then xs[i] else 0)\n= if i<xs.len then xs[i] else 0\n",
     "option.slop": "pub type Option[T] = None | Some(T)\n",
 }
 

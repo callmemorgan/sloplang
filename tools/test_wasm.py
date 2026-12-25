@@ -1,5 +1,6 @@
 """Check target diagnostics always, plus real WASI modules with ZIG and Node."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from tools import wasm
 from tools.wasm import ROOT, TARGET
 
 
@@ -133,6 +136,27 @@ class DriverTests(unittest.TestCase):
                 self.zig.write_text("#!/bin/sh\nfor name do :; done\n"
                                     f'echo partial > "$name"\nexit {exit_code}\n')
                 self.invoke("fn main()->Unit = ()", status=exit_code or 2)
+
+    def test_zig_is_found_on_path_or_in_a_virtual_environment(self):
+        slop, here, tools = (self.work / name for name in ("slop", "here", "tools"))
+        for folder in (slop, here, tools):
+            folder.mkdir()
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(here)
+        with patch.object(wasm, "ROOT", slop), patch.dict(os.environ, PATH=str(tools)):
+            with self.assertRaisesRegex(ValueError, "cannot find Zig"):
+                wasm.find_zig()
+            # The best one comes last.
+            for path in (here / ".venv/lib/python3.12/site-packages/ziglang/zig",
+                         slop / ".venv/lib/python3.12/site-packages/ziglang/zig", tools / "zig"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                # Skip a file that cannot run.
+                with self.assertRaises(ValueError) if path.is_relative_to(here) else nullcontext():
+                    self.assertNotEqual(Path(wasm.find_zig()), path)
+                path.chmod(0o755)
+                self.assertEqual(Path(wasm.find_zig()), path)
 
     def test_no_source_overwrite(self):
         source = "fn main()->Unit = ()"

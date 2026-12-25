@@ -1,4 +1,4 @@
-"""Build a WASI Preview 1 command or a verified WebAssembly library."""
+"""Build a WASI Preview 1 command or a WebAssembly library, verified by default."""
 
 import argparse
 from hashlib import sha256
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,18 @@ def standalone(code, spec):
     return prefix + code + ("\n".join(lines) + "\n").encode()
 
 
+def find_zig():
+    """Zig from PATH, or the one that lab/wasm-requirements.txt installs next to Slop or in the current directory."""
+    if found := shutil.which("zig"):
+        return found
+    for folder in dict.fromkeys((ROOT, Path.cwd())):
+        for path in sorted(folder.glob(".venv/lib/python3*/site-packages/ziglang/zig")):
+            if os.access(path, os.X_OK):
+                return path
+    raise ValueError("cannot find Zig. Set ZIG to its path, put zig on PATH, or install the packages in "
+                     "lab/wasm-requirements.txt into .venv")
+
+
 def compile_module(zig, code, candidate, standalone_code):
     flags = [zig, "cc", "-target", TARGET]
     cc = [*flags, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", "-"]
@@ -127,6 +140,18 @@ def recorded(command):
     return code, report, program, data
 
 
+def unproved(command):
+    """Translate a library that nobody has proved. Its C keeps every runtime check."""
+    from lab.contracts import Program, Rejected
+
+    data = verified.native([*command, "--proof-library"])
+    try:
+        # The exports need their types from the compiler. Nothing here asks for a proof, so leave Z3 out.
+        return data.pop("candidate_c").encode(), Program(data, evidence=certificates.Evidence(no_z3=True))
+    except Rejected as exc:
+        raise verified.Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
+
+
 def seal(report, candidate, document, compiler):
     """Add the evidence, then check the exact file to publish the way a stranger will."""
     from lab import bundle
@@ -153,13 +178,14 @@ def seal(report, candidate, document, compiler):
 
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
           exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None, certified=False):
-    if not verify and (library is not None or exports or require_code or recheck is not None
-                       or proof is not None or no_z3):
-        raise ValueError("code proofs and exports require source verification")
+    if not verify and (exports and library is None or require_code or recheck is not None or proof is not None or no_z3):
+        raise ValueError("code proofs and exports from a command require source verification")
     if certified and (not verify or library is None or recheck is not None):
         raise ValueError("a certified build needs a new library and source verification")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
+    if zig is None and recheck is None:
+        zig = find_zig()
 
     spec = None
     if verify:
@@ -198,6 +224,15 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             modules = bundle.collect(program, root or source.absolute().parent, std_root)
             document = bundle.encode((library, *exports), modules, certificate)
         verified.check_destination(report, output)
+    elif library is not None:
+        from lab import codeproof
+
+        codeproof.check_export_name(library)
+        command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET, subject=library)
+        code, program = unproved(command)
+        spec = codeproof.library_profile(program, (library, *exports), wasm=True)
+        code = standalone(code, spec)
+        report = {"verification": "disabled", "target": TARGET, "artifact": "wasm_library", "exports": [library, *exports]}
     else:
         command = [compiler, "--target", TARGET, "--file", source.absolute(), "--no-verify"]
         if as_json:
@@ -220,9 +255,13 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
                 verified.confirm(command, report["revision"])
             verified.check_destination(report, output)
         else:
-            with candidate.open("rb") as stream:
-                if stream.read(8) != b"\0asm\x01\0\0\0":
-                    raise ValueError("the linker did not write a WebAssembly module")
+            raw = candidate.read_bytes()
+            if not raw.startswith(b"\0asm\x01\0\0\0"):
+                raise ValueError("the linker did not write a WebAssembly module")
+            if library is not None:
+                from lab import bundle
+                if bundle.split(raw)[1] is not None:
+                    raise ValueError("an unverified library cannot carry evidence")
         os.replace(candidate, output)
     return report
 
@@ -249,8 +288,8 @@ def main():
     parser.add_argument("--std-root", type=Path, help="trusted std directory")
     parser.add_argument("--compiler", default=os.environ.get("SLOPC", ROOT / "build/slopc"),
                         help="path to slopc (default: SLOPC or build/slopc)")
-    parser.add_argument("--zig", default=os.environ.get("ZIG", "zig"),
-                        help="path to Zig with WASI support (default: ZIG or zig on PATH)")
+    parser.add_argument("--zig", default=os.environ.get("ZIG") or None,
+                        help="path to Zig with WASI support (default: ZIG, zig on PATH, or the one in .venv)")
     dest = parser.add_mutually_exclusive_group()
     dest.add_argument("-o", "--output", type=Path, help="output path (default: NAME.wasm in cwd)")
     dest.add_argument("--recheck", type=Path, metavar="MODULE",
@@ -268,17 +307,19 @@ def main():
     group.add_argument("--verify", dest="policy", action="append_const", const=True,
                        help="verify the source for the 32-bit target (default)")
     group.add_argument("--no-verify", dest="policy", action="append_const", const=False,
-                       help="build without a source proof")
+                       help="build without any proof. The module keeps its runtime checks")
     args = verified.parse_build_args(parser)
     if args.policy and len(args.policy) > 1:
         parser.error("choose one verification option")
     verify = args.policy != [False]
-    if args.library and (len(args.library) != 1 or not verify):
-        parser.error("use --library once with verification enabled")
-    if args.certified and (not args.library or args.recheck):
+    if args.library and len(args.library) != 1:
+        parser.error("use --library once")
+    if args.certified and (not args.library or args.recheck or not verify):
         parser.error("use --certified to build a --library. Check the finished file with ./slop verify")
     if (args.proof or args.no_z3) and not verify:
         parser.error("a source proof cannot be combined with --no-verify")
+    if not verify and (args.recheck or args.require_code_proof or args.export and not args.library):
+        parser.error("--no-verify proves nothing, so it cannot check a module or export functions from a command")
     try:
         output = args.output or Path(args.file.name).with_suffix(".wasm")
         report = build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig,
@@ -294,6 +335,9 @@ def main():
             print(json.dumps(report))
         else:
             print("verification disabled (--no-verify)")
+            if args.library:
+                # The checker refuses proved code that does this.
+                print("The code may use the first 64 KiB of the module's memory as its stack. Put your bytes after that")
     except verified.Failure as exc:
         strict = args.library or args.export or args.recheck or args.require_code_proof or args.proof or args.no_z3
         return verified.diagnose(exc, args.json, allow_skip=not strict)

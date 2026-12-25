@@ -11,8 +11,8 @@ from unittest.mock import patch
 import z3
 
 from lab import focus_proof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import loop_samples, replay_terms, wasm_loops, wasm_proof
-from lab.test_wasm_memory import Checks, EngineChecks, guarded, mutants, reader, specs
+from lab import loop_samples, proof_calls, replay_terms, wasm_binary, wasm_loops, wasm_proof
+from lab.test_wasm_memory import Checks, EngineChecks, assemble, guarded, mutants, reader, specs
 from tools import wasm
 
 
@@ -354,7 +354,7 @@ class Loops(Checks):
             late = FIRST.replace(MORE, f"{MORE} get 3; i32.const 8; i32.ge_u; if; get 1; return; end;")
             self.denies(search(late), "code_loop", "It might enter a loop in an unexpected state", self.locate)
         # A write that the scan misses would leave an old value in place for every iteration.
-        with patch.object(wasm_proof, "written", return_value=()):
+        with patch.object(wasm_proof, "written", return_value=((), 0)):
             self.denies(search(FIRST), "code_format", "unexpected write inside a loop", self.locate)
 
     def test_runs_on_small_inputs_never_contradict_a_proved_fact(self):
@@ -465,6 +465,44 @@ class Loops(Checks):
                 self.accepts(raw, (spec,))
                 self.assertLess(tried.call_count, 3000)
                 tried.reset_mock()
+
+    def test_the_limit_on_proof_calls_is_for_one_guess(self):
+        """Every guess about a function uses the same check, and they can mention a helper thousands of times."""
+        specs = self.source_specs("""fn blank(c:u8)->Bool !{}
+  ensures out==(c==32 || c==9)
+= c==32 || c==9
+pub fn skip(in src:[u8])->usize !{}
+  ensures out<=src.len && all(0,out,|j| blank(src[j])) && (out==src.len || !blank(src[out]))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| blank(src[j])) { if !blank(src[i]) { return i } }
+  src.len
+}
+""", "skip")
+        byte = "get 0; get 2; i32.add; i32.load8_u 0 0; tee 3;"
+        raw = reader(guarded(f"""block; loop; get 2; get 1; i32.ge_u; br_if 1; {byte} i32.const 32; i32.ne; get 3;
+            i32.const 9; i32.ne; i32.and; br_if 1; get 2; i32.const 1; i32.add; set 2; br 0; end; end; get 2; return;"""),
+                     name="skip", inputs=(32, 32), locals_=b"\x01\x02\x7f")
+        # The contract itself mentions the helper twice.
+        with patch.object(proof_calls, "MAX_EXPANSIONS", 2):
+            self.assertEqual(self.accepts(raw, specs)["loops"], 1)
+
+    def test_only_a_local_that_an_iteration_can_read_matters(self):
+        n = "i32.const 1;"
+        for body, all_, needed in (
+                (f"get 0; {n} i32.add; tee 1; set 0; get 0; br_if 0", (0, 1), 1),
+                # A branch can skip the assignment, and the code after the block reads what was there.
+                (f"block; get 0; br_if 0; {n} set 1; end; get 1; set 0; br 0", (0, 1), 2),
+                (f"get 0; if; {n} set 1; else; {n} set 1; end; get 1; set 0; br 0", (0, 1), 1),
+                (f"get 0; if; {n} set 1; end; get 1; set 0; br 0", (0, 1), 2),
+                # The loop can end before the assignment, so the code after it may see an earlier value.
+                (f"get 0; i32.eqz; br_if 1; {n} set 1; get 1; set 0; br 0", (0, 1), 2),
+                (f"loop; {n} set 2; get 2; br_if 0; end; get 2; br_if 0", (2,), 0),
+                (f"loop; get 2; {n} set 2; br_if 0; end; get 2; br_if 0", (2,), 1)):
+            with self.subTest(body=body):
+                code = wasm_binary.Reader(assemble(f"{body}; end; end; get 1"))
+                found, count = wasm_proof.written(code)
+                self.assertEqual((tuple(sorted(found)), count, code.pos), (all_, needed, 0))
 
     def test_scalar_loops_need_no_memory(self):
         source = """pub fn halve(n:usize)->usize !{}

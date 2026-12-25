@@ -3,6 +3,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+from pathlib import Path
 import random
 import shlex
 import subprocess
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import z3
 
 from lab import codeproof, linked_memory, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import linked_integer, verified, wasm_binary, wasm_proof
+from lab import bundle, linked_integer, proof_calls, verified, wasm_binary, wasm_proof
 from tools import wasm
 
 
@@ -171,8 +172,11 @@ class CodeChecks(unittest.TestCase):
         decl = "pub fn f(x:u8)->u8 ensures out==x = x\n"
         self.source.write_text(decl)
         args = ("wasm", self.source, "--library", "f", "-o", self.output)
-        for options in (("--no-verify",), ("--library", "f")):
-            self.call(*args, *options, status=2)
+        for options in (("--library", "f"), *(("--no-verify", *more) for more in (
+                ("--certified",), ("--require-code-proof",), ("--no-z3",), ("--proof", "x"), ("--verify",)))):
+            self.assertIn(b"usage: slop wasm", self.call(*args, *options, status=2).stderr)
+        self.call("wasm", self.source, "--no-verify", "--library", "f", "--recheck", self.output, status=2)
+        self.call("wasm", self.source, "--no-verify", "--export", "f", "-o", self.output, status=2)
         for options in (("--export", "f"), ("--export", "unknown"), ("--export", "main")):
             result = self.call(*args, *options, "--json", status=1)
             self.assertEqual(json.loads(result.stderr)["code"], "code_export")
@@ -184,6 +188,85 @@ class CodeChecks(unittest.TestCase):
             self.assertEqual(json.loads(result.stderr)["code"], reason, result.stderr)
         self.assertEqual(self.output.read_bytes(), b"previous")
         self.assertFalse((self.work / "invoked").exists())
+
+    def test_an_unproved_library_keeps_its_checks_and_claims_nothing(self):
+        self.assertTrue(policy.ZIG and policy.NODE, "set ZIG and install Node")
+        # Neither contract holds, and most functions have none.
+        self.source.write_text("""pub fn at(in s:[u8],i:usize)->u8 !{}
+  ensures out==0
+= s[i]
+pub fn share(n:u32)->u32 !{} = 100/n
+pub fn total(a b:u32)->u32 !{} = a+b
+pub fn put(mut s:[u8],in t:[u8],i:usize)->Unit !{state}
+  ensures s[0]==t[0]
+= { s.set(i,t[i]) }
+""")
+        # A proof that starts would not finish here.
+        names = ("--library", "at", "--export", "share", "--export", "total", "--export", "put")
+        with self.subTest("without Z3"):
+            run = self.call("wasm", "--no-verify", self.source, *names, "-o", self.output)
+        self.assertTrue(run.stdout.startswith(b"verification disabled (--no-verify)\n"))
+        self.assertNotIn(b"verified", run.stdout.lower())
+        raw = self.output.read_bytes()
+        self.assertEqual(bundle.split(raw), (raw, None))
+        report = json.loads(self.call("wasm", "--no-verify", self.source, *names, "--json", "-o", self.output).stdout)
+        self.assertEqual(report, {"verification": "disabled", "target": "wasm32-wasi", "artifact": "wasm_library",
+                                  "exports": ["at", "share", "total", "put"]})
+        self.assertIn(b"no Slop evidence", self.call("verify", self.output, status=1).stderr)
+        for flags in ((), ("--no-z3",)):
+            self.call("wasm", self.source, *names, *flags, "--recheck", self.output, status=1)
+        script = """
+const {memory,at,share,total,put}=new WebAssembly.Instance(new WebAssembly.Module(require("fs").readFileSync(process.argv[1])),{}).exports
+memory.grow(1)
+const base=65536, tried=f=>{try{return f()}catch(error){return error instanceof WebAssembly.RuntimeError?"trap":"?"}}
+new Uint8Array(memory.buffer)[base+3]=77
+put(base,2,base+2,2,1)
+console.log(JSON.stringify([at(base,2,1),share(7),total(1,2),...[()=>at(base,2,2),()=>share(0),()=>total(-1,1),()=>at(131071,2,0),
+  ()=>put(base,2,base+1,2,0),()=>put(base,2,base+2,2,2)].map(tried)]))
+"""
+        shown = subprocess.run([policy.NODE, "-e", script, self.output], capture_output=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(shown), [77, 14, 3, *["trap"]*6])
+        self.output.write_bytes(b"previous")
+        for change, code in (("pub fn", "code_export"), ("s[i]", None)):
+            self.source.write_text(self.source.read_text().replace(change, "fn" if code else "missing(i)"))
+            run = self.call("wasm", "--no-verify", self.source, *names, "--json", "-o", self.output, status=1)
+            if code:
+                self.assertEqual(json.loads(run.stderr)["code"], code)
+        self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_an_unproved_library_cannot_carry_evidence(self):
+        self.output.write_bytes(b"previous")
+        self.source.write_text("pub fn selected(x:u32)->u32 !{} = x\n")
+        (self.work / "fixture").write_bytes(bundle.attach(library_module(), b"claims"))
+        self.env["ZIG"] = self.script("link", """
+cat >/dev/null
+while [ "$1" != -o ]; do shift; done
+cp fixture "$2"
+""")
+        run = self.call("wasm", "--no-verify", self.source, "--library", "selected", "-o", self.output, status=2)
+        self.assertIn(b"cannot carry evidence", run.stderr)
+        self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_too_many_proof_calls_stop_with_a_message(self):
+        self.source.write_text("""fn half(n:u32)->u32 !{}
+  ensures out==n/2
+= n/2
+pub fn selected(code:u32)->u32
+  ensures out==half(code)
+= code/2
+""")
+        self.output.write_bytes(library_module(bytes.fromhex("20 00 41 01 76")))
+        for flags in ((), ("--no-z3",)):
+            self.call("wasm", self.source, "--library", "selected", "--recheck", self.output, *flags)
+        for local in (False, True):
+            command = verified.command_for(builds.COMPILER, builds.ROOT, self.source, target=wasm.TARGET, subject="selected")
+            spec = codeproof.library_profile(verified.build_unit(command, library=True, no_z3=local)[2], ("selected",), wasm=True)
+            with patch.object(proof_calls, "MAX_EXPANSIONS", 0), self.assertRaises(verified.Failure) as caught:
+                wasm_proof.validate(library_module(bytes.fromhex("20 00 41 01 76")), spec)
+            error = caught.exception.fields
+            self.assertEqual((error["code"], error["category"], error["function"]), ("code_unknown", "proof", "selected"))
+            self.assertIn("too many proof calls", error["message"])
+            self.assertEqual(Path(error["file"]).name, self.source.name)
 
     def test_library_will_not_publish_a_command_or_a_module_with_imports(self):
         self.output.write_bytes(b"last good library")

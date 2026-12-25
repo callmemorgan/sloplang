@@ -7,6 +7,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `slop check app.slop` | Proves every function in a program. Nothing runs |
 | `slop check --library area shapes.slop` | The same for a file without `main`. Name one of its `pub` functions |
 | `slop run --no-verify app.slop -- ARG...` | Runs a program without proofs. Types, ownership and effects are still checked |
+| `slop wasm grid.slop --library clear --export step` | Proves and builds a [WebAssembly library](#webassembly-libraries) |
 | `slop build app.slop -o app` | Proves and builds a program. `--no-verify` works here, too |
 | `slop fuzz shapes.slop area --runs 100` | Tests contracts on generated inputs, even where proofs don't reach |
 | `slop holes app.slop` | Shows the type and the names that fit where you wrote `_` for an unfinished expression |
@@ -431,6 +432,12 @@ fn greet(name:Bytes)->Unit !{io}
 - A generic function is proved for each type that the file uses it with, so it needs at least one use, and always an `ensures`.
 
 An unsupported form fails with `this effect has no proof model` or `cannot prove ... in this profile`, even in code that never runs. So keep the functions to prove in a file without one, prove that file with `--library` and run the program with `--no-verify`. `--partial` isn't a workaround: it skips every function with effects or recursion and succeeds even if a proof fails. Both need a `main`. To check only the types in a library, import it in a file with `fn main()->Unit = ()`.
+
+## WebAssembly libraries
+
+`slop wasm` exports memory and named `pub` functions in a module without imports. They take integers, `Bool`, `Bytes`, `in xs:[u8]` or `mut xs:[u8]`, returning an integer, `Bool` or `Unit` (with a `mut` slice). The host passes slices as memory address and length. `usize` is 32 bits. Slices outside memory trap, as do `mut` slices overlapping another.
+
+`ensures` must settle the result and every `mut` slice byte, like `all(0,xs.len,|i| xs[i]==0)`. `--no-verify` builds an unproved draft that may use the first 64 KiB of memory. `--certified` embeds sources and proof for `slop verify`. Needs Zig.
 
 ## Read a failure
 

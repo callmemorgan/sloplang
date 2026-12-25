@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 import operator
 
 from . import bit_logic, codeproof, elf_library, machine_words, replay_terms
-from .contracts import solver_problem, truncating_division
+from .contracts import Rejected, solver_problem, truncating_division
 
 
 ARGUMENTS = (7, 6, 2, 1, 8, 9)
@@ -704,6 +704,11 @@ def validate(raw, spec):
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {solver_problem(exc)}")
     except too_deep:
         codeproof.fail("code_unknown", "could not decide a native function obligation. It chains too many operations")
+    except Rejected as exc:
+        # The source proof got past this contract, but the linked code asks for more.
+        codeproof.fail("code_unknown", f"could not decide a native function obligation. The contract has {exc}"
+                       if exc.diagnostic["code"] == "proof_limit" else f"could not decide a native function obligation. {exc}",
+                       **{key: value for key, value in exc.diagnostic.items() if key not in ("category", "code", "message")})
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
             **codeproof.engine(spec, count),
             "obligations": sum(row["obligations"] for row in rows)}

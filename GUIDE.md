@@ -1969,6 +1969,20 @@ Use `--library NAME` to choose the first export. Add `--export NAME` for each ad
 ./slop wasm examples/contracts/weeks.slop --library weeks --export extra_days --no-z3 -o build/weeks.wasm
 ```
 
+### Try a library before its proof works
+
+You can call a library from its host before you finish the contracts and loop invariants.
+
+```sh
+./slop wasm --no-verify std/bounds.slop --library fits_range -o build/draft.wasm
+```
+
+This prints `verification disabled (--no-verify)`. Slop still checks types, ownership and effects. The module has the same exports as a verified one and keeps its runtime checks, so an index outside a slice or a sum that doesn't fit still traps. Nothing holds the functions to their contracts. `--no-verify` can't be combined with `--certified`, `--recheck` or `--require-code-proof`, and `./slop verify` refuses the file.
+
+One thing differs from a verified library. An unproved module may use the first 64 KiB of its memory as a stack, so grow the memory and put your bytes after that. Slop rejects proved code that does this.
+
+### Save the source proof
+
 To save a source proof, pass the same target and `--library` name. The second command replays that proof and checks the module again without Z3 or Zig.
 
 ```sh

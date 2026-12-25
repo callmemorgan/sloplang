@@ -563,7 +563,7 @@ The [tests](../lab/test_linked_memory.py) contain correct modules in many shapes
 
 A compiler can rename a loop's variables, combine them and move the test to the end. It can also copy a helper's loop into the function that calls it. The source invariant still says what matters, but it no longer matches the instructions. The [checker](../lab/wasm_loops.py) looks for facts that do.
 
-1. Forget the value of every local that the loop can change.
+1. Forget the value of every local that the loop can change. If each iteration replaces a local before reading it, no fact about it can help, so the next steps skip it.
 2. [Run the loop](../lab/loop_samples.py) on a few small inputs and record those locals before each iteration.
 3. Guess facts about them. Some guesses take a source invariant, a loop's range or its test, and replace the variables with machine expressions. The others are simple, such as a counter staying below a slice's length, a flag being 0 or 1, or an address moving four bytes for each step of a counter. Drop any guess that a run contradicts.
 4. Drop any guess that the checker can't prove on entry or after one more iteration. Repeat until the rest support each other.
