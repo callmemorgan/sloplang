@@ -391,6 +391,7 @@ static inline int pt_ignored(PtWorker *w, const PtItem *p, bool dir, const PtFil
             size_t n = rule->rooted && rule->prefix ? strlen(rule->prefix) + 1 : 0;
             size_t rest = p->len - base;
             full = (char *)pt_buffer(w, add(add(n, rest), 1), true);
+            require(full != NULL, "out of memory");
             if (n) {
                 memcpy(full, rule->prefix, n - 1);
                 full[n - 1] = '/';

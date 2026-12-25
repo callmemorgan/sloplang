@@ -10,9 +10,10 @@ import tempfile
 import unittest
 
 from tools.app_test import AppTests
+from tools.test_tree_library import narrow_compiler, sparse
 
 
-class DiskUsageTests(AppTests):
+class DiskUsageCase(AppTests):
     name = "du"
 
     def setUp(self):
@@ -35,6 +36,31 @@ class DiskUsageTests(AppTests):
         return {path: int(amount) for amount, path in
                 (row.split("\t", 1) for row in self.invoke(*args).decode().splitlines())}
 
+
+class NarrowDiskUsageTests(DiskUsageCase):
+    cppflags = ("-m32",)
+
+    @classmethod
+    def setUpClass(cls):
+        narrow_compiler()
+        super().setUpClass()
+
+    def test_sizes_beyond_usize_are_never_printed(self):
+        self.put("tree/small", b"abc")
+        sparse(self.work / "tree/big", 5 << 30)
+        for args in [("-sb", "tree"), ("-sb", "tree/big"), ("-b", "tree"), ("-bL", "tree"), ("tree",),
+                     ("--json", "tree"), ("-o", "-", "tree"), ("-k", "-o", "-", "tree")]:
+            with self.subTest(args=args):
+                result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, b"", b"sdu: byte total exceeds usize range\n"))
+        self.assertEqual(self.rows("-sb", "-E", "big", "tree"), {"tree": 3})
+        # The blocks of a sparse file do fit.
+        disk = sum(p.lstat().st_blocks * 512 for p in (self.work / "tree", *(self.work / "tree").iterdir()))
+        self.assertEqual(self.rows("-s", "tree"), {"tree": (disk + 1023) // 1024})
+
+
+class DiskUsageTests(DiskUsageCase):
     def test_disk_blocks_sparse_files_and_hidden_names(self):
         tree = self.work / "tree"
         regular = self.put("tree/.sub/file", b"abc")

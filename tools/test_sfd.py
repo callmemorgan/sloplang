@@ -13,6 +13,7 @@ import time
 import unittest
 
 from tools.app_test import AppTests
+from tools.test_tree_library import narrow_compiler, sparse
 
 
 def git_index(records, version=2, width=20, extension=b""):
@@ -115,6 +116,24 @@ class PortableFinderTests(FinderCase):
         self.check_problems([("a+?", "PCRE2 is required for lazy quantifiers"),
                              (r"[a\-z]", "PCRE2 is required for this class escape"),
                              (r"\p{L}", "PCRE2 is required for this escape")])
+
+
+class NarrowFinderTests(FinderCase):
+    cppflags = ("-m32",)
+
+    @classmethod
+    def setUpClass(cls):
+        narrow_compiler()
+        super().setUpClass()
+
+    def test_sizes_beyond_usize(self):
+        self.put("small", b"x")
+        sparse(self.root / "big", 5 << 30)
+        both, big, small = ["tree/big", "tree/small"], ["tree/big"], ["tree/small"]
+        for expected, *args in [(both, "--one-file-system"), (both, "--changed-within=1d"), (both, "-S+1b"),
+                                (big, "-S+1g"), (small, "-S-1g"), (small, "-S-4294967295b")]:
+            with self.subTest(args=args):
+                self.check_lines(expected, *args, ".", "tree")
 
 
 class FinderTests(FinderCase):

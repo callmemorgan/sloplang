@@ -2,12 +2,16 @@
 
 import errno
 import os
+import resource
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from benchmarks.test_baseline import PYTHON
 from bootstrap.sources import compiler_path
@@ -57,6 +61,13 @@ fn display(t:PathTree)->Unit = {
   }
 }
 
+fn visit(context:usize,path data:Bytes)->usize = {
+  print_bytes(path)
+  write_byte(9)
+  print_line(data)
+  1
+}
+
 fn main()->Unit = {
   let mut opts=tree_options()
   if arg(0)=="codes" then {
@@ -83,7 +94,19 @@ fn main()->Unit = {
     print_num(if is_special(mode,CharacterDevice) then 1 else 0)
   } else if arg(0)=="trim" then print_line(trim_slashes(arg(1)))
   else if arg(0)=="root" then display(inspect_root(arg(1),FollowRoot))
-  else if arg(0)=="plain" then {
+  else if arg(0)=="fold" then {
+    let limit=if argc()>1 then parse_num(arg(1)) else usize_max()
+    let sum=sum_files_limited("tree",opts.flags,1,limit,0,visit)
+    if sum==usize_max() then print_line("error") else print_num(sum)
+  } else if arg(0)=="size" then {
+    enable(mut opts,Metadata)
+    let t=snapshot("tree",opts,3)
+    for i in 1..tree_len(t) {
+      write_num(kind_code(entry_kind(t,i)))
+      write_byte(9)
+      print_num(tree_size(t,i))
+    }
+  } else if arg(0)=="plain" then {
     enable(mut opts,SortPaths)
     display(snapshot("tree",opts,3))
   }
@@ -111,6 +134,26 @@ fn main()->Unit = {
 """
 
 
+def narrow_compiler():
+    """Return a C compiler for 32-bit programs, or skip where none can run."""
+    cc = os.environ.get("CC", "cc") + " -m32"
+    with tempfile.TemporaryDirectory() as work:
+        exe = Path(work) / "probe"
+        try:
+            subprocess.run([*shlex.split(cc), "-x", "c", "-", "-o", exe], check=True, capture_output=True,
+                           input=b"#include <stdio.h>\nint main(void) { return sizeof(void *) != 4; }\n")
+            subprocess.run([exe], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise unittest.SkipTest("needs a 32-bit C library") from None
+    return cc
+
+
+def sparse(path, size):
+    path.parent.mkdir(exist_ok=True)
+    with path.open("wb") as stream:
+        stream.truncate(size)
+
+
 class TreeChecks:
     @classmethod
     def setUpClass(cls):
@@ -132,8 +175,12 @@ class TreeChecks:
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def invoke(self, *args):
-        result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5, check=False)
+    def invoke(self, *args, limit=None):
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+        result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5, check=False,
+                                preexec_fn=limit_memory if limit else None)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         return result.stdout.splitlines()
 
@@ -223,8 +270,38 @@ fn main()->Unit = {
                 ])
 
 
+    @unittest.skipUnless(sys.platform == "linux", "needs a limit on address space")
+    def test_a_file_too_large_to_read_does_not_end_the_walk(self):
+        # This size is also past the largest 32-bit allocation.
+        sparse(self.work / "tree/big", 3 << 30)
+        for name in ("a", "z"):
+            (self.work / "tree" / name).write_text(name)
+        self.assertEqual(self.invoke("target", limit=1 << 30), [
+            b"tree\t2\t2\t0\t0\t", b"tree/a\t1\t1\t0\t1\ta",
+            b"tree/big\t0\t1\t%d\t0\t" % errno.ENOMEM, b"tree/z\t1\t1\t0\t1\tz"])
+        for args, total in [(["fold"], b"error"), (["fold", "1"], b"2")]:
+            self.assertCountEqual(self.invoke(*args, limit=1 << 30), [b"tree/a\ta", b"tree/z\tz", total])
+
+
 class NativeTreeTests(TreeChecks, unittest.TestCase):
     compiler = (compiler_path(),)
+
+
+class NarrowTreeTests(TreeChecks, unittest.TestCase):
+    compiler = (compiler_path(),)
+
+    @classmethod
+    def setUpClass(cls):
+        with mock.patch.dict(os.environ, CC=narrow_compiler()):
+            super().setUpClass()
+
+    def test_a_size_beyond_usize_is_not_an_error(self):
+        sparse(self.work / "tree/big", 5 << 30)
+        self.assertEqual(self.invoke("size"), [b"1\t%d" % (2**32 - 1)])
+        self.assertEqual(self.invoke("fold", "1"), [b"0"])
+        # Its bytes are still out of reach.
+        self.assertEqual(self.invoke("fold"), [b"error"])
+        self.assertEqual(self.invoke("target")[1:], [b"tree/big\t0\t1\t%d\t0\t" % errno.EOVERFLOW])
 
 
 class PythonTreeTests(TreeChecks, unittest.TestCase):

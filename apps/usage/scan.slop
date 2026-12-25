@@ -89,6 +89,12 @@ pub fn add_size(a b:usize)->Result[usize,Bytes] !{} =
 pub fn block_bytes(n:usize)->Result[usize,Bytes] !{} =
   if n>usize_max()/512 then Err("allocated size exceeds usize range") else Ok(n*512)
 
+// The walker reports usize_max() for a longer file, so never add it up.
+pub fn file_bytes(t:PathTree,i:usize)->Result[usize,Bytes] = {
+  let n=tree_size(t,i)
+  if n==usize_max() then Err("byte total exceeds usize range") else Ok(n)
+}
+
 pub fn summarize(t:PathTree,apparent repeat:Bool,all late:WordMap)->Result[Sum,Bytes] = {
   let seen=word_map()
   let filtering=map_len(late)>0
@@ -117,7 +123,7 @@ pub fn summarize(t:PathTree,apparent repeat:Bool,all late:WordMap)->Result[Sum,B
       }
       if charge {
         if !apparent then { size=add_size(size,tree_blocks(t,i))? }
-        else if !is_kind(kind,Directory) { size=add_size(size,tree_size(t,i))? }
+        else if !is_kind(kind,Directory) { size=add_size(size,file_bytes(t,i)?)? }
       }
     }
   }
@@ -277,7 +283,10 @@ pub fn calculate(t:PathTree,c:Options,seen late:WordMap,base started:usize)->Res
         let n=block_bytes(tree_blocks(t,i))?
         word_set(disk,i,n)
       }
-      if logical && !is_directory(Live(t),i) { word_set(sizes,i,tree_size(t,i)) }
+      if logical && !is_directory(Live(t),i) {
+        let n=file_bytes(t,i)?
+        word_set(sizes,i,n)
+      }
     }
   }
   rollup(Live(t),mark,disk,sizes,detail,errors,started)

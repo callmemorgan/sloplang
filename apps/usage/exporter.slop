@@ -2,7 +2,7 @@ use std.tree.{EntryKind,entry_kind,is_kind}
 use apps.usage.options.{Options,enabled}
 use apps.usage.names.{quoted}
 use apps.usage.listing.{Listing,is_directory}
-use apps.usage.scan.{block_bytes,ancestor_link,excluded,identity}
+use apps.usage.scan.{block_bytes,file_bytes,ancestor_link,excluded,identity}
 use apps.usage.format.{children}
 
 fn field(buf:Buffer,key:Bytes,n:usize)->Unit = {
@@ -66,7 +66,8 @@ fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->
     // Export the local charge for every name, including aliases. Import
     // uses inode identity to count a hard-linked file only once.
     let bytes=block_bytes(tree_blocks(t,i))?
-    if !dir && tree_size(t,i)>0 { field(buf,"asize",tree_size(t,i)) }
+    let size=if dir then 0 else file_bytes(t,i)?
+    if size>0 { field(buf,"asize",size) }
     if bytes>0 { field(buf,"dsize",bytes) }
   }
   let duplicate=dir && why=="pattern" && !excluded(t,i,c.exclude)

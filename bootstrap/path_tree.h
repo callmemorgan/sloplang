@@ -233,8 +233,9 @@ static inline Bytes sl_0N_file_walk_status(Words info) {
 }
 #endif
 
-static inline void *pt_alloc(PtWorker *w, size_t size) {
+static inline void *pt_try_alloc(PtWorker *w, size_t size) {
     size_t align = _Alignof(max_align_t);
+    if (size > PTRDIFF_MAX) return NULL;
     size = add(size, align - 1) / align * align;
     PtBlock *b = w->arena;
     if (!b || size > b->capacity - b->used) {
@@ -255,7 +256,7 @@ static inline void *pt_alloc(PtWorker *w, size_t size) {
         }
 #endif
         if (!b) b = malloc(add(sizeof *b, cap));
-        require(b != NULL, "out of memory");
+        if (!b) return NULL;
         b->next = w->arena;
         b->used = 0;
         b->capacity = cap;
@@ -263,6 +264,12 @@ static inline void *pt_alloc(PtWorker *w, size_t size) {
     }
     void *p = b->data + b->used;
     b->used += size;
+    return p;
+}
+
+static inline void *pt_alloc(PtWorker *w, size_t size) {
+    void *p = pt_try_alloc(w, size);
+    require(p != NULL, "out of memory");
     return p;
 }
 
@@ -307,14 +314,17 @@ static inline void pt_unlisted(PtWorker *w, PtItem *dir, int error) {
     *dir->stat = (PtStat){.mode = S_IFDIR};
 }
 
-static inline int pt_metadata(PtItem *p, const struct stat *s) {
-    if (s->st_size < 0 || (uintmax_t)s->st_size > SIZE_MAX || (uintmax_t)s->st_blocks > SIZE_MAX)
-        return EOVERFLOW;
-    *p->stat = (PtStat){s->st_dev, s->st_ino, (size_t)s->st_size, (size_t)s->st_blocks,
+// A narrow usize holds SIZE_MAX for a larger size, as it does for times.
+// The rest of the entry stays valid, and pt_read refuses such a file.
+static inline size_t pt_size(intmax_t n) {
+    return n < 0 || (uintmax_t)n > SIZE_MAX ? SIZE_MAX : (size_t)n;
+}
+
+static inline void pt_metadata(PtItem *p, const struct stat *s) {
+    *p->stat = (PtStat){s->st_dev, s->st_ino, pt_size(s->st_size), pt_size(s->st_blocks),
                         (size_t)s->st_nlink, (size_t)s->st_mode,
                         slop_file_mtime(s), slop_file_mtime_ns(s)};
     p->empty = p->kind == PT_FILE && s->st_size == 0;
-    return 0;
 }
 
 static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, bool follow) {
@@ -334,11 +344,7 @@ static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, boo
     if (!(w->pool->flags & PT_STAT) &&
         !(p->kind == PT_DIR && (w->pool->flags & (PT_FOLLOW | PT_ONE_FS)))) return;
     p->stat = pt_alloc(w, sizeof *p->stat);
-    if (pt_metadata(p, &s)) {
-        p->stat = NULL;
-        pt_error(p, EOVERFLOW);
-        return;
-    }
+    pt_metadata(p, &s);
     // For identity-sensitive queries, expose the target mode without
     // replacing the link's size, device, inode or kind.
     if (p->kind == PT_LINK && (w->pool->flags & PT_TARGET_MODE))
@@ -354,13 +360,16 @@ static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, boo
     }
 }
 
+// One huge file must not end the walk, so a failure returns NULL.
 static uint8_t *pt_buffer(PtWorker *w, size_t cap, bool transient) {
-    if (!transient) return pt_alloc(w, cap);
+    if (!transient) return pt_try_alloc(w, cap);
     if (w->scratch_cap < cap) {
         size_t size = w->scratch_cap ? w->scratch_cap : 65536;
-        while (size < cap) size = add(size, size);
-        w->scratch = realloc(w->scratch, size);
-        require(w->scratch != NULL, "out of memory");
+        // Close to the largest object, rounding up would ask for too much.
+        while (size < cap) size = size > PTRDIFF_MAX / 4 ? cap : size * 2;
+        uint8_t *next = realloc(w->scratch, size);
+        if (!next) return NULL;
+        w->scratch = next;
         w->scratch_cap = size;
     }
     return w->scratch;
@@ -385,7 +394,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         // The path may have changed between enumeration and open. Don't
         // attribute a replacement's bytes to the original file.
         if (s.st_dev != limited->stat->dev || s.st_ino != limited->stat->inode) *error = EAGAIN;
-        else *error = pt_metadata(limited, &s);
+        else pt_metadata(limited, &s);
     }
     if (!*error && limit == SIZE_MAX && (uintmax_t)s.st_size >= SIZE_MAX) *error = EOVERFLOW;
     if (*error || (uintmax_t)s.st_size > limit) {
@@ -406,18 +415,20 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         transient = true;
     }
     uint8_t *data = pt_buffer(w, cap, transient);
-    for (;;) {
+    while (data) {
         if (probe && len == PT_PREFIX) {
             if (w->pool->enough(w->pool->context, (Bytes){data, len}, (size_t)s.st_size)) break;
             probe = false;
             cap = add((size_t)s.st_size, 1);
             data = pt_buffer(w, cap, true);
+            continue;
         }
         if (len == cap) {
             // The initial allocation is size + 1. Filling it signals growth.
             // Check the descriptor again before allocating a larger buffer.
             if (limited) {
-                *error = fstat(fd, &s) < 0 ? errno : pt_metadata(limited, &s);
+                if (fstat(fd, &s) < 0) *error = errno;
+                else pt_metadata(limited, &s);
                 if (*error || limited->stat->size > limit || len > limit) {
                     if (len > limited->stat->size) limited->stat->size = len;
                     limited->empty = false;
@@ -428,9 +439,10 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
             size_t bigger = cap < 4096 ? 4096 : add(cap, cap);
             if (bigger > limit) bigger = limit + 1;
             uint8_t *next = pt_buffer(w, bigger, transient);
-            if (!transient) memcpy(next, data, len);
+            if (next && !transient) memcpy(next, data, len);
             data = next;
             cap = bigger;
+            continue;
         }
         size_t chunk = (probe ? PT_PREFIX : cap) - len;
         if (chunk > 0x40000000) chunk = 0x40000000;
@@ -446,13 +458,18 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         }
     }
     close(fd);
-    if (limited && !*error) {
+    if (data && keep && !*error) {
+        uint8_t *kept = pt_try_alloc(w, add(len, 1));
+        data = kept ? memcpy(kept, data, len) : NULL;
+    }
+    if (!data) *error = ENOMEM;
+    if (*error) return empty;
+    if (limited) {
         limited->stat->size = len;
         limited->empty = len == 0;
     }
-    if (keep && !*error) data = memcpy(pt_alloc(w, add(len, 1)), data, len);
     data[len] = 0;
-    return *error ? empty : (Bytes){data, len};
+    return (Bytes){data, len};
 }
 
 static inline void pt_file(PtWorker *w, PtItem *p, int at, const char *name, bool follow) {
