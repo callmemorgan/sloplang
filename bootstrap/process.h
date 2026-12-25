@@ -189,7 +189,8 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
         rc = slop_child_directory(&actions, *dir, &env);
         if (rc) goto done;
     }
-    source = tmpfile();
+    // rg and other tools search their stdin, not a directory, if it is a file.
+    source = input.len ? tmpfile() : fopen("/dev/null", "re");
     if (!source) { rc = errno; goto done; }
     int file = fileno(source);
     if (file <= 2) {

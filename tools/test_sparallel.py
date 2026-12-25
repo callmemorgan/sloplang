@@ -307,6 +307,13 @@ class ParallelTests(AppTests):
                 self.assertEqual(self.interrupt(sig, ["first", "large-failure"], full),
                                  b"Slop runtime error: output error\n")
 
+    def test_jobs_without_input_read_the_null_device(self):
+        # rg searches stdin instead of the directory if stdin is a file.
+        shell = ("sh", "-c", 'test -c /dev/stdin && wc -c && echo "$0"')
+        self.assertEqual(self.invoke(*shell, ":::", "a").stdout.split(), [b"0", b"a"])
+        self.assertEqual(self.invoke("--xargs", *shell, data=b"a").stdout.split(), [b"0", b"a"])
+        self.assertEqual(self.invoke("--pipe", "sh", "-c", "test -f /dev/stdin && cat", data=b"a").stdout, b"a")
+
     def test_malformed_input_still_reports_every_accepted_job(self):
         p = self.invoke("--json", "-j2", "printf", "%s", data=b"good\nnot\0valid\nnever\n",
                         status=2, errors=True)
