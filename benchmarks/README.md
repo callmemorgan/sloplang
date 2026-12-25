@@ -278,7 +278,7 @@ With checks enabled, the simple library is usually faster than the example. Even
 Two other details matter with GCC:
 
 - Both libraries first take two slices of the same length, so the loop needs no index checks. If it reads `a[i]` and `b[i]` directly instead, those checks stay and GCC gains almost nothing from dropping the overflow checks.
-- At `-O2`, GCC 14 and older rarely use SIMD, so the launcher also passes `-ftree-vectorize` when a build uses proofs. With it, all eight versions from GCC 9 to 16 run the example with 7 to 12 times fewer instructions. Without it, GCC 9 to 14 gain little or nothing. A build without proofs keeps plain `-O2`, because with that flag GCC 11 made `sjq` about 15% slower at sorting and grouping.
+- At `-O2`, GCC 14 and older rarely use SIMD, so the launcher also passes `-ftree-vectorize`. With it, all eight versions from GCC 9 to 16 run the example with 7 to 12 times fewer instructions. Without it, GCC 9 to 14 gain little or nothing. The flag also affects programs without proofs. One that finds the largest byte in its input takes 11 to 14 times fewer cycles with GCC 9 to 14 and GCC 16. With GCC 11, an `sjq` built this way takes about 15% more cycles to sort or group a large JSON file.
 
 ## Earlier measurements
 

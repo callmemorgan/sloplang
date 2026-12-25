@@ -382,11 +382,9 @@ if [ "$link" = standalone ]; then
         -ffunction-sections -fdata-sections -nostdlib -static -s -Wl,--gc-sections,--build-id=none \
         -Xlinker -T -Xlinker "$root/tools/command.ld" "$program.c" -o "$program" </dev/null
 else
-    # GCC 14 and older rarely use SIMD at -O2 unless asked to. Ask only when
-    # a proof can drop checks. With GCC 11, the flag slows some programs down.
-    simd=''
-    if [ "$proof_driver" = yes ]; then simd=-ftree-vectorize; fi
-    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 ${simd:+"$simd"} -pthread -I "$root/bootstrap" \
+    # GCC 14 and older rarely use SIMD at -O2 unless asked to. The flag also
+    # speeds up simple loops in programs without proofs, even with GCC 16.
+    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
         "$program.c" -lm -o "$program" </dev/null
 fi
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
