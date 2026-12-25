@@ -152,3 +152,34 @@ Slop can't test a function in a few cases:
 - A sync always tells the truth, and synced data never goes bad.
 - Work from `work` happens completely or not at all, and a power failure doesn't undo it. Files a real command writes may not be synced when it finishes.
 - Only one program runs at a time. Any non-empty path works, even if a real disk would reject it.
+
+## Simulate a network
+
+[`std.sim_net`](../std/sim_net.slop) connects up to seven simulated computers for [tests of programs that talk to each other](../GUIDE.md#test-programs-that-talk-to-each-other). Everything in a run follows from its seed and its list of faults. `Fault(what,at,node,to,span,more)` begins at time `at`. All times are in milliseconds.
+
+| Fault | What happens |
+| --- | --- |
+| `Crash` | After `more` operations, the program stops before the next one and starts again after `span`. A load or a send is one operation and a save up to six. |
+| `PowerCut` | The same, but the computer can lose what wasn't synced. |
+| `DiskError`, `DiskFull` | After `more` file operations, one fails or the disk is full until the program starts again. |
+| `Pause` | Nothing happens on the node during `span`. Messages to a running program wait. |
+| `Drift`, `Forward`, `Back` | The clock runs at `more` percent of normal speed during `span`, or jumps by `more`. |
+| `Alone` | Messages the node sends or receives during `span` are lost. |
+| `Cut` | Of the messages that `node` sends to `to` during `span`, only `more` percent arrive. |
+| `Late` | These messages take longer, by up to `more`. |
+| `Twice` | A second copy of these messages arrives up to `more` later. |
+
+For the last three, `to` can be `node` itself. Then they apply to its messages to all other nodes. `Crash`, `DiskError` and `DiskFull` need a program to hit, so if none is running they wait for the next start. In that case, a `PowerCut` happens at once and keeps the node down for at least `span`. `random_faults` gives servers any fault, but clients only have trouble with their messages.
+
+With seed 0, every message takes 1 ms. With other seeds, it takes up to 10 ms, so messages can overtake each other, and the clocks differ by up to a minute.
+
+[The tests](test_sim_net.py) check each fault and compare what `hunt` finds with a search through every run. [Other tests](test_replicated_log.py) hand the messages of simulated runs to real processes, which give the same answers and save the same files. They also connect three real processes with a script that loses, delays and doubles messages and kills the processes, even in the middle of a save. They plant 15 bugs in the replicated log as well, and its normal test finds each one.
+
+- A program handles an event without interruption and in zero time. A pause or a new message never arrives in the middle of one.
+- Messages arrive whole or not at all. No node lies, and no disk loses synced data or goes away.
+- A node's clock keeps running during a power failure. A real monotonic clock starts over.
+- A test must not keep anything from one run to the next. `hunt` tells you if a failure doesn't happen again when it plays the same seed alone. The compiler can't catch two things that break this. The revision numbers of [`std.history`](../std/history.slop) keep counting from run to run, and the PCRE2 functions need a library that can be missing.
+- `hunt` plays the runs in copies of the test program, so it also finds runtime errors. This needs Linux or macOS. All runtime errors count as the same failure.
+- A run stops with a runtime error if a program calls `load_net`, `save_net`, `send_net` and `now_net` 100,000 times in one event, or if 100,000 messages are on their way at once. A test that never asks for the next event makes `hunt` wait forever.
+- The faults come at any time during the trouble. If the clients finish early, most faults hit an idle group and test nothing.
+- `shrink` looks for simpler faults step by step, so a shorter list can still exist.

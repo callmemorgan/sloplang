@@ -59,7 +59,7 @@ Two smaller tools help too. [`slop fmt`](../tools/fmt.md) formats a file and lea
 
 The [native runner](../tools/testing.md) already supervises subprocesses. Each process gets its own input and output. A test failure, a missed deadline and a fatal signal have separate outcomes. Retries require explicit permission for each test.
 
-The [two-workspace example](../examples/README.md#check-two-workspaces) runs a command in each directory and saves both results in one record. If a worker disappears after changing a file, how can the runner tell whether to retry? The [job runner](../examples/jobs.slop) keeps a record of each start and end. [Its tests](../tools/test_sim.py) stop it before every step of every save. When it starts again, it never repeats a job recorded as finished, and it marks an unsafe job as `unsure` if it may have started.
+The [two-workspace example](../examples/README.md#check-two-workspaces) runs a command in each directory and saves both results in one record. If a worker disappears after changing a file, how can the runner tell whether to retry? The [job runner](../examples/jobs.slop) keeps a record of each start and end. [Its tests](../tools/test_sim.py) stop it before every step of every save. When it starts again, it never repeats a job recorded as finished, and it marks an unsafe job as `unsure` if it may have started. A [replicated log](../examples/replicated_log.slop) goes one step further and keeps its record on several computers. [Its test](../examples/replicated_log_test.slop) runs them on a simulated network with crashes, power cuts and lost messages.
 
 ### Exchange owned data between workers
 

@@ -1,0 +1,368 @@
+// Run the nodes of a replicated log on a simulated network, where they crash, lose power,
+// get cut off and have wrong clocks. A client writes and reads all the time. This finds
+// out if the nodes do what is right, but hardly how fast they are.
+// usage: replicated_log_test [SERVERS SEED]
+// With 1 to 5 servers and a seed, show that run. If it fails, show its simplest form.
+use examples.replicated_log.node.{Log,Problem,new_log,start,tick,receive,term,voted_for,is_leader,committed,size,entry_term,entry_name,entry_text,known_leader,next_field}
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+use std.parse.{try_parse_num}
+use std.sim.{peek_safe,place}
+use std.sim_net.{Check,Event,Mail,Net,Node,Setup,disk,hunt,load_net,network,next_event,nodes,random_faults,remark,running,save_net,send_net,show,shrink,stop_net,time_net,watching}
+
+// The client is the last node of the network.
+fn servers(net:Net)->usize !{} = nodes(net)-1
+fn requests()->usize !{} = 24
+
+// The memory of up to five servers. A Vec can't hold a Log.
+type Group = {a:Log,b:Log,c:Log,d:Log,e:Log}
+
+fn member(group:Group,i:usize)->Log !{} = {
+  if i==0 { return group.a }
+  if i==1 { return group.b }
+  if i==2 { return group.c }
+  if i==3 then group.d else group.e
+}
+
+fn with_member(g:Group,i:usize,log:Log)->Group !{} = Group(
+  if i==0 then log else g.a,
+  if i==1 then log else g.b,
+  if i==2 then log else g.c,
+  if i==3 then log else g.d,
+  if i==4 then log else g.e)
+
+// What the test knows. terms, names and texts have the entries that any node has ever
+// called committed, and since the term in which that happened. leads has the leader of
+// each term plus one, and seen the number of committed entries that each node has shown
+// since it started. saved has the term, the vote, the size of the log and its last term
+// for each node.
+//
+// Each request has a state, the entry in its answer, the time when it began and the last
+// entry that anyone had been told about by then. The client keeps its own numbers in own.
+// An answer that takes longer than limit is a failure.
+type Judge = {
+  terms:Words,names:Strings,texts:Strings,since:Words,leads:Words,seen:Words,saved:Words,
+  states:Words,places:Words,begins:Words,floors:Words,own:Words,limit:usize
+}
+
+fn waits()->usize !{} = 1
+fn answered()->usize !{} = 2
+
+// These are the client's own numbers. First, the server that it asks
+fn target()->usize !{} = 0
+fn begun()->usize !{} = 1
+// Ticks since it last asked
+fn patience()->usize !{} = 2
+// The last entry that anyone was told about
+fn newest()->usize !{} = 3
+
+fn new_judge(servers limit:usize)->Judge !{alloc,state} =
+  Judge(words(0),strings(),strings(),words(0),words(0),words(servers),words(4*servers),words(requests()),words(requests()),words(requests()),words(requests()),words(4),limit)
+
+fn say(what:Bytes,n:usize,more:Bytes)->Bytes !{alloc,state} = join_bytes(what,join_bytes(number_text(n),more))
+
+// Every third request is a read. The others write a text, and some of them end like a
+// line of a Windows file.
+fn reads(request:usize)->Bool !{} = request%3==2
+fn name(request:usize)->Bytes !{alloc,state} = join_bytes(if reads(request) then "r" else "w",number_text(request))
+fn text(request:usize)->Bytes !{alloc,state} = if reads(request) then "" else say("text ",request,if request%4==0 then "\r" else "")
+
+// The request with this name. A new leader adds an entry without one.
+fn named(word:Bytes)->usize !{alloc,state} = {
+  for i in 0..requests() { if name(i)==word { return i } }
+  requests()
+}
+
+fn load_safe(node:Node,path:Bytes)->Result[Bytes,FileError] !{alloc,state} = {
+  let text=peek_safe(disk(node.net,node.id),path)
+  if text=="" then Err(FileError(path,2)) else Ok(text)
+}
+
+fn save_nothing(node:Node,path data:Bytes)->Result[Unit,ReplaceError] !{} = Ok()
+
+// Would this node know the same after a power failure right now?
+fn remembers(net:Net,i:usize,log:Log)->Bool !{alloc,state} = {
+  let copy=new_log(i,servers(net))
+  match start(Node(net,i),copy,"log",load_safe,save_nothing) {
+    Ok => (),
+    Err(problem) => { return false }
+  }
+  if term(copy)!=term(log) || voted_for(copy)!=voted_for(log) || size(copy)!=size(log) { return false }
+  for n in 1..size(log)+1 {
+    if entry_term(copy,n)!=entry_term(log,n) || entry_name(copy,n)!=entry_name(log,n) || entry_text(copy,n)!=entry_text(log,n) { return false }
+  }
+  true
+}
+
+// Whatever a node knows after an event has to be safe, because it may have told others.
+// Raft would let it save later if it also told them later, but this node never does.
+// Reading the file takes long, so only do it if one of these numbers has changed.
+fn judge_memory(net:Net,judge:Judge,i:usize,log:Log)->Bytes !{alloc,state} = {
+  let before=word_get(judge.saved,4*i)
+  let vote=word_get(judge.saved,4*i+1)
+  if term(log)<before { return say("a node forgets: node ",i," is in an earlier term") }
+  if term(log)==before && vote!=0 && vote!=voted_for(log) { return say("a second vote: node ",i,say(" in term ",before,"")) }
+  let last=entry_term(log,size(log))
+  if term(log)==before && voted_for(log)==vote && size(log)==word_get(judge.saved,4*i+2) && last==word_get(judge.saved,4*i+3) { return "" }
+  word_set(judge.saved,4*i,term(log))
+  word_set(judge.saved,4*i+1,voted_for(log))
+  word_set(judge.saved,4*i+2,size(log))
+  word_set(judge.saved,4*i+3,last)
+  if remembers(net,i,log) then "" else say("a node forgets: node ",i," would lose something without power")
+}
+
+fn agrees(judge:Judge,log:Log,n:usize)->Bool !{alloc,state} =
+  word_get(judge.terms,n-1)==entry_term(log,n) && text_get(judge.names,n-1)==entry_name(log,n) && text_get(judge.texts,n-1)==entry_text(log,n)
+
+// Compare what a node calls committed with what the others did.
+fn judge_commits(net:Net,judge:Judge,i:usize,log:Log)->Bytes !{alloc,state} = {
+  let seen=word_get(judge.seen,i)
+  let last=committed(log)
+  if last<seen { return say("a commit is taken back: node ",i,"") }
+  // Others may still replace an entry of an earlier term, even if most nodes have it.
+  if last>seen && is_leader(log) && entry_term(log,last)!=term(log) { return say("committed too early: entry ",last,"") }
+  for n in seen+1..last+1 {
+    if n>word_len(judge.terms) {
+      let name=entry_name(log,n)
+      for j in 0..n-1 { if name!="" && text_get(judge.names,j)==name { return say("a request is there twice: entry ",n,"") } }
+      word_push(judge.terms,entry_term(log,n))
+      word_push(judge.since,term(log))
+      text_set(judge.names,n-1,name)
+      text_set(judge.texts,n-1,entry_text(log,n))
+      if watching(net) { remark(net,say("entry ",n,join_bytes(" is committed: ",name))) }
+    } else if !agrees(judge,log,n) { return say("the logs differ: node ",i,say(" has another entry ",n,"")) }
+  }
+  word_set(judge.seen,i,last)
+  ""
+}
+
+fn judge_leader(net:Net,judge:Judge,group:Group,i:usize)->Bytes !{alloc,state} = {
+  let log=member(group,i)
+  let term=term(log)
+  while word_len(judge.leads)<=term decreases term+1-word_len(judge.leads) { word_push(judge.leads,0) }
+  let known=word_get(judge.leads,term)
+  if known==i+1 { return "" }
+  if known!=0 { return say("two leaders: term ",term,"") }
+  word_set(judge.leads,term,i+1)
+  if watching(net) { remark(net,say("node ",i,say(" leads term ",term,""))) }
+  // Nodes that voted for it are still in this term or in a later one.
+  let mut votes=0
+  for j in 0..servers(net) {
+    let other=member(group,j)
+    if term(other)>term || term(other)==term && voted_for(other)==i+1 { votes=votes+1 }
+  }
+  if 2*votes<=servers(net) { return say("too few votes: term ",term,"") }
+  // A leader of an old term can still turn up late, and then it may lack entries.
+  for n in 1..word_len(judge.terms)+1 {
+    if word_get(judge.since,n-1)<term && (n>size(log) || !agrees(judge,log,n)) { return say("an entry is lost: the new leader lacks entry ",n,"") }
+  }
+  ""
+}
+
+fn ask(net:Net,judge:Judge,request:usize)->Unit !{alloc,state} = {
+  let line=buffer()
+  buf_append(line,if reads(request) then "read\t" else "write\t")
+  buf_append(line,name(request))
+  if !reads(request) {
+    buf_push(line,9)
+    buf_append(line,text(request))
+  }
+  send_net(Node(net,servers(net)),word_get(judge.own,target()),buf_bytes(line))
+}
+
+fn ask_again(net:Net,judge:Judge)->Unit !{alloc,state} = {
+  word_set(judge.own,patience(),0)
+  for i in 0..word_get(judge.own,begun()) { if word_get(judge.states,i)==waits() { ask(net,judge,i) } }
+}
+
+// Begin four requests at once, about every half a second. Ask another server after a
+// while.
+fn client_tick(net:Net,judge:Judge)->Unit !{alloc,state} = {
+  for next in word_get(judge.own,begun())..requests() {
+    if time_net(net)<450*(next/4) { break }
+    word_set(judge.own,begun(),next+1)
+    word_set(judge.states,next,waits())
+    word_set(judge.begins,next,time_net(net))
+    word_set(judge.floors,next,word_get(judge.own,newest()))
+    ask(net,judge,next)
+  }
+  word_set(judge.own,patience(),word_get(judge.own,patience())+1)
+  if word_get(judge.own,patience())>=8 {
+    word_set(judge.own,target(),(word_get(judge.own,target())+1)%servers(net))
+    ask_again(net,judge)
+  }
+}
+
+fn number(word:Bytes)->usize !{} = match try_parse_num[usize](word) {
+  Ok(n) => n,
+  Err(e) => 0
+}
+
+fn client_hears(net:Net,judge:Judge,mail:Mail)->Bytes !{alloc,state} = {
+  let mut rest=mail.data
+  let what=next_field(mut rest)
+  if what=="elsewhere" {
+    let leader=number(next_field(mut rest))
+    if leader>0 && leader-1!=word_get(judge.own,target()) {
+      word_set(judge.own,target(),leader-1)
+      ask_again(net,judge)
+    }
+    return ""
+  }
+  let request=named(next_field(mut rest))
+  let n=number(next_field(mut rest))
+  if what!="done" || request==requests() { return "a strange answer" }
+  if word_get(judge.states,request)==answered() && n!=word_get(judge.places,request) { return say("a request has two answers: ",n,"") }
+  if n==0 || n>word_len(judge.terms) { return say("answered too early: entry ",n," is not committed") }
+  // This request began after someone was told about that entry, so it comes later.
+  let floor=word_get(judge.floors,request)
+  if n<floor || n==floor && !reads(request) { return say("an answer was old: entry ",n,say(" after entry ",floor,"")) }
+  if !reads(request) && text_get(judge.names,n-1)!=name(request) { return say("an answer was wrong: entry ",n," is not the request") }
+  // A read gets the last text up to its own entry.
+  let mut last=n
+  while last>1 && text_get(judge.texts,last-1)=="" decreases last { last=last-1 }
+  if text_get(judge.texts,last-1)!=next_field(mut rest) { return say("an answer was wrong: entry ",last," has another text") }
+  // The first requests have to wait until there is a leader.
+  let took=time_net(net)-word_get(judge.begins,request)
+  if request>=4 && word_get(judge.states,request)==waits() && took>judge.limit { return say("a slow answer: request ",request,say(" took ",took," ms")) }
+  word_set(judge.states,request,answered())
+  word_set(judge.places,request,n)
+  if n>word_get(judge.own,newest()) { word_set(judge.own,newest(),n) }
+  ""
+}
+
+fn client(net:Net,judge:Judge,event:Event)->Bytes !{alloc,state} = {
+  match event {
+    Message(mail) => { return client_hears(net,judge,mail) },
+    Tick(node) => client_tick(net,judge),
+    Start(node) => (),
+    Over => ()
+  }
+  ""
+}
+
+// A number that changes with the term, the vote, the role, the leader, the commit or what
+// a leader knows about the others
+fn digest(log:Log)->usize !{state} = {
+  let mut d=size(log)
+  for i in 0..6 { d=d *% 1000003 +% word_get(log.numbers,i) }
+  for i in 0..log.nodes { d=(d *% 1000003 +% word_get(log.known,i)) *% 1000003 +% word_get(log.next,i) }
+  d
+}
+
+// A node may answer a message of an older term, but nothing else may change.
+fn from_older_term(net:Net,log:Log,event:Event)->Bool !{state} = match event {
+  Message(mail) => {
+    let mut rest=mail.data
+    let what=next_field(mut rest)
+    mail.from<servers(net) && number(next_field(mut rest))<term(log)
+  },
+  Start(node) => false, Tick(node) => false, Over => false
+}
+
+// Only the leader of a term adds entries in it. Someone who follows it only once they fit
+// asks for votes again and again.
+fn ignores_leader(log:Log,event:Event)->Bool !{state} = match event {
+  Message(mail) => {
+    let mut rest=mail.data
+    let what=next_field(mut rest)
+    what=="add" && number(next_field(mut rest))==term(log) && known_leader(log)!=mail.from+1
+  },
+  Start(node) => false, Tick(node) => false, Over => false
+}
+
+fn handle(node:Node,log:Log,event:Event)->Result[Unit,Problem] !{alloc,state} = match event {
+  Start(i) => start(node,log,"log",load_net,save_net),
+  Tick(i) => tick(node,log,"log",save_net,send_net),
+  Message(mail) => receive(node,log,"log",mail.from,mail.data,save_net,send_net),
+  Over => Ok()
+}
+
+// In the end, every request has its answer and every node has every entry.
+fn judge_end(net:Net,judge:Judge)->Bytes !{alloc,state} = {
+  for i in 0..requests() { if word_get(judge.states,i)!=answered() { return say("no progress: request ",i," has no answer") } }
+  for i in 0..servers(net) {
+    if word_get(judge.seen,i)<word_len(judge.terms) { return say("no progress: node ",i," lacks entries") }
+  }
+  ""
+}
+
+// One run. The effects of this function show that it can't depend on anything else.
+fn play(net:Net)->Bytes !{alloc,state} = play_within(net,usize_max())
+
+// If nothing goes wrong, the client gets every answer before it asks again, except for
+// the first ones. A report always says play, so write play_fast there to see this again.
+fn play_fast(net:Net)->Bytes !{alloc,state} = play_within(net,150)
+
+fn play_within(net:Net,limit:usize)->Bytes !{alloc,state} = {
+  let count=servers(net)
+  let judge=new_judge(count,limit)
+  // Groups with an even number start late in their lives, with large terms.
+  if count%2==0 { for i in 0..count { place(disk(net,i),"log","term\t99990\t0\n") } }
+  let none=new_log(0,count)
+  let mut group=Group(none,none,none,none,none)
+  for step in 0..usize_max() {
+    let event=next_event(net)
+    let i=match event { Start(node) => node, Tick(node) => node, Message(mail) => mail.to, Over => nodes(net) }
+    if i==nodes(net) { break }
+    let mut wrong=""
+    if i==count { wrong=client(net,judge,event) } else {
+      // A program that starts knows nothing yet.
+      let log=if event==Start(i) then new_log(i,count) else member(group,i)
+      let before=if from_older_term(net,log,event) then digest(log) else 0
+      match handle(Node(net,i),log,event) {
+        Ok => {
+          if event==Start(i) {
+            group=with_member(group,i,log)
+            word_set(judge.seen,i,0)
+          }
+          if before!=0 && digest(log)!=before { wrong=say("an old message counts: node ",i,"") }
+          // It may have sent an answer before it crashed.
+          if wrong=="" && ignores_leader(log,event) { wrong=say("a leader is ignored: node ",i,"") }
+          if wrong=="" { wrong=judge_commits(net,judge,i,log) }
+          if wrong=="" && running(net,i) { wrong=judge_memory(net,judge,i,log) }
+          if wrong=="" && running(net,i) && is_leader(log) { wrong=judge_leader(net,judge,group,i) }
+        },
+        Err(problem) => match problem {
+          Damaged => { wrong="a file is damaged" },
+          NotRead(e) => stop_net(net,i),
+          NotSaved(e) => stop_net(net,i)
+        }
+      }
+    }
+    if wrong!="" { return wrong }
+  }
+  judge_end(net,judge)
+}
+
+fn setup(servers:usize)->Setup !{} = Setup(servers,1,3000,1500)
+
+fn fine(setup:Setup,seeds:usize,check:Check)->Bool = {
+  let found=hunt(setup,1,seeds,check)
+  if found.wrong!="" { show(found,check) }
+  found.wrong==""
+}
+
+fn main()->usize = {
+  if argc()>0 {
+    let servers=if argc()==2 then number(arg(0)) else 0
+    let second=if argc()==2 then try_parse_num[u64](arg(1)) else Err("no seed")
+    match second {
+      Ok(seed) => {
+        if servers>=1 && servers<=5 {
+          let faults=random_faults(setup(servers),seed)
+          let found=shrink(setup(servers),seed,faults,play)
+          show(found,play)
+          return if found.wrong=="" then 0 else 1
+        }
+      },
+      Err(reason) => ()
+    }
+    err_line("usage: replicated_log_test [SERVERS SEED], with 1 to 5 servers")
+    return 2
+  }
+  if !fine(Setup(3,1,0,4000),100,play_fast) || !fine(setup(3),1500,play) || !fine(setup(5),300,play) { return 1 }
+  if !fine(setup(4),200,play) || !fine(setup(2),50,play) || !fine(setup(1),50,play) { return 1 }
+  print_line("no entry was lost, changed or read too late")
+  0
+}

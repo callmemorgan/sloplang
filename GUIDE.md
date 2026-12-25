@@ -526,6 +526,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
 | [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
+| [Connect simulated computers in a test](#test-programs-that-talk-to-each-other) | [`std.sim_net`](std/sim_net.slop) | `hunt`, `next_event`, `Node`, `load_net`, `save_net`, `send_net`, `now_net`, `show`, `replay` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
@@ -763,13 +764,141 @@ Operations 10 and 11 wrote that the mail job started, but nothing synced the fil
 | `crash_after(s,n)` | Let `n` more operations finish, then crash. |
 | `fail_after(s,n,code)` | Let `n` more file operations finish, then fail the next one with a system error. |
 | `fill_after(s,n)` | Let `n` more file operations finish, then keep the disk full until the next restart. |
-| `restart`, `cut_power` | Start again after a crash. `cut_power` first discards everything that isn't synced. |
+| `restart`, `cut_power`, `lose_power` | Start again after a crash. `cut_power` first discards everything that isn't synced, and `lose_power` a random part of it. |
 | `calm` | Stop all trouble, so you can check that the program finishes its work. |
 | `steps`, `crashed`, `trace` | The number of operations so far, whether the program has crashed and the text of the trace. Print the trace when a check fails. |
 | `place`, `peek`, `files` | Put a file on the disk, look at one or list them all. |
+| `peek_safe` | Look at what `cut_power` would leave of a file. |
 | `pick(s,n)` | A number below `n` chosen from the seed. |
 
 Write your function to take the computer as its first argument and pass it to every service, including the clock. A callback can't capture it. Give every retry a limit, because nothing works again until a restart. [See what the simulated disk can do](tools/testing.md#simulate-crashes). A run without a failure is a test, not a proof.
+
+## Test programs that talk to each other
+
+Suppose three computers keep the same data so that one of them can fail. The bugs that lose data need several things to go wrong at the right moment. A message arrives late, a node crashes in the middle of a save and another is cut off. [`std.sim_net`](std/sim_net.slop) lets a test create moments like these. It simulates up to seven computers in memory. Each has its own clock and [a disk that can crash](#crash-a-program-in-a-test), and the network between them can lose, delay, duplicate and reorder messages.
+
+[This node](examples/replicated_log/node.slop) belongs to a group that keeps the same log. It follows [Raft](https://raft.github.io/raft.pdf) and works as long as more than half of the nodes do. Its functions take their services as parameters, like the job runner above. In a test, these are the simulated disk and network.
+
+```slop
+receive(Node(net,i),log,"log",mail.from,mail.data,save_net,send_net)
+```
+
+Slop has no sockets yet. [The real program](examples/replicated_log.slop) uses `save` from `std.files`, reads its messages from standard input and prints its answers, so another program has to carry the messages from node to node.
+
+A test plays one run and returns `""` or what went wrong. It takes events one after another and hands each to the program on the right node.
+
+```slop
+use std.sim_net.{Event,Net,Node,next_event}
+
+fn play(net:Net)->Bytes !{alloc,state} = {
+  for step in 0..usize_max() {
+    match next_event(net) {
+      Start(i) => { ... },      // the program of node i starts without any memory
+      Tick(i) => { ... },       // its clock reaches the next multiple of 20 ms
+      Message(mail) => { ... }, // mail.to gets mail.data from mail.from
+      Over => { break }
+    }
+    // Compare the nodes here and return a text if something is wrong.
+  }
+  ""
+}
+```
+
+The test also has to hold each program's state. You can't lend out an element of a vector as `mut`, so give each program a slot of its own and take its state out for the call.
+
+```slop
+let mut programs=Vec[Vec[State]]()
+for i in 0..3 { programs.push(Vec[State]()) }
+```
+
+```slop
+Start(i) => {
+  programs[i].clear()
+  programs[i].push(new_state(i))
+},
+Tick(i) => {
+  let mut state=programs[i].pop()
+  if !tick(Node(net,i),mut state,save_net,send_net) { stop_net(net,i) }
+  programs[i].push(move(state))
+},
+```
+
+Messages and files are plain bytes. Put a short message together with `join_bytes("have ",number_text(n))`. For a longer text, such as a whole file, append the pieces to a `buffer()` with `buf_append` and take the result with `buf_bytes`. Joining piece by piece copies everything each time, and a hunt plays thousands of runs.
+
+The compiler checks the promise `!{alloc,state}`. A run only uses memory, so it can't depend on the time of day, a file or another program, and the same seed always gives the same run. If the node read the real clock, the program would still work, but the test wouldn't compile:
+
+```text
+missing effect clock (examples/replicated_log_test.slop.handle -> examples/replicated_log/node.slop.tick[std/sim_net.slop.Node] -> monotonic_ms)
+```
+
+`hunt` plays many runs with random faults and stops at the first failure.
+
+```slop
+let found=hunt(Setup(3,1,3000,1500),1,1500,play)
+if found.wrong!="" { show(found,play) }
+```
+
+This plays seeds 1 to 1500 with three servers and one client. Each run has 3,000 ms of trouble and then 1,500 ms without faults, all in simulated time. Keep the clients busy until the trouble ends. The faults come at any time, and one that hits an idle group tests nothing.
+
+[The whole test](examples/replicated_log_test.slop) uses groups of one to five servers. It checks that a term never has two leaders, that no committed entry changes or gets lost, that no request counts twice, that no answer is out of date and that everything finishes after the trouble. If there is no trouble at all, every answer has to arrive within 150 ms, except for the first four, which wait until there is a leader.
+
+```sh
+./slop run --no-verify --root . examples/replicated_log_test.slop
+```
+
+Slop can't prove programs that use `std.sim_net` yet, so your own tests need `--no-verify` too. This one plays 2,200 runs in a second or two. All but the 100 runs without trouble have about 20 faults and 1,600 events each. It prints `no entry was lost, changed or read too late`. Would it catch a bug? When a node starts, it reads its file and saves the same text again. That looks like a waste, so take it out of a copy and run the test again.
+
+```sh
+mkdir -p build/unsafe
+cp -R examples build/unsafe
+sed 's/^  save_log(world,log,path,store)$/  Ok()/' examples/replicated_log/node.slop > build/unsafe/examples/replicated_log/node.slop
+./slop run --no-verify --root build/unsafe build/unsafe/examples/replicated_log_test.slop
+```
+
+```text
+a node forgets: node 0 would lose something without power
+first seen with seed 3
+
+let mut faults=Vec[Fault]()
+faults.push(Fault(DiskError,1,0,0,0,5)) // at 1 ms, node 0 will have a disk error after 5 more file operations
+let found=replay(Setup(3,1,3000,1500),0,faults,play)
+```
+
+Seed 3 had 22 faults. `hunt` dropped the ones that weren't needed and shrank the numbers in the rest as far as it could, checking each step with a real run. One disk error remains. The report continues with the trace, which ends like this:
+
+```text
+  120  node 0 may not have saved log: error 5
+  120  node 0 stops
+  ...
+  170  node 0 starts
+  170  a node forgets: node 0 would lose something without power
+```
+
+Node 0 voted for itself, but the last step of its save failed. The new file was there, yet a power failure could still have brought back the old one. After the restart, the node read the new file and relied on it. If that file had held a new entry, the node could have told the leader it had the entry and then lost it. Saving the text again makes it safe first.
+
+To keep this run as a test, import `Fault`, `What` and `replay`, paste the three lines of code and check that `found.wrong` is empty. The report always calls your function `play`, so change that if yours has another name.
+
+To see one run, pass the number of servers and a seed. If the run fails, you get its simplest form.
+
+```sh
+./slop run --no-verify --root . examples/replicated_log_test.slop -- 3 5
+```
+
+| Name | Purpose |
+| --- | --- |
+| `Setup(servers,clients,trouble,calm)` | The nodes and how long a run takes. Servers come first and can have any fault. Clients only have trouble with their messages. |
+| `next_event(net)` | Advance time until the next event: a program starting, a tick, a message or the end of the run. |
+| `Node(net,i)` | One computer. Pass it to your program with `load_net`, `save_net`, `send_net` and `now_net`, its clock in milliseconds. |
+| `stop_net(net,i)` | The program exited on its own, for example because it couldn't save. It starts again after 50 ms. After a crash this does nothing, so you can call it whenever a save fails. |
+| `running(net,i)`, `time_net(net)`, `disk(net,i)` | Whether the program is running, the time since the start and a node's files. Compare what a node knows with `peek_safe(disk(net,i),path)`, which a power failure can't wipe. |
+| `hunt(setup,first,seeds,play)` | Find the first seed that fails and simplify its faults as far as it can. |
+| `hunt_with(setup,first,seeds,keep,play)` | The same, but only using random faults where `keep(fault)` is true. To test a lease, which needs clocks that run evenly, return false for `Drift`, `Forward` and `Back`. |
+| `random_faults(setup,seed)`, `shrink(setup,seed,faults,play)` | The two steps of `hunt` for one seed. |
+| `replay(setup,seed,faults,play)` | One run with these faults. |
+| `show(found,play)`, `report(found)` | Print the report, or get its text. After a runtime error, `show` runs the test again to show the message. |
+| `remark(net,text)`, `watching(net)` | Add a line to the trace, such as `node 1 leads`, and check whether a trace is being recorded. |
+
+[See all the faults and what the simulation can't show](tools/testing.md#simulate-a-network). A run without a failure is a test, not a proof.
 
 ## Prove a fact inside a function
 

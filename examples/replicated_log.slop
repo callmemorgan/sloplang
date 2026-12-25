@@ -1,0 +1,115 @@
+// Run one node of a replicated log. It keeps its state in a file, so it can stop at
+// any moment and start again.
+// usage: replicated_log FILE NODE NODES
+//
+// Slop has no sockets yet, so something else has to carry the messages. Each input
+// line has the number of a sender, a tab and a message. Each output line has the
+// number of a receiver, a tab and a message. The line "tick" says that 20 ms have
+// passed. Nodes have the numbers from 0 to NODES-1, and NODES is at most 99. Clients
+// have larger numbers below 1,000,000,000. The messages are described in
+// replicated_log/node.slop.
+//
+// If a text in the input ends with a carriage return, put a tab after it. Otherwise it
+// counts as part of the line end. The answers have no such tab, so there it belongs to
+// the text.
+//
+// Never start a node without its file again, and never run two programs for the same
+// node. It could vote twice in a term, and then the group can lose entries.
+use examples.replicated_log.node.{Log,Problem,new_log,start,tick,receive}
+use std.files.{Disk,load,save}
+use std.fs.{ReplaceError}
+use std.lines.{next_line}
+use std.parse.{try_parse_num}
+
+fn send(disk:Disk,to:usize,line:Bytes)->Unit !{io,alloc,state} = {
+  write_num(to)
+  write_byte(9)
+  print_line(line)
+}
+
+fn handle(log:Log,path:Bytes,line:Bytes)->Result[Unit,Problem] = {
+  let disk=Disk("")
+  if line=="tick" { return tick(disk,log,path,save,send) }
+  let end=find_byte(line,0,9)
+  if end==line.len { return Ok() }
+  receive(disk,log,path,number(line[0..end]),line[end+1..line.len],save,send)
+}
+
+fn explain(path:Bytes,problem:Problem)->Unit = {
+  err_bytes(path)
+  match problem {
+    NotRead(e) => {
+      err_bytes(": cannot read the state of this node: ")
+      err_line(error_text(e.code))
+    },
+    NotSaved(reason) => {
+      err_bytes(": cannot save the state of this node: ")
+      err_line(error_text(match reason { NotReplaced(e) => e.code, DurabilityUnknown(e) => e.code }))
+    },
+    Damaged => err_line(": this is not the state of a node")
+  }
+}
+
+// Handle every whole line, of which there is at least one, and keep the start of the next
+// one. It is true if the node can go on.
+fn handle_all(log:Log,path:Bytes,part:Buffer)->Bool = {
+  let text=buf_bytes(part)
+  let end=rfind_byte(text,text.len,10)
+  let mut rest=text[0..end+1]
+  while rest.len>0 decreases rest.len {
+    let line=next_line(mut rest)
+    let mut fine=true
+    // Free what this line needed before the next one.
+    scratch {
+      match handle(log,path,line) {
+        Ok => (),
+        Err(problem) => {
+          explain(path,problem)
+          fine=false
+        }
+      }
+    }
+    if !fine { return false }
+  }
+  buf_clear(part)
+  buf_append(part,text[end+1..text.len])
+  flush_stdout()
+  true
+}
+
+fn main()->usize = {
+  let id=if argc()==3 then number(arg(1)) else usize_max()
+  let nodes=if argc()==3 then number(arg(2)) else 0
+  if id>=nodes || nodes>99 {
+    err_line("usage: replicated_log FILE NODE NODES")
+    return 2
+  }
+  let log=new_log(id,nodes)
+  match start(Disk(""),log,arg(0),load,save) {
+    Ok => (),
+    Err(problem) => {
+      explain(arg(0),problem)
+      return 1
+    }
+  }
+  let input=open_input("-")
+  let part=buffer()
+  let mut open=true
+  let mut fine=true
+  for step in 0..usize_max() {
+    scratch {
+      let piece=input_chunk(input,65536)
+      buf_append(part,piece)
+      open=piece.len>0
+      if contains(piece,10) { fine=handle_all(log,arg(0),part) }
+    }
+    if !open || !fine { break }
+  }
+  if fine then 0 else 1
+}
+
+// Too large for a node or a client if this is no number
+fn number(text:Bytes)->usize = match try_parse_num[usize](text) {
+  Ok(n) => n,
+  Err(reason) => usize_max()
+}

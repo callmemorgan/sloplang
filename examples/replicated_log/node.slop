@@ -1,0 +1,465 @@
+// One node of a group that keeps the same log. The log survives and the group goes on
+// working as long as more than half of its nodes do. This is Raft without snapshots
+// and with a fixed group, see https://raft.github.io/raft.pdf
+//
+// A node handles one event after another. Call tick about every 20 ms and receive for
+// every message. When one of them returns an error, the memory of this node and its
+// file may differ. Then end the program and start it again.
+//
+// Messages have a tab between two fields. These are for clients:
+//   write NAME TEXT       Add a text. No other request in the whole group may ever have
+//                         the same name.
+//   read NAME             Get the last text. This adds an entry too, so that the answer
+//                         can't be old.
+//   done NAME ENTRY TEXT  The request has this entry. For a read, the text is the last
+//                         one before it.
+//   elsewhere NODE TERM   Ask node NODE-1. If NODE is 0, ask any other one.
+//   refused NAME          This can't be a request.
+// If no answer comes, ask again under the same name. It is still one request.
+//
+// These are between nodes. LAST and BEFORE are numbers of entries, and LAST_TERM and
+// BEFORE_TERM are the terms of these entries. vote and add ask, and the others answer. A
+// node that is in a later term answers both questions with no.
+//   vote TERM LAST LAST_TERM
+//   yes TERM 0, no TERM 0
+//   add TERM BEFORE BEFORE_TERM COMMITTED [ENTRY_TERM NAME TEXT], if there is a new entry
+//   has TERM LAST, lacks TERM LAST
+//
+// The file has the line "term TERM VOTE" and then "ENTRY_TERM NAME TEXT" for each entry.
+// VOTE is the node plus one that got the vote in this term, or 0. In the file and in add,
+// an entry has one more tab at its end.
+use std.files.{Load,Save}
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+use std.lines.{next_line}
+use std.parse.{try_parse_num}
+
+// Send a line to another node or to a client. It may never arrive.
+pub type Send[W] = fn(W,usize,Bytes)->Unit !{io,alloc,state}
+pub type Problem = NotRead(FileError) | NotSaved(ReplaceError) | Damaged
+
+// What a node knows. Entries are numbered from 1, and entry n is at n-1. Each one has
+// the term of the leader that added it, the name of its request and a text. The nodes
+// of the group have the numbers from 0, and clients have larger ones below bad().
+//
+// next has the first entry that each other node may still need, and known the last
+// one that it surely has. waiting has the client plus one that asked for an entry.
+pub type Log = {
+  id:usize,nodes:usize,numbers:Words,
+  terms:Words,names:Strings,texts:Strings,found:WordMap,
+  next:Words,known:Words,waiting:Words,
+  receivers:Words,lines:Strings
+}
+
+fn term_at()->usize !{} = 0
+fn vote()->usize !{} = 1
+fn role()->usize !{} = 2
+fn leader()->usize !{} = 3
+fn commit()->usize !{} = 4
+// Ticks since the last sign of a leader, or since this leader's last message
+fn quiet()->usize !{} = 5
+fn unsaved()->usize !{} = 6
+
+fn follows()->usize !{} = 0
+fn asks()->usize !{} = 1
+fn leads()->usize !{} = 2
+
+fn get(log:Log,what:usize)->usize !{state} = word_get(log.numbers,what)
+fn set(log:Log,what value:usize)->Unit !{state} = word_set(log.numbers,what,value)
+
+// A node that hasn't read its file yet
+pub fn new_log(id nodes:usize)->Log !{alloc,state} =
+  Log(id,nodes,words(7),words(0),strings(),strings(),word_map(),words(nodes),words(nodes),words(0),words(0),strings())
+
+pub fn term(log:Log)->usize !{state} = get(log,term_at())
+// The node plus one that got this node's vote in this term, or zero
+pub fn voted_for(log:Log)->usize !{state} = get(log,vote())
+// The node plus one that leads this term, or zero if this node hasn't heard of it
+pub fn known_leader(log:Log)->usize !{state} = get(log,leader())
+pub fn is_leader(log:Log)->Bool !{state} = get(log,role())==leads()
+// Entries up to this one never change again.
+pub fn committed(log:Log)->usize !{state} = get(log,commit())
+pub fn size(log:Log)->usize !{state} = word_len(log.terms)
+pub fn entry_term(log:Log,n:usize)->usize !{state} = if n==0 then 0 else word_get(log.terms,n-1)
+pub fn entry_name(log:Log,n:usize)->Bytes !{alloc,state} = text_get(log.names,n-1)
+pub fn entry_text(log:Log,n:usize)->Bytes !{alloc,state} = text_get(log.texts,n-1)
+
+// Take the next field off a line. Fields are separated by tabs.
+pub fn next_field(mut rest:Bytes)->Bytes !{state} = {
+  let end=find_byte(rest,0,9)
+  let field=rest[0..end]
+  rest=if end<rest.len then rest[end+1..rest.len] else ""
+  field
+}
+
+// Terms, entries, nodes and clients stay below this number, so it marks a bad one.
+fn bad()->usize !{} = 1000000000
+
+fn next_number(mut rest:Bytes)->usize !{state} = match try_parse_num[usize](next_field(mut rest)) {
+  Ok(n) => if n<bad() then n else bad(),
+  Err(reason) => bad()
+}
+
+fn put(b:Buffer,n:usize)->Unit !{alloc,state} = {
+  buf_push(b,9)
+  buf_append(b,number_text(n))
+}
+
+// The last tab keeps a text whole that ends like a line.
+fn put_entry(b:Buffer,log:Log,n:usize)->Unit !{alloc,state} = {
+  buf_append(b,number_text(entry_term(log,n)))
+  buf_push(b,9)
+  buf_append(b,entry_name(log,n))
+  buf_push(b,9)
+  buf_append(b,entry_text(log,n))
+  buf_push(b,9)
+}
+
+// Keep a line until the state is saved.
+fn tell(log:Log,to:usize,line:Bytes)->Unit !{alloc,state} = {
+  text_set(log.lines,word_len(log.receivers),line)
+  word_push(log.receivers,to)
+}
+
+fn message(what:Bytes,a b:usize)->Bytes !{alloc,state} = {
+  let line=buffer()
+  buf_append(line,what)
+  put(line,a)
+  put(line,b)
+  buf_bytes(line)
+}
+
+fn push_entry(log:Log,term:usize,name text:Bytes)->Unit !{alloc,state} = {
+  let place=word_len(log.terms)
+  word_push(log.terms,term)
+  word_push(log.waiting,0)
+  text_set(log.names,place,name)
+  text_set(log.texts,place,text)
+  if name!="" { map_put(log.found,name,place+1) }
+  set(log,unsaved(),1)
+}
+
+// Entries after n are gone.
+fn forget_after(log:Log,n:usize)->Unit !{state} = {
+  word_truncate(log.terms,n)
+  word_truncate(log.waiting,n)
+  set(log,unsaved(),1)
+}
+
+// The number of the entry for this request, or zero
+fn find(log:Log,name:Bytes)->usize !{alloc,state} = {
+  let n=if map_has(log.found,name) then map_get(log.found,name) else 0
+  // The map can still have an entry that another one replaced.
+  if n>0 && n<=size(log) && entry_name(log,n)==name then n else 0
+}
+
+fn file_text(log:Log)->Bytes !{alloc,state} = {
+  let b=buffer()
+  buf_append(b,"term")
+  put(b,term(log))
+  put(b,get(log,vote()))
+  buf_push(b,10)
+  for n in 1..size(log)+1 {
+    put_entry(b,log,n)
+    buf_push(b,10)
+  }
+  buf_bytes(b)
+}
+
+// Read the text of a file. It is false if a line isn't whole or makes no sense.
+fn read_text(log:Log,text:Bytes)->Bool !{alloc,state} = {
+  if text=="" || text[text.len-1]!=10 { return false }
+  let mut rest=text
+  let mut line=next_line(mut rest)
+  if next_field(mut line)!="term" { return false }
+  let term=next_number(mut line)
+  let voted=next_number(mut line)
+  if term==bad() || voted>log.nodes { return false }
+  set(log,term_at(),term)
+  set(log,vote(),voted)
+  while rest.len>0 decreases rest.len {
+    let mut entry=next_line(mut rest)
+    let whole=entry!="" && entry[entry.len-1]==9 && count_byte(entry,9)==3
+    let from=next_number(mut entry)
+    if from>term || !whole { return false }
+    let name=next_field(mut entry)
+    push_entry(log,from,name,next_field(mut entry))
+  }
+  true
+}
+
+fn save_log[W](world:W,log:Log,path:Bytes,store:Save[W])->Result[Unit,Problem] = match store(world,path,file_text(log)) {
+  Ok => Ok(),
+  Err(e) => Err(NotSaved(e))
+}
+
+// Read what this node knew before it stopped.
+pub fn start[W](world:W,log:Log,path:Bytes,fetch:Load[W],store:Save[W])->Result[Unit,Problem] = {
+  match fetch(world,path) {
+    Ok(text) => { if !read_text(log,text) { return Err(Damaged) } },
+    // 2 means that there is no such file, so this node is new.
+    Err(e) => { if e.code==2 { return Ok() } else { return Err(NotRead(e)) } }
+  }
+  set(log,unsaved(),0)
+  // A power failure can still undo what we just read, so save it before relying on it.
+  save_log(world,log,path,store)
+}
+
+// Save first and send then. Once another node has heard something, this node must
+// never forget it.
+fn finish[W](world:W,log:Log,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  if get(log,unsaved())==1 {
+    save_log(world,log,path,store)?
+    set(log,unsaved(),0)
+  }
+  for i in 0..word_len(log.receivers) { send(world,word_get(log.receivers,i),text_get(log.lines,i)) }
+  word_truncate(log.receivers,0)
+  Ok()
+}
+
+// Nodes wait for a leader for different times, so that they rarely ask for votes at
+// the same time. In one term, no two nodes of a small group wait equally long.
+fn patience(log:Log)->usize !{state} = 6+(7*(log.id%11)+5*(term(log)%11))%11
+
+// About 20 ms have passed.
+pub fn tick[W](world:W,log:Log,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  set(log,quiet(),get(log,quiet())+1)
+  if is_leader(log) {
+    if get(log,quiet())>=3 { lead_all(log) }
+  } else if get(log,quiet())>=patience(log) && term(log)+1<bad() { ask_for_votes(log) }
+  finish(world,log,path,store,send)
+}
+
+// Enter a new term. A node has one vote in each term.
+fn enter(log:Log,term:usize)->Unit !{state} = {
+  set(log,term_at(),term)
+  set(log,vote(),0)
+  set(log,role(),follows())
+  set(log,leader(),0)
+  set(log,unsaved(),1)
+}
+
+fn ask_for_votes(log:Log)->Unit !{alloc,state} = {
+  enter(log,term(log)+1)
+  set(log,vote(),log.id+1)
+  set(log,role(),asks())
+  set(log,quiet(),0)
+  for i in 0..log.nodes { word_set(log.known,i,0) }
+  let line=buffer()
+  buf_append(line,"vote")
+  put(line,term(log))
+  put(line,size(log))
+  put(line,entry_term(log,size(log)))
+  for i in 0..log.nodes { if i!=log.id { tell(log,i,buf_bytes(line)) } }
+  count_vote(log,log.id)
+}
+
+// While a node asks for votes, known has a 1 for each node that said yes.
+fn count_vote(log:Log,from:usize)->Unit !{alloc,state} = {
+  word_set(log.known,from,1)
+  let mut yes=0
+  for i in 0..log.nodes { yes=yes+word_get(log.known,i) }
+  if 2*yes>log.nodes {
+    set(log,role(),leads())
+    set(log,leader(),log.id+1)
+    for i in 0..log.nodes {
+      word_set(log.next,i,size(log)+1)
+      word_set(log.known,i,0)
+    }
+    // Entries of earlier terms only count as committed together with one of this term.
+    push_entry(log,term(log),"","")
+    lead_all(log)
+    // A group of one has nobody to wait for.
+    find_commit(log)
+  }
+}
+
+// Tell every other node the next entry that it needs. A message without one shows that
+// this leader is alive.
+fn lead_all(log:Log)->Unit !{alloc,state} = {
+  set(log,quiet(),0)
+  for i in 0..log.nodes { if i!=log.id { lead(log,i) } }
+}
+
+fn lead(log:Log,to:usize)->Unit !{alloc,state} = {
+  let first=word_get(log.next,to)
+  let line=buffer()
+  buf_append(line,"add")
+  put(line,term(log))
+  put(line,first-1)
+  put(line,entry_term(log,first-1))
+  put(line,committed(log))
+  // A node that has missed a lot gets one entry after another.
+  if first<=size(log) {
+    buf_push(line,9)
+    put_entry(line,log,first)
+  }
+  tell(log,to,buf_bytes(line))
+}
+
+// An entry is committed once more than half of the nodes have saved it. This only holds
+// for an entry of the leader's own term, which also commits those before it. Another
+// leader could still replace an older one, see figure 8 of the paper.
+fn find_commit(log:Log)->Unit !{alloc,state} = {
+  let mut n=size(log)
+  while n>committed(log) && entry_term(log,n)==term(log) decreases n {
+    let mut have=1
+    for i in 0..log.nodes { if i!=log.id && word_get(log.known,i)>=n { have=have+1 } }
+    if 2*have>log.nodes {
+      commit_to(log,n)
+      break
+    }
+    n=n-1
+  }
+}
+
+fn commit_to(log:Log,n:usize)->Unit !{alloc,state} = {
+  let first=committed(log)+1
+  set(log,commit(),n)
+  for i in first..n+1 {
+    if word_get(log.waiting,i-1)>0 { answer(log,word_get(log.waiting,i-1)-1,i) }
+  }
+}
+
+// Entry n is done. A read has no text of its own and gets the last one before it.
+fn answer(log:Log,to n:usize)->Unit !{alloc,state} = {
+  let mut last=n
+  while last>1 && entry_text(log,last)=="" decreases last { last=last-1 }
+  let line=buffer()
+  buf_append(line,"done\t")
+  buf_append(line,entry_name(log,n))
+  put(line,n)
+  buf_push(line,9)
+  buf_append(line,entry_text(log,last))
+  tell(log,to,buf_bytes(line))
+}
+
+// A line has arrived. It can be old, a copy or not a message at all. Nodes trust each
+// other, so a wrong message that looks right can still do harm.
+pub fn receive[W](world:W,log:Log,path:Bytes,from:usize,line:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  let mut rest=line
+  let what=next_field(mut rest)
+  if from>=log.nodes {
+    if from<bad() && (what=="write" || what=="read") {
+      let name=next_field(mut rest)
+      let text=next_field(mut rest)
+      // An entry without a text is a read, and one without a name belongs to no request.
+      if name=="" || rest!="" || contains(line,10) || (text=="")!=(what=="read") { tell(log,from,join_bytes("refused\t",name)) }
+      else { request(log,from,name,text) }
+    }
+  } else if from!=log.id {
+    let term=next_number(mut rest)
+    let a=next_number(mut rest)
+    if term!=bad() && a!=bad() { hear(log,from,what,term,a,rest) }
+  }
+  finish(world,log,path,store,send)
+}
+
+// A client can ask again under the same name until it gets an answer. It is still
+// one request.
+fn request(log:Log,from:usize,name text:Bytes)->Unit !{alloc,state} = {
+  if !is_leader(log) {
+    tell(log,from,message("elsewhere",known_leader(log),term(log)))
+    return ()
+  }
+  let mut n=find(log,name)
+  if n==0 {
+    push_entry(log,term(log),name,text)
+    n=size(log)
+    lead_all(log)
+  }
+  word_set(log.waiting,n-1,from+1)
+  if n<=committed(log) { answer(log,from,n) } else { find_commit(log) }
+}
+
+// A message from another node of the group. Each one has a term and a number.
+fn hear(log:Log,from:usize,what:Bytes,term a:usize,rest:Bytes)->Unit !{alloc,state} = {
+  let question=what=="vote" || what=="add"
+  let answer=what=="yes" || what=="no" || what=="has" || what=="lacks"
+  if !question && !answer { return () }
+  if term>term(log) { enter(log,term) }
+  if what=="vote" { hear_question(log,from,term,a,rest) }
+  if what=="add" { hear_leader(log,from,term,a,rest) }
+  // Answers to a question of an earlier term don't count.
+  if term<term(log) { return () }
+  if what=="yes" && get(log,role())==asks() { count_vote(log,from) }
+  if (what=="has" || what=="lacks") && is_leader(log) { hear_follower(log,from,what=="has",a) }
+}
+
+// Another node asks for a vote. It only gets one if it has every entry that could be
+// committed.
+fn hear_question(log:Log,from term last:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let last_term=next_number(mut rest)
+  if last_term==bad() { return () }
+  let own=entry_term(log,size(log))
+  let enough=last_term>own || last_term==own && last>=size(log)
+  let free=get(log,vote())==0 || get(log,vote())==from+1
+  let yes=term==term(log) && enough && free
+  if yes {
+    set(log,vote(),from+1)
+    set(log,unsaved(),1)
+    set(log,quiet(),0)
+  }
+  tell(log,from,message(if yes then "yes" else "no",term(log),0))
+}
+
+// The leader sends an entry, or nothing but a sign of life.
+fn hear_leader(log:Log,from term before:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let before_term=next_number(mut rest)
+  let done=next_number(mut rest)
+  if before_term==bad() || done==bad() { return () }
+  if term<term(log) {
+    // This only tells the old leader that there is a new term.
+    tell(log,from,message("no",term(log),0))
+    return ()
+  }
+  set(log,role(),follows())
+  set(log,leader(),from+1)
+  set(log,quiet(),0)
+  // New entries only fit after the same entry as in the log of the leader.
+  if before>0 && (before>size(log) || entry_term(log,before)!=before_term) {
+    tell(log,from,message("lacks",term,if before>size(log) then size(log) else before-1))
+    return ()
+  }
+  let mut n=before
+  if rest.len>0 {
+    let entry=next_number(mut rest)
+    let name=next_field(mut rest)
+    let text=next_field(mut rest)
+    if entry>term { return () }
+    n=n+1
+    // Keep an entry that is there already. This message can be old, and there may be
+    // more entries after it.
+    if n>size(log) || entry_term(log,n)!=entry {
+      if n<=size(log) { forget_after(log,n-1) }
+      push_entry(log,entry,name,text)
+    }
+  }
+  // Entries after n may still differ from those of the leader.
+  let safe=if done<n then done else n
+  if safe>committed(log) { commit_to(log,safe) }
+  tell(log,from,message("has",term,n))
+}
+
+// Another node has the same entries as this leader up to last, or it lacks some.
+fn hear_follower(log:Log,from:usize,has:Bool,last:usize)->Unit !{alloc,state} = {
+  if last>size(log) { return () }
+  let known=word_get(log.known,from)
+  if has {
+    // An old answer says nothing new. Don't send an entry again because of it.
+    if last<=known { return () }
+    word_set(log.known,from,last)
+    word_set(log.next,from,last+1)
+    find_commit(log)
+    if word_get(log.next,from)<=size(log) { lead(log,from) }
+  } else {
+    // An old answer can ask for less than the node has by now.
+    let next=(if last<known then known else last)+1
+    if next<word_get(log.next,from) {
+      word_set(log.next,from,next)
+      lead(log,from)
+    }
+  }
+}

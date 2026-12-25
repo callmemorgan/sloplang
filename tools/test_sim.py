@@ -155,7 +155,7 @@ fn main()->Unit = {
 """
 
 FACTS = """use std.fs.{ReplaceError}
-use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,steps,pick,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,lose_power,calm,files,fill_after,steps,pick,place,peek,peek_safe,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
 
 fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
   Ok => print_line("saved"),
@@ -169,6 +169,47 @@ fn show(s:Sim)->Unit = {
 
 // One of six names in three folders
 fn any_name(choice:Sim)->Bytes = join_bytes(number_text(pick(choice,3)),if pick(choice,2)==0 then "/a" else "/b")
+
+fn name(i:usize)->Bytes = join_bytes(number_text(i/2),if i%2==0 then "/a" else "/b")
+
+// Change something at random. Two computers with the same seed go the same way.
+fn change(s:Sim,choice:Sim,step:usize)->Unit = {
+  let kind=pick(choice,9)
+  let path=any_name(choice)
+  let text=join_bytes("text ",number_text(step))
+  let more=pick(choice,12)
+  if kind<3 {
+    let reply=save_sim(s,path,text)
+  } else if kind==3 {
+    let reply=overwrite_sim(s,path,text)
+  } else if kind==4 {
+    let code=move_sim(s,path,any_name(choice))
+  } else if kind==5 {
+    let code=remove_sim(s,path)
+  } else if kind==6 {
+    place(s,path,text)
+  } else if kind==7 {
+    crash_after(s,more)
+  } else if step%2==0 { fail_after(s,more,5) } else { fill_after(s,more) }
+  if pick(choice,if crashed(s) then 2 else 20)==0 { restart(s) }
+}
+
+fn put_safe(s:Sim,path:Bytes)->Unit = {
+  match save_sim(s,path,"safe") {
+    Ok => (),
+    Err(e) => print_line("not saved")
+  }
+}
+
+// Do both computers have the same files?
+fn alike(s t:Sim)->Bool = {
+  for i in 0..6 { if peek(s,name(i))!=peek(t,name(i)) { return false } }
+  let all=files(s)
+  let others=files(t)
+  if all.len!=others.len { return false }
+  for i in 0..all.len { if all[i]!=others[i] || peek(s,all[i])!=peek(t,all[i]) { return false } }
+  true
+}
 
 fn main()->Unit = {
   let s=sim(0)
@@ -405,6 +446,98 @@ fn main()->Unit = {
       }
     }
     print_num(bad)
+  } else if fact=="safe" {
+    // peek_safe always shows what a power failure would leave, and it changes nothing.
+    let mut wrong=0
+    let mut unsafe=0
+    let mut gone=0
+    let mut differ=0
+    for seed in 0..2000 {
+      scratch {
+        let t=sim(u64(seed))
+        let u=sim(u64(seed))
+        let choice=sim(u64(seed)+7)
+        let again=sim(u64(seed)+7)
+        for step in 0..12 {
+          change(t,choice,step)
+          change(u,again,step)
+          // Look at all files and at names that a file may get back.
+          let mut names=files(t)
+          for i in 0..6 { names.push(name(i)) }
+          let texts=strings()
+          for i in 0..names.len {
+            let text=peek_safe(t,names[i])
+            text_set(texts,i,text)
+            if text!=peek(t,names[i]) { if text=="" { gone=gone+1 } else { unsafe=unsafe+1 } }
+          }
+          if pick(choice,3)==0 {
+            cut_power(t)
+            for i in 0..names.len {
+              if text_get(texts,i)!=peek(t,names[i]) || text_get(texts,i)!=peek_safe(t,names[i]) { wrong=wrong+1 }
+            }
+          }
+          if pick(again,3)==0 { cut_power(u) }
+        }
+        if trace(t)!=trace(u) || !alike(t,u) { differ=differ+1 }
+      }
+    }
+    print_num(wrong)
+    print_num(differ)
+    print_num(if unsafe>500 && gone>500 then 1 else 0)
+  } else if fact=="everything is lost" {
+    // With seed 0, lose_power does the same as cut_power.
+    let mut wrong=0
+    for seed in 1..2001 {
+      scratch {
+        let t=sim(0)
+        let u=sim(0)
+        let choice=sim(u64(seed))
+        let again=sim(u64(seed))
+        for step in 0..12 {
+          change(t,choice,step)
+          change(u,again,step)
+          if pick(choice,3)==0 { lose_power(t) }
+          if pick(again,3)==0 { cut_power(u) }
+        }
+        if trace(t)!=trace(u) || !alike(t,u) { wrong=wrong+1 }
+      }
+    }
+    print_num(wrong)
+  } else if fact=="a part is lost" {
+    // Move a new file to the name of another one without any sync. With seeds other than
+    // 0, a power failure can undo both changes, just the move or none, and it can damage
+    // the text. All of this has to happen.
+    let mut both=0
+    let mut move_only=0
+    let mut whole=0
+    let mut empty=0
+    let mut cut=0
+    for seed in 1..2001 {
+      scratch {
+        let t=sim(u64(seed))
+        calm(t)
+        place(t,"a","before")
+        put_safe(t,"b")
+        let written=overwrite_sim(t,"c","new text")
+        let code=move_sim(t,"c","a")
+        // This also ends a crash.
+        crash_after(t,0)
+        let gone=work(t,"work")
+        lose_power(t)
+        if crashed(t) || peek(t,"b")!="safe" { print_num(seed) }
+        let text=peek(t,"a")
+        let all=files(t)
+        if text=="before" {
+          if all.len==2 { both=both+1 } else { move_only=move_only+1 }
+        } else if text=="new text" {
+          whole=whole+1
+        } else if text=="" {
+          empty=empty+1
+        } else if starts_with("new text",0,text) { cut=cut+1 } else { print_num(seed) }
+      }
+    }
+    print_num(if both>100 && move_only>100 && whole>100 && empty>100 && cut>100 then 1 else 0)
+    print_num(both+move_only+whole+empty+cut)
   } else if fact=="lost reply" {
     // After an error, the file can have either name. A missing file never moves.
     let mut kept=0
@@ -633,6 +766,9 @@ class SimTests(unittest.TestCase):
             "one name each": "0\n",
             "taken": "0\ninbox 2\nwork 1\n",
             "same choices": "0\n",
+            "safe": "0\n0\n1\n",
+            "everything is lost": "0\n",
+            "a part is lost": "1\n2000\n",
             "named like a new file": "not saved\n.slop-1.tmp te\n",
             "full disk and names": "28\n28\nnot saved\nnot saved\nsaved\nmissing report 1\nreport \n",
             "full at any step": "not saved\n1\nnot saved\n3\nnot saved\n4\nnot saved\n5\nnot saved\n6\n"

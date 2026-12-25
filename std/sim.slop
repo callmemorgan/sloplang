@@ -305,6 +305,13 @@ pub fn load_sim(s:Sim,path:Bytes)->Result[Bytes,FileError] !{alloc,state} = {
 // works and changes nothing. The result is empty if there is no such file.
 pub fn peek(s:Sim,path:Bytes)->Bytes !{alloc,state} = if exists(s,path) then contents(s,path) else ""
 
+// What peek would find after cut_power. Compare it with what the program believes to be
+// safe.
+pub fn peek_safe(s:Sim,path:Bytes)->Bytes !{alloc,state} = {
+  let file=if map_has(s.names,path) then word_get(s.kept,map_get(s.names,path)) else 0
+  if file==0 then "" else text_get(s.safe,file-1)
+}
+
 // Put a file on the disk from outside of the program. A power failure can't undo it.
 pub fn place(s:Sim,path data:Bytes)->Unit !{alloc,state} = {
   assert(path!="","a file needs a name")
@@ -423,6 +430,13 @@ pub fn restart(s:Sim)->Unit !{alloc,state} = {
 // synced. This works with any seed.
 pub fn cut_power(s:Sim)->Unit !{alloc,state} = {
   lose(s,0,true)
+  begin(s)
+}
+
+// Start the program again after a power failure that takes a random part of what wasn't
+// synced. With seed 0 it takes everything.
+pub fn lose_power(s:Sim)->Unit !{alloc,state} = {
+  if quiet(s) then lose(s,0,true) else lose(s,pick(s,word_len(s.changes)/4+1),false)
   begin(s)
 }
 

@@ -16,6 +16,7 @@ line_totals	examples/line_totals.slop	1 2 3\n-5 5\n\n4 x\n	6\n0\n0\n	not an inte
 cheapest	examples/cheapest.slop		chair\n		0
 logbook_test	examples/logbook_test.slop		signed\nsigned\nnot signed\n1700000000 Ada\n1700000060 Grace\n		0
 jobs_test	examples/jobs_test.slop		no job was silently lost and no unsafe job ran twice\n		0
+replicated_log_test	examples/replicated_log_test.slop		no entry was lost, changed or read too late\n		0
 accumulate	examples/accumulate.slop		3\n5\n8\n		0
 status	examples/status.slop		500\n599\n		0
 report	examples/report.slop		3\n5\n8\n		0
