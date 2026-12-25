@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M48 to M51 and M55 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M46, M48 to M51 and M55 to M59 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -61,7 +61,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check takes 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We don't have a plan to reach 1.6. Most of the gap comes from the work Go's checker does, not the language it's written in.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55 and M59. Together, the two changes cut the longest chain of work in a check roughly in half. It now runs 51 billion instructions in a row instead of 95. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, not the language it's written in.
 
 The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
@@ -74,7 +74,7 @@ The times below are for a full check of that server on our test computer. For st
 | M57 · [Keep the heap at one address](#m57-keep-the-heap-at-one-address) · Delivered | 7.7 seconds with a profile-guided build. Reads and writes no longer look up where the heap is. |
 | M58 · [Do less in the checker](#m58-do-less-in-the-checker) · Delivered | 6.1 seconds with a profile-guided build. Members of a class or interface are created when something reads them, and cache keys take less work. |
 | M55 · [Read files in parallel](#m55-read-files-in-parallel) · Delivered | Eight copies of the program read, parse and bind the files. On the server, the busiest copy runs 3 to 5 billion instructions. A single process used to run 29 billion. |
-| M59 · Share the checking evenly | 3.5 to 5 seconds. Today the slowest of four copies does over twice the work of the fastest. |
+| M59 · [Share the checking evenly](#m59-share-the-checking-evenly) · Delivered | Eight copies check the files, and a new plan gives each one roughly the same amount of work. On the server, the slowest copy runs 46 billion instructions instead of 66. |
 | M60 · Check again after an edit | A few tenths of a second for a small edit. Save the loaded project and notice every change that makes it out of date. |
 | M54 · Skip more checking work | Count what each idea in ts-rust would save before building it. |
 
@@ -359,6 +359,19 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M57 | [Keep the heap at one address](#m57-keep-the-heap-at-one-address) |
 | M58 | [Do less in the checker](#m58-do-less-in-the-checker) |
 | M55 | [Read files in parallel](#m55-read-files-in-parallel) |
+| M59 | [Share the checking evenly](#m59-share-the-checking-evenly) |
+
+### M59. Share the checking evenly
+
+Go checks types with four checkers unless you ask for another number. On T3 Code's server, the slowest of our four copies ran 66 billion instructions, 2.2 times as many as the fastest, and the others waited for it. `tsc` now uses eight copies when it can use at least eight processors. The slowest one runs 46 billion.
+
+More copies alone weren't enough. Go shares out the files by size and keeps files that import each other together. In a large project, a file near the top needs the types of almost everything below it. Each copy that gets one works out the same types again. The new plan looks at everything a file can reach through its imports and gives it to the copy where it adds the least. `tsc` estimates the slowest copy under both plans and only uses the new one if it saves enough. Among T3 Code's projects, that is the server.
+
+Errors must not depend on how many processors a computer has. For most programs they can't. But when types depend on each other in a cycle, for example, which one gets checked first can decide what the errors say. Go prints different errors for a program like that when you change `--checkers`. So the copies watch for these cases. If they find one, `tsc` drops their work and checks again with Go's four shares. Two of the signs are also common in healthy code: types that nest deeply and generic types that need each other to decide whether `Box<Cat>` can stand in for `Box<Animal>`. For these, a copy repeats just that part with a new checker and carries on if the result is the same.
+
+[A new test](../tools/ts/compare_shares.py) runs nine projects like these on one to eight processors and compares each run with Go. Two reviews tried to break the safeguard with thousands of random projects. They found fourteen causes the first version missed. `tsc` now watches for all fourteen, though it can't catch every case of one kind: Go's limits on deeply nested types. Go gives up on a nested type at a certain depth. It gets there sooner if it hasn't worked out part of the type before. Healthy programs, including T3 Code's web app, come close to these limits thousands of times. Treating every close call as a problem would send nearly every project back to four copies. In rare cases, an error that depends on a limit can still differ from Go's default. `--checkers 4` always shares out the files the way Go does.
+
+We haven't timed M55 and M59 yet because our test computer was busy. When enough processors are free, total time depends mostly on the longest chain of work. That is everything the original process does, plus the slowest copy at each step. With a profile-guided build on the server, the two changes cut that chain from 95 billion instructions to 51.
 
 ### M55. Read files in parallel
 

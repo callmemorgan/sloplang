@@ -50,6 +50,14 @@ To compare `tsc -b` or an `incremental` project, name a file to edit. The [build
 python3 tools/ts/compare_build.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs path/to/project --edit src/file.ts
 ```
 
+In a few programs, Go's own errors change with the number of checkers. Slop has to match Go's default output on any number of processors. This script checks that on nine projects like these:
+
+```sh
+python3 tools/ts/compare_shares.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs
+```
+
+It needs a computer with at least eight processors. [One kind of case](../../../design/roadmap.md#m59-share-the-checking-evenly) can still make a difference. Pass `--checkers 4` to match Go's shares exactly.
+
 ## Build and compare esbuild
 
 Get the source of esbuild 0.28.2, for example with `go mod download`. The folder must be one you can write to.
@@ -91,7 +99,9 @@ These are the middle times of three or five type-checking runs on December 23, 2
 | Slop with a profile | 6.1 s | 6.2 GB | 4.1 s | 4.9 GB |
 | Slop with a profile, `--singleThreaded` | 10.1 s | 4.5 GB | 6.1 s | 2.8 GB |
 
-With a profile, Slop is faster than Go on the server and about as fast on the web app. Without one, it's a little slower with four checkers and a little faster with one. It also uses about half of Go's processor time, partly because Go's garbage collector runs on the other threads. Slop never collects garbage. Only checking runs in copies, and the copies don't finish at the same time. Slop still reads and binds every file on one core. Checking all 40 projects one after another takes 43.4 seconds without a profile, 34.2 with one and 39.7 with Go.
+These times are from before [M55 and M59](../../../design/roadmap.md#m59-share-the-checking-evenly). Back then, only checking ran in copies. There were four of them and they didn't finish at the same time. Slop still read and bound every file on one core. We'll measure again when the test computer is quiet.
+
+With a profile, Slop is faster than Go on the server and about as fast on the web app. Without one, it's a little slower with four checkers and a little faster with one. It also uses about half of Go's processor time, partly because Go's garbage collector runs on the other threads. Slop never collects garbage. Checking all 40 projects one after another takes 43.4 seconds without a profile, 34.2 with one and 39.7 with Go.
 
 We also timed two compilers that aren't written in Go: [ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/7816fdb), which we built from source, and the npm package `tsc-rs` 0.9.0. These are the middle times of nine runs on the same machine.
 
@@ -154,7 +164,7 @@ The translator loads the program with Go's own parser and type checker, starts a
 - **Order.** Calls run from left to right, as Go requires. Go leaves open whether a variable is read before or after a call in the same expression. Here everything is read from left to right, while Go's own compiler often makes the calls first. Packages start in the same order as in Go. In rare cases two packages that don't import each other start the other way round, because Go's order also depends on which values its compiler can work out itself.
 - **Panics.** A panic stops the program unless a `recover` in the program's own modules asks for its exact type. The translator has to know that type, so `panic(err)` stops the program when `err` is declared as an `error`. For a panic that can be recovered, the translator finds every function it can pass through and checks for it after each call. The type has to be tested in the function that calls `recover`. A `recover` that asks for any value, or for an interface such as `error`, only catches the types that another `recover` names. Passing on a recovered value with `panic(r)` stops the program. A `recover` in a function called by a deferred function also catches the panic, whereas Go gives it `nil`.
 - **Threads.** The program itself has one thread. A `go` statement runs its call at once. A channel holds any number of values, so sending never waits. Receiving from an empty channel stops the program because nothing else could fill it. `select` is reported as a problem.
-- **Copies.** `tsc` still uses several cores by [starting copies of itself](../../../bootstrap/README.md#copies-of-a-program). Eight copies read, parse and bind the files [in shared memory](../../../bootstrap/README.md#build-one-result-together). The original process then goes through the files in the same order as Go with `--singleThreaded`, so it doesn't matter which copy finished first. After that, new copies check the types. Each copy checks the files Go would give to one checker and sends back its errors. By default there are four of these. Use `--checkers N` to change that or `--singleThreaded` to check everything in one process. If a copy fails, the original process does that work itself, which shows the real error. A build that writes declaration files checks in one process, because writing them needs most of the types that checking works out. Resolving the configuration and writing files run on one core.
+- **Copies.** `tsc` still uses several cores by [starting copies of itself](../../../bootstrap/README.md#copies-of-a-program). Eight copies read, parse and bind the files [in shared memory](../../../bootstrap/README.md#build-one-result-together). The original process then goes through the files in the same order as Go with `--singleThreaded`, so it doesn't matter which copy finished first. After that, new copies check the types and send back their errors. By default there are eight, or four if `tsc` can use fewer than eight processors. If the errors could depend on that, it checks again with four copies that get the same files as Go's four checkers. Use `--checkers N` to change that or `--singleThreaded` to check everything in one process. If a copy fails, the original process does that work itself, which shows the real error. A build that writes declaration files checks in one process, because writing them needs most of the types that checking works out. Resolving the configuration and writing files run on one core.
 
 Anything it cannot translate is printed as a problem, with the chain of calls that leads there. The program stops if it ever reaches that point. An `init` function in Go's library is left out if it would stop the program, and that is reported too.
 

@@ -33,6 +33,13 @@ func (w *ReplyWriter) Text(s string) {
 // the program is copied, so every copy has them at the same addresses.
 func (w *ReplyWriter) Node(n *Node) { w.Int(int(uintptr(unsafe.Pointer(n)))) }
 
+func (w *ReplyWriter) Ints(list []int) {
+	w.Int(len(list))
+	for _, n := range list {
+		w.Int(n)
+	}
+}
+
 func (w *ReplyWriter) flag(b bool) {
 	if b {
 		w.Int(1)
@@ -99,6 +106,14 @@ func (r *ReplyReader) Int() int {
 	u |= uint(r.Reply[r.At]) << shift
 	r.At++
 	return int(u>>1) ^ -int(u&1)
+}
+
+func (r *ReplyReader) Ints() []int {
+	list := make([]int, r.Int())
+	for i := range list {
+		list[i] = r.Int()
+	}
+	return list
 }
 
 func (r *ReplyReader) Text() string {
