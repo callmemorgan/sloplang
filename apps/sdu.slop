@@ -1,6 +1,6 @@
 use std.tree.{TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
-              EntryKind,entry_kind,is_kind}
-use apps.usage.listing.{path_of}
+              EntryKind,is_kind}
+use apps.usage.listing.{path_of,live_kind}
 use apps.usage.names.{label}
 use apps.usage.options.{Options,arguments,settings,enabled,import_path}
 use apps.usage.importer.{load}
@@ -108,7 +108,7 @@ fn run(c:Options)->Result[usize,Bytes] = {
     if directory { enable(mut options,FollowRoot) }
     let t=if rules.early.first.len>0 then scan_tree_if(path,options.flags,jobs,rules.early,retain_name)
           else snapshot(path,options,jobs)
-    let root=entry_kind(t,0)
+    let root=live_kind(t,0)
     let broken=follow && is_kind(root,Symlink)
     if is_kind(root,EntryError) || broken || (directory && !is_kind(root,Directory)) {
       // Keep valid results on either side of a bad operand. Probe a

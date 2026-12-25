@@ -17,7 +17,7 @@ fn count_field(buf:Buffer,label:Bytes,n:usize)->Unit = {
 }
 
 fn summary(buf:Buffer,c:Options,u:Usage)->Unit = {
-  let si=enabled(c,"si")
+  let si=c.base==1000
   let disk=human(word_get(u.disk,0),si,false)
   let apparent=human(word_get(u.apparent,0),si,false)
   buf_append(buf,"sdu: ")
@@ -45,7 +45,7 @@ fn row(buf:Buffer,c:Options,u:Usage,i:usize,indent:Bool)->Unit = {
   let sizes=amounts(u,c)
   let size=word_get(sizes,i)
   let total=word_get(sizes,0)
-  share(buf,enabled(c,"si"),size,total)
+  share(buf,c.base==1000,size,total)
   buf_append(buf,"  [")
   let bars="▏▎▍▌▋▊▉█"
   let mut width=bar_width(size,total)
@@ -125,7 +125,7 @@ fn extension_view(buf:Buffer,c:Options,u:Usage)->Unit = {
   if c.top>0 { buf_append(buf,"\nBy extension:\n") }
   for j in 0..word_len(groups.indices) {
     let i=word_get(groups.indices,j)
-    share(buf,enabled(c,"si"),word_get(groups.sizes,i),total)
+    share(buf,c.base==1000,word_get(groups.sizes,i),total)
     field(buf,number_text(word_get(groups.counts,i)),9)
     buf_append(buf,"  ")
     append_name(buf,map_key(groups.keys,i),false)

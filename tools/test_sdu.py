@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -320,6 +321,57 @@ class DiskUsageTests(DiskUsageCase):
                     report.pop("scan_ms")
                 self.assertEqual(live, saved)
 
+    @unittest.skipUnless(os.geteuid(), "root can list any directory")
+    def test_unreadable_operand_keeps_its_row(self):
+        self.put("a/file", b"data" * 2000)
+        lock = self.put("lock/sub/file", b"hidden").parent.parent
+        (self.work / "alias").symlink_to("lock")
+        (self.work / "loop").symlink_to("loop")
+        self.addCleanup(lock.chmod, 0o755)
+        lock.chmod(0)
+        denied = os.fsencode(os.strerror(errno.EACCES))
+        own = lock.stat().st_blocks * 512
+        disk = sum((self.work / n).stat().st_blocks * 512 for n in ("a", "a/file"))
+        n, a, total = ((size + 1023) // 1024 for size in (own, disk, own + disk))
+
+        def run(*args, errors=(b"lock",), status=1):
+            result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stderr),
+                             (status, b"".join(b"sdu: cannot access '%s': %s\n" % (e, denied) for e in errors)))
+            return result.stdout
+
+        for flags in ("-k", "-ks", "-kx", "-kL", "-ksL", "-ksx", "-kl"):
+            with self.subTest(flags=flags):
+                self.assertEqual(run(flags, "lock"), b"%d\tlock\n" % n)
+                self.assertEqual(run(flags + "c", "a", "lock"), b"%d\ta\n%d\tlock\n%d\ttotal\n" % (a, n, total))
+                self.assertEqual(run(flags + "c", "lock", "a"), b"%d\tlock\n%d\ta\n%d\ttotal\n" % (n, a, total))
+        self.assertEqual(run("-b", "lock", "a"), b"0\tlock\n8000\ta\n")
+        self.assertEqual(run("-kcs", "lock", "lock"), b"%d\tlock\n%d\ttotal\n" % (n, n))
+        self.assertEqual(run("-ksL", "alias", errors=[b"alias"]), b"%d\talias\n" % n)
+        self.assertEqual(run("-0", "a", "lock"), b"a/file\0lock\0")
+        self.assertIn(b" dirs=1 errors=1 ", run("lock"))
+
+        report = json.loads(run("--json", "a", "lock"))
+        self.assertEqual((report["total_bytes"], [r["root"] for r in report["roots"]]), (own + disk, ["a", "lock"]))
+        alone = json.loads(run("--json", "lock"))
+        for row in (alone, report["roots"][1]):
+            self.assertNotIn("error", row)
+            self.assertEqual((row["total_bytes"], row["dir_count"], row["error_count"], row["entries"]), (own, 1, 1, []))
+        for flags in ("-o-", "-Lo-", "-xo-"):
+            with self.subTest(flags=flags):
+                saved = run(flags, "lock")
+                self.assertTrue(json.loads(saved)[3][0]["read_error"])
+                self.assertEqual(self.invoke("-f-", "-ks", data=saved, status=1), b"%d\tlock\n" % n)
+
+        # An operand that could not be measured has no row to keep.
+        for name, code in (("lock/sub", errno.EACCES), ("a/file/", errno.ENOTDIR), ("loop", errno.ELOOP),
+                           ("missing", errno.ENOENT)):
+            with self.subTest(name=name):
+                result = subprocess.run([self.exe, "-kcsL", name, "lock"], cwd=self.work, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (2, b"%d\tlock\n%d\ttotal\n" % (n, n)))
+                self.assertEqual(result.stderr, b"sdu: %s: %s\nsdu: cannot access 'lock': %s\n" % (
+                    name.encode(), os.fsencode(os.strerror(code)), denied))
+
     def test_trailing_slash_and_ancestor_cycle(self):
         self.put("real/dir/file", b"123456789")
         (self.work / "real/dir/parent").symlink_to("..")
@@ -476,7 +528,6 @@ class DiskUsageTests(DiskUsageCase):
             for n, flag, expected in ((1048524, "-ash", "1023K"), (1048525, "-ash", "1M"),
                                       (2**30 - 1, "-ash", "1G"), (2**30, "-ash", "1.0G"),
                                       (999949, "--si", "999K"), (999950, "--si", "1M"),
-                                      # These units set a row's size, not its style.
                                       (1500000, "-sbh", "1.4M"), (1500000, "-asmh", "1.4M"),
                                       (1500000, "--si", "1.5M")):
                 with self.subTest(n=n, flag=flag):
@@ -484,6 +535,35 @@ class DiskUsageTests(DiskUsageCase):
                     self.assertEqual(self.invoke("-as", flag, "sample"), f"{expected}\tsample\n".encode())
             stream.truncate(2**20 - 1)
         self.assertIn(b"total=1.0 MiB", self.invoke("-a", "sample"))
+
+    def test_last_size_option_wins(self):
+        sparse(self.work / "t/file", 1572864)
+        for flags, size in (("-hb", "1572864"), ("-h -b", "1572864"), ("-hsb", "1572864"), ("-h -k", "1536"),
+                            ("-hm", "2"), ("--human-readable -m", "2"), ("--si -b", "1572864"), ("--si -k", "1536"),
+                            ("--si -sm", "2"), ("-bh", "1.5M"), ("-kh", "1.5M"), ("-m --human-readable", "1.5M"),
+                            ("--si -bh", "1.5M"), ("--si -s -h", "1.5M"), ("-b --si", "1.6M"), ("-k --si", "1.6M"),
+                            ("-m --si", "1.6M"), ("-hs --si", "1.6M"), ("-b --si -h -b", "1572864"),
+                            ("-h -k -h -k", "1536"), ("-bk", "1536"), ("-kb", "1572864"), ("-mk", "1536"),
+                            ("-km", "2"), ("-hbm", "2"), ("-b --si -mk", "1536"), ("-bkmh", "1.5M")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("-a", *flags.split(), "t"), f"{size}\tt\n".encode())
+                self.assertEqual(self.invoke("-ac", *flags.split(), "t"), f"{size}\tt\n{size}\ttotal\n".encode())
+        # -b also asks for file lengths, even when another option sets the unit.
+        for flags, size in (("-bh", b"1.5M"), ("-bk", b"1536"), ("-mb", b"1572864")):
+            self.assertEqual(self.invoke(flags, "t/file"), size + b"\tt/file\n")
+        self.put("saved", self.invoke("-o-", "t"))
+        for source in (("t",), ("-f", "saved")):
+            self.assertEqual(self.invoke("-hb", *source), b"1572864\tt\n")
+            for view in ("--tree", "--flat", "--by-ext", "--sort=size"):
+                for flags, size in (("--si -h", "1.5 MiB"), ("-h --si", "1.6 MB")):
+                    with self.subTest(source=source, view=view, flags=flags):
+                        text = self.invoke("-a", view, *flags.split(), *source).decode()
+                        self.assertEqual(set(re.findall(r"[\d.]+ Mi?B", text)), {size})
+            reports = [json.loads(self.invoke("-a", "--json", *flags, *source)) for flags in ((), ("-h",), ("--si",))]
+            for report in reports:
+                report.pop("scan_ms")
+            self.assertEqual(reports, reports[:1] * 3)
+            self.assertEqual(reports[0]["total_bytes"], 1572864)
 
     @staticmethod
     def archive(root):
@@ -671,7 +751,7 @@ class DiskUsageTests(DiskUsageCase):
     def test_cli_errors_and_double_dash(self):
         self.put("-s", b"raw")
         self.assertEqual(self.rows("-bs", "--", "-s"), {"-s": 3})
-        for args in [("--top",), ("-mk",), ("-bk",), ("-t", "."), ("-d", "bad"),
+        for args in [("--top",), ("-t", "."), ("-d", "bad"),
                      ("--sort", "other"), ("-s", "missing"), ("--unknown",)]:
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, status=2), b"")

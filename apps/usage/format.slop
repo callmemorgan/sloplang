@@ -1,5 +1,5 @@
 use apps.usage.listing.{Listing,parent_of,depth_of,is_directory,path_of,row_count}
-use apps.usage.options.{Options,enabled}
+use apps.usage.options.{Options}
 use apps.usage.scan.{Usage,amounts}
 
 // Round n*scale/d without forming an overflowing product on large files.
@@ -67,7 +67,7 @@ pub fn human(n:usize,si compact:Bool)->Bytes = {
 }
 
 pub fn du_line(buf:Buffer,c:Options,n:usize,path:Bytes)->Unit = {
-  if enabled(c,"h") || enabled(c,"si") then buf_append(buf,human(n,enabled(c,"si"),true))
+  if c.base!=0 then buf_append(buf,human(n,c.base==1000,true))
   else buf_append(buf,number_text(n/c.unit+(if n%c.unit==0 then 0 else 1)))
   buf_push(buf,9)
   buf_append(buf,path)

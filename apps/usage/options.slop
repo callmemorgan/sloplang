@@ -1,7 +1,8 @@
 use apps.common.decimal.{number}
 use apps.usage.names.{label}
 // Keep file arguments as indices. argc() denotes the default root, ".".
-pub type Options = {paths:Words,exclude:WordMap,flags:WordMap,depth:usize,minimum:usize,top:usize,order:usize,unit:usize,apparent:Bool}
+// base is 1024 or 1000 for rounded sizes, or 0 to count in units.
+pub type Options = {paths:Words,exclude:WordMap,flags:WordMap,depth:usize,minimum:usize,top:usize,order:usize,unit:usize,base:usize,apparent:Bool}
 
 pub fn enabled(self:Options,key:Bytes)->Bool = map_has(self.flags,key)
 
@@ -134,14 +135,16 @@ pub fn arguments(flags exclude:WordMap,paths:Words)->Bool = {
         } else {
           if long && j<s.len { return invalid("unexpected value for ",s) }
           map_put(flags,key,1)
+          // As in du, the last of these options sets how sizes print.
+          if key=="h" || key=="si" then map_put(flags,"base",if key=="h" then 1024 else 1000)
+          else if key=="b" || key=="k" || key=="m" {
+            map_put(flags,"base",0)
+            map_put(flags,"unit",if key=="b" then 1 else if key=="k" then 1024 else 1048576)
+          }
         }
       }
     }
   }
-  if map_has(flags,"b") && (map_has(flags,"k") || map_has(flags,"m")) {
-    return invalid("-b cannot be combined with -k or -m","")
-  }
-  if map_has(flags,"k") && map_has(flags,"m") { return invalid("-k and -m cannot be combined","") }
   if map_has(flags,"f") {
     if word_len(paths)!=0 { return invalid("cannot combine -f with path operands","") }
     if map_has(flags,"L") || map_has(flags,"j") || map_has(flags,"exclude-caches") {
@@ -168,10 +171,9 @@ pub fn settings(flags exclude:WordMap,paths:Words)->Options = {
   let top=if map_has(flags,"top") then map_get(flags,"top")
           else if names || map_has(flags,"tree") then usize_max() else 20
   let unit=if names || map_has(flags,"json") || map_has(flags,"o") then 0
-           else if map_has(flags,"b") then 1
-           else if map_has(flags,"m") then 1048576
-           else if map_has(flags,"k") || map_has(flags,"s") || map_has(flags,"c") then 1024
+           else if map_has(flags,"unit") then map_get(flags,"unit")
+           else if map_has(flags,"s") || map_has(flags,"c") then 1024
            else 0
   Options(paths,exclude,flags,depth,map_get(flags,"t"),top,map_get(flags,"sort"),unit,
-          map_has(flags,"a") || map_has(flags,"b"))
+          map_get(flags,"base"),map_has(flags,"a") || map_has(flags,"b"))
 }
