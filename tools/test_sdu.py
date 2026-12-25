@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -237,6 +238,82 @@ class DiskUsageTests(DiskUsageCase):
             rows = self.rows("-bL", "-j8", "t")
             self.assertEqual([rows.get("t/" + name) for name in ("a/link", "a", "b/real", "b")],
                              [1000, 1000, None, 0])
+        # A name that is left out must not hide the next one, and -l counts each.
+        self.put("t/a/CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55")
+        for flags in (("-E", "link"), ("-E", "a"), ("--exclude-caches",), ("-l",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.rows("-bL", *flags, "t")["t/b/real"], 1000)
+
+    def test_linked_packages_are_listed_once(self):
+        # Links give the folders of each tree but the last exponentially many
+        # names. The last has more links in a row than one lookup can follow.
+        for shape, count, linked in [("earlier", 24, lambda i, j: j < i), ("later", 24, lambda i, j: j > i),
+                                     ("all", 24, lambda i, j: j != i), ("chain", 90, lambda i, j: j == i + 1)]:
+            for i in range(count):
+                self.put(f"{shape}/p{i:02}/f", b"x" * (i + 1))
+                for j in filter(lambda j: linked(i, j), range(count)):
+                    (self.work / shape / f"p{i:02}/n{j:02}").symlink_to(f"../p{j:02}")
+            # In a depth-first walk, the first name of each folder owns it.
+            expected, seen = {}, set()
+
+            def visit(name, path):
+                if path in seen:
+                    return 0
+                seen.add(path)
+                size = sum(visit(f"{name}/{p.name}", p.resolve()) if p.is_dir() else p.stat().st_size
+                           for p in sorted(path.iterdir()))
+                expected[name] = size
+                return size
+
+            visit(shape, (self.work / shape).resolve())
+            for jobs in ("1", "3", "32"):
+                with self.subTest(shape=shape, jobs=jobs):
+                    self.assertEqual(self.rows("-bL", "-j", jobs, shape), expected)
+
+    def test_an_earlier_operand_can_own_the_first_name(self):
+        # The first operand charges x under another mount, where its link
+        # leads nowhere. The second must still list y, first found as x/link.
+        (self.work / "other/m").mkdir(parents=True)
+        self.put("t/y/f", b"data")
+        (self.work / "t/x").mkdir()
+        (self.work / "t/x/link").symlink_to("../y")
+        mounted = ["unshare", "-Urm", "sh", "-c", 'mount --bind t/x other/m && exec "$@"', "sh"]
+        try:
+            subprocess.run([*mounted, "true"], cwd=self.work, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("needs an unprivileged mount namespace")
+        for jobs in ("1", "8"):
+            result = subprocess.run([*mounted, self.exe, "-bLc", "-j", jobs, "other", "t"], cwd=self.work,
+                                    capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout),
+                             (1, b"0\tother/m\n0\tother\n4\tt/y\n4\tt\n4\ttotal\n"))
+
+    def test_folders_on_two_devices_can_share_an_inode_number(self):
+        for name in "ab":
+            (self.work / "t" / name).mkdir(parents=True)
+        fill = "for x in a b; do mount -t tmpfs none t/$x && mkdir t/$x/d && echo hi >t/$x/d/f || exit; done; "
+        mounted = ["unshare", "-Urm", "sh", "-c", fill + 'exec "$@"', "sh"]
+        try:
+            stat = subprocess.run([*mounted, "stat", "-c", "%i", "t/a/d", "t/b/d"], cwd=self.work, check=True,
+                                  capture_output=True).stdout.split()
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("needs an unprivileged mount namespace")
+        if stat[0] != stat[1]:
+            self.skipTest("new mounts do not share inode numbers here")
+        rows = subprocess.check_output([*mounted, self.exe, "-bL", "t"], cwd=self.work, timeout=5)
+        self.assertEqual(rows, b"3\tt/a/d\n3\tt/a\n3\tt/b/d\n3\tt/b\n6\tt\n")
+
+    def test_circular_links_do_not_fill_memory(self):
+        # Each worker could list nearly every folder again under a later name.
+        names = [f"{i * 37 % 100:0100}" for i in range(100)]
+        for name in names:
+            self.put(f"t/{name}/f", b"x")
+            for other in names:
+                (self.work / "t" / name / f"to-{other}").symlink_to(f"../{other}")
+        rows = subprocess.check_output(
+            [self.exe, "-sbL", "-j32", "t"], cwd=self.work, timeout=20, env={**os.environ, "MALLOC_ARENA_MAX": "1"},
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)))
+        self.assertEqual(rows, b"100\tt\n")
 
     def test_dangling_links_are_counted_without_charging_bytes(self):
         self.put("catalog/sub/data", b"sample")

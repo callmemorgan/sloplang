@@ -253,6 +253,21 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
   if enabled(c,"exclude-caches") then errors+unread_markers(t,mark,follow) else errors
 }
 
+// snapshot_once lists a directory under its first name. An earlier operand can
+// own a directory above that name without having reached the directory itself,
+// if a relative link leads elsewhere under another mount.
+pub fn lost_name(t:PathTree,c:Options,seen:WordMap)->Bool = {
+  let owned=words(tree_len(t))
+  for i in 0..tree_len(t) {
+    if !is_directory(Live(t),i) || (enabled(c,"x") && tree_dev(t,i)!=tree_dev(t,0)) { continue }
+    let known=map_has(seen,identity(t,i,false))
+    let above=word_get(owned,tree_parent(t,i))!=0
+    if above && !known { return true }
+    if above || known { word_set(owned,i,1) }
+  }
+  false
+}
+
 // Each size vector starts with entry-local charges. Parent rows precede
 // child rows in native and saved listings, so a reverse pass suffices.
 pub fn rollup(t:Listing,mark disk sizes:Words,detail:Bool,errors started:usize)->Result[Usage,Bytes] = {

@@ -42,6 +42,15 @@ pub fn enable(mut options:TreeOptions,option:TreeOption)->Unit !{state} = {
 pub fn snapshot(path:Bytes,options:TreeOptions,jobs:usize)->PathTree !{fs,alloc,parallel} =
   scan_tree(path,options.flags,jobs)
 
+// Links can give a directory exponentially many names. This lists its entries
+// once, under its first name in path order. Its other names stay in the tree
+// without entries, and don't show that it is empty or can't be listed. The
+// result is sorted and includes metadata. Don't use this with MaxDepth or
+// ignore rules, or if you leave out names later. The name with the entries
+// could be missing.
+pub fn snapshot_once(path:Bytes,options:TreeOptions,jobs:usize)->PathTree !{fs,alloc,parallel} =
+  scan_tree_rules(path,options.flags,jobs,usize_max(),16,"")
+
 // Apply one option to a single operand. Always stop at the root, even
 // when following a directory link or testing whether a directory is empty.
 pub fn inspect_root(path:Bytes,option:TreeOption)->PathTree !{fs,alloc,parallel} =

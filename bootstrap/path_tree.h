@@ -16,6 +16,8 @@ enum {
     PT_FOLLOW = 512, PT_HIDE_DIRS = 1024,
     PT_TARGET_MODE = 4096, PT_KEEP_DANGLING = 8192, PT_ONE_FS = 32768
 };
+// The policy word starts with the four rule bits from path_ignore.h.
+enum { PT_VISIT_ONCE = 16 };
 enum { PT_ERROR, PT_FILE, PT_DIR, PT_LINK, PT_OTHER };
 typedef struct {
     uintmax_t dev, inode;
@@ -30,7 +32,7 @@ typedef struct PtItem {
     uint32_t len, offset, depth;
     int error;
     unsigned char kind;
-    bool empty;
+    bool empty, late; // An earlier name holds the entries of a late directory.
     char path[];
 } PtItem;
 
@@ -191,6 +193,9 @@ typedef struct {
     const void *context;
     Bytes separator, cwd;
     bool wrote_group, custom_rules;
+    // With PT_VISIT_ONCE, the first name found so far for each directory.
+    PtItem **names;
+    size_t name_mask, name_count, relisted;
     pthread_mutex_t lock;
     pthread_cond_t ready;
 } PtPool;
@@ -536,15 +541,22 @@ static int pt_open_dir(PtPool *pool, const PtItem *dir) {
     const PtItem *root = pool->root;
     const char *name = dir->path + root->len + (root->path[root->len - 1] != '/');
     int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-    if (pool->flags & PT_FOLLOW) return openat(pool->rootfd, name, flags);
-    flags |= O_NOFOLLOW;
-    if (!strchr(name, '/')) return openat(pool->rootfd, name, flags);
+    if (pool->flags & PT_FOLLOW) {
+        int fd = openat(pool->rootfd, name, flags);
+        // One lookup only follows so many links. With PT_VISIT_ONCE, the first
+        // name of a directory must not fail where a later one would work.
+        if (fd >= 0 || !(pool->policy & PT_VISIT_ONCE) ||
+            (errno != ELOOP && errno != ENAMETOOLONG)) return fd;
+    } else {
+        flags |= O_NOFOLLOW;
+        if (!strchr(name, '/')) return openat(pool->rootfd, name, flags);
 #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
-    struct open_how how = {.flags = (uint64_t)flags, .resolve = RESOLVE_NO_SYMLINKS};
-    int fd = (int)syscall(SYS_openat2, pool->rootfd, name, &how, sizeof how);
-    if (fd >= 0 || (errno != ENOSYS && errno != EINVAL && errno != EPERM &&
-                    errno != ENAMETOOLONG)) return fd;
+        struct open_how how = {.flags = (uint64_t)flags, .resolve = RESOLVE_NO_SYMLINKS};
+        int fd = (int)syscall(SYS_openat2, pool->rootfd, name, &how, sizeof how);
+        if (fd >= 0 || (errno != ENOSYS && errno != EINVAL && errno != EPERM &&
+                        errno != ENAMETOOLONG)) return fd;
 #endif
+    }
     // Portable fallback checks each component using an open directory fd.
     char *path = strdup(name);
     require(path != NULL, "out of memory");
@@ -623,8 +635,63 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
     }
 }
 
+// Order by component, so that "a/x" comes before "a-b". A slash sorts
+// before every other byte, but after the end of a path.
+static int pt_path_compare(const void *a, const void *b) {
+    const PtItem *p = *(PtItem *const *)a, *q = *(PtItem *const *)b;
+    size_t i = 0, n = p->len < q->len ? p->len : q->len;
+    // Paths in a deep tree share long prefixes. Skip them a word at a time.
+    while (n - i >= 8 && !memcmp(p->path + i, q->path + i, 8)) i += 8;
+    while (p->path[i] && p->path[i] == q->path[i]) ++i;
+    unsigned char left = (unsigned char)p->path[i], right = (unsigned char)q->path[i];
+    if (left == '/' && right) return -1;
+    if (right == '/' && left) return 1;
+    return left - right;
+}
+
+// The entries of one directory differ only in their names. Put the last first.
+static int pt_reverse_compare(const void *a, const void *b) {
+    const PtItem *p = *(PtItem *const *)a, *q = *(PtItem *const *)b;
+    return strcmp(q->path + q->offset, p->path + p->offset);
+}
+
+static PtItem **pt_first_name(const PtPool *pool, const PtItem *dir) {
+    uintmax_t dev = dir->stat->dev, inode = dir->stat->inode;
+    // Several devices can number their inodes from the same start.
+    size_t i = (size_t)((inode ^ dev << 40) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & pool->name_mask;
+    for (; pool->names[i]; i = (i + 1) & pool->name_mask)
+        if (pool->names[i]->stat->inode == inode && pool->names[i]->stat->dev == dev) break;
+    return pool->names + i;
+}
+
+// Links can give a directory exponentially many names. A worker that is ahead
+// of the others may find a later one first, so an earlier name still counts.
+static bool pt_visited(PtPool *pool, PtItem *dir) {
+    pthread_mutex_lock(&pool->lock);
+    if (pool->name_count >= pool->name_mask / 2) {
+        PtItem **old = pool->names;
+        size_t size = old ? pool->name_mask + 1 : 0;
+        pool->name_mask = size ? size * 2 - 1 : 255;
+        pool->names = calloc(pool->name_mask + 1, sizeof *old);
+        require(pool->names != NULL, "out of memory");
+        for (size_t i = 0; i < size; ++i) if (old[i]) *pt_first_name(pool, old[i]) = old[i];
+        free(old);
+    }
+    PtItem **first = pt_first_name(pool, dir);
+    bool visited = *first && pt_path_compare(first, &dir) < 0;
+    if (!*first) ++pool->name_count;
+    else if (!visited && *first != dir) {
+        (*first)->late = true;
+        ++pool->relisted;
+    }
+    if (!visited) *first = dir;
+    pthread_mutex_unlock(&pool->lock);
+    return visited;
+}
+
 static void pt_visit(PtWorker *w, PtTask *job) {
     PtItem *parent = job->dir;
+    if ((w->pool->policy & PT_VISIT_ONCE) && pt_visited(w->pool, parent)) return;
     int fd = pt_open_dir(w->pool, parent);
     if (job->batch) {
         pt_entries(w, job->batch, job->count, fd, job->filter);
@@ -734,6 +801,9 @@ list:
         goto list;
     }
 
+    // The last task queued comes first.
+    if ((w->pool->policy & PT_VISIT_ONCE) && count > 1)
+        qsort(w->items, count, sizeof *w->items, pt_reverse_compare);
     // A single large directory should not serialize all reads or stats.
     size_t chunk = flags & PT_READ ? 32 : 256;
     // A flat directory of expensive files can otherwise produce only
@@ -756,6 +826,11 @@ list:
 #endif
 }
 
+// A batch is sorted backwards, so its first entry is the last one.
+static PtItem *const *pt_task_name(const PtTask *job) {
+    return job->batch ? job->batch + job->count - 1 : (PtItem *const *)&job->dir;
+}
+
 static inline void pt_publish(PtWorker *w) {
     PtPool *pool = w->pool;
     PathTree t = pool->tree;
@@ -770,8 +845,14 @@ static inline void pt_publish(PtWorker *w) {
     }
     w->count = 0;
     if (w->first) {
-        w->last->next = pool->tasks;
-        pool->tasks = w->first;
+        // Take the earliest names first. Otherwise a worker could list a whole
+        // subtree under a later name before the others reach the first.
+        PtTask **next = &pool->tasks;
+        if (pool->policy & PT_VISIT_ONCE)
+            while (*next && pt_path_compare(pt_task_name(*next), pt_task_name(w->first)) < 0)
+                next = &(*next)->next;
+        w->last->next = *next;
+        *next = w->first;
         w->first = w->last = NULL;
     }
 }
@@ -789,6 +870,8 @@ static inline void *pt_worker(void *context) {
     PtPool *pool = w->pool;
     pthread_mutex_lock(&pool->lock);
     for (;;) {
+        // When most links lead in circles, being ahead only wastes memory.
+        if (pool->relisted > pool->name_count && pool->active) break;
         while (!pool->tasks && pool->active) {
             ++pool->waiting;
             pthread_cond_wait(&pool->ready, &pool->lock);
@@ -810,20 +893,6 @@ static inline void *pt_worker(void *context) {
     pthread_mutex_unlock(&pool->lock);
     pt_finish_worker(w);
     return NULL;
-}
-
-// Order by component, so that "a/x" comes before "a-b". A slash sorts
-// before every other byte, but after the end of a path.
-static int pt_path_compare(const void *a, const void *b) {
-    const PtItem *p = *(PtItem *const *)a, *q = *(PtItem *const *)b;
-    size_t i = 0, n = p->len < q->len ? p->len : q->len;
-    // Paths in a deep tree share long prefixes. Skip them a word at a time.
-    while (n - i >= 8 && !memcmp(p->path + i, q->path + i, 8)) i += 8;
-    while (p->path[i] && p->path[i] == q->path[i]) ++i;
-    unsigned char left = (unsigned char)p->path[i], right = (unsigned char)q->path[i];
-    if (left == '/' && right) return -1;
-    if (right == '/' && left) return 1;
-    return left - right;
 }
 
 static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, size_t max_size,
@@ -939,8 +1008,34 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
         return NULL;
     }
     if (flags & PT_SORT) {
-        for (size_t i = 0; i < t->count; ++i) t->items[i]->index = i;
+        size_t count = 0;
+        for (size_t i = 0; i < t->count; ++i) {
+            PtItem *p = t->items[i];
+            // Drop what a worker found under a later name. The name itself
+            // stays, as if no worker had tried to list it.
+            if (p->parent->late) {
+                // A link to "../x" can lead elsewhere under another mount. The
+                // first name of this directory is gone then, and its entries
+                // with it. One worker finds the names in order.
+                if (workers > 1 && p->stat && *pt_first_name(&pool, p) == p) {
+                    free(pool.names);
+                    pt_free_tree(t);
+                    return pt_walk_rules(path, flags, 1, max_size, context, visit, sum, separator,
+                                         accept, enough, policy, rules);
+                }
+                continue;
+            }
+            if (p->late) {
+                p->kind = PT_DIR;
+                p->error = 0;
+                p->empty = false;
+            }
+            p->index = count;
+            t->items[count++] = p;
+        }
+        t->count = count;
     }
+    free(pool.names);
     if (!pt_snapshots) require(!atexit(pt_release), "registering tree cleanup");
     t->next = pt_snapshots;
     return pt_snapshots = t;
@@ -956,6 +1051,7 @@ static inline PathTree pt_walk(Bytes path, size_t flags, size_t workers, size_t 
 static inline PathTree sl_scan_tree_rules(Bytes root, size_t flags, size_t jobs, size_t max_size,
                                           size_t policy, Bytes rules) {
     if (flags & PT_READ) flags |= PT_STAT;
+    if (policy & PT_VISIT_ONCE) flags |= PT_STAT | PT_SORT;
     return pt_walk_rules(root, flags, jobs, max_size, NULL, NULL, NULL, (Bytes){0},
                          NULL, NULL, policy, &rules);
 }

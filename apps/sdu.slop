@@ -1,11 +1,11 @@
-use std.tree.{TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
+use std.tree.{TreeOption,tree_options,enable,snapshot,snapshot_once,inspect_root,trim_slashes,
               EntryKind,is_kind}
 use apps.usage.listing.{path_of,live_kind}
 use apps.usage.names.{label}
 use apps.usage.options.{Options,arguments,settings,enabled,import_path}
 use apps.usage.importer.{load}
 use apps.usage.exporter.{saved_export,live_export}
-use apps.usage.scan.{Usage,calculate,summarize,amounts,add_size,exclusions,retain_name}
+use apps.usage.scan.{Usage,calculate,summarize,amounts,add_size,exclusions,retain_name,lost_name}
 use apps.usage.rank.{ranked}
 use apps.usage.format.{du_line,directories}
 use apps.usage.json.{json_error,json_report,json_finish}
@@ -86,6 +86,8 @@ fn run(c:Options)->Result[usize,Bytes] = {
   let rules=exclusions(c)
   let jobs=map_get(c.flags,"j")
   let follow=enabled(c,"L")
+  // A filter can leave out the first name of a directory but keep the next.
+  let once=follow && !enabled(c,"l") && !enabled(c,"exclude-caches") && map_len(c.exclude)==0
   let mut defaults=tree_options()
   enable(mut defaults,Metadata)
   if follow {
@@ -106,8 +108,10 @@ fn run(c:Options)->Result[usize,Bytes] = {
     // A trailing slash follows just the root link. -L follows descendants too.
     let mut options=defaults
     if directory { enable(mut options,FollowRoot) }
-    let t=if rules.early.first.len>0 then scan_tree_if(path,options.flags,jobs,rules.early,retain_name)
+    let mut t=if rules.early.first.len>0 then scan_tree_if(path,options.flags,jobs,rules.early,retain_name)
+          else if once then snapshot_once(path,options,jobs)
           else snapshot(path,options,jobs)
+    if once && k>0 && lost_name(t,c,seen) { t=snapshot(path,options,jobs) }
     let root=live_kind(t,0)
     let broken=follow && is_kind(root,Symlink)
     if is_kind(root,EntryError) || broken || (directory && !is_kind(root,Directory)) {

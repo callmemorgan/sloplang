@@ -38,7 +38,7 @@ def check_option(option):
 
 PROGRAM = """
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy,ignore_flags}
-use std.tree.{TreeOption,tree_options,enable,snapshot,inspect_root,
+use std.tree.{TreeOption,tree_options,enable,snapshot,snapshot_once,inspect_root,
               trim_slashes,EntryKind,entry_kind,tree_is,decode_kind,kind_code,is_kind,mode_kind,
               SpecialFile,is_special}
 
@@ -106,6 +106,13 @@ fn main()->Unit = {
       write_byte(9)
       print_num(tree_size(t,i))
     }
+  } else if arg(0)=="once" then {
+    enable(mut opts,FollowLinks)
+    let t=snapshot_once("tree",opts,parse_num(arg(1)))
+    display(t)
+    for i in 0..tree_len(t) {
+      if tree_empty(t,i) then print_line(tree_path(t,i)) else print_bytes("")
+    }
   } else if arg(0)=="plain" then {
     enable(mut opts,SortPaths)
     display(snapshot("tree",opts,3))
@@ -168,6 +175,7 @@ class TreeChecks:
         values = [(name, 1 << i) for i, (_, name) in enumerate(OPTIONS)]
         values += [(name, 1 << i) for i, name in enumerate(POLICY)]
         values += [(name, i) for i, (_, name) in enumerate(KINDS)]
+        values.append(("VISIT_ONCE", 1 << len(POLICY)))
         checks = "".join(f'_Static_assert(PT_{name} == {n}, "PT_{name}");\n' for name, n in values)
         cls.exe = work / "tree"
         build_c(cls.exe, code + b"\n" + checks.encode())
@@ -249,6 +257,76 @@ fn main()->Unit = {
             # Without metadata only a failure needs a mode.
             self.assertEqual(self.invoke("plain"), [
                 b"tree\t2\t0\t0\t0\t", b"tree/a\t2\t0\t0\t0\t", b"tree/a/f\t1\t0\t0\t1\t", row])
+
+    def test_a_directory_with_many_names_is_listed_under_the_first(self):
+        tree = self.work / "tree"
+        for i in range(24):
+            (tree / f"b{i:02}").mkdir(parents=True)
+            (tree / f"b{i:02}/f").write_text(str(i))
+            for j in range(24):
+                if i != j:
+                    (tree / f"b{i:02}/l{j:02}").symlink_to(f"../b{j:02}")
+        (tree / "a").symlink_to("b23")
+        for i in range(150):
+            (tree / f"c{i:03}").mkdir()
+        (tree / "d").symlink_to("b00")
+        rows, seen = [], set()
+
+        # Resolve each step, since a lookup only follows so many links.
+        def visit(name, path, above):
+            kind = b"0\t2\t%d\t0\t" % errno.ELOOP if path in above else b"2\t2\t0\t0\t"
+            rows.append(name + b"\t" + kind)
+            if path in seen:
+                return
+            seen.add(path)
+            for p in sorted(path.iterdir()):
+                entry = name + b"/" + os.fsencode(p.name)
+                if p.is_dir():
+                    visit(entry, p.resolve(), above | {path})
+                else:
+                    rows.append(entry + b"\t1\t1\t0\t1\t")
+
+        visit(b"tree", tree.resolve(), set())
+        rows += [b"tree/c%03d" % i for i in range(150)]
+        for jobs in ("1", "4", "32"):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.invoke("once", jobs), rows)
+
+    @unittest.skipUnless(os.geteuid(), "root can list any directory")
+    def test_a_later_name_does_not_show_that_a_worker_was_early(self):
+        # The first names are far down, so a worker lists both folders before.
+        deep = self.work.joinpath("tree", *"abcdefghijkl")
+        deep.mkdir(parents=True)
+        for name in ("empty", "locked"):
+            (self.work / "tree" / name).mkdir()
+            (deep / name).symlink_to(self.work / "tree" / name)
+        locked = self.work / "tree/locked"
+        self.addCleanup(locked.chmod, 0o755)
+        locked.chmod(0)
+        first = os.fsencode(deep.relative_to(self.work))
+        for _ in range(20):
+            self.assertEqual(self.invoke("once", "8")[-5:], [
+                first + b"/empty\t2\t2\t0\t0\t", first + b"/locked\t0\t2\t%d\t0\t" % errno.EACCES,
+                b"tree/empty\t2\t2\t0\t0\t", b"tree/locked\t2\t2\t0\t0\t", first + b"/empty"])
+
+    def test_a_link_that_leads_elsewhere_under_another_mount(self):
+        # A worker finds y as x/link first. But x is also mounted at its first
+        # name, far down, where the link leads nowhere.
+        deep = self.work.joinpath("tree", *"abcdefghijkl")
+        deep.mkdir(parents=True)
+        for name in ("x", "y"):
+            (self.work / "tree/m" / name).mkdir(parents=True)
+        (self.work / "tree/m/x/link").symlink_to("../y")
+        (self.work / "tree/m/y/f").write_text("data")
+        mounted = ["unshare", "-Urm", "sh", "-c", 'mount --bind tree/m/x "$0" && exec "$@"', deep]
+        try:
+            subprocess.run([*mounted, "true"], cwd=self.work, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("needs an unprivileged mount namespace")
+        for _ in range(20):
+            rows = subprocess.check_output([*mounted, self.exe, "once", "8"], cwd=self.work, timeout=5).splitlines()
+            self.assertEqual(rows[-4:], [b"tree/m\t2\t2\t0\t0\t", b"tree/m/x\t2\t2\t0\t0\t",
+                                         b"tree/m/y\t2\t2\t0\t0\t", b"tree/m/y/f\t1\t1\t0\t1\t"])
 
     def test_kind_conversion_with_links_special_files_and_a_pure_worker(self):
         tree = self.work / "tree"

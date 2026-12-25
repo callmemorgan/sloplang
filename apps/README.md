@@ -202,6 +202,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - The last of `-h`, `--si`, `-b`, `-k` and `-m` controls how sizes are printed. `-b` always counts file lengths instead of disk blocks.
 - Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
 - `-E` compares bytes, as `fd` does, so `?` or a set like `[!a]` matches only one byte of a letter such as `é`. Use `*` there instead.
+- With `-L`, `du` lists each directory once, under its first name in path order, even when links give it more than one name. `-E`, `--exclude-caches`, and `-l` still follow every path, so the work can double with each directory that links to the others. In our test of 18 packages where each linked to all earlier ones, any of those options took over 3 seconds and 250 MB. `-L` alone took about 10 ms.
 - With `--exclude-caches`, a cache whose `CACHEDIR.TAG` can't be read stays in the total. `du` names the file and exits with status 1.
 - In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.

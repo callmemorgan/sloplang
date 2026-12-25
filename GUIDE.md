@@ -528,7 +528,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
 | [Connect simulated computers in a test](#test-programs-that-talk-to-each-other) | [`std.sim_net`](std/sim_net.slop) | `hunt`, `next_event`, `Node`, `load_net`, `save_net`, `send_net`, `now_net`, `show`, `replay` |
 | [Check what several clients were told](#check-what-several-clients-were-told) | [`std.linearize`](std/linearize.slop) | `begin`, `finish`, `linearize`, `explain`, `register`, `key_values` |
-| Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
+| Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot`, `snapshot_once` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
 | Compile regular expressions | [`std.regex`](std/regex.slop) and [`std.pcre`](std/pcre.slop) | `pattern`, `perl_pattern`, `byte_pattern` |
