@@ -120,6 +120,11 @@ def choose(program, module, name, at):
     return next(iter(items.values()))
 
 
+def joined(path):
+    """Tell whether a file is a part of Slop's compiler. Such a file uses names from others without importing them."""
+    return any(folder.name in ("compiler", "bootstrap") and (folder.parent / "std/core.slop").exists() for folder in Path(path).parents)
+
+
 def permit(program, target, new):
     """Refuse names that the language or the tools give a meaning of their own."""
     old, module = target.name, target.module
@@ -131,8 +136,8 @@ def permit(program, target, new):
         # This can be another checkout.
         if folder.name == "std" and (folder / "core.slop").exists() or module.standard:
             raise Problem("not_editable", f"{symbol(target)} belongs to the standard library")
-        if folder.name in ("compiler", "bootstrap") and (folder.parent / "std/core.slop").exists():
-            raise Problem("not_editable", f"{module.label} is built into one unit with other files that do not import it")
+    if joined(module.path):
+        raise Problem("not_editable", f"{module.label} is built into one unit with other files that do not import it")
     top, local = target.kind in TOP, target.kind not in TOP | set(PROBES)
     # A local that can hold a function follows the rules for functions, even where the compiler has yet to look.
     called = top or local and program.may_call(target.type, target.owner)

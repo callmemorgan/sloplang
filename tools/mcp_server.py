@@ -21,20 +21,14 @@ import threading
 import time
 from types import SimpleNamespace
 
-# The tools start other tools. None of them may load a module from the project.
-for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
-    os.environ.pop(name, None)
-# Git could otherwise fetch what a partial clone leaves out.
-os.environ["GIT_NO_LAZY_FETCH"] = "1"
-
-import changes  # noqa: E402
-import cover  # noqa: E402
-import holes  # noqa: E402
-import names  # noqa: E402
-from names import QUOTED, USE, Binding, File, Problem, Program, sources  # noqa: E402
-import receipt  # noqa: E402
-import refs  # noqa: E402
-from rename import explain  # noqa: E402
+import changes
+import cover
+import holes
+import names
+from names import QUOTED, USE, Binding, File, Problem, Program, sources
+import receipt
+import refs
+from rename import explain
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # The longest message in bytes, and the longest answers in characters. An agent pays for every word of an answer.
@@ -76,9 +70,9 @@ def refuse_constant(name):
     raise ValueError(f"{name} isn't JSON")
 
 
-def say(text):
+def say(text, name="slop mcp"):
     """Tell the person who reads the log. If nobody can, or if the reader is slow, that mustn't hold up an answer."""
-    line, writable = f"slop mcp: {text}\n".encode(errors="replace")[:4000], select.poll()
+    line, writable = f"{name}: {text}\n".encode(errors="replace")[:4000], select.poll()
     with contextlib.suppress(OSError, ValueError):
         writable.register(2, select.POLLOUT)
         if any(event & select.POLLOUT for _, event in writable.poll(0)):
@@ -889,8 +883,13 @@ class Tools:
         if good:
             out.append(f"Checked types, ownership and effects in {', '.join(programs[:6])}{f' and {len(programs) - 6} more files' if len(programs) > 6 else ''}, with everything they import.")
         out += ["The compiler stops at the first mistake in each program, so there can be more."] * bool(problems)
+        for row in problems:
+            if os.path.isabs(row["file"]):
+                row["file"] = project.label(row["file"])
         rows = [f"{row['file']}{':%d:%d' % (row['line'], row['column']) if row['line'] else ''}: {row['message']}{', as used by ' + row['program'] if row.pop('again') else ''}"
                 f"{' (also on disk)' * row['on_disk']}{row.pop('excerpt')}" for row in problems]
+        for row in problems:
+            del row["span"]
         if prove and good:
             result = self.changing().compared(before, now)
             listed = {row["file"] for row in result["unchecked"]}
@@ -906,26 +905,26 @@ class Tools:
         return self.plain("\n".join(out)), {"saved": False, "compiles": good, "proofs": "not checked", "edited": files, "checked": programs, "problems": problems, "unchecked": unchecked}
 
     def changing(self):
-        """A comparison of two versions, which stops with this call."""
-        work = changes.Changes(SimpleNamespace(root=None, std_root=self.project.std_root, suite=None, entry=None, jobs=1, timeout=None), self.project.trees, self.project.items)
+        """A comparison of two versions, which stops with this call. Nobody chose the root as the folder where imports start."""
+        work = changes.Changes(SimpleNamespace(root=self.project.root, chosen=False, std_root=self.project.std_root, suite=None, entry=None, jobs=1, timeout=None), self.project.trees, self.project.items)
         with self.lock:
             if self.stopped:
                 raise Problem("stopped", "stopped")
             self.work = work
         return work
 
-    def compiled(self, work, before, now):
-        """Compile everything that an edit is part of, in its new version."""
+    def compiled(self, work, before, now, compare=True, mine=lambda path: True):
+        """Compile everything that an edit is part of, in its new version. Say which mistakes the old one has too, unless nobody asks. Leave out programs that aren't `mine`."""
         problems, unchecked, checked = [], [], set()
 
-        def told(side, file, message, line=None, column=None, around=0, **details):
+        def told(side, file, message, line=None, column=None, around=0, start=None, end=None, **details):
             """A mistake in one version. It's the same one in the other version if it's about the same code, wherever that is now."""
-            source = side.files.get(file, b"")
+            source = side.files.get(file) or self.project.now[True].get(file, b"")
             rows = source.split(b"\n")
             text = rows[line - 1].strip() if line and line <= len(rows) else b""
             at = sum(len(row) + 1 for row in rows[:line - 1]) + (column or 1) - 1 if text else -1
             owner = next((key for key, item in side.items.items() if key[0] == file and item.node.start <= at < item.node.end), None)
-            return {"file": file, "line": line, "column": column, "message": message, "excerpt": excerpt(source, line, around) if text else "", **details}, (file, message, text, owner)
+            return {"file": file, "line": line, "column": column, "message": message, "excerpt": excerpt(source, line, around) if text else "", "span": (start, end), **details}, (file, message, text, owner)
 
         def tell(mistake, was, program=None):
             row = {**mistake[0], "program": program or mistake[0]["file"], "on_disk": bool(was) and was[1] == mistake[1], "again": False}
@@ -937,7 +936,8 @@ class Tools:
         def unreadable(side, path):
             """The mistake that keeps a file from being read or imported, if there is one."""
             if (problem := side.broken.get(path)) is not None:
-                return told(side, path, str(problem), *(problem.module.position(problem.start) if problem.module else ()), 2 * bool(problem.module))
+                place = (*problem.module.position(problem.start), 2, problem.start, problem.end) if problem.module else ()
+                return told(side, path, str(problem), *place)
             if path in side.files and side.base(path)[1] is None and path in side.missing:
                 name = side.missing[path]
                 for use in USE.finditer(QUOTED.sub(lambda text: b" " * len(text[0]), side.files[path]).decode("latin-1")):
@@ -956,15 +956,21 @@ class Tools:
             if not done.returncode:
                 return None
             row = mistake(done)
-            place = os.path.relpath(os.path.realpath(row.get("file", path)), side.folder)
+            place = os.path.realpath(row.get("file", path))
+            # A library outside of the project keeps its own path.
+            place = os.path.relpath(place, side.folder) if place.startswith(side.folder + os.sep) else place
             if place.endswith(changes.ENTRY):
                 # The mistake is in how the file is imported.
                 return told(side, next(iter(file.values())), cover.worded(row), code=row.get("code"))
-            return told(side, place, detail(row, side.files.get(place, b"")), row.get("line"), row.get("column"), 2 * (row.get("category") == "syntax"),
+            return told(side, place, detail(row, side.files.get(place) or self.project.now[True].get(place, b"")), row.get("line"), row.get("column"), 2 * (row.get("category") == "syntax"), row.get("start"), row.get("end"),
                         **{key: row[key] for key in ("code", "expected", "actual", "argument") if key in row})
         with work.versions(before, now) as (_, _, plans):
+            if dead := next((problem for side in (work.new, work.old) for problem in side.broken.values() if not problem.module), None):
+                # That's no mistake in the file. The compiler itself failed, and it may work next time.
+                raise dead
             for row in work.unchecked:
-                if row["version"] == "after":
+                # Where imports start doesn't matter for a syntax error.
+                if row["version"] == "after" and (row["file"] in work.new.broken or mine(row["file"])):
                     if row["blocks"] and (found := unreadable(work.new, row["file"])):
                         tell(found, unreadable(work.old, row["file"]))
                     else:
@@ -972,6 +978,10 @@ class Tools:
             unchecked += [{"file": self.project.label(path), "message": message} for path, message in self.project.closed.items() if path.startswith(self.project.root.rstrip(os.sep) + os.sep)]
             waiting = []
             for key, (base, file) in plans[work.new].items():
+                if isinstance(file, dict):
+                    file = {item: path for item, path in file.items() if mine(path)}
+                if not (file if isinstance(file, dict) else mine(os.path.relpath(file, work.new.folder))):
+                    continue
                 # A file that nothing can import became a program of its own.
                 alone = isinstance(key, tuple) and not isinstance(file, dict)
                 waiting.append((os.path.relpath(file, work.new.folder) if alone or isinstance(key, str) else f"g{key[2]}", base, file, alone))
@@ -986,11 +996,11 @@ class Tools:
                 checked |= paths
                 if error:
                     old = file if isinstance(file, dict) else os.path.join(work.old.folder, name)
-                    if alone and name in work.old.files and not any(old == one for _, one in plans[work.old].values()):
+                    if compare and alone and name in work.old.files and not any(old == one for _, one in plans[work.old].values()):
                         with open(old, "ab") as end:
                             end.write(b"\nfn main()->Unit = ()\n")
                     was, there = None, {path for path in paths if path in work.old.files}
-                    if there == paths:
+                    if compare and there == paths:
                         first = work.old.base(min(paths))[0]
                         first = base if first is None else first
                         was = refused(work.old, name, first, old)
@@ -1003,7 +1013,7 @@ class Tools:
             unused = {}
             for path, name in self.unused(work, files):
                 unused.setdefault(path, []).append(name)
-            unchecked += [{"file": path, "message": f"the compiler skips generic functions that nothing uses: {receipt.listed(names, 10)}"} for path, names in unused.items()]
+            unchecked += [{"file": path, "message": f"the compiler skips generic functions that nothing uses: {receipt.listed(names, 10)}", **({} if compare else {"unused": names})} for path, names in unused.items()]
         return problems, [row for index, row in enumerate(unchecked) if row not in unchecked[:index]], sorted(checked)
 
     def unused(self, work, files):
@@ -1014,7 +1024,7 @@ class Tools:
             return []
         program = Program(work.compiler, side.folder, work.std, trees=work.trees)
         uses, places = {key: set() for key in side.items if key[0] in files}, {}
-        for key in uses:
+        for key in sorted(uses, key=lambda key: side.items[key].node.start):
             places.setdefault(key[0], []).append((side.items[key].node.start, side.items[key].node.end, key))
         modules = {}
         for path in sorted(files):
@@ -1022,12 +1032,17 @@ class Tools:
                 modules[path] = program.find(os.path.join(side.folder, path))
         program.resolve()
         for path, module in modules.items():
-            for start, end, key in places.get(path, ()):
-                for leaf, item in zip(module.names, module.table):
-                    if start <= leaf.start < end and isinstance(item, Binding):
-                        item = item.owner if item.kind in ("variant", "field") else item
-                        if item.kind in TOP:
-                            uses[key].add((os.path.relpath(item.module.path, side.folder), item.name))
+            waiting, known = iter(places.get(path, ())), {}
+            start, end, key = next(waiting, (0, 0, None))
+            for leaf, item in zip(module.names, module.table):
+                while key and leaf.start >= end:
+                    start, end, key = next(waiting, (0, 0, None))
+                if key and start <= leaf.start and isinstance(item, Binding):
+                    item = item.owner if item.kind in ("variant", "field") else item
+                    if item.kind in TOP:
+                        if item.module.path not in known:
+                            known[item.module.path] = os.path.relpath(item.module.path, side.folder)
+                        uses[key].add((known[item.module.path], item.name))
 
         def reached(keys):
             seen, waiting = set(), list(keys)
@@ -1209,12 +1224,16 @@ class Server:
                 raise Refused(-32602, "params has to be an object")
             if asks:
                 self.request(id, message["method"], params)
-            elif message["method"] == "notifications/cancelled":
-                self.cancel(params.get("requestId"))
+            else:
+                self.notice(message["method"], params)
         except Refused as error:
             # Nobody waits for an answer to a notification.
             if asks or not isinstance(message, dict) or "method" not in message:
                 self.refuse(id, error.code, str(error))
+
+    def notice(self, method, params):
+        if method == "notifications/cancelled":
+            self.cancel(params.get("requestId"))
 
     def request(self, id, method, params):
         if method == "initialize":
@@ -1329,26 +1348,10 @@ class Server:
             gc.collect()
             gc.freeze()
 
-    def messages(self):
-        """The lines of the input, or None in place of one that's too long. A signal ends the wait too, even if it came just before."""
-        # Python only looks at a signal once a call returns. This pipe makes poll return.
-        waker, woken = os.pipe()
-        for end in (waker, woken):
-            os.set_blocking(end, False)
-        signal.set_wakeup_fd(woken, warn_on_full_buffer=False)
-        input, ready, kept, long = self.input.fileno(), select.poll(), bytearray(), False
-        ready.register(input, select.POLLIN)
-        ready.register(waker, select.POLLIN)
-        while True:
-            if any(file == waker for file, _ in ready.poll()):
-                with contextlib.suppress(BlockingIOError):
-                    os.read(waker, 4096)
-                continue
-            try:
-                data = os.read(input, 1 << 20)
-            except ConnectionResetError:
-                # The client closed its socket without reading everything.
-                return
+    def lines(self):
+        """The lines of the input, or None in place of one that's too long."""
+        kept, long = bytearray(), False
+        for data in arriving(self.input.fileno()):
             at = len(kept)
             kept += data
             while (end := kept.find(b"\n", at)) >= 0:
@@ -1358,30 +1361,31 @@ class Server:
             if len(kept) > LONGEST:
                 # Don't keep what nobody will read.
                 kept, long = bytearray(), True
-            if not data:
-                if kept or long:
-                    yield None if long else bytes(kept)
-                return
+        if kept or long:
+            yield None if long else bytes(kept)
+
+    def messages(self):
+        for line in self.lines():
+            if line is None:
+                self.refuse(None, -32600, f"a message can have at most {LONGEST} bytes")
+            elif line.strip():
+                yield from self.decoded(line)
+
+    def decoded(self, line):
+        try:
+            message = parsed(line)
+        except ValueError:
+            self.refuse(None, -32700, "this isn't JSON in UTF-8")
+        except MemoryError:
+            self.refuse(None, -32603, "there isn't enough memory for this message")
+        else:
+            yield from message if isinstance(message, list) and message else [message]
 
     def run(self):
         threading.Thread(target=self.serve, daemon=True).start()
         try:
-            for line in self.messages():
-                if line is None:
-                    self.refuse(None, -32600, f"a message can have at most {LONGEST} bytes")
-                    continue
-                if not line.strip():
-                    continue
-                try:
-                    message = parsed(line)
-                except ValueError:
-                    self.refuse(None, -32700, "this isn't JSON in UTF-8")
-                    continue
-                except MemoryError:
-                    self.refuse(None, -32603, "there isn't enough memory for this message")
-                    continue
-                for part in message if isinstance(message, list) and message else [message]:
-                    self.handle(part)
+            for message in self.messages():
+                self.handle(message)
             # Whoever closed the input can still wait for the answers. Without a reader, there's nobody to work for.
             self.waiting.put(None)
             reader = select.poll()
@@ -1410,10 +1414,43 @@ class Server:
             stuck = stuck + 1 if self.writing.locked() else 0
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="slop mcp", description=__doc__)
-    parser.add_argument("--root", metavar="DIR", default=".", help="the project. No tool reads or writes other files, except the standard library (default: the current folder)")
-    parser.add_argument("--std-root", metavar="DIR", help="the standard library to use")
+def arriving(input, gone=None):
+    """What comes in, a piece at a time. A signal ends the wait too, even if it came just before. Now and then, ask whether the client is gone."""
+    # Python only looks at a signal once a call returns. This pipe makes poll return.
+    waker, woken = os.pipe()
+    for end in (waker, woken):
+        os.set_blocking(end, False)
+    signal.set_wakeup_fd(woken, warn_on_full_buffer=False)
+    ready = select.poll()
+    ready.register(input, select.POLLIN)
+    ready.register(waker, select.POLLIN)
+    while True:
+        found = ready.poll(5000 if gone else None)
+        if not found:
+            if gone():
+                return
+            continue
+        if any(file == waker for file, _ in found):
+            with contextlib.suppress(BlockingIOError):
+                os.read(waker, 4096)
+            continue
+        try:
+            data = os.read(input, 1 << 20)
+        except ConnectionResetError:
+            # The client closed its socket without reading everything.
+            return
+        if not data:
+            return
+        yield data
+
+
+def begin(parser, name="slop mcp"):
+    """The options, and standard input and output, which only carry messages from now on. None if one of them is closed."""
+    # The tools start other tools. None of them may load a module from the project.
+    for variable in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+        os.environ.pop(variable, None)
+    # Git could otherwise fetch what a partial clone leaves out.
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
     # A file that's opened later mustn't take the place of a closed stream.
     closed = [stream for stream in (0, 1, 2) if not opened(stream)]
     while (spare := os.open(os.devnull, os.O_RDWR)) < 3:
@@ -1422,8 +1459,8 @@ def main():
     sys.stderr = sys.stderr or open(2, "w", closefd=False)
     args = parser.parse_args()
     if 0 in closed or 1 in closed:
-        say("standard input and output must be open")
-        return 2
+        say("standard input and output must be open", name)
+        return None
     # Only answers go to standard output. Whatever else prints something, also in another process, writes to standard error.
     input, output = os.fdopen(os.dup(0), "rb", 0), os.fdopen(os.dup(1), "wb")
     # A slow client isn't gone.
@@ -1434,6 +1471,16 @@ def main():
     # Trees can be deep. Python would look for garbage in all of them again and again, so the server says when.
     threading.stack_size(256 * 1024 * 1024)
     gc.disable()
+    return args, input, output
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="slop mcp", description=__doc__)
+    parser.add_argument("--root", metavar="DIR", default=".", help="the project. No tool reads or writes other files, except the standard library (default: the current folder)")
+    parser.add_argument("--std-root", metavar="DIR", help="the standard library to use")
+    if not (begun := begin(parser)):
+        return 2
+    args, input, output = begun
     try:
         project = Project(args.root, args.std_root)
     except Problem as problem:

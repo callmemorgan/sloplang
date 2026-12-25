@@ -6,6 +6,7 @@ it skips: contracts and generic functions that nobody calls.
 """
 
 import bisect
+import contextlib
 import errno
 import json
 import os
@@ -50,6 +51,10 @@ class Problem(Exception):
         self.read, self.elsewhere = 0, False
 
 
+class Died(Problem):
+    """The compiler itself failed, for example because something killed it. So nobody knows anything about the file, and it may work next time."""
+
+
 class Node:
     __slots__ = ("kind", "start", "end", "kids", "text", "index")
 
@@ -90,11 +95,17 @@ class Hole:
 
 class File:
     def __init__(self, path, source):
-        self.path, self.source = path, source
+        self.path, self.source, self.starts = path, source, None
 
     def position(self, offset):
-        line = self.source.count(b"\n", 0, offset) + 1
-        return line, offset - (self.source.rfind(b"\n", 0, offset) + 1) + 1
+        if self.starts is None:
+            # Whoever asks once hardly ever asks again.
+            self.starts = []
+            return self.source.count(b"\n", 0, offset) + 1, offset - self.source.rfind(b"\n", 0, offset)
+        if not self.starts:
+            self.starts = [0, *(end.end() for end in re.finditer(rb"\n", self.source))]
+        line = bisect.bisect_right(self.starts, offset)
+        return line, offset - self.starts[line - 1] + 1
 
 
 class Module(File):
@@ -146,7 +157,7 @@ class Program:
             text = result.stderr.decode(errors="replace").strip()
             found = re.match(r"(\w+) (\d+) (\d+) (.*)", text, re.S)
             if not found:
-                raise Problem("does_not_compile", text or f"the compiler exited with {result.returncode}")
+                raise Died("does_not_compile", text or f"the compiler exited with {result.returncode}")
             message = MESSAGES.get(found[4], found[4])
             if found[1] == "syntax" and not message.startswith("expected"):
                 message = "expected " + message
@@ -293,7 +304,10 @@ class Program:
         source = file.source if MAIN.search(file.source) else file.source + b"\nfn main()->Unit = ()\n"
         command = [self.compiler, "--json", "--no-verify", "--file", file.path, "--root", base or file.base, "--std-root", str(self.std),
                    "--overlay-stdin"]
-        return not subprocess.run(command, input=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+        code = subprocess.run(command, input=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+        if code < 0:
+            raise Died("does_not_compile", f"the compiler exited with {code}")
+        return not code
 
     def others(self, module):
         """Other folders where a file's imports could start and lead to different files, with what it then imports."""
@@ -398,18 +412,23 @@ def sources(root, inside=(), links=None):
     seen, closed, waiting = set(), [], [root]
     for top in waiting:
         for folder, inner, names in os.walk(top, onerror=lambda error: closed.append((os.path.realpath(error.filename), error))):
-            for name in inner:
+            # Following every path would take most of the time, and few are links.
+            real, linked = os.path.realpath(folder), {name for name in (*inner, *names) if os.path.islink(os.path.join(folder, name))}
+            for name in sorted(linked.intersection(inner)):
                 path = os.path.realpath(os.path.join(folder, name))
-                if os.path.islink(os.path.join(folder, name)) and path.startswith(root.rstrip(os.sep) + os.sep) \
-                        and os.sep + "." in path[len(root.rstrip(os.sep)):] and path not in waiting:
+                if path.startswith(root.rstrip(os.sep) + os.sep) and os.sep + "." in path[len(root.rstrip(os.sep)):] and path not in waiting:
                     # A visible link can lead into a hidden folder.
                     waiting.append(path)
             if links is not None:
-                links += [(path, os.readlink(path)) for name in sorted((*inner, *names)) if not name.startswith(".") and os.path.islink(path := os.path.join(folder, name))]
+                for name in sorted(linked):
+                    if not name.startswith("."):
+                        # It can go away in the meantime.
+                        with contextlib.suppress(OSError):
+                            links.append((os.path.join(folder, name), os.readlink(os.path.join(folder, name))))
             inner[:] = sorted(name for name in inner if not name.startswith(".")
                               or any(path.startswith(os.path.join(folder, name) + os.sep) for path in inside))
             for name in sorted(names):
-                path = os.path.realpath(os.path.join(folder, name))
+                path = os.path.realpath(os.path.join(folder, name)) if name in linked else os.path.join(real, name)
                 if CONFINED and not path.startswith(root.rstrip(os.sep) + os.sep):
                     continue
                 if name.endswith(".slop") and not name.startswith(".") and path not in seen \

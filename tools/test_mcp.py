@@ -891,6 +891,20 @@ class McpTests(unittest.TestCase):
         self.assertIn("fn double", client.text("outline"))
         self.assertEqual(client.close(), 0)
 
+    def test_an_edit_that_misuses_the_library(self):
+        client = self.start("--std-root", str(ROOT / "std"))
+        text = "use std.parse.{try_parse_num}\nfn main()->Unit = match try_parse_num[Bool](\"1\") { Ok(n) => (), Err(e) => () }\n"
+        # The mistake is in the library, which isn't a part of the project.
+        self.assertRegex(client.text("preview_edit", edits=[{"file": "new.slop", "content": text}]), r"(?s)\nstd/parse\.slop:\d+:\d+: type mismatch.*\n +\d+ \| ")
+        [row] = client.data("preview_edit", edits=[{"file": "new.slop", "content": text}])["problems"]
+        self.assertEqual((row["file"], row["program"], row["on_disk"]), ("std/parse.slop", "new.slop", False))
+
+    def test_an_edit_below_a_folder_with_the_same_file(self):
+        self.write({"sub/lib/math.slop": "pub fn double(x y:usize)->usize = x+y\n", "sub/main.slop": "use lib.math.{double}\nfn main()->Unit = print_num(double(1,2))\n"})
+        client = self.start()
+        content = (self.work / "sub/main.slop").read_text().replace("1,2", "3,4")
+        self.assertIn("It compiles.", client.text("preview_edit", edits=[{"file": "sub/main.slop", "content": content, "revision": revision((self.work / "sub/main.slop").read_text())}]))
+
     def test_a_call_at_the_very_end(self):
         """If the server ends just as the worker takes a call, nobody would stop what that call starts."""
         done = subprocess.run([sys.executable, "-c", LATE, ROOT / "tools"], cwd=self.work, env=dict(os.environ, SLOPC=str(COMPILER)), capture_output=True, text=True, timeout=60, check=False)

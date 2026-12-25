@@ -17,7 +17,7 @@ import threading
 from types import SimpleNamespace
 
 import cover
-from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, File, Problem, Program
+from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Problem, Program
 from receipt import UNUSED, Receipt, explained, listed, number
 from rename import complain, say
 
@@ -53,7 +53,13 @@ def places(node):
 
 
 def shape(node):
-    return node.kind, tuple(map(shape, node.kids))
+    """A tree without its words. A long sum is nested so deeply that this can't call itself."""
+    found, waiting = [], [node]
+    while waiting:
+        node = waiting.pop()
+        found.append((node.kind, len(node.kids)))
+        waiting += node.kids
+    return tuple(found)
 
 
 def text(source, start, end):
@@ -180,6 +186,8 @@ class Side:
         spelled = ".".join(path[:-5].split(os.sep))
         try:
             self.program.tree(f"use {spelled}.{{x}}\n".encode(errors="surrogateescape"), path)
+        except Died:
+            raise
         except Problem:
             return None
         return spelled
@@ -191,6 +199,8 @@ class Side:
             module = program.find(os.path.join(self.folder, path))
             base = os.path.relpath(module.base or self.folder, self.folder)
             return "" if base == "." else base, next(program.others(module), None) is None
+        except Died:
+            raise
         except Problem:
             return None, False
 
@@ -205,7 +215,7 @@ class Side:
                      and (found := self.closure(path, base)) is not None]
             if not works:
                 self.bases[path] = None, None
-            elif works[-1][0] == "" and (self.tool.args.root is not None or all(found == works[0][1] for _, found in works)):
+            elif works[-1][0] == "" and (getattr(self.tool.args, "chosen", self.tool.args.root is not None) or all(found == works[0][1] for _, found in works)):
                 self.bases[path] = works[-1]
             elif main or len(works) == 1:
                 self.bases[path] = works[0] if len(works) == 1 else next((work for work in works if work[0] == self.accepted(path)[0]), works[0])
