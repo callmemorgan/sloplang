@@ -125,6 +125,38 @@ class RangeRules(unittest.TestCase):
             with self.assertRaises(k.Invalid):
                 g.instance(bad)
 
+    def test_a_fresh_index_belongs_to_its_claim_even_if_a_step_is_repeated(self):
+        i = rt.Int("i")
+        g = rk.Ground(rt.encode([rt.Not(rt.ForAll(i, i == 0)), rt.Not(rt.ForAll(i, i != 0))]), k.Budget())
+        a, b = g.claims
+        g.instance([a])
+        g.seen.clear()  # The check for repeated steps must not be what keeps the two apart.
+        g.instance([a])
+        g.instance([b])
+        self.assertNotEqual(g.fresh[a], g.fresh[b])
+
+    def test_an_index_needs_its_binder_even_if_no_step_reads_it(self):
+        raw = [("bound", 1), ("int", 0), ("=", 0, 1), ("forall", 2), ("bool", False), ("and", 3, 4)]
+        with self.assertRaises(k.Invalid):
+            rk.check(raw, {"instances": [], "steps": []}, k.Budget(), witness=False)
+        rk.check([("bound", 0), *raw[1:]], {"instances": [], "steps": []}, k.Budget(), witness=False)
+
+    def test_ground_questions_have_the_shape_that_nobody_checks_again(self):
+        i, x, data = rt.Int("i"), rt.Int("x"), array(rt)
+        test = rt.Bool("p")
+        computed = rt.If(test, rt.Store(data, x, 7), rt.Lambda(i, rt.If(i < x, data[i], 0)))
+        raw = rt.encode([rt.ForAll(i, rt.Implies(i < x, computed[i] != 0)), rt.Not(rt.ForAll(i, data[i] == i)),
+                         rt.prefix(computed, 7, x+1) > rt.prefix(rt.K("Int", 1), 7, 3), data[x] / 2 == data[1]])
+        for fixed, span in ((None, 0), (None, 2), ([1, True, [0, [[2, 7]]]], 0)):
+            g = rk.Ground(raw, k.Budget(), values=fixed, count_span=span)
+            for q in list(g.claims):
+                g.instance([q])
+                g.instance([q, "int", 3])
+            lowered = g.lower()
+            self.assertIs(k.well_formed(lowered), lowered)
+            # Only the kernel's own names are numbers. Everything else has to pass.
+            k.well_formed([(op, str(args[0])) if op in ("Int", "Bool") else (op, *args) for op, *args in lowered])
+
     def test_search_finds_a_counterexample_with_a_negated_inner_range(self):
         # For each i in [-1,1), some j in [0,1) satisfies i>=j. This
         # fails for -1. Generating more witnesses at 0 cannot prove it.

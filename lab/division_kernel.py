@@ -13,6 +13,10 @@ class Problem(product_kernel.Problem):
     The Slop verifier and the instruction decoders prove definedness as
     separate obligations. No arithmetic rule below assumes a branch is
     reachable or takes a division by zero as a fact.
+
+    Equal operands share one quotient even where the divisor can be zero.
+    So an undefined division must have some fixed value for each pair of
+    operands. The rules would be wrong if it could differ between uses.
     """
 
     def __init__(self, nodes, budget):

@@ -4,7 +4,7 @@ Only the checked program supplies reads, indices and array identities. A
 certificate may suggest cell values or a refutation, never alias rules.
 """
 
-from .integer_kernel import MAX_NODES, Unsupported
+from .integer_kernel import MAX_NODES, Question, Unsupported, well_formed
 
 
 def address(nodes, index):
@@ -53,6 +53,7 @@ def lower(nodes, *, refutation_pairs=None):
     omit pairs, which only admits additional assignments. In either case
     equality of cell values follows only if their addresses coincide.
     """
+    nodes = well_formed(nodes)
     selected = refutation_pairs is not None
     if selected and type(refutation_pairs) is not list:
         raise Unsupported("expected a list of read pairs")
@@ -79,4 +80,4 @@ def lower(nodes, *, refutation_pairs=None):
         conditions.append(pos+2)
     if conditions:
         result.append(("and", len(nodes)-1, *conditions))
-    return result
+    return Question(result)

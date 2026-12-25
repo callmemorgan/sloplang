@@ -10,7 +10,7 @@ from pathlib import Path
 
 import z3
 
-from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms, replay_terms
+from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms, replay_terms, slice_terms
 
 
 def question(*facts):
@@ -214,6 +214,27 @@ assert "z3" not in sys.modules
         for bad in ([-7,3,1], [-7,3], [-7,3,True,4], [-7,3,False], [True,3,True], [-7,4,True], None):
             with self.assertRaises(kernel.Invalid):
                 kernel.evaluate(nodes, bad)
+
+    def test_a_question_is_a_closed_typed_formula_with_one_node_for_each_unknown(self):
+        # Two values for one name would prove a < a.
+        a, b, s, zero, one = ("Int", "a"), ("Bool", "b"), ("array", "s"), ("int", 0), ("int", 1)
+        bad = (([a, a, ("<", 0, 1)], [0, 1]), ([b, b, ("not", 1), ("and", 0, 2)], [True, False]),
+               ([("bool", True), ("int", 2), ("<", 0, 1)], []), ([zero, ("not", 0)], []),
+               ([zero, ("and", 0)], []), ([zero, ("not 0",)], []), ([zero, ("==", 0, 0)], []),
+               ([zero, one, ("<", -2, -1)], []), ([zero, ("<", 0, 1)], []), ([zero, one, ("<", False, True)], []),
+               ([zero, ("<=", 0)], []), ([a], [1]), ([], []), ([("Int", 0), zero, ("=", 0, 1)], [0]),
+               ([("int", True), zero, (">", 0, 1)], []), ([("bound", 0), zero, ("=", 0, 1)], []),
+               ([("bound", 1), zero, ("=", 0, 1), ("forall", 2)], []), ([("read",), zero, ("=", 0, 1)], []),
+               ([("int", 0, 0), zero, ("=", 0, 1)], []), ([("bound", 1), ("bound", 0), ("=", 0, 1), ("forall", 2)], []),
+               ([s, ("bound", 0), ("select", 0, 1), ("=", 2, 2)], []), ([("bool", True), zero, ("if", 0, 1, 0), ("=", 2, 1)], []),
+               ([zero, ("if", 0, 0, 0), ("=", 1, 0)], []), ([zero, ("bool", True), ("if", 0, 1, 1)], []), ([s, ("=", 0, 0)], []),
+               ([s, ("bool", True), ("select", 0, 1), ("=", 2, 2)], []),
+               ([s, zero, ("array_if", 1, 0, 0), ("select", 2, 1), ("=", 3, 1)], []))
+        for nodes, witness in bad:
+            for check in (lambda: kernel.evaluate(nodes, witness), lambda: kernel.Problem(nodes), lambda: slice_terms.lower(nodes)):
+                with self.subTest(nodes=nodes), self.assertRaises(kernel.Invalid):
+                    check()
+        kernel.evaluate([a, b, one, ("=", 0, 2), ("and", 1, 3)], [1, True])
 
     def test_resource_and_profile_limits_do_not_prove_a_claim(self):
         x, y = z3.Ints("x y")

@@ -55,10 +55,14 @@ def fixed_values(nodes, values):
 
 
 class Ground:
-    """Reconstruct a ground question. No formula is read from the proof."""
+    """Reconstruct a ground question. No formula is read from the proof.
+
+    well_formed already rules out an unbound index, an array in place of a
+    scalar and a name that is a number. The checks for them are a second guard.
+    """
 
     def __init__(self, nodes, budget, *, values=None, count_span=0):
-        self.source = nodes
+        self.source = nodes = kernel.well_formed(nodes)
         self.budget = budget
         self.fixed = fixed_values(nodes, values) if values is not None else None
         self.nodes = []
@@ -184,7 +188,8 @@ class Ground:
         if len(action) == 1:
             # If q is false, choose a fresh k where the predicate is false.
             # Never let the file pick k, or reuse k for a different scope.
-            index = self.put("Int", len(self.fresh))
+            # Its name is the claim, so no two claims can share one.
+            index = self.put("Int", q)
             self.fresh[q] = index
             claim = self.visit(body, (index, *scope))
             rule = self.put("=>", claim, q)
@@ -202,7 +207,7 @@ class Ground:
         return rule
 
     def lower(self, pairs=None):
-        question = [*self.nodes, ("and", self.root, *self.rules)]
+        question = kernel.Question((*self.nodes, ("and", self.root, *self.rules)))
         self.budget.use(len(question))
         lowered = slice_terms.lower(question, refutation_pairs=pairs)
         self.budget.use(len(lowered))

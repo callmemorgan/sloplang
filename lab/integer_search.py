@@ -780,6 +780,7 @@ def small_inputs(nodes, problem, budget):
 
 def evidence(nodes, budget, *, problem=None):
     """Propose a witness or a refutation. Neither is a verification result."""
+    nodes = kernel.well_formed(nodes)  # Once, since the search tries many candidates on it.
     if problem is None:
         problem = division_kernel.Problem(nodes, budget)
     initial = problem.propagate(set(), budget)

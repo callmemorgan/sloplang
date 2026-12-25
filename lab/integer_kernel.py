@@ -17,6 +17,14 @@ MAX_ROWS = 8192
 MAX_DEPTH = 128
 MAX_WORK = 2_000_000
 NEEDS_LOWERING = {"read", "bound", "forall", "select", "array", "fill", "store", "array_if", "lambda", "prefix"}
+# The sort of a node from its operator and the sorts of its children. B is
+# Bool, I is Int and A is an array of integers.
+SORTS = {f"{op} {sorts}": sort for sort, row in (
+    ("B", "not B, => BB, = II, = BB, != II, != BB, <= II, < II, >= II, > II, if BBB, forall B"),
+    ("I", "neg I, + II, - II, * II, div II, mod II, quot II, if BII, read I, select AI, prefix AII"),
+    ("A", "fill I, store AII, array_if BAA, lambda I")) for op, sorts in map(str.split, row.split(", "))}
+LEAVES = {"int": ("I", int), "Int": ("I", str), "bound": ("I", int), "bool": ("B", bool), "Bool": ("B", str),
+          "array": ("A", str)}
 
 
 class Invalid(ValueError):
@@ -41,6 +49,62 @@ def number(n):
     if type(n) is not int or n.bit_length() > MAX_BITS:
         raise Invalid("expected a bounded integer")
     return n
+
+
+class Question(tuple):
+    """Nodes that passed well_formed, or that the kernel derived from such nodes."""
+
+
+def well_formed(nodes):
+    """Require a closed, typed formula whose children come first.
+
+    The rules rely on it and most never look again. Each Int and Bool node
+    gets a value of its own, so two nodes for one name would let a witness
+    claim that a < a.
+    """
+    if not 0 < len(nodes) <= MAX_NODES:
+        raise Unsupported("integer question exceeds the node limit")
+    if type(nodes) is Question:
+        return nodes
+    sorts, names = [], set()
+    unbound = {}  # How many binders a node still needs around it.
+    for at, (op, *args) in enumerate(nodes):
+        if op in LEAVES:
+            sort, kind = LEAVES[op]
+            if len(args) != 1 or type(args[0]) is not kind:
+                raise Invalid("malformed literal or name in a question")
+            if op == "bound":
+                if args[0] < 0:
+                    raise Invalid("expected a binder")
+                unbound[at] = args[0]+1
+            elif op in ("Int", "Bool"):
+                if (op, args[0]) in names:
+                    raise Invalid("two nodes for one unknown")
+                names.add((op, args[0]))
+            sorts.append(sort)
+            continue
+        if op == "read" and (not args or type(args.pop(0)) is not str):
+            raise Invalid("expected a named array")
+        key, depth = f"{op} ", 0
+        for i in args:
+            if type(i) is not int or not 0 <= i < at:
+                raise Invalid("a child must come before its parent")
+            key += sorts[i]
+            if i in unbound:
+                depth = max(depth, unbound[i])
+        if key in SORTS:
+            sorts.append(SORTS[key])
+        elif op in ("and", "or") and key.count("B") == len(args):
+            sorts.append("B")
+        else:
+            raise Invalid("unknown operator or wrong sorts in a question")
+        if op in ("forall", "lambda"):
+            depth -= 1
+        if depth > 0:
+            unbound[at] = depth
+    if sorts[-1] != "B" or at in unbound:
+        raise Invalid("expected a closed Boolean question")
+    return Question(nodes)
 
 
 # Sparse linear forms. Key 0 is the constant, all other keys are
@@ -177,12 +241,7 @@ def value_of(nodes, witness):
 
 
 def matches(nodes, witness):
-    value = values_of(nodes, witness)[-1]
-    if value is None:
-        return False
-    if type(value) is not bool:
-        raise Invalid("expected a Boolean question")
-    return value
+    return values_of(well_formed(nodes), witness)[-1] is True
 
 
 def evaluate(nodes, witness):
@@ -191,14 +250,13 @@ def evaluate(nodes, witness):
 
 
 class Problem:
-    """Translate a trusted, typed expression DAG to clauses and integer bounds.
+    """Translate a typed expression DAG to clauses and integer bounds.
 
     Positive and negative Boolean literals are opposite signs of the same
     atom. Atom 1 is true. Integer terms use a separate variable space.
     """
     def __init__(self, nodes):
-        if not 0 < len(nodes) <= MAX_NODES:
-            raise Unsupported("integer question exceeds the node limit")
+        nodes = well_formed(nodes)
         self.atoms = 1
         self.variables = 0
         self.clauses = []
