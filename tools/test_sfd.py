@@ -272,7 +272,7 @@ class FinderTests(FinderCase):
         self.check_names(self.NAMES, self.ESCAPES)
         nested = "nested classes and the class operators && -- ~~ are unsupported (escape a literal [ & - or ~)"
         self.check_problems([(r"\q", "unsupported escape in default syntax"), ("[a[bc]]", nested),
-                             ("[a&&b]", nested), (r"\x4", "incomplete character escape")])
+                             ("[a&&b]", nested), ("[^[]", nested), (r"\x4", "incomplete character escape")])
 
     def test_folded_ranges_keep_the_characters_between_the_cases(self):
         names = ("a_b", "ab", "README", "a[b", "7~")
@@ -291,6 +291,11 @@ class FinderTests(FinderCase):
         self.require_pcre()
         self.check_names(["你。.txt", "a。b.txt"], [
             (r"\p{Han}", ["你。.txt"]), (r"^[^\p{Han}]*$", ["a。b.txt"]), (r"\p{scx=Han}", ["你。.txt", "a。b.txt"])])
+
+    def test_verbose_patterns_keep_escaped_blanks_and_ignore_the_others(self):
+        self.require_pcre()
+        self.check_names(["ab", "a\tb", "a b", "x"], [
+            (r"(?x)a\tb", ["a\tb"]), (r"(?x) a [\t] b", ["a\tb"]), (r"(?x)a[ \t]b", ["a\tb"]), ("(?x)a[ b]+?$", ["ab"])])
 
     def test_lazy_repeats_and_unicode_classes(self):
         self.require_pcre()

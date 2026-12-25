@@ -144,7 +144,7 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
   if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len { return Ok(Normal(s,"")) }
   let mut dst = byte_vec()
   let mut i = 0
-  let mut bracket = false
+  let mut classes = 0
   let mut first = false
   let mut quantifier = false
   let mut counted = false
@@ -154,6 +154,7 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
   while i<s.len decreases s.len-i {
     let previous_repeat = quantifier
     quantifier = false
+    let bracket = classes>0
     let start = i
     let c = s[i]
     i = i+1
@@ -232,6 +233,8 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
       } else if contains("afnrtv",e) then {
         let control = if e==97 then 7 else if e==102 then 12 else if e==110 then 10
           else if e==114 then 13 else if e==116 then 9 else 11
+        // PCRE2 ignores a bare one in verbose mode.
+        if verbose && !bracket { vec_push(mut dst,92) }
         vec_push(mut dst,narrow(control))
       } else {
         if !contains("dDwWsSbBAzpP",e) && contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",e) {
@@ -311,12 +314,15 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     if !extended && bracket && (c==91 || (contains("&-~",c) && i<s.len && s[i]==c)) {
       limit = "nested classes and the class operators && -- ~~ are unsupported (escape a literal [ & - or ~)"
     }
-    if !bracket && c==91 then {
-      bracket = true
+    // Unlike PCRE2, ripgrep ignores blanks in a verbose class too.
+    if !extended && verbose && bracket && blank(c) { continue }
+    if c==91 && !(bracket && extended) then {
+      classes = classes+1
       first = true
     } else if bracket {
-      if c==93 && !first { bracket=false }
-      if c!=94 || start==0 || s[start-1]!=91 { first=false }
+      let done = vec_view(dst)
+      if c==93 && !first { classes=classes-1 }
+      if c!=94 || done[done.len-1]!=91 { first=false }
     }
     // A POSIX dot matches a newline, but in glibc never a NUL.
     if !pcre && !dotall && !bracket && c==46 then vec_extend(mut dst,"[^\n]")
@@ -324,8 +330,8 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     else if pcre && !extended && !multiline && !bracket && c==36 then vec_extend(mut dst,"(?:\\z)")
     else vec_push(mut dst,c)
   }
-  // The guard that assemble() adds for -w would close the class.
-  if !pcre && bracket { return Err("unfinished character class") }
+  // Another pattern or the guard for -w would close the class.
+  if !extended && classes>0 { return Err(if limit.len>0 then limit else "unfinished character class") }
   Ok(Normal(vec_bytes(dst),limit))
 }
 

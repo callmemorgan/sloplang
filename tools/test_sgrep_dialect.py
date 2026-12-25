@@ -142,12 +142,18 @@ class GrepDialectTests(DialectCase):
     def test_syntax_that_pcre_reads_differently_is_rejected(self):
         self.require_pcre()
         data = b"aaa\na-1\nb\nz]\n&]\n"
-        for expr in ("[a-z&&[^aeiou]]", "[a-c--b]+", "[a~~b]", "[a[bc]]", "[[ab]c]", "[^[]", "[&&a]", "[--c]",
+        for expr in ("[a-z&&[^aeiou]]", "[a-c--b]+", "[a~~b]", "[a[bc]]", "[[ab]c]", "[&&a]", "[--c]",
                      "a++a", "a?+a", "a*+a", "a{2}+a", "a+?+", "(?x)a+ +a", "(?x)a+ ?a", "(?x)a+ # b\n +a",
                      "(?x:a)#[a[b]]"):
             for flags in ((), ("-U",), ("--engine=auto",), ("--no-unicode",)):
                 with self.subTest(expr=expr, flags=flags):
                     self.invoke(*flags, expr, data=data, status=2)
+        # These classes have no end, so the automatic engine reads them as PCRE2 does.
+        for expr, expected in (("[^[]", data), ("(?x)a[ ]?a[a]", b"aaa\n")):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("--engine=auto", expr, data=data), expected)
+                for flags in ((), ("-U",), ("--no-unicode",), ("-e", "]")):
+                    self.invoke(*flags, "-e", expr, data=data, status=2)
         # A single operator byte, an escape and a literal brace stay valid.
         for expr, expected in (("[&-]", b"a-1\n&]\n"), (r"[\[&\&]", b"&]\n"), (r"[a\-\-]1", b"a-1\n"),
                                ("[[:digit:]&]", b"a-1\n&]\n"), ("(?:a+)+a", b"aaa\n"), ("a+?a", b"aaa\n")):
@@ -166,6 +172,27 @@ class GrepDialectTests(DialectCase):
         self.invoke("-P", "a++a", data=data, status=1)
         self.assertEqual(self.invoke("-Po", "[a-z&&b]", data=b"z&\n"), b"z\n&\n")
         self.assertEqual(self.invoke("--engine=auto", "-o", "[a-z&&b](?=.)", data=b"z&\n"), b"z\n")
+
+    def test_verbose_patterns_keep_escaped_blanks_and_ignore_the_others(self):
+        self.require_pcre()
+        data = b"ab\na\tb\na b\na]b\na#b\n"
+        tab, others = b"2:a\tb\n", b"2:a\tb\n3:a b\n5:a#b\n"
+        for expr, expected in ((r"(?x)a\tb", tab), (r"(?x: a \t b )", tab), (r"(?x)a \t+ b", tab),
+                               (r"(?x)a [\t] b", tab), (r"(?x)a(?-x:\t)b", tab), (r"(?x)a [\ ] b", b"3:a b\n"),
+                               ("(?x)a[ b]", b"1:ab\n"), ("(?x)a[ ] ]b", b"4:a]b\n"), ("(?x)a[ ^ ] ]b", others),
+                               ("(?x)a[! - $]b", b"5:a#b\n"), ("(?x)a[ [:space:] ]b", b"2:a\tb\n3:a b\n"),
+                               ("(?x)(?-x:a[ ]b)", b"3:a b\n")):
+            for flags in ((), ("--no-unicode",), ("-U",), ("-w",)):
+                with self.subTest(expr=expr, flags=flags):
+                    self.assertEqual(self.invoke("-n", *flags, expr, data=data), expected)
+        for escape, text in ((r"\n", b"\n"), (r"\r", b"\r"), (r"\f", b"\f"), (r"\v", b"\v"), (r"\a", b"\a")):
+            with self.subTest(escape=escape):
+                wanted = b"a" + text + b"b\n"
+                self.assertEqual(self.invoke("-Uo", f"(?x)a {escape} b", data=b"ab\n" + wanted), wanted)
+        # PCRE2 syntax keeps a blank in a class.
+        for flags in ((), ("--no-unicode",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("-Pn", *flags, "(?x)a[ b]", data=data), b"1:ab\n3:a b\n")
 
     def test_word_boundary_assertions(self):
         self.require_pcre()
