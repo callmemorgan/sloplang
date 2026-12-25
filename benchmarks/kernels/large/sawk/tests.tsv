@@ -1,0 +1,86 @@
+anchored_alternatives_and_negation_1	apps/sawk.slop	red\ngreen\nredish\nothergreen\n	red\ngreen\n		0	$1 ~ /^(red|green)$/ {print $1}
+anchored_alternatives_and_negation_2	apps/sawk.slop	red\ngreen\nredish\nothergreen\n	3\n4\n		0	$1 !~ /^(red|green)$/ {print NR}
+arithmetic_and_formatted_output_1	apps/sawk.slop	4 b c	18 -1 6 b\n		0	{print ($1+2)*3, -7%3, 12-2*3, $(NF-1)}
+arithmetic_and_formatted_output_2	apps/sawk.slop	0\n3\n6	no\n3\nno\n		0	{if ($1 && 12/$1>3) print $1; else print "no"}
+bad_operations_stop_with_diagnostics_1	apps/sawk.slop			sawk: division by zero\n	2	BEGIN { print 7/0 }
+bad_operations_stop_with_diagnostics_2	apps/sawk.slop			sawk: division by zero\n	2	BEGIN { a=1; a%=0 }
+binary64_exponents_overflow_and_accumulation_1	apps/sawk.slop	1e300\n1e300\n	2.00000000000000010500952051041e+300\n		0	{s+=$1} END {print s}
+call_adjacency_and_parenthesized_concatenation_1	apps/sawk.slop		12 13 3\n		0	-vx=1	-vy=2	BEGIN {print x (y),x (y+1),length ("abc")}
+call_adjacency_and_parenthesized_concatenation_2	apps/sawk.slop		4\n		0	function twice(x) {return 2*x} BEGIN {print twice(2)}
+combined_reductions_preserve_final_scalars_and_keys_1	apps/sawk.slop	red -5 8 blue\nblue 4 6 red\nred 9 8 blue\nred 2 3 blue\n	3 3 16 5.33333\n		0	$3>=6 {s+=$2*2; n++; seen++} END {print n,seen,s,s/n}
+combined_reductions_preserve_final_scalars_and_keys_2	apps/sawk.slop	red -5 8 blue\nblue 4 6 red\nred 9 8 blue\nred 2 3 blue\n	6 4 4 2\n		0	{a[$1]+=$2; n++} END {print a["red"],a["blue"],n,length(a)}
+completed_output_survives_later_failures_1	apps/sawk.slop	a 1\nb 2\n	a\nb\n	sawk: division by zero\n	2	{ print $1 } END { print 1/0 }
+completed_output_survives_later_failures_2	apps/sawk.slop	a 1\nb 2\n	first\nsecond third\n	sawk: division by zero\n	2	BEGIN {print "first"; printf "second "; print "third"; print "partial",1/0}
+composite_keys_use_the_current_subsep_1	apps/sawk.slop		0.33\x1c2\n		0	BEGIN {CONVFMT="%.2f"; a[1/3,2]=5; for(k in a) print k}
+composite_keys_use_the_current_subsep_2	apps/sawk.slop		0.3-%.1f--\n		0	BEGIN {a[1/3, CONVFMT="%.1f", SUBSEP="-"]=1; for(k in a) print k}
+conditional_groups_and_multiple_rules_1	apps/sawk.slop	group,amount,class\npen,2.5,x\npen,1,y\nbox,4,x\nbox,2,z\n	9.5 2\n		0	-F,	-v	minimum=2.5	NR>1 {total+=$2} NR>1 && $2>=minimum {big++} END {print total,big}
+exit_runs_end_once_and_uses_requested_status_1	apps/sawk.slop	a 1\nb 4\nc 9\n	b\n2 b 4\n		7	NR==2 { while (1) {print $1; exit 7} } END{print NR,$0}
+exit_runs_end_once_and_uses_requested_status_2	apps/sawk.slop	a 1\nb 4\nc 9\n	0\n		3	BEGIN {exit 3} END {print NR; exit} END {print "later"}
+for_in_keys_compare_as_strings_1	apps/sawk.slop		10\n		0	BEGIN { a[10]=1; a[9]=1; for (k in a) if (k<9) print k }
+getline_keeps_or_replaces_the_record_1	apps/sawk.slop	north 7\nextra\nsouth 3	2 2 1 2 north 7 [extra]\n3 3 0 2 south 3 [extra]\n		0	{ ok=getline more\n                       print NR,FNR,ok,NF,$0,"[" more "]" }
+getline_keeps_or_replaces_the_record_2	apps/sawk.slop	first\na b c\nlast	2 3 b\n3 last\n		0	NR==1 {getline; print NR,NF,$2} END {print NR,$0}
+group_order_membership_and_extrema_1	apps/sawk.slop	first\nsecond	2 first second\n		0	{q[indexer++]=$1} END {print indexer,q[0],q[1]}
+grouped_reductions_1	apps/sawk.slop	1 north 1.5\n2 south 2\n3 north -1\n4 south 6\n5 north 4	south 2\nnorth 3\n		0	{ freq[$2]++ } END { for (name in freq) print name, freq[name] }
+grouped_reductions_2	apps/sawk.slop	1 north 1.5\n2 south 2\n3 north -1\n4 south 6\n5 north 4	south 8\nnorth 4.5\n		0	{cost[$2]+=$3} END {for (k in cost) {print k,cost[k]}}
+input_chunk_boundaries_and_final_record_1	apps/sawk.slop		0 0 0\n		0	END {print NR,FNR,length($0)}
+input_chunk_boundaries_and_final_record_2	apps/sawk.slop	x\n\n	2 2 0\n		0	END {print NR,FNR,length($0)}
+invalid_formats_and_record_variable_options_are_rejected_1	apps/sawk.slop			sawk: invalid OFMT: expected one floating-point conversion\n	2	BEGIN {OFMT="%s"; print 1}
+invalid_formats_and_record_variable_options_are_rejected_2	apps/sawk.slop			sawk: invalid OFMT: expected one floating-point conversion\n	2	BEGIN {OFMT="%d"; print 1}
+invalid_function_statements_fail_before_input_1	apps/sawk.slop	input\n		sawk: return outside function at byte 7\n	2	{return 4}
+invalid_function_statements_fail_before_input_2	apps/sawk.slop	input\n		sawk: next inside function at byte 20\n	2	function no() { next } {no()}
+lifetimes_across_chunks_and_mutable_slots_1	apps/sawk.slop		0 0\n		0	BEGIN {a["a"]=1; delete a["a"]; print length(a),("a" in a)}
+literal_and_regex_predicates_1	apps/sawk.slop	a OK 201 foo\nb WARN 404 bar\nc ERROR 502 baz\nd ERROR 100 ok	b\nc\nd\n		0	/ (WARN|ERROR) / {print $1}
+literal_and_regex_predicates_2	apps/sawk.slop	a OK 201 foo\nb WARN 404 bar\nc ERROR 502 baz\nd ERROR 100 ok	baz\n		0	$2 == "ERROR" && $3 >= 400 { print $4 }
+literal_disjunctions_and_nonliteral_fallback_1	apps/sawk.slop	p-one-x\np-two-x\np-three-x\nother\np-twelve-x\n	p-one-x\np-two-x\np-three-x\n		0	/^p-(one|two|three)-x$/ {print $1}
+literal_disjunctions_and_nonliteral_fallback_2	apps/sawk.slop	p-one-x\np-two-x\np-three-x\nother\np-twelve-x\n	1\n2\n3\n		0	/two|one|three/ {print NR}
+literal_substitutions_and_range_boundaries_1	apps/sawk.slop	the end\nno	5 5 3\n0 0 -1\n		0	{print match($0,/end$/),RSTART,RLENGTH}
+map_updates_inside_short_circuit_predicates_1	apps/sawk.slop	red skip 4\nred ok 2\nred ok 6\nink ok 1\nink ok 9\n	1\n2\n3\n4\n5\n2 2\n		0	$2=="skip" || ++n[$1] {print NR}\n                    END {print n["red"],n["ink"]}
+map_updates_inside_short_circuit_predicates_2	apps/sawk.slop	a yes\nb ok	yes\nok\n		0	{a[$1]++} ! --a[$1] {print $2}
+match_position_and_length_1	apps/sawk.slop	abbc\nxx\n	2\n-1\n		0	-v	pattern=b+	{match($1,pattern); print RLENGTH}
+missing_fields_keep_their_string_comparison_after_writes_1	apps/sawk.slop	a b\n	0 1 0\n0 1 0\n		0	{print ($5==0),($5==""),$5+0; $1=$1; print ($5==0),($5==""),$5+0}
+missing_fields_keep_their_string_comparison_after_writes_2	apps/sawk.slop	a b\na b c d 0\n	2\n		0	$5==0 {print NR}
+mutable_guards_and_side_effecting_keys_1	apps/sawk.slop	1\n3\n4\n6\n	1\n4\n		0	-v	min=1	$1>=min {print $1; min+=3}
+mutable_guards_and_side_effecting_keys_2	apps/sawk.slop	1\n3\n4\n6\n	4 1 1\n		0	{count[i++]++} END {print i,count[0],count[3]}
+nested_function_output_precedes_outer_print_1	apps/sawk.slop		inside 5\nbefore:6:after\n		0	function inside(x) { print "inside",x; OFS=":"; return x+1 }\n            BEGIN { print "before",inside(5),"after" }
+nested_function_output_precedes_outer_print_2	apps/sawk.slop	one\ntwo\nstop\nthree\n	one\ntwo\n3\n		3	function stop(x) { if(x=="stop") exit 3 }\n            function wrap(x) { stop(x); print x }\n            { wrap($1) } END { print NR }
+option_errors_and_unsupported_aliases_1	apps/sawk.slop			sawk: unknown option -posix\n	2	-posix	BEGIN {print 42}
+option_errors_and_unsupported_aliases_2	apps/sawk.slop			sawk: unknown option --posi\n	2	--posi	BEGIN {print 42}
+output_and_conversion_formats_are_independent_1	apps/sawk.slop	1 3\n5 3\n3 3\n	0.33\n1.67\n1\n		0	-vOFMT=%.2f	{print $1/$2}
+output_and_conversion_formats_are_independent_2	apps/sawk.slop	1 3\n5 3\n3 3\n	0.33\n1.67\n1\n		0	{print $1/$2}	OFMT=%.2f
+positional_assignments_and_getline_cross_files_1	apps/sawk.slop	a:b	tag b\n		0	{print prefix,$2}	prefix=tag	FS=:
+posix_field_separator_and_option_order_1	apps/sawk.slop	abtx\tend\n	2 abtx end\n		0	-Ft	{print NF, $1, $2}
+posix_field_separator_and_option_order_2	apps/sawk.slop	abtx\tend\n	2 abtx end\n		0	-F	t	{print NF, $1, $2}
+posix_literal_and_argument_escapes_1	apps/sawk.slop	xox\n	\\\\_o\\\\_\n		0	{label=$0; gsub(/x/,"\\\\\\\\_",label); print label}
+posix_literal_and_argument_escapes_2	apps/sawk.slop		\\\\\n		0	-v	by=\\\\\\\\	BEGIN {x="Q"; sub(/Q/,by,x); print x}
+posix_replacement_backslashes_1	apps/sawk.slop	\\\n\\\\\n\\\\q\n&\n\\&\n\\\\&\n\\\\\\&\n\\\\\\\\&\n\\\\\\\\\\&\n	\\\n\\\\\n\\\\q\nZ\n&\n\\Z\n\\&\n\\\\\\Z\n\\\\\\&\n		0	{x="Z"; sub("Z",$0,x); print x}
+posix_replacement_backslashes_2	apps/sawk.slop	\\\n\\\\\n\\\\q\n&\n\\&\n\\\\&\n\\\\\\&\n\\\\\\\\&\n\\\\\\\\\\&\n	\\\n\\\\\n\\\\q\nZ\n&\n\\Z\n\\&\n\\\\\\Z\n\\\\\\&\n		0	-safe	{x="Z"; sub("Z",$0,x); print x}
+printf_owned_output_and_sprintf_1	apps/sawk.slop			sawk: printf width or precision too large\n	2	BEGIN {print sprintf("prefix %99999999999999999999f",2)}
+printf_owned_output_and_sprintf_2	apps/sawk.slop			sawk: printf width or precision too large\n	2	BEGIN {print sprintf("prefix %.1025g",2)}
+projection_and_logical_guard_variations_1	apps/sawk.slop	r 21 a q\nb 4 z\ny 19 e w\nb 10 d t\n	a r-q 21 r 8\nz b- 4 b 5\ne y-w 19 y 8\nd b-t 10 b 8\nb\n		0	{x=$1; print $3,x "-" $4,$2,$1,length($0)} END{print x}
+projection_and_logical_guard_variations_2	apps/sawk.slop	r 21 a q\nb 4 z\ny 19 e w\nb 10 d t\n	2 4 z\n3 19 e\n4 10 d\n		0	NR%2==0 || NR==3 {print NR,$2,$3}
+projection_and_whitespace_1	apps/sawk.slop	a\tb   c d\n x  y\t\tz\n \t\n\nlast	b d\ny \n \n \n \n		0	{ print $2, $4 }
+projection_and_whitespace_2	apps/sawk.slop	a\tb   c d\n x  y\t\tz\n \t\n\nlast	1:4:d\n2:3:z\n3:0: \t\n4:0:\n5:1:last\n		0	BEGIN { OFS=":" } { print NR, NF, $NF }
+redirects_and_record_separator_fail_explicitly_1	apps/sawk.slop	a b\n		sawk: output redirection is unsupported at byte 16\n	2	{print "message" > "/dev/stderr"}
+redirects_and_record_separator_fail_explicitly_2	apps/sawk.slop	a b\n		sawk: output redirection is unsupported at byte 9\n	2	{print $1 | "unsupported"}
+regex_slash_inside_brackets_and_truncated_programs_1	apps/sawk.slop	a/b\nxyz\n]\n3\n	a/b\n		0	/[/]/ {print}
+regex_slash_inside_brackets_and_truncated_programs_2	apps/sawk.slop	a/b\nxyz\n]\n3\n	a/b\n]\n		0	/[]/]/ {print}
+replacements_and_case_1	apps/sawk.slop	line-01A99 one\nfoo23 two\n\n	line-#A#\nfoo#\n\n		0	{gsub(/[0-9]+/, "#", $1); print $1}
+replacements_and_case_2	apps/sawk.slop	line-01A99 one\nfoo23 two\n\n	line-[01]A99 one\nfoo[23] two\n\n		0	{sub(/[0-9]+/, "[&]"); print}
+rule_breaks_and_physical_line_continuations_1	apps/sawk.slop	a b\nc d\n	a b\nx\nx\n		0	/a/ # first rule\n{ print "x" }
+rule_breaks_and_physical_line_continuations_2	apps/sawk.slop	a b\nc d\n	a b\nb\nd\n		0	/a/\n{ print $2 }
+scalar_functions_and_lazy_conditional_1	apps/sawk.slop			sawk: invalid or duplicate scalar parameter at byte 14\n	2	function a(x,x) {return 1}
+scalar_functions_and_lazy_conditional_2	apps/sawk.slop			sawk: unsupported function at byte 25\n	2	function b(x){return b(x)}
+separator_and_empty_fields_1	apps/sawk.slop	,abc,def\nx,,\n\n	3  def\n3 x \n0  \n		0	-F,	{ print NF, $1, $3 }
+separator_and_empty_fields_2	apps/sawk.slop	a,,,:b::c\n	3 b\n		0	-F	[,:]+	{ print NF, $2 }
+separator_changes_apply_to_new_input_and_dollar_zero_1	apps/sawk.slop	record\n	b\nd\n		0	BEGIN {FS=":"; $0="a:b"; print $2} {FS="|"; $0="c|d"; print $2}
+separator_changes_apply_to_new_input_and_dollar_zero_2	apps/sawk.slop	one two\nleft:right\n	two\nright\nright\n		0	{FS=":"; print $2} END {FS=","; print $2}
+signed_and_fractional_sums_1	apps/sawk.slop	label,cost\nz,01\na,-2.75\nb,0.05\nc,2e1\nd,3.5USD\n	21.8\n		0	-F,	{ amount += $2 } END { print amount }
+signed_and_fractional_sums_2	apps/sawk.slop	label,cost\nz,01\na,-2.75\nb,0.05\nc,2e1\nd,3.5USD\n	6 21.8\n		0	-F,	NR>1 {s+=$2} END {print NR,s}
+split_reuses_and_clears_arrays_1	apps/sawk.slop		3 a \n		0	BEGIN {n=split("a;b;", x, ";"); print n, x[1], x[3]}
+split_reuses_and_clears_arrays_2	apps/sawk.slop		3 b\n		0	BEGIN {n=split("abc", x, ""); print n, x[2]}
+subsep_distinguishes_compound_keys_1	apps/sawk.slop		\x1c\n		0	BEGIN { print SUBSEP }
+subsep_distinguishes_compound_keys_2	apps/sawk.slop	ab c 2\na bc 3\nab c 5\n	2 a bc 3\n2 ab c 7\n		0	{ key=$1 SUBSEP $2; qty[key]+=$3 }\n            END {for (k in qty) {n=split(k, fields, SUBSEP); print n,fields[1],fields[2],qty[k]}}
+syntax_errors_before_input_1	apps/sawk.slop	input\n		usage: sawk [--posix] [-safe] [-F fs] [-v name=value] [-f script | program] [file ...]\n	2
+syntax_errors_before_input_2	apps/sawk.slop	input\n		sawk: no field separator\n	2	-F
+while_nested_loops_and_jumps_1	apps/sawk.slop			sawk: loop jump outside loop at byte 13\n	2	BEGIN { break }
+while_nested_loops_and_jumps_2	apps/sawk.slop			sawk: loop jump outside loop at byte 16\n	2	BEGIN { continue }

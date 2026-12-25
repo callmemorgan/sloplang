@@ -2,8 +2,9 @@
 
 An agent can list, print and search the files, apply edits, compile, and submit
 the project to the hidden tests. It never sees this repository or the tests.
-Some arms also get Slop's own tools: `slop focus`, `slop rename` and `slop holes`.
-In the reader arm, Focus takes the place of printing files.
+Some arms also get Slop's own tools, such as `slop focus` and `slop refs`. In the
+reader arm, Focus takes the place of printing files. Some get the program's own
+tests, which they can run and add to.
 
 Running the same commands again gives the same replies, so a saved trial is
 just its list of commands.
@@ -16,19 +17,24 @@ import subprocess
 import tempfile
 
 from .. import large, projects
-from . import LANGUAGES, LONGEST, ROOT, apply, attempt, build, compiler_path, lay_out
+from . import LANGUAGES, LONGEST, ROOT, SANDBOX, apply, attempt, build, compiler_path, launch, lay_out, unescaped
+from ..edits import LIMIT as MEMORY
 from ..suite import CXX, HERE, RUSTC, version
 
 
-ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "slop-reader": "Slop, read with Focus", "rs": "Rust", "cpp": "C++", "go": "Go"}
+ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "slop-reader": "Slop, read with Focus",
+        "slop-files": "Slop", "slop-tests": "Slop with tests", "slop-tools": "Slop with tests and tools", "rs": "Rust", "cpp": "C++", "go": "Go"}
 CARDS = {"slop": ("short", "modules"), "slop-focus": ("short", "modules", "focus"), "slop-holes": ("short", "modules", "focus", "holes"),
-         "slop-reader": ("short", "modules", "reader", "holes")}
-TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes"), "slop-reader": ("focus", "rename", "holes")}
+         "slop-reader": ("short", "modules", "reader", "holes"),
+         "slop-files": ("short_v2", "modules"), "slop-tests": ("short_v2", "modules"), "slop-tools": ("short_v2", "modules", "tools")}
+TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes"), "slop-reader": ("focus", "rename", "holes"),
+         "slop-tools": ("refs", "holes", "cover")}
+TESTED = ("slop-tests", "slop-tools")  # These get the program's own tests in tests.tsv.
 SUBMISSIONS = 4
 LIMIT = 28000  # Characters in one reply. The agent's shell would cut a longer one.
 # What each command costs is reported under one of these headings.
-KINDS = {"list": "read", "show": "read", "find": "read", "edit": "messages", "check": "messages", "submit": "messages",
-         "focus": "tools", "rename": "tools", "holes": "tools"}
+KINDS = {"list": "read", "show": "read", "find": "read", "edit": "messages", "check": "messages", "submit": "messages", "test": "messages",
+         "focus": "tools", "rename": "tools", "holes": "tools", "refs": "tools", "cover": "tools"}
 BUILT = {"slop": "The Slop compiler translates it to C. Only Slop's standard library is available.",
          "rs": f"{version(RUSTC)} builds main.rs with --edition=2024. Only the standard library is available.",
          "cpp": f"{version(CXX)} builds all .cpp files with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available.",
@@ -70,6 +76,14 @@ NAMING = """dev show FILE...    print files without what is inside their functio
 dev focus NAME...   print whole functions or types, with the signatures and types that they use
 dev find TEXT       print every line that contains TEXT, with the function or type that it is in
 """
+TESTS = """
+
+The file tests.tsv holds {count} of the program's own tests, and all of them pass today. The hidden tests cover the request too. To try something, write tests of your own, one per line, into a new file such as mine.tsv. The fields are separated by tabs: a name, {entry}, the input, the expected stdout, the expected stderr, the expected exit status, and then one field for each argument. Leave the stderr field empty if any will do. Inside a field, write \\n, \\t and \\\\ for a newline, a tab and a backslash. A failed test shows what the program printed."""
+TESTING = "dev test [FILE]     run the tests in tests.tsv, or in a file of your own\n"
+# Slop's own tools can read this computer's files, but not write any or find the hidden tests.
+CONFINED = ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--ro-bind-try", "/dev/shm", "/dev/shm",
+            "--tmpfs", HERE.parent, "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp"]
+SHOWN = 5  # Failed tests that one reply describes.
 DECLARED = re.compile(r"(?:pub )?(?:opaque )?(?:fn|type) (\w+)")
 
 
@@ -98,15 +112,26 @@ def home(task):
 
 def prompt(task, arm, dev):
     """Return everything that an agent gets to see at the start, without the cards."""
-    language, entry, tools = arm.split("-")[0], "", TOOLS.get(arm, ())
+    language, entry, more, tools = arm.split("-")[0], "", "", TOOLS.get(arm, ())
     if arm == "slop-reader":
         tools = [name for name in tools if name != "focus"]
     if home(task) is large:
         entry = f" The entry file is {large.entry(task)}, and imports start at the project's root."
-        if tools:
+        if arm in TESTED:
+            entry += TESTS.format(count=large.visible(task).count("\n"), entry=large.entry(task))
+            more = TESTING
+        elif tools:
             entry += f" Where the card says main.slop, use the entry file. {', '.join(tools[:-1]).capitalize()} and {tools[-1]} get --root . by themselves."
     return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm == "slop-reader" else PRINTING, submissions=SUBMISSIONS,
-                       suffix=language, more="".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in tools), files=Desk(task, arm).list())
+                       suffix=language, more=more + "".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in tools), files=Desk(task, arm).list())
+
+
+def readable(data):
+    return data.decode(errors="backslashreplace")
+
+
+def outcome(stdout, stderr, status):
+    return f"stdout {readable(stdout)!r}, " + (f"stderr {readable(stderr)!r}, " if stderr else "") + f"exit status {status}"
 
 
 class Desk:
@@ -117,19 +142,22 @@ class Desk:
         self.entry = large.entry(task) if home(task) is large else ""
         self.files, self.tried = home(task).source(task, self.language), None
         self.reader = arm == "slop-reader"
+        if arm in TESTED:
+            self.files = {**self.files, "tests.tsv": large.visible(task)}
+        self.start = self.files
         self.submitted, self.passed, self.refused = 0, False, False
 
     def run(self, args, text=""):
         """Carry out one command and return the reply."""
         name, *rest = args or [""]
-        if name not in KINDS or KINDS[name] == "tools" and name not in TOOLS.get(self.arm, ()):
+        if name not in KINDS or KINDS[name] == "tools" and name not in TOOLS.get(self.arm, ()) or name == "test" and self.arm not in TESTED:
             return f"Unknown command: {name}\n"
         reply = getattr(self, name)(*rest, **({"text": text} if name in ("edit", "focus") else {})) if self.fits(name, rest) else f"Wrong arguments for {name}.\n"
         return reply if len(reply) <= LIMIT else f"That is {len(reply):,} characters. One reply holds at most {LIMIT:,}. Ask for less.\n"
 
     @staticmethod
     def fits(name, rest):
-        return {"list": not rest, "show": rest, "find": len(rest) == 1 and rest[0], "edit": not rest, "check": not rest, "submit": not rest}.get(name, True)
+        return {"list": not rest, "show": rest, "find": len(rest) == 1 and rest[0], "edit": not rest, "check": not rest, "submit": not rest, "test": len(rest) < 2}.get(name, True)
 
     def order(self):
         """Put the entry file first and a header before its source."""
@@ -178,7 +206,7 @@ class Desk:
         # Slop's own compiler finds every mistake. The C compiler would only make an agent wait.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
             folder = Path(work) / "project"
-            lay_out(self.files, self.language, folder)
+            lay_out(self.sources(), self.language, folder)
             done = subprocess.run([compiler_path(), "--no-verify", "--file", self.entry, "--root", "."], cwd=folder, capture_output=True, timeout=120)
         return done.stderr.decode(errors="replace").replace(f"{folder}/", "")[:LONGEST] if done.returncode else "It compiles.\n"
 
@@ -190,21 +218,61 @@ class Desk:
             self.refused = False
             return "Not submitted, because the last edit wasn't fully applied. Submit again if you want to go ahead anyway.\n"
         self.submitted, self.tried = self.submitted + 1, self.files
-        message = attempt(self.files, self.language, home(self.task).tests(self.task), self.entry)
+        message = attempt(self.sources(), self.language, home(self.task).tests(self.task), self.entry)
         self.passed = not message
         left = SUBMISSIONS - self.submitted
         return "All tests pass. Reply with the word done.\n" if self.passed else f"{message}\nSubmissions left: {left}\n"
+
+    def sources(self):
+        """Return the program without its tests."""
+        return {name: text for name, text in self.files.items() if not name.endswith(".tsv")}
+
+    def test(self, suite="tests.tsv"):
+        """Run the tests in one file. Describe the first failures, with everything the program printed."""
+        if not suite.endswith(".tsv") or suite not in self.files:
+            return f"There is no test file named {suite}.\n"
+        rows = []
+        for i, line in enumerate(self.files[suite].splitlines(), 1):
+            row = line.split("\t")
+            if line.strip() and not line.startswith("#"):
+                if len(row) < 6 or row[1] != self.entry or not row[5].isdecimal():
+                    return f"{suite}:{i}: this isn't a test. It needs at least six fields, separated by tabs: a name, {self.entry}, input, stdout, stderr and exit status.\n"
+                rows.append((row[0], [unescaped(field) for field in row[2:5]], int(row[5]), [unescaped(field) for field in row[6:]]))
+        message, program = build(self.sources(), self.language, self.entry)
+        if message:
+            return message
+        failures = []
+        for name, (data, *wanted), status, args in rows:
+            done = launch(program, args, data)
+            if done is None or [done.stdout, done.stderr if wanted[1] else b"", done.returncode] != [*wanted, status]:
+                received = "no answer within 20 seconds" if done is None else outcome(done.stdout, done.stderr, done.returncode)
+                failures.append(f"\n{name}: arguments {[readable(arg) for arg in args]!r}, input {readable(data)!r}\nexpected {outcome(*wanted, status)}\nreceived {received}\n")
+        more = f"\n{len(failures) - SHOWN} more fail.\n" if len(failures) > SHOWN else ""
+        return f"{len(rows) - len(failures)} of {len(rows)} tests pass.\n" + "".join(failures[:SHOWN]) + more
 
     def slop(self, name, args, text=""):
         """Run one of Slop's own tools on a copy of the project. Return its result and the files afterwards."""
         if any(arg.startswith(("--root", "--std-root", "--prove", "--cache", "--session", "/")) or ".." in arg.split("/") for arg in args):
             return "This option isn't available here.\n", self.files
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
-            folder = Path(work) / "project"
+            folder, confined = Path(work).resolve() / "project", []
+            if name == "cover":
+                # This runs what an agent wrote. --since HEAD compares with the files that the agent started from.
+                lay_out(self.start, self.language, folder)
+                for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+                    subprocess.run(["git", "-c", "user.name=desk", "-c", "user.email=desk@example.com", "-c", "commit.gpgsign=false", *command], cwd=folder, check=True, capture_output=True)
+                for file in folder.rglob("*.*"):
+                    if file.suffix in (".slop", ".tsv"):
+                        file.unlink()
+                args = ["--suite", "tests.tsv", "--jobs", "2", *args]
+                confined = [*MEMORY, *CONFINED, "--bind", work, work, "--chdir", folder] if SANDBOX else MEMORY
             lay_out(self.files, self.language, folder)
-            done = subprocess.run([ROOT / "slop", name, *args, *(["--root", "."] if self.entry else [])], cwd=folder, input=text.encode(), capture_output=True, timeout=120,
-                                  env={**os.environ, "SLOPC": str(compiler_path())})  # A relative path from the environment wouldn't work in this folder.
-            files = {str(path.relative_to(folder)): path.read_text() for path in sorted(folder.rglob("*.slop"))}
+            try:
+                done = subprocess.run([*confined, ROOT / "slop", name, *args, *(["--root", "."] if self.entry else [])], cwd=folder, input=text.encode(), capture_output=True, timeout=120,
+                                      env={**os.environ, "SLOPC": str(compiler_path())})  # A relative path from the environment wouldn't work in this folder.
+            except subprocess.TimeoutExpired:
+                return "Stopped after two minutes.\n", self.files
+            files = {str(path.relative_to(folder)): path.read_text() for path in sorted(folder.rglob("*.*")) if path.suffix in (".slop", ".tsv")}
         reply = (done.stdout + done.stderr).decode(errors="replace").replace(f"{folder}/", "").replace(f"{ROOT}/", "")
         return reply or f"No output. Exit status {done.returncode}.\n", files
 
@@ -230,6 +298,12 @@ class Desk:
 
     def holes(self, *args):
         return self.slop("holes", args)[0]
+
+    def refs(self, *args):
+        return self.slop("refs", args)[0]
+
+    def cover(self, *args):
+        return self.slop("cover", args)[0]
 
     def rename(self, *args):
         reply, self.files = self.slop("rename", args)

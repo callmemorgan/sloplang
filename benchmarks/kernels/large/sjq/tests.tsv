@@ -1,0 +1,117 @@
+add_values_and_merge_objects_1	apps/sjq.slop	[] [null] [false] [null,4,2] {"x":3,"y":1}	null\nnull\nfalse\n6\n4\n		0	-c	add
+add_values_and_merge_objects_2	apps/sjq.slop	["a","b",null,"\\n"] [[1],[ ],[3,4]]	"ab\\n"\n[1,3,4]\n		0	-c	add
+argument_is_data_and_exit_status_1	apps/sjq.slop	[{"title": "other"}, {"title": "a\\" or | .name \\\\n \\ud83e\\udd95"}]	a" or | .name \\n 🦕\n		0	-r	--arg	title	a" or | .name \\n 🦕	.[] | select(.title == $title) | .title
+argument_is_data_and_exit_status_2	apps/sjq.slop	invalid	null\n		1	-n	-e	.
+arithmetic_and_decimal_spellings_survive_composition_1	apps/sjq.slop		["1e-08","1E-8"]\n		0	-nc	[1e-8 + 0, 1e-8] | map(tostring)
+arithmetic_and_decimal_spellings_survive_composition_2	apps/sjq.slop		1e-08 1E-8\n		0	-nr	[1e-8 + 0, 1e-8] | join(" ")
+arithmetic_precedence_rounding_and_zero_divisor_1	apps/sjq.slop	{"n":15}	[14,20,-16,3,-1]\n		0	-c	[2+3*4, (2+3)*4, -(.n + 1), .n % 4, -3.8 % 2]
+arithmetic_precedence_rounding_and_zero_divisor_2	apps/sjq.slop		[0.30000000000000004,0.14285714285714285,1e-06,1000,1e+100,1]\n		0	-nc	[0.1+0.2, 1/7, 1e-6+0, 1e3+0, 1e100+0, .5*2]
+array_and_unicode_string_slices_1	apps/sjq.slop	[0,1,2,3]	[[0,1],[1,2],[1,2,3],[0],[]]\n		0	-c	[.[:2], .[-3:-1], .[1:99], .[-9:1], .[4:2]]
+array_and_unicode_string_slices_2	apps/sjq.slop	"x\\ud83e\\udd5d\\u00e9lan"	🥝él\n		0	-r	.[1:-2]
+assignment_binds_more_tightly_than_default_1	apps/sjq.slop	{"a":0,"b":null} {"a":null,"b":null}	{"a":null,"b":null}\n{"a":null,"b":null}\n		0	-c	.a = .b // 1
+assignment_binds_more_tightly_than_default_2	apps/sjq.slop	{"a":0,"b":null} {"a":null,"b":null}	{"a":1,"b":null}\n{"a":1,"b":null}\n		0	-c	.a = (.b // 1)
+assignment_keys_read_the_input_of_their_term_1	apps/sjq.slop	{"k":"b","q":"k","t":{"b":7,"k":"z","n":{"b":5,"z":{"b":1}}},"l":[{"b":1,"k":"b"}]}	1\n		0	-c	(.t)[.k] = 1 | .t.b
+assignment_keys_read_the_input_of_their_term_2	apps/sjq.slop	{"k":"b","q":"k","t":{"b":7,"k":"z","n":{"b":5,"z":{"b":1}}},"l":[{"b":1,"k":"b"}]}	6\n		0	-c	(.t|.n)[.k] |= . + 1 | .t.n.b
+bad_options_and_filters_1	apps/sjq.slop	{}		sjq: invalid or unsupported filter\n	3	bad
+bad_options_and_filters_2	apps/sjq.slop	{}		sjq: invalid or unsupported filter\n	3	.[
+bound_fields_and_slice_indices_1	apps/sjq.slop	{"not.a.path":[4,5,6,7]}	[5,6]\n		0	-c	--arg	key	not.a.path	--argjson	lo	1	--argjson	hi	-1	.[$key][$lo:$hi]
+bound_fields_and_slice_indices_2	apps/sjq.slop	{"not.a.path":[4,5,6,7]}	7\n		0	-c	--arg	key	not.a.path	--argjson	lo	1	--argjson	hi	-1	.[$key][$hi]
+bound_subscripts_and_repeated_reduction_1	apps/sjq.slop	{"field":"name","i":-1,"obj":{"name":"A"},"a":[2,4,6]}	["A",6]\n		0	-c	.field as $k | .i as $i | [.obj[$k],.a[$i]]
+bound_subscripts_and_repeated_reduction_2	apps/sjq.slop	{"single":1e3}	1E+3\n		0	-c	add
+compact_identity_and_sorted_rendering_1	apps/sjq.slop	{"x":1, "y":3,"x":9}	{"x":9,"y":3}\n		0	-c	.
+compact_identity_and_sorted_rendering_2	apps/sjq.slop	[{},[1],null]	[\n  {},\n  [\n    1\n  ],\n  null\n]\n		0	.
+compound_selector_respects_short_circuit_and_types_1	apps/sjq.slop	{"a":false,"x":1}\n{"a":true,"x":{"v":9}}\n{"a":true,"x":{"v":4}}	{"a":true,"big":9}\n		0	-c	--argjson	limit	7	select(.a and (.x.v > $limit or .x.v == 0)) | {a, big:.x.v}
+compound_selector_respects_short_circuit_and_types_2	apps/sjq.slop	{"a":true,"x":1}		sjq: filter cannot be applied to this value\n	5	-c	select(.a and .x.v > 2) | .a
+computed_fields_and_indices_use_path_input_1	apps/sjq.slop	{"field":"a","i":0,"xs":[5,7,9],"row":{"a":4},"list":[{"field":"b","row":{"a":1,"b":2}}]}	[4,7,9]\n		0	-c	[.row[.field], .xs[.i+1], (.xs|.[length-1])]
+computed_fields_and_indices_use_path_input_2	apps/sjq.slop	{"field":"a","i":0,"xs":[5,7,9],"row":{"a":4},"list":[{"field":"b","row":{"a":1,"b":2}}]}	1\n		0	-c	.list[].row[.field]
+computed_ordering_and_extrema_1	apps/sjq.slop	[{"v":1,"n":"ff"},{"v":0,"n":"q"},{"v":1,"n":"a"}]	["q","a","ff"]\n		0	-c	sort_by(.v,.n) | map(.n)
+computed_ordering_and_extrema_2	apps/sjq.slop	[{"v":1,"n":"ff"},{"v":0,"n":"q"},{"v":1,"n":"a"}]	[2,1]\n		0	-c	group_by(.n | length) | map(length)
+conditional_streams_and_lazy_branches_1	apps/sjq.slop	true	"number"\n"number"\n		0	-c	if . then 1,2 else .bad end | type
+conditional_streams_and_lazy_branches_2	apps/sjq.slop	42	42\n		0	-c	if false then .bad end
+conversions_and_text_predicates_1	apps/sjq.slop	{"b": ["A", null], "a": {"x": 2}}	{"b":["A",null],"a":{"x":2}}\n		0	-c	to_entries | from_entries | tojson | fromjson
+conversions_and_text_predicates_2	apps/sjq.slop	[false]	[{"key":0,"value":false}]\n		0	-c	to_entries
+create_nested_containers_and_keep_escaped_keys_1	apps/sjq.slop		{"x":{"y":[null,{"count":3}]}}\n		0	-nc	.x.y[1].count += 3
+create_nested_containers_and_keep_escaped_keys_2	apps/sjq.slop	[1,3]	[1,2]\n		0	-c	.[-1] = 2
+csv_and_tsv_cells_1	apps/sjq.slop	[null, 23, true, "a\\t\\"b\\",\\\\", "x\\ny\\r", ""]	,23,true,"a\t""b"",\\","x\ny\r",""\n		0	-r	@csv
+csv_and_tsv_cells_2	apps/sjq.slop	[null, 23, true, "a\\t\\"b\\",\\\\", "x\\ny\\r", ""]	\t23\ttrue\ta\\t"b",\\\\\tx\\ny\\r\t\n		0	-r	@tsv
+del_paths_preserve_array_indices_and_original_input_1	apps/sjq.slop	{"x":1}	{"x":1}\n		0	-c	del(.missing)
+del_paths_preserve_array_indices_and_original_input_2	apps/sjq.slop	{"x":1} {"x":2}	{}\n{}\n		0	-c	del(.x)
+failed_reduction_keeps_results_of_earlier_branches_1	apps/sjq.slop	{"v":1}\n2\n	2\n	sjq: filter cannot be applied to this value\n	5	-sc	length, (map(.v)|add)
+failed_reduction_keeps_results_of_earlier_branches_2	apps/sjq.slop	[{"v":1},2]	2\n	sjq: filter cannot be applied to this value\n	5	-c	length, (map(.v)|add)
+filter_expansion_respects_output_and_work_limits_1	apps/sjq.slop	null		sjq: invalid or unsupported filter\n	3	-c	def values: 1,2; {n:values}
+filter_expansion_respects_output_and_work_limits_2	apps/sjq.slop	null		sjq: invalid or unsupported filter\n	3	-c	def show($n): $n; {n:show(1,2)}
+filter_file_with_named_filters_and_comments_1	apps/sjq.slop	{"a#b":1}	["#",1]\n		0	-c	# ignored\r\n["#", .["a#b"]] # tail
+filter_parameters_follow_input_and_capture_their_caller_1	apps/sjq.slop	{"next":{"n":2,"next":{"n":3}}}	3\n		0	-c	def twice(f): f | f; twice(.next) | .n
+filter_parameters_follow_input_and_capture_their_caller_2	apps/sjq.slop	[{"n":4}]	4\n		0	-c	def first_or(f; g): if length == 0 then g else .[0] | f end; first_or(.n; 1/0)
+from_entries_and_slurp_files_1	apps/sjq.slop	[{"key":"x","value":1},{"name":"a","Value":2},{"Key":"x","value":3}]	{"x":3,"a":2}\n		0	-c	from_entries
+grouping_sorting_and_iteration_1	apps/sjq.slop	[{"k":"b","n":[1,2]},{"k":"a","n":[3]},{"k":"b","n":[4,5]}]	[{"k":"a","count":1},{"k":"b","count":2}]\n		0	-c	group_by(.k) | map({k: .[0].k, count: length})
+grouping_sorting_and_iteration_2	apps/sjq.slop	[{"k":"b","n":[1,2]},{"k":"a","n":[3]},{"k":"b","n":[4,5]}]	[3,2,5]\n		0	-c	sort_by(.k) | map(.n[-1])
+invalid_filter_definitions_1	apps/sjq.slop	0		sjq: invalid or unsupported filter\n	3	-c	# comment
+invalid_filter_definitions_2	apps/sjq.slop	0		sjq: invalid or unsupported filter\n	3	-c	def f: .;
+invalid_json_even_in_unselected_subtrees_1	apps/sjq.slop	{"x":1,"other":[2,]}		sjq: parse error: invalid JSON\n	5	-c	.
+invalid_json_even_in_unselected_subtrees_2	apps/sjq.slop	{"x":1,"other":[2,]}		sjq: parse error: invalid JSON\n	5	-r	.x
+invalid_regex_and_escaped_delimiters_1	apps/sjq.slop	"x"		sjq: filter cannot be applied to this value\n	5	-c	test("[")
+invalid_regex_and_escaped_delimiters_2	apps/sjq.slop	"x"		sjq: filter cannot be applied to this value\n	5	-c	test("(")
+isempty_checks_presence_not_truthiness_1	apps/sjq.slop	[null,false,0,"",[],{}]	[[false,true],[false,true],[false,true],[false,true],[false,true],[false,true]]\n		0	-c	map([isempty(.),isempty(empty)])
+isempty_checks_presence_not_truthiness_2	apps/sjq.slop	[[],{},[null],{"x":false},42]	[true,true,false,false,true]\n		0	-c	map(isempty(.[]?))
+isempty_stops_at_the_first_output_after_the_pipe_1	apps/sjq.slop	[{},0]	false\n		0	-c	isempty(.[] | .x)
+isempty_stops_at_the_first_output_after_the_pipe_2	apps/sjq.slop	[0,{}]		sjq: filter cannot be applied to this value\n	5	-c	isempty(.[] | .x)
+isempty_with_nested_collections_and_short_circuiting_1	apps/sjq.slop	[[1,4],[],[8,9]]	[true,true,false]\n		0	-c	def none(f): isempty(.[] | select(f)); map(none(. > 7))
+json_file_and_positional_bindings_are_data_1	apps/sjq.slop		{"title":[null,{"a":"look | .x"}],"key":"title"}\n		0	-nc	--arg	key	title	--jsonargs	{$key: $ARGS.positional, $key}	null	{"a":"look | .x"}
+json_file_and_positional_bindings_are_data_2	apps/sjq.slop		["1","[\\"x\\"]"]\n		0	-nc	--args	$ARGS.positional	1	["x"]
+lexical_bindings_and_shadowing_1	apps/sjq.slop	{"price":3,"units":[2,5]}	{"k":2,"cost":6,"price":3}\n{"k":5,"cost":15,"price":3}\n		0	-c	.price as $base | .units[] as $k | {$k,cost:($base*$k),price}
+lexical_bindings_and_shadowing_2	apps/sjq.slop	{"price":3,"units":[2,5]}	[[2,5],"cli"]\n		0	-c	--arg	x	cli	[(.price as $x | .units as $x | $x),$x]
+logical_operators_and_typed_arguments_1	apps/sjq.slop	[{"kind":"b","a":4,"b":2},{"kind":"a","a":2,"b":3},{"kind":"b","a":1,"b":1},{"kind":"c","a":0,"b":1}]	[true,false,true,false]\n		0	-c	map((.kind == "a" or .kind == "b") and .a >= .b)
+logical_operators_and_typed_arguments_2	apps/sjq.slop	3	[false,true,true]\n		0	-c	[false and .x, true or .x, . and true]
+lone_low_surrogates_become_replacement_characters_1	apps/sjq.slop	{"a":"\\udc00\\ud83e\\udd95\\udfff","b":1}	1\n		0	-c	.b
+lone_low_surrogates_become_replacement_characters_2	apps/sjq.slop	{"a":"\\udc00\\ud83e\\udd95\\udfff","b":1}	["�🦕�",3,[65533,129429,65533]]\n		0	-c	[.a, (.a | length), (.a | explode)]
+nested_interpolation_and_fallback_1	apps/sjq.slop	{"id":6, "data":[2, {"a":3}]}	[a" | .bad] unknown 6 -> [2,{"a":3}]\n		0	-r	--arg	name	a" | .bad	"[\\($name)] \\(.missing // "unknown \\(.id)") -> \\(.data)"
+nested_interpolation_and_fallback_2	apps/sjq.slop	{"id":6, "data":[2, {"a":3}]}	"[a\\" | .bad] unknown 6 -> [2,{\\"a\\":3}]"\n		0	-c	--arg	name	a" | .bad	"[\\($name)] \\(.missing // "unknown \\(.id)") -> \\(.data)"
+null_reverse_and_supported_entry_spellings_1	apps/sjq.slop	null	[[],false,null]\n		0	-c	[reverse,has("a"),.[:1]]
+null_reverse_and_supported_entry_spellings_2	apps/sjq.slop	[{"Name":"a","Value":1},{"key":"b","value":false,"Value":4}]	{"a":1,"b":false}\n		0	-c	from_entries
+operators_accept_several_values_on_the_left_1	apps/sjq.slop	[1,2] [2] []	[10,20]\n[false,true]\n[false,true]\n[20]\n[true]\n[true]\n[]\n[]\n[]\n		0	-c	[.[] * 10], [.[] == 2], [.[] > 1 or .[0] == 2]
+operators_accept_several_values_on_the_left_2	apps/sjq.slop	[1,3]	[0.25,0.75]\n9\n19\n[2]\n[4]\n		0	-c	[.[] / add], ((1,2)*10 - .[0]), (.[] + 1 | [.])
+optional_output_and_rollback_1	apps/sjq.slop	[{"x":1},false,{"x":3}]	{"x":1}\n	sjq: filter cannot be applied to this value\n	5	-c	.[] | {x: .x}
+optional_output_and_rollback_2	apps/sjq.slop	[{"x":1},false,{"x":3}]		sjq: filter cannot be applied to this value\n	5	-c	map(.x)
+optional_updates_only_skip_invalid_path_steps_1	apps/sjq.slop	[1,"a"] 2 null	[1,"a"]\n2\nnull\n		0	-c	.[]? |= .
+optional_updates_only_skip_invalid_path_steps_2	apps/sjq.slop	[1] {} null	[1]\n{"a":1}\n{"a":1}\n		0	-c	.a? = 1
+options_interleaved_with_filter_and_input_files_1	apps/sjq.slop		["1",-2,"-c","--arg"]\n		0	$ARGS.positional	-nc	--args	1	--jsonargs	-2	--args	--	-c	--arg
+options_interleaved_with_filter_and_input_files_2	apps/sjq.slop	1		sjq: unknown option --bad-option\n	2	.	-c	--bad-option
+paths_missing_keys_and_duplicates_1	apps/sjq.slop	{"a":{"x":1},"a":{"x":2}}\n{"a":{"x":4},"a":{}}\n{"a":{"x":3},"z":{"x":99}}\n{"a":{"\\u0078":5}}\n{}\n	2\nnull\n3\n5\nnull\n		0	-rS	.a.x
+paths_missing_keys_and_duplicates_2	apps/sjq.slop	{"a":{"x":1},"a":{"x":2}}\n{"a":{"x":4},"a":{}}\n{"a":{"x":3},"z":{"x":99}}\n{"a":{"\\u0078":5}}\n{}\n	2\nnull\n3\n5\nnull\n		0	-c	.["a"].x
+pipeline_results_and_comma_branches_1	apps/sjq.slop	[{"id":"d","n":4},{"id":"a","n":1},{"id":"b","n":2}]	{"list":["a","b"],"item":1}\n		0	-c	map({key:.id,value:.n}) | sort_by(.value) | reverse | .[1:] | from_entries | {list:keys, item:.a}
+pipeline_results_and_comma_branches_2	apps/sjq.slop	[{"id":"d","n":4},{"id":"a","n":1},{"id":"b","n":2}]	[2,"b",1,"a",4,"d"]\n		0	-c	map(.id,.n) | reverse
+recursive_merge_respects_insertion_order_and_decoded_keys_1	apps/sjq.slop	{"a":{"p":1,"x":0},"z":[1],"d":0,"a":{"p":2,"x":3}}\n	{"a":{"p":2,"x":4,"y":1},"z":[2],"d":null,"f":{"v":5}}\n		0	-c	. * {"\\u0061":{y:1,x:4},z:[2],d:null,f:{v:5}}
+recursive_merge_respects_insertion_order_and_decoded_keys_2	apps/sjq.slop	{"a":{"p":1,"x":0},"z":[1],"d":0,"a":{"p":2,"x":3}}\n	{"a":{"p":2,"x":3,"k":{"n":true}},"z":[1],"d":0}\n		0	-c	.a *= {k:{n:true}}
+reduce_preserves_source_and_computed_number_spellings_1	apps/sjq.slop	[1e3] [1e-8]	1E+3\n1E-8\n		0	-c	reduce .[] as $x (0; $x)
+reduce_preserves_source_and_computed_number_spellings_2	apps/sjq.slop	[] [1]	1E+3\n1E+3\n		0	-c	reduce .[] as $x (1e3; .)
+reduce_uses_a_distinct_accumulator_and_element_1	apps/sjq.slop	{"initial":11,"parts":[{"n":3},{"n":2}]}	21\n		0	-c	reduce .parts[] as $p (.initial; . + $p.n * 2)
+reduce_uses_a_distinct_accumulator_and_element_2	apps/sjq.slop	{"initial":11,"parts":[{"n":3},{"n":2}]}	[14,13]\n		0	-c	.initial as $i | reduce .parts[] as $p ([]; . + [$i + $p.n])
+reductions_preserve_missing_keys_and_duplicates_1	apps/sjq.slop		[null,null,null,0]\n		0	-sc	map(.v) | [min,max,add,length]
+reductions_preserve_missing_keys_and_duplicates_2	apps/sjq.slop	[{"v":4}] [] [{"v":2}]	[4,4,4,1]\n[null,null,null,0]\n[2,2,2,1]\n		0	-c	map(.v) | [min,max,add,length]
+regex_nonempty_dotall_and_longest_flags_1	apps/sjq.slop	"a\\nb"	[true,true,true,false,false]\n		0	-c	[test("B";"in"),test("a.b";"p"),test("a.b";"m"),test("B";"l"),test("z*";"n")]
+regex_nonempty_dotall_and_longest_flags_2	apps/sjq.slop	"xxa" "xx" ""	true\nfalse\nfalse\n		0	-c	test("a*";"nl")
+reject_incomplete_filters_and_wrong_input_types_1	apps/sjq.slop	null		sjq: invalid or unsupported filter\n	3	-c	.[1:2:3]
+reject_incomplete_filters_and_wrong_input_types_2	apps/sjq.slop	null		sjq: invalid or unsupported filter\n	3	-c	.[:]
+rounding_on_both_sides_of_zero_1	apps/sjq.slop	-2.5 -1.2 -0.2 0.1 0.5 2.5 12	-3\n-2\n-1\n0\n0\n2\n12\n		0	-c	floor
+rounding_on_both_sides_of_zero_2	apps/sjq.slop	-2.5 -1.2 -0.2 0.1 0.5 2.5 12	-2\n-1\n-0\n1\n1\n3\n12\n		0	-c	ceil
+selection_projection_and_raw_strings_1	apps/sjq.slop	{"days":-1,"data":{"title":"first"}}\n{"days":0.031,"data":{"title":"x"}}\n{"days":0.3,"data":{"title":"\\ud83e\\udd95"}}\n	firstx🦕		0	-j	.data.title
+selection_projection_and_raw_strings_2	apps/sjq.slop	"x" "y"	x\x00y\x00		0	--raw-output0	.
+set_update_and_arithmetic_reassignment_1	apps/sjq.slop	{"v":8,"other":3}	{"v":21,"other":11}\n		0	-c	.v += .other | .other = .v | .v *= 2 | .v -= 1
+set_update_and_arithmetic_reassignment_2	apps/sjq.slop	{"v":8,"other":3}	{"v":4,"other":1.5}\n		0	-c	.v |= . + 1 | .other /= 2 | .v %= 5
+split_join_and_line_transforms_1	apps/sjq.slop	a::b::c\n\nx\nz::::\n	{"id":"a","rest":"b-c"}\n{"id":"z","rest":"-"}\n		0	-Rc	select(length > 1) | split("::") | {id:.[0], rest:(.[1:]|join("-"))}
+split_join_and_line_transforms_2	apps/sjq.slop	"\\ud83d\\ude42\\u00e9r"	["🙂","é","r"]\n		0	-c	split("")
+static_projections_can_sort_once_in_either_layout_1	apps/sjq.slop	{"z":1,"a":2,"user":{"age":3},"yes":true}\n{"yes":false}	{"a":2,"user_age":3,"z":1}\n		0	-c	-S	--argjson	cutoff	2	select(.yes and .user.age >= $cutoff) | {z,user_age:.user.age,a}
+static_projections_can_sort_once_in_either_layout_2	apps/sjq.slop	{"z":3,"a":{"z":1,"b":2}}	{"a":{"b":2,"z":1},"z":3}\n		0	-cS	{z, a}
+stream_raw_lines_and_mixed_inputs_1	apps/sjq.slop	valid\nbad\xff	valid\n	sjq: parse error: invalid JSON\n	5	-Rr	.
+stream_raw_lines_and_mixed_inputs_2	apps/sjq.slop	a\n\nb\r\nlast	ab\rlast		0	-Rj	.
+string_search_and_conversion_1	apps/sjq.slop	["id-0007!","id-+4!", "id-.3!", " 2.00 "]	[7,4,0.3,2.00]\n		0	-c	map(ltrimstr("id-") | rtrimstr("!") | tonumber)
+string_search_and_conversion_2	apps/sjq.slop	["x12","x","X1","other"]	["x12","X1"]\n		0	-c	map(select(test("^x[0-9]+$";"i")))
+structural_comparison_and_order_1	apps/sjq.slop	[[2], [1,2], [1,1], [1,2], [], {"x":1,"y":2}, {"y":2,"x":1}]	[[],[1,1],[1,2],[2],{"x":1,"y":2}]\n		0	-c	unique
+structural_comparison_and_order_2	apps/sjq.slop	[[2], [1,2], [1,1], [1,2], [], {"x":1,"y":2}, {"y":2,"x":1}]	[false,true,true]\n		0	-c	[.[0] == .[1], .[-1] == .[-2], .[2] < .[1]]
+subscript_keys_read_the_input_of_the_whole_term_1	apps/sjq.slop	{"k":"b","q":"k","i":1,"t":{"b":7,"k":"zz","n":{"b":5,"zz":1}},"x":[10,20,30],"l":[{"b":1,"k":"z"},{"b":2}]}	[7,5,7,5]\n		0	-c	.t as $x | [$x[.k], $x.n[.k], (.t)[.k], (.t|.n)[.k]]
+subscript_keys_read_the_input_of_the_whole_term_2	apps/sjq.slop	{"k":"b","q":"k","i":1,"t":{"b":7,"k":"zz","n":{"b":5,"zz":1}},"x":[10,20,30],"l":[{"b":1,"k":"z"},{"b":2}]}	4\n2\n4\n		0	-c	{b:4}[.k], {b:[1,2]}[.k][.i], [[1,2],[3,4]][.i][.t.n.zz]
+update_errors_are_atomic_and_bounded_1	apps/sjq.slop	{}		sjq: invalid or unsupported filter\n	3	-c	.x +=
+update_errors_are_atomic_and_bounded_2	apps/sjq.slop	{}		sjq: invalid or unsupported filter\n	3	-c	.x = 
+wildcard_slice_and_empty_updates_1	apps/sjq.slop	{"a":1,"b":3}	{"a":3,"b":5}\n		0	-c	.[] |= . + 2
+wildcard_slice_and_empty_updates_2	apps/sjq.slop	[1,2,3,4]	[3,4]\n		0	-c	.[] |= select(. > 2)

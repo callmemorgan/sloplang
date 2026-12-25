@@ -10,6 +10,7 @@ import json
 from math import log
 from pathlib import Path
 import platform
+from random import Random
 import subprocess
 from xml.sax.saxutils import escape
 
@@ -32,6 +33,8 @@ WIDTH, HEIGHT = 1600, 2702
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
              "**Read:** compiler and test messages": ("feedback",)}
+# What the groups of the tools suite are compared with.
+STEPS = (("slop-tests", "slop-files"), ("slop-tools", "slop-tests"), ("slop-tools", "slop-files"))
 ENOUGH = 6  # Fewer editing scenarios than this say more about the scenario than the language.
 
 
@@ -74,8 +77,8 @@ def collect_hard(encoder):
 
 def collect_projects(suite, encoder):
     """Summarize the trials with whole projects or with large programs. Every kind of token keeps its own sum."""
-    summary, tasks, costs = {}, {}, []
-    for trial, row in projects.measured(projects.load(suite), encoder):
+    summary, tasks, costs, measured = {}, {}, [], projects.measured(projects.load(suite), encoder)
+    for trial, row in measured:
         total = summary.setdefault(trial["model"], {}).setdefault(trial["arm"], {"trials": 0})
         total["trials"] += 1
         for part, value in row.items():
@@ -84,12 +87,31 @@ def collect_projects(suite, encoder):
         for part, value in (("trials", 1), ("first_try", row["first_try"]), ("solved", row["solved"])):
             cell[part] += value
         costs.append({"model": trial["model"], "scenario": trial["task"], "arm": trial["arm"], "output_tokens": [row["total"]]})
-    found = {f"{suite}_trials": summary, f"{suite}_tasks": tasks, f"{suite}_ratios": trials.compare(costs, lambda trial: trial["arm"], "slop")}
+    found = {f"{suite}_trials": summary, f"{suite}_tasks": tasks, f"{suite}_ratios": trials.compare(costs, lambda trial: trial["arm"], projects.GROUPS[suite][0])}
     # What one more tool adds to Focus and rename.
     more = [cost for cost in costs if cost["arm"] in ("slop-focus", "slop-holes")]
     if any(cost["arm"] == "slop-holes" for cost in more):
         found[f"{suite}_holes_ratios"] = trials.compare(more, lambda trial: trial["arm"], "slop-focus")
+    if suite == "tools" and measured:
+        # Each step adds one thing: first the tests, then the tools. The last pair is both together.
+        found["tools_steps"] = {f"{arm} against {base}": {"tokens": trials.compare([cost for cost in costs if cost["arm"] in (arm, base)], lambda trial: trial["arm"], base),
+                                                          "right": gains(measured, arm, base)} for arm, base in STEPS}
     return found
+
+
+def gains(measured, arm, base):
+    """Return how many more first submissions out of 100 are right than in the base group, per model and in all. Add the middle 95% over resampled changes."""
+    result = {}
+    for label in (*dict.fromkeys(trial["model"] for trial, _ in measured), "both"):
+        differences = {}
+        for trial, row in measured:
+            if trial["arm"] in (arm, base) and label in (trial["model"], "both"):
+                differences.setdefault(trial["task"], []).append(row["first_try"] if trial["arm"] == arm else -row["first_try"])
+        tasks, rng = sorted(differences), Random(1)
+        count = len(differences[tasks[0]]) / 2
+        means = sorted(sum(sum(differences[task]) for task in rng.choices(tasks, k=len(tasks))) / len(tasks) / count * 100 for _ in range(4000))
+        result[label] = [round(n, 1) for n in (sum(map(sum, differences.values())) / len(tasks) / count * 100, means[100], means[-101])]
+    return result
 
 
 def ratios(results, build, against, label="workload"):
@@ -234,7 +256,7 @@ def project_table(results, suite="projects"):
             count = row["trials"]
             rows.append([f"{model}, {desk.ARMS[arm]}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}",
                          *(f"{row[part] / count:.1f}" for part in ("submissions", "failed_checks", "calls")), f"{row['total'] / count:,.0f}",
-                         f"{(row['total'] - row['card']) / count:,.0f}", "" if arm == "slop" else f"{middle:.2f} ({low:.2f}–{high:.2f})"])
+                         f"{(row['total'] - row['card']) / count:,.0f}", "" if arm == projects.GROUPS[suite][0] else f"{middle:.2f} ({low:.2f}–{high:.2f})"])
     return table(["Model and group", "Right on the first submission", "Right in the end", "Submissions", "Failed compilations", "Commands", "All tokens",
                   "All tokens without the card", "All tokens, compared with plain Slop"], rows)
 
@@ -246,6 +268,27 @@ def project_token_table(results, suite="projects"):
     rows = [[f"{model}, {desk.ARMS[arm]}", *(f"{summary[arm][part] / summary[arm]['trials']:,.0f}" for part in parts)]
             for model, summary in results[f"{suite}_trials"].items() for arm in desk.ARMS if arm in summary]
     return table(["Tokens per change", *parts.values()], rows)
+
+
+def step_table(results):
+    """Compare each group with a smaller one: all tokens, and first submissions that are right."""
+    rows = []
+    for (arm, base), pair in zip(STEPS, (results["tools_steps"][f"{arm} against {base}"] for arm, base in STEPS)):
+        for model, groups in pair["tokens"].items():
+            rows.append([f"{model}, {desk.ARMS[arm]}, compared with {desk.ARMS[base]}", "{:.2f} ({:.2f}–{:.2f})".format(*groups[arm]),
+                         "{:+.0f} ({:+.0f} to {:+.0f})".format(*pair["right"][model])])
+    return table(["Groups", "All tokens", "Right on the first submission, out of 100"], rows)
+
+
+def use_table(results):
+    """Show how many agents used each tool, and what it cost after the first submission."""
+    rows = []
+    for model, summary in results["tools_trials"].items():
+        for arm in projects.GROUPS["tools"]:
+            row = summary[arm]
+            rows.append([f"{model}, {desk.ARMS[arm]}", *(f"{row[f'used_{tool}']} of {row['trials']}" if f"used_{tool}" in row else "" for tool in ("test", "refs", "holes", "cover")),
+                         f"{row['later'] / row['trials']:,.0f}"])
+    return table(["Agents that used", "`dev test`", "`slop refs`", "`slop holes`", "`slop cover`", "Tokens after the first submission"], rows)
 
 
 def project_task_table(results, suite="projects"):

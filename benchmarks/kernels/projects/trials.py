@@ -14,6 +14,10 @@ The large suite asks for changes to two large Slop programs. Only the groups
 that edit Slop take part. The reading suite asks for the same changes in two
 groups of its own. One is plain. The other can't print a file. It reads by name,
 with Focus as the only way to see what is inside a function.
+
+The tools suite asks for them once more, in three groups that can all print
+files. One has only the plain commands. The second can also run the program's own
+tests and add to them. The third gets slop refs, slop holes and slop cover too.
 """
 
 import argparse
@@ -28,11 +32,11 @@ from threading import Lock, Semaphore
 from benchmarks.encodings import counters
 from .. import large, projects
 from ..suite import JOBS
-from .desk import ARMS, KINDS, SUBMISSIONS, TOOLS, Desk, cards, prompt
+from .desk import ARMS, KINDS, SUBMISSIONS, TESTED, TOOLS, Desk, cards, prompt
 
 
-SUITES = {"projects": projects, "large": large, "reading": large}
-GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader")}
+SUITES = {"projects": projects, "large": large, "reading": large, "tools": large}
+GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader"), "tools": ("slop-files", "slop-tests", "slop-tools")}
 SLOTS = 4  # Builds and tools that may run at once.
 CLIENT = """#!/usr/bin/python3 -SE
 import json, os, socket, sys
@@ -52,7 +56,7 @@ def key(trial):
 
 
 def saved(suite):
-    return SUITES[suite].HERE / ("reading.json" if suite == "reading" else "trials.json")
+    return SUITES[suite].HERE / (f"{suite}.json" if suite in ("reading", "tools") else "trials.json")
 
 
 def load(suite="projects"):
@@ -146,8 +150,12 @@ def measure(trial, encoder):
         row[KINDS.get(args[0] if args else "", "messages")] += encoder(reply)
         row["edits"] += encoder(text) if args[:1] == ["edit"] else 0
     row["total"] = sum(row[part] for part in ("card", "task", "read", "tools", "messages", "output"))
-    for tool in TOOLS.get(trial["arm"], ()):
+    for tool in (*TOOLS.get(trial["arm"], ()), *(["test"] if trial["arm"] in TESTED else [])):
         row[f"used_{tool}"] = any(args[:1] == [tool] for args, _, _ in turns)
+    if "output_first" in trial:
+        # What it takes from the reply to the first submission on. The message that submits still belongs to the part before.
+        first = next((i for i, (args, _, _) in enumerate(turns) if args[:1] == ["submit"]), len(turns))
+        row["later"] = trial["output_tokens"] - trial["output_first"] + sum(encoder(reply) for _, _, reply in turns[first:])
     return row
 
 
@@ -164,7 +172,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=1, help="trials per model, change and group (default: 1)")
     parser.add_argument("--prepare", type=Path, metavar="DIR", help="write a folder per planned trial, and DIR.json that lists them")
     parser.add_argument("--serve", type=Path, metavar="DIR", help="answer the agents in the folders under DIR")
-    parser.add_argument("--collect", nargs=2, type=Path, metavar=("DIR", "TOKENS"), help="save the logs for DIR, with the output tokens per folder in a JSON file")
+    parser.add_argument("--collect", nargs=2, type=Path, metavar=("DIR", "TOKENS"), help="save the logs for DIR, with the output tokens per folder in a JSON file, up to the first submission too if that matters")
     args = parser.parse_args()
     if args.prepare:
         print(f"{len(prepare(plan(args.suite, args.start, args.repeat), args.prepare, args.prepare.with_name(args.prepare.name + '.sock')))} trials")
@@ -180,7 +188,7 @@ def main():
         for name, tokens in json.loads(args.collect[1].read_text()).items():
             if key(index[name]) not in known:
                 calls = [json.loads(line)[:2] for line in (logs / f"{name}.jsonl").read_text().splitlines()] if (logs / f"{name}.jsonl").exists() else []
-                trials.append({**index[name], "calls": calls, "output_tokens": tokens})
+                trials.append({**index[name], "calls": calls, **({"output_tokens": tokens} if isinstance(tokens, int) else tokens)})
         saved(args.suite).write_text(json.dumps(trials, indent=None, separators=(",", ":")).replace('{"model"', '\n{"model"') + "\n")
     show(trials, counters(False)["o200k_base"])
 

@@ -81,7 +81,8 @@ def apply(files, reply, language):
             done += 1
         elif name in files:
             failures.append(f"{name}: the old text matches {found} times:\n{first}\n" if old else f"{name}: the old text is empty, but the file exists.\n")
-        elif old or not re.fullmatch(rf"(apps/)?(\w+/)?\w+\.({'|'.join(SUFFIXES[language])})", name) or ("/" in name) != ("/" in min(files)):
+        elif old or not (re.fullmatch(rf"(apps/)?(\w+/)?\w+\.({'|'.join(SUFFIXES[language])})", name) and ("/" in name) == ("/" in min(files))
+                         or "tests.tsv" in files and re.fullmatch(r"\w+\.tsv", name)):
             failures.append(f"There is no file named {name}.\n")
         else:
             files[name] = new
@@ -113,7 +114,7 @@ def tests(name, count=RANDOM, seed=1):
 
 
 def lay_out(files, language, folder):
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     for name, text in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text)
@@ -172,14 +173,27 @@ def attempt(files, language, checks, entry=""):
     return saved.read_text()
 
 
+def unescaped(field):
+    """Read one field of a test."""
+    return re.sub(rb"\\(x[0-9a-fA-F]{2}|.)", lambda found: bytes([int(found[1][1:], 16)]) if len(found[1]) == 3 else
+                  {b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(found[1], found[1]), field.encode())
+
+
+def launch(path, args, data):
+    """Run a program without a network or any files. Return None if it takes too long."""
+    sandbox = [*SANDBOX, "--ro-bind", path, "/tmp/program", "/tmp/program"] if SANDBOX else [path]
+    try:
+        return subprocess.run([*LIMIT, *sandbox, *args], input=data, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def judge(path, checks):
     """Run a program on each input, with arguments if a test has any. Describe the first wrong answer."""
-    sandbox = [*SANDBOX, "--ro-bind", path, "/tmp/program", "/tmp/program"] if SANDBOX else [path]
     for data, output, status, *args in checks:
         wanted = (f"arguments {args!r}\n" if args else "") + f"input {data.decode('latin-1')!r}\nexpected {output.decode('latin-1')!r} and exit status {status}\n"
-        try:
-            done = subprocess.run([*LIMIT, *sandbox, *args], input=data, capture_output=True, timeout=20)
-        except subprocess.TimeoutExpired:
+        done = launch(path, args, data)
+        if done is None:
             return f"{wanted}received no answer within 20 seconds\n"
         # The sandbox reports a crash as 128 plus the signal. No program here exits with such a status by itself.
         if (done.stdout, done.returncode) != (output, status):

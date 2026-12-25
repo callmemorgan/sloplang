@@ -1,0 +1,56 @@
+# Plans for the next trials
+
+Before the first trial of a study starts, we write down what we want to know, who takes part, and what counts as a result. The Git history shows when. A plan only changes in a new commit that says why, and never after anyone has looked at a result. Whatever the results are, we report them on the [benchmark page](../README.md), including a loss.
+
+These rules hold for every study here:
+
+- Each trial is a fresh agent that sees only its own task and works through one command. It never sees this repository, the hidden tests, or another trial.
+- Every group gets the same changes, models, effort, and number of trials. Trials from all groups are mixed together in a random order that is fixed beforehand.
+- A trial is dropped and repeated only if its agent used a forbidden command or didn't see its whole task. That decision is made from the agent's commands, before anyone knows whether it was right.
+- **Saving tokens:** a group saves tokens only if two things hold. First, the whole 95% range of its token ratio stays below 1 over resampled changes. Second, it gets no fewer changes right, both on the first submission and in the end.
+- **More right answers:** a group gets more changes right only if the whole 95% range of the difference stays above 0 over resampled changes.
+- Eight or twelve changes and six trials of each can only show large effects. For the first submission, that means a difference of about 15 to 20 in 100. A smaller difference stays open.
+
+## 1. More tools next to plain reading
+
+**Question:** in [earlier trials](../README.md#reading-with-focus), agents could only read functions through Focus. What happens when nothing is forbidden and `slop refs`, `slop holes`, and `slop cover` are also available? Do more first submissions pass, do agents use fewer tokens, and which tools do they use?
+
+`slop cover` needs tests to run, and these programs had none that an agent could see. An agent with tests can also try things out, with or without Slop's tools. So there are three groups, and each adds one thing:
+
+| Group | Commands |
+| --- | --- |
+| Slop | List, print, search, edit, compile, submit |
+| Slop with tests | The same, and `dev test`. It runs the program's own tests, or new ones that the agent writes |
+| Slop with tests and tools | The same, and `slop refs`, `slop holes` and `slop cover`, with a [card](../cards/tools.md) |
+
+- This study uses the [eight changes](.) to sjq and sawk, two models (Haiku 5.5 and Opus 5.6), and six repeats, for 288 trials in total. The requests, hidden tests, four submissions, and effort are the same as before.
+- The visible tests are the first two short cases of each test in the program's own test files at the same revision. A case is left out for a change if the right solution would break it, or if it is also a hidden test. That leaves 116 or 117 tests for sjq and 85 or 86 for sawk.
+- All groups read a [corrected short card](../cards/short_v2.md), because the compiler has changed since the first card. So these trials are never pooled with earlier ones.
+- **Main comparison:** the group with tools against the group with tests, for each model. It shows what the three tools add.
+- **Second comparison:** the group with tests against the plain group. **For information:** the group with tools against the plain group, which is both steps together.
+- We also report how many agents used each tool, and the tokens used after the first submission, starting with its reply. An agent that never used a tool still counts in its group.
+- Known limits: the card tells agents when a tool is worth using, so this tests the tools together with that advice. This study can't say which of the three tools matters.
+- Eight pilot agents tried the commands on two other changes. They don't count.
+
+## 2. Focus without repeats
+
+**Starts when** `main` has a Focus that takes several names at once and prints each type and signature only once per session, on its own or through `slop mcp`.
+
+**Question:** reading with Focus cost 26% more tokens for Haiku and 6% more for Opus. Most of what Focus printed around a function had been printed before. Does it save tokens without those repeats?
+
+- There are two groups: plain Slop, and Slop read with the new Focus. As before, printing a file leaves out what is inside its functions, and Focus is the only way to see that. This study uses the same eight changes, two models, and six repeats, for 192 trials in total.
+- Focus runs as it ships, with one session per agent. The program behind `dev` passes on Focus's replies unchanged.
+- **Main comparison:** all tokens and right answers for the new Focus group against the plain group, for each model. The first trials with the old Focus are for information only, because they ran at another time with another compiler.
+- We also report how much of what Focus prints is a repeat, and how many names an agent asks for again.
+- If at least a quarter of the agents with tools in study 1 use one of the three tools, we will add a third group that gets the new Focus next to plain printing, for 288 trials in total.
+
+## 3. Friendlier syntax
+
+**Starts when** `main` accepts `old` and `out` as names, and `Ok()` without a value.
+
+**Question:** do agents get Slop right more often, or with fewer tokens, once these common mistakes are no longer mistakes?
+
+- This study uses the [twelve harder changes](../hard/) in Slop, before and after. "Before" is the last compiler without the new syntax, with the current short card. "After" is the first compiler with the new syntax. Its card changes only where the syntax changed.
+- In the 48 saved trials with the short card, no reply failed to compile, so there is little left to gain. In the 48 without a card, 41 replies failed to compile. So we run both versions with the short card and without any card: 12 changes, 4 groups, two models, and three repeats, for 288 trials.
+- **Main comparison:** after against before, without a card, for each model. We compare first tries that are right, and written tokens. With the short card, we only check whether anything gets worse.
+- We also count the first tries that fail because of a reserved word or a missing value in `Ok`.

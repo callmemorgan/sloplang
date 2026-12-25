@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import edits, hard, native, projects, report, suite, tokens, trials
+from benchmarks.kernels import edits, hard, large, native, projects, report, suite, tokens, trials
 from benchmarks.kernels.projects import desk, trials as project_trials
 
 
@@ -316,6 +316,38 @@ class ProjectTests(unittest.TestCase):
             for model in {trial["model"] for trial in saved}:
                 asked = {arm: sorted((trial["trial"], trial["task"]) for trial in saved if (trial["model"], trial["arm"]) == (model, arm)) for arm in arms}
                 self.assertEqual(len(set(map(str, asked.values()))), 1, f"{model}: every group needs the same trials")
+
+    def test_a_programs_own_tests_are_whole_and_keep_their_names(self):
+        for program, entry in large.PROGRAMS.items():
+            rows = [line.split("\t") for line in (large.HERE / program / "tests.tsv").read_text().splitlines()]
+            self.assertEqual(len({row[0] for row in rows}), len(rows))
+            self.assertEqual({(row[1], row[5].isdecimal()) for row in rows}, {(entry, True)})
+            for task, left_out in large.LEFT_OUT.items():
+                if task.startswith(program):
+                    self.assertLessEqual(set(left_out), {row[0] for row in rows})
+                    self.assertFalse(any(f"{name}\t" in large.visible(task) for name in left_out))
+
+    def test_more_right_answers_count_as_a_gain(self):
+        rows = [({"model": "A", "arm": arm, "task": task}, {"first_try": right}) for task in "xy" for arm, rights in (("few", (True, False)), ("many", (True, True))) for right in rights]
+        self.assertEqual(report.gains(rows, "many", "few"), {"A": [50.0, 50.0, 50.0], "both": [50.0, 50.0, 50.0]})
+        self.assertEqual(report.gains(rows, "few", "many")["A"][0], -50.0)
+
+    def test_an_agent_can_write_and_run_tests(self):
+        project = desk.Desk(projects.names()[0], "slop")
+        self.assertEqual(project.run(["test"]), "Unknown command: test\n")
+        project.arm, project.entry = "slop-tests", "main.slop"
+        project.files = {"main.slop": "fn main(in src:[u8])->usize = {\n print_bytes(src)\n src.len\n}\n", "tests.tsv": "two\tmain.slop\ta\\n\ta\\n\t\t2\nnone\tmain.slop\t\t\t\t0\tan argument\n"}
+        self.assertEqual(project.run(["test"]), "2 of 2 tests pass.\n")
+        self.assertEqual(project.run(["edit"], "=== mine.tsv\n<<<<<<<\n=======\nbad\tmain.slop\ta\\tb\tab\t\t3\n>>>>>>>\n"), "Applied 1 edit.\n")
+        self.assertIn("0 of 1 tests pass.\n\nbad: arguments [], input 'a\\tb'\nexpected stdout 'ab', exit status 3\nreceived stdout 'a\\tb', exit status 3\n", project.run(["test", "mine.tsv"]))
+        project.files["main.slop"] = "fn main()->usize = {\n err_line(\"no\")\n 3\n}\n"
+        project.files["mine.tsv"] = "any\tmain.slop\t\t\t\t3\nother\tmain.slop\t\t\tyes\\n\t3\n"
+        self.assertIn("1 of 2 tests pass.\n\nother: arguments [], input ''\nexpected stdout '', stderr 'yes\\n', exit status 3\nreceived stdout '', stderr 'no\\n', exit status 3\n", project.run(["test", "mine.tsv"]))
+        project.files["mine.tsv"] = "spaces  main.slop  a\n"
+        self.assertIn("mine.tsv:1: this isn't a test.", project.run(["test", "mine.tsv"]))
+        self.assertIn("no test file named other.tsv", project.run(["test", "other.tsv"]))
+        self.assertEqual(sorted(project.sources()), ["main.slop"])
+        self.assertEqual(project.run(["refs", "main.slop"]), "Unknown command: refs\n")
 
     def test_a_slip_in_an_edit_does_not_use_up_a_submission(self):
         task = projects.names()[0]

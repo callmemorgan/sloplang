@@ -8,12 +8,17 @@ A task names a request, a reference solution and its cases. A case holds the
 arguments, the input, the expected output and the exit status. KEPT lists more
 arguments and inputs whose answers must stay what the untouched program gives.
 Some tasks plant a bug first and describe only what a user would notice.
+
+tests.tsv next to a program's tasks holds short cases from the program's own
+tests at that revision. Some groups get to see them.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from importlib import import_module
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +31,8 @@ from ..suite import JOBS, ROOT
 HERE = Path(__file__).parent
 REVISION = "3c9d4ac0bd21bb5b48e6fce77879b7fcc35752a7"
 PROGRAMS = {"sawk": "apps/sawk.slop", "sjq": "apps/sjq.slop"}
+# Visible tests that a right change would break, that a planted bug breaks, or that are hidden tests too.
+LEFT_OUT = json.loads((HERE / "left_out.json").read_text())
 IMPORT = re.compile(r"^use (apps(?:\.\w+)+)\.\{", re.M)
 
 
@@ -62,6 +69,13 @@ def source(name, language="slop"):
 
 
 @cache
+def visible(name):
+    """Return the program's own tests, in the form that slop test and slop cover read."""
+    lines = (HERE / name.split("/")[0] / "tests.tsv").read_text().splitlines(keepends=True)
+    return "".join(line for line in lines if line.split("\t")[0] not in LEFT_OUT.get(name, ()))
+
+
+@cache
 def tests(name):
     """Return the hidden tests. The task's own cases come first, because a failure reports the first one."""
     task = load(name)
@@ -84,9 +98,23 @@ def check(name):
     failing = sum(bool(projects.attempt(before, "slop", [test], entry(name))) for test in checks)
     if not failing:
         raise AssertionError(f"{name}: the starting files already pass")
-    failure = projects.attempt(projects.edited(before, load(name).SOLUTION, "slop"), "slop", checks, entry(name))
+    after = projects.edited(before, load(name).SOLUTION, "slop")
+    failure = projects.attempt(after, "slop", checks, entry(name))
     if failure:
         raise AssertionError(f"{name}: the solution fails:\n{failure}")
+    # The tests that an agent may see hold before and after the change, and give no hidden test away.
+    hidden = {(data, *map(os.fsencode, args)) for data, _, _, *args in checks}
+    for label, files in (("the starting files", before), ("the solution", after)):
+        _, program = projects.build(files, "slop", entry(name))
+        for line in visible(name).splitlines():
+            title, _, *texts, status, args = line.split("\t", 6) if line.count("\t") > 5 else [*line.split("\t"), None]
+            data, stdout, stderr = map(projects.unescaped, texts)
+            args = [projects.unescaped(arg) for arg in args.split("\t")] if args is not None else []
+            done = projects.launch(program, args, data)
+            if done is None or (done.stdout, done.stderr, done.returncode) != (stdout, stderr, int(status)):
+                raise AssertionError(f"{name}: {label} fail the visible test {title}")
+            if (data, *args) in hidden:
+                raise AssertionError(f"{name}: the visible test {title} is a hidden test too")
     return len(checks), failing
 
 
