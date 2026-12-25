@@ -146,7 +146,8 @@ test_tools() {
         uname -srm
         # Workers and recursion can depend on the processors and these limits.
         getconf _NPROCESSORS_ONLN
-        for limit in s v d t u; do (ulimit "-$limit") || :; done
+        # Shells use either -u or -p for processes.
+        for limit in s v d t u p; do (ulimit "-$limit") 2>/dev/null || :; done
         if [ -n "$python" ]; then
             "$python" -c 'import sys, importlib.metadata as m, importlib.util as u
 print(sys.version)

@@ -20,7 +20,7 @@ class NativeBootstrapTests(unittest.TestCase):
         self.work = scratch / "tree"
         self.build = self.work / "build"
         for pattern in ("Makefile", "compiler/*.slop", "std/*.slop", "examples/**/*.slop",
-                        "tools/outline.slop", "tools/fmt.slop", "tools/test.slop",
+                        "tools/outline.slop", "tools/fmt.slop", "tools/test.slop", "tools/saved_passes.slop",
                         "examples/*.txt", "examples/tests.tsv", "bootstrap/*.c", "bootstrap/*.h", SNAPSHOT, MANIFEST):
             for source in ROOT.glob(pattern):
                 if source.name.startswith("."):

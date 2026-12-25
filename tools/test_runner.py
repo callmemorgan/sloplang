@@ -45,6 +45,8 @@ class RunnerTests(unittest.TestCase):
         self.tmp = self.root / "temp"
         self.tmp.mkdir()
         self.env = dict(os.environ, TMPDIR=str(self.tmp), PYTHON="/missing")
+        # The copy has its own compiler.
+        self.env.pop("SLOPC", None)
         self.suite = self.root / "a suite.tsv"
 
     def write(self, name, contents):
