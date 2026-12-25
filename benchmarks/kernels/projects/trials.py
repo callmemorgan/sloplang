@@ -21,6 +21,9 @@ tests and add to them. The third gets slop refs, slop holes and slop cover too.
 
 The focus suite repeats the reading suite with a Focus that finds names in any
 file and shows each type and signature only once.
+
+In the mcp suite, everybody can print files. One group also has a `slop mcp`
+server of its own and decides whether to use it.
 """
 
 import argparse
@@ -35,17 +38,17 @@ from threading import Lock, Semaphore
 from benchmarks.encodings import counters
 from .. import large, projects
 from ..suite import JOBS
-from .desk import ARMS, KINDS, SUBMISSIONS, TESTED, TOOLS, Desk, cards, prompt
+from .desk import ARMS, KINDS, SERVED, SUBMISSIONS, TESTED, TOOLS, Desk, cards, prompt
 
 
-SUITES = {"projects": projects, "large": large, "reading": large, "tools": large, "focus": large}
+SUITES = {"projects": projects, "large": large, "reading": large, "tools": large, "focus": large, "mcp": large}
 GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader"), "tools": ("slop-files", "slop-tests", "slop-tools"),
-          "focus": ("slop-files", "slop-names")}
+          "focus": ("slop-files", "slop-names"), "mcp": ("slop-files", "slop-mcp")}
 SLOTS = 4  # Builds and tools that may run at once.
 CLIENT = """#!/usr/bin/python3 -SE
 import json, os, socket, sys
 args = sys.argv[1:]
-text = sys.stdin.read() if args[:1] == ["edit"] or "-" in args or "--patch" in args else ""
+text = sys.stdin.read() if args[:1] == ["edit"] or args[:1] == ["mcp"] and len(args) < 3 or "-" in args or "--patch" in args else ""
 desk = socket.socket(socket.AF_UNIX)
 desk.connect({socket!r})
 desk.sendall(json.dumps([os.path.basename(os.path.dirname(os.path.abspath(sys.argv[0]))), args, text]).encode())
@@ -60,7 +63,7 @@ def key(trial):
 
 
 def saved(suite):
-    return SUITES[suite].HERE / (f"{suite}.json" if suite in ("reading", "tools", "focus") else "trials.json")
+    return SUITES[suite].HERE / (f"{suite}.json" if suite in ("reading", "tools", "focus", "mcp") else "trials.json")
 
 
 def load(suite="projects"):
@@ -140,6 +143,7 @@ def replay(trial):
         desk.refused = False
         desk.run(["submit"])
         outcomes.append(desk.passed)
+    desk.close()
     return turns, outcomes
 
 
@@ -156,6 +160,9 @@ def measure(trial, encoder):
     row["total"] = sum(row[part] for part in ("card", "task", "read", "tools", "messages", "output"))
     for tool in (*TOOLS.get(trial["arm"], ()), *(["test"] if trial["arm"] in TESTED else [])):
         row[f"used_{tool}"] = any(args[:1] == [tool] for args, _, _ in turns)
+    if "mcp" in TOOLS.get(trial["arm"], ()):
+        for tool in SERVED:
+            row[f"used_{tool}"] = any(args[:2] == ["mcp", tool] for args, _, _ in turns)
     if "output_first" in trial:
         # What it takes from the reply to the first submission on. The message that submits still belongs to the part before.
         first = next((i for i, (args, _, _) in enumerate(turns) if args[:1] == ["submit"]), len(turns))

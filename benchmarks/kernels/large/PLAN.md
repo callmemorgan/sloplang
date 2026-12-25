@@ -60,9 +60,23 @@ Before the first trial, we settled the rest:
 - "Before" is the last commit without the new syntax. "After" is the first commit with both the new syntax and the new messages.
 - The study has two sets of twelve changes each, all in Slop. The first set is the [twelve harder changes](../hard/). The new messages address mistakes that agents made in these exact changes, so this set can't show how well the messages work elsewhere.
 - That's why there is a second set. Nobody who works on the messages, the syntax or the card has seen it. We chose the programs by a fixed rule: the eight kernels without a harder change, and the first four others in alphabetical order. Fresh agents wrote the changes without knowing what they are for. Other agents wrote a small Python program from each request alone, and its results had to match the hidden tests.
+- The agent that runs this study knows about the earlier mistakes. It only cleared up unclear wording in the new changes and added inputs to their tests.
 - We will publish the second set once the new messages are on `main`, before the first trial. Until then, this checksum proves it hasn't changed. It is what `cat held_out/[a-z]*.py | sha256sum` will print in `benchmarks/kernels`: `9c4c41dc72e2191f94c4155fa09045a05b84226a63cca556bd58aa47bde6ff46`.
 - Without any card, both versions make all 24 changes three times with two models, for 288 trials. With the short card, each change is made once per version and model, for 96 more. The card changes only where the syntax changed.
 - **Main comparison:** after against before, without a card, on the second set, for each model. We compare how many first tries are right, how many trials are right in the end, and the total tokens written in a trial. We report the first set separately and never add the two sets together.
 - A message can only help after a try that didn't compile. So we also report how often the next try is right.
 - With the short card, we only check whether anything gets worse. In 48 saved trials with that card, no reply failed to compile, so there is little left to gain.
 - We count the tries that fail to compile, grouped by cause. In the saved trials with the first set, 46 replies didn't compile. The new syntax alone would fix 10 of them.
+
+## 4. `slop mcp` by choice
+
+**Question:** do agents use [`slop mcp`](../../../tools/mcp.md) when nobody makes them, and what does it change? In study 2, Focus was the only way to see a whole function. Here, nothing is forbidden.
+
+- There are two groups. One has only the plain commands. In the other, each agent also gets its own `slop mcp` server. The server stays open and remembers what it has shown. Both groups can print any file.
+- The second group's [card](../cards/mcp.md) ends with the server's instructions and the descriptions of its eight tools, word for word. The request says that using them is up to the agent.
+- Agents call these tools through the `dev` command. We can't offer them as native tools in this setup. A client that does might lead agents to use them more.
+- This study uses the same eight changes, two models, and three repeats, for 96 trials in total. The compiler, the tools and the short card are the same as in study 2.
+- **Main result:** for each model, how many agents use at least one of the tools, and how many use each tool.
+- We also compare tokens, right answers and the number of commands. If fewer than a quarter of the agents use the tools, the token comparison only shows what offering them costs.
+- We don't report times, because other work keeps the computer busy.
+- Four pilot agents tried the commands on two other changes. Their results don't count.

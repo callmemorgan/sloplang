@@ -2,7 +2,8 @@
 
 An agent can list, print and search the files, apply edits, compile, and submit
 the project to the hidden tests. It never sees this repository or the tests.
-Some arms also get Slop's own tools, such as `slop focus` and `slop refs`. In the
+Some arms also get Slop's own tools, such as `slop focus` and `slop refs`, or a
+`slop mcp` server of their own. In the
 reader arms, Focus takes the place of printing files. Some get the program's own
 tests, which they can run and add to.
 
@@ -11,6 +12,7 @@ just its list of commands.
 """
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import re
@@ -22,17 +24,20 @@ from .. import large, projects
 from . import LANGUAGES, LONGEST, ROOT, SANDBOX, apply, attempt, build, compiler_path, launch, lay_out, unescaped
 from ..edits import LIMIT as MEMORY
 from ..suite import CXX, HERE, RUSTC, version
+from .session import Session
 
 
 ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "slop-reader": "Slop, read with Focus",
         "slop-files": "Slop", "slop-tests": "Slop with tests", "slop-tools": "Slop with tests and tools",
-        "slop-names": "Slop, read with the new Focus", "rs": "Rust", "cpp": "C++", "go": "Go"}
+        "slop-names": "Slop, read with the new Focus", "slop-mcp": "Slop with slop mcp", "rs": "Rust", "cpp": "C++", "go": "Go"}
 CARDS = {"slop": ("short", "modules"), "slop-focus": ("short", "modules", "focus"), "slop-holes": ("short", "modules", "focus", "holes"),
          "slop-reader": ("short", "modules", "reader", "holes"),
          "slop-files": ("short_v2", "modules"), "slop-tests": ("short_v2", "modules"), "slop-tools": ("short_v2", "modules", "tools"),
-         "slop-names": ("short_v2", "modules", "names")}
+         "slop-names": ("short_v2", "modules", "names"), "slop-mcp": ("short_v2", "modules", "mcp")}
 TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes"), "slop-reader": ("focus", "rename", "holes"),
-         "slop-tools": ("refs", "holes", "cover"), "slop-names": ("focus", "rename", "holes")}
+         "slop-tools": ("refs", "holes", "cover"), "slop-names": ("focus", "rename", "holes"), "slop-mcp": ("mcp",)}
+# The tools of `slop mcp`. cards/mcp.md has the server's own description of each one.
+SERVED = ("slop_outline", "slop_focus", "slop_refs", "slop_holes", "slop_rename", "slop_preview_edit", "slop_receipt", "slop_changes")
 # In these groups, only Focus prints what is inside a function.
 READERS = ("slop-reader", "slop-names")
 TESTED = ("slop-tests", "slop-tools")  # These get the program's own tests in tests.tsv.
@@ -40,7 +45,7 @@ SUBMISSIONS = 4
 LIMIT = 28000  # Characters in one reply. The agent's shell would cut a longer one.
 # What each command costs is reported under one of these headings.
 KINDS = {"list": "read", "show": "read", "find": "read", "edit": "messages", "check": "messages", "submit": "messages", "test": "messages",
-         "focus": "tools", "rename": "tools", "holes": "tools", "refs": "tools", "cover": "tools"}
+         "focus": "tools", "rename": "tools", "holes": "tools", "refs": "tools", "cover": "tools", "mcp": "tools"}
 BUILT = {"slop": "The Slop compiler translates it to C. Only Slop's standard library is available.",
          "rs": f"{version(RUSTC)} builds main.rs with --edition=2024. Only the standard library is available.",
          "cpp": f"{version(CXX)} builds all .cpp files with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available.",
@@ -126,6 +131,9 @@ def prompt(task, arm, dev):
         if arm in TESTED:
             entry += TESTS.format(count=large.visible(task).count("\n"), entry=large.entry(task))
             more = TESTING
+        elif "mcp" in tools:
+            entry += " Slop's own server for coding agents, slop mcp, is running in the project. The end of the card describes its tools. Use them or not, as you like."
+            more, tools = "dev mcp TOOL JSON   call a tool of slop mcp. Long JSON can come from stdin instead\n", ()
         elif tools:
             entry += f" Where the card says main.slop, use the entry file. {', '.join(tools[:-1]).capitalize()} and {tools[-1]} get --root . by themselves."
     return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm in READERS else PRINTING, submissions=SUBMISSIONS,
@@ -147,7 +155,7 @@ class Desk:
         self.task, self.arm, self.language = task, arm, arm.split("-")[0]
         self.entry = large.entry(task) if home(task) is large else ""
         self.files, self.tried = home(task).source(task, self.language), None
-        self.reader, self.session = arm in READERS, None
+        self.reader, self.session, self.server = arm in READERS, None, None
         if arm in TESTED:
             self.files = {**self.files, "tests.tsv": large.visible(task)}
         self.start = self.files
@@ -158,12 +166,12 @@ class Desk:
         name, *rest = args or [""]
         if name not in KINDS or KINDS[name] == "tools" and name not in TOOLS.get(self.arm, ()) or name == "test" and self.arm not in TESTED:
             return f"Unknown command: {name}\n"
-        reply = getattr(self, name)(*rest, **({"text": text} if name in ("edit", "focus") else {})) if self.fits(name, rest) else f"Wrong arguments for {name}.\n"
+        reply = getattr(self, name)(*rest, **({"text": text} if name in ("edit", "focus", "mcp") else {})) if self.fits(name, rest) else f"Wrong arguments for {name}.\n"
         return reply if len(reply) <= LIMIT else f"That is {len(reply):,} characters. One reply holds at most {LIMIT:,}. Ask for less.\n"
 
     @staticmethod
     def fits(name, rest):
-        return {"list": not rest, "show": rest, "find": len(rest) == 1 and rest[0], "edit": not rest, "check": not rest, "submit": not rest, "test": len(rest) < 2}.get(name, True)
+        return {"list": not rest, "show": rest, "find": len(rest) == 1 and rest[0], "edit": not rest, "check": not rest, "submit": not rest, "test": len(rest) < 2, "mcp": len(rest) in (1, 2)}.get(name, True)
 
     def order(self):
         """Put the entry file first and a header before its source."""
@@ -227,6 +235,8 @@ class Desk:
         message = attempt(self.sources(), self.language, home(self.task).tests(self.task), self.entry)
         self.passed = not message
         left = SUBMISSIONS - self.submitted
+        if self.passed or not left:
+            self.close()
         return "All tests pass. Reply with the word done.\n" if self.passed else f"{message}\nSubmissions left: {left}\n"
 
     def sources(self):
@@ -316,6 +326,29 @@ class Desk:
             else:
                 replies.append(self.slop("focus", [name, "--file", places[0], *options])[0])
         return "\n".join(replies) or "Give one or more names.\n"
+
+    def mcp(self, tool, arguments="", text=""):
+        """Call a tool of the agent's own `slop mcp`, which stays open until the trial is over."""
+        if self.passed or self.submitted == SUBMISSIONS:
+            return "There is nothing left to do. Reply with the word done.\n"
+        try:
+            arguments = json.loads(text if arguments in ("", "-") else arguments) if arguments not in ("", "-") or text.strip() else {}
+        except ValueError as error:
+            return f"This isn't valid JSON: {error}\n"
+        try:
+            if not self.server:
+                self.server = Session(self.start, [ROOT / "slop", "mcp"], [*MEMORY, *CONFINED] if SANDBOX else [], {**os.environ, "SLOPC": str(compiler_path())})
+            reply, self.files = self.server.call(self.files, tool, arguments)
+        except TimeoutError:
+            self.close()
+            return "Stopped after two minutes.\n"
+        return reply if len(reply) <= LIMIT else f"{reply[:LIMIT - 100]}\nCut here. The whole answer has {len(reply):,} characters.\n"
+
+    def close(self):
+        """Stop the agent's server, if there is one."""
+        if self.server:
+            self.server.close()
+            self.server = None
 
     def holes(self, *args):
         return self.slop("holes", args)[0]

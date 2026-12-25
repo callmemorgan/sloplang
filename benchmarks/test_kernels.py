@@ -350,6 +350,29 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(sorted(project.sources()), ["main.slop"])
         self.assertEqual(project.run(["refs", "main.slop"]), "Unknown command: refs\n")
 
+    def test_an_agent_keeps_its_own_server(self):
+        project = desk.Desk(projects.names()[0], "slop-mcp")
+        self.addCleanup(project.close)
+        project.files = project.start = {"main.slop": "type Bed = {depth:usize}\n\nfn deep(b:Bed)->usize = b.depth\n\nfn main()->usize = deep(Bed(0))\n"}
+        ask = lambda tool, **arguments: project.run(["mcp", tool, json.dumps(arguments)])
+        first, second = ask("slop_focus", symbols=["deep"]), ask("slop_focus", symbols=["main"])
+        self.assertIn("type Bed = {depth:usize}", first)
+        self.assertNotIn("type Bed = {depth:usize}", second)
+        self.assertIn("fn deep(b:Bed)->usize", ask("slop_outline"))
+        project.run(["edit"], "=== main.slop\n<<<<<<<\nfn deep(b:Bed)->usize = b.depth\n=======\nfn deep(b:Bed)->usize = b.depth+0\n>>>>>>>\n")
+        self.assertIn("b.depth+0", ask("slop_focus", symbols=["deep"]))
+        self.assertIn("1 Slop file changed", ask("slop_changes"))
+        revision = re.search(r"Revision: (\w+)", ask("slop_rename", symbol="deep", new_name="depth_of"))[1]
+        ask("slop_rename", symbol="deep", new_name="depth_of", dry_run=False, revision=revision)
+        self.assertIn("fn main()->usize = depth_of(Bed(0))", project.files["main.slop"])
+        # The arguments can also come from stdin. A mistake gets an answer, not a crash.
+        self.assertIn("Bed", project.run(["mcp", "slop_focus"], '{"symbols": ["Bed"]}'))
+        self.assertIn("isn't valid JSON", project.run(["mcp", "slop_focus", "{deep}"]))
+        self.assertIn("no tool", ask("slop_nothing"))
+        self.assertEqual(project.run(["focus", "deep"]), "Unknown command: focus\n")
+        listed = [json.loads(line)["name"] for line in (suite.HERE / "cards/mcp.md").read_text().splitlines() if line.startswith("{")]
+        self.assertEqual(listed, list(desk.SERVED))
+
     def test_a_slip_in_an_edit_does_not_use_up_a_submission(self):
         task = projects.names()[0]
         solution = projects.load(task).SOLUTION["slop"].lstrip("\n")
