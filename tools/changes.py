@@ -120,7 +120,7 @@ class Side:
         self.tool, self.label, self.folder, self.files, self.links = tool, label, folder, files, links
         self.items, self.uses, self.listed, self.mains, self.broken = {}, {}, {}, set(), {}
         # The programs whose imports are missing with what they would need, and the files whose imports can mean several things.
-        self.partial, self.missing, self.unclear, self.bases = {}, {}, set(), {}
+        self.partial, self.missing, self.lost, self.unclear, self.bases = {}, {}, {}, set(), {}
         self.program = Program(tool.compiler, folder, tool.std, trees=tool.trees)
         for path in sorted(files):
             file = File(path, files[path])
@@ -141,7 +141,7 @@ class Side:
 
     def closure(self, path, base):
         """The files that a program is made of if its imports start at a folder. None if one is missing."""
-        found, waiting, start = set(), [path], path
+        found, waiting, start, lost = set(), [path], path, []
         while waiting:
             path = waiting.pop()
             if path in found:
@@ -151,12 +151,18 @@ class Side:
                 if parts[0] == "std" and self.tool.library is None:
                     continue
                 target, real = self.target(parts, base)
-                if real not in self.files:
-                    self.partial.setdefault(start, set()).update(found, (target, real))
-                    self.missing.setdefault(start, ".".join(parts))
-                    return None
-                waiting.append(real)
-        return found
+                if real in self.files:
+                    waiting.append(real)
+                else:
+                    # The other imports still say whether an edit matters to it.
+                    lost += (".".join(parts), target, real)
+        if not lost:
+            return found
+        self.partial.setdefault(start, set()).update(found, lost[1::3], lost[2::3])
+        # The folder where the most imports work is the likeliest one.
+        if len(lost) <= self.lost.get(start, len(lost)):
+            self.missing[start], self.lost[start] = lost[0], len(lost)
+        return None
 
     def target(self, parts, base):
         """The file that an import means, as written and without links."""
@@ -469,7 +475,9 @@ class Changes:
                         self.skip(side, path, "the compiler has its own copy of this file, so nothing checked the change")
                     covered[side].add(path)
                 elif files is None:
-                    if path in changed or side.partial.get(path, set()) & moved:
+                    parts = side.partial.get(path, set())
+                    # Its imports may start above the root.
+                    if path in changed or parts & moved or any(one.endswith(os.sep + other) for one in parts - set(side.files) for other in moved):
                         self.skip(side, path, f"one of its imports is missing: {side.missing[path]}" if path in side.missing else "no program can import a file with this name")
                         covered[side].add(path)
                 elif files & moved and path in side.unclear:

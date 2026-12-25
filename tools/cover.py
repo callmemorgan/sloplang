@@ -125,7 +125,7 @@ class Build:
         command = [self.suite.compiler, "--json", "--no-verify", "--file", file, "--root", root, *options]
         if self.suite.found:
             command += ["--std-root", std]
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        result = self.suite.commands.run(command)
         if not result.returncode:
             return result.stdout, None
         try:
@@ -384,20 +384,22 @@ class Commands:
     def __init__(self, folder=None):
         self.lock, self.stopped, self.running, self.folder = threading.Lock(), False, set(), folder
 
-    def run(self, command, folder=None):
+    def run(self, command, folder=None, input=None, group=False):
+        """Run a command. With `group`, stop its own commands with it, because it doesn't do that itself."""
         process = None
         try:
             with held(), self.lock:
                 if self.stopped:
                     raise Problem("stopped", "stopped")
-                process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           env=dict(os.environ, TMPDIR=self.folder) if self.folder else None)
+                process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           env=dict(os.environ, TMPDIR=self.folder) if self.folder else None, process_group=0 if group else None)
+                process.group = group
                 self.running.add(process)
-            output, errors = process.communicate()
+            output, errors = process.communicate(input)
         except BaseException:
             # After Ctrl-C, Python itself wouldn't wait for the command to clean up.
             if process:
-                process.terminate()
+                self.end(process)
                 process.wait()
                 process.stdout.close()
                 process.stderr.close()
@@ -410,7 +412,14 @@ class Commands:
         with self.lock:
             self.stopped = True
             for process in self.running.copy():
-                process.terminate()
+                self.end(process)
+
+    def end(self, process):
+        if process.group and process.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
 
 
 # How many parts of the program can't be interrupted now, and the signal that came in the meantime.
@@ -499,26 +508,27 @@ class Suite:
     def run(self, *options):
         return self.commands.run([str(ROOT / "slop"), "test", "--no-verify", "--suite", self.args.suite, *options])
 
-    def cc(self, *options, **input):
-        command = [os.environ.get("CC") or "cc", "-std=c11", "-O2", "-ftree-vectorize", "-pthread", *options]
-        result = subprocess.run(command, capture_output=True, check=False, **input)
+    def cc(self, folder, *options, input=None):
+        """Run the C compiler in a folder of ours. It would prefer a header in the current folder, such as one called runtime.h, to Slop's own."""
+        command = os.environ.get("CC") or "cc"
+        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, "-std=c11", "-O2", "-ftree-vectorize", "-pthread", *options], folder, input, group=True)
         if result.returncode:
             text = result.stderr.decode(errors="replace").strip()
-            raise Problem("build", f"the C compiler failed: {text}")
+            raise Problem("build", f"the C compiler failed: {text[:4000]}")
 
     def build(self, folder, source, tests):
         """Build a program once, and link it for each test with the name of its own file."""
         work = tempfile.mkdtemp(dir=folder)
         build = Build(self, source)
         code, found = build.generate(work)
-        self.cc("-w", "-I", str(ROOT / "bootstrap"), "-x", "c", "-c", "-", "-o", os.path.join(work, "program.o"), input=code)
+        self.cc(work, "-w", "-I", str(ROOT / "bootstrap"), "-x", "c", "-c", "-", "-o", os.path.join(work, "program.o"), input=code)
         for name in tests:
             data = os.path.join(folder, "data", name)
             Path(data).write_bytes(bytes(build.count))
             text = "".join(f"\\{byte:03o}" for byte in os.fsencode(data))
             file = os.path.join(work, "file.c")
             Path(file).write_text(f'const char slop_cover_file[] = "{text}";\n')
-            self.cc(file, os.path.join(work, "program.o"), "-lm", "-o", os.path.join(folder, "built", name))
+            self.cc(work, file, os.path.join(work, "program.o"), "-lm", "-o", os.path.join(folder, "built", name))
         shutil.rmtree(work)
         return build, found
 
@@ -535,7 +545,10 @@ class Suite:
             with ThreadPoolExecutor(max(BUILDERS, self.args.jobs)) as pool:
                 try:
                     builds = list(pool.map(lambda row: self.build(folder, *row), programs.items()))
-                except BaseException:
+                except BaseException as error:
+                    if not isinstance(error, Problem):
+                        # The other threads can be waiting for a C compiler.
+                        self.commands.stop()
                     pool.shutdown(cancel_futures=True)
                     raise
             result = self.run("--built", os.path.join(folder, "built"), *self.options, *self.tests)

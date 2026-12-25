@@ -6,6 +6,7 @@ it skips: contracts and generic functions that nobody calls.
 """
 
 import bisect
+import errno
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,10 @@ USE = re.compile(r"\buse\s+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)")
 QUOTED = re.compile(rb'"(?:\\.|[^"\\\n])*"|//[^\r\n]*')
 MAIN = re.compile(rb"\bfn\s+main\b")
 STORED = re.compile(rb"\bstatic\s+fn\b")
+# The folder that slop mcp works in. It never reads a project's file outside it, even to see whether that uses a name.
+CONFINED = os.environ.get("SLOP_CONFINED")
+# It also leaves out files over this size in bytes, because it reads every file again for each question.
+LARGEST = 4 << 20
 MESSAGES = {"nesting": "this is nested too deeply", "tree depth": "this is nested too deeply", "Invalid": "unknown character",
             "UnclosedString": "unclosed string", "BadEscape": "unknown escape"}
 
@@ -387,9 +392,9 @@ def listed(uses):
     return [(target, {leaf.text for leaf in use.kids[1:]}) for use, _, target in uses]
 
 
-def sources(root, inside=()):
+def sources(root, inside=(), links=None):
     """Read each Slop file under a folder once. Skip hidden names, except the folders on the way to the files `inside`. In
-    place of a file that cannot be read, give the error."""
+    place of a file that cannot be read, give the error. Add every visible link and where it leads to `links`."""
     seen, closed, waiting = set(), [], [root]
     for top in waiting:
         for folder, inner, names in os.walk(top, onerror=lambda error: closed.append((os.path.realpath(error.filename), error))):
@@ -399,14 +404,20 @@ def sources(root, inside=()):
                         and os.sep + "." in path[len(root.rstrip(os.sep)):] and path not in waiting:
                     # A visible link can lead into a hidden folder.
                     waiting.append(path)
+            if links is not None:
+                links += [(path, os.readlink(path)) for name in sorted((*inner, *names)) if not name.startswith(".") and os.path.islink(path := os.path.join(folder, name))]
             inner[:] = sorted(name for name in inner if not name.startswith(".")
                               or any(path.startswith(os.path.join(folder, name) + os.sep) for path in inside))
             for name in sorted(names):
                 path = os.path.realpath(os.path.join(folder, name))
+                if CONFINED and not path.startswith(root.rstrip(os.sep) + os.sep):
+                    continue
                 if name.endswith(".slop") and not name.startswith(".") and path not in seen \
                         and (os.path.isfile(path) or not os.path.exists(path)):
                     seen.add(path)
                     try:
+                        if CONFINED and os.path.getsize(path) > LARGEST:
+                            raise OSError(errno.EFBIG, f"files over {LARGEST >> 20} MiB are left out", path)
                         yield path, Path(path).read_bytes()
                     except OSError as error:
                         yield path, error

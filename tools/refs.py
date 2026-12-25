@@ -129,7 +129,8 @@ def clean(line):
     return "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogateescape").decode() if c == "\t" or not "\udc80" <= c <= "\udcff" else c for c in line)
 
 
-def report(args, result):
+def lines(args, result):
+    """The report for people."""
     out = [f"{shown(result['file'])}:{result['line']}:{result['column']}: {result['kind']} {result['name']}: {result['text']}"]
     if args.callers:
         for row in result["callers"]:
@@ -149,7 +150,11 @@ def report(args, result):
         count, files = len(result["references"]), len({row["file"] for row in result["references"]})
         out.append(f"{count} {'reference' if count == 1 else 'references'} in {files} {'file' if files == 1 else 'files'}" if count
                    else f"No references under {shown(result['root'])}")
-    sys.stdout.buffer.write(b"".join(os.fsencode(clean(line)) + b"\n" for line in out))
+    return list(map(clean, out))
+
+
+def report(args, result):
+    sys.stdout.buffer.write(b"".join(os.fsencode(line) + b"\n" for line in lines(args, result)))
     for row in result["skipped"]:
         say(f"{shown(row['file'])}: not searched. {row['message']}")
 

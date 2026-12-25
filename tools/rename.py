@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 from fmt import Failed, discard, patch, stage
+import names
 from names import CONTRACT_CALLS, MAIN, MESSAGES, QUOTED, Binding, Problem, Program, is_callback, listed, sources
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -650,9 +651,9 @@ def start(args):
         if path is not None and not os.path.isdir(path):
             raise Problem("usage", f"{option} needs a folder, and {path or 'an empty path'} is not one")
     file = os.path.realpath(args.file)
-    root = repository(file) if args.root is None else os.path.realpath(args.root)
+    root = os.path.realpath(args.root) if args.root is not None else names.CONFINED or repository(file)
     std = os.path.realpath(args.std_root or Path(compiler).parents[1] / "std")
-    return Program(compiler, root, std, chosen=args.root is not None), file
+    return Program(compiler, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None), file
 
 
 def load(args):

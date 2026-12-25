@@ -375,6 +375,13 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual((done.returncode, done.stderr), (2, "slop changes: this clone leaves out some files of that version. Check it out once, so that Git fetches them\n"))
         self.assertEqual(self.run_tool("HEAD~1", folder=clone).returncode, 0)
 
+    def test_a_program_with_a_missing_import(self):
+        """Its other imports still say whether the edit matters to it, whatever their order."""
+        first, second = "use gone.x.{x}\n", "use lib.m.{next}\n"
+        self.commit({"lib/m.slop": self.NEXT, "one.slop": first + second + "fn main()->Unit = ()\n", "two.slop": second + first + "fn main()->Unit = ()\n", "far.slop": first + "fn main()->Unit = ()\n"})
+        self.write({"lib/m.slop": self.NEXT + "// More.\n"})
+        self.assertEqual(self.changes(), [f"! {name}.slop after: one of its imports is missing: gone.x" for name in ("one", "two")])
+
     def test_an_edit_during_the_checks(self):
         self.commit({"app.slop": self.MAIN, "lib/m.slop": self.NEXT})
         loud = self.temporary / "slopc"

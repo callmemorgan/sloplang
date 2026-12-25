@@ -2,7 +2,7 @@
 
 Start with a program that counts digits in piped input. Then try [tagged unions](#handle-every-possible-reply), [vectors](#growable-vectors) and [modules](#share-types-between-files). The examples here use the native compiler on `main` unless marked as experiments.
 
-[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Find uses](tools/refs.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Receipts](tools/receipt.md) · [Changes](tools/changes.md) · [Testing](tools/testing.md)
+[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Find uses](tools/refs.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Receipts](tools/receipt.md) · [Changes](tools/changes.md) · [MCP server](tools/mcp.md) · [Testing](tools/testing.md)
 
 ## Build and run
 
@@ -634,6 +634,8 @@ Random inputs should never reach your files. If a function can use files, other 
 To see proofs, tests and generated inputs in one report, run `./slop receipt FILE --suite tests.tsv`. The [receipt](tools/receipt.md) also lists what wasn't checked.
 
 Before you commit or merge an edit, run `./slop changes`. It [compares your files with the last commit](tools/changes.md) and shows every function that can do more than before, every contract that changed and every proof that no longer works. In CI, `./slop changes origin/main...HEAD --strict` fails if it finds a regression.
+
+If you work with a coding agent, [add the MCP server](tools/mcp.md) to it. The agent can then use these tools directly and check an edit before saving it.
 
 ## Replace a service in a test
 
