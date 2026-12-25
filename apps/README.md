@@ -150,7 +150,11 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
 - Pass `--no-mmap` when searching files that may change.
 - `--json` prints events and `--stats` reports search totals. You can style matches and filter with ignore files and file types.
-- `--line-buffered` can return matching lines right away on an open stdin pipe. Complex searches like context lines, JSON reports and multiline queries still read the whole input first.
+- `--line-buffered` can print matching lines right away on an open stdin pipe. `-m`, `-q`, `-l` and `--files-without-match` stop reading as soon as the answer is known. Complex searches such as context lines, JSON reports and multiline queries still read the whole input first, and so does `-m` when combined with `-o`, `-c`, `--column`, `-r` or `--heading`.
+- Exits with status 2 if you don't name a path and the filters leave no files to search. It prints a message unless you pass `--no-messages`.
+- A `-g` glob with a slash starts from the working directory, even when you search an absolute path. A glob that matches everything, such as `-g '*'`, also includes hidden and ignored directories like `.git`. Any other glob that matches a hidden or ignored directory won't open it unless you add `--hidden` or `--no-ignore`.
+- `\p{Han}` and other script names match only that script. Use `\p{scx=Han}` to include shared punctuation, or `-P` for PCRE2's default behavior.
+- `--json`, `--stats`, `--sortr` and `--max-depth` search a folder one file at a time, which can be slower when the files aren't cached.
 - Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. When a UTF-8 mark comes before valid UTF-8 text, a Latin-1 or Windows-1252 request keeps that text intact. Unicode and regular expression support is incomplete.
 - For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
 
@@ -184,7 +188,8 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ./slop du -o - examples | ./slop du -f - -b -s
 ```
 
-- If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total.
+- If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total. A root fails when it can't be measured at all, such as a missing path. A directory that can be measured but not opened keeps its own row and size, and `du` exits with status 1.
+- The last of `-h`, `--si`, `-b`, `-k` and `-m` controls how sizes are printed. `-b` always counts file lengths instead of disk blocks.
 - Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
 - In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.
