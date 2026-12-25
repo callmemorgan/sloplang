@@ -1,0 +1,97 @@
+kernel = "decimal_parse"
+kind = "behavior"
+task = "Also accept one plus sign in front of a number. A plus sign without digits is an empty number."
+slip = "Skips the sign but still treats the number as negative."
+
+[[cases]]
+input = "+1\n"
+output = "1\n"
+status = 0
+
+[[cases]]
+input = "+\n"
+output = "empty number at 0\n"
+status = 1
+
+[[cases]]
+input = "-+1\n"
+output = "bad digit at 1\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+  let minus=lo<hi && src[lo]==45
+=======
+  let minus=lo<hi && (src[lo]==45 || src[lo]==43)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+  let minus=lo<hi && (src[lo]==45 || src[lo]==43)
+  let start=if minus then lo+1 else lo
+=======
+  let minus=lo<hi && src[lo]==45
+  let plus=lo<hi && src[lo]==43
+  let start=if minus || plus then lo+1 else lo
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    let minus = lo < hi && src[lo] == b'-';
+=======
+    let minus = lo < hi && (src[lo] == b'-' || src[lo] == b'+');
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    let minus = lo < hi && (src[lo] == b'-' || src[lo] == b'+');
+    let start = if minus { lo + 1 } else { lo };
+=======
+    let minus = lo < hi && src[lo] == b'-';
+    let plus = lo < hi && src[lo] == b'+';
+    let start = if minus || plus { lo + 1 } else { lo };
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+    bool minus = lo < hi && src[lo] == '-';
+=======
+    bool minus = lo < hi && (src[lo] == '-' || src[lo] == '+');
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    bool minus = lo < hi && (src[lo] == '-' || src[lo] == '+');
+    std::size_t start = minus ? lo + 1 : lo;
+=======
+    bool minus = lo < hi && src[lo] == '-';
+    bool plus = lo < hi && src[lo] == '+';
+    std::size_t start = minus || plus ? lo + 1 : lo;
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	minus := lo < hi && src[lo] == '-'
+=======
+	minus := lo < hi && (src[lo] == '-' || src[lo] == '+')
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+	minus := lo < hi && (src[lo] == '-' || src[lo] == '+')
+	start := lo
+	if minus {
+=======
+	minus := lo < hi && src[lo] == '-'
+	plus := lo < hi && src[lo] == '+'
+	start := lo
+	if minus || plus {
+>>>>>>>
+'''

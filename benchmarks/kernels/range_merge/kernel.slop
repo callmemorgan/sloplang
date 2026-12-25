@@ -1,0 +1,62 @@
+type Interval = {lo:u32,hi:u32}
+type Bad = Reversed(usize) | Unsorted(usize)
+
+// Join half-open intervals that touch or overlap. They must be sorted by lo.
+fn merge(in xs:[Interval])->Result[Vec[Interval],Bad] = {
+  let mut merged=Vec[Interval]()
+  for i in 0..xs.len {
+    let x=xs[i]
+    if x.lo>x.hi { return Err(Reversed(i)) }
+    if i>0 && x.lo<xs[i-1].lo { return Err(Unsorted(i)) }
+    let n=merged.len
+    if n>0 && x.lo<=merged[n-1].hi {
+      let last=merged[n-1]
+      if x.hi>last.hi { merged.set(n-1,Interval(last.lo,x.hi)) }
+    } else { merged.push(x) }
+  }
+  Ok(move(merged))
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u32] = {
+  let mut found=Vec[u32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn read(src:Bytes)->Vec[Interval] = {
+  let fields=numbers(src)
+  let mut xs=Vec[Interval]()
+  for i in 0..fields.len/2 { xs.push(Interval(fields[2*i],fields[2*i+1])) }
+  move(xs)
+}
+
+fn fail(reason:Bytes,row:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at row ")
+  print_num(row)
+  1
+}
+
+fn main(in src:[u8])->usize = {
+  let xs=read(src)
+  match merge(xs) {
+    Ok(merged) => {
+      for i in 0..merged.len {
+        write_num(merged[i].lo)
+        write_byte(32)
+        print_num(merged[i].hi)
+      }
+      0
+    },
+    Err(bad) => match bad {
+      Reversed(row) => fail("reversed",row),
+      Unsorted(row) => fail("unsorted",row)
+    }
+  }
+}

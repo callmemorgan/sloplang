@@ -23,6 +23,10 @@ These measurements use the same checkout on Linux. The starting revision is `2d0
 
 **Editing cost.** Running the three scripted repairs at M33 took 3,026 tokens with separate commands, 2,326 in Focus sessions with detailed replies and 1,637 in Focus sessions with short replies on `o200k_base`. On `cl100k_base`, the counts were 3,065, 2,342 and 1,642. Paths and revisions can change the exact totals. These runs measure the cost of a fixed exchange. The [model evaluation](../design/lab.md#tests-that-could-change-the-design) still needs unseen tasks and actual model attempts.
 
+## Small kernels in four languages
+
+The [kernel suite](kernels/README.md) compares ten small programs in Slop, Rust, C++ and Go. All four versions of a program use the same algorithm and must give the same answers. The page keeps whole-source counts, language-only counts and editing costs separate. It also compares instruction counts, code size and allocator calls against Rust and C++ builds with the same runtime checks.
+
 ## Copying binary files
 
 Run `.venv/bin/python -m benchmarks.copy_file` on Linux, then repeat with `CC=clang`. The [runner](copy_file.py) builds the [copy example](../examples/copy_file.slop) at `-O2` and runs it under a 16 MiB address-space limit. It compares every output with the original file byte for byte. Each 64 KiB block includes its position.

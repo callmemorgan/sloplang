@@ -1,0 +1,54 @@
+type Missing = {row:usize}
+
+// Find the first position whose key is not below the wanted key.
+fn locate(in keys:[u32],key:u32)->usize !{} = {
+  let mut lo=0
+  let mut hi=keys.len
+  while lo<hi decreases hi-lo {
+    let mid=lo+(hi-lo)/2
+    if keys[mid]<key { lo=mid+1 } else { hi=mid }
+  }
+  lo
+}
+
+// Add up the positions of all queries. Each one must be among the sorted keys.
+fn join(in keys queries:[u32])->Result[usize,Missing] !{} = {
+  let mut total=0
+  for row in 0..queries.len {
+    let key=queries[row]
+    let at=locate(keys,key)
+    if at==keys.len || keys[at]!=key { return Err(Missing(row)) }
+    total=total+at
+  }
+  Ok(total)
+}
+
+// Program
+fn numbers(src:Bytes)->Vec[u32] = {
+  let mut found=Vec[u32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(u32(parse_num(src[lo..i]))) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn main(in src:[u8])->usize = {
+  let mut cut=0
+  while cut<src.len && src[cut]!=10 decreases src.len-cut { cut=cut+1 }
+  let keys=numbers(src[0..cut])
+  let queries=numbers(src[cut..src.len])
+  match join(keys,queries) {
+    Ok(total) => {
+      print_num(total)
+      0
+    },
+    Err(missing) => {
+      print_bytes("missing query ")
+      print_num(missing.row)
+      1
+    }
+  }
+}

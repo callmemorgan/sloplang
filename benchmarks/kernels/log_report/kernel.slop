@@ -1,0 +1,93 @@
+use std.option.{Option}
+
+type Level = Info | Warn | Error
+type Bad = BadLevel(usize) | BadStatus(usize) | BadDuration(usize) | BadPath(usize)
+type Report = {lines:usize,failed:usize,slowest:u32}
+
+// Read a level, then step over the space after it.
+fn severity(src:Bytes,mut at:usize)->Option[Level] = {
+  if starts_with(src,at,"INFO ") {
+    at=at+5
+    return Some(Info)
+  }
+  if starts_with(src,at,"WARN ") {
+    at=at+5
+    return Some(Warn)
+  }
+  if starts_with(src,at,"ERROR ") {
+    at=at+6
+    return Some(Error)
+  }
+  None
+}
+
+// Read a number that fits in 32 bits, then step over the space after it.
+fn number(src:Bytes,mut at:usize)->Option[u32] = {
+  let start=at
+  let mut n:u64=0
+  while at<src.len && src[at]>=48 && src[at]<=57 decreases src.len-at {
+    n=n*10+u64(src[at]-48)
+    if n>4294967295 { return None }
+    at=at+1
+  }
+  if at==start || at==src.len || src[at]!=32 { return None }
+  at=at+1
+  Some(u32(n))
+}
+
+// Each line holds a level, a status, a duration and a path. The last newline is optional.
+fn report(src:Bytes)->Result[Report,Bad] = {
+  let mut lines=0
+  let mut failed=0
+  let mut slowest:u32=0
+  let mut at=0
+  while at<src.len decreases src.len+1-at {
+    let level=match severity(src,mut at) {
+      Some(level) => level,
+      None => { return Err(BadLevel(lines)) }
+    }
+    let start=at
+    let status=match number(src,mut at) {
+      Some(n) => n,
+      None => { return Err(BadStatus(lines)) }
+    }
+    if at-start!=4 { return Err(BadStatus(lines)) }
+    let duration=match number(src,mut at) {
+      Some(n) => n,
+      None => { return Err(BadDuration(lines)) }
+    }
+    if at==src.len || src[at]==32 || src[at]==10 { return Err(BadPath(lines)) }
+    while at<src.len && src[at]!=10 decreases src.len-at { at=at+1 }
+    at=at+1
+    lines=lines+1
+    if level==Error || status>=500 && status<=599 { failed=failed+1 }
+    if duration>slowest { slowest=duration }
+  }
+  Ok(Report(lines,failed,slowest))
+}
+
+// Program
+fn fail(field:Bytes,line:usize)->usize = {
+  print_bytes("bad ")
+  print_bytes(field)
+  print_bytes(" on line ")
+  print_num(line)
+  1
+}
+
+fn main(in src:[u8])->usize = match report(src) {
+  Ok(total) => {
+    write_num(total.lines)
+    write_byte(32)
+    write_num(total.failed)
+    write_byte(32)
+    print_num(total.slowest)
+    0
+  },
+  Err(bad) => match bad {
+    BadLevel(line) => fail("level",line),
+    BadStatus(line) => fail("status",line),
+    BadDuration(line) => fail("duration",line),
+    BadPath(line) => fail("path",line)
+  }
+}

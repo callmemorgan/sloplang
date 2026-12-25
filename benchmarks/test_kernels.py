@@ -1,0 +1,171 @@
+"""Check the kernel benchmark itself: matching sources, separate measures and honest failures."""
+
+from pathlib import Path
+from random import Random
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from benchmarks.kernels import edits, native, report, suite, tokens
+
+
+TOOLS = {"rustc", "clang", "clang++", "go", "gcc", "g++", "ld", "size", "ar"}
+missing = sorted(tool for tool in TOOLS if not shutil.which(tool))
+
+
+class SourceTests(unittest.TestCase):
+    """These need no compiler."""
+
+    def test_every_kernel_is_complete(self):
+        self.assertTrue(suite.names())
+        for name in suite.names():
+            with self.subTest(name):
+                files = {path.name for path in (suite.HERE / name).iterdir() if path.is_file()}
+                self.assertEqual(files, {"cases.py", "native.c", "native.rs", "native.cpp",
+                                         *(f"kernel.{language}" for language in suite.LANGUAGES)})
+                suite.style(name)
+
+    def test_models_reach_success_and_failure(self):
+        for name in suite.names():
+            with self.subTest(name):
+                spec = suite.cases(name)
+                rng = Random(5)
+                samples = [*spec.CASES.values(), *(spec.random_case(rng) for _ in range(200))]
+                self.assertEqual({spec.model(data)[1] for data in samples}, {0, 1})
+                self.assertEqual(spec.model(spec.workload(Random(1)))[1], 0)
+                self.assertEqual(spec.model(spec.failing_workload(Random(1)))[1], 1)
+
+    def test_random_cases_repeat_with_the_same_seed(self):
+        for name in suite.names():
+            self.assertEqual([data for _, data, _ in suite.inputs(name, 5)], [data for _, data, _ in suite.inputs(name, 5)])
+
+    def test_no_unsafe_shortcuts(self):
+        banned = {"rs": ("unsafe", "get_unchecked", "with_capacity"), "go": ("unsafe",), "slop": (),
+                  "cpp": ("reinterpret_cast", "reserve(", "__builtin_unreachable", "[[assume")}
+        for name in suite.names():
+            for language, words in banned.items():
+                kernel = suite.split((suite.HERE / name / f"kernel.{language}").read_text())[0]
+                for word in words:
+                    self.assertNotIn(word, kernel, f"{name}, {language}")
+
+    def test_style_rejects_a_changed_comment(self):
+        name = "decimal_parse"
+        with tempfile.TemporaryDirectory() as work:
+            shutil.copytree(suite.HERE / name, Path(work) / name)
+            path = Path(work) / name / "kernel.go"
+            path.write_text(path.read_text().replace("// Add one number", "// Add a number"))
+            with mock.patch.object(suite, "HERE", Path(work)), self.assertRaisesRegex(AssertionError, "comments differ"):
+                suite.style(name)
+
+
+class TokenTests(unittest.TestCase):
+    def test_imports_leave_only_the_kernel(self):
+        go = 'package main\n\nimport (\n\t"fmt"\n\t"os"\n)\n\ntype A int\n'
+        self.assertEqual(tokens.without_imports(go, "go"), "type A int\n")
+        self.assertEqual(tokens.without_imports("use std.a.{B}\n\nfn f()->Unit = ()\n", "slop"), "fn f()->Unit = ()\n")
+        self.assertEqual(tokens.without_imports("#include <span>\n\nint x;\n", "cpp"), "int x;\n")
+
+    def test_layout_keeps_words_strings_and_operators_apart(self):
+        source = "  let x = a - -b\n\n  // two  words\n  f(\"a  b\", ' ', y as u8)\n"
+        self.assertEqual(tokens.without_layout(source, "slop"), "let x=a- -b\n// two  words\nf(\"a  b\",' ',y as u8)\n")
+        self.assertEqual(tokens.without_layout("fn f<'a>(x: &'a [u8]) {\n", "rs"), "fn f<'a>(x: &'a[u8]){\n")
+        self.assertEqual(tokens.without_layout("let x:i8 = -128\n", "rs"), "let x:i8= -128\n")
+        # Rust and C++ would read `if` as the suffix of the byte before it.
+        self.assertEqual(tokens.without_layout("b'/' if x {\n", "rs"), "b'/' if x{\n")
+        self.assertEqual(tokens.without_layout("'/' if x {\n", "go"), "'/'if x{\n")
+
+    def test_measures_stay_separate(self):
+        for name in suite.names():
+            for language, texts in tokens.versions(name).items():
+                self.assertIn(texts["kernel"].rstrip("\n"), texts["whole"], f"{name}, {language}")
+                self.assertNotIn(suite.MARKER, texts["kernel"])
+                squeezed = ["".join(texts[key].split()) for key in ("kernel", "kernel_without_layout")]
+                self.assertEqual(*squeezed, f"{name}, {language}")
+
+
+class EditTests(unittest.TestCase):
+    def test_edit_must_match_once(self):
+        reply = "<<<<<<<\na\n=======\nb\n>>>>>>>\n"
+        self.assertEqual(edits.apply("x\na\n", reply), "x\nb\n")
+        with self.assertRaisesRegex(ValueError, "matches 2 times"):
+            edits.apply("a\na\n", reply)
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            edits.apply("a\n", "Sure! " + reply)
+
+    def test_edits_must_be_small(self):
+        source = "a\nb\nc\nd\ne\nf\ng\n"
+
+        def reply(old, new):
+            return f"<<<<<<<\n{old}=======\n{new}>>>>>>>\n"
+
+        edits.check_size(source, reply("b\n", "x\n"))
+        # An insertion needs one line to hold on to.
+        edits.check_size(source, reply("b\n", "b\nx\n"))
+        for old, new, reason in (("a\nb\n", "a\nx\n", "less context"), ("b\nc\n", "x\nc\n", "less context"),
+                                 ("a\nb\nc\nd\ne\nf\n", "x\nb\nc\nd\ne\ny\n", "split this edit")):
+            with self.assertRaisesRegex(ValueError, reason):
+                edits.check_size(source, reply(old, new))
+        # The same line appears twice, so the edit has to quote its neighbor.
+        edits.check_size("a\nb\nc\nb\n", reply("c\nb\n", "c\nx\n"))
+
+    def test_scenarios_cover_every_language_and_kind(self):
+        found = {name: edits.load(name) for name in edits.scenarios()}
+        for name, spec in found.items():
+            with self.subTest(name):
+                self.assertEqual(any("repair" in spec[language] for language in suite.LANGUAGES), spec["kind"] != "clean")
+                for language in suite.LANGUAGES:
+                    source = (suite.HERE / spec["kernel"] / f"kernel.{language}").read_text()
+                    edited = edits.apply(source, spec[language]["edit"])
+                    edits.check_size(source, spec[language]["edit"])
+                    if "repair" in spec[language]:
+                        edits.apply(edited, spec[language]["repair"])
+                        edits.check_size(edited, spec[language]["repair"])
+
+
+@unittest.skipIf(missing, f"needs {', '.join(missing)}")
+class BuildTests(unittest.TestCase):
+    """Run one small kernel through every step. The suite covers the others."""
+
+    def test_programs_agree(self):
+        self.assertGreater(suite.check("decimal_parse", 10), 20)
+
+    def test_a_wrong_answer_fails(self):
+        spec = suite.cases("decimal_parse")
+        with mock.patch.object(spec, "model", lambda data: ("0\n", 0)), self.assertRaisesRegex(AssertionError, "expected"):
+            suite.check("decimal_parse", 0, kinds=("slop",))
+
+    def test_text_without_layout_still_runs(self):
+        tokens.check("decimal_parse", 5)
+
+    def test_native_builds_agree_without_allocating(self):
+        result = native.measure("decimal_parse", ("slop", "rust-checked", "cpp-checked"), runs=2)
+        for label in native.WORKLOADS:
+            for build, row in result[label]["builds"].items():
+                self.assertEqual((row["allocations"], row["resizes"]), (0, 0), build)
+                self.assertGreater(row["instructions"][0], 100000, build)
+
+    def test_scenario_feedback_comes_from_the_failure(self):
+        messages = edits.exchange("plus_sign", "slop")
+        self.assertIn("expected", messages["feedback"])
+        self.assertTrue(messages["repair"])
+
+
+class GraphicTests(unittest.TestCase):
+    def test_saved_results_match_the_sources(self):
+        if not report.RESULTS.exists():
+            self.skipTest("no saved results")
+        import json
+        saved = json.loads(report.RESULTS.read_text())
+        self.assertEqual(sorted(saved["native"]), suite.names())
+        encoders = {report.ENCODING: tokens.counters()[report.ENCODING]}
+        for measure, rows in tokens.measure(suite.names(), encoders).items():
+            self.assertEqual(saved["tokens"][measure][report.ENCODING], rows[report.ENCODING], "run benchmarks.kernels.report again")
+        self.assertEqual(report.GRAPHIC.read_text(), report.draw(saved))
+        page = report.PAGE.read_text()
+        self.assertEqual(page, report.update_page(page, saved))
+
+
+if __name__ == "__main__":
+    unittest.main()

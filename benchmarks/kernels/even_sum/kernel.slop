@@ -1,0 +1,36 @@
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold_at,RowError,at_row}
+
+// Add the even numbers. An error carries the row that overflowed the total.
+fn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =
+  xs |> filter(|x| x%2==0)
+    |> try_fold_at(0,|total x row| at_row(total +? x,row))
+
+// Program
+fn read(src:Bytes)->Vec[i32] = {
+  let mut xs=Vec[i32]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i==lo { i=i+1 }
+    else if src[lo]==45 { xs.push(i32(-i64(parse_num(src[lo+1..i])))) }
+    else { xs.push(i32(parse_num(src[lo..i]))) }
+  }
+  move(xs)
+}
+
+fn main(in src:[u8])->usize = {
+  let xs=read(src)
+  match sum_even(xs) {
+    Ok(total) => {
+      print_num(total)
+      0
+    },
+    Err(e) => {
+      print_bytes("overflow at row ")
+      print_num(e.row)
+      1
+    }
+  }
+}

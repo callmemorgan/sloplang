@@ -1,0 +1,44 @@
+type Bad = Truncated(usize) | TooLong(usize)
+
+// Read one number, low seven bits first, and move past it.
+fn decode(src:Bytes,mut at:usize)->Result[u64,Bad] = {
+  let start=at
+  let mut value:u64=0
+  let mut shift=0
+  while at<src.len decreases src.len-at {
+    let b=src[at]
+    at=at+1
+    if shift==63 && b>1 { return Err(TooLong(start)) }
+    value=value | u64(b&127)<<shift
+    if b<128 { return Ok(value) }
+    shift=shift+7
+  }
+  Err(Truncated(start))
+}
+
+// Add every number. The total wraps at 64 bits.
+fn sum(src:Bytes)->Result[u64,Bad] = {
+  let mut total:u64=0
+  let mut at=0
+  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }
+  Ok(total)
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match sum(src) {
+  Ok(total) => {
+    print_num(total)
+    0
+  },
+  Err(bad) => match bad {
+    Truncated(at) => fail("truncated",at),
+    TooLong(at) => fail("too long",at)
+  }
+}

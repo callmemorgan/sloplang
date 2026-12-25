@@ -1,0 +1,85 @@
+type Token = Name | Number | Text | Symbol | End
+type Bad = BadByte(usize) | OpenText(usize)
+type Counts = {names:usize,numbers:usize,texts:usize,marks:usize}
+
+// Check whether a name can contain this byte. Names cannot start with a digit.
+fn word(c:u8)->Bool !{} = c>=97 && c<=122 || c>=65 && c<=90 || c>=48 && c<=57 || c==95
+
+// Skip blanks and comments. Then move past one token and return its kind.
+fn next(src:Bytes,mut at:usize)->Result[Token,Bad] = {
+  while at<src.len decreases src.len-at {
+    let start=at
+    let c=src[at]
+    at=at+1
+    if c==32 || c==9 || c==10 || c==13 { continue }
+    if c==47 && at<src.len && src[at]==47 {
+      while at<src.len && src[at]!=10 decreases src.len-at { at=at+1 }
+      continue
+    }
+    if c>=48 && c<=57 {
+      while at<src.len && src[at]>=48 && src[at]<=57 decreases src.len-at { at=at+1 }
+      return Ok(Number)
+    }
+    if word(c) {
+      while at<src.len && word(src[at]) decreases src.len-at { at=at+1 }
+      return Ok(Name)
+    }
+    if c==34 {
+      while at<src.len && src[at]!=34 decreases src.len+1-at {
+        at=at+(if src[at]==92 then 2 else 1)
+      }
+      if at>=src.len { return Err(OpenText(start)) }
+      at=at+1
+      return Ok(Text)
+    }
+    if c==33 || c==38 || c>=40 && c<=47 || c>=58 && c<=62 || c==91 || c==93 || c>=123 && c<=125 {
+      return Ok(Symbol)
+    }
+    return Err(BadByte(start))
+  }
+  Ok(End)
+}
+
+// Count the tokens of each kind until the input ends.
+fn scan(src:Bytes)->Result[Counts,Bad] = {
+  let mut at=0
+  let mut names=0
+  let mut numbers=0
+  let mut texts=0
+  let mut marks=0
+  while true decreases src.len-at {
+    match next(src,mut at)? {
+      Name => { names=names+1 },
+      Number => { numbers=numbers+1 },
+      Text => { texts=texts+1 },
+      Symbol => { marks=marks+1 },
+      End => { break }
+    }
+  }
+  Ok(Counts(names,numbers,texts,marks))
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match scan(src) {
+  Ok(counts) => {
+    write_num(counts.names)
+    write_byte(32)
+    write_num(counts.numbers)
+    write_byte(32)
+    write_num(counts.texts)
+    write_byte(32)
+    print_num(counts.marks)
+    0
+  },
+  Err(bad) => match bad {
+    BadByte(at) => fail("bad byte",at),
+    OpenText(at) => fail("open text",at)
+  }
+}

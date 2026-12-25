@@ -1,0 +1,63 @@
+use std.arithmetic.{Overflow}
+
+type Bad = Empty(usize) | BadDigit(usize) | TooBig(usize)
+
+// Extend a negative total by one digit, so the smallest value also fits.
+fn extend(n:i64,digit:u8)->Result[i64,Overflow] !{} = (n *? 10)? -? i64(digit)
+
+// Parse src[lo..hi] as a signed decimal. Errors carry a byte offset.
+fn number(src:Bytes,lo hi:usize)->Result[i64,Bad] !{} = {
+  let minus=lo<hi && src[lo]==45
+  let start=if minus then lo+1 else lo
+  if start==hi { return Err(Empty(lo)) }
+  let mut n:i64=0
+  for i in start..hi {
+    let c=src[i]
+    if c<48 || c>57 { return Err(BadDigit(i)) }
+    match extend(n,c-48) {
+      Ok(next) => { n=next },
+      Err(e) => { return Err(TooBig(lo)) }
+    }
+  }
+  if minus { return Ok(n) }
+  match 0 -? n {
+    Ok(total) => Ok(total),
+    Err(e) => Err(TooBig(lo))
+  }
+}
+
+// Add one number per line. The last newline is optional.
+fn sum(src:Bytes)->Result[i64,Bad] !{} = {
+  let mut total:i64=0
+  let mut lo=0
+  while lo<src.len decreases src.len+1-lo {
+    let mut hi=lo
+    while hi<src.len && src[hi]!=10 decreases src.len-hi { hi=hi+1 }
+    match total +? number(src,lo,hi)? {
+      Ok(next) => { total=next },
+      Err(e) => { return Err(TooBig(lo)) }
+    }
+    lo=hi+1
+  }
+  Ok(total)
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match sum(src) {
+  Ok(total) => {
+    print_num(total)
+    0
+  },
+  Err(bad) => match bad {
+    Empty(at) => fail("empty number",at),
+    BadDigit(at) => fail("bad digit",at),
+    TooBig(at) => fail("too big",at)
+  }
+}

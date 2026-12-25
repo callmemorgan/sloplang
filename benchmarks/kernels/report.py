@@ -1,0 +1,232 @@
+"""Collect every measure into results.json, then draw the graphic and fill in the README tables.
+
+The graphic keeps whole source, language only and editing costs in separate
+panels with separate axes. They answer different questions, so never add them.
+"""
+
+import argparse
+import json
+from math import log
+from pathlib import Path
+import platform
+import subprocess
+from xml.sax.saxutils import escape
+
+from benchmarks.encodings import counters
+from . import edits, native, tokens
+from .suite import CC, CXX, HERE, LANGUAGES, ROOT, RUSTC, names, version
+
+
+RESULTS = HERE / "results.json"
+PAGE = HERE / "README.md"
+GRAPHIC = ROOT / "assets/kernels.svg"
+ENCODING = "o200k_base"
+INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
+# A language keeps its color in every panel.
+COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
+FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
+WIDTH, HEIGHT = 1600, 1180
+ENOUGH = 6  # Fewer editing scenarios than this say more about the scenario than the language.
+
+
+def collect(chosen, extended):
+    """Run every measure. Whatever fails to agree raises an error, so nothing partial is saved."""
+    encoders = counters(extended, unigram=extended)
+    native.prepare(chosen, native.JOBS)
+    costs = {}
+    for name in chosen:
+        full = native.measure(name)
+        costs[name] = {"code_bytes": full["code_bytes"]}
+        for label in native.WORKLOADS:
+            # Keep only the numbers that a busy computer cannot change much.
+            costs[name][label] = {"input_bytes": full[label]["input_bytes"], "builds": {
+                build: {"instructions": row["instructions"][1], "branches": row["branches"][1],
+                        "allocator_calls": row["allocations"] + row["resizes"], "releases": row["releases"],
+                        "peak_heap_bytes": row["peak_heap_bytes"], "peak_rss_kib": row["peak_rss_kib"]}
+                for build, row in full[label]["builds"].items()}}
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    return {"base_revision": revision, "machine": f"{platform.system()} {platform.machine()}",
+            "tools": {"clang": version(CC), "clang++": version(CXX), "gcc": version(["gcc"]), "g++": version(["g++"]),
+                      "rustc": version(RUSTC), "go": version(["go"], "version")},
+            "tokens": tokens.measure(chosen, encoders),
+            "edits": edits.measure(edits.scenarios(), encoders), "native": costs}
+
+
+def ratios(results, build, against, label="workload"):
+    """Divide one build's instructions by another's, for every kernel."""
+    rows = {name: row[label]["builds"] for name, row in results["native"].items()}
+    return {name: row[build]["instructions"] / row[against]["instructions"] for name, row in rows.items()}
+
+
+def table(header, rows):
+    lines = [header, ["---"] + ["---:"] * (len(header) - 1), *rows]
+    return "\n".join("| " + " | ".join(line) + " |" for line in lines) + "\n"
+
+
+def token_table(results):
+    """Show each measure on one tokenizer, and how far the ratio to Slop moves across all of them."""
+    labels = {"whole": "Whole source", "kernel": "Language only", "kernel_without_layout": "Language only, without layout"}
+    others = [language for language in LANGUAGES if language != "slop"]
+    rows = []
+    for measure, label in labels.items():
+        by_encoding = {encoding: tokens.totals(counts) for encoding, counts in results["tokens"][measure].items()}
+        chosen = by_encoding[ENCODING]
+        spreads = [[total[language] / total["slop"] for total in by_encoding.values()] for language in others]
+        rows.append([label, f"{chosen['slop']:,}", *(f"{chosen[language]:,}" for language in others),
+                     ", ".join(f"{LANGUAGES[language]} {min(spread):.2f}–{max(spread):.2f}" for language, spread in zip(others, spreads))])
+    return table(["Tokens", *LANGUAGES.values(), f"Compared with Slop on {len(results['tokens']['whole'])} tokenizers"], rows)
+
+
+def native_table(results):
+    """Show instructions per input byte, and Slop's ratio to the matched builds."""
+    against = {"rust-checked": ratios(results, "slop", "rust-checked"), "cpp-checked": ratios(results, "slop", "cpp-checked")}
+    rows = []
+    for name, costs in sorted(results["native"].items()):
+        load = costs["workload"]
+        cells = [f"{load['builds'][build]['instructions'] / load['input_bytes']:.1f}" for build in native.BUILDS]
+        rows.append([f"[{name}]({name}/kernel.slop)", *cells, *(f"{pair[name]:.2f}" for pair in against.values())])
+    blanks = [""] * len(native.BUILDS)
+    rows.append(["**Geometric mean**", *blanks, *(f"**{native.geometric_mean(pair.values()):.2f}**" for pair in against.values())])
+    return table(["Instructions per input byte", "Slop", "Rust, checked", "C++, checked", "Rust", "C++", "Slop, GCC", "C++, GCC",
+                  "Slop ÷ Rust, checked", "Slop ÷ C++, checked"], rows)
+
+
+def code_table(results):
+    rows = [[name, *(f"{costs['code_bytes'][build]:,}" for build in native.MATCHED)] for name, costs in sorted(results["native"].items())]
+    return table(["Bytes of code", "Slop", "Rust", "C++"], rows)
+
+
+def memory_table(results):
+    """Show the kernels that build a result. Every other one must make no allocator calls."""
+    rows = []
+    for name, costs in sorted(results["native"].items()):
+        builds = costs["workload"]["builds"]
+        if any(builds[build]["allocator_calls"] for build in native.BUILDS):
+            rows.append([name, *(str(builds[build]["allocator_calls"]) for build in native.MATCHED),
+                         *(f"{builds[build]['peak_heap_bytes'] / 1024:,.0f}" for build in native.MATCHED)])
+    return table(["Kernel", *(f"{language}, {what}" for what in ("allocator calls", "peak heap KiB") for language in ("Slop", "Rust", "C++"))], rows)
+
+
+TABLES = {"tokens": token_table, "native": native_table, "code": code_table, "memory": memory_table}
+
+
+def update_page(page, results):
+    """Replace the text between a pair of markers for each table."""
+    for name, make in TABLES.items():
+        start, end = f"<!-- {name} -->\n", f"<!-- end {name} -->\n"
+        if page.count(start) != 1 or page.count(end) != 1:
+            raise ValueError(f"the page needs one pair of {name} markers")
+        before, rest = page.split(start)
+        page = before + start + make(results) + end + rest.split(end)[1]
+    return page
+
+
+def text(x, y, content, size=20, color=INK, anchor="start", weight=400):
+    return (f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{color}" text-anchor="{anchor}" '
+            f'font-weight="{weight}">{escape(content)}</text>')
+
+
+def bar(x, y, width, height, color):
+    """Round the end that shows the value and keep the end at zero square."""
+    r = min(4, width / 2)
+    return (f'<path d="M{x:.1f} {y:.1f}h{width - r:.1f}q{r:.1f} 0 {r:.1f} {r:.1f}v{height - 2 * r:.1f}'
+            f'q0 {r:.1f} {-r:.1f} {r:.1f}h{r - width:.1f}z" fill="{color}"/>')
+
+
+def bars(x, y, width, step, title, subtitle, values):
+    """Draw one measure as four labeled bars from zero."""
+    shapes = [text(x, y, title, 25, weight=600), text(x, y + 28, subtitle, 18, SOFT)]
+    top, left, room, thick = y + 46, x + 66, width - 66 - 90, step * 3 // 5
+    scale = room / max(values.values())
+    shapes.append(f'<path d="M{left - .5} {top - 4}v{len(values) * step}" stroke="{GRID}"/>')
+    for i, (language, value) in enumerate(values.items()):
+        middle = top + step * i + thick / 2
+        shapes += [text(left - 12, middle + 6, LANGUAGES[language], 19, anchor="end"),
+                   bar(left, middle - thick / 2, value * scale, thick, COLORS[language]),
+                   text(left + value * scale + 10, middle + 7, f"{value:,}", 19)]
+    return shapes
+
+
+def dots(x, y, width, height, results):
+    """Compare instruction counts kernel by kernel on a log scale."""
+    pairs = {"rs": ratios(results, "slop", "rust-checked"), "cpp": ratios(results, "slop", "cpp-checked")}
+    order = sorted(pairs["rs"], key=lambda name: pairs["rs"][name] * pairs["cpp"][name])
+    shapes = [text(x, y, "Native code: instructions that Slop runs", 25, weight=600),
+              text(x, y + 28, "Relative to Rust and C++ builds that also check overflow and indices", 18, SOFT)]
+    for i, (language, label) in enumerate((("rs", "compared with Rust"), ("cpp", "compared with C++"))):
+        shapes += [f'<circle cx="{x + 7 + 210 * i}" cy="{y + 58}" r="7" fill="{COLORS[language]}"/>',
+                   text(x + 21 + 210 * i, y + 64, label, 18)]
+    left, right, top = x + 158, x + width - 20, y + 104
+    everything = [value for row in pairs.values() for value in row.values()]
+    ticks = [t for t in (.125, .25, .5, 1, 2, 4, 8, 16) if t >= min(everything) / 2 and t <= max(everything) * 2]
+    low, high = min(ticks[0], min(everything) * .95), max(ticks[-1], max(everything) * 1.05)
+
+    def place(value):
+        return left + (right - left) * log(value / low) / log(high / low)
+
+    step = (height - 150) / len(order)
+    bottom = top + step * len(order)
+    for tick in ticks:
+        label = "same" if tick == 1 else f"{tick:g}x"
+        shapes.append(text(place(tick), top - 10, label, 17, SOFT, "middle"))
+        style = f'stroke="{SOFT}" stroke-width="1.5" stroke-dasharray="6 4"' if tick == 1 else f'stroke="{GRID}"'
+        shapes.append(f'<path d="M{place(tick):.1f} {top}V{bottom:.1f}" {style}/>')
+    for i, name in enumerate(order):
+        middle = top + step * (i + .5)
+        ends = [place(pairs[language][name]) for language in pairs]
+        shapes.append(text(left - 14, middle + 6, name.replace("_", " "), 18, anchor="end"))
+        # Two dots can share a value, so they sit slightly above and below the line.
+        for end, side in zip(ends, (-5, 5)):
+            shapes.append(f'<path d="M{place(1):.1f} {middle + side:.1f}H{end:.1f}" stroke="{GRID}" stroke-width="2"/>')
+        for language, end, side in zip(pairs, ends, (-5, 5)):
+            shapes.append(f'<circle cx="{end:.1f}" cy="{middle + side:.1f}" r="7" fill="{COLORS[language]}" stroke="{SURFACE}" stroke-width="2"/>')
+    means = [native.geometric_mean(pairs[language].values()) for language in pairs]
+    shapes.append(text(x, bottom + 34, f"Geometric mean: {means[0]:.2f}x Rust and {means[1]:.2f}x C++. "
+                       "Left of the dashed line, Slop runs fewer.", 18, SOFT))
+    return shapes
+
+
+def draw(results):
+    count = len(results["native"])
+    whole = tokens.totals(results["tokens"]["whole"][ENCODING])
+    kernel = tokens.totals(results["tokens"]["kernel"][ENCODING])
+    bare = tokens.totals(results["tokens"]["kernel_without_layout"][ENCODING])
+    changes = results["edits"][ENCODING]
+    # The file itself already shows up under whole source.
+    spent = {language: sum(row[language][key] for row in changes.values() for key in ("edit", "feedback", "repair"))
+             for language in LANGUAGES}
+    shapes = [text(60, 72, f"What {count} small kernels cost in Slop, Rust, C++ and Go", 38, weight=700),
+              text(60, 106, "Each panel answers a different question. Fewer is better in all of them.", 21, SOFT)]
+    panels = [("Whole source", f"Tokens in {count} complete programs, with imports, input and output", whole),
+              ("Language only", "Tokens in the kernels alone. Same algorithms, names and comments", kernel),
+              ("Language only, without layout", "The same kernels without indentation and optional spaces", bare)]
+    if len(changes) >= ENOUGH:
+        panels.append(("Editing", f"Tokens in the edits, error messages and repairs of {len(changes)} scripted changes", spent))
+    for i, (title, subtitle, values) in enumerate(panels):
+        shapes += bars(60, 176 + i * 920 / len(panels), 640, 44 if len(panels) < 4 else 38, title, subtitle, values)
+    shapes += dots(800, 176, 740, 880, results)
+    note = " The editing count leaves out the request and the file being edited." if len(changes) >= ENOUGH else ""
+    shapes += [text(60, 1112, f"Token counts use {ENCODING}.{note}", 17, SOFT),
+               text(60, 1138, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '
+            f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels in four languages">\n'
+            f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kernels", nargs="*", help="kernels to include (default: all)")
+    parser.add_argument("--chart-only", action="store_true", help="redraw the graphic from the saved results")
+    parser.add_argument("--extended", action="store_true", help="count with all eight tokenizers instead of two")
+    args = parser.parse_args()
+    if not args.chart_only:
+        RESULTS.write_text(json.dumps(collect(args.kernels or names(), args.extended), indent=1, sort_keys=True) + "\n")
+    results = json.loads(RESULTS.read_text())
+    GRAPHIC.write_text(draw(results))
+    PAGE.write_text(update_page(PAGE.read_text(), results))
+    subprocess.run(["rsvg-convert", "--zoom=2", "-o", GRAPHIC.with_suffix(".png"), GRAPHIC], check=True)
+    print(f"wrote {RESULTS.relative_to(ROOT)}, {GRAPHIC.relative_to(ROOT)} and {GRAPHIC.with_suffix('.png').relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
