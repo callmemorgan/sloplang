@@ -1,0 +1,11 @@
+// Read the last byte of a 64 KiB buffer n times, each time through a view.
+fn main()->Unit = {
+  let mut data=byte_vec()
+  for i in 0..65536 { vec_push(mut data,u8(i%256)) }
+  let mut total=0
+  for i in 0..parse_num(arg(0)) {
+    let text=vec_view(data)
+    total=total+widen(text[text.len-1])
+  }
+  print_num(total)
+}

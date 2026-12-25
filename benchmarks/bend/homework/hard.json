@@ -1,0 +1,234 @@
+[
+  {
+    "name": "firm.pomodoro_tally",
+    "from": "evals/firm.pomodoro_tally.bend",
+    "promises": [
+      {
+        "promise": "The tally counts exactly the completed pomodoros that the filter lists.",
+        "status": "proved",
+        "law": "done_counts",
+        "blockers": [],
+        "note": "The program runs the tally and the filter and proves that their two numbers agree for every log. A contract can use a recursive function only when its result has a formula, and a count has none. So the program also fills a table of running counts. The log is two arrays that the tally cuts into halves, not a tree."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/pomodoro_tally.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "firm.tictactoe_undo",
+    "from": "evals/firm.tictactoe_undo.bend",
+    "promises": [
+      {
+        "promise": "On a legal log, k cheap undos give the board of the log without its k newest moves.",
+        "status": "proved",
+        "law": "undo_ok",
+        "blockers": [],
+        "note": "The board is nine cells in one vector and a move is one byte. Both boards are really built and compared, and the contract says that they always match. A log with an illegal move ends the check early."
+      },
+      {
+        "promise": "Playing the k undone moves again restores the board.",
+        "status": "proved",
+        "law": "redo_ok",
+        "blockers": [],
+        "note": "Same setup. The replay and the undo share no proof about each other. Both are compared with a description of the board that a log leaves."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/tictactoe_undo.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hard.audit_undo",
+    "from": "evals/hard.audit_undo.bend",
+    "promises": [
+      {
+        "promise": "Undoing b actions and then a more is undoing a+b actions.",
+        "status": "proved",
+        "law": "undo_undo",
+        "blockers": [],
+        "note": "The log is a vector, not a rope whose halves replay in parallel. A sum past 64 bits is cut off at the largest number, which drops everything either way."
+      },
+      {
+        "promise": "Undo keeps the cached count of actions true.",
+        "status": "proved",
+        "law": "undo",
+        "blockers": [],
+        "note": "A vector's length is its count, so no second number can go wrong. The contract says how long the log is after an undo. The original caches a count in every node of a rope and has to prove more. audit_list.bend keeps a plain list in Bend and is shorter than ours."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/audit_undo.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hard.factor_power_reduce",
+    "from": "evals/hard.factor_power_reduce.bend",
+    "promises": [
+      {
+        "promise": "Reducing a power and raising the reduced factor to that power name the same number.",
+        "status": "weaker",
+        "law": "reduce_pow",
+        "blockers": [
+          "may_always_refuse"
+        ],
+        "note": "Factors are pairs of u64 numbers. A power that doesn't fit in 64 bits gives an error, never a wrong answer. But the contract allows that error for every power above 0, so a program that always refuses passes too. Slop has no power operator in contracts, so the proof works on tables of powers."
+      },
+      {
+        "promise": "It holds for numbers of any size.",
+        "status": "weaker",
+        "law": "reduce_pow",
+        "blockers": [
+          "unbounded_number"
+        ],
+        "note": "It holds when all four powers fit in 64 bits. Removing unbounded_number alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/factor_power_reduce.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hard.protocol_equivalence",
+    "from": "evals/hard.protocol_equivalence.bend",
+    "promises": [
+      {
+        "promise": "The comparison says Same only when both protocols need the same first credit for every final credit. Otherwise it names a final credit where they differ.",
+        "status": "proved",
+        "law": "compare",
+        "blockers": [],
+        "note": "need is the recursive definition from the original. A contract can use it here because its result has a formula with two numbers per step. Same covers every final credit up to 2^63-1."
+      },
+      {
+        "promise": "It holds for final credits and protocols of any size.",
+        "status": "weaker",
+        "law": "compare",
+        "blockers": [
+          "unbounded_number"
+        ],
+        "note": "Final credits end at 2^63-1 and a protocol at 2^30 steps. Each step's two numbers have to fit in 32 bits, or the program says that they don't. Removing unbounded_number alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/protocol_equivalence.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hard.resource_certificate",
+    "from": "evals/hard.resource_certificate.bend",
+    "promises": [
+      {
+        "promise": "Two trees with the same certificate are the same tree.",
+        "status": "weaker",
+        "law": "certificate_unique",
+        "blockers": [
+          "unbounded_number"
+        ],
+        "note": "Proved for certificates that fit in 64 bits. That's enough for a full tree with six levels of forks, and a bigger one gets no certificate at all. The numbers grow so fast that this leaves out most trees. Removing unbounded_number alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/resource_certificate.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hell.avl_leaderboard",
+    "from": "evals/hell.avl_leaderboard.bend",
+    "promises": [
+      {
+        "promise": "Adding a score keeps the tree in order within its bounds.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "may_always_refuse"
+        ],
+        "note": "Trees live in vectors of nodes and 0 is the empty tree. Every node also stores its smallest score, its largest score and its count, since a contract can't compute those by recursion. An insert that would go past 64 levels says so instead, but the contract lets it say that at any time. As in the original, nothing is proved about balance."
+      },
+      {
+        "promise": "Adding a score adds one to its count and changes no other count.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "about_one_score"
+        ],
+        "note": "The board counts one watched score. The contract holds for every choice of it, but the running code can read that choice. So a program that loses all other scores passes too."
+      },
+      {
+        "promise": "A board built from scores up to top is in order and holds nothing above top.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "may_always_refuse"
+        ],
+        "note": "Building can also end with an error, for a tree with more than 64 levels or a full table. The contract allows that error for every list that isn't empty."
+      },
+      {
+        "promise": "The board holds each score as many times as the list does.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "about_one_score"
+        ],
+        "note": "Said with a table of running counts for the list, and only for the watched score."
+      },
+      {
+        "promise": "The board lists its scores in ascending order.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "may_always_refuse"
+        ],
+        "note": "The listing is appended to a vector instead of put in front of a list. The contract lets it give up at any time."
+      },
+      {
+        "promise": "The listing holds each score as many times as the tree does.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "about_one_score"
+        ],
+        "note": "Said for a listing that starts empty or already holds something, and only for the watched score."
+      },
+      {
+        "promise": "The board holds as many scores as its list.",
+        "status": "weaker",
+        "law": "board_ok",
+        "blockers": [
+          "about_one_score"
+        ],
+        "note": "The same contract as for the counts. A flag makes the board count every score, and the running code can read that flag too."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/avl_leaderboard.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  }
+]

@@ -1,0 +1,5 @@
+// What main.slop has to keep. A person owns this folder. The bodies are fillers.
+
+fn main()->usize !{io}
+  ensures out==0 && stdout=="300\n"
+= 0

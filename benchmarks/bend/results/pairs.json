@@ -1,0 +1,2211 @@
+{
+ "versions": {
+  "bend": "2.0.41",
+  "slop": "0fee764bc6d7074adf3fcedbd6455dfcb295937f",
+  "z3": "5.5.0"
+ },
+ "summary": {
+  "bend": {
+   "bugs caught": "32 of 32",
+   "harmless edits that pass": "14 of 32",
+   "by kind": {
+    "swap operands": "0 of 8",
+    "equal test": "1 of 5",
+    "reorder branches": "1 of 5",
+    "extract a helper": "4 of 4",
+    "add a shortcut": "0 of 2",
+    "name a value": "3 of 3",
+    "rename a variable": "5 of 5",
+    "change the loop": "1 of 3"
+   },
+   "median message tokens": {
+    "bug": 185.5,
+    "harmless edit": 186.0
+   },
+   "once they are finished": "14 of 32",
+   "repairs of the edits": {
+    "number": 18,
+    "tokens added": 2312,
+    "median": 115.0,
+    "facts about numbers": 1619
+   },
+   "repairs of the loops": {
+    "position carried along": 409,
+    "start from zero": 393
+   },
+   "harmless edits with a bug's message": 18
+  },
+  "sturdy bend": {
+   "bugs caught": "32 of 32",
+   "harmless edits that pass": "27 of 32",
+   "by kind": {
+    "swap operands": "6 of 8",
+    "equal test": "4 of 5",
+    "reorder branches": "5 of 5",
+    "extract a helper": "4 of 4",
+    "add a shortcut": "0 of 2",
+    "name a value": "3 of 3",
+    "rename a variable": "5 of 5",
+    "change the loop": "1 of 3"
+   },
+   "median message tokens": {
+    "bug": 175.0,
+    "harmless edit": 175
+   },
+   "once they are finished": "27 of 32",
+   "repairs of the edits": {
+    "number": 5,
+    "tokens added": 539,
+    "median": 100,
+    "facts about numbers": 247
+   },
+   "repairs of the loops": {},
+   "harmless edits with a bug's message": 4
+  },
+  "slop": {
+   "bugs caught": "32 of 32",
+   "harmless edits that pass": "22 of 32",
+   "by kind": {
+    "swap operands": "8 of 8",
+    "equal test": "4 of 5",
+    "reorder branches": "5 of 5",
+    "extract a helper": "0 of 4",
+    "add a shortcut": "2 of 2",
+    "name a value": "3 of 3",
+    "rename a variable": "0 of 5",
+    "change the loop": "1 of 3"
+   },
+   "median message tokens": {
+    "bug": 103.0,
+    "harmless edit": 65.0
+   },
+   "once they are finished": "31 of 32",
+   "repairs of the edits": {
+    "number": 10,
+    "tokens added": 64,
+    "median": 4.0,
+    "facts about numbers": 0
+   },
+   "repairs of the loops": {
+    "last element carried along": 8,
+    "start from zero": 8
+   },
+   "input shown for bugs": {
+    "breaks a promise": 26,
+    "stops the program": 6,
+    "doubted": 19
+   },
+   "fuzz on bugs": {
+    "fails": 32
+   },
+   "input shown for harmless edits": {
+    "is fine": 5,
+    "none": 5,
+    "doubted": 4
+   },
+   "fuzz on harmless edits": {
+    "finds nothing": 32
+   }
+  },
+  "sturdy slop": {
+   "bugs caught": "32 of 32",
+   "harmless edits that pass": "23 of 32",
+   "by kind": {
+    "swap operands": "8 of 8",
+    "equal test": "5 of 5",
+    "reorder branches": "5 of 5",
+    "extract a helper": "0 of 4",
+    "add a shortcut": "2 of 2",
+    "name a value": "3 of 3",
+    "rename a variable": "0 of 5",
+    "change the loop": "1 of 3"
+   },
+   "median message tokens": {
+    "bug": 103.0,
+    "harmless edit": 38
+   },
+   "once they are finished": "32 of 32",
+   "repairs of the edits": {
+    "number": 9,
+    "tokens added": 63,
+    "median": 5,
+    "facts about numbers": 0
+   },
+   "repairs of the loops": {
+    "last element carried along": 8,
+    "start from zero": 8
+   },
+   "input shown for bugs": {
+    "breaks a promise": 26,
+    "stops the program": 6,
+    "doubted": 19
+   },
+   "fuzz on bugs": {
+    "fails": 32
+   },
+   "input shown for harmless edits": {
+    "is fine": 4,
+    "none": 5,
+    "doubted": 3
+   },
+   "fuzz on harmless edits": {
+    "finds nothing": 32
+   }
+  },
+  "repairs of what breaks both first versions": {
+   "largest, start from zero": {
+    "bend": 393,
+    "slop": 8
+   },
+   "insert, other side of equals": {
+    "bend": 83,
+    "slop": 1
+   }
+  }
+ },
+ "tokens": {
+  "clamp": {
+   "inputs": 196,
+   "bend": {
+    "program": 51,
+    "promise": 223,
+    "proof": 426
+   },
+   "sturdy bend": {
+    "program": 103,
+    "promise": 223,
+    "proof": 986
+   },
+   "slop": {
+    "program": 29,
+    "promise": 37,
+    "proof": 0
+   }
+  },
+  "transfer": {
+   "inputs": 288,
+   "bend": {
+    "program": 60,
+    "promise": 147,
+    "proof": 457
+   },
+   "sturdy bend": {
+    "program": 98,
+    "promise": 147,
+    "proof": 562
+   },
+   "slop": {
+    "program": 44,
+    "promise": 46,
+    "proof": 0
+   }
+  },
+  "find": {
+   "inputs": 363,
+   "bend": {
+    "program": 95,
+    "promise": 138,
+    "proof": 149
+   },
+   "sturdy bend": {
+    "program": 122,
+    "promise": 138,
+    "proof": 228
+   },
+   "slop": {
+    "program": 46,
+    "promise": 32,
+    "proof": 15
+   }
+  },
+  "cap": {
+   "inputs": 425,
+   "bend": {
+    "program": 52,
+    "promise": 122,
+    "proof": 122
+   },
+   "sturdy bend": {
+    "program": 101,
+    "promise": 122,
+    "proof": 285
+   },
+   "slop": {
+    "program": 49,
+    "promise": 41,
+    "proof": 57
+   }
+  },
+  "sorted": {
+   "inputs": 341,
+   "bend": {
+    "program": 57,
+    "promise": 135,
+    "proof": 164
+   },
+   "sturdy bend": {
+    "program": 82,
+    "promise": 135,
+    "proof": 261
+   },
+   "slop": {
+    "program": 45,
+    "promise": 22,
+    "proof": 18
+   }
+  },
+  "largest": {
+   "inputs": 340,
+   "bend": {
+    "program": 40,
+    "promise": 130,
+    "proof": 464
+   },
+   "sturdy bend": {
+    "program": 61,
+    "promise": 130,
+    "proof": 593
+   },
+   "slop": {
+    "program": 54,
+    "promise": 42,
+    "proof": 31
+   }
+  },
+  "pages": {
+   "inputs": 240,
+   "bend": {
+    "program": 125,
+    "promise": 110,
+    "proof": 540
+   },
+   "sturdy bend": {
+    "program": 125,
+    "promise": 160,
+    "proof": 436
+   },
+   "slop": {
+    "program": 28,
+    "promise": 23,
+    "proof": 0
+   }
+  },
+  "insert": {
+   "inputs": 350,
+   "bend": {
+    "program": 70,
+    "promise": 231,
+    "proof": 667
+   },
+   "sturdy bend": {
+    "program": 108,
+    "promise": 231,
+    "proof": 494
+   },
+   "slop": {
+    "program": 84,
+    "promise": 121,
+    "proof": 65
+   },
+   "sturdy slop": {
+    "program": 84,
+    "promise": 121,
+    "proof": 65
+   }
+  }
+ },
+ "changes": [
+  {
+   "task": "clamp",
+   "change": "lower limit on both sides",
+   "kind": "wrong variable",
+   "group": "bug",
+   "bend": {
+    "other results": 35,
+    "passes": false,
+    "message tokens": 248
+   },
+   "sturdy bend": {
+    "other results": 35,
+    "passes": false,
+    "message tokens": 253
+   },
+   "slop": {
+    "other results": 35,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 73,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "no upper limit",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 56,
+    "passes": false,
+    "message tokens": 229
+   },
+   "sturdy bend": {
+    "other results": 56,
+    "passes": false,
+    "message tokens": 128
+   },
+   "slop": {
+    "other results": 56,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 73,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "first test against the wrong limit",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 35,
+    "passes": false,
+    "message tokens": 248
+   },
+   "sturdy bend": {
+    "other results": 35,
+    "passes": false,
+    "message tokens": 284
+   },
+   "slop": {
+    "other results": 35,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 75,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "one past the upper limit",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 21,
+    "passes": false,
+    "message tokens": 252
+   },
+   "sturdy bend": {
+    "other results": 21,
+    "passes": false,
+    "message tokens": 128
+   },
+   "slop": {
+    "other results": 21,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 69,
+    "shown input": "stops the program",
+    "doubted": false
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 248,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 112
+     },
+     "the rest": {
+      "tokens removed": 4,
+      "added": 27
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "include equality",
+   "kind": "equal test",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 248,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 6,
+      "added": 274
+     },
+     "the rest": {
+      "tokens removed": 31,
+      "added": 30
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "upper limit first",
+   "kind": "reorder branches",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 248,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 39,
+      "added": 39
+     },
+     "the rest": {
+      "tokens removed": 51,
+      "added": 57
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "clamp",
+   "change": "extract the upper limit",
+   "kind": "extract a helper",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 110,
+    "shown input": "is fine",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 15
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "no check",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 162,
+    "passes": false,
+    "message tokens": 250
+   },
+   "sturdy bend": {
+    "other results": 162,
+    "passes": false,
+    "message tokens": 241
+   },
+   "slop": {
+    "other results": "stops",
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 61,
+    "shown input": "stops the program",
+    "doubted": false
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "refuses the whole balance",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 36,
+    "passes": false,
+    "message tokens": 284
+   },
+   "sturdy bend": {
+    "other results": 36,
+    "passes": false,
+    "message tokens": 175
+   },
+   "slop": {
+    "other results": 36,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 83,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "checks the other balance",
+   "kind": "wrong variable",
+   "group": "bug",
+   "bend": {
+    "other results": 70,
+    "passes": false,
+    "message tokens": 284
+   },
+   "sturdy bend": {
+    "other results": 70,
+    "passes": false,
+    "message tokens": 275
+   },
+   "slop": {
+    "other results": "stops",
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 70,
+    "shown input": "stops the program",
+    "doubted": false
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "money appears",
+   "kind": "missing step",
+   "group": "bug",
+   "bend": {
+    "other results": 90,
+    "passes": false,
+    "message tokens": 280
+   },
+   "sturdy bend": {
+    "other results": 90,
+    "passes": false,
+    "message tokens": 271
+   },
+   "slop": {
+    "other results": 90,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 86,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "mirror the sum",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 284,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 174
+     },
+     "the rest": {
+      "tokens removed": 6,
+      "added": 43
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 275,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 174
+     },
+     "the rest": {
+      "tokens removed": 6,
+      "added": 43
+     }
+    }
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "accept first",
+   "kind": "reorder branches",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 284,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 86
+     },
+     "the rest": {
+      "tokens removed": 7,
+      "added": 20
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "nothing to move",
+   "kind": "add a shortcut",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 242,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 98
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 233,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 0,
+      "added": 100
+     }
+    }
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "transfer",
+   "change": "name the rest",
+   "kind": "name a value",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "find",
+   "change": "one too far",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 270,
+    "passes": false,
+    "message tokens": 171
+   },
+   "sturdy bend": {
+    "other results": 270,
+    "passes": false,
+    "message tokens": 140
+   },
+   "slop": {
+    "other results": 270,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 115,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "find",
+   "change": "past the end",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 93,
+    "passes": false,
+    "message tokens": 70
+   },
+   "sturdy bend": {
+    "other results": 93,
+    "passes": false,
+    "message tokens": 70
+   },
+   "slop": {
+    "other results": 93,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 113,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "find",
+   "change": "skips the last",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 45,
+    "passes": false,
+    "message tokens": 149
+   },
+   "sturdy bend": {
+    "other results": 45,
+    "passes": false,
+    "message tokens": 171
+   },
+   "slop": {
+    "other results": 45,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 115,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "find",
+   "change": "stops at anything larger",
+   "kind": "wrong comparison",
+   "group": "bug",
+   "bend": {
+    "other results": 138,
+    "passes": false,
+    "message tokens": 163
+   },
+   "sturdy bend": {
+    "other results": 138,
+    "passes": false,
+    "message tokens": 153
+   },
+   "slop": {
+    "other results": 138,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 115,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "find",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 163,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 97
+     },
+     "the rest": {
+      "tokens removed": 5,
+      "added": 7
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "find",
+   "change": "rename",
+   "kind": "rename a variable",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 1,
+      "added": 2
+     },
+     "slop rename does it": true
+    }
+   }
+  },
+  {
+   "task": "find",
+   "change": "skip misses first",
+   "kind": "reorder branches",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 174,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 2,
+      "added": 5
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "find",
+   "change": "extract the test",
+   "kind": "extract a helper",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 92,
+    "shown input": "is fine",
+    "doubted": true,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 10
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "find",
+   "change": "position carried along",
+   "kind": "change the loop",
+   "group": "later",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 199,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 159
+     },
+     "the rest": {
+      "tokens removed": 33,
+      "added": 250
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 233
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "cap",
+   "change": "raises instead",
+   "kind": "wrong comparison",
+   "group": "bug",
+   "bend": {
+    "other results": 408,
+    "passes": false,
+    "message tokens": 131
+   },
+   "sturdy bend": {
+    "other results": 408,
+    "passes": false,
+    "message tokens": 114
+   },
+   "slop": {
+    "other results": 408,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 139,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "cap",
+   "change": "one above the limit",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 196,
+    "passes": false,
+    "message tokens": 135
+   },
+   "sturdy bend": {
+    "other results": 196,
+    "passes": false,
+    "message tokens": 214
+   },
+   "slop": {
+    "other results": 196,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 139,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "cap",
+   "change": "leaves the last",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 126,
+    "passes": false,
+    "message tokens": 188
+   },
+   "sturdy bend": {
+    "other results": 126,
+    "passes": false,
+    "message tokens": 188
+   },
+   "slop": {
+    "other results": 126,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 135,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "cap",
+   "change": "stops too soon",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 90,
+    "passes": false,
+    "message tokens": 211
+   },
+   "sturdy bend": {
+    "other results": 90,
+    "passes": false,
+    "message tokens": 211
+   },
+   "slop": {
+    "other results": 90,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 142,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "cap",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 131,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 120
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 29
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "cap",
+   "change": "include equality",
+   "kind": "equal test",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 148,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 124
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 43
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "cap",
+   "change": "name the element",
+   "kind": "name a value",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "cap",
+   "change": "rename",
+   "kind": "rename a variable",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 3
+     },
+     "slop rename does it": true
+    }
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "equal neighbours",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 54,
+    "passes": false,
+    "message tokens": 220
+   },
+   "sturdy bend": {
+    "other results": 54,
+    "passes": false,
+    "message tokens": 104
+   },
+   "slop": {
+    "other results": 54,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 103,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "skips the last pair",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 71,
+    "passes": false,
+    "message tokens": 208
+   },
+   "sturdy bend": {
+    "other results": 71,
+    "passes": false,
+    "message tokens": 203
+   },
+   "slop": {
+    "other results": 71,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 103,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "compares with the first",
+   "kind": "wrong variable",
+   "group": "bug",
+   "bend": {
+    "other results": 75,
+    "passes": false,
+    "message tokens": 220
+   },
+   "sturdy bend": {
+    "other results": 75,
+    "passes": false,
+    "message tokens": 215
+   },
+   "slop": {
+    "other results": 75,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 97,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "empty isn't sorted",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 1,
+    "passes": false,
+    "message tokens": 67
+   },
+   "sturdy bend": {
+    "other results": 1,
+    "passes": false,
+    "message tokens": 67
+   },
+   "slop": {
+    "other results": 1,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 73,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 221,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 96
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 30
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "negate the opposite",
+   "kind": "equal test",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 223,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 59
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 35
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "extract the test",
+   "kind": "extract a helper",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 94,
+    "shown input": "is fine",
+    "doubted": true,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 10
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "rename",
+   "kind": "rename a variable",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 1,
+      "added": 2
+     },
+     "slop rename does it": true
+    }
+   }
+  },
+  {
+   "task": "sorted",
+   "change": "last element carried along",
+   "kind": "change the loop",
+   "group": "later",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 115,
+    "shown input": "is fine",
+    "doubted": true,
+    "repair": {
+     "annotations": {
+      "tokens removed": 0,
+      "added": 8
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "largest",
+   "change": "smallest",
+   "kind": "wrong comparison",
+   "group": "bug",
+   "bend": {
+    "other results": 336,
+    "passes": false,
+    "message tokens": 182
+   },
+   "sturdy bend": {
+    "other results": 336,
+    "passes": false,
+    "message tokens": 106
+   },
+   "slop": {
+    "other results": 324,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 103,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "largest",
+   "change": "ignores the last",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 56,
+    "passes": false,
+    "message tokens": 179
+   },
+   "sturdy bend": {
+    "other results": 56,
+    "passes": false,
+    "message tokens": 175
+   },
+   "slop": {
+    "other results": 56,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 105,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "largest",
+   "change": "one too large",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 340,
+    "passes": false,
+    "message tokens": 185
+   },
+   "sturdy bend": {
+    "other results": 340,
+    "passes": false,
+    "message tokens": 181
+   },
+   "slop": {
+    "other results": 340,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 94,
+    "shown input": "stops the program",
+    "doubted": true
+   }
+  },
+  {
+   "task": "largest",
+   "change": "compares neighbours",
+   "kind": "wrong variable",
+   "group": "bug",
+   "bend": {
+    "other results": 40,
+    "passes": false,
+    "message tokens": 179
+   },
+   "sturdy bend": {
+    "other results": 40,
+    "passes": false,
+    "message tokens": 175
+   },
+   "slop": {
+    "other results": 40,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 109,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "largest",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 182,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 120
+     },
+     "the rest": {
+      "tokens removed": 18,
+      "added": 44
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "largest",
+   "change": "one element",
+   "kind": "add a shortcut",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 179,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 5,
+      "added": 70
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 175,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 5,
+      "added": 70
+     }
+    }
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "largest",
+   "change": "extract the choice",
+   "kind": "extract a helper",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 103,
+    "shown input": "is fine",
+    "doubted": true,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 14
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "largest",
+   "change": "rename",
+   "kind": "rename a variable",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 2,
+      "added": 2
+     },
+     "slop rename does it": true
+    }
+   }
+  },
+  {
+   "task": "largest",
+   "change": "start from zero",
+   "kind": "change the loop",
+   "group": "later",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 187,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 88,
+      "added": 393
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 108
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 68,
+    "shown input": "is fine",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 0,
+      "added": 8
+     },
+     "slop rename does it": false
+    }
+   }
+  },
+  {
+   "task": "pages",
+   "change": "rounds down",
+   "kind": "missing case",
+   "group": "bug",
+   "bend": {
+    "other results": 157,
+    "passes": false,
+    "message tokens": 168
+   },
+   "sturdy bend": {
+    "other results": 157,
+    "passes": false,
+    "message tokens": 142
+   },
+   "slop": {
+    "other results": 157,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 65,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "pages",
+   "change": "a page too many",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 75,
+    "passes": false,
+    "message tokens": 168
+   },
+   "sturdy bend": {
+    "other results": 75,
+    "passes": false,
+    "message tokens": 142
+   },
+   "slop": {
+    "other results": 75,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 68,
+    "shown input": "stops the program",
+    "doubted": false
+   }
+  },
+  {
+   "task": "pages",
+   "change": "crowded pages",
+   "kind": "wrong bound",
+   "group": "bug",
+   "bend": {
+    "other results": 133,
+    "passes": false,
+    "message tokens": 172
+   },
+   "sturdy bend": {
+    "other results": 133,
+    "passes": false,
+    "message tokens": 146
+   },
+   "slop": {
+    "other results": 133,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 68,
+    "shown input": "stops the program",
+    "doubted": false
+   }
+  },
+  {
+   "task": "pages",
+   "change": "a page for nothing",
+   "kind": "wrong case",
+   "group": "bug",
+   "bend": {
+    "other results": 8,
+    "passes": false,
+    "message tokens": 116
+   },
+   "sturdy bend": {
+    "other results": 8,
+    "passes": false,
+    "message tokens": 82
+   },
+   "slop": {
+    "other results": 8,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 73,
+    "shown input": "breaks a promise",
+    "doubted": false
+   }
+  },
+  {
+   "task": "pages",
+   "change": "mirror the sum",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 173,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 73
+     },
+     "the rest": {
+      "tokens removed": 2,
+      "added": 87
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 147,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 73
+     },
+     "the rest": {
+      "tokens removed": 2,
+      "added": 78
+     }
+    }
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "pages",
+   "change": "items first",
+   "kind": "reorder branches",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "pages",
+   "change": "no special case",
+   "kind": "equal test",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "pages",
+   "change": "name the other pages",
+   "kind": "name a value",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "insert",
+   "change": "wrong way round",
+   "kind": "wrong comparison",
+   "group": "bug",
+   "bend": {
+    "other results": 276,
+    "passes": false,
+    "message tokens": 186
+   },
+   "sturdy bend": {
+    "other results": 276,
+    "passes": false,
+    "message tokens": 152
+   },
+   "slop": {
+    "other results": 276,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 150,
+    "shown input": "breaks a promise",
+    "doubted": true
+   },
+   "sturdy slop": {
+    "other results": 276,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 150,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "insert",
+   "change": "never written",
+   "kind": "missing step",
+   "group": "bug",
+   "bend": {
+    "other results": 224,
+    "passes": false,
+    "message tokens": 184
+   },
+   "sturdy bend": {
+    "other results": 224,
+    "passes": false,
+    "message tokens": 227
+   },
+   "slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 117,
+    "shown input": "breaks a promise",
+    "doubted": true
+   },
+   "sturdy slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 116,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "insert",
+   "change": "one place late",
+   "kind": "off by one",
+   "group": "bug",
+   "bend": {
+    "other results": 84,
+    "passes": false,
+    "message tokens": 186
+   },
+   "sturdy bend": {
+    "other results": 84,
+    "passes": false,
+    "message tokens": 229
+   },
+   "slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 116,
+    "shown input": "breaks a promise",
+    "doubted": true
+   },
+   "sturdy slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 116,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "insert",
+   "change": "overwrites",
+   "kind": "wrong variable",
+   "group": "bug",
+   "bend": {
+    "other results": 84,
+    "passes": false,
+    "message tokens": 186
+   },
+   "sturdy bend": {
+    "other results": 84,
+    "passes": false,
+    "message tokens": 229
+   },
+   "slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 153,
+    "shown input": "breaks a promise",
+    "doubted": true
+   },
+   "sturdy slop": {
+    "other results": 155,
+    "passes": false,
+    "fuzz": "fails",
+    "message tokens": 153,
+    "shown input": "breaks a promise",
+    "doubted": true
+   }
+  },
+  {
+   "task": "insert",
+   "change": "mirror",
+   "kind": "swap operands",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 186,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 96
+     },
+     "the rest": {
+      "tokens removed": 9,
+      "added": 11
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   },
+   "sturdy slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "insert",
+   "change": "other side of equals",
+   "kind": "equal test",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 186,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 1,
+      "added": 69
+     },
+     "the rest": {
+      "tokens removed": 4,
+      "added": 14
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 144,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 0,
+      "added": 0
+     },
+     "the rest": {
+      "tokens removed": 1,
+      "added": 1
+     }
+    }
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 150,
+    "shown input": "is fine",
+    "doubted": true,
+    "repair": {
+     "annotations": {
+      "tokens removed": 1,
+      "added": 1
+     },
+     "slop rename does it": false
+    }
+   },
+   "sturdy slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "insert",
+   "change": "opposite question",
+   "kind": "reorder branches",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": false,
+    "message tokens": 186,
+    "repair": {
+     "facts about numbers": {
+      "tokens removed": 12,
+      "added": 80
+     },
+     "the rest": {
+      "tokens removed": 33,
+      "added": 43
+     }
+    }
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   },
+   "sturdy slop": {
+    "other results": 0,
+    "passes": true,
+    "fuzz": "finds nothing"
+   }
+  },
+  {
+   "task": "insert",
+   "change": "rename",
+   "kind": "rename a variable",
+   "group": "edit",
+   "bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "sturdy bend": {
+    "other results": 0,
+    "passes": true
+   },
+   "slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 4,
+      "added": 5
+     },
+     "slop rename does it": true
+    }
+   },
+   "sturdy slop": {
+    "other results": 0,
+    "passes": false,
+    "fuzz": "finds nothing",
+    "message tokens": 38,
+    "shown input": "none",
+    "doubted": false,
+    "repair": {
+     "annotations": {
+      "tokens removed": 4,
+      "added": 5
+     },
+     "slop rename does it": true
+    }
+   }
+  }
+ ]
+}

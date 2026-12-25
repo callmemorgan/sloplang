@@ -1,0 +1,64 @@
+pub type Option[T] = None | Some(T)
+
+// A page holds the keys of its orders and the cursor of the page after it.
+pub type Page = {keys:Vec[u32],next:Option[usize]}
+
+// The pages of a walk, one after another. Page i starts at at[i] and ends before at[i+1].
+pub type Walk = {keys:Vec[u32],at:Vec[usize]}
+
+// Return the next n open orders from table row at. Column open is zero for a
+// closed order. A full page only has a cursor if another open order follows.
+pub fn page(in keys:[u32],in open:[u8],n at:usize)->Page !{alloc,state}
+  requires keys.len==open.len
+  ensures match out.next {
+    Some(next) => out.keys.len==n && at+n<=next && next<open.len,
+    None => out.keys.len<=n && (out.keys.len==0 || at+out.keys.len<=open.len)
+  }
+= {
+  let mut found=Vec[u32]()
+  for i in at..open.len
+    invariant found.len<=n && (found.len==0 || at+found.len<=i) {
+    if open[i]!=0 {
+      if found.len==n { return Page(move(found),Some(i)) }
+      found.push(keys[i])
+    }
+  }
+  Page(move(found),None)
+}
+
+fn add_page(mut walk:Walk,in p:Page)->Unit !{alloc,state}
+  requires walk.keys.len+p.keys.len<=isize.max/4 && walk.at.len<isize.max/8
+  ensures walk.keys.len==old(walk.keys.len)+p.keys.len
+  ensures walk.at.len==old(walk.at.len)+1 && walk.at[old(walk.at.len)]==walk.keys.len &&
+    all(0,old(walk.at.len),|i| walk.at[i]==old(walk.at[i]))
+= {
+  for i in 0..p.keys.len
+    invariant walk.keys.len==old(walk.keys.len)+i {
+    walk.keys.push(p.keys[i])
+  }
+  let end=walk.keys.len
+  walk.at.push(end)
+}
+
+// Ask for page after page until one has no cursor, at most fuel times.
+// Every page but the last holds exactly n keys.
+pub fn cursor_pages_full(in keys:[u32],in open:[u8],n fuel:usize)->Walk !{alloc,state}
+  requires keys.len==open.len && fuel<=isize.max/16
+  ensures out.at.len>0 && out.at[0]==0 && out.at[out.at.len-1]==out.keys.len
+  ensures all(0,out.at.len-1,|i| out.at[i]<=out.at[i+1] && (i+2<out.at.len ==> out.at[i+1]==out.at[i]+n))
+= {
+  let mut walk=Walk(Vec[u32](),Vec[usize]())
+  walk.at.push(0)
+  let mut row=0
+  for asked in 0..fuel
+    invariant walk.at.len==asked+1 && walk.at[0]==0 && walk.at[asked]==walk.keys.len<=row<=open.len
+    invariant all(0,asked,|i| walk.at[i+1]==walk.at[i]+n) {
+    let p=page(keys,open,n,row)
+    add_page(mut walk,p)
+    match p.next {
+      Some(next) => { row=next },
+      None => { return move(walk) }
+    }
+  }
+  move(walk)
+}

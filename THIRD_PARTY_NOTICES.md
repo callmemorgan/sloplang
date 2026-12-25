@@ -159,6 +159,10 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 ```
 
+## Bend
+
+Some files in [benchmarks/bend](benchmarks/bend/README.md#license) are ports or changed copies of parts of [Bend](https://github.com/bendlang/bend/tree/4196f030447ad669a56a6fefa061203d8d0c1d5b) by HigherOrderCO: six of its benchmarks, most of its exercises, a few lemmas and parts of three of its demos. Bend is available under the [Apache License 2.0](benchmarks/bend/LICENSE-Bend.txt).
+
 ## ts-rattle
 
 The [patch for TypeScript's checker](tools/ts/patches/checker.patch) adapts how [ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/7816fdbcce30d89ebb68157f62fccedd50874434) remembers inference steps, tag comparisons and JSX attributes. The six `infer_from_*.ts` programs in [tools/ts/testdata/shortcuts](tools/ts/testdata/shortcuts) come from its tests. ts-rattle is a port of [ts-rust](https://github.com/pingdotgg/ts-rust), and both use this license.

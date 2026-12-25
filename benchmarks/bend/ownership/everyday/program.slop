@@ -1,0 +1,19 @@
+// Return n numbers that look random.
+pub fn numbers(n:usize)->Vec[u32] = {
+  let mut xs=Vec[u32]()
+  for i in 0..n { xs.push(u32(i) *% 2654435761) }
+  move(xs)
+}
+
+// Return n numbers from 0 to 3.
+pub fn digits(n:usize)->Vec[u32] = {
+  let mut xs=Vec[u32]()
+  for i in 0..n { xs.push(u32(i) *% u32(i) *% 2654435761 >> 30) }
+  move(xs)
+}
+
+pub fn sum(in xs:[u32])->u32 = {
+  let mut total:u32=0
+  for i in 0..xs.len { total=total *% 5 +% xs[i] }
+  total
+}

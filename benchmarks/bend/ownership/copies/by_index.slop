@@ -1,0 +1,12 @@
+// Add up a list by index.
+fn sum(in xs:[u32])->u32 = {
+  let mut total:u32=0
+  for i in 0..xs.len { total=total +% xs[i] }
+  total
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  for i in 0..1<<parse_num(arg(0)) { xs.push(3) }
+  print_num(sum(xs))
+}

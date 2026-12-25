@@ -1,0 +1,89 @@
+// Phases of some work. Phase i has label labels[i] and takes ticks[i].
+pub type Phases = {labels:Vec[u32],ticks:Vec[u32]}
+
+// The same phases with their times. Phase i starts at at[i] and is done at at[i+1].
+pub type Timeline = {labels:Vec[u32],at:Vec[u64]}
+
+// Does each phase start when the one before it is done?
+fn is_timeline(in ticks:[u32],in at:[u64])->Bool !{}
+  ensures out==(at.len==ticks.len+1 && at[0]==0 && all(0,ticks.len,|i| at[i+1]==at[i]+ticks[i]))
+= {
+  if at.len<=ticks.len || at.len-1!=ticks.len || at[0]!=0 { return false }
+  for i in 0..ticks.len
+    invariant all(0,i,|j| at[j+1]==at[j]+ticks[j]) {
+    if at[i+1]<at[i] || at[i+1]-at[i]!=u64(ticks[i]) { return false }
+  }
+  true
+}
+
+fn join(in a b:[u32])->Vec[u32] !{alloc,state}
+  requires a.len<=4294967296 && b.len<=4294967296
+  ensures out.len==a.len+b.len && all(0,out.len,|i| out[i]==(if i<a.len then a[i] else b[i-a.len]))
+= {
+  let mut both=Vec[u32]()
+  for i in 0..a.len+b.len
+    invariant both.len==i && all(0,i,|j| both[j]==(if j<a.len then a[j] else b[j-a.len])) {
+    both.push(if i<a.len then a[i] else b[i-a.len])
+  }
+  move(both)
+}
+
+// The last time is the total duration.
+pub fn timeline(in work:Phases)->Timeline !{alloc,state}
+  requires work.labels.len==work.ticks.len && work.ticks.len<=4294967296
+  ensures out.labels.len==work.labels.len && all(0,out.labels.len,|i| out.labels[i]==work.labels[i])
+  ensures all(0,out.at.len,|i| out.at[i]<=i*4294967295) && is_timeline(work.ticks,out.at)
+= {
+  let labels=join(work.labels,work.labels[0..0])
+  let mut at=Vec[u64]()
+  at.push(0)
+  for i in 0..work.ticks.len
+    invariant is_timeline(work.ticks[0..i],at) && all(0,i+1,|j| at[j]<=j*4294967295) {
+    let start=at[i]
+    at.push(start+u64(work.ticks[i]))
+  }
+  Timeline(move(labels),move(at))
+}
+
+pub fn timeline_empty()->Bool !{alloc,state}
+  ensures out
+= {
+  let nothing=Phases(Vec[u32](),Vec[u32]())
+  let done=timeline(nothing)
+  done.labels.len==0 && done.at.len==1
+}
+
+// Appended phases follow the first ones, all later by the total duration of those.
+pub fn conservation_timeline(in xs ys:Phases)->Bool !{alloc,state}
+  requires xs.ticks.len+ys.ticks.len<=4294967296 && xs.labels.len==xs.ticks.len && ys.labels.len==ys.ticks.len
+  ensures out
+= {
+  let both=Phases(join(xs.labels,ys.labels),join(xs.ticks,ys.ticks))
+  let whole=timeline(both)
+  let first=timeline(xs)
+  let second=timeline(ys)
+  let n=xs.ticks.len
+  for i in 0..n
+    invariant whole.at[i]==first.at[i] {
+    if whole.at[i+1]!=first.at[i+1] { return false }
+  }
+  for i in 0..ys.ticks.len
+    invariant whole.at[n+i]==first.at[n]+second.at[i] {
+    if whole.at[n+i+1]!=first.at[n]+second.at[i+1] { return false }
+  }
+  let labels=join(first.labels,second.labels)
+  for i in 0..labels.len { if whole.labels[i]!=labels[i] { return false } }
+  whole.labels.len==labels.len && whole.at.len==n+second.at.len && whole.at[0]==first.at[0]
+}
+
+// One phase in front is a case of that. It ends after its own ticks.
+pub fn timeline_phase(label ticks:u32,in rest:Phases)->Bool !{alloc,state}
+  requires rest.ticks.len<4294967296 && rest.labels.len==rest.ticks.len
+  ensures out
+= {
+  let mut front=Phases(Vec[u32](),Vec[u32]())
+  front.labels.push(label)
+  front.ticks.push(ticks)
+  let done=timeline(front)
+  done.at.len==2 && done.labels[0]==label && done.at[1]==u64(ticks) && conservation_timeline(front,rest)
+}

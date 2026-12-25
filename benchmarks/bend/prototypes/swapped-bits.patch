@@ -1,0 +1,27 @@
+--- a/lab/bit_logic.py
++++ b/lab/bit_logic.py
+@@ -235,6 +235,7 @@
+         self.ops = ops
+         self.known = {}
+         self.tables = {}
++        self.shared = {}
+         self.used = False
+ 
+     def bits(self, x, width):
+@@ -345,9 +346,13 @@
+         for j, value in enumerate(inputs.values()):
+             if all(row == (mask if i & (1<<j) else 0) for i,row in enumerate(rows)):
+                 return value
+-        result = self.expand(op, x, y, lo, hi)
+-        self.tables[id(result), lo, hi] = result, tuple(inputs.values()), rows
+-        return result
++        # The same table over the same words is the same number, in whatever order the source names them.
++        names = sorted(inputs)
++        same = (*names, *(rows[sum(((i >> j)&1)<<positions[name] for j,name in enumerate(names))] for i in range(count)), lo, hi)
++        if same not in self.shared:
++            self.shared[same] = result = self.expand(op, x, y, lo, hi)
++            self.tables[id(result), lo, hi] = result, tuple(inputs.values()), rows
++        return self.shared[same]
+ 
+     def combine(self, op, x, y, lo, hi):
+         self.used = True

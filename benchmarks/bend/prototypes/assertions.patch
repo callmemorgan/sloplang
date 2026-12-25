@@ -1,0 +1,31 @@
+diff --git a/bootstrap/byte_search.h b/bootstrap/byte_search.h
+index c9d41f8..df1c54a 100644
+--- a/bootstrap/byte_search.h
++++ b/bootstrap/byte_search.h
+@@ -240,12 +240,11 @@ static inline size_t sl_usize_max(void) { return SIZE_MAX; }
+ // Report the exact message, including bytes past the first 255 and any
+ // embedded NUL. One fwrite keeps the line whole when several workers fail.
+ // Without memory for the line, fall back to a bounded C-string copy.
+-static inline void slop_require_bytes(bool condition, Bytes message) {
++__attribute__((cold, noinline)) static void slop_fail_bytes(Bytes message) {
+ #if defined(SLOP_WASM_STANDALONE) || defined(SLOP_VERIFIED_LIBRARY) || defined(SLOP_VERIFIED_COMMAND)
+     (void)message;
+-    require(condition, "assertion failed");
++    require(false, "assertion failed");
+ #else
+-    if (condition) return;
+     slop_parent_only();
+     size_t head = strlen(slop_failure_prefix);
+     size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
+@@ -268,6 +267,11 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
+ #endif
+ }
+ 
++// Keep this small, so that the compiler puts it into the code instead of a call.
++static inline void slop_require_bytes(bool condition, Bytes message) {
++    if (!condition) slop_fail_bytes(message);
++}
++
+ #include "core.h"
+ 
+ // For long patterns, use the two-way substring algorithm. Factor in both

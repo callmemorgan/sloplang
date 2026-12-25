@@ -1,0 +1,180 @@
+// A log lists positions, oldest first. Positions 0 to 8 are the cells of the
+// board. Any other position reads as free and marks nothing, but it passes the
+// turn. A cell holds 0 while it's free, 1 for X and -1 for O.
+
+type Game = {turn:i8,cells:Vec[i8]}
+
+// The board of a log where nobody played a taken cell, after its first n moves.
+fn shows(in cells:[i8],turn:i8,log:Bytes,n:usize)->Bool !{}
+  requires n<=log.len
+  ensures out==(cells.len==9 && turn==1-2*(n%2) &&
+    all(0,n,|i| log[i]<9 ==> cells[log[i]]==1-2*(i%2)) &&
+    all(0,9,|c| all(0,n,|i| log[i]!=c) ==> cells[c]==0))
+= {
+  if cells.len!=9 || turn!=(if n%2==0 then 1 else -1) { return false }
+  for i in 0..n
+    invariant all(0,i,|j| log[j]<9 ==> cells[log[j]]==1-2*(j%2)) {
+    if log[i]<9 && cells[usize(log[i])]!=(if i%2==0 then 1 else -1) { return false }
+  }
+  for c in 0..9
+    invariant all(0,c,|d| all(0,n,|i| log[i]!=d) ==> cells[d]==0) {
+    let mut used=false
+    for i in 0..n
+      invariant used==!all(0,i,|j| log[j]!=c) {
+      if usize(log[i])==c { used=true }
+    }
+    if !used && cells[c]!=0 { return false }
+  }
+  true
+}
+
+fn start()->Game !{alloc,state}
+  ensures out.turn==1 && out.cells.len==9 && all(0,9,|c| out.cells[c]==0)
+= {
+  let mut g=Game(1,Vec[i8]())
+  for i in 0..9
+    invariant g.turn==1 && g.cells.len==i && all(0,i,|c| g.cells[c]==0) {
+    g.cells.push(0)
+  }
+  move(g)
+}
+
+fn free(in cells:[i8],m:u8)->Bool !{}
+  requires cells.len==9
+  ensures out==(m<9 ==> cells[m]==0)
+= m>=9 || cells[usize(m)]==0
+
+fn pass(mut turn:i8)->Unit !{state}
+  requires turn==1 || turn== -1
+  ensures turn== -old(turn)
+= { turn=-turn }
+
+// Mark a free cell and pass the turn. Skip an illegal move.
+fn play(mut g:Game,m:u8)->Unit !{state}
+  requires g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures (g.cells.len==9 && (if (m<9 ==> old(g.cells[m])==0)
+    then g.turn== -old(g.turn) && all(0,9,|c| g.cells[c]==(if c==m then old(g.turn) else old(g.cells[c])))
+    else g.turn==old(g.turn) && all(0,9,|c| g.cells[c]==old(g.cells[c]))))
+= {
+  if !free(g.cells,m) { return () }
+  let p=g.turn
+  if m<9 { g.cells.set(usize(m),p) }
+  pass(mut g.turn)
+}
+
+// Undo one move the cheap way. Free its cell and hand the turn back.
+fn unplay(mut g:Game,m:u8)->Unit !{state}
+  requires g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures (g.cells.len==9 && g.turn== -old(g.turn) &&
+    all(0,9,|c| g.cells[c]==(if c==m then 0 else old(g.cells[c]))))
+= {
+  if m<9 { g.cells.set(usize(m),0) }
+  pass(mut g.turn)
+}
+
+// Play move i of a log on the board of the moves before it.
+fn play_next(mut g:Game,log:Bytes,i:usize)->Unit !{state}
+  requires i<log.len && g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures (shows(old(g.cells),old(g.turn),log,i) && all(0,i,|j| log[i]<9 ==> log[j]!=log[i])) ==> shows(g.cells,g.turn,log,i+1)
+= {
+  ghost fresh=shows(old(g.cells),old(g.turn),log,i) && all(0,i,|j| log[i]<9 ==> log[j]!=log[i])
+  prove fresh ==> (log[i]<9 ==> g.cells[log[i]]==0)
+  play(mut g,log[i])
+}
+
+fn play_all(mut g:Game,log:Bytes,lo hi:usize)->Unit !{state}
+  requires lo<=hi && hi<=log.len && g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures g.cells.len==9 && (g.turn==1 || g.turn== -1)
+  ensures (shows(old(g.cells),old(g.turn),log,lo) && all(0,hi,|i| all(0,i,|j| log[i]<9 ==> log[j]!=log[i]))) ==> shows(g.cells,g.turn,log,hi)
+= {
+  ghost fresh=shows(old(g.cells),old(g.turn),log,lo) && all(0,hi,|i| all(0,i,|j| log[i]<9 ==> log[j]!=log[i]))
+  for i in lo..hi
+    invariant g.cells.len==9 && (g.turn==1 || g.turn== -1) && (fresh ==> shows(g.cells,g.turn,log,i)) {
+    prove fresh ==> all(0,i,|j| log[i]<9 ==> log[j]!=log[i])
+    play_next(mut g,log,i)
+  }
+}
+
+fn replay(log:Bytes)->Game !{alloc,state}
+  requires all(0,log.len,|i| all(0,i,|j| log[i]<9 ==> log[j]!=log[i]))
+  ensures shows(out.cells,out.turn,log,log.len)
+= {
+  let mut g=start()
+  play_all(mut g,log,0,log.len)
+  move(g)
+}
+
+// Undo the last k moves of a log without replaying it.
+fn undo(mut g:Game,log:Bytes,k:usize)->Unit !{state}
+  requires g.cells.len==9 && (g.turn==1 || g.turn== -1) && k<=log.len
+  ensures (g.cells.len==9 && g.turn==(if k%2==0 then old(g.turn) else -old(g.turn)) &&
+    all(0,9,|c| g.cells[c]==(if all(log.len-k,log.len,|i| log[i]!=c) then old(g.cells[c]) else 0)))
+= {
+  for i in 0..k
+    invariant g.cells.len==9 && g.turn==(if i%2==0 then old(g.turn) else -old(g.turn))
+    invariant g.cells.len==9 && all(0,9,|c| g.cells[c]==(if all(log.len-i,log.len,|j| log[j]!=c) then old(g.cells[c]) else 0)) {
+    unplay(mut g,log[log.len-1-i])
+  }
+}
+
+// Did every move find its cell free when it was played?
+fn legal(log:Bytes)->Bool !{alloc,state}
+  ensures out==all(0,log.len,|i| all(0,i,|j| log[i]<9 ==> log[j]!=log[i]))
+= {
+  let mut g=start()
+  for i in 0..log.len
+    invariant shows(g.cells,g.turn,log,i) && all(0,i,|m| all(0,m,|j| log[m]<9 ==> log[j]!=log[m])) {
+    if !free(g.cells,log[i]) { return false }
+    play(mut g,log[i])
+  }
+  true
+}
+
+fn same(in a b:Game)->Bool !{}
+  ensures out==(a.turn==b.turn && a.cells.len==b.cells.len && all(0,a.cells.len,|c| a.cells[c]==b.cells[c]))
+= {
+  if a.turn!=b.turn || a.cells.len!=b.cells.len { return false }
+  for i in 0..a.cells.len
+    invariant all(0,i,|c| a.cells[c]==b.cells[c]) {
+    if a.cells[i]!=b.cells[i] { return false }
+  }
+  true
+}
+
+// LAW: on a legal log, k cheap undos give the board of the log without its k
+// newest moves.
+pub fn undo_ok(log:Bytes,k:usize)->Bool !{alloc,state}
+  ensures out
+= {
+  if !legal(log) { return true }
+  let last=if k<log.len then k else log.len
+  let honest=replay(log[0..log.len-last])
+  let mut cheap=replay(log)
+  undo(mut cheap,log,last)
+  same(honest,cheap)
+}
+
+// LAW: playing the k undone moves again restores the board.
+pub fn redo_ok(log:Bytes,k:usize)->Bool !{alloc,state}
+  ensures out
+= {
+  if !legal(log) { return true }
+  let last=if k<log.len then k else log.len
+  let board=replay(log)
+  let mut g=replay(log)
+  undo(mut g,log,last)
+  play_all(mut g,log,log.len-last,log.len)
+  same(board,g)
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0
+= {
+  let mut moves=byte_vec()
+  vec_push(mut moves,4)
+  vec_push(mut moves,0)
+  vec_push(mut moves,8)
+  let log=vec_bytes(moves)
+  if undo_ok(log,2) && redo_ok(log,2) then 0 else 1
+}

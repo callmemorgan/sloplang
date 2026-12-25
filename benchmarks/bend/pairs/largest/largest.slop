@@ -1,0 +1,14 @@
+// Return the largest element.
+pub fn largest(in xs:[u32])->u32 !{}
+  requires xs.len>0
+  ensures all(0,xs.len,|i| xs[i]<=out)
+  ensures !all(0,xs.len,|i| xs[i]!=out)
+= {
+  let mut best=xs[0]
+  for i in 1..xs.len
+    invariant all(0,i,|j| xs[j]<=best)
+    invariant !all(0,i,|j| xs[j]!=best) {
+    if xs[i]>best { best=xs[i] }
+  }
+  best
+}

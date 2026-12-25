@@ -1,0 +1,17 @@
+// How many stations a journey visits.
+pub fn visits(in stations:[u32])->usize !{}
+  ensures out==stations.len
+= stations.len
+
+// Replay a journey. Every station adds one to the saved count.
+pub fn journey_count(in stations:[u32],saved:usize)->usize !{}
+  requires saved<=usize.max-stations.len
+  ensures out==visits(stations)+saved
+= {
+  let mut count=saved
+  for i in 0..stations.len
+    invariant count==saved+i {
+    count=count+1
+  }
+  count
+}

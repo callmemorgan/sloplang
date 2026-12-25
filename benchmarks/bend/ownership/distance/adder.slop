@@ -1,0 +1,12 @@
+// Add up at most 16 MiB of bytes. A longer input gives 0.
+pub fn total(in xs:[u8])->usize !{}
+  ensures out<=255*xs.len
+= {
+  if xs.len>16777216 { return 0 }
+  let mut sum=0
+  for i in 0..xs.len
+    invariant sum<=255*i {
+    sum=sum+widen(xs[i])
+  }
+  sum
+}

@@ -1,0 +1,21 @@
+use program.{digits}
+
+fn matches(in a b:[u32])->usize = {
+  let mut n=0
+  for i in 0..a.len {
+    if a[i]==b[i] { n=n+1 }
+  }
+  n
+}
+
+// Split a list in the middle and count where both halves have the same item.
+fn halves(in xs:[u32])->usize = {
+  let mid=xs.len/2
+  matches(xs[0..mid],xs[mid..2*mid])
+}
+
+// Program
+fn main()->Unit = {
+  let xs=digits(1<<parse_num(arg(0)))
+  print_num(halves(xs))
+}

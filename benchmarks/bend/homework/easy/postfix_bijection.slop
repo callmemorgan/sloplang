@@ -1,0 +1,240 @@
+// Turn a tree into postfix code and run that code on a stack machine.
+
+// A tree stands in rows: those of its left side, those of its right side and
+// then its root. Token 0 joins two trees and s+1 is a leaf with symbol s. There
+// are trees[i] trees before row i, so a whole tree starts with 0 and ends with 1.
+// The machine's stack holds its trees in the same way.
+pub type Tree = {token:Vec[usize],trees:Vec[usize]}
+
+fn fits(token before after:usize)->Bool !{}
+  ensures out==(if token>0 then after==before+1 else before>=2 && after==before-1)
+= if token>0 then after>before && after-before==1 else before>=2 && after==before-1
+
+// Do these counts belong to the first rows of a code?
+fn rows(in code trees:[usize])->Bool !{}
+  ensures out==(0<trees.len<=code.len+1 && all(0,trees.len-1,|i| fits(code[i],trees[i],trees[i+1])))
+= {
+  if trees.len==0 || trees.len-1>code.len { return false }
+  for i in 0..trees.len-1
+    invariant all(0,i,|j| fits(code[j],trees[j],trees[j+1])) {
+    if !fits(code[i],trees[i],trees[i+1]) { return false }
+  }
+  true
+}
+
+pub fn is_tree(in token trees:[usize])->Bool !{}
+  ensures out==(rows(token,trees) && trees.len==token.len+1 && trees[0]==0 && trees[token.len]==1)
+= rows(token,trees) && trees.len>token.len && trees[0]==0 && trees[token.len]==1
+
+// Does all of part stand in whole from at on?
+fn holds(in whole part:[usize],at:usize)->Bool !{}
+  ensures out==(at+part.len<=whole.len && all(at,at+part.len,|i| whole[i]==part[i-at]))
+= {
+  if at>whole.len || part.len>whole.len-at { return false }
+  for i in at..at+part.len
+    invariant all(at,i,|j| whole[j]==part[j-at]) {
+    if whole[i]!=part[i-at] { return false }
+  }
+  true
+}
+
+fn same(in a b:[usize])->Bool !{}
+  ensures out==(a.len==b.len && holds(a,b,0))
+= a.len==b.len && holds(a,b,0)
+
+fn extend(mut xs:Vec[usize],in more:[usize])->Unit !{alloc,state}
+  requires xs.len<=isize.max/16 && more.len<=isize.max/16
+  ensures xs.len==old(xs.len)+more.len && holds(xs,old(xs),0) && holds(xs,more,old(xs.len))
+= {
+  ghost n=xs.len
+  for i in 0..more.len
+    invariant xs.len==n+i && holds(xs,old(xs),0) && holds(xs,more[0..i],n) {
+    xs.push(more[i])
+  }
+}
+
+// Are these the counts of a run that only stops at a join with fewer than two trees?
+fn ran(in code trees:[usize])->Bool !{}
+  ensures out==(rows(code,trees) && (trees.len<=code.len ==> code[trees.len-1]==0 && trees[trees.len-1]<2))
+= rows(code,trees) && (trees.len>code.len || code[trees.len-1]==0 && trees[trees.len-1]<2)
+
+// Run code on a stack of trees. The result holds the rows that this puts on the stack,
+// up to a join that finds fewer than two trees.
+pub fn run(below:usize,in code:[usize])->Tree !{alloc,state}
+  requires below<=isize.max/16 && code.len<=isize.max/16
+  ensures ran(code,out.trees) && out.trees[0]==below && out.trees.len==out.token.len+1 && holds(code,out.token,0)
+= {
+  let mut token=Vec[usize]()
+  let mut trees=Vec[usize]()
+  trees.push(below)
+  for i in 0..code.len
+    invariant trees.len==i+1 && trees[0]==below && trees[i]<=below+i && rows(code,trees)
+    invariant token.len==i && holds(code,token,0) {
+    let now=trees[i]
+    if code[i]==0 && now<2 { return Tree(move(token),move(trees)) }
+    token.push(code[i])
+    trees.push(if code[i]>0 then now+1 else now-1)
+  }
+  Tree(move(token),move(trees))
+}
+
+// The code of a tree, followed by more code.
+pub fn emit(in t:Tree,in more:[usize])->Vec[usize] !{alloc,state}
+  requires t.token.len<=isize.max/16 && more.len<=isize.max/16
+  ensures out.len==t.token.len+more.len && holds(out,t.token,0) && holds(out,more,t.token.len)
+= {
+  let mut code=Vec[usize]()
+  extend(mut code,t.token)
+  extend(mut code,more)
+  move(code)
+}
+
+// A code has only one run from the same start.
+fn one_way(in code a b:[usize])->Unit !{}
+  ensures ran(code,a) && ran(code,b) && a[0]==b[0] ==> same(a,b)
+= {
+  if !ran(code,a) || !ran(code,b) || a[0]!=b[0] { return () }
+  let n=if a.len<b.len then a.len else b.len
+  for i in 0..n-1
+    invariant all(0,i+1,|j| a[j]==b[j]) {
+    prove fits(code[i],a[i],a[i+1]) && fits(code[i],b[i],b[i+1])
+  }
+}
+
+// Running the code of a tree puts it on the stack. Then the machine goes on with k.
+fn goes_on(in token trees k code long short:[usize])->Unit !{}
+  requires token.len+k.len<usize.max
+  ensures is_tree(token,trees) && code.len==token.len+k.len && holds(code,token,0) && holds(code,k,token.len) &&
+    ran(code,long) && ran(k,short) && short[0]==long[0]+1 ==>
+    long.len==token.len+short.len && all(0,token.len,|i| long[i]==long[0]+trees[i]) && holds(long,short,token.len)
+= {
+  if !is_tree(token,trees) || !holds(code,token,0) || !ran(code,long) { return () }
+  let n=token.len
+  for i in 0..n
+    invariant i<long.len && all(0,i+1,|j| long[j]==long[0]+trees[j]) {
+    prove fits(token[i],trees[i],trees[i+1])
+    prove i+1<long.len ==> fits(code[i],long[i],long[i+1])
+  }
+  if code.len!=n+k.len || !holds(code,k,n) || !ran(k,short) || short[0]!=long[n] { return () }
+  prove one_way(k,long[n..long.len],short)
+  prove long.len==n+short.len
+}
+
+pub fn leaf(symbol:usize)->Tree !{alloc,state}
+  requires symbol<usize.max
+  ensures is_tree(out.token,out.trees) && out.token.len==1 && out.token[0]==symbol+1
+= {
+  let mut token=Vec[usize]()
+  token.push(symbol+1)
+  run(0,token)
+}
+
+// Join two trees.
+pub fn fork(in l r:Tree)->Tree !{alloc,state}
+  requires l.token.len<=isize.max/64 && r.token.len<=isize.max/64
+  ensures out.token.len==l.token.len+r.token.len+1 && holds(out.token,l.token,0) && holds(out.token,r.token,l.token.len) &&
+    out.token[l.token.len+r.token.len]==0
+  ensures is_tree(l.token,l.trees) && is_tree(r.token,r.trees) ==> is_tree(out.token,out.trees)
+= {
+  let mut join=Vec[usize]()
+  join.push(0)
+  let right=emit(r,join)
+  let token=emit(l,right)
+  let t=run(0,token)
+  let high=run(1,right)
+  let top=run(2,join)
+  prove top.trees.len==2 && top.trees[1]==1
+  prove goes_on(l.token,l.trees,right,token,t.trees,high.trees)
+  prove goes_on(r.token,r.trees,join,right,high.trees,top.trees)
+  let mut trees=Vec[usize]()
+  extend(mut trees,t.trees)
+  Tree(move(token),move(trees))
+}
+
+// The code of a leaf is one push of its symbol.
+pub fn emit_leaf(symbol:usize,in k:[usize])->Bool !{alloc,state}
+  requires symbol<usize.max && k.len<=isize.max/64
+  ensures out
+= {
+  let t=leaf(symbol)
+  let code=emit(t,k)
+  let mut push=Vec[usize]()
+  push.push(symbol+1)
+  extend(mut push,k)
+  same(code,push)
+}
+
+// The code of a fork is that of its left side, that of its right side and a join.
+pub fn emit_fork(in l r:Tree,in k:[usize])->Bool !{alloc,state}
+  requires l.token.len<=isize.max/64 && r.token.len<=isize.max/64 && k.len<=isize.max/64
+  ensures out
+= {
+  let t=fork(l,r)
+  let code=emit(t,k)
+  let mut join=Vec[usize]()
+  join.push(0)
+  extend(mut join,k)
+  let right=emit(r,join)
+  let both=emit(l,right)
+  same(code,both)
+}
+
+// Put a tree on a stack, then the rows that come after it.
+fn stacked(below:usize,in trees more:[usize])->Vec[usize] !{alloc,state}
+  requires trees.len<=isize.max/16 && more.len<=isize.max/16 && all(0,trees.len,|i| below+trees[i]<=usize.max)
+  ensures out.len==trees.len+more.len && all(0,trees.len,|i| out[i]==below+trees[i]) && holds(out,more,trees.len)
+= {
+  let mut stack=Vec[usize]()
+  for i in 0..trees.len
+    invariant stack.len==i && all(0,i,|j| stack[j]==below+trees[j]) {
+    stack.push(below+trees[i])
+  }
+  extend(mut stack,more)
+  move(stack)
+}
+
+// Running the code of a tree and then k is like putting the tree on the stack and running k.
+pub fn execution(below:usize,in t:Tree,in k:[usize])->Bool !{alloc,state}
+  requires below<=isize.max/64 && t.token.len<=isize.max/64 && k.len<=isize.max/64
+  ensures out
+= {
+  if !is_tree(t.token,t.trees) { return true }
+  let code=emit(t,k)
+  let long=run(below,code)
+  let short=run(below+1,k)
+  prove goes_on(t.token,t.trees,k,code,long.trees,short.trees)
+  let token=emit(t,short.token)
+  let trees=stacked(below,t.trees[0..t.token.len],short.trees)
+  same(long.token,token) && same(long.trees,trees)
+}
+
+// A tree is a leaf or two trees and a join. The right one starts at this row. It
+// stands on the left one and never touches it.
+pub fn right_side(in t:Tree)->usize !{}
+  requires is_tree(t.token,t.trees)
+  ensures t.token[t.token.len-1]==0 ==> 0<out<t.token.len-1 && is_tree(t.token[0..out],t.trees[0..out+1])
+  ensures t.token[t.token.len-1]==0 ==> 0<out<t.token.len-1 && rows(t.token[out..t.token.len-1],t.trees[out..t.token.len]) &&
+    t.trees[out]==1 && t.trees[t.token.len-1]==2 && all(out+1,t.token.len,|i| t.trees[i]>1)
+  ensures t.token[t.token.len-1]>0 ==> t.token.len==1
+  ensures out<t.token.len
+= {
+  let n=t.token.len-1
+  let mut at=n
+  while at>0 && t.trees[at]>1
+    invariant at<=n && all(at+1,n+1,|i| t.trees[i]>1)
+    decreases at { at=at-1 }
+  if at>0 { prove fits(t.token[at-1],t.trees[at-1],t.trees[at]) }
+  at
+}
+
+// If the empty machine turns p into one tree, p is the code of that tree.
+pub fn postfix_bijection(in p:[usize])->Bool !{alloc,state}
+  requires p.len<=isize.max/64
+  ensures out
+= {
+  let t=run(0,p)
+  if t.token.len<p.len || t.trees[p.len]!=1 { return true }
+  let none=Vec[usize]()
+  let code=emit(t,none)
+  is_tree(t.token,t.trees) && same(code,p)
+}

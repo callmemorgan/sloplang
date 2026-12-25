@@ -1,0 +1,18 @@
+// The most that one payout may be.
+fn limit()->u32 !{}
+  ensures out==500
+= 500
+
+// Return how much to pay when somebody asks for n.
+pub fn payout(n:u32)->u32 !{}
+  requires n<=limit()
+  ensures out<=limit()
+  ensures n<=limit() ==> out==n
+= n
+
+fn main()->usize
+  ensures out==0 && stdout=="300\n"
+= {
+  print_num(payout(300))
+  0
+}

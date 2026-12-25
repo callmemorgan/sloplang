@@ -1,0 +1,13 @@
+// Add a row of zeros to a table and put n in its first cell.
+fn add_row(mut table:Vec[Vec[u32]],n:u32)->Unit = {
+  let mut row=Vec[u32]()
+  for i in 0..4 { row.push(0) }
+  row.set(0,n)
+  table.push(move(row))
+}
+
+fn main()->Unit = {
+  let mut table=Vec[Vec[u32]]()
+  add_row(mut table,7)
+  print_num(table[0][0])
+}

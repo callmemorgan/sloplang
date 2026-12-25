@@ -1,0 +1,27 @@
+--- a/lab/contracts.py
++++ b/lab/contracts.py
+@@ -1314,7 +1314,7 @@
+                     evidence.record(self.fn, site, question, found)
+                 return True  # Such a question only asks if a case exists.
+         model = solver.model() if result == self.ops.sat else None
+-        if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
++        if result == self.ops.unknown and (self.words.used or self.substituted):
+             model = bit_logic.small_witness(self.ops, self.solver, terms)
+         if result == self.ops.unknown and self.program.quantified and self.heads and defer_failure:
+             # Small lengths cannot expose index-sum overflow. Try uniform
+@@ -1362,6 +1362,15 @@
+             if evidence is not None:
+                 evidence.record(self.fn, site, question, None)
+             return None
++        if result == self.ops.unknown and defer_failure and evidence is None:
++            # The order of true facts can decide whether Z3 finds a proof within its budget. Ask again in a new solver
++            # with other fixed seeds, so that every run asks the same questions. A proof is a proof.
++            for seed in (1, 2, 3):
++                again = self.ops.SolverFor(self.program.logic, ctx=self.context)
++                again.set(**{**OPTIONS, "random_seed": seed})
++                again.add(*self.solver.assertions(), *terms)
++                if again.check() == self.ops.unsat:
++                    return None
+         if site is not None or evidence is not None:
+             # Finding a counterexample can be expensive with an arbitrary
+             # loop head or several related byte counts. A bounded witness

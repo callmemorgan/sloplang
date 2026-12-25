@@ -1,0 +1,75 @@
+type Interval = {lo:u32,hi:u32}
+type Bad = Reversed(usize) | Unsorted(usize)
+
+// Join half-open intervals that touch or overlap, in place. They must be sorted by lo. Return how many are left.
+fn merge(mut xs:Vec[Interval])->Result[usize,Bad] = {
+  if xs.len==0 { return Ok(0) }
+  let mut open=xs[0]
+  let mut before=open.lo
+  let mut n=0
+  if open.lo>open.hi { return Err(Reversed(0)) }
+  for i in 1..xs.len {
+    let x=xs[i]
+    if x.lo>x.hi { return Err(Reversed(i)) }
+    if x.lo<before { return Err(Unsorted(i)) }
+    before=x.lo
+    if x.lo<=open.hi {
+      if x.hi>open.hi { open=Interval(open.lo,x.hi) }
+    } else {
+      xs.set(n,open)
+      n=n+1
+      open=x
+    }
+  }
+  xs.set(n,open)
+  Ok(n+1)
+}
+
+// Program
+// Read two numbers for each row, with whitespace between them. Stop at any other byte and at 2^32.
+fn read(src:Bytes)->Vec[Interval] = {
+  let mut xs=Vec[Interval]()
+  let mut lo:u32=0
+  let mut second=false
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    if src[i]<33 { i=i+1 }
+    else {
+      let mut n:u64=0
+      while i<src.len && src[i]>32 decreases src.len-i {
+        n=n *% 10 +% u64(src[i] -% 48)
+        assert(src[i] -% 48 < 10 && n<4294967296,"bad number")
+        i=i+1
+      }
+      if second { xs.push(Interval(lo,u32(n))) }
+      lo=u32(n)
+      second=!second
+    }
+  }
+  move(xs)
+}
+
+fn fail(reason:Bytes,row:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at row ")
+  print_num(row)
+  1
+}
+
+fn main(in src:[u8])->usize = {
+  let mut xs=read(src)
+  match merge(mut xs) {
+    Ok(n) => {
+      for i in 0..n {
+        write_num(xs[i].lo)
+        write_byte(32)
+        print_num(xs[i].hi)
+      }
+      0
+    },
+    Err(bad) => match bad {
+      Reversed(row) => fail("reversed",row),
+      Unsorted(row) => fail("unsorted",row)
+    }
+  }
+}

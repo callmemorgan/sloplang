@@ -1,0 +1,122 @@
+use std.arithmetic.{Overflow}
+
+// A resource tree is a table of nodes. The letter l is a leaf and f is a fork,
+// whose two sides come earlier in the table. The first n nodes make the tree
+// that ends at node n-1.
+
+// A pair of numbers gets its place on the diagonals of a triangle. Two pairs
+// share a place only when they are equal.
+fn place(a b c d:u64)->Unit !{}
+  ensures (b+(a+b)*(a+b+1)/2==d+(c+d)*(c+d+1)/2)==(a==c && b==d)
+= {
+  prove a+b==c+d ==> (a+b)*(a+b+1)/2==(c+d)*(c+d+1)/2
+  prove b+(a+b)*(a+b+1)/2==d+(c+d)*(c+d+1)/2 ==> a+b==c+d
+}
+
+// The sum of 1 to n.
+fn triangle(n:u64)->Result[u64,Overflow] !{}
+  ensures match out { Ok(t) => t==n*(n+1)/2, Err(e) => n*(n+1)/2>u64.max }
+= {
+  if n==18446744073709551615 { return Err(Overflow) }
+  if n%2==0 {
+    prove n==2*(n/2) && n*(n+1)==2*((n/2)*(n+1))
+    return (n/2) *? (n+1)
+  }
+  prove n+1==2*((n+1)/2) && n*(n+1)==2*(n*((n+1)/2))
+  n *? ((n+1)/2)
+}
+
+// The certificate of a fork whose sides have a and b, if it fits in 64 bits.
+fn fork(a b:u64)->Result[u64,Overflow] !{}
+  ensures match out { Ok(c) => c==1+b+(a+b)*(a+b+1)/2, Err(e) => 1+b+(a+b)*(a+b+1)/2>u64.max }
+= {
+  let s=(a +? b)?
+  let t=triangle(s)?
+  (t +? b)? +? 1
+}
+
+// Does every node have the right certificate? A leaf has 0. A fork has one
+// more than the place of its sides' certificates.
+fn certified(kind:Bytes,in left right:[u32],in cert:[u64],n:usize)->Bool !{}
+  ensures out ==> n<=kind.len
+  ensures out==(n<=kind.len && left.len==kind.len && right.len==kind.len && cert.len==n &&
+    all(0,n,|i| if kind[i]==102 then left[i]<i && right[i]<i && cert[i]==1+cert[right[i]]+
+        (cert[left[i]]+cert[right[i]])*(cert[left[i]]+cert[right[i]]+1)/2 else cert[i]==0))
+= {
+  if n>kind.len || left.len!=kind.len || right.len!=kind.len || cert.len!=n { return false }
+  for i in 0..n
+    invariant all(0,i,|j| if kind[j]==102 then left[j]<j && right[j]<j && cert[j]==1+cert[right[j]]+
+        (cert[left[j]]+cert[right[j]])*(cert[left[j]]+cert[right[j]]+1)/2 else cert[j]==0) {
+    if kind[i]==102 {
+      let l=usize(left[i])
+      let r=usize(right[i])
+      if l>=i || r>=i { return false }
+      match fork(cert[l],cert[r]) {
+        Ok(c) => { if c!=cert[i] { return false } },
+        Err(e) => { return false }
+      }
+    } else if cert[i]!=0 { return false }
+  }
+  true
+}
+
+// Number every node and check the result. Return false if a certificate doesn't
+// fit in 64 bits or a node is out of order.
+fn certify(kind:Bytes,in left right:[u32],mut cert:Vec[u64])->Bool !{alloc,state}
+  ensures out ==> certified(kind,left,right,cert,kind.len)
+= {
+  cert.clear()
+  if left.len!=kind.len || right.len!=kind.len || kind.len>4294967295 { return false }
+  for i in 0..kind.len
+    invariant cert.len==i {
+    let mut c:u64=0
+    if kind[i]==102 {
+      let l=usize(left[i])
+      let r=usize(right[i])
+      if l>=i || r>=i { return false }
+      match fork(cert[l],cert[r]) { Ok(x) => { c=x }, Err(e) => { return false } }
+    }
+    cert.push(c)
+  }
+  certified(kind,left,right,cert,kind.len)
+}
+
+// Compare the first n nodes of one table with the first m nodes of another as
+// trees. This is the definition. It never looks at the certificates.
+//
+// LAW: two trees are the same exactly when their certificates are equal.
+fn same(ak:Bytes,in al ar:[u32],in ac:[u64],bk:Bytes,in bl br:[u32],in bc:[u64],n m:usize)->Bool !{}
+  requires n<=ak.len && certified(ak,al,ar,ac,ak.len) && m<=bk.len && certified(bk,bl,br,bc,bk.len)
+  ensures n==0 && m==0 ==> out
+  ensures out==(if n==0 || m==0 then n==m else ac[n-1]==bc[m-1])
+  decreases n
+= {
+  if n==0 || m==0 { return n==m }
+  if ak[n-1]!=102 || bk[m-1]!=102 { return ak[n-1]!=102 && bk[m-1]!=102 }
+  let l=same(ak,al,ar,ac,bk,bl,br,bc,usize(al[n-1])+1,usize(bl[m-1])+1)
+  let r=same(ak,al,ar,ac,bk,bl,br,bc,usize(ar[n-1])+1,usize(br[m-1])+1)
+  prove place(ac[al[n-1]],ac[ar[n-1]],bc[bl[m-1]],bc[br[m-1]])
+  l && r
+}
+
+// LAW: equal certificates identify exactly the same tree.
+fn certificate_unique(ak:Bytes,in al ar:[u32],in ac:[u64],bk:Bytes,in bl br:[u32],in bc:[u64])->Unit !{}
+  requires certified(ak,al,ar,ac,ak.len) && certified(bk,bl,br,bc,bk.len)
+  ensures (ak.len>0 && bk.len>0 && ac[ak.len-1]==bc[bk.len-1]) ==>
+    same(ak,al,ar,ac,bk,bl,br,bc,ak.len,bk.len)
+= ()
+
+fn main()->usize !{alloc,state}
+  ensures out<=1
+= {
+  let mut left=Vec[u32]()
+  let mut right=Vec[u32]()
+  let mut cert=Vec[u64]()
+  left.push(0)
+  right.push(0)
+  left.push(0)
+  right.push(0)
+  left.push(1)
+  right.push(0)
+  if certify("lff",left,right,mut cert) && cert[2]==2 then 0 else 1
+}

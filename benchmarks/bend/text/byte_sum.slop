@@ -1,0 +1,12 @@
+// Add every byte, modulo 2^32.
+fn total(src:Bytes)->u32 !{} = {
+  let mut sum:u32=0
+  for i in 0..src.len { sum=sum +% u32(src[i]) }
+  sum
+}
+
+// Program
+fn main(in src:[u8])->usize = {
+  print_num(total(src))
+  0
+}

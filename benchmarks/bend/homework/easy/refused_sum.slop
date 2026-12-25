@@ -1,0 +1,13 @@
+// The free bytes of a free list as a recursive function. Its contract can't
+// call the function that it describes, so it can't say what a sum is. It would
+// need a column of running totals for that.
+fn total(in free:[u32],n:usize)->u64 !{}
+  requires n<=free.len && n<=100
+  ensures out==(if n==0 then 0 else total(free,n-1)+free[n-1])
+  decreases n
+= if n==0 then 0 else total(free,n-1)+u64(free[n-1])
+
+pub fn refused_sum(in free:[u32])->u64 !{}
+  requires free.len<=100
+  ensures out==total(free,free.len)
+= total(free,free.len)

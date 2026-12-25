@@ -1,0 +1,201 @@
+promise = "Take a value and two limits, with the lower one at most the upper one. A value below the lower limit becomes that limit, one above the upper limit becomes that limit and any other value stays the same."
+differences = "Bend's proof covers numbers of any size and Slop's covers every u32. In Bend, the order of the limits is a hypothesis of two laws. In Slop, it's a precondition of the function, so every caller has to prove it."
+
+[inputs]
+x = 7
+lo = 7
+hi = 7
+valid = "lo<=hi"
+bend = '''
+def row(x: Nat, lo: Nat, hi: Nat) -> +List<Nat>:
+  [P.clamp(x, lo, hi)]
+'''
+slop = "fn row(x lo hi:u32)->Unit = print_num(clamp(x,lo,hi))"
+
+[[bug]]
+name = "lower limit on both sides"
+kind = "wrong variable"
+about = "A value above the upper limit becomes the lower one."
+bend = ['(x > hi : Nat), hi, x', '(x > hi : Nat), lo, x']
+sturdy = ['choose(Nat, x, lo, hi, lo, hi, x)', 'choose(Nat, x, lo, hi, lo, lo, x)']
+slop = ['x>hi then hi', 'x>hi then lo']
+
+[[bug]]
+name = "no upper limit"
+kind = "missing case"
+about = "Nobody checks the upper limit."
+bend = ['Bool.pick(Nat, (x > hi : Nat), hi, x)', 'x']
+sturdy = ['Bool.pick(A, (x > hi : Nat), b, c)', 'c']
+slop = [' else if x>hi then hi else x', ' else x']
+
+[[bug]]
+name = "first test against the wrong limit"
+kind = "wrong bound"
+about = "The first test compares the value with the upper limit."
+bend = ['(x < lo : Nat)', '(x < hi : Nat)']
+slop = ['if x<lo then', 'if x<hi then']
+
+[[bug]]
+name = "one past the upper limit"
+kind = "off by one"
+about = "A value one above the upper limit gets through."
+bend = ['(x > hi : Nat)', '(x > 1n+hi : Nat)']
+slop = ['if x>hi then', 'if x>hi+1 then']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Write the first comparison the other way round."
+bend = ['(x < lo : Nat)', '(lo > x : Nat)']
+slop = ['if x<lo then', 'if lo>x then']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+# the same comparison, read from the other side
+def turned(a: Nat, b: Nat, -c: Bool, e: {c == (a < b : Nat) : Bool}) -> {c == (b > a : Nat) : Bool}:
+  match a b:
+    case 0n 0n:
+      e
+    case 0n 1n+_:
+      e
+    case 1n+_ 0n:
+      e
+    case 1n+p 1n+q:
+      turned(p, q, c, e)
+''',
+               '  %b : {given(x, lo, hi, _, (x > hi : Nat)) == lo : Nat}', '  %turned(x, lo, True{}, b) : {given(x, lo, hi, _, (x > hi : Nat)) == lo : Nat}',
+               '  %b : {given(x, lo, hi, _, (x > hi : Nat)) == x : Nat}', '  %turned(x, lo, False{}, b) : {given(x, lo, hi, _, (x > hi : Nat)) == x : Nat}',
+               '  %not_below(x, lo, hi, ok, a) :', '  %turned(x, lo, False{}, not_below(x, lo, hi, ok, a)) :']
+
+[[edit]]
+name = "include equality"
+kind = "equal test"
+about = "Let a value equal to the lower limit take the first branch, which gives the same answer."
+bend = ['(x < lo : Nat)', '(x <= lo : Nat)']
+slop = ['if x<lo then', 'if x<=lo then']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def lt_le(c: Cmp, e: {True{} == Cmp.is_lt(c) : Bool}) -> {True{} == Cmp.is_le(c) : Bool}:
+  match c:
+    case LT{}:
+      {==}
+    case EQ{}:
+      {==}
+    case GT{}:
+      e
+
+# where a isn't below b, it makes no difference to take b when they're equal
+def same(a: Nat, b: Nat, -f: Nat -> Nat, e: {False{} == (a < b : Nat) : Bool}) -> {Bool.pick(Nat, (a <= b : Nat), f(b), f(a)) == f(a) : Nat}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+q:
+      %e : Bool.pick(Type, _, {f(1n+q) == f(0n) : Nat}, Unit)
+      Unit{}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      same(p, q, n => f(1n+n), e)
+''',
+               '''  %b : {given(x, lo, hi, _, (x > hi : Nat)) == lo : Nat}
+''', '''  %lt_le(Nat.cmp(x, lo), b) : {given(x, lo, hi, _, (x > hi : Nat)) == lo : Nat}
+''',
+               '''  %b : {given(x, lo, hi, _, (x > hi : Nat)) == x : Nat}
+  %a : {given(x, lo, hi, False{}, _) == x : Nat}
+  {==}
+''', '''  %a : {given(x, lo, hi, (x <= lo : Nat), _) == x : Nat}
+  same(x, lo, n => n, b)
+''',
+               '''-> {False{} == (x < lo : Nat) : Bool}:
+  match x lo hi:
+    case 0n 0n _:
+      {==}
+''', '''-> {False{} == (x <= lo : Nat) : Bool}:
+  match x lo hi:
+    case 0n 0n 0n:
+      Equal.sym(Bool, True{}, False{}, a)
+    case 0n 0n 1n+_:
+      Equal.sym(Bool, True{}, False{}, a)
+''',
+               '{False{} == (x < 1n+l : Nat) : Bool}', '{False{} == (x <= 1n+l : Nat) : Bool}']
+
+[[edit]]
+name = "upper limit first"
+kind = "reorder branches"
+about = "Check the upper limit before the lower one."
+bend = ['Bool.pick(Nat, (x < lo : Nat), lo, Bool.pick(Nat, (x > hi : Nat), hi, x))',
+        'Bool.pick(Nat, (x > hi : Nat), hi, Bool.pick(Nat, (x < lo : Nat), lo, x))']
+sturdy = ['Bool.pick(A, (x < lo : Nat), a, Bool.pick(A, (x > hi : Nat), b, c))', 'Bool.pick(A, (x > hi : Nat), b, Bool.pick(A, (x < lo : Nat), a, c))']
+slop = ['= if x<lo then lo else if x>hi then hi else x', '= if x>hi then hi else if x<lo then lo else x']
+repair_bend = ['  Bool.pick(Nat, below, lo, Bool.pick(Nat, above, hi, x))', '  Bool.pick(Nat, above, hi, Bool.pick(Nat, below, lo, x))',
+               '''def Laws.below(x, lo, hi, ok, b):
+  %b : {given(x, lo, hi, _, (x > hi : Nat)) == lo : Nat}
+  {==}
+''', '''# a value below lo isn't above hi, because lo is at most hi
+def not_above(x: Nat, lo: Nat, hi: Nat, ok: {True{} == (lo <= hi : Nat) : Bool}, b: {True{} == (x < lo : Nat) : Bool}) -> {False{} == (x > hi : Nat) : Bool}:
+  match x lo hi:
+    case 0n _ 0n:
+      {==}
+    case 0n _ 1n+_:
+      {==}
+    case 1n+p 0n _:
+      %b : Bool.pick(Type, _, Unit, {False{} == Nat.is_gt(1n+p, hi) : Bool})
+      Unit{}
+    case 1n+_ 1n+_ 0n:
+      Equal.sym(Bool, True{}, False{}, ok)
+    case 1n+p 1n+l 1n+h:
+      not_above(p, l, h, ok, b)
+
+def Laws.below(x, lo, hi, ok, b):
+  +e = b
+  %not_above(x, lo, hi, ok, e) : {given(x, lo, hi, (x < lo : Nat), _) == lo : Nat}
+  %e : {given(x, lo, hi, _, False{}) == lo : Nat}
+  {==}
+''',
+               '''# a value above hi isn't below lo, because lo is at most hi
+def not_below(x: Nat, lo: Nat, hi: Nat, ok: {True{} == (lo <= hi : Nat) : Bool}, a: {True{} == (x > hi : Nat) : Bool}) -> {False{} == (x < lo : Nat) : Bool}:
+  match x lo hi:
+    case 0n 0n _:
+      {==}
+    case 1n+_ 0n _:
+      {==}
+    case _ 1n+l 0n:
+      %ok : Bool.pick(Type, _, Unit, {False{} == (x < 1n+l : Nat) : Bool})
+      Unit{}
+    case 0n 1n+_ 1n+_:
+      Equal.sym(Bool, True{}, False{}, a)
+    case 1n+p 1n+l 1n+h:
+      not_below(p, l, h, ok, a)
+
+def Laws.above(x, lo, hi, ok, a):
+  %not_below(x, lo, hi, ok, a) : {given(x, lo, hi, _, (x > hi : Nat)) == hi : Nat}
+  %a : {given(x, lo, hi, False{}, _) == hi : Nat}
+''', '''def Laws.above(x, lo, hi, ok, a):
+  %a : {given(x, lo, hi, (x < lo : Nat), _) == hi : Nat}
+''']
+
+[[edit]]
+name = "extract the upper limit"
+kind = "extract a helper"
+about = "Move the test of the upper limit into its own function."
+bend = ['''def clamp(+x: Nat, +lo: Nat, +hi: Nat) -> Nat:
+  Bool.pick(Nat, (x < lo : Nat), lo, Bool.pick(Nat, (x > hi : Nat), hi, x))''', '''def at_most(+x: Nat, +hi: Nat) -> Nat:
+  Bool.pick(Nat, (x > hi : Nat), hi, x)
+
+def clamp(+x: Nat, +lo: Nat, +hi: Nat) -> Nat:
+  Bool.pick(Nat, (x < lo : Nat), lo, at_most(x, hi))''']
+sturdy = ['''# a below lo, b above hi, otherwise c
+''', '''# b when x is above hi, otherwise c
+def above(-A: Type, x: Nat, hi: Nat, b: A, c: A) -> A:
+  Bool.pick(A, (x > hi : Nat), b, c)
+
+# a below lo, b above hi, otherwise c
+''',
+          'Bool.pick(A, (x > hi : Nat), b, c))', 'above(A, x, hi, b, c))']
+slop = ['= if x<lo then lo else if x>hi then hi else x', '''= if x<lo then lo else at_most(x,hi)
+
+fn at_most(x hi:u32)->u32 !{} = if x>hi then hi else x''']
+repair_slop = ['fn at_most(x hi:u32)->u32 !{} = if', '''fn at_most(x hi:u32)->u32 !{}
+  ensures out==(if x>hi then hi else x)
+= if''']

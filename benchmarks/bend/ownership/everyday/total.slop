@@ -1,0 +1,19 @@
+// Put the sum of the first two cells into the third.
+fn add_total(mut xs:Vec[u32])->Unit = {
+  let sum=xs[0] +% xs[1]
+  xs.set(2,sum)
+}
+
+// Program
+fn main()->Unit = {
+  let d=parse_num(arg(0))
+  let mut xs=Vec[u32]()
+  // Four cells in the long run and in the short one, but the C compiler can't know that.
+  for i in 0..4+d%4 { xs.push(7) }
+  for i in 0..1<<d {
+    add_total(mut xs)
+    let x=xs[2]
+    xs.set(0,(x ^ x>>7) *% 5)
+  }
+  print_num(xs[2])
+}

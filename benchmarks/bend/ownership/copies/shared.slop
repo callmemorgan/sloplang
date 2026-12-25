@@ -1,0 +1,14 @@
+// Write through one handle and read through the other.
+fn changed(xs:Words)->Words = {
+  let ys=xs
+  word_set(ys,0,9)
+  ys
+}
+
+fn main()->Unit = {
+  let xs=words(4)
+  word_push(xs,1)
+  let ys=changed(xs)
+  print_num(word_get(xs,0))
+  print_num(word_get(ys,0))
+}

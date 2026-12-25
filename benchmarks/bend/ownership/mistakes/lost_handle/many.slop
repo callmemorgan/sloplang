@@ -1,0 +1,19 @@
+use std.fs.{create_new,write_chunk}
+use std.io.{FileError}
+
+// Write a note to a new file.
+fn save(path note:Bytes)->Result[Unit,FileError] = {
+  let file=create_new(path)?
+  write_chunk(file,note)
+}
+
+fn one(folder:Bytes,i:usize)->Bool = save(join_bytes(folder,number_text(i)),"hello\n")==Ok()
+
+// Save 200 notes in a folder. Print how many worked.
+fn main()->Unit = {
+  let mut saved=0
+  for i in 0..200 {
+    if one(arg(0),i) { saved=saved+1 }
+  }
+  print_num(saved)
+}

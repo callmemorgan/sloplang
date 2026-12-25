@@ -1,0 +1,6 @@
+use adder.{total}
+
+// Exit with the last bit of the sum of all bytes.
+fn main(in src:[u8])->usize
+  ensures out<=1
+= total(src)%2

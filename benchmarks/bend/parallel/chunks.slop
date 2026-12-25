@@ -1,0 +1,43 @@
+// Prints the offset of every line and counts them. The first letter of a line
+// can end the program:
+//   s  a number that doesn't fit, after a long loop     f  a bad index, at once
+//   a  a broken assert                                  h  counts as half of all numbers
+//
+//   chunks loop < lines        one line after the other
+//   chunks JOBS < lines        up to JOBS threads, one chunk of lines each
+//   chunks JOBS FOLDER         up to JOBS threads, one file each
+fn rounds(n:usize,seed:u32)->u32 !{} = {
+  let mut x=seed
+  for i in 0..n {
+    x=x ^ x<<13
+    x=x ^ x>>17
+    x=x ^ x<<5
+  }
+  x
+}
+
+fn visit(slow:usize,part:Bytes,base:usize)->usize = {
+  let mut lines=0
+  let mut at=0
+  while at<part.len decreases part.len -| at {
+    print_bytes("line at ")
+    print_num(base+at)
+    // The loop ends on a number far above 255, so the conversion fails.
+    if part[at]==115 { return usize(u8(rounds(slow,1))) }
+    if part[at]==102 { return usize(part[part.len]) }
+    assert(part[at]!=97,"a line starts with a")
+    lines=lines+(if part[at]==104 then usize_max()/2+1 else 1)
+    at=find_byte(part,at,10)+1
+  }
+  lines
+}
+
+fn read(slow:usize,path data:Bytes)->usize = visit(slow,data,0)
+
+fn main(in src:[u8])->usize = {
+  let slow=20000000
+  print_num(if arg(0)=="loop" then visit(slow,src,0)
+    else if argc()==2 then sum_files(arg(1),0,parse_num(arg(0)),slow,read)
+    else sum_chunks(src,10,parse_num(arg(0)),slow,visit))
+  0
+}

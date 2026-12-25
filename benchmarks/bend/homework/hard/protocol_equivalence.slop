@@ -1,0 +1,131 @@
+// A protocol is a table of steps. The letter s skips, t takes a credit and p
+// puts one back. The operator ; runs its left step and then its right one, and
+// | chooses either. Both sides of an operator come earlier in the table. The
+// last step is the whole protocol, and an empty table skips.
+//
+// Every step needs base+max(k-cut,0) credits to finish with k, for two numbers
+// that depend only on the step. That's its curve.
+pub type Protocol = {op:Bytes,left:Vec[u32],right:Vec[u32],base:Vec[u32],cut:Vec[u32]}
+pub type Verdict = Same | Different(usize)
+
+fn binary(c:u8)->Bool !{}
+  ensures out==(c==59 || c==124)
+= c==59 || c==124
+
+// Is (base,cut) the curve of c, applied to a left curve (a,b) and a right
+// curve (x,y)?
+fn joined(c:u8,a b x y base cut:u32)->Bool !{}
+  ensures out==(if c==59 then base==a+(if x>=b then x-b else 0) && cut==y+(if b>=x then b-x else 0)
+    else base==(if a>=x then a else x) && base-cut==(if a-b>=x-y then a-b else x-y))
+= {
+  if c==59 { return base>=a && base-a == x -| b && cut>=y && cut-y == b -| x }
+  let left=if a>=x then b else (x-a) +| b
+  let right=if a>=x then (a-x) +| y else y
+  base==(if a>=x then a else x) && cut==(if left<=right then left else right)
+}
+
+// Do the first n steps have the right curves?
+fn curves(op:Bytes,in left right base cut:[u32],n:usize)->Bool !{}
+  ensures out ==> n<=op.len
+  ensures out==(n<=op.len && op.len<=1073741824 && left.len==op.len && right.len==op.len && base.len==n && cut.len==n &&
+    all(0,n,|i| (if binary(op[i])
+      then left[i]<i && right[i]<i && joined(op[i],base[left[i]],cut[left[i]],base[right[i]],cut[right[i]],base[i],cut[i])
+      else base[i]==(if op[i]==116 then 1 else 0) && cut[i]==(if op[i]==112 then 1 else 0))))
+= {
+  if n>op.len || op.len>1073741824 || left.len!=op.len || right.len!=op.len || base.len!=n || cut.len!=n { return false }
+  for i in 0..n
+    invariant all(0,i,|j| (if binary(op[j])
+      then left[j]<j && right[j]<j && joined(op[j],base[left[j]],cut[left[j]],base[right[j]],cut[right[j]],base[j],cut[j])
+      else base[j]==(if op[j]==116 then 1 else 0) && cut[j]==(if op[j]==112 then 1 else 0))) {
+    if binary(op[i]) {
+      let l=usize(left[i])
+      let r=usize(right[i])
+      if l>=i || r>=i || !joined(op[i],base[l],cut[l],base[r],cut[r],base[i],cut[i]) { return false }
+    } else if base[i]!=(if op[i]==116 then 1 else 0) || cut[i]!=(if op[i]==112 then 1 else 0) { return false }
+  }
+  true
+}
+
+// The least credit that lets every branch of the first n steps finish with at
+// least k. This is the definition. It never looks at the curves.
+fn need(op:Bytes,in left right base cut:[u32],n k:usize)->usize !{}
+  requires n<=op.len && curves(op,left,right,base,cut,op.len) && k<=isize.max+(op.len-n)*4294967295
+  ensures n==0 ==> out==k
+  ensures out==(if n==0 then k else base[n-1]+(if k>=cut[n-1] then k-cut[n-1] else 0))
+  decreases n
+= {
+  if n==0 { return k }
+  let c=op[n-1]
+  if c==116 { return k+1 }
+  if c==112 { return k -| 1 }
+  if !binary(c) { return k }
+  let last=need(op,left,right,base,cut,usize(right[n-1])+1,k)
+  if c==59 { return need(op,left,right,base,cut,usize(left[n-1])+1,last) }
+  let first=need(op,left,right,base,cut,usize(left[n-1])+1,k)
+  if first>last then first else last
+}
+
+// Fill in the curves. Stop at a step out of order or a curve past u32.max.
+fn summarize(op:Bytes,in left right:[u32],mut base cut:Vec[u32])->Bool !{alloc,state}
+  ensures out ==> curves(op,left,right,base,cut,op.len)
+= {
+  base.clear()
+  cut.clear()
+  if op.len>1073741824 || left.len!=op.len || right.len!=op.len { return false }
+  for i in 0..op.len
+    invariant curves(op,left,right,base,cut,i) {
+    let c=op[i]
+    if binary(c) {
+      let l=usize(left[i])
+      let r=usize(right[i])
+      if l>=i || r>=i { return false }
+      let a=usize(base[l])
+      let b=usize(cut[l])
+      let x=usize(base[r])
+      let y=usize(cut[r])
+      let top=if c==59 then a+(x -| b) else if a>=x then a else x
+      let low=if c==59 then y+(b -| x) else fold(a,b,x,y)
+      if top>4294967295 || low>4294967295 { return false }
+      prove joined(c,a,b,x,y,top,low)
+      base.push(u32(top))
+      cut.push(u32(low))
+    } else {
+      base.push(if c==116 then 1 else 0)
+      cut.push(if c==112 then 1 else 0)
+    }
+  }
+  true
+}
+
+// The larger of two curves starts to rise at the first of their two bends.
+fn fold(a b x y:usize)->usize !{}
+  requires a<=u32.max && b<=u32.max && x<=u32.max && y<=u32.max
+  ensures out==(if a>=x then (if b<=a-x+y then b else a-x+y) else (if y<=x-a+b then y else x-a+b))
+= {
+  let left=if a>=x then b else x-a+b
+  let right=if a>=x then a-x+y else y
+  if left<=right then left else right
+}
+
+// LAW: Same means that both protocols need the same credit for every final
+// credit k. Different(k) names a k where they don't.
+pub fn compare(in p q:Protocol)->Verdict !{}
+  requires curves(p.op,p.left,p.right,p.base,p.cut,p.op.len) && curves(q.op,q.left,q.right,q.base,q.cut,q.op.len)
+  ensures match out { Same => true, Different(k) => k<=isize.max }
+  ensures match out {
+    Same => all(0,isize.max+1,|k| need(p.op,p.left,p.right,p.base,p.cut,p.op.len,k)==need(q.op,q.left,q.right,q.base,q.cut,q.op.len,k)),
+    Different(k) => k<=isize.max && need(p.op,p.left,p.right,p.base,p.cut,p.op.len,k)!=need(q.op,q.left,q.right,q.base,q.cut,q.op.len,k)
+  }
+= {
+  let a=if p.op.len==0 then 0 else p.base[p.op.len-1]
+  let b=if p.op.len==0 then 0 else p.cut[p.op.len-1]
+  let x=if q.op.len==0 then 0 else q.base[q.op.len-1]
+  let y=if q.op.len==0 then 0 else q.cut[q.op.len-1]
+  if a!=x { return Different(0) }
+  if b!=y { return Different(usize(if b>y then b else y)) }
+  Same
+}
+
+fn main()->usize !{}
+  ensures out==0
+= 0

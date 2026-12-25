@@ -1,0 +1,45 @@
+// Sums a small hash over COUNT leaves, like skew.bend. The left side of every
+// split gets PART/16 of them.
+//   tree PART COUNT
+//   tree PART COUNT BAD   leaf BAD ends the program after a long loop and leaf
+//                         BAD+7 at once, so one thread always reports leaf BAD
+fn rounds(n:usize,seed:u32)->u32 !{} = {
+  let mut x=seed
+  for i in 0..n {
+    x=x ^ x<<13
+    x=x ^ x>>17
+    x=x ^ x<<5
+  }
+  x
+}
+
+fn leaf(i bad:usize)->u32 !{} = {
+  // The loop ends on a number far above 255, so the conversion fails.
+  if i==bad { return u32(u8(rounds(20000000,1))) }
+  if i==bad+7 { return u32(i/(i-bad-7)) }
+  rounds(4000,u32(i)+1)
+}
+
+fn left(n part:usize)->usize !{} = {
+  let k=n*part/16
+  if k==0 then 1 else k
+}
+
+fn sum(lo n part bad:usize)->u32 !{} = {
+  if n==0 { return 0 }
+  if n==1 { return leaf(lo,bad) }
+  let k=left(n,part)
+  let a=sum(lo,k,part,bad)
+  let b=sum(lo+k,n-k,part,bad)
+  a +% b
+}
+
+fn main()->usize = {
+  let mut bad=usize_max()/2
+  if argc()==3 {
+    print_line("before")
+    bad=parse_num(arg(2))
+  }
+  print_num(sum(0,parse_num(arg(1)),parse_num(arg(0)),bad))
+  0
+}

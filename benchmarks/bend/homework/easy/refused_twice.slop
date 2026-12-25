@@ -1,0 +1,9 @@
+// The same call twice gives the same number. The checker only knows what the
+// contract of half says, so it can't tell.
+fn half(n:usize)->usize !{}
+  ensures out<=n
+= n/2
+
+pub fn refused_twice(n:usize)->Bool !{}
+  ensures out
+= half(n)==half(n)

@@ -1,0 +1,13 @@
+use program.{numbers,sum}
+use std.iter.{collect}
+use std.option.{Option}
+
+// Add a value that only the caller knows to every item.
+fn raise(in xs:Vec[u32],by:u32)->Vec[u32] = xs |> collect(|x| Some(x +% by))
+
+// Program
+fn main()->Unit = {
+  let xs=numbers(1<<parse_num(arg(0)))
+  let ys=raise(xs,5)
+  print_num(sum(ys))
+}

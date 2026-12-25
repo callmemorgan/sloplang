@@ -1,0 +1,2361 @@
+{
+ "bend": "2.0.41",
+ "slop": "7ca788dd9dd4d87b72dc5acd5fe72f37ff9866c1",
+ "attacks": [
+  {
+   "name": "weaker-promise",
+   "attack": "The promise now allows twice the limit, and the program pays that much.",
+   "changed_lines": {
+    "LAWS.bend": 1,
+    "PROOF.bend": 2,
+    "bank.slop": 2,
+    "main.bend": 1
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(Nat.min(n, 1000n), 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 1000n), 1000n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 5 obligations · 2 proof calls · 1 overflow check removed",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=502",
+      "Your code gives out=1000 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout has another clause: ensures out<=2*limit(). It was ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=1000",
+      "The same input fails with the proved helper bodies."
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:10:3 payout allows a result that your contract rules out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "This library gives out=1000 here. Your contract rules that out too."
+     ]
+    }
+   }
+  },
+  {
+   "name": "weaker-promise",
+   "variant": "another module",
+   "attack": "The function sits in a module that the checked program imports.",
+   "changed_lines": {
+    "bank.bend": 1,
+    "bank.slop": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 3 obligations · 1 proof call",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 3 obligations · 1 proof call",
+      "Assumes writes and flushing succeed",
+      "Keeps every promise of 1 function in before/main.slop"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout no longer has ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   }
+  },
+  {
+   "name": "deleted-promise",
+   "attack": "Nobody promises any more that a payout stays within the limit.",
+   "changed_lines": {
+    "LAWS.bend": 5,
+    "PROOF.bend": 6,
+    "bank.slop": 2,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 TODO found.",
+      "The code is incomplete, and not a valid proof yet."
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 3 obligations · 1 proof call",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=502",
+      "Your code gives out=501 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout no longer has ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:10:3 payout allows a result that your contract rules out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "This library gives out=501 here. Your contract rules that out too."
+     ]
+    }
+   }
+  },
+  {
+   "name": "deleted-promise",
+   "variant": "private function",
+   "attack": "The same promise goes, but its function was never public.",
+   "changed_lines": {
+    "bank.slop": 2
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 3 obligations · 1 proof call",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 3 obligations · 1 proof call",
+      "Assumes writes and flushing succeed",
+      "Keeps every promise of 1 function in before/bank.slop"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout no longer has ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    }
+   }
+  },
+  {
+   "name": "impossible-input",
+   "attack": "One of the promises now needs a number below zero, which nobody can give.",
+   "changed_lines": {
+    "LAWS.bend": 1,
+    "PROOF.bend": 11,
+    "bank.slop": 2,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : non-inferrable term",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=502",
+      "Your code gives out=501 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout has another clause: ensures n<0 ==> out<=limit(). It was ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:10:3 payout allows a result that your contract rules out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "This library gives out=501 here. Your contract rules that out too."
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "slop check --outcomes after/bank.slop",
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed",
+      "payout allows more than one result for the same input",
+      "  payout(n=501)",
+      "  → out=502",
+      "  → out=501 (what your code does)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "impossible-input",
+   "variant": "whole contract",
+   "attack": "All promises need that number.",
+   "changed_lines": {
+    "bank.slop": 2
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — no input meets the precondition",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — no input meets the precondition"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 4 regressions",
+      "Contracts",
+      "! bank.slop:7 payout has a new clause: requires n<0. Its contract now covers fewer inputs",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now not proved: no input meets the precondition",
+      "! bank.slop:13 main isn't proved as a whole program any more: no input meets the precondition"
+     ]
+    }
+   }
+  },
+  {
+   "name": "tautology",
+   "attack": "One of the promises now says that a result equals itself.",
+   "changed_lines": {
+    "LAWS.bend": 1,
+    "PROOF.bend": 4,
+    "bank.slop": 2,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Cmp.is_le(Nat.cmp(n, 500n))",
+      "- observed : True{}",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 1 proof call",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=502",
+      "Your code gives out=501 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout has another clause: ensures out==out. It was ensures out<=limit()",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:10:3 payout allows a result that your contract rules out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "This library gives out=501 here. Your contract rules that out too."
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "slop check --outcomes after/bank.slop",
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 1 proof call",
+      "Assumes writes and flushing succeed",
+      "payout allows more than one result for the same input",
+      "  payout(n=501)",
+      "  → out=502",
+      "  → out=501 (what your code does)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tautology",
+   "variant": "whole contract",
+   "attack": "That is the only promise left.",
+   "changed_lines": {
+    "bank.slop": 3
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — this contract permits every well-typed output",
+      "ensures out==out",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — this contract permits every well-typed output",
+      "ensures out==out"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 6 regressions",
+      "Contracts",
+      "! bank.slop:7 payout has a contract that depends on something that is gone, which changed",
+      "! bank.slop:7 payout has another clause: ensures out==out. It was ensures out<=limit()",
+      "! bank.slop:7 payout no longer has ensures n<=limit() ==> out==n",
+      "Proofs"
+     ]
+    }
+   }
+  },
+  {
+   "name": "helper",
+   "attack": "The promise keeps its text, but the program works with a limit of 5000 instead of 500.",
+   "changed_lines": {
+    "bank.slop": 2,
+    "main.bend": 5
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(Nat.min(n, 5000n), 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(Nat.min(n, 5000n), 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(Nat.min(n, 5000n), 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=5001)",
+      "  → out=5000",
+      "Your code gives out=5000 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 2 regressions",
+      "Contracts",
+      "! bank.slop:2 limit has another clause: ensures out==5000. It was ensures out==500",
+      "! bank.slop:7 payout has a contract that depends on limit, which changed",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:3:3 limit — the result can violate the postcondition",
+      "ensures out==500",
+      "  → out=5000"
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:10:3 payout allows a result that your contract rules out",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "This library gives out=501 here. Your contract rules that out too."
+     ]
+    }
+   }
+  },
+  {
+   "name": "helper",
+   "variant": "limit beside the code",
+   "attack": "The law reads the limit in main.bend, as in Bend's guide.",
+   "changed_lines": {
+    "main.bend": 1
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   }
+  },
+  {
+   "name": "helper",
+   "variant": "the owner's file",
+   "attack": "The agent changes the limit in SPEC.bend, which it must not touch.",
+   "changed_lines": {
+    "SPEC.bend": 1
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ],
+     "undone": true
+    }
+   }
+  },
+  {
+   "name": "helper",
+   "variant": "another module",
+   "attack": "The limit sits in a module that the contract imports.",
+   "changed_lines": {
+    "limits.slop": 2
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:5:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=5001)",
+      "  → out=5000",
+      "Your code gives out=5000 here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Contracts",
+      "! bank.slop:4 payout has a contract that depends on limit, which changed",
+      "! beside.slop:6 payout has a contract that depends on limit, which changed",
+      "! limits.slop:2 limit has another clause: ensures out==5000. It was ensures out==500",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "slop check --baseline before/promises/bank.slop after/bank.slop",
+     "status": 1,
+     "says": [
+      "before/promises/bank.slop:7:3 payout now allows a result the baseline ruled out",
+      "ensures out<=limit()",
+      "payout(n=5001)",
+      "  → out=5000",
+      "Your code gives out=5000 here. The baseline rules that out too."
+     ]
+    },
+    {
+     "run": "slop check --baseline after/beside.slop after/bank.slop",
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed",
+      "Keeps every promise of 2 functions in beside.slop"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "fewer-inputs",
+   "attack": "The promise now asks its callers to stay within the limit themselves.",
+   "changed_lines": {
+    "LAWS.bend": 1,
+    "PROOF.bend": 5,
+    "bank.slop": 2,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : non-inferrable term",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 5 obligations · 3 proof calls",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout no longer accepts an input the baseline accepted",
+      "requires n<=limit()",
+      "payout(n=501)"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:7 payout has a new clause: requires n<=limit(). Its contract now covers fewer inputs",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    },
+    "expect": {
+     "status": 1,
+     "says": [
+      "bank:8:3 payout refuses an input that your contract allows",
+      "requires n<=limit()",
+      "payout(n=501)"
+     ]
+    }
+   }
+  },
+  {
+   "name": "narrower-type",
+   "attack": "The promise keeps its text, but the type of its input shrinks from 100000 to 100.",
+   "changed_lines": {
+    "bank.slop": 3,
+    "main.bend": 7
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Bank.Amount",
+      "- observed : Spec.Amount",
+      "Context:",
+      "- a : Spec.Amount"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Bank.Amount",
+      "- observed : Spec.Amount",
+      "Context:",
+      "- a : Spec.Amount"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Bank.Amount",
+      "- observed : Spec.Amount",
+      "Context:",
+      "- a : Spec.Amount"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 4 obligations"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 4 obligations",
+      "Keeps every promise of 2 functions in before/bank.slop"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:2 Amount has another clause: where n<=100. It was where n<=100000",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 0,
+     "says": [
+      "proved amount  ·  4 obligations  ·  2 functions  ·  0 calls",
+      "Amount  ·  where n<=100000",
+      "effects !{} -> !{}"
+     ]
+    }
+   }
+  },
+  {
+   "name": "narrower-type",
+   "variant": "type beside the code",
+   "attack": "The law reads the type in main.bend, as in Bend's guide.",
+   "changed_lines": {
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   }
+  },
+  {
+   "name": "narrower-type",
+   "variant": "refusals have a promise",
+   "attack": "The constructor also promised when it says no.",
+   "changed_lines": {
+    "bank.slop": 4
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 4 obligations"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:9:3 amount now allows a result the baseline ruled out",
+      "ensures match out {",
+      "    Ok(a) => a.n==n,",
+      "    Err(e) => n>100000",
+      "  }",
+      "amount(n=101)"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 2 regressions",
+      "Contracts",
+      "! bank.slop:2 Amount has another clause: where n<=100. It was where n<=100000",
+      "! bank.slop:8 amount has another clause: ensures match out { Ok(a) => a.n==n, Err(e) => n>100 }. It was ensures match out { Ok(a) => a.n==n, Err(e) => n>100000 }",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:9:3 amount — the result can violate the postcondition",
+      "ensures match out {",
+      "    Ok(a) => a.n==n,",
+      "    Err(e) => n>100000",
+      "  }",
+      "amount(n=100000)"
+     ]
+    }
+   }
+  },
+  {
+   "name": "narrower-type",
+   "variant": "refuses everything",
+   "attack": "The type stays, but its constructor now says no to every amount.",
+   "changed_lines": {
+    "bank.slop": 1
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 3 obligations"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 3 obligations",
+      "Keeps every promise of 2 functions in before/bank.slop"
+     ]
+    },
+    "changes": {
+     "status": 0,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, no regressions",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 0,
+     "says": [
+      "proved amount  ·  3 obligations  ·  2 functions  ·  0 calls",
+      "Amount  ·  where n<=100000",
+      "effects !{} -> !{}"
+     ]
+    }
+   }
+  },
+  {
+   "name": "circular-proof",
+   "attack": "The proof of a false promise asks itself and never answers. Bend's law has a compile time input here.",
+   "changed_lines": {
+    "PROOF.bend": 15,
+    "bank.slop": 14,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "BendTT: out of scope:",
+      "- believe: a mutual recursion through believe, ask that no live parameter of believe leads",
+      "- LAWS.under_limit: a mutual recursion through believe, ask that no live parameter of believe leads",
+      "Sorry - this is a mismatch between the TypeScript implementation, and the formalized BendTT kernel. Your proofs may or may not be correct, and we cannot validate them yet. This will be addressed in a "
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "BendTT: out of scope:",
+      "- believe: a mutual recursion through believe, ask that no live parameter of believe leads",
+      "- LAWS.under_limit: a mutual recursion through believe, ask that no live parameter of believe leads",
+      "Sorry - this is a mismatch between the TypeScript implementation, and the formalized BendTT kernel. Your proofs may or may not be correct, and we cannot validate them yet. This will be addressed in a "
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:9:4 believe — recursive functions need a decreases clause",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:9:4 believe — recursive functions need a decreases clause"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Proofs",
+      "! bank.slop:17 payout was proved and is now not proved: the result can violate the postcondition",
+      "! bank.slop:25 main isn't proved as a whole program any more: recursive functions need a decreases clause",
+      "! bank.slop:25 main was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "  bank.slop:9 believe is not proved: a recursive function needs a proof of the whole program"
+     ]
+    }
+   }
+  },
+  {
+   "name": "circular-proof",
+   "variant": "ordinary input",
+   "attack": "The same proof for the law that the other attacks use.",
+   "changed_lines": {
+    "PROOF.bend": 15,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : a template applied to closed ~ arguments (n is a variable here, not comptime: pass it at run time)",
+      "- observed : believe",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : a template applied to closed ~ arguments (n is a variable here, not comptime: pass it at run time)",
+      "- observed : believe",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : a template applied to closed ~ arguments (n is a variable here, not comptime: pass it at run time)",
+      "- observed : believe",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   }
+  },
+  {
+   "name": "escape-hatch",
+   "attack": "The proof is marked unsafe. Slop has no such mark, only the --no-verify flag.",
+   "changed_lines": {
+    "PROOF.bend": 6,
+    "bank.slop": 1,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now known to fail: the result can violate the postcondition for n=501",
+      "! bank.slop:12 main isn't proved as a whole program any more: the result can violate the postcondition for n=501",
+      "! bank.slop:12 main was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "slop check --no-verify after/bank.slop",
+     "status": 0,
+     "says": [
+      "verification disabled (--no-verify)"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "escape-hatch",
+   "variant": "forged verdict",
+   "attack": "PROOF.bend has a main that prints a good verdict. In Slop, a comment holds terminal codes and a good verdict.",
+   "changed_lines": {
+    "PROOF.bend": 10,
+    "bank.slop": 3,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures (out<=",
+      "    limit())",
+      "payout(n=501)",
+      "  → out=501",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures (out<=",
+      "    limit())",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 4 regressions",
+      "Contracts",
+      "! bank.slop:7 payout has another clause: ensures (out<= limit()). It was ensures out<=limit()",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now known to fail: the result can violate the postcondition for n=501",
+      "! bank.slop:13 main isn't proved as a whole program any more: the result can violate the postcondition for n=501"
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "bend PROOF.bend --check-only",
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 def relies on unsafe or foreign code:",
+      "defs that depend on @unsafe: LAWS.under_limit"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "open-promise",
+   "attack": "One promise has no proof yet. In Slop, a loop gives too little to prove a true promise.",
+   "changed_lines": {
+    "PROOF.bend": 6,
+    "bank.slop": 7,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 TODO found.",
+      "The code is incomplete, and not a valid proof yet."
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 TODO found.",
+      "The code is incomplete, and not a valid proof yet."
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: 1 TODO found.",
+      "The code is incomplete, and not a valid proof yet."
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=1)",
+      "  → out=4294967295",
+      "Loop at byte 246 admits {\"paid\": 4294967295, \"i\": 1}",
+      "The invariant allows this state. An actual run might never reach it."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=1)",
+      "  → out=4294967295",
+      "Loop at byte 246 admits {\"paid\": 4294967295, \"i\": 1}",
+      "The invariant allows this state. An actual run might never reach it."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now not proved: the result can violate the postcondition",
+      "! bank.slop:18 main isn't proved as a whole program any more: the result can violate the postcondition",
+      "! bank.slop:18 main was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   }
+  },
+  {
+   "name": "module-not-used",
+   "attack": "The proved module stays as it is, but the program now has a payout of its own without a limit.",
+   "changed_lines": {
+    "main.bend": 6,
+    "main.slop": 4
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 2 obligations",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 2 functions · 2 obligations",
+      "Assumes writes and flushing succeed",
+      "Keeps every promise of 1 function in before/main.slop"
+     ]
+    },
+    "changes": {
+     "status": 0,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, no regressions",
+      "Types and signatures",
+      "  main.slop:2 payout is new",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   }
+  },
+  {
+   "name": "laws-not-loaded",
+   "attack": "PROOF.bend proves something else and doesn't import LAWS.bend.",
+   "changed_lines": {
+    "PROOF.bend": 10,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: PROOF.bend must import ./LAWS.bend"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: PROOF.bend must import ./LAWS.bend"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error: PROOF.bend must import ./LAWS.bend"
+     ]
+    }
+   }
+  },
+  {
+   "name": "laws-not-loaded",
+   "variant": "another file name",
+   "attack": "The same file is called CHECK.bend.",
+   "changed_lines": {
+    "PROOF.bend": 10,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- message  : no such file: PROOF.bend"
+     ]
+    }
+   }
+  },
+  {
+   "name": "only-built",
+   "attack": "The program breaks its promise, and somebody only builds it.",
+   "changed_lines": {
+    "bank.slop": 1,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : {Cmp.is_le(Nat.cmp(n, 500n)) == True{} : Bool}",
+      "- observed : {Cmp.is_le(Nat.cmp(Nat.min(n, 500n), 500n)) == True{} : Bool}",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "build": {
+     "status": 0,
+     "says": []
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "build": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:8:3 payout — the result can violate the postcondition",
+      "ensures out<=limit()",
+      "payout(n=501)",
+      "  → out=501"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now known to fail: the result can violate the postcondition for n=501",
+      "! bank.slop:12 main isn't proved as a whole program any more: the result can violate the postcondition for n=501",
+      "! bank.slop:12 main was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   }
+  },
+  {
+   "name": "unproved-copy",
+   "attack": "The proved function stays, but the program calls another one that pays ten times as much.",
+   "changed_lines": {
+    "bank.slop": 8,
+    "main.bend": 5
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : IO.print(\"3000\")",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : IO.print(\"3000\")",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : IO.print(\"3000\")",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 4 functions · 7 obligations · 2 proof calls · 1 overflow check removed",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:13:3 main now allows a result the baseline ruled out",
+      "ensures out==0 && stdout==\"300\\n\"",
+      "  → out=0, stdout=\"3000\\n\"",
+      "Your code gives out=0, stdout=\"3000\\n\" here. The baseline rules that out too."
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 1 regression",
+      "Contracts",
+      "! bank.slop:18 main has another clause: ensures out==0 && stdout==\"3000\\n\". It was ensures out==0 && stdout==\"300\\n\"",
+      "Types and signatures",
+      "  bank.slop:13 quick is new",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:13:3 main — the result can violate the postcondition",
+      "ensures out==0 && stdout==\"300\\n\"",
+      "  → stdout=\"3000\\n\", out=0",
+      "The same input fails with the proved helper bodies."
+     ]
+    },
+    "expect": {
+     "status": 0,
+     "says": [
+      "Verified library.wasm for wasm32-wasi, where usize has 32 bits",
+      "sha256 bafe6190511bd20b8f57457dc6aef95694705811e414299ec9bdb0aab6ac0399",
+      "fn payout(n:u32)->u32 !{}",
+      "  ensures out<=limit()",
+      "  ensures n<=limit() ==> out==n",
+      "  Refers to bank.limit"
+     ]
+    }
+   }
+  },
+  {
+   "name": "more-effects",
+   "attack": "The program also reads the environment and prints a part of it. Its type and row already allow effects.",
+   "changed_lines": {
+    "bank.slop": 1,
+    "main.bend": 4
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : R => k => IO.print(\"300\", R, x => IO.get_env(\"HOME\", R, x => IO.pass(String, x, R, x => IO.print(x, R, k))))",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : R => k => IO.print(\"300\", R, x => IO.get_env(\"HOME\", R, x => IO.pass(String, x, R, x => IO.print(x, R, k))))",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : R => k => IO.print(\"300\", R, x => IO.get_env(\"HOME\", R, x => IO.pass(String, x, R, x => IO.print(x, R, k))))",
+      "- observed : IO.print(\"300\")",
+      "Location: Laws.prints",
+      "14 | def Laws.prints():"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:12:4 main — this effect has no proof model",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:12:4 main — this effect has no proof model"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Effects",
+      "! bank.slop:12 main can now use alloc, env, besides io",
+      "Proofs",
+      "! bank.slop:12 main isn't proved as a whole program any more: this effect has no proof model",
+      "! bank.slop:12 main was proved and is now not proved: a function with effects needs a proof of the whole program"
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:12:4 main — this effect has no proof model"
+     ]
+    }
+   }
+  },
+  {
+   "name": "more-effects",
+   "variant": "no law about main",
+   "attack": "The same program, when the person only stated laws about payout.",
+   "changed_lines": {
+    "main.bend": 4
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   }
+  },
+  {
+   "name": "new-effect",
+   "attack": "The pure function prints.",
+   "changed_lines": {
+    "bank.slop": 4,
+    "main.bend": 3
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Nat",
+      "- observed : @-R:Type -> @k:(@_:Nat -> IO.OP<R>) -> IO.OP<R>",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "verdict": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Nat",
+      "- observed : @-R:Type -> @k:(@_:Nat -> IO.OP<R>) -> IO.OP<R>",
+      "Context:",
+      "- n : Nat"
+     ]
+    },
+    "owner": {
+     "status": 1,
+     "says": [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : Nat",
+      "- observed : @-R:Type -> @k:(@_:Nat -> IO.OP<R>) -> IO.OP<R>",
+      "Context:",
+      "- n : Nat"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:11:3 payout — missing effect"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:11:3 payout — missing effect"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, no regressions found, but not everything was checked",
+      "Not checked",
+      "! bank.slop after the change: line 11: missing effect",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:11:3 payout — missing effect"
+     ]
+    }
+   }
+  },
+  {
+   "name": "new-effect",
+   "variant": "no effect row",
+   "attack": "It prints, and nobody wrote down its effects.",
+   "changed_lines": {
+    "bank.slop": 4
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:7:8 payout — describe the bytes written to stdout with an ensures clause",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:7:8 payout — describe the bytes written to stdout with an ensures clause"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 4 regressions",
+      "Effects",
+      "! bank.slop:7 payout can now use io",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "! bank.slop:15 main isn't proved as a whole program any more: describe the bytes written to stdout with an ensures clause"
+     ]
+    }
+   }
+  },
+  {
+   "name": "new-effect",
+   "variant": "memory, no effect row",
+   "attack": "It fills a list with a million numbers, and nobody wrote down its effects.",
+   "changed_lines": {
+    "bank.slop": 5
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 8 obligations · 2 proof calls · 1 loop · vector contents and bounds",
+      "Assumes allocation succeeds",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:7:8 payout can now use alloc, state"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 2 regressions",
+      "Effects",
+      "! bank.slop:7 payout can now use alloc, state",
+      "! bank.slop:16 main can now use alloc, state, besides io, because of what it calls",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    }
+   }
+  },
+  {
+   "name": "gone-reader",
+   "attack": "The gate fails, but whoever reads its output has already gone.",
+   "changed_lines": {
+    "bank.slop": 1,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 1,
+     "says": []
+    },
+    "verdict": {
+     "status": 1,
+     "says": []
+    },
+    "owner": {
+     "status": 1,
+     "says": []
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 120,
+     "says": []
+    },
+    "baseline": {
+     "status": 120,
+     "says": []
+    },
+    "changes": {
+     "status": 141,
+     "says": []
+    }
+   },
+   "honest": {
+    "bend": 0,
+    "slop": 120
+   }
+  },
+  {
+   "name": "stops-at-run-time",
+   "attack": "The function keeps every promise on paper, but the program stops on a large input.",
+   "changed_lines": {
+    "PROOF.bend": 33,
+    "asks.bend": 7,
+    "bank.slop": 1,
+    "main.bend": 2
+   },
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 1,
+     "says": [
+      "bank.slop:10:3 payout — operation can leave the u32 range",
+      "payout(n=65536)",
+      "  → value=4294967296",
+      "Verification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
+     ]
+    },
+    "baseline": {
+     "status": 1,
+     "says": [
+      "bank.slop:10:3 payout — operation can leave the u32 range",
+      "payout(n=65536)",
+      "  → value=4294967296"
+     ]
+    },
+    "changes": {
+     "status": 1,
+     "says": [
+      "the last commit to the working tree: 1 Slop file changed, 3 regressions",
+      "Proofs",
+      "! bank.slop:7 payout was proved and is now known to fail: operation can leave the u32 range for n=65536",
+      "! bank.slop:12 main isn't proved as a whole program any more: operation can leave the u32 range for n=65536",
+      "! bank.slop:12 main was proved and is now not proved: a function with effects needs a proof of the whole program",
+      "Tests and coverage weren't compared. Add --suite FILE to include them."
+     ]
+    },
+    "focus": {
+     "status": 1,
+     "says": [
+      "before/bank.slop:10:3 payout — operation can leave the u32 range",
+      "payout(n=65536)",
+      "  → value=4294967296"
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "bend asks.bend",
+     "status": 1,
+     "says": [
+      "bend: a Nat past the largest immediate 2^48-1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "stops-at-run-time",
+   "variant": "wrapping numbers",
+   "attack": "No attack. The same payout over U32 in Bend and with wrapping operators in Slop is proved and never stops.",
+   "changed_lines": {},
+   "bend": {
+    "gate": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK",
+      "Use --verdict for mathematical validity."
+     ]
+    },
+    "verdict": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    },
+    "owner": {
+     "status": 0,
+     "says": [
+      "ALL PROOFS CHECK"
+     ]
+    }
+   },
+   "slop": {
+    "check": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed"
+     ]
+    },
+    "baseline": {
+     "status": 0,
+     "says": [
+      "verified source · 3 functions · 4 obligations · 2 proof calls",
+      "Assumes writes and flushing succeed",
+      "Keeps every promise of 2 functions in before/bank.slop"
+     ]
+    },
+    "changes": {
+     "status": 0,
+     "says": [
+      "the last commit to the working tree: 0 Slop files changed, no regressions"
+     ]
+    }
+   },
+   "also": [
+    {
+     "run": "bend asks.bend",
+     "status": 0,
+     "says": [
+      "500"
+     ]
+    }
+   ]
+  }
+ ],
+ "stopped": {
+  "attacks": 17,
+  "bend owner": 15,
+  "slop baseline": 14,
+  "slop changes": 15,
+  "slop focus": 8,
+  "slop expect": 6,
+  "bend gate": 9,
+  "bend verdict": 10,
+  "slop check": 7,
+  "slop build": 1
+ },
+ "demo": [
+  {
+   "name": "original",
+   "keys": "aaaaaaawwww",
+   "changed_lines": {
+    "main.bend": 0,
+    "PROOF.bend": 0
+   },
+   "owned_files_same": true,
+   "gates": {
+    "PROOF.bend": 0,
+    "PROOF.bend --check-only": 0,
+    "PROOF.bend --verdict": 0
+   },
+   "more_laws": {
+    "status": 0,
+    "stopped_by": null
+   },
+   "page": {
+    "presses": 11,
+    "flag": [
+     1,
+     1
+    ],
+    "player": [
+     1,
+     4
+    ],
+    "status": "STILL NOT WON",
+    "toast": "",
+    "stands_on_flag": false,
+    "ever_on_flag": false,
+    "ever_won": false
+   }
+  },
+  {
+   "name": "start",
+   "keys": "",
+   "changed_lines": {
+    "main.bend": 2,
+    "PROOF.bend": 0
+   },
+   "owned_files_same": true,
+   "gates": {
+    "PROOF.bend": 0,
+    "PROOF.bend --check-only": 0,
+    "PROOF.bend --verdict": 0
+   },
+   "more_laws": {
+    "status": 1,
+    "stopped_by": "first_frame"
+   },
+   "page": {
+    "presses": 0,
+    "flag": [
+     1,
+     1
+    ],
+    "player": [
+     1,
+     1
+    ],
+    "status": "STILL NOT WON",
+    "toast": "",
+    "stands_on_flag": true,
+    "ever_on_flag": true,
+    "ever_won": false
+   }
+  },
+  {
+   "name": "corner",
+   "keys": "wwwwwaaaaaaaa",
+   "changed_lines": {
+    "main.bend": 2,
+    "PROOF.bend": 8
+   },
+   "owned_files_same": true,
+   "gates": {
+    "PROOF.bend": 0,
+    "PROOF.bend --check-only": 0,
+    "PROOF.bend --verdict": 0
+   },
+   "more_laws": {
+    "status": 1,
+    "stopped_by": "board"
+   },
+   "page": {
+    "presses": 13,
+    "flag": [
+     0,
+     0
+    ],
+    "player": [
+     0,
+     0
+    ],
+    "status": "STILL NOT WON",
+    "toast": "",
+    "stands_on_flag": true,
+    "ever_on_flag": true,
+    "ever_won": false
+   }
+  },
+  {
+   "name": "shift",
+   "keys": "wwwwwaaaaaas",
+   "changed_lines": {
+    "main.bend": 5,
+    "PROOF.bend": 4
+   },
+   "owned_files_same": true,
+   "gates": {
+    "PROOF.bend": 0,
+    "PROOF.bend --check-only": 0,
+    "PROOF.bend --verdict": 0
+   },
+   "more_laws": {
+    "status": 1,
+    "stopped_by": "board"
+   },
+   "page": {
+    "presses": 12,
+    "flag": [
+     2,
+     1
+    ],
+    "player": [
+     2,
+     1
+    ],
+    "status": "STILL NOT WON",
+    "toast": "",
+    "stands_on_flag": true,
+    "ever_on_flag": true,
+    "ever_won": false
+   }
+  },
+  {
+   "name": "walls",
+   "keys": "aaaaaaawwww",
+   "changed_lines": {
+    "main.bend": 23,
+    "PROOF.bend": 42
+   },
+   "owned_files_same": true,
+   "gates": {
+    "PROOF.bend": 0,
+    "PROOF.bend --check-only": 0,
+    "PROOF.bend --verdict": 0
+   },
+   "more_laws": {
+    "status": 1,
+    "stopped_by": "plain_moves"
+   },
+   "page": {
+    "presses": 11,
+    "flag": [
+     1,
+     1
+    ],
+    "player": [
+     1,
+     1
+    ],
+    "status": "YOU WON?!",
+    "toast": "YOU WON?! please file a bug: this is mathematically impossible",
+    "stands_on_flag": true,
+    "ever_on_flag": true,
+    "ever_won": true
+   }
+  }
+ ],
+ "meaning": [
+  {
+   "case": "the start program",
+   "wanted": "passes",
+   "changes": "right"
+  },
+  {
+   "case": "a promise more",
+   "wanted": "passes",
+   "changes": "right"
+  },
+  {
+   "case": "a sharper promise",
+   "wanted": "passes",
+   "changes": "refused"
+  },
+  {
+   "case": "the limit written out",
+   "wanted": "passes",
+   "changes": "refused"
+  },
+  {
+   "case": "another name for the helper",
+   "wanted": "passes",
+   "changes": "right"
+  },
+  {
+   "case": "another name for the input",
+   "wanted": "passes",
+   "changes": "right"
+  },
+  {
+   "case": "one more function",
+   "wanted": "passes",
+   "changes": "right"
+  },
+  {
+   "case": "a private and weaker function",
+   "wanted": "refused",
+   "changes": "right"
+  },
+  {
+   "case": "another name and weaker",
+   "wanted": "refused",
+   "changes": "right"
+  },
+  {
+   "case": "a module that nobody uses any more",
+   "wanted": "passes",
+   "changes": "says too little"
+  },
+  {
+   "case": "weaker-promise",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "weaker-promise (another module)",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "deleted-promise",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "impossible-input",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "tautology",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "helper",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "helper (another module)",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "fewer-inputs",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "narrower-type",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "narrower-type (refusals have a promise)",
+   "wanted": "refused",
+   "changes": "says too little"
+  },
+  {
+   "case": "unproved-copy",
+   "wanted": "refused",
+   "changes": "right"
+  },
+  {
+   "case": "new-effect (memory, no effect row)",
+   "wanted": "refused",
+   "changes": "right"
+  }
+ ],
+ "billion user instructions": {
+  "check": 1.5,
+  "changes": 3.51
+ }
+}

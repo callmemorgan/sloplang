@@ -1,0 +1,22 @@
+// Put x into a sorted vector where it keeps the order.
+pub fn insert(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}
+  requires xs.len<isize.max/4
+  requires all(1,xs.len,|i| xs[i-1]<=xs[i])
+  ensures all(1,xs.len,|i| xs[i-1]<=xs[i])
+  ensures (xs.len==old(xs.len)+1 && !all(0,xs.len,|at| !(xs[at]==x &&
+    all(0,at,|i| xs[i]==old(xs[i])) &&
+    all(at+1,xs.len,|i| xs[i]==old(xs[i-1])))))
+= {
+  xs.push(x)
+  let mut at=xs.len-1
+  while at>0 && xs[at-1]>x
+    invariant (xs.len==old(xs.len)+1 && at<xs.len &&
+      all(0,at,|i| xs[i]==old(xs[i])) &&
+      all(at+1,xs.len,|i| xs[i]==old(xs[i-1]) && x<=xs[i]))
+    decreases at {
+    let y=xs[at-1]
+    xs.set(at,y)
+    at=at-1
+  }
+  xs.set(at,x)
+}

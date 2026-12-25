@@ -8,7 +8,7 @@ own installer.
 
 import argparse
 from collections import namedtuple
-from hashlib import sha256
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -16,7 +16,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 from urllib.request import Request, urlopen
 
@@ -34,6 +33,8 @@ NVIDIA = "https://developer.download.nvidia.com/compute/cuda/redist/"
 PARTS = {
     "bend": ("bend-home", f"{GITHUB}bendlang/bend/releases/download/v{VERSION}/bend-{VERSION}-linux-x64.tar.gz",
              "dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b"),
+    "lean": ("lean", f"{GITHUB}leanprover/lean4/releases/download/v{LEAN}/lean-{LEAN}-linux.tar.zst",
+             "caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b"),
     "nvrtc": ("cuda", f"{NVIDIA}cuda_nvrtc/linux-x86_64/cuda_nvrtc-linux-x86_64-13.5.79-archive.tar.xz",
               "cbca98465aca0b57ff78c9c0020143dea77aa49d948f889a7bc5917470e65613"),
     "cudart": ("cuda", f"{NVIDIA}cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-13.5.76-archive.tar.xz",
@@ -59,7 +60,7 @@ def available(name="bend"):
 def require(*names):
     for name in names:
         if not available(name):
-            raise Missing(f"{path(name)} is missing. Run python3 -m benchmarks.bend.toolchain --fetch --help")
+            raise Missing(f"{path(name)} is missing. python3 -m benchmarks.bend.toolchain --help says how to get it")
 
 
 def environment(**extra):
@@ -90,7 +91,16 @@ def bend(*arguments, **options):
 def slop(*arguments, **options):
     """Run the Slop launcher from the repository root, so that its paths and messages look as they do in the docs."""
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if env.get("SLOPC"):  # CI names it from the root, and some studies run elsewhere.
+        env["SLOPC"] = str(ROOT / env["SLOPC"])
     return run([ROOT / "slop", *arguments], env=env, **{"cwd": ROOT, **options})
+
+
+def slop_commit():
+    """Name the last commit that changed anything but this study. A copy without Git doesn't know."""
+    asked = run(["git", "-C", ROOT, "log", "-1", "--format=%H", "--", ".", ":!benchmarks/bend", ":!benchmarks/test_bend.py",
+                 ":!design/bend-lessons.md"])
+    return "unknown" if asked.status else asked.output.strip()
 
 
 def save(name, data):
@@ -105,20 +115,24 @@ def saved(name):
 
 def download(name):
     folder, address, digest = PARTS[name]
-    with urlopen(Request(address, headers={"User-Agent": "benchmark/1.0"}), timeout=60) as reply:
-        if not reply.geturl().startswith("https://"):
-            raise ValueError(f"insecure redirect for {name}")
-        data = reply.read()
-    if sha256(data).hexdigest() != digest:
-        raise ValueError(f"unexpected archive for {name}")
     LAB.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=LAB) as work:
-        archive = Path(work) / "archive"
-        archive.write_bytes(data)
-        with tarfile.open(archive) as package:
-            package.extractall(Path(work) / "files", filter="data")
-        top, = (Path(work) / "files").iterdir()
-        shutil.copytree(top, LAB / folder, dirs_exist_ok=True, symlinks=True)
+        archive, files = Path(work) / "archive", Path(work) / "files"
+        with urlopen(Request(address, headers={"User-Agent": "benchmark/1.0"}), timeout=60) as reply, archive.open("w+b") as data:
+            if not reply.geturl().startswith("https://"):
+                raise ValueError(f"insecure redirect for {name}")
+            shutil.copyfileobj(reply, data)
+            data.seek(0)
+            if file_digest(data, "sha256").hexdigest() != digest:
+                raise ValueError(f"unexpected archive for {name}")
+        files.mkdir()
+        # Python reads Lean's format only from version 3.14 on.
+        subprocess.run(["tar", "--warning=no-unknown-keyword", "-xf", archive, "-C", files], check=True)
+        top, = files.iterdir()
+        if (LAB / folder).exists():
+            shutil.copytree(top, LAB / folder, dirs_exist_ok=True, symlinks=True)
+        else:
+            top.rename(LAB / folder)
 
 
 def clone():
@@ -130,20 +144,20 @@ def clone():
 
 def build_kernel():
     """Compile the kernel behind --verdict. It is a Lean file whose checker comes with a proof."""
-    lean = str(path("lean") / "lean") if available("lean") else shutil.which("lean")
-    if not lean or f"version {LEAN}," not in run([lean, "--version"]).output:
-        raise Missing(f"Building the kernel needs Lean {LEAN} on the PATH or in {path('lean')}")
+    if not available("lean"):
+        download("lean")
+    lean = path("lean") / "lean"
     folder = path("kernel").parent
     folder.mkdir(exist_ok=True)
     shutil.copy(LAB / KERNEL_SOURCE, folder / "bendtt.lean")
     subprocess.run([lean, "-c", "bendtt.c", "bendtt.lean"], cwd=folder, check=True)
-    subprocess.run([str(Path(lean).with_name("leanc")), "-O3", "-DNDEBUG", "bendtt.c", "-o", "bendtt"], cwd=folder, check=True)
+    subprocess.run([path("lean") / "leanc", "-O3", "-DNDEBUG", "bendtt.c", "-o", "bendtt"], cwd=folder, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true", help="download Bend and its sources (about 40 MB and 320 MB)")
-    parser.add_argument("--kernel", action="store_true", help=f"also compile the kernel for --verdict with Lean {LEAN}")
+    parser.add_argument("--kernel", action="store_true", help=f"also compile the kernel for --verdict. Downloads Lean {LEAN} (580 MB)")
     parser.add_argument("--cuda", action="store_true", help="also download the CUDA parts that Bend links against")
     options = parser.parse_args()
     if options.fetch and (platform.system(), platform.machine()) != ("Linux", "x86_64"):

@@ -1,0 +1,559 @@
+// A score board keeps its scores in AVL trees. All trees share one table of
+// nodes, and an insert only adds nodes, so the old tree stays valid. Node 0 is
+// the empty tree, and the two sides of a node always come before it.
+//
+// The laws need the smallest and largest score of every tree and the number of
+// scores in it. A contract can't call a function that walks a tree, so columns
+// of the table hold them. A board counts either one watched score or every one.
+// A program that needs no proof could leave out low, high and hits.
+
+pub type Full = Full
+type Board = {every:Bool,watch:u32,key:Vec[u32],left:Vec[usize],right:Vec[usize],low:Vec[u32],high:Vec[u32],hits:Vec[usize],tall:Vec[usize]}
+
+fn same(in was now:[u32])->Bool !{}
+  ensures out==(was.len<=now.len && all(0,was.len,|i| now[i]==was[i]))
+= {
+  if was.len>now.len { return false }
+  for i in 0..was.len
+    invariant was.len<=now.len && all(0,i,|j| now[j]==was[j]) {
+    if now[i]!=was[i] { return false }
+  }
+  true
+}
+
+fn held(in was now:[usize])->Bool !{}
+  ensures out==(was.len<=now.len && all(0,was.len,|i| now[i]==was[i]))
+= {
+  if was.len>now.len { return false }
+  for i in 0..was.len
+    invariant was.len<=now.len && all(0,i,|j| now[j]==was[j]) {
+    if now[i]!=was[i] { return false }
+  }
+  true
+}
+
+// Is every tree in search order? The left side holds nothing larger than the
+// score of its node, and the right side holds nothing smaller.
+fn ordered(in key:[u32],in left right:[usize],in low high:[u32])->Bool !{}
+  ensures out==(key.len>0 && left.len==key.len && right.len==key.len && low.len==key.len && high.len==key.len &&
+    all(1,key.len,|i| left[i]<i && right[i]<i && low[i]<=key[i] && key[i]<=high[i] &&
+      (if left[i]==0 then low[i]==key[i] else high[left[i]]<=key[i] && low[i]==low[left[i]]) &&
+      (if right[i]==0 then high[i]==key[i] else key[i]<=low[right[i]] && high[i]==high[right[i]])))
+= {
+  if key.len==0 || left.len!=key.len || right.len!=key.len || low.len!=key.len || high.len!=key.len { return false }
+  for i in 1..key.len
+    invariant all(1,i,|j| left[j]<j && right[j]<j && low[j]<=key[j] && key[j]<=high[j] &&
+      (if left[j]==0 then low[j]==key[j] else high[left[j]]<=key[j] && low[j]==low[left[j]]) &&
+      (if right[j]==0 then high[j]==key[j] else key[j]<=low[right[j]] && high[j]==high[right[j]])) {
+    let l=left[i]
+    let r=right[i]
+    if l>=i || r>=i || low[i]>key[i] || key[i]>high[i] { return false }
+    if l==0 { if low[i]!=key[i] { return false } }
+    else if high[l]>key[i] || low[i]!=low[l] { return false }
+    if r==0 { if high[i]!=key[i] { return false } }
+    else if key[i]>low[r] || high[i]!=high[r] { return false }
+  }
+  true
+}
+
+// Does hits hold the count of every tree?
+fn counted(every:Bool,watch:u32,in key:[u32],in left right hits:[usize])->Bool !{}
+  ensures out==(key.len>0 && left.len==key.len && right.len==key.len && hits.len==key.len && hits[0]==0 &&
+    all(1,key.len,|i| left[i]<i && right[i]<i && hits[i]==hits[left[i]]+hits[right[i]]+(if every || key[i]==watch then 1 else 0)))
+= {
+  if key.len==0 || left.len!=key.len || right.len!=key.len || hits.len!=key.len || hits[0]!=0 { return false }
+  for i in 1..key.len
+    invariant all(1,i,|j| left[j]<j && right[j]<j && hits[j]==hits[left[j]]+hits[right[j]]+(if every || key[j]==watch then 1 else 0)) {
+    let l=left[i]
+    let r=right[i]
+    if l>=i || r>=i { return false }
+    let own=if every || key[i]==watch then 1 else 0
+    if hits[i]<hits[l] || hits[i]-hits[l]<hits[r] || hits[i]-hits[l]-hits[r]!=own { return false }
+  }
+  true
+}
+
+// Every tree's smallest score is at most its largest.
+fn spans(in key:[u32],in left right:[usize],in low high:[u32],t:usize)->Unit !{}
+  requires t<key.len && left.len==key.len && right.len==key.len && low.len==key.len && high.len==key.len
+  ensures ordered(key,left,right,low,high) ==> t==0 || low[t]<=high[t]
+= ()
+
+// Add a node with score k between two trees.
+fn node(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+1<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+1 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  let i=b.key.len
+  let least=if l==0 then k else b.low[l]
+  let most=if r==0 then k else b.high[r]
+  let own=if b.every || k==b.watch then 1 else 0
+  let seen=b.hits[l] +| b.hits[r] +| own
+  let up=if b.tall[l]>b.tall[r] then b.tall[l] else b.tall[r]
+  ghost tidy=ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))
+  spans(b.key,b.left,b.right,b.low,b.high,l)
+  spans(b.key,b.left,b.right,b.low,b.high,r)
+  prove tidy ==> least<=k && k<=most
+  b.key.push(k)
+  b.left.push(l)
+  b.right.push(r)
+  b.low.push(least)
+  b.high.push(most)
+  b.hits.push(seen)
+  b.tall.push(1 +| up)
+  prove tidy ==> ordered(b.key,b.left,b.right,b.low,b.high)
+  i
+}
+
+// The left side becomes the root.
+fn turn_right(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+2<=576460752303423488 && 0<l && b.left[l]<l && b.right[l]<l
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+2 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  let first=b.left[l]
+  let last=b.right[l]
+  let top=b.key[l]
+  ghost tidy=ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))
+  ghost exact=counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max
+  prove exact ==> b.hits[l]==b.hits[first]+b.hits[last]+(if b.every || top==b.watch then 1 else 0)
+  let side=node(mut b,last,k,r)
+  prove tidy ==> ordered(b.key,b.left,b.right,b.low,b.high) && top<=b.low[side] && (first==0 || b.high[first]<=top)
+  prove exact ==> counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[first]+b.hits[side]+(if b.every || top==b.watch then 1 else 0)<=usize.max
+  let root=node(mut b,first,top,side)
+  prove exact ==> counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[root]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)
+  root
+}
+
+// The right side becomes the root.
+fn turn_left(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+2<=576460752303423488 && 0<r && b.left[r]<r && b.right[r]<r
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+2 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  let first=b.left[r]
+  let last=b.right[r]
+  let top=b.key[r]
+  ghost tidy=ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))
+  ghost exact=counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max
+  prove exact ==> b.hits[r]==b.hits[first]+b.hits[last]+(if b.every || top==b.watch then 1 else 0)
+  let side=node(mut b,l,k,first)
+  prove tidy ==> ordered(b.key,b.left,b.right,b.low,b.high) && b.high[side]<=top && (last==0 || top<=b.low[last])
+  prove exact ==> counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[side]+b.hits[last]+(if b.every || top==b.watch then 1 else 0)<=usize.max
+  let root=node(mut b,side,top,last)
+  prove exact ==> counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[root]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)
+  root
+}
+
+// Bring the right side of a tree up when it's taller than the left one.
+fn lift_right(mut b:Board,t:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires 0<t && t<b.key.len && b.left[t]<t && b.right[t]<t && b.key.len+2<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+2 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) ==> (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==old(b.low[t]) && b.high[out]==old(b.high[t])))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) ==> (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])))
+= {
+  let l=b.left[t]
+  let k=b.key[t]
+  let r=b.right[t]
+  if b.tall[r]<=b.tall[l] || b.left[r]>=r || b.right[r]>=r { return t }
+  turn_left(mut b,l,k,r)
+}
+
+// Bring the left side of a tree up when it's taller than the right one.
+fn lift_left(mut b:Board,t:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires 0<t && t<b.key.len && b.left[t]<t && b.right[t]<t && b.key.len+2<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+2 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) ==> (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==old(b.low[t]) && b.high[out]==old(b.high[t])))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) ==> (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])))
+= {
+  let l=b.left[t]
+  let k=b.key[t]
+  let r=b.right[t]
+  if b.tall[l]<=b.tall[r] || b.left[l]>=l || b.right[l]>=l { return t }
+  turn_right(mut b,l,k,r)
+}
+
+// The left side is too tall. Its inner side comes out first if that's taller.
+fn fix_left(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+4<=576460752303423488 && 0<l && b.left[l]<l && b.right[l]<l
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  let side=lift_right(mut b,l)
+  turn_right(mut b,side,k,r)
+}
+
+fn fix_right(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+4<=576460752303423488 && 0<r && b.left[r]<r && b.right[r]<r
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  let side=lift_left(mut b,r)
+  turn_left(mut b,l,k,side)
+}
+
+fn lean(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+4<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  if b.tall[r] > b.tall[l] +| 1 && b.left[r]<r && b.right[r]<r { return fix_right(mut b,l,k,r) }
+  node(mut b,l,k,r)
+}
+
+// Join two trees under a score. Rotate when one side is two levels taller.
+fn join(mut b:Board,l:usize,k:u32,r:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires b.key.len>0 && l<b.key.len && r<b.key.len && b.key.len+4<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<out && out<b.key.len && b.left[out]<out && b.right[out]<out
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && (l==0 || old(b.high[l])<=k) && (r==0 || k<=old(b.low[r]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if l==0 then k else old(b.low[l])) && b.high[out]==(if r==0 then k else old(b.high[r]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && old(b.hits[l])+old(b.hits[r])+(if old(b.every) || k==old(b.watch) then 1 else 0)<=usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[l])+old(b.hits[r])+(if b.every || k==b.watch then 1 else 0)))
+= {
+  if b.tall[l] > b.tall[r] +| 1 && b.left[l]<l && b.right[l]<l { return fix_left(mut b,l,k,r) }
+  lean(mut b,l,k,r)
+}
+
+// Put a tree back together after its left side has grown by x.
+fn close_left(mut b:Board,t:usize,side:usize,x:u32)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires 0<t && t<b.key.len && b.left[t]<t && b.right[t]<t && side<b.key.len && b.key.len+4<=576460752303423488 && x<=b.key[t]
+  requires side<b.key.len && (side==0 || b.left[side]<side && b.right[side]<side)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures side>0 || out==0
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0 && old(b.left[t])<old(b.key.len) &&
+    old(b.low[side])==(if old(b.left[t])==0 || x<old(b.low[b.left[t]]) then x else old(b.low[b.left[t]])) &&
+    old(b.high[side])==(if old(b.left[t])==0 || x>old(b.high[b.left[t]]) then x else old(b.high[b.left[t]]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max && old(b.hits[side])==old(b.hits[b.left[t]])+(if old(b.every) || x==old(b.watch) then 1 else 0)) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+= {
+  if side==0 { return 0 }
+  let k=b.key[t]
+  let other=b.right[t]
+  join(mut b,side,k,other)
+}
+
+// Put a tree back together after its right side has grown by x.
+fn close_right(mut b:Board,t:usize,side:usize,x:u32)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires 0<t && t<b.key.len && b.left[t]<t && b.right[t]<t && side<b.key.len && b.key.len+4<=576460752303423488 && b.key[t]<=x
+  requires side<b.key.len && (side==0 || b.left[side]<side && b.right[side]<side)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures side>0 || out==0
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0 && old(b.right[t])<old(b.key.len) &&
+    old(b.low[side])==(if old(b.right[t])==0 || x<old(b.low[b.right[t]]) then x else old(b.low[b.right[t]])) &&
+    old(b.high[side])==(if old(b.right[t])==0 || x>old(b.high[b.right[t]]) then x else old(b.high[b.right[t]]))) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max && old(b.hits[side])==old(b.hits[b.right[t]])+(if old(b.every) || x==old(b.watch) then 1 else 0)) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+= {
+  if side==0 { return 0 }
+  let k=b.key[t]
+  let other=b.left[t]
+  join(mut b,other,k,side)
+}
+
+fn into_left(mut b:Board,t:usize,x:u32,deep:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires t<b.key.len && deep<=64 && b.key.len+4*(deep+1)<=576460752303423488 && 0<t && b.left[t]<t && b.right[t]<t && 0<deep && x<=b.key[t]
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4*(deep+1) && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+  decreases 4*deep+0
+= {
+  let next=b.left[t]
+  let side=insert(mut b,next,x,deep-1)
+  prove b.left[t]==next && b.low[t]==old(b.low[t]) && b.high[t]==old(b.high[t]) && b.hits[t]==old(b.hits[t])
+  prove b.low[next]==old(b.low[b.left[t]]) && b.high[next]==old(b.high[b.left[t]]) && b.hits[next]==old(b.hits[b.left[t]])
+  close_left(mut b,t,side,x)
+}
+
+fn into_right(mut b:Board,t:usize,x:u32,deep:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires t<b.key.len && deep<=64 && b.key.len+4*(deep+1)<=576460752303423488 && 0<t && b.left[t]<t && b.right[t]<t && 0<deep && b.key[t]<=x
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4*(deep+1) && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+  decreases 4*deep+0
+= {
+  let next=b.right[t]
+  let side=insert(mut b,next,x,deep-1)
+  prove b.right[t]==next && b.low[t]==old(b.low[t]) && b.high[t]==old(b.high[t]) && b.hits[t]==old(b.hits[t])
+  prove b.low[next]==old(b.low[b.right[t]]) && b.high[next]==old(b.high[b.right[t]]) && b.hits[next]==old(b.hits[b.right[t]])
+  close_right(mut b,t,side,x)
+}
+
+fn into(mut b:Board,t:usize,x:u32,deep:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires t<b.key.len && deep<=64 && b.key.len+4*(deep+1)<=576460752303423488 && 0<t && b.left[t]<t && b.right[t]<t && 0<deep
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4*(deep+1) && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+  decreases 4*deep+1
+= {
+  if x<=b.key[t] { return into_left(mut b,t,x,deep) }
+  into_right(mut b,t,x,deep)
+}
+
+// A new tree for x. The answer is 0 when the old tree wasn't empty.
+fn leaf(mut b:Board,t:usize,x:u32)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires t<b.key.len && b.key.len+1<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+1 && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0) ==> (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+= {
+  if t>0 { return 0 }
+  node(mut b,0,x,0)
+}
+
+// LAWS: adding a score keeps the tree in order, adds one to its count and
+// changes no other count. Equal scores go left. The answer is 0 when the tree
+// has more than deep levels.
+fn insert(mut b:Board,t:usize,x:u32,deep:usize)->usize !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len
+  requires t<b.key.len && deep<=64 && b.key.len+4*(deep+1)<=576460752303423488
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && (out==0 || b.left[out]<out && b.right[out]<out)
+  ensures b.key.len<=old(b.key.len)+4*(deep+1) && b.every==old(b.every) && b.watch==old(b.watch) && same(old(b.key),b.key) && held(old(b.left),b.left) && held(old(b.right),b.right) &&
+    same(old(b.low),b.low) && same(old(b.high),b.high) && held(old(b.hits),b.hits)
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((ordered(old(b.key),old(b.left),old(b.right),old(b.low),old(b.high)) && out>0) ==>
+    (ordered(b.key,b.left,b.right,b.low,b.high) && b.low[out]==(if t==0 || x<old(b.low[t]) then x else old(b.low[t])) &&
+      b.high[out]==(if t==0 || x>old(b.high[t]) then x else old(b.high[t]))))
+  ensures b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && out<b.key.len && ((counted(old(b.every),old(b.watch),old(b.key),old(b.left),old(b.right),old(b.hits)) && out>0 && old(b.hits[t])<usize.max) ==>
+    (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && b.hits[out]==old(b.hits[t])+(if b.every || x==b.watch then 1 else 0)))
+  decreases 4*deep+2
+= {
+  if t==0 || deep==0 || b.left[t]>=t || b.right[t]>=t { return leaf(mut b,t,x) }
+  into(mut b,t,x,deep)
+}
+
+// Is seen[i] the count of the first i scores, for every i?
+fn tallied(every:Bool,watch:u32,in scores:[u32],in seen:[usize])->Bool !{}
+  ensures out==(seen.len==scores.len+1 && seen[0]==0 && all(0,scores.len,|i| seen[i+1]==seen[i]+(if every || scores[i]==watch then 1 else 0)))
+= {
+  if seen.len==0 || seen.len-1!=scores.len || seen[0]!=0 { return false }
+  for i in 0..scores.len
+    invariant all(0,i,|j| seen[j+1]==seen[j]+(if every || scores[j]==watch then 1 else 0)) {
+    if seen[i+1]<seen[i] || seen[i+1]-seen[i]!=(if every || scores[i]==watch then 1 else 0) { return false }
+  }
+  true
+}
+
+fn tally(every:Bool,watch:u32,in scores:[u32])->Vec[usize] !{alloc,state}
+  requires scores.len<1000000000000000
+  ensures tallied(every,watch,scores,out)
+= {
+  let mut seen=Vec[usize]()
+  seen.push(0)
+  let mut n=0
+  for i in 0..scores.len
+    invariant seen.len==i+1 && seen[0]==0 && seen[i]==n && n<=i && all(0,i,|j| seen[j+1]==seen[j]+(if every || scores[j]==watch then 1 else 0)) {
+    n=n+(if every || scores[i]==watch then 1 else 0)
+    seen.push(n)
+  }
+  move(seen)
+}
+
+fn empty(every:Bool,watch:u32)->Board !{alloc,state}
+  ensures out.every==every && out.watch==watch && out.key.len==1 && out.left.len==1 && out.right.len==1
+  ensures out.low.len==1 && out.high.len==1 && out.hits.len==1 && out.tall.len==1 && out.hits[0]==0
+= {
+  let mut b=Board(every,watch,Vec[u32](),Vec[usize](),Vec[usize](),Vec[u32](),Vec[u32](),Vec[usize](),Vec[usize]())
+  b.key.push(0)
+  b.left.push(0)
+  b.right.push(0)
+  b.low.push(0)
+  b.high.push(0)
+  b.hits.push(0)
+  b.tall.push(0)
+  move(b)
+}
+
+// Is every score at most top?
+fn below(in scores:[u32],top:u32)->Bool !{}
+  ensures out==all(0,scores.len,|i| scores[i]<=top)
+= {
+  for i in 0..scores.len
+    invariant all(0,i,|j| scores[j]<=top) {
+    if scores[i]>top { return false }
+  }
+  true
+}
+
+// LAWS: a board built from scores up to top is in order, holds no score above
+// top and counts as many as the scores do. An error means a tree with more
+// than 64 levels or a full table.
+fn build(mut b:Board,in scores:[u32],top:u32,in seen:[usize])->Result[usize,Full] !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && b.key.len==1 && b.hits[0]==0
+  requires scores.len<1000000000000000 && below(scores,top) && tallied(b.every,b.watch,scores,seen)
+  ensures match out { Ok(t) => b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && t<b.key.len && b.hits[t]==seen[scores.len] && (t==0 || scores.len>0), Err(e) => scores.len>0 }
+  ensures match out { Ok(t) => ordered(b.key,b.left,b.right,b.low,b.high) && counted(b.every,b.watch,b.key,b.left,b.right,b.hits), Err(e) => scores.len>0 }
+  ensures match out { Ok(t) => t<b.high.len && (t==0 || b.high[t]<=top), Err(e) => scores.len>0 }
+= {
+  let mut t=0
+  for i in 0..scores.len
+    invariant b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && t<b.key.len && b.hits[t]==seen[i] && seen[i]<=i && (t==0 || i>0)
+    invariant t<b.high.len && (t==0 || b.high[t]<=top)
+    invariant ordered(b.key,b.left,b.right,b.low,b.high)
+    invariant b.every==old(b.every) && b.watch==old(b.watch) && counted(b.every,b.watch,b.key,b.left,b.right,b.hits) {
+    if b.key.len>500000000000000000 { return Err(Full) }
+    t=insert(mut b,t,scores[i],64)
+    if t==0 { return Err(Full) }
+    prove b.hits[t]==seen[i+1]
+  }
+  Ok(t)
+}
+
+fn ascending(in xs:[u32])->Bool !{}
+  ensures out==(xs.len==0 || all(1,xs.len,|i| xs[i-1]<=xs[i]))
+= {
+  for i in 1..xs.len
+    invariant all(1,i,|j| xs[j-1]<=xs[j]) {
+    if xs[i-1]>xs[i] { return false }
+  }
+  true
+}
+
+fn put(every:Bool,watch:u32,x:u32,mut xs:Vec[u32],mut seen:Vec[usize])->Unit !{alloc,state}
+  requires seen.len==xs.len+1 && xs.len<1000000000000000000
+  ensures xs.len==old(xs.len)+1 && seen.len==xs.len+1 && xs[xs.len-1]==x
+  ensures (ascending(old(xs)) && (old(xs.len)==0 || old(xs[xs.len-1])<=x)) ==> ascending(xs)
+  ensures (tallied(every,watch,old(xs),old(seen)) && old(seen[xs.len])+(if every || x==watch then 1 else 0)<=usize.max) ==>
+    (tallied(every,watch,xs,seen) && seen[xs.len]==old(seen[xs.len])+(if every || x==watch then 1 else 0))
+= {
+  let n=seen[xs.len] +| (if every || x==watch then 1 else 0)
+  xs.push(x)
+  seen.push(n)
+}
+
+// LAWS: the listing of an ordered tree is in order, and it keeps every count.
+// The answer is false when the tree has more than deep levels.
+fn list(in b:Board,t:usize,mut xs:Vec[u32],mut seen:Vec[usize],deep:usize)->Bool !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && t<b.key.len && deep<=64 && seen.len==xs.len+1
+  ensures seen.len==xs.len+1 && old(xs.len)<=xs.len && (if t==0 then out else !out || xs.len>0)
+  ensures (ordered(b.key,b.left,b.right,b.low,b.high) && out && ascending(old(xs)) && (t==0 || old(xs.len)==0 || old(xs[xs.len-1])<=b.low[t])) ==>
+    (ascending(xs) && (if t==0 then xs.len==old(xs.len) && (xs.len==0 || xs[xs.len-1]==old(xs[xs.len-1])) else xs.len>0 && xs[xs.len-1]==b.high[t]))
+  ensures (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && out && tallied(b.every,b.watch,old(xs),old(seen)) && old(seen[xs.len])+b.hits[t]<=usize.max) ==>
+    (tallied(b.every,b.watch,xs,seen) && seen[xs.len]==old(seen[xs.len])+b.hits[t])
+  decreases 2*deep+1
+= {
+  if t==0 { return true }
+  visit(b,t,mut xs,mut seen,deep)
+}
+
+fn visit(in b:Board,t:usize,mut xs:Vec[u32],mut seen:Vec[usize],deep:usize)->Bool !{alloc,state}
+  requires b.left.len==b.key.len && b.right.len==b.key.len && b.low.len==b.key.len && b.high.len==b.key.len && b.hits.len==b.key.len && b.tall.len==b.key.len && 0<t && t<b.key.len && deep<=64 && seen.len==xs.len+1
+  ensures seen.len==xs.len+1 && old(xs.len)<=xs.len && (!out || xs.len>0)
+  ensures (ordered(b.key,b.left,b.right,b.low,b.high) && out && ascending(old(xs)) && (old(xs.len)==0 || old(xs[xs.len-1])<=b.low[t])) ==>
+    (ascending(xs) && xs.len>0 && xs[xs.len-1]==b.high[t])
+  ensures (counted(b.every,b.watch,b.key,b.left,b.right,b.hits) && out && tallied(b.every,b.watch,old(xs),old(seen)) && old(seen[xs.len])+b.hits[t]<=usize.max) ==>
+    (tallied(b.every,b.watch,xs,seen) && seen[xs.len]==old(seen[xs.len])+b.hits[t])
+  decreases 2*deep
+= {
+  if deep==0 || b.left[t]>=t || b.right[t]>=t { return false }
+  if !list(b,b.left[t],mut xs,mut seen,deep-1) || xs.len>=1000000000000000000 { return false }
+  put(b.every,b.watch,b.key[t],mut xs,mut seen)
+  list(b,b.right[t],mut xs,mut seen,deep-1)
+}
+
+// LAWS: a board built from any scores counts the watched score as often as the
+// scores do and holds none above top. Its listing is in order and has the same count. With every set,
+// the count is the size.
+pub fn board_ok(every:Bool,watch:u32,in scores:[u32],top:u32)->Result[Bool,Full] !{alloc,state}
+  requires scores.len<1000000000000000 && below(scores,top)
+  ensures match out { Ok(yes) => yes, Err(e) => scores.len>0 }
+= {
+  let seen=tally(every,watch,scores)
+  let mut b=empty(every,watch)
+  let t=build(mut b,scores,top,seen)?
+  let mut xs=Vec[u32]()
+  let mut counts=Vec[usize]()
+  counts.push(0)
+  if !list(b,t,mut xs,mut counts,64) { return Err(Full) }
+  Ok((t==0 || b.high[t]<=top) && b.hits[t]==seen[scores.len] && ascending(xs) && counts[xs.len]==seen[scores.len])
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0 || out==1
+= {
+  let mut scores=Vec[u32]()
+  scores.push(30)
+  scores.push(10)
+  scores.push(20)
+  scores.push(20)
+  scores.push(50)
+  scores.push(40)
+  match board_ok(false,20,scores,50) { Ok(yes) => if yes then 0 else 1, Err(e) => 1 }
+}

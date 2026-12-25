@@ -1,0 +1,72 @@
+// Count random keys into 256 buckets, one block of keys at a time, and hash the counts.
+
+fn mixed(x:u32)->u32 !{} = {
+  let a=x ^ x<<13
+  let b=a ^ a>>17
+  b ^ b<<5
+}
+
+// The hash input grows by the same odd number from key to key.
+fn fill(stream:u32,mut keys:Vec[u32])->Unit !{state}
+  ensures keys.len==old(keys.len)
+= {
+  let mut start=stream
+  for j in 0..keys.len
+    invariant keys.len==old(keys.len) {
+    start=start +% 2654435761
+    keys.set(j,mixed(mixed(start))%256)
+  }
+}
+
+// Count a block of keys into its own row of 256 entries.
+fn count_block(in keys:[u32],row:usize,mut rows:Vec[u32])->Unit !{state}
+  requires keys.len<=8192 && rows.len==524288 && row<=524032 && all(0,rows.len,|i| rows[i]<=8192)
+  ensures rows.len==524288 && all(0,rows.len,|i| rows[i]<=8192)
+= {
+  for bucket in 0..256
+    invariant rows.len==524288 && all(0,rows.len,|i| rows[i]<=8192) && all(row,row+bucket,|i| rows[i]==0) {
+    rows.set(row+bucket,0)
+  }
+  for j in 0..keys.len
+    invariant rows.len==524288 && all(0,rows.len,|i| rows[i]<=8192) && all(row,row+256,|i| rows[i]<=j) {
+    let key=keys[j]
+    let at=row+usize(if key<255 then key else 255)
+    let count=rows[at]
+    rows.set(at,count+1)
+  }
+}
+
+fn column(in rows:Vec[u32],bucket:usize)->u32 !{}
+  requires rows.len==524288 && bucket<256 && all(0,rows.len,|i| rows[i]<=8192)
+  ensures out<=16777216
+= {
+  let mut sum:u32=0
+  for row in 0..2048
+    invariant sum<=8192*row {
+    sum=sum+rows[row*256+bucket]
+  }
+  sum
+}
+
+fn main()->Unit !{alloc,state,io}
+  ensures stdout.len>0
+= {
+  let rounds=128
+  let mut keys=Vec[u32]()
+  let mut rows=Vec[u32]()
+  for j in 0..16777216
+    invariant keys.len==j { keys.push(0) }
+  for j in 0..524288
+    invariant rows.len==j && all(0,j,|i| rows[i]==0) { rows.push(0) }
+  let mut acc:u32=0
+  for round in 0..rounds
+    invariant keys.len==16777216 && rows.len==524288 && all(0,rows.len,|i| rows[i]<=8192) {
+    fill(7+u32(round),mut keys)
+    for block in 0..2048
+      invariant keys.len==16777216 && rows.len==524288 && all(0,rows.len,|i| rows[i]<=8192) {
+      count_block(keys[block*8192..(block+1)*8192],block*256,mut rows)
+    }
+    for bucket in 0..256 { acc=acc *% 2654435761 ^ column(rows,bucket) }
+  }
+  print_num(acc)
+}

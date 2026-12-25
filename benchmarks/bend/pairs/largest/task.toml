@@ -1,0 +1,272 @@
+promise = "No element is larger than the answer, and the answer is one of the elements."
+differences = "Slop requires at least one element. Bend answers 0n for an empty list and promises that the answer occurs in every other list. Slop keeps the best element so far in a loop from left to right. Bend compares the first element with the largest of the rest."
+
+[inputs]
+xs = [4, 4]
+valid = "xs"
+bend = '''
+def row(xs: +List<Nat>) -> +List<Nat>:
+  [P.largest(xs)]
+'''
+slop = "fn row(in xs:[u32])->Unit = print_num(largest(xs))"
+
+[[bug]]
+name = "smallest"
+kind = "wrong comparison"
+about = "The comparison keeps the smaller element. Bend's version then always ends at the 0n of the empty list."
+bend = ['Nat.max(', 'Nat.min(']
+sturdy = ['Nat.max(a, b)', 'Nat.min(a, b)']
+slop = ['if xs[i]>best', 'if xs[i]<best']
+
+[[bug]]
+name = "ignores the last"
+kind = "wrong bound"
+about = "The last of several elements is never compared."
+bend = ['''    case h <> t:''', '''    case h <> _ <> Nil{}:
+      h
+    case h <> t:''']
+slop = ['for i in 1..xs.len', 'for i in 1..xs.len-|1']
+
+[[bug]]
+name = "one too large"
+kind = "off by one"
+about = "The answer is one more than the largest element."
+bend = ['Nat.max(h,', 'Nat.max(1n+h,']
+sturdy = ['larger(h, largest(t))', 'larger(1n+h, largest(t))']
+slop = ['''  best
+}''', '''  best+1
+}''']
+
+[[bug]]
+name = "compares neighbours"
+kind = "wrong variable"
+about = "An element is compared with its neighbour, not with the best one."
+bend = ['''    case h <> t:
+      Nat.max(h, largest(t))''', '''    case h <> Nil{}:
+      h
+    case +h <> +n <> t:
+      Bool.pick(Nat, (h > n : Nat), h, largest(n <> t))''']
+sturdy = ['''    case h <> t:
+      larger(h, largest(t))''', '''    case h <> Nil{}:
+      h
+    case +h <> +n <> t:
+      Bool.pick(Nat, (h > n : Nat), h, largest(n <> t))''']
+slop = ['if xs[i]>best', 'if xs[i]>xs[i-1]']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Put the best element first in the comparison."
+bend = ['Nat.max(h, largest(t))', 'Nat.max(largest(t), h)']
+sturdy = ['Nat.max(a, b)', 'Nat.max(b, a)']
+slop = ['if xs[i]>best', 'if best<xs[i]']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def swap(a: Nat, b: Nat) -> {Nat.max(a, b) == Nat.max(b, a) : Nat}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      %swap(p, q) : {1n+Nat.max(p, q) == 1n+_ : Nat}
+      {==}
+''',
+               'Nat.max(_, Max.largest(t))', 'Nat.max(Max.largest(t), _)',
+               'Nat.max_ge_l(x, Max.largest(t))', 'Nat.max_ge_r(Max.largest(t), x)',
+               '''    case h <> +t Inr{r}:
+''', '''    case +h <> +t Inr{r}:
+      %swap(h, Max.largest(t)) : {Nat.is_ge(_, x) == True{} : Bool}
+''',
+               'either(h, Max.largest(x <> r), n => Spec.In(n, h <> x <> r), Inl{{==}}, Inr{Laws.occurs(r, x)})', 'either(Max.largest(x <> r), h, n => Spec.In(n, h <> x <> r), Inr{Laws.occurs(r, x)}, Inl{{==}})']
+
+[[edit]]
+name = "one element"
+kind = "add a shortcut"
+about = "Answer at once when there is only one element."
+bend = ['''    case h <> t:''', '''    case h <> Nil{}:
+      h
+    case h <> t:''']
+slop = ['''  let mut best=xs[0]
+''', '''  if xs.len==1 { return xs[0] }
+  let mut best=xs[0]
+''']
+repair_bend = ['''    case h <> t Inl{e}:
+      %e : {Nat.is_ge(Nat.max(_, Max.largest(t)), x) == True{} : Bool}
+      Nat.max_ge_l(x, Max.largest(t))
+    case h <> +t Inr{r}:
+      grow(h, Max.largest(t), x, Laws.bound(t, x, r))
+''', '''    case _ <> Nil{} Inl{e}:
+      %e : {Nat.is_ge(_, x) == True{} : Bool}
+      Nat.ge_refl(x)
+    case _ <> Nil{} Inr{r}:
+      match r:
+    case _ <> n <> t Inl{e}:
+      %e : {Nat.is_ge(Nat.max(_, Max.largest(n <> t)), x) == True{} : Bool}
+      Nat.max_ge_l(x, Max.largest(n <> t))
+    case h <> +n <> +t Inr{r}:
+      grow(h, Max.largest(n <> t), x, Laws.bound(n <> t, x, r))
+''']
+repair_sturdy = ['''    case h <> t Inl{e}:
+      %e : {Nat.is_ge(Max.larger(_, Max.largest(t)), x) == True{} : Bool}
+      first(x, Max.largest(t))
+    case h <> +t Inr{r}:
+      grow(h, Max.largest(t), x, Laws.bound(t, x, r))
+''', '''    case _ <> Nil{} Inl{e}:
+      %e : {Nat.is_ge(_, x) == True{} : Bool}
+      Nat.ge_refl(x)
+    case _ <> Nil{} Inr{r}:
+      match r:
+    case _ <> n <> t Inl{e}:
+      %e : {Nat.is_ge(Max.larger(_, Max.largest(n <> t)), x) == True{} : Bool}
+      first(x, Max.largest(n <> t))
+    case h <> +n <> +t Inr{r}:
+      grow(h, Max.largest(n <> t), x, Laws.bound(n <> t, x, r))
+''']
+
+[[edit]]
+name = "extract the choice"
+kind = "extract a helper"
+about = "Move the choice between two elements into its own function."
+bend = ['def largest(xs', '''def larger(a: Nat, b: Nat) -> Nat:
+  Nat.max(a, b)
+
+def largest(xs''', 'Nat.max(h, largest(t))', 'larger(h, largest(t))']
+sturdy = ['''def larger(+a: Nat, +b: Nat) -> Nat:
+  Nat.max(a, b)''', '''def choose(a: Nat, b: Nat) -> Nat:
+  Nat.max(a, b)
+
+def larger(+a: Nat, +b: Nat) -> Nat:
+  choose(a, b)''']
+slop = ['if xs[i]>best { best=xs[i] }', 'best=larger(best,xs[i])', '''  best
+}''', '''  best
+}
+
+fn larger(a b:u32)->u32 !{} = if b>a then b else a''']
+repair_slop = ['fn larger(a b:u32)->u32 !{} = if', '''fn larger(a b:u32)->u32 !{}
+  ensures out==(if b>a then b else a)
+= if''']
+
+[[edit]]
+name = "rename"
+kind = "rename a variable"
+about = "Use another name for the best element so far, or for the parts of the list."
+bend = ['''    case h <> t:
+      Nat.max(h, largest(t))''', '''    case first <> rest:
+      Nat.max(first, largest(rest))''']
+sturdy = ['''    case h <> t:
+      larger(h, largest(t))''', '''    case first <> rest:
+      larger(first, largest(rest))''']
+slop = ['let mut best=xs[0]', 'let mut top=xs[0]', 'if xs[i]>best { best=xs[i] }', 'if xs[i]>top { top=xs[i] }', '''  best
+}''', '''  top
+}''']
+repair_slop = ['xs[j]<=best', 'xs[j]<=top',
+               'xs[j]!=best', 'xs[j]!=top']
+rename_slop = "best top 7:11"
+
+# This edit came after the first run, which had none that changes a loop.
+[[later]]
+name = "start from zero"
+kind = "change the loop"
+about = "Start with zero, not with the first element, and carry the best one along."
+bend = ['''# largest: the largest element of a list, or 0n without one.
+
+import Base
+
+# the larger of best and the largest of xs
+def from(xs: +List<Nat>, best: Nat) -> Nat:
+  match xs:
+    case Nil{}:
+      best
+    case h <> t:
+      from(t, Nat.max(h, best))
+
+def largest(xs: +List<Nat>) -> Nat:
+  from(xs, 0n)
+''']
+slop = ['let mut best=xs[0]', 'let mut best:u32=0',
+        'for i in 1..xs.len', 'for i in 0..xs.len']
+repair_bend = ['''def Laws.bound(xs, x, i):
+  match xs i:
+    case Nil{} e:
+      match e:
+    case h <> t Inl{e}:
+      %e : {Nat.is_ge(Nat.max(_, Max.largest(t)), x) == True{} : Bool}
+      Nat.max_ge_l(x, Max.largest(t))
+    case h <> +t Inr{r}:
+      grow(h, Max.largest(t), x, Laws.bound(t, x, r))
+
+# whatever holds for a and for b holds for the larger one
+def either(a: Nat, b: Nat, -P: Nat -> Type, pa: P(a), pb: P(b)) -> P(Nat.max(a, b)):
+  match a b:
+    case 0n _:
+      pb
+    case 1n+_ 0n:
+      pa
+    case 1n+p 1n+q:
+      either(p, q, n => P(1n+n), pa, pb)
+
+def Laws.occurs(t, h):
+  match t h:
+    case Nil{} 0n:
+      Inl{{==}}
+    case Nil{} 1n+_:
+      Inl{{==}}
+    case x <> +r _:
+      either(h, Max.largest(x <> r), n => Spec.In(n, h <> x <> r), Inl{{==}}, Inr{Laws.occurs(r, x)})
+''', '''def kept(xs: +List<Nat>, +b: Nat, +x: Nat, e: {Nat.is_ge(b, x) == True{} : Bool}) -> {Nat.is_ge(Max.from(xs, b), x) == True{} : Bool}:
+  match xs:
+    case Nil{}:
+      e
+    case +h <> t:
+      kept(t, Nat.max(h, b), x, grow(h, b, x, e))
+
+def bound(xs: +List<Nat>, +b: Nat, +x: Nat, i: Spec.In(x, xs)) -> {Nat.is_ge(Max.from(xs, b), x) == True{} : Bool}:
+  match xs i:
+    case Nil{} e:
+      match e:
+    case h <> t Inl{e}:
+      %e : {Nat.is_ge(Max.from(t, Nat.max(_, b)), x) == True{} : Bool}
+      kept(t, Nat.max(x, b), x, Nat.max_ge_l(x, b))
+    case +h <> t Inr{r}:
+      bound(t, Nat.max(h, b), x, r)
+
+def Laws.bound(xs, x, i):
+  bound(xs, 0n, x, i)
+
+# whatever holds for a and for b holds for the larger one
+def either(a: Nat, b: Nat, -P: Nat -> Type, pa: P(a), pb: P(b)) -> P(Nat.max(a, b)):
+  match a b:
+    case 0n _:
+      pb
+    case 1n+_ 0n:
+      pa
+    case 1n+p 1n+q:
+      either(p, q, n => P(1n+n), pa, pb)
+
+def pass(h: Nat, b: Nat, -r: Nat, -t: +List<Nat>, i: Spec.In(r, Nat.max(h, b) <> t)) -> Spec.In(r, b <> h <> t):
+  match i:
+    case Inl{e}:
+      either(h, b, m => ({r == m : Nat} -> Spec.In(r, b <> h <> t)), e => Inr{Inl{e}}, e => Inl{e})(e)
+    case Inr{i}:
+      Inr{Inr{i}}
+
+# the answer is best or an element
+def among(xs: +List<Nat>, +b: Nat) -> Spec.In(Max.from(xs, b), b <> xs):
+  match xs:
+    case Nil{}:
+      Inl{{==}}
+    case +h <> +t:
+      pass(h, b, Max.from(t, Nat.max(h, b)), t, among(t, Nat.max(h, b)))
+
+def Laws.occurs(t, h):
+  match h:
+    case 0n:
+      among(t, 0n)
+    case 1n+p:
+      among(t, 1n+p)
+''']
+repair_slop = ['invariant !all(0,i', 'invariant i==0 && best==0 || !all(0,i']

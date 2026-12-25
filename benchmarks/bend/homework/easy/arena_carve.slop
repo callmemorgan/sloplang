@@ -1,0 +1,35 @@
+// The free list of a fresh arena is one block size per page.
+fn carve(k:usize,s:u32)->Vec[u32] !{alloc,state}
+  requires k<=isize.max/4
+  ensures out.len==k && all(0,k,|i| out[i]==s)
+= {
+  let mut free=Vec[u32]()
+  for i in 0..k
+    invariant free.len==i && all(0,i,|j| free[j]==s) {
+    free.push(s)
+  }
+  move(free)
+}
+
+// Add up a free list. Blocks of one size give a product.
+fn total(in free:[u32])->u64 !{}
+  requires free.len<=4294967296
+  ensures free.len==0 ==> out==0
+  ensures all(0,free.len,|i| free[i]==free[0]) ==> free.len==0 || out==free.len*free[0]
+= {
+  let mut sum:u64=0
+  for i in 0..free.len
+    invariant sum<=i*4294967295
+    invariant all(0,i,|j| free[j]==free[0]) ==> i==0 || sum==i*free[0] {
+    sum=sum+u64(free[i])
+  }
+  sum
+}
+
+pub fn arena_carve(k:usize,s:u32)->u64 !{alloc,state}
+  requires k<=4294967296
+  ensures out==k*s
+= {
+  let free=carve(k,s)
+  total(free)
+}

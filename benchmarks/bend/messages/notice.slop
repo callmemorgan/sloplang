@@ -1,0 +1,15 @@
+// Print a line and return its length.
+fn show(line:Bytes)->usize !{io}
+  ensures out==line.len
+  ensures stdout==concat(line,"\n")
+= {
+  print_line(line)
+  line.len
+}
+
+fn main()->Unit !{io}
+  ensures stdout=="hello\ndone\n"
+= {
+  let size=show("hello")
+  print_line("done")
+}

@@ -1,0 +1,12 @@
+// Move money from one balance to another. Refuse if the first is too small.
+pub fn transfer(mut src dst:u32,n:u32)->Bool !{state}
+  requires src+dst<=u32.max
+  ensures out==(n<=old(src))
+  ensures dst==old(dst)+(if out then n else 0)
+  ensures src+dst==old(src)+old(dst)
+= {
+  if n>src { return false }
+  src=src-n
+  dst=dst+n
+  true
+}

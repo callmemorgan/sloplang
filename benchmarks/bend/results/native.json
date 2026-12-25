@@ -1,0 +1,3652 @@
+{
+ "small": {
+  "bfs": {
+   "size": 14,
+   "answer": "1431494242",
+   "m4_max_seconds": [
+    3.918,
+    3.585
+   ],
+   "builds": {
+    "c": {
+     "instructions": 742889194,
+     "cycles": 669432907,
+     "branch_misses": 15184184,
+     "peak_kib": 2120,
+     "bytes": 16104,
+     "build_instructions": 195642630,
+     "small_pages_peak_kib": 1892
+    },
+    "bend": {
+     "instructions": 1194215798,
+     "cycles": 739255618,
+     "branch_misses": 14490065,
+     "peak_kib": 10368,
+     "bytes": 50016,
+     "build_instructions": 4059785063,
+     "small_pages_peak_kib": 2244
+    },
+    "slop-build": {
+     "instructions": 871630029,
+     "cycles": 853379393,
+     "branch_misses": 18991816,
+     "peak_kib": 1900,
+     "bytes": 21552,
+     "build_instructions": 1063827322,
+     "small_pages_peak_kib": 1904
+    },
+    "slop-build-clang": {
+     "instructions": 1429563361,
+     "cycles": 903102089,
+     "branch_misses": 18119997,
+     "peak_kib": 1860,
+     "bytes": 21216,
+     "build_instructions": 766337730,
+     "small_pages_peak_kib": 1896
+    },
+    "slop-proved": {
+     "instructions": 874959805,
+     "cycles": 701147071,
+     "branch_misses": 14450388,
+     "peak_kib": 1872,
+     "bytes": 21728,
+     "build_instructions": 5017052504,
+     "small_pages_peak_kib": 1864
+    },
+    "slop-proved-clang": {
+     "instructions": 1453339267,
+     "cycles": 797092441,
+     "branch_misses": 13869267,
+     "peak_kib": 1880,
+     "bytes": 21328,
+     "build_instructions": 782590270,
+     "small_pages_peak_kib": 2108
+    },
+    "c-gcc": {
+     "instructions": 848342140,
+     "cycles": 684693495,
+     "branch_misses": 14304958,
+     "peak_kib": 1848,
+     "bytes": 16144,
+     "build_instructions": 574571762,
+     "small_pages_peak_kib": 1872
+    },
+    "bend-gcc": {
+     "instructions": 1215012272,
+     "cycles": 771219810,
+     "branch_misses": 14349230,
+     "peak_kib": 10256,
+     "bytes": 51504,
+     "build_instructions": 3733814634,
+     "small_pages_peak_kib": 2264
+    },
+    "c-native": {
+     "instructions": 568457033,
+     "cycles": 659986997,
+     "branch_misses": 15082470,
+     "peak_kib": 1864,
+     "bytes": 16104,
+     "build_instructions": 242136457,
+     "small_pages_peak_kib": 1872
+    },
+    "bend-native": {
+     "instructions": 636573040,
+     "cycles": 697280110,
+     "branch_misses": 14782638,
+     "peak_kib": 10392,
+     "bytes": 50016,
+     "build_instructions": 1611166710,
+     "small_pages_peak_kib": 2072
+    },
+    "slop-proved-native": {
+     "instructions": 640586739,
+     "cycles": 684054464,
+     "branch_misses": 14638438,
+     "peak_kib": 1888,
+     "bytes": 21560,
+     "build_instructions": 2074577802,
+     "small_pages_peak_kib": 1908
+    }
+   }
+  },
+  "editdist": {
+   "size": 11,
+   "answer": "2203349698",
+   "m4_max_seconds": [
+    2.559,
+    2.002
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2168141370,
+     "cycles": 708511101,
+     "branch_misses": 563844,
+     "peak_kib": 1852,
+     "bytes": 16104,
+     "build_instructions": 180318432,
+     "small_pages_peak_kib": 2044
+    },
+    "bend": {
+     "instructions": 3528628550,
+     "cycles": 758628524,
+     "branch_misses": 555800,
+     "peak_kib": 10352,
+     "bytes": 50016,
+     "build_instructions": 5261162249,
+     "small_pages_peak_kib": 2256
+    },
+    "bend-unsafe": {
+     "instructions": 2448058916,
+     "cycles": 736946215,
+     "branch_misses": 568669,
+     "peak_kib": 10360,
+     "bytes": 50024,
+     "build_instructions": 5477962013,
+     "small_pages_peak_kib": 2252
+    },
+    "slop-build": {
+     "instructions": 4381713867,
+     "cycles": 1116909268,
+     "branch_misses": 1342426,
+     "peak_kib": 1872,
+     "bytes": 17520,
+     "build_instructions": 947093408,
+     "small_pages_peak_kib": 1904
+    },
+    "slop-build-clang": {
+     "instructions": 3267142820,
+     "cycles": 791646459,
+     "branch_misses": 545981,
+     "peak_kib": 1852,
+     "bytes": 17152,
+     "build_instructions": 737772576,
+     "small_pages_peak_kib": 1884
+    },
+    "slop-proved": {
+     "instructions": 2167709940,
+     "cycles": 725601045,
+     "branch_misses": 540726,
+     "peak_kib": 1868,
+     "bytes": 17464,
+     "build_instructions": 4577907341,
+     "small_pages_peak_kib": 1900
+    },
+    "slop-proved-clang": {
+     "instructions": 2974002698,
+     "cycles": 795492110,
+     "branch_misses": 542476,
+     "peak_kib": 1860,
+     "bytes": 17120,
+     "build_instructions": 772852958,
+     "small_pages_peak_kib": 1888
+    },
+    "c-gcc": {
+     "instructions": 2172186401,
+     "cycles": 711899103,
+     "branch_misses": 569141,
+     "peak_kib": 1888,
+     "bytes": 16088,
+     "build_instructions": 482389739,
+     "small_pages_peak_kib": 2080
+    },
+    "bend-gcc": {
+     "instructions": 3666918954,
+     "cycles": 1098422440,
+     "branch_misses": 560753,
+     "peak_kib": 10356,
+     "bytes": 51504,
+     "build_instructions": 3634599969,
+     "small_pages_peak_kib": 2256
+    },
+    "c-native": {
+     "instructions": 2034335022,
+     "cycles": 2136539802,
+     "branch_misses": 54322462,
+     "peak_kib": 1888,
+     "bytes": 16104,
+     "build_instructions": 218529412,
+     "small_pages_peak_kib": 1876
+    },
+    "bend-native": {
+     "instructions": 2524301612,
+     "cycles": 1331414552,
+     "branch_misses": 20414436,
+     "peak_kib": 10260,
+     "bytes": 50016,
+     "build_instructions": 1611323597,
+     "small_pages_peak_kib": 2272
+    },
+    "slop-proved-native": {
+     "instructions": 2168363214,
+     "cycles": 765642073,
+     "branch_misses": 538582,
+     "peak_kib": 1864,
+     "bytes": 17472,
+     "build_instructions": 1987008623,
+     "small_pages_peak_kib": 1880
+    }
+   }
+  },
+  "gameoflife": {
+   "size": 12,
+   "answer": "3681094808",
+   "m4_max_seconds": [
+    7.803,
+    6.776
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2989889452,
+     "cycles": 753063136,
+     "branch_misses": 58747,
+     "peak_kib": 1864,
+     "bytes": 20144,
+     "build_instructions": 1267941170
+    },
+    "bend": {
+     "instructions": 3087344593,
+     "cycles": 1062035969,
+     "branch_misses": 90684,
+     "peak_kib": 10364,
+     "bytes": 50072,
+     "build_instructions": 3849709058
+    },
+    "c-gcc": {
+     "instructions": 9926239428,
+     "cycles": 2507217751,
+     "branch_misses": 6516716,
+     "peak_kib": 1888,
+     "bytes": 16088,
+     "build_instructions": 426098476
+    },
+    "bend-gcc": {
+     "instructions": 4446095483,
+     "cycles": 1339156576,
+     "branch_misses": 6333862,
+     "peak_kib": 10204,
+     "bytes": 55448,
+     "build_instructions": 3997829105
+    },
+    "c-native": {
+     "instructions": 1952484443,
+     "cycles": 844290629,
+     "branch_misses": 59284,
+     "peak_kib": 2044,
+     "bytes": 20144,
+     "build_instructions": 1765589298
+    },
+    "bend-native": {
+     "instructions": 549939994,
+     "cycles": 575536675,
+     "branch_misses": 117923,
+     "peak_kib": 10364,
+     "bytes": 50072,
+     "build_instructions": 1616830338
+    }
+   }
+  },
+  "hashmap": {
+   "size": 7,
+   "answer": "22312325",
+   "m4_max_seconds": [
+    2.741,
+    0.622
+   ],
+   "builds": {
+    "c": {
+     "instructions": 208245452,
+     "cycles": 313120699,
+     "branch_misses": 4505589,
+     "peak_kib": 2080,
+     "bytes": 16096,
+     "build_instructions": 185844755,
+     "small_pages_peak_kib": 2296
+    },
+    "bend": {
+     "instructions": 1478965633,
+     "cycles": 1090499871,
+     "branch_misses": 5520536,
+     "peak_kib": 10252,
+     "bytes": 50056,
+     "build_instructions": 3564211216,
+     "small_pages_peak_kib": 2676
+    },
+    "bend-ours": {
+     "instructions": 292290442,
+     "cycles": 335640209,
+     "branch_misses": 4359585,
+     "peak_kib": 8348,
+     "bytes": 45952,
+     "build_instructions": 3608515298,
+     "small_pages_peak_kib": 2488
+    },
+    "bend-unsafe": {
+     "instructions": 232392092,
+     "cycles": 325595933,
+     "branch_misses": 4498714,
+     "peak_kib": 8132,
+     "bytes": 45952,
+     "build_instructions": 3703567418,
+     "small_pages_peak_kib": 2488
+    },
+    "slop-build": {
+     "instructions": 291455783,
+     "cycles": 309347580,
+     "branch_misses": 4309315,
+     "peak_kib": 2052,
+     "bytes": 17384,
+     "build_instructions": 900867985,
+     "small_pages_peak_kib": 2088
+    },
+    "slop-build-clang": {
+     "instructions": 378364135,
+     "cycles": 339475176,
+     "branch_misses": 4331837,
+     "peak_kib": 2068,
+     "bytes": 17120,
+     "build_instructions": 739439301,
+     "small_pages_peak_kib": 2084
+    },
+    "slop-proved": {
+     "instructions": 286696932,
+     "cycles": 305191796,
+     "branch_misses": 4255192,
+     "peak_kib": 2044,
+     "bytes": 17384,
+     "build_instructions": 4723930219,
+     "small_pages_peak_kib": 2056
+    },
+    "slop-proved-clang": {
+     "instructions": 370459085,
+     "cycles": 339266596,
+     "branch_misses": 4364177,
+     "peak_kib": 2056,
+     "bytes": 17120,
+     "build_instructions": 725693461,
+     "small_pages_peak_kib": 2092
+    },
+    "c-gcc": {
+     "instructions": 180847322,
+     "cycles": 286864515,
+     "branch_misses": 4383622,
+     "peak_kib": 2052,
+     "bytes": 16136,
+     "build_instructions": 447986336,
+     "small_pages_peak_kib": 2068
+    },
+    "bend-gcc": {
+     "instructions": 1336019211,
+     "cycles": 1078242554,
+     "branch_misses": 5547413,
+     "peak_kib": 10364,
+     "bytes": 55536,
+     "build_instructions": 4103751100,
+     "small_pages_peak_kib": 2676
+    },
+    "c-native": {
+     "instructions": 195178182,
+     "cycles": 290779934,
+     "branch_misses": 4386221,
+     "peak_kib": 2064,
+     "bytes": 16096,
+     "build_instructions": 221570977,
+     "small_pages_peak_kib": 2320
+    },
+    "bend-native": {
+     "instructions": 1481819245,
+     "cycles": 1086966498,
+     "branch_misses": 5514749,
+     "peak_kib": 10408,
+     "bytes": 50056,
+     "build_instructions": 1610057504,
+     "small_pages_peak_kib": 2668
+    },
+    "slop-proved-native": {
+     "instructions": 284611818,
+     "cycles": 317161485,
+     "branch_misses": 4467224,
+     "peak_kib": 2072,
+     "bytes": 17384,
+     "build_instructions": 1961988934,
+     "small_pages_peak_kib": 2104
+    }
+   }
+  },
+  "histogram": {
+   "size": 8,
+   "answer": "679917996",
+   "m4_max_seconds": null,
+   "builds": {
+    "c": {
+     "instructions": 1823280624,
+     "cycles": 563501293,
+     "branch_misses": 36139,
+     "peak_kib": 69424,
+     "bytes": 16192,
+     "build_instructions": 191128850,
+     "small_pages_peak_kib": 69628
+    },
+    "bend": {
+     "instructions": 4828842979,
+     "cycles": 1166274508,
+     "branch_misses": 111110,
+     "peak_kib": 79996,
+     "bytes": 63272,
+     "build_instructions": 5248365984,
+     "small_pages_peak_kib": 70052
+    },
+    "bend-ours": {
+     "instructions": 2059737297,
+     "cycles": 587596872,
+     "branch_misses": 55413,
+     "peak_kib": 75744,
+     "bytes": 45672,
+     "build_instructions": 4985607732,
+     "small_pages_peak_kib": 69864
+    },
+    "bend-unsafe": {
+     "instructions": 2215948532,
+     "cycles": 609216277,
+     "branch_misses": 51241,
+     "peak_kib": 75960,
+     "bytes": 45672,
+     "build_instructions": 4825904609,
+     "small_pages_peak_kib": 69828
+    },
+    "slop-build": {
+     "instructions": 2927986161,
+     "cycles": 860133133,
+     "branch_misses": 59057,
+     "peak_kib": 69524,
+     "bytes": 17264,
+     "build_instructions": 835095158,
+     "small_pages_peak_kib": 69628
+    },
+    "slop-build-clang": {
+     "instructions": 3139518295,
+     "cycles": 863915868,
+     "branch_misses": 41254,
+     "peak_kib": 69544,
+     "bytes": 17120,
+     "build_instructions": 731058033,
+     "small_pages_peak_kib": 69684
+    },
+    "slop-proved": {
+     "instructions": 2252729871,
+     "cycles": 670852647,
+     "branch_misses": 50852,
+     "peak_kib": 69556,
+     "bytes": 17440,
+     "build_instructions": 4914884429,
+     "small_pages_peak_kib": 69656
+    },
+    "slop-proved-clang": {
+     "instructions": 2128789280,
+     "cycles": 598307113,
+     "branch_misses": 34061,
+     "peak_kib": 69568,
+     "bytes": 17232,
+     "build_instructions": 751596712,
+     "small_pages_peak_kib": 69628
+    },
+    "c-gcc": {
+     "instructions": 2422571694,
+     "cycles": 787023141,
+     "branch_misses": 581472,
+     "peak_kib": 69428,
+     "bytes": 16176,
+     "build_instructions": 264678724,
+     "small_pages_peak_kib": 69464
+    },
+    "bend-gcc": {
+     "instructions": 4157381670,
+     "cycles": 1191747444,
+     "branch_misses": 117227,
+     "peak_kib": 79816,
+     "bytes": 85864,
+     "build_instructions": 6643356367,
+     "small_pages_peak_kib": 70072
+    },
+    "c-native": {
+     "instructions": 718149208,
+     "cycles": 269505387,
+     "branch_misses": 29201,
+     "peak_kib": 69444,
+     "bytes": 16144,
+     "build_instructions": 255250307,
+     "small_pages_peak_kib": 69628
+    },
+    "bend-native": {
+     "instructions": 1374994500,
+     "cycles": 744033420,
+     "branch_misses": 111144,
+     "peak_kib": 79996,
+     "bytes": 71464,
+     "build_instructions": 2516151716,
+     "small_pages_peak_kib": 70012
+    },
+    "slop-proved-native": {
+     "instructions": 1509018934,
+     "cycles": 532396383,
+     "branch_misses": 55616,
+     "peak_kib": 69528,
+     "bytes": 17264,
+     "build_instructions": 1914917074,
+     "small_pages_peak_kib": 69672
+    }
+   }
+  },
+  "kmeans": {
+   "size": 13,
+   "answer": "1054846867",
+   "m4_max_seconds": [
+    2.069,
+    2.062
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1598302902,
+     "cycles": 457582419,
+     "branch_misses": 21895,
+     "peak_kib": 1876,
+     "bytes": 28568,
+     "build_instructions": 821306537
+    },
+    "bend": {
+     "instructions": 1744410673,
+     "cycles": 532478188,
+     "branch_misses": 168865,
+     "peak_kib": 20600,
+     "bytes": 66952,
+     "build_instructions": 4639888444
+    },
+    "c-gcc": {
+     "instructions": 1595359104,
+     "cycles": 512508796,
+     "branch_misses": 7794,
+     "peak_kib": 2052,
+     "bytes": 28776,
+     "build_instructions": 1480723009
+    },
+    "bend-gcc": {
+     "instructions": 2457116355,
+     "cycles": 1071680755,
+     "branch_misses": 9550541,
+     "peak_kib": 20608,
+     "bytes": 80712,
+     "build_instructions": 6217435675
+    },
+    "c-native": {
+     "instructions": 369829129,
+     "cycles": 115281929,
+     "branch_misses": 21477,
+     "peak_kib": 2264,
+     "bytes": 20376,
+     "build_instructions": 683508621
+    },
+    "bend-native": {
+     "instructions": 490860890,
+     "cycles": 186342716,
+     "branch_misses": 176239,
+     "peak_kib": 20624,
+     "bytes": 66952,
+     "build_instructions": 2249828668
+    }
+   }
+  },
+  "lexer": {
+   "size": 19,
+   "answer": "2394243056",
+   "m4_max_seconds": [
+    2.144,
+    1.036
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1324007471,
+     "cycles": 388588975,
+     "branch_misses": 1782641,
+     "peak_kib": 1896,
+     "bytes": 16072,
+     "build_instructions": 228827459,
+     "small_pages_peak_kib": 1876
+    },
+    "bend": {
+     "instructions": 3496325316,
+     "cycles": 1051547385,
+     "branch_misses": 4201682,
+     "peak_kib": 10348,
+     "bytes": 50360,
+     "build_instructions": 3782520505,
+     "small_pages_peak_kib": 2284
+    },
+    "bend-ours": {
+     "instructions": 1430368042,
+     "cycles": 445721454,
+     "branch_misses": 2498263,
+     "peak_kib": 6312,
+     "bytes": 54144,
+     "build_instructions": 4441915156,
+     "small_pages_peak_kib": 2336
+    },
+    "bend-unsafe": {
+     "instructions": 1368496803,
+     "cycles": 432749996,
+     "branch_misses": 2554435,
+     "peak_kib": 6060,
+     "bytes": 54144,
+     "build_instructions": 4733864077,
+     "small_pages_peak_kib": 2136
+    },
+    "slop-build": {
+     "instructions": 1417607872,
+     "cycles": 450270856,
+     "branch_misses": 2334421,
+     "peak_kib": 1884,
+     "bytes": 17304,
+     "build_instructions": 891951737,
+     "small_pages_peak_kib": 1876
+    },
+    "slop-build-clang": {
+     "instructions": 1752110969,
+     "cycles": 585363262,
+     "branch_misses": 2737720,
+     "peak_kib": 1852,
+     "bytes": 17120,
+     "build_instructions": 692650201,
+     "small_pages_peak_kib": 1852
+    },
+    "slop-proved": {
+     "instructions": 1415510707,
+     "cycles": 447569198,
+     "branch_misses": 2312385,
+     "peak_kib": 1884,
+     "bytes": 17304,
+     "build_instructions": 4462718692,
+     "small_pages_peak_kib": 1876
+    },
+    "slop-proved-clang": {
+     "instructions": 1752110995,
+     "cycles": 571917919,
+     "branch_misses": 2745917,
+     "peak_kib": 1852,
+     "bytes": 17120,
+     "build_instructions": 690158639,
+     "small_pages_peak_kib": 1892
+    },
+    "c-gcc": {
+     "instructions": 1413657457,
+     "cycles": 405003872,
+     "branch_misses": 1837533,
+     "peak_kib": 1900,
+     "bytes": 16056,
+     "build_instructions": 413098848,
+     "small_pages_peak_kib": 1860
+    },
+    "bend-gcc": {
+     "instructions": 3320561779,
+     "cycles": 1011674550,
+     "branch_misses": 2966715,
+     "peak_kib": 10368,
+     "bytes": 60192,
+     "build_instructions": 4001157428,
+     "small_pages_peak_kib": 2244
+    },
+    "c-native": {
+     "instructions": 1318239178,
+     "cycles": 382260218,
+     "branch_misses": 1857615,
+     "peak_kib": 1868,
+     "bytes": 16072,
+     "build_instructions": 243635089,
+     "small_pages_peak_kib": 2096
+    },
+    "bend-native": {
+     "instructions": 3443777971,
+     "cycles": 997905688,
+     "branch_misses": 4012790,
+     "peak_kib": 10404,
+     "bytes": 54456,
+     "build_instructions": 1637386468,
+     "small_pages_peak_kib": 2248
+    },
+    "slop-proved-native": {
+     "instructions": 1415510772,
+     "cycles": 427076800,
+     "branch_misses": 2355988,
+     "peak_kib": 1876,
+     "bytes": 17304,
+     "build_instructions": 1954900396,
+     "small_pages_peak_kib": 2108
+    }
+   }
+  },
+  "mandelbrot": {
+   "size": 13,
+   "answer": "2987469281",
+   "m4_max_seconds": [
+    4.473,
+    3.75
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1524275840,
+     "cycles": 600679497,
+     "branch_misses": 167865,
+     "peak_kib": 1864,
+     "bytes": 16096,
+     "build_instructions": 240014752
+    },
+    "bend": {
+     "instructions": 2157725052,
+     "cycles": 725075419,
+     "branch_misses": 329552,
+     "peak_kib": 10372,
+     "bytes": 54384,
+     "build_instructions": 4143108767
+    },
+    "c-gcc": {
+     "instructions": 805227273,
+     "cycles": 294163243,
+     "branch_misses": 291486,
+     "peak_kib": 1880,
+     "bytes": 16192,
+     "build_instructions": 552116319
+    },
+    "bend-gcc": {
+     "instructions": 1704331568,
+     "cycles": 401082682,
+     "branch_misses": 763889,
+     "peak_kib": 10392,
+     "bytes": 64064,
+     "build_instructions": 4721378105
+    },
+    "c-native": {
+     "instructions": 1444027061,
+     "cycles": 598607182,
+     "branch_misses": 568666,
+     "peak_kib": 1888,
+     "bytes": 16096,
+     "build_instructions": 271940881
+    },
+    "bend-native": {
+     "instructions": 2167079120,
+     "cycles": 723364768,
+     "branch_misses": 224577,
+     "peak_kib": 10360,
+     "bytes": 54384,
+     "build_instructions": 1848253619
+    }
+   }
+  },
+  "merkle": {
+   "size": 17,
+   "answer": "944599030",
+   "m4_max_seconds": [
+    4.222,
+    3.423
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2165410242,
+     "cycles": 644909148,
+     "branch_misses": 8209,
+     "peak_kib": 6068,
+     "bytes": 20632,
+     "build_instructions": 751394212
+    },
+    "bend": {
+     "instructions": 2168015466,
+     "cycles": 962476993,
+     "branch_misses": 223376,
+     "peak_kib": 16516,
+     "bytes": 54840,
+     "build_instructions": 5796205782
+    },
+    "c-gcc": {
+     "instructions": 2845653975,
+     "cycles": 949789701,
+     "branch_misses": 274372,
+     "peak_kib": 6072,
+     "bytes": 20984,
+     "build_instructions": 918134743
+    },
+    "bend-gcc": {
+     "instructions": 2346818540,
+     "cycles": 944167515,
+     "branch_misses": 123762,
+     "peak_kib": 16520,
+     "bytes": 65000,
+     "build_instructions": 4450668142
+    },
+    "c-native": {
+     "instructions": 2186381777,
+     "cycles": 712939791,
+     "branch_misses": 8624,
+     "peak_kib": 6092,
+     "bytes": 20632,
+     "build_instructions": 799548478
+    },
+    "bend-native": {
+     "instructions": 2166483927,
+     "cycles": 952689669,
+     "branch_misses": 222545,
+     "peak_kib": 16508,
+     "bytes": 54840,
+     "build_instructions": 1895869475
+    }
+   }
+  },
+  "nbody": {
+   "size": 11,
+   "answer": "2923711633",
+   "m4_max_seconds": [
+    5.758,
+    5.126
+   ],
+   "builds": {
+    "c": {
+     "instructions": 839886282,
+     "cycles": 484012401,
+     "branch_misses": 27929,
+     "peak_kib": 1860,
+     "bytes": 16072,
+     "build_instructions": 462920141
+    },
+    "bend": {
+     "instructions": 702748315,
+     "cycles": 438315085,
+     "branch_misses": 31170,
+     "peak_kib": 10392,
+     "bytes": 54232,
+     "build_instructions": 4771182689
+    },
+    "c-gcc": {
+     "instructions": 909266376,
+     "cycles": 455687741,
+     "branch_misses": 26834,
+     "peak_kib": 1888,
+     "bytes": 20288,
+     "build_instructions": 913480949
+    },
+    "bend-gcc": {
+     "instructions": 1056385267,
+     "cycles": 483631558,
+     "branch_misses": 46678,
+     "peak_kib": 10356,
+     "bytes": 63792,
+     "build_instructions": 5029009398
+    },
+    "c-native": {
+     "instructions": 508866490,
+     "cycles": 422705287,
+     "branch_misses": 26680,
+     "peak_kib": 1904,
+     "bytes": 16072,
+     "build_instructions": 462078294
+    },
+    "bend-native": {
+     "instructions": 352863444,
+     "cycles": 497501909,
+     "branch_misses": 30229,
+     "peak_kib": 10372,
+     "bytes": 54232,
+     "build_instructions": 2117989762
+    }
+   }
+  },
+  "queens": {
+   "size": 10,
+   "answer": "962282449",
+   "m4_max_seconds": [
+    5.406,
+    3.599
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1222548799,
+     "cycles": 857786948,
+     "branch_misses": 18498845,
+     "peak_kib": 1860,
+     "bytes": 16008,
+     "build_instructions": 181634223,
+     "small_pages_peak_kib": 2080
+    },
+    "bend": {
+     "instructions": 5512359288,
+     "cycles": 2069098388,
+     "branch_misses": 21750557,
+     "peak_kib": 10384,
+     "bytes": 54344,
+     "build_instructions": 4105697346,
+     "small_pages_peak_kib": 2260
+    },
+    "bend-ours": {
+     "instructions": 2930970896,
+     "cycles": 1139762820,
+     "branch_misses": 18070078,
+     "peak_kib": 6080,
+     "bytes": 50136,
+     "build_instructions": 4048733856,
+     "small_pages_peak_kib": 1896
+    },
+    "bend-unsafe": {
+     "instructions": 2280040827,
+     "cycles": 988226984,
+     "branch_misses": 18293028,
+     "peak_kib": 6096,
+     "bytes": 50136,
+     "build_instructions": 3588094408,
+     "small_pages_peak_kib": 2264
+    },
+    "slop-build": {
+     "instructions": 1925387844,
+     "cycles": 896048450,
+     "branch_misses": 18080040,
+     "peak_kib": 2048,
+     "bytes": 17784,
+     "build_instructions": 870928078,
+     "small_pages_peak_kib": 2308
+    },
+    "slop-build-clang": {
+     "instructions": 2006157112,
+     "cycles": 963107939,
+     "branch_misses": 18521373,
+     "peak_kib": 2076,
+     "bytes": 17528,
+     "build_instructions": 637127928,
+     "small_pages_peak_kib": 2276
+    },
+    "slop-proved": {
+     "instructions": 1944625298,
+     "cycles": 986362472,
+     "branch_misses": 18103298,
+     "peak_kib": 2068,
+     "bytes": 17784,
+     "build_instructions": 4166977438,
+     "small_pages_peak_kib": 2072
+    },
+    "slop-proved-clang": {
+     "instructions": 1967971941,
+     "cycles": 953731435,
+     "branch_misses": 18211987,
+     "peak_kib": 2080,
+     "bytes": 17528,
+     "build_instructions": 629834512,
+     "small_pages_peak_kib": 2292
+    },
+    "c-gcc": {
+     "instructions": 1052201408,
+     "cycles": 759565043,
+     "branch_misses": 16798333,
+     "peak_kib": 1908,
+     "bytes": 15992,
+     "build_instructions": 482617055,
+     "small_pages_peak_kib": 2080
+    },
+    "bend-gcc": {
+     "instructions": 7344533319,
+     "cycles": 2603859921,
+     "branch_misses": 21256763,
+     "peak_kib": 10260,
+     "bytes": 64016,
+     "build_instructions": 4723955726,
+     "small_pages_peak_kib": 2296
+    },
+    "c-native": {
+     "instructions": 1192335590,
+     "cycles": 807094178,
+     "branch_misses": 18359283,
+     "peak_kib": 1884,
+     "bytes": 16008,
+     "build_instructions": 191295420,
+     "small_pages_peak_kib": 2044
+    },
+    "bend-native": {
+     "instructions": 5328587187,
+     "cycles": 2093832642,
+     "branch_misses": 20863670,
+     "peak_kib": 10360,
+     "bytes": 54344,
+     "build_instructions": 1800197883,
+     "small_pages_peak_kib": 2280
+    },
+    "slop-proved-native": {
+     "instructions": 1944621645,
+     "cycles": 970183679,
+     "branch_misses": 18845118,
+     "peak_kib": 2080,
+     "bytes": 17792,
+     "build_instructions": 1941664844,
+     "small_pages_peak_kib": 2260
+    }
+   }
+  },
+  "raytrace": {
+   "size": 7,
+   "answer": "31632184",
+   "m4_max_seconds": [
+    4.616,
+    3.646
+   ],
+   "builds": {
+    "c": {
+     "instructions": 3561001657,
+     "cycles": 1336825172,
+     "branch_misses": 1042930,
+     "peak_kib": 1884,
+     "bytes": 20184,
+     "build_instructions": 377975141
+    },
+    "bend": {
+     "instructions": 3421627374,
+     "cycles": 1682643638,
+     "branch_misses": 2558365,
+     "peak_kib": 10364,
+     "bytes": 58616,
+     "build_instructions": 4852237840
+    },
+    "c-gcc": {
+     "instructions": 2905586241,
+     "cycles": 999371037,
+     "branch_misses": 930424,
+     "peak_kib": 1876,
+     "bytes": 20136,
+     "build_instructions": 687937848
+    },
+    "bend-gcc": {
+     "instructions": 3602896580,
+     "cycles": 1356404457,
+     "branch_misses": 3004504,
+     "peak_kib": 10352,
+     "bytes": 84568,
+     "build_instructions": 6678275160
+    },
+    "c-native": {
+     "instructions": 2698628532,
+     "cycles": 1106728081,
+     "branch_misses": 1051136,
+     "peak_kib": 1912,
+     "bytes": 20184,
+     "build_instructions": 457404376
+    },
+    "bend-native": {
+     "instructions": 2991810182,
+     "cycles": 1473645715,
+     "branch_misses": 2471184,
+     "peak_kib": 10328,
+     "bytes": 58616,
+     "build_instructions": 2089110982
+    }
+   }
+  },
+  "symreg": {
+   "size": 13,
+   "answer": "3112282703",
+   "m4_max_seconds": [
+    3.014,
+    2.208
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1566338471,
+     "cycles": 577300659,
+     "branch_misses": 661744,
+     "peak_kib": 1884,
+     "bytes": 16192,
+     "build_instructions": 209744610
+    },
+    "bend": {
+     "instructions": 1941238647,
+     "cycles": 623353656,
+     "branch_misses": 2138501,
+     "peak_kib": 10404,
+     "bytes": 55432,
+     "build_instructions": 3923437670
+    },
+    "c-gcc": {
+     "instructions": 1224510842,
+     "cycles": 516242649,
+     "branch_misses": 778479,
+     "peak_kib": 1892,
+     "bytes": 20520,
+     "build_instructions": 716880229
+    },
+    "bend-gcc": {
+     "instructions": 2685293519,
+     "cycles": 897709407,
+     "branch_misses": 2200865,
+     "peak_kib": 10388,
+     "bytes": 74096,
+     "build_instructions": 5131164241
+    },
+    "c-native": {
+     "instructions": 1565063801,
+     "cycles": 623359892,
+     "branch_misses": 688361,
+     "peak_kib": 1852,
+     "bytes": 16192,
+     "build_instructions": 225558026
+    },
+    "bend-native": {
+     "instructions": 1912633096,
+     "cycles": 659840038,
+     "branch_misses": 2285655,
+     "peak_kib": 10380,
+     "bytes": 59528,
+     "build_instructions": 1877608142
+    }
+   }
+  },
+  "terrain": {
+   "size": 12,
+   "answer": "2781793280",
+   "m4_max_seconds": [
+    2.225,
+    2.198
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2967589474,
+     "cycles": 797824926,
+     "branch_misses": 45962,
+     "peak_kib": 1896,
+     "bytes": 16104,
+     "build_instructions": 291241587
+    },
+    "bend": {
+     "instructions": 3633774313,
+     "cycles": 917378550,
+     "branch_misses": 49193,
+     "peak_kib": 10372,
+     "bytes": 50008,
+     "build_instructions": 4415005698
+    },
+    "c-gcc": {
+     "instructions": 5275754399,
+     "cycles": 1320077631,
+     "branch_misses": 1335191,
+     "peak_kib": 1896,
+     "bytes": 16152,
+     "build_instructions": 546981236
+    },
+    "bend-gcc": {
+     "instructions": 4648487674,
+     "cycles": 1205176762,
+     "branch_misses": 50563,
+     "peak_kib": 10356,
+     "bytes": 55600,
+     "build_instructions": 3932370187
+    },
+    "c-native": {
+     "instructions": 2371734168,
+     "cycles": 681848191,
+     "branch_misses": 48662,
+     "peak_kib": 1908,
+     "bytes": 16104,
+     "build_instructions": 331081425
+    },
+    "bend-native": {
+     "instructions": 2904967236,
+     "cycles": 834458397,
+     "branch_misses": 49779,
+     "peak_kib": 10360,
+     "bytes": 50008,
+     "build_instructions": 1859066929
+    }
+   }
+  },
+  "tree-bitonic": {
+   "size": 17,
+   "answer": "1723267806",
+   "m4_max_seconds": [
+    6.043,
+    5.719
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1214480847,
+     "cycles": 357101655,
+     "branch_misses": 1234492,
+     "peak_kib": 4044,
+     "bytes": 16472,
+     "build_instructions": 206446262
+    },
+    "bend": {
+     "instructions": 1551740495,
+     "cycles": 477089525,
+     "branch_misses": 643099,
+     "peak_kib": 18556,
+     "bytes": 54784,
+     "build_instructions": 3980690198
+    },
+    "c-gcc": {
+     "instructions": 1164039986,
+     "cycles": 397394009,
+     "branch_misses": 1272317,
+     "peak_kib": 4044,
+     "bytes": 20872,
+     "build_instructions": 866752747
+    },
+    "bend-gcc": {
+     "instructions": 2235709978,
+     "cycles": 752747802,
+     "branch_misses": 836134,
+     "peak_kib": 18544,
+     "bytes": 68872,
+     "build_instructions": 4540442956
+    },
+    "c-native": {
+     "instructions": 1214480981,
+     "cycles": 364359774,
+     "branch_misses": 1268244,
+     "peak_kib": 4028,
+     "bytes": 16472,
+     "build_instructions": 222058349
+    },
+    "bend-native": {
+     "instructions": 1506107061,
+     "cycles": 485292785,
+     "branch_misses": 907910,
+     "peak_kib": 18452,
+     "bytes": 54784,
+     "build_instructions": 1731113475
+    }
+   }
+  },
+  "tree-matmul": {
+   "size": 12,
+   "answer": "4179461118",
+   "m4_max_seconds": [
+    2.064,
+    2.964
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1806493642,
+     "cycles": 702409310,
+     "branch_misses": 29088,
+     "peak_kib": 6108,
+     "bytes": 16640,
+     "build_instructions": 254901737
+    },
+    "bend": {
+     "instructions": 2253650967,
+     "cycles": 605524752,
+     "branch_misses": 681062,
+     "peak_kib": 12408,
+     "bytes": 68888,
+     "build_instructions": 4672766022
+    },
+    "c-gcc": {
+     "instructions": 1787515871,
+     "cycles": 602989302,
+     "branch_misses": 28342,
+     "peak_kib": 6088,
+     "bytes": 45720,
+     "build_instructions": 3289217235
+    },
+    "bend-gcc": {
+     "instructions": 3873141866,
+     "cycles": 1258323184,
+     "branch_misses": 1645453,
+     "peak_kib": 12420,
+     "bytes": 92072,
+     "build_instructions": 6622198396
+    },
+    "c-native": {
+     "instructions": 1806491467,
+     "cycles": 715654248,
+     "branch_misses": 20168,
+     "peak_kib": 6264,
+     "bytes": 16640,
+     "build_instructions": 282163348
+    },
+    "bend-native": {
+     "instructions": 2245509487,
+     "cycles": 643467237,
+     "branch_misses": 609674,
+     "peak_kib": 12412,
+     "bytes": 72984,
+     "build_instructions": 2311850043
+    }
+   }
+  },
+  "tree-radix": {
+   "size": 18,
+   "answer": "1228433857",
+   "m4_max_seconds": [
+    4.083,
+    2.791
+   ],
+   "builds": {
+    "c": {
+     "instructions": 630659664,
+     "cycles": 844497266,
+     "branch_misses": 10196084,
+     "peak_kib": 34748,
+     "bytes": 16792,
+     "build_instructions": 217617178
+    },
+    "bend": {
+     "instructions": 1083432876,
+     "cycles": 2319456775,
+     "branch_misses": 10262811,
+     "peak_kib": 71808,
+     "bytes": 54944,
+     "build_instructions": 3711383969
+    },
+    "c-gcc": {
+     "instructions": 463584591,
+     "cycles": 620617136,
+     "branch_misses": 10288736,
+     "peak_kib": 34772,
+     "bytes": 24928,
+     "build_instructions": 1231758181
+    },
+    "bend-gcc": {
+     "instructions": 1696213655,
+     "cycles": 2512977495,
+     "branch_misses": 10500032,
+     "peak_kib": 71824,
+     "bytes": 73120,
+     "build_instructions": 4843358471
+    },
+    "c-native": {
+     "instructions": 611783325,
+     "cycles": 756250848,
+     "branch_misses": 10206425,
+     "peak_kib": 34760,
+     "bytes": 16792,
+     "build_instructions": 234973865
+    },
+    "bend-native": {
+     "instructions": 1062382524,
+     "cycles": 2220650703,
+     "branch_misses": 10289576,
+     "peak_kib": 71852,
+     "bytes": 54944,
+     "build_instructions": 1803385080
+    }
+   }
+  }
+ },
+ "computer": {
+  "causes": {
+   "processor": "AMD Ryzen 9 9900X3D 12-Core Processor",
+   "system": "Linux 7.3",
+   "clang": "clang version 23.1.7",
+   "gcc": "gcc (GCC) 16.2.1 20261122",
+   "bend": "bend 2.0.41",
+   "slop": "31f9c95a",
+   "date": "2026-12-25",
+   "load": 42,
+   "cores": "0-5,12-17",
+   "shared cache in MiB": 96
+  },
+  "published": {
+   "processor": "AMD Ryzen 9 9900X3D 12-Core Processor",
+   "system": "Linux 7.3",
+   "clang": "clang version 23.1.7",
+   "gcc": "gcc (GCC) 16.2.1 20261122",
+   "bend": "bend 2.0.41",
+   "slop": "31f9c95a",
+   "date": "2026-12-25",
+   "load": 78,
+   "cores": "0-5,12-17",
+   "shared cache in MiB": 96
+  },
+  "small": {
+   "processor": "AMD Ryzen 9 9900X3D 12-Core Processor",
+   "system": "Linux 7.3",
+   "clang": "clang version 23.1.7",
+   "gcc": "gcc (GCC) 16.2.1 20261122",
+   "bend": "bend 2.0.41",
+   "slop": "31f9c95a",
+   "date": "2026-12-25",
+   "load": 38,
+   "cores": "0-5,12-17",
+   "shared cache in MiB": 96
+  }
+ },
+ "published": {
+  "bfs": {
+   "size": 19,
+   "answer": "651176970",
+   "m4_max_seconds": [
+    3.918,
+    3.585
+   ],
+   "builds": {
+    "c": {
+     "instructions": 23746258453,
+     "cycles": 23381656236,
+     "branch_misses": 490423198,
+     "peak_kib": 1876,
+     "bytes": 16104,
+     "build_instructions": 195745731
+    },
+    "bend": {
+     "instructions": 38174713294,
+     "cycles": 25165980053,
+     "branch_misses": 466788961,
+     "peak_kib": 10388,
+     "bytes": 50016,
+     "build_instructions": 3827737173
+    },
+    "slop-build": {
+     "instructions": 27861819911,
+     "cycles": 27179474468,
+     "branch_misses": 609761518,
+     "peak_kib": 1860,
+     "bytes": 21552,
+     "build_instructions": 1062759503
+    },
+    "slop-build-clang": {
+     "instructions": 45701483401,
+     "cycles": 29108123221,
+     "branch_misses": 584779422,
+     "peak_kib": 1876,
+     "bytes": 21216,
+     "build_instructions": 766665022
+    },
+    "slop-proved": {
+     "instructions": 27970997676,
+     "cycles": 22534383353,
+     "branch_misses": 463889887,
+     "peak_kib": 1880,
+     "bytes": 21728,
+     "build_instructions": 5014430319
+    },
+    "slop-proved-clang": {
+     "instructions": 46465450999,
+     "cycles": 26039331941,
+     "branch_misses": 446343069,
+     "peak_kib": 1880,
+     "bytes": 21328,
+     "build_instructions": 782474068
+    },
+    "c-gcc": {
+     "instructions": 27119924111,
+     "cycles": 21798301890,
+     "branch_misses": 457084891,
+     "peak_kib": 1880,
+     "bytes": 16144,
+     "build_instructions": 489356889
+    },
+    "bend-gcc": {
+     "instructions": 38834717226,
+     "cycles": 24814144075,
+     "branch_misses": 464990955,
+     "peak_kib": 10352,
+     "bytes": 51504,
+     "build_instructions": 3745183412
+    }
+   }
+  },
+  "editdist": {
+   "size": 15,
+   "answer": "2229810577",
+   "m4_max_seconds": [
+    2.559,
+    2.002
+   ],
+   "builds": {
+    "c": {
+     "instructions": 34684884978,
+     "cycles": 11494297527,
+     "branch_misses": 8977946,
+     "peak_kib": 1908,
+     "bytes": 16104,
+     "build_instructions": 180426402
+    },
+    "bend": {
+     "instructions": 56448124143,
+     "cycles": 12862095671,
+     "branch_misses": 8792505,
+     "peak_kib": 10372,
+     "bytes": 50016,
+     "build_instructions": 5108485226
+    },
+    "bend-unsafe": {
+     "instructions": 39159005581,
+     "cycles": 11989138820,
+     "branch_misses": 9166434,
+     "peak_kib": 10356,
+     "bytes": 50024,
+     "build_instructions": 5164384565
+    },
+    "slop-build": {
+     "instructions": 70101640917,
+     "cycles": 17722302577,
+     "branch_misses": 22227759,
+     "peak_kib": 1872,
+     "bytes": 17520,
+     "build_instructions": 949593814
+    },
+    "slop-build-clang": {
+     "instructions": 52268528505,
+     "cycles": 12464219538,
+     "branch_misses": 8614885,
+     "peak_kib": 1900,
+     "bytes": 17152,
+     "build_instructions": 737410580
+    },
+    "slop-proved": {
+     "instructions": 34677679052,
+     "cycles": 11952014123,
+     "branch_misses": 8554450,
+     "peak_kib": 1868,
+     "bytes": 17464,
+     "build_instructions": 4577313850
+    },
+    "slop-proved-clang": {
+     "instructions": 47578282738,
+     "cycles": 12729819571,
+     "branch_misses": 10565491,
+     "peak_kib": 1892,
+     "bytes": 17120,
+     "build_instructions": 775003112
+    },
+    "c-gcc": {
+     "instructions": 34749616856,
+     "cycles": 11356175116,
+     "branch_misses": 9045924,
+     "peak_kib": 1888,
+     "bytes": 16088,
+     "build_instructions": 514287565
+    },
+    "bend-gcc": {
+     "instructions": 58660420785,
+     "cycles": 16919959629,
+     "branch_misses": 8914852,
+     "peak_kib": 10380,
+     "bytes": 51504,
+     "build_instructions": 3639789706
+    }
+   }
+  },
+  "gameoflife": {
+   "size": 18,
+   "answer": "2016151040",
+   "m4_max_seconds": [
+    7.803,
+    6.776
+   ],
+   "builds": {
+    "c": {
+     "instructions": 191330342701,
+     "cycles": 49385730228,
+     "branch_misses": 3434142,
+     "peak_kib": 1904,
+     "bytes": 20144,
+     "build_instructions": 1268744052
+    },
+    "c-gcc": {
+     "instructions": 635256778856,
+     "cycles": 166829014105,
+     "branch_misses": 417870127,
+     "peak_kib": 1852,
+     "bytes": 16088,
+     "build_instructions": 426152247
+    },
+    "bend": {
+     "instructions": 197546224509,
+     "cycles": 68299194178,
+     "branch_misses": 5173110,
+     "peak_kib": 10052,
+     "bytes": 50072,
+     "build_instructions": 3873304067
+    },
+    "bend-gcc": {
+     "instructions": 284503172500,
+     "cycles": 88443665643,
+     "branch_misses": 405935813,
+     "peak_kib": 10392,
+     "bytes": 55448,
+     "build_instructions": 4017026414
+    }
+   }
+  },
+  "hashmap": {
+   "size": 11,
+   "answer": "1307803744",
+   "m4_max_seconds": [
+    2.741,
+    0.622
+   ],
+   "builds": {
+    "c": {
+     "instructions": 3325008859,
+     "cycles": 4941192053,
+     "branch_misses": 70271144,
+     "peak_kib": 2044,
+     "bytes": 16096,
+     "build_instructions": 185510539
+    },
+    "bend": {
+     "instructions": 23644529729,
+     "cycles": 17500299867,
+     "branch_misses": 88120315,
+     "peak_kib": 10352,
+     "bytes": 50056,
+     "build_instructions": 3867968695
+    },
+    "bend-ours": {
+     "instructions": 4666896845,
+     "cycles": 5414863827,
+     "branch_misses": 68454038,
+     "peak_kib": 8160,
+     "bytes": 45952,
+     "build_instructions": 3778206907
+    },
+    "bend-unsafe": {
+     "instructions": 3709166720,
+     "cycles": 5225996049,
+     "branch_misses": 69790122,
+     "peak_kib": 8144,
+     "bytes": 45952,
+     "build_instructions": 3880998349
+    },
+    "slop-build": {
+     "instructions": 4654406478,
+     "cycles": 5016893346,
+     "branch_misses": 69277426,
+     "peak_kib": 2056,
+     "bytes": 17384,
+     "build_instructions": 901719513
+    },
+    "slop-build-clang": {
+     "instructions": 6044388622,
+     "cycles": 5545492883,
+     "branch_misses": 69194137,
+     "peak_kib": 2080,
+     "bytes": 17120,
+     "build_instructions": 740235526
+    },
+    "slop-proved": {
+     "instructions": 4578260756,
+     "cycles": 5064254049,
+     "branch_misses": 68914324,
+     "peak_kib": 2044,
+     "bytes": 17384,
+     "build_instructions": 4727328664
+    },
+    "slop-proved-clang": {
+     "instructions": 5917905106,
+     "cycles": 5431657765,
+     "branch_misses": 69190350,
+     "peak_kib": 2076,
+     "bytes": 17120,
+     "build_instructions": 725526687
+    },
+    "c-gcc": {
+     "instructions": 2886904023,
+     "cycles": 4481734856,
+     "branch_misses": 67695977,
+     "peak_kib": 2076,
+     "bytes": 16136,
+     "build_instructions": 447964795
+    },
+    "bend-gcc": {
+     "instructions": 21357301315,
+     "cycles": 16840424734,
+     "branch_misses": 87856231,
+     "peak_kib": 10348,
+     "bytes": 55536,
+     "build_instructions": 4112924689
+    }
+   }
+  },
+  "histogram": {
+   "size": 128,
+   "answer": "122845198",
+   "m4_max_seconds": null,
+   "builds": {
+    "c": {
+     "instructions": 29167060011,
+     "cycles": 8818072088,
+     "branch_misses": 551403,
+     "peak_kib": 69468,
+     "bytes": 16192,
+     "build_instructions": 190848930
+    },
+    "bend": {
+     "instructions": 77164889806,
+     "cycles": 18301951314,
+     "branch_misses": 1693523,
+     "peak_kib": 80016,
+     "bytes": 63272,
+     "build_instructions": 5012856681
+    },
+    "bend-ours": {
+     "instructions": 32859462200,
+     "cycles": 9358709052,
+     "branch_misses": 1054289,
+     "peak_kib": 75748,
+     "bytes": 45672,
+     "build_instructions": 5071959822
+    },
+    "bend-unsafe": {
+     "instructions": 35358842296,
+     "cycles": 9604119404,
+     "branch_misses": 662591,
+     "peak_kib": 75724,
+     "bytes": 45672,
+     "build_instructions": 5034163720
+    },
+    "slop-build": {
+     "instructions": 45025300558,
+     "cycles": 12817008633,
+     "branch_misses": 908599,
+     "peak_kib": 69532,
+     "bytes": 17264,
+     "build_instructions": 833710990
+    },
+    "slop-build-clang": {
+     "instructions": 48126694659,
+     "cycles": 12867669805,
+     "branch_misses": 508446,
+     "peak_kib": 69532,
+     "bytes": 17120,
+     "build_instructions": 732069580
+    },
+    "slop-proved": {
+     "instructions": 34221198138,
+     "cycles": 9995955391,
+     "branch_misses": 962729,
+     "peak_kib": 69512,
+     "bytes": 17440,
+     "build_instructions": 4688514051
+    },
+    "slop-proved-clang": {
+     "instructions": 31955030119,
+     "cycles": 8873631410,
+     "branch_misses": 352641,
+     "peak_kib": 69568,
+     "bytes": 17232,
+     "build_instructions": 753047148
+    },
+    "c-gcc": {
+     "instructions": 38755716111,
+     "cycles": 12513608107,
+     "branch_misses": 9220272,
+     "peak_kib": 69420,
+     "bytes": 16176,
+     "build_instructions": 264706437
+    },
+    "bend-gcc": {
+     "instructions": 66482312634,
+     "cycles": 18999933233,
+     "branch_misses": 1810133,
+     "peak_kib": 79828,
+     "bytes": 85864,
+     "build_instructions": 6643780233
+    }
+   }
+  },
+  "kmeans": {
+   "size": 19,
+   "answer": "1616398086",
+   "m4_max_seconds": [
+    2.069,
+    2.062
+   ],
+   "builds": {
+    "c": {
+     "instructions": 102340593221,
+     "cycles": 27695974843,
+     "branch_misses": 1854676,
+     "peak_kib": 5928,
+     "bytes": 28568,
+     "build_instructions": 820949795
+    },
+    "c-gcc": {
+     "instructions": 102129413158,
+     "cycles": 32420101294,
+     "branch_misses": 367466,
+     "peak_kib": 5884,
+     "bytes": 28776,
+     "build_instructions": 1480773192
+    },
+    "bend": {
+     "instructions": 103124791892,
+     "cycles": 28706355899,
+     "branch_misses": 4817784,
+     "peak_kib": 22680,
+     "bytes": 66952,
+     "build_instructions": 4575094562
+    },
+    "bend-gcc": {
+     "instructions": 147255202486,
+     "cycles": 62072102314,
+     "branch_misses": 599566867,
+     "peak_kib": 22648,
+     "bytes": 80712,
+     "build_instructions": 6217626305
+    }
+   }
+  },
+  "lexer": {
+   "size": 23,
+   "answer": "2401049475",
+   "m4_max_seconds": [
+    2.144,
+    1.036
+   ],
+   "builds": {
+    "c": {
+     "instructions": 21177396274,
+     "cycles": 6267360415,
+     "branch_misses": 28865754,
+     "peak_kib": 1868,
+     "bytes": 16072,
+     "build_instructions": 228702054
+    },
+    "bend": {
+     "instructions": 55927425731,
+     "cycles": 17089596985,
+     "branch_misses": 66541587,
+     "peak_kib": 10392,
+     "bytes": 50360,
+     "build_instructions": 4331383715
+    },
+    "bend-ours": {
+     "instructions": 22876696608,
+     "cycles": 7248430818,
+     "branch_misses": 40074243,
+     "peak_kib": 6076,
+     "bytes": 54144,
+     "build_instructions": 4739136291
+    },
+    "bend-unsafe": {
+     "instructions": 21886841346,
+     "cycles": 6862353417,
+     "branch_misses": 40350694,
+     "peak_kib": 6068,
+     "bytes": 54144,
+     "build_instructions": 4539888933
+    },
+    "slop-build": {
+     "instructions": 22674762523,
+     "cycles": 7266545942,
+     "branch_misses": 36955796,
+     "peak_kib": 1872,
+     "bytes": 17304,
+     "build_instructions": 891703397
+    },
+    "slop-build-clang": {
+     "instructions": 28026697043,
+     "cycles": 9248079139,
+     "branch_misses": 43909650,
+     "peak_kib": 1868,
+     "bytes": 17120,
+     "build_instructions": 690821465
+    },
+    "slop-proved": {
+     "instructions": 22641207655,
+     "cycles": 7220221235,
+     "branch_misses": 37151515,
+     "peak_kib": 1880,
+     "bytes": 17304,
+     "build_instructions": 4460314408
+    },
+    "slop-proved-clang": {
+     "instructions": 28026697731,
+     "cycles": 9314403374,
+     "branch_misses": 44075058,
+     "peak_kib": 1876,
+     "bytes": 17120,
+     "build_instructions": 691096474
+    },
+    "c-gcc": {
+     "instructions": 22611846744,
+     "cycles": 6584815185,
+     "branch_misses": 28296502,
+     "peak_kib": 1864,
+     "bytes": 16056,
+     "build_instructions": 413187615
+    },
+    "bend-gcc": {
+     "instructions": 53115224370,
+     "cycles": 16530498583,
+     "branch_misses": 47265001,
+     "peak_kib": 10380,
+     "bytes": 60192,
+     "build_instructions": 4010807982
+    }
+   }
+  },
+  "mandelbrot": {
+   "size": 18,
+   "answer": "3101455856",
+   "m4_max_seconds": [
+    4.473,
+    3.75
+   ],
+   "builds": {
+    "c": {
+     "instructions": 48765706919,
+     "cycles": 19709030512,
+     "branch_misses": 5040920,
+     "peak_kib": 1912,
+     "bytes": 16096,
+     "build_instructions": 239957310
+    },
+    "c-gcc": {
+     "instructions": 27172078598,
+     "cycles": 10660639008,
+     "branch_misses": 8971791,
+     "peak_kib": 1864,
+     "bytes": 16192,
+     "build_instructions": 552029182
+    },
+    "bend": {
+     "instructions": 69017430982,
+     "cycles": 23173919141,
+     "branch_misses": 11889669,
+     "peak_kib": 10360,
+     "bytes": 54384,
+     "build_instructions": 4069310813
+    },
+    "bend-gcc": {
+     "instructions": 57508995983,
+     "cycles": 15063276121,
+     "branch_misses": 13054582,
+     "peak_kib": 10392,
+     "bytes": 64064,
+     "build_instructions": 4736234875
+    }
+   }
+  },
+  "merkle": {
+   "size": 22,
+   "answer": "3104235417",
+   "m4_max_seconds": [
+    4.222,
+    3.423
+   ],
+   "builds": {
+    "c": {
+     "instructions": 69281888232,
+     "cycles": 20409529877,
+     "branch_misses": 84273,
+     "peak_kib": 133036,
+     "bytes": 20632,
+     "build_instructions": 751137435
+    },
+    "c-gcc": {
+     "instructions": 91024882118,
+     "cycles": 31036372385,
+     "branch_misses": 8581365,
+     "peak_kib": 133096,
+     "bytes": 20984,
+     "build_instructions": 918053993
+    },
+    "bend": {
+     "instructions": 69343732867,
+     "cycles": 31127785847,
+     "branch_misses": 6831491,
+     "peak_kib": 143516,
+     "bytes": 54840,
+     "build_instructions": 5572642853
+    },
+    "bend-gcc": {
+     "instructions": 75063819718,
+     "cycles": 30691597718,
+     "branch_misses": 3769290,
+     "peak_kib": 143472,
+     "bytes": 65000,
+     "build_instructions": 4473197172
+    }
+   }
+  },
+  "nbody": {
+   "size": 17,
+   "answer": "3516450380",
+   "m4_max_seconds": [
+    5.758,
+    5.126
+   ],
+   "builds": {
+    "c": {
+     "instructions": 53730112802,
+     "cycles": 30948376574,
+     "branch_misses": 1314159,
+     "peak_kib": 1876,
+     "bytes": 16072,
+     "build_instructions": 464559129
+    },
+    "c-gcc": {
+     "instructions": 58170502196,
+     "cycles": 29175181332,
+     "branch_misses": 1279205,
+     "peak_kib": 1868,
+     "bytes": 20288,
+     "build_instructions": 913417915
+    },
+    "bend": {
+     "instructions": 44928897080,
+     "cycles": 27963019245,
+     "branch_misses": 1442788,
+     "peak_kib": 10376,
+     "bytes": 54232,
+     "build_instructions": 4823886790
+    },
+    "bend-gcc": {
+     "instructions": 67557711274,
+     "cycles": 30899126096,
+     "branch_misses": 2532449,
+     "peak_kib": 10380,
+     "bytes": 63792,
+     "build_instructions": 5048195214
+    }
+   }
+  },
+  "queens": {
+   "size": 17,
+   "answer": "2063750025",
+   "m4_max_seconds": [
+    5.406,
+    3.599
+   ],
+   "builds": {
+    "c": {
+     "instructions": 34903083616,
+     "cycles": 23874053915,
+     "branch_misses": 530320286,
+     "peak_kib": 1912,
+     "bytes": 16008,
+     "build_instructions": 192613384
+    },
+    "bend": {
+     "instructions": 157215572907,
+     "cycles": 59645744420,
+     "branch_misses": 625880223,
+     "peak_kib": 10404,
+     "bytes": 54344,
+     "build_instructions": 4035350068
+    },
+    "bend-ours": {
+     "instructions": 83818091223,
+     "cycles": 33183303739,
+     "branch_misses": 515735078,
+     "peak_kib": 6096,
+     "bytes": 50136,
+     "build_instructions": 3475251797
+    },
+    "bend-unsafe": {
+     "instructions": 65200953153,
+     "cycles": 28503943997,
+     "branch_misses": 520799681,
+     "peak_kib": 6100,
+     "bytes": 50136,
+     "build_instructions": 3575250670
+    },
+    "slop-build": {
+     "instructions": 55024042916,
+     "cycles": 27907092757,
+     "branch_misses": 518787097,
+     "peak_kib": 2096,
+     "bytes": 17784,
+     "build_instructions": 879985970
+    },
+    "slop-build-clang": {
+     "instructions": 57327207105,
+     "cycles": 28290163405,
+     "branch_misses": 523384836,
+     "peak_kib": 2056,
+     "bytes": 17528,
+     "build_instructions": 646345119
+    },
+    "slop-proved": {
+     "instructions": 55574320073,
+     "cycles": 28013715615,
+     "branch_misses": 518008305,
+     "peak_kib": 2096,
+     "bytes": 17784,
+     "build_instructions": 4176405976
+    },
+    "slop-proved-clang": {
+     "instructions": 56240384832,
+     "cycles": 26907132462,
+     "branch_misses": 519554226,
+     "peak_kib": 2068,
+     "bytes": 17528,
+     "build_instructions": 635138144
+    },
+    "c-gcc": {
+     "instructions": 30741247953,
+     "cycles": 21143796312,
+     "branch_misses": 478127706,
+     "peak_kib": 1880,
+     "bytes": 15992,
+     "build_instructions": 482202414
+    },
+    "bend-gcc": {
+     "instructions": 209524242119,
+     "cycles": 74770073501,
+     "branch_misses": 607845613,
+     "peak_kib": 10396,
+     "bytes": 68112,
+     "build_instructions": 4756148032
+    }
+   }
+  },
+  "raytrace": {
+   "size": 12,
+   "answer": "1924309504",
+   "m4_max_seconds": [
+    4.616,
+    3.646
+   ],
+   "builds": {
+    "c": {
+     "instructions": 96928466431,
+     "cycles": 35714368993,
+     "branch_misses": 23219121,
+     "peak_kib": 1908,
+     "bytes": 20184,
+     "build_instructions": 377789993
+    },
+    "c-gcc": {
+     "instructions": 78641610404,
+     "cycles": 28381442568,
+     "branch_misses": 24854328,
+     "peak_kib": 1860,
+     "bytes": 20136,
+     "build_instructions": 688108342
+    },
+    "bend": {
+     "instructions": 93627457179,
+     "cycles": 46467406645,
+     "branch_misses": 73037683,
+     "peak_kib": 10364,
+     "bytes": 58616,
+     "build_instructions": 4715730999
+    },
+    "bend-gcc": {
+     "instructions": 98311499441,
+     "cycles": 38138838007,
+     "branch_misses": 84831964,
+     "peak_kib": 10344,
+     "bytes": 84568,
+     "build_instructions": 6700436203
+    }
+   }
+  },
+  "symreg": {
+   "size": 18,
+   "answer": "2383953211",
+   "m4_max_seconds": [
+    3.014,
+    2.208
+   ],
+   "builds": {
+    "c": {
+     "instructions": 49938726988,
+     "cycles": 17996387070,
+     "branch_misses": 21946328,
+     "peak_kib": 1872,
+     "bytes": 16192,
+     "build_instructions": 209748416
+    },
+    "c-gcc": {
+     "instructions": 39034084329,
+     "cycles": 16105705737,
+     "branch_misses": 26437996,
+     "peak_kib": 1908,
+     "bytes": 20520,
+     "build_instructions": 716842645
+    },
+    "bend": {
+     "instructions": 61863547802,
+     "cycles": 20239006198,
+     "branch_misses": 70104388,
+     "peak_kib": 10380,
+     "bytes": 55432,
+     "build_instructions": 3933048323
+    },
+    "bend-gcc": {
+     "instructions": 85583919617,
+     "cycles": 28887664356,
+     "branch_misses": 64718815,
+     "peak_kib": 10360,
+     "bytes": 74096,
+     "build_instructions": 5154330637
+    }
+   }
+  },
+  "terrain": {
+   "size": 16,
+   "answer": "2572468224",
+   "m4_max_seconds": [
+    2.225,
+    2.198
+   ],
+   "builds": {
+    "c": {
+     "instructions": 47476054204,
+     "cycles": 13895240540,
+     "branch_misses": 661895,
+     "peak_kib": 1904,
+     "bytes": 16104,
+     "build_instructions": 291473291
+    },
+    "c-gcc": {
+     "instructions": 84406786049,
+     "cycles": 22560909005,
+     "branch_misses": 21420853,
+     "peak_kib": 1912,
+     "bytes": 16152,
+     "build_instructions": 546943212
+    },
+    "bend": {
+     "instructions": 58130325277,
+     "cycles": 15757811034,
+     "branch_misses": 728939,
+     "peak_kib": 10380,
+     "bytes": 50008,
+     "build_instructions": 4302437349
+    },
+    "bend-gcc": {
+     "instructions": 74365372119,
+     "cycles": 20331912263,
+     "branch_misses": 725149,
+     "peak_kib": 10408,
+     "bytes": 55600,
+     "build_instructions": 3943686909
+    }
+   }
+  },
+  "tree-bitonic": {
+   "size": 23,
+   "answer": "3787129428",
+   "m4_max_seconds": [
+    6.043,
+    5.719
+   ],
+   "builds": {
+    "c": {
+     "instructions": 141197422299,
+     "cycles": 44538690927,
+     "branch_misses": 114294353,
+     "peak_kib": 133052,
+     "bytes": 16472,
+     "build_instructions": 206310827
+    },
+    "c-gcc": {
+     "instructions": 136230078513,
+     "cycles": 50317881423,
+     "branch_misses": 115132889,
+     "peak_kib": 133068,
+     "bytes": 20872,
+     "build_instructions": 866760889
+    },
+    "bend": {
+     "instructions": 166861754670,
+     "cycles": 45760524419,
+     "branch_misses": 62210707,
+     "peak_kib": 147580,
+     "bytes": 54784,
+     "build_instructions": 3618460952
+    },
+    "bend-gcc": {
+     "instructions": 241384264474,
+     "cycles": 76679386456,
+     "branch_misses": 97129936,
+     "peak_kib": 147576,
+     "bytes": 68872,
+     "build_instructions": 4506421287
+    }
+   }
+  },
+  "tree-matmul": {
+   "size": 384,
+   "answer": "3797651056",
+   "m4_max_seconds": [
+    2.064,
+    2.964
+   ],
+   "builds": {
+    "c": {
+     "instructions": 57775413403,
+     "cycles": 23987331853,
+     "branch_misses": 520408,
+     "peak_kib": 6092,
+     "bytes": 16640,
+     "build_instructions": 254747927
+    },
+    "c-gcc": {
+     "instructions": 57174583249,
+     "cycles": 19657810371,
+     "branch_misses": 664443,
+     "peak_kib": 6060,
+     "bytes": 45720,
+     "build_instructions": 3287738217
+    },
+    "bend": {
+     "instructions": 72086178144,
+     "cycles": 19971243070,
+     "branch_misses": 21612129,
+     "peak_kib": 12436,
+     "bytes": 68888,
+     "build_instructions": 4649685414
+    },
+    "bend-gcc": {
+     "instructions": 123907979203,
+     "cycles": 41066635047,
+     "branch_misses": 54109872,
+     "peak_kib": 12412,
+     "bytes": 92072,
+     "build_instructions": 6621976533
+    }
+   }
+  },
+  "tree-radix": {
+   "size": 22,
+   "answer": "1998173798",
+   "m4_max_seconds": [
+    4.083,
+    2.791
+   ],
+   "builds": {
+    "c": {
+     "instructions": 9182992058,
+     "cycles": 23947722176,
+     "branch_misses": 154727489,
+     "peak_kib": 219004,
+     "bytes": 16792,
+     "build_instructions": 217651091
+    },
+    "c-gcc": {
+     "instructions": 6677319357,
+     "cycles": 19468469895,
+     "branch_misses": 157502774,
+     "peak_kib": 218984,
+     "bytes": 24928,
+     "build_instructions": 1231888115
+    },
+    "bend": {
+     "instructions": 15007860526,
+     "cycles": 29125695382,
+     "branch_misses": 152937197,
+     "peak_kib": 678024,
+     "bytes": 54944,
+     "build_instructions": 3773279333
+    },
+    "bend-gcc": {
+     "instructions": 23845881566,
+     "cycles": 36134230578,
+     "branch_misses": 152378067,
+     "peak_kib": 677908,
+     "bytes": 73120,
+     "build_instructions": 4851997044
+    }
+   }
+  }
+ },
+ "mistakes": {
+  "0 - 1": {
+   "bend": "4294967295",
+   "slop": "Slop runtime error: subtraction underflow"
+  },
+  "1,000,000 calls deep": {
+   "bend": "1000000",
+   "slop": "Slop runtime error: recursion limit exceeded in deep"
+  },
+  "4294967295 + 2": {
+   "bend": "1",
+   "slop": "Slop runtime error: addition overflow"
+  },
+  "7 % 0": {
+   "bend": "7",
+   "slop": "Slop runtime error: remainder by zero"
+  },
+  "7 / 0": {
+   "bend": "0",
+   "slop": "Slop runtime error: division by zero"
+  },
+  "index 1000000 of 8 numbers": {
+   "bend": "7",
+   "slop": "Slop runtime error: vector index out of range"
+  }
+ },
+ "causes": {
+  "bfs": {
+   "size": 14,
+   "answer": "1431494242",
+   "m4_max_seconds": [
+    3.918,
+    3.585
+   ],
+   "builds": {
+    "c": {
+     "instructions": 742889322,
+     "cycles": 728475882,
+     "branch_misses": 15278693,
+     "peak_kib": 1852,
+     "bytes": 16104,
+     "build_instructions": 195741124
+    },
+    "bend": {
+     "instructions": 1194215917,
+     "cycles": 786554450,
+     "branch_misses": 14658916,
+     "peak_kib": 10384,
+     "bytes": 50016,
+     "build_instructions": 4049828093
+    },
+    "slop-build": {
+     "instructions": 871630055,
+     "cycles": 843874117,
+     "branch_misses": 18950194,
+     "peak_kib": 1884,
+     "bytes": 21552,
+     "build_instructions": 1063913239
+    },
+    "slop-build-clang": {
+     "instructions": 1429563573,
+     "cycles": 906683277,
+     "branch_misses": 18243566,
+     "peak_kib": 1864,
+     "bytes": 21216,
+     "build_instructions": 766990632
+    },
+    "slop-proved": {
+     "instructions": 874959917,
+     "cycles": 700015745,
+     "branch_misses": 14481585,
+     "peak_kib": 1876,
+     "bytes": 21728,
+     "build_instructions": 5022823206
+    },
+    "slop-proved-clang": {
+     "instructions": 1453339386,
+     "cycles": 792911534,
+     "branch_misses": 13988163,
+     "peak_kib": 1860,
+     "bytes": 21328,
+     "build_instructions": 782126472
+    },
+    "c-gcc": {
+     "instructions": 848112999,
+     "cycles": 683629263,
+     "branch_misses": 14400121,
+     "peak_kib": 1896,
+     "bytes": 16144,
+     "build_instructions": 574581643
+    },
+    "bend-gcc": {
+     "instructions": 1215012386,
+     "cycles": 775472892,
+     "branch_misses": 14544436,
+     "peak_kib": 10360,
+     "bytes": 51504,
+     "build_instructions": 3733961013
+    },
+    "slop-build, no index checks": {
+     "instructions": 832196483,
+     "cycles": 798783608,
+     "branch_misses": 19283004,
+     "peak_kib": 1884,
+     "bytes": 21472,
+     "build_instructions": 995533176
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 866592159,
+     "cycles": 738195189,
+     "branch_misses": 14306608,
+     "peak_kib": 1880,
+     "bytes": 21456,
+     "build_instructions": 989654375
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 871630193,
+     "cycles": 842508900,
+     "branch_misses": 18944124,
+     "peak_kib": 1872,
+     "bytes": 21552,
+     "build_instructions": 1012787756
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 843951931,
+     "cycles": 707076883,
+     "branch_misses": 14946124,
+     "peak_kib": 1900,
+     "bytes": 21352,
+     "build_instructions": 961334099
+    },
+    "slop-proved, no index checks": {
+     "instructions": 835526114,
+     "cycles": 701882034,
+     "branch_misses": 14944876,
+     "peak_kib": 1876,
+     "bytes": 21648,
+     "build_instructions": 1080077748
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 827404148,
+     "cycles": 712635619,
+     "branch_misses": 15082110,
+     "peak_kib": 1876,
+     "bytes": 21472,
+     "build_instructions": 1054097237
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 796015225,
+     "cycles": 678500372,
+     "branch_misses": 14396516,
+     "peak_kib": 1864,
+     "bytes": 17224,
+     "build_instructions": 730085234
+    }
+   }
+  },
+  "editdist": {
+   "size": 11,
+   "answer": "2203349698",
+   "m4_max_seconds": [
+    2.559,
+    2.002
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2168141428,
+     "cycles": 711101507,
+     "branch_misses": 561195,
+     "peak_kib": 1912,
+     "bytes": 16104,
+     "build_instructions": 180273706
+    },
+    "bend": {
+     "instructions": 3528628667,
+     "cycles": 783153666,
+     "branch_misses": 556280,
+     "peak_kib": 10372,
+     "bytes": 50016,
+     "build_instructions": 5515669110
+    },
+    "bend-unsafe": {
+     "instructions": 2448058914,
+     "cycles": 747068587,
+     "branch_misses": 572589,
+     "peak_kib": 10368,
+     "bytes": 50024,
+     "build_instructions": 4970516379
+    },
+    "slop-build": {
+     "instructions": 4381713931,
+     "cycles": 1100233736,
+     "branch_misses": 1365920,
+     "peak_kib": 1852,
+     "bytes": 17520,
+     "build_instructions": 948141304
+    },
+    "slop-build-clang": {
+     "instructions": 3267142860,
+     "cycles": 772917054,
+     "branch_misses": 546909,
+     "peak_kib": 1860,
+     "bytes": 17152,
+     "build_instructions": 735814754
+    },
+    "slop-proved": {
+     "instructions": 2167709989,
+     "cycles": 731144698,
+     "branch_misses": 541892,
+     "peak_kib": 1868,
+     "bytes": 17464,
+     "build_instructions": 4580289650
+    },
+    "slop-proved-clang": {
+     "instructions": 2974002689,
+     "cycles": 784355941,
+     "branch_misses": 537947,
+     "peak_kib": 1872,
+     "bytes": 17120,
+     "build_instructions": 773640910
+    },
+    "c-gcc": {
+     "instructions": 2172186523,
+     "cycles": 710487818,
+     "branch_misses": 569225,
+     "peak_kib": 1868,
+     "bytes": 16088,
+     "build_instructions": 482427223
+    },
+    "bend-gcc": {
+     "instructions": 3666919159,
+     "cycles": 1044929498,
+     "branch_misses": 562706,
+     "peak_kib": 10388,
+     "bytes": 51504,
+     "build_instructions": 3634544440
+    },
+    "c, native": {
+     "instructions": 2034335221,
+     "cycles": 2140412886,
+     "branch_misses": 54421966,
+     "peak_kib": 1852,
+     "bytes": 16112,
+     "build_instructions": 218459579
+    },
+    "bend, native": {
+     "instructions": 2524301587,
+     "cycles": 1325682886,
+     "branch_misses": 20442231,
+     "peak_kib": 10360,
+     "bytes": 50016,
+     "build_instructions": 1609721495
+    },
+    "c, native without branches": {
+     "instructions": 1730562772,
+     "cycles": 686781450,
+     "branch_misses": 15229,
+     "peak_kib": 1884,
+     "bytes": 16112,
+     "build_instructions": 216871706
+    },
+    "bend, native without branches": {
+     "instructions": 2380289225,
+     "cycles": 741502898,
+     "branch_misses": 16363,
+     "peak_kib": 10376,
+     "bytes": 50016,
+     "build_instructions": 1606005873
+    },
+    "slop-build, no index checks": {
+     "instructions": 2873415141,
+     "cycles": 1069212240,
+     "branch_misses": 5061096,
+     "peak_kib": 1892,
+     "bytes": 17416,
+     "build_instructions": 861524620
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 2167707869,
+     "cycles": 688705757,
+     "branch_misses": 540603,
+     "peak_kib": 1888,
+     "bytes": 17368,
+     "build_instructions": 852929699
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 2873933310,
+     "cycles": 1079644871,
+     "branch_misses": 5211057,
+     "peak_kib": 1852,
+     "bytes": 17368,
+     "build_instructions": 878877097
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 2167185546,
+     "cycles": 712778303,
+     "branch_misses": 539174,
+     "peak_kib": 1880,
+     "bytes": 17256,
+     "build_instructions": 829551381
+    },
+    "slop-proved, no index checks": {
+     "instructions": 2167193845,
+     "cycles": 707231975,
+     "branch_misses": 540712,
+     "peak_kib": 1860,
+     "bytes": 17384,
+     "build_instructions": 846179748
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 2167185578,
+     "cycles": 739128646,
+     "branch_misses": 540238,
+     "peak_kib": 1860,
+     "bytes": 17256,
+     "build_instructions": 829154237
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 2030948609,
+     "cycles": 709140039,
+     "branch_misses": 537691,
+     "peak_kib": 1876,
+     "bytes": 17112,
+     "build_instructions": 680771866
+    }
+   }
+  },
+  "gameoflife": {
+   "size": 12,
+   "answer": "3681094808",
+   "m4_max_seconds": [
+    7.803,
+    6.776
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2989889209,
+     "cycles": 753693042,
+     "branch_misses": 65482,
+     "peak_kib": 1864,
+     "bytes": 20144,
+     "build_instructions": 1269654238
+    },
+    "c-gcc": {
+     "instructions": 9926239370,
+     "cycles": 2405657069,
+     "branch_misses": 6608417,
+     "peak_kib": 1864,
+     "bytes": 16088,
+     "build_instructions": 426100597
+    },
+    "bend": {
+     "instructions": 3087344317,
+     "cycles": 1052114185,
+     "branch_misses": 74617,
+     "peak_kib": 10392,
+     "bytes": 50072,
+     "build_instructions": 3916729313
+    },
+    "c, no vector code": {
+     "instructions": 3177025545,
+     "cycles": 777634127,
+     "branch_misses": 64856,
+     "peak_kib": 1876,
+     "bytes": 20152,
+     "build_instructions": 590124179
+    },
+    "bend, no vector code": {
+     "instructions": 3591221455,
+     "cycles": 907368123,
+     "branch_misses": 80211,
+     "peak_kib": 10372,
+     "bytes": 50072,
+     "build_instructions": 1391042173
+    }
+   }
+  },
+  "hashmap": {
+   "size": 7,
+   "answer": "22312325",
+   "m4_max_seconds": [
+    2.741,
+    0.622
+   ],
+   "builds": {
+    "c": {
+     "instructions": 208245429,
+     "cycles": 267625671,
+     "branch_misses": 4112074,
+     "peak_kib": 2092,
+     "bytes": 16096,
+     "build_instructions": 185916638
+    },
+    "bend": {
+     "instructions": 1478965644,
+     "cycles": 1035350109,
+     "branch_misses": 5502009,
+     "peak_kib": 10336,
+     "bytes": 50056,
+     "build_instructions": 3691794679
+    },
+    "bend-ours": {
+     "instructions": 292290538,
+     "cycles": 314829083,
+     "branch_misses": 4233720,
+     "peak_kib": 8316,
+     "bytes": 45952,
+     "build_instructions": 3934398592
+    },
+    "bend-unsafe": {
+     "instructions": 232392102,
+     "cycles": 310458580,
+     "branch_misses": 4394729,
+     "peak_kib": 8156,
+     "bytes": 45952,
+     "build_instructions": 3652190085
+    },
+    "slop-build": {
+     "instructions": 291455840,
+     "cycles": 290671213,
+     "branch_misses": 4045439,
+     "peak_kib": 2044,
+     "bytes": 17384,
+     "build_instructions": 901028079
+    },
+    "slop-build-clang": {
+     "instructions": 378364081,
+     "cycles": 331560573,
+     "branch_misses": 4235007,
+     "peak_kib": 2052,
+     "bytes": 17120,
+     "build_instructions": 739680700
+    },
+    "slop-proved": {
+     "instructions": 286696961,
+     "cycles": 286767216,
+     "branch_misses": 4262982,
+     "peak_kib": 2044,
+     "bytes": 17384,
+     "build_instructions": 4724355086
+    },
+    "slop-proved-clang": {
+     "instructions": 370459102,
+     "cycles": 308496026,
+     "branch_misses": 4299511,
+     "peak_kib": 2072,
+     "bytes": 17120,
+     "build_instructions": 726895141
+    },
+    "c-gcc": {
+     "instructions": 180847308,
+     "cycles": 265773083,
+     "branch_misses": 4299013,
+     "peak_kib": 2272,
+     "bytes": 16136,
+     "build_instructions": 447943516
+    },
+    "bend-gcc": {
+     "instructions": 1336019254,
+     "cycles": 1045016621,
+     "branch_misses": 5498473,
+     "peak_kib": 10400,
+     "bytes": 55536,
+     "build_instructions": 4103751683
+    },
+    "bend, plain counts": {
+     "instructions": 1484474191,
+     "cycles": 1010926558,
+     "branch_misses": 5579001,
+     "peak_kib": 10368,
+     "bytes": 50056,
+     "build_instructions": 1425249062
+    },
+    "slop-build, no index checks": {
+     "instructions": 260516000,
+     "cycles": 288476866,
+     "branch_misses": 4067677,
+     "peak_kib": 2060,
+     "bytes": 17376,
+     "build_instructions": 838050321
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 282527239,
+     "cycles": 307199749,
+     "branch_misses": 4370981,
+     "peak_kib": 2044,
+     "bytes": 17376,
+     "build_instructions": 829982204
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 285201335,
+     "cycles": 310202879,
+     "branch_misses": 4346468,
+     "peak_kib": 2072,
+     "bytes": 17376,
+     "build_instructions": 848405363
+    },
+    "slop-build, no loop checks": {
+     "instructions": 245082565,
+     "cycles": 298156888,
+     "branch_misses": 4340925,
+     "peak_kib": 2076,
+     "bytes": 17376,
+     "build_instructions": 852713600
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 200505291,
+     "cycles": 268882702,
+     "branch_misses": 4244473,
+     "peak_kib": 2044,
+     "bytes": 17344,
+     "build_instructions": 812378633
+    },
+    "slop-proved, no index checks": {
+     "instructions": 255757127,
+     "cycles": 285193328,
+     "branch_misses": 4266869,
+     "peak_kib": 2064,
+     "bytes": 17376,
+     "build_instructions": 827484394
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 200505259,
+     "cycles": 291929237,
+     "branch_misses": 4304410,
+     "peak_kib": 2044,
+     "bytes": 17344,
+     "build_instructions": 812132535
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 329557151,
+     "cycles": 313978538,
+     "branch_misses": 4267894,
+     "peak_kib": 2056,
+     "bytes": 17160,
+     "build_instructions": 682350752
+    }
+   }
+  },
+  "histogram": {
+   "size": 8,
+   "answer": "679917996",
+   "m4_max_seconds": null,
+   "builds": {
+    "c": {
+     "instructions": 1823280671,
+     "cycles": 513609479,
+     "branch_misses": 42980,
+     "peak_kib": 69440,
+     "bytes": 16192,
+     "build_instructions": 191017735
+    },
+    "bend": {
+     "instructions": 4828842907,
+     "cycles": 1084423370,
+     "branch_misses": 110638,
+     "peak_kib": 79992,
+     "bytes": 63272,
+     "build_instructions": 4969272103
+    },
+    "bend-ours": {
+     "instructions": 2059737298,
+     "cycles": 531126142,
+     "branch_misses": 58588,
+     "peak_kib": 75768,
+     "bytes": 45672,
+     "build_instructions": 4962341289
+    },
+    "bend-unsafe": {
+     "instructions": 2215948464,
+     "cycles": 559771781,
+     "branch_misses": 37621,
+     "peak_kib": 75896,
+     "bytes": 45672,
+     "build_instructions": 5533338796
+    },
+    "slop-build": {
+     "instructions": 2927986104,
+     "cycles": 818043968,
+     "branch_misses": 50789,
+     "peak_kib": 69544,
+     "bytes": 17264,
+     "build_instructions": 835173948
+    },
+    "slop-build-clang": {
+     "instructions": 3139518234,
+     "cycles": 761647583,
+     "branch_misses": 37654,
+     "peak_kib": 69560,
+     "bytes": 17120,
+     "build_instructions": 731533241
+    },
+    "slop-proved": {
+     "instructions": 2252729846,
+     "cycles": 612891252,
+     "branch_misses": 52852,
+     "peak_kib": 69332,
+     "bytes": 17440,
+     "build_instructions": 4914739283
+    },
+    "slop-proved-clang": {
+     "instructions": 2128789280,
+     "cycles": 577017807,
+     "branch_misses": 31621,
+     "peak_kib": 69512,
+     "bytes": 17232,
+     "build_instructions": 752309799
+    },
+    "c-gcc": {
+     "instructions": 2422571790,
+     "cycles": 727331367,
+     "branch_misses": 574762,
+     "peak_kib": 69436,
+     "bytes": 16176,
+     "build_instructions": 264690429
+    },
+    "bend-gcc": {
+     "instructions": 4157381707,
+     "cycles": 1101747664,
+     "branch_misses": 103249,
+     "peak_kib": 80016,
+     "bytes": 85864,
+     "build_instructions": 6643344675
+    },
+    "c, no vector code": {
+     "instructions": 3968130818,
+     "cycles": 904338601,
+     "branch_misses": 41971,
+     "peak_kib": 69444,
+     "bytes": 16192,
+     "build_instructions": 180494438
+    },
+    "c, wrapped index": {
+     "instructions": 4239200087,
+     "cycles": 986517022,
+     "branch_misses": 28667,
+     "peak_kib": 69440,
+     "bytes": 16192,
+     "build_instructions": 184449910
+    },
+    "bend-ours, no vector code": {
+     "instructions": 3938931052,
+     "cycles": 892971629,
+     "branch_misses": 37465,
+     "peak_kib": 75732,
+     "bytes": 45664,
+     "build_instructions": 1293510539
+    },
+    "slop-build, no index checks": {
+     "instructions": 2894936236,
+     "cycles": 781452754,
+     "branch_misses": 32500,
+     "peak_kib": 69560,
+     "bytes": 17312,
+     "build_instructions": 753316415
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 2252705213,
+     "cycles": 610322948,
+     "branch_misses": 58440,
+     "peak_kib": 69400,
+     "bytes": 17256,
+     "build_instructions": 768749941
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 2927986136,
+     "cycles": 726412147,
+     "branch_misses": 72289,
+     "peak_kib": 69540,
+     "bytes": 17256,
+     "build_instructions": 786559178
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 2219605999,
+     "cycles": 601263390,
+     "branch_misses": 30604,
+     "peak_kib": 69520,
+     "bytes": 17280,
+     "build_instructions": 727958155
+    },
+    "slop-proved, no index checks": {
+     "instructions": 2219630682,
+     "cycles": 561884264,
+     "branch_misses": 31258,
+     "peak_kib": 69588,
+     "bytes": 17432,
+     "build_instructions": 826115152
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 2219630600,
+     "cycles": 624309990,
+     "branch_misses": 30510,
+     "peak_kib": 69384,
+     "bytes": 17400,
+     "build_instructions": 806003002
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 1821237607,
+     "cycles": 508752720,
+     "branch_misses": 34387,
+     "peak_kib": 69544,
+     "bytes": 17280,
+     "build_instructions": 673419461
+    }
+   }
+  },
+  "lexer": {
+   "size": 19,
+   "answer": "2394243056",
+   "m4_max_seconds": [
+    2.144,
+    1.036
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1324007525,
+     "cycles": 350559652,
+     "branch_misses": 1742589,
+     "peak_kib": 1888,
+     "bytes": 16072,
+     "build_instructions": 228770090
+    },
+    "bend": {
+     "instructions": 3496325404,
+     "cycles": 1041751647,
+     "branch_misses": 4149774,
+     "peak_kib": 10396,
+     "bytes": 50360,
+     "build_instructions": 3751707593
+    },
+    "bend-ours": {
+     "instructions": 1430368110,
+     "cycles": 436447233,
+     "branch_misses": 2540448,
+     "peak_kib": 6104,
+     "bytes": 54144,
+     "build_instructions": 4917068935
+    },
+    "bend-unsafe": {
+     "instructions": 1368496908,
+     "cycles": 429289719,
+     "branch_misses": 2505172,
+     "peak_kib": 6296,
+     "bytes": 54144,
+     "build_instructions": 4558193168
+    },
+    "slop-build": {
+     "instructions": 1417607884,
+     "cycles": 453760466,
+     "branch_misses": 2297061,
+     "peak_kib": 1876,
+     "bytes": 17304,
+     "build_instructions": 890607634
+    },
+    "slop-build-clang": {
+     "instructions": 1752111125,
+     "cycles": 583292388,
+     "branch_misses": 2738579,
+     "peak_kib": 1864,
+     "bytes": 17120,
+     "build_instructions": 691269414
+    },
+    "slop-proved": {
+     "instructions": 1415510774,
+     "cycles": 447765147,
+     "branch_misses": 2292378,
+     "peak_kib": 1888,
+     "bytes": 17304,
+     "build_instructions": 4456275765
+    },
+    "slop-proved-clang": {
+     "instructions": 1752111059,
+     "cycles": 572940355,
+     "branch_misses": 2715400,
+     "peak_kib": 1852,
+     "bytes": 17120,
+     "build_instructions": 690322570
+    },
+    "c-gcc": {
+     "instructions": 1413657542,
+     "cycles": 414972270,
+     "branch_misses": 1772682,
+     "peak_kib": 1908,
+     "bytes": 16056,
+     "build_instructions": 413102997
+    },
+    "bend-gcc": {
+     "instructions": 3320561956,
+     "cycles": 1041105922,
+     "branch_misses": 2898273,
+     "peak_kib": 10384,
+     "bytes": 60192,
+     "build_instructions": 4000983980
+    },
+    "bend, ordinary calls": {
+     "instructions": 3973220878,
+     "cycles": 1171682245,
+     "branch_misses": 3858656,
+     "peak_kib": 10364,
+     "bytes": 54456,
+     "build_instructions": 1453149176
+    },
+    "bend-unsafe, ordinary calls": {
+     "instructions": 1382914725,
+     "cycles": 441412350,
+     "branch_misses": 2521468,
+     "peak_kib": 6120,
+     "bytes": 54136,
+     "build_instructions": 1709584644
+    },
+    "slop-build, no index checks": {
+     "instructions": 1417607890,
+     "cycles": 452806514,
+     "branch_misses": 2333580,
+     "peak_kib": 1864,
+     "bytes": 17296,
+     "build_instructions": 841624501
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 1413408327,
+     "cycles": 402787690,
+     "branch_misses": 1743003,
+     "peak_kib": 1896,
+     "bytes": 17256,
+     "build_instructions": 819664545
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 1417607918,
+     "cycles": 445382536,
+     "branch_misses": 2336419,
+     "peak_kib": 1876,
+     "bytes": 17296,
+     "build_instructions": 840496700
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 1383525713,
+     "cycles": 424321978,
+     "branch_misses": 1774954,
+     "peak_kib": 1904,
+     "bytes": 17224,
+     "build_instructions": 812062722
+    },
+    "slop-proved, no index checks": {
+     "instructions": 1415510694,
+     "cycles": 447729191,
+     "branch_misses": 2284443,
+     "peak_kib": 1860,
+     "bytes": 17296,
+     "build_instructions": 835401989
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 1383525732,
+     "cycles": 421398956,
+     "branch_misses": 1800535,
+     "peak_kib": 1908,
+     "bytes": 17224,
+     "build_instructions": 811030829
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 1643577965,
+     "cycles": 431090554,
+     "branch_misses": 2705514,
+     "peak_kib": 1852,
+     "bytes": 17112,
+     "build_instructions": 675545191
+    }
+   }
+  },
+  "merkle": {
+   "size": 17,
+   "answer": "944599030",
+   "m4_max_seconds": [
+    4.222,
+    3.423
+   ],
+   "builds": {
+    "c": {
+     "instructions": 2165410009,
+     "cycles": 616306423,
+     "branch_misses": 12748,
+     "peak_kib": 6088,
+     "bytes": 20632,
+     "build_instructions": 751162567
+    },
+    "c-gcc": {
+     "instructions": 2845653772,
+     "cycles": 969309723,
+     "branch_misses": 279998,
+     "peak_kib": 6060,
+     "bytes": 20984,
+     "build_instructions": 918032227
+    },
+    "bend": {
+     "instructions": 2168015329,
+     "cycles": 952504222,
+     "branch_misses": 239554,
+     "peak_kib": 16500,
+     "bytes": 54840,
+     "build_instructions": 5327870211
+    },
+    "c, not unrolled": {
+     "instructions": 2158594423,
+     "cycles": 953601186,
+     "branch_misses": 15777,
+     "peak_kib": 6072,
+     "bytes": 16544,
+     "build_instructions": 385941038
+    }
+   }
+  },
+  "nbody": {
+   "size": 11,
+   "answer": "2923711633",
+   "m4_max_seconds": [
+    5.758,
+    5.126
+   ],
+   "builds": {
+    "c": {
+     "instructions": 839886016,
+     "cycles": 483820919,
+     "branch_misses": 27407,
+     "peak_kib": 1864,
+     "bytes": 16072,
+     "build_instructions": 463460236
+    },
+    "c-gcc": {
+     "instructions": 909266134,
+     "cycles": 455036162,
+     "branch_misses": 26786,
+     "peak_kib": 1864,
+     "bytes": 20288,
+     "build_instructions": 913402286
+    },
+    "bend": {
+     "instructions": 702748017,
+     "cycles": 438234160,
+     "branch_misses": 30066,
+     "peak_kib": 10356,
+     "bytes": 54232,
+     "build_instructions": 4929002133
+    },
+    "c, no vector code": {
+     "instructions": 968725572,
+     "cycles": 407910050,
+     "branch_misses": 26693,
+     "peak_kib": 1860,
+     "bytes": 20168,
+     "build_instructions": 416205489
+    },
+    "bend, no vector code": {
+     "instructions": 1007079034,
+     "cycles": 428891750,
+     "branch_misses": 30104,
+     "peak_kib": 10372,
+     "bytes": 54232,
+     "build_instructions": 1576803531
+    }
+   }
+  },
+  "queens": {
+   "size": 10,
+   "answer": "962282449",
+   "m4_max_seconds": [
+    5.406,
+    3.599
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1222548867,
+     "cycles": 846826265,
+     "branch_misses": 18529371,
+     "peak_kib": 1900,
+     "bytes": 16008,
+     "build_instructions": 181722363
+    },
+    "bend": {
+     "instructions": 5512359427,
+     "cycles": 1959353992,
+     "branch_misses": 21653000,
+     "peak_kib": 10364,
+     "bytes": 54344,
+     "build_instructions": 4203542794
+    },
+    "bend-ours": {
+     "instructions": 2930970859,
+     "cycles": 1096839886,
+     "branch_misses": 18057367,
+     "peak_kib": 6080,
+     "bytes": 50136,
+     "build_instructions": 3391651827
+    },
+    "bend-unsafe": {
+     "instructions": 2280040843,
+     "cycles": 960782806,
+     "branch_misses": 18287826,
+     "peak_kib": 6092,
+     "bytes": 50136,
+     "build_instructions": 3437969347
+    },
+    "slop-build": {
+     "instructions": 1925388111,
+     "cycles": 921636391,
+     "branch_misses": 18131019,
+     "peak_kib": 2092,
+     "bytes": 17784,
+     "build_instructions": 870952626
+    },
+    "slop-build-clang": {
+     "instructions": 2006157169,
+     "cycles": 940186875,
+     "branch_misses": 18412251,
+     "peak_kib": 2096,
+     "bytes": 17528,
+     "build_instructions": 639628777
+    },
+    "slop-proved": {
+     "instructions": 1944625392,
+     "cycles": 978332838,
+     "branch_misses": 18167844,
+     "peak_kib": 2080,
+     "bytes": 17784,
+     "build_instructions": 4167158080
+    },
+    "slop-proved-clang": {
+     "instructions": 1967972919,
+     "cycles": 952366782,
+     "branch_misses": 18255264,
+     "peak_kib": 2056,
+     "bytes": 17528,
+     "build_instructions": 630629960
+    },
+    "c-gcc": {
+     "instructions": 1052201444,
+     "cycles": 747054333,
+     "branch_misses": 16878772,
+     "peak_kib": 1864,
+     "bytes": 15992,
+     "build_instructions": 482586694
+    },
+    "bend-gcc": {
+     "instructions": 7344533431,
+     "cycles": 2262494072,
+     "branch_misses": 20880874,
+     "peak_kib": 10396,
+     "bytes": 64016,
+     "build_instructions": 4723990515
+    },
+    "bend-unsafe, 9 words of state": {
+     "instructions": 3040700294,
+     "cycles": 1081566714,
+     "branch_misses": 17933875,
+     "peak_kib": 6080,
+     "bytes": 50136,
+     "build_instructions": 3908926614
+    },
+    "bend-unsafe, 12 words of state": {
+     "instructions": 3504678064,
+     "cycles": 1318335944,
+     "branch_misses": 18125178,
+     "peak_kib": 6072,
+     "bytes": 50136,
+     "build_instructions": 3386463619
+    },
+    "bend-unsafe, 16 words of state": {
+     "instructions": 4361379678,
+     "cycles": 1460873285,
+     "branch_misses": 18035690,
+     "peak_kib": 6284,
+     "bytes": 50136,
+     "build_instructions": 4068156625
+    },
+    "bend, ordinary calls": {
+     "instructions": 6362789811,
+     "cycles": 2229048912,
+     "branch_misses": 20979865,
+     "peak_kib": 10364,
+     "bytes": 54344,
+     "build_instructions": 1584486403
+    },
+    "bend-unsafe, ordinary calls": {
+     "instructions": 3370350777,
+     "cycles": 1291114401,
+     "branch_misses": 18289420,
+     "peak_kib": 6068,
+     "bytes": 50136,
+     "build_instructions": 1341029008
+    },
+    "slop-build, no index checks": {
+     "instructions": 1925388011,
+     "cycles": 945044077,
+     "branch_misses": 18142175,
+     "peak_kib": 2092,
+     "bytes": 17784,
+     "build_instructions": 824415331
+    },
+    "slop-build, no overflow checks": {
+     "instructions": 1944625670,
+     "cycles": 987419862,
+     "branch_misses": 18170936,
+     "peak_kib": 2096,
+     "bytes": 17784,
+     "build_instructions": 814658113
+    },
+    "slop-build, no conversion checks": {
+     "instructions": 1925388134,
+     "cycles": 948529962,
+     "branch_misses": 18206465,
+     "peak_kib": 2084,
+     "bytes": 17784,
+     "build_instructions": 822829313
+    },
+    "slop-build, no loop checks": {
+     "instructions": 1925382637,
+     "cycles": 951857173,
+     "branch_misses": 18204532,
+     "peak_kib": 2056,
+     "bytes": 17784,
+     "build_instructions": 820238692
+    },
+    "slop-build, no recursion checks": {
+     "instructions": 1115960483,
+     "cycles": 765445984,
+     "branch_misses": 18058391,
+     "peak_kib": 1872,
+     "bytes": 17200,
+     "build_instructions": 893117301
+    },
+    "slop-build, no checks of any kind": {
+     "instructions": 1168722133,
+     "cycles": 763536733,
+     "branch_misses": 16971569,
+     "peak_kib": 1884,
+     "bytes": 17136,
+     "build_instructions": 879249715
+    },
+    "slop-build, recursion by stack": {
+     "instructions": 1183733514,
+     "cycles": 759131132,
+     "branch_misses": 17658485,
+     "peak_kib": 2056,
+     "bytes": 17744,
+     "build_instructions": 983913703
+    },
+    "slop-proved, no index checks": {
+     "instructions": 1944625410,
+     "cycles": 985355478,
+     "branch_misses": 18064947,
+     "peak_kib": 2260,
+     "bytes": 17784,
+     "build_instructions": 824489276
+    },
+    "slop-proved, no checks of any kind": {
+     "instructions": 1168722129,
+     "cycles": 762123470,
+     "branch_misses": 16963810,
+     "peak_kib": 1868,
+     "bytes": 17136,
+     "build_instructions": 879414467
+    },
+    "slop-proved, recursion by stack": {
+     "instructions": 1224411299,
+     "cycles": 758919283,
+     "branch_misses": 16935372,
+     "peak_kib": 2064,
+     "bytes": 17744,
+     "build_instructions": 984619112
+    },
+    "slop-proved-clang, capacity in a local": {
+     "instructions": 1967972391,
+     "cycles": 937563840,
+     "branch_misses": 18199652,
+     "peak_kib": 2064,
+     "bytes": 17520,
+     "build_instructions": 628015731
+    }
+   }
+  },
+  "raytrace": {
+   "size": 7,
+   "answer": "31632184",
+   "m4_max_seconds": [
+    4.616,
+    3.646
+   ],
+   "builds": {
+    "c": {
+     "instructions": 3561001861,
+     "cycles": 1340285784,
+     "branch_misses": 1218762,
+     "peak_kib": 1896,
+     "bytes": 20184,
+     "build_instructions": 377937844
+    },
+    "c-gcc": {
+     "instructions": 2905586186,
+     "cycles": 1054482661,
+     "branch_misses": 985047,
+     "peak_kib": 1880,
+     "bytes": 20136,
+     "build_instructions": 687946640
+    },
+    "bend": {
+     "instructions": 3421627432,
+     "cycles": 1707817009,
+     "branch_misses": 2788363,
+     "peak_kib": 10400,
+     "bytes": 58616,
+     "build_instructions": 5484296241
+    },
+    "c, floats in integers": {
+     "instructions": 3684274835,
+     "cycles": 1981085148,
+     "branch_misses": 1086777,
+     "peak_kib": 4044,
+     "bytes": 20208,
+     "build_instructions": 1113917096
+    }
+   }
+  },
+  "tree-matmul": {
+   "size": 12,
+   "answer": "4179461118",
+   "m4_max_seconds": [
+    2.064,
+    2.964
+   ],
+   "builds": {
+    "c": {
+     "instructions": 1806493419,
+     "cycles": 745843672,
+     "branch_misses": 25195,
+     "peak_kib": 6088,
+     "bytes": 16640,
+     "build_instructions": 254876657
+    },
+    "c-gcc": {
+     "instructions": 1787515730,
+     "cycles": 620614683,
+     "branch_misses": 39359,
+     "peak_kib": 6068,
+     "bytes": 45720,
+     "build_instructions": 3289101212
+    },
+    "bend": {
+     "instructions": 2253650697,
+     "cycles": 650770490,
+     "branch_misses": 806537,
+     "peak_kib": 12428,
+     "bytes": 68888,
+     "build_instructions": 4523813349
+    },
+    "c, numbers in pointers": {
+     "instructions": 1599526267,
+     "cycles": 523509148,
+     "branch_misses": 25568,
+     "peak_kib": 4024,
+     "bytes": 16648,
+     "build_instructions": 229082733
+    }
+   }
+  }
+ }
+}

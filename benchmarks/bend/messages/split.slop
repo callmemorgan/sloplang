@@ -1,0 +1,5 @@
+// Split an amount over several parcels. Round down.
+pub fn share(cents count:usize)->usize !{}
+  requires count>0
+  ensures out==cents/count
+= cents/count

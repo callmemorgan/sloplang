@@ -1,0 +1,143 @@
+promise = "The length stays the same. Every position holds the smaller of its old element and the limit."
+differences = "Slop changes a vector of u32 in place and proves that no position is written wrongly, skipped or changed twice. Bend builds a new list. Bend's law names Base's own Nat.min and Slop's contract spells the choice out."
+
+[inputs]
+top = 5
+xs = [3, 4]
+bend = '''
+def row(top: Nat, xs: +List<Nat>) -> +List<Nat>:
+  P.cap(top, xs)
+'''
+slop = '''
+fn row(top:u32,mut xs:Vec[u32])->Unit = {
+  cap(mut xs,top)
+  show(xs)
+}
+'''
+
+[[bug]]
+name = "raises instead"
+kind = "wrong comparison"
+about = "Elements below the limit rise to it."
+bend = ['Nat.min(h, top)', 'Nat.max(h, top)']
+sturdy = ['(h > top : Nat)', '(h < top : Nat)']
+slop = ['if xs[i]>top', 'if xs[i]<top']
+
+[[bug]]
+name = "one above the limit"
+kind = "off by one"
+about = "Elements come down to one more than the limit."
+bend = ['Nat.min(h, top)', 'Nat.min(h, 1n+top)']
+sturdy = ['above(Nat, h, top, top, h)', 'above(Nat, h, top, 1n+top, h)']
+slop = ['xs.set(i,top)', 'xs.set(i,top+1)']
+
+[[bug]]
+name = "leaves the last"
+kind = "wrong bound"
+about = "The last element stays as it was."
+bend = ['''    case h <> t:''', '''    case h <> Nil{}:
+      [h]
+    case h <> t:''']
+sturdy = ['    case +h <> t:', '''    case h <> Nil{}:
+      [h]
+    case +h <> t:''']
+slop = ['for i in 0..xs.len', 'for i in 0..xs.len-|1']
+
+[[bug]]
+name = "stops too soon"
+kind = "missing case"
+about = "The first element that is low enough ends the work."
+bend = ['''    case h <> t:
+      Nat.min(h, top) <> cap(top, t)''', '''    case +h <> +t:
+      Bool.pick(+List<Nat>, (h > top : Nat), top <> cap(top, t), h <> t)''']
+sturdy = ['''    case +h <> t:
+      above(Nat, h, top, top, h) <> cap(top, t)''', '''    case +h <> +t:
+      above(+List<Nat>, h, top, top <> cap(top, t), h <> t)''']
+slop = ['''    if xs[i]>top { xs.set(i,top) }''', '''    if xs[i]<=top { break }
+    xs.set(i,top)''']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Put the limit first in the comparison."
+bend = ['Nat.min(h, top)', 'Nat.min(top, h)']
+sturdy = ['(h > top : Nat)', '(top < h : Nat)']
+slop = ['if xs[i]>top', 'if top<xs[i]']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def swap(a: Nat, b: Nat) -> {Nat.min(a, b) == Nat.min(b, a) : Nat}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      %swap(p, q) : {1n+Nat.min(p, q) == 1n+_ : Nat}
+      {==}
+''',
+               '''    case _ <> _ 0n:
+      {==}
+''', '''    case h <> _ 0n:
+      %swap(top, h) : {Some{Nat.min(top, h)} == Some{_} : +Maybe<Nat>}
+      {==}
+''']
+
+[[edit]]
+name = "include equality"
+kind = "equal test"
+about = "Replace an element that equals the limit too, which changes nothing."
+bend = ['''    case h <> t:
+      Nat.min(h, top) <> cap(top, t)''', '''    case +h <> t:
+      Bool.pick(Nat, (h >= top : Nat), top, h) <> cap(top, t)''']
+sturdy = ['(h > top : Nat)', '(h >= top : Nat)']
+slop = ['if xs[i]>top', 'if xs[i]>=top']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+# the smaller number, chosen by a test
+def chosen(a: Nat, b: Nat, -f: Nat -> Nat) -> {Bool.pick(Nat, (a >= b : Nat), f(b), f(a)) == f(Nat.min(a, b)) : Nat}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      chosen(p, q, n => f(1n+n))
+''',
+               '''    case _ <> _ 0n:
+      {==}
+''', '''    case h <> _ 0n:
+      %chosen(h, top, n => n) : {Some{Bool.pick(Nat, (h >= top : Nat), top, h)} == Some{_} : +Maybe<Nat>}
+      {==}
+''']
+
+[[edit]]
+name = "name the element"
+kind = "name a value"
+about = "Give the element a name before using it."
+bend = ['''      Nat.min(h, top) <> cap(top, t)''', '''      new = Nat.min(h, top)
+      new <> cap(top, t)''']
+sturdy = ['      above(Nat, h, top, top, h) <> cap(top, t)', '''      new = above(Nat, h, top, top, h)
+      new <> cap(top, t)''']
+slop = ['''    if xs[i]>top { xs.set(i,top) }''', '''    let value=xs[i]
+    if value>top { xs.set(i,top) }''']
+
+[[edit]]
+name = "rename"
+kind = "rename a variable"
+about = "Use longer names inside the function."
+bend = ['''    case h <> t:
+      Nat.min(h, top) <> cap(top, t)''', '''    case first <> rest:
+      Nat.min(first, top) <> cap(top, rest)''']
+sturdy = ['''    case +h <> t:
+      above(Nat, h, top, top, h) <> cap(top, t)''', '''    case +first <> rest:
+      above(Nat, first, top, top, first) <> cap(top, rest)''']
+slop = ['for i in 0..xs.len', 'for at in 0..xs.len', 'if xs[i]>top { xs.set(i,top) }', 'if xs[at]>top { xs.set(at,top) }']
+repair_slop = ['all(0,i,|j|', 'all(0,at,|j|',
+               'all(i,xs.len', 'all(at,xs.len']
+rename_slop = "i at 6:7"

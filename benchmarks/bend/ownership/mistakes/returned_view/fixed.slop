@@ -1,0 +1,13 @@
+use std.vec.{copy}
+
+// Return the first two items.
+fn first_two(in xs:[u32])->Vec[u32] = copy(xs[0..2])
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(4)
+  xs.push(8)
+  xs.push(3)
+  let two=first_two(xs)
+  print_num(two[0]+two[1])
+}

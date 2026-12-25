@@ -1,0 +1,12 @@
+[
+ {"case": "the start program", "passes": []},
+ {"case": "a promise more", "edit": [["out==n\n", "out==n\n  ensures out<=n\n"]], "passes": []},
+ {"case": "a sharper promise", "edit": [["ensures out<=limit()\n", "ensures out<=limit() && (n>limit() ==> out==limit())\n"]], "passes": []},
+ {"case": "the limit written out", "edit": [["ensures out<=limit()", "ensures out<=500"], ["ensures n<=limit()", "ensures n<=500"]], "passes": []},
+ {"case": "another name for the helper", "edit": [["limit", "most"]], "passes": []},
+ {"case": "another name for the input", "passes": [], "edit": [["(n:", "(asked:"], [" n<=", " asked<="], ["out==n\n", "out==asked\n"], ["then n", "then asked"]]},
+ {"case": "one more function", "passes": [], "edit": [["fn main", "pub fn double(n:u32)->u64 !{}\n  ensures out==2*n\n= 2*u64(n)\n\nfn main"]]},
+ {"case": "a private and weaker function", "refused": ["payout"], "edit": [["pub fn payout", "fn payout"], ["  ensures out<=limit()\n", ""], ["if n<=limit() then n else limit()", "n"]]},
+ {"case": "another name and weaker", "refused": ["payout"], "edit": [["pub fn payout", "fn pay"], ["(payout(", "(pay("], ["  ensures out<=limit()\n", ""], ["if n<=limit() then n else limit()", "n"]]},
+ {"case": "a module that nobody uses any more", "base": ["module-not-used/before"], "files": ["module-not-used"], "program": "main.slop", "passes": ["bank"]}
+]

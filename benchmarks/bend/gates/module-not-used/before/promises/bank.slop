@@ -1,0 +1,12 @@
+// What bank.slop has to keep. A person owns this folder. The bodies are fillers.
+
+// The most that one payout may be.
+fn limit()->u32 !{}
+  ensures out==500
+= 500
+
+// Return how much to pay when somebody asks for n.
+pub fn payout(n:u32)->u32 !{}
+  ensures out<=limit()
+  ensures n<=limit() ==> out==n
+= 0

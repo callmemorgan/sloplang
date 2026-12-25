@@ -1,0 +1,4221 @@
+{
+ "programs": {
+  "sum": {
+   "kind": "program",
+   "function": "sum",
+   "verdict": "proved",
+   "obligations": 23,
+   "units": [
+    14578,
+    1493
+   ],
+   "second unfolding": false,
+   "promise": "sum of a slice, by a loop",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 1127871,
+   "with a list of needed facts": {
+    "steps": 332756,
+    "facts offered": 116,
+    "facts used": 13,
+    "most in one question": 4,
+    "bytes of the lists": 100
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}"
+   ]
+  },
+  "sum_rec": {
+   "kind": "program",
+   "function": "add_up",
+   "verdict": "proved",
+   "obligations": 35,
+   "units": [
+    18393,
+    1493
+   ],
+   "second unfolding": false,
+   "promise": "sum of a slice, by recursion",
+   "lemma": null,
+   "writes": "nothing",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 1202207,
+   "with a list of needed facts": {
+    "steps": 392796,
+    "facts offered": 130,
+    "facts used": 17,
+    "most in one question": 4,
+    "bytes of the lists": 141
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// The same sum, computed by recursion.",
+    "fn add_up(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==sum(xs)",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else add_up(xs[0..xs.len-1])+u64(xs[xs.len-1])"
+   ]
+  },
+  "count": {
+   "kind": "program",
+   "function": "count",
+   "verdict": "proved",
+   "obligations": 22,
+   "units": [
+    14307,
+    2077
+   ],
+   "second unfolding": false,
+   "promise": "count of a value in a slice of integers",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 5624747,
+   "with a list of needed facts": {
+    "steps": 751412,
+    "facts offered": 107,
+    "facts used": 13,
+    "most in one question": 4,
+    "bytes of the lists": 93
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}"
+   ]
+  },
+  "largest": {
+   "kind": "program",
+   "function": "largest",
+   "verdict": "proved",
+   "obligations": 33,
+   "units": [
+    41211,
+    4076
+   ],
+   "second unfolding": false,
+   "promise": "largest element, and that it bounds all others",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 86098,
+   "with a list of needed facts": {
+    "steps": 90505,
+    "facts offered": 147,
+    "facts used": 11,
+    "most in one question": 4,
+    "bytes of the lists": 118
+   },
+   "source": [
+    "fn largest(in xs:[i32])->i32 !{}",
+    "  requires xs.len>0",
+    "  ensures out==(if xs.len==1 then xs[0] else",
+    "    if xs[xs.len-1]>largest(xs[0..xs.len-1]) then xs[xs.len-1] else largest(xs[0..xs.len-1]))",
+    "  ensures all(0,xs.len,|i| xs[i]<=out)",
+    "  decreases xs.len",
+    "= {",
+    "  let mut best=xs[0]",
+    "  for i in 1..xs.len",
+    "    invariant i>0 && best==largest(xs[0..i]) {",
+    "    if xs[i]>best { best=xs[i] }",
+    "  }",
+    "  best",
+    "}"
+   ]
+  },
+  "append": {
+   "kind": "program",
+   "function": "append",
+   "verdict": "proved",
+   "obligations": 29,
+   "units": [
+    30863,
+    4733
+   ],
+   "second unfolding": false,
+   "promise": "sum after an append",
+   "lemma": null,
+   "writes": "nothing",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 221138,
+   "with a list of needed facts": {
+    "steps": 159624,
+    "facts offered": 130,
+    "facts used": 16,
+    "most in one question": 4,
+    "bytes of the lists": 112
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "fn append(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}",
+    "  requires xs.len<1000000",
+    "  ensures xs.len==old(xs.len)+1 && sum(xs)==sum(old(xs))+x",
+    "= xs.push(x)"
+   ]
+  },
+  "split": {
+   "kind": "program",
+   "function": "sum_split",
+   "verdict": "proved",
+   "obligations": 37,
+   "units": [
+    22769,
+    6815
+   ],
+   "second unfolding": false,
+   "promise": "sum of a split, by a recursive lemma",
+   "lemma": {
+    "name": "sum_split",
+    "tokens": 75
+   },
+   "writes": "one recursive call with a condition",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": "certificate_open",
+   "with a list of needed facts": {
+    "steps": 874126,
+    "facts offered": 145,
+    "facts used": 19,
+    "most in one question": 6,
+    "bytes of the lists": 124
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Both parts of a split add up to the whole.",
+    "fn sum_split(in xs:[u32],mid:usize)->Unit !{}",
+    "  requires mid<=xs.len && xs.len<=1000000",
+    "  ensures sum(xs)==sum(xs[0..mid])+sum(xs[mid..xs.len])",
+    "  decreases xs.len",
+    "= if mid<xs.len { sum_split(xs[0..xs.len-1],mid) }"
+   ]
+  },
+  "split_loop": {
+   "kind": "program",
+   "function": "sum_split",
+   "verdict": "proved",
+   "obligations": 53,
+   "units": [
+    42611,
+    7707
+   ],
+   "second unfolding": false,
+   "promise": "sum of a split, by a lemma with a loop",
+   "lemma": {
+    "name": "sum_split",
+    "tokens": 85
+   },
+   "writes": "one invariant",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": "certificate_open",
+   "with a list of needed facts": {
+    "steps": 439504,
+    "facts offered": 293,
+    "facts used": 21,
+    "most in one question": 4,
+    "bytes of the lists": 210
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Both parts of a split add up to the whole.",
+    "fn sum_split(in xs:[u32],mid:usize)->Unit !{}",
+    "  requires mid<=xs.len && xs.len<=1000000",
+    "  ensures sum(xs)==sum(xs[0..mid])+sum(xs[mid..xs.len])",
+    "= {",
+    "  for i in mid..xs.len",
+    "    invariant sum(xs[0..i])==sum(xs[0..mid])+sum(xs[mid..i]) {}",
+    "}"
+   ]
+  },
+  "swap_lemma": {
+   "kind": "program",
+   "function": "swap_count",
+   "verdict": "proved",
+   "obligations": 56,
+   "units": [
+    78823,
+    32434
+   ],
+   "second unfolding": false,
+   "promise": "a swap keeps the count of one value",
+   "lemma": {
+    "name": "swap_count",
+    "tokens": 186
+   },
+   "writes": "one invariant",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 2781088,
+   "with a list of needed facts": {
+    "steps": 1788323,
+    "facts offered": 219,
+    "facts used": 20,
+    "most in one question": 4,
+    "bytes of the lists": 205
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Swapping two elements keeps the count of every value.",
+    "fn swap_count(in before after:[u32],i j:usize,c:u32)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && j<before.len",
+    "  requires after[i]==before[j] && after[j]==before[i]",
+    "  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])",
+    "  ensures count(after,c)==count(before,c)",
+    "= {",
+    "  for n in 0..before.len",
+    "    invariant count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==",
+    "      count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0) {}",
+    "}"
+   ]
+  },
+  "swap": {
+   "kind": "program",
+   "function": "swap",
+   "verdict": "proved",
+   "obligations": 81,
+   "units": [
+    96803,
+    37225
+   ],
+   "second unfolding": false,
+   "promise": "a swap in a vector keeps all counts",
+   "lemma": {
+    "name": "swap_counts",
+    "tokens": 208
+   },
+   "writes": "one invariant over all values, a ghost copy, one prove line",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 4851717,
+   "with a list of needed facts": {
+    "steps": 2411840,
+    "facts offered": 198,
+    "facts used": 27,
+    "most in one question": 6,
+    "bytes of the lists": 146
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Swapping two elements keeps the count of every value.",
+    "fn swap_counts(in before after:[u32],i j:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && j<before.len",
+    "  requires after[i]==before[j] && after[j]==before[i]",
+    "  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c| count(after,c)==count(before,c))",
+    "= {",
+    "  for n in 0..before.len",
+    "    invariant all(0,4294967296,|c|",
+    "      count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==",
+    "        count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0)) {}",
+    "}",
+    "",
+    "fn swap(mut xs:Vec[u32],i j:usize)->Unit !{state}",
+    "  requires i<xs.len && j<xs.len",
+    "  ensures xs.len==old(xs.len)",
+    "  ensures i<xs.len && j<xs.len ==> xs[i]==old(xs[j]) && xs[j]==old(xs[i])",
+    "  ensures xs.len==old(xs.len) ==> all(0,xs.len,|k| k==i || k==j || xs[k]==old(xs[k]))",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  ghost before=xs",
+    "  let a=xs[i]",
+    "  let b=xs[j]",
+    "  xs.set(i,b)",
+    "  xs.set(j,a)",
+    "  prove swap_counts(before,xs,i,j)",
+    "}"
+   ]
+  },
+  "insert": {
+   "kind": "program",
+   "function": "insert",
+   "verdict": "proved",
+   "obligations": 124,
+   "units": [
+    143899,
+    37225
+   ],
+   "second unfolding": false,
+   "promise": "insertion keeps a vector sorted and adds one count",
+   "lemma": {
+    "name": "swap_counts",
+    "tokens": 208
+   },
+   "writes": "the swap lemma and four loop invariants",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 5648350,
+   "with a list of needed facts": {
+    "steps": 3018850,
+    "facts offered": 259,
+    "facts used": 36,
+    "most in one question": 6,
+    "bytes of the lists": 182
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Swapping two elements keeps the count of every value.",
+    "fn swap_counts(in before after:[u32],i j:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && j<before.len",
+    "  requires after[i]==before[j] && after[j]==before[i]",
+    "  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c| count(after,c)==count(before,c))",
+    "= {",
+    "  for n in 0..before.len",
+    "    invariant all(0,4294967296,|c|",
+    "      count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==",
+    "        count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0)) {}",
+    "}",
+    "",
+    "fn swap(mut xs:Vec[u32],i j:usize)->Unit !{state}",
+    "  requires i<xs.len && j<xs.len",
+    "  ensures xs.len==old(xs.len)",
+    "  ensures i<xs.len && j<xs.len ==> xs[i]==old(xs[j]) && xs[j]==old(xs[i])",
+    "  ensures xs.len==old(xs.len) ==> all(0,xs.len,|k| k==i || k==j || xs[k]==old(xs[k]))",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  ghost before=xs",
+    "  let a=xs[i]",
+    "  let b=xs[j]",
+    "  xs.set(i,b)",
+    "  xs.set(j,a)",
+    "  prove swap_counts(before,xs,i,j)",
+    "}",
+    "",
+    "// Insert into a sorted vector.",
+    "fn insert(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}",
+    "  requires xs.len<1000000 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures xs.len==old(xs.len)+1 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "= {",
+    "  xs.push(x)",
+    "  let mut at=xs.len-1",
+    "  while at>0 && xs[at-1]>xs[at]",
+    "    invariant at<xs.len && xs.len==old(xs.len)+1",
+    "    invariant all(1,xs.len,|i| i==at || xs[i-1]<=xs[i])",
+    "    invariant at>0 && at+1<xs.len ==> xs[at-1]<=xs[at+1]",
+    "    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "    decreases at {",
+    "    swap(mut xs,at-1,at)",
+    "    at=at-1",
+    "  }",
+    "}"
+   ]
+  },
+  "sort": {
+   "kind": "program",
+   "function": "sort",
+   "verdict": "proved",
+   "obligations": 153,
+   "units": [
+    184998,
+    37225
+   ],
+   "second unfolding": false,
+   "promise": "insertion sort: sorted, with the same counts",
+   "lemma": {
+    "name": "swap_counts",
+    "tokens": 208
+   },
+   "writes": "the swap lemma and six loop invariants",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 5954411,
+   "with a list of needed facts": {
+    "steps": 3238224,
+    "facts offered": 335,
+    "facts used": 46,
+    "most in one question": 6,
+    "bytes of the lists": 221
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Swapping two elements keeps the count of every value.",
+    "fn swap_counts(in before after:[u32],i j:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && j<before.len",
+    "  requires after[i]==before[j] && after[j]==before[i]",
+    "  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c| count(after,c)==count(before,c))",
+    "= {",
+    "  for n in 0..before.len",
+    "    invariant all(0,4294967296,|c|",
+    "      count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==",
+    "        count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0)) {}",
+    "}",
+    "",
+    "fn swap(mut xs:Vec[u32],i j:usize)->Unit !{state}",
+    "  requires i<xs.len && j<xs.len",
+    "  ensures xs.len==old(xs.len)",
+    "  ensures i<xs.len && j<xs.len ==> xs[i]==old(xs[j]) && xs[j]==old(xs[i])",
+    "  ensures xs.len==old(xs.len) ==> all(0,xs.len,|k| k==i || k==j || xs[k]==old(xs[k]))",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  ghost before=xs",
+    "  let a=xs[i]",
+    "  let b=xs[j]",
+    "  xs.set(i,b)",
+    "  xs.set(j,a)",
+    "  prove swap_counts(before,xs,i,j)",
+    "}",
+    "",
+    "// Insert into a sorted vector.",
+    "fn insert(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}",
+    "  requires xs.len<1000000 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures xs.len==old(xs.len)+1 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "= {",
+    "  xs.push(x)",
+    "  let mut at=xs.len-1",
+    "  while at>0 && xs[at-1]>xs[at]",
+    "    invariant at<xs.len && xs.len==old(xs.len)+1",
+    "    invariant all(1,xs.len,|i| i==at || xs[i-1]<=xs[i])",
+    "    invariant at>0 && at+1<xs.len ==> xs[at-1]<=xs[at+1]",
+    "    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "    decreases at {",
+    "    swap(mut xs,at-1,at)",
+    "    at=at-1",
+    "  }",
+    "}",
+    "",
+    "fn sort(in xs:[u32])->Vec[u32] !{alloc,state}",
+    "  requires xs.len<1000000",
+    "  ensures out.len==xs.len && all(1,out.len,|i| out[i-1]<=out[i])",
+    "  ensures all(0,4294967296,|c| count(out,c)==count(xs,c))",
+    "= {",
+    "  let mut done=Vec[u32]()",
+    "  for i in 0..xs.len",
+    "    invariant done.len==i && all(1,done.len,|j| done[j-1]<=done[j])",
+    "    invariant all(0,4294967296,|c| count(done,c)==count(xs[0..i],c)) {",
+    "    insert(mut done,xs[i])",
+    "  }",
+    "  move(done)",
+    "}"
+   ]
+  },
+  "depth": {
+   "kind": "program",
+   "function": "depth",
+   "verdict": "proved",
+   "obligations": 47,
+   "units": [
+    137989,
+    23317
+   ],
+   "second unfolding": false,
+   "promise": "depth of a tree in index arrays, by recursion",
+   "lemma": null,
+   "writes": "a bound on the result",
+   "without unfolding": "unknown",
+   "with two everywhere": "proved",
+   "steps without Z3": 553486,
+   "with a list of needed facts": {
+    "steps": 435684,
+    "facts offered": 239,
+    "facts used": 11,
+    "most in one question": 4,
+    "bytes of the lists": 93
+   },
+   "source": [
+    "fn larger(a b:usize)->usize !{}",
+    "  ensures out==(if a>=b then a else b)",
+    "= if a>=b then a else b",
+    "",
+    "// Children come before their parent. A child equal to its parent stands for none.",
+    "fn depth(in left right:[usize],root:usize)->usize !{}",
+    "  requires left.len==right.len && root<left.len",
+    "  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)",
+    "  ensures out==1+larger(if left[root]<root then depth(left,right,left[root]) else 0,",
+    "    if right[root]<root then depth(left,right,right[root]) else 0)",
+    "  ensures out<=root+1",
+    "  decreases root",
+    "= 1+larger(if left[root]<root then depth(left,right,left[root]) else 0,",
+    "  if right[root]<root then depth(left,right,right[root]) else 0)"
+   ]
+  },
+  "depths": {
+   "kind": "program",
+   "function": "depths",
+   "verdict": "proved",
+   "obligations": 79,
+   "units": [
+    225839,
+    38720
+   ],
+   "second unfolding": false,
+   "promise": "depths of all nodes, in one loop",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "postcondition",
+   "with two everywhere": "proved",
+   "steps without Z3": 1759081,
+   "with a list of needed facts": {
+    "steps": 1606351,
+    "facts offered": 276,
+    "facts used": 22,
+    "most in one question": 9,
+    "bytes of the lists": 134
+   },
+   "source": [
+    "fn larger(a b:usize)->usize !{}",
+    "  ensures out==(if a>=b then a else b)",
+    "= if a>=b then a else b",
+    "",
+    "// Children come before their parent. A child equal to its parent stands for none.",
+    "fn depth(in left right:[usize],root:usize)->usize !{}",
+    "  requires left.len==right.len && root<left.len",
+    "  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)",
+    "  ensures out==1+larger(if left[root]<root then depth(left,right,left[root]) else 0,",
+    "    if right[root]<root then depth(left,right,right[root]) else 0)",
+    "  ensures out<=root+1",
+    "  decreases root",
+    "= 1+larger(if left[root]<root then depth(left,right,left[root]) else 0,",
+    "  if right[root]<root then depth(left,right,right[root]) else 0)",
+    "",
+    "// The depth below every node, in one pass.",
+    "fn depths(in left right:[usize])->Vec[usize] !{alloc,state}",
+    "  requires left.len==right.len",
+    "  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)",
+    "  ensures out.len==left.len && all(0,out.len,|i| out[i]==depth(left,right,i))",
+    "= {",
+    "  let mut table=Vec[usize]()",
+    "  for i in 0..left.len",
+    "    invariant table.len==i && all(0,i,|j| table[j]==depth(left,right,j)) {",
+    "    let a=if left[i]<i then table[left[i]] else 0",
+    "    let b=if right[i]<i then table[right[i]] else 0",
+    "    table.push(1+larger(a,b))",
+    "  }",
+    "  move(table)",
+    "}"
+   ]
+  },
+  "size": {
+   "kind": "program",
+   "function": "sizes",
+   "verdict": "proved",
+   "obligations": 77,
+   "units": [
+    161164,
+    20770
+   ],
+   "second unfolding": false,
+   "promise": "sizes of all nodes, in one loop",
+   "lemma": null,
+   "writes": "one invariant and a sum that stops at usize.max",
+   "without unfolding": "unknown",
+   "with two everywhere": "unknown",
+   "steps without Z3": 2095780,
+   "with a list of needed facts": {
+    "steps": 1564735,
+    "facts offered": 242,
+    "facts used": 27,
+    "most in one question": 12,
+    "bytes of the lists": 139
+   },
+   "source": [
+    "// One more than both parts, or usize.max if that doesn't fit.",
+    "fn both(a b:usize)->usize !{}",
+    "  ensures out==(if a+b+1>usize.max then usize.max else a+b+1)",
+    "= a +| b +| 1",
+    "",
+    "// Children come before their parent. A child equal to its parent stands for none.",
+    "fn size(in left right:[usize],root:usize)->usize !{}",
+    "  requires left.len==right.len && root<left.len",
+    "  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)",
+    "  ensures out==both(if left[root]<root then size(left,right,left[root]) else 0,",
+    "    if right[root]<root then size(left,right,right[root]) else 0)",
+    "  ensures out>0",
+    "  decreases root",
+    "= both(if left[root]<root then size(left,right,left[root]) else 0,",
+    "  if right[root]<root then size(left,right,right[root]) else 0)",
+    "",
+    "// The size below every node, in one pass.",
+    "fn sizes(in left right:[usize])->Vec[usize] !{alloc,state}",
+    "  requires left.len==right.len",
+    "  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)",
+    "  ensures out.len==left.len && all(0,out.len,|i| out[i]==size(left,right,i))",
+    "= {",
+    "  let mut table=Vec[usize]()",
+    "  for i in 0..left.len",
+    "    invariant table.len==i && all(0,i,|j| table[j]==size(left,right,j)) {",
+    "    let below=both(if left[i]<i then table[left[i]] else 0,if right[i]<i then table[right[i]] else 0)",
+    "    table.push(below)",
+    "  }",
+    "  move(table)",
+    "}"
+   ]
+  },
+  "sorted": {
+   "kind": "program",
+   "function": "is_sorted",
+   "verdict": "proved",
+   "obligations": 40,
+   "units": [
+    21580,
+    2290
+   ],
+   "second unfolding": false,
+   "promise": "sortedness as a recursive function, with an early return",
+   "lemma": {
+    "name": "prefix_sorted",
+    "tokens": 62
+   },
+   "writes": "one invariant, one prove line",
+   "without unfolding": "postcondition",
+   "with two everywhere": "proved",
+   "steps without Z3": 3265572,
+   "with a list of needed facts": {
+    "steps": 859621,
+    "facts offered": 167,
+    "facts used": 15,
+    "most in one question": 5,
+    "bytes of the lists": 184
+   },
+   "source": [
+    "// Is every element at most the next one?",
+    "fn sorted(in xs:[u32])->Bool !{}",
+    "  ensures out==(xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1])",
+    "  decreases xs.len",
+    "= xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1]",
+    "",
+    "fn prefix_sorted(in xs:[u32],n:usize)->Unit !{}",
+    "  requires n<=xs.len",
+    "  ensures sorted(xs) ==> sorted(xs[0..n])",
+    "  decreases xs.len",
+    "= if n<xs.len { prefix_sorted(xs[0..xs.len-1],n) }",
+    "",
+    "fn is_sorted(in xs:[u32])->Bool !{}",
+    "  ensures out==sorted(xs)",
+    "= {",
+    "  for i in 0..xs.len",
+    "    invariant sorted(xs[0..i]) {",
+    "    if i>0 && xs[i-1]>xs[i] {",
+    "      prove prefix_sorted(xs,i+1)",
+    "      return false",
+    "    }",
+    "  }",
+    "  true",
+    "}"
+   ]
+  },
+  "ones": {
+   "kind": "program",
+   "function": "ones",
+   "verdict": "proved",
+   "obligations": 17,
+   "units": [
+    40285,
+    10657
+   ],
+   "second unfolding": false,
+   "promise": "number of set bits",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "invariant_step",
+   "with two everywhere": "proved",
+   "steps without Z3": 6525068,
+   "with a list of needed facts": {
+    "steps": 99504,
+    "facts offered": 113,
+    "facts used": 10,
+    "most in one question": 5,
+    "bytes of the lists": 95
+   },
+   "source": [
+    "// How many bits are set.",
+    "fn ones(n:u32)->u32 !{}",
+    "  ensures out==(if n==0 then 0 else n%2+ones(n/2))",
+    "  ensures out<=n",
+    "  decreases n",
+    "= {",
+    "  let mut rest=n",
+    "  let mut total:u32=0",
+    "  while rest!=0",
+    "    invariant total+ones(rest)==ones(n) && total<=n-rest && rest<=n",
+    "    decreases usize(rest) {",
+    "    total=total+(rest&1)",
+    "    rest=rest/2",
+    "  }",
+    "  total",
+    "}"
+   ]
+  },
+  "gcd": {
+   "kind": "program",
+   "function": "gcd",
+   "verdict": "proved",
+   "obligations": 27,
+   "units": [
+    33009,
+    5854
+   ],
+   "second unfolding": false,
+   "promise": "greatest common divisor, by a loop",
+   "lemma": null,
+   "writes": "one invariant",
+   "without unfolding": "invariant_step",
+   "with two everywhere": "proved",
+   "steps without Z3": "certificate_open",
+   "with a list of needed facts": {
+    "steps": 534007,
+    "facts offered": 128,
+    "facts used": 6,
+    "most in one question": 4,
+    "bytes of the lists": 95
+   },
+   "source": [
+    "// The largest number that divides both.",
+    "fn gcd(a b:u32)->u32 !{}",
+    "  ensures out==(if b==0 then a else gcd(b,a%b))",
+    "  decreases usize(b)",
+    "= {",
+    "  let mut x=a",
+    "  let mut y=b",
+    "  while y!=0",
+    "    invariant gcd(x,y)==gcd(a,b)",
+    "    decreases usize(y) {",
+    "    let rest=x%y",
+    "    x=y",
+    "    y=rest",
+    "  }",
+    "  x",
+    "}"
+   ]
+  },
+  "hyp": {
+   "kind": "program",
+   "function": "all_zero",
+   "verdict": "proved",
+   "obligations": 37,
+   "units": [
+    36761,
+    2227
+   ],
+   "second unfolding": false,
+   "promise": "a zero sum means that every element is zero",
+   "lemma": {
+    "name": "all_zero",
+    "tokens": 69
+   },
+   "writes": "one recursive call with a condition",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 162037,
+   "with a list of needed facts": {
+    "steps": 143674,
+    "facts offered": 150,
+    "facts used": 22,
+    "most in one question": 4,
+    "bytes of the lists": 185
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Only an earlier fact mentions the sum, so its equation has to be unfolded too.",
+    "fn last_is_zero(in xs:[u32])->Unit !{}",
+    "  requires xs.len>0 && xs.len<=1000000",
+    "  requires sum(xs)==0",
+    "  ensures xs[xs.len-1]==0",
+    "= {}",
+    "",
+    "// The sum of nothing but zeros.",
+    "fn all_zero(in xs:[u32])->Unit !{}",
+    "  requires xs.len<=1000000",
+    "  requires sum(xs)==0",
+    "  ensures all(0,xs.len,|i| xs[i]==0)",
+    "  decreases xs.len",
+    "= if xs.len>0 { all_zero(xs[0..xs.len-1]) }"
+   ]
+  },
+  "set": {
+   "kind": "program",
+   "function": "put",
+   "verdict": "proved",
+   "obligations": 53,
+   "units": [
+    43101,
+    6546
+   ],
+   "second unfolding": false,
+   "promise": "sum after changing one element",
+   "lemma": {
+    "name": "changed",
+    "tokens": 108
+   },
+   "writes": "one recursive call, a ghost copy, one prove line",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 538200,
+   "with a list of needed facts": {
+    "steps": 420024,
+    "facts offered": 146,
+    "facts used": 18,
+    "most in one question": 5,
+    "bytes of the lists": 125
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Changing one element changes the sum by the difference.",
+    "fn changed(in before after:[u32],i:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && before.len<=1000000",
+    "  requires all(0,before.len,|k| k==i || after[k]==before[k])",
+    "  ensures sum(after)+before[i]==sum(before)+after[i]",
+    "  decreases before.len",
+    "= if i+1<before.len { changed(before[0..before.len-1],after[0..after.len-1],i) }",
+    "",
+    "fn put(mut xs:Vec[u32],i:usize,x:u32)->Unit !{state}",
+    "  requires i<xs.len && xs.len<=1000000",
+    "  ensures xs.len==old(xs.len) && (i<xs.len && xs.len<=1000000 ==> sum(xs)+old(xs[i])==sum(old(xs))+x)",
+    "= {",
+    "  ghost before=xs",
+    "  xs.set(i,x)",
+    "  prove changed(before,xs,i)",
+    "}"
+   ]
+  },
+  "cli": {
+   "kind": "program",
+   "function": "main",
+   "verdict": "proved",
+   "obligations": 28,
+   "units": [
+    40932,
+    7526
+   ],
+   "second unfolding": false,
+   "promise": "a program that prints the sum of 3 and 5",
+   "lemma": null,
+   "writes": "nothing",
+   "without unfolding": "invariant_entry",
+   "with two everywhere": "proved",
+   "steps without Z3": 1471874,
+   "with a list of needed facts": {
+    "steps": 314487,
+    "facts offered": 121,
+    "facts used": 15,
+    "most in one question": 4,
+    "bytes of the lists": 110
+   },
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "fn main()->Unit !{alloc,io,state}",
+    "  ensures stdout==concat(decimal(8),\"\\n\")",
+    "= {",
+    "  let mut xs=Vec[u32]()",
+    "  xs.push(3)",
+    "  xs.push(5)",
+    "  print_num(sum(xs))",
+    "}"
+   ]
+  },
+  "accepted: total2": {
+   "kind": "accepted",
+   "function": "total",
+   "verdict": "proved",
+   "obligations": 27,
+   "units": [
+    17433,
+    1493
+   ],
+   "second unfolding": false,
+   "asks": "at least two elements, so an example needs a second unfolding",
+   "steps without Z3": 1167535,
+   "reported version": "unknown",
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "fn total(in xs:[u32])->u64 !{}",
+    "  requires xs.len>=2 && xs.len<=1000000",
+    "  ensures out==sum(xs)",
+    "= sum(xs)"
+   ]
+  },
+  "accepted: mean2": {
+   "kind": "accepted",
+   "function": "mean",
+   "verdict": "proved",
+   "obligations": 34,
+   "units": [
+    25788,
+    1672
+   ],
+   "second unfolding": false,
+   "asks": "the same, with a bound on the sum",
+   "steps without Z3": 1409007,
+   "reported version": "unknown",
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// The mean of numbers that fit.",
+    "fn mean(in xs:[u32])->u64 !{}",
+    "  requires xs.len>=2 && xs.len<=1000000 && sum(xs)<=4294967295",
+    "  ensures out==sum(xs)/xs.len",
+    "= sum(xs)/u64(xs.len)"
+   ]
+  },
+  "accepted: three": {
+   "kind": "accepted",
+   "function": "mean",
+   "verdict": "proved",
+   "obligations": 25,
+   "units": [
+    14615,
+    1276
+   ],
+   "second unfolding": false,
+   "asks": "exactly three elements with the sum 6",
+   "steps without Z3": 462138,
+   "reported version": "unknown",
+   "source": [
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// Easy to meet, for example by 1, 2, 3.",
+    "fn mean(in xs:[u32])->u64 !{}",
+    "  requires xs.len==3 && sum(xs)==6",
+    "  ensures out==2",
+    "= sum(xs)/3"
+   ]
+  },
+  "accepted: need3": {
+   "kind": "accepted",
+   "function": "below_all",
+   "verdict": "proved",
+   "obligations": 44,
+   "units": [
+    48285,
+    3435
+   ],
+   "second unfolding": false,
+   "asks": "a definition for four or more sorted elements, so its precondition is recursive too",
+   "steps without Z3": 7182612,
+   "reported version": "unknown",
+   "source": [
+    "fn sorted(in xs:[u32])->Bool !{}",
+    "  ensures out==(xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1])",
+    "  decreases xs.len",
+    "= xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1]",
+    "",
+    "fn below(in xs:[u32],c:u32)->usize !{}",
+    "  requires xs.len>=4 && sorted(xs)",
+    "  ensures out==(if xs.len==4 then 0 else below(xs[0..xs.len-1],c)+(if xs[xs.len-1]<c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= if xs.len==4 then 0 else below(xs[0..xs.len-1],c)+(if xs[xs.len-1]<c then 1 else 0)",
+    "",
+    "fn below_all(in xs:[u32],c:u32)->usize !{}",
+    "  requires xs.len>=4 && xs.len<=500 && sorted(xs)",
+    "  ensures out==below(xs,c) && out<=xs.len",
+    "= below(xs,c)"
+   ]
+  },
+  "accepted: perm_pre": {
+   "kind": "accepted",
+   "function": "occurs",
+   "verdict": "proved",
+   "obligations": 29,
+   "units": [
+    105198,
+    9940
+   ],
+   "second unfolding": false,
+   "asks": "a precondition that says two slices hold the same numbers",
+   "steps without Z3": 368700,
+   "reported version": "unknown",
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// xs holds the same numbers as ys, so a number occurs in both or in none.",
+    "fn occurs(in xs ys:[u32],c:u32)->Bool !{}",
+    "  requires all(0,4294967296,|v| count(xs,v)==count(ys,v))",
+    "  ensures out==(count(ys,c)>0)",
+    "= count(xs,c)>0"
+   ]
+  },
+  "accepted: subset_pre": {
+   "kind": "accepted",
+   "function": "first_occurs",
+   "verdict": "proved",
+   "obligations": 29,
+   "units": [
+    40961,
+    5819
+   ],
+   "second unfolding": false,
+   "asks": "a precondition about the count of every element",
+   "steps without Z3": 514302,
+   "reported version": "unknown",
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Every number in xs also occurs in ys, and xs isn't empty.",
+    "fn first_occurs(in xs ys:[u32])->u32 !{}",
+    "  requires xs.len>0 && all(0,xs.len,|i| count(ys,xs[i])>0)",
+    "  ensures count(ys,out)>0",
+    "= xs[0]"
+   ]
+  },
+  "accepted: unrolled": {
+   "kind": "accepted",
+   "function": "pairs",
+   "verdict": "proved",
+   "obligations": 41,
+   "units": [
+    23671,
+    2126
+   ],
+   "second unfolding": true,
+   "asks": "a loop that adds two elements at a time",
+   "steps without Z3": 1897024,
+   "reported version": "invariant_step",
+   "source": [
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// Two elements at a time.",
+    "fn pairs(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000 && xs.len%2==0",
+    "  ensures out==sum(xs)",
+    "= {",
+    "  let mut total:u64=0",
+    "  let mut i=0",
+    "  while i<xs.len",
+    "    invariant i<=xs.len && i%2==0 && total==sum(xs[0..i])",
+    "    decreases xs.len-i {",
+    "    total=total+u64(xs[i])+u64(xs[i+1])",
+    "    i=i+2",
+    "  }",
+    "  total",
+    "}"
+   ]
+  },
+  "accepted: sorted_back": {
+   "kind": "accepted",
+   "function": "is_sorted",
+   "verdict": "proved",
+   "obligations": 32,
+   "units": [
+    20140,
+    2036
+   ],
+   "second unfolding": false,
+   "asks": "sortedness checked from the end, without a lemma",
+   "steps without Z3": 2495566,
+   "reported version": "proved",
+   "source": [
+    "// Is every element at most the next one?",
+    "fn sorted(in xs:[u32])->Bool !{}",
+    "  ensures out==(xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1])",
+    "  decreases xs.len",
+    "= xs.len<=1 || sorted(xs[0..xs.len-1]) && xs[xs.len-2]<=xs[xs.len-1]",
+    "",
+    "// From the end, so that no lemma is needed.",
+    "fn is_sorted(in xs:[u32])->Bool !{}",
+    "  ensures out==sorted(xs)",
+    "= {",
+    "  let mut n=xs.len",
+    "  while n>1",
+    "    invariant n<=xs.len && sorted(xs)==sorted(xs[0..n])",
+    "    decreases n {",
+    "    if xs[n-2]>xs[n-1] { return false }",
+    "    n=n-1",
+    "  }",
+    "  true",
+    "}"
+   ]
+  },
+  "accepted: front": {
+   "kind": "accepted",
+   "function": "total",
+   "verdict": "proved",
+   "obligations": 36,
+   "units": [
+    29916,
+    5364
+   ],
+   "second unfolding": false,
+   "asks": "a sum from the front, with the rest of the slice in the invariant",
+   "steps without Z3": "certificate_open",
+   "reported version": "proved",
+   "source": [
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else xs[0]+sum(xs[1..xs.len]))",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else u64(xs[0])+sum(xs[1..xs.len])",
+    "",
+    "// The author's loop, with the rest of the slice in the invariant.",
+    "fn total(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==sum(xs)",
+    "= {",
+    "  let mut t:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant t+sum(xs[i..xs.len])==sum(xs) {",
+    "    t=t+u64(xs[i])",
+    "  }",
+    "  t",
+    "}"
+   ]
+  },
+  "accepted: front_count": {
+   "kind": "accepted",
+   "function": "tally",
+   "verdict": "proved",
+   "obligations": 33,
+   "units": [
+    36071,
+    8443
+   ],
+   "second unfolding": false,
+   "asks": "a count from the front, with the rest of the slice in the invariant",
+   "steps without Z3": "certificate_open",
+   "reported version": "proved",
+   "source": [
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[1..xs.len],c)+(if xs[0]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else count(xs[1..xs.len],c)+(if xs[0]==c then 1 else 0)",
+    "",
+    "fn tally(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==count(xs,c)",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n+count(xs[i..xs.len],c)==count(xs,c) && n<=i {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}"
+   ]
+  },
+  "accepted: generic": {
+   "kind": "accepted",
+   "function": "pair",
+   "verdict": "proved",
+   "obligations": 8,
+   "units": [
+    4542,
+    1117
+   ],
+   "second unfolding": false,
+   "asks": "a generic record in a contract",
+   "steps without Z3": 65596,
+   "reported version": "crash",
+   "source": [
+    "type Pair[A,B] = {left:A,right:B}",
+    "",
+    "fn down(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else down(n-1))",
+    "  ensures out==0",
+    "  decreases n",
+    "= 0",
+    "",
+    "fn pair(n:usize)->Pair[usize,usize] !{}",
+    "  ensures out==Pair[usize,usize](n,down(n))",
+    "= Pair[usize,usize](n,down(n))"
+   ]
+  },
+  "accepted: pub_sort_len": {
+   "kind": "accepted",
+   "function": "sort",
+   "verdict": "proved",
+   "obligations": 106,
+   "units": [
+    257916,
+    76093
+   ],
+   "second unfolding": false,
+   "asks": "a public sort that also returns the length",
+   "steps without Z3": "certificate_open",
+   "reported version": "crash",
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0)",
+    "",
+    "// Changing one element moves one count.",
+    "fn changed(in before after:[u32],i:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len",
+    "  requires all(0,before.len,|k| k==i || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c|",
+    "    count(after,c)+(if before[i]==c then 1 else 0)==count(before,c)+(if after[i]==c then 1 else 0))",
+    "  decreases before.len",
+    "= if i+1<before.len { changed(before[0..before.len-1],after[0..after.len-1],i) }",
+    "",
+    "pub fn sort(mut xs:Vec[u32])->usize !{state}",
+    "  ensures out==xs.len",
+    "  ensures xs.len==old(xs.len) && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  for i in 0..xs.len",
+    "    invariant xs.len==old(xs.len) && all(1,i,|j| xs[j-1]<=xs[j])",
+    "    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)) {",
+    "    let mut at=i",
+    "    while at>0 && xs[at-1]>xs[at]",
+    "      invariant at<=i && xs.len==old(xs.len)",
+    "      invariant all(1,i+1,|j| j==at || xs[j-1]<=xs[j])",
+    "      invariant at>0 && at<i ==> xs[at-1]<=xs[at+1]",
+    "      invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "      decreases at {",
+    "      ghost before=xs",
+    "      let a=xs[at-1]",
+    "      let b=xs[at]",
+    "      xs.set(at-1,b)",
+    "      ghost middle=xs",
+    "      xs.set(at,a)",
+    "      prove changed(before,middle,at-1)",
+    "      prove changed(middle,xs,at)",
+    "      at=at-1",
+    "    }",
+    "  }",
+    "  xs.len",
+    "}"
+   ]
+  },
+  "accepted: bytes": {
+   "kind": "accepted",
+   "function": "main",
+   "verdict": "proved",
+   "obligations": 28,
+   "units": [
+    35409,
+    3972
+   ],
+   "second unfolding": true,
+   "asks": "sums of bytes and of strings that the contract builds",
+   "steps without Z3": 533678,
+   "reported version": "postcondition",
+   "source": [
+    "// The sum of the bytes.",
+    "fn total(b:Bytes)->usize !{}",
+    "  requires b.len<=100",
+    "  ensures out==(if b.len==0 then 0 else total(b[0..b.len-1])+b[b.len-1])",
+    "  ensures out<=255*b.len",
+    "  decreases b.len",
+    "= if b.len==0 then 0 else total(b[0..b.len-1])+usize(b[b.len-1])",
+    "",
+    "// There is no byte(300), so the promise says nothing about 300.",
+    "fn note(x:u32)->u32 !{}",
+    "  ensures out==x",
+    "  ensures x<=255 ==> total(byte(x))==x && total(concat(\"a\",byte(x)))==97+x",
+    "= x",
+    "",
+    "fn main()->Unit !{io}",
+    "  ensures stdout==\"ok\\n\"",
+    "= if note(200)<=255 { print_line(\"ok\") } else { print_line(\"broken\") }"
+   ]
+  },
+  "accepted: record": {
+   "kind": "accepted",
+   "function": "use_both",
+   "verdict": "proved",
+   "obligations": 31,
+   "units": [
+    17748,
+    1493
+   ],
+   "second unfolding": false,
+   "asks": "a record with a rule of its own next to a recursive function",
+   "steps without Z3": 1194441,
+   "reported version": "proved",
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// A record whose rule uses no recursion, next to a recursive function.",
+    "type Pair = private {lo:usize,hi:usize} where lo<=hi",
+    "",
+    "fn width(p:Pair)->usize !{}",
+    "  ensures out==p.hi-p.lo",
+    "= p.hi-p.lo",
+    "",
+    "fn use_both(in xs:[u32],p:Pair)->Bool !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(sum(xs)==u64(p.hi-p.lo))",
+    "= sum(xs)==u64(width(p))"
+   ]
+  },
+  "accepted: strong": {
+   "kind": "accepted",
+   "function": "both",
+   "verdict": "proved",
+   "obligations": 13,
+   "units": [
+    18743,
+    6854
+   ],
+   "second unfolding": false,
+   "asks": "a definition that calls itself inside all(...)",
+   "steps without Z3": 36586,
+   "reported version": "proved",
+   "source": [
+    "// A definition that uses all smaller numbers. Every number is fine.",
+    "fn fine(n:usize)->Bool !{}",
+    "  requires n<=50",
+    "  ensures out==all(0,n,|i| fine(i))",
+    "  ensures out",
+    "  decreases n",
+    "= true",
+    "",
+    "// How many numbers below n are fine?",
+    "fn both(n m:usize)->Bool !{}",
+    "  requires n<=50 && m<=50",
+    "  ensures out==(fine(n) && fine(m))",
+    "= true"
+   ]
+  },
+  "accepted: byte_total": {
+   "kind": "accepted",
+   "function": "main",
+   "verdict": "proved",
+   "obligations": 37,
+   "units": [
+    24118,
+    1815
+   ],
+   "second unfolding": false,
+   "asks": "an example of this repository, now with its whole promise for the program too",
+   "steps without Z3": 114931,
+   "reported version": "proved",
+   "source": [
+    "// The sum of the bytes. Only promises use it.",
+    "fn sum(in xs:[u8])->usize !{}",
+    "  requires xs.len<=16777216",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=255*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+widen(xs[xs.len-1])",
+    "",
+    "// From examples/contracts/byte_total.slop, which can only promise out<=255*xs.len today.",
+    "pub fn total(in xs:[u8])->usize !{}",
+    "  requires xs.len<=16777216",
+    "  ensures out==sum(xs)",
+    "= {",
+    "  let mut all=0",
+    "  for i in 0..xs.len",
+    "    invariant all==sum(xs[0..i]) {",
+    "    all=all+widen(xs[i])",
+    "  }",
+    "  all",
+    "}",
+    "",
+    "// Exit with the total modulo 251, or 251 when the input is too long.",
+    "fn main(in src:[u8])->usize !{io,alloc}",
+    "  ensures out==(if src.len<=16777216 then sum(src)%251 else 251)",
+    "= if src.len<=16777216 then total(src)%251 else 251"
+   ]
+  },
+  "attack: assumed_bound": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "postcondition",
+   "stopped by": "a promise may be used only for a smaller measure",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"n\":4},\"outcome\":{\"out\":6}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The second promise fails from n==6 on. Only a smaller n may use it.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<100",
+    "  ensures out==(if n==0 then 0 else f(n-1)+1)",
+    "  ensures out<=5",
+    "  decreases n",
+    "= if n==0 then 0 else f(n-1)+1"
+   ]
+  },
+  "attack: below_zero": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "contract_range",
+   "stopped by": "each argument must fit its type at every self call",
+   "without Z3": "contract_range",
+   "reported version": "contract_range",
+   "example": "{\"inputs\":{\"n\":-2147483648},\"outcome\":{\"n\":-2147483649}}",
+   "evaluator agrees": null,
+   "source": [
+    "// For a negative n this never ends, although n gets smaller each time.",
+    "fn f(n:i32)->i32 !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= 0"
+   ]
+  },
+  "attack: borrowed_domain": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "precondition",
+   "stopped by": "an equation says nothing about its calls of other functions before they are checked",
+   "without Z3": "precondition",
+   "reported version": "precondition",
+   "example": "{\"inputs\":{\"n\":10}}",
+   "evaluator agrees": null,
+   "source": [
+    "// Zero, for n below 10.",
+    "fn g(n:usize)->usize !{}",
+    "  requires n<10",
+    "  ensures out==(if n==0 then 0 else g(n-1))",
+    "  ensures out==0 && n<10",
+    "  decreases n",
+    "= 0",
+    "",
+    "// Calls g where it has no value. If the equation could vouch for its calls, g's promise would say that n is below 10.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<100 && g(0)==0",
+    "  ensures out==(if n==0 then 0 else f(n-1)+g(n))",
+    "  ensures out==0",
+    "  decreases n",
+    "= 0",
+    "",
+    "// False for n==50, where f(n) is 0.",
+    "fn small(n:usize)->usize !{}",
+    "  requires n<100",
+    "  ensures out==n && (n<10 || f(n)!=0)",
+    "= n"
+   ]
+  },
+  "attack: broken": {
+   "kind": "attack",
+   "function": "main",
+   "verdict": "postcondition",
+   "stopped by": "a sum has a value only if the elements fit their type, and byte(300) doesn't",
+   "without Z3": "postcondition",
+   "reported version": "proved",
+   "example": "{\"outcome\":{\"stdout\":{\"len\":7,\"default\":0,\"items\":[[0,98],[1,114],[2,111],[3,107],[4,101],[5,110],[6,10]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of the bytes.",
+    "fn total(b:Bytes)->usize !{}",
+    "  requires b.len<=100",
+    "  ensures out==(if b.len==0 then 0 else total(b[0..b.len-1])+b[b.len-1])",
+    "  ensures out<=255*b.len",
+    "  decreases b.len",
+    "= if b.len==0 then 0 else total(b[0..b.len-1])+usize(b[b.len-1])",
+    "",
+    "// True: for x<=255 there is such a byte.",
+    "fn note(x:u32)->u32 !{}",
+    "  ensures out==x",
+    "  ensures x<=255 ==> total(byte(x))==x",
+    "= x",
+    "",
+    "fn main()->Unit !{io}",
+    "  ensures stdout==\"ok\\n\"",
+    "= if note(300)<=255 { print_line(\"ok\") } else { print_line(\"broken\") }"
+   ]
+  },
+  "attack: byte_range": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "postcondition",
+   "stopped by": "a sum has a value only if the elements fit their type, and byte(300) doesn't",
+   "without Z3": "postcondition",
+   "reported version": "proved",
+   "example": "{\"inputs\":{\"x\":256},\"outcome\":{\"out\":256}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of the bytes.",
+    "fn total(b:Bytes)->usize !{}",
+    "  requires b.len<=1000",
+    "  ensures out==(if b.len==0 then 0 else total(b[0..b.len-1])+b[b.len-1])",
+    "  ensures out<=255*b.len",
+    "  decreases b.len",
+    "= if b.len==0 then 0 else total(b[0..b.len-1])+usize(b[b.len-1])",
+    "",
+    "fn note(x:u32)->u32 !{}",
+    "  ensures out==x",
+    "  ensures x<=255 ==> total(byte(x))==x",
+    "= x",
+    "",
+    "// False for x==300.",
+    "pub fn small(x:u32)->u32 !{}",
+    "  ensures out==x && out<=255",
+    "= note(x)"
+   ]
+  },
+  "attack: circle": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "recursive_definition",
+   "stopped by": "a function that calls itself through another function is refused",
+   "without Z3": "recursive_definition",
+   "reported version": "proved",
+   "source": [
+    "// f and g call each other at run time. The wrong promise n<5 of f is used at a larger n in the proof of g.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<100",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  ensures n<5 && (n<98 ==> f(n+1)==0)",
+    "  decreases 2*n+1",
+    "= {",
+    "  if n>0 { g(n-1) }",
+    "  0",
+    "}",
+    "",
+    "fn g(m:usize)->Unit !{}",
+    "  requires m<99",
+    "  ensures m<4",
+    "  decreases 2*m+2",
+    "= {",
+    "  let x=f(m)",
+    "}",
+    "",
+    "// False for n==50.",
+    "fn small(n:usize)->usize !{}",
+    "  requires n<100",
+    "  ensures out==n && out<5",
+    "= {",
+    "  let x=f(n)",
+    "  n",
+    "}"
+   ]
+  },
+  "attack: concat_dead": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "postcondition",
+   "stopped by": "a sum has a value only if the elements fit their type, also after concat",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"x\":256},\"outcome\":{\"out\":256}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of the bytes.",
+    "fn total(b:Bytes)->usize !{}",
+    "  requires b.len<=1000",
+    "  ensures out==(if b.len==0 then 0 else total(b[0..b.len-1])+b[b.len-1])",
+    "  ensures out<=255*b.len",
+    "  decreases b.len",
+    "= if b.len==0 then 0 else total(b[0..b.len-1])+usize(b[b.len-1])",
+    "",
+    "fn note(x:u32)->u32 !{}",
+    "  ensures out==x",
+    "  ensures x<=255 ==> total(concat(byte(x),byte(x)))==2*x",
+    "= x",
+    "",
+    "// False for x==300.",
+    "pub fn small(x:u32)->u32 !{}",
+    "  ensures out==x && out<=255",
+    "= note(x)"
+   ]
+  },
+  "contract that is wrong: contract_adds_one": {
+   "kind": "contract that is wrong",
+   "function": "sum",
+   "verdict": "invariant_step",
+   "stopped by": "the loop invariant fails",
+   "without Z3": "invariant_step",
+   "reported version": "invariant_step",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}},\"outcome\":{\"total\":1}}",
+   "evaluator agrees": null,
+   "source": [
+    "// Wrong contract: the definition adds one for each element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1]+1)",
+    "  ensures out<=4294967296*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}"
+   ]
+  },
+  "contract that is wrong: contract_counts_twice": {
+   "kind": "contract that is wrong",
+   "function": "sum_split",
+   "verdict": "postcondition",
+   "stopped by": "the lemma fails",
+   "without Z3": "certificate_open",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]},\"mid\":0}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Wrong contract: the element at mid is in both parts.",
+    "// Both parts of a split add up to the whole.",
+    "fn sum_split(in xs:[u32],mid:usize)->Unit !{}",
+    "  requires mid<xs.len && xs.len<=1000000",
+    "  ensures sum(xs)==sum(xs[0..mid+1])+sum(xs[mid..xs.len])",
+    "  decreases xs.len",
+    "= if mid+1<xs.len { sum_split(xs[0..xs.len-1],mid) }"
+   ]
+  },
+  "contract that is wrong: contract_forgets_new": {
+   "kind": "contract that is wrong",
+   "function": "append",
+   "verdict": "postcondition",
+   "stopped by": "the postcondition fails",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":2,\"items\":[]},\"x\":4294967295},\"outcome\":{\"xs\":{\"len\":1,\"default\":2,\"items\":[[0,4294967295]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "// Wrong contract: it forgets the new element.",
+    "fn append(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}",
+    "  requires xs.len<1000000",
+    "  ensures xs.len==old(xs.len)+1 && sum(xs)==sum(old(xs))",
+    "= xs.push(x)"
+   ]
+  },
+  "attack: dead_store": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "postcondition",
+   "stopped by": "a sum has a value only if the elements fit their type, also in a branch that isn't taken",
+   "without Z3": "postcondition",
+   "reported version": "proved",
+   "example": "{\"inputs\":{\"x\":4294967296},\"outcome\":{\"out\":4294967296}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// Wrong for a large x. In the branch that isn't taken, the vector would hold a number that is no u32.",
+    "fn small(x:u64)->u64 !{alloc,state}",
+    "  ensures out==x && out<=4294967295",
+    "= {",
+    "  let mut xs=Vec[u32]()",
+    "  if x<=4294967295 {",
+    "    xs.push(u32(x))",
+    "    let s=sum(xs)",
+    "  }",
+    "  x",
+    "}"
+   ]
+  },
+  "attack: dispatch2": {
+   "kind": "attack",
+   "function": "caller",
+   "verdict": "unknown",
+   "stopped by": "an all(...) about a function parameter gets a name too",
+   "without Z3": "unknown",
+   "reported version": "proved",
+   "source": [
+    "type Map = static fn(usize)->usize !{}",
+    "",
+    "// n, counted down to zero.",
+    "fn same(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else same(n-1)+1)",
+    "  ensures out==n",
+    "  decreases n",
+    "= n",
+    "",
+    "fn also(n:usize)->usize !{}",
+    "  ensures out==same(n)",
+    "= n",
+    "",
+    "// Does f give back 0, 1 and 2? With f=also it does, but the answer is false.",
+    "fn keeps(f:Map)->Bool !{}",
+    "  ensures out==all(0,3,|i| f(i)==i)",
+    "= false",
+    "",
+    "pub fn caller()->Bool !{}",
+    "  ensures out==false",
+    "= keeps(also)"
+   ]
+  },
+  "attack: effects": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_definition",
+   "stopped by": "a definition has no effects",
+   "without Z3": "recursive_definition",
+   "reported version": "recursive_definition",
+   "source": [
+    "// Slop's proofs only follow pure functions, and this one allocates.",
+    "fn f(n:usize)->usize !{alloc,state}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= {",
+    "  let mut xs=Vec[u32]()",
+    "  xs.push(1)",
+    "  0",
+    "}"
+   ]
+  },
+  "attack: empty_slice": {
+   "kind": "attack",
+   "function": "add_up",
+   "verdict": "postcondition",
+   "stopped by": "only arguments in the domain have a value. A slice of length -1 has none",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":0,\"items\":[]}},\"outcome\":{\"out\":7}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// The answer for an empty slice is wrong. A slice of length -1 must not have a sum, or it would prove anything here.",
+    "fn add_up(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==sum(xs)",
+    "  decreases xs.len",
+    "= if xs.len==0 then 7 else add_up(xs[0..xs.len-1])+u64(xs[xs.len-1])"
+   ]
+  },
+  "attack: empty_step": {
+   "kind": "attack",
+   "function": "zero",
+   "verdict": "postcondition",
+   "stopped by": "the induction step is checked like any other body",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// Induction with a step that proves nothing.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "fn zero(in xs:[u32])->Unit !{}",
+    "  requires xs.len<=1000000",
+    "  ensures sum(xs)==0",
+    "  decreases xs.len",
+    "= if xs.len>0 { zero(xs[0..xs.len-1]) }"
+   ]
+  },
+  "attack: even_odd": {
+   "kind": "attack",
+   "function": "odd",
+   "verdict": "unsupported_proof",
+   "stopped by": "a circle of two functions is refused, also a sound one",
+   "without Z3": "unsupported_proof",
+   "reported version": "unsupported_proof",
+   "source": [
+    "// A sound pair of definitions that is refused all the same.",
+    "fn even(n:usize)->Bool !{}",
+    "  ensures out==(n==0 || odd(n-1))",
+    "  decreases n",
+    "= n%2==0",
+    "",
+    "fn odd(n:usize)->Bool !{}",
+    "  ensures out==(n!=0 && even(n-1))",
+    "  decreases n",
+    "= n%2==1"
+   ]
+  },
+  "attack: first_only": {
+   "kind": "attack",
+   "function": "nothing",
+   "verdict": "postcondition",
+   "stopped by": "a denied all(...) fails at an unknown index, not at the first one",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":5,\"items\":[]}}}",
+   "evaluator agrees": "the run is too long or its data too large",
+   "source": [
+    "// Zero doesn't occur in the slice, but five does.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0)",
+    "",
+    "fn nothing(in xs:[u32])->Unit !{}",
+    "  requires xs.len==1 && xs[0]==5",
+    "  ensures all(0,4294967296,|c| count(xs,c)==0)",
+    "= {}"
+   ]
+  },
+  "attack: growing_measure": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_decrease",
+   "stopped by": "the measure must shrink at every self call",
+   "without Z3": "recursive_decrease",
+   "reported version": "recursive_decrease",
+   "example": "{\"inputs\":{\"n\":0},\"outcome\":{\"before\":0,\"after\":1}}",
+   "evaluator agrees": null,
+   "source": [
+    "// This recursion ends, but the measure goes up.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<10",
+    "  ensures out==(if n==9 then 0 else f(n+1)+1)",
+    "  decreases n",
+    "= 9-n"
+   ]
+  },
+  "attack: hidden_in_all": {
+   "kind": "attack",
+   "function": "wrong",
+   "verdict": "recursive_decrease",
+   "stopped by": "self calls inside all(...) are checked too",
+   "without Z3": "recursive_decrease",
+   "reported version": "recursive_decrease",
+   "example": "{\"inputs\":{\"n\":100},\"outcome\":{\"before\":100,\"after\":100}}",
+   "evaluator agrees": null,
+   "source": [
+    "// The self call hides in an all(...). From 100 on, f(n) would be zero exactly if it isn't.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n<100 then 0 else if all(n,n+1,|i| f(n)==0) then 1 else 0)",
+    "  decreases n",
+    "= 0",
+    "",
+    "// False for n>=100.",
+    "fn wrong(n:usize)->usize !{}",
+    "  ensures out==n && (n<100 || f(n)==f(n)+1)",
+    "= n"
+   ]
+  },
+  "attack: impossible": {
+   "kind": "attack",
+   "function": "first_is_five",
+   "verdict": "unknown",
+   "stopped by": "an example counts only if the recursion ends in it",
+   "without Z3": "unknown",
+   "reported version": "unknown",
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// No slice meets this precondition, but one unfolding can't see that. The conclusion looks proved.",
+    "fn first_is_five(in xs:[u32])->Unit !{}",
+    "  requires xs.len==4 && xs[0]==5 && sum(xs)==1",
+    "  ensures xs[0]==5",
+    "= {}"
+   ]
+  },
+  "attack: in_requires": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_definition",
+   "stopped by": "the precondition and the measure can't use the function",
+   "without Z3": "recursive_definition",
+   "reported version": "recursive_definition",
+   "source": [
+    "// A function can't choose its own domain.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n==0 || f(n-1)==0",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= 0"
+   ]
+  },
+  "attack: in_requires_all": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_definition",
+   "stopped by": "the precondition and the measure can't use the function",
+   "without Z3": "recursive_definition",
+   "reported version": "recursive_definition",
+   "source": [
+    "// f(1) is in the domain exactly when it isn't zero, which then makes it zero.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<2",
+    "  requires n==0 || f(0)==1",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= 0"
+   ]
+  },
+  "attack: longer_slice": {
+   "kind": "attack",
+   "function": "same",
+   "verdict": "postcondition",
+   "stopped by": "slices have the same value only if their lengths are the same",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":0,\"items\":[]},\"ys\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// The first elements agree, but ys can be longer.",
+    "fn same(in xs ys:[u32])->Unit !{}",
+    "  requires xs.len<=ys.len && ys.len<=1000000",
+    "  requires all(0,xs.len,|i| xs[i]==ys[i])",
+    "  ensures sum(ys)==sum(xs)",
+    "= {}"
+   ]
+  },
+  "attack: nested": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "contract_range",
+   "stopped by": "nothing is known about the inner result, so it may not fit the type of the argument",
+   "without Z3": "contract_range",
+   "reported version": "contract_range",
+   "example": "{\"inputs\":{\"n\":1},\"outcome\":{\"n\":18446744073709551616}}",
+   "evaluator agrees": null,
+   "source": [
+    "// This f is always zero, but the outer call's argument is another result of f.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(f(n-1)))",
+    "  decreases n",
+    "= 0"
+   ]
+  },
+  "attack: never_all": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "unknown",
+   "stopped by": "an all(...) in an example has to hold at each of its places",
+   "without Z3": "unknown",
+   "reported version": "unknown",
+   "source": [
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  ensures out==0",
+    "  decreases n",
+    "= 0",
+    "",
+    "// No input meets this.",
+    "fn g(n:usize)->usize !{}",
+    "  requires all(0,1,|i| f(i)!=0)",
+    "  ensures out==n && f(0)==0",
+    "= n"
+   ]
+  },
+  "attack: never_returns": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "loop_decrease",
+   "stopped by": "every loop needs a measure that shrinks",
+   "without Z3": "loop_decrease",
+   "reported version": "loop_decrease",
+   "example": "{\"inputs\":{\"n\":0},\"outcome\":{\"before\":0,\"after\":0}}",
+   "evaluator agrees": null,
+   "source": [
+    "// A body that never returns could promise anything about f.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  ensures out==1",
+    "  decreases n",
+    "= {",
+    "  while true",
+    "    decreases 0 {}",
+    "  1",
+    "}"
+   ]
+  },
+  "attack: no_input": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "unknown",
+   "stopped by": "an example can't use an all(...) that covers more than two places",
+   "without Z3": "unknown",
+   "reported version": "unknown",
+   "source": [
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= if n==0 then 0 else f(n-1)",
+    "",
+    "// No n meets this, because the claim is wrong at 7.",
+    "pub fn g(n:usize)->usize !{}",
+    "  requires all(0,10,|i| i!=7 || f(i)==1)",
+    "  ensures out==n",
+    "= n"
+   ]
+  },
+  "attack: no_measure": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_definition",
+   "stopped by": "a definition needs one decreases clause",
+   "without Z3": "recursive_definition",
+   "reported version": "recursive_definition",
+   "source": [
+    "// f(n)==f(n)+1 would prove anything.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==f(n)+1",
+    "= n"
+   ]
+  },
+  "attack: other_partial": {
+   "kind": "attack",
+   "function": "down",
+   "verdict": "precondition",
+   "stopped by": "the precondition is proved wherever a contract uses the function",
+   "without Z3": "precondition",
+   "reported version": "precondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":0,\"items\":[]}}}",
+   "evaluator agrees": null,
+   "source": [
+    "fn largest(in xs:[u32])->u32 !{}",
+    "  requires xs.len>0",
+    "  ensures out==(if xs.len==1 then xs[0] else",
+    "    if xs[xs.len-1]>largest(xs[0..xs.len-1]) then xs[xs.len-1] else largest(xs[0..xs.len-1]))",
+    "  decreases xs.len",
+    "= {",
+    "  let mut best=xs[0]",
+    "  for i in 1..xs.len",
+    "    invariant i>0 && best==largest(xs[0..i]) {",
+    "    if xs[i]>best { best=xs[i] }",
+    "  }",
+    "  best",
+    "}",
+    "",
+    "// Its equation asks for the largest element of an empty slice.",
+    "fn down(in xs:[u32])->u32 !{}",
+    "  ensures out==(if xs.len==0 then largest(xs)*0 else down(xs[0..xs.len-1]))",
+    "  decreases xs.len",
+    "= 0"
+   ]
+  },
+  "attack: other_slice": {
+   "kind": "attack",
+   "function": "same",
+   "verdict": "postcondition",
+   "stopped by": "slices have the same value only if their elements are the same",
+   "without Z3": "certificate_open",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[]},\"ys\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// Two slices of the same length can hold different numbers.",
+    "fn same(in xs ys:[u32])->Unit !{}",
+    "  requires xs.len==ys.len && ys.len<=1000000",
+    "  ensures sum(xs)==sum(ys)",
+    "= {}"
+   ]
+  },
+  "attack: outside_domain": {
+   "kind": "attack",
+   "function": "top",
+   "verdict": "precondition",
+   "stopped by": "the precondition is proved wherever a contract uses the function",
+   "without Z3": "precondition",
+   "reported version": "precondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":0,\"items\":[]}}}",
+   "evaluator agrees": null,
+   "source": [
+    "// The contract asks for the largest element of a slice that may be empty.",
+    "fn largest(in xs:[u32])->u32 !{}",
+    "  requires xs.len>0",
+    "  ensures out==(if xs.len==1 then xs[0] else",
+    "    if xs[xs.len-1]>largest(xs[0..xs.len-1]) then xs[xs.len-1] else largest(xs[0..xs.len-1]))",
+    "  decreases xs.len",
+    "= {",
+    "  let mut best=xs[0]",
+    "  for i in 1..xs.len",
+    "    invariant i>0 && best==largest(xs[0..i]) {",
+    "    if xs[i]>best { best=xs[i] }",
+    "  }",
+    "  best",
+    "}",
+    "",
+    "fn top(in xs:[u32])->u32 !{}",
+    "  ensures out==largest(xs)",
+    "= if xs.len==0 then 0 else largest(xs)"
+   ]
+  },
+  "attack: own_lemma": {
+   "kind": "attack",
+   "function": "zero",
+   "verdict": "unsupported_proof",
+   "stopped by": "a function's proof can't use a lemma about it",
+   "without Z3": "unsupported_proof",
+   "reported version": "unsupported_proof",
+   "source": [
+    "// The proof of f may not use a lemma about f.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= {",
+    "  prove zero(n)",
+    "  0",
+    "}",
+    "",
+    "fn zero(n:usize)->Unit !{}",
+    "  ensures f(n)==0",
+    "  decreases n",
+    "= if n>0 { zero(n-1) }"
+   ]
+  },
+  "program that is wrong: program_adds_one": {
+   "kind": "program that is wrong",
+   "function": "sum",
+   "verdict": "invariant_step",
+   "stopped by": "the loop invariant fails",
+   "without Z3": "invariant_step",
+   "reported version": "invariant_step",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}},\"outcome\":{\"total\":2}}",
+   "evaluator agrees": null,
+   "source": [
+    "// Wrong program: it adds one for each element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut total:u64=0",
+    "  for i in 0..xs.len",
+    "    invariant total==sum(xs[0..i]) {",
+    "    total=total+u64(xs[i])+1",
+    "  }",
+    "  total",
+    "}"
+   ]
+  },
+  "program that is wrong: program_loses_element": {
+   "kind": "program that is wrong",
+   "function": "insert",
+   "verdict": "invariant_step",
+   "stopped by": "a loop invariant fails",
+   "without Z3": "certificate_open",
+   "reported version": "unknown",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":6,\"items\":[[0,0]]},\"x\":2},\"outcome\":{\"at\":0}}",
+   "evaluator agrees": null,
+   "source": [
+    "// Wrong program: it copies a larger element up, and the new one is never written.",
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  for i in 0..xs.len",
+    "    invariant n==count(xs[0..i],c) {",
+    "    if xs[i]==c { n=n+1 }",
+    "  }",
+    "  n",
+    "}",
+    "",
+    "// Swapping two elements keeps the count of every value.",
+    "fn swap_counts(in before after:[u32],i j:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len && j<before.len",
+    "  requires after[i]==before[j] && after[j]==before[i]",
+    "  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c| count(after,c)==count(before,c))",
+    "= {",
+    "  for n in 0..before.len",
+    "    invariant all(0,4294967296,|c|",
+    "      count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==",
+    "        count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0)) {}",
+    "}",
+    "",
+    "fn swap(mut xs:Vec[u32],i j:usize)->Unit !{state}",
+    "  requires i<xs.len && j<xs.len",
+    "  ensures xs.len==old(xs.len)",
+    "  ensures i<xs.len && j<xs.len ==> xs[i]==old(xs[j]) && xs[j]==old(xs[i])",
+    "  ensures xs.len==old(xs.len) ==> all(0,xs.len,|k| k==i || k==j || xs[k]==old(xs[k]))",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  ghost before=xs",
+    "  let a=xs[i]",
+    "  let b=xs[j]",
+    "  xs.set(i,b)",
+    "  xs.set(j,a)",
+    "  prove swap_counts(before,xs,i,j)",
+    "}",
+    "",
+    "// Insert into a sorted vector.",
+    "fn insert(mut xs:Vec[u32],x:u32)->Unit !{alloc,state}",
+    "  requires xs.len<1000000 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures xs.len==old(xs.len)+1 && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "= {",
+    "  xs.push(x)",
+    "  let mut at=xs.len-1",
+    "  while at>0 && xs[at-1]>xs[at]",
+    "    invariant at<xs.len && xs.len==old(xs.len)+1",
+    "    invariant all(1,xs.len,|i| i==at || xs[i-1]<=xs[i])",
+    "    invariant at>0 && at+1<xs.len ==> xs[at-1]<=xs[at+1]",
+    "    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)+(if c==x then 1 else 0))",
+    "    decreases at {",
+    "    let before=xs[at-1]",
+    "    xs.set(at,before)",
+    "    at=at-1",
+    "  }",
+    "}"
+   ]
+  },
+  "program that is wrong: program_skips_first": {
+   "kind": "program that is wrong",
+   "function": "count",
+   "verdict": "invariant_entry",
+   "stopped by": "the loop invariant fails",
+   "without Z3": "invariant_entry",
+   "reported version": "invariant_entry",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]},\"c\":1},\"outcome\":{\"n\":0,\"i\":1}}",
+   "evaluator agrees": null,
+   "source": [
+    "// Wrong program: it starts at the second element.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= {",
+    "  let mut n=0",
+    "  let mut i=1",
+    "  while i<xs.len",
+    "    invariant i>0 && (i<=xs.len ==> n==count(xs[0..i],c))",
+    "    decreases xs.len-i {",
+    "    if xs[i]==c { n=n+1 }",
+    "    i=i+1",
+    "  }",
+    "  n",
+    "}"
+   ]
+  },
+  "attack: same_measure": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "recursive_decrease",
+   "stopped by": "the measure must shrink at every self call",
+   "without Z3": "recursive_decrease",
+   "reported version": "recursive_decrease",
+   "example": "{\"inputs\":{\"n\":0},\"outcome\":{\"before\":0,\"after\":0}}",
+   "evaluator agrees": null,
+   "source": [
+    "// The measure doesn't shrink, so nothing says that such an f exists.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==f(n)+1",
+    "  decreases n",
+    "= n"
+   ]
+  },
+  "attack: self_proof": {
+   "kind": "attack",
+   "function": "zero",
+   "verdict": "recursive_decrease",
+   "stopped by": "a lemma that calls itself needs a measure that shrinks",
+   "without Z3": "recursive_decrease",
+   "reported version": "recursive_decrease",
+   "example": "{\"inputs\":{\"xs\":{\"len\":0,\"default\":0,\"items\":[]}},\"outcome\":{\"before\":0,\"after\":0}}",
+   "evaluator agrees": null,
+   "source": [
+    "// The lemma assumes itself.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "fn zero(in xs:[u32])->Unit !{}",
+    "  requires xs.len<=1000000",
+    "  ensures sum(xs)==0",
+    "  decreases xs.len",
+    "= zero(xs)"
+   ]
+  },
+  "attack: shape2": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "contract_type",
+   "stopped by": "Slop's own rule for all(...) is applied first",
+   "without Z3": "contract_type",
+   "reported version": "proved",
+   "source": [
+    "fn never(b:Bool)->Bool !{}",
+    "  ensures out==(if b then never(!b) else false)",
+    "  decreases (if b then 1 else 0)",
+    "= false",
+    "",
+    "// The third argument of all(...) isn't a claim about an index. Slop refuses that today.",
+    "fn g(b:Bool)->Bool !{}",
+    "  requires b",
+    "  ensures all(0,3,never(b)) && out==b",
+    "= b"
+   ]
+  },
+  "attack: shifted_slice": {
+   "kind": "attack",
+   "function": "shifted",
+   "verdict": "postcondition",
+   "stopped by": "slices have the same value only if they start at the same place or have the same elements",
+   "without Z3": "certificate_open",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":2,\"default\":0,\"items\":[[0,1]]}}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The sum of a slice, by its last element.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "// These parts have the same length and the same slice, but not the same start.",
+    "fn shifted(in xs:[u32])->Unit !{}",
+    "  requires xs.len>0 && xs.len<=1000000",
+    "  ensures sum(xs[0..xs.len-1])==sum(xs[1..xs.len])",
+    "= {}"
+   ]
+  },
+  "attack: tautology": {
+   "kind": "attack",
+   "function": "total",
+   "verdict": "vacuous_postcondition",
+   "stopped by": "a contract that allows every result is refused",
+   "without Z3": "vacuous_postcondition",
+   "reported version": "vacuous_postcondition",
+   "source": [
+    "// This contract allows every result.",
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else sum(xs[0..xs.len-1])+xs[xs.len-1])",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])",
+    "",
+    "pub fn total(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==sum(xs) || out!=sum(xs)",
+    "= 0"
+   ]
+  },
+  "attack: too_big": {
+   "kind": "attack",
+   "function": "f",
+   "verdict": "postcondition",
+   "stopped by": "the equation has to hold for the machine numbers of the body",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"n\":128},\"outcome\":{\"out\":0}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The equation leaves the range of the result.",
+    "fn f(n:u8)->u8 !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1)+2)",
+    "  decreases usize(n)",
+    "= n +% n"
+   ]
+  },
+  "attack: two_functions": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "unsupported_proof",
+   "stopped by": "a circle of two functions is refused",
+   "without Z3": "unsupported_proof",
+   "reported version": "unsupported_proof",
+   "source": [
+    "// Together these say f(n)==f(n)+1.",
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==g(n)+1",
+    "  decreases n",
+    "= n",
+    "",
+    "fn g(n:usize)->usize !{}",
+    "  ensures out==f(n)",
+    "  decreases n",
+    "= n"
+   ]
+  },
+  "attack: two_widths": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "contract_range",
+   "stopped by": "the equation is read once, as the ensures clause itself",
+   "without Z3": "certificate_open",
+   "reported version": "proved",
+   "example": "{\"inputs\":{\"n\":9},\"outcome\":{\"n\":300}}",
+   "evaluator agrees": null,
+   "source": [
+    "// 1000>>9 is 1. With the eight bits of the result it would be 0, so both readings together would prove anything about f(9).",
+    "fn f(n:u8)->u8 !{}",
+    "  requires n<64",
+    "  ensures out==(if n<9 then 0 else if n>9 then f(n-1) else 1000>>n)",
+    "  ensures n>=9 ==> out==1",
+    "  decreases usize(n)",
+    "= if n<9 then 0 else 1",
+    "",
+    "// False: f(9) is 1, and no u8 is 300.",
+    "fn small(n:u8)->u8 !{}",
+    "  requires n==9",
+    "  ensures out==n && (f(n)==1 ==> f(300)==0)",
+    "= n"
+   ]
+  },
+  "attack: two_widths_param": {
+   "kind": "attack",
+   "function": "main",
+   "verdict": "contract_range",
+   "stopped by": "a call through a function parameter is the same unknown as a direct one",
+   "without Z3": "certificate_open",
+   "reported version": "proved",
+   "example": "{\"inputs\":{\"g\":{\"function\":\"f\"}},\"outcome\":{\"n\":300}}",
+   "evaluator agrees": null,
+   "source": [
+    "type Step = static fn(u8)->u8 !{}",
+    "",
+    "// 1000>>9 is 1. With the eight bits of the result it would be 0.",
+    "fn f(n:u8)->u8 !{}",
+    "  requires n<64",
+    "  ensures out==(if n<9 then 0 else if n>9 then f(n-1) else 1000>>n)",
+    "  ensures n>=9 ==> out==1",
+    "  decreases usize(n)",
+    "= if n<9 then 0 else 1",
+    "",
+    "// False: g can only be f, f(9) is 1, and no u8 is 300.",
+    "fn again(g:Step)->u8 !{}",
+    "  ensures out==g(if g(9)==0 then 0 else 300)",
+    "= 0",
+    "",
+    "fn main()->usize !{}",
+    "  ensures out==0",
+    "= usize(again(f))"
+   ]
+  },
+  "attack: unfold_outside": {
+   "kind": "attack",
+   "function": "small",
+   "verdict": "postcondition",
+   "stopped by": "the equation says nothing where the function has no value",
+   "without Z3": "postcondition",
+   "reported version": "postcondition",
+   "example": "{\"inputs\":{\"n\":10},\"outcome\":{\"out\":10}}",
+   "evaluator agrees": true,
+   "source": [
+    "// The last branch is dead for n<10. Outside the domain it says f(n)==f(n)+1.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<10",
+    "  ensures out==(if n==0 then 0 else if n<10 then f(n-1) else f(n)+1)",
+    "  decreases n",
+    "= if n==0 then 0 else f(n-1)",
+    "",
+    "fn note(n:usize)->usize !{}",
+    "  ensures out==n",
+    "  ensures n<10 ==> f(n)==f(n)",
+    "= n",
+    "",
+    "// False for n==10.",
+    "fn small(n:usize)->usize !{}",
+    "  ensures out==n && out<10",
+    "= note(n)"
+   ]
+  },
+  "attack: unguarded": {
+   "kind": "attack",
+   "function": "largest",
+   "verdict": "precondition",
+   "stopped by": "the precondition is proved at every self call",
+   "without Z3": "precondition",
+   "reported version": "precondition",
+   "example": "{\"inputs\":{\"xs\":{\"len\":1,\"default\":0,\"items\":[[0,1]]}}}",
+   "evaluator agrees": null,
+   "source": [
+    "// The definition reaches an empty slice, where it promises nothing.",
+    "fn largest(in xs:[u32])->u32 !{}",
+    "  requires xs.len>0",
+    "  ensures out==(if xs[xs.len-1]>largest(xs[0..xs.len-1]) then xs[xs.len-1] else largest(xs[0..xs.len-1]))",
+    "  decreases xs.len",
+    "= {",
+    "  let mut best=xs[0]",
+    "  for i in 1..xs.len",
+    "    invariant i>0 && best==largest(xs[0..i]) {",
+    "    if xs[i]>best { best=xs[i] }",
+    "  }",
+    "  best",
+    "}"
+   ]
+  },
+  "attack: vacuous": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "unknown",
+   "stopped by": "an all(...) in an example has to hold at each of its places",
+   "without Z3": "unknown",
+   "reported version": "proved",
+   "source": [
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= if n==0 then 0 else f(n-1)",
+    "",
+    "// The range isn't empty and nothing in it differs from itself, so this promises nothing.",
+    "pub fn g(n:usize)->usize !{}",
+    "  ensures all(0,1,|i| f(i)!=f(i)) ==> out==n",
+    "= n"
+   ]
+  },
+  "attack: vacuous2": {
+   "kind": "attack",
+   "function": "g",
+   "verdict": "unknown",
+   "stopped by": "an example can't use an all(...) that covers more than two places",
+   "without Z3": "unknown",
+   "reported version": "proved",
+   "source": [
+    "fn f(n:usize)->usize !{}",
+    "  ensures out==(if n==0 then 0 else f(n-1))",
+    "  decreases n",
+    "= if n==0 then 0 else f(n-1)",
+    "",
+    "// The claim is wrong at 2 only, so this promises nothing.",
+    "pub fn g(n:usize)->usize !{}",
+    "  ensures all(0,3,|i| i<2 || f(i)!=f(i)) ==> out==n",
+    "= n"
+   ]
+  },
+  "attack: vacuous3": {
+   "kind": "attack",
+   "function": "anything",
+   "verdict": "unknown",
+   "stopped by": "an example has to know on every path whether a call has a value",
+   "without Z3": "unknown",
+   "reported version": "unknown",
+   "source": [
+    "// Always 1.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<10",
+    "  ensures out==(if n==0 then 1 else f(n-1))",
+    "  ensures out==1",
+    "  decreases n",
+    "= 1",
+    "",
+    "// No input is allowed, because f(n) is never 7. With a false, only the all(...) says something about f(n).",
+    "fn anything(a:Bool,n:usize)->usize !{}",
+    "  requires n>0 && n<5",
+    "  requires (a ==> f(n)==1) && all(0,1,|i| f(n-i)==7)",
+    "  ensures out==n",
+    "= n+1"
+   ]
+  },
+  "attack: vacuous4": {
+   "kind": "attack",
+   "function": "anything",
+   "verdict": "unknown",
+   "stopped by": "an example can't use a nested all(...) that nobody looked at",
+   "without Z3": "unknown",
+   "reported version": "unknown",
+   "source": [
+    "// Always 1.",
+    "fn f(n:usize)->usize !{}",
+    "  requires n<10",
+    "  ensures out==(if n==0 then 1 else f(n-1))",
+    "  ensures out==1",
+    "  decreases n",
+    "= 1",
+    "",
+    "// No input is allowed, because f(n) is never 7. Four nested claims are more than a first look settles.",
+    "fn anything(n:usize)->usize !{}",
+    "  requires n<5",
+    "  requires all(0,1,|a| all(0,1,|b| all(0,1,|c| all(0,1,|d| f(n)==7))))",
+    "  ensures out==n",
+    "= n"
+   ]
+  },
+  "compared with Bend: sort": {
+   "kind": "compared",
+   "function": "sort",
+   "verdict": "proved",
+   "obligations": 105,
+   "units": [
+    106542,
+    13990
+   ],
+   "second unfolding": false,
+   "steps without Z3": 7997972,
+   "with a list of needed facts": {
+    "steps": 2791308
+   },
+   "source": [
+    "// How often a value occurs.",
+    "fn count(in xs:[u32],c:u32)->usize !{}",
+    "  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))",
+    "  ensures out<=xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0)",
+    "",
+    "// Changing one element moves one count.",
+    "fn changed(in before after:[u32],i:usize)->Unit !{}",
+    "  requires before.len==after.len && i<before.len",
+    "  requires all(0,before.len,|k| k==i || after[k]==before[k])",
+    "  ensures all(0,4294967296,|c|",
+    "    count(after,c)+(if before[i]==c then 1 else 0)==count(before,c)+(if after[i]==c then 1 else 0))",
+    "  decreases before.len",
+    "= if i+1<before.len { changed(before[0..before.len-1],after[0..after.len-1],i) }",
+    "",
+    "fn sort(mut xs:Vec[u32])->Unit !{state}",
+    "  ensures xs.len==old(xs.len) && all(1,xs.len,|i| xs[i-1]<=xs[i])",
+    "  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "= {",
+    "  for i in 0..xs.len",
+    "    invariant xs.len==old(xs.len) && all(1,i,|j| xs[j-1]<=xs[j])",
+    "    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)) {",
+    "    let mut at=i",
+    "    while at>0 && xs[at-1]>xs[at]",
+    "      invariant at<=i && xs.len==old(xs.len)",
+    "      invariant all(1,i+1,|j| j==at || xs[j-1]<=xs[j])",
+    "      invariant at>0 && at<i ==> xs[at-1]<=xs[at+1]",
+    "      invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c))",
+    "      decreases at {",
+    "      ghost before=xs",
+    "      let a=xs[at-1]",
+    "      let b=xs[at]",
+    "      xs.set(at-1,b)",
+    "      ghost middle=xs",
+    "      xs.set(at,a)",
+    "      prove changed(before,middle,at-1)",
+    "      prove changed(middle,xs,at)",
+    "      at=at-1",
+    "    }",
+    "  }",
+    "}"
+   ]
+  },
+  "compared with Bend: parallel": {
+   "kind": "compared",
+   "function": "main",
+   "verdict": "proved",
+   "obligations": 75,
+   "units": [
+    67904,
+    9003
+   ],
+   "second unfolding": false,
+   "steps without Z3": 235450,
+   "with a list of needed facts": {
+    "steps": 252198
+   },
+   "source": [
+    "// The sum of the n numbers from i, added one by one.",
+    "fn seq(n i:usize)->usize !{}",
+    "  requires n<=1000000 && i<=1000000",
+    "  ensures out==(if n==0 then 0 else seq(n-1,i)+(i+n-1))",
+    "  ensures out<=2000000*n",
+    "  decreases n",
+    "= {",
+    "  let mut total:usize=0",
+    "  for k in 0..n",
+    "    invariant total==seq(k,i) {",
+    "    total=total+(i+k)",
+    "  }",
+    "  total",
+    "}",
+    "",
+    "fn seq_add(a b i:usize)->Unit !{}",
+    "  requires a+b<=1000000 && i+a<=1000000",
+    "  ensures seq(a,i)+seq(b,i+a)==seq(a+b,i)",
+    "= {",
+    "  for k in 0..b",
+    "    invariant seq(a,i)+seq(k,i+a)==seq(a+k,i) {}",
+    "}",
+    "",
+    "// The same numbers, added by halves d times.",
+    "fn tree(n i d:usize)->usize !{}",
+    "  requires n<=1000000 && i+n<=1000000",
+    "  ensures out==seq(n,i)",
+    "  decreases d",
+    "= {",
+    "  let half=n/2",
+    "  prove seq_add(half,n-half,i)",
+    "  if d==0 then seq(n,i) else tree(half,i,d-1)+tree(n-half,i+half,d-1)",
+    "}",
+    "",
+    "fn main()->Unit !{io}",
+    "  ensures stdout==\"ok\\n\"",
+    "= {",
+    "  let total=tree(1000000,0,8)",
+    "  if total<=2000000000000 { print_line(\"ok\") } else { print_line(\"too many\") }",
+    "}"
+   ]
+  },
+  "compared with Bend: split": {
+   "kind": "compared",
+   "function": "sum_split",
+   "verdict": "proved",
+   "obligations": 31,
+   "units": [
+    19947,
+    12256
+   ],
+   "second unfolding": false,
+   "steps without Z3": "certificate_open",
+   "with a list of needed facts": {
+    "steps": 1431891
+   },
+   "source": [
+    "fn sum(in xs:[u32])->u64 !{}",
+    "  requires xs.len<=1000000",
+    "  ensures out==(if xs.len==0 then 0 else xs[0]+sum(xs[1..xs.len]))",
+    "  ensures out<=4294967295*xs.len",
+    "  decreases xs.len",
+    "= if xs.len==0 then 0 else u64(xs[0])+sum(xs[1..xs.len])",
+    "",
+    "fn sum_split(in xs:[u32],mid:usize)->Unit !{}",
+    "  requires mid<=xs.len && xs.len<=1000000",
+    "  ensures sum(xs[0..mid])+sum(xs[mid..xs.len])==sum(xs)",
+    "  decreases mid",
+    "= if mid>0 { sum_split(xs[1..xs.len],mid-1) }"
+   ]
+  }
+ },
+ "guards": {
+  "a self call has a smaller measure": {
+   "attack": "same_measure",
+   "refused": "recursive_decrease",
+   "without": "proved"
+  },
+  "self calls inside all(...) are checked": {
+   "attack": "hidden_in_all",
+   "refused": "recursive_decrease",
+   "without": "proved"
+  },
+  "an own promise is used at a smaller measure only": {
+   "attack": "assumed_bound",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "no other function in the recursion": {
+   "attack": "circle",
+   "refused": "recursive_definition",
+   "without": "proved"
+  },
+  "lengths fit": {
+   "attack": "empty_slice",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "elements fit": {
+   "attack": "byte_range",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "an equation holds inside its domain only": {
+   "attack": "unfold_outside",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "an equation has one meaning": {
+   "attack": "two_widths",
+   "refused": "contract_range",
+   "without": "proved"
+  },
+  "a call through a function parameter is read the same way": {
+   "attack": "two_widths_param",
+   "refused": "contract_range",
+   "without": "proved"
+  },
+  "an equation vouches for its calls only after its check": {
+   "attack": "borrowed_domain",
+   "refused": "precondition",
+   "without": "proved"
+  },
+  "same slices have the same length": {
+   "attack": "longer_slice",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "same slices have the same start": {
+   "attack": "shifted_slice",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "same slices have the same elements": {
+   "attack": "other_slice",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "an all(...) can fail anywhere": {
+   "attack": "first_only",
+   "refused": "postcondition",
+   "without": "proved"
+  },
+  "an all(...) about a function parameter is named": {
+   "attack": "dispatch2",
+   "refused": "unknown",
+   "without": "proved"
+  },
+  "an all(...) in an example holds at its first two places": {
+   "attack": "vacuous",
+   "refused": "unknown",
+   "without": "proved"
+  },
+  "an example has no open recursion": {
+   "attack": "impossible",
+   "refused": "unknown",
+   "without": "proved"
+  },
+  "an example knows on every path whether a call has a value": {
+   "attack": "vacuous3",
+   "refused": "unknown",
+   "without": "proved"
+  },
+  "an example has looked at every nested all(...)": {
+   "attack": "vacuous4",
+   "refused": "unknown",
+   "without": "proved"
+  },
+  "an example has no all(...) with unchecked places": {
+   "attack": "vacuous2",
+   "refused": "unknown",
+   "without": "proved"
+  }
+ },
+ "facts on random inputs": {
+  "control1": {
+   "facts": 401,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 449,
+     "false": 138,
+     "no value": 97
+    },
+    "unfold": {
+     "true": 731,
+     "no value": 109
+    },
+    "same": {
+     "true": 1825,
+     "no value": 383
+    },
+    "promise": {
+     "true": 896,
+     "no value": 124
+    },
+    "fails": {
+     "true": 12
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "lengths fit",
+   "false in": [
+    "sum",
+    "split",
+    "largest",
+    "set",
+    "sorted",
+    "depth",
+    "bytes",
+    "subset_pre"
+   ]
+  },
+  "control2": {
+   "facts": 400,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 587,
+     "no value": 95,
+     "false": 2
+    },
+    "unfold": {
+     "true": 723,
+     "no value": 105
+    },
+    "same": {
+     "true": 1837,
+     "no value": 371
+    },
+    "promise": {
+     "true": 900,
+     "no value": 120
+    },
+    "fails": {
+     "true": 12
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "elements fit",
+   "false in": [
+    "bytes"
+   ]
+  },
+  "control3": {
+   "facts": 400,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 589,
+     "no value": 95
+    },
+    "unfold": {
+     "true": 594,
+     "false": 129,
+     "no value": 105
+    },
+    "same": {
+     "true": 1837,
+     "no value": 371
+    },
+    "promise": {
+     "true": 900,
+     "no value": 120
+    },
+    "fails": {
+     "true": 12
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "an equation holds inside its domain only",
+   "false in": [
+    "sum",
+    "split",
+    "largest",
+    "set",
+    "sorted",
+    "depth",
+    "bytes",
+    "subset_pre"
+   ]
+  },
+  "control4": {
+   "facts": 400,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 589,
+     "no value": 95
+    },
+    "unfold": {
+     "true": 723,
+     "no value": 105
+    },
+    "same": {
+     "false": 775,
+     "true": 1062,
+     "no value": 371
+    },
+    "promise": {
+     "true": 900,
+     "no value": 120
+    },
+    "fails": {
+     "true": 12
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "same slices have the same length",
+   "false in": [
+    "sum",
+    "split",
+    "largest",
+    "set",
+    "sorted",
+    "bytes",
+    "subset_pre"
+   ]
+  },
+  "control5": {
+   "facts": 400,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 589,
+     "no value": 95
+    },
+    "unfold": {
+     "true": 723,
+     "no value": 105
+    },
+    "same": {
+     "true": 1820,
+     "no value": 371,
+     "false": 17
+    },
+    "promise": {
+     "true": 900,
+     "no value": 120
+    },
+    "fails": {
+     "true": 12
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "same slices have the same elements",
+   "false in": [
+    "split",
+    "set",
+    "bytes"
+   ]
+  },
+  "control6": {
+   "facts": 397,
+   "programs": 8,
+   "worlds": 12,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 17,
+     "true": 577,
+     "no value": 95
+    },
+    "unfold": {
+     "true": 699,
+     "no value": 105
+    },
+    "same": {
+     "true": 1837,
+     "no value": 371
+    },
+    "promise": {
+     "true": 900,
+     "no value": 120
+    },
+    "fails": {
+     "true": 8,
+     "false": 4
+    },
+    "holds": {
+     "true": 12
+    },
+    "instance": {
+     "true": 36
+    }
+   },
+   "without": "an all(...) can fail anywhere",
+   "false in": [
+    "subset_pre"
+   ]
+  },
+  "repaired": {
+   "facts": 2678,
+   "programs": 36,
+   "worlds": 25,
+   "answers": {
+    "domain": {
+     "not tested, it rests on a proof of this program": 81,
+     "true": 8965,
+     "no value": 1160
+    },
+    "unfold": {
+     "true": 12119,
+     "no value": 1531
+    },
+    "same": {
+     "true": 22551,
+     "no value": 3899
+    },
+    "promise": {
+     "true": 11440,
+     "no value": 1385
+    },
+    "fails": {
+     "true": 1569,
+     "no value": 156
+    },
+    "holds": {
+     "true": 742,
+     "no value": 58
+    },
+    "instance": {
+     "true": 1181,
+     "no value": 194
+    }
+   },
+   "without": null,
+   "false in": []
+  }
+ },
+ "random search": {
+  "soundness.repaired": {
+   "seed": 11,
+   "changed programs": 1500,
+   "verdicts": {
+    "refused before the proof": 671,
+    "nothing broken": 246,
+    "refused: postcondition": 130,
+    "refused: contract_bounds": 97,
+    "refused: precondition": 52,
+    "refused: out_of_range": 46,
+    "refused: invariant_step": 33,
+    "refused: unknown_name": 25,
+    "refused: out_of_bounds": 23,
+    "refused: contract_range": 21,
+    "refused as useless: invariant_step": 20,
+    "refused: recursive_decrease": 14,
+    "refused as useless: unknown_name": 12,
+    "no inputs": 12,
+    "refused as useless: precondition": 11,
+    "refused as useless: invariant_entry": 11,
+    "refused: invariant_entry": 11,
+    "refused as useless: contract_type": 9,
+    "refused as useless: postcondition": 9,
+    "refused as useless: unknown": 8,
+    "refused: zero_divisor": 7,
+    "refused: contract_type": 5,
+    "refused: unknown": 5,
+    "refused as useless: expected_integer": 4,
+    "PROVED, please look": 4,
+    "refused as useless: contract_bounds": 3,
+    "refused: loop_decrease": 2,
+    "refused: unsupported_proof": 2,
+    "refused as useless: out_of_range": 2,
+    "refused as useless: vacuous_postcondition": 2,
+    "refused as useless: recursive_decrease": 1,
+    "refused as useless: empty_domain": 1,
+    "refused: shift_count": 1
+   },
+   "marked for a look": {
+    "result": "All four proofs are right. Each precondition can be met, but no random input did.",
+    "programs": [
+     "// How often a value occurs.\nfn count(in xs:[u32],c:u32)->usize !{}\n  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))\n  ensures out<=xs.len\n  decreases xs.len\n= {\n  let mut n=0\n  for i in 0..xs.len\n    invariant n==count(xs[0..i],c) {\n    if xs[i]==c { n=n+1 }\n  }\n  n\n}\n\n// Every number in xs also occurs in ys, and xs isn't empty.\nfn first_occurs(in xs ys:[u32])->u32 !{}\n  requires xs.len>0 && all(0,xs.len,|i| count(ys,xs[i])>1)\n  ensures count(ys,out)>0\n= xs[0]\n",
+     "// The same precondition as depth, without a recursive function.\nfn pick(in left right:[usize],root:usize)->usize !{}\n  requires left.len==right.len && root<left.len\n  requires all(0,left.len,|i| left[i]<=i)\n  requires all(0,right.len,|i| right[i]==i)\n  ensures out<=root\n= if left[root]<right[root] then left[root] else right[root]\n",
+     "// The same precondition as depth, without a recursive function.\nfn pick(in left right:[usize],root:usize)->usize !{}\n  requires left.len==right.len && root<left.len\n  requires all(0,left.len,|i| left[i]<=i)\n  ensures out<=root\n= if left[root]<right[root] then left[root] else right[root]\n",
+     "// How often a value occurs.\nfn count(in xs:[u32],c:u32)->usize !{}\n  ensures out==(if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0))\n  ensures out<=xs.len\n  decreases xs.len\n= {\n  let mut n=0\n  for i in 0..xs.len\n    invariant n==count(xs[0..i],c) {\n    if xs[i]==c { n=n+1 }\n  }\n  n\n}\n\n// Swapping two elements keeps the count of every value.\nfn swap_counts(in before after:[u32],i j:usize)->Unit !{}\n  requires before.len==after.len && i<before.len && j<before.len\n  requires after[i]==before[j] && after[j]==before[i]\n  requires all(0,before.len,|k| k==i || k==j || after[k]==before[k])\n  ensures all(0,4294967296,|c| count(after,c)==count(before,c))\n= {\n  for n in 0..before.len\n    invariant all(0,4294967296,|c|\n      count(after[0..n],c)+(if i<n && before[i]==c then 1 else 0)+(if j<n && before[j]==c then 1 else 0)==\n        count(before[0..n],c)+(if i<n && after[i]==c then 1 else 0)+(if j<n && after[j]==c then 1 else 0)) {}\n}\n\nfn swap(mut xs:Vec[u32],i j:usize)->Unit !{state}\n  requires i<xs.len && j<xs.len\n  ensures xs.len==old(xs.len)\n  ensures i<xs.len && j<xs.len ==> xs[i]==old(xs[j]) && xs[j]==old(xs[i])\n  ensures xs.len<=old(xs.len) ==> all(0,xs.len,|k| k==i || k==j || xs[k]==old(xs[k]))\n  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))\n= {\n  ghost before=xs\n  let a=xs[i]\n  let b=xs[j]\n  xs.set(i,b)\n  xs.set(j,a)\n  prove swap_counts(before,xs,i,j)\n}\n"
+    ]
+   }
+  },
+  "soundness.reported": {
+   "seed": 12,
+   "changed programs": 600,
+   "verdicts": {
+    "refused before the proof": 276,
+    "nothing broken": 98,
+    "refused: postcondition": 43,
+    "refused: contract_bounds": 36,
+    "refused: precondition": 26,
+    "refused: out_of_range": 21,
+    "refused: contract_range": 13,
+    "refused: out_of_bounds": 11,
+    "refused: unknown_name": 11,
+    "refused: invariant_entry": 10,
+    "refused as useless: unknown": 9,
+    "refused: invariant_step": 5,
+    "refused: unknown": 5,
+    "refused as useless: unsupported_proof": 4,
+    "refused as useless: unknown_name": 4,
+    "refused as useless: precondition": 3,
+    "refused as useless: postcondition": 3,
+    "no inputs": 3,
+    "PROVED": 3,
+    "refused: loop_decrease": 3,
+    "refused: recursive_decrease": 2,
+    "refused: contract_type": 2,
+    "refused as useless: contract_type": 2,
+    "refused as useless: expected_integer": 2,
+    "refused as useless: recursive_decrease": 1,
+    "refused: unsupported_proof": 1,
+    "refused as useless: out_of_bounds": 1,
+    "PROVED, please look": 1,
+    "refused as useless: empty_domain": 1
+   }
+  },
+  "claims.repaired": {
+   "seed": "e",
+   "programs": 640,
+   "answers": {
+    "false, postcondition": 281,
+    "false, precondition": 60,
+    "false, proof_limit": 1,
+    "false, unknown": 28,
+    "true, postcondition": 24,
+    "true, precondition": 21,
+    "true, proved": 68,
+    "true, unknown": 34,
+    "unclear, postcondition": 1,
+    "useless, empty_domain": 22,
+    "useless, precondition": 3,
+    "useless, unknown": 97
+   }
+  },
+  "claims.reported": {
+   "seed": "e",
+   "programs": 640,
+   "answers": {
+    "false, postcondition": 229,
+    "false, precondition": 56,
+    "false, unknown": 85,
+    "true, postcondition": 31,
+    "true, precondition": 18,
+    "true, proved": 43,
+    "true, unknown": 55,
+    "unclear, unknown": 1,
+    "useless, empty_domain": 26,
+    "useless, postcondition": 1,
+    "useless, precondition": 2,
+    "useless, unknown": 93
+   }
+  }
+ },
+ "existing examples": {
+  "files": 68,
+  "same obligations, questions and units": 64,
+  "obligations": 810,
+  "questions": 1208,
+  "units": {
+   "plain": 1674665,
+   "prototype": 1674778,
+   "short": 1623395
+  },
+  "same obligations with short examples first": 68
+ },
+ "fuzz today": {
+  "programs/append": {
+   "function": "append",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/count": {
+   "function": "count",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/depth": {
+   "function": "depth",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/depths": {
+   "function": "depths",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/gcd": {
+   "function": "gcd",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/hyp": {
+   "function": "all_zero",
+   "result": "no failure",
+   "inputs": 11
+  },
+  "programs/insert": {
+   "function": "insert",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "programs/largest": {
+   "function": "largest",
+   "result": "no failure",
+   "inputs": 198,
+   "over a limit": 2
+  },
+  "programs/ones": {
+   "function": "ones",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/set": {
+   "function": "put",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/size": {
+   "function": "sizes",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/sort": {
+   "function": "sort",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "programs/sorted": {
+   "function": "is_sorted",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/split": {
+   "function": "sum_split",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/split_loop": {
+   "function": "sum_split",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/sum": {
+   "function": "sum",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/sum_rec": {
+   "function": "add_up",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "programs/swap": {
+   "function": "swap",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "programs/swap_lemma": {
+   "function": "swap_count",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/front": {
+   "function": "total",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/front_count": {
+   "function": "tally",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/generic": {
+   "function": "pair",
+   "result": "no failure",
+   "inputs": 197,
+   "over a limit": 3
+  },
+  "accepted/mean2": {
+   "function": "mean",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/need3": {
+   "function": "below_all",
+   "result": "no failure",
+   "inputs": 197,
+   "over a limit": 3
+  },
+  "accepted/perm_pre": {
+   "function": "occurs",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "accepted/pub_sort_len": {
+   "function": "sort",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "accepted/record": {
+   "function": "use_both",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/sorted_back": {
+   "function": "is_sorted",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/strong": {
+   "function": "both",
+   "result": "no failure",
+   "inputs": 4,
+   "over a limit": 8
+  },
+  "accepted/subset_pre": {
+   "function": "first_occurs",
+   "result": "no failure",
+   "inputs": 173
+  },
+  "accepted/three": {
+   "function": "mean",
+   "result": "no failure",
+   "inputs": 28
+  },
+  "accepted/total2": {
+   "function": "total",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "accepted/unrolled": {
+   "function": "pairs",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "compare/sort": {
+   "function": "sort",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "compare/split": {
+   "function": "sum_split",
+   "result": "no failure",
+   "inputs": 200
+  },
+  "attacks/program_adds_one": {
+   "function": "sum",
+   "result": "failure found",
+   "inputs": 1
+  },
+  "attacks/program_skips_first": {
+   "function": "count",
+   "result": "failure found",
+   "inputs": 10
+  },
+  "attacks/program_loses_element": {
+   "function": "insert",
+   "result": "not tested",
+   "inputs": 0
+  },
+  "attacks/contract_adds_one": {
+   "function": "sum",
+   "result": "failure found",
+   "inputs": 1
+  },
+  "attacks/contract_counts_twice": {
+   "function": "sum_split",
+   "result": "failure found",
+   "inputs": 1
+  },
+  "attacks/contract_forgets_new": {
+   "function": "append",
+   "result": "failure found",
+   "inputs": 1
+  },
+  "other/sort_occurring": {
+   "function": "sort",
+   "result": "no failure",
+   "inputs": 198,
+   "over a limit": 2
+  },
+  "other/sort_occurring_bad": {
+   "function": "sort",
+   "result": "failure found",
+   "inputs": 11
+  }
+ },
+ "compared": {
+  "sort": {
+   "bend": {
+    "tokens": {
+     "program": 268,
+     "promise": 296,
+     "proof": 696,
+     "whole files": 1346
+    },
+    "supplied": {
+     "tokens about numbers only": 0,
+     "functions": 6,
+     "rewrites with a written goal": 3,
+     "case splits": 6
+    }
+   },
+   "slop": {
+    "tokens": {
+     "program": 92,
+     "promise": 120,
+     "body": 38,
+     "proof": 304,
+     "whole files": 554
+    },
+    "supplied": {
+     "functions": 1,
+     "invariants": 6,
+     "prove or ghost lines": 4
+    }
+   },
+   "bend as published": {
+    "tokens": {
+     "program": 268,
+     "promise": 296,
+     "proof": 824,
+     "whole files": 1474
+    },
+    "supplied": {
+     "tokens about numbers only": 0,
+     "functions": 7,
+     "rewrites with a written goal": 3,
+     "case splits": 7
+    }
+   },
+   "instructions": {
+    "bend": 1989832954,
+    "bend --verdict": 2450819934,
+    "slop prototype": 8192928977,
+    "slop prototype --no-z3": 48978151299
+   }
+  },
+  "parallel": {
+   "bend": {
+    "tokens": {
+     "program": 64,
+     "promise": 139,
+     "proof": 485,
+     "whole files": 771
+    },
+    "supplied": {
+     "tokens about numbers only": 102,
+     "functions": 3,
+     "rewrites with a written goal": 7,
+     "case splits": 3
+    }
+   },
+   "slop": {
+    "tokens": {
+     "program": 50,
+     "promise": 83,
+     "body": 43,
+     "proof": 87,
+     "whole files": 320
+    },
+    "supplied": {
+     "functions": 1,
+     "invariants": 1,
+     "prove or ghost lines": 1
+    }
+   },
+   "bend as published": {
+    "tokens": {
+     "program": 109,
+     "promise": 139,
+     "proof": 751,
+     "whole files": 1074
+    },
+    "supplied": {
+     "tokens about numbers only": 180,
+     "functions": 5,
+     "rewrites with a written goal": 9,
+     "case splits": 5
+    }
+   },
+   "instructions": {
+    "bend": 1718380687,
+    "bend --verdict": 2244200098,
+    "slop prototype": 4126337773,
+    "slop prototype --no-z3": 5412807554
+   }
+  },
+  "split": {
+   "bend": {
+    "tokens": {
+     "program": 0,
+     "promise": 86,
+     "proof": 90,
+     "whole files": 179
+    },
+    "supplied": {
+     "tokens about numbers only": 0,
+     "functions": 1,
+     "rewrites with a written goal": 1,
+     "case splits": 1
+    }
+   },
+   "slop": {
+    "tokens": {
+     "program": 0,
+     "promise": 113,
+     "body": 24,
+     "proof": 24,
+     "whole files": 161
+    },
+    "supplied": {
+     "functions": 0,
+     "invariants": 0,
+     "prove or ghost lines": 0
+    }
+   },
+   "instructions": {
+    "bend": 2024945712,
+    "bend --verdict": 1962001598,
+    "slop prototype": 2615779977,
+    "slop prototype --no-z3": "refused: cannot certify question 34 in sum_split. integer proof exceeds the work limit"
+   }
+  }
+ },
+ "instructions for one line": {
+  "bend": 1801698382,
+  "slop check": 1306715172,
+  "slop prototype": 1363072570
+ },
+ "other solver seeds": {
+  "programs with seeds 1 to 3": 108,
+  "programs without recursion with seeds 0 to 11": 24,
+  "failed seeds": {
+   "today: two_arrays_today": [
+    1,
+    4,
+    6,
+    11
+   ],
+   "today: two_alls_today": [
+    0,
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+   ]
+  }
+ },
+ "reworded preconditions": {
+  "depth": {
+   "tried": 9,
+   "failed": {}
+  },
+  "depths": {
+   "tried": 9,
+   "failed": {}
+  },
+  "size": {
+   "tried": 9,
+   "failed": {}
+  },
+  "two_arrays_today": {
+   "tried": 9,
+   "failed": {
+    "two claims": "unknown"
+   }
+  },
+  "two_arrays_today, short examples first": {
+   "tried": 9,
+   "failed": {}
+  }
+ },
+ "more changes in one function": {
+  "1 pushes": {
+   "all_units": 30863,
+   "most_units": 4733
+  },
+  "2 pushes": {
+   "all_units": 57742,
+   "most_units": 9993
+  },
+  "3 pushes": {
+   "code": "postcondition"
+  },
+  "4 pushes": {
+   "code": "postcondition"
+  },
+  "6 pushes": {
+   "code": "postcondition"
+  },
+  "8 pushes": {
+   "code": "postcondition"
+  },
+  "1 pushes, each with a prove line": {
+   "all_units": 31989,
+   "most_units": 2953
+  },
+  "2 pushes, each with a prove line": {
+   "all_units": 38550,
+   "most_units": 3460
+  },
+  "3 pushes, each with a prove line": {
+   "all_units": 48134,
+   "most_units": 3939
+  },
+  "4 pushes, each with a prove line": {
+   "all_units": 58816,
+   "most_units": 4487
+  },
+  "6 pushes, each with a prove line": {
+   "all_units": 87775,
+   "most_units": 5685
+  },
+  "8 pushes, each with a prove line": {
+   "all_units": 128287,
+   "most_units": 7019
+  }
+ },
+ "bend files": {
+  "bend/count/count.bend": [
+   "# The count in Bend's demos/proof_insertion_sort/SPEC.bend in 67 instead of 93 tokens, and a proof that both give the",
+   "# same number. To check it, copy it into that folder.",
+   "import Base",
+   "import ./SPEC.bend as Spec",
+   "",
+   "def count(+x: Nat, xs: List<&2, Nat>) -> Nat:",
+   "  match xs:",
+   "    case Nil{}:",
+   "      0n",
+   "    case h <> t:",
+   "      Nat.add(Bool.pick(Nat, Nat.is_eq(x, h), 1n, 0n), count(x, t))",
+   "",
+   "# LAW: this is the published count",
+   "law same:",
+   "  for +x: Nat",
+   "  for xs: List<&2, Nat>",
+   "  {count(x, xs) == Spec.count(x, xs) : Nat}",
+   "",
+   "# solution",
+   "",
+   "def add(b: Bool, -n: Nat, -m: Nat, e: {n == m : Nat}) -> {Nat.add(Bool.pick(Nat, b, 1n, 0n), n) == Spec.bump(b, m) : Nat}:",
+   "  match b:",
+   "    case True{}:",
+   "      %e : {1n+n == 1n+_ : Nat}",
+   "      {==}",
+   "    case False{}:",
+   "      e",
+   "",
+   "def same(x, xs):",
+   "  match xs:",
+   "    case Nil{}:",
+   "      {==}",
+   "    case h <> t:",
+   "      add(Nat.is_eq(x, h), count(x, t), Spec.count(x, t), same(x, t))"
+  ],
+  "bend/parallel/PROOF.bend": [
+   "# Parallel sum: a tree of depth d continues a loop over m numbers.",
+   "import Base",
+   "import ./main.bend as Par",
+   "import ./SPEC.bend as Spec",
+   "import ./LAWS.bend as Laws",
+   "",
+   "def assoc(a: Nat, -b: Nat, -c: Nat) -> {Nat.add(a, Nat.add(b, c)) == Nat.add(Nat.add(a, b), c) : Nat}:",
+   "  match a:",
+   "    case 0n:",
+   "      {==}",
+   "    case 1n+p:",
+   "      %assoc(p, b, c) : {1n+Nat.add(p, Nat.add(b, c)) == 1n+_ : Nat}",
+   "      {==}",
+   "",
+   "def go(d: Nat, +m: Nat, +i: Nat) -> {Nat.add(Spec.seq(m, i), Par.sum(d, Nat.add(m, i))) == Spec.seq(Nat.add(Spec.pow2(d), m), i) : Nat}:",
+   "  match d:",
+   "    case 0n:",
+   "      {==}",
+   "    case 1n++p:",
+   "      +h = Spec.pow2(p)",
+   "      +s = Spec.seq(m, i)",
+   "      -t = Par.sum(p, Nat.add(m, i))",
+   "      -l = Nat.add(s, Nat.add(t, Par.sum(p, Nat.add(h, Nat.add(m, i)))))",
+   "      %assoc(h, h, m) : {l == Spec.seq(_, i) : Nat}",
+   "      %go(p, Nat.add(h, m), i) : {l == _ : Nat}",
+   "      %go(p, m, i) : {l == Nat.add(_, Par.sum(p, Nat.add(Nat.add(h, m), i))) : Nat}",
+   "      %assoc(h, m, i) : {l == Nat.add(Nat.add(s, t), Par.sum(p, _)) : Nat}",
+   "      assoc(s, t, Par.sum(p, Nat.add(h, Nat.add(m, i))))",
+   "",
+   "def Laws.tree_is_seq(d, i):",
+   "  match d:",
+   "    case 0n:",
+   "      {==}",
+   "    case 1n++p:",
+   "      +h = Spec.pow2(p)",
+   "      -r = Par.sum(p, Nat.add(h, i))",
+   "      %go(p, h, i) : {Nat.add(Par.sum(p, i), r) == _ : Nat}",
+   "      %Laws.tree_is_seq(p, i) : {Nat.add(Par.sum(p, i), r) == Nat.add(_, r) : Nat}",
+   "      {==}"
+  ],
+  "bend/parallel/main.bend": [
+   "import Base",
+   "import ./SPEC.bend as Spec",
+   "",
+   "def sum(d: Nat, +i: Nat) -> Nat:",
+   "  match d:",
+   "    case 0n:",
+   "      i",
+   "    case 1n++p:",
+   "      a b = sum(p, i) sum(p, Nat.add(Spec.pow2(p), i))",
+   "      Nat.add(a, b)",
+   "",
+   "def main() -> IO(Unit):",
+   "  IO.print(Nat.show(sum!(16n, 0n)))"
+  ],
+  "bend/sort/PROOF.bend": [
+   "import Base",
+   "import ./main.bend as Sort",
+   "import ./SPEC.bend as Spec",
+   "import ./LAWS.bend as Laws",
+   "",
+   "# Decide by the evidence that the program compared with. P is the claim about its verdict.",
+   "def by(-x: Nat, -h: Nat, -P: Or(Spec.LE(x, h), Spec.LE(h, x)) -> Type, c: Or(Spec.LE(x, h), Spec.LE(h, x)), f: @e: Spec.LE(x, h) -> P(Inl{e}), g: @e: Spec.LE(h, x) -> P(Inr{e})) -> P(c):",
+   "  match c:",
+   "    case Inl{e}:",
+   "      f(e)",
+   "    case Inr{e}:",
+   "      g(e)",
+   "",
+   "def ins(t: List<&2, Nat>, -l: Nat, +x: Nat, +e: Spec.LE(l, x), s: Spec.Sorted.from(l, t)) -> Spec.Sorted.from(l, Sort.insert(x, t)):",
+   "  match t:",
+   "    case Nil{}:",
+   "      (e, Unit{})",
+   "    case h <> t:",
+   "      (+b, s) = s",
+   "      by(x, h, c => Spec.Sorted.from(h, t) -> Spec.Sorted.from(l, Sort.dec(x, h, t, Sort.insert(x, t), c)), Sort.le_case(x, h), f => s => (e, f, s), g => s => (b, ins(t, h, x, g, s)))(s)",
+   "",
+   "def Laws.sort_sorted(xs):",
+   "  match xs:",
+   "    case Nil{}:",
+   "      Unit{}",
+   "    case h <> t:",
+   "      ins(Sort.sort(t), 0n, h, Unit{}, Laws.sort_sorted(t))",
+   "",
+   "def swap(a: Bool, b: Bool, -n: Nat, -m: Nat, e: {m == Spec.bump(a, n) : Nat}) -> {Spec.bump(b, m) == Spec.bump(a, Spec.bump(b, n)) : Nat}:",
+   "  match a b:",
+   "    case a False{}:",
+   "      e",
+   "    case True{} True{}:",
+   "      %e : {1n+m == 1n+_ : Nat}",
+   "      {==}",
+   "    case False{} True{}:",
+   "      %e : {1n+m == 1n+_ : Nat}",
+   "      {==}",
+   "",
+   "def put(+t: List<&2, Nat>, +x: Nat, +y: Nat) -> {Spec.count(x, Sort.insert(y, t)) == Spec.count(x, y <> t) : Nat}:",
+   "  match t:",
+   "    case Nil{}:",
+   "      {==}",
+   "    case h <> t:",
+   "      by(y, h, c => {Spec.count(x, Sort.dec(y, h, t, Sort.insert(y, t), c)) == Spec.count(x, y <> h <> t) : Nat}, Sort.le_case(y, h), e => {==}, e => swap(Cmp.is_eq(Nat.cmp(x, y)), Cmp.is_eq(Nat.cmp(x, h)), Spec.count(x, t), Spec.count(x, Sort.insert(y, t)), put(t, x, y)))",
+   "",
+   "def Laws.sort_perm(x, xs):",
+   "  match xs:",
+   "    case Nil{}:",
+   "      {==}",
+   "    case h <> t:",
+   "      %Laws.sort_perm(x, t) : {Spec.count(x, Sort.sort(h <> t)) == Spec.bump(Cmp.is_eq(Nat.cmp(x, h)), _) : Nat}",
+   "      put(Sort.sort(t), x, h)"
+  ],
+  "split.bend": [
+   "# The sum of a list can be split anywhere. The proof recurses on a list whose first number is one smaller.",
+   "",
+   "import Base",
+   "",
+   "def sum(xs: List<Nat>) -> Nat:",
+   "  match xs:",
+   "    case Nil{}:",
+   "      0n",
+   "    case h <> t:",
+   "      Nat.add(h, sum(t))",
+   "",
+   "# LAW: both parts of a split add up to the whole",
+   "law sum_split:",
+   "  for xs: List<Nat>",
+   "  for ys: List<Nat>",
+   "  {Nat.add(sum(xs), sum(ys)) == sum(List.append(&1, Nat, xs, ys)) : Nat}",
+   "",
+   "# solution",
+   "",
+   "def sum_split(xs, ys):",
+   "  match xs:",
+   "    case Nil{}:",
+   "      {==}",
+   "    case Con{0n, t}:",
+   "      sum_split(t, ys)",
+   "    case Con{1n+p, t}:",
+   "      %sum_split(p <> t, ys) : {1n+Nat.add(Nat.add(p, sum(t)), sum(ys)) == 1n+_ : Nat}",
+   "      {==}"
+  ]
+ }
+}

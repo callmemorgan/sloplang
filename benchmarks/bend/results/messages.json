@@ -1,0 +1,3717 @@
+{
+ "measured on": {
+  "slips": "17e3a108",
+  "recorded": "17e3a108",
+  "random": "17e3a108",
+  "lookups": "17e3a108",
+  "hole": "17e3a108",
+  "round": "17e3a108"
+ },
+ "slips": {
+  "totals": {
+   "slop text": {
+    "tokens": 294,
+    "largest": 86,
+    "words": 8,
+    "place": 11,
+    "text": 1,
+    "clear": 8,
+    "enough": 0,
+    "expected": 2,
+    "found": 2,
+    "reason": 10,
+    "fix": 0
+   },
+   "slop json": {
+    "tokens": 1132,
+    "largest": 193,
+    "words": 8,
+    "place": 11,
+    "text": 1,
+    "clear": 10,
+    "enough": 0,
+    "expected": 5,
+    "found": 4,
+    "reason": 10,
+    "fix": 0
+   },
+   "slop with the line": {
+    "tokens": 404,
+    "largest": 86,
+    "words": 8,
+    "place": 11,
+    "text": 9,
+    "clear": 8,
+    "enough": 2
+   },
+   "slop with facts": {
+    "tokens": 348,
+    "largest": 86,
+    "words": 9,
+    "place": 11,
+    "text": 1,
+    "clear": 10,
+    "enough": 0
+   },
+   "slop with facts and the line": {
+    "tokens": 458,
+    "largest": 86,
+    "words": 9,
+    "place": 11,
+    "text": 9,
+    "clear": 10,
+    "enough": 5
+   },
+   "slop with facts and three lines": {
+    "tokens": 603,
+    "largest": 86,
+    "words": 10,
+    "place": 11,
+    "text": 9,
+    "clear": 10,
+    "enough": 5
+   },
+   "slop then the function": {
+    "tokens": 903,
+    "largest": 143,
+    "words": 10,
+    "place": 11,
+    "text": 12,
+    "clear": 8,
+    "enough": 5
+   },
+   "slop with facts, then the function": {
+    "tokens": 957,
+    "largest": 143,
+    "words": 10,
+    "place": 11,
+    "text": 12,
+    "clear": 10,
+    "enough": 7
+   },
+   "slop then the file": {
+    "tokens": 5531,
+    "largest": 518,
+    "words": 11,
+    "place": 11,
+    "text": 12,
+    "clear": 10,
+    "enough": 8
+   },
+   "slop with facts, then the file": {
+    "tokens": 5585,
+    "largest": 518,
+    "words": 11,
+    "place": 11,
+    "text": 12,
+    "clear": 10,
+    "enough": 8
+   },
+   "slop then Focus": {
+    "tokens": 1356,
+    "largest": 156,
+    "words": 11,
+    "place": 11,
+    "text": 12,
+    "clear": 10,
+    "enough": 8
+   },
+   "slop with facts, then Focus": {
+    "tokens": 1409,
+    "largest": 156,
+    "words": 11,
+    "place": 11,
+    "text": 12,
+    "clear": 10,
+    "enough": 8
+   },
+   "bend text": {
+    "tokens": 1033,
+    "largest": 109,
+    "words": 8,
+    "place": 10,
+    "text": 9,
+    "clear": 11,
+    "enough": 5,
+    "expected": 11,
+    "found": 10,
+    "reason": 8,
+    "fix": 1
+   },
+   "bend then the function": {
+    "tokens": 1457,
+    "largest": 165,
+    "words": 8,
+    "place": 10,
+    "text": 10,
+    "clear": 11,
+    "enough": 5
+   },
+   "bend then the file": {
+    "tokens": 6542,
+    "largest": 584,
+    "words": 10,
+    "place": 10,
+    "text": 11,
+    "clear": 11,
+    "enough": 7
+   }
+  },
+  "repaired from Slop's answer alone": {
+   "argument_type, JSON": true,
+   "broken_promise, text": true
+  },
+  "slips": [
+   {
+    "name": "argument_type",
+    "mistake": "A price is a u32 or U32, but the function that splits it counts in usize or Nat.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:29:9 each — type mismatch\n"
+     },
+     "json": {
+      "tokens": 97,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 21,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 20,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 28,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "postage.slop:29:9 each — type mismatch (expected usize, got u32)\n  = share(price(parcel),people)\n"
+     },
+     "with facts and three lines": {
+      "tokens": 36,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 49,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 56,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 449,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 456,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 136,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 142,
+      "enough": true
+     },
+     "why": "The text gives a position and no type. Only --json has both types. Two insertions at its byte range repaired the program."
+    },
+    "bend": {
+     "text": {
+      "tokens": 80,
+      "says": [
+       "expected",
+       "found"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : Nat\n- observed : U32\nContext:\n- parcel : Parcel\n- people : Nat\nLocation: each\n38 | def each(parcel: Parcel, people: Nat) -> Nat:\n39>|   Split.share(price(parcel), people)\n   |               ^^^^^^^^^^^^^\n40 | \n--> postage.bend:39:15\n"
+     },
+     "then the function": {
+      "tokens": 101,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 551,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "Both types and the line are there. The guide shows `U32.to_nat`."
+    }
+   },
+   {
+    "name": "argument_order",
+    "mistake": "Two arguments of different types are swapped.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:22:7 price — type mismatch\n"
+     },
+     "json": {
+      "tokens": 103,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 24,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 20,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 31,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "postage.slop:22:7 price — type mismatch (expected Zone, got u32)\n  fee(parcel.grams,parcel.zone)+extra\n"
+     },
+     "with facts and three lines": {
+      "tokens": 52,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 67,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 74,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 451,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 458,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 127,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 134,
+      "enough": true
+     },
+     "why": "The position points at the first argument, but nothing says that a Zone belongs there."
+    },
+    "bend": {
+     "text": {
+      "tokens": 95,
+      "says": [
+       "expected",
+       "found"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : Zone\n- observed : U32\nContext:\n- zone  : Zone\n- grams : U32\n- more  : U32\nLocation: price\n34 |       more = extra((grams > 2000 : U32))\n35>|       (fee(grams, zone) + more : U32)\n   |            ^^^^^\n36 | \n--> postage.bend:35:12\n"
+     },
+     "then the function": {
+      "tokens": 147,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 571,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "The list of variables shows which of the two is a Zone."
+    }
+   },
+   {
+    "name": "missing_case",
+    "mistake": "A match leaves out one case.",
+    "slop": {
+     "text": {
+      "tokens": 16,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "0",
+       "Pickup"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:11:3 fee — non-exhaustive match\n"
+     },
+     "json": {
+      "tokens": 96,
+      "says": [
+       "expected",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "0"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 21,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 19,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 24,
+      "place": true,
+      "text": false,
+      "missing": [
+       "0"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:11:3 fee — non-exhaustive match (missing Pickup)\n  = match zone {\n"
+     },
+     "with facts and three lines": {
+      "tokens": 43,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 82,
+      "enough": true
+     },
+     "with facts, then the function": {
+      "tokens": 85,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 448,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 451,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 95,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 98,
+      "enough": true
+     },
+     "why": "The text doesn't name the missing case. --json does. Neither can know the price."
+    },
+    "bend": {
+     "text": {
+      "tokens": 85,
+      "says": [
+       "expected",
+       "fix",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "0"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- message  : this match doesn't cover postage.Pickup\nLocation: fee\n14 | def fee(zone: Zone, grams: U32) -> U32:\n15>|   match zone:\n   |   ^^^^^^^^^^^\n16 |     case Near{}:\nNote: add the missing cases, or a catch-all case.\n--> postage.bend:15:3\n"
+     },
+     "then the function": {
+      "tokens": 145,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 551,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "It names the case and what to do. The price has to come from somewhere else."
+    }
+   },
+   {
+    "name": "unknown_name",
+    "mistake": "The code uses a variable by a name that it doesn't have.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:13:18 fee — unknown local\n"
+     },
+     "json": {
+      "tokens": 68,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 30,
+      "enough": true
+     },
+     "with facts": {
+      "tokens": 22,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 39,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "postage.slop:13:18 fee — unknown local distance (known: zone, grams, km)\n  Far(km) => 300+distance/10+grams/100,\n"
+     },
+     "with facts and three lines": {
+      "tokens": 55,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 85,
+      "enough": true
+     },
+     "with facts, then the function": {
+      "tokens": 94,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 451,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 460,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 98,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 107,
+      "enough": true
+     },
+     "why": "Neither form repeats the unknown name or lists the known ones."
+    },
+    "bend": {
+     "text": {
+      "tokens": 92,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : a defined name\n- observed : distance\nContext:\n- km    : U32\n- grams : U32\nLocation: fee\n18 |     case Far{km}:\n19>|       (300 + distance / 10 + grams / 100 : U32)\n   |              ^^^^^^^^\n20 |     case Pickup{}:\n--> postage.bend:19:14\n"
+     },
+     "then the function": {
+      "tokens": 161,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 567,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "Only `km` and `grams` are in scope, and `grams` is already in the line."
+    }
+   },
+   {
+    "name": "misspelled_function",
+    "mistake": "A library function is called by its Python name, startswith.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:37:3 insured — unknown function\n"
+     },
+     "json": {
+      "tokens": 68,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 23,
+      "enough": true
+     },
+     "with facts": {
+      "tokens": 15,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 25,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "postage.slop:37:3 insured — unknown function startswith\n  = startswith(label,0,\"INS\")\n"
+     },
+     "with facts and three lines": {
+      "tokens": 36,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 44,
+      "enough": true
+     },
+     "with facts, then the function": {
+      "tokens": 46,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 451,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 453,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 48,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 50,
+      "enough": true
+     },
+     "why": "It doesn't repeat the name. The card lists `starts_with`, so the name alone would do."
+    },
+    "bend": {
+     "text": {
+      "tokens": 73,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "starts_with"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : a defined name\n- observed : String.startswith\nContext:\n- label : String\nLocation: insured\n44 | def insured(label: String) -> Bool:\n45>|   String.startswith(label, \"INS\")\n   |   ^^^^^^^^^^^^^^^^^\n46 | \n--> postage.bend:45:3\n"
+     },
+     "then the function": {
+      "tokens": 90,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 547,
+      "place": true,
+      "text": true,
+      "missing": [
+       "starts_with"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "why": "It doesn't suggest the right name, and the guide never mentions it. `bend base String` would."
+    }
+   },
+   {
+    "name": "argument_count",
+    "mistake": "A call leaves out its last argument.",
+    "slop": {
+     "text": {
+      "tokens": 15,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "grams"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:22:3 price — wrong number of arguments\n"
+     },
+     "json": {
+      "tokens": 70,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "grams"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 22,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 28,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 35,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "postage.slop:22:3 price — wrong number of arguments (fn fee(zone:Zone,grams:u32)->u32)\n  fee(parcel.zone)+extra\n"
+     },
+     "with facts and three lines": {
+      "tokens": 56,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 65,
+      "enough": true
+     },
+     "with facts, then the function": {
+      "tokens": 78,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 449,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 462,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 125,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 138,
+      "enough": true
+     },
+     "why": "It doesn't say which function, how many it takes or what they are."
+    },
+    "bend": {
+     "text": {
+      "tokens": 107,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : U32\n- observed : @grams:U32 -> U32\nContext:\n- zone  : Zone\n- grams : U32\n- more  : U32\nLocation: price\n34 |       more = extra((grams > 2000 : U32))\n35>|       (fee(zone) + more : U32)\n   |        ^^^^^^^^^\n36 | \nNote: this call is missing arguments.\n--> postage.bend:35:8\n"
+     },
+     "then the function": {
+      "tokens": 156,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 580,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "The type of the unfinished call names the missing argument, and a variable with that name is in scope."
+    }
+   },
+   {
+    "name": "missing_result",
+    "mistake": "The last line stores the result in a variable, and nothing returns it.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:22:3 price — unsupported expression\n"
+     },
+     "json": {
+      "tokens": 68,
+      "says": [],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 27,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 13,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 27,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:22:3 price — unsupported expression\n  let total=fee(parcel.zone,parcel.grams)+extra\n"
+     },
+     "with facts and three lines": {
+      "tokens": 48,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 70,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 70,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 454,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 454,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 130,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 130,
+      "enough": false
+     },
+     "why": "It points at the right line and calls it an unsupported expression, which says nothing about a result."
+    },
+    "bend": {
+     "text": {
+      "tokens": 90,
+      "says": [
+       "expected",
+       "found"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : a term (the keyword 'def' cannot head one)\n- observed : 'def'\nLocation:\n37 | # The price for each of several people who share a parcel.\n38>| def each(parcel: Parcel, people: Nat) -> Nat:\n   | ^^^\n39 |   Split.share(U32.to_nat(price(parcel)), people)\n--> postage.bend:38:1\n"
+     },
+     "then the function": {
+      "tokens": 115,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 567,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "why": "It points at the next function, three lines below the mistake."
+    }
+   },
+   {
+    "name": "no_progress",
+    "mistake": "A loop forgets to advance, or a recursive call gets the whole text again.",
+    "slop": {
+     "text": {
+      "tokens": 86,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:44:54 indent — the loop measure must decrease on every back edge\nlabel.len-i\nindent(label=[32])\n  → before=1, after=1\nLoop at byte 1115 admits {}\nThe invariant allows this state. An actual run might never reach it.\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "json": {
+      "tokens": 193,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 86,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 86,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 86,
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:44:54 indent — the loop measure must decrease on every back edge\nlabel.len-i\nindent(label=[32])\n  → before=1, after=1\nLoop at byte 1115 admits {}\nThe invariant allows this state. An actual run might never reach it.\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "with facts and three lines": {
+      "tokens": 86,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 143,
+      "enough": true
+     },
+     "with facts, then the function": {
+      "tokens": 143,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 518,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 518,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 143,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 143,
+      "enough": true
+     },
+     "why": "The measure `label.len-i` and an input show that `i` stands still. The loop itself isn't visible."
+    },
+    "bend": {
+     "text": {
+      "tokens": 109,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : a call smaller than indent(SCon{' ', rest}) (arguments are read left to right: each passed unchanged until one shrinks)\n- observed : indent(SCon{' ', rest})\nContext:\n- rest : String\nLocation: indent\n52 |     case SCon{' ', rest}:\n53>|       1n+indent(label)\n   |          ^^^^^^\n54 |     case SCon{c, rest}:\n--> postage.bend:53:10\n"
+     },
+     "then the function": {
+      "tokens": 165,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 584,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "The smaller text is the only variable in scope."
+    }
+   },
+   {
+    "name": "borrowed_syntax",
+    "mistake": "An if in the style of Rust or Python.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:21:38 price — unsupported expression\n"
+     },
+     "json": {
+      "tokens": 68,
+      "says": [],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 35,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 13,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 35,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "postage.slop:21:38 price — unsupported expression\n  let extra:u32=if parcel.grams>2000 { 400 } else { 0 }\n"
+     },
+     "with facts and three lines": {
+      "tokens": 48,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 69,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 69,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 453,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 453,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 129,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 129,
+      "enough": false
+     },
+     "why": "An unsupported expression could be anything. It doesn't mention `then`."
+    },
+    "bend": {
+     "text": {
+      "tokens": 59,
+      "says": [],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : '='\n- observed : ':'\nLocation:\n24 | def extra(heavy: Bool) -> U32:\n25>|   if heavy:\n   |           ^\n26 |     400\n--> postage.bend:25:11\n"
+     },
+     "then the function": {
+      "tokens": 85,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 527,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": false,
+      "enough": false
+     },
+     "why": "It takes `if heavy` for two new names and wants an `=`. Nothing says that Bend has no `if`. Only the guide does."
+    }
+   },
+   {
+    "name": "constructor_fields",
+    "mistake": "A constructor leaves out a field.",
+    "slop": {
+     "text": {
+      "tokens": 15,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "Near"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:33:3 letter — wrong number of arguments\n"
+     },
+     "json": {
+      "tokens": 70,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [
+       "Near"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 21,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 27,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 33,
+      "place": true,
+      "text": true,
+      "missing": [
+       "Near"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:33:3 letter — wrong number of arguments (type Parcel = {zone:Zone,grams:u32})\n  = Parcel(20)\n"
+     },
+     "with facts and three lines": {
+      "tokens": 40,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 35,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 47,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 451,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 463,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 61,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 73,
+      "enough": true
+     },
+     "why": "It names neither the constructor nor its fields."
+    },
+    "bend": {
+     "text": {
+      "tokens": 64,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "Near"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : postage.Parcel with 2 fields\n- observed : Parcel{20}\nLocation: letter\n41 | def letter() -> Parcel:\n42>|   Parcel{20}\n   |   ^^^^^^^^^^\n43 | \n--> postage.bend:42:3\n"
+     },
+     "then the function": {
+      "tokens": 75,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 536,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "It counts the fields without naming them, so the missing zone stays a guess."
+    }
+   },
+   {
+    "name": "broken_promise",
+    "mistake": "Picking up a parcel costs 300 cents, and a contract or a law says that it's free.",
+    "slop": {
+     "text": {
+      "tokens": 71,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:10:3 fee — the result can violate the postcondition\nensures zone!=Pickup || out==0\nfee(zone=\"Pickup\", grams=4294967295)\n  → out=300\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "json": {
+      "tokens": 163,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 71,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 71,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 71,
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:10:3 fee — the result can violate the postcondition\nensures zone!=Pickup || out==0\nfee(zone=\"Pickup\", grams=4294967295)\n  → out=300\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "with facts and three lines": {
+      "tokens": 71,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 143,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 143,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 509,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 509,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 156,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 156,
+      "enough": false
+     },
+     "why": "It points at the promise and not at the arm, so our rule says no. The input still gives the arm away. An edit made from this text alone repaired the program."
+    },
+    "bend": {
+     "text": {
+      "tokens": 93,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : 300\n- observed : 0\nContext:\n- grams : U32\nLocation: Laws.pickup_is_free\n5 | def Laws.pickup_is_free(grams):\n6>|   {==}\n  |   ^^^^\n7 | \nNote: the left side of the equality is the expected, the right side is the observed.\n--> PROOF.bend:6:3\n"
+     },
+     "then the function": {
+      "tokens": 106,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 408,
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "why": "The labels are the wrong way round for a reader who fixes the code, and a note says so. It points into the proof and never names `fee`."
+    }
+   },
+   {
+    "name": "missing_import",
+    "mistake": "A call to a function in another file of the project, without the import.",
+    "slop": {
+     "text": {
+      "tokens": 13,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "share",
+       "split"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:27:3 each — unknown function\n"
+     },
+     "json": {
+      "tokens": 68,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "share",
+       "split"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 23,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 14,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 24,
+      "place": true,
+      "text": true,
+      "missing": [
+       "split"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:27:3 each — unknown function share\n  = share(usize(price(parcel)),people)\n"
+     },
+     "with facts and three lines": {
+      "tokens": 32,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 51,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 52,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 447,
+      "place": true,
+      "text": true,
+      "missing": [
+       "split"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 448,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 108,
+      "place": true,
+      "text": true,
+      "missing": [
+       "split"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 109,
+      "enough": false
+     },
+     "why": "It names neither the function nor a file that has it."
+    },
+    "bend": {
+     "text": {
+      "tokens": 86,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "split"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : a defined name\n- observed : Split.share\nContext:\n- parcel : Parcel\n- people : Nat\nLocation: each\n37 | def each(parcel: Parcel, people: Nat) -> Nat:\n38>|   Split.share(U32.to_nat(price(parcel)), people)\n   |   ^^^^^^^^^^^\n39 | \n--> postage.bend:38:3\n"
+     },
+     "then the function": {
+      "tokens": 111,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 553,
+      "place": true,
+      "text": true,
+      "missing": [
+       "split"
+      ],
+      "clear": true,
+      "enough": false
+     },
+     "why": "The unknown name starts with the alias, so the import is nearly certain. The file name is a guess."
+    }
+   }
+  ],
+  "more": [
+   {
+    "name": "unused_result",
+    "mistake": "A call returns a number, and nothing uses it.",
+    "slop": {
+     "text": {
+      "tokens": 12,
+      "says": [
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": false,
+      "enough": false,
+      "message": "notice.slop:13:3 main — type mismatch\n"
+     },
+     "json": {
+      "tokens": 81,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": true,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 17,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 18,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 23,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "notice.slop:13:3 main — type mismatch (expected Unit, got usize)\n  show(\"hello\")\n"
+     },
+     "with facts and three lines": {
+      "tokens": 31,
+      "enough": true
+     },
+     "then the function": {
+      "tokens": 44,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 50,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 92,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then the file": {
+      "tokens": 97,
+      "enough": true
+     },
+     "then Focus": {
+      "tokens": 77,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "with facts, then Focus": {
+      "tokens": 83,
+      "enough": true
+     },
+     "why": "Nothing says that the result is the problem, so an agent may look at the arguments."
+    },
+    "bend": {
+     "text": {
+      "tokens": 102,
+      "says": [
+       "expected",
+       "found"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : @-R:Type -> @k:(@_:Unit -> IO.OP<R>) -> IO.OP<R>\n- observed : @-R:Type -> @k:(@_:Nat -> IO.OP<R>) -> IO.OP<R>\nLocation: main\n10 |   do IO<Unit>:\n11>|     show(\"hello\")\n   |     ^^^^^^^^^^^^^\n12 |     IO.print(\"done\")\n--> notice.bend:11:5\n"
+     },
+     "then the function": {
+      "tokens": 126,
+      "enough": true
+     },
+     "then the file": {
+      "tokens": 168,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "It prints IO(Unit) and IO(Nat) as their definitions, so the two words that matter are deep inside."
+    }
+   },
+   {
+    "name": "broken_loop",
+    "mistake": "A counter starts at one, and the promise is that it never exceeds the number of items.",
+    "slop": {
+     "text": {
+      "tokens": 62,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:56:25 heavy — loop invariant may fail on entry\ninvariant n<=i\nheavy(grams=[], limit=0)\n  → n=1\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "json": {
+      "tokens": 174,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 62,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 62,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 62,
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:56:25 heavy — loop invariant may fail on entry\ninvariant n<=i\nheavy(grams=[], limit=0)\n  → n=1\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "with facts and three lines": {
+      "tokens": 62,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 126,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 126,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 500,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 500,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 126,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 126,
+      "enough": false
+     },
+     "why": "An empty list and `n=1` show what goes wrong. The line that sets `n` isn't in the message."
+    },
+    "bend": {
+     "text": {
+      "tokens": 95,
+      "says": [
+       "expected",
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [
+       "0"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : False{}\n- observed : True{}\nContext:\n- limit : U32\nLocation: Laws.heavy_fits\n30 |     case Nil{}:\n31>|       {==}\n   |       ^^^^\n32 |     case Con{g, rest}:\nNote: the left side of the equality is the expected, the right side is the observed.\n--> PROOF.bend:31:7\n"
+     },
+     "then the function": {
+      "tokens": 166,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 410,
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "why": "The proof's Nil case fails, so the empty list breaks the law. The message names neither `heavy` nor the number."
+    }
+   },
+   {
+    "name": "weak_proof",
+    "mistake": "The program is right, and the proof leaves out a step.",
+    "slop": {
+     "text": {
+      "tokens": 106,
+      "says": [
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:57:27 heavy — operation can leave the usize range\nheavy(grams=[1, 1], limit=0)\n  → value=18446744073709551616\nLoop at byte 1365 admits {\"n\": 18446744073709551615, \"i\": 1}\nThe invariant allows this state. An actual run might never reach it.\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "json": {
+      "tokens": 204,
+      "says": [
+       "found",
+       "reason"
+      ],
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with the line": {
+      "tokens": 106,
+      "enough": false
+     },
+     "with facts": {
+      "tokens": 106,
+      "enough": false
+     },
+     "with facts and the line": {
+      "tokens": 106,
+      "place": false,
+      "text": false,
+      "missing": [],
+      "clear": true,
+      "enough": false,
+      "message": "postage.slop:57:27 heavy — operation can leave the usize range\nheavy(grams=[1, 1], limit=0)\n  → value=18446744073709551616\nLoop at byte 1365 admits {\"n\": 18446744073709551615, \"i\": 1}\nThe invariant allows this state. An actual run might never reach it.\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\n"
+     },
+     "with facts and three lines": {
+      "tokens": 106,
+      "enough": false
+     },
+     "then the function": {
+      "tokens": 166,
+      "enough": false
+     },
+     "with facts, then the function": {
+      "tokens": 166,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 540,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then the file": {
+      "tokens": 540,
+      "enough": false
+     },
+     "then Focus": {
+      "tokens": 166,
+      "place": false,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": false
+     },
+     "with facts, then Focus": {
+      "tokens": 166,
+      "enough": false
+     },
+     "why": "A state with a huge `n` and `i=1` shows that the proof doesn't know how the two relate. The relation has to be found."
+    },
+    "bend": {
+     "text": {
+      "tokens": 181,
+      "says": [
+       "expected",
+       "found"
+      ],
+      "place": true,
+      "text": true,
+      "missing": [
+       "heavy_step"
+      ],
+      "clear": true,
+      "enough": false,
+      "message": "SOME PROOFS FAIL\nError:\n- expected : {Cmp.is_le(Nat.cmp(Nat.add(Postage.one(Cmp.is_gt(U32.cmp(g, limit))), Postage.heavy(rest, limit)), 1n+List.length(&2, U32, rest))) == True{} : Bool}\n- observed : {Cmp.is_le(Nat.cmp(Postage.heavy(rest, limit), List.length(&2, U32, rest))) == True{} : Bool}\nContext:\n- g     : U32\n- rest  : List<&2, U32>\n- limit : U32\nLocation: Laws.heavy_fits\n32 |     case Con{g, rest}:\n33>|       Laws.heavy_fits(rest, limit)\n   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n34 | \n--> PROOF.bend:33:7\n"
+     },
+     "then the function": {
+      "tokens": 224,
+      "enough": false
+     },
+     "then the file": {
+      "tokens": 468,
+      "place": true,
+      "text": true,
+      "missing": [],
+      "clear": true,
+      "enough": true
+     },
+     "why": "It shows what is known and what is missing. The lemma that connects them has to be found."
+    }
+   }
+  ]
+ },
+ "recorded": {
+  "trials": {
+   "easy, full card": 56,
+   "hard, full card": 48,
+   "hard, short card": 48,
+   "hard, no card": 48
+  },
+  "output tokens": {
+   "easy, full card": 80555,
+   "hard, full card": 362803,
+   "hard, short card": 359512,
+   "hard, no card": 574707
+  },
+  "replies": 253,
+  "messages": 48,
+  "messages by trials": {
+   "easy, full card": 2,
+   "hard, full card": 5,
+   "hard, no card": 41
+  },
+  "answered": 45,
+  "gone after one reply": 42,
+  "came after the last repair": 3,
+  "hid another error": {
+   "hard, no card": 12
+  },
+  "where that error stood": {
+   "in another function": 10,
+   "in the same function": 2
+  },
+  "output tokens of the replies to those later errors": 63658,
+  "hidden errors in each trial that ended with a message": [
+   0,
+   2,
+   2
+  ],
+  "types behind a type mismatch": {
+   "(expected Unit, got usize)": 7
+  },
+  "would get a fact": 22,
+  "tokens": {
+   "text": 995,
+   "offsets": 250,
+   "with the line": 1302,
+   "with facts": 802,
+   "with facts and the line": 1359,
+   "with facts and three lines": 2242
+  },
+  "kinds": {
+   "expected an identifier, found a reserved keyword": {
+    "seen": 9,
+    "answered": 9,
+    "gone": 9
+   },
+   "type mismatch": {
+    "seen": 7,
+    "answered": 7,
+    "gone": 6
+   },
+   "expected a variant with at most one payload": {
+    "seen": 6,
+    "answered": 6,
+    "gone": 6
+   },
+   "unsupported expression": {
+    "seen": 4,
+    "answered": 4,
+    "gone": 4
+   },
+   "cannot reassign scoped storage": {
+    "seen": 4,
+    "answered": 3,
+    "gone": 2
+   },
+   "unknown type": {
+    "seen": 4,
+    "answered": 4,
+    "gone": 4
+   },
+   "unsupported parameter type or mode": {
+    "seen": 3,
+    "answered": 3,
+    "gone": 3
+   },
+   "missing effect": {
+    "seen": 3,
+    "answered": 2,
+    "gone": 1
+   },
+   "write an element with xs.set(i,x)": {
+    "seen": 3,
+    "answered": 3,
+    "gone": 3
+   },
+   "unknown function": {
+    "seen": 2,
+    "answered": 1,
+    "gone": 1
+   },
+   "identifier": {
+    "seen": 1,
+    "answered": 1,
+    "gone": 1
+   },
+   "expected a named owner": {
+    "seen": 1,
+    "answered": 1,
+    "gone": 1
+   },
+   "a borrowed vector of u8 cannot become immutable Bytes": {
+    "seen": 1,
+    "answered": 1,
+    "gone": 1
+   }
+  }
+ },
+ "random": {
+  "slop": {
+   "programs": 60,
+   "lines": 5970,
+   "places": {
+    "misspelled call": 2316,
+    "swapped arguments": 979,
+    "wrong variable": 4172,
+    "dropped argument": 986,
+    "dropped case": 165
+   },
+   "misspelled call": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 18.5,
+      "largest": 21,
+      "sum": 1838,
+      "place": 100,
+      "text": 0,
+      "words": 42,
+      "clear": 98,
+      "enough": 0
+     },
+     "with the line": {
+      "median": 24.0,
+      "largest": 62,
+      "sum": 2625,
+      "place": 100,
+      "text": 100,
+      "words": 42,
+      "clear": 98,
+      "enough": 42
+     },
+     "with facts": {
+      "median": 15.0,
+      "largest": 18,
+      "sum": 1488,
+      "place": 100,
+      "text": 0,
+      "words": 42,
+      "clear": 100,
+      "enough": 0
+     },
+     "with facts and the line": {
+      "median": 26.0,
+      "largest": 64,
+      "sum": 2834,
+      "place": 100,
+      "text": 100,
+      "words": 42,
+      "clear": 100,
+      "enough": 42
+     },
+     "with facts and three lines": {
+      "median": 47.5,
+      "largest": 88,
+      "sum": 4761,
+      "place": 100,
+      "text": 100,
+      "words": 53,
+      "clear": 100,
+      "enough": 53
+     },
+     "then the function": {
+      "median": 182.0,
+      "largest": 1460,
+      "sum": 31608,
+      "place": 100,
+      "text": 100,
+      "words": 69,
+      "clear": 98,
+      "enough": 68
+     },
+     "with facts, then the function": {
+      "median": 181.0,
+      "largest": 1458,
+      "sum": 31258,
+      "place": 100,
+      "text": 100,
+      "words": 69,
+      "clear": 100,
+      "enough": 69
+     },
+     "then the file": {
+      "median": 2462.5,
+      "largest": 7086,
+      "sum": 295450,
+      "place": 100,
+      "text": 100,
+      "words": 94,
+      "clear": 100,
+      "enough": 94
+     },
+     "with facts, then the file": {
+      "median": 2459.5,
+      "largest": 7084,
+      "sum": 295098,
+      "place": 100,
+      "text": 100,
+      "words": 94,
+      "clear": 100,
+      "enough": 94
+     },
+     "then Focus": {
+      "median": 465.0,
+      "largest": 3187,
+      "sum": 62969,
+      "place": 100,
+      "text": 100,
+      "words": 72,
+      "clear": 100,
+      "enough": 72
+     },
+     "with facts, then Focus": {
+      "median": 460.0,
+      "largest": 3184,
+      "sum": 62618,
+      "place": 100,
+      "text": 100,
+      "words": 72,
+      "clear": 100,
+      "enough": 72
+     }
+    }
+   },
+   "dropped argument": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 21.0,
+      "largest": 23,
+      "sum": 2065,
+      "place": 100,
+      "text": 0,
+      "words": 30,
+      "clear": 100,
+      "enough": 0
+     },
+     "with the line": {
+      "median": 26.0,
+      "largest": 47,
+      "sum": 2802,
+      "place": 100,
+      "text": 100,
+      "words": 30,
+      "clear": 100,
+      "enough": 30
+     },
+     "with facts": {
+      "median": 15.0,
+      "largest": 48,
+      "sum": 2016,
+      "place": 100,
+      "text": 0,
+      "words": 40,
+      "clear": 100,
+      "enough": 0
+     },
+     "with facts and the line": {
+      "median": 33.0,
+      "largest": 81,
+      "sum": 3321,
+      "place": 100,
+      "text": 100,
+      "words": 40,
+      "clear": 100,
+      "enough": 40
+     },
+     "with facts and three lines": {
+      "median": 52.5,
+      "largest": 107,
+      "sum": 5385,
+      "place": 100,
+      "text": 100,
+      "words": 53,
+      "clear": 100,
+      "enough": 53
+     },
+     "then the function": {
+      "median": 191.5,
+      "largest": 1459,
+      "sum": 33981,
+      "place": 100,
+      "text": 100,
+      "words": 76,
+      "clear": 100,
+      "enough": 76
+     },
+     "with facts, then the function": {
+      "median": 198.5,
+      "largest": 1465,
+      "sum": 33932,
+      "place": 100,
+      "text": 100,
+      "words": 76,
+      "clear": 100,
+      "enough": 76
+     },
+     "then the file": {
+      "median": 2461.0,
+      "largest": 7085,
+      "sum": 315761,
+      "place": 100,
+      "text": 100,
+      "words": 92,
+      "clear": 100,
+      "enough": 92
+     },
+     "with facts, then the file": {
+      "median": 2455.0,
+      "largest": 7112,
+      "sum": 315694,
+      "place": 100,
+      "text": 100,
+      "words": 92,
+      "clear": 100,
+      "enough": 92
+     },
+     "then Focus": {
+      "median": 490.0,
+      "largest": 3184,
+      "sum": 69461,
+      "place": 100,
+      "text": 100,
+      "words": 82,
+      "clear": 100,
+      "enough": 82
+     },
+     "with facts, then Focus": {
+      "median": 484.0,
+      "largest": 3190,
+      "sum": 69401,
+      "place": 100,
+      "text": 100,
+      "words": 82,
+      "clear": 100,
+      "enough": 82
+     }
+    }
+   },
+   "swapped arguments": {
+    "slips": 100,
+    "caught": 83,
+    "messages": {
+     "text": {
+      "median": 19,
+      "largest": 27,
+      "sum": 1574,
+      "place": 83,
+      "text": 0,
+      "words": 83,
+      "clear": 8,
+      "enough": 0
+     },
+     "with the line": {
+      "median": 26,
+      "largest": 55,
+      "sum": 2281,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 8,
+      "enough": 8
+     },
+     "with facts": {
+      "median": 19,
+      "largest": 21,
+      "sum": 1570,
+      "place": 83,
+      "text": 0,
+      "words": 83,
+      "clear": 83,
+      "enough": 0
+     },
+     "with facts and the line": {
+      "median": 32,
+      "largest": 61,
+      "sum": 2747,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     },
+     "with facts and three lines": {
+      "median": 53,
+      "largest": 95,
+      "sum": 4548,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     },
+     "then the function": {
+      "median": 244,
+      "largest": 1458,
+      "sum": 26261,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 30,
+      "enough": 30
+     },
+     "with facts, then the function": {
+      "median": 241,
+      "largest": 1458,
+      "sum": 26257,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     },
+     "then the file": {
+      "median": 2462,
+      "largest": 7086,
+      "sum": 280066,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 75,
+      "enough": 75
+     },
+     "with facts, then the file": {
+      "median": 2461,
+      "largest": 7085,
+      "sum": 280001,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     },
+     "then Focus": {
+      "median": 533,
+      "largest": 3183,
+      "sum": 55301,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     },
+     "with facts, then Focus": {
+      "median": 532,
+      "largest": 3182,
+      "sum": 55235,
+      "place": 83,
+      "text": 83,
+      "words": 83,
+      "clear": 83,
+      "enough": 83
+     }
+    }
+   },
+   "dropped case": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 21.0,
+      "largest": 24,
+      "sum": 2115,
+      "place": 100,
+      "text": 0,
+      "words": 12,
+      "clear": 100,
+      "enough": 0
+     },
+     "with the line": {
+      "median": 29.0,
+      "largest": 47,
+      "sum": 2871,
+      "place": 100,
+      "text": 100,
+      "words": 19,
+      "clear": 100,
+      "enough": 19
+     },
+     "with facts": {
+      "median": 19.0,
+      "largest": 22,
+      "sum": 1921,
+      "place": 100,
+      "text": 0,
+      "words": 12,
+      "clear": 100,
+      "enough": 0
+     },
+     "with facts and the line": {
+      "median": 32.0,
+      "largest": 50,
+      "sum": 3204,
+      "place": 100,
+      "text": 100,
+      "words": 24,
+      "clear": 100,
+      "enough": 24
+     },
+     "with facts and three lines": {
+      "median": 45.0,
+      "largest": 86,
+      "sum": 4770,
+      "place": 100,
+      "text": 100,
+      "words": 28,
+      "clear": 100,
+      "enough": 28
+     },
+     "then the function": {
+      "median": 118.0,
+      "largest": 1051,
+      "sum": 17313,
+      "place": 100,
+      "text": 100,
+      "words": 25,
+      "clear": 100,
+      "enough": 25
+     },
+     "with facts, then the function": {
+      "median": 116.5,
+      "largest": 1048,
+      "sum": 17119,
+      "place": 100,
+      "text": 100,
+      "words": 37,
+      "clear": 100,
+      "enough": 37
+     },
+     "then the file": {
+      "median": 1021.5,
+      "largest": 7084,
+      "sum": 236090,
+      "place": 100,
+      "text": 100,
+      "words": 60,
+      "clear": 100,
+      "enough": 60
+     },
+     "with facts, then the file": {
+      "median": 1018.0,
+      "largest": 7080,
+      "sum": 235840,
+      "place": 100,
+      "text": 100,
+      "words": 71,
+      "clear": 100,
+      "enough": 71
+     },
+     "then Focus": {
+      "median": 267.0,
+      "largest": 1876,
+      "sum": 36680,
+      "place": 100,
+      "text": 100,
+      "words": 44,
+      "clear": 100,
+      "enough": 44
+     },
+     "with facts, then Focus": {
+      "median": 263.5,
+      "largest": 1872,
+      "sum": 36397,
+      "place": 100,
+      "text": 100,
+      "words": 44,
+      "clear": 100,
+      "enough": 44
+     }
+    }
+   },
+   "wrong variable": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 19.0,
+      "largest": 24,
+      "sum": 1868,
+      "place": 100,
+      "text": 0,
+      "words": 54,
+      "clear": 100,
+      "enough": 0
+     },
+     "with the line": {
+      "median": 27.0,
+      "largest": 63,
+      "sum": 2941,
+      "place": 100,
+      "text": 100,
+      "words": 54,
+      "clear": 100,
+      "enough": 54
+     },
+     "with facts": {
+      "median": 30.0,
+      "largest": 92,
+      "sum": 3513,
+      "place": 100,
+      "text": 0,
+      "words": 94,
+      "clear": 100,
+      "enough": 0
+     },
+     "with facts and the line": {
+      "median": 47.0,
+      "largest": 106,
+      "sum": 5143,
+      "place": 100,
+      "text": 100,
+      "words": 94,
+      "clear": 100,
+      "enough": 94
+     },
+     "with facts and three lines": {
+      "median": 66.0,
+      "largest": 142,
+      "sum": 7188,
+      "place": 100,
+      "text": 100,
+      "words": 97,
+      "clear": 100,
+      "enough": 97
+     },
+     "then the function": {
+      "median": 245.0,
+      "largest": 1459,
+      "sum": 32765,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "with facts, then the function": {
+      "median": 260.5,
+      "largest": 1502,
+      "sum": 34410,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "then the file": {
+      "median": 2464.0,
+      "largest": 7090,
+      "sum": 308019,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "with facts, then the file": {
+      "median": 2484.5,
+      "largest": 7131,
+      "sum": 309596,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "then Focus": {
+      "median": 462.5,
+      "largest": 3184,
+      "sum": 64467,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "with facts, then Focus": {
+      "median": 464.5,
+      "largest": 3226,
+      "sum": 66047,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     }
+    }
+   },
+   "all": {
+    "slips": 500,
+    "caught": 483,
+    "messages": {
+     "text": {
+      "median": 19,
+      "largest": 27,
+      "sum": 9460,
+      "place": 483,
+      "text": 0,
+      "words": 221,
+      "clear": 406,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with the line": {
+      "median": 26,
+      "largest": 63,
+      "sum": 13520,
+      "place": 483,
+      "text": 483,
+      "words": 228,
+      "clear": 406,
+      "enough": 153,
+      "percent": 30.9
+     },
+     "with facts": {
+      "median": 19,
+      "largest": 92,
+      "sum": 10508,
+      "place": 483,
+      "text": 0,
+      "words": 271,
+      "clear": 483,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with facts and the line": {
+      "median": 33,
+      "largest": 106,
+      "sum": 17249,
+      "place": 483,
+      "text": 483,
+      "words": 283,
+      "clear": 483,
+      "enough": 283,
+      "percent": 60.0
+     },
+     "with facts and three lines": {
+      "median": 52,
+      "largest": 142,
+      "sum": 26652,
+      "place": 483,
+      "text": 483,
+      "words": 314,
+      "clear": 483,
+      "enough": 314,
+      "percent": 66.2
+     },
+     "then the function": {
+      "median": 186,
+      "largest": 1460,
+      "sum": 141928,
+      "place": 483,
+      "text": 483,
+      "words": 353,
+      "clear": 428,
+      "enough": 299,
+      "percent": 61.0
+     },
+     "with facts, then the function": {
+      "median": 188,
+      "largest": 1502,
+      "sum": 142976,
+      "place": 483,
+      "text": 483,
+      "words": 365,
+      "clear": 483,
+      "enough": 365,
+      "percent": 76.4
+     },
+     "then the file": {
+      "median": 2459,
+      "largest": 7090,
+      "sum": 1435386,
+      "place": 483,
+      "text": 483,
+      "words": 429,
+      "clear": 475,
+      "enough": 421,
+      "percent": 87.3
+     },
+     "with facts, then the file": {
+      "median": 2454,
+      "largest": 7131,
+      "sum": 1436229,
+      "place": 483,
+      "text": 483,
+      "words": 440,
+      "clear": 483,
+      "enough": 440,
+      "percent": 91.4
+     },
+     "then Focus": {
+      "median": 419,
+      "largest": 3187,
+      "sum": 288878,
+      "place": 483,
+      "text": 483,
+      "words": 381,
+      "clear": 483,
+      "enough": 381,
+      "percent": 79.6
+     },
+     "with facts, then Focus": {
+      "median": 420,
+      "largest": 3226,
+      "sum": 289698,
+      "place": 483,
+      "text": 483,
+      "words": 381,
+      "clear": 483,
+      "enough": 381,
+      "percent": 79.6
+     }
+    }
+   },
+   "tokens of both types": {
+    "mismatches": 77,
+    "median": 6,
+    "largest": 8
+   }
+  },
+  "bend": {
+   "programs": 14,
+   "lines": 4594,
+   "places": {
+    "wrong variable": 5339,
+    "swapped arguments": 1427,
+    "dropped argument": 1434,
+    "misspelled call": 2463,
+    "dropped case": 434
+   },
+   "misspelled call": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 120.0,
+      "largest": 811,
+      "sum": 14553,
+      "place": 100,
+      "text": 100,
+      "words": 62,
+      "clear": 100,
+      "enough": 62
+     },
+     "then the function": {
+      "median": 220.0,
+      "largest": 2379,
+      "sum": 31863,
+      "place": 100,
+      "text": 100,
+      "words": 69,
+      "clear": 100,
+      "enough": 69
+     },
+     "then the file": {
+      "median": 1320.0,
+      "largest": 59252,
+      "sum": 603521,
+      "place": 100,
+      "text": 100,
+      "words": 97,
+      "clear": 100,
+      "enough": 97
+     },
+     "no variables": {
+      "median": 86.5,
+      "largest": 169,
+      "sum": 9610,
+      "place": 100,
+      "text": 100,
+      "words": 61,
+      "clear": 100,
+      "enough": 61
+     },
+     "no code": {
+      "median": 61.0,
+      "largest": 724,
+      "sum": 8610,
+      "place": 100,
+      "text": 0,
+      "words": 52,
+      "clear": 100,
+      "enough": 0
+     }
+    }
+   },
+   "dropped argument": {
+    "slips": 98,
+    "caught": 98,
+    "messages": {
+     "text": {
+      "median": 132.0,
+      "largest": 388,
+      "sum": 14792,
+      "place": 87,
+      "text": 94,
+      "words": 70,
+      "clear": 98,
+      "enough": 60
+     },
+     "then the function": {
+      "median": 237.5,
+      "largest": 2211,
+      "sum": 28851,
+      "place": 87,
+      "text": 98,
+      "words": 76,
+      "clear": 98,
+      "enough": 66
+     },
+     "then the file": {
+      "median": 1336.5,
+      "largest": 58806,
+      "sum": 602393,
+      "place": 87,
+      "text": 98,
+      "words": 94,
+      "clear": 98,
+      "enough": 83
+     },
+     "no variables": {
+      "median": 102.0,
+      "largest": 218,
+      "sum": 10417,
+      "place": 87,
+      "text": 94,
+      "words": 65,
+      "clear": 98,
+      "enough": 57
+     },
+     "no code": {
+      "median": 85.0,
+      "largest": 300,
+      "sum": 9730,
+      "place": 87,
+      "text": 0,
+      "words": 67,
+      "clear": 98,
+      "enough": 0
+     }
+    }
+   },
+   "swapped arguments": {
+    "slips": 97,
+    "caught": 71,
+    "messages": {
+     "text": {
+      "median": 126,
+      "largest": 462,
+      "sum": 9893,
+      "place": 68,
+      "text": 68,
+      "words": 71,
+      "clear": 71,
+      "enough": 68
+     },
+     "then the function": {
+      "median": 192,
+      "largest": 2367,
+      "sum": 19359,
+      "place": 68,
+      "text": 68,
+      "words": 71,
+      "clear": 71,
+      "enough": 68
+     },
+     "then the file": {
+      "median": 1041,
+      "largest": 58903,
+      "sum": 499422,
+      "place": 68,
+      "text": 71,
+      "words": 71,
+      "clear": 71,
+      "enough": 68
+     },
+     "no variables": {
+      "median": 98,
+      "largest": 184,
+      "sum": 7089,
+      "place": 68,
+      "text": 68,
+      "words": 71,
+      "clear": 71,
+      "enough": 68
+     },
+     "no code": {
+      "median": 81,
+      "largest": 412,
+      "sum": 6310,
+      "place": 68,
+      "text": 0,
+      "words": 71,
+      "clear": 71,
+      "enough": 0
+     }
+    }
+   },
+   "dropped case": {
+    "slips": 97,
+    "caught": 90,
+    "messages": {
+     "text": {
+      "median": 89.0,
+      "largest": 130,
+      "sum": 8313,
+      "place": 90,
+      "text": 90,
+      "words": 26,
+      "clear": 90,
+      "enough": 26
+     },
+     "then the function": {
+      "median": 151.5,
+      "largest": 382,
+      "sum": 14575,
+      "place": 90,
+      "text": 90,
+      "words": 39,
+      "clear": 90,
+      "enough": 39
+     },
+     "then the file": {
+      "median": 1272.0,
+      "largest": 58547,
+      "sum": 579658,
+      "place": 90,
+      "text": 90,
+      "words": 73,
+      "clear": 90,
+      "enough": 73
+     },
+     "no variables": {
+      "median": 86.0,
+      "largest": 111,
+      "sum": 7939,
+      "place": 90,
+      "text": 90,
+      "words": 24,
+      "clear": 90,
+      "enough": 24
+     },
+     "no code": {
+      "median": 47.0,
+      "largest": 83,
+      "sum": 4532,
+      "place": 90,
+      "text": 0,
+      "words": 12,
+      "clear": 90,
+      "enough": 0
+     }
+    }
+   },
+   "wrong variable": {
+    "slips": 100,
+    "caught": 100,
+    "messages": {
+     "text": {
+      "median": 118.0,
+      "largest": 542,
+      "sum": 13492,
+      "place": 100,
+      "text": 100,
+      "words": 99,
+      "clear": 100,
+      "enough": 99
+     },
+     "then the function": {
+      "median": 221.0,
+      "largest": 1665,
+      "sum": 27982,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "then the file": {
+      "median": 1334.5,
+      "largest": 58984,
+      "sum": 602611,
+      "place": 100,
+      "text": 100,
+      "words": 100,
+      "clear": 100,
+      "enough": 100
+     },
+     "no variables": {
+      "median": 100.5,
+      "largest": 216,
+      "sum": 10223,
+      "place": 100,
+      "text": 100,
+      "words": 79,
+      "clear": 100,
+      "enough": 79
+     },
+     "no code": {
+      "median": 63.5,
+      "largest": 418,
+      "sum": 7865,
+      "place": 100,
+      "text": 0,
+      "words": 90,
+      "clear": 100,
+      "enough": 0
+     }
+    }
+   },
+   "all": {
+    "slips": 492,
+    "caught": 459,
+    "messages": {
+     "text": {
+      "median": 114,
+      "largest": 811,
+      "sum": 61043,
+      "place": 445,
+      "text": 452,
+      "words": 328,
+      "clear": 459,
+      "enough": 315,
+      "percent": 69.4
+     },
+     "then the function": {
+      "median": 200,
+      "largest": 2379,
+      "sum": 122630,
+      "place": 445,
+      "text": 456,
+      "words": 355,
+      "clear": 459,
+      "enough": 342,
+      "percent": 75.1
+     },
+     "then the file": {
+      "median": 1316,
+      "largest": 59252,
+      "sum": 2887605,
+      "place": 445,
+      "text": 459,
+      "words": 435,
+      "clear": 459,
+      "enough": 421,
+      "percent": 91.7
+     },
+     "no variables": {
+      "median": 93,
+      "largest": 218,
+      "sum": 45278,
+      "place": 445,
+      "text": 452,
+      "words": 300,
+      "clear": 459,
+      "enough": 289,
+      "percent": 64.1
+     },
+     "no code": {
+      "median": 65,
+      "largest": 724,
+      "sum": 37047,
+      "place": 445,
+      "text": 0,
+      "words": 292,
+      "clear": 459,
+      "enough": 0,
+      "percent": 0.0
+     }
+    }
+   }
+  },
+  "other samples": {
+   "1": {
+    "slop": {
+     "text": {
+      "median": 19.0,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with the line": {
+      "median": 25.0,
+      "enough": 141,
+      "percent": 28.4
+     },
+     "with facts": {
+      "median": 19.0,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with facts and the line": {
+      "median": 33.0,
+      "enough": 282,
+      "percent": 59.6
+     },
+     "with facts and three lines": {
+      "median": 51.0,
+      "enough": 317,
+      "percent": 66.6
+     },
+     "then the function": {
+      "median": 192.5,
+      "enough": 291,
+      "percent": 59.1
+     },
+     "with facts, then the function": {
+      "median": 194.5,
+      "enough": 363,
+      "percent": 75.8
+     },
+     "then the file": {
+      "median": 2459.0,
+      "enough": 420,
+      "percent": 86.8
+     },
+     "with facts, then the file": {
+      "median": 2454.5,
+      "enough": 437,
+      "percent": 90.6
+     },
+     "then Focus": {
+      "median": 420.0,
+      "enough": 375,
+      "percent": 78.1
+     },
+     "with facts, then Focus": {
+      "median": 416.0,
+      "enough": 378,
+      "percent": 78.8
+     }
+    },
+    "bend": {
+     "text": {
+      "median": 114,
+      "enough": 303,
+      "percent": 68.2
+     },
+     "then the function": {
+      "median": 200,
+      "enough": 322,
+      "percent": 72.2
+     },
+     "then the file": {
+      "median": 1306,
+      "enough": 412,
+      "percent": 91.5
+     },
+     "no variables": {
+      "median": 95,
+      "enough": 280,
+      "percent": 63.5
+     },
+     "no code": {
+      "median": 62,
+      "enough": 0,
+      "percent": 0.0
+     }
+    }
+   },
+   "2": {
+    "slop": {
+     "text": {
+      "median": 19.0,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with the line": {
+      "median": 25.0,
+      "enough": 131,
+      "percent": 26.5
+     },
+     "with facts": {
+      "median": 19.0,
+      "enough": 0,
+      "percent": 0.0
+     },
+     "with facts and the line": {
+      "median": 31.0,
+      "enough": 263,
+      "percent": 55.8
+     },
+     "with facts and three lines": {
+      "median": 51.0,
+      "enough": 299,
+      "percent": 63.0
+     },
+     "then the function": {
+      "median": 191.5,
+      "enough": 287,
+      "percent": 58.7
+     },
+     "with facts, then the function": {
+      "median": 189.0,
+      "enough": 348,
+      "percent": 72.8
+     },
+     "then the file": {
+      "median": 2225.5,
+      "enough": 423,
+      "percent": 87.6
+     },
+     "with facts, then the file": {
+      "median": 2248.0,
+      "enough": 440,
+      "percent": 91.2
+     },
+     "then Focus": {
+      "median": 379.0,
+      "enough": 371,
+      "percent": 77.4
+     },
+     "with facts, then Focus": {
+      "median": 380.0,
+      "enough": 371,
+      "percent": 77.4
+     }
+    },
+    "bend": {
+     "text": {
+      "median": 116,
+      "enough": 316,
+      "percent": 69.3
+     },
+     "then the function": {
+      "median": 203,
+      "enough": 333,
+      "percent": 73.0
+     },
+     "then the file": {
+      "median": 1317,
+      "enough": 418,
+      "percent": 91.2
+     },
+     "no variables": {
+      "median": 93,
+      "enough": 291,
+      "percent": 64.3
+     },
+     "no code": {
+      "median": 65,
+      "enough": 0,
+      "percent": 0.0
+     }
+    }
+   }
+  }
+ },
+ "lookups": {
+  "documents": {
+   "bend guide": 7981,
+   "bend base": 34301,
+   "slop short card": 3497,
+   "slop design/card.md": 12054,
+   "slop GUIDE.md": 42906,
+   "slop tools/focus.md": 11291,
+   "slop std/vec.slop": 213,
+   "slop std/map.slop": 1278,
+   "slop std/": 39432
+  },
+  "lookups": [
+   {
+    "question": "list the commands",
+    "slop": {
+     "command": "./slop --help",
+     "status": 0,
+     "tokens": 1966
+    },
+    "bend": {
+     "command": "bend --help",
+     "status": 0,
+     "tokens": 276
+    }
+   },
+   {
+    "question": "learn the language",
+    "bend": {
+     "command": "bend guide",
+     "status": 0,
+     "tokens": 7981
+    }
+   },
+   {
+    "question": "list the library's types",
+    "bend": {
+     "command": "bend base --types",
+     "status": 0,
+     "tokens": 819
+    }
+   },
+   {
+    "question": "list the functions for lists",
+    "bend": {
+     "command": "bend base List",
+     "status": 0,
+     "tokens": 3020
+    }
+   },
+   {
+    "question": "a function that tests for a prefix",
+    "slop": {
+     "command": "./slop focus starts_with",
+     "status": 0,
+     "tokens": 12
+    },
+    "bend": {
+     "command": "bend base String.starts_with",
+     "status": 0,
+     "tokens": 179
+    }
+   },
+   {
+    "question": "read an item that may be missing",
+    "slop": {
+     "command": "./slop focus get --file std/vec.slop",
+     "status": 0,
+     "tokens": 64
+    },
+    "bend": {
+     "command": "bend base List.get",
+     "status": 0,
+     "tokens": 78
+    }
+   },
+   {
+    "question": "insert into a map",
+    "slop": {
+     "command": "./slop focus put --file std/map.slop",
+     "status": 0,
+     "tokens": 165
+    },
+    "bend": {
+     "command": "bend base Map.set",
+     "status": 0,
+     "tokens": 261
+    }
+   },
+   {
+    "question": "a library function by its bare name",
+    "slop": {
+     "command": "./slop focus get",
+     "status": 1,
+     "tokens": 9
+    },
+    "bend": {
+     "command": "bend base get",
+     "status": 1,
+     "tokens": 12
+    }
+   },
+   {
+    "question": "a name that Slop's compiler has too",
+    "slop": {
+     "command": "./slop focus lookup",
+     "status": 0,
+     "tokens": 201
+    }
+   },
+   {
+    "question": "a function that doesn't exist",
+    "slop": {
+     "command": "./slop focus nosuch",
+     "status": 1,
+     "tokens": 10
+    },
+    "bend": {
+     "command": "bend base nosuch",
+     "status": 1,
+     "tokens": 13
+    }
+   },
+   {
+    "question": "an option that doesn't exist",
+    "slop": {
+     "command": "./slop check --nosuch hello.slop",
+     "status": 2,
+     "tokens": 1966
+    },
+    "bend": {
+     "command": "bend hello.bend --nosuch",
+     "status": 1,
+     "tokens": 13
+    }
+   },
+   {
+    "question": "list every function of the library",
+    "slop": {
+     "command": "cat std/*.slop | ./slop outline",
+     "status": 0,
+     "tokens": 2166
+    },
+    "bend": {
+     "command": "bend base | grep '^def '",
+     "status": 0,
+     "tokens": 8045
+    }
+   }
+  ],
+  "help names a document": {
+   "slop": false,
+   "bend": true
+  }
+ },
+ "hole": [
+  {
+   "side": "bend",
+   "question": "What belongs here?",
+   "wrote": [
+    "?body"
+   ],
+   "command": "bend postage.bend",
+   "status": 1,
+   "tokens": 85,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : Nat\n- observed : ?body\nContext:\n- g     : U32\n- rest  : List<&2, U32>\n- limit : U32\nLocation: heavy\n69 |     case Con{g, rest}:\n70>|       ?body\n   |       ^^^^^\n71 | \n--> postage.bend:70:7\n"
+  },
+  {
+   "side": "bend",
+   "question": "What belongs in this argument?",
+   "wrote": [
+    "Nat.add(one(?over), heavy(rest, limit))"
+   ],
+   "command": "bend postage.bend",
+   "status": 1,
+   "tokens": 93,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : Bool\n- observed : ?over\nContext:\n- g     : U32\n- rest  : List<&2, U32>\n- limit : U32\nLocation: heavy\n69 |     case Con{g, rest}:\n70>|       Nat.add(one(?over), heavy(rest, limit))\n   |                   ^^^^^\n71 | \n--> postage.bend:70:19\n"
+  },
+  {
+   "side": "bend",
+   "question": "What belongs in these two places?",
+   "wrote": [
+    "?body",
+    "?near"
+   ],
+   "command": "bend postage.bend",
+   "status": 1,
+   "tokens": 70,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : U32\n- observed : ?near\nContext:\n- grams : U32\nLocation: fee\n16 |     case Near{}:\n17>|       ?near\n   |       ^^^^^\n18 |     case Far{km}:\n--> postage.bend:17:7\n"
+  },
+  {
+   "side": "bend",
+   "question": "Is everything else fine?",
+   "wrote": [
+    "?TODO"
+   ],
+   "command": "bend postage.bend",
+   "status": 1,
+   "tokens": 26,
+   "answer": "SOME PROOFS FAIL\nError: 1 TODO found.\nThe code is incomplete, and not a valid proof yet.\n"
+  },
+  {
+   "side": "bend",
+   "question": "Does an empty case pass?",
+   "wrote": [
+    ""
+   ],
+   "command": "bend postage.bend",
+   "status": 1,
+   "tokens": 50,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : a term\n- observed : end of input\nLocation:\n69 |     case Con{g, rest}:\n70>| \n   | ^\n--> postage.bend:70:1\n"
+  },
+  {
+   "side": "bend",
+   "question": "What is left to prove?",
+   "wrote": [
+    "?goal"
+   ],
+   "command": "bend PROOF.bend",
+   "status": 1,
+   "tokens": 142,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : {Cmp.is_le(Nat.cmp(Nat.add(Postage.one(Cmp.is_gt(U32.cmp(g, limit))), Postage.heavy(rest, limit)), 1n+List.length(&2, U32, rest))) == True{} : Bool}\n- observed : ?goal\nContext:\n- g     : U32\n- rest  : List<&2, U32>\n- limit : U32\nLocation: Laws.heavy_fits\n32 |     case Con{g, rest}:\n33>|       ?goal\n   |       ^^^^^\n34 | \n--> PROOF.bend:33:7\n"
+  },
+  {
+   "side": "bend",
+   "question": "Does a body that counts nothing pass?",
+   "wrote": [
+    "0n"
+   ],
+   "command": "bend PROOF.bend",
+   "status": 1,
+   "tokens": 192,
+   "answer": "SOME PROOFS FAIL\nError:\n- expected : {True{} == True{} : Bool}\n- observed : {Cmp.is_le(Nat.cmp(Nat.add(Postage.one(Cmp.is_gt(U32.cmp(g, limit))), 0n), 1n+List.length(&2, U32, rest))) == True{} : Bool}\nContext:\n- g     : U32\n- rest  : List<&2, U32>\n- limit : U32\nLocation: Laws.heavy_fits\n32 |     case Con{g, rest}:\n33>|       heavy_step((g > limit : U32), Postage.heavy(rest, limit), List.length(&2, U32, rest), Laws.heavy_fits(rest, limit))\n   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n34 | \n--> PROOF.bend:33:7\n"
+  },
+  {
+   "side": "bend",
+   "question": "The same with a new proof",
+   "wrote": [
+    "0n",
+    "{==}"
+   ],
+   "command": "bend PROOF.bend",
+   "status": 0,
+   "tokens": 14,
+   "answer": "ALL PROOFS CHECK\nUse --verdict for mathematical validity.\n"
+  },
+  {
+   "side": "slop",
+   "question": "What belongs here?",
+   "wrote": [
+    "n=_"
+   ],
+   "command": "./slop holes postage.slop",
+   "status": 0,
+   "tokens": 105,
+   "answer": "postage.slop:57:7: usize in heavy\n  i               loop variable\n  n               local\n  grams.len       length\n  share(_,_)      function  share(cents count:usize)->usize\n  each(_,_)       function  each(parcel:Parcel,people:usize)->usize\n  indent(_)       function  indent(label:Bytes)->usize\n  heavy(grams,_)  function  heavy(in grams:[u32],limit:u32)->usize\n  Effects allowed: none\n"
+  },
+  {
+   "side": "slop",
+   "question": "What belongs here? A whole statement",
+   "wrote": [
+    "_"
+   ],
+   "command": "./slop holes postage.slop",
+   "status": 0,
+   "tokens": 25,
+   "answer": "postage.slop:57:5: Unit in heavy\n  no name here fits\n  Effects allowed: none\n"
+  },
+  {
+   "side": "slop",
+   "question": "What belongs in this condition?",
+   "wrote": [
+    "if _ { n=n+1 }"
+   ],
+   "command": "./slop holes postage.slop",
+   "status": 0,
+   "tokens": 42,
+   "answer": "postage.slop:57:8: Bool in heavy\n  true        value\n  false       value\n  insured(_)  function  insured(label:Bytes)->Bool\n  Effects allowed: none\n"
+  },
+  {
+   "side": "slop",
+   "question": "What belongs in these two places?",
+   "wrote": [
+    "n=_",
+    "Near => _"
+   ],
+   "command": "./slop holes postage.slop",
+   "status": 0,
+   "tokens": 163,
+   "answer": "postage.slop:12:11: u32 in fee\n  grams     parameter\n  price(_)  function  price(parcel:Parcel)->u32\n  fee(_,_)  function  fee(zone:Zone,grams:u32)->u32\n  Effects allowed: none\npostage.slop:57:7: usize in heavy\n  i               loop variable\n  n               local\n  grams.len       length\n  share(_,_)      function  share(cents count:usize)->usize\n  each(_,_)       function  each(parcel:Parcel,people:usize)->usize\n  indent(_)       function  indent(label:Bytes)->usize\n  heavy(grams,_)  function  heavy(in grams:[u32],limit:u32)->usize\n  Effects allowed: none\n"
+  },
+  {
+   "side": "slop",
+   "question": "Does the gate refuse a hole?",
+   "wrote": [
+    "n=_"
+   ],
+   "command": "./slop check --library heavy postage.slop",
+   "status": 1,
+   "tokens": 13,
+   "answer": "postage.slop:57:7 heavy — unknown local\n"
+  },
+  {
+   "side": "slop",
+   "question": "Can we look at another function?",
+   "wrote": [
+    "n=_"
+   ],
+   "command": "./slop focus fee --checked --no-verify --file postage.slop",
+   "status": 1,
+   "tokens": 26,
+   "answer": "verification disabled (--no-verify)\npostage.slop:57:7: compile 1410 1411 unknown local\n"
+  },
+  {
+   "side": "slop",
+   "question": "What is in scope here? An assertion that fails",
+   "wrote": [
+    "assert(false,\"unfinished\")"
+   ],
+   "command": "./slop focus heavy --prove --file postage.slop",
+   "status": 1,
+   "tokens": 55,
+   "answer": "postage.slop:57:5 heavy — the runtime assertion may fail\nfalse\nheavy(grams=[0], limit=0)\nLoop at byte 1365 admits {\"i\": 0}\nThe invariant allows this state. An actual run might never reach it.\n"
+  },
+  {
+   "side": "slop",
+   "question": "The same with a false claim",
+   "wrote": [
+    "prove 0==1"
+   ],
+   "command": "./slop focus heavy --prove --file postage.slop",
+   "status": 1,
+   "tokens": 60,
+   "answer": "postage.slop:57:5 heavy — the claim may be false here\nprove 0==1\nheavy(grams=[0], limit=0)\nLoop at byte 1365 admits {\"i\": 0}\nThe invariant allows this state. An actual run might never reach it.\n"
+  },
+  {
+   "side": "slop",
+   "question": "Can we look at another function now?",
+   "wrote": [
+    "assert(false,\"unfinished\")"
+   ],
+   "command": "./slop focus fee --checked --no-verify --file postage.slop",
+   "status": 0,
+   "tokens": 92,
+   "answer": "verification disabled (--no-verify)\npub type Zone = Near | Far(u32) | Pickup\npub fn fee(zone:Zone,grams:u32)->u32 !{}\n  ensures out<=1000000000\n  ensures zone!=Pickup || out==0\n= match zone {\n  Near => 300+grams/100,\n  Far(km) => 300+km/10+grams/100,\n  Pickup => 0\n}\n"
+  },
+  {
+   "side": "slop",
+   "question": "Does an empty loop pass?",
+   "wrote": [
+    ""
+   ],
+   "command": "./slop check --library heavy postage.slop",
+   "status": 0,
+   "tokens": 15,
+   "answer": "verified source · 8 functions · 32 obligations · 2 loops\n"
+  },
+  {
+   "side": "slop",
+   "question": "Which type does this finished code have?",
+   "wrote": [],
+   "command": "./slop focus heavy --at 75 --no-verify --file postage.slop",
+   "status": 0,
+   "tokens": 23,
+   "answer": "verification disabled (--no-verify)\npostage.slop.heavy  u32  [73, 78)\n"
+  },
+  {
+   "side": "slop",
+   "question": "Which matches use this type?",
+   "wrote": [],
+   "command": "./slop focus Zone --matches --file postage.slop",
+   "status": 1,
+   "tokens": 22,
+   "answer": "postage.slop:8:5: compile 220 405 contracts cannot be compiled by this backend\n"
+  },
+  {
+   "side": "slop",
+   "question": "Does a body that counts nothing pass?",
+   "wrote": [],
+   "command": "./slop focus heavy --prove --body 0 --file postage.slop",
+   "status": 0,
+   "tokens": 27,
+   "answer": "proved heavy  ·  29 obligations  ·  8 functions  ·  3 calls\neffects !{} -> !{}\n"
+  },
+  {
+   "side": "slop",
+   "question": "What does the contract leave open?",
+   "wrote": [],
+   "command": "./slop focus heavy --prove --outcomes --body 0 --file postage.slop",
+   "status": 0,
+   "tokens": 66,
+   "answer": "proved heavy  ·  29 obligations  ·  8 functions  ·  3 calls\nheavy allows more than one result for the same input\n  heavy(grams=[0], limit=0)\n  → out=1\n  → out=0 (what your code does)\neffects !{} -> !{}\n"
+  },
+  {
+   "side": "slop",
+   "question": "What is left to prove?",
+   "wrote": [
+    ""
+   ],
+   "command": "./slop focus heavy --prove --file postage.slop",
+   "status": 1,
+   "tokens": 81,
+   "answer": "postage.slop:57:27 heavy — operation can leave the usize range\nheavy(grams=[1, 1], limit=0)\n  → value=18446744073709551616\nLoop at byte 1365 admits {\"n\": 18446744073709551615, \"i\": 1}\nThe invariant allows this state. An actual run might never reach it.\n"
+  }
+ ],
+ "round": {
+  "slop check": {
+   "slips": 12,
+   "commands": 24,
+   "typed": 264,
+   "edits": 676,
+   "read": 474,
+   "million instructions": 1908
+  },
+  "slop check --json": {
+   "slips": 12,
+   "commands": 24,
+   "typed": 312,
+   "edits": 676,
+   "read": 9268
+  },
+  "slop focus --prove": {
+   "slips": 11,
+   "commands": 22,
+   "typed": 864,
+   "edits": 311,
+   "read": 528,
+   "million instructions": 1893
+  },
+  "slop check --no-verify": {
+   "slips": 12,
+   "noticed": 10,
+   "million instructions": 14
+  },
+  "bend PROOF.bend": {
+   "slips": 12,
+   "commands": 24,
+   "typed": 144,
+   "edits": 686,
+   "read": 1201,
+   "million instructions": 1877
+  },
+  "bend postage.bend": {
+   "slips": 12,
+   "noticed": 11,
+   "million instructions": 1830
+  },
+  "bend postage.bend with the laws in it": {
+   "slips": 12,
+   "noticed": 12
+  }
+ }
+}

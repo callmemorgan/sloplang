@@ -1,0 +1,12 @@
+// Lower every element above a limit to that limit.
+pub fn cap(mut xs:Vec[u32],top:u32)->Unit !{state}
+  ensures (xs.len==old(xs.len) &&
+    all(0,xs.len,|i| xs[i]==(if old(xs[i])<top then old(xs[i]) else top)))
+= {
+  for i in 0..xs.len
+    invariant (xs.len==old(xs.len) &&
+      all(0,i,|j| xs[j]==(if old(xs[j])<top then old(xs[j]) else top)) &&
+      all(i,xs.len,|j| xs[j]==old(xs[j]))) {
+    if xs[i]>top { xs.set(i,top) }
+  }
+}

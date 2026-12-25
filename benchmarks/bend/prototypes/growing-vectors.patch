@@ -1,0 +1,14 @@
+--- a/bootstrap/vector.h
++++ b/bootstrap/vector.h
+@@ -99,7 +99,10 @@
+ #ifdef SLOP_VEC_TRACE
+         bool fresh = !owner->data;
+ #endif
+-        owner->data = slop_grow_array(owner->data, &owner->cap, end, width);
++        // Clang keeps a whole vector in memory once another function gets the address of a field.
++        size_t cap = owner->cap;
++        owner->data = slop_grow_array(owner->data, &cap, end, width);
++        owner->cap = cap;
+ #ifdef SLOP_VEC_TRACE
+         if (fresh) fputs("vec alloc\n", stderr);
+ #endif

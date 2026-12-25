@@ -1,0 +1,70 @@
+// Count the solutions that start with some of the first four rows of a 17 queens board.
+// Both counts wrap, as in the C program.
+type Stats = {solutions:u32,nodes:u32}
+
+// The columns that a queen can still take in the next row, one bit for each.
+fn open(columns left right:u32)->u32 !{} = 131071&~(columns | left | right)
+
+// Try each free column in this row. The other masks hold the columns and diagonals in use.
+fn solve(free columns left right:u32,rows:usize,before:Stats)->Stats !{}
+  requires 0<rows<=13
+  decreases rows
+= {
+  let mut rest=free
+  let mut solutions=before.solutions
+  let mut nodes=before.nodes
+  // Each pass clears one of the 32 bits.
+  for pass in 0..32 {
+    if rest==0 { break }
+    let less=rest&(rest-1)
+    let bit=rest^less
+    let taken=columns | bit
+    nodes=nodes +% 1
+    if rows==1 { solutions=solutions +% 1 } else {
+      let l=(left | bit)<<1
+      let r=(right | bit)>>1
+      let below=open(taken,l,r)
+      if below!=0 {
+        let after=solve(below,taken,l,r,rows-1,Stats(solutions,nodes))
+        solutions=after.solutions
+        nodes=after.nodes
+      }
+    }
+    rest=less
+  }
+  Stats(solutions,nodes)
+}
+
+// Read four columns from the digits of i in base 17 and search the rows below them.
+fn prefix(i:u32)->Stats !{} = {
+  let mut taken:u32=0
+  let mut l:u32=0
+  let mut r:u32=0
+  let mut place:u32=4913
+  while place>0 decreases usize(place) {
+    let bit=u32(1)<<(i/place%17)
+    if bit&(taken | l | r)!=0 { return Stats(0,0) }
+    taken=taken | bit
+    l=(l | bit)<<1
+    r=(r | bit)>>1
+    place=place/17
+  }
+  solve(open(taken,l,r),taken,l,r,13,Stats(0,0))
+}
+
+fn main()->Unit !{io}
+  ensures stdout.len>0
+= {
+  let starts=131072
+  let mut solutions:u32=0
+  let mut nodes:u32=0
+  for j in 0..starts {
+    let i=u32(j) *% 2654435761 & u32(starts-1)
+    if i<11730 {
+      let found=prefix(i)
+      solutions=solutions +% found.solutions
+      nodes=nodes +% found.nodes
+    }
+  }
+  print_num(solutions *% 2654435761 ^ nodes)
+}

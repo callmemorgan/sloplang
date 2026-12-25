@@ -1,0 +1,1198 @@
+{
+ "setup": {
+  "processor": "AMD Ryzen 9 9900X3D 12-Core Processor",
+  "cc": "cc (GCC) 16.2.1 20261122",
+  "clang": "clang version 23.1.7",
+  "bend": "2.0.41",
+  "slop": "7ca788dd9dd4d87b72dc5acd5fe72f37ff9866c1"
+ },
+ "mistakes": {
+  "moved": {
+   "title": "Change a row after handing it over",
+   "slop": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "first.slop:6:3 add_row — use after move\n",
+      "tokens": 14,
+      "names_variable": false,
+      "points_at": [
+       6
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": false,
+      "advice": []
+     },
+     "check --no-verify": {
+      "text": "first.slop:6:3: compile 197 209 use after move\n",
+      "tokens": 17,
+      "names_variable": false,
+      "points_at": [
+       6
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": false,
+      "advice": []
+     },
+     "check --json": {
+      "names_variable": true,
+      "points_at": [
+       6
+      ],
+      "shows_every_place": false,
+      "advice": ""
+     }
+    },
+    "fixed, extra tokens": 0,
+    "default check of the right one": "fixed.slop main — describe the bytes written to stdout with an ensures clause"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : row\n- observed : row (consumed more than once)\nContext:\n- table : List<&1, Array<U32>>\n- n     : U32\nLocation: add_row\n4 | def add_row(table: List<&1, Array<U32>>, n: U32) -> List<&1, Array<U32>>:\n5>|   row = [0 : U32*4n]\n  |   ^^^\n6 |   longer = {row <> table : List<&1, Array<U32>>}\n--> first.bend:5:3\n",
+      "tokens": 128,
+      "names_variable": true,
+      "points_at": [
+       5
+      ],
+      "points_at_the_mistake": false,
+      "shows_every_place": false,
+      "advice": []
+     }
+    },
+    "fixed, extra tokens": -15
+   }
+  },
+  "used_twice": {
+   "title": "Use a list twice",
+   "slop": {
+    "refused": false,
+    "default check of the right one": "first.slop main — describe the bytes written to stdout with an ensures clause"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : xs\n- observed : xs (consumed more than once)\nLocation: mean\n10 | # Read the same list twice, once for its sum and once for its length.\n11>| def mean(xs: List<U32>) -> U32:\n   |          ^^\n12 |   (sum(xs, 0) / U32.from_nat(List.length(&1, U32, xs)) : U32)\n--> first.bend:11:10\n",
+      "tokens": 105,
+      "names_variable": true,
+      "points_at": [
+       11
+      ],
+      "points_at_the_mistake": false,
+      "shows_every_place": true,
+      "advice": []
+     }
+    },
+    "fixed, extra tokens": 3
+   }
+  },
+  "called_twice": {
+   "title": "Call a function twice that holds a local value",
+   "slop": {
+    "refused": false,
+    "default check of the right one": "first.slop proof modules support functions, records, tagged unions and static function types"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : f\n- observed : f (consumed more than once)\nLocation: twice\n2 | \n3>| def twice(f: U32 -> U32, x: U32) -> U32:\n  |           ^\n4 |   f(f(x))\n--> first.bend:3:11\n",
+      "tokens": 73,
+      "names_variable": true,
+      "points_at": [
+       3
+      ],
+      "points_at_the_mistake": false,
+      "shows_every_place": true,
+      "advice": []
+     }
+    },
+    "fixed, extra tokens": 20
+   }
+  },
+  "copied": {
+   "title": "Copy a vector without saying so",
+   "slop": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "first.slop:3:14 changed — scoped storage requires a named loan or move\n",
+      "tokens": 18,
+      "names_variable": false,
+      "points_at": [
+       3
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --no-verify": {
+      "text": "first.slop:3:14: compile 109 111 scoped storage requires a named loan or move\n",
+      "tokens": 22,
+      "names_variable": false,
+      "points_at": [
+       3
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --json": {
+      "names_variable": false,
+      "points_at": [
+       3
+      ],
+      "shows_every_place": true,
+      "advice": ""
+     }
+    },
+    "fixed, extra tokens": 6,
+    "default check of the right one": "vec.slop a generic proof needs an ensures clause"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : Data\n- observed : Type\nLocation: changed\n3 | # Return the original and a changed copy.\n4>| def changed(+xs: Array<U32>) -> Array<U32> & Array<U32>:\n  |                  ^^^^^^^^^\n5 |   (xs, xs[0] <- 9)\nNote: +xs can be used many times, so its type must be Data.\n--> first.bend:4:18\n",
+      "tokens": 102,
+      "names_variable": true,
+      "points_at": [
+       4
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": [
+       "Note: +xs can be used many times, so its type must be Data."
+      ]
+     }
+    },
+    "fixed, extra tokens": 44
+   }
+  },
+  "changed_while_read": {
+   "title": "Write to a list while reading it",
+   "slop": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "first.slop:4:3 add_total — cannot mutate an owner with a live view\nfirst.slop:3:3 view 'pair' borrows 'xs' here\nfirst.slop:4:20 view 'pair' is used here in the same statement\nStore what you need from the view in a local before this statement.\n",
+      "tokens": 70,
+      "names_variable": true,
+      "points_at": [
+       4,
+       3,
+       4
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": [
+       "Store what you need from the view in a local before this statement."
+      ]
+     },
+     "check --no-verify": {
+      "text": "first.slop:4:3: compile 116 141 cannot mutate an owner with a live view\nfirst.slop:3:3: view 'pair' borrows 'xs' here\nfirst.slop:4:20: view 'pair' is used here in the same statement\nStore what you need from the view in a local before this statement.\n",
+      "tokens": 75,
+      "names_variable": true,
+      "points_at": [
+       4,
+       3,
+       4
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": [
+       "Store what you need from the view in a local before this statement."
+      ]
+     },
+     "check --json": {
+      "names_variable": true,
+      "points_at": [
+       4,
+       3,
+       4
+      ],
+      "shows_every_place": true,
+      "advice": "Store what you need from the view in a local before this statement."
+     }
+    },
+    "fixed, extra tokens": -5,
+    "default check of the right one": "fixed.slop main — describe the bytes written to stdout with an ensures clause"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : U32\n- observed : Sigma<&1, &1, Array<U32>, _ => U32>\nContext:\n- xs : Array<U32>\nLocation: add_total\n4 | def add_total(xs: Array<U32>) -> Array<U32>:\n5>|   xs[2] <- (xs[0] + xs[1] : U32)\n  |             ^^^^^\n6 | \n--> first.bend:5:13\n",
+      "tokens": 105,
+      "names_variable": true,
+      "points_at": [
+       5
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     }
+    },
+    "fixed, extra tokens": 59,
+    "fixed_fast, extra tokens": 75
+   }
+  },
+  "lost_handle": {
+   "title": "Forget to finish or close a file",
+   "slop": {
+    "refused": false,
+    "fixed, extra tokens": 23,
+    "default check of the right one": "fs.slop opaque records are outside the proof profile"
+   },
+   "bend": {
+    "refused": false,
+    "fixed, extra tokens": 11
+   }
+  },
+  "returned_view": {
+   "title": "Return part of a borrowed list",
+   "slop": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "first.slop:2:28 identifier\n",
+      "tokens": 9,
+      "names_variable": false,
+      "points_at": [
+       2
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --no-verify": {
+      "text": "first.slop:2:28: syntax 58 59 identifier\n",
+      "tokens": 15,
+      "names_variable": false,
+      "points_at": [
+       2
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --json": {
+      "names_variable": false,
+      "points_at": [
+       2
+      ],
+      "shows_every_place": true,
+      "advice": ""
+     }
+    },
+    "fixed, extra tokens": 6,
+    "default check of the right one": "vec.slop a generic proof needs an ensures clause"
+   },
+   "bend": {
+    "refused": false
+   }
+  },
+  "stored_closure": {
+   "title": "Store a function that holds a local value",
+   "slop": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "first.slop:5:48 at_least — a static function cannot capture a local value\n",
+      "tokens": 20,
+      "names_variable": false,
+      "points_at": [
+       5
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --no-verify": {
+      "text": "first.slop:5:48: compile 161 173 a static function cannot capture a local value\n",
+      "tokens": 22,
+      "names_variable": false,
+      "points_at": [
+       5
+      ],
+      "points_at_the_mistake": true,
+      "shows_every_place": true,
+      "advice": []
+     },
+     "check --json": {
+      "names_variable": false,
+      "points_at": [
+       5
+      ],
+      "shows_every_place": true,
+      "advice": ""
+     }
+    },
+    "fixed, extra tokens": 11,
+    "default check of the right one": "fixed.slop main — describe the bytes written to stdout with an ensures clause"
+   },
+   "bend": {
+    "refused": false
+   }
+  },
+  "after_close": {
+   "title": "Write to a file after closing it",
+   "slop": {
+    "refused": false,
+    "fixed, extra tokens": 0,
+    "default check of the right one": "fs.slop opaque records are outside the proof profile"
+   },
+   "bend": {
+    "refused": true,
+    "messages": {
+     "check": {
+      "text": "SOME PROOFS FAIL\nError:\n- expected : file\n- observed : file (consumed more than once)\nLocation: finish\n3 | # Finish the file, then add one more line.\n4>| def finish(file: File) -> IO(File & Result<&1, &1, U32 & String, Unit>):\n  |            ^^^^\n5 |   do IO<File & Result<&1, &1, U32 & String, Unit>>:\n--> first.bend:4:12\n",
+      "tokens": 107,
+      "names_variable": true,
+      "points_at": [
+       4
+      ],
+      "points_at_the_mistake": false,
+      "shows_every_place": false,
+      "advice": []
+     }
+    },
+    "fixed, extra tokens": -14
+   }
+  },
+  "variants": {
+   "changed_while_read/inline.slop": {
+    "check": {
+     "text": "inline.slop:3:12 add_total — overlapping access to a mutable argument\n",
+     "tokens": 17,
+     "names_variable": false,
+     "points_at": [
+      3
+     ],
+     "points_at_the_mistake": true,
+     "shows_every_place": true,
+     "advice": []
+    },
+    "check --no-verify": {
+     "text": "inline.slop:3:12: compile 105 110 overlapping access to a mutable argument\n",
+     "tokens": 20,
+     "names_variable": false,
+     "points_at": [
+      3
+     ],
+     "points_at_the_mistake": true,
+     "shows_every_place": true,
+     "advice": []
+    },
+    "check --json": {
+     "names_variable": true,
+     "points_at": [
+      3
+     ],
+     "shows_every_place": true,
+     "advice": ""
+    }
+   },
+   "returned_view/as_vec.slop": {
+    "check": {
+     "text": "as_vec.slop:2:39 first_two — expected a new owner or move\n",
+     "tokens": 18,
+     "names_variable": false,
+     "points_at": [
+      2
+     ],
+     "points_at_the_mistake": true,
+     "shows_every_place": true,
+     "advice": []
+    },
+    "check --no-verify": {
+     "text": "as_vec.slop:2:39: compile 69 77 expected a new owner or move\n",
+     "tokens": 21,
+     "names_variable": false,
+     "points_at": [
+      2
+     ],
+     "points_at_the_mistake": true,
+     "shows_every_place": true,
+     "advice": []
+    },
+    "check --json": {
+     "names_variable": false,
+     "points_at": [
+      2
+     ],
+     "shows_every_place": true,
+     "advice": ""
+    }
+   },
+   "stored_closure/as_data.bend": {
+    "check": {
+     "text": "SOME PROOFS FAIL\nError:\n- expected : Data\n- observed : Type\nContext:\n- name : String\nLocation: Rule\n3 | type Rule is Data:\n4>|   Rule{name: String, test: U32 -> Bool}\n  |                            ^^^^^^^^^^^\n5 | \n--> as_data.bend:4:28\n",
+     "tokens": 72,
+     "names_variable": false,
+     "points_at": [
+      4
+     ],
+     "points_at_the_mistake": true,
+     "shows_every_place": true,
+     "advice": []
+    }
+   },
+   "returned_view/and_whole.bend": {
+    "check": {
+     "text": "SOME PROOFS FAIL\nError:\n- expected : xs\n- observed : xs (consumed more than once)\nLocation: both\n14 | # Compare the first two items with the whole list.\n15>| def both(xs: List<U32>) -> U32:\n   |          ^^\n16 |   (sum(first_two(xs), 0) + sum(xs, 0) : U32)\n--> and_whole.bend:15:10\n",
+     "tokens": 95,
+     "names_variable": true,
+     "points_at": [
+      15
+     ],
+     "points_at_the_mistake": false,
+     "shows_every_place": true,
+     "advice": []
+    }
+   },
+   "stored_closure/two_numbers.bend": {
+    "check": {
+     "text": "SOME PROOFS FAIL\nError:\n- expected : rule\n- observed : rule (consumed more than once)\nLocation: both\n15 | # Check two numbers against one rule.\n16>| def both(rule: Rule) -> Bool:\n   |          ^^^^\n17 |   Bool.and(passes(rule, 7), passes(rule, 3))\n--> two_numbers.bend:16:10\n",
+     "tokens": 85,
+     "names_variable": true,
+     "points_at": [
+      16
+     ],
+     "points_at_the_mistake": false,
+     "shows_every_place": true,
+     "advice": []
+    }
+   }
+  },
+  "lost files with 64 descriptors": {
+   "slop": {
+    "status": 0,
+    "note": null,
+    "200 files": {
+     "prints": "30",
+     "status": 0,
+     "files": 0
+    },
+    "200 files, a scratch block for each": {
+     "prints": "200",
+     "status": 0,
+     "files": 0
+    },
+    "status_after_close": 1
+   },
+   "bend": {
+    "status": 0,
+    "note": "hello\n",
+    "200 files": {
+     "prints": "Too many open files",
+     "status": 24,
+     "files": 59
+    }
+   }
+  }
+ },
+ "distance": {
+  "add up lists": {
+   "nothing else": {
+    "instructions": 33.01,
+    "cycles_hint": 11.5,
+    "bytes per item": 16.0,
+    "counts per item": 0.0,
+    "counted_types": []
+   },
+   "read a short list once": {
+    "instructions": 33.01,
+    "cycles_hint": 11.8,
+    "counted_types": []
+   },
+   "read it twice with List.length": {
+    "instructions": 33.01,
+    "cycles_hint": 11.9,
+    "counted_types": []
+   },
+   "read it twice with the loop's own sum": {
+    "instructions": 116.94,
+    "cycles_hint": 29.8,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "append it to itself": {
+    "instructions": 116.94,
+    "cycles_hint": 29.5,
+    "bytes per item": 23.99,
+    "counts per item": 1.0,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "append a list of another type to itself": {
+    "instructions": 116.94,
+    "cycles_hint": 29.0,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "append it in a branch that never runs": {
+    "instructions": 116.94,
+    "cycles_hint": 27.7,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "read a list from an array": {
+    "instructions": 116.94,
+    "cycles_hint": 26.9,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "copy it and append the copy": {
+    "instructions": 33.01,
+    "cycles_hint": 13.2,
+    "counted_types": []
+   },
+   "use a constant list": {
+    "instructions": 40.01,
+    "cycles_hint": 11.5,
+    "counted_types": []
+   }
+  },
+  "add up lists and take their lengths": {
+   "nothing else": {
+    "instructions": 56.07,
+    "cycles_hint": 21.3,
+    "counted_types": []
+   },
+   "read a short list once": {
+    "instructions": 265.1,
+    "cycles_hint": 91.1,
+    "counted_types": [
+     "SNil",
+     "SCon",
+     "Nil",
+     "Con"
+    ]
+   },
+   "read a list from List.replicate once": {
+    "instructions": 56.07,
+    "cycles_hint": 21.5,
+    "counted_types": []
+   },
+   "read it twice with List.length": {
+    "instructions": 56.07,
+    "cycles_hint": 21.6,
+    "counted_types": []
+   }
+  },
+  "fold trees": {
+   "nothing else": {
+    "instructions": 111.95,
+    "cycles_hint": 32.6,
+    "counted_types": []
+   },
+   "fold a tree of two leaves once": {
+    "instructions": 111.95,
+    "cycles_hint": 30.0,
+    "counted_types": []
+   },
+   "fold it twice": {
+    "instructions": 254.83,
+    "cycles_hint": 68.2,
+    "counted_types": []
+   },
+   "fold it twice with a copy of the function": {
+    "instructions": 111.95,
+    "cycles_hint": 33.5,
+    "counted_types": []
+   }
+  },
+  "count letters": {
+   "nothing else": {
+    "instructions": 50.01,
+    "cycles_hint": 12.6,
+    "counted_types": []
+   },
+   "print a name and its length as one text": {
+    "instructions": 50.01,
+    "cycles_hint": 14.0,
+    "counted_types": []
+   },
+   "print a name, then its length": {
+    "instructions": 127.94,
+    "cycles_hint": 29.6,
+    "counted_types": [
+     "SNil",
+     "SCon"
+    ]
+   },
+   "print two numbers with String.join": {
+    "instructions": 127.94,
+    "cycles_hint": 31.2,
+    "counted_types": [
+     "SNil",
+     "SCon"
+    ]
+   }
+  },
+  "add up lists in Slop": {
+   "nothing else": {
+    "instructions": 10.49,
+    "cycles_hint": 3.5
+   },
+   "append it to itself": {
+    "instructions": 10.48,
+    "cycles_hint": 2.9
+   }
+  }
+ },
+ "proofs": {
+  "message": "bytes.slop:9:16 unrelated — cannot prove type 0V0Vu32 in this profile\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.",
+  "proved": {
+   "instructions": 1.03,
+   "cycles_hint": 0.6
+  },
+  "the same source with --no-verify": {
+   "instructions": 7.0,
+   "cycles_hint": 1.9
+  },
+  "one unproved function, with --no-verify": {
+   "instructions": 7.0,
+   "cycles_hint": 1.7
+  },
+  "one unproved function, with a list of proofs": {
+   "instructions": 1.03,
+   "cycles_hint": 0.2
+  },
+  "one unproved function, with --partial": {
+   "instructions": 1.03,
+   "cycles_hint": 0.5
+  }
+ },
+ "published": {
+  "library calls": {
+   "tried": 30,
+   "String.join([N, N], \", \")": [
+    "in main",
+    "at the end of a function"
+   ],
+   "String.repeat(N, 3n)": [
+    "at the end of a function"
+   ],
+   "Pair.snd(Map<&2, U32>, U32, Map.get(U32, 0, Map.new(&2, U32), N))": [
+    "in main",
+    "at the end of a function"
+   ],
+   "List.replicate(String, 2n, N)": [
+    "in main",
+    "at the end of a function"
+   ]
+  },
+  "types counted in bench/runtime": {
+   "folders": 17,
+   "hashmap/main": 2
+  },
+  "types counted in demos": {
+   "folders": 16,
+   "app_slash_boss_3d/main": 43,
+   "io_http_fetch/main": 4,
+   "io_rollback_netcode/server": 6,
+   "io_rollback_netcode/walkers_demo": 40,
+   "io_rollback_netcode/walkers_test": 38,
+   "proof_insertion_sort/main": 2,
+   "pure_hvm5_mini/main": 2
+  },
+  "merkle": {
+   "alone": {
+    "instructions": 271151267,
+    "counted_types": []
+   },
+   "a constant in one place": {
+    "instructions": 271153187,
+    "counted_types": []
+   },
+   "a value in one place": {
+    "instructions": 271153165,
+    "counted_types": []
+   },
+   "a value in two places": {
+    "instructions": 273430630,
+    "counted_types": [
+     "Ml",
+     "Mn"
+    ]
+   }
+  },
+  "symreg": {
+   "alone": {
+    "instructions": 45936949,
+    "counted_types": []
+   },
+   "a constant in one place": {
+    "instructions": 45971452,
+    "counted_types": []
+   },
+   "a value in one place": {
+    "instructions": 45938097,
+    "counted_types": []
+   },
+   "a value in two places": {
+    "instructions": 48000573,
+    "counted_types": [
+     "Var",
+     "Lit",
+     "Add",
+     "Sub",
+     "Mul",
+     "Xor"
+    ]
+   }
+  },
+  "tree-radix": {
+   "alone": {
+    "instructions": 270597008,
+    "counted_types": []
+   },
+   "a constant in one place": {
+    "instructions": 275919057,
+    "counted_types": []
+   },
+   "a value in one place": {
+    "instructions": 270599089,
+    "counted_types": []
+   },
+   "a value in two places": {
+    "instructions": 331381270,
+    "counted_types": [
+     "Emp",
+     "Single",
+     "Concat"
+    ]
+   }
+  },
+  "tree-matmul": {
+   "alone": {
+    "instructions": 23020094,
+    "counted_types": []
+   },
+   "a constant in one place": {
+    "instructions": 29465405,
+    "counted_types": [
+     "Lf",
+     "Qd"
+    ]
+   },
+   "a value in one place": {
+    "instructions": 29465422,
+    "counted_types": [
+     "Lf",
+     "Qd"
+    ]
+   },
+   "a value in two places": {
+    "instructions": 29465429,
+    "counted_types": [
+     "Lf",
+     "Qd"
+    ]
+   }
+  },
+  "tree-bitonic": {
+   "alone": {
+    "instructions": 123455396,
+    "counted_types": []
+   },
+   "a constant in one place": {
+    "instructions": 149581590,
+    "counted_types": []
+   },
+   "a value in one place": {
+    "instructions": 123457403,
+    "counted_types": []
+   },
+   "a value in two places": {
+    "instructions": 289443957,
+    "counted_types": [
+     "Leaf",
+     "Node"
+    ]
+   }
+  }
+ },
+ "records": {
+  "0 unused fields": {
+   "slop": {
+    "instructions": 37.5,
+    "copied_bytes": 16.0
+   },
+   "bend": {
+    "instructions": 17.25
+   }
+  },
+  "8 unused fields": {
+   "slop": {
+    "instructions": 55.65,
+    "copied_bytes": 80.0
+   },
+   "slop, passing only the counter": {
+    "instructions": 37.36
+   },
+   "slop, writing in place": {
+    "instructions": 32.0
+   },
+   "bend": {
+    "instructions": 43.48
+   },
+   "bend, unused fields in a list": {
+    "instructions": 19.25
+   }
+  },
+  "32 unused fields": {
+   "slop": {
+    "instructions": 128.28,
+    "cycles_hint": 43.4,
+    "copied_bytes": 272.0
+   },
+   "slop, passing only the counter": {
+    "instructions": 37.36
+   },
+   "slop, writing in place": {
+    "instructions": 32.0
+   },
+   "bend": {
+    "instructions": 159.98,
+    "cycles_hint": 50.6
+   },
+   "bend, unused fields in a list": {
+    "instructions": 19.25
+   }
+  }
+ },
+ "everyday": {
+  "raise": {
+   "title": "Add a captured value to every item",
+   "raise.bend": {
+    "tokens": 64,
+    "instructions": 88.7,
+    "without the function": 45.69,
+    "allocations": 131080,
+    "bytes": 2097280,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "raise.slop": {
+    "tokens": 43,
+    "instructions": 24.27,
+    "without the function": 15.13,
+    "allocations": 24,
+    "bytes": 1048320,
+    "copied_bytes": 262160
+   },
+   "raise_array.bend": {
+    "tokens": 127,
+    "instructions": 16.88,
+    "without the function": 9.88,
+    "allocations": 10,
+    "bytes": 262296,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "raise_in_place.slop": {
+    "tokens": 58,
+    "instructions": 16.63,
+    "without the function": 15.13,
+    "allocations": 12,
+    "bytes": 524160,
+    "copied_bytes": 131080
+   }
+  },
+  "halves": {
+   "title": "Split a list and compare both halves",
+   "halves.bend": {
+    "tokens": 142,
+    "instructions": 369.83,
+    "cycles_hint": 149.3,
+    "allocations": 131078,
+    "bytes": 1572936,
+    "copied_bytes": 0,
+    "counts": 65539
+   },
+   "halves.slop": {
+    "tokens": 101,
+    "instructions": 19.13,
+    "without the function": 14.13,
+    "allocations": 12,
+    "bytes": 524160,
+    "copied_bytes": 131080
+   },
+   "halves_array.bend": {
+    "tokens": 215,
+    "instructions": 15.01,
+    "without the function": 8.12,
+    "allocations": 7,
+    "bytes": 524360,
+    "copied_bytes": 262144,
+    "counts": 0
+   },
+   "halves_borrowed.bend": {
+    "tokens": 203,
+    "instructions": 234.68,
+    "cycles_hint": 68.0,
+    "allocations": 65539,
+    "bytes": 1048624,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "halves_freed.bend": {
+    "tokens": 266,
+    "instructions": 82.68,
+    "allocations": 65539,
+    "bytes": 1048624,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "halves_one_owner.bend": {
+    "tokens": 200,
+    "instructions": 79.18,
+    "allocations": 65540,
+    "bytes": 1048640,
+    "copied_bytes": 0,
+    "counts": 0
+   }
+  },
+  "review": {
+   "title": "Update a record that holds a vector",
+   "review.bend": {
+    "tokens": 190,
+    "instructions": 67.21,
+    "allocations": 98333,
+    "bytes": 1573328,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "review.slop": {
+    "tokens": 140,
+    "instructions": 23.66,
+    "without the function": 10.13,
+    "allocations": 24,
+    "bytes": 786240,
+    "copied_bytes": 131080
+   },
+   "review_array.bend": {
+    "tokens": 208,
+    "instructions": 18.01,
+    "without the function": 4.87,
+    "allocations": 30,
+    "bytes": 524752,
+    "copied_bytes": 0,
+    "counts": 0
+   }
+  },
+  "deltas": {
+   "title": "Read one list while building another",
+   "deltas.bend": {
+    "tokens": 65,
+    "instructions": 90.7,
+    "without the function": 45.69,
+    "allocations": 131081,
+    "bytes": 2097296,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "deltas.slop": {
+    "tokens": 79,
+    "instructions": 25.26,
+    "without the function": 15.13,
+    "allocations": 24,
+    "bytes": 1048320,
+    "copied_bytes": 262160
+   },
+   "deltas_array.bend": {
+    "tokens": 179,
+    "instructions": 19.5,
+    "without the function": 9.88,
+    "allocations": 11,
+    "bytes": 524448,
+    "copied_bytes": 0,
+    "counts": 0
+   }
+  },
+  "total": {
+   "title": "Put the sum of two cells into a third",
+   "total.bend": {
+    "tokens": 120,
+    "instructions": 321.02,
+    "cycles_hint": 86.8,
+    "allocations": 196614,
+    "bytes": 2097264,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "total.slop": {
+    "tokens": 48,
+    "instructions": 12.0,
+    "allocations": 0,
+    "bytes": 0,
+    "copied_bytes": 0
+   },
+   "total_named.bend": {
+    "tokens": 123,
+    "instructions": 8.02,
+    "allocations": 9,
+    "bytes": 144,
+    "copied_bytes": 0,
+    "counts": 0
+   },
+   "total_template.bend": {
+    "tokens": 148,
+    "instructions": 8.02,
+    "allocations": 9,
+    "bytes": 144,
+    "copied_bytes": 0,
+    "counts": 0
+   }
+  }
+ },
+ "copies": {
+  "refused attempts": {
+   "slop": "11 of 11",
+   "bend": "11 of 11"
+  },
+  "shared handles": {
+   "slop": "9 9",
+   "bend": "9 9"
+  },
+  "add up an array": {
+   "by_match.bend": {
+    "2^10 items": {
+     "instructions": 173.52,
+     "allocations": 2050,
+     "bytes": 49208,
+     "copied_bytes": 40960,
+     "counts": 0
+    },
+    "2^14 items": {
+     "instructions": 165.39,
+     "allocations": 32771,
+     "bytes": 1048648,
+     "copied_bytes": 917504,
+     "counts": 0
+    },
+    "2^18 items": {
+     "instructions": 168.12,
+     "cycles_hint": 46.5,
+     "allocations": 524292,
+     "bytes": 20971608,
+     "copied_bytes": 18874368,
+     "counts": 0
+    }
+   },
+   "by_index.bend": {
+    "2^10 items": {
+     "instructions": 5.3,
+     "allocations": 4,
+     "bytes": 4152,
+     "copied_bytes": 0,
+     "counts": 0
+    },
+    "2^14 items": {
+     "instructions": 4.68,
+     "allocations": 5,
+     "bytes": 65608,
+     "copied_bytes": 0,
+     "counts": 0
+    },
+    "2^18 items": {
+     "instructions": 4.63,
+     "allocations": 6,
+     "bytes": 1048664,
+     "copied_bytes": 0,
+     "counts": 0
+    }
+   },
+   "by_halves.slop": {
+    "2^10 items": {
+     "instructions": 101.53,
+     "allocations": 6,
+     "bytes": 8064,
+     "copied_bytes": 0
+    },
+    "2^14 items": {
+     "instructions": 101.1,
+     "allocations": 10,
+     "bytes": 130944,
+     "copied_bytes": 0
+    },
+    "2^18 items": {
+     "instructions": 101.04,
+     "cycles_hint": 28.9,
+     "allocations": 14,
+     "bytes": 2097024,
+     "copied_bytes": 131080
+    }
+   },
+   "by_index.slop": {
+    "2^10 items": {
+     "instructions": 9.06,
+     "allocations": 6,
+     "bytes": 8064,
+     "copied_bytes": 0
+    },
+    "2^14 items": {
+     "instructions": 8.34,
+     "allocations": 10,
+     "bytes": 130944,
+     "copied_bytes": 0
+    },
+    "2^18 items": {
+     "instructions": 8.28,
+     "allocations": 14,
+     "bytes": 2097024,
+     "copied_bytes": 131080
+    }
+   }
+  },
+  "bytes still held per item": {
+   "texts.slop": 18,
+   "texts.slop, texts of 1 KB": 1021,
+   "texts_scratch.slop": 0,
+   "texts.bend": 0,
+   "snapshot.slop": 65563,
+   "view.slop": 0
+  },
+  "read a 64 KiB buffer": {
+   "snapshot.slop": {
+    "instructions": 3587.14
+   },
+   "view.slop": {
+    "instructions": 6.0
+   }
+  },
+  "copy 1024 numbers on purpose": {
+   "copy.slop": {
+    "instructions": 9428.0
+   },
+   "clone.bend": {
+    "instructions": 2733.0
+   }
+  }
+ }
+}

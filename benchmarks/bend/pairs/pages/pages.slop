@@ -1,0 +1,6 @@
+// Count the pages that a list of items needs.
+pub fn pages(items size:usize)->usize !{}
+  requires size>0
+  ensures items<=out*size
+  ensures out*size<items+size
+= if items==0 then 0 else (items-1)/size+1

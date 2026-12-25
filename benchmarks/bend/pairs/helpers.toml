@@ -1,0 +1,75 @@
+# Take one expression out of a Slop program. Each table names a program.
+# edit makes it a private function without a contract. The first four programs
+# are tasks, which have this edit in their own file. The others are examples in
+# examples/contracts. lambda makes it a stored function, also without a contract.
+# wrong plants a mistake in that function.
+
+[clamp]
+lambda = ['pub fn clamp(', '''type Pick = static fn(u32,u32)->u32 !{}
+
+pub fn clamp(''', '= if x<lo then lo else if x>hi then hi else x', '''= {
+  let at_most:Pick = |a b| if a>b then b else a
+  if x<lo then lo else at_most(x,hi)
+}''']
+wrong = ['if a>b then b else a', 'if a>b then a else b']
+
+[find]
+lambda = ['pub fn find(', '''type Test = static fn(u32,u32)->Bool !{}
+
+pub fn find(''', '  for i in', '''  let same:Test = |a b| a==b
+  for i in''', 'if xs[i]==x', 'if same(xs[i],x)']
+wrong = ['|a b| a==b', '|a b| a>=b']
+
+[sorted]
+lambda = ['pub fn sorted(', '''type Test = static fn(u32,u32)->Bool !{}
+
+pub fn sorted(''', '  for i in', '''  let in_order:Test = |a b| a<=b
+  for i in''', 'if xs[i-1]>xs[i]', 'if !in_order(xs[i-1],xs[i])']
+wrong = ['|a b| a<=b', '|a b| a<b']
+
+[largest]
+lambda = ['pub fn largest(', '''type Pick = static fn(u32,u32)->u32 !{}
+
+pub fn largest(''', '  let mut best', '''  let larger:Pick = |a b| if b>a then b else a
+  let mut best''', 'if xs[i]>best { best=xs[i] }', 'best=larger(best,xs[i])']
+wrong = ['if b>a then b else a', 'if b>a then a else b']
+
+[newline]
+edit = ['if src[i]==needle', 'if same(src[i],needle)', 'fn main(', '''fn same(a b:u8)->Bool !{} = a==b
+
+fn main(''']
+lambda = ['pub fn locate(', '''type Test = static fn(u8,u8)->Bool !{}
+
+pub fn locate(''', '  for i in', '''  let same:Test = |a b| a==b
+  for i in''', 'if src[i]==needle', 'if same(src[i],needle)']
+wrong = ['|a b| a==b', '|a b| a>=b']
+
+[differences]
+edit = ['let shared=if a.len<b.len then a.len else b.len', 'let shared=shorter(a.len,b.len)', '// Count the positions where', '''fn shorter(a b:usize)->usize !{} = if a<b then a else b
+
+// Count the positions where''']
+lambda = ['// Count the positions where', '''type Pick = static fn(usize,usize)->usize !{}
+
+// Count the positions where''', '  let shared=if a.len<b.len then a.len else b.len', '''  let shorter:Pick = |x y| if x<y then x else y
+  let shared=shorter(a.len,b.len)''']
+wrong = ['if x<y then x else y', 'if x<y then y else x']
+
+[batches]
+edit = ['count = count+3', 'count = add_box(count)', 'fn main()', '''fn add_box(n:usize)->usize !{} = n+3
+
+fn main()''']
+lambda = ['fn packed(', '''type Add = static fn(usize)->usize !{}
+
+fn packed(''', '  let mut count', '''  let add_box:Add = |n| n+3
+  let mut count''', 'count = count+3', 'count = add_box(count)']
+wrong = ['|n| n+3', '|n| n+2']
+
+[lower_bound]
+edit = ['let mid=lo+(hi-lo)/2', 'let mid=middle(lo,hi)', 'fn main()', '''fn middle(lo hi:usize)->usize !{} = lo+(hi-lo)/2
+
+fn main()''']
+lambda = ['// Find the first byte', '''type Pick = static fn(usize,usize)->usize !{}
+
+// Find the first byte''', '  let mut lo=0', '''  let middle:Pick = |a b| a+(b-a)/2
+  let mut lo=0''', 'let mid=lo+(hi-lo)/2', 'let mid=middle(lo,hi)']
+wrong = ['a+(b-a)/2', 'a+(b-a)/2+1']

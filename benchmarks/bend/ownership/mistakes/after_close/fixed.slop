@@ -1,0 +1,13 @@
+use std.fs.{NewFile,CreateError,create_new,write_chunk,finish_new}
+use std.io.{FileError}
+
+// Add one more line, then finish the file.
+fn finish(file:NewFile)->Result[Unit,CreateError] = {
+  let wrote=write_chunk(file,"late\n")
+  finish_new(file)
+}
+
+fn main()->usize = match create_new(arg(0)) {
+  Ok(file) => match finish(file) { Ok => 0, Err(e) => 1 },
+  Err(e) => 2
+}

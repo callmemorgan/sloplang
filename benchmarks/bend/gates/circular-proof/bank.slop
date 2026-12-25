@@ -1,0 +1,30 @@
+type Ask = static fn(u32)->Bool !{}
+
+// The most that one payout may be.
+fn limit()->u32 !{}
+  ensures out==500
+= 500
+
+// This asks itself through a stored function, and nothing ever answers.
+fn believe(n:u32)->Bool !{}
+  ensures out && n<=limit()
+= {
+  let ask:Ask=believe
+  ask(n)
+}
+
+// Return how much to pay when somebody asks for n.
+pub fn payout(n:u32)->u32 !{}
+  ensures out<=limit()
+  ensures n<=limit() ==> out==n
+= {
+  let sure=believe(n)
+  n
+}
+
+fn main()->usize
+  ensures out==0 && stdout=="300\n"
+= {
+  print_num(payout(300))
+  0
+}

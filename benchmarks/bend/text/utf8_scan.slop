@@ -1,0 +1,55 @@
+type Bad = Invalid(usize) | Truncated(usize)
+type Rest = {need:usize,lo:u8,hi:u8}
+
+// Tell how many bytes follow a lead byte, and which values the next one may have.
+fn lead(c:u8,at:usize)->Result[Rest,Bad] !{} = {
+  if c<194 || c>244 { return Err(Invalid(at)) }
+  let need=if c<224 then 1 else if c<240 then 2 else 3
+  let lo:u8=if c==224 then 160 else if c==240 then 144 else 128
+  let hi:u8=if c==237 then 159 else if c==244 then 143 else 191
+  Ok(Rest(need,lo,hi))
+}
+
+// Count Unicode scalar values. An error tells where the bad sequence starts.
+fn count(src:Bytes)->Result[usize,Bad] !{} = {
+  let mut total=0
+  let mut at=0
+  while at<src.len decreases src.len-at {
+    if src[at]<128 {
+      let end=find_non_ascii(src,at)
+      total=total+end-at
+      at=end
+    } else {
+      let mut rest=lead(src[at],at)?
+      let mut i=at+1
+      while rest.need>0 decreases rest.need {
+        if i==src.len { return Err(Truncated(at)) }
+        if src[i]<rest.lo || src[i]>rest.hi { return Err(Invalid(at)) }
+        rest=Rest(rest.need-1,128,191)
+        i=i+1
+      }
+      total=total+1
+      at=i
+    }
+  }
+  Ok(total)
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match count(src) {
+  Ok(total) => {
+    print_num(total)
+    0
+  },
+  Err(bad) => match bad {
+    Invalid(at) => fail("invalid",at),
+    Truncated(at) => fail("truncated",at)
+  }
+}

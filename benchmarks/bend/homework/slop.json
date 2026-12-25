@@ -1,0 +1,1000 @@
+[
+  {
+    "name": "countdown",
+    "from": "examples/contracts/countdown.slop",
+    "promises": [
+      {
+        "promise": "append puts n at the end and makes the list one longer.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "countdown.append_end"
+        ],
+        "note": "Lists of Nat instead of a Vec that grows in place, so append walks to the end. The laws take 284 tokens and the proofs 556, next to 108 tokens of contracts and loop facts in Slop. It also needs 257 tokens of facts from shared files."
+      },
+      {
+        "promise": "append keeps every number that was there.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "countdown.append_keeps"
+        ],
+        "note": "Said for every place below the old length."
+      },
+      {
+        "promise": "The countdown from n has n numbers and number j is n - j.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "countdown.countdown_len",
+          "countdown.countdown_item"
+        ],
+        "note": "It holds for every Nat, so also past 16 bits."
+      },
+      {
+        "promise": "Nothing leaves the range of a u16 and no step wraps.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "countdown.countdown_fits"
+        ],
+        "note": "A Nat never wraps. The law says that no number of the countdown is above n, so a start that fits in 16 bits keeps all of them in 16 bits."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "countdown.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/countdown.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "differences",
+    "from": "examples/contracts/differences.slop",
+    "promises": [
+      {
+        "promise": "The count is 0 exactly when the inputs are equal.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "differences.same_is_zero",
+          "differences.zero_is_same"
+        ],
+        "note": "One law for each direction. A byte is a U32 in a list, so each byte is a cell in memory. The laws take 291 tokens and the proofs 1,322, next to 287 tokens of contracts and loop facts in Slop. It also needs 3,271 tokens of facts from shared files."
+      },
+      {
+        "promise": "The count is at least the difference in length. It is exactly that when the shared part matches and only then.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "differences.at_least"
+        ],
+        "note": "One induction over both lists proves this law and the next."
+      },
+      {
+        "promise": "The count is at most the longer length. It is exactly that when no shared position matches and only then.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "differences.at_most"
+        ],
+        "note": "Proved by the same induction as the law before."
+      },
+      {
+        "promise": "No counter wraps.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "differences.at_most",
+          "differences.block_fits"
+        ],
+        "note": "The count is a Nat. The original counts blocks of up to 192 bytes in a u8, so that a C compiler can compare 16 bytes at once. The Bend version has no blocks. A law says that the count for up to 192 bytes fits in 8 bits."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/differences.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "header",
+    "from": "examples/contracts/header.slop",
+    "promises": [
+      {
+        "promise": "strip removes an S: in front and leaves every other text alone.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "header.strip_spec"
+        ],
+        "note": "The law uses the same tests as the contract. What String.starts_with means is Base's definition. The rest is the tail of the same list, so nothing is copied here either. The laws take 95 tokens and the proofs 741, next to 48 tokens of contracts and loop facts in Slop. It also needs 2,092 tokens of facts from shared files."
+      },
+      {
+        "promise": "The program exits with 0 for S:hi and hi and with 1 for every other input.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "header.exit_spec"
+        ],
+        "note": "IO.exit is an ordinary definition in Base, so a law can say which exit each text leads to. The law is about run, and main calls run on what stdin gave. The reading is trusted. It takes at most 16 MiB, and text that is not UTF-8 exits with 1."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/header.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "http",
+    "from": "examples/contracts/http.slop",
+    "promises": [
+      {
+        "promise": "A status counts as a server error exactly from 500 to 599, although the code divides by 100.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "http.server_error_range"
+        ],
+        "note": "For all 2^32 values of a U32, as in the original. The division runs on Nat. Base proves nothing about division, so numbers.bend does. The laws take 51 tokens and the proofs 293, next to 12 tokens of contracts and loop facts in Slop. It also needs 2,179 tokens of facts from shared files."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/http.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/numbers.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/words.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "lower_bound",
+    "from": "examples/contracts/lower_bound.slop",
+    "promises": [
+      {
+        "promise": "Every byte before the answer is below the key and every byte from it on is at least the key.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "lower_bound.answer",
+          "arrays.get_spec"
+        ],
+        "note": "A binary search with Array.get. The law speaks about every place j of the run. arrays.bend proves that Array.get returns the byte at its place. The laws take 142 tokens and the proofs 2,741, next to 128 tokens of contracts and loop facts in Slop. It also needs 13,583 tokens of facts from shared files."
+      },
+      {
+        "promise": "The answer is at most the length.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "lower_bound.answer"
+        ],
+        "note": "Part of the same law."
+      },
+      {
+        "promise": "The midpoint does not overflow, every read is inside the slice and the search ends.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "lower_bound.answer"
+        ],
+        "note": "Places are Nat, so nothing wraps. The only read in the code asks for erased evidence that its place is below the length, so a read outside does not check. The recursion runs on a Nat of fuel, which is the length."
+      },
+      {
+        "promise": "A call with a slice that is not sorted is refused.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "The evidence is a chain with one step for each byte. For known bytes each step is Unit{}. Other callers have to prove it. A length past the end of the array is refused too."
+      },
+      {
+        "promise": "The slice of the caller does not change.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "lower_bound.answer"
+        ],
+        "note": "Bend cannot borrow a slice. The search takes the whole array and hands it back, and the law says that it is the same one."
+      },
+      {
+        "promise": "It holds for slices of 4 GiB and more, as usize does.",
+        "status": "weaker",
+        "blockers": [
+          "machine_integers"
+        ],
+        "laws": [
+          "lower_bound.answer"
+        ],
+        "note": "The law holds for arrays of up to 2^31 cells. That is also the most that a Bend array can have."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "lower_bound.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/lower_bound.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/arrays.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/middle.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/lower_bound_bad.bend",
+        "expect": "fail",
+        "message": "- expected : Empty\n- observed : Unit"
+      },
+      {
+        "file": "slop/lower_bound_long_bad.bend",
+        "expect": "fail",
+        "message": "- expected : Empty\n- observed : Unit"
+      }
+    ]
+  },
+  {
+    "name": "offsets",
+    "from": "examples/contracts/offsets.slop",
+    "promises": [
+      {
+        "promise": "last_byte returns length - 1 and refuses an empty file, so it never wraps below 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "offsets.last_byte_spec"
+        ],
+        "note": "A Nat with an erased argument that proves the length positive. The laws take 69 tokens and the proofs 30, next to 22 tokens of contracts and loop facts in Slop. It also needs 192 tokens of facts from shared files."
+      },
+      {
+        "promise": "page_of returns the offset divided by 4096.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "offsets.page_of_spec"
+        ],
+        "note": "True by definition, as in the original."
+      },
+      {
+        "promise": "Both hold for files of 4 GiB and more, as usize does.",
+        "status": "weaker",
+        "blockers": [
+          "machine_integers"
+        ],
+        "laws": [
+          "offsets.last_byte_spec",
+          "offsets.page_of_spec"
+        ],
+        "note": "The laws hold for every Nat. When it runs, a Nat is one machine word that stops the program past 2^48 - 1 and never wraps. usize goes on to 2^64 - 1."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/offsets.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "optional",
+    "from": "examples/contracts/optional.slop",
+    "promises": [
+      {
+        "promise": "first returns nothing for an empty list and element 0 for any other, so it never reads past the end.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "optional.first_spec",
+          "optional.first_none"
+        ],
+        "note": "A match on a list has no index that could be wrong. The laws take 91 tokens and the proofs 42, next to 19 tokens of contracts and loop facts in Slop."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/optional.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "pages",
+    "from": "examples/contracts/pages.slop",
+    "promises": [
+      {
+        "promise": "The count is 0 for an empty file and one more than the page of the last byte otherwise.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pages.none",
+          "pages.some"
+        ],
+        "note": "One law for each case. The laws take 81 tokens and the proofs 96, next to 25 tokens of contracts and loop facts in Slop. It also needs 107 tokens of facts from shared files."
+      },
+      {
+        "promise": "No step wraps, not even for the longest length.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pages.some"
+        ],
+        "note": "A Nat never wraps."
+      },
+      {
+        "promise": "Both hold for files of 4 GiB and more, as usize does.",
+        "status": "weaker",
+        "blockers": [
+          "machine_integers"
+        ],
+        "laws": [
+          "pages.none",
+          "pages.some"
+        ],
+        "note": "The laws hold for every Nat. When it runs, a Nat is one machine word that stops the program past 2^48 - 1 and never wraps. usize goes on to 2^64 - 1."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pages.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/pages.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "pair_reader",
+    "from": "examples/contracts/pair_reader.slop",
+    "promises": [
+      {
+        "promise": "On failure the cursor of the caller stays where it was.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "Failed{} carries no position and nothing can change the text of the caller, so there is nothing to prove. The laws take 169 tokens and the proofs 3,777, next to 130 tokens of contracts and loop facts in Slop. It also needs 2,515 tokens of facts from shared files."
+      },
+      {
+        "promise": "On success with n leaves the consumed text has n x, n - 2 opening and n - 1 closing parentheses, n - 1 commas and 4 * n - 4 characters.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pair_reader.pair_spec"
+        ],
+        "note": "The law names the consumed text and says that it sits in front of the rest. Counts are Nat."
+      },
+      {
+        "promise": "A pair has at least two leaves, and the cursor moves forward and stays inside the text.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pair_reader.pair_spec",
+          "pair_reader.sample"
+        ],
+        "note": "2 plus a count is n, the consumed text has 4 * n - 4 characters and the rest is what stands behind it. sample shows that some text is a pair."
+      },
+      {
+        "promise": "The two functions that call each other always end.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "Bend forbids mutual recursion, so one function reads both children with a Nat of fuel. The fuel is the length of the text. No law says that this is always enough. The original allows at most 63 bytes behind the cursor and this one any number. Compiled, it read 1,000,000 nested pairs. Slop can drop its limit with a loop, as pair.slop shows."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/pair_reader.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/pair.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "pairs",
+    "from": "examples/contracts/pairs.slop",
+    "promises": [
+      {
+        "promise": "Both positions of every counted pair exist.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pairs.pairs_exist"
+        ],
+        "note": "Nat instead of usize. Both laws are one step from the fact about division in numbers.bend. The laws take 101 tokens and the proofs 164, next to 32 tokens of contracts and loop facts in Slop. It also needs 2,385 tokens of facts from shared files."
+      },
+      {
+        "promise": "At most one position is left over.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pairs.none_missed"
+        ],
+        "note": "The same fact about division."
+      },
+      {
+        "promise": "Both hold for 2^32 positions and more, as usize does.",
+        "status": "weaker",
+        "blockers": [
+          "machine_integers"
+        ],
+        "laws": [
+          "pairs.pairs_exist",
+          "pairs.none_missed"
+        ],
+        "note": "The laws hold for every Nat. When it runs, a Nat is one machine word that stops the program past 2^48 - 1 and never wraps. usize goes on to 2^64 - 1."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "pairs.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/pairs.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "parallel_count",
+    "from": "examples/contracts/parallel_count.slop",
+    "promises": [
+      {
+        "promise": "The count is right for any number of chunks.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "parallel_count.prints"
+        ],
+        "note": "The law holds for every way to cut the input into chunks that are not empty. The program reads 64 KiB at a time and counts on one thread. The laws take 139 tokens and the proofs 521, next to 50 tokens of contracts and loop facts in Slop. It also needs 349 tokens of facts from shared files."
+      },
+      {
+        "promise": "The program prints the count in decimal and a newline, and nothing else.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "parallel_count.prints",
+          "echo.echo_writes",
+          "echo.letters_join"
+        ],
+        "note": "The program is the same IO term as one IO.write of that text. In the law a list hands out the chunks. That a file does the same is trusted, and so is IO.write. echo.bend shows that a program with many writes can have such a law too."
+      },
+      {
+        "promise": "No counter wraps and no chunk reads outside the input.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "parallel_count.count_fits"
+        ],
+        "note": "The count is a Nat and at most the number of bytes. Lists have no indexes to get wrong. After 2^32 - 1 chunks the program stops with a message."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/parallel_count.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/echo.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "readings",
+    "from": "examples/contracts/readings.slop",
+    "promises": [
+      {
+        "promise": "A reading without a sample stays as it is.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "readings.others_stay"
+        ],
+        "note": "One proof for every width n of Word(n). Slop checks the function again for each type that a program uses. The laws take 123 tokens and the proofs 46, next to 43 tokens of contracts and loop facts in Slop. It also needs 181 tokens of facts from shared files."
+      },
+      {
+        "promise": "A sample goes up by one and starts again at 0 after the largest number of its width.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "readings.sample_steps"
+        ],
+        "note": "Proved for all widths at once. Only 32 bits are a machine word when compiled. Any other width has one cell for each bit."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "readings.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/readings.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "reserve",
+    "from": "examples/contracts/reserve.slop",
+    "promises": [
+      {
+        "promise": "A caller that proves there is room gets exactly at + count, which is within the limit, and the sum does not wrap.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "reserve.reserve_spec"
+        ],
+        "note": "Nat instead of usize. The proof of room is an erased argument. The laws take 168 tokens and the proofs 227, next to 28 tokens of contracts and loop facts in Slop. It also needs 304 tokens of facts from shared files."
+      },
+      {
+        "promise": "A caller without that proof is refused.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "For a known request that does not fit, the evidence would need a type without values. Its name says what is wrong and holds the three numbers."
+      },
+      {
+        "promise": "A build that skips the proofs still stops an oversized request with a message.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "reserve.guard"
+        ],
+        "note": "Bend runs and builds a program with forged evidence and gives no warning. Only a check names it, as reserve_forged_bad.bend shows. So reserve also tests at run time. The law is about that test. reserve is an IO action, since a pure function cannot stop a program."
+      },
+      {
+        "promise": "All of this holds for buffers of 4 GiB and more, as usize does.",
+        "status": "weaker",
+        "blockers": [
+          "machine_integers"
+        ],
+        "laws": [
+          "reserve.reserve_spec",
+          "reserve.guard"
+        ],
+        "note": "The laws hold for every Nat. When it runs, a Nat is one machine word that stops the program past 2^48 - 1 and never wraps. usize goes on to 2^64 - 1."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "reserve.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/reserve.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/reserve_bad.bend",
+        "expect": "fail",
+        "message": "- expected : R.RequestExceedsCapacity<60n, 5n, 64n>\n- observed : Unit"
+      },
+      {
+        "file": "slop/reserve_forged_bad.bend",
+        "expect": "fail",
+        "message": "defs that depend on @unsafe: trust, main"
+      }
+    ]
+  },
+  {
+    "name": "retries",
+    "from": "examples/contracts/retries.slop",
+    "promises": [
+      {
+        "promise": "No answer allows more than two retries.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "retries.at_most_two"
+        ],
+        "note": "Nat for the code and the answer. The proof looks at one Bool and never at the ranges. The laws take 63 tokens and the proofs 98, next to 21 tokens of contracts and loop facts in Slop. It also needs 59 tokens of facts from shared files."
+      },
+      {
+        "promise": "A 503 allows two.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "retries.two_for_503"
+        ],
+        "note": "The code is known, so {==} computes it."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "retries.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/retries.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "routes",
+    "from": "examples/contracts/routes.slop",
+    "promises": [
+      {
+        "promise": "up adds one, down subtracts one and both stay in a byte.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "routes.up_spec",
+          "routes.down_spec"
+        ],
+        "note": "Nat with evidence that the argument is below 255 or above 0. The laws take 241 tokens and the proofs 286, next to 83 tokens of contracts and loop facts in Slop. It also needs 13,522 tokens of facts from shared files."
+      },
+      {
+        "promise": "replace returns the old action and changes one entry.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "routes.replace_spec",
+          "arrays.swap_spec"
+        ],
+        "note": "The table is an Array, so this is one swap in place. The law speaks about every place of a full table. Base proves nothing about arrays, so arrays.bend does, for elements of any type. Bend's own tests/proof/array_perfect_tree.bend has such laws for arrays of Nat. An Array has 2^d entries and cannot grow like a Vec."
+      },
+      {
+        "promise": "A stored action only runs on an argument that it accepts.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "Each action carries its condition as a field, so the table can mix conditions. In Slop the condition belongs to the function and the checker works out which function a variable holds."
+      },
+      {
+        "promise": "A place outside the table is refused.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [],
+        "note": "The evidence that i is below 2^d is an erased argument."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "routes.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output. A function has one owner in Bend, so an action leaves the table when it runs."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/routes.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/routes_bad.bend",
+        "expect": "fail",
+        "message": "- expected : Empty\n- observed : Unit"
+      },
+      {
+        "file": "slop/routes_out_bad.bend",
+        "expect": "fail",
+        "message": "- expected : Empty\n- observed : Unit"
+      }
+    ]
+  },
+  {
+    "name": "scale",
+    "from": "examples/contracts/scale.slop",
+    "promises": [
+      {
+        "promise": "fits says whether the true product is in range.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.fits_spec"
+        ],
+        "note": "Word(n) for every width n. The true product is a Nat, and only the laws use it. The laws take 395 tokens and the proofs 999, next to 86 tokens of contracts and loop facts in Slop. It also needs 8,122 tokens of facts from shared files."
+      },
+      {
+        "promise": "exact returns the true product and only takes numbers that fit.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.exact_spec"
+        ],
+        "note": "The evidence is an erased argument. For known numbers it is {==}."
+      },
+      {
+        "promise": "capped returns the true product or the largest number.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.capped_spec"
+        ],
+        "note": "For every width."
+      },
+      {
+        "promise": "scale_or returns the true product or the fallback.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.scale_or_spec"
+        ],
+        "note": "For every width."
+      },
+      {
+        "promise": "low returns the remainder of the product by the size of the word.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.low_spec"
+        ],
+        "note": "The product is low plus some number of times 2^n, and low is below 2^n."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      },
+      {
+        "promise": "All of this holds for 64-bit numbers.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "scale.fits_spec",
+          "scale.exact_spec",
+          "scale.capped_spec",
+          "scale.scale_or_spec",
+          "scale.low_spec"
+        ],
+        "note": "main runs on 64 bits. Base has no 64-bit machine number yet, so each bit is a cell in memory and one call of capped takes about 4 million instructions. Bend's WONTFIX.txt says that a machine number will come."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/scale.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/scale_64_bad.bend",
+        "expect": "fail",
+        "message": "- observed : U64"
+      }
+    ]
+  },
+  {
+    "name": "service",
+    "from": "examples/contracts/service.slop",
+    "promises": [
+      {
+        "promise": "499 and 600 are not selected while 500 and 599 are, so main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "service.main_ok",
+          "service.selected_spec"
+        ],
+        "note": "We also prove the rule for every code, as the imported Slop module does. The laws take 57 tokens and the proofs 298, next to 6 tokens of contracts and loop facts in Slop. It also needs 864 tokens of facts from shared files."
+      },
+      {
+        "promise": "Every parsed status is from 100 to 599.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "status.always_valid",
+          "status.parse_spec"
+        ],
+        "note": "Slop hides the constructor and checks the range where a Status is built. In Bend anyone may build one, but only with evidence for its range."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/service.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      },
+      {
+        "file": "slop/status.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "successor",
+    "from": "examples/contracts/successor.slop",
+    "promises": [
+      {
+        "promise": "next returns x + 1, or 0 after the largest number, for every unsigned type.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "successor.next_spec"
+        ],
+        "note": "One proof for Word(n) with any n. Slop checks the function again for each type that a program uses. The laws take 137 tokens and the proofs 473, next to 56 tokens of contracts and loop facts in Slop. It also needs 40 tokens of facts from shared files."
+      },
+      {
+        "promise": "next16 and next32 keep the same promise.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "successor.next16_spec",
+          "successor.next32_spec"
+        ],
+        "note": "next32 is U32.inc from Base, which is a machine addition when compiled. next16 works on 16 cells and takes about 600 instructions."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/successor.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "swap",
+    "from": "examples/contracts/swap.slop",
+    "promises": [
+      {
+        "promise": "After the call each variable holds the old value of the other.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "swap.swaps"
+        ],
+        "note": "Bend has no variables that a function can write to. The pair goes in and comes back. The laws take 56 tokens and the proofs 18, next to 19 tokens of contracts and loop facts in Slop."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "swap.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/swap.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  },
+  {
+    "name": "wait_seconds",
+    "from": "examples/contracts/wait_seconds.slop",
+    "promises": [
+      {
+        "promise": "A suggested delay counts only from 1 to 60 seconds.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "wait_seconds.delay_spec"
+        ],
+        "note": "Nat for the code and the seconds. True by definition, as in the original. The laws take 160 tokens and the proofs 540, next to 53 tokens of contracts and loop facts in Slop. It also needs 529 tokens of facts from shared files."
+      },
+      {
+        "promise": "Nobody waits longer than 60 seconds.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "wait_seconds.at_most_60"
+        ],
+        "note": "For every code and every suggestion."
+      },
+      {
+        "promise": "A 429 always waits.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "wait_seconds.waits_on_429"
+        ],
+        "note": "For every suggestion."
+      },
+      {
+        "promise": "A 429 without a suggestion waits one second.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "wait_seconds.default_on_429"
+        ],
+        "note": "{==} computes it."
+      },
+      {
+        "promise": "main returns 0.",
+        "status": "proved",
+        "blockers": [],
+        "laws": [
+          "wait_seconds.main_ok"
+        ],
+        "note": "The law says that main is the same IO term as IO.exit(0). That also rules out any output."
+      }
+    ],
+    "checks": [
+      {
+        "file": "slop/wait_seconds.bend",
+        "expect": "pass",
+        "message": "ALL PROOFS CHECK"
+      }
+    ]
+  }
+]

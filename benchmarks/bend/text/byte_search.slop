@@ -1,0 +1,37 @@
+type Hits = {count:usize,first:usize,last:usize}
+type Bad = EmptyNeedle | Missing
+
+// Search from left to right. Occurrences never overlap.
+fn search(text needle:Bytes)->Result[Hits,Bad] !{} = {
+  if needle.len==0 { return Err(EmptyNeedle) }
+  let mut count=0
+  let mut last=0
+  let first=find_bytes(text,0,needle)
+  let mut at=first
+  while at<text.len decreases text.len -| at {
+    last=at
+    count=count+1
+    at=find_bytes(text,at+needle.len,needle)
+  }
+  if count==0 then Err(Missing) else Ok(Hits(count,first,last))
+}
+
+// Program
+fn main(in src:[u8])->usize = {
+  let cut=find_byte(src,0,10)
+  let start=if cut<src.len then cut+1 else cut
+  match search(src[start..src.len],src[0..cut]) {
+    Ok(hits) => {
+      write_num(hits.count)
+      write_byte(32)
+      write_num(hits.first)
+      write_byte(32)
+      print_num(hits.last)
+      0
+    },
+    Err(bad) => {
+      print_line(match bad { EmptyNeedle => "empty needle", Missing => "missing" })
+      1
+    }
+  }
+}

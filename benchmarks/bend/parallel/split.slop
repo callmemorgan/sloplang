@@ -1,0 +1,17 @@
+// Hashes every byte several times. Two inputs of the same size cost the same,
+// whether they hold many lines or one.
+//   split JOBS < lines
+fn hash(times:usize,part:Bytes,base:usize)->usize !{} = {
+  let mut x=u32(17)
+  for i in 0..part.len {
+    for n in 0..times {
+      x=(x^u32(part[i])) *% 16777619
+    }
+  }
+  usize(x)
+}
+
+fn main(in src:[u8])->usize = {
+  print_num(sum_chunks(src,10,parse_num(arg(0)),16,hash))
+  0
+}

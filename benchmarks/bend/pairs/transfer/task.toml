@@ -1,0 +1,235 @@
+promise = "If the first balance holds the amount, exactly that amount moves to the second one and the total stays the same. Otherwise the transfer is refused and nothing changes."
+differences = "Slop changes both balances in place and returns whether it did. Bend returns the new balances, or None after a refusal. Slop's u32 balances need a precondition that the total fits in 32 bits. Bend's proof covers balances of any size, but a compiled Bend program still stops past 2^48-1."
+
+[inputs]
+src = 6
+dst = 6
+n = 8
+bend = '''
+def list(after: Maybe<(Nat & Nat)>) -> +List<Nat>:
+  match after:
+    case None{}:
+      []
+    case Some{(a, b)}:
+      [a, b]
+
+def row(src: Nat, dst: Nat, n: Nat) -> +List<Nat>:
+  list(P.transfer(src, dst, n))
+'''
+slop = '''
+fn row(src dst n:u32)->Unit = {
+  let mut a=src
+  let mut b=dst
+  if transfer(mut a,mut b,n) {
+    write_num(a)
+    write_byte(32)
+    write_num(b)
+  }
+  write_byte(10)
+}
+'''
+
+[[bug]]
+name = "no check"
+kind = "missing case"
+about = "Nobody checks that the money is there."
+bend = ['Bool.pick(Maybe<(Nat & Nat)>, (n > src : Nat), None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})',
+        'Some{(Nat.sub(src, n), Nat.add(n, dst))}']
+sturdy = ['  short(Maybe<(Nat & Nat)>, src, n, None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})', '  Some{(Nat.sub(src, n), Nat.add(n, dst))}']
+slop = ['''  if n>src { return false }
+''', '']
+
+[[bug]]
+name = "refuses the whole balance"
+kind = "off by one"
+about = "A transfer of everything in the first balance is refused."
+bend = ['(n > src : Nat)', '(n >= src : Nat)']
+slop = ['if n>src', 'if n>=src']
+
+[[bug]]
+name = "checks the other balance"
+kind = "wrong variable"
+about = "The test looks at the balance that receives the money."
+bend = ['src: Nat, dst: Nat', 'src: Nat, +dst: Nat', '(n > src : Nat)', '(n > dst : Nat)']
+sturdy = ['+src: Nat, dst: Nat', '+src: Nat, +dst: Nat',
+          'src, n, None', 'dst, n, None']
+slop = ['if n>src', 'if n>dst']
+
+[[bug]]
+name = "money appears"
+kind = "missing step"
+about = "The first balance keeps the money that it sent."
+bend = ['Nat.sub(src, n)', 'src']
+slop = ['''  src=src-n
+''', '']
+
+[[edit]]
+name = "mirror the sum"
+kind = "swap operands"
+about = "Add the amount and the second balance in the other order."
+bend = ['Nat.add(n, dst)', 'Nat.add(dst, n)']
+slop = ['dst=dst+n', 'dst=n+dst']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def add_zero(a: Nat) -> {a == Nat.add(a, 0n) : Nat}:
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      %add_zero(p) : {1n+p == 1n+_ : Nat}
+      {==}
+''',
+               'given(_, src, n, Nat.add(n, dst))', 'given(_, src, n, Nat.add(dst, n))',
+               '''def Laws.moved(n, rest, dst):
+  (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''', '''def swap(a: Nat, +b: Nat) -> {Nat.add(a, b) == Nat.add(b, a) : Nat}:
+  match a:
+    case 0n:
+      add_zero(b)
+    case 1n+p:
+      %shift(b, p) : {1n+Nat.add(p, b) == _ : Nat}
+      %swap(p, b) : {1n+Nat.add(p, b) == 1n+_ : Nat}
+      {==}
+
+def Laws.moved(n, rest, dst):
+  (%swap(dst, n) : {Bank.transfer(Nat.add(n, rest), dst, n) == Some{(rest, _)} : Maybe<(Nat & Nat)>}
+   paid(n, rest, Nat.add(dst, n)), total(n, rest, dst))
+''']
+repair_sturdy = ['''as Laws
+''', '''as Laws
+
+def add_zero(a: Nat) -> {a == Nat.add(a, 0n) : Nat}:
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      %add_zero(p) : {1n+p == 1n+_ : Nat}
+      {==}
+''',
+                 '  stop(src, n, Some{(Nat.sub(src, n), Nat.add(n, dst))}, short)', '  stop(src, n, Some{(Nat.sub(src, n), Nat.add(dst, n))}, short)',
+                 '''def Laws.moved(n, rest, dst):
+  (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''', '''def swap(a: Nat, +b: Nat) -> {Nat.add(a, b) == Nat.add(b, a) : Nat}:
+  match a:
+    case 0n:
+      add_zero(b)
+    case 1n+p:
+      %shift(b, p) : {1n+Nat.add(p, b) == _ : Nat}
+      %swap(p, b) : {1n+Nat.add(p, b) == 1n+_ : Nat}
+      {==}
+
+def Laws.moved(n, rest, dst):
+  (%swap(dst, n) : {Bank.transfer(Nat.add(n, rest), dst, n) == Some{(rest, _)} : Maybe<(Nat & Nat)>}
+   paid(n, rest, Nat.add(dst, n)), total(n, rest, dst))
+''']
+
+[[edit]]
+name = "accept first"
+kind = "reorder branches"
+about = "Ask whether the money is there and handle that case first."
+bend = ['(n > src : Nat), None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))}',
+        '(n <= src : Nat), Some{(Nat.sub(src, n), Nat.add(n, dst))}, None{}']
+sturdy = ['Bool.pick(A, (n > src : Nat), a, b)', 'Bool.pick(A, (n <= src : Nat), b, a)']
+slop = ['''  if n>src { return false }
+  src=src-n
+  dst=dst+n
+  true
+''', '''  if n<=src {
+    src=src-n
+    dst=dst+n
+    return true
+  }
+  false
+''']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def gt_not_le(c: Cmp, e: {True{} == Cmp.is_gt(c) : Bool}) -> {False{} == Cmp.is_le(c) : Bool}:
+  match c:
+    case LT{}:
+      Equal.sym(Bool, True{}, False{}, e)
+    case EQ{}:
+      Equal.sym(Bool, True{}, False{}, e)
+    case GT{}:
+      {==}
+''',
+               'def given(short: Bool', 'def given(enough: Bool',
+               'short, None{}, Some{(Nat.sub(src, n), b)}', 'enough, Some{(Nat.sub(src, n), b)}, None{}',
+               '  %short : {given', '  %gt_not_le(Nat.cmp(n, src), short) : {given',
+               'given((n > Nat.add(n, rest) : Nat)', 'given((n <= Nat.add(n, rest) : Nat)']
+
+[[edit]]
+name = "nothing to move"
+kind = "add a shortcut"
+about = "Accept a transfer of zero at once."
+bend = ['''  Bool.pick(Maybe<(Nat & Nat)>, (n > src : Nat), None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})''', '''  match n:
+    case 0n:
+      Some{(src, dst)}
+    case 1n+_:
+      Bool.pick(Maybe<(Nat & Nat)>, (n > src : Nat), None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})''']
+sturdy = ['  short(Maybe<(Nat & Nat)>, src, n, None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})', '''  match n:
+    case 0n:
+      Some{(src, dst)}
+    case 1n+_:
+      short(Maybe<(Nat & Nat)>, src, n, None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})''']
+slop = ['''  if n>src { return false }
+''', '''  if n==0 { return true }
+  if n>src { return false }
+''']
+repair_bend = ['''def Laws.refused(src, dst, n, short):
+  %short : {given(_, src, n, Nat.add(n, dst)) == None{} : Maybe<(Nat & Nat)>}
+  {==}
+''', '''def Laws.refused(src, dst, n, short):
+  match n:
+    case 0n:
+      %paid(0n, src, dst) : {_ == None{} : Maybe<(Nat & Nat)>}
+      %short : {given(_, src, 0n, dst) == None{} : Maybe<(Nat & Nat)>}
+      {==}
+    case 1n+_:
+      %short : {given(_, src, n, Nat.add(n, dst)) == None{} : Maybe<(Nat & Nat)>}
+      {==}
+''',
+               '''def Laws.moved(n, rest, dst):
+  (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''', '''def Laws.moved(n, rest, dst):
+  match n:
+    case 0n:
+      ({==}, {==})
+    case 1n+_:
+      (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''']
+repair_sturdy = ['''def Laws.refused(src, dst, n, short):
+  stop(src, n, Some{(Nat.sub(src, n), Nat.add(n, dst))}, short)
+''', '''def Laws.refused(src, dst, n, short):
+  match src n:
+    case 0n 0n:
+      stop(0n, 0n, Some{(0n, dst)}, short)
+    case 1n+s 0n:
+      stop(1n+s, 0n, Some{(1n+s, dst)}, short)
+    case _ 1n+_:
+      stop(src, n, Some{(Nat.sub(src, n), Nat.add(n, dst))}, short)
+''',
+                 '''def Laws.moved(n, rest, dst):
+  (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''', '''def Laws.moved(n, rest, dst):
+  match n:
+    case 0n:
+      ({==}, {==})
+    case 1n+_:
+      (paid(n, rest, Nat.add(n, dst)), total(n, rest, dst))
+''']
+
+[[edit]]
+name = "name the rest"
+kind = "name a value"
+about = "Give the new first balance a name before using it."
+bend = ['''  Bool.pick(Maybe<(Nat & Nat)>, (n > src : Nat), None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})''',
+        '''  rest = Nat.sub(src, n)
+  Bool.pick(Maybe<(Nat & Nat)>, (n > src : Nat), None{}, Some{(rest, Nat.add(n, dst))})''']
+sturdy = ['  short(Maybe<(Nat & Nat)>, src, n, None{}, Some{(Nat.sub(src, n), Nat.add(n, dst))})', '''  rest = Nat.sub(src, n)
+  short(Maybe<(Nat & Nat)>, src, n, None{}, Some{(rest, Nat.add(n, dst))})''']
+slop = ['''  src=src-n
+''', '''  let rest=src-n
+  src=rest
+''']

@@ -1,0 +1,19 @@
+// An amount that somebody may ask for: at most 100.
+pub type Amount = private {n:u32}
+  where n<=100
+
+pub type Refused = TooMuch
+
+// Check an amount before anybody pays it.
+pub fn amount(n:u32)->Result[Amount,Refused] !{}
+  ensures match out {
+    Ok(a) => a.n==n,
+    Err(e) => true
+  }
+= if n<=100 then Ok(Amount(n)) else Err(TooMuch)
+
+// Return how much to pay.
+pub fn payout(a:Amount)->u32 !{}
+  ensures out<=500
+  ensures a.n<=500 ==> out==a.n
+= if a.n<=500 then a.n else 500

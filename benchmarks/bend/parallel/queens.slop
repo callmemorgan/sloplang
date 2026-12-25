@@ -1,0 +1,87 @@
+// Counts the ways to place n queens. A prefix fixes the columns of the first
+// three rows, so the work splits into n*n*n numbered parts of uneven size.
+//   queens N          splits the numbers in two again and again
+//   queens N COPIES   gives every COPIES-th number to each copy of the program
+//   queens N COPIES I runs the share of copy I alone
+fn solve(cols down up full:u32)->usize !{} = {
+  if cols==full { return 1 }
+  let mut open=full&~(cols | down | up)
+  let mut found=0
+  while open!=0 decreases usize(open) {
+    let bit=open&(~open +% 1)
+    open=open^bit
+    found=found+solve(cols | bit,(down | bit)<<1,(up | bit)>>1,full)
+  }
+  found
+}
+
+type Board = {cols:u32,down:u32,up:u32}
+
+fn place(b:Board,column:usize)->Board !{} = {
+  let bit=u32(1)<<column
+  Board(b.cols | bit,(b.down | bit)<<1,(b.up | bit)>>1)
+}
+
+fn free(b:Board,column:usize)->Bool !{} = (b.cols | b.down | b.up)>>column & 1 == 0
+
+fn prefix(i n:usize)->usize !{} = {
+  let one=place(Board(0,0,0),i/n/n)
+  if !free(one,i/n%n) { return 0 }
+  let two=place(one,i/n%n)
+  if !free(two,i%n) { return 0 }
+  let three=place(two,i%n)
+  solve(three.cols,three.down,three.up,(u32(1)<<n)-1)
+}
+
+fn batch(lo hi n:usize)->usize !{} = {
+  if hi-lo<=1 { return if lo==hi then 0 else prefix(lo,n) }
+  let mid=lo+(hi-lo)/2
+  let a=batch(lo,mid,n)
+  let b=batch(mid,hi,n)
+  a+b
+}
+
+type Share = {n:usize,copies:usize}
+
+fn share(s:Share,mine:usize)->usize !{} = {
+  let mut found=0
+  let mut i=mine
+  let last=s.n*s.n*s.n
+  while i<last decreases last -| i {
+    found=found+prefix(i,s.n)
+    i=i+s.copies
+  }
+  found
+}
+
+fn reply(s:Share,mine:usize)->Bytes = number_text(share(s,mine))
+
+fn copied(s:Share)->Result[usize,Bytes] = {
+  let replies=buffer()
+  let ends=words(0)
+  if !run_copies(s.copies,replies,ends,s,reply) { return Err("a copy failed") }
+  let all=buf_bytes(replies)
+  let mut found=0
+  let mut at=0
+  for i in 0..word_len(ends) {
+    found=found+parse_num(all[at..word_get(ends,i)])
+    at=word_get(ends,i)
+  }
+  Ok(found)
+}
+
+fn main()->usize = {
+  let n=parse_num(arg(0))
+  if argc()==1 { print_num(batch(0,n*n*n,n)) }
+  else if argc()==3 { print_num(share(Share(n,parse_num(arg(1))),parse_num(arg(2)))) }
+  else {
+    match copied(Share(n,parse_num(arg(1)))) {
+      Ok(found) => print_num(found),
+      Err(why) => {
+        err_line(why)
+        return 1
+      }
+    }
+  }
+  0
+}

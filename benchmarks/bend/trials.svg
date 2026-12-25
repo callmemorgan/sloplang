@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 608" width="1040" height="608" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Output tokens of 48 blind trials">
+<rect width="1040" height="608" fill="#ffffff"/>
+<text x="30.0" y="44.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Tokens that a model writes for one answer</text>
+<text x="30.0" y="72.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">48 blind trials with six small tasks. Each dot is one trial, with thinking. The scale is logarithmic.</text>
+<path d="M237.2 120V534" stroke="#e4e4e4"/>
+<text x="237.2" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">500</text>
+<path d="M321.8 120V534" stroke="#e4e4e4"/>
+<text x="321.8" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">1,000</text>
+<path d="M406.3 120V534" stroke="#e4e4e4"/>
+<text x="406.3" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">2,000</text>
+<path d="M518.1 120V534" stroke="#e4e4e4"/>
+<text x="518.1" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">5,000</text>
+<path d="M602.6 120V534" stroke="#e4e4e4"/>
+<text x="602.6" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">10,000</text>
+<path d="M687.2 120V534" stroke="#e4e4e4"/>
+<text x="687.2" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">20,000</text>
+<path d="M798.9 120V534" stroke="#e4e4e4"/>
+<text x="798.9" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">50,000</text>
+<path d="M883.5 120V534" stroke="#e4e4e4"/>
+<text x="883.5" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">100,000</text>
+<path d="M968.0 120V534" stroke="#e4e4e4"/>
+<text x="968.0" y="556.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">200,000</text>
+<text x="30.0" y="170.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Haiku 5.5</text>
+<text x="186.0" y="170.0" font-size="17" fill="#191919" text-anchor="end" font-weight="400">Bend</text>
+<circle cx="507.3" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="544.7" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="672.3" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="706.0" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="708.2" cy="177.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="760.0" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="763.7" cy="177.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="765.2" cy="151.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="805.3" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="829.2" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="848.1" cy="164.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="974.5" cy="164.0" r="6" fill="#ffffff" stroke="#c2478f" stroke-width="2"/>
+<path d="M760.0 122V206" stroke="#191919" stroke-width="1.5"/>
+<text x="760.0" y="116.0" font-size="15" fill="#191919" text-anchor="middle" font-weight="400">median 36,331</text>
+<text x="186.0" y="270.0" font-size="17" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<circle cx="371.1" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="376.7" cy="277.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="382.4" cy="251.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="383.4" cy="290.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="384.9" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="385.8" cy="238.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="392.0" cy="277.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="397.1" cy="251.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="448.9" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="466.6" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="544.0" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="648.6" cy="264.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M388.9 222V306" stroke="#191919" stroke-width="1.5"/>
+<text x="388.9" y="216.0" font-size="15" fill="#191919" text-anchor="middle" font-weight="400">median 1,734</text>
+<text x="30.0" y="370.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Opus 5.6</text>
+<text x="186.0" y="370.0" font-size="17" fill="#191919" text-anchor="end" font-weight="400">Bend</text>
+<circle cx="359.8" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="383.9" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="389.9" cy="377.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="399.1" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="432.8" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="451.5" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="483.9" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="505.5" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="551.8" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="556.8" cy="377.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="594.8" cy="364.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="597.7" cy="377.0" r="6" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<path d="M468.8 322V406" stroke="#191919" stroke-width="1.5"/>
+<text x="468.8" y="316.0" font-size="15" fill="#191919" text-anchor="middle" font-weight="400">median 3,338</text>
+<text x="186.0" y="470.0" font-size="17" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<circle cx="235.0" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="235.0" cy="477.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="244.3" cy="451.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="245.9" cy="490.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="252.1" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="261.5" cy="477.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="263.5" cy="451.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="275.6" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="280.3" cy="477.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="307.0" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="401.5" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="499.4" cy="464.0" r="6" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M262.5 422V506" stroke="#191919" stroke-width="1.5"/>
+<text x="262.5" y="416.0" font-size="15" fill="#191919" text-anchor="middle" font-weight="400">median 615</text>
+<text x="30.0" y="590.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">The open dot is the one trial without an accepted answer. It was stopped at the limit of 200,000. The medians leave it out.</text>
+</svg>

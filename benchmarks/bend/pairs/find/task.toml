@@ -1,0 +1,203 @@
+promise = "The answer is the position of the first element equal to x. Without one, it's the length."
+differences = "Slop loops over a slice of u32 with a position. Bend walks a linked list of numbers of any size and adds up the position on the way back. Bend's law takes Base's own test Nat.is_eq as the meaning of equal. Slop also proves that every read stays inside the slice, which a list can't get wrong."
+
+[inputs]
+x = 3
+xs = [4, 3]
+bend = '''
+def row(x: Nat, xs: +List<Nat>) -> +List<Nat>:
+  [P.find(x, xs)]
+'''
+slop = "fn row(x:u32,in xs:[u32])->Unit = print_num(find(xs,x))"
+
+[[bug]]
+name = "one too far"
+kind = "off by one"
+about = "The answer is the position after the match."
+bend = ['''    case True{}:
+      0n''', '''    case True{}:
+      1n''']
+slop = ['return i', 'return i+1']
+
+[[bug]]
+name = "past the end"
+kind = "wrong bound"
+about = "Without a match, the answer is one more than the length."
+bend = ['''    case Nil{}:
+      0n''', '''    case Nil{}:
+      1n''']
+slop = ['''  xs.len
+}''', '''  xs.len+1
+}''']
+
+[[bug]]
+name = "skips the last"
+kind = "missing case"
+about = "The last element is never compared."
+bend = ['''    case h <> t:''', '''    case _ <> Nil{}:
+      1n
+    case h <> t:''']
+slop = ['for i in 0..xs.len', 'for i in 0..xs.len-|1']
+
+[[bug]]
+name = "stops at anything larger"
+kind = "wrong comparison"
+about = "An element larger than x counts as a match."
+bend = ['Nat.is_eq(h, x)', 'Nat.is_ge(h, x)']
+slop = ['if xs[i]==x', 'if xs[i]>=x']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Write the comparison the other way round."
+bend = ['Nat.is_eq(h, x)', 'Nat.is_eq(x, h)']
+slop = ['if xs[i]==x', 'if x==xs[i]']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def same(a: Nat, b: Nat) -> {Nat.is_eq(a, b) == Nat.is_eq(b, a) : Bool}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      same(p, q)
+''',
+               'step(x, h, t, Nat.is_eq(h, x), {==},', 'step(x, h, t, Nat.is_eq(x, h), same(x, h),']
+
+[[edit]]
+name = "rename"
+kind = "rename a variable"
+about = "Use longer names inside the function."
+bend = ['''    case h <> t:
+      next(u => find(x, t), Nat.is_eq(h, x))''', '''    case first <> rest:
+      next(u => find(x, rest), Nat.is_eq(first, x))''']
+sturdy = ['''    case h <> t:
+      at(h, x, u => find(x, t))''', '''    case first <> rest:
+      at(first, x, u => find(x, rest))''']
+slop = ['for i in 0..xs.len', 'for at in 0..xs.len', 'if xs[i]==x { return i }', 'if xs[at]==x { return at }']
+repair_slop = ['all(0,i,|j|', 'all(0,at,|j|']
+rename_slop = "i at 5:7"
+
+[[edit]]
+name = "skip misses first"
+kind = "reorder branches"
+about = "Ask whether the element differs and handle that case first."
+bend = ['''# 0n on a hit, otherwise one more than the position in the rest
+def next(rest: Unit -> Nat, hit: Bool) -> Nat:
+  match hit:
+    case True{}:
+      0n
+    case False{}:
+      1n+rest(Unit{})''', '''# one more than the position in the rest, or 0n on a hit
+def next(rest: Unit -> Nat, miss: Bool) -> Nat:
+  match miss:
+    case True{}:
+      1n+rest(Unit{})
+    case False{}:
+      0n''', 'Nat.is_eq(h, x)', 'Nat.is_ne(h, x)']
+slop = ['''    if xs[i]==x { return i }''', '''    if xs[i]!=x { continue }
+    return i''']
+repair_bend = ['find(x, t), hit)):', 'find(x, t), Bool.not(hit))):']
+
+[[edit]]
+name = "extract the test"
+kind = "extract a helper"
+about = "Move the comparison into its own function."
+bend = ['def find(+x: Nat', '''def same(a: Nat, b: Nat) -> Bool:
+  Nat.is_eq(a, b)
+
+def find(+x: Nat''', 'Nat.is_eq(h, x)', 'same(h, x)']
+sturdy = ['''# the position when h comes first
+def at(''', '''def same(a: Nat, b: Nat) -> Bool:
+  Nat.is_eq(a, b)
+
+# the position when h comes first
+def at(''',
+          'next(rest, Nat.is_eq(h, x))', 'next(rest, same(h, x))']
+slop = ['if xs[i]==x', 'if same(xs[i],x)', '''  xs.len
+}''', '''  xs.len
+}
+
+fn same(a b:u32)->Bool !{} = a==b''']
+repair_slop = ['fn same(a b:u32)->Bool !{} = a==b', '''fn same(a b:u32)->Bool !{}
+  ensures out==(a==b)
+= a==b''']
+
+# This edit came after the first run, which had none that changes a loop.
+[[later]]
+name = "position carried along"
+kind = "change the loop"
+about = "Count the position up on the way in, with a while loop in Slop."
+bend = ['''# find: the position of the first x in a list, or the length without one.
+
+import Base
+
+# the same, when i elements came before xs
+def from(xs: +List<Nat>, +x: Nat, +i: Nat) -> Nat:
+  match xs:
+    case Nil{}:
+      i
+    case h <> t:
+      Bool.pick(Nat, Nat.is_eq(h, x), i, from(t, x, 1n+i))
+
+def find(+x: Nat, xs: +List<Nat>) -> Nat:
+  from(xs, x, 0n)
+''']
+slop = ['''  for i in 0..xs.len
+    invariant all(0,i,|j| xs[j]!=x) {
+    if xs[i]==x { return i }
+''', '''  let mut i=0
+  while i<xs.len
+    invariant all(0,i,|j| xs[j]!=x)
+    decreases xs.len-i {
+    if xs[i]==x { return i }
+    i=i+1
+''']
+repair_bend = ['''# find: the proof, by induction on the list.
+
+import Base
+import ./main.bend as Find
+import ./SPEC.bend as Spec
+import ./LAWS.bend as Laws
+
+# a successor moves from one side of a sum to the other
+def shift(a: Nat, -b: Nat) -> {1n+Nat.add(a, b) == Nat.add(a, 1n+b) : Nat}:
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      %shift(p, b) : {1n+1n+Nat.add(p, b) == 1n+_ : Nat}
+      {==}
+
+def add_zero(a: Nat) -> {a == Nat.add(a, 0n) : Nat}:
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      %add_zero(p) : {1n+p == 1n+_ : Nat}
+      {==}
+
+# one element, for either answer to h == x. Whatever holds for the first
+# position plus i holds for the answer
+def step(-x: Nat, -h: Nat, -t: +List<Nat>, -i: Nat, -P: Nat -> Type, hit: Bool, e: {hit == Nat.is_eq(h, x) : Bool}, k: @n:Nat -> Spec.First(x, h <> t, n) -> P(Nat.add(n, i)),
+  rest: (@n:Nat -> Spec.First(x, t, n) -> P(Nat.add(n, 1n+i))) -> P(Find.from(t, x, 1n+i))) -> P(Bool.pick(Nat, hit, i, Find.from(t, x, 1n+i))):
+  match hit:
+    case True{}:
+      k(0n)(e)
+    case False{}:
+      rest(+n => f => (%shift(n, i) : P(_) k(1n+n)((e, f))))
+
+def from(xs: +List<Nat>, +x: Nat, -i: Nat, -P: Nat -> Type, k: @n:Nat -> Spec.First(x, xs, n) -> P(Nat.add(n, i))) -> P(Find.from(xs, x, i)):
+  match xs:
+    case Nil{}:
+      k(0n)(Unit{})
+    case +h <> +t:
+      step(x, h, t, i, P, Nat.is_eq(h, x), {==}, k, k2 => from(t, x, 1n+i, P, k2))
+
+def Laws.first(x, xs):
+  from(xs, x, 0n, i => Spec.First(x, xs, i), +n => f => (%add_zero(n) : Spec.First(x, xs, _) f))
+''']

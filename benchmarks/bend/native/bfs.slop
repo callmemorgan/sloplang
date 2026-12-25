@@ -1,0 +1,90 @@
+// Search random mazes breadth first from their first cell and hash the distances.
+
+fn mixed(x:u32)->u32 !{} = {
+  let a=x ^ x<<13
+  let b=a ^ a>>17
+  b ^ b<<5
+}
+
+fn unseen()->u32 !{}
+  ensures out==4294967295
+= 4294967295
+
+// Give an open cell its distance and queue it, unless the search has been there.
+// The distance of a queued cell is at most its position in the queue.
+fn visit(in open:Vec[u8],cell:usize,moves:u32,mut distances:Vec[u32],mut queue:Vec[usize])->Unit !{alloc,state}
+  requires (open.len==1024 && distances.len==1024 && cell<1024 && moves<=queue.len<=4100
+    && all(0,queue.len,|i| queue[i]<1024 && distances[queue[i]]<=i))
+  ensures (distances.len==1024 && old(queue.len)<=queue.len<=old(queue.len)+1
+    && all(0,queue.len,|i| queue[i]<1024 && distances[queue[i]]<=i))
+= {
+  if open[cell]!=0 && distances[cell]==unseen() {
+    distances.set(cell,moves)
+    queue.push(cell)
+  }
+}
+
+// Rows and columns both have 32 cells. The queue gets each cell once at most.
+fn search(in open:Vec[u8],mut distances:Vec[u32],mut queue:Vec[usize])->Unit !{alloc,state}
+  requires open.len==1024 && distances.len==1024
+  ensures distances.len==1024
+= {
+  queue.clear()
+  visit(open,0,0,mut distances,mut queue)
+  for next in 0..1024
+    invariant (distances.len==1024 && next<=queue.len<=4*next+1
+      && all(0,queue.len,|i| queue[i]<1024 && distances[queue[i]]<=i)) {
+    if next==queue.len { break }
+    let cell=queue[next]
+    let moves=distances[cell]+1
+    let x=cell&31
+    let y=cell>>5
+    if x>0 { visit(open,cell-1,moves,mut distances,mut queue) }
+    if x<31 { visit(open,cell+1,moves,mut distances,mut queue) }
+    if y>0 { visit(open,cell-32,moves,mut distances,mut queue) }
+    if y<31 { visit(open,cell+32,moves,mut distances,mut queue) }
+  }
+}
+
+fn hash(in distances:Vec[u32])->u32 !{}
+  requires distances.len==1024
+= {
+  let mut acc:u32=0
+  let mut reached:u32=0
+  for cell in 0..distances.len
+    invariant reached<=cell {
+    let moves=distances[cell]
+    let seen=moves!=unseen()
+    acc=acc *% 2654435761 ^ (if seen then moves *% (u32(cell)+1) else 0)
+    if seen { reached=reached+1 }
+  }
+  acc ^ reached *% 2246822519
+}
+
+fn main()->Unit !{alloc,state,io}
+  ensures stdout.len>0
+= {
+  let mazes=524288
+  let mut open=Vec[u8]()
+  let mut distances=Vec[u32]()
+  let mut queue=Vec[usize]()
+  for cell in 0..1024
+    invariant open.len==cell && distances.len==cell {
+    open.push(1)
+    distances.push(0)
+  }
+  let mut sum:u32=0
+  for m in 0..mazes
+    invariant open.len==1024 && distances.len==1024 {
+    let seed=(u32(m)+1) *% 2654435761
+    for cell in 0..1024
+      invariant open.len==1024 && distances.len==1024 {
+      let roll=mixed(seed ^ (u32(cell)+1) *% 340573321)%100
+      open.set(cell,if cell==0 || roll>=30 then 1 else 0)
+      distances.set(cell,unseen())
+    }
+    search(open,mut distances,mut queue)
+    sum=sum +% hash(distances)
+  }
+  print_num(sum)
+}

@@ -1,0 +1,29 @@
+// Two pure calls and one addition, so almost all of the work is splitting.
+//   fib N         every call may fork
+//   fib N LIMIT   calls below LIMIT go to a plain copy that never forks
+fn every(n:usize)->usize !{} = {
+  if n<2 { return n }
+  let a=every(n-1)
+  let b=every(n-2)
+  a+b
+}
+
+fn plain(n:usize)->usize !{} = {
+  if n<2 { return n }
+  let a=plain(n-1)
+  let b=plain(n-2)
+  a+b
+}
+
+fn large(n limit:usize)->usize !{} = {
+  if n<limit { return plain(n) }
+  let a=large(n-1,limit)
+  let b=large(n-2,limit)
+  a+b
+}
+
+fn main()->usize = {
+  let n=parse_num(arg(0))
+  print_num(if argc()==1 then every(n) else large(n,parse_num(arg(1))))
+  0
+}

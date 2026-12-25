@@ -1,0 +1,342 @@
+{
+ "versions": {
+  "bend": "2.0.41",
+  "slop": "7ca788dd9dd4d87b72dc5acd5fe72f37ff9866c1",
+  "z3": "5.5.0"
+ },
+ "swaps": {
+  "bend": {
+   "places": 36,
+   "programs": 14,
+   "breaks": 33,
+   "misses a wrong value too": 3,
+   "rare": [
+    "firm.pomodoro_tally, Nat.add(f1, f2): misses a wrong value too",
+    "firm.pomodoro_tally, Nat.add(r1, r2): misses a wrong value too",
+    "pure_par_sort, Cmp.is_eq(Nat.cmp(t, i)): misses a wrong value too"
+   ]
+  },
+  "slop": {
+   "places": 132,
+   "programs": 49,
+   "passes": 130,
+   "misses a wrong value too": 1,
+   "breaks": 1,
+   "rare": [
+    "byte_total.slop, sum+widen(xs[i]): misses a wrong value too",
+    "flags.slop, flags & ~mask: breaks"
+   ]
+  }
+ },
+ "bits": {
+  "bend, U32, & with b and ~b": {
+   "passes": true,
+   "tokens of proof": 312
+  },
+  "with Z3": {
+   "passes": "17 of 24",
+   "fails after billions of instructions": {
+    "u64, b & a": 2.6,
+    "u16, ~b & a": 2.0,
+    "u32, ~b & a": 2.2,
+    "u64, ~b & a": 2.5,
+    "u16, b ^ a": 2.0,
+    "u32, b ^ a": 2.1,
+    "u64, b ^ a": 2.5
+   }
+  },
+  "without Z3": {
+   "passes": "0 of 3",
+   "fails after billions of instructions": {
+    "u32, b & a": 100.1,
+    "u32, b | a": 100.1,
+    "u32, b ^ a": 100.7
+   }
+  }
+ },
+ "rewrites": {
+  "bend, negated": "0 of 6",
+  "bend, with arithmetic": "0 of 6",
+  "sturdy bend, negated": "7 of 7",
+  "sturdy bend, with arithmetic": "7 of 7"
+ },
+ "names": {
+  "bend, another name": "0 of 2",
+  "sturdy bend, another name": "1 of 9"
+ },
+ "helpers": {
+  "clamp": {
+   "private function": {
+    "passes": false,
+    "tokens added": 21
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 34
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 36
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 36
+   }
+  },
+  "find": {
+   "private function": {
+    "passes": false,
+    "tokens added": 16
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 24
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 29
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 29
+   }
+  },
+  "sorted": {
+   "private function": {
+    "passes": false,
+    "tokens added": 18
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 26
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 31
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 30
+   }
+  },
+  "largest": {
+   "private function": {
+    "passes": false,
+    "tokens added": 16
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 28
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 29
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 29
+   }
+  },
+  "newline": {
+   "private function": {
+    "passes": false,
+    "tokens added": 17
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 25
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 29
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 29
+   }
+  },
+  "differences": {
+   "private function": {
+    "passes": false,
+    "tokens added": 14
+   },
+   "with ensures out==BODY": {
+    "passes": true,
+    "tokens added": 26
+   },
+   "stored function": {
+    "passes": true,
+    "tokens added": 27
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 27
+   }
+  },
+  "batches": {
+   "private function": {
+    "passes": false,
+    "tokens added": 15
+   },
+   "with ensures out==BODY": {
+    "passes": false,
+    "tokens added": 23
+   },
+   "stored function": {
+    "passes": false,
+    "tokens added": 24
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 24
+   }
+  },
+  "lower_bound": {
+   "private function": {
+    "passes": false,
+    "tokens added": 16
+   },
+   "with ensures out==BODY": {
+    "passes": false,
+    "tokens added": 27
+   },
+   "stored function": {
+    "passes": false,
+    "tokens added": 28
+   },
+   "with a mistake": {
+    "passes": false,
+    "tokens added": 30
+   }
+  }
+ },
+ "shown": {
+  "bug, the run breaks the promise": 13,
+  "edit, the run keeps the promise": 1,
+  "bug, the run breaks the promise and reaches the loop state": 15,
+  "edit, the run keeps the promise and reaches the loop state": 3,
+  "bug, the run breaks the promise and never reaches the loop state": 4,
+  "edit, the run keeps the promise and never reaches the loop state": 1,
+  "slowest verdict in milliseconds": 0.3
+ },
+ "cost": {
+  "medians": {
+   "bend": 1.8,
+   "bend --verdict": 1.9,
+   "slop": 1.4,
+   "slop without bytecode": 6.0
+  },
+  "clamp, bend": 1.8,
+  "clamp, bend --verdict": 2.1,
+  "clamp, slop": 1.3,
+  "clamp, slop without bytecode": 5.9,
+  "transfer, bend": 2.0,
+  "transfer, bend --verdict": 1.8,
+  "transfer, slop": 1.4,
+  "transfer, slop without bytecode": 6.0,
+  "find, bend": 1.8,
+  "find, bend --verdict": 2.0,
+  "find, slop": 1.4,
+  "find, slop without bytecode": 6.0,
+  "cap, bend": 1.8,
+  "cap, bend --verdict": 1.9,
+  "cap, slop": 1.9,
+  "cap, slop without bytecode": 6.6,
+  "sorted, bend": 1.7,
+  "sorted, bend --verdict": 1.8,
+  "sorted, slop": 1.4,
+  "sorted, slop without bytecode": 6.0,
+  "largest, bend": 1.8,
+  "largest, bend --verdict": 1.9,
+  "largest, slop": 1.4,
+  "largest, slop without bytecode": 6.0,
+  "pages, bend": 1.8,
+  "pages, bend --verdict": 2.0,
+  "pages, slop": 1.4,
+  "pages, slop without bytecode": 6.0,
+  "insert, bend": 2.1,
+  "insert, bend --verdict": 1.9,
+  "insert, slop": 2.0,
+  "insert, slop without bytecode": 6.6,
+  "insert, slop --no-z3": 9.0,
+  "insert with an edit, slop": 2.0,
+  "insert with an edit, slop --no-z3": 100.1
+ },
+ "sizes": {
+  "app_pong_game_2d": {
+   "program": 1849,
+   "promise": 125,
+   "proof": 569
+  },
+  "app_ray_tracer_3d": {
+   "program": 3925,
+   "promise": 101,
+   "proof": 91
+  },
+  "app_slash_boss_3d": {
+   "program": 51489,
+   "promise": 1468,
+   "proof": 2044
+  },
+  "app_triangle_2d": {
+   "program": 1202,
+   "promise": 435,
+   "proof": 137
+  },
+  "app_win_is_bug_2d": {
+   "program": 1342,
+   "promise": 76,
+   "proof": 5971
+  },
+  "io_hello_world": {
+   "program": 15,
+   "promise": 22,
+   "proof": 11
+  },
+  "io_http_fetch": {
+   "program": 1571,
+   "promise": 62,
+   "proof": 338
+  },
+  "io_http_server": {
+   "program": 506,
+   "promise": 90,
+   "proof": 138
+  },
+  "io_tcp_echos": {
+   "program": 603,
+   "promise": 100,
+   "proof": 28
+  },
+  "proof_insertion_sort": {
+   "program": 293,
+   "promise": 296,
+   "proof": 824
+  },
+  "proof_numerics": {
+   "program": 324,
+   "promise": 276,
+   "proof": 1765
+  },
+  "proof_typed_eval": {
+   "program": 859,
+   "promise": 93,
+   "proof": 892
+  },
+  "pure_hvm5_mini": {
+   "program": 19594,
+   "promise": 504,
+   "proof": 1622
+  },
+  "pure_par_sort": {
+   "program": 566,
+   "promise": 200,
+   "proof": 1415
+  },
+  "pure_par_sum": {
+   "program": 131,
+   "promise": 139,
+   "proof": 751
+  }
+ }
+}

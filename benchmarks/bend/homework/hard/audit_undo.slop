@@ -1,0 +1,59 @@
+// An audit log holds one code per action: twice the principal's number for a
+// grant and one more for a revoke. The vector's own length is the cached count
+// of actions, so reading it takes one step.
+
+// Drop the last k actions.
+pub fn undo(mut log:Vec[u32],k:usize)->Unit !{state}
+  ensures log.len==(if k<old(log.len) then old(log.len)-k else 0) &&
+    all(0,log.len,|i| log[i]==old(log[i]))
+= {
+  let end=log.len -| k
+  while log.len>end
+    invariant end<=log.len && log.len<=old(log.len) && all(0,log.len,|i| log[i]==old(log[i]))
+    decreases log.len {
+    let dropped=log.pop()
+  }
+}
+
+fn copy(in xs:[u32])->Vec[u32] !{alloc,state}
+  ensures out.len==xs.len && all(0,out.len,|i| out[i]==xs[i])
+= {
+  let mut saved=Vec[u32]()
+  for i in 0..xs.len
+    invariant saved.len==i && all(0,i,|j| saved[j]==xs[j]) { saved.push(xs[i]) }
+  move(saved)
+}
+
+fn same(in a b:[u32])->Bool !{}
+  ensures out==(a.len==b.len && all(0,a.len,|i| a[i]==b[i]))
+= {
+  if a.len!=b.len { return false }
+  for i in 0..a.len
+    invariant all(0,i,|j| a[j]==b[j]) {
+    if a[i]!=b[i] { return false }
+  }
+  true
+}
+
+// LAW: undoing b actions and then a more is undoing a+b actions. A sum past
+// the largest usize undoes everything either way.
+pub fn undo_undo(in log:[u32],a b:usize)->Bool !{alloc,state}
+  ensures out
+= {
+  let mut twice=copy(log)
+  undo(mut twice,b)
+  undo(mut twice,a)
+  let mut once=copy(log)
+  undo(mut once,a +| b)
+  same(twice,once)
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0
+= {
+  let mut log=Vec[u32]()
+  log.push(14)
+  log.push(8)
+  log.push(15)
+  if undo_undo(log,1,1) then 0 else 1
+}

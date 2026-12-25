@@ -1,0 +1,18 @@
+type State = {count:u32}
+
+fn step(mut n:u32)->Unit = { n=n +% 1 }
+
+// Visit every node of a full binary tree and count them.
+fn walk(d:usize,mut s:State)->Unit = {
+  step(mut s.count)
+  if d>0 {
+    walk(d-1,mut s)
+    walk(d-1,mut s)
+  }
+}
+
+fn main()->Unit = {
+  let mut s=State(0)
+  walk(parse_num(arg(0)),mut s)
+  print_num(s.count)
+}

@@ -1,0 +1,98 @@
+// Write random lines of source text, split them into tokens and hash the tokens.
+
+fn mixed(x:u32)->u32 !{} = {
+  let a=x ^ x<<13
+  let b=a ^ a>>17
+  b ^ b<<5
+}
+
+// Add n random characters out of the size that start at first.
+fn add(seed:u32,first:u8,size:u32,n:usize,mut line:Vec[u8])->Unit !{alloc,state}
+  requires 0<size<=26 && first<=97 && n<=8 && line.len<=1000
+  ensures line.len==old(line.len)+n
+= {
+  let mut t=seed
+  for j in 0..n
+    invariant line.len==old(line.len)+j {
+    t=mixed(t)
+    line.push(first+u8(t%size))
+  }
+}
+
+// Replace each i with a name, each n with a number and each o with an operator.
+fn write_line(seed:u32,mut line:Vec[u8])->Unit !{alloc,state}
+  ensures line.len<=1000
+= {
+  let pattern="i = ( n o i ) o ( n o i ) o ( n o i ) ;"
+  let operators="+-*/"
+  line.clear()
+  for k in 0..pattern.len
+    invariant line.len<=8*k {
+    let c=pattern[k]
+    let t=mixed(seed ^ u32(k) *% 2654435761)
+    if c==105 { add(t,97,26,usize(1+(t&7)),mut line) }
+    else if c==110 { add(t,48,10,usize(1+t%6),mut line) }
+    else { line.push(if c==111 then operators[usize(t&3)] else c) }
+  }
+}
+
+fn letter(c:u8)->Bool !{}
+  ensures out==(97<=c<=122)
+= c>=97 && c<=122
+
+fn digit(c:u8)->Bool !{}
+  ensures out==(48<=c<=57)
+= c>=48 && c<=57
+
+// Add a token to the hash of a line. Names are kind 1, numbers 2 and marks 3.
+fn with_token(hash kind value:u32)->u32 !{}
+  requires kind<=3
+= hash *% 2654435761 ^ kind*40503 +% value
+
+// Split a line into tokens and hash them. The value of a number wraps, as in the C program.
+fn hash_tokens(in line:Vec[u8])->u32 !{} = {
+  let mut hash:u32=0
+  let mut at=0
+  while at<line.len
+    invariant at<=line.len
+    decreases line.len-at {
+    let c=line[at]
+    ghost start=at
+    if letter(c) {
+      let mut name:u32=2166136261
+      while at<line.len && letter(line[at])
+        invariant start<=at<=line.len
+        decreases line.len-at {
+        name=(name^u32(line[at])) *% 16777619
+        at=at+1
+      }
+      hash=with_token(hash,1,name)
+    } else if digit(c) {
+      let mut number:u32=0
+      while at<line.len && digit(line[at])
+        invariant start<=at<=line.len
+        decreases line.len-at {
+        number=number *% 10 +% u32(line[at]-48)
+        at=at+1
+      }
+      hash=with_token(hash,2,number)
+    } else {
+      if c!=32 { hash=with_token(hash,3,u32(c)) }
+      at=at+1
+    }
+  }
+  hash
+}
+
+fn main()->Unit !{alloc,state,io}
+  ensures stdout.len>0
+= {
+  let lines=8388608
+  let mut line=Vec[u8]()
+  let mut sum:u32=0
+  for i in 0..lines {
+    write_line(mixed((u32(i)+1) *% 2654435761),mut line)
+    sum=sum +% hash_tokens(line)
+  }
+  print_num(sum)
+}

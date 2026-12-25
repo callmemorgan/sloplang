@@ -1,0 +1,53 @@
+// Pour n arrows into stacks of at most cap arrows each. Every stack before the
+// last one is full. The last one is drawn even when it is empty.
+pub fn split(cap n:u32)->Vec[u32] !{alloc,state}
+  requires cap>0
+  ensures out.len>0 && all(0,out.len-1,|i| out[i]==cap) && out[out.len-1]<=cap &&
+    (out.len-1)*cap+out[out.len-1]==n
+= {
+  let mut stacks=Vec[u32]()
+  let mut left=n
+  while left>cap
+    invariant all(0,stacks.len,|i| stacks[i]==cap) && stacks.len*cap+left==n
+    decreases usize(left) {
+    stacks.push(cap)
+    left=left-cap
+  }
+  stacks.push(left)
+  move(stacks)
+}
+
+// Add up the stacks. If all but the last are equal, the total is a product.
+pub fn merge(in stacks:[u32])->u64 !{}
+  requires stacks.len<=4294967296
+  ensures stacks.len>0 && all(0,stacks.len-1,|i| stacks[i]==stacks[0]) ==>
+    out==(stacks.len-1)*stacks[0]+stacks[stacks.len-1]
+= {
+  let mut sum:u64=0
+  for i in 0..stacks.len
+    invariant sum<=i*4294967295
+    invariant i>0 && all(0,i-1,|j| stacks[j]==stacks[0]) ==> sum==(i-1)*stacks[0]+stacks[i-1]
+    invariant i>0 || sum==0 {
+    sum=sum+u64(stacks[i])
+  }
+  sum
+}
+
+pub fn stack_split_merge(cap n:u32)->u64 !{alloc,state}
+  requires cap>0
+  ensures out==n
+= {
+  let stacks=split(cap,n)
+  merge(stacks)
+}
+
+pub fn split_bounded(cap n:u32)->Bool !{alloc,state}
+  requires cap>0
+  ensures out
+= {
+  let stacks=split(cap,n)
+  for i in 0..stacks.len {
+    if stacks[i]>cap { return false }
+  }
+  true
+}

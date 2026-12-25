@@ -1,0 +1,107 @@
+// Fill hash tables with separate chaining, look keys up and fold the chain lengths.
+//
+// A link is a position in keys and nexts plus one, and 0 ends a chain. Each node links
+// to an older one, so every walk ends.
+
+fn mixed(x:u32)->u32 !{} = {
+  let a=x ^ x<<13
+  let b=a ^ a>>17
+  b ^ b<<5
+}
+
+// Draw key j of a stream, below 2^20.
+fn draw(seed j:u32)->u32 !{}
+  requires j<16384
+= mixed((j+1) *% 2654435761 ^ seed *% 340573321)&1048575
+
+fn found(in heads keys nexts:Vec[u32],key:u32)->Bool !{}
+  requires (heads.len==4096 && keys.len==nexts.len && all(0,4096,|i| heads[i]<=keys.len)
+    && all(0,nexts.len,|i| nexts[i]<=i))
+= {
+  let mut at=usize(heads[usize(key&4095)])
+  while at>0
+    invariant at<=keys.len
+    decreases at {
+    if keys[at-1]==key { return true }
+    at=usize(nexts[at-1])
+  }
+  false
+}
+
+fn insert(mut heads keys nexts:Vec[u32],key:u32)->Unit !{alloc,state}
+  requires (heads.len==4096 && keys.len==nexts.len && keys.len<16384 && all(0,4096,|i| heads[i]<=keys.len)
+    && all(0,nexts.len,|i| nexts[i]<=i))
+  ensures (heads.len==4096 && keys.len==nexts.len && keys.len<=old(keys.len)+1 && all(0,4096,|i| heads[i]<=keys.len)
+    && all(0,nexts.len,|i| nexts[i]<=i))
+= {
+  if found(heads,keys,nexts,key) { return () }
+  let bucket=usize(key&4095)
+  let head=heads[bucket]
+  keys.push(key)
+  nexts.push(head)
+  heads.set(bucket,u32(keys.len))
+}
+
+fn length(in heads nexts:Vec[u32],bucket:usize)->u32 !{}
+  requires (heads.len==4096 && bucket<4096 && nexts.len<=16384 && heads[bucket]<=nexts.len
+    && all(0,nexts.len,|i| nexts[i]<=i))
+  ensures out<=16384
+= {
+  let mut count:u32=0
+  let mut at=usize(heads[bucket])
+  while at>0
+    invariant at<=nexts.len && count+at<=16384
+    decreases at {
+    count=count+1
+    at=usize(nexts[at-1])
+  }
+  count
+}
+
+fn checksum(mut heads keys nexts:Vec[u32],index:u32)->u32 !{alloc,state}
+  requires heads.len==4096 && index<4294967295
+  ensures heads.len==4096
+= {
+  keys.clear()
+  nexts.clear()
+  for b in 0..4096
+    invariant heads.len==4096 && all(0,b,|i| heads[i]==0) { heads.set(b,0) }
+  let seed=(index+1) *% 2654435761
+  for j in 0..16384
+    invariant (heads.len==4096 && keys.len==nexts.len && keys.len<=j && all(0,4096,|i| heads[i]<=keys.len)
+      && all(0,nexts.len,|i| nexts[i]<=i)) {
+    insert(mut heads,mut keys,mut nexts,draw(seed,u32(j)))
+  }
+  let other=mixed(seed)
+  let mut hits:u32=0
+  for j in 0..16384
+    invariant hits<=j {
+    if found(heads,keys,nexts,draw(other,u32(j))) { hits=hits+1 }
+  }
+  let mut distinct:u32=0
+  let mut acc:u32=0
+  for b in 0..4096
+    invariant distinct<=16384*b {
+    let count=length(heads,nexts,b)
+    distinct=distinct+count
+    acc=acc *% 2654435761 ^ count *% (u32(b)+3)
+  }
+  (acc ^ hits *% 2654435761) +% distinct *% 340573321
+}
+
+fn main()->Unit !{alloc,state,io}
+  ensures stdout.len>0
+= {
+  let tables=2048
+  let mut heads=Vec[u32]()
+  let mut keys=Vec[u32]()
+  let mut nexts=Vec[u32]()
+  for b in 0..4096
+    invariant heads.len==b { heads.push(0) }
+  let mut sum:u32=0
+  for i in 0..tables
+    invariant heads.len==4096 {
+    sum=sum +% checksum(mut heads,mut keys,mut nexts,u32(i))
+  }
+  print_num(sum)
+}

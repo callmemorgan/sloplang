@@ -1,0 +1,15 @@
+use std.fs.{CreateError,create_new,write_chunk,finish_new}
+
+// Write a note to a new file.
+fn save(path note:Bytes)->Result[Unit,CreateError] = match create_new(path) {
+  Ok(file) => {
+    let wrote=write_chunk(file,note)
+    finish_new(file)
+  },
+  Err(e) => Err(NotCreated(e))
+}
+
+fn main()->usize = match save(arg(0),"hello\n") {
+  Ok => 0,
+  Err(e) => 1
+}

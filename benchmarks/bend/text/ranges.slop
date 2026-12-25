@@ -1,0 +1,61 @@
+type Interval = {lo:u32,hi:u32}
+type Bad = Reversed(usize) | Unsorted(usize)
+
+// Join half-open intervals that touch or overlap, in place. They must be sorted by lo. Return how many are left.
+fn merge(mut xs:Vec[Interval])->Result[usize,Bad] = {
+  if xs.len==0 { return Ok(0) }
+  let mut open=xs[0]
+  let mut before=open.lo
+  let mut n=0
+  if open.lo>open.hi { return Err(Reversed(0)) }
+  for i in 1..xs.len {
+    let x=xs[i]
+    if x.lo>x.hi { return Err(Reversed(i)) }
+    if x.lo<before { return Err(Unsorted(i)) }
+    before=x.lo
+    if x.lo<=open.hi {
+      if x.hi>open.hi { open=Interval(open.lo,x.hi) }
+    } else {
+      xs.set(n,open)
+      n=n+1
+      open=x
+    }
+  }
+  xs.set(n,open)
+  Ok(n+1)
+}
+
+// Program
+// Merge rows without reading any text. Row i depends on i alone. The answer is a checksum.
+fn rows(n:usize)->Vec[Interval] = {
+  let mut xs=Vec[Interval]()
+  for k in 0..n {
+    let i=u32(k)
+    let h=i *% 2654435761
+    let lo=i *% 50 +% (h>>16)%50
+    xs.push(Interval(lo,lo +% (h>>8)%80))
+  }
+  move(xs)
+}
+
+fn sum(in xs:[Interval])->u32 !{} = {
+  let mut s:u32=0
+  for i in 0..xs.len { s=s +% xs[i].lo +% xs[i].hi *% 3 }
+  s
+}
+
+// The first argument is the number of rows. A second one leaves out the merge.
+fn main()->usize = {
+  let mut xs=rows(parse_num(arg(0)))
+  if argc()>1 {
+    print_num(sum(xs))
+    return 0
+  }
+  match merge(mut xs) {
+    Ok(n) => {
+      print_num(sum(xs[0..n]))
+      0
+    },
+    Err(bad) => 1
+  }
+}

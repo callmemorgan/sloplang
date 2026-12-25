@@ -1,0 +1,10 @@
+// Is no element larger than the next one?
+pub fn sorted(in xs:[u32])->Bool !{}
+  ensures out==all(1,xs.len,|i| xs[i-1]<=xs[i])
+= {
+  for i in 1..xs.len
+    invariant all(1,i,|j| xs[j-1]<=xs[j]) {
+    if xs[i-1]>xs[i] { return false }
+  }
+  true
+}

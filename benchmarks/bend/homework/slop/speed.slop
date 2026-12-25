@@ -1,0 +1,49 @@
+// Loops around three answers, to count what they cost when compiled.
+// measure.py builds this program. The first byte of its input picks the loop.
+use lower_bound.{lower_bound}
+use scale.{capped}
+use pair.{pair}
+
+fn all_sevens(in xs:[u8])->Bool !{}
+  ensures out ==> all(0,xs.len,|i| xs[i]==55)
+= {
+  for i in 0..xs.len
+    invariant all(0,i,|j| xs[j]==55) {
+    if xs[i]!=55 { return false }
+  }
+  true
+}
+
+fn searches(in xs:[u8],times:usize)->usize !{}
+  requires all(0,xs.len,|i| xs[i]==55)
+= {
+  let mut sum=0
+  let mut k=times
+  while k>0 decreases k {
+    k=k-1
+    sum=sum +% lower_bound(xs,u8(k%251))
+  }
+  sum
+}
+
+fn products(times:usize)->u64 !{}
+= {
+  let mut n=u64(5)
+  let mut k=times
+  while k>0 decreases k {
+    k=k-1
+    n=capped(n,4294967303)%1000003
+  }
+  n
+}
+
+fn main(in src:[u8])->usize !{state,alloc,io}
+  ensures out<=255
+= {
+  if src.len==0 { return usize(products(1000000)%251) }
+  if src[0]==40 && src.len<1152921504606846975 {
+    let mut at=0
+    return pair(src,mut at)%251
+  }
+  if all_sevens(src) then searches(src,2000000)%251 else 255
+}

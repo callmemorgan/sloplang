@@ -1,0 +1,39 @@
+use std.vec.{copy,extend}
+
+// Return a list of n numbers.
+fn build(n:usize,seed:u32)->Vec[u32] = {
+  let mut xs=Vec[u32]()
+  let mut x=seed
+  for i in 0..n {
+    xs.push(x)
+    x=x *% 5 +% 1
+  }
+  move(xs)
+}
+
+fn sum(in xs:[u32],start:u32)->u32 = {
+  let mut total=start
+  for i in 0..xs.len { total=total +% xs[i] }
+  total
+}
+
+// Build and add up a list of 1000 numbers n times.
+fn rounds(n:usize)->u32 = {
+  let mut total:u32=1
+  for i in 0..n {
+    let xs=build(1000,total)
+    total=sum(xs,total)
+  }
+  total
+}
+
+// The loop above never uses this. A test adds two lines to main that do.
+fn doubled(in xs:Vec[u32])->usize = {
+  let mut both=copy(xs)
+  extend(mut both,xs)
+  both.len
+}
+
+fn main()->Unit = {
+  print_num(rounds(parse_num(arg(0))))
+}

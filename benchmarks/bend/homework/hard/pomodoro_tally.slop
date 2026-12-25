@@ -1,0 +1,99 @@
+// A log holds one letter and one length in minutes per interval: w is work,
+// r is rest and p is a pause. A completed pomodoro is a work interval of 25
+// minutes or more. The tally cuts a log into halves and merges their results.
+//
+// A contract can't call a recursive function such as a count. So the program
+// builds a table, and seen[i] is the number of completed pomodoros before i.
+
+type Stats = {done:usize,focus:u64,rest:u64}
+
+fn completed(kind:u8,mins:u32)->usize !{}
+  ensures out==(if kind==119 && mins>=25 then 1 else 0)
+= if kind==119 && mins>=25 then 1 else 0
+
+fn count(kinds:Bytes,in mins:[u32])->Vec[usize] !{alloc,state}
+  requires kinds.len==mins.len && kinds.len<isize.max/8
+  ensures (out.len==kinds.len+1 && out[0]==0 &&
+    all(0,kinds.len,|i| out[i+1]==out[i]+completed(kinds[i],mins[i])))
+= {
+  let mut seen=Vec[usize]()
+  seen.push(0)
+  let mut n=0
+  for i in 0..kinds.len
+    invariant (seen.len==i+1 && seen[0]==0 && seen[i]==n && n<=i &&
+      all(0,i,|j| seen[j+1]==seen[j]+completed(kinds[j],mins[j]))) {
+    n=n+completed(kinds[i],mins[i])
+    seen.push(n)
+  }
+  move(seen)
+}
+
+// Tally the intervals from lo to hi one by one.
+fn day(kinds:Bytes,in mins:[u32],in seen:[usize],lo hi:usize)->Stats !{}
+  requires kinds.len==mins.len && seen.len==kinds.len+1 && lo<=hi && hi<=kinds.len
+  requires all(0,kinds.len,|i| seen[i+1]==seen[i]+completed(kinds[i],mins[i]))
+  ensures lo==hi ==> out.done==0
+  ensures out.done<=hi-lo && seen[lo]+out.done==seen[hi]
+= {
+  let mut s=Stats(0,0,0)
+  for i in lo..hi
+    invariant s.done<=i-lo && seen[lo]+s.done==seen[i] {
+    if kinds[i]==119 {
+      s=Stats(if mins[i]>=25 then s.done+1 else s.done,s.focus +| u64(mins[i]),s.rest)
+    } else if kinds[i]==114 { s=Stats(s.done,s.focus,s.rest +| u64(mins[i])) }
+  }
+  s
+}
+
+fn merge(a b:Stats)->Stats !{}
+  requires a.done+b.done<=usize.max
+  ensures out.done==a.done+b.done
+= Stats(a.done+b.done,a.focus +| b.focus,a.rest +| b.rest)
+
+fn tally(kinds:Bytes,in mins:[u32],in seen:[usize],lo hi depth:usize)->Stats !{}
+  requires kinds.len==mins.len && seen.len==kinds.len+1 && lo<=hi && hi<=kinds.len
+  requires all(0,kinds.len,|i| seen[i+1]==seen[i]+completed(kinds[i],mins[i]))
+  ensures out.done<=hi-lo && seen[lo]+out.done==seen[hi]
+  decreases depth
+= {
+  if depth==0 || hi-lo<=64 { return day(kinds,mins,seen,lo,hi) }
+  let mid=lo+(hi-lo)/2
+  let left=tally(kinds,mins,seen,lo,mid,depth-1)
+  let right=tally(kinds,mins,seen,mid,hi,depth-1)
+  merge(left,right)
+}
+
+// List the minutes of every completed pomodoro in order.
+fn pomodoros(kinds:Bytes,in mins:[u32],in seen:[usize])->Vec[u32] !{alloc,state}
+  requires kinds.len==mins.len && seen.len==kinds.len+1 && seen[0]==0
+  requires all(0,kinds.len,|i| seen[i+1]==seen[i]+completed(kinds[i],mins[i]))
+  ensures out.len<=kinds.len && out.len==seen[kinds.len]
+= {
+  let mut kept=Vec[u32]()
+  for i in 0..kinds.len
+    invariant kept.len<=i && kept.len==seen[i] {
+    if kinds[i]==119 && mins[i]>=25 { kept.push(mins[i]) }
+  }
+  move(kept)
+}
+
+// LAW: the tally counts exactly the completed pomodoros that the filter lists.
+pub fn done_counts(kinds:Bytes,in mins:[u32])->Bool !{alloc,state}
+  requires kinds.len==mins.len && kinds.len<isize.max/8
+  ensures out
+= {
+  let seen=count(kinds,mins)
+  let kept=pomodoros(kinds,mins,seen)
+  let stats=tally(kinds,mins,seen,0,kinds.len,64)
+  stats.done==kept.len
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0
+= {
+  let mut mins=Vec[u32]()
+  mins.push(25)
+  mins.push(5)
+  mins.push(24)
+  if done_counts("wrw",mins) then 0 else 1
+}

@@ -1,0 +1,11 @@
+// Return how much to pay when somebody asks for n.
+fn payout(n:u32)->u32 !{}
+  ensures n<=500 ==> out==n
+= n
+
+fn main()->usize
+  ensures out==0 && stdout=="300\n"
+= {
+  print_num(payout(300))
+  0
+}

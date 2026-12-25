@@ -1,6 +1,6 @@
 # Slop and Python token counts
 
-For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
+For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). [Slop and Bend](bend/README.md) compares proofs, speed and blind trials with another language that proves programs, and [Lessons from Bend](../design/bend-lessons.md) says what we'd take from it. For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
 
 The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
 

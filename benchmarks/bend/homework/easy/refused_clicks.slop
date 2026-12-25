@@ -1,0 +1,14 @@
+// The click log as a slice of a union. A proof can't read its elements.
+pub type Click = Toggle | SetLight | SetDark | Reset
+
+fn dark_after(click:Click,dark:Bool)->Bool !{}
+  ensures out==(match click { Toggle => !dark, SetLight | Reset => false, SetDark => true })
+= match click { Toggle => !dark, SetLight | Reset => false, SetDark => true }
+
+pub fn refused_clicks(in log:[Click],start:Bool)->Bool !{}
+  ensures log.len==0 ==> out==start
+= {
+  let mut dark=start
+  for i in 0..log.len { dark=dark_after(log[i],dark) }
+  dark
+}

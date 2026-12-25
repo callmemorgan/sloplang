@@ -1,0 +1,19 @@
+use program.{numbers,sum}
+
+// Replace every item with its distance from the one before.
+fn deltas(in xs:[u32])->Vec[u32] = {
+  let mut ys=Vec[u32]()
+  let mut last:u32=0
+  for i in 0..xs.len {
+    ys.push(xs[i] -% last)
+    last=xs[i]
+  }
+  move(ys)
+}
+
+// Program
+fn main()->Unit = {
+  let xs=numbers(1<<parse_num(arg(0)))
+  let ys=deltas(xs)
+  print_num(sum(ys))
+}

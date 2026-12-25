@@ -1,0 +1,10 @@
+// Return the position of the first x, or the length without one.
+pub fn find(in xs:[u32],x:u32)->usize !{}
+  ensures out<=xs.len && (out==xs.len || xs[out]==x) && all(0,out,|i| xs[i]!=x)
+= {
+  for i in 0..xs.len
+    invariant all(0,i,|j| xs[j]!=x) {
+    if xs[i]==x { return i }
+  }
+  xs.len
+}

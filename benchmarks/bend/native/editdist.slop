@@ -1,0 +1,84 @@
+// Count the edits between pairs of random sequences with two rows of a distance table.
+
+fn mixed(x:u32)->u32 !{} = {
+  let a=x ^ x<<13
+  let b=a ^ a>>17
+  b ^ b<<5
+}
+
+fn draw(seed:u32,mut symbols:Vec[u8])->Unit !{state}
+  ensures symbols.len==old(symbols.len)
+= {
+  let mut x=seed
+  for k in 0..symbols.len
+    invariant symbols.len==old(symbols.len) {
+    x=mixed(x)
+    symbols.set(k,u8(x&3))
+  }
+}
+
+fn min(a b:u32)->u32 !{}
+  ensures out==(if a<b then a else b)
+= if a<b then a else b
+
+// Fill the row for one more symbol from the row above it.
+fn fill(symbol:u8,in b:Vec[u8],in above:Vec[u32],mut row:Vec[u32],limit:u32)->Unit !{state}
+  requires above.len==b.len+1 && row.len==b.len+1 && limit<1000 && all(0,above.len,|j| above[j]<=limit)
+  ensures row.len==old(row.len) && all(0,row.len,|j| row[j]<=limit+1)
+= {
+  row.set(0,above[0]+1)
+  for j in 0..b.len
+    invariant row.len==old(row.len) && all(0,j+1,|k| row[k]<=limit+1) {
+    let edits=min(above[j+1]+1,row[j]+1)
+    let match_or_swap=above[j]+(if b[j]==symbol then 0 else 1)
+    row.set(j+1,min(edits,match_or_swap))
+  }
+}
+
+// The rows take turns, so an even number of symbols leaves the last one in even.
+fn distance(in a b:Vec[u8],mut even odd:Vec[u32])->u32 !{state}
+  requires a.len==256 && b.len==256 && even.len==257 && odd.len==257
+  ensures even.len==257 && odd.len==257 && out<=512
+= {
+  for k in 0..even.len
+    invariant even.len==257 && all(0,k,|j| even[j]<=256) {
+    even.set(k,u32(k))
+  }
+  for half in 0..a.len/2
+    invariant even.len==257 && odd.len==257 && all(0,257,|j| even[j]<=256+2*half) {
+    fill(a[2*half],b,even,mut odd,256+2*u32(half))
+    fill(a[2*half+1],b,odd,mut even,257+2*u32(half))
+  }
+  even[b.len]
+}
+
+fn main()->Unit !{alloc,state,io}
+  ensures stdout.len>0
+= {
+  let pairs=32768
+  let n=256
+  let mut a=Vec[u8]()
+  let mut b=Vec[u8]()
+  let mut even=Vec[u32]()
+  let mut odd=Vec[u32]()
+  for k in 0..n
+    invariant a.len==k && b.len==k {
+    a.push(0)
+    b.push(0)
+  }
+  for k in 0..n+1
+    invariant even.len==k && odd.len==k {
+    even.push(0)
+    odd.push(0)
+  }
+  let mut sum:u32=0
+  for p in 0..pairs
+    invariant a.len==256 && b.len==256 && even.len==257 && odd.len==257 {
+    let number=u32(p)+1
+    let seed=number *% 2654435761
+    draw(seed,mut a)
+    draw(seed *% 340573321,mut b)
+    sum=sum +% (distance(a,b,mut even,mut odd) *% 2654435761 ^ number)
+  }
+  print_num(sum)
+}

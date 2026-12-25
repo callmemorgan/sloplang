@@ -1,0 +1,9 @@
+type Step = fn(u32)->u32 !{}
+
+fn twice(f:Step,x:u32)->u32 = f(f(x))
+
+// Pass a function that uses the local value k.
+fn main()->Unit = {
+  let k:u32=5
+  print_num(twice(|x| x+k,1))
+}

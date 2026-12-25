@@ -1,0 +1,66 @@
+--- a/lab/contracts.py
++++ b/lab/contracts.py
+@@ -1254,7 +1254,7 @@
+         if self.solver is not None:
+             self.solver.add(*self.terms(facts))
+ 
+-    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False):
++    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False, exists=False):
+         # A smaller counterexample after an established failure is only
+         # for display. Do not spend proof resources on optional queries.
+         evidence = None if diagnostic else self.program.evidence
+@@ -1262,6 +1262,12 @@
+             question = (*self.facts, test, *assumptions)
+             if evidence.uses_kernel:
+                 return evidence.decide(self.fn, site, question)
++        wants_example = site is not None and not (diagnostic or defer_failure or split_returns)
++        if wants_example and evidence is None and self.program.quantified and not self.counts.used:
++            # Any example will do. Z3 finds one more reliably if it looks at short slices first.
++            short = [value.length <= 2 for value in self.initial.values() if isinstance(value, Slice)]
++            if short and (found := self.model(test, None, *assumptions, *short, diagnostic=True, exists=exists)) is not None:
++                return found
+         terms = self.terms((test, *assumptions))
+         result = self.solver.check(*terms)
+         solver = self.solver
+@@ -1333,7 +1339,9 @@
+                     model = probe.model()
+         reason = solver.reason_unknown() if result == self.ops.unknown else None
+         if model is not None:
+-            if self.context is not None:
++            # Copying a model moves the counter behind Z3's own names, and then a later question can get another answer.
++            # A caller that only asks if an example exists doesn't read it.
++            if self.context is not None and (not exists or evidence is not None or self.counts.used or self.products is not None):
+                 model = model.translate(test.ctx)
+             if self.products is not None and not self.products.confirm(model, (*self.facts, test, *assumptions)):
+                 model, result, reason = None, self.ops.unknown, "it depends on a product of too many unknowns"
+@@ -1520,7 +1528,7 @@
+             self.precondition = clause
+             self.add(self.predicate(clause, self.initial, check_reads=True))
+             self.precondition = None
+-        if self.model(self.ops.BoolVal(True), f.node) is None:
++        if self.model(self.ops.BoolVal(True), f.node, exists=True) is None:
+             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
+ 
+         if f.measures:
+@@ -1545,7 +1553,7 @@
+         # A lemma has no outputs. Its claim about inputs must be proved
+         # below, using any intermediate steps in the body.
+         vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and (
+-            self.model(self.ops.Not(contract), f.post[0]) is None)
++            self.model(self.ops.Not(contract), f.post[0], exists=True) is None)
+ 
+         self.default = possible.get("out")
+         env = self.initial.copy()
+@@ -1595,10 +1603,10 @@
+             # The body just proved the whole contract on every exit. Try
+             # that solution first to avoid synthesizing formatted arrays.
+             if rules:
+-                if self.model(self.ops.And(exits, violates(actual)), None) is not None:
++                if self.model(self.ops.And(exits, violates(actual)), None, exists=True) is not None:
+                     return
+                 # Another permitted outcome might distinguish this output.
+-                if self.model(self.ops.And(contract, violates(possible)), rules[0]) is not None:
++                if self.model(self.ops.And(contract, violates(possible)), rules[0], exists=True) is not None:
+                     return
+             # Point to a redundant clause, or the declaration if the
+             # contract leaves the parameter or return value out entirely.

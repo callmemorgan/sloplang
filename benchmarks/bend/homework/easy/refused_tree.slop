@@ -1,0 +1,7 @@
+// The shelf tree as a recursive type. The language has no such types.
+pub type Shelf = Vacant | Stock(u32) | Aisle(Sides)
+pub type Sides = {left:Shelf,right:Shelf}
+
+pub fn refused_tree(shelf:Shelf)->Bool !{}
+  ensures out==(shelf==Vacant)
+= shelf==Vacant

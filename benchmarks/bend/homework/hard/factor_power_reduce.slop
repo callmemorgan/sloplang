@@ -1,0 +1,140 @@
+use std.arithmetic.{Overflow}
+
+// A unit converter keeps a factor as a fraction. One inch is 254/100 cm. The
+// factor for an area or a volume is a power of the factor for a length.
+pub type Frac = {num:u64,den:u64}
+pub type Pair = {left:Frac,right:Frac}
+
+// Show a whole number when the denominator divides the numerator.
+fn reduce(q:Frac)->Frac !{}
+  requires q.den>0
+  ensures out==(if q.num%q.den==0 then Frac(q.num/q.den,1) else q)
+= if q.num%q.den==0 then Frac(q.num/q.den,1) else q
+
+// Fill a table with the powers of x up to n. Return false after the last one
+// that fits in 64 bits.
+fn powers(x:u64,n:usize,mut p:Vec[u64])->Bool !{alloc,state}
+  requires n<isize.max/8
+  ensures (1<=p.len && p.len<=n+1 && p[0]==1 && all(0,p.len-1,|i| p[i+1]==p[i]*x) &&
+    out==(p.len==n+1) && (!out ==> p[p.len-1]*x>u64.max))
+= {
+  p.clear()
+  p.push(1)
+  for i in 0..n
+    invariant p.len==i+1 && p[0]==1 && all(0,i,|j| p[j+1]==p[j]*x) {
+    match p[i] *? x { Ok(y) => p.push(y), Err(e) => { return false } }
+  }
+  true
+}
+
+fn positive(x y:u64)->Unit !{}
+  requires x>0 && y>0
+  ensures x*y>0
+= ()
+
+fn above(in p:[u64],x:u64,n:usize)->Unit !{}
+  requires p.len==n+1 && p[0]==1 && x>0
+  requires all(0,n,|i| p[i+1]==p[i]*x)
+  ensures p[n]>0
+= {
+  for i in 0..n
+    invariant p[i]>0 { prove positive(p[i],x) }
+}
+
+// Two tables with the powers of the same number agree.
+fn agree(in p r:[u64],x:u64,n:usize)->Unit !{}
+  requires p.len==n+1 && r.len==n+1 && p[0]==1 && r[0]==1
+  requires all(0,n,|i| p[i+1]==p[i]*x) && all(0,n,|i| r[i+1]==r[i]*x)
+  ensures p[n]==r[n]
+= {
+  for i in 0..n
+    invariant p[i]==r[i] { () }
+}
+
+fn grow(x y z a b d nx ny nz:u64)->Unit !{}
+  requires x==y*z && a==d*b
+  requires nx==x*a && ny==y*d && nz==z*b
+  ensures nx==ny*nz
+= {
+  prove x*a==(y*d)*(z*b)
+}
+
+// The powers of d*b are the powers of d times the powers of b.
+fn split(in p r s:[u64],a b d:u64,n:usize)->Unit !{}
+  requires p.len==n+1 && r.len==n+1 && s.len==n+1 && p[0]==1 && r[0]==1 && s[0]==1 && a==d*b
+  requires all(0,n,|i| p[i+1]==p[i]*a) && all(0,n,|i| r[i+1]==r[i]*d) && all(0,n,|i| s[i+1]==s[i]*b)
+  ensures p[n]==r[n]*s[n]
+= {
+  for i in 0..n
+    invariant p[i]==r[i]*s[i] {
+    prove grow(p[i],r[i],s[i],a,b,d,p[i+1],r[i+1],s[i+1])
+  }
+}
+
+fn ones(in p:[u64],n:usize)->Unit !{}
+  requires p.len==n+1 && p[0]==1
+  requires all(0,n,|i| p[i+1]==p[i]*1)
+  ensures p[n]==1
+= {
+  for i in 0..n
+    invariant p[i]==1 { () }
+}
+
+// Raise a factor and its reduced form to the same power.
+fn raise(q:Frac,n:usize)->Result[Pair,Overflow] !{alloc,state}
+  requires q.den>0 && n<isize.max/8
+  ensures match out {
+    Ok(p) => p.left.den>0 && (if q.num%q.den==0 then p.left.num==p.right.num*p.left.den && p.right.den==1 else p.left==p.right),
+    Err(e) => n>0
+  }
+= {
+  let r=reduce(q)
+  let mut nums=Vec[u64]()
+  let mut dens=Vec[u64]()
+  let mut tops=Vec[u64]()
+  let mut lows=Vec[u64]()
+  if !powers(q.num,n,mut nums) || !powers(q.den,n,mut dens) { return Err(Overflow) }
+  if !powers(r.num,n,mut tops) || !powers(r.den,n,mut lows) { return Err(Overflow) }
+  prove above(dens,q.den,n)
+  if q.num%q.den==0 {
+    prove split(nums,tops,dens,q.num,q.den,r.num,n)
+    prove ones(lows,n)
+  } else {
+    prove agree(nums,tops,q.num,n)
+    prove agree(dens,lows,q.den,n)
+  }
+  Ok(Pair(Frac(nums[n],dens[n]),Frac(tops[n],lows[n])))
+}
+
+// Dividing a product by one factor gives the other one.
+fn divided(x y z:u64)->Unit !{}
+  requires z>0 && x==y*z
+  ensures x%z==0 && x/z==y
+= ()
+
+fn whole(x z:u64)->Unit !{}
+  requires z>0 && x%z==0
+  ensures (x/z)*z==x
+= ()
+
+// LAW: reducing a power and raising the reduced factor to that power name the
+// same number. Err means that one of the powers doesn't fit in 64 bits.
+pub fn reduce_pow(q:Frac,n:usize)->Result[Pair,Overflow] !{alloc,state}
+  requires q.den>0 && n<isize.max/8
+  ensures match out {
+    Ok(p) => p.left.num*p.right.den==p.right.num*p.left.den,
+    Err(e) => n>0
+  }
+= {
+  let p=raise(q,n)?
+  if q.num%q.den==0 { prove divided(p.left.num,p.right.num,p.left.den) }
+  else if p.left.num%p.left.den==0 { prove whole(p.left.num,p.left.den) }
+  Ok(Pair(reduce(p.left),p.right))
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0 || out==1
+= match reduce_pow(Frac(300,100),2) {
+  Ok(p) => if p.left==Frac(9,1) && p.right==Frac(9,1) then 0 else 1,
+  Err(e) => 1
+}

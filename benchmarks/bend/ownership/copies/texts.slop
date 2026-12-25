@@ -1,0 +1,13 @@
+fn label(n:usize)->Bytes = join_bytes("row ",number_text(n))
+
+// Make a short text for every number and add up the lengths.
+fn lengths(n:usize)->usize = {
+  let mut total=0
+  for i in 0..n {
+    let text=label(i)
+    total=total+text.len
+  }
+  total
+}
+
+fn main()->Unit = print_num(lengths(parse_num(arg(0))))

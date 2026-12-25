@@ -1,0 +1,1472 @@
+{
+ "setup": {
+  "processor": "AMD Ryzen 9 9900X3D 12-Core Processor",
+  "threads": 24,
+  "gcc": "gcc (GCC) 16.2.1 20261122",
+  "clang": "clang version 23.1.7",
+  "bend": "2.0.41"
+ },
+ "mandelbrot": {
+  "date": "2026-12-25",
+  "output": "3101455856",
+  "one thread without the task machine": {
+   "million instructions": 69016.8,
+   "million cycles": 23324.7,
+   "seconds": 5.93,
+   "load": 47
+  },
+  "threads": {
+   "1": {
+    "million instructions": 69017.2,
+    "million cycles": 23037.1,
+    "seconds": 8.59,
+    "load": 46
+   },
+   "2": {
+    "million instructions": 69017.3,
+    "million cycles": 23742.1,
+    "seconds": 3.44,
+    "load": 47
+   },
+   "4": {
+    "million instructions": 69017.3,
+    "million cycles": 23317.0,
+    "seconds": 1.78,
+    "load": 47
+   },
+   "8": {
+    "million instructions": 69017.3,
+    "million cycles": 23473.6,
+    "seconds": 1.58,
+    "load": 47
+   },
+   "16": {
+    "million instructions": 69017.4,
+    "million cycles": 23748.5,
+    "seconds": 1.5,
+    "load": 47
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 516,
+    "largest, %": 0.2,
+    "speedup by instructions": 8.0,
+    "speedup by cycles": 7.91,
+    "speedup by processor time": 7.9
+   },
+   "16": {
+    "pieces": 516,
+    "largest, %": 0.2,
+    "speedup by instructions": 16.0,
+    "speedup by cycles": 15.56,
+    "speedup by processor time": 15.48
+   }
+  },
+  "load": [
+   45,
+   47
+  ]
+ },
+ "merkle": {
+  "date": "2026-12-25",
+  "output": "3104235417",
+  "one thread without the task machine": {
+   "million instructions": 69343.0,
+   "million cycles": 31438.7,
+   "seconds": 7.43,
+   "load": 46
+  },
+  "threads": {
+   "1": {
+    "million instructions": 69343.5,
+    "million cycles": 30845.1,
+    "seconds": 10.46,
+    "load": 45
+   },
+   "2": {
+    "million instructions": 69343.6,
+    "million cycles": 30522.0,
+    "seconds": 5.88,
+    "load": 45
+   },
+   "4": {
+    "million instructions": 69343.6,
+    "million cycles": 31188.7,
+    "seconds": 4.12,
+    "load": 45
+   },
+   "8": {
+    "million instructions": 69343.7,
+    "million cycles": 31891.2,
+    "seconds": 3.75,
+    "load": 45
+   },
+   "16": {
+    "million instructions": 69343.7,
+    "million cycles": 31631.1,
+    "seconds": 2.89,
+    "load": 46
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 774,
+    "largest, %": 0.2,
+    "speedup by instructions": 8.0,
+    "speedup by cycles": 7.94,
+    "speedup by processor time": 7.92
+   },
+   "16": {
+    "pieces": 774,
+    "largest, %": 0.2,
+    "speedup by instructions": 16.0,
+    "speedup by cycles": 15.82,
+    "speedup by processor time": 15.78
+   }
+  },
+  "load": [
+   47,
+   46
+  ]
+ },
+ "queens": {
+  "date": "2026-12-25",
+  "output": "2063750025",
+  "one thread without the task machine": {
+   "million instructions": 157215.2,
+   "million cycles": 58693.6,
+   "seconds": 16.06,
+   "load": 46
+  },
+  "threads": {
+   "1": {
+    "million instructions": 157215.4,
+    "million cycles": 60211.6,
+    "seconds": 18.79,
+    "load": 48
+   },
+   "2": {
+    "million instructions": 157215.4,
+    "million cycles": 59709.4,
+    "seconds": 12.71,
+    "load": 51
+   },
+   "4": {
+    "million instructions": 157215.4,
+    "million cycles": 60689.6,
+    "seconds": 5.83,
+    "load": 50
+   },
+   "8": {
+    "million instructions": 157215.5,
+    "million cycles": 60273.2,
+    "seconds": 2.98,
+    "load": 50
+   },
+   "16": {
+    "million instructions": 157215.5,
+    "million cycles": 60619.9,
+    "seconds": 2.84,
+    "load": 51
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 258,
+    "largest, %": 0.6,
+    "speedup by instructions": 7.89,
+    "speedup by cycles": 7.9,
+    "speedup by processor time": 7.88
+   },
+   "16": {
+    "pieces": 258,
+    "largest, %": 0.6,
+    "speedup by instructions": 15.67,
+    "speedup by cycles": 15.59,
+    "speedup by processor time": 15.58
+   }
+  },
+  "on idle threads, without its shuffle": {
+   "8": {
+    "pieces": 258,
+    "largest, %": 6.6,
+    "speedup by instructions": 6.45,
+    "speedup by cycles": 6.42,
+    "speedup by processor time": 6.37
+   },
+   "16": {
+    "pieces": 258,
+    "largest, %": 6.6,
+    "speedup by instructions": 10.18,
+    "speedup by cycles": 10.14,
+    "speedup by processor time": 10.13
+   }
+  },
+  "load": [
+   46,
+   54
+  ]
+ },
+ "symreg": {
+  "date": "2026-12-25",
+  "output": "2383953211",
+  "one thread without the task machine": {
+   "million instructions": 61863.2,
+   "million cycles": 20034.4,
+   "seconds": 5.35,
+   "load": 41
+  },
+  "threads": {
+   "1": {
+    "million instructions": 61863.4,
+    "million cycles": 20300.9,
+    "seconds": 5.29,
+    "load": 42
+   },
+   "2": {
+    "million instructions": 61863.4,
+    "million cycles": 20645.3,
+    "seconds": 3.09,
+    "load": 43
+   },
+   "4": {
+    "million instructions": 61863.5,
+    "million cycles": 20629.1,
+    "seconds": 1.94,
+    "load": 43
+   },
+   "8": {
+    "million instructions": 61863.6,
+    "million cycles": 20868.3,
+    "seconds": 1.41,
+    "load": 43
+   },
+   "16": {
+    "million instructions": 61863.8,
+    "million cycles": 21044.4,
+    "seconds": 0.85,
+    "load": 45
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 258,
+    "largest, %": 0.4,
+    "speedup by instructions": 7.99,
+    "speedup by cycles": 7.97,
+    "speedup by processor time": 7.93
+   },
+   "16": {
+    "pieces": 258,
+    "largest, %": 0.4,
+    "speedup by instructions": 15.97,
+    "speedup by cycles": 15.92,
+    "speedup by processor time": 15.82
+   }
+  },
+  "load": [
+   41,
+   45
+  ]
+ },
+ "tree-bitonic": {
+  "date": "2026-12-24",
+  "output": "3787129428",
+  "one thread without the task machine": {
+   "million instructions": 166692.5,
+   "million cycles": 47366.4,
+   "seconds": 19.41,
+   "load": 91
+  },
+  "threads": {
+   "1": {
+    "million instructions": 166861.6,
+    "million cycles": 51086.6,
+    "seconds": 20.28,
+    "load": 91
+   },
+   "16": {
+    "million instructions": 167622.3,
+    "million cycles": 63917.6,
+    "seconds": 19.6,
+    "load": 94
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 139684,
+    "largest, %": 0.4,
+    "speedup by instructions": 6.58,
+    "speedup by cycles": 6.43,
+    "speedup by processor time": 6.34
+   },
+   "16": {
+    "pieces": 179590,
+    "largest, %": 0.4,
+    "speedup by instructions": 9.92,
+    "speedup by cycles": 9.8,
+    "speedup by processor time": 9.53
+   }
+  },
+  "load": [
+   94,
+   94
+  ]
+ },
+ "tree-radix": {
+  "date": "2026-12-24",
+  "output": "1998173798",
+  "one thread without the task machine": {
+   "million instructions": 14671.1,
+   "million cycles": 48381.7,
+   "seconds": 15.86,
+   "load": 92
+  },
+  "threads": {
+   "1": {
+    "million instructions": 15007.7,
+    "million cycles": 33402.0,
+    "seconds": 11.94,
+    "load": 90
+   },
+   "16": {
+    "million instructions": 15012.8,
+    "million cycles": 36576.2,
+    "seconds": 1.88,
+    "load": 90
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 5254,
+    "largest, %": 0.2,
+    "speedup by instructions": 7.98,
+    "speedup by cycles": 7.87,
+    "speedup by processor time": 7.85
+   },
+   "16": {
+    "pieces": 6278,
+    "largest, %": 0.3,
+    "speedup by instructions": 15.88,
+    "speedup by cycles": 15.38,
+    "speedup by processor time": 15.25
+   }
+  },
+  "load": [
+   94,
+   94
+  ]
+ },
+ "histogram": {
+  "date": "2026-12-24",
+  "output": "122845198",
+  "one thread without the task machine": {
+   "million instructions": 77083.3,
+   "million cycles": 18088.1,
+   "seconds": 5.81,
+   "load": 85
+  },
+  "threads": {
+   "1": {
+    "million instructions": 77164.7,
+    "million cycles": 18277.7,
+    "seconds": 6.43,
+    "load": 83
+   },
+   "16": {
+    "million instructions": 77173.3,
+    "million cycles": 20739.8,
+    "seconds": 4.28,
+    "load": 83
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 99072,
+    "largest, %": 0.0,
+    "speedup by instructions": 7.97,
+    "speedup by cycles": 7.75,
+    "speedup by processor time": 7.29
+   },
+   "16": {
+    "pieces": 99072,
+    "largest, %": 0.0,
+    "speedup by instructions": 15.86,
+    "speedup by cycles": 14.81,
+    "speedup by processor time": 12.82
+   }
+  },
+  "load": [
+   86,
+   80
+  ]
+ },
+ "kmeans": {
+  "date": "2026-12-24",
+  "output": "1616398086",
+  "one thread without the task machine": {
+   "million instructions": 102959.9,
+   "million cycles": 28303.2,
+   "seconds": 7.16,
+   "load": 76
+  },
+  "threads": {
+   "1": {
+    "million instructions": 103124.6,
+    "million cycles": 28919.0,
+    "seconds": 8.31,
+    "load": 73
+   },
+   "16": {
+    "million instructions": 103136.5,
+    "million cycles": 31361.4,
+    "seconds": 3.18,
+    "load": 73
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 75976,
+    "largest, %": 0.1,
+    "speedup by instructions": 7.45,
+    "speedup by cycles": 7.41,
+    "speedup by processor time": 7.28
+   },
+   "16": {
+    "pieces": 80444,
+    "largest, %": 0.1,
+    "speedup by instructions": 13.72,
+    "speedup by cycles": 13.48,
+    "speedup by processor time": 12.97
+   }
+  },
+  "load": [
+   80,
+   72
+  ]
+ },
+ "hashmap": {
+  "date": "2026-12-24",
+  "output": "1307803744",
+  "one thread without the task machine": {
+   "million instructions": 23644.2,
+   "million cycles": 17717.7,
+   "seconds": 4.75,
+   "load": 94
+  },
+  "threads": {
+   "1": {
+    "million instructions": 23644.4,
+    "million cycles": 17363.5,
+    "seconds": 5.47,
+    "load": 92
+   },
+   "16": {
+    "million instructions": 23650.3,
+    "million cycles": 18446.0,
+    "seconds": 1.27,
+    "load": 91
+   }
+  },
+  "on idle threads": {
+   "8": {
+    "pieces": 258,
+    "largest, %": 0.4,
+    "speedup by instructions": 8.0,
+    "speedup by cycles": 7.83,
+    "speedup by processor time": 7.81
+   },
+   "16": {
+    "pieces": 258,
+    "largest, %": 0.4,
+    "speedup by instructions": 15.99,
+    "speedup by cycles": 15.59,
+    "speedup by processor time": 15.59
+   }
+  },
+  "load": [
+   94,
+   91
+  ]
+ },
+ "skew": {
+  "date": "2026-12-25",
+  "sum": "3086787874",
+  "even": {
+   "a fork for every leaf": {
+    "million instructions": [
+     164.5,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 0.4,
+    "speedup by instructions": [
+     7.9,
+     7.93
+    ],
+    "speedup by cycles": [
+     7.73,
+     7.85
+    ],
+    "speedup by processor time": [
+     5.76,
+     6.24
+    ]
+   },
+   "up to 64 leaves don't fork": {
+    "million instructions": [
+     164.4,
+     164.6
+    ],
+    "pieces": 258,
+    "largest, %": 1.6,
+    "speedup by instructions": [
+     7.91,
+     7.94
+    ],
+    "speedup by cycles": [
+     7.76,
+     7.81
+    ],
+    "speedup by processor time": [
+     5.65,
+     6.31
+    ]
+   },
+   "the caller keeps those out of the fork": {
+    "million instructions": [
+     164.4,
+     164.6
+    ],
+    "pieces": [
+     258,
+     262
+    ],
+    "largest, %": 1.6,
+    "speedup by instructions": [
+     7.9,
+     7.91
+    ],
+    "speedup by cycles": [
+     7.7,
+     7.78
+    ],
+    "speedup by processor time": [
+     5.47,
+     5.9
+    ]
+   },
+   "Slop prototype": {
+    "speedup, 0 instructions to wake a thread": [
+     7.85,
+     7.86
+    ],
+    "speedup, 100000 instructions to wake a thread": [
+     7.45,
+     7.62
+    ]
+   }
+  },
+  "4 of 16 go left": {
+   "a fork for every leaf": {
+    "million instructions": [
+     164.5,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 13.3,
+    "speedup by instructions": [
+     4.46,
+     4.47
+    ],
+    "speedup by cycles": [
+     4.41,
+     4.46
+    ],
+    "speedup by processor time": [
+     3.83,
+     3.91
+    ]
+   },
+   "up to 64 leaves don't fork": {
+    "million instructions": [
+     164.4,
+     164.6
+    ],
+    "pieces": 258,
+    "largest, %": 31.6,
+    "speedup by instructions": 2.84,
+    "speedup by cycles": [
+     2.82,
+     2.85
+    ],
+    "speedup by processor time": [
+     2.59,
+     2.64
+    ]
+   },
+   "the caller keeps those out of the fork": {
+    "million instructions": [
+     164.4,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 1.6,
+    "speedup by instructions": [
+     7.71,
+     7.72
+    ],
+    "speedup by cycles": [
+     7.58,
+     7.68
+    ],
+    "speedup by processor time": [
+     5.62,
+     6.22
+    ]
+   },
+   "Slop prototype": {
+    "speedup, 0 instructions to wake a thread": [
+     7.77,
+     7.78
+    ],
+    "speedup, 100000 instructions to wake a thread": [
+     7.33,
+     7.37
+    ]
+   }
+  },
+  "2 of 16 go left": {
+   "a fork for every leaf": {
+    "million instructions": [
+     164.5,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 51.2,
+    "speedup by instructions": 1.87,
+    "speedup by cycles": [
+     1.86,
+     1.87
+    ],
+    "speedup by processor time": [
+     1.77,
+     1.83
+    ]
+   },
+   "up to 64 leaves don't fork": {
+    "million instructions": [
+     164.4,
+     164.6
+    ],
+    "pieces": 258,
+    "largest, %": 66.9,
+    "speedup by instructions": 1.49,
+    "speedup by cycles": 1.49,
+    "speedup by processor time": [
+     1.45,
+     1.47
+    ]
+   },
+   "the caller keeps those out of the fork": {
+    "million instructions": [
+     164.4,
+     164.8
+    ],
+    "pieces": 258,
+    "largest, %": 4.9,
+    "speedup by instructions": [
+     7.61,
+     7.64
+    ],
+    "speedup by cycles": [
+     7.53,
+     7.58
+    ],
+    "speedup by processor time": [
+     5.26,
+     6.19
+    ]
+   },
+   "Slop prototype": {
+    "speedup, 0 instructions to wake a thread": [
+     7.65,
+     7.66
+    ],
+    "speedup, 100000 instructions to wake a thread": [
+     6.81,
+     6.89
+    ]
+   }
+  },
+  "1 of 16 goes left": {
+   "a fork for every leaf": {
+    "million instructions": [
+     164.5,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 77.2,
+    "speedup by instructions": 1.29,
+    "speedup by cycles": 1.29,
+    "speedup by processor time": [
+     1.27,
+     1.29
+    ]
+   },
+   "up to 64 leaves don't fork": {
+    "million instructions": [
+     164.4,
+     164.6
+    ],
+    "pieces": 258,
+    "largest, %": 82.3,
+    "speedup by instructions": 1.21,
+    "speedup by cycles": [
+     1.21,
+     1.22
+    ],
+    "speedup by processor time": [
+     1.2,
+     1.21
+    ]
+   },
+   "the caller keeps those out of the fork": {
+    "million instructions": [
+     164.4,
+     165.1
+    ],
+    "pieces": 258,
+    "largest, %": 3.6,
+    "speedup by instructions": [
+     7.01,
+     7.03
+    ],
+    "speedup by cycles": [
+     6.94,
+     6.98
+    ],
+    "speedup by processor time": [
+     5.41,
+     5.92
+    ]
+   },
+   "Slop prototype": {
+    "speedup, 0 instructions to wake a thread": [
+     7.43,
+     7.44
+    ],
+    "speedup, 100000 instructions to wake a thread": [
+     6.17,
+     6.47
+    ]
+   }
+  },
+  "15 of 16 go left": {
+   "a fork for every leaf": {
+    "million instructions": [
+     164.5,
+     164.8
+    ],
+    "pieces": 258,
+    "largest, %": 59.5,
+    "speedup by instructions": 1.67,
+    "speedup by cycles": 1.67,
+    "speedup by processor time": [
+     1.63,
+     1.67
+    ]
+   },
+   "up to 64 leaves don't fork": {
+    "million instructions": [
+     164.4,
+     164.7
+    ],
+    "pieces": 258,
+    "largest, %": 49.0,
+    "speedup by instructions": 1.96,
+    "speedup by cycles": [
+     1.95,
+     1.96
+    ],
+    "speedup by processor time": [
+     1.89,
+     1.92
+    ]
+   },
+   "the caller keeps those out of the fork": {
+    "million instructions": [
+     164.4,
+     164.9
+    ],
+    "pieces": 258,
+    "largest, %": 3.8,
+    "speedup by instructions": [
+     7.17,
+     7.19
+    ],
+    "speedup by cycles": [
+     7.08,
+     7.12
+    ],
+    "speedup by processor time": [
+     5.26,
+     6.17
+    ]
+   },
+   "Slop prototype": {
+    "speedup, 0 instructions to wake a thread": [
+     7.57,
+     7.68
+    ],
+    "speedup, 100000 instructions to wake a thread": [
+     7.49,
+     7.59
+    ]
+   }
+  },
+  "load": [
+   63,
+   77
+  ]
+ },
+ "pair": {
+  "date": "2026-12-25",
+  "tree 8 4096": {
+   "million instructions": 181.0,
+   "million cycles": 103.4,
+   "added": {
+    "1": "+0.00%",
+    "2": "+0.10%",
+    "8": "+0.13%"
+   },
+   "added cycles": {
+    "1": "+0.25%",
+    "2": "+0.34%",
+    "8": "+0.37%"
+   },
+   "speedup on 8 idle threads, 0 instructions to wake one": [
+    7.85,
+    7.86
+   ],
+   "speedup on 8 idle threads, 100000 instructions to wake one": [
+    7.59,
+    7.64
+   ]
+  },
+  "queens 13": {
+   "million instructions": 343.4,
+   "million cycles": 157.6,
+   "added": {
+    "1": "+0.00%",
+    "2": "+0.05%",
+    "8": "+0.07%"
+   },
+   "added cycles": {
+    "1": "-5.62%",
+    "2": "-5.69%",
+    "8": "-4.69%"
+   },
+   "speedup on 8 idle threads, 0 instructions to wake one": 7.79,
+   "speedup on 8 idle threads, 100000 instructions to wake one": 7.74
+  },
+  "fib 28": {
+   "million instructions": 29.1,
+   "million cycles": 8.3,
+   "added": {
+    "1": "+0.01%",
+    "2": "+75.82%",
+    "8": "+75.04%"
+   },
+   "added cycles": {
+    "1": "-5.24%",
+    "2": "+73.96%",
+    "8": "+79.70%"
+   },
+   "speedup on 8 idle threads, 0 instructions to wake one": 3.12,
+   "speedup on 8 idle threads, 100000 instructions to wake one": [
+    2.73,
+    2.83
+   ]
+  },
+  "fib 32 14": {
+   "million instructions": 188.1,
+   "million cycles": 51.6,
+   "added": {
+    "1": "+0.00%",
+    "2": "-1.64%",
+    "8": "-1.60%"
+   },
+   "added cycles": {
+    "1": "-6.12%",
+    "2": "-9.97%",
+    "8": "-7.28%"
+   },
+   "speedup on 8 idle threads, 0 instructions to wake one": 7.98,
+   "speedup on 8 idle threads, 100000 instructions to wake one": [
+    7.71,
+    7.81
+   ]
+  },
+  "Bend's fib 28": {
+   "million instructions by threads": {
+    "1": 24.9,
+    "8": 25.1
+   },
+   "8 idle threads": {
+    "pieces": 258,
+    "largest, %": 2.1,
+    "speedup by instructions": [
+     7.01,
+     7.06
+    ],
+    "speedup by cycles": [
+     5.95,
+     6.2
+    ],
+    "speedup by processor time": [
+     2.05,
+     2.4
+    ]
+   }
+  },
+  "Bend's fib 32": {
+   "million instructions by threads": {
+    "1": 169.2,
+    "8": 169.5
+   },
+   "8 idle threads": {
+    "pieces": 258,
+    "largest, %": 2.1,
+    "speedup by instructions": [
+     7.33,
+     7.35
+    ],
+    "speedup by cycles": [
+     7.02,
+     7.18
+    ],
+    "speedup by processor time": [
+     4.18,
+     4.72
+    ]
+   }
+  },
+  "load": [
+   50,
+   52
+  ]
+ },
+ "stops": {
+  "date": "2026-12-25",
+  "one thread": "before\nSlop runtime error: integer conversion out of range\nstatus 2",
+  "same with any number": "500 of 500",
+  "without a data race": "30 of 30",
+  "load": [
+   75,
+   75
+  ]
+ },
+ "split": {
+  "date": "2026-12-25",
+  "lines of 128 bytes": {
+   "million instructions by jobs": {
+    "1": 1478.6,
+    "8": 1478.7
+   },
+   "8 idle threads": {
+    "pieces": 64,
+    "largest, %": 1.6,
+    "speedup by instructions": 8.0,
+    "speedup by cycles": 7.98,
+    "speedup by processor time": 6.77
+   }
+  },
+  "one long line": {
+   "million instructions by jobs": {
+    "1": 1479.3,
+    "8": 1479.3
+   },
+   "8 idle threads": {
+    "pieces": 1,
+    "largest, %": 100.0,
+    "speedup by instructions": 1.0,
+    "speedup by cycles": 1.0,
+    "speedup by processor time": 1.0
+   }
+  },
+  "sgrep -j8 -P with a quick pattern on 34 MiB": {
+   "pieces": 137,
+   "largest, %": 0.7,
+   "speedup by instructions": [
+    6.44,
+    6.45
+   ],
+   "speedup by cycles": [
+    2.83,
+    3.19
+   ],
+   "speedup by processor time": [
+    1.7,
+    1.86
+   ]
+  },
+  "sgrep -j8 -P with a slow one on 34 MiB": {
+   "pieces": 137,
+   "largest, %": 0.8,
+   "speedup by instructions": 7.78,
+   "speedup by cycles": [
+    6.98,
+    7.22
+   ],
+   "speedup by processor time": [
+    5.74,
+    6.18
+   ]
+  },
+  "queens 13 in 8 copies": {
+   "million instructions": 343.4,
+   "added": "+0.14%",
+   "largest, %": 12.8,
+   "speedup": 7.83
+  },
+  "load": [
+   41,
+   42
+  ]
+ },
+ "order": {
+  "date": "2026-12-25",
+  "slop": "17e3a108",
+  "stop.patch": "applied",
+  "patched, but unlike a loop": [],
+  "million instructions for 160,000 good lines, today and patched": [
+   43.2,
+   41.0
+  ],
+  "....": {
+   "a loop": "line at 0\nline at 262144\nline at 524288\nline at 786432\n4\nstatus 0",
+   "today": {
+    "the same": "60 of 60"
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  "...f": {
+   "a loop": "line at 0\nline at 262144\nline at 524288\nline at 786432\nSlop runtime error: index out of range\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: index out of range\nstatus 2": 60
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  "s.f.": {
+   "a loop": "line at 0\nSlop runtime error: integer conversion out of range\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: integer conversion out of range\nstatus 2": 40,
+    "Slop runtime error: index out of range\nstatus 2": 20
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  "..sf": {
+   "a loop": "line at 0\nline at 262144\nline at 524288\nSlop runtime error: integer conversion out of range\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: index out of range\nstatus 2": 40,
+    "Slop runtime error: integer conversion out of range\nstatus 2": 20
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  ".f.s": {
+   "a loop": "line at 0\nline at 262144\nSlop runtime error: index out of range\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: index out of range\nstatus 2": 60
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  ".a.s": {
+   "a loop": "line at 0\nline at 262144\nSlop runtime error: a line starts with a\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: a line starts with a\nstatus 2": 60
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  "..hh": {
+   "a loop": "line at 0\nline at 262144\nline at 524288\nline at 786432\nSlop runtime error: addition overflow\nstatus 2",
+   "today": {
+    "the same": "0 of 60",
+    "Slop runtime error: addition overflow\nstatus 2": 60
+   },
+   "patched": {
+    "the same": "60 of 60"
+   }
+  },
+  "nobody reads": {
+   "a loop": "still running after 3 seconds, 4096 bytes in the pipe",
+   "today": "Slop runtime error: index out of range\nstatus 2, 0 bytes in the pipe",
+   "patched": "Slop runtime error: index out of range\nstatus 2, 4096 bytes in the pipe"
+  },
+  "nobody reads two megabytes": {
+   "a loop": "still running after 3 seconds, 4096 bytes in the pipe",
+   "today": "Slop runtime error: index out of range\nstatus 2, 0 bytes in the pipe",
+   "patched": "Slop runtime error: index out of range\nstatus 2, 4096 bytes in the pipe"
+  },
+  "random lines, patched, under the race detector": "48 of 48 the same",
+  "std.workers, patched": "the same",
+  "WebAssembly, patched": "links",
+  "load": [
+   50,
+   55
+  ]
+ },
+ "search": {
+  "date": "2026-12-25",
+  "slop": "17e3a108",
+  "stop.patch": "applied",
+  "patched, but unlike a loop": [],
+  "a line that ends early": "GET /iSlop runtime error: regex match failed",
+  "dense, 60000 matches": {
+   "grep": 60000,
+   "today, -j1, a pipe": 60000,
+   "today, -j2, a pipe": 57614,
+   "today, -j8, a pipe": 57614,
+   "today, -j8, a slow pipe": [
+    45371,
+    51852
+   ],
+   "today, -j8, a terminal": [
+    40255,
+    47007
+   ],
+   "patched, -j1, a pipe": 60000,
+   "patched, -j2, a pipe": 60000,
+   "patched, -j8, a pipe": 60000,
+   "patched, -j8, a slow pipe": 60000,
+   "patched, -j8, a terminal": 60000
+  },
+  "sparse, 5000 matches": {
+   "grep": 5000,
+   "today, -j1, a pipe": 5000,
+   "today, -j2, a pipe": 0,
+   "today, -j8, a pipe": 0,
+   "patched, -j1, a pipe": 5000,
+   "patched, -j2, a pipe": 5000,
+   "patched, -j8, a pipe": 5000
+  },
+  "folder, 5980 matches": {
+   "grep": 2980,
+   "today, -j1, a pipe": 2980,
+   "today, -j2, a pipe": 5499,
+   "today, -j8, a pipe": [
+    3208,
+    5499
+   ],
+   "patched, -j1, a pipe": 2980,
+   "patched, -j2, a pipe": 5780,
+   "patched, -j8, a pipe": 5780
+  },
+  "load": [
+   50,
+   53
+  ]
+ },
+ "failure": {
+  "date": "2026-12-25",
+  "Bend, threads": {
+   "one of two parallel calls overflows": {
+    "with threads 1, 2, 8": "before\nbend: a Nat past the largest immediate 2^48-1\nstatus 1"
+   },
+   "both fail, the first one later": {
+    "with threads 1": "before\nbend: a Nat past the largest immediate 2^48-1\nstatus 1",
+    "with threads 2, 8": "before\nbend: an array past the deepest block class 31 (depth + log2 words per cell)\nstatus 1"
+   },
+   "too deep, with 64 MB of stack": {
+    "with threads 1, 2, 8": "before\nbend: memory fault (machine stack overflow?)\nstatus 139"
+   },
+   "too much memory, with 512 MB": {
+    "with threads 1, 2, 8": "before\nbend: out of memory: run again with a bigger span, as in +RTS --gpu 8GB\nstatus 1"
+   },
+   "one of two IO.forks overflows": {
+    "with threads 1, 8": "tick 1\nbend: a Nat past the largest immediate 2^48-1\nstatus 1",
+    "with threads 1, 2, 8": "tick 1\ntick 2\nbend: a Nat past the largest immediate 2^48-1\nstatus 1"
+   },
+   "one of two IO.forks calls IO.die": {
+    "with threads 1, 2, 8": "tick 1\nworker 2 gave up\nstatus 3"
+   }
+  },
+  "Bend, processes": {
+   "batch 1 fails": "batch 0 gives 0\nbatch 1 is lost\nbatch 2 gives 100\nbatch 3 gives 150\nbatch 4 gives 200\nbatch 5 gives 250\nno sum\nstatus 1",
+   "batch 4 fails": "batch 0 gives 0\nbatch 1 gives 50\nbatch 2 gives 100\nbatch 3 gives 150\nbatch 4 is lost\nbatch 5 gives 250\nno sum\nstatus 1"
+  },
+  "std.workers": {
+   "batch 1 fails": "six batches\nbatch 0 gives 0\nbatch 1 is lost\nbatch 2 gives 100\nbatch 3 gives 150\nbatch 4 gives 200\nbatch 5 gives 250\nworkers left 2\nSlop runtime error: division by zero\nstatus 1",
+   "batch 4 fails": "six batches\nbatch 0 gives 0\nbatch 1 gives 50\nbatch 2 gives 100\nbatch 3 gives 150\nbatch 4 is lost\nbatch 5 gives 250\nworkers left 2\nSlop runtime error: division by zero\nstatus 1"
+  },
+  "run_copies": "a copy failed\nstatus 1",
+  "try_sum_chunks": {
+   "undisturbed": "160000\nstatus 0",
+   "one worker of three killed": {
+    "incomplete\nstatus 1": 30
+   }
+  },
+  "load": [
+   82,
+   88
+  ]
+ },
+ "proofs": {
+  "date": "2026-12-25",
+  "slop": "17e3a108",
+  "Slop": {
+   "processes, a lost one gives Err": "verified source · 3 functions · 21 obligations · 1 loop · 1 overflow check removed · 1 parallel fold\nAssumes stdin was read successfully\nAssumes writes and flushing succeed\nOnly confirmed worker results contribute to a successful supervised fold\nAssumes worker synchronization succeeds\nAssumes allocation succeeds\nstatus 0",
+   "processes, never lost": "never.slop:14:3 checked — the result can violate the postcondition\nensures match out {\n    Ok(n) => n==count_byte(src,10),\n    Err(at) => false\n  }\nchecked(src=[11], jobs=0)\n  → out={\"Err\": 0}\ncount can lose confirmation at byte 0.\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\nstatus 1",
+   "threads, always the right count": "verified source · 2 functions · 18 obligations · 1 loop · 1 overflow check removed · 1 parallel fold\nAssumes stdin was read successfully\nAssumes writes and flushing succeed\nAssumes worker synchronization succeeds\nstatus 0",
+   "std.workers": "std/workers.slop:6:5 opaque records are outside the proof profile\nstatus 1",
+   "two pure calls": "verified source · 3 functions · 6 obligations\nstatus 0",
+   "a writable part of a vector": "verified source · 2 functions · 1 obligation · vector contents and bounds\nSafety only for fill\nstatus 0",
+   "words that two calls share": "rule2.slop:1:9 size — cannot prove type Words in this profile\nVerification failed. Build with --partial to prove what Slop can, or use --no-verify to skip the proof.\nstatus 1"
+  },
+  "Bend": {
+   "processes, a lost one leaves no sum": "ALL PROOFS CHECK",
+   "the same law, but the program skips the lost one": "SOME PROOFS FAIL"
+  },
+  "load": [
+   50,
+   51
+  ]
+ },
+ "demand": {
+  "date": "2026-12-25",
+  "functions that call themselves twice in a row": [
+   "apps/awk/batch.slop branch",
+   "apps/awk/batch.slop output",
+   "apps/csv/frequency.slop sort",
+   "apps/json/data.slop sort_keys",
+   "apps/json/eval.slop sort_pairs",
+   "apps/ts/graph.slop sort"
+  ],
+  "share of the merge sort, %": {
+   "scsv frequency -s name t.csv": 53.1,
+   "sjq -c sort_by(.name) t.json": 61.1
+  },
+  "scsv's sort in the prototype": {
+   "million instructions": 1633.0,
+   "million cycles": 805.9,
+   "added": {
+    "1": "+0.86%",
+    "2": "+2.77%",
+    "8": "+2.78%"
+   },
+   "added cycles": {
+    "1": "+6.77%",
+    "2": "+0.35%",
+    "8": "+21.85%"
+   },
+   "speedup on 8 idle threads, 0 instructions to wake one": [
+    1.67,
+    1.68
+   ],
+   "speedup on 8 idle threads, 100000 instructions to wake one": [
+    1.66,
+    1.71
+   ]
+  },
+  "load": [
+   80,
+   70
+  ]
+ },
+ "gpu": {
+  "date": "2026-12-24",
+  "card": "NVIDIA GeForce RTX 5090, 620.85.02",
+  "mandelbrot": {
+   "output": "3101455856",
+   "milliseconds on the card": [
+    15.2,
+    16.3,
+    16.7,
+    24.6,
+    31.1
+   ],
+   "seconds for the whole program": [
+    0.27,
+    0.34,
+    0.38,
+    0.45,
+    0.57
+   ]
+  },
+  "merkle": {
+   "output": "3104235417",
+   "milliseconds on the card": [
+    14.0,
+    15.7,
+    17.1,
+    25.0,
+    127.7
+   ],
+   "seconds for the whole program": [
+    0.18,
+    0.28,
+    0.39,
+    0.4,
+    0.74
+   ]
+  },
+  "queens": {
+   "output": "2063750025",
+   "milliseconds on the card": [
+    595.3,
+    657.2,
+    660.4,
+    672.2,
+    678.3
+   ],
+   "seconds for the whole program": [
+    0.88,
+    1.03,
+    1.12,
+    1.24,
+    1.41
+   ]
+  },
+  "symreg": {
+   "output": "2383953211",
+   "milliseconds on the card": [
+    437.8,
+    445.3,
+    449.2,
+    450.3,
+    506.3
+   ],
+   "seconds for the whole program": [
+    0.57,
+    0.72,
+    0.89,
+    1.4,
+    1.49
+   ]
+  },
+  "skew, even, a fork for every leaf": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    2.0,
+    2.8,
+    3.0,
+    5.6,
+    7.1
+   ],
+   "seconds for the whole program": [
+    0.38,
+    0.39,
+    0.92,
+    1.11,
+    1.64
+   ]
+  },
+  "skew, even, the caller keeps those out of the fork": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    9.8,
+    9.8,
+    10.0,
+    11.2,
+    124.1
+   ],
+   "seconds for the whole program": [
+    0.47,
+    0.69,
+    1.0,
+    1.04,
+    1.48
+   ]
+  },
+  "skew, 1 of 16 goes left, a fork for every leaf": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    69.6,
+    98.2,
+    126.0,
+    257.5,
+    309.9
+   ],
+   "seconds for the whole program": [
+    0.22,
+    0.48,
+    0.61,
+    0.84,
+    1.14
+   ]
+  },
+  "skew, 1 of 16 goes left, the caller keeps those out of the fork": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    221.2,
+    221.7,
+    227.2,
+    228.7,
+    480.3
+   ],
+   "seconds for the whole program": [
+    0.4,
+    0.54,
+    0.66,
+    1.09,
+    1.12
+   ]
+  },
+  "skew, 15 of 16 go left, a fork for every leaf": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    91.8,
+    94.8,
+    104.1,
+    107.5,
+    135.5
+   ],
+   "seconds for the whole program": [
+    0.25,
+    0.3,
+    0.34,
+    0.35,
+    0.39
+   ]
+  },
+  "skew, 15 of 16 go left, the caller keeps those out of the fork": {
+   "output": "3086787874",
+   "milliseconds on the card": [
+    251.3,
+    251.4,
+    251.4,
+    269.7,
+    279.5
+   ],
+   "seconds for the whole program": [
+    0.41,
+    0.42,
+    0.48,
+    0.57,
+    0.85
+   ]
+  },
+  "load": [
+   63,
+   64
+  ]
+ }
+}

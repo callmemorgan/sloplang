@@ -1,0 +1,188 @@
+diff --git a/bootstrap/byte_search.h b/bootstrap/byte_search.h
+index c9d41f8e..4726e0c3 100644
+--- a/bootstrap/byte_search.h
++++ b/bootstrap/byte_search.h
+@@ -247,6 +247,7 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
+ #else
+     if (condition) return;
+     slop_parent_only();
++    slop_await_turn();
+     size_t head = strlen(slop_failure_prefix);
+     size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
+     uint8_t *line = n ? malloc(n) : NULL;
+@@ -257,8 +258,7 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
+         (void)fwrite(line, 1, n, stderr);
+         free(line);
+         (void)fflush(stderr);
+-        if (slop_workers_active) _Exit(2);
+-        exit(2);
++        slop_stop();
+     }
+     char text[256];
+     n = message.len < sizeof text ? message.len : sizeof text - 1;
+diff --git a/bootstrap/chunks.h b/bootstrap/chunks.h
+index 44bb7b07..5b764bfe 100644
+--- a/bootstrap/chunks.h
++++ b/bootstrap/chunks.h
+@@ -26,10 +26,39 @@ typedef struct {
+     pthread_cond_t ready;
+ } SlopChunkPool;
+ 
++static _Thread_local SlopChunkPool *slop_chunk_pool;
++static _Thread_local size_t slop_chunk_start;
++
++// A visitor has failed. Wait for the chunks before its own, because one of
++// them may fail too and a loop would stop there. Then print what this one had
++// ready. Nobody unlocks the pool again, so no later chunk gets out.
++// A worker that keeps the pool for two seconds can't write, because nobody
++// reads. Then report the failure and end without the rest.
++static void slop_chunk_stop(bool said) {
++    static _Thread_local bool gone;
++    SlopChunkPool *pool = slop_chunk_pool;
++    if (gone) return;
++    if (said) {
++        signal(SIGALRM, slop_give_up);
++        alarm(1);
++        fwrite(slop_out.data, 1, slop_out.len, stdout);
++        slop_flush_finished(true);
++        return;
++    }
++    for (int tries = 0; tries < 2000; ++tries, usleep(1000)) {
++        if (pthread_mutex_trylock(&pool->lock)) continue;
++        if (pool->published == slop_chunk_start) return;
++        pthread_mutex_unlock(&pool->lock);
++        tries = 0;
++    }
++    gone = true;
++}
++
+ // Claim in input order, visit without the lock, then wait for our turn
+ // to publish. Each worker can hold at most one unfinished output group.
+ static inline void *slop_chunk_worker(void *arg) {
+     SlopChunkPool *pool = arg;
++    slop_chunk_pool = pool;
+     require(!pthread_mutex_lock(&pool->lock), "locking chunk pool");
+     while (pool->next < pool->data.len) {
+         size_t start = pool->next;
+@@ -38,7 +67,10 @@ static inline void *slop_chunk_worker(void *arg) {
+         require(!pthread_mutex_unlock(&pool->lock), "unlocking chunk pool");
+ 
+         slop_output_begin();
++        slop_chunk_start = start;
++        slop_last_words = slop_chunk_stop;
+         size_t value = pool->visit(pool->context, slice(pool->data, start, end), start);
++        slop_last_words = slop_flush_finished;
+         // Output already owns a copy. Release any unpacked bytes and vector
+         // snapshots now, even when a slower predecessor is still running.
+         slop_release_snapshots();
+@@ -49,14 +81,15 @@ static inline void *slop_chunk_worker(void *arg) {
+             require(!pthread_cond_wait(&pool->ready, &pool->lock), "waiting for chunk output");
+             --pool->waiting;
+         }
+-        pool->sum = add(pool->sum, value);
+         slop_account(&pool->written, slop_output_size());
+         slop_output_end();
++        pool->sum = add(pool->sum, value);
+         pool->published = end;
+         if (pool->waiting)
+             require(!pthread_cond_broadcast(&pool->ready), "publishing chunk output");
+     }
+     require(!pthread_mutex_unlock(&pool->lock), "unlocking chunk pool");
++    slop_last_words = NULL;
+     slop_output_release();
+     return NULL;
+ }
+diff --git a/bootstrap/path_tree.h b/bootstrap/path_tree.h
+index 97caa63b..390d63d5 100644
+--- a/bootstrap/path_tree.h
++++ b/bootstrap/path_tree.h
+@@ -785,6 +785,9 @@ static void pt_finish_worker(PtWorker *w) {
+ static inline void *pt_worker(void *context) {
+     PtWorker *w = context;
+     PtPool *pool = w->pool;
++#ifdef SLOP_OUTPUT_GROUPS
++    slop_last_words = slop_flush_finished;
++#endif
+     pthread_mutex_lock(&pool->lock);
+     for (;;) {
+         while (!pool->tasks && pool->active) {
+@@ -806,6 +809,9 @@ static inline void *pt_worker(void *context) {
+             pthread_cond_broadcast(&pool->ready);
+     }
+     pthread_mutex_unlock(&pool->lock);
++#ifdef SLOP_OUTPUT_GROUPS
++    slop_last_words = NULL;
++#endif
+     pt_finish_worker(w);
+     return NULL;
+ }
+diff --git a/bootstrap/runtime.h b/bootstrap/runtime.h
+index 57192def..7acc606f 100644
+--- a/bootstrap/runtime.h
++++ b/bootstrap/runtime.h
+@@ -17,6 +17,7 @@
+ #include <string.h>
+ #if !defined(__wasi__) && !defined(SLOP_WASM_TARGET)
+ #include <signal.h>
++#include <unistd.h>
+ static volatile sig_atomic_t slop_interrupt;
+ #endif
+ 
+@@ -30,6 +31,21 @@ static bool slop_workers_active;
+ // ordinary files. Its caller learns only whether it finished, so everything
+ // that could reach outside it stops it first, including error messages.
+ static bool slop_in_copy;
++// A worker thread sets this. A failed check calls it with false before its
++// message, to wait until a plain loop would have failed too, and with true
++// afterwards, to print what that loop would have printed by then.
++static _Thread_local void (*slop_last_words)(bool said);
++// Only once. A failed assertion that finds no memory for its message fails again.
++static inline void slop_await_turn(void) {
++    static _Thread_local bool waited;
++    if (slop_last_words && !waited) slop_last_words(false);
++    waited = true;
++}
++static _Noreturn void slop_stop(void) {
++    if (!slop_workers_active) exit(2);
++    if (slop_last_words) slop_last_words(true);
++    _Exit(2);
++}
+ static inline void slop_parent_only(void) {
+ #if !defined(__wasi__) && !defined(SLOP_WASM_TARGET) && !defined(SLOP_WASM_STANDALONE) && \
+     !defined(SLOP_VERIFIED_LIBRARY) && !defined(SLOP_VERIFIED_COMMAND)
+@@ -54,9 +70,9 @@ __attribute__((cold, noinline))
+ #endif
+ static _Noreturn void slop_fail_check(const char *reason) {
+     slop_parent_only();
++    slop_await_turn();
+     fprintf(stderr, "%s%s\n", slop_failure_prefix, reason);
+-    if (slop_workers_active) _Exit(2);
+-    exit(2);
++    slop_stop();
+ }
+ #endif
+ 
+@@ -293,6 +309,23 @@ static inline void slop_begin_workers(void) {
+     slop_workers_active = true;
+ }
+ 
++#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET)
++// Print finished output, but give up after a second. Nobody may be reading.
++// Keep the stream, so that no other worker is halfway through a group when
++// the program ends.
++static void slop_give_up(int signal) {
++    (void)signal;
++    _exit(2);
++}
++static inline void slop_flush_finished(bool said) {
++    if (!said) return;
++    signal(SIGALRM, slop_give_up);
++    alarm(1);
++    flockfile(stdout);
++    fflush(stdout);
++}
++#endif
++
+ static inline void slop_output_begin(void) {
+     require(!slop_out.active, "nested output group");
+     slop_out.active = true;

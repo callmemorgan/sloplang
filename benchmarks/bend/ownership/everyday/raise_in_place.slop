@@ -1,0 +1,16 @@
+use program.{numbers,sum}
+
+// Add a value that only the caller knows to every item.
+fn raise(mut xs:Vec[u32],by:u32)->Unit = {
+  for i in 0..xs.len {
+    let x=xs[i]
+    xs.set(i,x +% by)
+  }
+}
+
+// Program
+fn main()->Unit = {
+  let mut xs=numbers(1<<parse_num(arg(0)))
+  raise(mut xs,5)
+  print_num(sum(xs))
+}

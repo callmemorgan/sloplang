@@ -1,0 +1,4 @@
+// The most that one payout may be.
+pub fn limit()->u32 !{}
+  ensures out==500
+= 500

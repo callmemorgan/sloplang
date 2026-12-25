@@ -1,0 +1,11 @@
+// Return the first two items.
+fn first_two(in xs:[u32])->[u32] = xs[0..2]
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(4)
+  xs.push(8)
+  xs.push(3)
+  let two=first_two(xs)
+  print_num(two[0]+two[1])
+}

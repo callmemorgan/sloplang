@@ -1,0 +1,57 @@
+use std.arithmetic.{Overflow}
+
+type Bad = Empty(usize) | BadDigit(usize) | TooBig(usize)
+
+// Add a number of at most 2^63. That isn't an i64, so a negative one goes in two steps.
+fn add(total:i64,minus:Bool,n:u64)->Result[i64,Overflow] !{} = {
+  if minus { return (total -? i64(n/2))? -? i64(n-n/2) }
+  if n>9223372036854775807 then Err(Overflow) else total +? i64(n)
+}
+
+// Add one number per line. The last newline is optional.
+fn sum(src:Bytes)->Result[i64,Bad] !{} = {
+  let mut total:i64=0
+  let mut lo=0
+  while lo<src.len decreases src.len -| lo {
+    let minus=src[lo]==45
+    let start=if minus then lo+1 else lo
+    let mut n:u64=0
+    let mut i=start
+    while i<src.len decreases src.len-i {
+      let digit=src[i] -% 48
+      if digit>9 { break }
+      // Another digit must not lead past 2^63.
+      if n>922337203685477579 && (n>922337203685477580 || digit>8) { return Err(TooBig(lo)) }
+      n=n *% 10 +% u64(digit)
+      i=i+1
+    }
+    if i==start && (i==src.len || src[i]==10) { return Err(Empty(lo)) }
+    if i<src.len && src[i]!=10 { return Err(BadDigit(i)) }
+    match add(total,minus,n) {
+      Ok(next) => { total=next },
+      Err(e) => { return Err(TooBig(lo)) }
+    }
+    lo=i+1
+  }
+  Ok(total)
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match sum(src) {
+  Ok(total) => {
+    print_num(total)
+    0
+  },
+  Err(bad) => match bad {
+    Empty(at) => fail("empty number",at),
+    BadDigit(at) => fail("bad digit",at),
+    TooBig(at) => fail("too big",at)
+  }
+}

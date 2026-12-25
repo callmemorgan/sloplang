@@ -1,0 +1,292 @@
+[
+  {
+    "name": "cake.arena_carve",
+    "from": "evals/cake.arena_carve.bend",
+    "promises": [
+      {
+        "promise": "The free bytes of a fresh arena are the number of pages times the page size.",
+        "status": "proved",
+        "law": "arena_carve",
+        "blockers": [],
+        "note": "The free list is a vector of 32 bit sizes for up to 2^32 pages. Bend's numbers have no limit. A contract can't call a recursive function, so one that only speaks of the result can't say what a sum is. Ours promises a product when all sizes are the same, and that's enough here. A function that also returns the running totals could cover every list, for 79 more tokens."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/arena_carve.slop",
+        "expect": "pass",
+        "message": "verified source"
+      },
+      {
+        "file": "easy/refused_sum.slop",
+        "expect": "fail",
+        "message": "a proof call would be circular"
+      }
+    ]
+  },
+  {
+    "name": "cake.journey_count",
+    "from": "evals/cake.journey_count.bend",
+    "promises": [
+      {
+        "promise": "Replaying a journey adds its number of stations to the saved count.",
+        "status": "proved",
+        "law": "journey_count",
+        "blockers": [],
+        "note": "The new count has to fit in 64 bits."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/journey_count.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "cake.queue_prefix",
+    "from": "evals/cake.queue_prefix.bend",
+    "promises": [
+      {
+        "promise": "Taking identifiers off an empty queue leaves an empty queue.",
+        "status": "proved",
+        "law": "trim_empty",
+        "blockers": [],
+        "note": "The queue is a vector."
+      },
+      {
+        "promise": "Taking no identifiers changes nothing.",
+        "status": "proved",
+        "law": "trim_zero",
+        "blockers": [],
+        "note": "The function builds a new queue and compares it with the old one."
+      },
+      {
+        "promise": "Taking n+1 identifiers off a queue is taking n off the queue without its first one.",
+        "status": "proved",
+        "law": "trim_next",
+        "blockers": [],
+        "note": "The queue without its first identifier is a slice of the same vector."
+      },
+      {
+        "promise": "Two requests leave as many identifiers as one request for their sum.",
+        "status": "proved",
+        "law": "queue_prefix",
+        "blockers": [],
+        "note": "The proof also covers which identifiers are left. The original only counts them. A sum past 64 bits is cut off at the largest number, which empties the queue either way."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/queue_prefix.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "cake.theme_mirror",
+    "from": "evals/cake.theme_mirror.bend",
+    "promises": [
+      {
+        "promise": "A mirrored click log that starts from the opposite theme ends on the opposite theme.",
+        "status": "proved",
+        "law": "theme_mirror",
+        "blockers": [],
+        "note": "Clicks are bytes, because a proof can't read a slice of a union. A theme is a Bool because that's shorter than a union. A caller only knows the contract of replay. Ours gives the result as a formula: the last click that isn't a toggle decides, together with the number of toggles after it. If all of them are toggles, the first theme and their number do. A replay that returns every theme on the way needs no formula and takes about as many tokens. Bend needs neither."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/theme_mirror.slop",
+        "expect": "pass",
+        "message": "verified source"
+      },
+      {
+        "file": "easy/refused_clicks.slop",
+        "expect": "fail",
+        "message": "cannot prove vector element"
+      },
+      {
+        "file": "easy/refused_twice.slop",
+        "expect": "fail",
+        "message": "the result can violate the postcondition"
+      }
+    ]
+  },
+  {
+    "name": "easy.cursor_pages_full",
+    "from": "evals/easy.cursor_pages_full.bend",
+    "promises": [
+      {
+        "promise": "Every page of a client's walk but the last holds exactly n orders.",
+        "status": "proved",
+        "law": "cursor_pages_full",
+        "blockers": [],
+        "note": "A walk is one vector with the keys of all pages and one that says where each page starts. The original says that such a client misses no order. Its law doesn't say so and neither does ours. Both languages also accept a client that skips a row after every page, one that stops after the first page and one whose pages hold made-up keys."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/cursor_pages_full.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "easy.inventory_pruning",
+    "from": "evals/easy.inventory_pruning.bend",
+    "promises": [
+      {
+        "promise": "Pruning two merged inventories keeps every item in its old order.",
+        "status": "proved",
+        "law": "inventory_pruning",
+        "blockers": [],
+        "note": "A shelf tree is a column of rows: its left side, its right side and then its root. Two more columns count the trees and the items before each row. Pruning copies the rows that stay. The proof shows that they form one tree and hold the same items in the same order. Neither law says that vacant shelves go, so a prune that keeps them all passes in both languages. The program checks at run time that its two inputs are trees. Each has fewer than 2^54 rows, and items go up to 2^64-3."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/inventory_pruning.slop",
+        "expect": "pass",
+        "message": "verified source"
+      },
+      {
+        "file": "easy/refused_tree.slop",
+        "expect": "fail",
+        "message": "recursive record layout"
+      }
+    ]
+  },
+  {
+    "name": "easy.postfix_bijection",
+    "from": "evals/easy.postfix_bijection.bend",
+    "promises": [
+      {
+        "promise": "The code of a leaf is one push of its symbol.",
+        "status": "proved",
+        "law": "emit_leaf",
+        "blockers": [],
+        "note": "The rows of a tree are its postfix code, and a second column counts the trees before each row. So our emitter has less to do than the original, which has to walk the tree."
+      },
+      {
+        "promise": "The code of a fork is the code of its left side, then that of its right side, then a join.",
+        "status": "proved",
+        "law": "emit_fork",
+        "blockers": [],
+        "note": "The function builds both codes and compares them. Each side and the code that follows have fewer than 2^57 tokens, and a symbol is at most 2^64-2. The other laws here have the same limits."
+      },
+      {
+        "promise": "Running the code of a tree and then any program ends like pushing the tree and running that program.",
+        "status": "proved",
+        "law": "execution",
+        "blockers": [],
+        "note": "A stack holds its trees as rows too, and the machine returns the rows that it puts there. The function compares those rows and the number of trees before each of them. Both runs stop at the same join if it finds fewer than two trees. The trees that were there before are only a number, because the machine never gets them."
+      },
+      {
+        "promise": "If a program runs from the empty stack to a single tree, it is exactly the code of that tree.",
+        "status": "proved",
+        "law": "postfix_bijection",
+        "blockers": [],
+        "note": "The rows that the machine returns are the tree, so the work goes into showing that they form one. A fifth law, right_side, says that every such tree is a leaf or two trees and a join."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/postfix_bijection.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "easy.stack_split_merge",
+    "from": "evals/easy.stack_split_merge.bend",
+    "promises": [
+      {
+        "promise": "Splitting n arrows into stacks and adding them up again gives n.",
+        "status": "proved",
+        "law": "stack_split_merge",
+        "blockers": [],
+        "note": "Numbers have 32 bits. The limit is any number above zero. The original writes it as 1+m."
+      },
+      {
+        "promise": "No stack holds more arrows than the limit.",
+        "status": "proved",
+        "law": "split_bounded",
+        "blockers": [],
+        "note": "Same setup. The empty stack at the end counts too, as in the original."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/stack_split_merge.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "firm.conservation_timeline",
+    "from": "evals/firm.conservation_timeline.bend",
+    "promises": [
+      {
+        "promise": "No phases give an empty timeline.",
+        "status": "proved",
+        "law": "timeline_empty",
+        "blockers": [],
+        "note": "A timeline is a column of labels and a column of times that starts with 0. Phase i runs from entry i to entry i+1. The laws compare both columns."
+      },
+      {
+        "promise": "A phase in front ends after its own ticks and moves all other phases back by them.",
+        "status": "proved",
+        "law": "timeline_phase",
+        "blockers": [],
+        "note": "This is a case of the next promise. Ticks have 32 bits and times have 64, for up to 2^32 phases."
+      },
+      {
+        "promise": "Appended phases splice their timeline after the total duration of the first ones.",
+        "status": "proved",
+        "law": "conservation_timeline",
+        "blockers": [],
+        "note": "The total duration is the last entry of the first timeline."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/conservation_timeline.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "firm.looper_cancellation",
+    "from": "evals/firm.looper_cancellation.bend",
+    "promises": [
+      {
+        "promise": "Every sequence of cues has a reduced one with the same effect on every reduced loop.",
+        "status": "proved",
+        "law": "looper_cancellation",
+        "blockers": [],
+        "note": "The law function builds the reduced sequence and only answers true, so nothing has to say that one exists. A private function feeds each cue to two loops, and its contract has to say so. Our first version didn't, and then a function that ignores every cue passed. Cues go to the end of a vector. The original works on the front of a list."
+      },
+      {
+        "promise": "Two reduced sequences with the same effect are the same sequence.",
+        "status": "proved",
+        "law": "unique",
+        "blockers": [],
+        "note": "They only have to agree on the empty loop. The original asks for the same effect on every reduced loop, so ours says a little more."
+      }
+    ],
+    "checks": [
+      {
+        "file": "easy/looper_cancellation.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  }
+]

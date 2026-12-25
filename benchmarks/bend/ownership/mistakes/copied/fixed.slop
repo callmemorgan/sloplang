@@ -1,0 +1,16 @@
+use std.vec.{copy}
+
+// Return a changed copy and leave the original alone.
+fn changed(in xs:Vec[u32])->Vec[u32] = {
+  let mut ys=copy(xs)
+  ys.set(0,9)
+  move(ys)
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(1)
+  let ys=changed(xs)
+  print_num(xs[0])
+  print_num(ys[0])
+}

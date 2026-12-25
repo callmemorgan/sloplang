@@ -1,0 +1,25 @@
+use program.{numbers,sum}
+
+type Seen = {total:u32,big:Vec[u32]}
+
+fn add(mut n:u32,by:u32)->Unit = { n=n +% by }
+
+// Add an item to the total and keep it if it is over the limit.
+fn note(mut seen:Seen,x limit:u32)->Unit = {
+  add(mut seen.total,x)
+  if x>limit { seen.big.push(x) }
+}
+
+fn review(in xs:[u32],limit:u32)->Seen = {
+  let mut seen=Seen(0,Vec[u32]())
+  for i in 0..xs.len { note(mut seen,xs[i],limit) }
+  move(seen)
+}
+
+// Program
+fn main()->Unit = {
+  let xs=numbers(1<<parse_num(arg(0)))
+  let seen=review(xs,2147483648)
+  print_num(seen.total)
+  print_num(sum(seen.big))
+}

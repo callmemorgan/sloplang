@@ -1,0 +1,149 @@
+// Sum one CSV column chunk by chunk, with a proof that the chunks don't matter.
+// mode is 0 at the start of a field, 1 in plain data, 2 after a closing quote and 4 inside quotes.
+// 3 and 5 are 2 and 4 without a digit. 6 is a missing column, 7 a bad number and 8 too big.
+type Scan = {mode:u64,field:u64,row:u64,n:u64,sum:u64}
+
+fn ends(mode c:u64)->Bool !{}
+  ensures out==(mode<4 && (c==44 || c==10))
+= mode<4 && (c==44 || c==10)
+
+fn next_mode(mode field n sum c column:u64)->u64 !{}
+  requires c<256
+  ensures out==(
+    if mode>5 then mode
+    else if ends(mode,c) then (
+      if field==column && mode%3==0 then 7
+      else if field==column && sum>u64.max-n then 8
+      else if field<column && c==10 then 6 else 0)
+    else if c==34 && mode==0 then 5
+    else if c==34 && mode>3 then mode-2
+    else if field!=column then (if mode>3 then mode else if c==34 && mode>1 then mode+2 else 1)
+    else if mode==2 || mode==3 || c<48 || c>57 then 7
+    else if n>(u64.max-c+48)/10 then 8
+    else if mode>3 then 4 else 1)
+= {
+  if mode>5 { return mode }
+  if ends(mode,c) {
+    if field==column && mode%3==0 { return 7 }
+    if field==column && sum>18446744073709551615-n { return 8 }
+    return if field<column && c==10 then 6 else 0
+  }
+  if c==34 && mode==0 { return 5 }
+  if c==34 && mode>3 { return mode-2 }
+  if field!=column { return if mode>3 then mode else if c==34 && mode>1 then mode+2 else 1 }
+  if mode==2 || mode==3 || c<48 || c>57 { return 7 }
+  if n>(18446744073709551615-(c-48))/10 { return 8 }
+  if mode>3 then 4 else 1
+}
+
+// The other numbers stay as they are after a mistake. m is the next mode.
+fn next_field(m mode field c:u64)->u64 !{}
+  ensures out==(if m>5 || !ends(mode,c) then field else if c==44 then (if field==u64.max then 0 else field+1) else 0)
+= if m>5 || !ends(mode,c) then field else if c==44 then field +% 1 else 0
+
+fn next_row(m mode row c:u64)->u64 !{}
+  ensures out==(if m<6 && ends(mode,c) && c==10 then (if row==u64.max then 0 else row+1) else row)
+= if m<6 && ends(mode,c) && c==10 then row +% 1 else row
+
+fn next_n(m mode field n sum c column:u64)->u64 !{}
+  requires c<256 && m==next_mode(mode,field,n,sum,c,column)
+  ensures out==(if m>5 then n else if ends(mode,c) then 0 else if field==column && c!=34 then n*10+(c-48) else n)
+= if m>5 then n else if ends(mode,c) then 0 else if field==column && c!=34 then n*10+(c-48) else n
+
+fn next_sum(m mode field n sum c column:u64)->u64 !{}
+  requires c<256 && m==next_mode(mode,field,n,sum,c,column)
+  ensures out==(if m<6 && ends(mode,c) && field==column then sum+n else sum)
+= if m<6 && ends(mode,c) && field==column then sum+n else sum
+
+// run lists the states of a scan, five numbers for each byte. Only the proof needs it.
+fn at(in run:[u64],i:usize,mode field row n sum:u64)->Bool !{}
+  requires i<run.len/5
+  ensures out==(run[5*i]==mode && run[5*i+1]==field && run[5*i+2]==row && run[5*i+3]==n && run[5*i+4]==sum)
+= run[5*i]==mode && run[5*i+1]==field && run[5*i+2]==row && run[5*i+3]==n && run[5*i+4]==sum
+
+// Byte c leads from state i to the next one.
+fn link(in run:[u64],i:usize,c column:u64)->Bool !{}
+  requires i+1<run.len/5 && c<256
+  ensures out==(run[5*i+5]==next_mode(run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column) &&
+    run[5*i+6]==next_field(run[5*i+5],run[5*i],run[5*i+1],c) && run[5*i+7]==next_row(run[5*i+5],run[5*i],run[5*i+2],c) &&
+    run[5*i+8]==next_n(run[5*i+5],run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column) &&
+    run[5*i+9]==next_sum(run[5*i+5],run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column))
+= run[5*i+5]==next_mode(run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column) &&
+  run[5*i+6]==next_field(run[5*i+5],run[5*i],run[5*i+1],c) && run[5*i+7]==next_row(run[5*i+5],run[5*i],run[5*i+2],c) &&
+  run[5*i+8]==next_n(run[5*i+5],run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column) &&
+  run[5*i+9]==next_sum(run[5*i+5],run[5*i],run[5*i+1],run[5*i+3],run[5*i+4],c,column)
+
+fn total(src:Bytes,lo hi:usize,column:u64,s:Scan,in run:[u64])->Scan !{}
+  requires lo<=hi && hi<=src.len
+  ensures src.len<run.len/5 && at(run,lo,s.mode,s.field,s.row,s.n,s.sum) && all(0,src.len,|i| link(run,i,src[i],column)) ==>
+    at(run,hi,out.mode,out.field,out.row,out.n,out.sum)
+= {
+  let mut mode=s.mode
+  let mut field=s.field
+  let mut row=s.row
+  let mut n=s.n
+  let mut sum=s.sum
+  for i in lo..hi
+    invariant src.len<run.len/5 && at(run,lo,s.mode,s.field,s.row,s.n,s.sum) && all(0,src.len,|j| link(run,j,src[j],column)) ==>
+      at(run,i,mode,field,row,n,sum)
+  {
+    let c=u64(src[i])
+    let m=next_mode(mode,field,n,sum,c,column)
+    let next=Scan(m,next_field(m,mode,field,c),next_row(m,mode,row,c),next_n(m,mode,field,n,sum,c,column),next_sum(m,mode,field,n,sum,c,column))
+    mode=m
+    field=next.field
+    row=next.row
+    n=next.n
+    sum=next.sum
+  }
+  Scan(mode,field,row,n,sum)
+}
+
+// It doesn't matter where one chunk ends and the next one starts.
+fn chunks(src:Bytes,m:usize,column:u64,s:Scan,in run:[u64])->Bool !{}
+  requires m<=src.len && src.len<run.len/5 && at(run,0,s.mode,s.field,s.row,s.n,s.sum) &&
+    all(0,src.len,|i| link(run,i,src[i],column))
+  ensures out
+= {
+  let first=total(src,0,m,column,s,run)
+  total(src,m,src.len,column,first,run)==total(src,0,src.len,column,s,run)
+}
+
+// Program
+fn fail(reason:Bytes,row:u64)->usize = {
+  print_bytes(reason)
+  print_bytes(" at row ")
+  print_num(row)
+  1
+}
+
+fn answer(s:Scan,column:u64)->usize = {
+  if s.mode==4 || s.mode==5 { return fail("open quote",s.row) }
+  // The last row may lack its newline.
+  let mode=if s.mode==0 && s.field==0 then 0 else next_mode(s.mode,s.field,s.n,s.sum,10,column)
+  if mode==6 { return fail("missing column",s.row) }
+  if mode==7 { return fail("bad number",s.row) }
+  if mode==8 { return fail("too big",s.row) }
+  print_num(if s.field==column then s.sum+s.n else s.sum)
+  0
+}
+
+fn main()->usize = {
+  let run=Vec[u64]()
+  let mut s=Scan(0,0,0,0,0)
+  let mut column:u64=0
+  let mut first=true
+  for i in 0..usize_max() {
+    scratch {
+      let chunk=stdin_chunk(65536)
+      // The first line is the number of the column.
+      let line=if first then find_byte(chunk,0,10) else 0
+      if first { column=u64(parse_num(chunk[0..line])) }
+      if chunk.len==0 { break }
+      s=total(chunk,if first && line<chunk.len then line+1 else line,chunk.len,column,s,run)
+      if s.mode>5 { break }
+      first=false
+    }
+  }
+  answer(s,column)
+}

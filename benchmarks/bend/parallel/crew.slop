@@ -1,0 +1,72 @@
+// Six batches for three worker processes. A zero tag stops the process that
+// reads it, because the handler divides by the tag. The argument picks the batch.
+use std.workers.{Team,Job,Answer,Row,Event,Outcome,Submission,ReserveError,
+  start,reserve,push,send,wait,available,live,item,size}
+
+fn share(job:Job)->Answer !{} = {
+  let mut total=0
+  for i in 0..size(job) {
+    let r=item(job,i)
+    total=total+r.value/usize(r.tag)
+  }
+  Value(total)
+}
+
+fn submit(in team:Team,tag:u32,value:usize)->Result[Bool,ReserveError] = {
+  let mut b=reserve(team)?
+  let mut ok=false
+  push(mut b,Row(tag,value),mut ok)
+  let mut result=Empty
+  send(mut b,mut result)
+  Ok(ok && result!=Empty)
+}
+
+fn show(number:usize,outcome:Outcome)->Bool = {
+  print_bytes("batch ")
+  write_num(number)
+  match outcome {
+    Confirmed(answer) => {
+      match answer {
+        Value(n) => {
+          print_bytes(" gives ")
+          print_num(n)
+        },
+        Failed(n) => print_line(" failed")
+      }
+      true
+    },
+    Uncertain(seen) => {
+      print_line(" is lost")
+      false
+    }
+  }
+}
+
+fn serve(in team:Team,bad:usize)->Result[usize,ReserveError] = {
+  let mut sent=0
+  let mut kept=0
+  for i in 0..6 {
+    while sent<6 && available(team)>0 decreases 6-sent {
+      let ignored=submit(team,if sent==bad then 0 else 2,sent*100)?
+      sent=sent+1
+    }
+    match wait(team) {
+      Next(r) => { if show(r.number,r.outcome) { kept=kept+1 } },
+      Idle | Waiting | Stopped => { return Ok(kept) }
+    }
+  }
+  print_bytes("workers left ")
+  print_num(live(team))
+  Ok(kept)
+}
+
+fn main()->usize = {
+  print_line("six batches")
+  match start(3,1,share) {
+    Ok(team) => match serve(team,parse_num(arg(0))) {
+      Ok(kept) => 6-kept,
+      Err(why) => 9
+    },
+    Err(code) => 9
+  }
+}

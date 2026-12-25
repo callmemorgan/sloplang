@@ -1,0 +1,52 @@
+// A click log holds one byte per click. T toggles the theme, L forces light
+// and D forces dark. Any other byte is a reset, which returns to light.
+fn step(click:u8,dark:Bool)->Bool !{}
+  ensures out==(if click==84 then !dark else click==68)
+= if click==84 then !dark else click==68
+
+fn mirrored(click:u8)->u8 !{}
+  ensures out==(if click==84 then 84 else if click==68 then 76 else 68)
+= if click==84 then 84 else if click==68 then 76 else 68
+
+// The last click that isn't a toggle decides, together with how many toggles
+// come after it.
+pub fn replay(log:Bytes,dark:Bool)->Bool !{}
+  ensures all(0,log.len,|i| log[i]==84) ==> out==(dark==(log.len%2==0))
+  ensures all(0,log.len,|p| log[p]!=84 && all(p+1,log.len,|q| log[q]==84) ==>
+    out==((log[p]==68)==((log.len-p)%2==1)))
+= {
+  let mut now=dark
+  for i in 0..log.len
+    invariant all(0,i,|j| log[j]==84) ==> now==(dark==(i%2==0))
+    invariant all(0,i,|p| log[p]!=84 && all(p+1,i,|q| log[q]==84) ==>
+      now==((log[p]==68)==((i-p)%2==1))) {
+    now=step(log[i],now)
+  }
+  now
+}
+
+pub fn mirror(log:Bytes)->Bytes !{alloc,state}
+  requires log.len<=isize.max/2
+  ensures out.len==log.len && all(0,log.len,|i| out[i]==mirrored(log[i]))
+= {
+  let mut text=byte_vec()
+  for i in 0..log.len
+    invariant text.len==i && all(0,i,|j| text[j]==mirrored(log[j])) {
+    vec_push(mut text,mirrored(log[i]))
+  }
+  vec_bytes(text)
+}
+
+pub fn theme_mirror(log:Bytes,dark:Bool)->Bool !{alloc,state}
+  requires log.len<=isize.max/2
+  ensures out
+= {
+  let other=mirror(log)
+  let mut p=log.len
+  while p>0 && log[p-1]==84
+    invariant p<=log.len && all(p,log.len,|q| log[q]==84)
+    decreases p {
+    p=p-1
+  }
+  replay(other,!dark)==!replay(log,dark)
+}

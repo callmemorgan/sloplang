@@ -1,0 +1,7 @@
+// Keep a value between two limits.
+pub fn clamp(x lo hi:u32)->u32 !{}
+  requires lo<=hi
+  ensures x<lo ==> out==lo
+  ensures x>hi ==> out==hi
+  ensures lo<=x<=hi ==> out==x
+= if x<lo then lo else if x>hi then hi else x

@@ -1,0 +1,172 @@
+promise = "A sorted sequence stays sorted. The value joins it at one place and nothing else changes, so it's one longer."
+differences = "Slop shifts elements of a vector in place, from the back. Bend builds a new list from the front. Slop needs a precondition that the vector has room to grow. Neither says which of several equal places the value takes, because the result is the same. Slop can only say that there is such a place with a double negation."
+
+[inputs]
+x = 5
+xs = [4, 4]
+valid = "xs==sorted(xs)"
+bend = '''
+def row(x: Nat, xs: +List<Nat>) -> +List<Nat>:
+  P.insert(x, xs)
+'''
+slop = '''
+fn row(x:u32,mut xs:Vec[u32])->Unit = {
+  insert(mut xs,x)
+  show(xs)
+}
+'''
+
+[[bug]]
+name = "wrong way round"
+kind = "wrong comparison"
+about = "The comparison looks for smaller elements where it should look for larger ones."
+bend = ['(x <= h : Nat)', '(x >= h : Nat)']
+slop = ['xs[at-1]>x', 'xs[at-1]<x']
+
+[[bug]]
+name = "never written"
+kind = "missing step"
+about = "The place for the value is found, but the value isn't put there."
+bend = ['x <> h <> t', 'h <> t']
+slop = ['''  xs.set(at,x)
+''', '']
+
+[[bug]]
+name = "one place late"
+kind = "off by one"
+about = "The value lands behind the element that it belongs in front of."
+bend = ['x <> h <> t', 'h <> x <> t']
+slop = ['while at>0 && xs[at-1]>x', 'while at>1 && xs[at-2]>x']
+
+[[bug]]
+name = "overwrites"
+kind = "wrong variable"
+about = "The value also replaces what it should move aside."
+bend = ['x <> h <> t', 'x <> x <> t']
+slop = ['xs.set(at,y)', 'xs.set(at,x)']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Write the comparison the other way round."
+bend = ['(x <= h : Nat)', '(h >= x : Nat)']
+slop = ['xs[at-1]>x', 'x<xs[at-1]']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+# the same comparison, read from the other side
+def turned(a: Nat, b: Nat) -> {(a >= b : Nat) == (b <= a : Nat) : Bool}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      turned(p, q)
+''',
+               'place(x, h, t, (x <= h : Nat)', 'place(x, h, t, (h >= x : Nat)',
+               's, l, (x <= h : Nat), {==},', 's, l, (h >= x : Nat), turned(h, x),']
+
+[[edit]]
+name = "other side of equals"
+kind = "equal test"
+about = "Put the value on the other side of equal elements, which gives the same sequence."
+bend = ['(x <= h : Nat)', '(x < h : Nat)']
+slop = ['xs[at-1]>x', 'xs[at-1]>=x']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def lt_le(c: Cmp, e: {True{} == Cmp.is_lt(c) : Bool}) -> {True{} == Cmp.is_le(c) : Bool}:
+  match c:
+    case LT{}:
+      {==}
+    case EQ{}:
+      {==}
+    case GT{}:
+      e
+''',
+               'place(x, h, t, (x <= h : Nat)', 'place(x, h, t, (x < h : Nat)',
+               's, l, (x <= h : Nat)', 's, l, (x < h : Nat)',
+               'e: {c == (x <= h : Nat) : Bool}', 'e: {c == (x < h : Nat) : Bool}',
+               '(l, (e, st))', '(l, (lt_le(Nat.cmp(x, h), e), st))',
+               '''# if a isn't at most b,''', '''# if a isn't below b,''',
+               'e: {False{} == (a <= b : Nat) : Bool}', 'e: {False{} == (a < b : Nat) : Bool}']
+repair_sturdy = ['''    case 0n 0n:
+      first({==})''', '''    case 0n 0n:
+      later({==})''']
+repair_slop = ['''x<xs[i]))
+    decreases''', '''x<=xs[i]))
+    decreases''']
+
+[[edit]]
+name = "opposite question"
+kind = "reorder branches"
+about = "Ask the opposite question and handle that case first."
+bend = ['(x <= h : Nat), x <> h <> t, h <> insert(x, t)', '(x > h : Nat), h <> insert(x, t), x <> h <> t']
+sturdy = ['Bool.pick(A, (x <= h : Nat), a, b)', 'Bool.pick(A, (x > h : Nat), b, a)']
+slop = ['while at>0 && xs[at-1]>x', 'while at>0', '''    let y=xs[at-1]
+''', '''    let y=xs[at-1]
+    if y<=x { break }
+''']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def not_gt(c: Cmp, e: {False{} == Cmp.is_gt(c) : Bool}) -> {True{} == Cmp.is_le(c) : Bool}:
+  match c:
+    case LT{}:
+      {==}
+    case EQ{}:
+      {==}
+    case GT{}:
+      Equal.sym(Bool, False{}, True{}, e)
+''',
+               'c, x <> h <> t, h <> Insert.insert(x, t))', 'c, h <> Insert.insert(x, t), x <> h <> t)',
+               '''    case True{}:
+      Inl{{==}}
+    case False{}:
+      Inr{({==}, rest)}
+''', '''    case True{}:
+      Inr{({==}, rest)}
+    case False{}:
+      Inl{{==}}
+''',
+               'place(x, h, t, (x <= h : Nat)', 'place(x, h, t, (x > h : Nat)',
+               '''# if a isn't at most b, then b is at most a''', '# if a is above b, then b is at most a',
+               'e: {False{} == (a <= b : Nat) : Bool}', 'e: {True{} == (a > b : Nat) : Bool}',
+               '''      Equal.sym(Bool, False{}, True{}, e)
+    case 1n+_ 0n:''', '''      e
+    case 1n+_ 0n:''',
+               'e: {c == (x <= h : Nat) : Bool}', 'e: {c == (x > h : Nat) : Bool}',
+               '''    case True{}:
+      (l, (e, st))
+    case False{}:
+      (lh, rest(st, flip(x, h, e)))
+''', '''    case True{}:
+      (lh, rest(st, flip(x, h, e)))
+    case False{}:
+      (l, (not_gt(Nat.cmp(x, h), e), st))
+''',
+               's, l, (x <= h : Nat)', 's, l, (x > h : Nat)']
+
+[[edit]]
+name = "rename"
+kind = "rename a variable"
+about = "Use longer names inside the function."
+bend = ['''    case +h <> +t:
+      Bool.pick(+List<Nat>, (x <= h : Nat), x <> h <> t, h <> insert(x, t))''', '''    case +first <> +rest:
+      Bool.pick(+List<Nat>, (x <= first : Nat), x <> first <> rest, first <> insert(x, rest))''']
+sturdy = ['''    case +h <> +t:
+      before(+List<Nat>, x, h, x <> h <> t, h <> insert(x, t))''', '''    case +first <> +rest:
+      before(+List<Nat>, x, first, x <> first <> rest, first <> insert(x, rest))''']
+slop = ['let mut at=xs.len-1', 'let mut hole=xs.len-1', 'while at>0 && xs[at-1]>x', 'while hole>0 && xs[hole-1]>x', 'decreases at {', 'decreases hole {', '''    let y=xs[at-1]
+    xs.set(at,y)
+    at=at-1''', '''    let y=xs[hole-1]
+    xs.set(hole,y)
+    hole=hole-1''', 'xs.set(at,x)', 'xs.set(hole,x)']
+repair_slop = ['at<xs.len &&', 'hole<xs.len &&',
+               '''all(0,at,|i| xs[i]==old(xs[i])) &&
+      all(at+1,xs.len,|i| xs[i]==old(xs[i-1]) &&''', '''all(0,hole,|i| xs[i]==old(xs[i])) &&
+      all(hole+1,xs.len,|i| xs[i]==old(xs[i-1]) &&''']
+rename_slop = "at hole 11:11"

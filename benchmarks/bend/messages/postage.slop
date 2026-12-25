@@ -1,0 +1,60 @@
+use split.{share}
+
+// Postage in cents. Weights are in grams.
+pub type Zone = Near | Far(u32) | Pickup
+pub type Parcel = {zone:Zone,grams:u32}
+
+// Far carries the distance in kilometers. Picking a parcel up is free.
+pub fn fee(zone:Zone,grams:u32)->u32 !{}
+  ensures out<=1000000000
+  ensures zone!=Pickup || out==0
+= match zone {
+  Near => 300+grams/100,
+  Far(km) => 300+km/10+grams/100,
+  Pickup => 0
+}
+
+// A parcel over two kilograms costs more.
+pub fn price(parcel:Parcel)->u32 !{}
+  ensures out<=1000000400
+= {
+  let extra:u32=if parcel.grams>2000 then 400 else 0
+  fee(parcel.zone,parcel.grams)+extra
+}
+
+// The price for each of several people who share a parcel.
+pub fn each(parcel:Parcel,people:usize)->usize !{}
+  requires people>0
+  ensures out<=1000000400
+= share(usize(price(parcel)),people)
+
+pub fn letter()->Parcel !{}
+  ensures out.grams==20
+= Parcel(Near,20)
+
+pub fn insured(label:Bytes)->Bool !{}
+  ensures out==starts_with(label,0,"INS")
+= starts_with(label,0,"INS")
+
+// Count the spaces at the start of a label.
+pub fn indent(label:Bytes)->usize !{}
+  ensures out<=label.len
+= {
+  let mut i=0
+  while i<label.len invariant i<=label.len decreases label.len-i {
+    if label[i]!=32 { return i }
+    i=i+1
+  }
+  i
+}
+
+// Count the parcels above a limit.
+pub fn heavy(in grams:[u32],limit:u32)->usize !{}
+  ensures out<=grams.len
+= {
+  let mut n=0
+  for i in 0..grams.len invariant n<=i {
+    if grams[i]>limit { n=n+1 }
+  }
+  n
+}

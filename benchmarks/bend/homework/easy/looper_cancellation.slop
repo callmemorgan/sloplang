@@ -1,0 +1,161 @@
+// A loop never holds the same cue twice in a row.
+pub fn reduced(in cues:[u32])->Bool !{}
+  ensures out==all(1,cues.len,|i| cues[i-1]!=cues[i])
+= {
+  for i in 1..cues.len
+    invariant all(1,i,|j| cues[j-1]!=cues[j]) {
+    if cues[i-1]==cues[i] { return false }
+  }
+  true
+}
+
+// Does all of part stand in whole from at on?
+fn holds(in whole part:[u32],at:usize)->Bool !{}
+  ensures out==(at+part.len<=whole.len && all(at,at+part.len,|i| whole[i]==part[i-at]))
+= {
+  if at>whole.len || part.len>whole.len-at { return false }
+  for i in at..at+part.len
+    invariant all(at,i,|j| whole[j]==part[j-at]) {
+    if whole[i]!=part[i-at] { return false }
+  }
+  true
+}
+
+// Did one cue turn the loop was into now? It cancels an equal cue at the end or it is added.
+fn toggled(in was now:[u32],cue:u32)->Bool !{}
+  ensures out==(if was.len>0 && was[was.len-1]==cue then now.len==was.len-1 && holds(was,now,0)
+    else now.len>was.len && now.len-1==was.len && now[was.len]==cue && holds(now,was,0))
+= if was.len>0 && was[was.len-1]==cue then now.len==was.len-1 && holds(was,now,0)
+  else now.len>was.len && now.len-1==was.len && now[was.len]==cue && holds(now,was,0)
+
+// A cue cancels an equal one at the end of the loop. Any other cue is added.
+pub fn toggle(mut loop:Vec[u32],cue:u32)->Unit !{alloc,state}
+  requires loop.len<isize.max/4
+  ensures toggled(old(loop),loop,cue)
+= {
+  let n=loop.len
+  if n>0 {
+    let last=loop[n-1]
+    if last==cue {
+      let ignored=loop.pop()
+      return ()
+    }
+  }
+  loop.push(cue)
+}
+
+fn same(in a b:[u32])->Bool !{}
+  ensures out==(a.len==b.len && holds(a,b,0))
+= a.len==b.len && holds(a,b,0)
+
+// Feed reduced cues to a loop. They all stay if the first differs from the end of the loop.
+pub fn feed(mut loop:Vec[u32],in cues:[u32])->Unit !{alloc,state}
+  requires loop.len<=isize.max/16 && cues.len<=isize.max/16
+  requires reduced(cues) && (loop.len==0 || cues.len==0 || loop[loop.len-1]!=cues[0])
+  ensures loop.len==old(loop.len)+cues.len && holds(loop,old(loop),0) && holds(loop,cues,old(loop.len))
+= {
+  ghost n=loop.len
+  for i in 0..cues.len
+    invariant loop.len==n+i && holds(loop,old(loop),0) && holds(loop,cues[0..i],n) {
+    toggle(mut loop,cues[i])
+  }
+}
+
+// How a loop that began as start looks after the cues in short, which are
+// reduced. The first c of them cancelled the last c cues of start.
+fn glued(in start short now:[u32],c:usize)->Bool !{}
+  ensures out==(c<=start.len && c<=short.len && now.len==start.len-c+(short.len-c) &&
+    all(0,c,|i| start[start.len-1-i]==short[i]) && (c==start.len || c==short.len || start[start.len-1-c]!=short[c]) &&
+    holds(now,start[0..start.len-c],0) && holds(now,short[c..short.len],start.len-c))
+= {
+  if c>start.len || c>short.len || now.len!=start.len-c+(short.len-c) { return false }
+  for i in 0..c
+    invariant all(0,i,|j| start[start.len-1-j]==short[j]) {
+    if start[start.len-1-i]!=short[i] { return false }
+  }
+  (c==start.len || c==short.len || start[start.len-1-c]!=short[c]) && holds(now,start[0..start.len-c],0) &&
+    holds(now,short[c..short.len],start.len-c)
+}
+
+// One more cue for both loops. Returns how many cues of short cancel now.
+fn step(in start:[u32],mut short now:Vec[u32],cue:u32,c:usize)->usize !{alloc,state}
+  requires start.len<=isize.max/16 && short.len<=isize.max/16
+  requires glued(start,short,now,c) && (0<c<start.len ==> start[start.len-1-c]!=start[start.len-c])
+  ensures glued(start,short,now,out)
+  ensures short.len<=old(short.len)+1 && (reduced(old(short)) ==> reduced(short))
+  ensures toggled(old(short),short,cue) && toggled(old(now),now,cue)
+= {
+  let rest=c<short.len
+  let back=c>0 && short[c-1]==cue
+  let cancels=c<start.len && start[start.len-1-c]==cue
+  toggle(mut short,cue)
+  toggle(mut now,cue)
+  if rest {
+    prove glued(start,short,now,c)
+    return c
+  }
+  if back {
+    prove glued(start,short,now,c-1)
+    return c-1
+  }
+  if cancels {
+    prove glued(start,short,now,c+1)
+    return c+1
+  }
+  c
+}
+
+fn copy(in xs:[u32])->Vec[u32] !{alloc,state}
+  ensures same(out,xs)
+= {
+  let mut ys=Vec[u32]()
+  for i in 0..xs.len
+    invariant ys.len==i && holds(ys,xs[0..i],0) {
+    ys.push(xs[i])
+  }
+  move(ys)
+}
+
+// Feed the cues in short to start. This gives now again.
+fn replay(in start short now:[u32],c:usize)->Bool !{alloc,state}
+  requires reduced(short) && glued(start,short,now,c)
+  requires start.len<=isize.max/16 && short.len<=isize.max/16
+  ensures out
+= {
+  let mut again=copy(start)
+  for i in 0..c
+    invariant again.len==start.len-i && holds(start,again,0) {
+    toggle(mut again,short[i])
+  }
+  feed(mut again,short[c..short.len])
+  same(now,again)
+}
+
+// Feed the cues to any reduced loop and to an empty one. What the empty one
+// ends up with is reduced and has the same effect on the first loop.
+pub fn looper_cancellation(in cues start:[u32])->Bool !{alloc,state}
+  requires reduced(start) && start.len+cues.len<=isize.max/16
+  ensures out
+= {
+  let mut long=copy(start)
+  let mut short=Vec[u32]()
+  let mut c=0
+  for i in 0..cues.len
+    invariant short.len<=i && reduced(short) && glued(start,short,long,c) {
+    c=step(start,mut short,mut long,cues[i],c)
+  }
+  reduced(short) && replay(start,short,long,c)
+}
+
+// Reduced cues with the same effect on an empty loop are the same cues.
+pub fn unique(in xs ys:[u32])->Bool !{alloc,state}
+  requires reduced(xs) && reduced(ys)
+  requires xs.len<=isize.max/16 && ys.len<=isize.max/16
+  ensures out
+= {
+  let mut a=Vec[u32]()
+  feed(mut a,xs)
+  let mut b=Vec[u32]()
+  feed(mut b,ys)
+  !same(a,b) || same(xs,ys)
+}

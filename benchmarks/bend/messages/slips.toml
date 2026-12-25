@@ -1,0 +1,352 @@
+# Ordinary mistakes, each made in the same place of the same program in both
+# languages. The runner puts `wrong` where the working program has `right`.
+# `text` and `json` quote the words of the real message that carry each fact,
+# and the runner checks every quote. A fact without a quote isn't there.
+#   expected  what would be right in that place
+#   found     what is there instead
+#   reason    the rule or the promise that the mistake breaks
+#   fix       what to do about it
+# `why` says what a reader of the message alone can know and what they can't.
+
+[[slip]]
+name = "argument_type"
+mistake = "A price is a u32 or U32, but the function that splits it counts in usize or Nat."
+[slip.slop]
+function = "each"
+right = "share(usize(price(parcel)),people)"
+wrong = "share(price(parcel),people)"
+text.reason = "type mismatch"
+json.expected = '"expected": "usize"'
+json.found = '"actual": "u32"'
+json.reason = "type mismatch"
+why = "The text gives a position and no type. Only --json has both types. Two insertions at its byte range repaired the program."
+[slip.bend]
+right = "Split.share(U32.to_nat(price(parcel)), people)"
+wrong = "Split.share(price(parcel), people)"
+text.expected = "expected : Nat"
+text.found = "observed : U32"
+why = "Both types and the line are there. The guide shows `U32.to_nat`."
+
+[[slip]]
+name = "argument_order"
+mistake = "Two arguments of different types are swapped."
+[slip.slop]
+function = "price"
+right = "fee(parcel.zone,parcel.grams)"
+wrong = "fee(parcel.grams,parcel.zone)"
+text.reason = "type mismatch"
+json.expected = '"expected": "postage.slop.Zone"'
+json.found = '"actual": "u32"'
+json.reason = "type mismatch"
+why = "The position points at the first argument, but nothing says that a Zone belongs there."
+[slip.bend]
+right = "fee(zone, grams)"
+wrong = "fee(grams, zone)"
+text.expected = "expected : Zone"
+text.found = "observed : U32"
+why = "The list of variables shows which of the two is a Zone."
+
+[[slip]]
+name = "missing_case"
+mistake = "A match leaves out one case."
+[slip.slop]
+function = "fee"
+right = """
+  Far(km) => 300+km/10+grams/100,
+  Pickup => 0
+"""
+wrong = """
+  Far(km) => 300+km/10+grams/100
+"""
+text.reason = "non-exhaustive match"
+json.expected = '"missing": "postage.slop.Pickup"'
+json.reason = "non-exhaustive match"
+why = "The text doesn't name the missing case. --json does. Neither can know the price."
+[slip.bend]
+right = """
+    case Pickup{}:
+      0
+"""
+wrong = ""
+text.expected = "doesn't cover postage.Pickup"
+text.reason = "this match doesn't cover"
+text.fix = "add the missing cases, or a catch-all case"
+why = "It names the case and what to do. The price has to come from somewhere else."
+
+[[slip]]
+name = "unknown_name"
+mistake = "The code uses a variable by a name that it doesn't have."
+[slip.slop]
+function = "fee"
+right = "Far(km) => 300+km/10+grams/100"
+wrong = "Far(km) => 300+distance/10+grams/100"
+text.reason = "unknown local"
+json.reason = "unknown local"
+why = "Neither form repeats the unknown name or lists the known ones."
+[slip.bend]
+right = "(300 + km / 10 + grams / 100 : U32)"
+wrong = "(300 + distance / 10 + grams / 100 : U32)"
+text.expected = "a defined name"
+text.found = "observed : distance"
+text.reason = "a defined name"
+why = "Only `km` and `grams` are in scope, and `grams` is already in the line."
+
+[[slip]]
+name = "misspelled_function"
+mistake = "A library function is called by its Python name, startswith."
+[slip.slop]
+function = "insured"
+right = '= starts_with(label,0,"INS")'
+wrong = '= startswith(label,0,"INS")'
+text.reason = "unknown function"
+json.reason = "unknown function"
+why = "It doesn't repeat the name. The card lists `starts_with`, so the name alone would do."
+[slip.bend]
+right = 'String.starts_with(label, "INS")'
+wrong = 'String.startswith(label, "INS")'
+text.expected = "a defined name"
+text.found = "observed : String.startswith"
+text.reason = "a defined name"
+why = "It doesn't suggest the right name, and the guide never mentions it. `bend base String` would."
+
+[[slip]]
+name = "argument_count"
+mistake = "A call leaves out its last argument."
+[slip.slop]
+function = "price"
+right = "fee(parcel.zone,parcel.grams)+extra"
+wrong = "fee(parcel.zone)+extra"
+text.reason = "wrong number of arguments"
+json.reason = "wrong number of arguments"
+why = "It doesn't say which function, how many it takes or what they are."
+[slip.bend]
+right = "(fee(zone, grams) + more : U32)"
+wrong = "(fee(zone) + more : U32)"
+text.expected = "expected : U32"
+text.found = "observed : @grams:U32 -> U32"
+text.reason = "this call is missing arguments"
+why = "The type of the unfinished call names the missing argument, and a variable with that name is in scope."
+
+[[slip]]
+name = "missing_result"
+mistake = "The last line stores the result in a variable, and nothing returns it."
+[slip.slop]
+function = "price"
+right = """
+  fee(parcel.zone,parcel.grams)+extra
+"""
+wrong = """
+  let total=fee(parcel.zone,parcel.grams)+extra
+"""
+why = "It points at the right line and calls it an unsupported expression, which says nothing about a result."
+[slip.bend]
+right = """
+      (fee(zone, grams) + more : U32)
+"""
+wrong = """
+      total = (fee(zone, grams) + more : U32)
+"""
+text.expected = "expected : a term"
+text.found = "observed : 'def'"
+why = "It points at the next function, three lines below the mistake."
+
+[[slip]]
+name = "no_progress"
+mistake = "A loop forgets to advance, or a recursive call gets the whole text again."
+[slip.slop]
+function = "indent"
+right = """
+    if label[i]!=32 { return i }
+    i=i+1
+"""
+wrong = """
+    if label[i]!=32 { return i }
+"""
+text.expected = "must decrease on every back edge"
+text.found = "before=1, after=1"
+text.reason = "the loop measure must decrease on every back edge"
+json.expected = "must decrease on every back edge"
+json.found = '"before": 1, "after": 1'
+json.reason = "the loop measure must decrease on every back edge"
+why = "The measure `label.len-i` and an input show that `i` stands still. The loop itself isn't visible."
+[slip.bend]
+right = "1n+indent(rest)"
+wrong = "1n+indent(label)"
+text.expected = "a call smaller than indent(SCon{' ', rest})"
+text.found = "observed : indent(SCon{' ', rest})"
+text.reason = "each passed unchanged until one shrinks"
+why = "The smaller text is the only variable in scope."
+
+[[slip]]
+name = "borrowed_syntax"
+mistake = "An if in the style of Rust or Python."
+[slip.slop]
+function = "price"
+right = "if parcel.grams>2000 then 400 else 0"
+wrong = "if parcel.grams>2000 { 400 } else { 0 }"
+why = "An unsupported expression could be anything. It doesn't mention `then`."
+[slip.bend]
+right = """
+  match heavy:
+    case True{}:
+      400
+    case False{}:
+      0
+"""
+wrong = """
+  if heavy:
+    400
+  else:
+    0
+"""
+why = "It takes `if heavy` for two new names and wants an `=`. Nothing says that Bend has no `if`. Only the guide does."
+
+[[slip]]
+name = "constructor_fields"
+mistake = "A constructor leaves out a field."
+[slip.slop]
+function = "letter"
+right = "Parcel(Near,20)"
+wrong = "Parcel(20)"
+text.reason = "wrong number of arguments"
+json.reason = "wrong number of arguments"
+why = "It names neither the constructor nor its fields."
+[slip.bend]
+right = "Parcel{Near{}, 20}"
+wrong = "Parcel{20}"
+text.expected = "Parcel with 2 fields"
+text.found = "observed : Parcel{20}"
+text.reason = "with 2 fields"
+why = "It counts the fields without naming them, so the missing zone stays a guess."
+
+[[slip]]
+name = "broken_promise"
+mistake = "Picking up a parcel costs 300 cents, and a contract or a law says that it's free."
+[slip.slop]
+function = "fee"
+right = "Pickup => 0"
+wrong = "Pickup => 300"
+text.expected = "ensures zone!=Pickup || out==0"
+text.found = "out=300"
+text.reason = "the result can violate the postcondition"
+json.expected = "ensures zone!=Pickup || out==0"
+json.found = '"outcome": {"out": 300}'
+json.reason = "the result can violate the postcondition"
+why = "It points at the promise and not at the arm, so our rule says no. The input still gives the arm away. An edit made from this text alone repaired the program."
+[slip.bend]
+right = """
+    case Pickup{}:
+      0
+"""
+wrong = """
+    case Pickup{}:
+      300
+"""
+text.expected = "observed : 0"
+text.found = "expected : 300"
+text.reason = "Location: Laws.pickup_is_free"
+why = "The labels are the wrong way round for a reader who fixes the code, and a note says so. It points into the proof and never names `fee`."
+
+[[slip]]
+name = "missing_import"
+mistake = "A call to a function in another file of the project, without the import."
+top = true
+[slip.slop]
+function = "each"
+right = """
+use split.{share}
+
+"""
+wrong = ""
+text.reason = "unknown function"
+json.reason = "unknown function"
+why = "It names neither the function nor a file that has it."
+[slip.bend]
+right = """
+import ./split.bend as Split
+"""
+wrong = ""
+text.expected = "a defined name"
+text.found = "observed : Split.share"
+text.reason = "a defined name"
+why = "The unknown name starts with the alias, so the import is nearly certain. The file name is a guess."
+
+# Three more, outside the twelve. The first is the type mismatch that models
+# really made in our trials, all seven times. The other two are about proofs.
+
+[[more]]
+name = "unused_result"
+mistake = "A call returns a number, and nothing uses it."
+program = "notice"
+free = ["size"]
+[more.slop]
+function = "main"
+right = """
+  let size=show("hello")
+"""
+wrong = """
+  show("hello")
+"""
+text.reason = "type mismatch"
+json.expected = '"expected": "Unit"'
+json.found = '"actual": "usize"'
+json.reason = "type mismatch"
+why = "Nothing says that the result is the problem, so an agent may look at the arguments."
+[more.bend]
+right = 'size : Nat <- show("hello")'
+wrong = 'show("hello")'
+text.expected = "@_:Unit -> IO.OP<R>"
+text.found = "@_:Nat -> IO.OP<R>"
+why = "It prints IO(Unit) and IO(Nat) as their definitions, so the two words that matter are deep inside."
+
+[[more]]
+name = "broken_loop"
+mistake = "A counter starts at one, and the promise is that it never exceeds the number of items."
+program = "postage"
+[more.slop]
+function = "heavy"
+right = "let mut n=0"
+wrong = "let mut n=1"
+text.expected = "invariant n<=i"
+text.found = "n=1"
+text.reason = "loop invariant may fail on entry"
+json.expected = "invariant n<=i"
+json.found = '"n": 1'
+json.reason = "loop invariant may fail on entry"
+why = "An empty list and `n=1` show what goes wrong. The line that sets `n` isn't in the message."
+[more.bend]
+right = """
+    case Nil{}:
+      0n
+    case Con{g, rest}:
+"""
+wrong = """
+    case Nil{}:
+      1n
+    case Con{g, rest}:
+"""
+text.expected = "observed : True{}"
+text.found = "expected : False{}"
+text.reason = "Location: Laws.heavy_fits"
+why = "The proof's Nil case fails, so the empty list breaks the law. The message names neither `heavy` nor the number."
+
+[[more]]
+name = "weak_proof"
+mistake = "The program is right, and the proof leaves out a step."
+program = "postage"
+[more.slop]
+function = "heavy"
+right = "for i in 0..grams.len invariant n<=i {"
+wrong = "for i in 0..grams.len {"
+text.found = 'admits {"n": 18446744073709551615, "i": 1}'
+text.reason = "operation can leave the usize range"
+json.found = '"i": 1'
+json.reason = "operation can leave the usize range"
+why = "A state with a huge `n` and `i=1` shows that the proof doesn't know how the two relate. The relation has to be found."
+[more.bend]
+file = "PROOF.bend"
+right = "heavy_step((g > limit : U32), Postage.heavy(rest, limit), List.length(&2, U32, rest), Laws.heavy_fits(rest, limit))"
+wrong = "Laws.heavy_fits(rest, limit)"
+text.expected = "Nat.add(Postage.one(Cmp.is_gt(U32.cmp(g, limit))), Postage.heavy(rest, limit))"
+text.found = "Postage.heavy(rest, limit), List.length(&2, U32, rest)"
+why = "It shows what is known and what is missing. The lemma that connects them has to be found."

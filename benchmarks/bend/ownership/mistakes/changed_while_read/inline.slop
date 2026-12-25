@@ -1,0 +1,13 @@
+// Put the sum of the first two cells into the third.
+fn add_total(mut xs:Vec[u32])->Unit = {
+  xs.set(2,xs[0]+xs[1])
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(4)
+  xs.push(8)
+  xs.push(0)
+  add_total(mut xs)
+  print_num(xs[2])
+}

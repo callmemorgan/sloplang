@@ -1,0 +1,61 @@
+// Read the rest of a pair whose opening parenthesis is behind the cursor.
+// A loop keeps the open pairs, so neither the input nor its depth has a limit.
+// Each entry of open is the number of commas without a closing parenthesis
+// that came before its pair.
+pub fn pair(src:Bytes,mut at:usize)->usize !{state,alloc}
+  requires at<=src.len && src.len<isize.max/8
+  ensures out==0 ==> at==old(at)
+  ensures out>0 ==>
+    (out>=2 && at>old(at) && at<=src.len &&
+      at+4==old(at)+4*out && count_byte(src[old(at)..at],120)==out &&
+      count_byte(src[old(at)..at],40)==out-2 &&
+      count_byte(src[old(at)..at],41)==out-1 &&
+      count_byte(src[old(at)..at],44)==out-1)
+= {
+  let mut open=Vec[usize]()
+  open.push(0)
+  let mut next=at
+  let mut split=0
+  let mut leaves=0
+  let mut want=true
+  let mut closed=0
+  while open.len>0
+    invariant at==old(at) && at<=next && next<=src.len
+    invariant open.len+closed<=next-at+1
+    invariant split<=open.len && (want ==> open.len>0) && all(0,open.len,|k| open[k]<=k)
+    invariant count_byte(src[at..next],120)==leaves
+    invariant count_byte(src[at..next],40)+1==open.len+closed
+    invariant count_byte(src[at..next],41)==closed
+    invariant count_byte(src[at..next],44)==split+closed
+    invariant leaves==split+closed+(if want then 0 else 1)
+    invariant next-at+1==leaves+open.len+closed+closed+split+closed
+    decreases src.len-next {
+    if next==src.len { return 0 }
+    let c=src[next]
+    if want {
+      if c==120 {
+        leaves=leaves+1
+        want=false
+      } else if c==40 {
+        open.push(split)
+      } else {
+        return 0
+      }
+    } else {
+      let top=open.pop()
+      if c==44 && split==top {
+        open.push(top)
+        split=split+1
+        want=true
+      } else if c==41 && split==top+1 {
+        split=top
+        closed=closed+1
+      } else {
+        return 0
+      }
+    }
+    next=next+1
+  }
+  at=next
+  leaves
+}

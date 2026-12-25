@@ -1,0 +1,195 @@
+promise = "The answer is true exactly when no element is larger than the next one."
+differences = "Slop reads neighbours in a slice of u32 by position and stops at the first pair out of order. Bend matches the first two elements of a list and looks at every pair. Slop's contract is one equation. Bend's law says what the answer means with three small definitions in SPEC.bend."
+
+[inputs]
+xs = [4, 4]
+bend = '''
+def row(xs: +List<Nat>) -> +List<Nat>:
+  [Bool.pick(Nat, P.sorted(xs), 1n, 0n)]
+'''
+slop = "fn row(in xs:[u32])->Unit = print_num(if sorted(xs) then 1 else 0)"
+
+[[bug]]
+name = "equal neighbours"
+kind = "off by one"
+about = "Two equal neighbours count as out of order."
+bend = ['(a <= b : Nat)', '(a < b : Nat)']
+slop = ['if xs[i-1]>xs[i]', 'if xs[i-1]>=xs[i]']
+
+[[bug]]
+name = "skips the last pair"
+kind = "wrong bound"
+about = "The last two elements are never compared."
+bend = ['''    case a <> +b <> t:''', '''    case _ <> _ <> Nil{}:
+      True{}
+    case a <> +b <> t:''']
+slop = ['for i in 1..xs.len', 'for i in 1..xs.len-|1']
+
+[[bug]]
+name = "compares with the first"
+kind = "wrong variable"
+about = "Every element is compared with the first one, not with the one before it."
+bend = ['''    case a <> +b <> t:
+      (a <= b : Nat) && sorted(b <> t)''', '''    case +a <> b <> t:
+      (a <= b : Nat) && sorted(a <> t)''']
+sturdy = ['''    case a <> +b <> t:
+      both(a, b, sorted(b <> t))''', '''    case +a <> b <> t:
+      both(a, b, sorted(a <> t))''']
+slop = ['if xs[i-1]>xs[i]', 'if xs[0]>xs[i]']
+
+[[bug]]
+name = "empty isn't sorted"
+kind = "missing case"
+about = "An empty sequence counts as out of order."
+bend = ['''    case Nil{}:
+      True{}''', '''    case Nil{}:
+      False{}''']
+slop = ['''= {
+  for''', '''= {
+  if xs.len==0 { return false }
+  for''']
+
+[[edit]]
+name = "mirror"
+kind = "swap operands"
+about = "Write the comparison the other way round."
+bend = ['(a <= b : Nat)', '(b >= a : Nat)']
+slop = ['if xs[i-1]>xs[i]', 'if xs[i]<xs[i-1]']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+# the same comparison, read from the other side
+def turned(a: Nat, b: Nat) -> {(a <= b : Nat) == (b >= a : Nat) : Bool}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      turned(p, q)
+''',
+               '''    case a <> +b <> +t:
+''', '''    case +a <> +b <> +t:
+      %turned(a, b) : Spec.Tells(_ && Order.sorted(b <> t), Spec.Sorted(a <> b <> t))
+''']
+
+[[edit]]
+name = "negate the opposite"
+kind = "equal test"
+about = "Use the opposite comparison and negate it."
+bend = ['(a <= b : Nat)', 'Bool.not((a > b : Nat))']
+slop = ['if xs[i-1]>xs[i]', 'if !(xs[i-1]<=xs[i])']
+repair_bend = ['''as Laws
+''', '''as Laws
+
+def negated(c: Cmp) -> {Cmp.is_le(c) == Bool.not(Cmp.is_gt(c)) : Bool}:
+  match c:
+    case LT{}:
+      {==}
+    case EQ{}:
+      {==}
+    case GT{}:
+      {==}
+''',
+               '''    case a <> +b <> +t:
+''', '''    case +a <> +b <> +t:
+      %negated(Nat.cmp(a, b)) : Spec.Tells(_ && Order.sorted(b <> t), Spec.Sorted(a <> b <> t))
+''']
+
+[[edit]]
+name = "extract the test"
+kind = "extract a helper"
+about = "Move the comparison into its own function."
+bend = ['def sorted(xs', '''def in_order(a: Nat, b: Nat) -> Bool:
+  (a <= b : Nat)
+
+def sorted(xs''', '      (a <= b : Nat) &&', '      in_order(a, b) &&']
+sturdy = ['''# are a and b in order, and is the rest?
+''', '''def in_order(a: Nat, b: Nat) -> Bool:
+  (a <= b : Nat)
+
+# are a and b in order, and is the rest?
+''',
+          '  (a <= b : Nat) &&', '  in_order(a, b) &&']
+slop = ['if xs[i-1]>xs[i]', 'if !in_order(xs[i-1],xs[i])', '''  true
+}''', '''  true
+}
+
+fn in_order(a b:u32)->Bool !{} = a<=b''']
+repair_slop = ['fn in_order(a b:u32)->Bool !{} = a<=b', '''fn in_order(a b:u32)->Bool !{}
+  ensures out==(a<=b)
+= a<=b''']
+
+[[edit]]
+name = "rename"
+kind = "rename a variable"
+about = "Use longer names inside the function."
+bend = ['''    case a <> +b <> t:
+      (a <= b : Nat) && sorted(b <> t)''', '''    case first <> +second <> rest:
+      (first <= second : Nat) && sorted(second <> rest)''']
+sturdy = ['''    case a <> +b <> t:
+      both(a, b, sorted(b <> t))''', '''    case first <> +second <> rest:
+      both(first, second, sorted(second <> rest))''']
+slop = ['for i in 1..xs.len', 'for at in 1..xs.len', 'if xs[i-1]>xs[i]', 'if xs[at-1]>xs[at]']
+repair_slop = ['all(1,i,|j|', 'all(1,at,|j|']
+rename_slop = "i at 5:7"
+
+# This edit came after the first run, which had none that changes a loop.
+[[later]]
+name = "last element carried along"
+kind = "change the loop"
+about = "Keep the element before in a variable and don't read it again."
+bend = ['''# sorted: is no element larger than the next one?
+
+import Base
+
+# is xs sorted, after an element last?
+def after(xs: +List<Nat>, last: Nat) -> Bool:
+  match xs:
+    case Nil{}:
+      True{}
+    case +b <> t:
+      (last <= b : Nat) && after(t, b)
+
+def sorted(xs: +List<Nat>) -> Bool:
+  match xs:
+    case Nil{}:
+      True{}
+    case a <> t:
+      after(t, a)
+''']
+sturdy = ['''# sorted: is no element larger than the next one?
+
+import Base
+
+# are a and b in order, and is the rest?
+def both(a: Nat, b: Nat, rest: Bool) -> Bool:
+  (a <= b : Nat) && rest
+
+# is xs sorted, after an element last?
+def after(xs: +List<Nat>, last: Nat) -> Bool:
+  match xs:
+    case Nil{}:
+      True{}
+    case +b <> t:
+      both(last, b, after(t, b))
+
+def sorted(xs: +List<Nat>) -> Bool:
+  match xs:
+    case Nil{}:
+      True{}
+    case a <> t:
+      after(t, a)
+''']
+slop = ['''= {
+  for i''', '''= {
+  if xs.len==0 { return true }
+  let mut last=xs[0]
+  for i''',
+        '''    if xs[i-1]>xs[i] { return false }
+''', '''    if last>xs[i] { return false }
+    last=xs[i]
+''']
+repair_slop = ['invariant all(1,i', 'invariant last==xs[i-1] && all(1,i']

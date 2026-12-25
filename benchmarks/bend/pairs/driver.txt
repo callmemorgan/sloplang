@@ -1,0 +1,30 @@
+// pairs.py fills this in and runs it. Each line of numbers is one case.
+use {name}.{{{name}}}
+
+fn show(in xs:[u32])->Unit = {{
+  for i in 0..xs.len {{
+    write_num(xs[i])
+    write_byte(32)
+  }}
+  write_byte(10)
+}}
+
+{row}
+
+fn main(in src:[u8])->usize = {{
+  let mut at=0
+  while at<src.len decreases src.len-at {{
+    let end=find_byte(src,at,10)
+    let mut n=Vec[u32]()
+    let mut xs=Vec[u32]()
+    while at<end decreases end-|at {{
+      let stop=at+find_byte(src[at..end],0,32)
+      let v=u32(parse_num(src[at..stop]))
+      if n.len<{scalars} {{ n.push(v) }} else {{ xs.push(v) }}
+      at=stop+1
+    }}
+    row({arguments})
+    at=end+1
+  }}
+  0
+}}

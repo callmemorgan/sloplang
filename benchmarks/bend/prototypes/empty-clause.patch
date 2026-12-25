@@ -1,0 +1,73 @@
+--- a/lab/contracts.py
++++ b/lab/contracts.py
+@@ -160,6 +160,15 @@
+             yield from item.calls(providers)
+ 
+ 
++def conjuncts(node, term):
++    """Yield the parts that && joins, each with its term. Evaluating them again would number other names differently."""
++    if node.kind == "both":
++        for side in zip(node.args, term.children()):
++            yield from conjuncts(*side)
++    else:
++        yield node, term
++
++
+ def checked_arithmetic(body):
+     """Runtime +, - and * that stop on overflow, including loop measures."""
+     for node in preorder(body):
+@@ -1541,12 +1550,22 @@
+         if f.result != "Unit":
+             possible["out"] = self.fresh(f.result, f.node.args[2])
+         self.add_streams(f, possible, f.node)
+-        contract = self.ops.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
++        promises = [self.predicate(c, possible, self.initial, check_reads=True) for c in f.post]
++        contract = self.ops.And(*promises)
+         # A lemma has no outputs. Its claim about inputs must be proved
+         # below, using any intermediate steps in the body.
+         vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and (
+             self.model(self.ops.Not(contract), f.post[0]) is None)
+ 
++        empty = None
++        # A clause of a generic function can be empty for one type and real for another, so leave those out.
++        if f.post and not (vacuous or f.template) and self.solver is not None and f.symbol not in self.program.equations.lemmas:
++            # A promise to print nothing is a real one, even if this body has nothing to print.
++            silent = set(self.streams).difference(self.program.output.writes[f.symbol])
++            parts = [(part, term) for clause, promise in zip(f.post, promises)
++                     for part, term in conjuncts(clause.args[0], promise)
++                     if silent.isdisjoint(output_logic.mentions(part))]
++            empty = self.empty_clause(parts) if len(parts) > 1 else None
+         self.default = possible.get("out")
+         env = self.initial.copy()
+         for stream in self.streams:
+@@ -1567,6 +1586,8 @@
+                        "the result can violate the postcondition", goal=self.program.source(f, clause),
+                        outcome=changes)
+         self.check_output_coverage(possible, contract, after, exits)
++        if empty is not None:
++            self.reject(empty, "empty_clause", "this clause is true for every result")
+         # A build can drop these overflow checks. Do not infer a range proof
+         # from the absence of an error in code that this walk never visited.
+         for site in checked_arithmetic(f.body):
+@@ -1575,6 +1596,21 @@
+         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
+         return f.report(self.program, self.obligations, vacuous)
+ 
++    def empty_clause(self, promises):
++        """Find a part of the contract that is true for every outcome. A real one beside it would hide it."""
++        # A solver and names of its own, so that these questions can't change the answer to another one.
++        # They can stay open, so they get a fifth of the usual budget.
++        context = self.ops.Context()
++        solver = self.ops.SolverFor(self.program.logic, ctx=context)
++        solver.set(**{**OPTIONS, "rlimit": OPTIONS["rlimit"] // 5})
++        solver.add(*[fact.translate(context) for fact in self.solver.assertions()])
++        tests = [self.ops.Not(promise).translate(context) for _, promise in promises]
++        # One outcome often breaks all clauses at once. Then none of them is empty.
++        if solver.check(*tests) != self.ops.sat:
++            for (clause, _), test in zip(promises, tests):
++                if solver.check(test) == self.ops.unsat:
++                    return clause
++
+     def check_output_coverage(self, possible, contract, actual, exits):
+         f = self.fn
+         writes = self.program.output.writes[f.symbol]

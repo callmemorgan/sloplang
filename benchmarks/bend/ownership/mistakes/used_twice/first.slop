@@ -1,0 +1,15 @@
+fn sum(in xs:[u32])->u32 = {
+  let mut total:u32=0
+  for i in 0..xs.len { total=total+xs[i] }
+  total
+}
+
+// Read the same list twice, once for its sum and once for its length.
+fn mean(in xs:[u32])->u32 = sum(xs)/u32(xs.len)
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(4)
+  xs.push(8)
+  print_num(mean(xs))
+}

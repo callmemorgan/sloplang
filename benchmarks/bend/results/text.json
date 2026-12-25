@@ -1,0 +1,636 @@
+{
+ "versions": {
+  "bend": "2.0.41",
+  "slop": "17e3a108c0629e2350bc8e850d2d09aa6adb12d1",
+  "cc": "cc (GCC) 16.2.1 20261122",
+  "clang": "clang version 23.1.7",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "processor": "AMD Ryzen 9 9900X3D 12-Core Processor"
+ },
+ "programs": {
+  "utf8_scan": {
+   "bytes": 460885,
+   "checks": 127,
+   "slop": {
+    "instructions": 8.62,
+    "cycles": 5.0,
+    "start": 185586,
+    "peak_kib": 2456,
+    "peak_kib_8_mib": 10492,
+    "whole": 442,
+    "kernel": 338
+   },
+   "slop-clang": {
+    "instructions": 11.04,
+    "cycles": 5.2,
+    "start": 185984,
+    "peak_kib": 2428,
+    "peak_kib_8_mib": 10508
+   },
+   "own": {
+    "instructions": 7.18,
+    "cycles": 6.2,
+    "start": 185615,
+    "peak_kib": 2436,
+    "peak_kib_8_mib": 10532,
+    "what": "the built-in find_non_ascii skips ASCII",
+    "whole": 469,
+    "kernel": 365
+   },
+   "own-clang": {
+    "instructions": 6.93,
+    "cycles": 5.4,
+    "start": 185988,
+    "peak_kib": 2484,
+    "peak_kib_8_mib": 10540
+   },
+   "rust": {
+    "instructions": 11.91,
+    "cycles": 5.3,
+    "start": 317249,
+    "peak_kib": 2892,
+    "peak_kib_8_mib": 10892
+   },
+   "bend": {
+    "instructions": 42.83,
+    "cycles": 16.2,
+    "start": 306677,
+    "peak_kib": 2488,
+    "peak_kib_8_mib": 2632,
+    "whole": 1057,
+    "kernel": 684
+   }
+  },
+  "csv_total": {
+   "bytes": 589581,
+   "checks": 134,
+   "slop": {
+    "instructions": 15.52,
+    "cycles": 6.6,
+    "start": 187883,
+    "peak_kib": 2484,
+    "peak_kib_8_mib": 10544,
+    "whole": 697,
+    "kernel": 529
+   },
+   "slop-clang": {
+    "instructions": 24.21,
+    "cycles": 11.3,
+    "start": 186256,
+    "peak_kib": 2468,
+    "peak_kib_8_mib": 10492
+   },
+   "own": {
+    "instructions": 15.32,
+    "cycles": 7.9,
+    "start": 188491,
+    "peak_kib": 1860,
+    "peak_kib_8_mib": 1884,
+    "what": "64 KiB at a time, with a proof that chunks don't matter",
+    "whole": 1042,
+    "kernel": 694
+   },
+   "own-clang": {
+    "instructions": 54.43,
+    "cycles": 17.5,
+    "start": 187177,
+    "peak_kib": 1888,
+    "peak_kib_8_mib": 1884
+   },
+   "rust": {
+    "instructions": 19.37,
+    "cycles": 9.0,
+    "start": 365637,
+    "peak_kib": 3020,
+    "peak_kib_8_mib": 11100
+   },
+   "bend": {
+    "instructions": 47.24,
+    "cycles": 16.1,
+    "start": 311717,
+    "peak_kib": 2652,
+    "peak_kib_8_mib": 2680,
+    "whole": 2680,
+    "kernel": 1891
+   }
+  },
+  "decimal_parse": {
+   "bytes": 427171,
+   "checks": 121,
+   "slop": {
+    "instructions": 25.67,
+    "cycles": 10.8,
+    "start": 185542,
+    "peak_kib": 2476,
+    "peak_kib_8_mib": 10320,
+    "whole": 527,
+    "kernel": 402
+   },
+   "slop-clang": {
+    "instructions": 30.78,
+    "cycles": 8.0,
+    "start": 185981,
+    "peak_kib": 2480,
+    "peak_kib_8_mib": 10120
+   },
+   "own": {
+    "instructions": 14.95,
+    "cycles": 6.4,
+    "start": 185550,
+    "peak_kib": 2480,
+    "peak_kib_8_mib": 10360,
+    "what": "one pass",
+    "whole": 529,
+    "kernel": 404
+   },
+   "own-clang": {
+    "instructions": 15.01,
+    "cycles": 5.0,
+    "start": 185932,
+    "peak_kib": 2444,
+    "peak_kib_8_mib": 10320
+   },
+   "rust": {
+    "instructions": 19.7,
+    "cycles": 6.4,
+    "start": 319455,
+    "peak_kib": 2808,
+    "peak_kib_8_mib": 10732
+   },
+   "bend": {
+    "instructions": 61.84,
+    "cycles": 19.6,
+    "start": 308032,
+    "peak_kib": 2660,
+    "peak_kib_8_mib": 2676,
+    "whole": 2047,
+    "kernel": 1420
+   }
+  },
+  "byte_search": {
+   "bytes": 532504,
+   "checks": 125,
+   "slop": {
+    "instructions": 22.21,
+    "cycles": 7.6,
+    "start": 185647,
+    "peak_kib": 2456,
+    "peak_kib_8_mib": 10356,
+    "whole": 374,
+    "kernel": 237
+   },
+   "slop-clang": {
+    "instructions": 34.29,
+    "cycles": 11.0,
+    "start": 186099,
+    "peak_kib": 2444,
+    "peak_kib_8_mib": 10356
+   },
+   "own": {
+    "instructions": 4.22,
+    "cycles": 2.0,
+    "start": 185932,
+    "peak_kib": 2460,
+    "peak_kib_8_mib": 10344,
+    "what": "the built-in find_bytes",
+    "whole": 296,
+    "kernel": 159
+   },
+   "own-clang": {
+    "instructions": 4.3,
+    "cycles": 1.9,
+    "start": 186381,
+    "peak_kib": 2444,
+    "peak_kib_8_mib": 10352
+   },
+   "rust": {
+    "instructions": 16.0,
+    "cycles": 7.3,
+    "start": 321695,
+    "peak_kib": 2784,
+    "peak_kib_8_mib": 10712
+   },
+   "bend": {
+    "instructions": 39.75,
+    "cycles": 14.3,
+    "start": 307901,
+    "peak_kib": 2648,
+    "peak_kib_8_mib": 2484,
+    "whole": 1389,
+    "kernel": 811
+   }
+  },
+  "range_merge": {
+   "bytes": 595859,
+   "checks": 124,
+   "slop": {
+    "instructions": 69.44,
+    "cycles": 20.2,
+    "start": 184209,
+    "peak_kib": 3224,
+    "whole": 418,
+    "kernel": 197
+   },
+   "slop-clang": {
+    "instructions": 55.08,
+    "cycles": 18.0,
+    "start": 184323,
+    "peak_kib": 3240
+   },
+   "own": {
+    "instructions": 41.05,
+    "cycles": 12.8,
+    "start": 184197,
+    "peak_kib": 2880,
+    "what": "one pass over the text, a merge in place",
+    "whole": 588,
+    "kernel": 240
+   },
+   "own-clang": {
+    "instructions": 42.76,
+    "cycles": 12.9,
+    "start": 184224,
+    "peak_kib": 2812
+   },
+   "rust": {
+    "instructions": 85.51,
+    "cycles": 32.4,
+    "start": 318610,
+    "peak_kib": 3748
+   },
+   "bend": {
+    "instructions": 100.07,
+    "cycles": 38.5,
+    "start": 305946,
+    "peak_kib": 8040,
+    "whole": 1638,
+    "kernel": 502
+   }
+  }
+ },
+ "ways": {
+  "utf8_short": {
+   "kernel_of": "utf8_scan",
+   "what": "one list for all of the input",
+   "checks": 127,
+   "instructions": 68.93,
+   "cycles": 22.6,
+   "start": 307539,
+   "peak_kib": 9752,
+   "peak_kib_8_mib": 147224,
+   "whole": 959,
+   "kernel": 684
+  },
+  "csv_short": {
+   "kernel_of": "csv_total",
+   "what": "one list for all of the input",
+   "checks": 127,
+   "instructions": 93.63,
+   "cycles": 29.8,
+   "start": 311582,
+   "peak_kib": 12052,
+   "peak_kib_8_mib": 148824,
+   "whole": 2157,
+   "kernel": 1532
+  },
+  "search_short": {
+   "kernel_of": "byte_search",
+   "what": "Slop's algorithm on a list with two readers",
+   "checks": 125,
+   "instructions": 85.75,
+   "cycles": 25.1,
+   "start": 308692,
+   "peak_kib": 11068,
+   "peak_kib_8_mib": 143576,
+   "whole": 938,
+   "kernel": 562
+  },
+  "range_short": {
+   "kernel_of": "range_merge",
+   "what": "String.lines and String.split from Base",
+   "checks": 117,
+   "instructions": 335.12,
+   "cycles": 92.2,
+   "start": 306548,
+   "peak_kib": 25996,
+   "whole": 1098,
+   "kernel": 502
+  },
+  "utf8_words": {
+   "kernel_of": "utf8_scan",
+   "what": "an array that C fills, four bytes in each number",
+   "checks": 127,
+   "instructions": 13.22,
+   "cycles": 7.1,
+   "start": 316580,
+   "peak_kib": 2464,
+   "peak_kib_8_mib": 2288,
+   "own_file": 893
+  },
+  "csv_words": {
+   "kernel_of": "csv_total",
+   "what": "an array that C fills, four bytes in each number",
+   "checks": 127,
+   "instructions": 25.8,
+   "cycles": 9.5,
+   "start": 307350,
+   "peak_kib": 2700,
+   "peak_kib_8_mib": 2072,
+   "own_file": 966
+  },
+  "csv_whole": {
+   "kernel_of": "csv_total",
+   "what": "one list for all of the input",
+   "checks": 127,
+   "instructions": 58.45,
+   "cycles": 18.4,
+   "start": 311082,
+   "peak_kib": 11872,
+   "peak_kib_8_mib": 148940,
+   "own_file": 271
+  },
+  "csv_string": {
+   "kernel_of": "csv_total",
+   "what": "a String for each chunk",
+   "checks": 127,
+   "instructions": 77.75,
+   "cycles": 21.8,
+   "start": 311707,
+   "peak_kib": 2704,
+   "peak_kib_8_mib": 2724,
+   "own_file": 455
+  },
+  "csv_array": {
+   "kernel_of": "csv_total",
+   "what": "an array filled from one list",
+   "checks": 127,
+   "instructions": 62.63,
+   "cycles": 22.5,
+   "start": 310039,
+   "peak_kib": 15752,
+   "own_file": 548
+  }
+ },
+ "byte_sum": {
+  "own": {
+   "instructions": 1.07,
+   "cycles": 0.4,
+   "start": 185593,
+   "peak_kib": 2456,
+   "peak_kib_8_mib": 10528
+  },
+  "own-clang": {
+   "instructions": 1.39,
+   "cycles": 0.3,
+   "start": 185993,
+   "peak_kib": 2680,
+   "peak_kib_8_mib": 10684
+  },
+  "bend": {
+   "instructions": 31.61,
+   "cycles": 12.6,
+   "start": 307170,
+   "peak_kib": 2656,
+   "peak_kib_8_mib": 2444
+  }
+ },
+ "tokens": {
+  "whole": {
+   "slop": 2458,
+   "own": 2924,
+   "bend": 8811,
+   "bend, shortest": 7199
+  },
+  "kernel": {
+   "slop": 1703,
+   "own": 1862,
+   "bend": 5308,
+   "bend, shortest": 4700
+  }
+ },
+ "stdin effect": {
+  "stdin.bend": 80,
+  "stdin.c": 289,
+  "stdin.js": 119
+ },
+ "control": {
+  "rows": 200000,
+  "merged": 121192,
+  "slop": {
+   "all": 47.3,
+   "without the merge": 32.0,
+   "merge": 15.3
+  },
+  "slop-clang": {
+   "all": 57.6,
+   "without the merge": 38.2,
+   "merge": 19.4
+  },
+  "bend, list": {
+   "all": 146.2,
+   "without the merge": 94.1,
+   "merge": 52.1
+  },
+  "bend, flat array": {
+   "all": 71.0,
+   "without the merge": 37.5,
+   "merge": 33.5
+  }
+ },
+ "stdin": {
+  "bytes": 17097793,
+  "csv_total-slop": {
+   "17 MB": "status 2, Slop runtime error: input too large",
+   "socket": "status 0, 11",
+   "closed": "status 2, Slop runtime error: input error"
+  },
+  "csv_total-slop-raised": {
+   "17 MB": "status 0, 291151130582",
+   "socket": "status 0, 11",
+   "closed": "status 2, Slop runtime error: input error"
+  },
+  "csv_total-own": {
+   "17 MB": "status 0, 291151130582",
+   "socket": "status 0, 11",
+   "closed": "status 2, Slop runtime error: input error"
+  },
+  "csv_total-bend": {
+   "17 MB": "status 0, 291151130582",
+   "socket": "status 6, No such device or address",
+   "closed": "status None, still running after 5 seconds"
+  },
+  "csv_words-bend": {
+   "17 MB": "status 0, 291151130582",
+   "socket": "status 0, 11",
+   "closed": "status 2, input error"
+  },
+  "slop build with a flag in CC": "status 127",
+  "bend range_short.bend": {
+   "11552 bytes": "status 0, 48516 48598",
+   "135533 bytes": "status 1, bend: memory fault (machine stack overflow?)"
+  }
+ },
+ "law": {
+  "checked by the kernel proved in Lean": true,
+  "bend": "ALL PROOFS CHECK",
+  "slop": "verified source · 11 functions · 285 obligations · 20 proof calls · 1 loop",
+  "slop --no-z3": "Generated and replayed 307 source questions without Z3",
+  "slop without its proof": "verification disabled (--no-verify)",
+  "forgetful bend": "SOME PROOFS FAIL",
+  "forgetful slop": "wrong/chunks.slop:78:3 total — the result can violate the postcondition",
+  "bend prints": "7",
+  "forgetful bend prints": "bad number at row 0",
+  "forgetful slop prints": "bad number at row 0",
+  "tokens": {
+   "LAWS.bend": 108,
+   "PROOF.bend": 295,
+   "csv_total.slop": 2290,
+   "without its proof": 1042
+  }
+ },
+ "cliffs": {
+  "no edit": {
+   "checks": 127,
+   "instructions": 47.22
+  },
+  "add as a do block": {
+   "checks": 127,
+   "instructions": 142.33
+  },
+  "a second call of step": {
+   "checks": 127,
+   "instructions": 109.14
+  }
+ },
+ "assertions": {
+  "unit": "million instructions of the whole process",
+  "bit_select": {
+   "today": 30.72,
+   "cold": 30.72
+  },
+  "brackets": {
+   "today": 13.24,
+   "cold": 13.24
+  },
+  "byte_search": {
+   "today": 12.01,
+   "cold": 12.01
+  },
+  "csv_total": {
+   "today": 9.34,
+   "cold": 9.36
+  },
+  "decimal_parse": {
+   "today": 11.15,
+   "cold": 11.15
+  },
+  "escape_text": {
+   "today": 22.82,
+   "cold": 21.74
+  },
+  "even_sum": {
+   "today": 43.96,
+   "cold": 44.36
+  },
+  "grid_path": {
+   "today": 16.82,
+   "cold": 16.82
+  },
+  "hash_count": {
+   "today": 45.83,
+   "cold": 45.83
+  },
+  "lexer": {
+   "today": 7.21,
+   "cold": 7.21
+  },
+  "log_report": {
+   "today": 5.01,
+   "cold": 5.01
+  },
+  "lower_bound": {
+   "today": 48.28,
+   "cold": 48.48
+  },
+  "minute_stats": {
+   "today": 41.89,
+   "cold": 41.9
+  },
+  "money_format": {
+   "today": 55.56,
+   "cold": 55.52
+  },
+  "order_total": {
+   "today": 40.19,
+   "cold": 40.25
+  },
+  "range_merge": {
+   "today": 41.56,
+   "cold": 41.59
+  },
+  "stack_machine": {
+   "today": 18.68,
+   "cold": 13.57
+  },
+  "tree_lookup": {
+   "today": 44.56,
+   "cold": 44.56
+  },
+  "utf8_scan": {
+   "today": 4.16,
+   "cold": 4.16
+  },
+  "varint_sum": {
+   "today": 6.15,
+   "cold": 6.15
+  },
+  "bit_select, before parse_nums": {
+   "today": 41.7,
+   "cold": 19.45
+  },
+  "csv_total, before parse_nums": {
+   "today": 9.34,
+   "cold": 9.34
+  },
+  "escape_text, before parse_nums": {
+   "today": 21.74,
+   "cold": 21.74
+  },
+  "even_sum, before parse_nums": {
+   "today": 56.15,
+   "cold": 28.34
+  },
+  "hash_count, before parse_nums": {
+   "today": 62.37,
+   "cold": 31.23
+  },
+  "lower_bound, before parse_nums": {
+   "today": 65.89,
+   "cold": 37.89
+  },
+  "minute_stats, before parse_nums": {
+   "today": 55.34,
+   "cold": 30.52
+  },
+  "money_format, before parse_nums": {
+   "today": 58.86,
+   "cold": 48.95
+  },
+  "order_total, before parse_nums": {
+   "today": 53.42,
+   "cold": 31.36
+  },
+  "range_merge, before parse_nums": {
+   "today": 52.4,
+   "cold": 31.86
+  },
+  "stack_machine, before parse_nums": {
+   "today": 18.95,
+   "cold": 14.32
+  },
+  "tree_lookup, before parse_nums": {
+   "today": 59.04,
+   "cold": 32.13
+  }
+ }
+}

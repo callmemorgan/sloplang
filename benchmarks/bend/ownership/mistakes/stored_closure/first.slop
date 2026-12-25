@@ -1,0 +1,11 @@
+type Test = static fn(u32)->Bool !{}
+type Rule = {name:Bytes,test:Test}
+
+// Keep a limit inside a rule for later.
+fn at_least(limit:u32)->Rule = Rule("at least",|n| n>=limit)
+
+fn main()->Unit = {
+  let rule=at_least(5)
+  let test=rule.test
+  print_num(if test(7) then 1 else 0)
+}

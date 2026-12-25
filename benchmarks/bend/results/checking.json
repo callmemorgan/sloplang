@@ -1,0 +1,717 @@
+{
+ "start": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "smallest file": {
+   "slop": 1346,
+   "slop --no-z3": 2295,
+   "slop --no-verify": 12,
+   "bend, no library": 150,
+   "bend": 1828,
+   "bend --verdict": 1757,
+   "lean": 551,
+   "bendtt alone": 7,
+   "Lean's kernel alone": 730
+  },
+  "inside Slop's start": {
+   "Python": 51,
+   "with Z3": 342,
+   "with Z3 and the verifier": 556,
+   "one request to slopc": 363,
+   "the same without a revision": 1,
+   "that digest with hashlib": 9
+  },
+  "no compiled Python files": {
+   "slop": 6162
+  }
+ },
+ "claims": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "same, slop": {
+   "1": 1361,
+   "20": 1629,
+   "30": 1771,
+   "40": 1916,
+   "100": 2761,
+   "400": 7070,
+   "1600": 24111,
+   "each to 400, in thousands": 14308,
+   "each to 1600, in thousands": 14228
+  },
+  "same, bend": {
+   "1": 1863,
+   "20": 1838,
+   "30": 1825,
+   "40": 1912,
+   "100": 1855,
+   "400": 2213,
+   "1600": 3278,
+   "each to 400, in thousands": 877,
+   "each to 1600, in thousands": 885
+  },
+  "same, bend --verdict": {
+   "1": 1847,
+   "100": 2030,
+   "400": 2583,
+   "1600": 4515,
+   "each to 400, in thousands": 1845,
+   "each to 1600, in thousands": 1669
+  },
+  "same, slop --no-z3": {
+   "1": 2303,
+   "100": 3082,
+   "400": 5470,
+   "each to 400, in thousands": 7937
+  },
+  "same, slop --proof": {
+   "1": 1195,
+   "400": 2440,
+   "each to 400, in thousands": 3120
+  },
+  "sum, slop": {
+   "1": 1370,
+   "20": 1825,
+   "30": 2059,
+   "40": 2304,
+   "100": 3752,
+   "400": 10924,
+   "1600": 39843,
+   "each to 400, in thousands": 23945,
+   "each to 1600, in thousands": 24061
+  },
+  "sum, bend": {
+   "1": 1840,
+   "20": 1870,
+   "30": 1911,
+   "40": 2097,
+   "100": 2187,
+   "400": 2818,
+   "1600": 7035,
+   "each to 400, in thousands": 2451,
+   "each to 1600, in thousands": 3249
+  },
+  "sum, bend --verdict": {
+   "1": 1840,
+   "100": 2756,
+   "400": 4097,
+   "1600": 10656,
+   "each to 400, in thousands": 5657,
+   "each to 1600, in thousands": 5513
+  },
+  "sum, slop --no-z3": {
+   "1": 2330,
+   "100": 6147,
+   "400": 17741,
+   "each to 400, in thousands": 38624
+  },
+  "sum, slop --proof": {
+   "1": 1204,
+   "400": 5978,
+   "each to 400, in thousands": 11965
+  },
+  "wrap, slop": {
+   "1": 1373,
+   "20": 1869,
+   "30": 2131,
+   "40": 2391,
+   "100": 3985,
+   "400": 11860,
+   "1600": 43795,
+   "each to 400, in thousands": 26283,
+   "each to 1600, in thousands": 26530
+  },
+  "wrap, bend": {
+   "1": 1901,
+   "20": 1979,
+   "30": 1934,
+   "40": 2156,
+   "100": 2506,
+   "400": 3624,
+   "1600": 7856,
+   "each to 400, in thousands": 4318,
+   "each to 1600, in thousands": 3724
+  },
+  "wrap, bend --verdict": {
+   "1": 2218,
+   "100": 3333,
+   "400": 5303,
+   "1600": 12637,
+   "each to 400, in thousands": 7732,
+   "each to 1600, in thousands": 6516
+  },
+  "wrap, slop --no-z3": {
+   "1": 2350,
+   "100": 7595,
+   "400": 23515,
+   "each to 400, in thousands": 53045
+  },
+  "wrap, slop --proof": {
+   "1": 1205,
+   "400": 6325,
+   "each to 400, in thousands": 12832
+  },
+  "turn, slop": {
+   "1": 1374,
+   "20": 1814,
+   "30": 2046,
+   "40": 2278,
+   "100": 3656,
+   "400": 10670,
+   "1600": 38804,
+   "each to 400, in thousands": 23298,
+   "each to 1600, in thousands": 23408
+  },
+  "turn, bend": {
+   "1": 1716,
+   "20": 1991,
+   "30": 1893,
+   "40": 1927,
+   "100": 2178,
+   "400": 2768,
+   "1600": 5649,
+   "each to 400, in thousands": 2637,
+   "each to 1600, in thousands": 2460
+  },
+  "turn, bend --verdict": {
+   "1": 1953,
+   "100": 2540,
+   "400": 3560,
+   "1600": 7530,
+   "each to 400, in thousands": 4028,
+   "each to 1600, in thousands": 3488
+  },
+  "turn, slop --no-z3": {
+   "1": 2325,
+   "100": 5163,
+   "400": 13817,
+   "each to 400, in thousands": 28802
+  },
+  "turn, slop --proof": {
+   "1": 1200,
+   "400": 4364,
+   "each to 400, in thousands": 7930
+  },
+  "past the limit of slop --no-z3": {
+   "1600 of wrap": 56534,
+   "2800 of same": 14253
+  },
+  "same, tokens for each claim": {
+   "bend": 42.0,
+   "bend, with separate laws": 51.0,
+   "slop": 19.0
+  },
+  "sum, tokens for each claim": {
+   "bend": 70.0,
+   "bend, with separate laws": 83.0,
+   "slop": 38.0
+  },
+  "wrap, tokens for each claim": {
+   "bend": 84.0,
+   "bend, with separate laws": 97.0,
+   "slop": 43.0
+  },
+  "turn, tokens for each claim": {
+   "bend": 97.0,
+   "bend, with separate laws": 106.0,
+   "slop": 35.0
+  }
+ },
+ "edit": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "slop": {
+   "one function changed": 10666,
+   "a mistake in the last one": 10568
+  },
+  "slop focus --prove": {
+   "one edit": 11784
+  },
+  "bend": {
+   "one function changed": 2821,
+   "a mistake in the last one": 2482
+  },
+  "bend --verdict": {
+   "one function changed": 3322
+  },
+  "bend, no library": {
+   "one function changed": 993
+  },
+  "bend --verdict, no library": {
+   "one function changed": 1903
+  },
+  "slop --cache-dir": {
+   "first check": 10928,
+   "nothing changed": 2528,
+   "one function changed": 2569
+  },
+  "slop focus --prove --cache-dir": {
+   "an edit in a session": 3195,
+   "one edit": 3759
+  },
+  "slop --cache-dir, the AVL tree": {
+   "first check": 29895,
+   "nothing changed": 3881,
+   "one function changed": 5564
+  }
+ },
+ "chart": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "defs_12800, first 96": {
+   "bend": 592,
+   "bend --verdict": 903,
+   "lean": 2198,
+   "lean, rewritten": 1105,
+   "bendtt alone": 31,
+   "Lean's kernel alone": 802
+  },
+  "generics_3200, first 96": {
+   "bend": 968,
+   "bend --verdict": 1834,
+   "lean": 7654,
+   "lean, rewritten": 5130,
+   "bendtt alone": 112,
+   "Lean's kernel alone": 1316
+  },
+  "proofs_3200, first 96": {
+   "bend": 2471,
+   "bend --verdict": 5360,
+   "lean": 21743,
+   "lean, rewritten": 6685,
+   "bendtt alone": 306,
+   "Lean's kernel alone": 3270
+  },
+  "trees_400, first 96": {
+   "bend": 3983,
+   "bend --verdict": 11012,
+   "lean": 5647,
+   "lean, rewritten": 2041,
+   "bendtt alone": 6879,
+   "Lean's kernel alone": 1538
+  },
+  "proofs_3200, first 384": {
+   "bend": 6722,
+   "bend --verdict": 11599,
+   "lean": 99899,
+   "lean, rewritten": 25306
+  },
+  "defs_12800, all": {
+   "bend": 9324,
+   "bend --verdict": 19280,
+   "bend, cycles": 8314,
+   "bend --verdict, cycles": 15995
+  },
+  "generics_3200, all": {
+   "bend": 10092,
+   "bend --verdict": 21619,
+   "bend, cycles": 8706,
+   "bend --verdict, cycles": 18937
+  },
+  "proofs_3200, all": {
+   "bend": 19400,
+   "bend --verdict": 45133,
+   "bend, cycles": 17854,
+   "bend --verdict, cycles": 38539
+  },
+  "trees_400, all": {
+   "bend": 12839,
+   "bend --verdict": 42072,
+   "lean": 21275,
+   "lean, rewritten": 6157,
+   "bend, cycles": 7598,
+   "bend --verdict, cycles": 20720,
+   "lean, cycles": 21802,
+   "lean, rewritten, cycles": 9942
+  }
+ },
+ "tasks": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "Bend's evals, together": {
+   "tasks": 13,
+   "slop": 43838,
+   "bend": 24245,
+   "bend --verdict": 27064,
+   "slop by bend, smallest": 0.82,
+   "slop by bend, median": 1.37,
+   "slop by bend, largest": 4.1,
+   "slop cheaper than bend in": 1,
+   "tokens in slop": 15243,
+   "tokens in bend": 17641
+  },
+  "Slop's examples, together": {
+   "tasks": 15,
+   "slop": 26999,
+   "bend": 38405,
+   "bend --verdict": 59900,
+   "slop by bend, smallest": 0.48,
+   "slop by bend, median": 0.63,
+   "slop by bend, largest": 1.5,
+   "slop cheaper than bend in": 13,
+   "tokens in slop": 2803,
+   "tokens in bend": 18567
+  },
+  "cake.arena_carve": {
+   "slop": 2399,
+   "bend": 1747,
+   "bend --verdict": 2092
+  },
+  "cake.journey_count": {
+   "slop": 1358,
+   "bend": 1663,
+   "bend --verdict": 1934
+  },
+  "cake.queue_prefix": {
+   "slop": 2213,
+   "bend": 1830,
+   "bend --verdict": 2005
+  },
+  "cake.theme_mirror": {
+   "slop": 2262,
+   "bend": 1806,
+   "bend --verdict": 1817
+  },
+  "easy.cursor_pages_full": {
+   "slop": 2269,
+   "bend": 1816,
+   "bend --verdict": 1918
+  },
+  "easy.inventory_pruning": {
+   "slop": 7504,
+   "bend": 1812,
+   "bend --verdict": 2156
+  },
+  "easy.postfix_bijection": {
+   "slop": 6090,
+   "bend": 1934,
+   "bend --verdict": 1921
+  },
+  "easy.stack_split_merge": {
+   "slop": 2664,
+   "bend": 1783,
+   "bend --verdict": 2067
+  },
+  "firm.conservation_timeline": {
+   "slop": 2805,
+   "bend": 2061,
+   "bend --verdict": 2115
+  },
+  "firm.looper_cancellation": {
+   "slop": 4547,
+   "bend": 1958,
+   "bend --verdict": 2410
+  },
+  "firm.pomodoro_tally": {
+   "slop": 2904,
+   "bend": 1806,
+   "bend --verdict": 2032
+  },
+  "firm.tictactoe_undo": {
+   "slop": 4557,
+   "bend": 1872,
+   "bend --verdict": 2262
+  },
+  "hard.audit_undo": {
+   "slop": 2266,
+   "bend": 2157,
+   "bend --verdict": 2335
+  },
+  "countdown": {
+   "slop": 2038,
+   "bend": 2293,
+   "bend --verdict": 2572
+  },
+  "differences": {
+   "slop": 1721,
+   "bend": 2583,
+   "bend --verdict": 4118
+  },
+  "header": {
+   "slop": 1493,
+   "bend": 2710,
+   "bend --verdict": 4251
+  },
+  "http": {
+   "slop": 1326,
+   "bend": 2237,
+   "bend --verdict": 2983
+  },
+  "optional": {
+   "slop": 1342,
+   "bend": 1736,
+   "bend --verdict": 1873
+  },
+  "pair_reader": {
+   "slop": 4258,
+   "bend": 2875,
+   "bend --verdict": 4517
+  },
+  "parallel_count": {
+   "slop": 2467,
+   "bend": 2322,
+   "bend --verdict": 4169
+  },
+  "readings": {
+   "slop": 1466,
+   "bend": 2592,
+   "bend --verdict": 3958
+  },
+  "retries": {
+   "slop": 1377,
+   "bend": 2284,
+   "bend --verdict": 2845
+  },
+  "routes": {
+   "slop": 2029,
+   "bend": 4264,
+   "bend --verdict": 6908
+  },
+  "scale": {
+   "slop": 1678,
+   "bend": 3491,
+   "bend --verdict": 8494
+  },
+  "service": {
+   "slop": 1479,
+   "bend": 2228,
+   "bend --verdict": 4195
+  },
+  "successor": {
+   "slop": 1414,
+   "bend": 2522,
+   "bend --verdict": 3569
+  },
+  "swap": {
+   "slop": 1383,
+   "bend": 1851,
+   "bend --verdict": 1901
+  },
+  "wait_seconds": {
+   "slop": 1528,
+   "bend": 2417,
+   "bend --verdict": 3547
+  }
+ },
+ "numbers": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "100 sums with 5": {
+   "slop": 3751,
+   "bend": 2117,
+   "bend --verdict": 2780
+  },
+  "100 sums with 50": {
+   "slop": 3742,
+   "bend": 3228,
+   "bend --verdict": 4510
+  },
+  "100 sums with 256": {
+   "slop": 3742,
+   "bend": 7009,
+   "bend --verdict": 11311
+  },
+  "100 sums with 257": {
+   "slop": 3738,
+   "bend": 3827,
+   "bend --verdict": 8096
+  },
+  "100 sums with 500": {
+   "slop": 3754,
+   "bend": 4717,
+   "bend --verdict": 12082
+  },
+  "100 wrapping sums with 5": {
+   "slop": 3970,
+   "bend": 2282,
+   "bend --verdict": 3292
+  },
+  "100 wrapping sums with 500": {
+   "slop": 3988,
+   "bend": 2593,
+   "bend --verdict": 3090
+  },
+  "100 wrapping sums with 500000": {
+   "slop": 3978,
+   "bend": 2419,
+   "bend --verdict": 3212
+  }
+ },
+ "programs": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "slop, contract examples": {
+   "files": 70,
+   "smallest": 1326,
+   "median": 1444,
+   "largest": 6402,
+   "together": 125559
+  },
+  "bend, demos": {
+   "files": 14,
+   "smallest": 1829,
+   "median": 2394,
+   "largest": 49736,
+   "together": 84874
+  },
+  "bend --verdict, demos": {
+   "files": 14,
+   "smallest": 1889,
+   "median": 4132,
+   "largest": 94113,
+   "together": 157978
+  },
+  "slop, libraries in apps/ts": {
+   "utf8.slop": 8280,
+   "positions.slop": 1872
+  }
+ },
+ "inside": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "400 of same": {
+   "together": 6584,
+   "set up a solver for each function": 3201,
+   "build terms": 912,
+   "wait for slopc": 835,
+   "the rest": 672,
+   "Z3 decides": 596,
+   "read the program": 369
+  },
+  "400 of sum": {
+   "together": 10566,
+   "build terms": 3640,
+   "set up a solver for each function": 3240,
+   "read the program": 1018,
+   "wait for slopc": 961,
+   "Z3 decides": 909,
+   "the rest": 797
+  },
+  "400 of wrap": {
+   "together": 11502,
+   "build terms": 4492,
+   "set up a solver for each function": 3248,
+   "Z3 decides": 1048,
+   "read the program": 989,
+   "wait for slopc": 974,
+   "the rest": 750
+  },
+  "400 of turn": {
+   "together": 10262,
+   "set up a solver for each function": 4629,
+   "build terms": 2203,
+   "wait for slopc": 972,
+   "the rest": 957,
+   "Z3 decides": 825,
+   "read the program": 677
+  },
+  "the UTF-8 reader": {
+   "together": 7707,
+   "build terms": 5323,
+   "Z3 decides": 978,
+   "wait for slopc": 783,
+   "set up a solver for each function": 293,
+   "read the program": 195,
+   "the rest": 136
+  },
+  "our answers to Bend's evals": {
+   "together": 80418,
+   "build terms": 37132,
+   "Z3 decides": 17277,
+   "wait for slopc": 12941,
+   "set up a solver for each function": 5809,
+   "the rest": 5148,
+   "read the program": 2108,
+   "files": 17,
+   "Z3's smallest share in percent": 1,
+   "its largest in percent": 37
+  },
+  "Slop's contract examples": {
+   "together": 86225,
+   "wait for slopc": 51377,
+   "the rest": 11995,
+   "build terms": 11036,
+   "Z3 decides": 7120,
+   "set up a solver for each function": 3890,
+   "read the program": 806,
+   "files": 70,
+   "Z3's smallest share in percent": 0,
+   "its largest in percent": 59
+  },
+  "Z3 alone, with the same questions as one text": {
+   "400 of same": 261,
+   "400 of sum": 530,
+   "400 of wrap": 658,
+   "400 of turn": 458
+  }
+ },
+ "savings": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 17e3a108, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "smallest file": {
+   "today": 1347,
+   "a faster digest": 663,
+   "and two settings": 677,
+   "and thinner terms": 674
+  },
+  "400 of same": {
+   "today": 7092,
+   "a faster digest": 6368,
+   "and two settings": 3984,
+   "and thinner terms": 3579
+  },
+  "400 of sum": {
+   "today": 10954,
+   "a faster digest": 10298,
+   "and two settings": 7382,
+   "and thinner terms": 5747
+  },
+  "400 of wrap": {
+   "today": 11893,
+   "a faster digest": 11181,
+   "and two settings": 8176,
+   "and thinner terms": 6273
+  },
+  "400 of turn": {
+   "today": 10662,
+   "a faster digest": 9943,
+   "and two settings": 7097,
+   "and thinner terms": 6404
+  },
+  "the UTF-8 reader": {
+   "today": 8259,
+   "a faster digest": 7566,
+   "and two settings": 6552,
+   "and thinner terms": 4119
+  },
+  "our answers to Bend's evals": {
+   "today": 89650,
+   "a faster digest": 77794,
+   "and two settings": 66420,
+   "and thinner terms": 50612
+  },
+  "hell.avl_leaderboard, one of them": {
+   "today": 29619,
+   "a faster digest": 28918,
+   "and two settings": 25054,
+   "and thinner terms": 16100
+  },
+  "files that Slop refuses": {
+   "today": 4939,
+   "a faster digest": 2540,
+   "and two settings": 2535,
+   "and thinner terms": 2575
+  }
+ },
+ "lean": {
+  "measured with": "Bend 2.0.41, Lean 4.34.0, Slop 05bf5b5d, Python 3.15.3 and Z3 5.5.0, tiktoken 0.14.0, AMD Ryzen 9 9900X3D 12-Core Processor",
+  "defs_12800, all": {
+   "lean": 401044,
+   "lean, rewritten": 80917,
+   "lean, cycles": 530791,
+   "lean, rewritten, cycles": 139938
+  },
+  "generics_3200, all": {
+   "lean": 260418,
+   "lean, rewritten": 176003,
+   "lean, cycles": 452602,
+   "lean, rewritten, cycles": 357588
+  },
+  "proofs_3200, all": {
+   "lean": "at least 91952",
+   "lean, rewritten": 217456,
+   "lean, rewritten, cycles": 365695
+  }
+ }
+}

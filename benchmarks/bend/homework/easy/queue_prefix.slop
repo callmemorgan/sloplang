@@ -1,0 +1,59 @@
+// Take n identifiers off the front of a queue. A short queue ends up empty.
+pub fn trim(in queue:[u32],n:usize)->Vec[u32] !{alloc,state}
+  ensures out.len==(if n<queue.len then queue.len-n else 0) &&
+    all(0,out.len,|i| out[i]==queue[n+i])
+= {
+  let mut left=Vec[u32]()
+  for i in n..queue.len
+    invariant left.len==(if n<queue.len then i-n else 0) && all(0,left.len,|j| left[j]==queue[n+j]) {
+    left.push(queue[i])
+  }
+  move(left)
+}
+
+fn same(in a b:[u32])->Bool !{}
+  ensures out==(a.len==b.len && all(0,a.len,|i| a[i]==b[i]))
+= {
+  if a.len!=b.len { return false }
+  for i in 0..a.len
+    invariant all(0,i,|j| a[j]==b[j]) {
+    if a[i]!=b[i] { return false }
+  }
+  true
+}
+
+pub fn trim_empty(n:usize)->Bool !{alloc,state}
+  ensures out
+= {
+  let none=Vec[u32]()
+  let left=trim(none,n)
+  left.len==0
+}
+
+pub fn trim_zero(in queue:[u32])->Bool !{alloc,state}
+  ensures out
+= {
+  let left=trim(queue,0)
+  same(left,queue)
+}
+
+// The rest of a queue is the queue without its first identifier.
+pub fn trim_next(in queue:[u32],n:usize)->Bool !{alloc,state}
+  requires queue.len>0 && n<usize.max
+  ensures out
+= {
+  let a=trim(queue,n+1)
+  let b=trim(queue[1..queue.len],n)
+  same(a,b)
+}
+
+// Two requests leave as much as one combined request. The sum saturates,
+// which changes nothing because no queue is that long.
+pub fn queue_prefix(in queue:[u32],first second:usize)->Bool !{alloc,state}
+  ensures out
+= {
+  let once=trim(queue,first)
+  let twice=trim(once,second)
+  let combined=trim(queue,first +| second)
+  same(twice,combined)
+}
