@@ -888,7 +888,7 @@ class McpTests(unittest.TestCase):
 
     def test_a_call_at_the_very_end(self):
         """If the server ends just as the worker takes a call, nobody would stop what that call starts."""
-        done = subprocess.run([sys.executable, "-c", LATE, ROOT / "tools"], cwd=self.work, capture_output=True, text=True, timeout=60, check=False)
+        done = subprocess.run([sys.executable, "-c", LATE, ROOT / "tools"], cwd=self.work, env=dict(os.environ, SLOPC=str(COMPILER)), capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "ended\n", ""))
 
     def test_the_end(self):
