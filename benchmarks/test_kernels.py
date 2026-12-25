@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from random import Random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -377,6 +378,7 @@ class GraphicTests(unittest.TestCase):
                     self.assertEqual((row["trials"], row["repairs"]), (len(replies), sum(len(reply) - 1 for reply in replies)))
         for part in project_trials.SUITES:
             count = Counter((trial["model"], trial["arm"]) for trial in project_trials.load(part))
+            self.assertIsNone(re.search(r"/(home|Users)/(?!user/)\S{0,80}", json.dumps(project_trials.load(part))), "a saved command names a private folder")
             self.assertEqual({(model, arm): row["trials"] for model, groups in saved[f"{part}_trials"].items() for arm, row in groups.items()}, dict(count))
             for row in (row for groups in saved[f"{part}_trials"].values() for row in groups.values()):
                 self.assertEqual(row["total"], sum(row[kind] for kind in ("card", "task", "read", "tools", "messages", "output")))

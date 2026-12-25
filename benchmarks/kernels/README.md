@@ -395,7 +395,7 @@ Each group makes the eight changes six times with both models, for 288 trials in
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Haiku 5.5, Slop | 3,957 | 736 | 12,280 | 0 | 186 | 37,748 | 1,343 |
 | Haiku 5.5, Slop with tests | 3,957 | 898 | 13,123 | 0 | 679 | 39,493 | 2,024 |
-| Haiku 5.5, Slop with tests and tools | 4,436 | 942 | 11,719 | 7 | 696 | 39,749 | 2,207 |
+| Haiku 5.5, Slop with tests and tools | 4,436 | 942 | 11,719 | 7 | 695 | 39,749 | 2,207 |
 | Opus 5.6, Slop | 3,957 | 736 | 30,139 | 0 | 34 | 8,190 | 1,104 |
 | Opus 5.6, Slop with tests | 3,957 | 898 | 29,678 | 0 | 202 | 9,317 | 1,784 |
 | Opus 5.6, Slop with tests and tools | 4,436 | 942 | 29,896 | 4 | 190 | 9,436 | 1,881 |

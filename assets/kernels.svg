@@ -492,7 +492,7 @@
 <text x="854.0" y="2811.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Tools</text>
 <path d="M866.0 2794.0h80.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-80.8z" fill="#257de0"/>
 <g opacity="0.35"><path d="M952.8 2794.0h34.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-34.0z" fill="#257de0"/></g>
-<text x="1000.7" y="2812.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">39,749 + 17,801</text>
+<text x="1000.7" y="2812.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">39,749 + 17,800</text>
 <text x="1180.0" y="2672.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">With tools: Opus 5.6</text>
 <text x="1180.0" y="2700.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
 <path d="M1245.5 2714v114" stroke="#e4e4e4"/>
