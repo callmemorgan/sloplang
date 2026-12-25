@@ -135,7 +135,7 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
   let result=is_kind(d,KTypeApply) && result_key(type_at(d))
   let concrete=template_of(d)!=0 && (is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags) || static_callback(d))
   let lifted=is_kind(d,KFunction) && starts_with(spelling(d,0),0,"0L")
-  need(concrete || result || lifted,d,"unsupported type in proof")
+  need(concrete || result || lifted || self.config.proof_tree,d,"unsupported type in proof")
   if (option && options) || (result && !options) {
    if started then buf_append(dst,",")
    else buf_append(dst,if options then ",\"option_types\":{" else ",\"result_types\":{")
@@ -188,8 +188,31 @@ fn proof_names(in self:Compiler,dst:Buffer,file:usize)->Unit = {
  if started { buf_append(dst,"]") }
 }
 
+// Names that a clause in this file can use.
+fn proof_scope(in self:Compiler,dst:Buffer,file:usize)->Unit = {
+ proof_unions(dst,file,false)
+ proof_unions(dst,file,true)
+ proof_names(dst,file)
+ let choice=lookup(file,"Option",true)
+ if proof_option(choice) { json_detail(dst,"option",spelling(choice,0)) }
+}
+
+fn write_modules(in self:Compiler,dst:Buffer,scopes:Bool)->Unit = {
+ buf_append(dst,",\"modules\":[")
+ for i in 0..module_count() {
+  if i!=0 { buf_append(dst,",") }
+  buf_append(dst,"{\"path\":")
+  json_string(dst,self.modules[i].path)
+  if scopes { proof_scope(dst,i) }
+  json_detail(dst,"source",node_source(i))
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"]")
+}
+
 fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  driver_number(dst,"{\"file\":",module_of(d))
+ if hidden_fields(d) { buf_append(dst,",\"opaque\":true") }
  if private_constructor(d) && !static_callback(d) { buf_append(dst,",\"private_constructor\":true") }
  if is_kind(d,KTags) && !overflow_marker(d) { buf_append(dst,",\"union\":true") }
  let decl=template_of(d)
@@ -217,6 +240,23 @@ fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  buf_append(dst,"}")
 }
 
+// Declarations come first, then the instances that their uses created.
+fn proof_definitions(in self:Compiler,dst:Buffer,program count:usize)->Unit = {
+ buf_append(dst,",\"definitions\":[")
+ let mut emitted=false
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  let supported=is_kind(d,KFunction) || is_kind(d,KRecord) || static_callback(d) ||
+   (is_kind(d,KTags) && (i<count || !proof_option(template_of(d))))
+  if supported {
+   if emitted { buf_append(dst,",") }
+   proof_definition(dst,d)
+   emitted=true
+  }
+ }
+ buf_append(dst,"]")
+}
+
 fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  self.focus_unit_id=focus_unit(FileId(0))
  // Share the native cache's import identity, including every lookup and
@@ -241,32 +281,8 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  proof_types(dst,program,count,false)
  if generic_count()>0 { proof_types(dst,program,count,true) }
  focus_changes(dst)
- buf_append(dst,",\"modules\":[")
- for i in 0..module_count() {
-  if i!=0 { buf_append(dst,",") }
-  buf_append(dst,"{\"path\":")
-  json_string(dst,self.modules[i].path)
-  proof_unions(dst,i,false)
-  proof_unions(dst,i,true)
-  proof_names(dst,i)
-  let choice=lookup(i,"Option",true)
-  if proof_option(choice) { json_detail(dst,"option",spelling(choice,0)) }
-  buf_append(dst,",\"source\":")
-  json_string(dst,node_source(i))
-  buf_append(dst,"}")
- }
- buf_append(dst,"],\"definitions\":[")
- let mut emitted=false
- for i in 0..arity(program) {
-  let d=child(program,i)
-  if i<count || is_kind(d,KFunction) || is_kind(d,KRecord) || static_callback(d) ||
-     (is_kind(d,KTags) && !proof_option(template_of(d))) {
-   if emitted { buf_append(dst,",") }
-   proof_definition(dst,d)
-   emitted=true
-  }
- }
- buf_append(dst,"]")
+ write_modules(dst,true)
+ proof_definitions(dst,program,count)
  let span=focus_body(subject)
  driver_number(dst,",\"body\":[",if self.editing then self.change.start.raw else span.start.raw)
  driver_number(dst,",",if self.editing then self.replacement_end.raw else span.end.raw)

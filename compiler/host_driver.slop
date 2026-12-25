@@ -3,7 +3,7 @@ fn usage()->Unit = {
  err_bytes("       slopc --compiler --session < framed-sources\n")
  err_bytes("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n")
  err_bytes("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
- err_bytes("       slopc --module-map --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n")
+ err_bytes("       slopc --module-map [--proof-tree] --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n")
  err_bytes("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n")
  let mut focus=false
  for i in 0..argc() {
@@ -75,6 +75,7 @@ fn read_options()->Settings = {
  let mut proof_library=false
  let mut erase=false
  let mut mapped=false
+ let mut proof_tree=false
  let mut i=0
  while i<argc() decreases argc()-i {
   let opt=arg(i)
@@ -119,6 +120,7 @@ fn read_options()->Settings = {
   else if !preview && opt=="--preview" then { preview=true }
   else if !erase && opt=="--no-verify" then { erase=true }
   else if !mapped && opt=="--module-map" then { mapped=true }
+  else if !proof_tree && opt=="--proof-tree" then { proof_tree=true }
   else if !proof && opt=="--proof-input" then { proof=true }
   else if !proof && (opt=="--proof-unit" || opt=="--proof-library") then {
    proof=true
@@ -208,6 +210,7 @@ fn read_options()->Settings = {
   }
  }
  if mapped && (!erase || !json || index || name!="" || overlay || directory!="" || session) { usage() }
+ if proof_tree && !mapped { usage() }
  if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || (target!="" && !proof_unit) || overlay || callers || group || matches || point!="" { usage() }
   if preview && (edit==NoEdit || emit) { usage() }
@@ -230,8 +233,8 @@ fn read_options()->Settings = {
  let cases=CaseOptions(variant,binding,arm,overrides,call)
  let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
   point,edit,against,emit,added,preview,proof,proof_unit,cases)
- Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,symbols,tree,json || session,session,overlay,
-  file,root_dir,std_root,file!="",root_dir!="",directory,stats,erase,mapped || proof_library,query)
+ Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || proof_tree || added!="",spans,symbols,tree,json || session,session,overlay,
+  file,root_dir,std_root,file!="",root_dir!="",directory,stats,erase,mapped || proof_library,proof_tree,query)
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {

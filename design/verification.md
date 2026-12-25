@@ -30,6 +30,8 @@ This applies to native programs that need the C runtime. Outside callers can ign
 
 ### In a partly verified program
 
+There are two ways to speed up a program that Slop can't prove as a whole. [`--partial`](#proving-one-function-at-a-time) looks for functions that it can prove on their own. `--module-proofs` replays the saved proofs of the libraries you list.
+
 A build with [listed libraries](#check-selected-libraries) drops overflow checks only in the functions that their proofs cover. The driver first matches the C code for those functions to the proof. It then switches each function body to wrapping operations and switches back to checked ones right after it. The rest of the C code stays byte-for-byte the same. The compiler [records where each function's C code starts and ends](#match-generated-code-to-a-module). If one of those sections doesn't contain exactly one proved function, it keeps its checks.
 
 The report counts the checks removed from the C code. The measure of a `while` loop counts twice, because the C code checks it before and after each pass. In a `for i in` loop, `i+1` doesn't count, because the compiler never checks it there. `--keep-checks` doesn't add that check either. The report for a fully verified program counts each operation in the source once, including `i+1`.
@@ -37,6 +39,20 @@ The report counts the checks removed from the C code. The measure of a `while` l
 Code without a proof can still call these functions, because every public function in a listed library has to work for any input of the right type. A private record with a `where` rule is safe too. Only the module that defines it can build one, and the proof covers that module. The [tests](../lab/test_module_proofs.py) trigger overflows in the code before and after the proved functions, try to forge a private record, and run both builds of [an example](../GUIDE.md#speed-up-one-part-of-a-program) on the same files.
 
 A proof assumes that a slice doesn't change during a call. If a private record has a `where` rule about bytes it holds, those bytes must stay the same for as long as the program uses the record. Both matter for a file opened with [`mapped`](../std/io.slop). If another process writes to the file, a proved function may return a wrong number where a checked build might have stopped. Reads still stay inside the slice.
+
+### Proving one function at a time
+
+With [`--partial`](../GUIDE.md#speed-up-one-part-of-a-program), the [driver](../lab/partial_proofs.py) gets the C and the [checked syntax tree](../bootstrap/README.md#find-the-source-of-generated-c) of the whole program from one run of the compiler. It then tries to prove each function that has a contract, a `prove` statement or an overflow check, after the functions it mentions. Each proof sees that function's body and the types it uses, but only the headers of the functions it mentions. If a name in a contract could also refer to a type or one of its cases, the proof sees that type too. That way, a contract means the same thing in every proof. A header keeps its contract only if that function already has a proof. A call to any other function can return any value of its type. No proof can be circular. Any function that depends on itself gets no proof, even if the only link is a contract or a `prove` statement.
+
+A proof can rely on conditions that other parts of the program have to meet. Slop starts with all the proofs it found and drops any where a condition fails, repeating until nothing changes:
+
+- If a function has a `requires` clause and drops its checks, every caller also drops its checks. Those callers prove the condition. The function isn't `main`, and nothing stores it or passes it on.
+- If a proof uses a private record with a `where` rule, every function that builds that record drops its checks. Those functions prove the rule.
+- If a proof uses another function's contract, that function's own proof holds too.
+
+The remaining proofs hold at every step of a run. As long as these conditions have held so far, only proved code can make the next call like that or build the next record like that. A function whose callers don't prove its `requires` clause keeps its checks, but the report still counts it as proved. Its contract holds whenever that clause does.
+
+This covers functions without effects that don't call themselves and don't store or call other functions as values. It skips contracts with bit operations for now. It also skips functions with more than 10,000 nodes in their syntax tree. The longest one in this repository has 1,915. If a proof fails for any reason, including a solver limit, the function simply keeps its checks. The C stays byte-for-byte the same except for the bodies of functions that lose checks and a few target assertions at the end. As with a list, the driver compares the sources and the C again before and after the C compiler runs. The [tests](../lab/test_partial_proofs.py) break each condition from unproved code and confirm that the overflow check still stops the program.
 
 ## Cover each output
 

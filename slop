@@ -5,10 +5,10 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        'usage: slop build [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop check [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify | --partial | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -30,6 +30,8 @@ print_help() {
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
+        'Use --partial with check, build or run to prove the functions that can be proved on their own.' \
+        'They drop the overflow checks that their proofs made redundant. The program builds even if a proof fails.' \
         'Use --no-verify --module-proofs LIST with check, build or run to replay the proofs of the libraries in LIST.' \
         'Those libraries and the files they import drop overflow checks that their proofs made redundant. Other files keep theirs.' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
@@ -56,7 +58,7 @@ print_help() {
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Fuzz calls functions on generated inputs and checks their contracts. Finding nothing proves nothing.' \
         'A verified native program drops overflow checks that its proof made redundant.' \
-        'Use --keep-checks to retain them for a comparison. It also works with --module-proofs.' \
+        'Use --keep-checks to retain them for a comparison. It also works with --partial and --module-proofs.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
@@ -339,7 +341,7 @@ while [ "$#" -gt 0 ]; do
             fi
             shift ;;
         --json) [ -z "$json" ] || usage; json=--json ;;
-        --verify|--no-verify) [ -z "$verify" ] || usage; verify=$1 ;;
+        --verify|--partial|--no-verify) [ -z "$verify" ] || usage; verify=$1 ;;
         --) [ "$mode" = run ] && [ -n "$file" ] || usage; shift; break ;;
         ''|-*) usage ;;
         *) [ -z "$file" ] || usage; file=$1 ;;
@@ -350,6 +352,7 @@ done
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
 if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$outcomes$library$baseline" ]; then usage; fi
 if [ "$verify" = --no-verify ] && [ -n "$keep" ] && [ -z "$module_proofs" ]; then usage; fi
+if [ "$verify" = --partial ] && [ -n "$profile$recheck$proof$outcomes$library$baseline$cache" ]; then usage; fi
 if [ -n "$baseline_root" ] && [ -z "$baseline" ]; then usage; fi
 if [ -n "$library" ] && [ -n "$recheck$keep" ]; then usage; fi
 if [ -n "$keep" ] && [ -n "$recheck" ]; then usage; fi
@@ -410,6 +413,7 @@ compile_source() {
         if [ -n "$no_z3" ]; then set -- "$@" --no-z3; fi
         if [ -n "$keep" ]; then set -- "$@" --keep-checks; fi
         if [ -n "$module_proofs" ]; then set -- "$@" --no-verify --module-proofs "$module_proofs"; fi
+        if [ "$verify" = --partial ]; then set -- "$@" --partial; fi
         if [ "$phase" = confirm ]; then set -- "$@" --receipt "$receipt"; fi
         if [ "$mode" = check ]; then
             if [ -n "$recheck" ]; then set -- "$@" --recheck "$recheck"; fi

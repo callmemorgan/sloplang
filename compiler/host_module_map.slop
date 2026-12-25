@@ -42,24 +42,25 @@ fn write_module_map(in self:Compiler,dst:Buffer)->Unit = {
 
 // This is an explicitly unverified application. Give the checker one
 // snapshot of its inputs and output, even if some declarations cannot
-// be represented in the proof language.
+// be represented in the proof language. With --proof-tree, the snapshot
+// also holds the checked tree, so a tool can prove single functions.
 fn mapped_program(mut self:Compiler)->Unit = {
  let revision=focus_revision()
- translate_unit()
+ let program=root()
+ let count=arity(program)-generic_count()
+ check_unit()
  let dst=buffer()
  buf_append(dst,"{\"verification\":\"disabled\"")
  json_detail(dst,"revision",revision)
  json_detail(dst,"target",if wasm_mode() then "wasm32-wasi" else "native")
  driver_number(dst,",\"usize_bits\":",if small_target() then 32 else 64)
- buf_append(dst,",\"modules\":[")
- for i in 0..module_count() {
-  if i!=0 { buf_append(dst,",") }
-  buf_append(dst,"{\"path\":")
-  json_string(dst,self.modules[i].path)
-  json_detail(dst,"source",node_source(i))
-  buf_append(dst,"}")
+ write_modules(dst,self.config.proof_tree)
+ if self.config.proof_tree {
+  proof_types(dst,program,count,false)
+  if generic_count()>0 { proof_types(dst,program,count,true) }
+  proof_definitions(dst,program,count)
  }
- buf_append(dst,"]")
+ emit_program()
  write_module_map(dst)
  json_detail(dst,"candidate_c",buf_bytes(self.output))
  buf_append(dst,"}\n")

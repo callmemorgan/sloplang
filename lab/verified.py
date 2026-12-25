@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 
 if not __package__:
@@ -27,6 +28,10 @@ def confirm(command, revision, *, storage=None, output=None, parallel=None):
         raise Failure("stale_context", "could not confirm the source revision") from exc
     if not revision or view["revision"] != revision:
         raise Failure("stale_context", "source, dependencies or compiler changed during the build")
+    confirm_helpers(storage=storage, output=output, parallel=parallel)
+
+
+def confirm_helpers(*, storage=None, output=None, parallel=None):
     if storage:
         from lab import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
@@ -76,15 +81,54 @@ def prove(command, cache=None):
     return code, report
 
 
+def solver_errors(no_z3):
+    """What Z3 can raise during a proof. A proof without Z3 must not load it."""
+    if no_z3:
+        return ()
+    try:
+        import z3
+    except ImportError as exc:
+        raise Failure("proof_dependencies", "this proof needs Z3. See GUIDE.md for setup, "
+                      "or try --no-z3 without a cache", 2) from exc
+    # Otherwise Ctrl+C only ends the current question, which then looks like a failed proof.
+    z3.set_param("ctrl_c", False)
+    return (z3.Z3Exception,)
+
+
+def target_checks(program, report):
+    """C assertions about the target. The verifier took these facts from the Slop compiler."""
+    # Reject a C target that uses a different width even when all the
+    # literals happen to fit.
+    bits = program.data["usize_bits"]
+    check = f'_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
+    if "output" in report:
+        check += ("_Static_assert(CHAR_BIT == 8 && '\\n' == 10 && '0' == 48 && '-' == 45, "
+                  '"proof output encoding mismatch");\n')
+    if program.typed_slices or program.storage or "parallel" in report:
+        check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
+                  '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
+        storage = program.storage or {}
+        for ty in storage.get("function_elements", ()):
+            if not re.fullmatch(r"(?:[0-9]+_[A-Za-z0-9_]+|0G[0-9]+)", ty):
+                raise ValueError("invalid function type key in vector layout")
+            check += (f'_Static_assert(sizeof(ty_{ty}) == sizeof(size_t) && '
+                      f'_Alignof(ty_{ty}) <= _Alignof(size_t), "proof function slot layout mismatch");\n')
+        if "snapshot_limit" in storage:
+            check += '_Static_assert(sizeof(SlByteBlock) <= 3*sizeof(size_t), "proof snapshot header mismatch");\n'
+    if "parallel" in report:
+        block = report["parallel"]["chunk_bytes"]
+        check += f'_Static_assert(SLOP_CHUNK_BYTES == {block}, "proof chunk size mismatch");\n'
+        if "supervision" in report["parallel"]:
+            check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
+                      '"proof worker layout mismatch");\n')
+    if "recursion_limit" in report:
+        limit = report["recursion_limit"]
+        check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'
+    return check
+
+
 def prove_unit(command, cache=None, *, library=False, evidence=None):
-    solver_errors = ()
-    if evidence is None or not evidence.uses_kernel:
-        try:
-            import z3
-        except ImportError as exc:
-            raise Failure("proof_dependencies", "default verification needs Z3. For supported programs, "
-                          "try --no-z3 without a cache. See GUIDE.md for setup", 2) from exc
-        solver_errors = (z3.Z3Exception,)
+    unknown = solver_errors(evidence is not None and evidence.uses_kernel)
     from lab.contracts import Program, Rejected
 
     # One compiler process, one checked tree. Its candidate never reaches
@@ -103,40 +147,14 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
     except Rejected as exc:
         confirm(command, revision)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
-    except solver_errors as exc:
+    except unknown as exc:
         raise Failure("unknown", f"solver error: {exc}") from exc
 
     confirm(command, revision, storage=report.get("storage"), output=report.get("output"),
             parallel=report.get("parallel"))
-    # The verifier uses the Slop compiler's usize width. Reject a C target
-    # that uses a different width even when all the literals happen to fit.
-    bits = report["usize_bits"]
-    check = f'\n_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
-    if "output" in report:
-        check += ("_Static_assert(CHAR_BIT == 8 && '\\n' == 10 && '0' == 48 && '-' == 45, "
-                  '"proof output encoding mismatch");\n')
-    if program.typed_slices or "storage" in report or "parallel" in report:
-        check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
-                  '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
-        for ty in report.get("storage", {}).get("function_elements", ()):
-            if not re.fullmatch(r"(?:[0-9]+_[A-Za-z0-9_]+|0G[0-9]+)", ty):
-                raise ValueError("invalid function type key in vector layout")
-            check += (f'_Static_assert(sizeof(ty_{ty}) == sizeof(size_t) && '
-                      f'_Alignof(ty_{ty}) <= _Alignof(size_t), "proof function slot layout mismatch");\n')
-        if "snapshot_limit" in report.get("storage", {}):
-            check += '_Static_assert(sizeof(SlByteBlock) <= 3*sizeof(size_t), "proof snapshot header mismatch");\n'
-    if "parallel" in report:
-        block = report["parallel"]["chunk_bytes"]
-        check += f'_Static_assert(SLOP_CHUNK_BYTES == {block}, "proof chunk size mismatch");\n'
-        if "supervision" in report["parallel"]:
-            check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
-                      '"proof worker layout mismatch");\n')
-    if "recursion_limit" in report:
-        limit = report["recursion_limit"]
-        check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'
-    if target == "wasm32-wasi" and bits != 32:
+    if target == "wasm32-wasi" and report["usize_bits"] != 32:
         raise ValueError("expected a 32-bit proof for WebAssembly")
-    code = (candidate + check).encode()
+    code = f"{candidate}\n{target_checks(program, report)}".encode()
     report.update(version=1, verification="source", target=target, revision=revision, file=program.paths[0],
                   c_sha256=sha256(code).hexdigest(),
                   modules=[{"path": path, "sha256": sha256(source).hexdigest()}
@@ -163,8 +181,8 @@ def describe(report, as_json):
     if as_json:
         return json.dumps(report)
     if report.get("verification") == "partial":
-        from lab import module_proofs
-        return module_proofs.describe(report)
+        from lab import module_proofs, partial_proofs
+        return (module_proofs if "libraries" in report else partial_proofs).describe(report)
     rows = report["functions"]
     safety = [item["name"] for item in rows if item["guarantee"] == "safety_only"]
     summary = " · ".join(["verified source", count(len(rows), "function"),
@@ -359,11 +377,18 @@ def whole_program(args, command):
 
 
 def run(args):
-    inputs = (args.compiler, args.project, args.file, args.root, args.std_root)
-    if args.module_proofs:
-        from lab import module_proofs
+    sources = (args.file, args.root, args.std_root)
+    partly = None
+    if args.partial:
+        # No failed proof stops this command, but Ctrl+C has to.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        from lab import partial_proofs as partly
+        inputs, options = (args.compiler, *sources), {"no_z3": args.no_z3}
+    elif args.module_proofs:
+        from lab import module_proofs as partly
+        inputs, options = (args.compiler, args.project, *sources, args.module_proofs), {}
     else:
-        command = command_for(*inputs, subject=args.library or "main")
+        command = command_for(args.compiler, args.project, *sources, subject=args.library or "main")
     if args.mode != "check":
         work = Path(args.work)
         candidate = work / "program.c"
@@ -376,8 +401,8 @@ def run(args):
         report, entry = json.loads(payload)
         if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
             raise Failure("stale_context", "the checked translation changed during the build")
-        if args.module_proofs:
-            module_proofs.confirm(*inputs, args.module_proofs, report)
+        if partly:
+            partly.confirm(*inputs, report)
             report["executable_sha256"] = sha256(read_executable(work / "program")).hexdigest()
         else:
             check_linked(command, report, work / "program", entry)
@@ -386,8 +411,8 @@ def run(args):
         human(describe(report, args.json), sys.stdout)
         return
 
-    if args.module_proofs:
-        code, report = module_proofs.prepare(*inputs, args.module_proofs, keep=args.keep_checks)
+    if partly:
+        code, report = partly.prepare(*inputs, keep=args.keep_checks, **options)
         entry = None
     else:
         code, report, entry = whole_program(args, command)
@@ -407,7 +432,8 @@ def diagnose(error, as_json, *, allow_skip=True):
     else:
         human(explain(error.fields), sys.stderr)
         if allow_skip and error.fields.get("category") == "proof" and not error.fields["code"].startswith("code_"):
-            print("Verification failed. Use --no-verify only to build without proof.", file=sys.stderr)
+            print("Verification failed. Build with --partial to prove what Slop can, or use --no-verify "
+                  "to skip the proof.", file=sys.stderr)
     return error.status
 
 
@@ -444,6 +470,7 @@ def main():
     parser.add_argument("--root")
     parser.add_argument("--std-root")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--partial", action="store_true")
     parser.add_argument("--module-proofs", type=Path)
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--library", metavar="NAME")
@@ -455,16 +482,19 @@ def main():
     args = parse_build_args(parser)
     if bool(args.module_proofs) != args.no_verify:
         parser.error("partial verification requires both --module-proofs and --no-verify")
-    if args.module_proofs and (args.proof or args.no_z3 or args.cache_dir or args.cache_stats or args.hosted
-                               or args.require_code_proof or args.recheck):
-        parser.error("module proofs cannot be combined with a cache or whole-program proof options")
+    if args.partial and args.module_proofs:
+        parser.error("choose either --partial or --module-proofs")
+    if (args.partial or args.module_proofs) and (
+            args.proof or args.no_z3 and not args.partial or args.cache_dir or args.cache_stats or args.hosted
+            or args.require_code_proof or args.recheck):
+        parser.error("partial verification cannot be combined with a cache or whole-program proof options")
     if (args.proof or args.no_z3) and (args.cache_dir or args.cache_stats):
         parser.error("certificate verification cannot use a cache directory")
     if args.keep_checks and args.recheck:
         parser.error("--keep-checks cannot be combined with --recheck")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
-    if (args.library or args.outcomes or args.baseline) and (args.mode != "check" or args.module_proofs):
+    if (args.library or args.outcomes or args.baseline) and (args.mode != "check" or args.partial or args.module_proofs):
         parser.error("--library, --outcomes and --baseline apply to check")
     if args.baseline_root and not args.baseline:
         parser.error("--baseline-root needs --baseline")
@@ -477,8 +507,8 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    required = (args.proof or args.no_z3 or args.module_proofs or args.recheck or args.require_code_proof
-                or args.baseline)
+    required = (args.proof or args.no_z3 or args.partial or args.module_proofs or args.recheck
+                or args.require_code_proof or args.baseline)
     return diagnose(error, args.json, allow_skip=not required)
 
 

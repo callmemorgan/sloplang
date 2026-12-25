@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass
+from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
 import re
 from typing import TYPE_CHECKING
@@ -50,6 +51,13 @@ OPERATORS = {"all", "byte", "concat", "decimal", "trunc_div", "trunc_rem"}
 
 def literal(node):
     return node.kind == "number" or (node.kind == "minus" and node.args[0].kind == "number")
+
+
+@lru_cache(maxsize=16)
+def declared_names(source):
+    text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", source)
+    found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
+    return {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
 
 
 def truncating_division(ops, left, divisor):
@@ -285,7 +293,6 @@ class Program:
             self.bounds["i" + suffix] = (-half, half - 1)
         self.paths = [item["path"] for item in data["modules"]]
         self.sources = [item["source"].encode() for item in data["modules"]]
-        self.declared = {}
         self.records = {}
         self.layouts = {}
         self.markers = {}
@@ -395,7 +402,9 @@ class Program:
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
                 any(record.node.nonlinear() for record in self.layouts.values())):
             self.logic = self.logic.replace("LIA", "NIA")
-        if not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets):
+        # The input for one function of a larger program has no target. See verify_function.
+        if data["target"] is not None and (
+                not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets)):
             raise ValueError("invalid target in proof input")
 
     @property
@@ -404,11 +413,7 @@ class Program:
 
     def declares(self, file, name):
         """Does this module define or import a function or type of that name? The proof input omits unused ones."""
-        if file not in self.declared:
-            text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", self.sources[file])
-            found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
-            self.declared[file] = {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
-        return name in self.declared[file]
+        return name in declared_names(self.sources[file])
 
     def source(self, fn, node):
         return self.sources[fn.file][node.start:node.end].decode()
@@ -459,6 +464,39 @@ class Program:
                               "goal": self.source(record, rule)})
         return rules
 
+    def check_setting(self, model=storage.verify_model):
+        """Check what every proof of a body takes for granted: loans, vectors and record rules."""
+        self.output.check(self)
+        if self.typed_slices and not self.storage:
+            # A named subrange still needs its loan checked even in a
+            # program that never creates or owns a vector.
+            loan_check.check(self)
+        if self.storage:
+            self.storage["lexical_checks"] = loan_check.check(self)
+            try:
+                self.storage.update(model(self.data["usize_bits"], self.evidence))
+            except (OSError, ValueError) as exc:
+                f = next(iter(self.targets or self.functions.values()))
+                self.reject(f, f.node.args[0], "storage_model", str(exc))
+        return self.check_invariants()
+
+    def verify_function(self, symbol, model=storage.verify_model):
+        """Prove one function of a larger program. partial_proofs prepares its input.
+
+        The other functions have no body here. Each contract they still have
+        needs a proof of its own, and no proof may rest on itself.
+        """
+        fn = self.functions[symbol]
+        if self.evidence is not None:
+            self.evidence.begin(self, "native", False, focus=True)
+        self.static.check(self)
+        self.check_setting(model)
+        _, recursive, _ = self.equations.plan(self, self.runtime_calls)
+        if recursive:
+            self.reject(fn, fn.node.args[0], "recursive_call", "a recursive function needs a proof of the whole program")
+        self.equations.checked.update(self.functions.keys() - {symbol})
+        return Check(self, fn).verify()
+
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
         if "run_copies" in self.called_names:
@@ -499,19 +537,7 @@ class Program:
         self.dispatchers = chunk_logic.dispatchers(self.functions) if self.parallel else set()
         if self.parallel and "supervision" in self.parallel:
             self.supervisors = chunk_logic.dispatchers(self.functions, ("try_sum_chunks",))
-        self.output.check(self)
-        if self.typed_slices and not self.storage:
-            # A named subrange still needs its loan checked even in a
-            # program that never creates or owns a vector.
-            loan_check.check(self)
-        if self.storage:
-            self.storage["lexical_checks"] = loan_check.check(self)
-            try:
-                self.storage.update(storage.verify_model(self.data["usize_bits"], self.evidence))
-            except (OSError, ValueError) as exc:
-                f = self.targets[0]
-                self.reject(f, f.node.args[0], "storage_model", str(exc))
-        invariants = self.check_invariants()
+        invariants = self.check_setting()
         # Check every caller and every imported function, including code that
         # does not occur in the editor's compact view. In a recursive group
         # the induction hypothesis is available only at a smaller argument.

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -108,6 +109,34 @@ pub fn pair(x:usize)->Pair !{}
         self.assertIn(b"slop_body_main(", grouped["generics.slop"])
         self.assertNotIn(b"v_fallback", grouped["generics.slop"])
 
+    def test_a_proof_tree_comes_with_the_same_translation(self):
+        for file in ("compare_files", "contracts/steps", "generics", "history", "workers"):
+            with self.subTest(file=file):
+                args = ("--file", ROOT/f"examples/{file}.slop", "--root", ROOT)
+                mapped = json.loads(self.invoke(*FLAGS, *args))
+                tree = json.loads(self.invoke(*FLAGS, "--proof-tree", *args))
+                functions = {(item["file"], item["node"][5][4]) for item in tree["definitions"]
+                             if item["node"][0] == "function"}
+                pieces = [b"".join(parts) for parts in self.parts(tree)]
+                bodies = [(owner, name.decode()) for owner, code in enumerate(pieces)
+                          for name in re.findall(rb"^SL_LOCAL .*\bslop_body_(\w+)\(.*\{$", code, re.M)]
+                self.assertCountEqual(bodies, functions)
+                for name in ("definitions", "result_types", "option_types"):
+                    tree.pop(name, None)
+                tree["modules"] = [{"path": m["path"], "source": m["source"]} for m in tree["modules"]]
+                self.assertEqual(tree, mapped)
+
+    def test_a_proof_tree_has_effects_that_nobody_declared(self):
+        # Without this option, the compiler only looks for effects if a declaration needs them.
+        self.entry.write_text("use hidden.{Box}\nfn show(n:usize)->Unit = print_num(n)\n"
+                              "fn half(n:usize)->usize = n/2\nfn main()->Unit = show(half(4))\n")
+        (self.root/"hidden.slop").write_text("pub type Box = opaque {data:Buffer}\n")
+        tree = json.loads(self.invoke(*FLAGS, "--proof-tree", "--file", self.entry))
+        items = {item["node"][5][4]: item for item in tree["definitions"]}
+        self.assertEqual({name: item["effects"] for name, item in items.items() if item["node"][0] == "function"},
+                         {"0_show": ["io"], "0_half": [], "main": ["io"]})
+        self.assertEqual({name for name, item in items.items() if item.get("opaque")}, {"1_Box"})
+
     def test_an_erased_change_still_invalidates_the_revision(self):
         def snapshot():
             return json.loads(self.invoke(*FLAGS, "--file", self.entry))
@@ -124,6 +153,7 @@ pub fn pair(x:usize)->Pair !{}
     def test_no_cache_overlays_or_implicit_opt_out(self):
         for bad in (("--module-map",), ("--no-verify", "--module-map"), ("--json", "--module-map"),
                     (*FLAGS, "--index"), (*FLAGS, "--module-map"), (*FLAGS, "--overlay-stdin"),
+                    ("--no-verify", "--json", "--proof-tree"), (*FLAGS, "--proof-tree", "--proof-tree"),
                     (*FLAGS, "--cache-dir", "cache"), (*FLAGS, "--focus", "main", "--checked"),
                     (*FLAGS, "--focus", "main", "--proof-unit"), (*FLAGS, "--symbols")):
             with self.subTest(options=bad):

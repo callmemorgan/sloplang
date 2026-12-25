@@ -476,4 +476,4 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [proof example](../examples/contracts/generic_first.slop) adds the `ensures` clause from the [language design](language.md#reading-a-definition). Focus checks both concrete callers.
 
-[Verified builds](verification.md#verified-builds) require a proof for direct arithmetic in the supported subset. Native programs [drop the overflow checks that a proof rules out](verification.md#dropping-overflow-checks) and keep their other [runtime checks](../bootstrap/README.md#runtime-checks).
+[Verified builds](verification.md#verified-builds) require a proof for direct arithmetic in the supported subset. Native programs [drop the overflow checks that a proof rules out](verification.md#dropping-overflow-checks) and keep their other [runtime checks](../bootstrap/README.md#runtime-checks). If Slop can't prove the whole program, `--partial` does this for the [functions it can prove on their own](verification.md#proving-one-function-at-a-time).

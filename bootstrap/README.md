@@ -457,6 +457,8 @@ In `module_map` version 1, each entry in `parts` is `[module, start, end]`. The 
 
 The ranges run in order from `prefix` to `end` with no gaps or overlaps. The shared C headers come before `prefix`. The executable driver starts at `end`. A `--proof-library` export includes the same map format and ends at the last range because it has no driver. See the [map tests](test_module_map.py) for an example that compares an imported module with its standalone translation.
 
+Add `--proof-tree` to get the checked syntax tree in the same JSON. `definitions` holds every function, record and union, with resolved names, types and effects. A record whose fields are hidden has `"opaque":true`. The C and the module map don't change. [`--partial`](../design/verification.md#proving-one-function-at-a-time) uses the tree to prove one function at a time.
+
 ## Compiler edit sessions
 
 Use a session to check a series of independent edits against a fixed starting point in one process. To save the last accepted translation between processes, use the [disk cache](#persistent-native-cache). Standalone [Focus](../tools/focus.md) queries start fresh.

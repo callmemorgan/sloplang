@@ -20,7 +20,7 @@ python3 -m venv .venv
 
 `make check` builds the compiler and checks the examples, the outline tool and Focus. The next example proves that adding one fits in a byte for all permitted inputs. The final command checks the [greeting](examples/contracts/hello.slop), including its newline, and prints `Hello from Slop!`.
 
-**Slop verifies programs by default.** The [supported subset](design/verification.md#what-focus-proves-today) is still small. When a program uses features outside it, you can choose `--no-verify` for that command. This skips proof and keeps the native compiler's type, ownership and effect checks. [Try dropping the newline](tools/focus.md#prove-an-output-contract) to see a failed proof.
+**Slop verifies programs by default.** The [supported subset](design/verification.md#what-focus-proves-today) is still small. When a program uses features outside it, `--partial` still [proves the functions it can](GUIDE.md#speed-up-one-part-of-a-program). You can also choose `--no-verify` for that command. This skips proof and keeps the native compiler's type, ownership and effect checks. [Try dropping the newline](tools/focus.md#prove-an-output-contract) to see a failed proof.
 
 These docs follow `main`. The [first release](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) and `main` both report `slop 0.1.0`. See [what changed since the release](CHANGELOG.md#unreleased-on-main) or [read the tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.1.0/GUIDE.md).
 

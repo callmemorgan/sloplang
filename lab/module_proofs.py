@@ -139,8 +139,10 @@ def check_boundary(program):
             raise Failure("module_boundary", f"an unverified caller cannot prove the precondition of {f.name}")
 
 
-def application(compiler, file, root, std_root):
+def application(compiler, file, root, std_root, *, tree=False):
     command = [compiler, "--no-verify", "--module-map", "--json", "--file", file]
+    if tree:
+        command.append("--proof-tree")
     if root:
         command.extend(["--root", root])
     if std_root:
@@ -182,16 +184,13 @@ def match_library(app, parts, code, report, program):
     return library.tail
 
 
-# The compiler gives the body of each function a range of its own.
-BODY = re.compile(rb"^SL_LOCAL [^\n;]*\b(slop_body_\w+)\([^\n]*\) \{$", re.M)
-
-
 def release(code, app, programs):
     """Drop overflow checks from the functions that these proofs cover. Count them too.
 
-    match_library has tied their C to the proofs. check_boundary refused
-    public preconditions, so a caller without a proof cannot pass a value
-    that the range proofs ruled out. All other C stays the same.
+    match_library compared this C with the C of the proved libraries. Only
+    the names below tie each body to a function in a proof. check_boundary
+    refused public preconditions, so a caller without a proof cannot pass a
+    value that the range proofs ruled out.
     """
     slots = {item["path"]: i for i, item in enumerate(app["modules"])}
     proved = set()
@@ -199,24 +198,14 @@ def release(code, app, programs):
         numbers = [slots[path] for path in program.paths]
         proved.update((numbers[f.file], renumber(f"slop_body_{f.symbol}".encode(), numbers))
                       for f in program.functions.values())
-    owners = {owner for owner, _ in proved}
-    pieces, pos, sites = [], 0, 0
-    for owner, first, last in app["module_map"]["parts"]:
-        # Look inside proved modules only. A translated program can have
-        # tens of thousands of other ranges.
-        names = BODY.findall(code[first:last]) if owner in owners else ()
-        if len(names) == 1 and (owner, names[0]) in proved:
-            part, found = proven_arithmetic.release_part(code[first:last])
-            pieces += code[pos:first], part
-            pos = last
-            sites += found
-    return b"".join([*pieces, code[pos:]]), sites
+    return proven_arithmetic.release_functions(code, app["module_map"]["parts"], proved)
 
 
 def fingerprint(app):
     # A revision binds the graph and compiler. Also pin the actual emitted
     # bytes and their assignment to modules for the final check after cc.
-    return sha256(json.dumps(app, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    pinned = [app["revision"], app["module_map"], app["candidate_c"]]
+    return sha256(json.dumps(pinned, separators=(",", ":")).encode()).hexdigest()
 
 
 def command_for(compiler, project, file, root, std_root, lib):

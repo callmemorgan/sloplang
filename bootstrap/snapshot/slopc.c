@@ -471,9 +471,10 @@ Bytes f_cache_dir;
 bool f_cache_stats;
 bool f_erase;
 bool f_module_map;
+bool f_proof_tree;
 ty_FocusOptions f_query;
 } ty_Settings;
-SL_LOCAL ty_Settings sl_Settings(bool v_compiler, bool v_core, bool v_wasm, bool v_index, bool v_spans, bool v_symbols, bool v_tree, bool v_json, bool v_session, bool v_overlay, Bytes v_file, Bytes v_root, Bytes v_std_root, bool v_has_file, bool v_has_root, Bytes v_cache_dir, bool v_cache_stats, bool v_erase, bool v_module_map, ty_FocusOptions v_query) { return (ty_Settings){v_compiler, v_core, v_wasm, v_index, v_spans, v_symbols, v_tree, v_json, v_session, v_overlay, v_file, v_root, v_std_root, v_has_file, v_has_root, v_cache_dir, v_cache_stats, v_erase, v_module_map, v_query}; }
+SL_LOCAL ty_Settings sl_Settings(bool v_compiler, bool v_core, bool v_wasm, bool v_index, bool v_spans, bool v_symbols, bool v_tree, bool v_json, bool v_session, bool v_overlay, Bytes v_file, Bytes v_root, Bytes v_std_root, bool v_has_file, bool v_has_root, Bytes v_cache_dir, bool v_cache_stats, bool v_erase, bool v_module_map, bool v_proof_tree, ty_FocusOptions v_query) { return (ty_Settings){v_compiler, v_core, v_wasm, v_index, v_spans, v_symbols, v_tree, v_json, v_session, v_overlay, v_file, v_root, v_std_root, v_has_file, v_has_root, v_cache_dir, v_cache_stats, v_erase, v_module_map, v_proof_tree, v_query}; }
 typedef struct { size_t tag; union { bool empty;
 ty_FileId p_ImportedFile;
 ty_NodeId p_InstanceParent;
@@ -1035,7 +1036,10 @@ static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n, boo
 static void sl_proof_types(Compiler * v_self, Buffer v_dst, size_t v_program, size_t v_count, bool v_options);
 static void sl_proof_unions(const Compiler * v_self, Buffer v_dst, size_t v_file, bool v_templates);
 static void sl_proof_names(const Compiler * v_self, Buffer v_dst, size_t v_file);
+static void sl_proof_scope(const Compiler * v_self, Buffer v_dst, size_t v_file);
+static void sl_write_modules(const Compiler * v_self, Buffer v_dst, bool v_scopes);
 static void sl_proof_definition(const Compiler * v_self, Buffer v_dst, size_t v_d);
+static void sl_proof_definitions(const Compiler * v_self, Buffer v_dst, size_t v_program, size_t v_count);
 static void sl_focus_proof(Compiler * v_self, ty_NodeId v_subject, Bytes v_revision, Bytes v_entry);
 static void sl_focus_frame(Buffer v_dst, Bytes v_data);
 static Bytes sl_focus_revision(const Compiler * v_self);
@@ -9366,7 +9370,7 @@ sl_err_bytes(SL_BYTES("usage: slopc [--json] [--index] [--compiler | --tree | --
 sl_err_bytes(SL_BYTES("       slopc --compiler --session < framed-sources\n"));
 sl_err_bytes(SL_BYTES("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n"));
 sl_err_bytes(SL_BYTES("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n"));
-sl_err_bytes(SL_BYTES("       slopc --module-map --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n"));
+sl_err_bytes(SL_BYTES("       slopc --module-map [--proof-tree] --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n"));
 sl_err_bytes(SL_BYTES("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n"));
 bool v_focus = false;
 (void)v_focus;
@@ -9419,26 +9423,26 @@ sl_check_option_value(v_i);
 return sl_arg(v_i);
 }
 static ty_Settings sl_read_options(void) {
-size_t t_142;
-Bytes t_639;
-size_t t_763;
-size_t t_760;
-Bytes t_778;
-size_t t_814;
-size_t t_811;
-Bytes t_829;
-Bytes t_836;
-Bytes t_1544;
-Bytes t_1553;
-bool t_1800;
-bool t_2077;
-bool t_2111;
-bool t_2117;
-bool t_2135;
-bool t_2146;
-bool t_2162;
-bool t_2168;
-bool t_2179;
+size_t t_145;
+Bytes t_656;
+size_t t_780;
+size_t t_777;
+Bytes t_795;
+size_t t_831;
+size_t t_828;
+Bytes t_846;
+Bytes t_853;
+Bytes t_1562;
+Bytes t_1571;
+bool t_1828;
+bool t_2105;
+bool t_2139;
+bool t_2145;
+bool t_2166;
+bool t_2177;
+bool t_2193;
+bool t_2199;
+bool t_2210;
 Bytes v_mode = SL_BYTES("");
 (void)v_mode;
 Bytes v_target = SL_BYTES("");
@@ -9513,10 +9517,12 @@ bool v_erase = false;
 (void)v_erase;
 bool v_mapped = false;
 (void)v_mapped;
+bool v_proof_tree = false;
+(void)v_proof_tree;
 size_t v_i = ((size_t)0);
 (void)v_i;
 while (v_i<sl_argc()) {
-size_t before = (t_142 = sl_argc(), sub(t_142, v_i));
+size_t before = (t_145 = sl_argc(), sub(t_145, v_i));
 Bytes v_opt = sl_arg(v_i);
 (void)v_opt;
 v_i = add(v_i, ((size_t)1));
@@ -9643,6 +9649,11 @@ if (((!v_mapped) && equal(v_opt, SL_BYTES("--module-map")))) {
 v_mapped = true;
 }
 } else {
+if (((!v_proof_tree) && equal(v_opt, SL_BYTES("--proof-tree")))) {
+{
+v_proof_tree = true;
+}
+} else {
 if (((!v_proof) && equal(v_opt, SL_BYTES("--proof-input")))) {
 {
 v_proof = true;
@@ -9657,7 +9668,7 @@ v_proof_library = equal(v_opt, SL_BYTES("--proof-library"));
 } else {
 if ((equal(v_added, SL_BYTES("")) && equal(v_opt, SL_BYTES("--import")))) {
 {
-v_added = sl_join_bytes(SL_BYTES("use "), (t_639 = sl_option_value(v_i), sl_join_bytes(t_639, SL_BYTES("\n"))));
+v_added = sl_join_bytes(SL_BYTES("use "), (t_656 = sl_option_value(v_i), sl_join_bytes(t_656, SL_BYTES("\n"))));
 v_i = add(v_i, ((size_t)1));
 }
 } else {
@@ -9686,23 +9697,23 @@ v_i = add(v_i, ((size_t)1));
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--replace")))) {
 {
-if (t_763 = (t_760 = sl_argc(), sub(t_760, v_i)), (t_763<((size_t)2))) {
+if (t_780 = (t_777 = sl_argc(), sub(t_777, v_i)), (t_780<((size_t)2))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_LiteralEdit((t_778 = sl_arg(v_i), sl_TextPair(t_778, sl_arg(add(v_i, ((size_t)1))))));
+v_edit = sl_LiteralEdit((t_795 = sl_arg(v_i), sl_TextPair(t_795, sl_arg(add(v_i, ((size_t)1))))));
 v_i = add(v_i, ((size_t)2));
 }
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--range")))) {
 {
-if (t_814 = (t_811 = sl_argc(), sub(t_811, v_i)), (t_814<((size_t)3))) {
+if (t_831 = (t_828 = sl_argc(), sub(t_828, v_i)), (t_831<((size_t)3))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_ByteEdit((t_829 = sl_arg(v_i), t_836 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_829, t_836, sl_arg(add(v_i, ((size_t)2))))));
+v_edit = sl_ByteEdit((t_846 = sl_arg(v_i), t_853 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_846, t_853, sl_arg(add(v_i, ((size_t)2))))));
 v_i = add(v_i, ((size_t)3));
 }
 } else {
@@ -9797,7 +9808,8 @@ sl_usage();
 }
 }
 }
-require((t_142 = sl_argc(), sub(t_142, v_i)) < before, "loop measure did not decrease");
+}
+require((t_145 = sl_argc(), sub(t_145, v_i)) < before, "loop measure did not decrease");
 }
 if (!equal(v_point, SL_BYTES(""))) {
 {
@@ -9880,7 +9892,7 @@ v_mode = SL_BYTES("--compiler");
 }
 bool v_compiler = equal(v_mode, SL_BYTES("--compiler"));
 (void)v_compiler;
-bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1544 = sl_real_path(v_file), !equal(t_1544, SL_BYTES("")))) && (t_1553 = sl_real_path(v_file), equal(t_1553, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
+bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1562 = sl_real_path(v_file), !equal(t_1562, SL_BYTES("")))) && (t_1571 = sl_real_path(v_file), equal(t_1571, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
 (void)v_core_file;
 if ((!equal(v_variant, SL_BYTES("")) && v_core_file)) {
 {
@@ -9906,6 +9918,11 @@ if ((v_mapped && (((((((!v_erase) || (!v_json)) || v_index) || !equal(v_name, SL
 sl_usage();
 }
 }
+if ((v_proof_tree && (!v_mapped))) {
+{
+sl_usage();
+}
+}
 if (((!equal(v_added, SL_BYTES("")) || (v_preview && equal(v_variant, SL_BYTES("")))) || v_proof)) {
 {
 if (((((((((equal(v_name, SL_BYTES("")) || equal(v_file, SL_BYTES(""))) || v_core_file) || (!equal(v_target, SL_BYTES("")) && (!v_proof_unit))) || v_overlay) || v_callers) || v_group) || v_matches) || !equal(v_point, SL_BYTES("")))) {
@@ -9923,7 +9940,7 @@ if ((v_proof && ((((!v_json) || v_emit) || v_checked) || v_compact))) {
 sl_usage();
 }
 }
-if ((v_proof_unit && ((((t_1800 = equal(v_name, SL_BYTES("main")), (t_1800==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
+if ((v_proof_unit && ((((t_1828 = equal(v_name, SL_BYTES("main")), (t_1828==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
 {
 sl_usage();
 }
@@ -9981,9 +9998,9 @@ sl_usage();
 }
 ty_CaseOptions v_cases = sl_CaseOptions(v_variant, v_binding, v_arm, v_overrides, v_call);
 (void)v_cases;
-ty_FocusOptions v_query = (t_2077 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2077, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
+ty_FocusOptions v_query = (t_2105 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2105, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
 (void)v_query;
-return (t_2111 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2117 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2135 = ((((v_index || v_checked) || v_preview) || v_proof) || !equal(v_added, SL_BYTES(""))), t_2146 = (v_json || v_session), t_2162 = !equal(v_file, SL_BYTES("")), t_2168 = !equal(v_root_dir, SL_BYTES("")), t_2179 = (v_mapped || v_proof_library), sl_Settings(v_compiler, t_2111, t_2117, t_2135, v_spans, v_symbols, v_tree, t_2146, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2162, t_2168, v_directory, v_stats, v_erase, t_2179, v_query));
+return (t_2139 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2145 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2166 = (((((v_index || v_checked) || v_preview) || v_proof) || v_proof_tree) || !equal(v_added, SL_BYTES(""))), t_2177 = (v_json || v_session), t_2193 = !equal(v_file, SL_BYTES("")), t_2199 = !equal(v_root_dir, SL_BYTES("")), t_2210 = (v_mapped || v_proof_library), sl_Settings(v_compiler, t_2139, t_2145, t_2166, v_spans, v_symbols, v_tree, t_2177, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2193, t_2199, v_directory, v_stats, v_erase, t_2210, v_proof_tree, v_query));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;
@@ -15182,9 +15199,9 @@ static void sl_proof_types(Compiler * v_self, Buffer v_dst, size_t v_program, si
 (void)v_options;
 size_t t_68;
 Bytes t_113;
-bool t_129;
-size_t t_202;
-size_t t_231;
+bool t_135;
+size_t t_208;
+size_t t_237;
 {
 bool v_started = false;
 (void)v_started;
@@ -15202,7 +15219,7 @@ bool v_concrete = ((t_68 = sl_template_of(v_self, v_d), (t_68!=((size_t)0))) && 
 (void)v_concrete;
 bool v_lifted = (sl_is_kind(v_self, v_d, sl_KFunction()) && (t_113 = sl_spelling(v_self, v_d, ((size_t)0)), sl_starts_with(t_113, ((size_t)0), SL_BYTES("0L"))));
 (void)v_lifted;
-(t_129 = ((v_concrete || v_result) || v_lifted), sl_need(v_self, t_129, v_d, SL_BYTES("unsupported type in proof")));
+(t_135 = (((v_concrete || v_result) || v_lifted) || (v_self->f_config).f_proof_tree), sl_need(v_self, t_135, v_d, SL_BYTES("unsupported type in proof")));
 if (((v_option && v_options) || (v_result && (!v_options)))) {
 {
 if (v_started) {
@@ -15213,9 +15230,9 @@ sl_buf_append(v_dst, (v_options ? SL_BYTES(",\"option_types\":{") : SL_BYTES(",\
 v_started = true;
 sl_json_string(v_dst, (v_option ? sl_spelling(v_self, v_d, ((size_t)0)) : sl_text(v_self, v_d)));
 sl_buf_append(v_dst, SL_BYTES(":["));
-sl_json_string(v_dst, (v_option ? (t_202 = sl_template_of(v_self, v_d), sl_spelling(v_self, t_202, ((size_t)0))) : sl_spelling(v_self, v_d, ((size_t)1))));
+sl_json_string(v_dst, (v_option ? (t_208 = sl_template_of(v_self, v_d), sl_spelling(v_self, t_208, ((size_t)0))) : sl_spelling(v_self, v_d, ((size_t)1))));
 sl_buf_append(v_dst, SL_BYTES(","));
-sl_json_string(v_dst, (v_option ? (t_231 = sl_child(v_self, v_d, ((size_t)2)), sl_spelling(v_self, t_231, ((size_t)1))) : sl_spelling(v_self, v_d, ((size_t)2))));
+sl_json_string(v_dst, (v_option ? (t_237 = sl_child(v_self, v_d, ((size_t)2)), sl_spelling(v_self, t_237, ((size_t)1))) : sl_spelling(v_self, v_d, ((size_t)2))));
 sl_buf_append(v_dst, SL_BYTES("]"));
 }
 }
@@ -15293,14 +15310,64 @@ sl_buf_append(v_dst, SL_BYTES("]"));
 }
 }
 }
+static void sl_proof_scope(const Compiler * v_self, Buffer v_dst, size_t v_file) {
+(void)v_self;
+(void)v_dst;
+(void)v_file;
+{
+sl_proof_unions(v_self, v_dst, v_file, false);
+sl_proof_unions(v_self, v_dst, v_file, true);
+sl_proof_names(v_self, v_dst, v_file);
+size_t v_choice = sl_lookup(v_self, v_file, SL_BYTES("Option"), true);
+(void)v_choice;
+if (sl_proof_option(v_self, v_choice)) {
+{
+sl_json_detail(v_dst, SL_BYTES("option"), sl_spelling(v_self, v_choice, ((size_t)0)));
+}
+}
+}
+}
+static void sl_write_modules(const Compiler * v_self, Buffer v_dst, bool v_scopes) {
+(void)v_self;
+(void)v_dst;
+(void)v_scopes;
+{
+sl_buf_append(v_dst, SL_BYTES(",\"modules\":["));
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_module_count(v_self);
+for (; v_i < stop; ++v_i) {
+if (v_i!=((size_t)0)) {
+{
+sl_buf_append(v_dst, SL_BYTES(","));
+}
+}
+sl_buf_append(v_dst, SL_BYTES("{\"path\":"));
+sl_json_string(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_i))).f_path);
+if (v_scopes) {
+{
+sl_proof_scope(v_self, v_dst, v_i);
+}
+}
+sl_json_detail(v_dst, SL_BYTES("source"), sl_node_source(v_self, v_i));
+sl_buf_append(v_dst, SL_BYTES("}"));
+}}
+sl_buf_append(v_dst, SL_BYTES("]"));
+}
+}
 static void sl_proof_definition(const Compiler * v_self, Buffer v_dst, size_t v_d) {
 (void)v_self;
 (void)v_dst;
 (void)v_d;
-size_t t_140;
-size_t t_137;
+size_t t_152;
+size_t t_149;
 {
 sl_driver_number(v_dst, SL_BYTES("{\"file\":"), sl_module_of(v_self, v_d));
+if (sl_hidden_fields(v_self, v_d)) {
+{
+sl_buf_append(v_dst, SL_BYTES(",\"opaque\":true"));
+}
+}
 if ((sl_private_constructor(v_self, v_d) && (!sl_static_callback(v_self, v_d)))) {
 {
 sl_buf_append(v_dst, SL_BYTES(",\"private_constructor\":true"));
@@ -15329,7 +15396,7 @@ sl_buf_append(v_dst, SL_BYTES(","));
 Bytes v_key = sl_type_key(sl_type_argument(v_self, v_d, v_j));
 (void)v_key;
 sl_buf_append(v_dst, SL_BYTES("["));
-sl_json_string(v_dst, (t_140 = (t_137 = sl_child(v_self, v_decl, ((size_t)1)), sl_child(v_self, t_137, v_j)), sl_spelling(v_self, t_140, ((size_t)0))));
+sl_json_string(v_dst, (t_152 = (t_149 = sl_child(v_self, v_decl, ((size_t)1)), sl_child(v_self, t_149, v_j)), sl_spelling(v_self, t_152, ((size_t)0))));
 sl_buf_append(v_dst, SL_BYTES(","));
 sl_json_string(v_dst, v_key);
 sl_buf_append(v_dst, SL_BYTES(","));
@@ -15347,6 +15414,38 @@ sl_proof_node(v_self, v_dst, v_d, false);
 sl_buf_append(v_dst, SL_BYTES("}"));
 }
 }
+static void sl_proof_definitions(const Compiler * v_self, Buffer v_dst, size_t v_program, size_t v_count) {
+(void)v_self;
+(void)v_dst;
+(void)v_program;
+(void)v_count;
+{
+sl_buf_append(v_dst, SL_BYTES(",\"definitions\":["));
+bool v_emitted = false;
+(void)v_emitted;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_program, v_i);
+(void)v_d;
+bool v_supported = (((sl_is_kind(v_self, v_d, sl_KFunction()) || sl_is_kind(v_self, v_d, sl_KRecord())) || sl_static_callback(v_self, v_d)) || (sl_is_kind(v_self, v_d, sl_KTags()) && ((v_i<v_count) || (!sl_proof_option(v_self, sl_template_of(v_self, v_d))))));
+(void)v_supported;
+if (v_supported) {
+{
+if (v_emitted) {
+{
+sl_buf_append(v_dst, SL_BYTES(","));
+}
+}
+sl_proof_definition(v_self, v_dst, v_d);
+v_emitted = true;
+}
+}
+}}
+sl_buf_append(v_dst, SL_BYTES("]"));
+}
+}
 static void sl_focus_proof(Compiler * v_self, ty_NodeId v_subject, Bytes v_revision, Bytes v_entry) {
 (void)v_self;
 (void)v_subject;
@@ -15356,7 +15455,7 @@ size_t t_56;
 size_t t_90;
 size_t t_150;
 size_t t_178;
-Bytes t_469;
+Bytes t_279;
 {
 {
 ty_NodeId value = sl_focus_unit(v_self, sl_FileId(((size_t)0)));
@@ -15407,54 +15506,8 @@ sl_proof_types(v_self, v_dst, v_program, v_count, true);
 }
 }
 sl_focus_changes(v_self, v_dst);
-sl_buf_append(v_dst, SL_BYTES(",\"modules\":["));
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_module_count(v_self);
-for (; v_i < stop; ++v_i) {
-if (v_i!=((size_t)0)) {
-{
-sl_buf_append(v_dst, SL_BYTES(","));
-}
-}
-sl_buf_append(v_dst, SL_BYTES("{\"path\":"));
-sl_json_string(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_i))).f_path);
-sl_proof_unions(v_self, v_dst, v_i, false);
-sl_proof_unions(v_self, v_dst, v_i, true);
-sl_proof_names(v_self, v_dst, v_i);
-size_t v_choice = sl_lookup(v_self, v_i, SL_BYTES("Option"), true);
-(void)v_choice;
-if (sl_proof_option(v_self, v_choice)) {
-{
-sl_json_detail(v_dst, SL_BYTES("option"), sl_spelling(v_self, v_choice, ((size_t)0)));
-}
-}
-sl_buf_append(v_dst, SL_BYTES(",\"source\":"));
-sl_json_string(v_dst, sl_node_source(v_self, v_i));
-sl_buf_append(v_dst, SL_BYTES("}"));
-}}
-sl_buf_append(v_dst, SL_BYTES("],\"definitions\":["));
-bool v_emitted = false;
-(void)v_emitted;
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_program);
-for (; v_i < stop; ++v_i) {
-size_t v_d = sl_child(v_self, v_program, v_i);
-(void)v_d;
-if ((((((v_i<v_count) || sl_is_kind(v_self, v_d, sl_KFunction())) || sl_is_kind(v_self, v_d, sl_KRecord())) || sl_static_callback(v_self, v_d)) || (sl_is_kind(v_self, v_d, sl_KTags()) && (!sl_proof_option(v_self, sl_template_of(v_self, v_d)))))) {
-{
-if (v_emitted) {
-{
-sl_buf_append(v_dst, SL_BYTES(","));
-}
-}
-sl_proof_definition(v_self, v_dst, v_d);
-v_emitted = true;
-}
-}
-}}
-sl_buf_append(v_dst, SL_BYTES("]"));
+sl_write_modules(v_self, v_dst, true);
+sl_proof_definitions(v_self, v_dst, v_program, v_count);
 ty_Span v_span = sl_focus_body(v_self, v_subject);
 (void)v_span;
 sl_driver_number(v_dst, SL_BYTES(",\"body\":["), (v_self->f_editing ? ((v_self->f_change).f_start).f_raw : (v_span.f_start).f_raw));
@@ -15462,7 +15515,7 @@ sl_driver_number(v_dst, SL_BYTES(","), (v_self->f_editing ? (v_self->f_replaceme
 sl_buf_append(v_dst, SL_BYTES("]"));
 if (((v_self->f_config).f_query).f_proof_unit) {
 {
-sl_emit_translation(v_self, (t_469 = ((v_self->f_config).f_query).f_name, equal(t_469, SL_BYTES("main"))));
+sl_emit_translation(v_self, (t_279 = ((v_self->f_config).f_query).f_name, equal(t_279, SL_BYTES("main"))));
 if ((v_self->f_config).f_module_map) {
 {
 sl_write_module_map(v_self, v_dst);
@@ -18540,32 +18593,35 @@ sl_buf_append(v_dst, SL_BYTES("]}"));
 }
 static void sl_mapped_program(Compiler * v_self) {
 (void)v_self;
+size_t t_18;
+size_t t_93;
 {
 Bytes v_revision = sl_focus_revision(v_self);
 (void)v_revision;
-sl_translate_unit(v_self);
+size_t v_program = sl_root(v_self);
+(void)v_program;
+size_t v_count = (t_18 = sl_arity(v_self, v_program), sub(t_18, sl_generic_count(v_self)));
+(void)v_count;
+sl_check_unit(v_self);
 Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_buf_append(v_dst, SL_BYTES("{\"verification\":\"disabled\""));
 sl_json_detail(v_dst, SL_BYTES("revision"), v_revision);
 sl_json_detail(v_dst, SL_BYTES("target"), (sl_wasm_mode(v_self) ? SL_BYTES("wasm32-wasi") : SL_BYTES("native")));
 sl_driver_number(v_dst, SL_BYTES(",\"usize_bits\":"), (sl_small_target(v_self) ? ((size_t)32) : ((size_t)64)));
-sl_buf_append(v_dst, SL_BYTES(",\"modules\":["));
+sl_write_modules(v_self, v_dst, (v_self->f_config).f_proof_tree);
+if ((v_self->f_config).f_proof_tree) {
 {
-size_t v_i = ((size_t)0);
-size_t stop = sl_module_count(v_self);
-for (; v_i < stop; ++v_i) {
-if (v_i!=((size_t)0)) {
+sl_proof_types(v_self, v_dst, v_program, v_count, false);
+if (t_93 = sl_generic_count(v_self), (t_93>((size_t)0))) {
 {
-sl_buf_append(v_dst, SL_BYTES(","));
+sl_proof_types(v_self, v_dst, v_program, v_count, true);
 }
 }
-sl_buf_append(v_dst, SL_BYTES("{\"path\":"));
-sl_json_string(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_i))).f_path);
-sl_json_detail(v_dst, SL_BYTES("source"), sl_node_source(v_self, v_i));
-sl_buf_append(v_dst, SL_BYTES("}"));
-}}
-sl_buf_append(v_dst, SL_BYTES("]"));
+sl_proof_definitions(v_self, v_dst, v_program, v_count);
+}
+}
+sl_emit_program(v_self);
 sl_write_module_map(v_self, v_dst);
 sl_json_detail(v_dst, SL_BYTES("candidate_c"), sl_buf_bytes(v_self->f_output));
 sl_buf_append(v_dst, SL_BYTES("}\n"));
