@@ -213,6 +213,7 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 - In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check. Regex support depends on the installed engine.
 - A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
 - Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
+- A `reduce` that adds a new key or appends to an array at every step gets slower as the result grows, because each step copies it. For many distinct keys, `group_by` or `from_entries` is faster. With three or more large variables from different documents, the smallest one is copied for each row that binds another variable.
 - Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
 - Operators can take multiple values on the left, as in `[.[] * 10]`, but only one on the right. Both sides of `//` take one value.
 - `as` binds everything on its left. In `.a, .b as $x | $x + 1`, both values go into `$x`, while jq binds only `.b`. Use parentheses to get the same result in both.
