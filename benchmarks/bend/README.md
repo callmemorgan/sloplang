@@ -269,7 +269,7 @@ We made the same twelve slips in both languages, such as a misspelled name, a mi
 
 One look at the function closes that gap. With `slop focus` in Slop and the function's source in Bend, 8 of the twelve in Slop and 5 in Bend are enough. We also put about 500 random slips into each project's own programs. On its own, Bend's message is enough for 68% to 69% of them in three samples, and Slop's for none. After one look it's 72% to 75% in Bend and 77% to 80% in Slop. With the whole file in view, Bend is ahead with 91% to 92% against 87% to 88%.
 
-- **Learning.** `bend --help` takes 276 tokens and ends with the command that prints the guide. `slop --help` takes about 2,000, names no document and comes back in full after an unknown option.
+- **Learning.** `bend --help` takes 276 tokens and ends with the command that prints the guide. When we compared them, `slop --help` took about 2,000, named no document and printed in full after an unknown option. Now its first line names `slop guide`, and a mistyped option shows only that command's usage.
 - **A broken promise.** Slop's 71 tokens name the function, an input and the wrong result. Bend's 93 name the law and point into the proof.
 - **Unfinished code.** For a missing expression, `?body` in Bend prints the expected type and the variables in 85 tokens. `slop holes` prints the type and lists every name and function that fits, in 105.
 

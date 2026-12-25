@@ -10,13 +10,17 @@ from hashlib import sha256
 import io
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import unittest
 from unittest import mock
 
 from benchmarks.bend import checking, report, today, undecided
+from benchmarks.bend.find_guide import __main__ as find_guide
 from benchmarks.bend.toolchain import ROOT, Ran, slop
 from benchmarks.instructions import Unavailable
 
@@ -88,7 +92,7 @@ class FileTests(unittest.TestCase):
             self.assertFalse(PRIVATE.search(text), text)
 
     def test_every_link_leads_to_a_file_and_a_heading(self):
-        for page in (STUDY / "README.md", STUDY / "trials/README.md", LESSONS):
+        for page in (STUDY / "README.md", STUDY / "trials/README.md", STUDY / "find_guide/README.md", LESSONS):
             targets = ["".join(found) for found in LINK.findall(page.read_text())]
             self.assertTrue(targets, page.name)
             for target in targets:
@@ -149,6 +153,69 @@ class FileTests(unittest.TestCase):
             for path, ran in zip(found, done):
                 with self.subTest(path.relative_to(ROOT)):
                     self.assertEqual((ran.returncode, ran.stderr), (0, b""))
+
+
+class GuideTrialTests(unittest.TestCase):
+    def test_the_stand_in_only_prints_documentation(self):
+        """An agent's ./slop hands its words to the real launcher, unless the call needs a program."""
+        with tempfile.TemporaryDirectory() as work:
+            folder, tool, calls, over = Path(work), Path(work) / "tool", [], threading.Event()
+            (folder / ".slop").mkdir()
+            tool.write_text('#!/bin/sh\nprintf "%s." "$@"\necho "$#" >&2\nexit 3\n')
+            (folder / "slop").write_text(find_guide.RELAY.format(folder=folder))
+            for script in (tool, folder / "slop"):
+                script.chmod(0o755)
+            server = threading.Thread(target=find_guide.serve, args=(folder, tool, calls, over))
+            server.start()
+            passed = [[], ["--help"], ["guide"], ["check", "--help"], ["focus", "-h"], ["help", "a b", "c\nd"]]
+            refused = [["check", "a b.slop"], ["run"], ["build", "--help", "x"], ["grep", "-r", "guide", "/"], ["mcp"]]
+            try:
+                for words in passed + refused:
+                    with self.subTest(words):
+                        done = subprocess.run([folder / "slop", *words], capture_output=True, text=True, timeout=30)
+                        expected = (3, "".join(f"{word}." for word in words or [""]), f"{len(words)}\n") if words in passed else (2, "", find_guide.REFUSED.decode())
+                        self.assertEqual((done.returncode, done.stdout, done.stderr), expected)
+            finally:
+                over.set()
+                server.join()
+            self.assertEqual([call["words"] for call in calls], passed + refused)
+
+    def test_the_groups_differ_only_in_their_last_line(self):
+        texts = {group: find_guide.prompt("utf8_bug", group).splitlines() for group in find_guide.GROUPS}
+        self.assertEqual(texts["old"], texts["new"])
+        self.assertEqual(texts["old"][:-1], texts["named"][:-1])
+        self.assertTrue(texts["named"][-1].startswith(texts["old"][-1]))
+        self.assertNotIn("guide", "\n".join(texts["old"]))
+
+    def test_the_share_of_the_guide_that_an_agent_saw(self):
+        guide = "The first line has thirty letters.\nshort\nThe second line has as many of them.\n"
+        self.assertEqual(find_guide.share(guide, guide), 1)
+        self.assertEqual(find_guide.share(guide, "short\n"), 0)
+        self.assertAlmostEqual(find_guide.share(guide, "12:The first line has thirty letters."), 34 / 70)
+
+    def test_an_invalid_trial_is_repeated_once(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            work, trial = Path(folder), {"change": "utf8_bug", "group": "new", "model": "claude-haiku-5-5", "try": 1}
+            for name in ("texts", "ends"):
+                (work / name).mkdir()
+            find_guide.store(work / "key.json", {name: find_guide.place(work, name, trial) for name in ("001", "002")})
+            find_guide.store(work / "invalid.json", {})
+            find_guide.store(work / "ends/001.json", {"output_tokens": 9, "calls": [], "said": "an answer"})
+            with self.assertRaisesRegex(SystemExit, "002 has no end"):
+                find_guide.ended(work)
+            find_guide.again(work, "002", "the", "service", "failed")
+            find_guide.store(work / "ends/003.json", {"output_tokens": 8, "calls": [], "said": "another"})
+            rows = find_guide.ended(work)
+            self.assertEqual([(row["trial"], row.get("repeats"), row["invalid"]) for row in rows],
+                             [("001", None, ""), ("002", None, "the service failed"), ("003", "002", "")])
+            self.assertEqual([row["trial"] for row in find_guide.counted(rows)], ["001", "003"])
+            find_guide.again(work, "003", "used the network")
+            counted = find_guide.counted([{**row, "outcome": "passed"} for row in find_guide.ended(work)])
+            self.assertEqual([(row["trial"], row["outcome"]) for row in counted], [("001", "passed"), ("003", "invalid")])
+
+    def test_the_odds_of_chance(self):
+        for counts, odds in (((24, 24, 19, 24), 0.0496), ((19, 24, 13, 24), 0.1246), ((5, 10, 5, 10), 1), ((0, 48, 48, 48), 0)):
+            self.assertAlmostEqual(find_guide.chance(*counts), odds, 4)
 
 
 class ProbeTests(unittest.TestCase):
