@@ -1263,6 +1263,22 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uno", "(?x)[ ]x]", data=b"a]\n"), b"1:]\n")
         self.assertEqual(self.invoke("-Ur", "", "(?i)foo", data=b"foo"), b"\n")
 
+    def test_multiline_matches_cross_nul_ended_records(self):
+        self.require_pcre()
+        data = b"A=1\0B=2\0C=3\0"
+        for expr in (r"A=1\x00B=2", r"(?i)\p{L}=1\x{0}b", r"\p{L}=1.B", r"[\x00]B", r"1\SB", r"1\p{Cc}B"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-U", "--null-data", expr, data=data), b"A=1\0B=2\0")
+                self.assertEqual(self.invoke("-Uv", "--null-data", expr, data=data), b"C=3\0")
+        # The pattern can hold the byte itself.
+        for text, *flags in (b"1\0B",), (b"1\\\0B",), (b"1\0B", "-F"):
+            with self.subTest(text=text, flags=flags):
+                self.write("patterns", text + b"\n")
+                self.assertEqual(self.invoke("-Uc", "--null-data", *flags, "-f", "patterns", data=data), b"1\0")
+        # As in ripgrep, ^ then matches after a newline, but not after a NUL.
+        self.assertEqual(self.invoke("-U", "--null-data", "^[BC]=.", data=b"A=1\0B=2\0\nC=3\0"), b"\nC=3\0")
+        self.assertEqual(self.invoke("-Uc", "--null-data", r"(?i)\x61", data=b"a A\0a\0"), b"2\0")
+
     def test_multiline_limit_finishes_its_last_line(self):
         self.require_pcre()
         data = b"foo foo\nfoo\n"

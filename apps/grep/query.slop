@@ -59,8 +59,10 @@ fn class_end(s:Bytes,start:usize,verbose:Bool)->usize = {
 
 // -U permits cross-line matches. Line-local expressions keep line-based -c
 // and -m. Ask the regex engine whether each bracketed class, property or
-// numeric escape can consume LF, including negation and POSIX classes.
-fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+// numeric escape can consume LF, including negation and POSIX classes. With
+// --null-data, a match can also cross a NUL.
+fn may_span(s:Bytes,dotall bytes nul:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+  let ends = if nul then join_bytes("\n",scalar(0)) else "\n"
   let outer = words(0)
   // -U itself turns on m, and -U --multiline-dotall also s.
   let mut flags = if dotall then 6 else 2
@@ -74,7 +76,7 @@ fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
     if set then { i=class_end(s,start,verbose) }
     else if c==92 && i<s.len then {
       let e = s[i]
-      if contains("nsDWRXo0CQAz\n",e) { return Ok(true) }
+      if contains("nsDWRXo0CQAz\n",e) || (nul && (e==83 || e==0)) { return Ok(true) }
       i = i+1
       set = contains("xuUpP",e)
       if contains("pP",e) then { i=(if starts_with(s,i,"{") then find_byte(s,i,125) else i)+1 }
@@ -84,20 +86,21 @@ fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
     } else if c==40 then { flags=open_group(s,i,flags,outer) }
     else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
     else if verbose && c==35 then { i=find_byte(s,i,10) }
-    else if (c==10 && !verbose) || (c==46 && flags & 4 != 0) || (contains("^$",c) && flags & 2 == 0) { return Ok(true) }
+    else if (c==10 && !verbose) || (c==0 && nul) || (c==46 && (nul || flags & 4 != 0)) ||
+        (contains("^$",c) && flags & 2 == 0) { return Ok(true) }
     if set {
       let text = class_text(join_bytes(if verbose then "(?x)" else "",s[start..i]),bytes)?
       let chars = if bytes then byte_pattern(text,false)? else perl_pattern(text,false)?
-      if regex_test(chars,"\n") { return Ok(true) }
+      if regex_test(chars,ends) { return Ok(true) }
     }
   }
   Ok(false)
 }
 
-fn crosses(exprs:WordMap,fixed dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+fn crosses(exprs:WordMap,fixed dotall bytes nul:Bool)->Result[Bool,Bytes] !{alloc,state} = {
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
-    if (if fixed then contains(s,10) else may_span(s,dotall,bytes)?) { return Ok(true) }
+    if (if fixed then contains(s,10) || (nul && contains(s,0)) else may_span(s,dotall,bytes,nul)?) { return Ok(true) }
   }
   Ok(false)
 }
@@ -468,7 +471,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
     }
   }
   let literal = simple && (!fold || bytes || is_ascii(term))
-  let multiline = wide && (extended || crosses(exprs,fixed,dotall,bytes)?)
+  let multiline = wide && (extended || crosses(exprs,fixed,dotall,bytes,on(opts,"null-data"))?)
   // With -U the anchors also match at a newline inside a NUL-ended record.
   let anchored = multiline || (wide && on(opts,"null-data"))
   // ^ must not match at the end of a record that is searched on its own,
