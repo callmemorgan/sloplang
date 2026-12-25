@@ -236,7 +236,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
         (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {
       let path = display(tree_path(tree,i),implicit)
       if files then {
-        if !quiet { print_name(path,job.style.nul,job.style.path_sep,job.style.color,job.style.hyperlink) }
+        if !quiet { print_name(path,job.style.nul,job.style.path_sep,job.style.links,job.style.color) }
         found = true
       } else {
         // --passthru can print a file without a match.

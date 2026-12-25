@@ -86,22 +86,31 @@ fn display_path(path separator:Bytes)->Unit !{io} = {
   }
 }
 
-// Never put malformed text or terminal controls in an OSC target.
-// UTF-8 encodes C1 controls as C2 80..9F.
-fn link_text(text:Bytes)->Bool !{} = {
-  if utf8_error(text)!=text.len { return false }
-  for i in 0..text.len {
-    let b = text[i]
-    if b<32 || b==127 || (b==194 && text[i+1]<160) { return false }
+// Write every byte that means something in a URL or a terminal as %XX.
+fn link_path(path:Bytes)->Unit !{io} = {
+  let digits = "0123456789ABCDEF"
+  for i in 0..path.len {
+    let b = path[i]
+    if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) || contains("/._~-",b) then write_byte(b)
+    else {
+      write_byte(37)
+      write_byte(digits[widen(b)/16])
+      write_byte(digits[widen(b)%16])
+    }
   }
-  true
 }
 
-pub fn path_text(path separator:Bytes,color hyperlink:Bool)->Unit !{io} = {
-  let link = color && hyperlink && link_text(path) && (!contains(path,47) || link_text(separator))
+// base is the working directory, or empty for no links. A link needs the
+// absolute path, whatever separator the display uses.
+pub fn path_text(path separator base:Bytes,color:Bool)->Unit !{io} = {
+  let link = color && base!="" && path!="<stdin>"
   if link {
     ansi("]8;;file://")
-    display_path(path,separator)
+    if !starts_with(path,0,"/") {
+      link_path(base)
+      if base!="/" { write_byte(47) }
+    }
+    link_path(if starts_with(path,0,"./") then path[2..path.len] else path)
     ansi("\\")
   }
   if color {

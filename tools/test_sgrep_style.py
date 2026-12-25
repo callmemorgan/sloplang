@@ -208,25 +208,31 @@ class GrepStyleTests(AppTests):
                 self.assertEqual(self.invoke("-M80", "--max-columns-preview", *args, data=data),
                                  self.invoke(*args, data=data))
 
-    def test_hyperlinks_wrap_colored_paths_and_use_display_separator(self):
-        opts = ("--hyperlink-format", "default", "--path-separator", "|")
-        label = PATH + b"a|b" + RESET
-        link = b"\x1b]8;;file://a|b\x1b\\" + label + b"\x1b]8;;\x1b\\"
-        self.assertEqual(self.invoke(*opts, "--color=always", "--files", "a"), link + b"\n")
-        self.assertEqual(self.invoke(*opts, "--color=always", "-Hc", "cat", "a/b"), link + b":1\n")
-        self.assertEqual(self.invoke(*opts, "--color=never", "-l", "cat", "a/b"), b"a|b\n")
-        self.assertEqual(self.invoke(*opts, "--color=always", "--hyperlink-format=none", "-l", "cat", "a/b"),
-                         label + b"\n")
+    def test_hyperlinks_hold_the_encoded_absolute_path(self):
+        opts = ("--hyperlink-format", "default", "--color=always")
+        top = os.fsencode(os.path.realpath(self.root))
 
-    def test_hyperlinks_skip_control_bytes_and_invalid_utf8(self):
-        opts = ("--hyperlink-format", "default", "--color=always", "-l")
-        for suffix in (b"\x07", b"\x1b", b"\x7f", b"\xc2\x9c", b"\xff"):
-            with self.subTest(suffix=suffix):
-                path = b"a/b" + suffix
-                (self.root / os.fsdecode(path)).write_bytes(b"cat\n")
-                self.assertEqual(self.invoke(*opts, "cat", path), PATH + path + RESET + b"\n")
-        self.assertEqual(self.invoke(*opts, "--path-separator", r"\x1b", "cat", "a/b"),
-                         PATH + b"a\x1bb" + RESET + b"\n")
+        def link(target, label):
+            return b"\x1b]8;;file://" + target + b"\x1b\\" + PATH + label + RESET + b"\x1b]8;;\x1b\\"
+        inner = link(top + b"/a/b", b"a/b")
+        self.assertEqual(self.invoke(*opts, "--files", "a"), inner + b"\n")
+        self.assertEqual(self.invoke(*opts, "-Hc", "cat", "a/b"), inner + b":1\n")
+        self.assertEqual(self.invoke(*opts, "-l", "cat", "."), link(top + b"/a/b", b"./a/b") + b"\n")
+        self.assertEqual(self.invoke(*opts, "-l", "cat", top + b"/a"), link(top + b"/a/b", top + b"/a/b") + b"\n")
+        # The separator is for display only.
+        self.assertEqual(self.invoke(*opts, "--path-separator", "|", "-l", "cat", "a"),
+                         link(top + b"/a/b", b"a|b") + b"\n")
+        for name, target in ((b"50% #1?.txt", b"50%25%20%231%3F.txt"), (b"\x1b\x07\xc2\x9c", b"%1B%07%C2%9C"),
+                             (b"\xff~-_", b"%FF~-_")):
+            with self.subTest(name=name):
+                (self.root / os.fsdecode(name)).write_bytes(b"cat\n")
+                self.assertEqual(self.invoke(*opts, "-l", "cat", name), link(top + b"/" + target, name) + b"\n")
+        self.assertEqual(self.invoke(*opts, "-l", "cat", data=b"cat"), PATH + b"<stdin>" + RESET + b"\n")
+        self.assertEqual(self.invoke(*opts, "--color=never", "-l", "cat", "a/b"), b"a/b\n")
+        self.assertEqual(self.invoke(*opts, "--hyperlink-format=none", "-l", "cat", "a/b"),
+                         PATH + b"a/b" + RESET + b"\n")
+        # An editor's own format needs a line and a column.
+        self.assertEqual(self.invoke("--hyperlink-format=vscode", "cat", "a", status=2), b"")
 
     def test_marked_stream_decodes_once_and_offsets_count_utf8_bytes(self):
         text = "\ufeffcat\n😸\ncat"

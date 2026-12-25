@@ -3,7 +3,7 @@ use apps.grep.query.{Query,Hit,next_hit,following,next_row,selected,find_literal
 use apps.grep.render.{Format,Extent,expansion,plain,render,rendered_size,render_hits,render_limited,measure,replaced,show_copy,Rewrite,measure_replacement,show_replacement}
 use apps.grep.style.{blanks,path_text,field_number,paint,reset_color,match_color}
 
-pub type Style = {filename:Bool,numbered:Bool,column:Bool,byte:Bool,only:Bool,vim:Bool,heading:Bool,nul:Bool,delim:u8,crlf:Bool,format:Format,separate:Bool,separator:Bytes,match_sep:Bytes,context_sep:Bytes,path_sep:Bytes,color:Bool,hyperlink:Bool,details:Bool}
+pub type Style = {filename:Bool,numbered:Bool,column:Bool,byte:Bool,only:Bool,vim:Bool,heading:Bool,nul:Bool,delim:u8,crlf:Bool,format:Format,separate:Bool,separator:Bytes,match_sep:Bytes,context_sep:Bytes,path_sep:Bytes,color:Bool,links:Bytes,details:Bool}
 pub type Search = {q:Query,style:Style,max:usize,before:usize,after:usize,pass:Bool,quiet:Bool,names:Bool,missing:Bool,count:Bool,total:Bool,zero:Bool,text:Bool,binary:Bool,packed:Bool}
 
 pub fn plan(q:Query,args:Args,many:Bool)->Search = {
@@ -18,7 +18,8 @@ pub fn plan(q:Query,args:Args,many:Bool)->Search = {
     on(opts,"heading") && !vim,on(opts,"0"),delim,on(opts,"crlf"),format,
     !on(opts,"no-context-separator"),text_opt(args,"context-separator","--"),
     text_opt(args,"field-match-separator",":"),text_opt(args,"field-context-separator","-"),
-    text_opt(args,"path-separator","/"),on(opts,"color"),on(opts,"hyperlink"),on(opts,"stats") && format.limit!=0)
+    text_opt(args,"path-separator","/"),on(opts,"color"),
+    if on(opts,"color") && on(opts,"hyperlink") then real_path(".") else "",on(opts,"stats") && format.limit!=0)
   let total = on(opts,"count-matches") || (on(opts,"c") && only)
   let max = if map_has(opts,"m") then map_get(opts,"m") else usize_max()
   Search(q,style,max,map_get(opts,"B"),map_get(opts,"A"),on(opts,"passthru"),on(opts,"q"),on(opts,"l"),
@@ -26,12 +27,12 @@ pub fn plan(q:Query,args:Args,many:Bool)->Search = {
     on(opts,"a") || delim==0,on(opts,"binary"),on(opts,"z"))
 }
 
-pub fn print_name(path:Bytes,nul:Bool,separator:Bytes,color hyperlink:Bool)->Unit !{io} = {
-  path_text(path,separator,color,hyperlink)
+pub fn print_name(path:Bytes,nul:Bool,separator links:Bytes,color:Bool)->Unit !{io} = {
+  path_text(path,separator,links,color)
   write_byte(if nul then 0 else 10)
 }
 
-pub fn print_path(path:Bytes,nul:Bool)->Unit = print_name(path,nul,"/",false,false)
+pub fn print_path(path:Bytes,nul:Bool)->Unit = print_name(path,nul,"/","",false)
 
 fn terminator(f:Style)->Unit = {
   if f.crlf && f.delim==10 { write_byte(13) }
@@ -39,7 +40,7 @@ fn terminator(f:Style)->Unit = {
 }
 
 pub fn heading(f:Style,path:Bytes)->Unit = {
-  path_text(path,f.path_sep,f.color,f.hyperlink)
+  path_text(path,f.path_sep,f.links,f.color)
   if f.nul then write_byte(0) else terminator(f)
 }
 
@@ -53,7 +54,7 @@ fn field_sep(sep:Bytes)->Unit =
   if sep.len==1 then write_byte(sep[0]) else print_bytes(sep)
 
 fn path_prefix(f:Style,path sep:Bytes)->Unit = {
-  path_text(path,f.path_sep,f.color,f.hyperlink)
+  path_text(path,f.path_sep,f.links,f.color)
   if f.nul then write_byte(0) else field_sep(sep)
 }
 
@@ -756,7 +757,7 @@ pub fn text_prefix(q:Query,data:Bytes,zero:usize)->Bytes !{} = {
 
 pub fn notice(f:Style,path:Bytes,zero:usize,stopped:Bool)->Unit = {
   if f.filename {
-    path_text(path,f.path_sep,f.color,f.hyperlink)
+    path_text(path,f.path_sep,f.links,f.color)
     print_bytes(": ")
   }
   if stopped then print_bytes("WARNING: stopped searching binary file after match")
