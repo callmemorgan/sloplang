@@ -1073,7 +1073,7 @@ requires n < 255
 add_one(n=255)
 ```
 
-For a machine-readable report, add `--json` and look for `"code": "precondition"` and `"arguments": {"n": 255}`. Other counterexamples can describe a loop state the invariant allows but the program never reaches, or a result a helper’s contract allows but its body never returns. The [witness and replay fields](design/verification.md#counterexamples-from-local-proofs) tell you which case you’re looking at.
+For a machine-readable report, add `--json` and look for `"code": "precondition"` and `"arguments": {"n": 255}`. The report quotes the clause exactly as written, while the text above leaves out any comments inside it. Other counterexamples can describe a loop state the invariant allows but the program never reaches, or a result a helper’s contract allows but its body never returns. The [witness and replay fields](design/verification.md#counterexamples-from-local-proofs) tell you which case you’re looking at.
 
 ## Make a proof without Z3
 
@@ -1679,7 +1679,7 @@ Slop proves these facts about the finished module for any memory contents, any a
 - It returns the position that the contract describes.
 - It reads only the bytes in your slice. A read counts even if the code ignores the result.
 - It never writes to memory, so you can put your bytes anywhere.
-- It finishes, however long the slice is.
+- It finishes, however long the slice is. The proof doesn't say how soon.
 - If the slice reaches past the end of memory, the call stops with a trap before reading anything.
 
 Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.

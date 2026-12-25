@@ -270,7 +270,7 @@ def main():
                        proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None,
                        certified=args.certified)
         if verify:
-            print(verified.describe(report, args.json))
+            verified.human(verified.describe(report, args.json), sys.stdout)
             if not args.json:
                 note(report)
         elif args.json:

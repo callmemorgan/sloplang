@@ -104,7 +104,7 @@ def main():
         report = build(args.file, args.export, root=args.root, std_root=args.std_root,
                        compiler=os.environ.get("SLOPC", ROOT / "build/slopc"),
                        output=args.output, recheck=args.recheck, proof=args.proof, no_z3=args.no_z3)
-        print(verified.describe(report, args.json))
+        verified.human(verified.describe(report, args.json), sys.stdout)
     except verified.Failure as exc:
         return verified.diagnose(exc, args.json, allow_skip=False)
     except subprocess.CalledProcessError as exc:

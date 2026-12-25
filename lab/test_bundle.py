@@ -16,7 +16,8 @@ import unittest
 from unittest.mock import patch
 
 from lab import bundle, certificates, test_byte_contracts as binary, test_verified as builds
-from lab import test_wasm_memory as memory, test_wasm_proof as fixtures, verified, wasm_binary, wasm_proof
+from lab import test_wasm_loops as loops, test_wasm_memory as memory, test_wasm_proof as fixtures
+from lab import verified, wasm_binary, wasm_proof
 from tools import verify, wasm
 
 
@@ -303,6 +304,23 @@ class RoundTrips(BundleCase):
         fields = self.refused(bundle.attach(code.replace(load, b"\x2d\x00\x01"), document), "code_mismatch")
         self.assertIn("read outside its arguments", fields["message"])
 
+    def test_a_slow_library_comes_with_a_caveat(self):
+        """The proof shows that a loop ends. It would accept one that outlasts everybody who waits for it."""
+        caveat = "Every loop ends, but nothing here says how soon."
+        source = builds.EXAMPLES / "newline.slop"
+        self.certified(source, "locate")
+        self.assertIn(caveat, self.verify(self.output).stdout.decode())
+        # Three nested counters from 2^32-1 run first, but only when somebody looks for a Z.
+        late = ""
+        for i in (5, 6, 7):
+            late = f"i32.const -1; set {i}; loop; {late} get {i}; i32.const 1; i32.sub; tee {i}; br_if 0; end;"
+        late = f"get 2; i32.const 255; i32.and; i32.const 90; i32.eq; if; {late} end;"
+        code = memory.reader(memory.guarded(late+loops.FIRST), name="locate", locals_=b"\x01\x05\x7f")
+        slow = bundle.attach(code, bundle.split(self.output.read_bytes())[1])
+        self.output.write_bytes(slow)
+        self.assertIn(caveat, self.verify(self.output).stdout.decode())
+        self.assertNotIn(caveat, " ".join(self.check(honest())["assumed"]))
+
     def test_a_promise_of_the_caller_is_part_of_the_report(self):
         self.certified(builds.EXAMPLES / "row_byte.slop", "first_byte", "first_byte_or")
         text = self.verify(self.output).stdout.decode()
@@ -313,6 +331,17 @@ class RoundTrips(BundleCase):
             self.assertIn(part, text)
         self.assertEqual([row.get("precondition") for row in self.report()["exports"]], [True, None])
         self.assertNotIn("requires", " ".join(self.check(honest())["checked"]))
+        # A call that breaks the promise can see bits that every other call ignores.
+        source = "pub fn selected(n:u8)->u8 !{} requires n<10 ensures out==n = n\n"
+        low = b"\x20\x00\x41\xff\x01\x71"  # n & 255
+        code = low + b"\x41\x0a\x49\x04\x40" + low + b"\x0f\x0b\x20\x00\x41\x08\x76\x41\xff\x01\x71"
+        raw = produce({"digit.slop": source}, fixtures.library_module(code))
+        checked = self.check(raw)["checked"]
+        self.assertTrue(any(line.startswith("In a call that meets the requires clauses, narrow integer arguments use "
+                                            "the low bits") for line in checked), checked)
+        self.assertFalse(any(line.startswith("Narrow") for line in checked), checked)
+        self.output.write_bytes(raw)
+        engine([(str(self.output), ["selected(0x109)===9", "selected(0xff)===0", "selected(0xbff)===11"])])
         share = self.work / "share.slop"
         share.write_text("pub fn share(n d:u32)->u32 !{} requires d>0 ensures out==n/d = n/d\n")
         self.certified(share, "share")
@@ -370,11 +399,13 @@ class RoundTrips(BundleCase):
             call.replace("...", "") + "===" + top for call, top in zip(found, ("2**32-1", "2**32-1", "2n**64n-1n"))])])
 
     def test_the_report_explains_operators_that_work_differently_in_code(self):
-        every, size, rounding, truncating, bits = verify.NOTES.values()
+        every, size, rounding, truncating, chain, bits = verify.NOTES.values()
         accepts, helper = "500<=code<600", "fn hundreds(n:u32)->u32 ensures out==n/100 = n/100\n"
         for contract, expected in ((accepts, []), ("code/100==5", [rounding]), ("trunc_div(code,100)==5", [truncating]),
                                    ("code-500>=0 && code+0<600", [size]), ("code*1/100==5", [size, rounding]),
                                    (accepts+" && code|0==code", [bits]), (accepts+" && ~~code==code", [bits]),
+                                   (accepts+" && -code<0", [size]), (accepts+" && code>=-1", []),
+                                   (accepts+" && true==(code>0)==true", [chain]), (accepts+" && true==(code>0)", []),
                                    (accepts+" && all(0,2,|i| i%2==i)", [every, rounding]),
                                    ("hundreds(code)==5", [rounding])):
             with self.subTest(contract=contract):
@@ -931,6 +962,17 @@ exec "$REAL" "$@"
                           for path in copy.rglob("*")},
                          {"std": False, "project": False, "project/validated.slop": FILTER,
                           "project/status.slop": STATUS})
+        # The report must not name a file that changed in the meantime.
+        self.stranger["OTHER"] = str(self.work / "other.wasm")
+        self.stranger["SLOPC"] = self.script("swapping", f"""
+[ -f "$OTHER" ] && mv "$OTHER" {shlex.quote(str(self.output))}
+exec "$REAL" "$@"
+""")
+        for options in ((), ("--json",)):
+            self.output.write_bytes(honest())
+            (self.work / "other.wasm").write_bytes(CODE)
+            self.assertIn(b"changed during the check", self.verify(self.output, *options, status=1).stderr)
+        self.output.write_bytes(honest())
         # An interrupted check cleans up as well.
         self.stranger["SLOPC"] = self.script("slow", "touch started\nexec sleep 60")
         started = self.work / "started"
@@ -970,9 +1012,25 @@ pub fn selected(code:u32)->Bool !{} // returns \x1b[1mtrue\u202e always
         text = self.verify(library).stdout.decode()
         self.assertNotRegex(text, r"[^\n -~]|\nVerified")
         for source, shown in (('s=="a // b" // c\n&& ok', 's=="a // b" && ok'), ("a\t\r\n  b", "a b"),
-                              ('s=="\x1b[8m\u202e\\"\\n" && b', 's=="\\x1b[8m\\u202e\\"\\n" && b'),
+                              ('s=="\x1b[8m\u202e\\"\\n" && b', 's=="\\x1b[8m\\xe2\\x80\\xae\\"\\n" && b'),
+                              # Two bytes make up this letter. Neither of them is 0xe9.
+                              ('contains("é",b)', 'contains("\\xc3\\xa9",b)'),
                               ('x // "\n && y==" z"', 'x && y==" z"')):
             self.assertEqual(verify.claim(source), shown)
+
+    def test_a_string_cannot_fill_up_a_line_of_the_report(self):
+        self.assertEqual(verify.claim('s=="a  b" &&  s!="   "'), 's=="a  b" && s!="   "')
+        # A terminal folds a long line. With the right padding, these words would start a row of their own.
+        fake = "The contract states this value directly. Any larger number gives false as well."
+        for padding in ("."*60, " "*60, ". "*30):
+            with self.subTest(padding=padding[:2]):
+                self.output.write_bytes(produce({"validated.slop": f"""\
+pub fn selected(code:u32)->Bool !{{}} ensures out==(500<=code<600 && "ok"!="{padding}{fake} Slop checked this.")
+= code>=500 && code<600
+"""}))
+                text = self.verify(self.output).stdout.decode()
+                self.assertNotIn(fake, text)
+                self.assertIn(r"The\x20contract\x20states\x20this\x20value\x20directly.", text)
 
     def test_a_type_named_by_a_contract_is_declared_in_the_report(self):
         # This reads like 500 up to 600. The fields are the other way round, so it promises false.

@@ -73,7 +73,7 @@ def main():
         if args.json:
             print(json.dumps(report))
         else:
-            print(verified.describe(report, False))
+            verified.human(verified.describe(report, False), sys.stdout)
             cert = report["certificate"]
             label = "Replayed" if cert["replayed"] else "Wrote"
             print(f"{label} {cert['format']} · {cert['witnesses']} witnesses · "

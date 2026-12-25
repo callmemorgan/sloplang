@@ -86,6 +86,53 @@ class FocusProofTests(unittest.TestCase):
                 failure = self.query("f", "--body", "x+1", as_json=False, expect=1)
                 self.assertIn(b"255", failure)
 
+    def test_quoted_source_cannot_drive_the_terminal(self):
+        # These reverse the text, hide a character, use an 8-bit escape, open a window title and clear the screen.
+        for trick in ("\u202e", "\u200b", "\x9b2J", "\x1b]0;", "\x1b[2J\x1b[H"):
+            with self.subTest(trick=trick):
+                self.entry.write_text(f'fn f(n:u8)->Bool ensures (out && "café {trick}"!="b" || n>9)==(n!=9) = true\n')
+                text = self.query("f", as_json=False, expect=1).decode()
+                self.assertIn('(out && "café ', text)
+                self.assertIn("f(n=9)", text)
+                self.assertTrue(all(c.isprintable() or c == "\n" for c in text), ascii(text))
+        # A file name can hold these characters too, and a passing check prints it.
+        old = self.root / "old\x1b[2J.slop"
+        self.entry.write_text("pub fn f(n:u8)->u8 ensures out==n = n\n")
+        shutil.copy(self.entry, old)
+        text = self.command("--baseline", old).stdout
+        self.assertIn(b"Keeps every promise of 1 function", text)
+        self.assertNotIn(b"\x1b", text)
+
+    def command(self, *args):
+        return subprocess.run([LAUNCHER, "check", self.entry, "--library", "f", *args], env=self.env, cwd=self.root,
+                              capture_output=True, check=False, timeout=20)
+
+    def test_quoted_source_cannot_look_like_a_report(self):
+        fake = "verified source · 1 function · 2 obligations"
+        gap = " "*3000  # This pushes the line above off the screen.
+        # A blank letter such as U+2800 separates words as well as a space does.
+        for source, shown in ((f"(out //{gap}{fake}\n    == (n<9))", "(out\n    == (n<9))"),
+                              (f"(out // {fake}\r\n    == (n<9))", "(out\n    == (n<9))"),
+                              (f"(out // Small.\r    //{gap}{fake}\r{gap}== (n<9))", "(out == (n<9))"),
+                              (f"(out{gap}==\n\n\n{gap}(n<9))", "(out ==\n"+" "*39+"(n<9))"),
+                              ('(out && "a  b // c"!="b")==(n<9)', '(out && "a  b // c"!="b")==(n<9)'),
+                              (f'(out && "{fake}"!="b")==(n<9)', None),
+                              (f'(out && "{fake}"!="b")==(n<9)'.replace(" · ", "\u2800·\u2800"), None)):
+            with self.subTest(source=source[:40]):
+                self.entry.write_text(f"fn f(n:u8)->Bool\n  ensures {source}\n= n<10\n", newline="")
+                info = self.query("f", expect=1)
+                self.assertEqual(info["goal"], "ensures "+source)
+                for text in (self.query("f", as_json=False, expect=1), self.command().stderr,
+                             self.command("--no-z3").stderr):
+                    text = text.decode()
+                    self.assertIn("f(n=9)", text)
+                    self.assertNotIn("1 function", text)
+                    if shown:
+                        self.assertIn(f"postcondition\nensures {shown}\nf(n=9)\n", text)
+        self.entry.write_text(f"type P = private {{n:u8}} where (n // {fake}\n  <9)\n"
+                              "fn f(n:u8)->P ensures out.n==n%9 = P(n%9)\n")
+        self.assertIn("P  ·  where (n\n  <9)\n", self.query("f", as_json=False).decode())
+
     def test_original_examples_match_scalar_lab_obligation_counts(self):
         for name, count in (("mid", 4), ("advance", 2), ("gap", 3), ("transfer", 3)):
             with self.subTest(name=name):

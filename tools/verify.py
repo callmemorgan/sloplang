@@ -12,7 +12,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import sys
 import tempfile
@@ -24,16 +23,13 @@ if not __package__:
 
 from lab import baseline, bundle, certificates, codeproof, verified, wasm_proof
 from lab.contracts import Rejected
-from lab.focus_proof import assumptions, count, human, question_count
+from lab.focus_proof import assumptions, count, human, printable, question_count, quoted
 from lab.induction import preorder
 from tools import limits
 
 
 # The exit status when a limit ends the check.
 GAVE_UP = 3
-# A comment is not a promise, and it could hide the end of a clause once
-# the lines are joined. Strings are the only place where spaces matter.
-TRIVIA = re.compile(r'("(?:[^"\\]|\\.)*")|(?:[ \t\r\n]|//[^\r\n]*)+')
 # How the instruction check tied each result to the source.
 TIES = {"definition": "The contract states this value directly.",
         "unique_contract": "The contract allows only this value.",
@@ -54,6 +50,7 @@ NOTES = {("all",): "all(a,b,|i| rule) says that the rule holds for every i from 
          ("+", "-", "*"): "Numbers have no size limit, so +, - and * never overflow or wrap around.",
          ("/", "%"): "/ rounds down and % is never negative.",
          ("trunc_div", "trunc_rem"): "trunc_div rounds toward zero, and trunc_rem is what remains.",
+         ("==",): "a==b==c means that a==b and b==c.",
          ("<<", ">>", "&", "|", "^", "~"):
          "Bit operations keep the size of their first operand. << drops the bits that no longer fit."}
 # JavaScript reads every result as a signed number.
@@ -62,14 +59,8 @@ LOCAL = {"same": "same as your copy", "different": "NOT the same as your copy",
          "missing": "NOT in your copy of Slop"}
 
 
-def printable(text):
-    """Show untrusted text without letting it drive a terminal or reorder a line."""
-    text = text.encode("ascii", "backslashreplace").decode()
-    return re.sub(r"[\x00-\x1f\x7f]", lambda c: f"\\x{ord(c[0]):02x}", text)
-
-
 def claim(text):
-    return printable(TRIVIA.sub(lambda part: part[1] or " ", text).strip())
+    return printable(quoted(text, lines=False))
 
 
 def tidy(value, labels, key=None):
@@ -182,10 +173,16 @@ def mentioned(program, exports):
 
 
 def operator(node):
+    # Code has no chains, and other languages compare the first answer with c. A range such as 1<=n<9 is clear.
+    if node.kind == "compare" and len(node.args) > 3 and any(op.text in ("==", "!=") for op in node.args[1::2]):
+        return "=="
     if node.kind == "binary":
         return node.args[1].text
     if node.kind == "call":
         return node.args[0].text
+    # Code can't negate an unsigned number, but a contract gives a value below zero.
+    if node.kind == "minus" and node.args[0].kind != "number":
+        return "-"
     return {"add": "+", "sub": "-", "complement": "~"}.get(node.kind)
 
 
@@ -317,7 +314,9 @@ def check(raw, compiler, expected=None, folder=None):
             *(["A slice is two words, the address of its first byte and its length. A call reads only the bytes "
                "inside its slices, whatever the rest of memory holds. Nothing in the module writes to memory."]
               if reads else []),
-            "Narrow integer arguments use the low bits of their word, and a Bool argument is true unless its word "
+            # After a broken promise, nothing ties the result to the source, so it can depend on any bit.
+            ("In a call that meets the requires clauses, narrow" if promised else "Narrow") +
+            " integer arguments use the low bits of their word, and a Bool argument is true unless its word "
             "is zero. Results fill the whole word, and a Bool result is 0 or 1.",
             "The module imports nothing, runs nothing when loaded and exports only these functions and its memory. " +
             (f"Its memory has {least} and cannot grow." if least == most else
@@ -326,6 +325,9 @@ def check(raw, compiler, expected=None, folder=None):
                 f"The library keeps every promise that {wanted['file']} makes about {', '.join(wanted['functions'])}."]),
         ],
         "assumed": [*ASSUMED, f"{chosen} Nothing here says who built the file.",
+                    # A few nested counters can need longer than the age of the universe.
+                    *(["You can stop a call that takes too long. Every loop ends, but nothing here says how soon."]
+                      if any(row["loops"] for row in exports) else []),
                     *(f"The proof of other carried functions {line[0].lower()}{line[1:]}."
                       for line in assumptions(source) if line.startswith("Assumes"))],
     }
@@ -369,7 +371,11 @@ def describe(report):
 def job(args, folder):
     """Check the file named on the command line, print what came of it and return the exit status."""
     try:
-        _, _, report = check(read(args.file), os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder)
+        raw = read(args.file)
+        _, _, report = check(raw, os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder)
+        # The report names a file. Another process may have replaced it since.
+        if read(args.file) != raw:
+            raise verified.Failure("stale_context", f"{args.file} changed during the check")
     except (verified.Failure, OSError) as exc:
         if limits.cause(exc):
             raise

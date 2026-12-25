@@ -383,7 +383,7 @@ def run(args):
             check_linked(command, report, work / "program", entry)
             confirm_proof(report)
         check_destination(report, args.output)
-        print(describe(report, args.json))
+        human(describe(report, args.json), sys.stdout)
         return
 
     if args.module_proofs:
@@ -392,7 +392,7 @@ def run(args):
     else:
         code, report, entry = whole_program(args, command)
     if args.mode == "check":
-        print(describe(report, args.json))
+        human(describe(report, args.json), sys.stdout)
     else:
         check_destination(report, args.output)
         candidate.write_bytes(code)

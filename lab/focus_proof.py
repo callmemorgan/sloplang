@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -333,6 +334,33 @@ def show_outcome(name, value, source=None):
     return json.dumps(function_name(value, source))
 
 
+# Strings are the only place in a clause where a space or a // means something.
+TRIVIA = re.compile(r'("(?:[^"\\]|\\.)*")|(?:[ \t\r\n]|//[^\r\n]*)+')
+
+
+def printable(text):
+    """Show untrusted text without letting it drive a terminal or reorder a line.
+
+    A string holds the UTF-8 bytes of its text, so each byte gets its own escape.
+    """
+    return "".join(chr(b) if 32 <= b < 127 else f"\\x{b:02x}" for b in text.encode("utf-8", "surrogatepass"))
+
+
+def quoted(source, *, lines=True):
+    """Show a clause so that no part of it can pass for a line of the report.
+
+    That leaves out comments and long gaps. A terminal also folds a long line,
+    and a string could then fill a whole row. A long string gets no spaces.
+    """
+    def kept(part):
+        if text := part[1]:
+            return printable(text).replace(" ", r"\x20") if len(text) > 40 else text
+        line = lines and re.search(r"\n[ \t]*\Z", part[0])
+        return line[0][:40] if line else " "
+
+    return TRIVIA.sub(kept, source).strip()
+
+
 def explain(info):
     source = info.get("file")
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
@@ -345,7 +373,7 @@ def explain(info):
         contract = info.get("contract_file")
         if contract and contract != info.get("file"):
             lines.append(f'{contract} — {info["callee"]}')
-        lines.append(info["goal"])
+        lines.append(quoted(info["goal"]))
     for key in ("inputs", "arguments"):
         if info.get(key):
             owner = info["function"] if key == "inputs" else info["callee"]
@@ -473,7 +501,13 @@ def assumptions(report):
             yield "Assumes allocation succeeds"
 
 
+def visible(text):
+    """Keep text readable without letting it drive the terminal."""
+    return "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in text)
+
+
 def human(text, stream):
+    text = visible(text)
     try:
         print(text, file=stream)
     except UnicodeEncodeError:
@@ -508,7 +542,7 @@ def main(compiler, project, name, *args):
                 lines.append(f"Generated and replayed {questions} without Z3")
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
-                lines.append(f'{rule["record"]}  ·  {rule["goal"]}')
+                lines.append(f'{rule["record"]}  ·  {quoted(rule["goal"])}')
             for row in result["functions"]:
                 if row.get("warning"):
                     lines.append(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')
