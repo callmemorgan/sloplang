@@ -127,6 +127,12 @@ class ParallelTests(AppTests):
                          [["echo", "one two", "'three'"], ["echo", "four", ""]])
         self.assertEqual(self.docs("--xargs", "-s11", "--dry-run", "echo", data=b"aa bb cc"),
                          [["echo", "aa", "bb"], ["echo", "cc"]])
+        # Only parallel gives ::: a meaning. With -I, a command that has no
+        # marker runs once per line without the line.
+        self.assertEqual(self.docs("--xargs", "--dry-run", "echo", "x", ":::", "y", data=b"a b"),
+                         [["echo", "x", ":::", "y", "a", "b"]])
+        self.assertEqual(self.docs("--xargs", "-I{}", "--dry-run", "echo", "hi", data=b"a\nb\n"),
+                         [["echo", "hi"]] * 2)
 
     def test_quoted_word_and_records_across_reads(self):
         data = b"x" * 65534
@@ -272,6 +278,7 @@ class ParallelTests(AppTests):
         for args in [(), ("-j33", "echo"), ("-n0", "echo"), ("--unknown", "echo"),
                      ("-dlong", "echo"), ("--jobs",), ("-I", "", "echo"),
                      ("--pipe", "echo", ":::", "x"), ("--pipe", "-I!", "echo"),
+                     ("echo", ":::", "a", ":::", "b"), ("echo", ":::", "a", ":::+", "b"),
                      ("--halt=never", "echo"), ("--timeout", "-1", "echo"),
                      ("-s0", "echo"), ("-n4096", "echo"), ("--timeout", "9"*50, "echo")]:
             with self.subTest(args=args):

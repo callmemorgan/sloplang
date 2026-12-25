@@ -142,6 +142,23 @@ class DiffTests(AppTests):
                            input=patch, capture_output=True, check=True, timeout=10)
             self.assertEqual(target.read_bytes(), b)
 
+    @unittest.skipUnless(shutil.which("patch"), "needs a patch executable")
+    def test_patch_finds_files_with_unusual_names(self):
+        # Patch and Git read C escapes in a quoted name, not JSON escapes.
+        for name in (b"c\x01d", b"tab\there", b'a "b" \\c', b"long name \xff", b"\x7f\x1b[0m", "é ü".encode()):
+            with self.subTest(name=name):
+                path = os.path.join(os.fsencode(self.root), name)
+                Path(os.fsdecode(path)).write_bytes(b"one\n")
+                self.b.write_bytes(b"two\n")
+                patch = self.invoke("-L", name, "-L", name, name, "b")
+                self.assertNotIn(b"\\u", patch)
+                subprocess.run(["patch", "-p0", "--batch", "-s"], cwd=self.root, input=patch,
+                               capture_output=True, check=True, timeout=10)
+                self.assertEqual(Path(os.fsdecode(path)).read_bytes(), b"two\n")
+        self.files(b"x", b"y")
+        self.assertTrue(self.invoke("-L", b"\x01\x7f7", "-L", b"\xff\r ", "a", "b")
+                        .startswith(b'--- "\\001\\1777"\n+++ "\xff\\r "\n'))
+
     def test_slop_declarations_and_source_order(self):
         left = (b"// ignored fake()\npub type Item = None | Some(usize)\n"
                 b"pub fn f(x:usize)->usize = x+2\nfn gone()->Unit = ()\n"

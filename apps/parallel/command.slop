@@ -78,7 +78,8 @@ pub fn command(o:Options,group:Bytes,id:usize)->Result[Vec[Bytes],Bytes] = {
       at=stop+1
     }
   }
-  if !o.pipe && !replaced {
+  // With xargs -I, a command that has no marker runs without the item.
+  if !o.pipe && !replaced && (!o.xargs || o.marker=="") {
     if group.len>o.limit-size { return Err("command exceeds the size limit") }
     let mut at=0
     while at<group.len decreases group.len-at {

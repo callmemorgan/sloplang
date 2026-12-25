@@ -1,5 +1,23 @@
 use apps.diff.lines.{Lines,Range,length,line,changes,get}
-use apps.usage.names.{quoted}
+
+// Patch and Git read C escapes in a quoted name. Bytes above 127 stay
+// as they are, so a UTF-8 name remains readable.
+fn escaped(c:u8)->Unit = {
+  if c>=32 && c!=127 {
+    if c==34 || c==92 { write_byte(92) }
+    write_byte(c)
+    return ()
+  }
+  write_byte(92)
+  let names="abtnvfr"
+  let n=widen(c)
+  if n>=7 && n<=13 then write_byte(names[n-7])
+  else {
+    write_num(n/64)
+    write_num(n/8%8)
+    write_num(n%8)
+  }
+}
 
 fn header(prefix name:Bytes)->Unit = {
   print_bytes(prefix)
@@ -8,10 +26,9 @@ fn header(prefix name:Bytes)->Unit = {
     if name[i]<=32 || contains("\"\\",name[i]) || name[i]==127 { escape=true }
   }
   if escape then {
-    let b=buffer()
-    quoted(b,name)
-    buf_write(b)
-    write_byte(10)
+    write_byte(34)
+    for i in 0..name.len { escaped(name[i]) }
+    print_line("\"")
   } else print_line(name)
 }
 
