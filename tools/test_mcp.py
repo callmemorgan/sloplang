@@ -269,8 +269,13 @@ class McpTests(unittest.TestCase):
         self.assertLess(len(cut), 31_000)
         self.assertRegex(cut, r"\n\nThis is only the start\. [\d,]+ more lines didn't fit\. Ask for less at once\.$")
 
+    def small_library(self):
+        """Slop's own library grows, so a new name in it could be close to one that a test gets wrong on purpose."""
+        self.write({"core.slop": "", "option.slop": "pub type Option[T] = Some(T) | None\npub fn map(x:usize)->usize = x\n"}, self.outside / "std")
+        return "--std-root", str(self.outside / "std")
+
     def test_focus(self):
-        client = self.start()
+        client = self.start(*self.small_library())
         text = client.text("focus", symbols=["double", "pick", "doubel"], callers=True)
         self.assertEqual(text.splitlines(), [
             f"lib/math.slop:1-5 (revision {revision(MATH)})", *MATH.splitlines()[:5], "Used by:", "  main.slop:7:4: main calls it at 8:37", "",
@@ -332,7 +337,7 @@ class McpTests(unittest.TestCase):
 
     def test_names_with_a_path(self):
         self.write({"app/math.slop": "pub fn double(x:usize)->usize = x\npub type Reply = Yes | Maybe\n", "app/deep/tool.slop": "fn tool(size:usize)->usize = size\nfn main()->Unit = print_num(tool(1))\n"})
-        client = self.start()
+        client = self.start(*self.small_library())
         for name in ("lib.math.double", "lib/math.slop.double", "lib/math.slop:double", "lib.math.slop.double"):
             self.assertTrue(client.text("focus", symbols=[name]).startswith("lib/math.slop:1-5 "), name)
         for name, file in (("tool.slop.tool", "app/deep/tool.slop"), ("deep.tool.tool", "app/deep/tool.slop"), ("app.math.Reply", "app/math.slop"), ("app.math.Reply.Maybe", "app/math.slop"),
