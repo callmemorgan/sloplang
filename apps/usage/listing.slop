@@ -1,6 +1,6 @@
 // Rendering needs only the hierarchy and labels. Imported paths are always
 // data, never operands for filesystem calls.
-use std.tree.{EntryKind,entry_kind,tree_is,kind_code,decode_kind}
+use std.tree.{EntryKind,entry_kind,mode_kind,is_kind,kind_code,decode_kind}
 
 pub type Archive = {labels:WordMap,parents:Words,depths:Words,kinds:Words,names:Words,paths:Words}
 pub type Listing = Live(PathTree) | Saved(Archive)
@@ -56,13 +56,20 @@ pub fn depth_of(t:Listing,i:usize)->usize !{state} = match t {
   Saved(a) => word_get(a.depths,i)
 }
 
+// A directory that could not be listed was still measured. Its kind
+// reports the failure, but its mode keeps the type.
+pub fn live_kind(t:PathTree,i:usize)->EntryKind !{state} = {
+  let kind=entry_kind(t,i)
+  if is_kind(kind,EntryError) && is_kind(mode_kind(tree_mode(t,i)),Directory) then Directory else kind
+}
+
 pub fn kind_of(t:Listing,i:usize)->EntryKind !{state} = match t {
-  Live(tree) => entry_kind(tree,i),
+  Live(tree) => live_kind(tree,i),
   Saved(a) => decode_kind(word_get(a.kinds,i))
 }
 
 pub fn is_directory(t:Listing,i:usize)->Bool !{state} = match t {
-  Live(tree) => tree_is(tree,i,Directory),
+  Live(tree) => is_kind(live_kind(tree,i),Directory),
   Saved(a) => word_get(a.kinds,i)==kind_code(Directory)
 }
 

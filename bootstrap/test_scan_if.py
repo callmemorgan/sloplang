@@ -122,7 +122,8 @@ class ScanIfChecks:
         (self.tree / "broken").symlink_to("missing")
         (self.tree / "okbroken").symlink_to("missing")
         (self.tree / "cycle").symlink_to(".")
-        self.assertEqual(set(self.scan(0)), {b"tree", b"tree/okbroken"})
+        (self.tree / "okself").symlink_to("okself")
+        self.assertEqual(set(self.scan(0)), {b"tree", b"tree/okbroken", b"tree/okself"})
         for flags in (512, 512 + 4 + 8 + 32):
             rows = self.scan(flags, 4)
             self.assertEqual(rows[b"tree/alias"][1], 2)
@@ -133,6 +134,8 @@ class ScanIfChecks:
             kept = self.scan(flags + 8192, 4)
             self.assertNotIn(b"tree/broken", kept)
             self.assertEqual(kept[b"tree/okbroken"][1:3], (3, 0))
+            # A loop is a failure, not a missing target.
+            self.assertEqual(kept[b"tree/okself"][1:3], (0, errno.ELOOP))
 
     def test_explicit_roots_are_never_filtered(self):
         (self.tree / "drop").write_bytes(b"root")

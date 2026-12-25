@@ -2,6 +2,7 @@
 
 import calendar
 import datetime
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -346,6 +347,25 @@ class FinderTests(AppTests):
         self.check_lines(["tree/x.rs"], "-Itf", "-E", "*", "-E", "!*.rs", "", "tree")
         self.check_lines([], "-Itf", "-E", "*", "-E", "!*.rs", "-E", "*", "", "tree")
 
+    def test_ignore_rules_can_include_hidden_names(self):
+        for name in ("a", ".env", ".github/wf/ci.yml", ".github/.cache", "sub/.env", "sub/b"):
+            self.put(name)
+        self.put(".gitignore", b".*\n!.gitignore\n!.github\n")
+        self.check_lines(["tree/a", "tree/sub/", "tree/sub/b"], "", "tree")
+        (self.root / ".git").mkdir()
+        shown = ["tree/a", "tree/sub/", "tree/sub/b", "tree/.github/", "tree/.github/wf/",
+                 "tree/.github/wf/ci.yml", "tree/.gitignore"]
+        for flags in (("-j1",), ("-j4",), ("-L",)):
+            self.check_lines(shown, *flags, "", "tree")
+        self.check_lines(["tree/.github/wf/ci.yml"], "-S0b", "-e", "yml", "", "tree")
+        self.check_lines(["tree/.github/"], "--prune", "github", "tree")
+        self.check_lines(shown[:3], "--no-ignore-vcs", "", "tree")
+        self.check_lines(shown[:3], "-I", "", "tree")
+        self.put("sub/.fdignore", b"!.env\n")
+        self.check_lines(["tree/sub/.env"], "env", "tree")
+        self.put(".ignore", b".github\n")
+        self.check_lines(shown[:3] + ["tree/sub/.env", "tree/.gitignore"], "", "tree")
+
     def test_nested_repository_and_ancestor_rules(self):
         (self.root / ".git").mkdir()
         self.put(".gitignore", b"*.tmp\n")
@@ -396,6 +416,60 @@ class FinderTests(AppTests):
         self.check_lines(["tree/missing"], "-L", "-tl", "", "tree")
         self.check_lines(["tree/src/file", "tree/alias/file", "tree/link"], "-Ltf", "", "tree")
         self.check_lines(["tree/alias/file"], "-tf", "", "tree/alias")
+
+    def test_followed_links_that_fail_are_errors_unless_the_target_is_missing(self):
+        self.put("file")
+        for name, target in (("missing", "absent"), ("self", "self"), ("below", "file/x")):
+            (self.root / name).symlink_to(target)
+        self.check_lines(["tree/missing", "tree/self", "tree/below"], "-tl", "", "tree")
+        proc = subprocess.run([self.exe, "-L", "-tl", "--show-errors", "", "tree"], cwd=self.cwd,
+                              env=self.env, capture_output=True, timeout=5)
+        self.assertEqual((proc.returncode, proc.stdout), (0, b"tree/missing\n"))
+        self.assertCountEqual(proc.stderr.decode().splitlines(),
+                              [f"sfd: tree/{name}: {os.strerror(code)}"
+                               for name, code in (("self", errno.ELOOP), ("below", errno.ENOTDIR))])
+
+    @unittest.skipUnless(os.geteuid(), "root can list any directory")
+    def test_unreadable_directories_are_listed_and_reported(self):
+        for name in ("ok/file", "locked/file", "private/file", "outer/inner/file"):
+            self.put(name, b"x")
+        (self.root / "alias").symlink_to("locked")
+        (self.root / "ok/up").symlink_to("..")
+        for name, mode in (("locked", 0), ("private", 0o311), ("outer", 0o444)):
+            self.addCleanup((self.root / name).chmod, 0o755)
+            (self.root / name).chmod(mode)
+        dirs = ["tree/locked/", "tree/private/", "tree/ok/", "tree/outer/", "tree/outer/inner/"]
+        denied = os.strerror(errno.EACCES)
+        for jobs in ("-j1", "-j4"):
+            self.check_lines(dirs + ["tree/ok/file", "tree/ok/up", "tree/alias"], jobs, "", "tree")
+            self.check_lines(dirs, jobs, "-td", "", "tree")
+            self.check_lines(["tree/locked/"], jobs, "-td", "--and", "ed$", "^lock", "tree")
+            self.check_lines(["tree/locked/"], jobs, "--exact-depth=1", "--changed-within=1d", "-g", "lock*", "tree")
+            self.check_lines(dirs[1:], jobs, "-td", "-E", "locked/", "", "tree")
+            self.check_lines([], jobs, "-te", "", "tree")
+            # Followed links to a closed directory or an ancestor are only errors.
+            self.check_lines(dirs + ["tree/ok/file"], jobs, "-L", "", "tree")
+            self.check_lines(dirs + ["tree/ok/file", "tree/ok/up", "tree/alias"], jobs, "--one-file-system", "", "tree")
+            for query, hits in ((("locked",), ["tree/locked/"]), (("--and", "z", "e"), [])):
+                with self.subTest(jobs=jobs, query=query):
+                    proc = subprocess.run([self.exe, jobs, "--show-errors", *query, "tree"], cwd=self.cwd,
+                                          env=self.env, capture_output=True, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout.decode().splitlines()), (0, hits))
+                    self.assertCountEqual(proc.stderr.decode().splitlines(),
+                                          [f"sfd: {path}: {denied}" for path in
+                                           ("tree/locked", "tree/private", "tree/outer/inner")])
+        self.assertEqual(self.run_finder("-q", "locked", "tree"), b"")
+
+    @unittest.skipUnless(os.geteuid(), "root can search any directory")
+    def test_directory_rules_apply_when_stat_fails(self):
+        outer = self.root / "outer"
+        for name in ("inner", "skip", ".on", ".off"):
+            (outer / name).mkdir(parents=True)
+        self.put(".ignore", b"skip/\n!.on/\n")
+        self.addCleanup(outer.chmod, 0o755)
+        outer.chmod(0o444)
+        for flags in ((), ("-L",), ("--one-file-system",)):
+            self.check_lines(["tree/outer/", "tree/outer/inner/", "tree/outer/.on/"], *flags, "", "tree")
 
     def test_changed_at_a_strict_utc_boundary(self):
         epoch = 1_577_836_800_000_000_000  # 2020-01-01 UTC

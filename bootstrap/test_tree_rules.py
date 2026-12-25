@@ -211,6 +211,41 @@ class RuleChecks:
         self.assertEqual(list(self.scan(policy=8, rules=rules)),
                          ["tree/keep", "tree/lib/sub/x.py", "tree/other/c.rs"])
 
+    def test_an_included_dot_name_is_not_hidden(self):
+        leaves = ["a", ".e", ".h/f", ".h/.g", ".h/.in/z", "n/a", "n/.e", "n/.d/x/y", "n/m/.e", "n/m/b"]
+        plain = ["a", "n/a", "n/m/b"]
+        for i in range(400):
+            plain.append(f"n/many/{i}")
+        for name in leaves + plain:
+            self.put("tree/" + name)
+        for file, rules, shown in [
+                (".ignore", b"!keep\n!*/a\n", []),
+                (".ignore", b"!.h\n", [".h/f"]),
+                (".rgignore", b"!.h/\n!/n/.d\n", [".h/f", "n/.d/x/y"]),
+                (".ignore", b"!.*\n.e\n", [".h/f", ".h/.g", ".h/.in/z", "n/.d/x/y", ".ignore"]),
+                (".gitignore", b"!n/**/.e\n", ["n/.e", "n/m/.e"]),
+                (".ignore", b"![.]e\n!\\.h\n!?d\n", [".e", ".h/f", "n/.e", "n/.d/x/y", "n/m/.e"]),
+                # Below a directory that stays hidden, no rule applies.
+                (".ignore", b"!.h/.in/z\n!.d/\n", ["n/.d/x/y"]),
+                # The nearest rule file is read only after the names around it.
+                ("n/.ignore", b"!.*", ["n/.e", "n/.d/x/y", "n/m/.e", "n/.ignore"]),
+                ("n/m/.rgignore", b"!.e\n", ["n/m/.e"])]:
+            self.put("tree/" + file, rules)
+            for flags, jobs in [(LOCAL, 1), (LOCAL, 4), (LOCAL | READ, 4)]:
+                with self.subTest(file=file, rules=rules, flags=flags, jobs=jobs):
+                    (self.work / "tree/.git").mkdir(exist_ok=True)
+                    self.assertEqual(set(self.scan(flags=flags, jobs=jobs)), {"tree/" + n for n in plain + shown})
+            (self.work / "tree" / file).unlink()
+        # A policy that hides only directories follows the same rules.
+        self.put("tree/.ignore", b"!.h\n")
+        self.assertEqual(set(self.scan(flags=LOCAL - 1 + 1024)),
+                         {"tree/" + n for n in plain + [".e", ".h/f", ".h/.g", "n/.e", "n/m/.e", ".ignore"]})
+        # A rule for hidden names does not carry over into a nested repository.
+        self.put("tree/.ignore", b"")
+        self.put("tree/.gitignore", b"!.e\n")
+        (self.work / "tree/n/.git").mkdir()
+        self.assertEqual(set(self.scan()), {"tree/" + n for n in plain + [".e"]})
+
     def test_empty_and_repeated_flat_choices(self):
         for name in ("build/kept", "build-cache/kept", "build-other/kept"):
             self.put("tree/" + name)
@@ -307,3 +342,30 @@ class NativeRuleTests(RuleChecks, unittest.TestCase):
 
 class PythonRuleTests(RuleChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+
+class RuleRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "selects between two Linux listings")
+    def test_portable_listing_returns_for_included_dot_names(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("a", ".b", ".c/d", "e/.b", "e/f"):
+            (work / "tree" / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / "tree" / name).touch()
+        exe = work / "scan"
+        build_c(exe, br"""
+#define _GNU_SOURCE
+#include "runtime.h"
+#include <dirent.h>
+#include <sys/syscall.h>
+#undef SYS_getdents64
+#include "path_tree.h"
+int main(void) {
+    PathTree t = sl_scan_tree((Bytes){(const uint8_t *)"tree", 4}, PT_HIDE | PT_IGNORE | PT_SORT, 1);
+    for (size_t i = 0; i < sl_tree_len(t); ++i) puts((const char *)sl_tree_path(t, i).data);
+}
+""")
+        for rules, shown in (("", ["a", "e", "e/f"]), ("!.b\n", [".b", "a", "e", "e/.b", "e/f"]),
+                             ("!.c\n", [".c", ".c/d", "a", "e", "e/f"])):
+            (work / "tree/.ignore").write_text(rules)
+            out = subprocess.run([exe], cwd=work, check=True, capture_output=True, timeout=10).stdout
+            self.assertEqual(out.decode().split(), ["tree"] + ["tree/" + name for name in shown])

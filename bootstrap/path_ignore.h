@@ -20,13 +20,18 @@ typedef struct PtRule {
     const char *components_end, *prefix;
     size_t base;
     unsigned priority;
-    bool include, directory, rooted, choices;
+    bool include, directory, rooted, choices, dots;
 } PtRule;
 
 struct PtFilter {
     PtRule *rules;
     bool repo;
 };
+
+// Hidden entries are worth a look only if some rule can include a dot name.
+static inline bool pt_dots(const PtFilter *filter) {
+    return filter && filter->rules && filter->rules->dots;
+}
 
 static const PtFilter *pt_filter(PtWorker *w, PtRule *rules, bool repo) {
     PtFilter *filter = pt_alloc(w, sizeof *filter);
@@ -112,6 +117,8 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
             if (*line == '/') ++line;
             if (*line) {
                 if (w->pool->policy & PT_IGNORE_CASE) pt_lower_pattern(line);
+                const char *slash = strrchr(line, '/');
+                bool dots = include && strchr(".*?[{\\", slash ? slash[1] : *line);
                 PtRule *rule = pt_alloc(w, sizeof *rule);
                 // Split globstars and brace choices by component. Simple names
                 // and anchored patterns stay on the fnmatch fast path.
@@ -131,7 +138,8 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
                         else if (*s == '/') *s = 0;
                     }
                 }
-                *rule = (PtRule){rules, line, end, prefix, base, priority, include, dir, rooted, choices};
+                *rule = (PtRule){rules, line, end, prefix, base, priority, include, dir, rooted, choices,
+                                 dots || (rules && rules->dots)};
                 rules = rule;
             }
         }
@@ -345,18 +353,20 @@ static bool pt_below(const PtItem *p, Bytes dir) {
     return dir.len && p->len > dir.len && p->path[dir.len] == '/' && !memcmp(p->path, dir.data, dir.len);
 }
 
-static inline bool pt_ignored(PtWorker *w, const PtItem *p, const PtFilter *filter) {
-    if (!filter || ((w->pool->flags & PT_IGNORE_DIRS) && p->kind != PT_DIR)) return false;
+enum { PT_UNMATCHED, PT_IGNORED, PT_INCLUDED };
+static inline int pt_ignored(PtWorker *w, const PtItem *p, bool dir, const PtFilter *filter) {
+    if (!filter || ((w->pool->flags & PT_IGNORE_DIRS) && !dir)) return PT_UNMATCHED;
     PtRule *rule = filter->rules;
     unsigned best = 0;
-    bool ignored = false, vcs = true;
+    int verdict = PT_UNMATCHED;
+    bool vcs = true;
     for (; rule; rule = rule->prev) {
         if (rule->priority == PT_BOUNDARY) {
             vcs = false;
             continue;
         }
         if (!vcs && (rule->priority == PT_EXCLUDE || rule->priority == PT_GIT_RULE)) continue;
-        if (best >= rule->priority || (rule->directory && p->kind != PT_DIR)) continue;
+        if (best >= rule->priority || (rule->directory && !dir)) continue;
         size_t base = rule->rooted ? rule->base : p->offset;
         if (rule->rooted && rule->priority == PT_EXPLICIT && pt_below(p, w->pool->cwd))
             base = w->pool->cwd.len + 1;
@@ -378,10 +388,10 @@ static inline bool pt_ignored(PtWorker *w, const PtItem *p, const PtFilter *filt
         if (rule->components_end ? pt_globstar(rule, full)
                                  : !fnmatch(rule->pattern, path, FNM_PATHNAME)) {
             best = rule->priority;
-            ignored = !rule->include;
+            verdict = rule->include ? PT_INCLUDED : PT_IGNORED;
         }
     }
-    return ignored;
+    return verdict;
 }
 
 // A repository marker can be a link, but a rule file cannot.
@@ -434,7 +444,7 @@ static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *director
     if (new_repo) {
         if (rules && (repo || (policy & PT_NO_REQUIRE_GIT))) {
             PtRule *stop = pt_alloc(w, sizeof *stop);
-            *stop = (PtRule){.prev = rules};
+            *stop = (PtRule){.prev = rules, .dots = rules->dots};
             rules = stop;
         }
         repo = true;

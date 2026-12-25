@@ -1,11 +1,13 @@
 """Exercise Slop directory accounting using the host's actual allocation units."""
 
+import errno
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unittest
 
 from tools.app_test import AppTests
 
@@ -235,6 +237,62 @@ class DiskUsageTests(AppTests):
         result = subprocess.run([self.exe, "-bs", "a", "b"], cwd=self.work, capture_output=True, timeout=5)
         self.assertEqual((result.returncode, result.stdout), (1, b"0\ta\n2\tb\n"))
         self.assertIn(b"sdu: cannot access 'a/blocked':", result.stderr)
+
+    @unittest.skipUnless(os.geteuid(), "root can list any directory")
+    def test_unreadable_directories_keep_their_own_charge(self):
+        self.put("t/ok/file", b"data")
+        (self.work / "t/ok/up").symlink_to("..")
+        (self.work / "t/a").mkdir()
+        (self.work / "t/a/alias").symlink_to("../locked")
+        for name, mode in (("locked", 0), ("private", 0o311)):
+            path = self.put(f"t/{name}/file", b"hidden").parent
+            self.addCleanup(path.chmod, 0o755)
+            path.chmod(mode)
+        denied = os.fsencode(os.strerror(errno.EACCES))
+
+        def run(*args):
+            result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            return result.stdout, sorted(result.stderr.splitlines())
+
+        def errors(*names):
+            return [b"sdu: cannot access '%s': %s" % (name, denied) for name in names]
+
+        def blocks(*names):
+            seen = {(s.st_dev, s.st_ino): s.st_blocks for s in map(os.lstat, (self.work / n for n in names))}
+            return (sum(seen.values()) + 1) // 2
+
+        both = errors(b"t/locked", b"t/private")
+        out, err = run("-k", "t")
+        everything = ("t", "t/ok", "t/ok/file", "t/ok/up", "t/a", "t/a/alias", "t/locked", "t/private")
+        self.assertEqual({path: int(n) for n, path in (row.split("\t") for row in out.decode().splitlines())},
+                         {"t": blocks(*everything), "t/ok": blocks("t/ok", "t/ok/file", "t/ok/up"),
+                          "t/a": blocks("t/a", "t/a/alias"), "t/locked": blocks("t/locked"),
+                          "t/private": blocks("t/private")})
+        self.assertEqual(err, both)
+        self.assertEqual(run("-ks", "t"), (b"%d\tt\n" % blocks(*everything), both))
+        self.assertEqual(run("-ks", "-E", "locked/", "t"),
+                         (b"%d\tt\n" % blocks(*(n for n in everything if n != "t/locked")), both[1:]))
+        # Of two names for a directory, only the first one counts or complains.
+        out, err = run("-bL", "t")
+        self.assertCountEqual(out.splitlines(), [b"0\tt/a/alias", b"0\tt/a", b"4\tt/ok", b"0\tt/private", b"4\tt"])
+        self.assertEqual(err, errors(b"t/a/alias", b"t/private"))
+        # A size that comes from the inode must not count as file content.
+        for flags, dirs, files in ((("-a",), 5, 1), (("-aL",), 5, 1), (("-aLl",), 6, 1), (("-a", "-E", "locked"), 4, 1)):
+            with self.subTest(flags=flags):
+                out, err = run(*flags, "--json", "--by-ext", "--sort=name", "t")
+                live = json.loads(out)
+                self.assertEqual((live["dir_count"], live["file_count"], live["error_count"]), (dirs, files, len(err)))
+                names = {e["path"]: e["kind"] for e in live["entries"]}
+                if "locked" not in flags:
+                    self.assertEqual(names["t/a/alias" if "-aL" in flags else "t/locked"], "dir")
+                self.assertEqual(names["t/private"], "dir")
+                exported = run("-o-", *flags, "t")[0]
+                saved = json.loads(self.invoke("-f-", "-a", "--json", "--by-ext", "--sort=name",
+                                               data=exported, status=1))
+                for report in (live, saved):
+                    report.pop("scan_ms")
+                self.assertEqual(live, saved)
 
     def test_trailing_slash_and_ancestor_cycle(self):
         self.put("real/dir/file", b"123456789")

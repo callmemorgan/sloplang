@@ -83,6 +83,10 @@ fn main()->Unit = {
     print_num(if is_special(mode,CharacterDevice) then 1 else 0)
   } else if arg(0)=="trim" then print_line(trim_slashes(arg(1)))
   else if arg(0)=="root" then display(inspect_root(arg(1),FollowRoot))
+  else if arg(0)=="plain" then {
+    enable(mut opts,SortPaths)
+    display(snapshot("tree",opts,3))
+  }
   else {
     enable(mut opts,SortPaths)
     enable(mut opts,MaxDepth(1))
@@ -181,6 +185,23 @@ fn main()->Unit = {
         self.assertEqual(self.invoke("root", "broken"), [b"broken\t0\t0\t%d\t0\t" % errno.ENOENT])
         for raw, trimmed in (("", b""), ("////", b"/"), ("a//b///", b"a//b"), ("a", b"a")):
             self.assertEqual(self.invoke("trim", raw), [trimmed])
+
+    @unittest.skipUnless(os.geteuid(), "root can list any directory")
+    def test_unlisted_directory_keeps_its_type_in_the_mode(self):
+        for name in ("a", "locked"):
+            (self.work / "tree" / name).mkdir(parents=True)
+            (self.work / "tree" / name / "f").touch()
+        locked = self.work / "tree/locked"
+        self.addCleanup(locked.chmod, 0o755)
+        for mode in (0, 0o311):
+            locked.chmod(mode)
+            row = b"tree/locked\t0\t2\t%d\t0\t" % errno.EACCES
+            self.assertEqual(self.invoke("root", "tree/locked"), [row])
+            self.assertEqual(self.invoke("target"), [
+                b"tree\t2\t2\t0\t0\t", b"tree/a\t2\t2\t0\t0\t", row])
+            # Without metadata only a failure needs a mode.
+            self.assertEqual(self.invoke("plain"), [
+                b"tree\t2\t0\t0\t0\t", b"tree/a\t2\t0\t0\t0\t", b"tree/a/f\t1\t0\t0\t1\t", row])
 
     def test_kind_conversion_with_links_special_files_and_a_pure_worker(self):
         tree = self.work / "tree"

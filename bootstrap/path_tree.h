@@ -298,6 +298,15 @@ static inline void pt_error(PtItem *p, int error) {
     p->empty = false;
 }
 
+// A directory that cannot be listed is still a directory. Its kind reports
+// the failure, so keep its type in the mode, even without other metadata.
+static inline void pt_unlisted(PtWorker *w, PtItem *dir, int error) {
+    pt_error(dir, error);
+    if (dir->stat) return;
+    dir->stat = pt_alloc(w, sizeof *dir->stat);
+    *dir->stat = (PtStat){.mode = S_IFDIR};
+}
+
 static inline int pt_metadata(PtItem *p, const struct stat *s) {
     if (s->st_size < 0 || (uintmax_t)s->st_size > SIZE_MAX || (uintmax_t)s->st_blocks > SIZE_MAX)
         return EOVERFLOW;
@@ -312,9 +321,11 @@ static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, boo
     struct stat s;
     if (fstatat(at, name, &s, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
         int error = errno;
-        if (!follow || !(w->pool->flags & PT_KEEP_DANGLING) ||
+        if (error != ENOENT || !follow || !(w->pool->flags & PT_KEEP_DANGLING) ||
             fstatat(at, name, &s, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(s.st_mode)) {
-            pt_error(p, error);
+            // Without PT_STAT, only the device and inode are missing here.
+            if (p->kind == PT_DIR && !(w->pool->flags & PT_STAT)) pt_unlisted(w, p, error);
+            else pt_error(p, error);
             return;
         }
     }
@@ -559,9 +570,12 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
             !w->pool->accept(w->pool->context,
                              (Bytes){(const uint8_t *)name, p->len - p->offset}, p->kind))
             continue;
-        if ((flags & PT_HIDE_DIRS) && name[0] == '.' && p->kind == PT_DIR) continue;
-        if (pt_ignored(w, p, filter))
-            continue;
+        // A failed stat does not make a listed directory something else.
+        bool directory = p->kind == PT_DIR || (!p->kind && listed == PT_DIR);
+        // A rule that includes a dot name wins over the hidden default.
+        bool hidden = name[0] == '.' && ((flags & PT_HIDE) || ((flags & PT_HIDE_DIRS) && directory));
+        int verdict = pt_ignored(w, p, directory, filter);
+        if (verdict == PT_IGNORED || (hidden && verdict != PT_INCLUDED)) continue;
         if (p->kind == PT_DIR) {
             // At a depth limit only a stat query needs to establish whether
             // a directory is empty. We can skip opening it otherwise.
@@ -588,7 +602,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         return;
     }
     if (fd < 0) {
-        pt_error(parent, errno);
+        pt_unlisted(w, parent, errno);
         return;
     }
 #if defined(SYS_getdents64) && defined(__GLIBC__) && defined(_GNU_SOURCE)
@@ -598,7 +612,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
 #else
     DIR *dir = fdopendir(fd);
     if (!dir) {
-        pt_error(parent, errno);
+        pt_unlisted(w, parent, errno);
         close(fd);
         return;
     }
@@ -606,7 +620,11 @@ static void pt_visit(PtWorker *w, PtTask *job) {
     size_t count = 0, flags = w->pool->flags;
     size_t limit = flags >> 16;
     PtControls controls = {0};
+    // Skip dot names at no cost until a rule might include one.
+    bool hide = (flags & PT_HIDE) && !pt_dots(job->filter);
+    bool skipped = false, again = false;
     parent->empty = true;
+list:
     for (;;) {
         errno = 0;
 #if defined(SYS_getdents64) && defined(__GLIBC__) && defined(_GNU_SOURCE)
@@ -647,9 +665,12 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         if (name[0] == '.') {
             if (name[1] == 0 || (name[1] == '.' && name[2] == 0)) continue;
             parent->empty = false;
-            pt_filter_entry(&controls, flags, fd, name);
-            if (flags & PT_HIDE) continue;
-        }
+            if (!again) pt_filter_entry(&controls, flags, fd, name);
+            if (hide) {
+                skipped = true;
+                continue;
+            }
+        } else if (again) continue;
         parent->empty = false;
         unsigned char kind = 0;
 #if defined(DT_UNKNOWN) && defined(DT_DIR) && defined(DT_REG) && defined(DT_LNK)
@@ -668,8 +689,20 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         w->items = pt_reserve(w->items, &w->capacity, add(count, 1));
         w->items[count++] = entry;
     }
-    if (errno) pt_error(parent, errno);
-    pt_filter_directory(w, job, fd, controls);
+    if (errno) pt_unlisted(w, parent, errno);
+    if (!again) pt_filter_directory(w, job, fd, controls);
+    if (skipped && !parent->error && pt_dots(job->filter)) {
+        // This directory's own rules were not known when its dot names
+        // went by. List it again for those.
+#if defined(SYS_getdents64) && defined(__GLIBC__) && defined(_GNU_SOURCE)
+        lseek(fd, 0, SEEK_SET);
+#else
+        rewinddir(dir);
+#endif
+        hide = skipped = false;
+        again = true;
+        goto list;
+    }
 
     // A single large directory should not serialize all reads or stats.
     size_t chunk = flags & PT_READ ? 32 : 256;
@@ -798,7 +831,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     } else if (root->kind == PT_DIR) {
         pool.rootfd = open(root->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC |
                           (follow ? 0 : O_NOFOLLOW));
-        if (pool.rootfd < 0) pt_error(root, errno);
+        if (pool.rootfd < 0) pt_unlisted(team, root, errno);
         else {
             PtTask initial = {.dir = root};
             pt_filter_root(team, &initial, rules);

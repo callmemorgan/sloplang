@@ -83,7 +83,7 @@ fn scan_options(flags:WordMap,k:Kinds,b:Bounds,by_time:Bool)->TreeOptions = {
   }
   let one_fs=map_has(flags,"one-file-system")
   if k.empty || k.executable || k.pipe || k.socket || k.block || k.character ||
-     b.size_limit || by_time || one_fs { enable(mut options,Metadata) }
+     b.size_limit || by_time { enable(mut options,Metadata) }
   if one_fs { enable(mut options,OneFileSystem) }
   if map_get(flags,"follow")==1 then {
     enable(mut options,FollowLinks)
@@ -129,7 +129,7 @@ fn describe_error(path:Bytes,code:usize)->Unit = {
 
 type Search = {
   query:Query,k:Kinds,b:Bounds,syntax:usize,fold:Bool,extensions:Bytes,excludes:WordMap,
-  extra:WordMap,window:Window,prune:Bool,report:Bool,quiet:Bool,zero:Bool,color:Bool
+  extra:WordMap,window:Window,follow:Bool,prune:Bool,report:Bool,quiet:Bool,zero:Bool,color:Bool
 }
 
 // Preserve the descriptor-relative walker for metadata queries. Reject
@@ -176,6 +176,15 @@ fn emit(dest:Buffer,p:Prefix,path name:Bytes,dir:Bool,s:Search)->Unit = {
   }
 }
 
+// A directory that cannot be read is still a result, and its mode keeps
+// the type. A followed link to one is only an error, just like a loop.
+fn found_kind(s:Search,t:PathTree,i:usize)->EntryKind = {
+  if tree_error(t,i)==0 || !is_kind(mode_kind(tree_mode(t,i)),Directory) { return entry_kind(t,i) }
+  let info=words(3)
+  let link=s.follow && stat_path(tree_path(t,i),info)==0 && is_kind(mode_kind(word_get(info,0)),Symlink)
+  if link then EntryError else Directory
+}
+
 fn search(s:Search,t:PathTree,p:Prefix,dest:Buffer,limit:usize)->Result[usize,Bytes] = {
   let n=tree_len(t)
   let exclusions=map_len(s.excludes)>0
@@ -198,8 +207,10 @@ fn search(s:Search,t:PathTree,p:Prefix,dest:Buffer,limit:usize)->Result[usize,By
         word_set(skip,i,1)
         continue
       }
-      if pass>0 && word_get(skip,i)!=0 { continue }
-      let kind=entry_kind(t,i)
+      let error=tree_error(t,i)
+      let state=if pass>0 then word_get(skip,i) else 0
+      if state==1 || (state!=0 && error==0) { continue }
+      let kind=found_kind(s,t,i)
       let dir=is_kind(kind,Directory)
       let path=tree_path(t,i)
       let name=tree_name(t,i)
@@ -208,11 +219,9 @@ fn search(s:Search,t:PathTree,p:Prefix,dest:Buffer,limit:usize)->Result[usize,By
         word_set(skip,i,1)
         continue
       }
-      let error=tree_error(t,i)
-      if error!=0 {
-        if last && s.report { describe_error(path,error) }
-        continue
-      }
+      // Report a failure even when the name itself does not match.
+      if error!=0 && last && s.report { describe_error(path,error) }
+      if state!=0 || is_kind(kind,EntryError) { continue }
       if pass==0 {
         if depth<s.b.from || (s.b.depth_limit && depth>s.b.to) ||
             !kind_matches(s.k,t,i,kind) || (s.b.size_limit && !size_matches(s.b,t,i,kind)) ||
@@ -379,7 +388,8 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
   let quiet=map_has(flags,"quiet")
   let color=!quiet && query.text.len>0 && use_color(map_get(flags,"color"))
   let s=Search(query,k,b,syntax,fold,pack_names(o.extensions,false),o.excludes,o.extra,window,
-               map_has(flags,"prune"),map_has(flags,"show-errors"),quiet,map_has(flags,"print0"),color)
+               map_get(flags,"follow")==1,map_has(flags,"prune"),map_has(flags,"show-errors"),quiet,
+               map_has(flags,"print0"),color)
   let filter=entry_filter(s,map_has(flags,"full-path"))
   // A request for diagnostics must see errors even on rejected names.
   let early=!s.report && selective(filter)

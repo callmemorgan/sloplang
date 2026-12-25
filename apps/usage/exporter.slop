@@ -1,7 +1,7 @@
-use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind}
+use std.tree.{EntryKind,entry_kind,is_kind}
 use apps.usage.options.{Options,enabled}
 use apps.usage.names.{quoted}
-use apps.usage.listing.{Listing}
+use apps.usage.listing.{Listing,is_directory}
 use apps.usage.scan.{block_bytes,ancestor_link,excluded,identity}
 use apps.usage.format.{children}
 
@@ -28,12 +28,13 @@ pub fn saved_export(buf:Buffer,body:Bytes)->Unit = {
 fn reason(t:PathTree,i mark:usize,c:Options)->Bytes = {
   if mark==3 { return "cache" }
   if mark!=1 { return "" }
-  if tree_error(t,i)!=0 {
-    return if enabled(c,"L") && ancestor_link(t,i) then "cycle" else ""
-  }
+  let dir=is_directory(Live(t),i)
+  let failed=tree_error(t,i)!=0
+  if failed && enabled(c,"L") && ancestor_link(t,i) { return "cycle" }
   if excluded(t,i,c.exclude) { return "pattern" }
+  if failed && !dir { return "" }
   if enabled(c,"x") && tree_dev(t,i)!=tree_dev(t,0) { return "otherfs" }
-  if enabled(c,"exclude-caches") && tree_is(t,i,Directory) then "cache" else "pattern"
+  if enabled(c,"exclude-caches") && dir then "cache" else "pattern"
 }
 
 // Following symlinks can expose multiple names even for a file with one
@@ -43,7 +44,7 @@ fn aliases(t:PathTree,mark:Words,c:Options)->WordMap = {
   if enabled(c,"L") && !enabled(c,"l") {
     for i in 0..tree_len(t) {
       let flag=word_get(mark,i)
-      if (flag==0 || flag==2) && !tree_is(t,i,Directory) && tree_links(t,i)==1 {
+      if (flag==0 || flag==2) && !is_directory(Live(t),i) && tree_links(t,i)==1 {
         let key=identity(t,i,true)
         map_put(counts,key,map_get(counts,key)+1)
       }
@@ -55,11 +56,13 @@ fn aliases(t:PathTree,mark:Words,c:Options)->WordMap = {
 fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->Result[Unit,Bytes] = {
   let why=reason(t,i,mark,c)
   let error=tree_error(t,i)!=0 || mark==4
+  // The size of a directory is known even when its entries are not.
+  let unknown=error && !dir
   let kind=entry_kind(t,i)
   let hard=!dir && !enabled(c,"l") && (enabled(c,"L") || tree_links(t,i)>1)
   buf_append(buf,"{\"name\":")
   quoted(buf,if dir && i==0 then tree_path(t,i) else tree_name(t,i))
-  if why=="" && !error {
+  if why=="" && !unknown {
     // Export the local charge for every name, including aliases. Import
     // uses inode identity to count a hard-linked file only once.
     let bytes=block_bytes(tree_blocks(t,i))?
@@ -67,7 +70,7 @@ fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->
     if bytes>0 { field(buf,"dsize",bytes) }
   }
   let duplicate=dir && why=="pattern" && !excluded(t,i,c.exclude)
-  if !error && (why=="" || i==0 || duplicate) && !hard && tree_mtime(t,i)>0 {
+  if !unknown && (why=="" || i==0 || duplicate) && !hard && tree_mtime(t,i)>0 {
     field(buf,"mtime",tree_mtime(t,i))
   }
   if dir || (hard && i>0 && tree_dev(t,i)!=tree_dev(t,tree_parent(t,i))) {
@@ -94,7 +97,7 @@ fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->
 pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Bytes] = {
   begin(buf)
   let counts=aliases(t,mark,c)
-  if !tree_is(t,0,Directory) {
+  if !is_directory(Live(t),0) {
     let path=tree_path(t,0)
     let slash=rfind_byte(path,path.len,47)
     let parent=if slash==path.len then "." else if slash==0 then "/" else path[0..slash]
@@ -112,8 +115,7 @@ pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Byte
   let mut down=true
   // One opening and one closing event per directory, no call-stack growth.
   for step in 0..tree_len(t)*2 {
-    let kind=entry_kind(t,i)
-    let dir=is_kind(kind,Directory) || (is_kind(kind,EntryError) && is_kind(mode_kind(tree_mode(t,i)),Directory))
+    let dir=is_directory(Live(t),i)
     if down {
       if dir { buf_push(buf,91) }
       let flag=word_get(mark,i)
