@@ -21,15 +21,16 @@ fn slowest(in rows:[Row])->usize !{} = {
 ```console
 $ ./slop holes slowest.slop
 slowest.slop:6:36: usize in slowest
-  i              loop variable
-  most           local
-  rows.len       length
-  rows[_].ms     field
-  slowest(rows)  function
+  i                 loop variable
+  most              local
+  rows.len          length
+  rows[_].ms        field
+  rows[_].name.len  length
+  slowest(rows)     function  slowest(in rows:[Row])->usize
   Effects allowed: none
 ```
 
-The place needs a `usize`. A `_` inside a suggestion is a part that you still have to fill in. The last line only appears if the function, or the callback you're writing, limits its effects. Here that rules out any call that allocates or prints.
+The place needs a `usize`. A `_` inside a suggestion is a part you still have to fill in. For a call or constructor, the last column shows what it takes. The last line only appears if the function, or the callback you're writing, limits its effects. Here that rules out any call that allocates or prints.
 
 A file can have several holes, and it doesn't need a `main`. The rest of the file has to compile. If it doesn't, `slop holes` shows you what to fix first.
 
@@ -79,11 +80,11 @@ If the file doesn't import the type, the report includes the `use` line you need
 ## What it suggests
 
 - Locals and parameters, starting with the nearest.
-- Their fields and lengths, plus elements of a vector or slice and their fields. It only looks one field deep.
+- Their fields, lengths and elements, up to four steps away, as in `world.garden.beds[_].id`.
 - `true`, `false`, `Ok(_)`, `Err(_)`, an empty vector and a lambda.
 - Constructors and functions the file declares or imports, and parameters that are functions themselves. When a function borrows an argument, the report shows up to three locals that could go there.
 
-It doesn't suggest literals, operators or built-in functions. If more than 60 functions return the right type, it tries the likeliest ones and tells you how many it skipped. Pass `--all` to try the rest. The report prints up to 20 suggestions for each hole, and `--json` includes all of them.
+It doesn't suggest literals, operators or built-in functions. If more than 60 functions return the right type, or more than 40 places inside your locals have it, it tries the likeliest ones and tells you how many it skipped. Pass `--all` to try the rest. The report prints up to 20 suggestions for each hole, and `--json` includes all of them.
 
 These checks cover types, ownership and effects, the same as a build with `--no-verify`. They don't run proofs, so a suggestion can still break a contract.
 
@@ -117,7 +118,8 @@ The compiler skips a generic function until something calls it. To check one, `s
 - `use` is the place that decided the type, if it wasn't the hole itself. It can be in another file.
 - `effects` is `null` if any effect is allowed.
 - `blocked` lists locals that can't be used, each with a `message` and `related` places.
-- `unchecked` counts the functions that weren't tried.
+- Each call or constructor in `fits` that takes a value also has a `signature`, such as `slowest(in rows:[Row])->usize`.
+- `unchecked` counts the places and functions that weren't tried.
 - `imports` lists the types the file would need to import, each with `name` and `from`.
 - `names` lists every local in scope with its type, whether or not it fits. The type is `null` if it isn't known, such as when it depends on another hole.
 

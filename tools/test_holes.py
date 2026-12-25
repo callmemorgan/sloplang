@@ -115,9 +115,35 @@ class HoleTests(unittest.TestCase):
 
     def test_names_fields_and_elements(self):
         self.fits("type Row = {name:Bytes,ms:usize}\nfn f(in rows:[Row],row:Row,n:usize,b:Bool)->usize = _\n",
-                  "n", "row.ms", "rows.len", "rows[_].ms", "f(rows,_,_,_)")
+                  "n", "row.ms", "rows.len", "rows[_].ms", "row.name.len", "rows[_].name.len", "f(rows,_,_,_)")
         row = self.fits("fn f(a:usize)->usize = {\n  let b=1\n  for i in 0..3 { let c=true\n    print_num(_) }\n  a\n}\n", "i", "b", "a", "f(_)")
         self.assertEqual([(item["name"], item["type"]) for item in row["names"]], [("a", "usize"), ("b", "usize"), ("i", "usize"), ("c", "Bool")])
+
+    def test_places_inside_a_local(self):
+        """An element of a vector in a record is close enough to suggest, and so is one of its fields."""
+        types = "type Bed = {id:u32,free:Bool}\ntype Garden = {beds:Vec[Bed],size:usize}\ntype World = {garden:Garden,ids:Vec[u32]}\n"
+        self.fits(types + "fn f(in g:Garden,i:usize)->Bed = _\n", "g.beds[_]", "Bed(_,_)", "f(g,_)")
+        self.fits(types + "fn f(in w:World,n:u32)->u32 = _\n", "n", "w.ids[_]", "w.garden.beds[_].id", "f(w,_)")
+        self.fits(types + "fn f(in w:World)->usize = _\n", "w.garden.size", "w.ids.len", "w.garden.beds.len", "f(w)")
+        self.fits(types + "fn g(mut n:usize)->Unit = { n=1 }\nfn f(mut w:World)->Unit = g(mut _)\n", "w.garden.size")
+        fields = ",".join(f"a{n}:usize" for n in range(60))
+        source = f"type In = {{{fields}}}\ntype Out = {{inner:In}}\nfn f(o:Out)->usize = _\n"
+        row, = self.find(source)
+        self.assertEqual([item["text"] for item in row["fits"]][5:8], ["o.inner.a5", "f(_)", "o.inner.a6"])
+        self.assertEqual((len(row["fits"]), row["unchecked"]), (41, 20))
+        self.assertEqual(len(self.find(source, all=True)[0]["fits"]), 61)
+
+    def test_what_a_call_takes(self):
+        source = ("use std.option.{Option}\ntype Row = {id:u32,name:Bytes}\ntype Reply = Sent(Row) | Lost\n"
+                  "fn first[T:Copy](in xs:[T], // the list\n  n:usize)->Option[T] = if n<xs.len then Some(xs[n]) else None\n"
+                  "fn none()->Reply = Lost\n")
+        for body, signatures in (
+            ("fn f(in xs:[u16])->Option[u16] = _\n", [None, "Some(T)", "first[T:Copy](in xs:[T], n:usize)->Option[T]", "f(in xs:[u16])->Option[u16]"]),
+            ("fn f(r:Row)->Reply = _\n", ["Sent(Row)", None, "none()->Reply", "f(r:Row)->Reply"]),
+            ("fn f(n:u8)->Row = _\n", ["Row(id:u32,name:Bytes)", "f(n:u8)->Row"]),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual([item.get("signature") for item in self.find(source + body)[0]["fits"]], signatures)
 
     def test_constructors_calls_and_lambdas(self):
         self.fits("type S = A(u8) | B | C(Bytes)\nfn g(n:usize)->S = B\nfn h()->usize = 1\nfn f()->S = _\n", "A(_)", "B", "C(_)", "g(_)", "f()")
@@ -450,7 +476,7 @@ class HoleTests(unittest.TestCase):
 
     def test_a_field_that_a_call_can_borrow(self):
         self.fits("type Stack = {items:Vec[usize],top:usize}\nfn total(in xs:Vec[usize])->usize = xs.len\nfn f(in s:Stack)->usize = _\n",
-                  "s.top", "total(s.items)", "f(s)")
+                  "s.top", "s.items.len", "s.items[_]", "total(s.items)", "f(s)")
 
     def test_a_type_written_next_to_the_hole_is_certain(self):
         rows = self.find("use std.vec.{copy}\nfn f(in xs:Vec[usize],s:Bytes)->usize = {\n  let a=copy(_)\n  let n:usize=_\n  n\n}\n")
@@ -644,11 +670,12 @@ class CommandTests(unittest.TestCase):
     def test_report(self):
         self.assertEqual(self.run_holes("main.slop").stdout, """\
 main.slop:6:36: usize in slowest
-  i              loop variable
-  most           local
-  rows.len       length
-  rows[_].ms     field
-  slowest(rows)  function
+  i                 loop variable
+  most              local
+  rows.len          length
+  rows[_].ms        field
+  rows[_].name.len  length
+  slowest(rows)     function  slowest(in rows:[Row])->usize
   Effects allowed: none
 """)
         self.assertEqual((self.work / "main.slop").read_text(), self.SOURCE)
@@ -666,7 +693,7 @@ main.slop:6:36: usize in slowest
                                      "main.slop:7:12: Vec[u8] in f"])
         self.assertIn("  not v: cannot mutate an owner with a live view", lines)
         self.assertIn("    line 6: view 'w' borrows 'v' here", lines)
-        self.assertEqual(lines[-2:], ["  40 more with --json", "  11 other functions have this result and were not tried. Add --all to try them"])
+        self.assertEqual(lines[-2:], ["  40 more with --json", "  11 other places and calls have this type and were not tried. Add --all to try them"])
         self.assertEqual(self.run_holes("main.slop", "--all").stdout.splitlines()[-1], "  51 more with --json")
 
     def test_json(self):
@@ -676,7 +703,7 @@ main.slop:6:36: usize in slowest
         self.assertEqual(result, {"version": 1, "file": path, "holes": [{
             "file": path, "line": 3, "column": 3, "start": 49, "end": 50, "function": "f", "type": "Bool", "assumed": False, "use": None,
             "effects": None, "fits": [{"text": "ok", "kind": "parameter"}, {"text": "true", "kind": "value"}, {"text": "false", "kind": "value"},
-                                      {"text": "f(_)", "kind": "function"}],
+                                      {"text": "f(_)", "kind": "function", "signature": "f(ok:Bool)->Bool"}],
             "blocked": [], "unchecked": 0, "imports": [], "names": [{"name": "ok", "kind": "parameter", "type": "Bool"}]}]})
         self.assertEqual((self.work / "main.slop").read_bytes()[49:50], b"_")
 

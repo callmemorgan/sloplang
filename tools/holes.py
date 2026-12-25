@@ -12,12 +12,15 @@ import re
 import subprocess
 import sys
 
-from names import (BINDS, BYTES, INTEGER, MESSAGES, NUMBER, NUMBERS, USIZE, Binding, Problem, could, declared_effects, element, fill,
-                   is_callback, is_formal, learn)
+from names import (BINDS, BYTES, INTEGER, MESSAGES, NUMBER, NUMBERS, QUOTED, USIZE, Binding, Problem, could, declared_effects, element,
+                   fill, is_callback, is_formal, learn)
 from rename import complain, say, shown, start, walk
 
 SHOWN = 20
 CALLS = 60
+# How far to look inside a local, and how many places to try that are more than a field or an element away.
+DEEP, PLACES, CLOSEST = 4, 40, 6
+STEP = re.compile(r"[.[]")
 BORROWED = {"shared": "", "borrowed": "", "exclusive": "mut ", "exclusive_slice": "mut "}
 SIZED = {"Vec", "Bytes", "ByteVec", "ByteView"}
 # A number that only meets literals can have another type. These show whether it does.
@@ -711,19 +714,26 @@ class Finder:
 
     def candidates(self, index, want):
         """Things to try: what to show, what to compile, what it is and its type. The nearest names come first."""
-        hole, state = self.holes[index], self.state
+        hole = self.holes[index]
         names = [(name, item.kind, self.locals.get(item) or item.type) for name, item in reversed(hole.names.items())]
         for name, kind, type in names:
             yield name, name, kind, self.linked.get(hole.names[name], type)
-        for name, kind, type in names:
-            yield from self.fields(name, name, type, want)
-            inner = element(type) if hole.kind == "value" else None
-            if inner:
-                if could(inner, want):
-                    yield f"{name}[_]", f"{name}[0]", "element", inner
-                yield from self.fields(f"{name}[_]", f"{name}[0]", inner, want)
-        if hole.kind != "value":
-            return
+        near, far = [], []
+        for name, _, type in names:
+            for steps, row in self.places(name, name, type, "", hole.kind == "value"):
+                if could(row[3], want):
+                    (near if steps in ("field", "element", "elementfield") else far).append(row)
+        # Of the places further inside, only the closest ones come before constructors and calls.
+        far.sort(key=lambda row: len(STEP.findall(row[0])))
+        self.left = len(far[PLACES:]) if not self.every else 0
+        yield from near + far[:CLOSEST]
+        if hole.kind == "value":
+            yield from self.values(index, want, names)
+        yield from far[CLOSEST:len(far) - self.left]
+
+    def values(self, index, want, names):
+        """Constructors, lambdas and calls."""
+        hole, state = self.holes[index], self.state
         stand = f"{self.any}()"
         for name in ("true", "false") if want[0] == "Bool" else ():
             yield name, name, "value", want
@@ -768,18 +778,31 @@ class Finder:
                     calls.append((item is hole.owner, bool(item.result and is_formal(item.result)), not fed, -common[item.key],
                                   len(calls), name, item))
         calls.sort(key=lambda call: call[:5])
-        self.left = len(calls[CALLS:]) if not self.every else 0
-        for *_, name, item in calls[:len(calls) - self.left]:
+        extra = len(calls[CALLS:]) if not self.every else 0
+        self.left += extra
+        for *_, name, item in calls[:len(calls) - extra]:
             yield from self.calls(name, item, hole, want)
 
-    def fields(self, shown, tried, type, want):
+    def places(self, shown, tried, type, steps, elements):
+        """Every place inside a value, with the kinds of the steps that lead to it. It is at most DEEP steps away."""
+        inside = []
         if type and isinstance(type[0], Binding) and type[0].kind == "record":
             known = dict(zip(type[0].formals, type[1]))
-            for field in type[0].members:
-                if could(fill(field.type, known), want):
-                    yield f"{shown}.{field.name}", f"{tried}.{field.name}", "field", fill(field.type, known)
-        elif type and type[0] in SIZED and want in (USIZE, INTEGER, NUMBER):
-            yield f"{shown}.len", f"{tried}.len", "length", USIZE
+            inside = [("field", f".{field.name}", f".{field.name}", fill(field.type, known)) for field in type[0].members]
+        elif type and type[0] in SIZED:
+            inside = [("length", ".len", ".len", USIZE)]
+        if elements and element(type):
+            inside.append(("element", "[_]", "[0]", element(type)))
+        for kind, text, call, part in inside:
+            yield steps + kind.replace("length", "field"), (shown + text, tried + call, kind, part)
+            if len(STEP.findall(shown)) < DEEP - 1:
+                yield from self.places(shown + text, tried + call, part, steps + kind, elements)
+
+    def fields(self, shown, tried, type, want):
+        """The fields that a call could borrow."""
+        for steps, row in self.places(shown, tried, type, "", False):
+            if steps == "field" and could(row[3], want):
+                yield row
 
     def calls(self, name, item, hole, want):
         """A call with a stand-in for each argument. Where the function borrows one, try the locals that could fit."""
@@ -870,7 +893,7 @@ class Finder:
             if not error:
                 head, bracket, rest = text.partition("[")
                 if not bracket or kind not in ("variant", "function") or not {head, f"{head}({rest.rpartition('](')[2]}"} & {*found}:
-                    found.setdefault(text, {"text": text, "kind": kind})
+                    found.setdefault(text, {"text": text, "kind": kind, **self.signature(text, kind)})
             elif text in hole.names and hole.kind == "value" and "move" in error["message"]:
                 again = self.fit(index, f"move({text})", type)
                 if again:
@@ -883,6 +906,19 @@ class Finder:
                     {"message": row["message"], **self.where(row["start"], row["module"])} for row in error.get("related", ())
                     if row["module"]]})
         return list(found.values()), blocked
+
+    def signature(self, text, kind):
+        """What a call takes and returns, as its declaration says it."""
+        name = re.match(r"\w*", text)[0]
+        item = {"function": self.module.values, "variant": self.module.values, "record": self.module.types}.get(kind, {}).get(name)
+        if not item or text == name:
+            return {}
+        if kind == "function":
+            source, result = self.program.modules[item.module.path].source, item.node.kids[3 if item.formals else 2]
+            head = QUOTED.sub(b"", source[item.node.kids[0].start:result.end])
+            return {"signature": " ".join(head.decode(errors="replace").split())}
+        members = [f"{member.name}:{self.spell(member.type)}" for member in item.members] if kind == "record" else [self.spell(item.type)]
+        return {"signature": f"{name}({','.join(members)})"}
 
     def where(self, offset, module=None):
         module = module or self.module
@@ -931,13 +967,14 @@ def report(result):
               f"{', or another type' if row['assumed'] else ''}")
         width = max((len(item["text"]) for item in row["fits"][:SHOWN]), default=0)
         for item in row["fits"][:SHOWN]:
-            print(f"  {item['text']:{width}}  {item['kind']}")
+            signature = f"  {item['signature']}" if "signature" in item else ""
+            print(f"  {item['text']:{width}}  {item['kind']:{8 if signature else 0}}{signature}")
         if row["type"] and not row["fits"]:
             print("  no name here fits")
         if len(row["fits"]) > SHOWN:
             print(f"  {len(row['fits']) - SHOWN} more with --json")
         if row["unchecked"]:
-            print(f"  {row['unchecked']} other functions have this result and were not tried. Add --all to try them")
+            print(f"  {row['unchecked']} other places and calls have this type and were not tried. Add --all to try them")
         for item in row["blocked"]:
             print(f"  not {item['text']}: {item['message']}" + "".join(f"\n    line {other['line']}: {other['message']}"
                                                                      for other in item["related"]))
