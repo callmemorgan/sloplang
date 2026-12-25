@@ -1,5 +1,5 @@
 use apps.common.decimal.{number,scaled}
-use apps.common.glob.{expand_glob}
+use apps.common.glob.{expand_glob,end_fits}
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
 use std.tree.{TreeOption,TreeOptions,tree_options,tree_depth_limit,enable,EntryKind,decode_kind,is_kind}
@@ -575,6 +575,7 @@ fn path_match(pat path:Bytes,fold:Bool)->Bool = {
 // directories but, unlike any other slash, does not anchor it.
 fn glob_keep(w:Walk,tree:PathTree,i:usize,directory fallback:Bool)->Bool = {
   let path = relative(tree_path(tree,i),w.base)
+  let name = tree_name(tree,i)
   let mut j = word_len(w.globs.rules)/2
   while j>0 decreases j {
     j = j-1
@@ -583,8 +584,8 @@ fn glob_keep(w:Walk,tree:PathTree,i:usize,directory fallback:Bool)->Bool = {
     let fold = w.fold || mode%2==0
     let slash = raw.len>1 && raw[raw.len-1]==47
     let pat = if slash then raw[0..raw.len-1] else raw
-    let matched = (directory || !slash) &&
-      (if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,tree_name(tree,i),fold))
+    let matched = (directory || !slash) && end_fits(pat,name,fold) &&
+      (if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,name,fold))
     if matched { return mode<5 }
   }
   fallback
@@ -598,7 +599,7 @@ pub fn allowed(w:Walk,tree:PathTree,i:usize)->Bool = {
     let mut matched_type = false
     for k in 0..map_len(w.types) {
       let pattern = map_key(w.types,k)
-      if glob_test(pattern,name,false) {
+      if end_fits(pattern,name,false) && glob_test(pattern,name,false) {
         if map_get(w.types,pattern)==2 { return false }
         matched_type = true
       }

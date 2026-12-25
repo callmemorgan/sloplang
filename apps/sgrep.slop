@@ -5,13 +5,13 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
-use std.tree.{EntryKind,TreeOption,tree_depth_limit,entry_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
+use std.tree.{EntryKind,TreeOption,tree_depth_limit,entry_kind,decode_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
 use std.ignore.{ignore_flags,filtered_snapshot}
 use std.io.{FileError,mapped,read}
 use std.fs.{last_file_walk}
 use std.encoding.{decode,utf16_marked}
 
-type Visit = {root:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize}
+type Visit = {root:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize,from:usize,to:usize}
 type Status = {found:Bool,failed:Bool}
 type Run = {encoding:usize,details:Bool,json:Bool,messages:Bool,stats:Totals,ignored:Ignored}
 
@@ -31,7 +31,28 @@ fn visit(v:Visit,path data:Bytes)->usize !{io,alloc,state} = {
 // The filter runs before opening files. Traversal keeps a followed link's
 // own basename when checking the resolved entry's kind.
 fn accept_file(v:Visit,name:Bytes,kind:usize)->Bool !{} =
-  name_allowed(v.rules,name,kind)
+  name_allowed(v.rules,name,kind) && (v.to==0 || !is_kind(decode_kind(kind),File) || in_share(v,name))
+
+// Divide the files into 64 shares by name.
+fn in_share(v:Visit,name:Bytes)->Bool !{} = {
+  let mut n = 0
+  for i in 0..name.len { n=(n*31+widen(name[i]))%64 }
+  v.from<=n && n<v.to
+}
+
+// With -q one match is enough, but file workers cannot tell each other to stop.
+// Search a small share of the files first, then more and then the rest.
+fn walk_shares(root:Bytes,flags:usize,w:Walk,v:Visit)->usize = {
+  let mut from = 0
+  while from<64 decreases 64-from {
+    let to = if from==0 then 1 else from*8
+    let part = Visit(v.root,v.implicit,v.single,v.batch,v.rules,v.encoding,from,to)
+    let n = walk_files(root,flags,w.jobs,w.limit,"",part,accept_file,visit)
+    if n>0 { return n }
+    from = to
+  }
+  0
+}
 
 // A positive match in a complete record settles a filename-only search.
 // A partial final record could change after more bytes arrive.
@@ -138,20 +159,22 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   let flags = w.options.flags
   let policy = ignore_flags(run.ignored.policy)
   let custom = policy!=0 || run.ignored.extra.len!=0
-  if !custom && !run.details && !files && !quiet && !flush && rules.simple && !q.ascii_only && (q.literal || q.pcre || q.alternate.len>0) &&
+  if !custom && !run.details && !files && !flush && rules.simple && !q.ascii_only && (q.literal || q.pcre || q.alternate.len>0) &&
       !backwards && !map_has(opts,"d") && (!groups || !many) && !(heading && on(opts,"binary")) {
-    let v = Visit(root,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding)
+    let v = Visit(root,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding,0,0)
     let separator = if groups then group_separator(v.batch) else ""
     let ordinary = rules.bytes.len==0 && separator.len==0 && w.limit==usize_max()
-    let n = if ordinary && probe then probe_files(root,flags,w.jobs,v,enough,visit)
+    let n = if quiet && tree_is(inspect_root(root,FollowRoot),0,Directory) then walk_shares(root,flags,w,v)
+      else if ordinary && probe then probe_files(root,flags,w.jobs,v,enough,visit)
       else if ordinary then sum_files(root,flags,w.jobs,v,visit)
       else walk_files(root,flags,w.jobs,w.limit,separator,v,accept_file,visit)
-    if n==usize_max() {
-      let issue=last_file_walk()
+    if n!=usize_max() { return Ok(Status(n>0,false)) }
+    let issue=last_file_walk()
+    // A quiet search without a match goes on below, to report every failure.
+    if !quiet || issue.total>0 {
       warn(run,display(issue.path,implicit),issue.code)
       return Ok(Status(issue.total>0,true))
     }
-    return Ok(Status(n>0,false))
   }
   let prefilter = !custom && rules.simple && rules.bytes.len>0 && w.limit==usize_max()
   let tree = if custom then filtered_snapshot(root,w.options,w.jobs,w.limit,run.ignored.policy,run.ignored.extra)

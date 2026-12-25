@@ -132,6 +132,22 @@ fn whole_ranges(pat:Bytes)->Bytes = {
   vec_bytes(dst)
 }
 
+// A glob ends with literal bytes after its last slash or operator. A name that
+// ends differently cannot match, whatever comes before. Ask this first, since
+// it nearly always settles the matter at the last byte.
+pub fn end_fits(glob name:Bytes,fold:Bool)->Bool !{} = {
+  let mut n = 0
+  while n<glob.len decreases glob.len-n {
+    let i = glob.len-1-n
+    if contains("*?[]{}\\/",glob[i]) { return true }
+    if n==name.len { return false }
+    let j = name.len-1-n
+    if name[j]!=glob[i] && !(fold && ascii_eq(name[j..j+1],glob[i..i+1])) { return false }
+    n = n+1
+  }
+  true
+}
+
 // Validate before allocating the worklist. Each pass removes at least
 // one group. Only the final alternatives escape the scratch scope.
 pub fn expand_glob(list:WordMap,pat:Bytes,mode:usize)->Bool = {

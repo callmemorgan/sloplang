@@ -6,6 +6,7 @@ import errno
 import hashlib
 import os
 from pathlib import Path
+import resource
 import struct
 import subprocess
 import tempfile
@@ -470,6 +471,28 @@ class FinderTests(FinderCase):
         self.assertEqual(self.run_finder("-0", "-tf", "--strip-cwd-prefix"), path + b"\0")
         self.put("-leading-dash")
         self.assertEqual(self.run_finder("-Ctree", "--", "-leading"), b"./-leading-dash\n")
+
+    def test_many_exclusions_do_not_match_every_name_in_full(self):
+        for i in range(10000):
+            self.put(f"a_file_{i}.txt")
+        rules = [arg for i in range(3000) for arg in ("-E", f"*_[0-9]{i}.tmp", "-E", f"*[a-z]_*_?{i}.o")]
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        found = self.run_finder(*rules, "-E", "*[1-9].txt", ".", "tree")
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 2)
+        self.assertCountEqual(found.split(), [b"tree/a_file_%d.txt" % i for i in range(0, 10000, 10)])
+
+    def test_the_end_of_a_name_can_rule_an_exclusion_out(self):
+        names = {"a.O", "a.o", "a]b", "ab", "b*", "é", "sub/out/x.o", "sub/xout", "xé"}
+        for name in names:
+            self.put(name)
+        for rule, hidden in (
+            ("*.o", {"a.o", "sub/out/x.o"}), ("sub/**/x.o", {"sub/out/x.o"}), ("**/out/*", {"sub/out/x.o"}),
+            ("sub/?out", {"sub/xout"}), (r"[a-z]\*", {"b*"}), ("?]b", {"a]b"}), (r"*\]b", {"a]b"}), ("a?b", {"a]b"}),
+            ("*[é]", {"é", "xé"}), ("?é", {"xé"}), ("out/", {"sub/out/x.o"}), ("/sub/**", {"sub/out/x.o", "sub/xout"}),
+            ("{ab,**/xou?}", {"ab", "sub/xout"}),
+        ):
+            with self.subTest(rule=rule):
+                self.check_lines(["tree/" + name for name in names - hidden], "-tf", "-E", rule, ".", "tree")
 
     def test_ignore_files_hidden_and_pruning(self):
         (self.root / ".git").mkdir()

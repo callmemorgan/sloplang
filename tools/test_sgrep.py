@@ -785,6 +785,63 @@ class GrepTests(AppTests):
                     self.assertEqual((run.returncode, run.stdout.decode(), run.stderr),
                                      (0 if expected else 1, "".join(f"{root}/{name}\n" for name in expected), b""))
 
+    def test_the_end_of_a_name_can_rule_a_glob_out(self):
+        names = ("a.O", "a.o", "a]b", "ab", "b*", "sub/out/x.o", "sub/xout", "xé", "é")
+        for name in names:
+            self.write("d/" + name, b"x\n")
+        for glob, expected in (
+            ("*.o", ["a.o", "sub/out/x.o"]), ("d/**/x.o", ["sub/out/x.o"]), ("d/**/out/*", ["sub/out/x.o"]),
+            ("d/sub/?out", ["sub/xout"]), ("[a-z]\\*", ["b*"]), ("?]b", ["a]b"]), ("*\\]b", ["a]b"]), ("a?b", ["a]b"]),
+            ("d/*[é]", ["xé", "é"]), ("?é", ["xé"]), ("d/sub/**", ["sub/out/x.o", "sub/xout"]), ("d/{ab,**/xou?}", ["ab", "sub/xout"]),
+        ):
+            with self.subTest(glob=glob):
+                rest = [name for name in names if name not in expected]
+                self.assertEqual(self.invoke("--files", "--sort", "path", "-g", glob, "d").decode().splitlines(),
+                                 ["d/" + name for name in expected])
+                self.assertEqual(self.invoke("--files", "--sort", "path", "-g", "!" + glob, "d").decode().splitlines(),
+                                 ["d/" + name for name in rest])
+        self.assertEqual(self.invoke("--files", "--sort", "path", "--iglob", "D/?.O", "d"), b"d/a.O\nd/a.o\n")
+
+    def test_many_globs_do_not_match_every_name_in_full(self):
+        for i in range(10000):
+            self.write(f"d/a_file_{i}.txt", b"")
+        globs = [arg for i in range(3000) for arg in ("-g", f"!*_[0-9]{i}.tmp", "-g", f"!*[a-z]_*_?{i}.o")]
+        found = self.invoke("--files", "-g", "!*[1-9].txt", *globs, "d", limit=(resource.RLIMIT_CPU, 2))
+        self.assertEqual(sorted(found.split()), sorted(b"d/a_file_%d.txt" % i for i in range(0, 10000, 10)))
+
+    def test_quiet_search_finds_a_match_in_any_file_and_reports_every_failure(self):
+        for i in range(300):
+            self.write(f"d/{i % 7}/{i}.c", b"nothing %d;\n" % i)
+        for i in range(0, 300, 11):
+            with self.subTest(i=i):
+                self.assertEqual(self.invoke("-q", f"nothing {i};", "d"), b"")
+        for args, status in ((("nope", "d"), 1), (("nothing", "d"), 0), (("-v", "nothing", "d"), 1), (("-tc", "g 7;", "d"), 0),
+                             (("-Tc", "g 7;", "d"), 1), (("--files-without-match", "nothing", "d"), 1),
+                             (("--files-without-match", "g 7;", "d"), 0), (("-g", "[!7]*", "g 7;", "d"), 1),
+                             (("--max-filesize", "5", "g 7;", "d"), 1), (("nope", "d/0/0.c", "d/0/7.c"), 1),
+                             (("g 7;", "d/0/0.c", "d/0/7.c"), 0), (("--heading", "-C1", "g 7;", "d/1", "d/0"), 0)):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-q", *args, status=status), b"")
+        blocked = [self.root / "d/0/0.c", self.root / "d/1/1.c", self.root / "d/2"]
+        for path in blocked:
+            path.chmod(0)
+        self.addCleanup(blocked[2].chmod, 0o700)
+        if os.access(blocked[0], os.R_OK):
+            self.skipTest("this account can read files with mode 000")
+        run = subprocess.run([self.exe, "-q", "nope", "d"], cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, sorted(run.stderr.decode().splitlines())),
+                         (2, b"", [f"sgrep: d/{name}: {os.strerror(errno.EACCES)}" for name in ("0/0.c", "1/1.c", "2")]))
+        run = subprocess.run([self.exe, "-q", "nothing", "d"], cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout), (0, b""))
+
+    def test_quiet_search_stops_soon_after_a_match(self):
+        big = self.write("d/0", b"needle\n" + b"x" * (8 << 20))
+        for i in range(1, 4000):
+            os.link(big, big.with_name(str(i)))
+        for args in ((), ("-j1",), ("--max-depth", "3")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-q", *args, "needle", "d", limit=(resource.RLIMIT_CPU, 2)), b"")
+
     def test_searches_work_from_a_deleted_directory(self):
         self.write("d/src/f", b"x\n")
         for args, expected in ((("x",), "x\n"), (("x", "-g", "src/*"), "x\n"), (("-l", "x", f"{self.root}/d"), "{}/d/src/f\n"),

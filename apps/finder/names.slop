@@ -1,6 +1,6 @@
 // Compile the requested name filter once. Literal and suffix checks avoid
 // entering the regex engine for the common fixed parts of a filename.
-use apps.common.glob.{expand_glob,valid_glob}
+use apps.common.glob.{expand_glob,valid_glob,end_fits}
 use apps.grep.dialect.{hexadecimal,combine}
 use std.tree.{EntryKind,decode_kind}
 use std.regex.{pattern,fold_ranges}
@@ -245,8 +245,8 @@ pub fn excluded(list:WordMap,name path:Bytes,dir:Bool)->Bool = {
       let end=if only_dirs then spec.len-1 else spec.len
       if start<end {
         let pat=spec[start..end]
-        let matched=if start==first && !contains(pat,47) then component(pat,name,false)
-                    else path_glob(pat,path,false)
+        let matched=end_fits(pat,name,false) &&
+          (if start==first && !contains(pat,47) then component(pat,name,false) else path_glob(pat,path,false))
         if matched && map_get(list,spec)>order {
           order=map_get(list,spec)
           blocked=first==0
