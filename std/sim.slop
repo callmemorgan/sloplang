@@ -15,9 +15,10 @@ use std.io.{FileError}
 // Copies share one computer. Names and files are numbered from zero. shown and kept
 // give each name the number of its file plus one, or zero if there is no such file.
 // kept is what a power failure can't undo, and changes has the steps from there to
-// shown. left counts down to a crash and good to a failed operation.
+// shown. marks tells settle which names to look for. left counts down to a crash and
+// good to a failed operation.
 pub type Sim = opaque {
-  names:WordMap,shown:Words,kept:Words,changes:Words,
+  names:WordMap,shown:Words,kept:Words,changes:Words,marks:Words,
   texts:Strings,safe:Strings,synced:Words,
   random:Words,trouble:Words,steps:Words,left:Words,good:Words,code:Words,late:Words,
   time:Words,work:WordMap,log:Buffer
@@ -34,7 +35,7 @@ pub fn sim(seed:u64)->Sim !{alloc,state} = {
   word_set(random,0,usize(seed&4294967295))
   word_set(random,1,usize(seed>>32))
   word_set(random,2,if seed==0 then 0 else 1)
-  let s=Sim(word_map(),words(0),words(0),words(0),strings(),strings(),words(0),random,words(5),words(1),words(1),words(1),words(2),words(1),words(2),word_map(),buffer())
+  let s=Sim(word_map(),words(0),words(0),words(0),words(0),strings(),strings(),words(0),random,words(5),words(1),words(1),words(1),words(2),words(1),words(2),word_map(),buffer())
   word_set(s.time,0,1700000000)
   // Some seeds have no failed operations or no trouble with the clock at all.
   if seed!=0 {
@@ -185,6 +186,7 @@ fn slot(s:Sim,name:Bytes)->usize !{alloc,state} = {
     map_put(s.names,name,map_len(s.names))
     word_push(s.shown,0)
     word_push(s.kept,0)
+    word_push(s.marks,0)
   }
   map_get(s.names,name)
 }
@@ -213,23 +215,63 @@ fn folder(path:Bytes)->Bytes !{} = {
   if slash==path.len then "" else path[0..slash+1]
 }
 
-fn keep(s:Sim,change:usize)->Unit !{state} = {
-  word_set(s.kept,word_get(s.changes,change),word_get(s.changes,change+1))
-  word_set(s.kept,word_get(s.changes,change+2),word_get(s.changes,change+3))
+// Make a change safe. If it replaces or removes a file, nothing can bring that file
+// back, because a file never has two names.
+fn keep(s:Sim,change:usize)->Unit !{alloc,state} = {
+  for half in 0..2 {
+    let name=word_get(s.changes,change+2*half)
+    let before=word_get(s.kept,name)
+    word_set(s.kept,name,word_get(s.changes,change+2*half+1))
+    let stays=before==word_get(s.changes,change+1) || before==word_get(s.changes,change+3)
+    if before!=0 && !stays { drop(s,before-1) }
+  }
+}
+
+// Forget what was in a file. If it wasn't synced, the next power failure still draws
+// random numbers for it, and one more if it isn't empty. So leave a byte.
+fn drop(s:Sim,file:usize)->Unit !{alloc,state} = {
+  let used=word_get(s.synced,file)==0 && text_length(s.texts,file)>0
+  text_set(s.texts,file,if used then "-" else "")
+  text_set(s.safe,file,"")
+}
+
+// Make all changes to the marked names safe and remove the marks. Each one also keeps
+// the earlier changes to both of its names, because a journal keeps them in order.
+fn settle(s:Sim)->Unit !{alloc,state} = {
+  scratch {
+    let count=word_len(s.changes)/4
+    let safe=words(count)
+    for back in 0..count {
+      let i=count-1-back
+      let a=word_get(s.changes,4*i)
+      let b=word_get(s.changes,4*i+2)
+      if word_get(s.marks,a)==1 || word_get(s.marks,b)==1 {
+        word_set(s.marks,a,1)
+        word_set(s.marks,b,1)
+        word_set(safe,i,1)
+      }
+    }
+    let mut left=0
+    for i in 0..count {
+      word_set(s.marks,word_get(s.changes,4*i),0)
+      word_set(s.marks,word_get(s.changes,4*i+2),0)
+      if word_get(safe,i)==1 then keep(s,4*i)
+      else {
+        for j in 0..4 { word_set(s.changes,left+j,word_get(s.changes,4*i+j)) }
+        left=left+4
+      }
+    }
+    word_truncate(s.changes,left)
+  }
 }
 
 // A move between folders is one step for the disk, so a sync of either folder keeps it.
 fn sync_folder(s:Sim,path:Bytes)->Unit !{alloc,state} = {
-  let mut left=0
-  for i in 0..word_len(s.changes)/4 {
-    let near=folder(map_key(s.names,word_get(s.changes,4*i)))==folder(path)
-    if near || folder(map_key(s.names,word_get(s.changes,4*i+2)))==folder(path) then keep(s,4*i)
-    else {
-      for j in 0..4 { word_set(s.changes,left+j,word_get(s.changes,4*i+j)) }
-      left=left+4
-    }
+  for i in 0..word_len(s.changes)/2 {
+    let name=word_get(s.changes,2*i)
+    if folder(map_key(s.names,name))==folder(path) { word_set(s.marks,name,1) }
   }
-  word_truncate(s.changes,left)
+  settle(s)
 }
 
 fn sync_file(s:Sim,file:usize)->Unit !{alloc,state} = {
@@ -273,12 +315,9 @@ pub fn place(s:Sim,path data:Bytes)->Unit !{alloc,state} = {
   text_set(s.texts,file,data)
   sync_file(s,file)
   let name=slot(s,path)
-  word_set(s.shown,name,file+1)
-  word_set(s.kept,name,file+1)
-  // Earlier changes to this name can't come back either.
-  for i in 0..word_len(s.changes)/2 {
-    if word_get(s.changes,2*i)==name { word_set(s.changes,2*i+1,file+1) }
-  }
+  point(s,name,file+1,name,file+1)
+  word_set(s.marks,name,1)
+  settle(s)
 }
 
 // The name of a new file next to path. Real ones are random.
@@ -421,8 +460,14 @@ fn lose(s:Sim,count:usize,all:Bool)->Unit !{alloc,state} = {
       word_set(s.shown,i,file)
     } else if file!=0 && word_get(s.synced,file-1)==2 { note(s,"- damaged",map_key(s.names,i),0) }
   }
-  for file in 0..word_len(s.synced) {
-    if word_get(s.synced,file)!=1 { sync_file(s,file) }
+  // A file without a name can't come back now.
+  scratch {
+    let named=words(word_len(s.synced)+1)
+    for i in 0..word_len(s.kept) { word_set(named,word_get(s.kept,i),1) }
+    for file in 0..word_len(s.synced) {
+      if word_get(s.synced,file)!=1 { sync_file(s,file) }
+      if text_length(s.safe,file)>0 && word_get(named,file+1)==0 { drop(s,file) }
+    }
   }
 }
 

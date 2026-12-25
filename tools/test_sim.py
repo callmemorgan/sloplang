@@ -155,12 +155,20 @@ fn main()->Unit = {
 """
 
 FACTS = """use std.fs.{ReplaceError}
-use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,pick,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
 
 fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
   Ok => print_line("saved"),
   Err(e) => print_line("not saved")
 }
+
+fn show(s:Sim)->Unit = {
+  let all=files(s)
+  for i in 0..all.len { print_line(join_bytes(all[i],join_bytes(" ",peek(s,all[i])))) }
+}
+
+// One of six names in three folders
+fn any_name(choice:Sim)->Bytes = join_bytes(number_text(pick(choice,3)),if pick(choice,2)==0 then "/a" else "/b")
 
 fn main()->Unit = {
   let s=sim(0)
@@ -248,6 +256,123 @@ fn main()->Unit = {
     cut_power(s)
     let all=files(s)
     for i in 0..all.len { print_line(join_bytes(all[i],peek(s,all[i]))) }
+  } else if fact=="moved in turn" {
+    // Syncing one folder keeps the second move, so it keeps the first one too.
+    place(s,"log/new","old")
+    place(s,"next","new")
+    print_num(move_sim(s,"log/new","log/old"))
+    print_num(move_sim(s,"next","log/new"))
+    put(s,"list","1")
+    cut_power(s)
+    show(s)
+  } else if fact=="moved twice" {
+    // The file must not keep both of its last names. The later move into tmp is not safe.
+    place(s,"tmp/a","1")
+    place(s,"tmp/b","2")
+    print_num(move_sim(s,"tmp/a","new/a"))
+    print_num(move_sim(s,"new/a","cur/a"))
+    print_num(move_sim(s,"tmp/b","tmp/a"))
+    put(s,"cur/list","3")
+    cut_power(s)
+    show(s)
+  } else if fact=="moved back" {
+    // Saving a file in b keeps the first move. Saving one in c doesn't keep the second.
+    place(s,"a/x","1")
+    print_num(move_sim(s,"a/x","b/x"))
+    put(s,"b/list","2")
+    print_num(move_sim(s,"b/x","a/x"))
+    put(s,"c/list","3")
+    cut_power(s)
+    show(s)
+  } else if fact=="taken" {
+    // The program takes a file, and then the next one arrives under the same name.
+    place(s,"inbox","1")
+    print_num(move_sim(s,"inbox","work"))
+    place(s,"inbox","2")
+    cut_power(s)
+    show(s)
+  } else if fact=="one name each" {
+    // Move files between folders and stop at any point. No file is lost or gets a second name.
+    let mut bad=0
+    for seed in 0..3001 {
+      scratch {
+        let t=sim(u64(seed))
+        let choice=sim(u64(seed)+1)
+        let mut placed=0
+        for i in 0..15 {
+          let name=any_name(choice)
+          let kind=pick(choice,5)
+          if kind==0 {
+            match save_sim(t,join_bytes(name[0..2],"list"),"-") {
+              Ok => (),
+              Err(e) => ()
+            }
+          } else if peek(t,name)=="" {
+            if kind==1 {
+              placed=placed+1
+              place(t,name,number_text(placed))
+            } else { let code=move_sim(t,any_name(choice),name) }
+          }
+          if pick(choice,8)==0 {
+            restart(t)
+            crash_after(t,pick(choice,20))
+          }
+        }
+        if pick(choice,2)==0 { cut_power(t) } else { restart(t) }
+        let all=files(t)
+        for number in 1..placed+1 {
+          let mut found=0
+          for i in 0..all.len { if peek(t,all[i])==number_text(number) { found=found+1 } }
+          if found!=1 { bad=bad+1 }
+        }
+      }
+    }
+    print_num(bad)
+  } else if fact=="old versions" {
+    // Only the last version takes memory, even if another folder is never synced or the
+    // power fails before each new version is safe.
+    place(s,"a/x","1")
+    place(s,"a/y","1")
+    print_num(remove_sim(s,"a/x"))
+    let text=buffer()
+    for i in 0..1000000 { buf_push(text,120) }
+    for i in 0..200 {
+      scratch {
+        match save_sim(s,"b",buf_bytes(text)) {
+          Ok => (),
+          Err(e) => print_line("not saved")
+        }
+      }
+    }
+    for i in 0..100 {
+      scratch {
+        crash_after(s,5)
+        match save_sim(s,"b",buf_bytes(text)) {
+          Ok => print_line("saved"),
+          Err(e) => ()
+        }
+        cut_power(s)
+      }
+    }
+    print_num(peek(s,"b").len)
+  } else if fact=="same choices" {
+    // Freeing the old file must not change what happens later with the same seed.
+    let mut bad=0
+    for i in 2..1002 {
+      scratch {
+        let t=sim(u64(i/2))
+        let u=sim(u64(i/2))
+        let text=if i%2==0 then "" else "text"
+        let first=overwrite_sim(t,"a",text)
+        let second=overwrite_sim(u,"a",text)
+        let replaced=save_sim(t,"a","new")
+        let added=save_sim(u,"b","new")
+        restart(t)
+        restart(u)
+        if pick(t,1000)!=pick(u,1000) { bad=bad+1 }
+      }
+    }
+    print_num(bad)
   } else if fact=="lost reply" {
     // After an error, the file can have either name. A missing file never moves.
     let mut kept=0
@@ -470,6 +595,12 @@ class SimTests(unittest.TestCase):
             "placed": "not saved\nnot saved\n\n3\n",
             "moved": "0\n0\n2\n2\n0\n1\n102\n0\nsaved\na1\nb2\nc3\n",
             "moved to another folder": "0\nsaved\na1\nnew/b2\n",
+            "moved in turn": "0\n0\nsaved\nlog/new new\nlog/old old\nlist 1\n",
+            "moved twice": "0\n0\n0\nsaved\ntmp/b 2\ncur/a 1\ncur/list 3\n",
+            "moved back": "0\nsaved\n0\nsaved\nb/x 1\nb/list 2\nc/list 3\n",
+            "one name each": "0\n",
+            "taken": "0\ninbox 2\nwork 1\n",
+            "same choices": "0\n",
             "lost reply": "1\n1\n",
             "filled": "not saved\nnot saved\n0\nsaved\n2\n0\nnot saved\n5\n",
             "full disk": "1\n",
@@ -482,6 +613,8 @@ class SimTests(unittest.TestCase):
             with self.subTest(fact):
                 run = subprocess.run([program, fact], capture_output=True, text=True)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+        run = subprocess.run(["bash", "-c", 'ulimit -v 100000; "$0" "old versions"', program], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "0\n1000000\n", ""))
         run = subprocess.run([program, "forever"], capture_output=True, text=True)
         self.assertEqual((run.returncode, run.stderr),
                          (2, "Slop runtime error: the program goes on forever after a simulated crash\n"))
