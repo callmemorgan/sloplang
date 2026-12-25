@@ -1,10 +1,15 @@
 """Offline checks for search event framing, byte accounting and statistics."""
 import base64
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import tempfile
+import unittest
 
 from tools.app_test import AppTests
 
@@ -303,3 +308,105 @@ class SearchReportTests(AppTests):
         docs, stats = self.events("hit", data=data)
         self.assertEqual(docs[1]["data"]["submatches"][0]["start"], 3)
         self.assertEqual(stats["bytes_searched"], len(data) - 3)
+
+
+class SlowDiskTests(AppTests):
+    """Every read seems to wait, so workers read the rest of a tree ahead of the search."""
+
+    name = "grep"
+
+    @classmethod
+    def translate(cls, compiler, source):
+        code = super().translate(compiler, source)
+        clock = b"static unsigned long slow_clock(void) { static unsigned long ms; return ms += 2; }\n"
+        return clock + code.replace(b"sl_monotonic_ms()", b"slow_clock()")
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        kinds = [b"x\npear\ny\n", b"none\n", b"pear\r\nno pear", b"\xef\xbb\xbfpear\n", b"pear\n\0pear\n", b"",
+                 "pear\n".encode("utf-16"), b"\xff pear\n"]
+        for i in range(9):
+            (self.root / str(i)).mkdir()
+        for i in range(400):
+            (self.root / f"{i % 9}/{i:03}").write_bytes(kinds[i % 8])
+        (self.root / "0/large").write_bytes(b"pear\n" + b"x" * (1 << 21))
+        (self.root / "1/.ignore").write_bytes(b"3*\n")
+        (self.root / "2/link").symlink_to("missing")
+        if os.path.exists("/proc/self/pagemap"):
+            (self.root / "5/endless").symlink_to("/proc/self/pagemap")
+        (self.root / "6/.ignore").write_bytes(b"*\n")
+        for name, mode in (("1/010", 0o600), ("4/202", 0o600), ("3", 0o700), ("6/.ignore", 0o600)):
+            (self.root / name).chmod(0)
+            self.addCleanup((self.root / name).chmod, mode)
+
+    def invoke(self, *args):
+        run = subprocess.run([self.exe, *args], cwd=self.root, capture_output=True, timeout=20)
+        times = rb'"(secs|nanos|human)":("[^"]+"|\d+)|\n[0-9.]+ seconds'
+        return run.returncode, re.sub(times, b"", run.stdout), run.stderr
+
+    def watch(self, path):
+        """The names of the files opened in a directory from now on, in one string per read."""
+        libc = ctypes.CDLL(None)
+        watch = libc.inotify_init1(os.O_NONBLOCK)
+        self.addCleanup(os.close, watch)
+        libc.inotify_add_watch(watch, os.fsencode(path), 0x20)  # IN_OPEN
+        return watch
+
+    def test_results_match_a_search_of_one_file_at_a_time(self):
+        for args in ((), ("-C1",), ("-q",), ("-c",), ("-l", "-L"), ("--files-without-match",), ("--heading", "-n"),
+                     ("--heading", "--passthru"), ("-m1", "-A1"), ("--binary",), ("--max-depth", "1"),
+                     ("--max-filesize", "9"), ("-g", "!*7"), ("--no-messages",)):
+            for order in (("--json", "--sort"), ("--stats", "--sortr"), ("--sortr",)):
+                with self.subTest(args=args, order=order):
+                    search = (*args, *order, "path", "pear", "0", ".")
+                    self.assertEqual(self.invoke(*search), self.invoke("-j1", *search))
+
+    @unittest.skipUnless(sys.platform == "linux", "watches files on Linux only")
+    def test_only_small_selected_files_are_read_twice(self):
+        watch = self.watch(self.root / "0")
+        # The workers do not know the last two options, so nothing is read ahead there.
+        for args, times in (((), (2, 1)), (("-j1",), (1, 1)), (("-g", "!009"), (0, 1)),
+                            (("--max-filesize", "4"), (0, 0)),
+                            (("-g", "!0/009"), (0, 1)), (("--no-require-git",), (1, 1))):
+            # The search leaves out the file that receives its output, so only this test opens it.
+            with self.subTest(args=args), open(self.root / "0/log", "wb") as log:
+                subprocess.run([self.exe, "--sortr", "path", *args, "pear", "."], cwd=self.root,
+                               stdout=log, stderr=subprocess.DEVNULL, timeout=20)
+                opened = os.read(watch, 1 << 16)
+                self.assertEqual([opened.count(name) for name in (b"009\0", b"large\0", b"log\0")], [*times, 1])
+
+    def test_every_failure_is_named_once(self):
+        if os.access(self.root / "1/010", os.R_OK):
+            self.skipTest("this account can read files with mode 000")
+        errors = [f"sgrep: ./{name}: {os.strerror(errno.EACCES)}" for name in ("1/010", "3", "4/202", "6/.ignore")]
+        for args in (("--json",), ("--stats", "--sort", "path"), ("--sortr", "path"), ("-d2",)):
+            with self.subTest(args=args):
+                status, _, shown = self.invoke(*args, "pear", ".")
+                self.assertEqual((status, sorted(shown.decode().splitlines())), (2, errors))
+
+    @unittest.skipUnless(sys.platform == "linux", "watches files on Linux only")
+    def test_a_listed_file_can_become_a_pipe_before_or_after_it_is_read_ahead(self):
+        # The output of the long file fills the pipe, so the search waits while its last file changes.
+        for args in (("--sort=path", "-d3"), ("--sort=path", "--stats"), ("--sortr=path",)):
+            for place in (0, 20):
+                with self.subTest(args=args, place=place), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                    names = sorted((f"{i:02}" for i in range(99)), reverse="--sortr=path" in args)
+                    for i, name in enumerate(names):
+                        Path(tmp, name).write_bytes(b"pear\n" * (300000 if i == place else 1))
+                    watch = self.watch(tmp)
+                    with subprocess.Popen([self.exe, *args, "pear", "."], cwd=tmp, bufsize=0,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+                        head = b""
+                        while names[place].encode() not in head:
+                            head += run.stdout.read(1) or self.fail(run.stderr.read())
+                        self.assertEqual(os.read(watch, 1 << 16).count(names[-1].encode() + b"\0"), place // 20)
+                        os.mkfifo(f"{tmp}/pipe")
+                        os.rename(f"{tmp}/pipe", f"{tmp}/{names[-1]}")
+                        try:
+                            out, err = run.communicate(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            run.kill()
+                            raise
+                    self.assertEqual((run.returncode, err),
+                                     (2, f"sgrep: ./{names[-1]}: {os.strerror(errno.EINVAL)}\n".encode()))
+                    self.assertEqual((head + out).count(b":pear\n"), 300097)

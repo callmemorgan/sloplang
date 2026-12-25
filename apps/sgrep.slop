@@ -13,7 +13,7 @@ use std.encoding.{decode,utf16_marked}
 
 type Visit = {root:Bytes,own:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize,from:usize,to:usize}
 type Status = {found:Bool,failed:Bool}
-type Run = {encoding:usize,details:Bool,json:Bool,messages:Bool,stats:Totals,ignored:Ignored,output:Bytes}
+type Run = {encoding:usize,details:Bool,json:Bool,messages:Bool,stats:Totals,waits:Words,ignored:Ignored,output:Bytes}
 
 fn display(path:Bytes,implicit:Bool)->Bytes =
   if implicit && starts_with(path,0,"./") then path[2..path.len] else path
@@ -86,15 +86,43 @@ fn contents(path:Bytes,explicit:Bool)->Result[Bytes,FileError] = {
   Err(FileError(path,if n==0 then 22 else last_file_walk().code)) // EINVAL, as in a parallel walk
 }
 
+// A short read takes about 0.01 ms from memory and 0.1 ms from a fast disk.
+// The clock changes during that share of the reads. The count grows only if
+// more than one read in 32 sees a change, so a single pause cannot fill it.
+fn time_read(waits:Words,start size:usize)->Unit = {
+  let change = if monotonic_ms()==start then 0 else 32
+  word_set(waits,0,word_get(waits,0)+change-|(1+size/65536))
+}
+
+fn from_disk(waits:Words)->Bool = word_get(waits,0)>256
+
+// The walker shows only names here, so leave out every file named like the output.
+type Load = {rules:Rules,own:Bytes}
+
+fn may_load(v:Load,name:Bytes,kind:usize)->Bool !{} = name!=v.own && name_allowed(v.rules,name,kind)
+fn loaded(v:Load,path data:Bytes)->usize !{} = 0
+
+// The loop in search_root waits for the disk once per file. Let the workers
+// read many files at once, so that the loop finds the rest in memory. A large
+// file gains little and would need as much room in its worker. The limit also
+// ends the read of a generated file that has no size.
+fn load_files(root own:Bytes,flags:usize,w:Walk,rules:Rules)->Unit = {
+  let limit = if w.limit<1048576 then w.limit else 1048576
+  let name = if own=="" then own else own[rfind_byte(own,own.len,47)+1..own.len]
+  let ignored = walk_files(root,flags,w.jobs,limit,"",Load(rules,name),may_load,loaded)
+}
+
 // Read and search one input, then release it. Its shown path may differ.
 fn file_search(run:Run,job:Search,path source:Bytes,explicit prior:Bool)->Result[Status,Bytes] = {
   let mut code = 0
   let mut valid = true
   let mut matched = false
+  let start = monotonic_ms()
   scratch {
     match contents(source,explicit) {
       Err(problem) => { code=problem.code },
       Ok(raw) => {
+        time_read(run.waits,start,raw.len)
         let data = decode(if job.packed then unpack(raw) else raw,run.encoding)
         valid = !job.q.ascii_only || is_ascii(data) || (!job.text && contains(data,0))
         if valid {
@@ -226,6 +254,8 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   let mut found = false
   let mut failed = unread.code!=0
   let mut shown = prior
+  // With -q, the loop may end long before the last file.
+  let mut load = !custom && rules.simple && w.jobs!=1 && (run.details || !quiet)
   for index in 0..tree_len(tree) {
     let i = if backwards then tree_len(tree)-1-index else index
     let kind = entry_kind(tree,i)
@@ -247,6 +277,10 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
       }
       if flush { flush_stdout() }
       if found && quiet && !run.details { break }
+      if load && from_disk(run.waits) && tree_len(tree)-index>64 {
+        load_files(root,own,flags,w,rules)
+        load = false
+      }
     }
   }
   Ok(Status(found,failed))
@@ -278,7 +312,7 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let details = !on(opts,"files") && (on(opts,"json") || on(opts,"stats"))
   let flush = on(opts,"line-buffered")
   if details && map_has(opts,"m") && !on(opts,"m") { return Ok(1) }
-  let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),!on(opts,"no-messages"),totals(),ignore_rules(args)?,real_path("/proc/self/fd/1"))
+  let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),!on(opts,"no-messages"),totals(),words(1),ignore_rules(args)?,real_path("/proc/self/fd/1"))
   let mut found = false
   let mut failed = false
   let mut shown = false
