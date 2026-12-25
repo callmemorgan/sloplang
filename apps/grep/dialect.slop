@@ -125,9 +125,10 @@ fn boundary(name:Bytes)->Bytes !{} = {
 // offset of its question mark. No other kind of group yields an x.
 pub fn inline_flags(s:Bytes,i:usize)->Bytes !{} = s[i+1..skip_any(s,i+1,"^aimnrsuxDJPRSTUW")]
 
-// The flags x, m and s as the bits 1, 2 and 4.
+// The flags x, m, s and i as the bits 1, 2, 4 and 8.
 fn flag_bits(s:Bytes)->usize !{} =
-  (if contains(s,120) then 1 else 0)+(if contains(s,109) then 2 else 0)+(if contains(s,115) then 4 else 0)
+  (if contains(s,120) then 1 else 0)+(if contains(s,109) then 2 else 0)+
+  (if contains(s,115) then 4 else 0)+(if contains(s,105) then 8 else 0)
 
 // Which of those flags are on inside the parenthesis that ends at i? Leave
 // the ones that are on after the group on the stack outer.

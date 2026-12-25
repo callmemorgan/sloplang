@@ -962,6 +962,13 @@ group_by(.team) | map({
             ("a", "^[[:upper:]]$", "i", True), ("É", "^[^a[:lower:]]$", "i", False), ("1A", "^[[:digit:][:lower:]]+$", "i", True),
             ("日", "[[:upper:]]", "i", False), ("a", "[[:upper:]]", "", False), ("A", "^[^[:lower:]]$", "", True),
             ("x", "[:upper:]", "i", None), ("x", "[[:upper", "i", None)))
+        self.check_matches((
+            ("a", "(?i)[[:upper:]]", "", True), ("A", "(?i:[[:lower:]])", "", True), ("a", "(?i)[^[:upper:]]", "", False),
+            ("A", "(?i)[[:upper:]]", "", True), ("1", "(?i)[[:upper:]]", "", False), ("a", "(?i)x|(?-i:[[:upper:]])", "", False),
+            ("a", "(?-i:[[:upper:]])", "i", False), ("a", "(?i:x)|[[:upper:]]", "", False),
+            ("xA", "(?-i:x)[[:lower:]]", "i", True), ("a", "(?ix) # (?-i) [\n[[:upper:]]", "", True),
+            ("a", "# (?i)\n[[:upper:]]", "x", False), ("a", "(?i)[][:upper:]]", "", True),
+            ("a", "(?i:(?#[)[[:upper:]])", "", True), ("a", "[(?i)[:upper:]]", "", False)))
 
     def test_reduce_preserves_source_and_computed_number_spellings(self):
         self.check(["-c", "reduce .[] as $x (0; $x)"], b"[1e3] [1e-8]", b"1E+3\n1E-8\n")
