@@ -1,0 +1,18 @@
+// Sign a logbook on the disk with the time in seconds since 1970.
+// usage: logbook FILE NAME
+use examples.logbook.sign.{sign}
+use std.files.{Disk,load,save}
+
+fn main()->usize = {
+  if argc()!=2 {
+    err_line("usage: logbook FILE NAME")
+    return 2
+  }
+  match sign(Disk(""),arg(0),arg(1),|| unix_seconds(),load,save) {
+    Ok => 0,
+    Err(e) => {
+      err_line("cannot sign the logbook")
+      1
+    }
+  }
+}

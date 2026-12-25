@@ -49,6 +49,8 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [cheapest](cheapest.slop) | [Test a contract](../GUIDE.md#test-a-contract-on-generated-inputs) that the verifier can't check yet | None | `chair` |
+| [logbook](logbook.slop) | Add a line with the time to a file on Linux | A file and a name as arguments | Silent on success, exit 1 on a file error, 2 for usage |
+| [logbook_test](logbook_test.slop) | [Test the logbook](../GUIDE.md#replace-a-service-in-a-test) with a fixed clock and files in memory | None | `signed`, `signed`, `not signed`, `1700000000 Ada`, `1700000060 Grace` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
 | [row_error](row_error.slop) | Keep an error and its position in a filtered slice | None | `6`, `overflow at row 3`, `overflow at row 2` |
 | [pipeline](pipeline.slop) | Borrow a window without copying | None | `overflow`, `10`, `3`, `4`, `8`, `0` |

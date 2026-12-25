@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M49 to M51 and M56 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M46, M48 to M51 and M56 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -34,7 +34,7 @@ V32a speeds up a native program only if Slop can prove all of it. That covers th
 | M45 · [Skip unchanged tests](../tools/testing.md#skip-unchanged-tests) · Delivered | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
 | M46 · [Test contracts with generated inputs](../GUIDE.md#test-a-contract-on-generated-inputs) · Delivered | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
-| M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
+| M48 · [Replace a service in a test](../GUIDE.md#replace-a-service-in-a-test) · Delivered | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
 
 ## Make correctness something you can distribute
 

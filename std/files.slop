@@ -1,0 +1,60 @@
+// Files as a service. A function that takes these operations as parameters
+// can work on the disk in a program and on files in memory in a test.
+use std.fs.{ReplaceError,replace_durable}
+use std.io.{FileError,read}
+
+pub type Load[F] = fn(F,Bytes)->Result[Bytes,FileError] !{io,fs,alloc,state}
+pub type Save[F] = fn(F,Bytes,Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc,state}
+
+// Paths on the disk start at this folder, and so do the paths in errors. Leave
+// it empty to use paths as they are.
+pub type Disk = {folder:Bytes}
+
+// A hyphen is a file here, as in any folder. On its own, read would take it for
+// the standard input.
+fn place(disk:Disk,path:Bytes)->Bytes = {
+  if disk.folder!="" { return join_bytes(disk.folder,join_bytes("/",path)) }
+  if path=="-" then "./-" else path
+}
+
+pub fn load(disk:Disk,path:Bytes)->Result[Bytes,FileError] !{io,fs,alloc,state} = read(place(disk,path))
+
+pub fn save(disk:Disk,path data:Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc} =
+  replace_durable(place(disk,path),data)
+
+// Copies of a Memory share the same files. There are no folders, so a path
+// is only a name. Any name except an empty one works, even one that a disk would
+// refuse. The plan holds the number of saves before one goes wrong, its system
+// error and whether the new contents replace the old ones anyway.
+pub type Memory = opaque {names:WordMap,texts:Strings,plan:Words}
+
+pub fn memory()->Memory !{alloc,state} = Memory(word_map(),strings(),words(3))
+
+pub fn load_memory(files:Memory,path:Bytes)->Result[Bytes,FileError] !{alloc,state} =
+  if map_has(files.names,path) then Ok(text_get(files.texts,map_get(files.names,path))) else Err(FileError(path,2))
+
+pub fn save_memory(files:Memory,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state} = {
+  let error=FileError(path,word_get(files.plan,1))
+  let left=word_get(files.plan,0)
+  if left>0 { word_set(files.plan,0,left-1) }
+  if left==1 && word_get(files.plan,2)==0 { return Err(NotReplaced(error)) }
+  if path=="" { return Err(NotReplaced(FileError(path,22))) }
+  if !map_has(files.names,path) { map_put(files.names,path,map_len(files.names)) }
+  text_set(files.texts,map_get(files.names,path),data)
+  if left==1 then Err(DurabilityUnknown(error)) else Ok()
+}
+
+// After this many more saves, the next one fails with a system error and
+// leaves the old contents alone. A new plan replaces the previous one.
+pub fn refuse_save(files:Memory,after code:usize)->Unit !{state} = {
+  word_set(files.plan,0,after +| 1)
+  word_set(files.plan,1,code)
+  word_set(files.plan,2,0)
+}
+
+// The same, except that the new contents are already visible. That can
+// happen on a disk when the last sync fails.
+pub fn doubt_save(files:Memory,after code:usize)->Unit !{state} = {
+  refuse_save(files,after,code)
+  word_set(files.plan,2,1)
+}

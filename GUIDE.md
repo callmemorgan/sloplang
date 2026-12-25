@@ -463,6 +463,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Pass work through a [bounded queue](design/card.md#bounded-queues) | [`std.queue`](std/queue.slop) | `bounded`, `queued`, `try_send`, `try_receive`, `close`, `stop` |
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
+| [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
@@ -571,6 +572,46 @@ By default, `fuzz` tests every function in the file that has a contract. Name on
 A function also fails if it stops with a runtime error, such as an overflow, or if a clause has no meaning for an input, such as `xs[0]` for an empty list. An input that takes more than a second or uses too much memory counts as neither a pass nor a failure. The report shows one of these inputs. Change the time limit with `--timeout MS`.
 
 Random inputs should never reach your files. If a function can use files, other programs, the clock, environment variables or the program's arguments, Slop refuses to run it. It prints `NOT TESTED` for these and for types it can't generate. The exit status is 0 if nothing failed, 1 after a failure and 2 if a function couldn't be tested. `--json` prints a report with `"proof": false`. See [how the tests work](tools/testing.md#test-contracts-on-generated-inputs).
+
+## Replace a service in a test
+
+A function that reads the clock or saves a file is hard to test. The result changes with the time, and you can't fill up a disk just to see what happens. Let the function take these services as parameters instead. [This one](examples/logbook/sign.slop) adds a line to a logbook.
+
+```slop
+pub fn sign[F](files:F,path name:Bytes,now:Clock,fetch:Load[F],store:Save[F])->Result[Unit,SignError] = {
+```
+
+[The program](examples/logbook.slop) passes the real clock and the disk.
+
+```slop
+sign(Disk(""),arg(0),arg(1),|| unix_seconds(),load,save)
+```
+
+[The test](examples/logbook_test.slop) passes a fixed time and files in memory. Before the third entry, `refuse_save(files,0,28)` makes the next save fail with system error 28, a full disk.
+
+```sh
+./slop run --no-verify --root . examples/logbook_test.slop
+```
+
+```text
+signed
+signed
+not signed
+1700000000 Ada
+1700000060 Grace
+```
+
+The third save fails, and the first two lines survive. [`std.files`](std/files.slop) provides both disk and in-memory files.
+
+| Name | Purpose |
+| --- | --- |
+| `Load[F]`, `Save[F]` | The types of the two operations. `F` is `Disk` or `Memory`. |
+| `Disk`, `load`, `save` | Files in a folder on disk. `Disk("")` uses each path as it is. `save` calls [`replace_durable`](bootstrap/README.md#durable-file-replacement), which only works on Linux. |
+| `memory`, `load_memory`, `save_memory` | Files in memory. There are no folders, so a path is just a name. Any non-empty name works, even one a disk would refuse. |
+| `refuse_save(files,after,code)` | After `after` more saves, the next one fails and leaves the old contents unchanged. A new call replaces the previous plan. |
+| `doubt_save(files,after,code)` | The same, but the new contents are already visible. The caller gets `DurabilityUnknown`, as it can on disk. |
+
+If you leave out the effect list on a function like this, each call only counts the effects of the functions you pass. With these replacements, the test can't reach the clock or the disk, so [`./slop test`](tools/testing.md#skip-unchanged-tests) can skip it until something changes.
 
 ## Prove a fact inside a function
 

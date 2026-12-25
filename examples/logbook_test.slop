@@ -1,0 +1,24 @@
+// Test the logbook with a fixed clock and files in memory.
+use examples.logbook.sign.{sign}
+use std.files.{Memory,memory,load_memory,save_memory,refuse_save}
+
+fn visit(files:Memory,name:Bytes,time:usize)->Unit =
+  match sign(files,"book",name,|| time,load_memory,save_memory) {
+    Ok => print_line("signed"),
+    Err(e) => print_line("not signed")
+  }
+
+fn show(files:Memory)->Unit = match load_memory(files,"book") {
+  Ok(book) => print_bytes(book),
+  Err(e) => print_line("no book")
+}
+
+fn main()->Unit = {
+  let files=memory()
+  visit(files,"Ada",1700000000)
+  visit(files,"Grace",1700000060)
+  // The disk is full. The old lines have to survive.
+  refuse_save(files,0,28)
+  visit(files,"Alan",1700000120)
+  show(files)
+}

@@ -1,0 +1,22 @@
+use std.files.{Load,Save}
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+
+pub type Clock = fn()->usize !{clock}
+pub type SignError = NotRead(FileError) | NotSaved(ReplaceError)
+
+// Add a line with the time and a name. Create the file if there is none.
+pub fn sign[F](files:F,path name:Bytes,now:Clock,fetch:Load[F],store:Save[F])->Result[Unit,SignError] = {
+  let mut book=""
+  match fetch(files,path) {
+    Ok(data) => { book=data },
+    Err(e) => { if e.code!=2 { return Err(NotRead(e)) } }
+  }
+  // The last line may have been written without its line break.
+  if book!="" && book[book.len-1]!=10 { book=join_bytes(book,"\n") }
+  let line=join_bytes(number_text(now()),join_bytes(" ",join_bytes(name,"\n")))
+  match store(files,path,join_bytes(book,line)) {
+    Ok => Ok(),
+    Err(e) => Err(NotSaved(e))
+  }
+}
