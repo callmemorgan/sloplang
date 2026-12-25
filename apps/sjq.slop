@@ -3,7 +3,7 @@ use apps.json.data.{Json,json,next_json,slurp}
 use apps.json.output.{Output,publish}
 use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count,first_chunk}
 use std.io.{FileError,read,mapped}
-use apps.json.eval.{run_filter}
+use apps.json.eval.{run_filter,fits}
 use apps.json.scan.{Batch,batch,plan,compact_value,scan_paths}
 use apps.json.strings.{quote,skip_space}
 use apps.json.arguments.{Arguments,bind_value,bind_positional,bindings}
@@ -340,6 +340,10 @@ fn main()->usize = {
  let q=Query(filter,words(0),word_map(),vars,unbound(vars),words(0))
  if !compile_query(q) {
   err_line("sjq: invalid or unsupported filter")
+  return 3
+ }
+ if !fits(q) {
+  err_line("sjq: filter is too long or nested too deeply")
   return 3
  }
  let f=Output(buffer(),compact,raw,sorted,ending,unbuffered)

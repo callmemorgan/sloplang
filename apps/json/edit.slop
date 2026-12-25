@@ -1,5 +1,6 @@
-use std.regex.{pattern}
+use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern}
+use apps.grep.dialect.{Escape,hexadecimal,metacharacters}
 use apps.json.query.{Query,after}
 use apps.json.data.{Json,json,next_json,kind,value,inner,field,item,children_end}
 use apps.json.ordering.{compare_nodes}
@@ -13,33 +14,285 @@ pub fn trimmed(s part:Bytes,left:Bool)->Bytes !{} = {
  s
 }
 
-// POSIX accepts a stray ')' as a literal. In a jq expression that is an
-// error, except inside a bracket expression or after an escape.
-fn grouped(expr:Bytes)->Bool !{} = {
- let mut depth=0
- let mut i=0
- while i<expr.len decreases expr.len-i {
-  let c=expr[i]
-  i=i+1
-  if c==92 && i<expr.len then { i=i+1 }
-  else if c==91 then {
-   if i<expr.len && expr[i]==94 { i=i+1 }
-   if i<expr.len && expr[i]==93 { i=i+1 }
-   while i<expr.len && expr[i]!=93 decreases expr.len-i {
-    if starts_with(expr,i,"[:") || starts_with(expr,i,"[.") || starts_with(expr,i,"[=") then {
-     let end=find_byte(expr,i+2,93)
-     if end==expr.len { return false }
-     i=end+1
-    } else { i=i+1 }
+// Without PCRE2 the POSIX engine runs a translation of the pattern. The engine
+// matches bytes, so for text that is not ASCII, a dot or a negated set becomes
+// a byte that starts a character and the bytes that continue it. Whatever the
+// engine would still get wrong is an error.
+
+// Could \s or \d match a character of s that is not ASCII? The answer is also
+// yes for some letters that share their first bytes with such a character.
+fn wide_blanks(s:Bytes)->Bool !{} = {
+ for i in 0..s.len {
+  let c=s[i]
+  if c<194 { continue }
+  let n=if i+1<s.len then s[i+1] else 0
+  let m=if i+2<s.len then s[i+2] else 0
+  if (c==194 && (n==133 || n==160)) || (c>=216 && c<225) || (c==225 && n<184) ||
+    (c==226 && (n==129 || (n==128 && (m<139 || m>167)))) || (c==227 && n==128 && m==128) ||
+    c==234 || (c==239 && n==188) || (c==240 && (n!=159 || m==175)) || c>240 { return true }
+ }
+ false
+}
+
+fn character_end(s:Bytes,start:usize)->usize !{} = {
+ let mut i=start+1
+ while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
+ i
+}
+
+// Does s have a character that equals one or more ASCII letters without case?
+// The K here is the Kelvin sign.
+fn wide_folds(s:Bytes)->Bool !{} = {
+ let folds="ſßẞKﬀﬁﬂﬃﬄﬅﬆ"
+ for i in 0..s.len {
+  if s[i]>=194 && find_bytes(folds,0,s[i..character_end(s,i)])<folds.len { return true }
+ }
+ false
+}
+
+// Return the end of an interval such as {2,}, or 0 if the brace is a literal.
+fn interval(s:Bytes,start:usize)->usize !{} = {
+ let low=skip_any(s,start+1,"0123456789")
+ let high=if starts_with(s,low,",") then skip_any(s,low+1,"0123456789") else low
+ if low>start+1 && starts_with(s,high,"}") then high+1 else 0
+}
+
+// Read an ASCII character or an escape for one.
+fn single(s:Bytes,start:usize)->Result[Escape,Bytes] !{} = {
+ let c=s[start]
+ let mut code=Escape(widen(c),start+1)
+ if c==92 {
+  if code.end==s.len { return Err("unfinished escape") }
+  let e=s[code.end]
+  if e==120 then { code=hexadecimal(s,e,code.end+1)? }
+  else {
+   let control=if e==97 then 7 else if e==101 then 27 else if e==102 then 12 else if e==110 then 10
+    else if e==114 then 13 else if e==116 then 9 else 0
+   if control==0 && contains("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",e) {
+    return Err("this escape needs PCRE2")
    }
-  } else if c==40 then { depth=depth+1 }
-  else if c==41 {
-   if depth==0 { return false }
-   depth=depth-1
+   code=Escape(if control>0 then control else widen(e),code.end+1)
   }
  }
- depth==0
+ if code.value==0 || code.value>=128 { return Err("this character needs PCRE2") }
+ Ok(code)
 }
+
+// Append the second half of a set of bytes that can start a character.
+fn continued(mut dst:ByteVec)->Unit = {
+ for k in 0..2 {
+  if k==1 { vec_push(mut dst,91) }
+  vec_push(mut dst,128)
+  vec_push(mut dst,45)
+  vec_push(mut dst,191)
+  vec_push(mut dst,93)
+ }
+ vec_extend(mut dst,"*)")
+}
+
+// A POSIX set has no escapes. A member that has a meaning there becomes [.x.].
+fn member(mut dst:ByteVec,value:usize)->Unit = {
+ let special=contains("[]^-",narrow(value))
+ if special { vec_extend(mut dst,"[.") }
+ vec_push(mut dst,narrow(value))
+ if special { vec_extend(mut dst,".]") }
+}
+
+// Append the set whose first member is at start and return the end of the set.
+fn portable_set(mut dst:ByteVec,s:Bytes,start:usize,wide blanks fold:Bool)->Result[usize,Bytes] = {
+ let first=if starts_with(s,start,"^") then start+1 else start
+ let split=wide && first>start
+ vec_extend(mut dst,if split then "([" else "[")
+ vec_extend(mut dst,s[start..first])
+ let mut i=first
+ while i<s.len && (s[i]!=93 || i==first) decreases s.len-i {
+  let e=if s[i]==92 && i+1<s.len then s[i+1] else 0
+  if starts_with(s,i,"[:") || contains("dws",e) {
+   let end=if e>0 then i else find_bytes(s,i,":]")
+   if end==s.len { return Err("unfinished set") }
+   let name=if e==100 then "0-9" else if e==115 then "[:space:]" else if e==119 then "[:alnum:]_" else s[i..end+2]
+   if wide && (blanks || !(name=="0-9" || name=="[:digit:]" || name=="[:space:]")) {
+    return Err("this set needs PCRE2 for text that is not ASCII")
+   }
+   vec_extend(mut dst,name)
+   i=end+2
+   continue
+  }
+  let low=single(s,i)?
+  member(mut dst,low.value)
+  i=low.end
+  if starts_with(s,i,"-") && i+1<s.len && s[i+1]!=93 {
+   let high=single(s,i+1)?
+   // fold_ranges() cuts a range only if both of its ends are plain bytes.
+   if starts_with(s,i+1,"[:") || (fold && (contains("[]^-",narrow(low.value)) || contains("[]^-",narrow(high.value)))) {
+    return Err("this range needs PCRE2")
+   }
+   vec_push(mut dst,45)
+   member(mut dst,high.value)
+   i=high.end
+  }
+ }
+ if i==s.len { return Err("unfinished set") }
+ if split then continued(mut dst) else vec_push(mut dst,93)
+ Ok(i+1)
+}
+
+// tail says that a $ can also match before a newline that ends the text.
+type Portable = {text:Bytes,tail:Bool}
+
+// The engine takes a newline that the pattern has just matched for the start of
+// the text, and one that it matches next for the end. So if the text has one,
+// nothing may come before ^ or after $. A group that it repeats can lose its
+// anchors, and a reference to such a group can fail.
+fn portable(s expr:Bytes,fold dotall:Bool)->Result[Portable,Bytes] = {
+ let wide=!is_ascii(s)
+ let foreign=!is_ascii(expr)
+ if fold && ((wide && (foreign || wide_folds(s))) || (foreign && wide_folds(expr))) {
+  return Err("the i flag needs PCRE2 for text that is not ASCII")
+ }
+ let blanks=wide && wide_blanks(s)
+ let lines=contains(s,10)
+ let mut dst=byte_vec()
+ // Before this point the pattern has matched nothing (0), something (1) or $ (2).
+ // Each open group keeps the state at its start, the greatest state at the end
+ // of an alternative and whether there is an anchor.
+ let mut state=0
+ let mut origin=0
+ let mut most=0
+ let mut anchored=0
+ let outer=words(0)
+ // There is nothing to repeat (0), an item (1), one with a count (2) or a lazy one (3).
+ let mut repeat=0
+ let mut tail=false
+ let mut strict=false
+ let mut refers=false
+ let mut regrouped=wide || foreign
+ let mut i=0
+ while i<expr.len decreases expr.len-i {
+  let start=i
+  let c=expr[i]
+  let e=if c==92 && i+1<expr.len then expr[i+1] else 0
+  let next=if e>0 then i+2 else i+1
+  let count=if c==123 then interval(expr,i) else if contains("*+?",c) then next else 0
+  if count>0 then {
+   if repeat==0 { return Err("nothing to repeat") }
+   if repeat==3 || (repeat==2 && c==43) { return Err("this repeat needs PCRE2") }
+   // Only the choice of a match depends on whether a repeat is lazy.
+   if repeat==2 && c==63 then { repeat=3 }
+   else {
+    vec_extend(mut dst,expr[start..count])
+    repeat=2
+   }
+   i=count
+  } else if c==40 then {
+   i=next
+   if starts_with(expr,i,"?") {
+    if !starts_with(expr,i,"?:") { return Err("this group needs PCRE2") }
+    regrouped=true
+    i=i+2
+   }
+   word_push(outer,origin)
+   word_push(outer,most)
+   word_push(outer,anchored)
+   origin=state
+   most=0
+   anchored=0
+   repeat=0
+   vec_push(mut dst,c)
+  } else if c==41 then {
+   if word_len(outer)==0 { return Err("unmatched closing parenthesis") }
+   i=next
+   if i<expr.len && (contains("*+?",expr[i]) || (expr[i]==123 && interval(expr,i)>0)) {
+    if anchored>0 && expr[i]!=63 { return Err("a repeated group with an anchor needs PCRE2") }
+    regrouped=true
+   }
+   if most>state { state=most }
+   if word_pop(outer)>0 { anchored=1 }
+   most=word_pop(outer)
+   origin=word_pop(outer)
+   repeat=1
+   vec_push(mut dst,c)
+  } else if c==124 then {
+   if state>most { most=state }
+   state=origin
+   repeat=0
+   i=next
+   vec_push(mut dst,c)
+  } else if c==94 || e==65 then {
+   if lines && state>0 { return Err("this anchor needs PCRE2 for text with a newline") }
+   anchored=1
+   repeat=0
+   i=next
+   vec_push(mut dst,94)
+  } else if c==36 || e==90 || e==122 then {
+   if e==122 then { strict=true } else { tail=true }
+   state=2
+   anchored=1
+   repeat=0
+   i=next
+   vec_push(mut dst,36)
+  } else {
+   if lines && state==2 { return Err("this anchor needs PCRE2 for text with a newline") }
+   state=1
+   repeat=1
+   i=next
+   if e==98 || e==66 then {
+    if wide { return Err("this escape needs PCRE2 for text that is not ASCII") }
+    anchored=1
+    repeat=0
+    vec_extend(mut dst,expr[start..i])
+   } else if c==91 || contains("dwsDWS",e) || (c==46 && !dotall) then {
+    let set=if c==91 then expr else if c==46 then "^\n]" else if e==68 then "^\\d]"
+     else if e==87 then "^\\w]" else if e==83 then "^\\s]" else join_bytes(expr[start..i],"]")
+    let end=portable_set(mut dst,set,if c==91 then i else 0,wide,blanks,fold)?
+    if c==91 { i=end }
+   } else if c==46 then {
+    // No text has the byte 255. The dot of the engine would not match a NUL.
+    vec_extend(mut dst,if wide then "([^" else "[^")
+    if wide then continued(mut dst)
+    else {
+     vec_push(mut dst,255)
+     vec_push(mut dst,93)
+    }
+   } else if e>=49 && e<=57 then {
+    if i<expr.len && contains("0123456789",expr[i]) { return Err("this reference needs PCRE2") }
+    refers=true
+    vec_extend(mut dst,expr[start..i])
+   } else if c>=128 || e>=128 then {
+    i=character_end(expr,next-1)
+    vec_push(mut dst,40)
+    vec_extend(mut dst,expr[next-1..i])
+    vec_push(mut dst,41)
+   } else {
+    let code=single(expr,start)?
+    if contains(metacharacters(),narrow(code.value)) { vec_push(mut dst,92) }
+    vec_push(mut dst,narrow(code.value))
+    i=code.end
+   }
+  }
+ }
+ if refers && regrouped { return Err("this reference needs PCRE2") }
+ let ends=tail && s.len>0 && s[s.len-1]==10
+ if ends && strict { return Err("this anchor needs PCRE2 for text with a newline") }
+ let text=vec_bytes(dst)
+ Ok(Portable(if fold && contains(text,91) then fold_ranges(text) else text,ends))
+}
+
+fn posix_matches(s expr:Bytes,fold dotall nonempty extended:Bool)->usize = {
+ match if extended then Err("the x flag needs PCRE2") else portable(s,expr,fold,dotall) {
+  Ok(source) => match pattern(source.text,fold) {
+   Ok(p) => {
+    let hit=found(p,s,nonempty) || (source.tail && found(p,s[0..s.len-1],nonempty))
+    return if hit then 1 else 2
+   },
+   Err(problem) => err_line(join_bytes("sjq: test: ",problem))
+  },
+  Err(problem) => err_line(join_bytes("sjq: test: ",problem))
+ }
+ 5
+}
+
+fn found(p:Pattern,s:Bytes,nonempty:Bool)->Bool = if nonempty then nonempty_match(p,s) else regex_test(p,s)
 
 // A POSIX search returns the longest match at each starting point.
 // An empty match there cannot hide a longer alternative at that point.
@@ -66,19 +319,15 @@ pub fn regex_matches(s expr flags:Bytes)->usize = {
  let fold=contains(flags,105)
  let nonempty=contains(flags,110)
  let dotall=contains(flags,109) || contains(flags,112)
- let pcre=pcre_available()
+ if !pcre_available() {
+  scratch { return posix_matches(s,expr,fold,dotall,nonempty,contains(flags,120)) }
+ }
  let mut source=expr
- if pcre then {
-  if contains(flags,120) { source=join_bytes("(?x)",source) }
-  if dotall { source=join_bytes("(?s)",source) }
-  if nonempty { source=join_bytes("(*NOTEMPTY)",source) }
- } else if contains(flags,120) || (!dotall && contains(flags,115)) || !grouped(source) { return 5 }
- let compiled=if pcre then perl_pattern(source,fold) else pattern(source,fold)
- match compiled {
-  Ok(p) => {
-   let hit=if nonempty && !pcre then nonempty_match(p,s) else regex_test(p,s)
-   if hit then 1 else 2
-  },
+ if contains(flags,120) { source=join_bytes("(?x)",source) }
+ if dotall { source=join_bytes("(?s)",source) }
+ if nonempty { source=join_bytes("(*NOTEMPTY)",source) }
+ match perl_pattern(source,fold) {
+  Ok(p) => if regex_test(p,s) then 1 else 2,
   Err(problem) => 5
  }
 }
@@ -149,35 +398,39 @@ pub fn find_index(j:Json,f:Output,id depth:usize,text:Bytes)->usize = {
 
 // Mark all paths against the original array indices. Zero is never a real
 // node end. Save every changed end and undo the marks even on a failed path.
-fn omit(j:Json,q:Query,id start stop:usize)->Bool = {
- if start==stop {
-  let end=if id==0 then 0 else word_get(j.tape,id+1)
-  if end!=0 {
-   word_push(j.scratch,id)
-   word_push(j.scratch,end)
-   word_set(j.tape,id+1,0)
+// Only [] needs a call for each child, so a path can have any length.
+fn omit(j:Json,q:Query,root start stop:usize)->Bool = {
+ let mut id=root
+ let mut pc=start
+ while pc<stop decreases stop-pc {
+  let code=word_get(q.code,pc)
+  let op=code%100
+  let key=word_get(q.code,pc+2)
+  let c=kind(j,id)
+  let next=after(q,pc)
+  if op==4 && (c==123 || c==91) {
+   let end=children_end(j,id)
+   let mut i=id+5
+   while i<end decreases end-i {
+    if !omit(j,q,i,next,stop) { return false }
+    i=children_end(j,i)
+   }
+   return true
   }
-  return true
+  // Nothing is below null, but a later step can still fail on it.
+  if c==110 && op!=4 then { id=0 }
+  else if c==123 && op==1 then { id=field(j,id,map_key(q.names,key)) }
+  else if c==91 && (op==2 || op==3) then { id=item(j,id,key,op==3) }
+  else { return code>=100 }
+  pc=next
  }
- let code=word_get(q.code,start)
- let op=code%100
- let key=word_get(q.code,start+2)
- let c=kind(j,id)
- let next=after(q,start)
- if op==4 && (c==123 || c==91) {
-  let end=children_end(j,id)
-  let mut i=id+5
-  while i<end decreases end-i {
-   if !omit(j,q,i,next,stop) { return false }
-   i=children_end(j,i)
-  }
-  return true
+ let end=if id==0 then 0 else word_get(j.tape,id+1)
+ if end!=0 {
+  word_push(j.scratch,id)
+  word_push(j.scratch,end)
+  word_set(j.tape,id+1,0)
  }
- // Nothing is below null, but a later step can still fail on it.
- if c==110 && op!=4 { return omit(j,q,0,next,stop) }
- if c==123 && op==1 { return omit(j,q,field(j,id,map_key(q.names,key)),next,stop) }
- if c==91 && (op==2 || op==3) { return omit(j,q,item(j,id,key,op==3),next,stop) }
- code>=100
+ true
 }
 
 pub fn delete_paths(j:Json,q:Query,f:Output,id start stop depth:usize)->usize = {

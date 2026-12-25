@@ -599,16 +599,13 @@ fn operator(s:Bytes,i:usize,many:Bool)->usize = {
 
 // Can this code yield several results? A path, conditional or binding passes
 // on the stream of a part. Collections and other operations do not.
-fn streams(q:Builder,start stop:usize)->Bool = {
+pub fn streams(code:Words,start stop:usize)->Bool = {
  let mut pc=start
  while pc<stop decreases stop-pc {
-  let code=word_get(q.code,pc)
-  let op=code%100
-  let next=pc+word_get(q.code,pc+1)
-  if op==4 || op==39 || (code>140 && op!=73) { return true }
-  let end=if op==78 then pc+word_get(q.code,pc+2) else next
-  if (op<3 || op==49 || op==61 || op==78) && streams(q,pc+3,end) { return true }
-  pc=next
+  let raw=word_get(code,pc)
+  let op=raw%100
+  if op==4 || op==39 || (raw>140 && op!=73 && op<77) { return true }
+  pc=if op<3 || op==49 || op==61 || op==78 then pc+3 else pc+word_get(code,pc+1)
  }
  false
 }
@@ -633,7 +630,7 @@ fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
   if level==prior && (level==40 || level==43) { return 0 }
   prior=level
   let width=if op==86 || op==42 then 3 else if op>80 then 2 else if op==39 || op>=47 then 1 else 2
-  let each=op>40 && op<80 && streams(q,first,word_len(q.code))
+  let each=op>40 && op<80 && streams(q.code,first,word_len(q.code))
   wrap(q,first,if each then op+100 else op)
   i=expression(q,gap(s,i+width),depth+1,if op==40 then level else level+1,(many && op==39) || op>=80)
   if i==0 { return 0 }

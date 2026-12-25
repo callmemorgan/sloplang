@@ -11,7 +11,7 @@ import unittest
 from tools.app_test import AppTests
 
 
-class JsonTests(AppTests):
+class JsonCase(AppTests):
     name = "jq"
 
     def check(self, argv, source, expected, status=0, memory=None, seconds=None):
@@ -34,6 +34,73 @@ class JsonTests(AppTests):
         else:
             self.assertEqual(result.stderr, b"")
 
+
+class PortableJsonTests(JsonCase):
+    cppflags = ("-DSLOP_NO_PCRE2",)
+
+    def check_matches(self, cases):
+        for text, pattern, flags, expected in cases:
+            with self.subTest(text=text, pattern=pattern, flags=flags):
+                query = f"test({json.dumps(pattern)};{json.dumps(flags)})"
+                answer = b"" if expected is None else json.dumps(expected).encode() + b"\n"
+                self.check([query], json.dumps(text).encode(), answer, 5 if expected is None else 0)
+
+    def test_escapes_and_classes_without_pcre(self):
+        self.check(["-c", r'map(select(test("^\\d+$")))'], b'["404","4d","add","7"]', b'["404","7"]\n')
+        self.check_matches((
+            ("a1", r"\d", "", True), ("add", r"\d", "", False), ("n", r"\n", "", False), ("a\nb", r"a\nb", "", True),
+            ("t", r"\t", "", False), ("a\tb", r"a\tb", "", True), ("a]", r"[\]]", "", True), ("a\\b", r"[\.]", "", False),
+            ("v1.2", r"^[\w.]+$", "", True), ("a b", r"^\S+\s\S+$", "", True), ("a.b", r"a\.b", "", True),
+            ("a'", r"a\'", "", True), ("bab", "^(ba)", "", True), ("x]", "[^]x]", "", False),
+            ("a_b", "^[A-z]+$", "i", True), ("a~b", "^[A-z]+$", "i", False), ("README", "^[a-f]", "i", False),
+            ("a word b", r"\bword\b", "", True), ("a sword b", r"\bword\b", "", False), ("ab", r"a\Bb", "", True),
+            ("aa", r"^(a)\1$", "", True), ("aA", r"^(a)\1$", "i", True), ("ab", r"^(.)\1$", "", False),
+            ("abc", "^(?:ab|x)+c$", "", True), ("abc", "^a.*?c$", "", True), ("aab", "^a{1,2}?b", "", True),
+            ("-", r"^[a\-c]$", "", True), ("b", r"^[a\-c]$", "", False), ("\\", r"^[\\]$", "", True), ("[", "^[[]$", "", True),
+            ("^", r"^[\^\]]$", "", True), ("\\", r"^[\^\]]$", "", False), ("+", "^[+--]$", "", True), ("&", "^[a&&b]$", "", True),
+            ("{a", "^{", "", True), ("a{,2}", "a{,2}$", "", True), ("aa", "^a{,2}$", "", False), ("\x1b", r"^\e$", "", True)))
+
+    def test_newlines_and_nul_without_pcre(self):
+        self.check_matches((
+            ("a\nb", "a.b", "", False), ("a\nb", "a.b", "s", False), ("a\nb", "a.b", "m", True), ("a\nb", "a.b", "p", True),
+            ("a\nb", "a$", "", False), ("a\nb", "^b", "", False), ("a\n", "^a", "", True), ("a\n", r"a\z", "", False),
+            ("$\n", r"\$", "", True), ("a\n", "[$]", "", False), ("a\0b", "a.b", "", True), ("a\0b", "b", "", True),
+            ("a\n", "a$", "", True), ("a\n\n", "a$", "", False), ("a\n", "(b|a$)", "p", True), ("a\n", r"a\Z", "", True),
+            ("a\n", "a$", "n", True), ("\n", "^$", "", True), ("a\n", r"b$|a\z", "", None), ("a\0b", "a.b", "p", True),
+            ("a\nb", "^a$|^b$", "", False), ("a\nb", r"(^|\s)b(,|$)", "", True), ("ab", "a^b|a$b", "", False),
+            ("a\nb", r"(\s|^)b($|,)", "", True), ("a\nb", r"(,|(?:^|a))\nb", "", True),
+            # The engine takes a newline that the pattern has matched for the edge of a line.
+            ("a\nb", r"a\n^b", "", None), ("a\nb", r"\s\Ab", "", None), ("a\nb", r"a$\nb", "", None), ("a\nb", r"(a\z)\s", "", None),
+            ("a\nb", ".^", "p", None), ("a\nb", r"\D(^b)", "", None), ("a\nbc", r"(^b|a\n)+c", "", None), ("a\nb", r"(^|\n){2}b", "", None),
+            # A group that it repeats can lose its anchors.
+            ("bb", "(^b){2}", "", None), ("baba", "(||$b)+", "n", None), ("bb", "^(|(^b))+$", "", None), ("bb", "^((^b)?|a)*$", "", None),
+            ("aaa ", r"(\ba){2}", "", None),
+            ("cab", "(^|c)(ab)+", "", True), ("ab", "(^a)?b{1}", "", True)))
+
+    def test_text_that_is_not_ascii_without_pcre(self):
+        self.check_matches((
+            ("é foo", "foo", "", True), ("café foo", "foo$", "", True), ("é foo", "^é foo$", "", True), ("né", "é", "", True),
+            ("é", "^(a|é)$", "", True), ("é7", "[0-9]$", "", True), ("é", "^[a-z]+$", "", False), ("éé", "^(é){2}$", "", True),
+            ("é", "^.$", "", True), ("é", "^..$", "", False), ("é\n日", "^.{3}$", "p", True), ("é", "^[^a]$", "", True),
+            ("é a", "^[^ ]+ a", "", True), ("éé", "^é{2}$", "", True), ("a", "é?a", "", True), ("é", r"^\é$", "", True),
+            ("é — 7", r"^\S\s\D\s\d$", "", True), ("CAFÉ Foo", "^caf. foo$", "i", True), ("foo", "é|FOO", "i", True),
+            # The engine knows no classes or cases of other characters.
+            ("é", "^[é]$", "", None), ("é", r"^\w$", "", None), ("é", r"\W", "", None), ("é", "[[:alpha:]]", "", None),
+            ("éa", r"\ba", "", None), ("\u00a0", r"\s", "", None), ("٣", r"\d", "", None), ("é", r"(.)\1", "", None),
+            ("É", "é", "i", None), ("ß", "ss", "i", None), ("\u212a", "k", "i", None), ("\ufb03", "ffi", "i", None)))
+
+    def test_patterns_that_need_pcre(self):
+        self.check_matches([("ab", pattern, "", None) for pattern in (
+            "a(?=b)", "a++", "a{1}+", "a+??", r"\p{L}", r"(a)*\1", r"(?:b|(a))\1", r"\u0061", r"a\v", r"[\D]", r"\x00", "(", ")", "[a",
+            "*a", "^*", "a\\", "[a\\", "[[:a")])
+        self.check_matches((("ab", "a b", "x", None),))
+        for pattern, message in ((r"\p{L}", b"sjq: test: this escape needs PCRE2\n"), ("(", b"sjq: test: Unmatched (")):
+            with self.subTest(pattern=pattern):
+                result = subprocess.run([self.exe, f"test({json.dumps(pattern)})"], input=b'"a"', capture_output=True, timeout=10)
+                self.assertTrue(result.stderr.startswith(message), result.stderr)
+
+
+class JsonTests(JsonCase):
     def test_options_interleaved_with_filter_and_input_files(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         a, b, query = root / "a", root / "b", root / "filter.jq"
@@ -195,6 +262,11 @@ class JsonTests(AppTests):
         self.check(["-c", "reduce .[] as $i ({b:0,a:0}; . + {a:$i,c:{d:$i,e:1}} | .c += {d:[$i,1e-8+0]})"],
                    json.dumps(list(range(3000))).encode(),
                    b'{"b":0,"a":2999,"c":{"d":[2999,1e-08],"e":1}}\n')
+        rows = b"[" + b",".join(b"%d" % i for i in range(70)) + b"]"
+        for objects in ('[.[] | {last:("x" * 1000000)}]', '[.[] | {key:tostring, value:{last:("x" * 1000000)}}] | from_entries'):
+            with self.subTest(objects=objects):
+                self.check(["-c", objects + " | add | [length, (.last | length)]"], rows, b"[1,1000000]\n")
+        self.check(["-c", '[.[] | [{key:tostring, value:("x" * 1000000)}] | from_entries] | add'], rows, b"", 5)
 
     def test_reduce_limits_each_accumulator_independently(self):
         # The sum of the intermediate lengths exceeds 64 MiB. The largest
@@ -573,6 +645,11 @@ group_by(.team) | map({
         self.check(["-c", "isempty((.a, .b)[.k] | select(. > 2))"],
                    b'{"k":"x","a":{"x":2},"b":{"x":3}} {"k":"x","a":{"x":2}}', b"false\ntrue\n")
         self.check(["-c", "isempty(.[])"], b"[] [null] false", b"true\nfalse\n", 5)
+        # A conditional or a binding before the pipe does not copy the input.
+        rows = json.dumps(list(range(1000000))).encode()
+        for start in ('if type=="array" then . else empty end', "(. as $x | $x)"):
+            with self.subTest(start=start):
+                self.check(["-c", f"isempty({start} | .[] | select(. > 9))"], rows, b"false\n", memory=112)
 
     def test_isempty_with_nested_collections_and_short_circuiting(self):
         schedule = (b'[{"day":"Thu","rooms":[{"times":[10,14]},{"times":[]}]},'
@@ -993,10 +1070,46 @@ group_by(.team) | map({
         self.check(["-c", "[select((.a" + "|.+1" * 500 + ") == 501) | .a]"], data, b"[1]\n")
         self.check(["-c", "isempty(" + "empty," * 500 + ".a), isempty(" + "empty," * 100 + "empty)"], data,
                    b"false\ntrue\n")
+        # The left side can also have several values.
+        self.check(["-c", ".[]" + "+1" * 450], b"[1,2]", b"451\n452\n")
+        self.check(["-c", "[(.[]" + " + 1" * 250 + ")" + " - 1" * 250 + " == 2]"], b"[1,2]", b"[false,true]\n")
+        self.check(["-c", ".[] " + "and true " * 300], b"[1,null]", b"true\nfalse\n")
+        self.check(["-c", ".[] + (.[3] / 0)" + "+ 1" * 300], b"[1]", b"", 5)
+        self.check(["-c", ".[]" + "+1" * 300], b'[1,"x",3]', b"301\n", 5)
+        self.check(["-c", "isempty(.a" + "|.+1" * 280 + "), isempty(.a" + "|.+1" * 280 + "|empty)"], data, b"false\ntrue\n")
+        self.check(["-c", ".a" + "|if . then . else 0 end" * 200 + "|.+1"], data, b"2\n")
+        self.check(["-c", "isempty(.a" + "|if . then . else 0 end" * 200 + "|select(. == 0))"], data, b"true\n")
+        self.check(["-c", ".a" + "|(. as $x | $x+1)" * 250], data, b"251\n")
+        self.check(["-c", ".a" + "|(.,empty)" * 100], data, b"1\n")
+        self.check(["-c", "del(" + ".a" * 1200 + ")"], b"{} null", b"{}\nnull\n")
         # An error in a chain still comes after the results before it.
         self.check(["-c", ".a,.id.x," + ",".join([".s"] * 300)], data, b"1\n", 5)
+        # A failed update on the right side has no result.
+        for query in (".[] == {}", ".[] + 1 + {} | tojson", ".[] == {} or true", "(.[], .)[{}]"):
+            with self.subTest(query=query):
+                self.check(["-c", query.replace("{}", "(. |= (.[] |= 1/.))")], b"[1,0]", b"", 5)
         # A filter that is too long is refused before it reads any input.
         self.check(["-c", " or ".join([".id==1"] * 700)], data, b"", 3)
+
+    def test_filters_that_need_too_many_calls_are_refused(self):
+        # A filter that is accepted can handle a value at the parser's full depth.
+        arrays, objects = b"[" * 255 + b"1" + b"]" * 255, b'{"a":' * 255 + b"1" + b"}" * 255
+        for data, query, accepted, refused, expected in (
+                (arrays, lambda n: ".[] | " * n + "tojson | length", 100, 120, b"311\n"),
+                (arrays, lambda n: "(., empty) | " * n + "tojson | length", 100, 200, b"511\n"),
+                (arrays, lambda n: "((., empty) == 0) | " * n + ".", 100, 200, b"false\n"),
+                (arrays, lambda n: "map(" * n + ". == ." + ")" * n, 50, 60, b"[" * 50 + b"true" + b"]" * 50 + b"\n"),
+                (arrays, lambda n: "if " * n + "[.] == [.]" + " then . == . else 0 end" * n, 40, 60, b"true\n"),
+                (arrays, lambda n: "isempty(" * n + "[.]" + ")" * n, 50, 60, b"false\n"),
+                (arrays, lambda n: "isempty(" + "(empty, .) | " * n + "[.])", 40, 200, b"false\n"),
+                (arrays, lambda n: "isempty(" + "(. as $x | $x) | " * n + "[.])", 25, 60, b"false\n"),
+                (arrays, lambda n: "reduce . as $x (0; " * n + "[$x] == [$x]" + ")" * n, 40, 60, b"true\n"),
+                (objects, lambda n: ".a" * n + " |= [.] | tojson | length", 200, 300, b"1533\n"),
+                (arrays, lambda n: "." + "[]" * n + " = 1 | tojson | length", 100, 200, b"201\n")):
+            with self.subTest(query=query(1)):
+                self.check(["-c", query(accepted)], data, expected)
+                self.check(["-c", query(refused)], b"{", b"", 3)
+        self.check(["-c", ".x // " * 60 + ".a | tojson | length"], objects, b"1525\n")
 
     def test_deeply_nested_values_can_be_compared(self):
         for opening, closing, levels in (("[", "]", 255), ('{"a":', "}", 255), ('[{"a":', "}]", 127)):
@@ -1035,6 +1148,32 @@ group_by(.team) | map({
                    b'{"x":2}\n{"x":2}\n{"x":0}\n{"x":2}\n')
         self.check(["-c", ". = 5"], data, b"5\n")
         self.check(["-c", "[.v, (.v = 0), .v]"], data, b'[8,{"v":0,"other":3},8]\n')
+
+    def test_select_on_the_left_of_an_assignment(self):
+        data = b'[{"name":"a","v":1},{"name":"b","v":2}]'
+        for query, expected in (
+                ('(.[] | select(.name=="a") | .v) = 5', b'[{"name":"a","v":5},{"name":"b","v":2}]\n'),
+                ('(.[] | select(.name=="a") | .v) |= . + 1', b'[{"name":"a","v":2},{"name":"b","v":2}]\n'),
+                ('(.[] | select(.name=="a")).v += 10', b'[{"name":"a","v":11},{"name":"b","v":2}]\n'),
+                ('map(select(.name=="a").v = 5)', b'[{"name":"a","v":5},{"name":"b","v":2}]\n'),
+                ('(.[] | select(.name | startswith("b")) | .v) *= 3', b'[{"name":"a","v":1},{"name":"b","v":6}]\n'),
+                ('(.[] | select(.v > 0) | select(.name != "a") | .[.name]) = 7',
+                 b'[{"name":"a","v":1},{"name":"b","v":2,"b":7}]\n'),
+                ('(.[] | select(.name=="a" and .v > 5) | .v) = 0', b'[{"name":"a","v":1},{"name":"b","v":2}]\n'),
+                (". as $d | (.[] | select(.v == $d[1].v) | .name) = $d[0].name", b'[{"name":"a","v":1},{"name":"a","v":2}]\n'),
+                ('(.[] | select(.name=="a")) |= empty', b'[{"name":"b","v":2}]\n'),
+                ('(.[] | select(.name=="a") | .v) |= empty', b'[{"name":"a"},{"name":"b","v":2}]\n')):
+            with self.subTest(query=query):
+                self.check(["-c", query], data, expected)
+        self.check(["-c", '(.cells[] | select(.type=="code") | .outputs) = []'],
+                   b'{"cells":[{"type":"code","outputs":[1,2]},{"type":"text"}]}',
+                   b'{"cells":[{"type":"code","outputs":[]},{"type":"text"}]}\n')
+        # A parent that is missing stays missing unless select() accepts null.
+        self.check(["-c", "(.a.b | select(. == 1) | .c) = 2, ((.a.b | select(. == null) | .c) = 2)"], b"{}",
+                   b'{}\n{"a":{"b":{"c":2}}}\n')
+        self.check(["-c", "select(.v > 5).v = 1"], b'{"v":3} {"v":6}', b'{"v":3}\n{"v":1}\n')
+        self.check(["-c", '(.[] | select(.name.x) | .v) = 5'], data, b"", 5)
+        self.check(["-c", '(.[] | select(.name=="a") | .name.x) = 5'], data, b"", 5)
 
     def test_create_nested_containers_and_keep_escaped_keys(self):
         key = 'café"\\with.dots'

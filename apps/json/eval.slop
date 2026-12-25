@@ -1,4 +1,4 @@
-use apps.json.query.{Query,Scope,Bound,unbound,after}
+use apps.json.query.{Query,Scope,Bound,unbound,after,streams}
 use apps.json.arithmetic.{CalcError,add_values,arithmetic,to_number,numeric,rounded,retained,settled,negated,absolute}
 use apps.json.update.{Step,computed,target,replace_child,replace_slice}
 use apps.json.edit.{delete_paths,explode,find_index,trimmed,regex_matches}
@@ -375,18 +375,37 @@ fn eval(input:Json,q:Query,f:Output,root start stop depth mark:usize)->usize = {
    let path=access_key(j,id,key.text,code>=100)
    if path.status!=1 { return path.status }
    id=path.id
-  } else if op==78 || code>140 then {
-   let right=pc+word_get(q.code,pc+2)
-   if op==78 && stored(q,pc+3,right,true) {
-    word_set(q.inputs,right,id)
-    pc=pc+3
-    continue
+  } else if op==39 || op==49 || op==61 || op==78 || code>140 then {
+   if op==78 {
+    let right=pc+word_get(q.code,pc+2)
+    if stored(q,pc+3,right,true) {
+     word_set(q.inputs,right,id)
+     pc=pc+3
+     continue
+    }
+    let place=subscript(j,q,id,pc)
+    if place.status!=6 {
+     if place.status!=1 { return place.status }
+     j=place.data
+     id=place.id
+     pc=next
+     continue
+    }
    }
-   let place=if op==78 then subscript(j,q,id,pc) else Place(j,0,6)
-   if place.status==6 { return each_left(j,q,f,id,pc,next,stop,depth,mark) }
-   if place.status!=1 { return place.status }
-   j=place.data
-   id=place.id
+   let mut rows=Operand("",0)
+   if op==78 || code>140 then { rows=each_left(j,q,id,pc) }
+   else if next<stop then {
+    let b=buffer()
+    let status=eval(j,q,capture_output(b,false,10),id,pc,next,0,0)
+    rows=Operand(buf_take_bytes(b),status)
+   } else if op==39 then { return alternate(j,q,f,id,pc,depth,mark) }
+   else if op==49 then { return branch(j,q,f,id,pc+3,next,depth,mark) }
+   else { return binding(j,q,f,id,pc,next,depth,mark) }
+   // Only several values need a call each for the rest of the pipe.
+   if rows.status==5 || !one_line(rows.text) { return resume(rows,q,f,next,stop,depth,mark) }
+   j=json(rows.text)
+   id=1
+   if next_rendered(j,0)==0 { return 5 }
   } else if op>=80 && op<=87 then {
    let result=assignment(j,q,id,pc,next)
    if result.status==0 || result.status==5 { return result.status }
@@ -401,11 +420,6 @@ fn eval(input:Json,q:Query,f:Output,root start stop depth mark:usize)->usize = {
   else if op==19 then {
    j=q.vars
    id=word_get(q.code,pc+2)
-  } else if op==61 then {
-   if next==stop { return binding(j,q,f,id,pc,next,depth,mark) }
-   let tmp=capture_output(buffer(),false,10)
-   let status=binding(j,q,tmp,id,pc,next,0,0)
-   return drained(status,tmp.b,q,f,next,stop,depth,mark)
   } else if op==62 then {
    let local=variable(q.scope,word_get(q.code,pc+2))
    j=local.data
@@ -413,9 +427,7 @@ fn eval(input:Json,q:Query,f:Output,root start stop depth mark:usize)->usize = {
   } else if op==27 then {
    let status=peek(j,q,id,pc+3,next).status
    if status!=1 { return if status==5 then 5 else 0 }
-  } else if op==39 then { return alternate(j,q,f,id,pc,next,stop,depth,mark) }
-  else if op==49 then { return branch(j,q,f,id,pc+3,next,stop,depth,mark) }
-  else if (op>=16 && op<=18) || op==50 || op==51 then {
+  } else if (op>=16 && op<=18) || op==50 || op==51 then {
    let data=reordered(j,q,id,pc,next)
    if data.len==0 { return 5 }
    let grouped=json(data)
@@ -458,6 +470,8 @@ pub fn run_filter(j:Json,q:Query,f:Output)->usize = {
 pub type Operand = {text:Bytes,status:usize}
 
 fn operand(s:Bytes)->Operand = Operand(s,if truth(s[0]) then 1 else 2)
+
+fn one_line(rows:Bytes)->Bool = rows.len>0 && find_byte(rows,0,10)==rows.len-1
 
 fn constant(q:Query,pc:usize)->Operand = {
  let s=key_at(q,pc)
@@ -533,32 +547,35 @@ pub fn resolve(input:Json,q:Query,id start stop:usize)->Operand = {
  let result=eval(j,q,capture_output(b,false,10),node,pc,stop,0,0)
  if result==0 || result==5 { return Operand("",result) }
  let data=buf_bytes(b)
- if data.len==0 || find_byte(data,0,10)!=data.len-1 { return Operand("",5) }
- Operand(data[0..data.len-1],result)
+ if one_line(data) then Operand(data[0..data.len-1],result) else Operand("",5)
 }
 
 fn boolean(b:Bool)->Operand = if b then Operand("true",1) else Operand("false",2)
 
 // Operators and commas nest to the left. Find the first one in a chain such
 // as '.a or .b or .c', so that a loop can apply the others one by one. Stop
-// at '//', because a comparison has to see its result as the source spells it.
+// at '//', because a comparison has to see its result as the source spells it,
+// and unless all or none of the operators can have a stream on their left.
 fn innermost(q:Query,pc:usize)->usize = {
- let comma=word_get(q.code,pc)==39
+ let last=word_get(q.code,pc)
  let mut at=pc
  while word_get(q.code,at+2)>3 decreases after(q,pc)-at {
   let op=word_get(q.code,at+3)
-  let same=if comma then op==39 else (op>40 && op<49) || (op>63 && op<69)
+  let same=if last==39 then op==39 else if last>140 then (op>140 && op<149) || (op>163 && op<169)
+   else (op>40 && op<49) || (op>63 && op<69)
   if !same || after(q,at+3)!=at+word_get(q.code,at+2) { break }
   at=at+3
  }
  at
 }
 
+// A call copies all the variables, so read a plain dot on the left without one.
 fn binary(j:Json,q:Query,id pc:usize)->Operand = {
  let mut at=innermost(q,pc)
  let first=word_get(q.code,at)
  let left=at+word_get(q.code,at+2)
- let mut a=if first==40 || first>=64 then resolve(j,q,id,at+3,left) else peek(j,q,id,at+3,left)
+ let mut a=if first!=40 && first<64 then peek(j,q,id,at+3,left)
+  else if left==at+3 && !synthetic(j,id) then operand(settled(j,id)) else resolve(j,q,id,at+3,left)
  while a.status!=5 decreases at {
   let op=word_get(q.code,at)
   let right=at+word_get(q.code,at+2)
@@ -604,21 +621,37 @@ fn picked(row key:Bytes,optional:Bool)->Operand = {
 // The left side of an operator can be a stream. Run the operator on every
 // value but evaluate the right side, a single value, only once. A computed
 // term with a subscript works the same way.
-fn each_left(j:Json,q:Query,f:Output,id pc next stop depth mark:usize)->usize = {
+fn each_left(j:Json,q:Query,id pc:usize)->Operand = {
+ let mut at=if word_get(q.code,pc)%100==78 then pc else innermost(q,pc)
+ let b=buffer()
+ let status=eval(j,q,capture_output(b,false,10),id,at+3,at+word_get(q.code,at+2),0,0)
+ let mut rows=Operand(buf_take_bytes(b),status)
+ while true decreases at {
+  rows=each_row(j,q,id,at,rows)
+  if at==pc { break }
+  at=at-3
+ }
+ rows
+}
+
+// When the right side has no value, neither that of an operator inside the
+// left side nor an error there matters.
+fn each_row(j:Json,q:Query,id pc:usize,rows:Operand)->Operand = {
  let op=word_get(q.code,pc)%100
  let right=pc+word_get(q.code,pc+2)
+ let next=after(q,pc)
  let logic=op==41 || op==42
  let b=if logic then boolean(true) else resolve(j,q,id,if op==78 then right+3 else right,next)
- if b.status==0 || b.status==5 { return b.status }
- let tmp=capture_output(buffer(),false,10)
- let mut status=eval(j,q,tmp,id,pc+3,right,0,0)
- let rows=buf_bytes(tmp.b)
+ // A failed update can hold the children before the error.
+ if b.status==0 || b.status==5 { return Operand("",b.status) }
+ let text=rows.text
+ let mut status=rows.status
  let results=buffer()
  let mut i=0
- while i<rows.len decreases rows.len-i {
-  let end=find_byte(rows,i,10)
+ while i<text.len decreases text.len-i {
+  let end=find_byte(text,i,10)
   scratch {
-   let a=operand(rows[i..end])
+   let a=operand(text[i..end])
    let result=if logic then logical(j,q,id,a.status,right,next,op)
     else if op==78 then picked(a.text,b.text,word_get(q.code,right)>=100) else operate(a,b,op)
    if result.status==5 {
@@ -632,7 +665,7 @@ fn each_left(j:Json,q:Query,f:Output,id pc next stop depth mark:usize)->usize = 
   }
   i=end+1
  }
- drained(status,results,q,f,next,stop,depth,mark)
+ Operand(buf_take_bytes(results),status)
 }
 
 fn interpolate(j:Json,q:Query,f:Output,id start stop depth:usize)->usize = {
@@ -651,13 +684,7 @@ fn interpolate(j:Json,q:Query,f:Output,id start stop depth:usize)->usize = {
 }
 
 // A comma concatenates two streams, both starting at the same input.
-// If a later pipe follows the comma, feed every emitted value to the pipe.
-fn alternate(j:Json,q:Query,f:Output,id pc next stop depth mark:usize)->usize = {
- if next!=stop {
-  let tmp=capture_output(buffer(),false,10)
-  let status=alternate(j,q,tmp,id,pc,next,next,0,0)
-  return drained(status,tmp.b,q,f,next,stop,depth,mark)
- }
+fn alternate(j:Json,q:Query,f:Output,id pc depth mark:usize)->usize = {
  let mut at=innermost(q,pc)
  let mut last=eval(j,q,f,id,at+3,at+word_get(q.code,at+2),depth,mark)
  while last!=5 decreases at {
@@ -667,12 +694,6 @@ fn alternate(j:Json,q:Query,f:Output,id pc next stop depth mark:usize)->usize = 
   at=at-3
  }
  last
-}
-
-// Values produced before an error still reach the rest of the pipe.
-fn drained(status:usize,b:Buffer,q:Query,f:Output,next stop depth mark:usize)->usize = {
- let result=resume(b,q,f,next,stop,depth,mark)
- if status==5 then 5 else result
 }
 
 fn chosen(j:Json,q:Query,id start next:usize)->Access = {
@@ -688,18 +709,15 @@ fn chosen(j:Json,q:Query,id start next:usize)->Access = {
  Access(pc,if pc==next then 5 else 1)
 }
 
-fn branch(j:Json,q:Query,f:Output,id start next stop depth mark:usize)->usize = {
+fn branch(j:Json,q:Query,f:Output,id start next depth mark:usize)->usize = {
  let selected=chosen(j,q,id,start,next)
  if selected.status!=1 { return selected.status }
- let pc=selected.id
- if next==stop { return eval(j,q,f,id,pc+3,after(q,pc),depth,mark) }
- let tmp=capture_output(buffer(),false,10)
- let status=eval(j,q,tmp,id,pc+3,after(q,pc),0,0)
- drained(status,tmp.b,q,f,next,stop,depth,mark)
+ eval(j,q,f,id,selected.id+3,after(q,selected.id),depth,mark)
 }
 
-fn resume(b:Buffer,q:Query,f:Output,next stop depth mark:usize)->usize = {
- let data=json(buf_bytes(b))
+// Feed every value to the rest of the pipe, also those before an error.
+fn resume(rows:Operand,q:Query,f:Output,next stop depth mark:usize)->usize = {
+ let data=json(rows.text)
  let mut i=0
  let mut last=0
  while i<data.src.len decreases data.src.len-i {
@@ -712,7 +730,7 @@ fn resume(b:Buffer,q:Query,f:Output,next stop depth mark:usize)->usize = {
   }
   i=skip_space(data.src,end)
  }
- last
+ if rows.status==5 then 5 else last
 }
 
 fn calculated(result:Result[Bytes,CalcError])->Operand = match result {
@@ -937,35 +955,51 @@ fn seek(input:Json,q:Query,root start stop:usize,rest:Pending)->usize = {
    let bound_value=if op==19 then Bound(q.vars,slot,0) else variable(q.scope,slot)
    j=bound_value.data
    id=bound_value.id
-  } else if op==39 || op==49 || op==61 then {
+  } else if op==61 || ((op==39 || op==49) && streams(q.code,pc,next)) then {
    return seek_branch(j,q,id,pc,next,stop,op,rest)
   } else {
-   let place=if op==78 then subscript(j,q,id,pc) else Place(j,0,6)
-   if place.status==6 { return seek_results(j,q,id,pc,next,stop,rest) }
-   if place.status!=1 { return place.status }
-   j=place.data
-   id=place.id
+   let mut first=pc
+   let mut end=next
+   if op==49 {
+    let choice=chosen(j,q,id,pc+3,next)
+    if choice.status!=1 { return choice.status }
+    first=choice.id+3
+    end=after(q,choice.id)
+   }
+   let place=if op==78 then subscript(j,q,id,pc)
+    else if op==49 && stored(q,first,end,false) then locate(j,q,id,first,end) else Place(j,0,6)
+   if place.status==6 then {
+    let b=buffer()
+    let status=eval(j,q,capture_output(b,false,10),id,first,end,0,0)
+    let rows=buf_take_bytes(b)
+    if status==5 || !one_line(rows) { return seek_results(Operand(rows,status),q,next,stop,rest) }
+    j=json(rows)
+    id=1
+    if next_rendered(j,0)==0 { return 5 }
+   } else {
+    if place.status!=1 { return place.status }
+    j=place.data
+    id=place.id
+   }
   }
   pc=next
  }
  yielded(j,q,id,rest)
 }
 
-fn seek_results(j:Json,q:Query,id pc next stop:usize,rest:Pending)->usize = {
- let tmp=capture_output(buffer(),false,10)
- let status=eval(j,q,tmp,id,pc,next,0,0)
- let rows=json(buf_bytes(tmp.b))
+fn seek_results(rows:Operand,q:Query,next stop:usize,rest:Pending)->usize = {
+ let data=json(rows.text)
  let mut i=0
- while i<rows.src.len decreases rows.src.len-i {
-  let end=next_rendered(rows,i)
+ while i<data.src.len decreases data.src.len-i {
+  let end=next_rendered(data,i)
   if end==0 { return 5 }
   scratch {
-   let result=seek(rows,q,1,next,stop,rest)
+   let result=seek(data,q,1,next,stop,rest)
    if result!=0 { return result }
   }
-  i=skip_space(rows.src,end)
+  i=skip_space(data.src,end)
  }
- if status==5 then 5 else 0
+ if rows.status==5 then 5 else 0
 }
 
 fn binding(j:Json,q:Query,f:Output,id pc stop depth mark:usize)->usize = {
@@ -977,22 +1011,22 @@ fn binding(j:Json,q:Query,f:Output,id pc stop depth mark:usize)->usize = {
   if nested.scope.level==0 { return 5 }
   return eval(j,nested,f,id,right,stop,depth,mark)
  }
- let tmp=capture_output(buffer(),false,10)
- let status=eval(j,q,tmp,id,pc+3,right,0,0)
- let rows=json(buf_take_bytes(tmp.b))
+ let b=buffer()
+ let status=eval(j,q,capture_output(b,false,10),id,pc+3,right,0,0)
+ let data=json(buf_take_bytes(b))
  let mut i=0
  let mut last=0
- while i<rows.src.len decreases rows.src.len-i {
-  let end=next_rendered(rows,i)
+ while i<data.src.len decreases data.src.len-i {
+  let end=next_rendered(data,i)
   if end==0 { return 5 }
   scratch {
-   let nested=bound(q,rows,1)
+   let nested=bound(q,data,1)
    if nested.scope.level==0 { return 5 }
    let result=eval(j,nested,f,id,right,stop,depth,mark)
    if result==5 { return 5 }
    if result!=0 { last=result }
   }
-  i=skip_space(rows.src,end)
+  i=skip_space(data.src,end)
  }
  if status==5 then 5 else last
 }
@@ -1157,7 +1191,12 @@ fn update(j:Json,q:Query,edit:Assignment,id pc depth:usize)->Operand = {
   // Without a key there is no path to assign.
   if sub.status==0 { return unchanged(j,id) }
   key=computed(sub.text)
- } else { return Operand("",5) }
+ } else {
+  let selected=if code==5 then select_value(j,q,id,pc,next)
+   else if code==27 then peek(j,q,id,pc+3,next).status else 5
+  if selected==5 { return Operand("",5) }
+  return if selected==1 then update(j,q,edit,id,next,depth) else unchanged(j,id)
+ }
  match target(j,id,key) {
   Err(error) => if optional then unchanged(j,id) else Operand("",5),
   Ok(child) => {
@@ -1249,4 +1288,107 @@ fn update_slice(j:Json,q:Query,edit:Assignment,id pc:usize)->Operand = {
   Ok(text) => operand(text),
   Err(error) => Operand("",5)
  }
+}
+
+// The runtime allows 512 nested calls. Follow the calls that the functions above
+// make for this filter, to refuse one that could need more before it reads any
+// input. A value at the parser's full depth takes 257 calls, sorting the keys
+// of an object inside it 33, and up to 4 lead there from eval(). So keep
+// 294 for the values. Sorting rows takes another 30.
+pub fn fits(q:Query)->Bool = calls_left(q,0,word_len(q.code),511,0)>0
+
+// Return how many more calls can be made at the end of this range, or 0 if
+// there are too few anywhere. Each cost is the number of calls from here to the
+// one that runs a part. A step that yields several values also runs the rest of
+// the pipe inside its own calls. Mode 0 is eval(), 1 is resolve(), and 2 is
+// seek(), which runs the rest of the pipe inside the last part of a step, also
+// after every binding.
+fn calls_left(q:Query,start stop calls mode:usize)->usize = {
+ let mut left=calls
+ let mut how=mode
+ let mut pc=start
+ while pc<stop decreases stop-pc {
+  let code=word_get(q.code,pc)
+  let op=code%100
+  let next=after(q,pc)
+  let right=pc+word_get(q.code,pc+2)
+  let operator=(op>39 && op<49) || (op>63 && op<69)
+  let sorts=(op>15 && op<19) || op==50 || op==51
+  // resolve() leaves everything but a last operator to eval().
+  if how==1 && (!operator || code>140 || next<stop) {
+   how=0
+   left=left-1
+  }
+  if left<(if sorts then 324 else 294) { return 0 }
+  let mut end=left
+  let base=if next<stop then left-1 else left
+  if operator || op==39 then {
+   let mut at=innermost(q,pc)
+   let side=if op==39 then how else 1
+   end=part_left(q,at+3,at+word_get(q.code,at+2),if op==39 then base-2 else left-4,side,end)
+   while true decreases at {
+    let each=word_get(q.code,at)%100
+    let cost=(if each==40 || each>63 then 3 else 5)+(if how==1 || code>140 then 0 else 1)
+    end=part_left(q,at+word_get(q.code,at+2),after(q,at),if op==39 then base-2 else left-cost,side,end)
+    if at==pc { break }
+    at=at-3
+   }
+  } else if op==6 || op==26 || op==49 then {
+   let mut part=pc+3
+   while part<next decreases next-part {
+    let test=op==49 && word_get(q.code,part)==0
+    let cost=if test then 4 else if op==49 then 2 else 3
+    end=part_left(q,part+3,after(q,part),base-cost,if test then 1 else if op==49 then how else 0,end)
+    part=after(q,part)
+   }
+  } else if op==61 then {
+   end=part_left(q,pc+3,right,base-2,how,end)
+   if end!=0 { end=part_left(q,right,next,(if how==2 then end else base)-2,how,end) }
+  } else if op==63 then {
+   let initial=after(q,pc+3)
+   let update=after(q,initial)
+   end=part_left(q,pc+6,initial,left-3,0,end)
+   end=part_left(q,initial+3,update,left-3,1,end)
+   end=part_left(q,update,next,left-4,1,end)
+  } else if op==78 then {
+   end=part_left(q,pc+3,right,left-2,0,end)
+   end=part_left(q,right+3,next,left-3,1,end)
+  } else if op>79 && op<88 then {
+   let last=update_left(q,pc+3,right,left-3)
+   if last==0 { return 0 }
+   end=part_left(q,right,next,if op==87 then last-1 else left-3,1,end)
+  } else {
+   let cost=if sorts then 3 else if op==89 then 4
+    else if op==11 || op==22 || op==23 || op==27 || (op>34 && op<39) || (op>54 && op<59) || op==69 then 2 else 0
+   if cost!=0 { end=part_left(q,pc+3,next,left-cost,if op==11 || sorts then 0 else if op==89 then 2 else 1,end) }
+  }
+  if end==0 { return 0 }
+  if (how==2 && op==61) || streams(q.code,pc,next) {
+   if how==2 { left=end }
+   if op==4 || next<stop { left=left-2 }
+  }
+  pc=next
+ }
+ left
+}
+
+fn part_left(q:Query,start stop calls mode before:usize)->usize = {
+ let left=if before==0 then 0 else calls_left(q,start,stop,calls,mode)
+ if left<before then left else before
+}
+
+// An assignment has one call for each step of its path, and two for [].
+fn update_left(q:Query,start stop calls:usize)->usize = {
+ let mut left=calls
+ let mut pc=start
+ while pc<stop decreases stop-pc {
+  if left<294 { return 0 }
+  let op=word_get(q.code,pc)%100
+  let next=after(q,pc)
+  let cost=if op==77 then 1 else if op==27 then 2 else 0
+  if cost!=0 && calls_left(q,pc+3,next,left-cost,1)==0 { return 0 }
+  left=left-(if op==4 then 2 else 1)
+  pc=if op==78 then pc+3 else next
+ }
+ left
 }
