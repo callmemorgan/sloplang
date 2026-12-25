@@ -18,6 +18,9 @@ with Focus as the only way to see what is inside a function.
 The tools suite asks for them once more, in three groups that can all print
 files. One has only the plain commands. The second can also run the program's own
 tests and add to them. The third gets slop refs, slop holes and slop cover too.
+
+The focus suite repeats the reading suite with a Focus that finds names in any
+file and shows each type and signature only once.
 """
 
 import argparse
@@ -35,8 +38,9 @@ from ..suite import JOBS
 from .desk import ARMS, KINDS, SUBMISSIONS, TESTED, TOOLS, Desk, cards, prompt
 
 
-SUITES = {"projects": projects, "large": large, "reading": large, "tools": large}
-GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader"), "tools": ("slop-files", "slop-tests", "slop-tools")}
+SUITES = {"projects": projects, "large": large, "reading": large, "tools": large, "focus": large}
+GROUPS = {"projects": ("slop", "slop-focus", "rs", "cpp", "go"), "large": ("slop", "slop-focus", "slop-holes"), "reading": ("slop", "slop-reader"), "tools": ("slop-files", "slop-tests", "slop-tools"),
+          "focus": ("slop-files", "slop-names")}
 SLOTS = 4  # Builds and tools that may run at once.
 CLIENT = """#!/usr/bin/python3 -SE
 import json, os, socket, sys
@@ -56,7 +60,7 @@ def key(trial):
 
 
 def saved(suite):
-    return SUITES[suite].HERE / (f"{suite}.json" if suite in ("reading", "tools") else "trials.json")
+    return SUITES[suite].HERE / (f"{suite}.json" if suite in ("reading", "tools", "focus") else "trials.json")
 
 
 def load(suite="projects"):

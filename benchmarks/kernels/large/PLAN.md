@@ -34,7 +34,7 @@ These rules hold for every study here:
 
 ## 2. Focus without repeats
 
-**Starts when** `main` has a Focus that takes several names at once and prints each type and signature only once per session, on its own or through `slop mcp`.
+**Started with** the Focus in [`7f4f05d`](https://github.com/callmemorgan/sloplang/commit/7f4f05d68b410be518012d3ee4435f88df396677). It takes several names at once and prints each type and signature only once per session.
 
 **Question:** reading with Focus cost 26% more tokens for Haiku and 6% more for Opus. Most of what Focus printed around a function had been printed before. Does it save tokens without those repeats?
 
@@ -43,6 +43,13 @@ These rules hold for every study here:
 - **Main comparison:** all tokens and right answers for the new Focus group against the plain group, for each model. The first trials with the old Focus are for information only, because they ran at another time with another compiler.
 - We also report how much of what Focus prints is a repeat, and how many names an agent asks for again.
 - If at least a quarter of the agents with tools in study 1 use one of the three tools, we will add a third group that gets the new Focus next to plain printing, for 288 trials in total.
+
+Before the first trial, we settled the rest:
+
+- In study 1, only 6 of 96 agents used one of the tools, so there is no third group.
+- The group with Focus gets a new [card](../cards/names.md) for reading by name, plus `slop rename` and `slop holes`, like the group with the old Focus. Agents that never saw any of the changes wrote and checked the card. Both groups read the corrected short card.
+- In study 1, 22 of 166 Haiku trials broke the rules. So the instructions for both groups now also say that any copy of the program outside `dev` is off limits, and that every file must be written with `dev edit`.
+- Four pilot agents tried the commands on two other changes. Their results don't count.
 
 ## 3. Friendlier syntax
 

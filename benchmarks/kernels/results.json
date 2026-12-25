@@ -3497,6 +3497,9 @@
    }
   }
  },
+ "focus_ratios": {},
+ "focus_tasks": {},
+ "focus_trials": {},
  "hard_ratios": {
   "Haiku 5.5": {
    "cpp": [

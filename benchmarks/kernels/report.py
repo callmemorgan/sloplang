@@ -439,7 +439,7 @@ def focused(models):
 def project_panels(x, y, results, suite, title, subtitle):
     """Show the trials with whole projects or with large programs. All groups that edit Slop have its color."""
     models = results[f"{suite}_trials"]
-    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes", "slop-reader": "Focus", "slop-files": "Slop", "slop-tests": "Tests", "slop-tools": "Tools"}.items() if arm in next(iter(models.values()))}
+    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes", "slop-reader": "Focus", "slop-files": "Slop", "slop-tests": "Tests", "slop-tools": "Tools", "slop-names": "Focus"}.items() if arm in next(iter(models.values()))}
     labels = dict(sorted(labels.items(), key=lambda item: list(desk.ARMS).index(item[0])))
     colors = {arm: COLORS[arm.split("-")[0]] for arm in labels}
     right, whole = first_tries(models, labels)

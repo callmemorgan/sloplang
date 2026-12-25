@@ -3,16 +3,18 @@
 An agent can list, print and search the files, apply edits, compile, and submit
 the project to the hidden tests. It never sees this repository or the tests.
 Some arms also get Slop's own tools, such as `slop focus` and `slop refs`. In the
-reader arm, Focus takes the place of printing files. Some get the program's own
+reader arms, Focus takes the place of printing files. Some get the program's own
 tests, which they can run and add to.
 
 Running the same commands again gives the same replies, so a saved trial is
 just its list of commands.
 """
 
+import contextlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -23,12 +25,16 @@ from ..suite import CXX, HERE, RUSTC, version
 
 
 ARMS = {"slop": "Slop", "slop-focus": "Slop with Focus", "slop-holes": "Slop with Focus and holes", "slop-reader": "Slop, read with Focus",
-        "slop-files": "Slop", "slop-tests": "Slop with tests", "slop-tools": "Slop with tests and tools", "rs": "Rust", "cpp": "C++", "go": "Go"}
+        "slop-files": "Slop", "slop-tests": "Slop with tests", "slop-tools": "Slop with tests and tools",
+        "slop-names": "Slop, read with the new Focus", "rs": "Rust", "cpp": "C++", "go": "Go"}
 CARDS = {"slop": ("short", "modules"), "slop-focus": ("short", "modules", "focus"), "slop-holes": ("short", "modules", "focus", "holes"),
          "slop-reader": ("short", "modules", "reader", "holes"),
-         "slop-files": ("short_v2", "modules"), "slop-tests": ("short_v2", "modules"), "slop-tools": ("short_v2", "modules", "tools")}
+         "slop-files": ("short_v2", "modules"), "slop-tests": ("short_v2", "modules"), "slop-tools": ("short_v2", "modules", "tools"),
+         "slop-names": ("short_v2", "modules", "names")}
 TOOLS = {"slop-focus": ("focus", "rename"), "slop-holes": ("focus", "rename", "holes"), "slop-reader": ("focus", "rename", "holes"),
-         "slop-tools": ("refs", "holes", "cover")}
+         "slop-tools": ("refs", "holes", "cover"), "slop-names": ("focus", "rename", "holes")}
+# In these groups, only Focus prints what is inside a function.
+READERS = ("slop-reader", "slop-names")
 TESTED = ("slop-tests", "slop-tools")  # These get the program's own tests in tests.tsv.
 SUBMISSIONS = 4
 LIMIT = 28000  # Characters in one reply. The agent's shell would cut a longer one.
@@ -113,7 +119,7 @@ def home(task):
 def prompt(task, arm, dev):
     """Return everything that an agent gets to see at the start, without the cards."""
     language, entry, more, tools = arm.split("-")[0], "", "", TOOLS.get(arm, ())
-    if arm == "slop-reader":
+    if arm in READERS:
         tools = [name for name in tools if name != "focus"]
     if home(task) is large:
         entry = f" The entry file is {large.entry(task)}, and imports start at the project's root."
@@ -122,7 +128,7 @@ def prompt(task, arm, dev):
             more = TESTING
         elif tools:
             entry += f" Where the card says main.slop, use the entry file. {', '.join(tools[:-1]).capitalize()} and {tools[-1]} get --root . by themselves."
-    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm == "slop-reader" else PRINTING, submissions=SUBMISSIONS,
+    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm in READERS else PRINTING, submissions=SUBMISSIONS,
                        suffix=language, more=more + "".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in tools), files=Desk(task, arm).list())
 
 
@@ -141,7 +147,7 @@ class Desk:
         self.task, self.arm, self.language = task, arm, arm.split("-")[0]
         self.entry = large.entry(task) if home(task) is large else ""
         self.files, self.tried = home(task).source(task, self.language), None
-        self.reader = arm == "slop-reader"
+        self.reader, self.session = arm in READERS, None
         if arm in TESTED:
             self.files = {**self.files, "tests.tsv": large.visible(task)}
         self.start = self.files
@@ -250,12 +256,18 @@ class Desk:
         more = f"\n{len(failures) - SHOWN} more fail.\n" if len(failures) > SHOWN else ""
         return f"{len(rows) - len(failures)} of {len(rows)} tests pass.\n" + "".join(failures[:SHOWN]) + more
 
-    def slop(self, name, args, text=""):
-        """Run one of Slop's own tools on a copy of the project. Return its result and the files afterwards."""
-        if any(arg.startswith(("--root", "--std-root", "--prove", "--cache", "--session", "/")) or ".." in arg.split("/") for arg in args):
+    def slop(self, name, args, text="", session=None):
+        """Run one of Slop's own tools on a copy of the project. Return its result and the files afterwards.
+
+        A session is a folder that stays, for a tool that remembers what it has shown.
+        """
+        if any(arg.startswith(("--seen", "--root", "--std-root", "--prove", "--cache", "--session", "/")) or ".." in arg.split("/") for arg in args):
             return "This option isn't available here.\n", self.files
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
-            folder, confined = Path(work).resolve() / "project", []
+        with contextlib.nullcontext(session) if session else tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
+            folder, confined, more = Path(work).resolve() / "project", [], {}
+            if session:
+                shutil.rmtree(folder, ignore_errors=True)
+                more = {"SLOP_FOCUS_SEEN": str(folder.with_name("seen"))}
             if name == "cover":
                 # This runs what an agent wrote. --since HEAD compares with the files that the agent started from.
                 lay_out(self.start, self.language, folder)
@@ -269,7 +281,7 @@ class Desk:
             lay_out(self.files, self.language, folder)
             try:
                 done = subprocess.run([*confined, ROOT / "slop", name, *args, *(["--root", "."] if self.entry else [])], cwd=folder, input=text.encode(), capture_output=True, timeout=120,
-                                      env={**os.environ, "SLOPC": str(compiler_path())})  # A relative path from the environment wouldn't work in this folder.
+                                      env={**os.environ, "SLOPC": str(compiler_path()), **more})  # A relative path from the environment wouldn't work in this folder.
             except subprocess.TimeoutExpired:
                 return "Stopped after two minutes.\n", self.files
             files = {str(path.relative_to(folder)): path.read_text() for path in sorted(folder.rglob("*.*")) if path.suffix in (".slop", ".tsv")}
@@ -277,6 +289,15 @@ class Desk:
         return reply or f"No output. Exit status {done.returncode}.\n", files
 
     def focus(self, *args, text=""):
+        if self.arm == "slop-names":
+            # Focus finds the files itself, and leaves out what it has shown this agent before.
+            self.session = self.session or tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+            seen = Path(self.session.name).resolve() / "seen"
+            before = seen.read_bytes() if seen.exists() else b""
+            reply = self.slop("focus", args, text, self.session.name)[0]
+            if len(reply) > LIMIT:  # The agent won't get to see this reply.
+                seen.write_bytes(before) if before else seen.unlink(missing_ok=True)
+            return reply
         if not self.reader or "--file" in args:
             return self.slop("focus", args, text)[0]
         # Find the file for each name, so that nobody has to look it up first.
