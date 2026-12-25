@@ -35,6 +35,12 @@ def condition(program, fn):
         return None
 
 
+def conditions(program):
+    """Return the conditions of all functions that have one. Name each by its module number and its C name."""
+    found = {(f.file, f"slop_body_{f.symbol}".encode()): condition(program, f) for f in program.functions.values()}
+    return {name: test.encode() for name, test in found.items() if test}
+
+
 class Clauses:
     """A condition is C text. A number is C text with the least and the greatest value it can have."""
 

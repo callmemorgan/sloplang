@@ -528,8 +528,19 @@ if [ "$link" = standalone ]; then
 else
     # GCC 14 and older rarely use SIMD at -O2 unless asked to. The flag also
     # speeds up simple loops in programs without proofs, even with GCC 16.
-    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
-        "$program.c" -lm -o "$program" </dev/null
+    compile() {
+        TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
+            "$@" "$program.c" -lm -o "$program" </dev/null
+    }
+    if ! grep -q '^#include "versions.h"' "$program.c"; then
+        compile
+    elif compile 2>"$work/errors"; then
+        cat "$work/errors" >&2
+    else
+        # GCC 16 can crash while it builds a loop for AVX2. The program doesn't need those versions.
+        compile -DSLOP_VERSIONS_H
+        echo 'The C compiler failed on the versions for AVX2 processors, so this program has none.' >&2
+    fi
 fi
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
     fail 'the C compiler did not produce an executable'

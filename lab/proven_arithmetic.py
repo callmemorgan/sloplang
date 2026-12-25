@@ -2,16 +2,13 @@
 
 import re
 
-from . import versions
+from . import promises, versions
 from .contracts import checked_arithmetic
 
-HEADERS = b'#include "system.h"\n'
 WORDS = ("i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64")
 USIZE = {"add": "add", "sub": "sub", "mul": "sl_mul"}
 NAMES = {old: f"slop_int_usize_wrap_{op}" for op, old in USIZE.items()}
 NAMES.update({f"slop_int_{word}_{op}": f"slop_int_{word}_wrap_{op}" for word in WORDS for op in USIZE})
-# Skip strings, which can hold text that looks like a call.
-CALLS = re.compile(rf'"(?:[^"\\]|\\.)*"|\b({"|".join(NAMES)})\('.encode())
 
 
 def aliases(names=NAMES):
@@ -26,7 +23,7 @@ def aliases(names=NAMES):
 
 def checks(code):
     """The overflow checks in a part of a translation. The C holds the measure of a while loop twice."""
-    return [name.decode() for name in CALLS.findall(code) if name]
+    return [name for name in map(bytes.decode, versions.calls(code)) if name in NAMES]
 
 
 # A while loop reads its measure before and after each pass.
@@ -61,60 +58,82 @@ def progress(function):
     return MEASURE.sub(rises, function)
 
 
-def release_part(code, second=()):
-    """Wrap the arithmetic in one part of a translation and restore the checks after it. Count them too.
+def release_part(code, direct=()):
+    """Wrap the arithmetic in one part of a translation and restore the checks after it.
 
-    A call to a function that has a second version goes there directly.
+    A call to a function in `direct` goes straight to another version of it.
     """
-    calls, code = checks(code), progress(code)
+    code = progress(code)
     used = [name for name in NAMES if name in checks(code)]
-    direct = [name for name in dict.fromkeys(CALLED.findall(code)) if name in second]
-    routes = b"".join(b"#define %s(...) %s(__VA_ARGS__)\n" % (name, second[name]) for name in direct)
-    restore = b"".join(b"#undef %s\n" % name for name in (*map(str.encode, used), *direct))
-    return aliases(used) + routes + code + restore, len(calls)
+    called = [name for name in dict.fromkeys(versions.calls(code)) if name in direct]
+    routes = b"".join(b"#define %s(...) %s(__VA_ARGS__)\n" % (name, direct[name]) for name in called)
+    restore = b"".join(b"#undef %s\n" % name for name in (*map(str.encode, used), *called))
+    return aliases(used) + routes + code + restore
 
 
 # The compiler gives the body of each function a range of its own.
 BODY = re.compile(rb"^SL_LOCAL [^\n;]*\b(slop_body_\w+)\([^\n]*\) \{$", re.M)
-CALLED = re.compile(rb'"(?:[^"\\]|\\.)*"|\b(sl_\w+)\(')
+# Other functions have a wrapper that limits recursion. No call may skip it.
+UNGUARDED = re.compile(rb"^#define (slop_body_\w+) sl_\w+$", re.M)
 
 
-def bodies(code, parts, owners=None):
+def bodies(code, parts):
     """Find the ranges that hold one function body. Return its module and name with each."""
     for owner, first, last in parts:
-        # A translated program can have tens of thousands of other ranges.
-        names = BODY.findall(code[first:last]) if owners is None or owner in owners else ()
+        names = BODY.findall(code[first:last])
         if len(names) == 1:
             yield (owner, names[0]), first, last
 
 
-def release_functions(code, parts, proved, second=(), tests={}):
+def release_functions(code, parts, proved, second=(), tests={}, loops={}):
     """Drop the overflow checks from these functions and count them. All other C stays the same.
 
     Each function is a module number and the C name of its body. A function in
     `second` keeps its checks and gets a second version without them. Only
     code without checks calls that one directly. `tests` has a C condition for
     the requires clauses of some functions. Any other call to such a function
-    goes to the second version if the condition holds.
+    goes to the second version if the condition holds. A function in `loops`
+    can also get a version for AVX2 if it has no overflow checks left. See
+    versions.loops.
     """
-    routes = {b"sl_" + versions.symbol(name): b"slop_proved_" + versions.symbol(name) for _, name in second}
-    owners = {owner for owner, _ in (*proved, *second)}
+    known = proved.union(second)
+    found = list(bodies(code, parts))
+    unguarded = set(UNGUARDED.findall(code))
+    cheap = versions.cheap(code, [(key[1], code[first:last]) for key, first, last in found])
+    wide = versions.with_avx2([(key, code[first:last]) for key, first, last in found
+                               if key in loops and (key in known or not checks(code[first:last]))], loops)
+
+    def direct(prefix, keys):
+        return {b"sl_" + versions.symbol(name): prefix + versions.symbol(name)
+                for _, name in keys if name in unguarded}
+
+    routes = direct(b"slop_proved_", second)
+    routes_avx2 = {**routes, **direct(b"slop_avx2_", wide)}
+    # Without a proof, a call has to test the requires clauses.
+    open_avx2 = direct(b"slop_avx2_", wide.difference(second))
     pieces, declared, pos, sites = [], [], 0, 0
-    for key, first, last in bodies(code, parts, owners):
-        if key not in proved and key not in second:
+    for key, first, last in found:
+        if key not in known and key not in wide:
             continue
-        part, checked = code[first:last], b""
+        part, checked, avx2 = code[first:last], b"", b""
         if key in second:
             checked, part = part, versions.copy(part, b"slop_proved_")
             declared.append(versions.declare(part))
-        if key in tests and (checked or versions.indexes_parameter(part)):
+        # Any other function can have callers that break its requires clauses.
+        if key in known and key in tests and (checked or versions.indexes_parameter(part)):
             if checked:
                 checked = versions.hand_over(checked, part, tests[key])
             part = versions.rely(part, tests[key])
-        part, count = release_part(part, routes)
-        pieces += code[pos:first], part, checked
+        if key in wide:
+            part, avx2 = versions.for_avx2(part, cheap)
+            declared.append(versions.when_avx2(versions.declare(avx2)))
+            avx2 = versions.when_avx2(release_part(avx2, routes_avx2 if key in known else open_avx2))
+        pieces += code[pos:first], release_part(part, routes if key in known else ()), avx2, checked
         pos = last
-        sites += count * (key in proved)
+        # A version can repeat the measure of a loop, so count the checks in the original.
+        sites += len(checks(code[first:last])) * (key in proved)
+    if wide:
+        declared.insert(0, b'#include "versions.h"\n')
     # The C declares every type and function before the first body.
     pieces[1:1] = declared
     return b"".join([*pieces, code[pos:]]), sites
@@ -130,14 +149,16 @@ def release(code, program, *, keep=False):
     main = program.functions.get("main")
     if main is None or main.pre:
         raise ValueError("expected a complete verified command")
-    if code.count(HEADERS) != 1:
-        raise ValueError("expected one system header before the Slop definitions")
     sites = sum(1 for f in program.functions.values() for _ in checked_arithmetic(f.body))
     if keep:
         code = b"#define SLOP_KEEP_CHECKS 1\n" + code
-    elif sites:
-        # The runtime's own inline functions are already defined by now.
-        code = code.replace(HEADERS, HEADERS + aliases())
+    else:
+        parts, definitions = program.data["module_map"]["parts"], program.data["definitions"]
+        found = {name for name, _, _ in bodies(code, parts)}
+        if found != {(item["file"], f"slop_body_{item['node'][5][4]}".encode())
+                     for item in definitions if item["node"][0] == "function"}:
+            raise ValueError("the C and the checked tree hold different functions")
+        code, _ = release_functions(code, parts, found, tests=promises.conditions(program), loops=versions.loops(definitions))
     return code, row(sites, keep)
 
 

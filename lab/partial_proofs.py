@@ -17,10 +17,11 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import bit_logic, certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage
+from lab import bit_logic, certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage, versions
 from lab.contracts import OPTIONS, Program, Rejected
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, proof_order
+from lab.versions import walk
 
 
 CLAUSES = ("requires", "ensures", "decreases")
@@ -28,18 +29,6 @@ CLAUSES = ("requires", "ensures", "decreases")
 STATED = ("where", *CLAUSES, *PROOF_ONLY)
 # Generated code can have functions that take minutes to prove. The longest one in this repository has 1,915 parts.
 LONGEST = 10_000
-
-
-# The compiler writes a node as [kind, start, end, type, text, *children]. The children
-# of a function are its name, parameters, result, clauses and body.
-def walk(node, skip=()):
-    """Every part of an exported tree. A long chain of else can nest deeper than Python's stack."""
-    stack = [node]
-    while stack:
-        node = stack.pop()
-        if node[0] not in skip:
-            yield node
-            stack.extend(node[5:])
 
 
 def names(parts):
@@ -376,7 +365,7 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
         names = {symbol: name for name, symbol in slots.items()}
         code, _ = proven_arithmetic.release_functions(
             code, parts, {names[symbol] for symbol in released}, {names[symbol] for symbol in second},
-            {names[symbol]: test for symbol, test in tests.items()})
+            {names[symbol]: test for symbol, test in tests.items()}, versions.loops(app["definitions"]))
     guards = dict.fromkeys(line for symbol in tree.functions if symbol in holding
                            for line in proofs[symbol].checks.splitlines(keepends=True))
     if guards:

@@ -229,6 +229,7 @@ fn main()->usize ensures out == 0 = {
         self.assertNotIn("candidate_c", plain)
         unit = verified.native([*command, "--proof-unit"])
         self.assertIn("int main(", unit.pop("candidate_c"))
+        self.assertEqual(unit.pop("module_map")["version"], 1)
         self.assertEqual(unit, plain)
         for flags in (["--body", "1"], ["--overlay-stdin"], ["--proof-input"],
                       ["--import", "status.{Status}"], ["--checked"], ["--emit-c"],

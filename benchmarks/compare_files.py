@@ -4,6 +4,7 @@ Only the library that counts differing bytes is proved. The rest of
 examples/compare_files.slop reads its arguments and files, which Slop can't
 prove yet. The benchmark builds it with three versions of that library. The
 last one requires inputs of the same length, which the program tests itself.
+Another build leaves out the versions for AVX2, as if the processor were older.
 """
 
 import argparse
@@ -12,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +29,7 @@ APP = Path("examples/compare_files.slop")
 LIBRARY = Path("examples/contracts/differences.slop")
 LIBRARIES = {"one counter": ROOT / "benchmarks/one_counter.slop", "a counter per block": ROOT / LIBRARY,
              "equal lengths": ROOT / "benchmarks/equal_lengths.slop"}
+BUILDS = "kept", "removed", "removed, no AVX2"
 SIZE = 1 << 24
 
 
@@ -52,11 +55,17 @@ def project(folder, library):
     shutil.copy(library, folder / LIBRARY)
 
 
-def build(folder, number, cc, keep):
+def build(folder, number, cc, label):
     # Two compilers can have the same file name.
-    exe = folder / f"{number}-{'kept' if keep else 'removed'}"
+    exe = folder / f"{number}-{BUILDS.index(label)}"
+    if label == "removed, no AVX2":
+        # Setting the include guard of a header leaves it out.
+        script = exe.with_suffix(".sh")
+        script.write_text(f'#!/bin/sh\nexec {shlex.quote(cc)} -DSLOP_VERSIONS_H "$@"\n')
+        script.chmod(0o700)
+        cc = str(script)
     subprocess.run([ROOT / "slop", "build", "--partial", "--no-z3", folder / APP, "--root", folder,
-                    *["--keep-checks"] * keep, "-o", exe],
+                    *["--keep-checks"] * (label == "kept"), "-o", exe],
                    env={**os.environ, "CC": cc, "SLOPC": str(compiler_path()), "PYTHON": sys.executable},
                    check=True, stdout=subprocess.DEVNULL)
     return exe
@@ -67,7 +76,7 @@ def compare(exes, files, answers, runs):
     for name, answer in answers.items():
         best = {}
         for turn in range(runs):
-            # Alternate the order so drift affects both builds.
+            # Alternate the order so drift affects all builds.
             for label in list(exes)[::1 if turn % 2 else -1]:
                 ran, *counts = measure([exes[label], files["first"], files[name]])
                 if (ran.returncode, ran.stdout) != (1, b"%d\n" % answer):
@@ -99,15 +108,15 @@ def main():
         for label, folder in folders.items():
             project(folder, LIBRARIES[label])
         with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-            jobs = {(cc, label, keep): pool.submit(build, folders[label], number, cc, keep)
-                    for number, cc in enumerate(compilers) for label in LIBRARIES for keep in (True, False)}
+            jobs = {(cc, label, kind): pool.submit(build, folders[label], number, cc, kind)
+                    for number, cc in enumerate(compilers) for label in LIBRARIES for kind in BUILDS}
             exes = {key: job.result() for key, job in jobs.items()}
         pin()
         result = {"bytes": SIZE, "runs": args.runs, "compilers": {}}
         for cc in compilers:
             version = subprocess.check_output([cc, "--version"], text=True).splitlines()[0]
-            rows = {label: compare({"kept": exes[cc, label, True], "removed": exes[cc, label, False]},
-                                   files, answers, args.runs) for label in LIBRARIES}
+            rows = {label: compare({kind: exes[cc, label, kind] for kind in BUILDS}, files, answers, args.runs)
+                    for label in LIBRARIES}
             result["compilers"][cc] = {"version": version, "libraries": rows}
     print(json.dumps(result, indent=2))
 

@@ -22,7 +22,6 @@ import sys
 from tempfile import TemporaryDirectory
 
 from bootstrap.sources import compiler_path
-from lab import proven_arithmetic
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +31,8 @@ ADDRESSES = range(0, 128, 16)
 LOADS = ("known keys", "chained keys", "same key", "known keys, 16 MiB", "chained keys, 16 MiB")
 KERNELS = ("total", "signed_total", *(f"{name}, {load}" for name in ("lower_bound", "halving_bound") for load in LOADS))
 # For the bare build. Slop uses these names for its byte index and loop measure checks.
+# The runtime's own inline functions come before the last header and keep theirs.
+LAST_HEADER = '#include "system.h"\n'
 BARE = "#define at(s, i) ((s).data[(i)])\n#define require(ok, why) ((void)sizeof(ok))\n"
 HARNESS = r"""
 #undef main
@@ -111,10 +112,9 @@ def released(work, keep):
 
 def without_checks(code):
     """Also drop the checks that a verified build keeps in these loops."""
-    aliases = proven_arithmetic.aliases().decode()
-    if code.count(aliases) != 1:
-        raise ValueError("cannot find where the build dropped its overflow checks")
-    return code.replace(aliases, aliases + BARE)
+    if code.count(LAST_HEADER) != 1:
+        raise ValueError("cannot find the last header of the runtime")
+    return code.replace(LAST_HEADER, LAST_HEADER + BARE)
 
 
 def pin():

@@ -455,7 +455,7 @@ The JSON includes `candidate_c`, the target and word size, a revision and the so
 
 In `module_map` version 1, each entry in `parts` is `[module, start, end]`. The first number indexes `modules` starting at zero. The other two are UTF-8 byte offsets into the decoded `candidate_c` string. Include `start` and stop before `end`. A specialized function belongs to the file that defines its template.
 
-The ranges run in order from `prefix` to `end` with no gaps or overlaps. The shared C headers come before `prefix`. The executable driver starts at `end`. A `--proof-library` export includes the same map format and ends at the last range because it has no driver. See the [map tests](test_module_map.py) for an example that compares an imported module with its standalone translation.
+The ranges run in order from `prefix` to `end` with no gaps or overlaps. The shared C headers come before `prefix`. The executable driver starts at `end`. The `--proof-unit` and `--proof-library` exports include a map in the same format. A library's map ends at the last range because a library has no driver. See the [map tests](test_module_map.py) for an example that compares an imported module with its standalone translation.
 
 Add `--proof-tree` to get the checked syntax tree in the same JSON. `definitions` holds every function, record and union, with resolved names, types and effects. A record whose fields are hidden has `"opaque":true`. The C and the module map don't change. [`--partial`](../design/verification.md#proving-one-function-at-a-time) uses the tree to prove one function at a time.
 

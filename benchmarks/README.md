@@ -236,6 +236,8 @@ These figures exclude prompts, reasoning and retries. Neither compiler is verifi
 
 The sums speed up because the C compiler can now use SIMD. The searches barely change. These loops don't predict whole-program speed.
 
+We measured these times before Slop had [versions for AVX2](../design/verification.md#versions-for-newer-processors). With AVX2, the sum of `u8` runs half as many instructions with GCC and 3.5 times fewer with Clang. The sum of `i16` runs 6 times fewer with Clang. GCC doesn't use SIMD for that one, with or without AVX2.
+
 An earlier version of this table showed binary search about 10% slower with GCC once the checks were gone. That was an accident of where the code landed in memory. Moving the same instructions to other addresses gave anything from 2% faster to 9% slower than the checked build.
 
 ### What limits a binary search
@@ -258,24 +260,24 @@ The runner also times a build without index and loop measure checks. Slop never 
 
 ## Dropping checks in part of a program
 
-`python3 -m benchmarks.compare_files --cc gcc --cc clang` builds [a program that compares two files](../examples/compare_files.slop) with and without `--keep-checks`. Only [the library that counts](../examples/contracts/differences.slop) is proved. The [runner](compare_files.py) also swaps in [a simpler library](one_counter.slop) with one `usize` counter and [one that requires inputs of the same length](equal_lengths.slop). It checks every answer. It needs Linux and permission to read the processor's counters.
+`python3 -m benchmarks.compare_files --cc gcc --cc clang` builds [a program that compares two files](../examples/compare_files.slop) with and without `--keep-checks`. Only [the library that counts](../examples/contracts/differences.slop) is proved. The [runner](compare_files.py) also swaps in [a simpler library](one_counter.slop) with one `usize` counter and [one that requires inputs of the same length](equal_lengths.slop). It checks every answer. One of its builds leaves out [the versions for AVX2](../design/verification.md#versions-for-newer-processors), as if the processor were older. It needs Linux and permission to read the processor's counters.
 
 The table shows how many instructions (in millions) the program runs on two 16 MiB files. Nearly equal files differ in 1,024 bytes. Different files hold unrelated random bytes. The counts leave out work done by the kernel and barely change between runs, even on a busy computer.
 
-| Library | Files | GCC 16.2.1, kept | Removed | Clang 23.1.7, kept | Removed |
-| --- | --- | ---: | ---: | ---: | ---: |
-| A `u8` per block | Nearly equal | 105.4 | 13.7 | 105.1 | 11.2 |
-| A `u8` per block | Different | 155.5 | 13.7 | 172.0 | 11.2 |
-| Equal lengths | Nearly equal | 105.2 | 14.3 | 105.0 | 11.2 |
-| Equal lengths | Different | 155.3 | 14.3 | 171.9 | 11.2 |
-| One `usize` | Nearly equal | 102.7 | 60.8 | 102.7 | 106.9 |
-| One `usize` | Different | 152.9 | 60.8 | 169.6 | 106.9 |
+| Library | Files | GCC 16.2.1, kept | Removed | With AVX2 | Clang 23.1.7, kept | Removed | With AVX2 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A `u8` per block | Nearly equal | 105.4 | 13.7 | 10.7 | 105.1 | 11.2 | 7.6 |
+| A `u8` per block | Different | 155.5 | 13.7 | 10.7 | 172.0 | 11.2 | 7.6 |
+| Equal lengths | Nearly equal | 105.2 | 14.3 | 12.3 | 105.0 | 11.2 | 7.7 |
+| Equal lengths | Different | 155.3 | 14.3 | 12.3 | 171.9 | 11.2 | 7.7 |
+| One `usize` | Nearly equal | 102.7 | 60.8 | 22.0 | 102.7 | 106.9 | 34.6 |
+| One `usize` | Different | 152.9 | 60.8 | 22.0 | 169.6 | 106.9 | 34.6 |
 
-With a check after each addition, both compilers handle one byte at a time. Without it, they can use SIMD. The size of the counter then decides how much that helps. A 128-bit register holds 16 `u8` counters but only two `usize` counters. With the simple library, GCC still gains, but Clang compares just four bytes at a time. Its build without the checks is about 10% slower on nearly equal files and no faster on different ones.
+With a check after each addition, both compilers handle one byte at a time. Without it, they can use SIMD. The size of the counter then decides how much that helps. A 128-bit register holds 16 `u8` counters but only two `usize` counters. With the simple library, GCC still gains, but Clang compares just four bytes at a time. Its build without the checks is about 10% slower on nearly equal files and no faster on different ones. AVX2 helps this library the most. Compared to the build without it, the program takes about 1.5 times fewer cycles with GCC and 2.5 times fewer with Clang.
 
-The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. With Clang on different files, it can take 5 to 10 times fewer cycles. The exact gain depends on where the loop with checks lands in memory, how much cache the core has and what else runs on it.
+The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. With Clang on different files, it can take 5 to 10 times fewer cycles. AVX2 saves some instructions here but no cycles, because the program mostly waits for memory on files this large. The exact gain depends on where the loop with checks lands in memory, how much cache the core has and what else runs on it.
 
-The library with equal lengths also uses a `u8` per block. Nothing proves that the two files have the same length, so the program tests that when the call starts and again for each block. That adds 0.6 million instructions with GCC and none with Clang.
+The library with equal lengths also uses a `u8` per block. Nothing proves that the two files have the same length, so the program tests that when the call starts and again for each block. That adds 0.6 million instructions with GCC and none with Clang. With AVX2, it adds 1.6 million and 0.1 million.
 
 With checks enabled, the simple library is usually faster than the example. Even against that version, the finished example runs about 1.5 times as fast.
 

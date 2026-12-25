@@ -1,11 +1,29 @@
-"""Write a second version of a C function and let the first one hand over to it."""
+"""Write several versions of a C function. The program picks one while it runs."""
 
 import re
 
+from .induction import PROOF_ONLY
+
 # The compiler puts all parameters on the first line of a function.
-HEADER = re.compile(rb"SL_LOCAL (.*?)\b(slop_\w+)\((.*)\) \{\n")
+HEADER = re.compile(rb"\w+ (.*?)\b(slop_\w+)\((.*)\) \{\n")
 PARAMETER = re.compile(rb"\bv_\w+(?=,|$)")
 INDEX = re.compile(rb"\b(?:at\(|SL_VEC_AT\(\w+, )(v_\w+)")
+# A string can hold text that looks like a call.
+CALL = re.compile(rb'"(?:[^"\\]|\\.)*"|\b([A-Za-z_]\w*) ?\(')
+# The first loop of a function. A test or a measure with several steps gets lines of its own inside the loop.
+LOOP = re.compile(rb"^for \(; (\w+) < stop; |^while (.*) \{\nsize_t before = (.*);\n|^before = (.*);\n", re.M)
+# The constructor of a record fits on one line.
+BUILDER = re.compile(rb"^SL_LOCAL [^\n]*?\b(sl_\w+)\([^\n]*?\) \{ ([^\n]*) \}$", re.M)
+# These only compute. Doing one again changes nothing and takes next to no time.
+CHEAP = re.compile(rb"if|for|while|switch|return|sizeof|abort|require|__builtin_expect|U?INT64_C|SL_BYTES|SL_AT_PROVEN|"
+                   rb"SL_VEC_AT|at|slice|add|sub|sl_mul|sl_div|sl_rem|sl_widen|sl_usize_max|slop_int_\w+")
+CALL_KINDS = ("call", "implicit_call", "indirect_call")
+# A loop with one of these inside cannot use SIMD.
+NO_SIMD = ("break", "return", "try", "loop", "range_loop")
+
+
+def calls(code):
+    return [name for name in CALL.findall(code) if name]
 
 
 def symbol(name):
@@ -13,10 +31,10 @@ def symbol(name):
     return name.split(b"_", 2)[2]
 
 
-def copy(function, prefix):
+def copy(function, prefix, linkage=b"SL_LOCAL"):
     # The name of the result type could contain the name of the function.
     first, last = HEADER.match(function).span(2)
-    return function[:first] + prefix + symbol(function[first:last]) + function[last:]
+    return linkage + function[len(b"SL_LOCAL"):first] + prefix + symbol(function[first:last]) + function[last:]
 
 
 def declare(function):
@@ -28,13 +46,17 @@ def begin(function, line):
     return function[:start] + line + function[start:]
 
 
-def hand_over(function, version, test):
-    """Continue in another version if a C condition holds."""
+def enter(version):
+    """Continue in another version of the function."""
     result, name, parameters = HEADER.match(version).groups()
     call = b"%s(%s);" % (name, b", ".join(PARAMETER.findall(parameters)))
-    call = b"{ %s return; }" % call if result == b"void " else b"return " + call
+    return b"{ %s return; }" % call if result == b"void " else b"return " + call
+
+
+def hand_over(function, version, test):
+    """Continue in another version if a C condition holds."""
     # GCC takes a test such as a.len==b.len for unlikely and then saves on SIMD code.
-    return begin(function, b"if (__builtin_expect(%s, 1)) %s\n" % (test, call))
+    return begin(function, b"if (__builtin_expect(%s, 1)) %s\n" % (test, enter(version)))
 
 
 def indexes_parameter(function):
@@ -45,3 +67,98 @@ def indexes_parameter(function):
 def rely(function, test):
     """Test what every caller has already shown. The C compiler then knows it too and can drop index checks."""
     return begin(function, b'require(%s, "requires clause");\n' % test)
+
+
+# The compiler writes a node as [kind, start, end, type, text, *children]. The children
+# of a function are its name, parameters, result, clauses and body.
+def walk(node, skip=()):
+    """Every part of an exported tree. A long chain of else can nest deeper than Python's stack."""
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if node[0] not in skip:
+            yield node
+            stack.extend(node[5:])
+
+
+def counts(loop):
+    """Does this loop step through i<n by one, whatever it finds in the data?"""
+    if loop[0] == "range_loop":
+        return True
+    test, *rest = loop[5:]
+    if test[0] != "compare" or test[5][0] != "variable" or any(part[0] in ("index", *CALL_KINDS) for part in walk(test)):
+        return False
+    index = test[5][5][4]
+    steps = [part for child in rest for part in walk(child, PROOF_ONLY) if part[0] == "assign" and part[5][4] == index]
+    # A step inside an if would not always run.
+    return (len(steps) == 1 and steps[0] in rest and steps[0][6][0] != "sub"
+            and {part[4] for part in walk(steps[0][6])} - {"", "+%"} == {index, "1"})
+
+
+def loops(definitions):
+    """Find the functions with a loop and say if it is one that could use SIMD.
+
+    Only a function without effects can start over in another version.
+    """
+    def simple(loop):
+        return counts(loop) and not any(part[0] in NO_SIMD for child in loop[5:] for part in walk(child, PROOF_ONLY))
+
+    found = {}
+    for item in definitions:
+        kind, *_, body = item["node"]
+        if kind == "function" and not item["effects"]:
+            inside = [part for part in walk(body, PROOF_ONLY) if part[0] in ("loop", "range_loop")]
+            if inside:
+                found[item["file"], f"slop_body_{item['node'][5][4]}".encode()] = any(map(simple, inside))
+    return found
+
+
+def with_avx2(functions, simple):
+    """Choose the functions that get a version for AVX2. Each comes with its C.
+
+    `simple` says if one of its loops could use SIMD. A loop that calls such a
+    function gains if both of them use AVX2.
+    """
+    called = {key: set(calls(function)) for key, function in functions}
+    chosen, names = set(), set()
+    while more := {key for key in called if key not in chosen and (simple[key] or called[key] & names)}:
+        chosen |= more
+        names |= {b"sl_" + symbol(name) for _, name in more}
+    return chosen
+
+
+def cheap(code, functions):
+    """Find the functions that take next to no time. They have no loop or recursion and need no cleaning up."""
+    rest = {name: calls(body) for name, body in BUILDER.findall(code)}
+    rest.update((b"sl_" + symbol(name), calls(function.split(b"\n", 1)[1])) for name, function in functions
+                if not LOOP.search(function))
+    found = set()
+    while more := {name for name, called in rest.items()
+                   if name not in found and all(other in found or CHEAP.fullmatch(other) for other in called)}:
+        found |= more
+    return found
+
+
+def for_avx2(function, quick):
+    """Return the function and a copy of it for processors with AVX2.
+
+    A function without effects can always start over. Before a long loop, it
+    does so in the copy if the code up to there only calls functions in
+    `quick`. Any other function decides when it starts.
+    """
+    wide = copy(function, b"slop_avx2_", b"SLOP_AVX2")
+    start, loop = function.index(b"\n") + 1, LOOP.search(function)
+    test = b"slop_avx2"
+    if loop and all(name in quick or CHEAP.fullmatch(name) for name in calls(function[start:loop.start()])):
+        i, passes, measure, inner = loop.groups()
+        # GCC can't use SIMD for a loop that could leave for the copy, so ask before the loop if possible.
+        start = loop.end() if inner else loop.start()
+        test = b"SLOP_LONG_LOOP(%s)" % (inner or measure or b"%s < stop ? stop - %s : 0" % (i, i))
+        if passes:
+            # Only a pass may read the measure.
+            test = passes + b" && " + test
+    return function[:start] + when_avx2(b"if (%s) %s\n" % (test, enter(wide))) + function[start:], wide
+
+
+def when_avx2(code):
+    return b"#ifdef SLOP_AVX2\n%s#endif\n" % code

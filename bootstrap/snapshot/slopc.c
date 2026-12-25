@@ -10001,7 +10001,7 @@ ty_CaseOptions v_cases = sl_CaseOptions(v_variant, v_binding, v_arm, v_overrides
 (void)v_cases;
 ty_FocusOptions v_query = (t_2112 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2112, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
 (void)v_query;
-return (t_2146 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2152 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2173 = (((((v_index || v_checked) || v_preview) || v_proof) || v_proof_tree) || !equal(v_added, SL_BYTES(""))), t_2184 = (v_json || v_session), t_2200 = !equal(v_file, SL_BYTES("")), t_2206 = !equal(v_root_dir, SL_BYTES("")), t_2217 = (v_mapped || v_proof_library), sl_Settings(v_compiler, t_2146, t_2152, t_2173, v_spans, v_symbols, v_tree, t_2184, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2200, t_2206, v_directory, v_stats, v_erase, t_2217, v_proof_tree, v_query));
+return (t_2146 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2152 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2173 = (((((v_index || v_checked) || v_preview) || v_proof) || v_proof_tree) || !equal(v_added, SL_BYTES(""))), t_2184 = (v_json || v_session), t_2200 = !equal(v_file, SL_BYTES("")), t_2206 = !equal(v_root_dir, SL_BYTES("")), t_2217 = (v_mapped || v_proof_unit), sl_Settings(v_compiler, t_2146, t_2152, t_2173, v_spans, v_symbols, v_tree, t_2184, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2200, t_2206, v_directory, v_stats, v_erase, t_2217, v_proof_tree, v_query));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;

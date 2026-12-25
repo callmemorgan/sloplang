@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from lab import module_proofs as modules, prove_vector, test_policy as policy
 from lab import test_verified as builds, verified
+from lab.test_versions import one_version
 from tools import certify
 
 
@@ -476,6 +477,37 @@ exec cc "$@"''')
         parts = app["module_map"]["parts"]
         del program.functions["0_next"]
         unchanged("the proof does not cover this function")
+
+    def test_a_loop_in_a_proved_library(self):
+        library = self.work / "count.slop"
+        library.write_text("""fn alike(in a b:[u8])->usize requires a.len==b.len ensures out<=a.len = {
+  let mut n=0
+  for i in 0..a.len invariant n<=i { if a[i]==b[i] { n=n+1 } }
+  n
+}
+pub fn count(in a:[u8])->usize ensures out<=a.len = {
+  let mut n=0
+  let mut i=0
+  while i<a.len invariant i<=a.len && n<=i decreases a.len-i {
+    n=n+1
+    i=i+1
+  }
+  if n<=a.len then alike(a,a) else 0
+}
+""")
+        self.source.write_text("use count.{count}\nfn main()->Unit = print_num(count(arg(0)))\n")
+        certify.certify(library, compiler=builds.COMPILER, library="count", output=library.with_suffix(".proof"), no_z3=True)
+        self.listing.write_text(json.dumps([{"source": "count.slop", "entry": "count", "proof": "count.proof"}]))
+        code, report = modules.prepare(*self.inputs)
+        # The measure of the while loop counts twice, but its copy in a test for AVX2 is not a check.
+        self.assertEqual(report["arithmetic"], {"sites": 5, "overflow_checks": "removed"})
+        # The proof names functions by the modules of the library. In the program they have other numbers.
+        self.assertIn(b"slop_avx2_1_alike(v_a, v_b);\n", code)
+        self.assertEqual(one_version(code).count(
+            b'require((((uint64_t)v_a.len==(uint64_t)v_b.len)), "requires clause");\n'), 1)
+        self.call("build", *self.flags, "-o", self.output)
+        ran = subprocess.run([self.output, "x" * 1000], capture_output=True, timeout=5)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, b"1000\n", b""))
 
     def test_a_changed_vector_helper_stops_the_build(self):
         with patch.object(prove_vector, "source_digest", return_value="changed"):

@@ -235,7 +235,7 @@ fn read_options()->Settings = {
  let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
   point,edit,against,emit,added,preview,proof,proof_unit,cases)
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || proof_tree || added!="",spans,symbols,tree,json || session,session,overlay,
-  file,root_dir,std_root,file!="",root_dir!="",directory,stats,erase,mapped || proof_library,proof_tree,query)
+  file,root_dir,std_root,file!="",root_dir!="",directory,stats,erase,mapped || proof_unit,proof_tree,query)
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {

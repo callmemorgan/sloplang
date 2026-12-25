@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from lab import certificates, module_proofs, partial_proofs as partial, prove_vector, test_module_proofs as module_tests
 from lab import test_policy as policy, test_verified as builds, verified
+from lab.test_versions import one_version
 
 
 # Printing has an effect, so nothing here can prove main.
@@ -98,7 +99,7 @@ fn main()->Unit = match read(arg(0)) {
         original = module_proofs.application(str(builds.COMPILER), self.source, None, builds.ROOT/"std")["candidate_c"]
         code, report = self.prepare()
         self.assertNotIn(original, code.decode())
-        self.assertTrue(module_tests.CHANGE.sub("", code.decode()).startswith(original + "\n_Static_assert("))
+        self.assertTrue(module_tests.CHANGE.sub("", one_version(code).decode()).startswith(original + "\n_Static_assert("))
         self.assertEqual(report["arithmetic"], {"sites": 3, "overflow_checks": "removed", "total": 5})
         kept, report = self.prepare(keep=True)
         self.assertTrue(kept.decode().startswith(original + "\n_Static_assert("))
@@ -196,6 +197,7 @@ The proof of both may not cover every call because main calls it without a proof
         self.assertEqual(self.states(text), dict(total="tested", twice="proved"))
         code, report = self.prepare()
         self.assertEqual(report["arithmetic"], {"sites": 0, "overflow_checks": "removed", "tested": 1, "total": 3})
+        code = one_version(code)
         test = b"((uint64_t)v_a.len==(uint64_t)v_b.len)"
         # Without the hint, GCC may take the second version for unlikely and leave out SIMD.
         self.assertEqual(code.count(b"if (__builtin_expect((" + test + b"), 1)) return slop_proved_0_total(v_a, v_b);\n"), 1)
@@ -264,7 +266,7 @@ fn climb(times:usize)->u8 requires times<=200 ensures out==times = {
         text += self.calls("climb(200)", "climb(255)", "climb(256)", "climb(1)")
         # The check in next can only run after a call breaks the promise of climb.
         self.assertEqual(self.states(text), dict(next="tested", climb="unproved_call"))
-        code = self.prepare()[0]
+        code = one_version(self.prepare()[0])
         self.assertEqual(code.count(b"return slop_proved_0_climb(v_times);\n"), 1)
         self.assertEqual(code.count(b"#define sl_0_next(...) slop_proved_0_next(__VA_ARGS__)\n"), 1)
         self.assertEqual(self.compare(text)[:2], (2, b"200\n255\n"))
@@ -364,7 +366,7 @@ fn main()->Unit = {
 fn twice(in a:[u8])->usize ensures out<=a.len = total(a,a)
 """
         self.assertEqual(self.states(text + SHOW.format('twice("abc")')), dict(total="removed", twice="proved"))
-        code = self.prepare()[0]
+        code = one_version(self.prepare()[0])
         self.assertEqual(code.count(b'require((((uint64_t)v_a.len==(uint64_t)v_b.len)), "requires clause");\n'), 1)
         self.assertNotIn(b"slop_proved_", code)
         # This loop has no index check on a parameter that the clause could rule out.

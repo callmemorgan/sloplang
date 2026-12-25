@@ -713,6 +713,8 @@ Slop tries to prove each function on its own. The build reports `2 of 6 function
 
 The library compares blocks of 192 bytes and counts each block in a `u8`, which holds up to 255. The proof shows that a block's count never goes past 192. With no check after each addition, the C compiler can compare 16 or more bytes at a time. On two 16 MiB files, that takes [7.7 to 15.4 times fewer instructions](benchmarks/README.md#dropping-checks-in-part-of-a-program). Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. Not every loop gains this much. With one `usize` counter for the whole file, GCC gains less and Clang's build can get slower.
 
+On an x86-64 processor with AVX2, both libraries need even fewer instructions, and the one with a `usize` counter improves with Clang too. AVX2 works on 32 bytes at a time, but not every processor has it. So Slop writes [two versions](design/verification.md#versions-for-newer-processors) of simple loops without overflow checks, and the program picks one while it runs. The program still works on any x86-64 processor, and you don't have to turn anything on.
+
 If an edit breaks a proof, the program still builds and the checks come back. Change each `192` to `300` in a copy and build that.
 
 ```sh

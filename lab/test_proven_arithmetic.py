@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from bootstrap.sources import compiler_path
 from lab import contracts, proven_arithmetic, verified
+from lab.test_versions import one_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,16 +64,28 @@ class ProvenArithmetic(unittest.TestCase):
     def test_report_and_released_translation(self):
         removed, report = self.released(EXAMPLE)
         self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "removed"})
-        self.assertEqual(removed.count("#define add(a, b) slop_int_usize_wrap_add((a), (b))\n"), 1)
+        self.assertIn("SLOP_AVX2 size_t slop_avx2_0_total(", removed)
+        removed = one_version(removed.encode()).decode()
+        change = "#define add(a, b) slop_int_usize_wrap_add((a), (b))\n"
+        self.assertEqual((removed.count(change), removed.count("#undef add\n")), (1, 1))
         # The aliases must follow the runtime, which keeps its own checks.
         self.assertLess(removed.index('#include "system.h"'), removed.index("#define add("))
-        self.assertLess(removed.index("#define slop_int_u64_mul("), removed.index("sl_0_total"))
         kept, other = self.released(EXAMPLE, "--keep-checks")
         self.assertEqual(other["arithmetic"], {"sites": 1, "overflow_checks": "kept"})
         self.assertTrue(kept.startswith("#define SLOP_KEEP_CHECKS 1\n"))
         self.assertNotIn("#define add(", kept)
         self.assertNotEqual(report["c_sha256"], other["c_sha256"])
-        self.assertEqual(kept.split("\n", 1)[1], removed.replace(proven_arithmetic.aliases().decode(), ""))
+        self.assertEqual(kept.split("\n", 1)[1], removed.replace(change, "").replace("#undef add\n", ""))
+        # Every caller has shown this clause. GCC needs it to drop the index checks.
+        removed, _ = self.released("""fn alike(in a b:[u8])->usize requires a.len==b.len ensures out<=a.len = {
+  let mut n=0
+  for i in 0..a.len invariant n<=i { if a[i]==b[i] { n=n+1 } }
+  n
+}
+fn main()->usize ensures out<=3 = alike("abc","abd")
+""")
+        self.assertEqual(one_version(removed.encode()).count(
+            b'require((((uint64_t)v_a.len==(uint64_t)v_b.len)), "requires clause");\n'), 1)
 
     def test_every_operation_has_its_own_wrapping_version(self):
         names = {"add": "usize_wrap_add", "sub": "usize_wrap_sub", "sl_mul": "usize_wrap_mul"}
@@ -84,7 +97,8 @@ class ProvenArithmetic(unittest.TestCase):
         # Text in a string is not a call.
         calls += 's = SL_BYTES("add(\\"sub(1, 2)");\n'
         restore = "".join(f"#undef {name}\n" for name in names)
-        self.assertEqual(proven_arithmetic.release_part(calls.encode()), ((defines + calls + restore).encode(), 30))
+        self.assertEqual(len(proven_arithmetic.checks(calls.encode())), 30)
+        self.assertEqual(proven_arithmetic.release_part(calls.encode()), (defines + calls + restore).encode())
 
     def test_a_loop_with_a_fixed_limit_shows_that_its_index_rises(self):
         def loop(measure, body="", head=""):
