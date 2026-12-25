@@ -1,25 +1,41 @@
 use apps.parallel.options.{Options}
 
 // One partial item and one partial batch survive across reads. The state
-// words hold the batch count, an unfinished quote and the item-started bit.
-pub type Reader = {item:Buffer,group:Buffer,state:Words,space:usize,items:usize}
+// words hold the batch count, an unfinished quote, the item-started bit and
+// the number of finished batches.
+pub type Reader = {item:Buffer,group:Buffer,state:Words,space:usize,items:usize,numbers:usize}
 pub type Group = {next:usize,data:Bytes}
 type Piece = {next:usize,data:Bytes,present:Bool}
 
 pub fn reader(o:Options)->Reader = {
   let mut size=o.command.len+1
   let mut templated=false
+  let mut numbers=0
   for i in o.first..o.end {
     let a=arg(i)
     if o.marker!="" && find_bytes(a,0,o.marker)<a.len { templated=true }
     size=size+a.len+1
+    let mut at=find_bytes(a,0,"{#}")
+    while at<a.len decreases a.len-at {
+      numbers=numbers+1
+      at=find_bytes(a,at+3,"{#}")
+    }
   }
   // Dynamic templates are checked again after substitution.
   let space=if o.pipe then 1048576 else if templated then o.limit
             else if size<o.limit then o.limit-size else 0
   let slots=4095-(o.end-o.first)
   let batch=if o.pipe || templated || o.batch<slots then o.batch else slots
-  Reader(buffer(),buffer(),words(3),space,batch)
+  Reader(buffer(),buffer(),words(4),space,batch,if o.xargs || o.pipe || templated then 0 else numbers)
+}
+
+// The space for items counts {#} as three bytes, which holds a job number up
+// to 999. Later numbers leave less room.
+fn room(r:Reader)->usize = {
+  if r.numbers==0 { return r.space }
+  let digits=number_text(word_get(r.state,3)+1).len
+  let extra=if digits>3 then r.numbers*(digits-3) else 0
+  if extra<r.space then r.space-extra else 0
 }
 
 fn line(r:Reader,o:Options,data:Bytes,start:usize)->Result[Piece,Bytes] = {
@@ -69,6 +85,7 @@ fn word(r:Reader,data:Bytes,start:usize)->Result[Piece,Bytes] = {
 
 fn finish(r:Reader)->Bytes = {
   word_set(r.state,0,0)
+  word_set(r.state,3,word_get(r.state,3)+1)
   buf_take_bytes(r.group)
 }
 
@@ -88,8 +105,9 @@ fn blank(o:Options,item:Bytes)->Bool = {
 fn add_item(r:Reader,o:Options,item:Bytes)->Result[Bytes,Bytes] = {
   if o.skip && blank(o,item) { return Ok("") }
   let size=if o.pipe then item.len else item.len+1
-  if size>r.space || r.items==0 { return Err("input item exceeds the job size limit") }
-  let prior=if size>r.space-buf_size(r.group) then finish(r) else ""
+  let space=room(r)
+  if size>space || r.items==0 { return Err("input item exceeds the job size limit") }
+  let prior=if buf_size(r.group)>space-size then finish(r) else ""
   buf_append(r.group,item)
   if !o.pipe { buf_push(r.group,0) }
   word_set(r.state,0,word_get(r.state,0)+1)

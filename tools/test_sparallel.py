@@ -221,6 +221,25 @@ class ParallelTests(AppTests):
         # Without -r a blank item still gets a job.
         self.assertEqual(self.invoke("-k", "echo", "x/{}", data=b"a\n\nb\n").stdout, b"x/a\nx/\nx/b\n")
 
+    def test_groups_leave_room_for_long_job_numbers(self):
+        # The limits fit ten items in the first 999 jobs.
+        items = [str(n % 10) for n in range(10300)]
+        data = "\n".join(items).encode()
+        for limit, words in [(29, ["{#}"]), (37, ["{#}{#}", "x{#}"])]:
+            with self.subTest(limit=limit):
+                rows = self.docs("--dry-run", "-n10", f"-s{limit}", "echo", *words, data=data)
+                self.assertEqual([item for row in rows for item in row[len(words) + 1:]], items)
+                for i, row in enumerate(rows, 1):
+                    self.assertEqual(row[1:len(words) + 1], [w.replace("{#}", str(i)) for w in words])
+                    self.assertLessEqual(sum(len(arg) + 1 for arg in row), limit)
+        # Only the runner's own appended items share the space with a number.
+        rows = self.docs("--xargs", "--dry-run", "-n10", "-s29", "echo", "{#}", data=data)
+        self.assertEqual(rows, [["echo", "{#}", *items[i:i + 10]] for i in range(0, len(items), 10)])
+        data = b"a\n" * 999 + b"b" * 1048575 + b"\n"
+        self.assertEqual(self.docs("--pipe", "--dry-run", "cat", "{#}", data=data)[-1], ["cat", "1000"])
+        # Early numbers are short, so a tight limit still works.
+        self.assertEqual(self.invoke("-s20", "echo", "{#}", ":::", "abcdefgh").stdout, b"1 abcdefgh\n")
+
     def test_quoted_word_and_records_across_reads(self):
         data = b"x" * 65534
         for word in (b"'" + data + b" y'", data + b"\\ y", b"'" + data + b"'" + b"\\ y"):
