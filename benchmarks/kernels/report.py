@@ -28,13 +28,13 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 2932
+WIDTH, HEIGHT = 1600, 3124
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
              "**Read:** compiler and test messages": ("feedback",)}
-# What the groups of the tools suite are compared with.
-STEPS = (("slop-tests", "slop-files"), ("slop-tools", "slop-tests"), ("slop-tools", "slop-files"))
+# Which groups are compared, not only in tokens but also in right answers.
+STEPS = {"tools": (("slop-tests", "slop-files"), ("slop-tools", "slop-tests"), ("slop-tools", "slop-files")), "focus": (("slop-names", "slop-files"),)}
 ENOUGH = 6  # Fewer editing scenarios than this say more about the scenario than the language.
 
 
@@ -92,10 +92,10 @@ def collect_projects(suite, encoder):
     more = [cost for cost in costs if cost["arm"] in ("slop-focus", "slop-holes")]
     if any(cost["arm"] == "slop-holes" for cost in more):
         found[f"{suite}_holes_ratios"] = trials.compare(more, lambda trial: trial["arm"], "slop-focus")
-    if suite == "tools" and measured:
-        # Each step adds one thing: first the tests, then the tools. The last pair is both together.
-        found["tools_steps"] = {f"{arm} against {base}": {"tokens": trials.compare([cost for cost in costs if cost["arm"] in (arm, base)], lambda trial: trial["arm"], base),
-                                                          "right": gains(measured, arm, base)} for arm, base in STEPS}
+    if suite in STEPS and measured:
+        # In the tools suite, each step adds one thing: first the tests, then the tools. The last pair is both together.
+        found[f"{suite}_steps"] = {f"{arm} against {base}": {"tokens": trials.compare([cost for cost in costs if cost["arm"] in (arm, base)], lambda trial: trial["arm"], base),
+                                                          "right": gains(measured, arm, base)} for arm, base in STEPS[suite]}
     return found
 
 
@@ -270,10 +270,10 @@ def project_token_table(results, suite="projects"):
     return table(["Tokens per change", *parts.values()], rows)
 
 
-def step_table(results):
+def step_table(results, suite="tools"):
     """Compare each group with a smaller one: all tokens, and first submissions that are right."""
     rows = []
-    for (arm, base), pair in zip(STEPS, (results["tools_steps"][f"{arm} against {base}"] for arm, base in STEPS)):
+    for (arm, base), pair in ((pair, results[f"{suite}_steps"]["{} against {}".format(*pair)]) for pair in STEPS[suite]):
         for model, groups in pair["tokens"].items():
             rows.append([f"{model}, {desk.ARMS[arm]}, compared with {desk.ARMS[base]}", "{:.2f} ({:.2f}–{:.2f})".format(*groups[arm]),
                          "{:+.0f} ({:+.0f} to {:+.0f})".format(*pair["right"][model])])
@@ -304,7 +304,10 @@ TABLES = {"projects": project_table, "project tokens": project_token_table, "pro
           "reading": lambda results: project_table(results, "reading"), "reading tokens": lambda results: project_token_table(results, "reading"),
           "reading tasks": lambda results: project_task_table(results, "reading"),
           "tools": lambda results: project_table(results, "tools"), "tools steps": step_table, "tools use": use_table,
-          "tools tokens": lambda results: project_token_table(results, "tools"), "tools tasks": lambda results: project_task_table(results, "tools"), "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
+          "tools tokens": lambda results: project_token_table(results, "tools"), "tools tasks": lambda results: project_task_table(results, "tools"),
+          "focus": lambda results: project_table(results, "focus"), "focus steps": lambda results: step_table(results, "focus"),
+          "focus tokens": lambda results: project_token_table(results, "focus"), "focus tasks": lambda results: project_task_table(results, "focus"),
+          "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
@@ -481,6 +484,8 @@ def draw(results):
         shapes += project_panels(60, 2480, results, "reading", "Read with Focus", "The same changes. In the Focus group, only Focus prints whole functions")
     if results["tools_trials"]:
         shapes += project_panels(60, 2672, results, "tools", "With tools", "Once more, with the program's own tests, or with tests, refs, holes and cover")
+    if results["focus_trials"]:
+        shapes += project_panels(60, 2902, results, "focus", "New Focus", "Read with a Focus that prints each type and signature only once")
     shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
                text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '

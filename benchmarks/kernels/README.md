@@ -9,9 +9,10 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Harder blind trials:** on 12 larger changes and bug fixes, the models got 48 of 48 right on the first try in Go, 46 in Rust, 46 in C++ and 42 in Slop. One repair was enough for every Slop change. With thinking included, Haiku used 1.8 times as many tokens in Slop as in Rust, and Opus used 1.6 times as many.
 - **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
 - **Whole projects:** in nine changes across small multi-file projects, all 180 agents got their change right in the end, and 172 got it right on the first submission. A change cost about 1.6 times as many tokens in Slop as in Rust, partly because agents have to read a card about Slop first.
-- **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, Haiku used 26% more tokens than without it. Opus used 6% more, which could be chance.
+- **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens at first. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, it even cost more tokens because it printed the same types and signatures again and again.
+- **A Focus without repeats:** the new `slop focus` prints each type and signature only once. With it, Opus used 19% fewer tokens in the same eight changes and got just as many right. For Haiku, it made no clear difference.
 - **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
-- **Native code:** when all three check overflow and indices, Slop runs 32% more instructions than Rust and 30% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 21% and 17%.
+- **Native code:** when all three check overflow and indices, Slop runs 25% more instructions than Rust and 24% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 14% and 11%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
 
@@ -318,7 +319,7 @@ Each group makes every change six times with both models, for 192 trials in all.
 
 This time all 96 agents with Focus used it. Opus asked Focus for about 64 names per change, and still read as much as the plain group. The reason is what Focus prints around a function: the types it uses and the signatures of what it calls. For Opus, that was 55% of the text from Focus, and most of it had been printed before in the same trial.
 
-**Focus repeats itself, and that could be fixed.** It takes one name at a time and prints the same types and signatures again for each one. Without those repeated lines, Opus would have read about 9,500 fewer tokens per change. If nothing else changed, that would put it 17% below the plain group. Haiku would still need 17% more, because it also thinks more when it reads with Focus. We worked this out from the saved replies and haven't tested it.
+**Focus repeats itself, and that could be fixed.** It takes one name at a time and prints the same types and signatures again for each one. Without those repeated lines, Opus would have read about 9,500 fewer tokens per change. If nothing else changed, that would put it 17% below the plain group. Haiku would still need 17% more, because it also thinks more when it reads with Focus. We worked this out from the saved replies. A [new Focus](#reading-with-the-new-focus) puts it to the test.
 
 <!-- reading tasks -->
 | Right on the first submission | Slop | Slop, read with Focus |
@@ -414,6 +415,54 @@ Each group makes the eight changes six times with both models, for 288 trials in
 | [sjq/shared_bug](large/sjq/shared_bug.py) | 9 of 12 | 11 of 12 | 11 of 12 |
 <!-- end tools tasks -->
 
+### Reading with the new Focus
+
+The [new Focus](../../tools/focus.md) takes many names at once, finds their files itself, and prints each type and signature only once per session. So we repeated the trials where Focus is the only command that prints a whole function. Again, two groups make each of the eight changes six times with both models, for 192 trials in all. Both groups read the corrected card. The group with Focus also gets a new [card](cards/names.md) about reading by name. We set the rules in the [plan](large/PLAN.md) in [`8ab9874`](https://github.com/callmemorgan/sloplang/commit/8ab9874ff93b04b88e56bb391eae2e39d4971c27) before the first trial.
+
+<!-- focus -->
+| Model and group | Right on the first submission | Right in the end | Submissions | Failed compilations | Commands | All tokens | All tokens without the card | All tokens, compared with plain Slop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 18 of 48 | 43 of 48 | 2.1 | 0.4 | 36.2 | 56,308 | 52,351 |  |
+| Haiku 5.5, Slop, read with the new Focus | 18 of 48 | 41 of 48 | 2.2 | 0.1 | 30.4 | 57,772 | 53,255 | 1.03 (0.95–1.13) |
+| Opus 5.6, Slop | 43 of 48 | 48 of 48 | 1.1 | 0.0 | 17.4 | 45,084 | 41,127 |  |
+| Opus 5.6, Slop, read with the new Focus | 43 of 48 | 48 of 48 | 1.1 | 0.0 | 18.3 | 36,620 | 32,103 | 0.81 (0.77–0.85) |
+<!-- end focus -->
+
+<!-- focus steps -->
+| Groups | All tokens | Right on the first submission, out of 100 |
+| --- | ---: | ---: |
+| Haiku 5.5, Slop, read with the new Focus, compared with Slop | 1.03 (0.95–1.13) | +0 (-8 to +10) |
+| Opus 5.6, Slop, read with the new Focus, compared with Slop | 0.81 (0.77–0.85) | +0 (+0 to +0) |
+<!-- end focus steps -->
+
+**With the new Focus, Opus saves tokens.** It used 19% fewer per change, and the whole 95% range is below 1. It saved tokens in every one of the eight changes, from 9% to 29%. Both groups got 43 of 48 right on the first submission, and all 48 in the end. This is the first time in our trials with large programs that one of Slop's tools has saved tokens.
+
+**Haiku saves nothing.** It used 3% more tokens, which could be chance. Both groups got 18 of 48 right on the first submission. In the end, it was 41 with Focus and 43 without. Without Focus, Haiku printed small parts of files and read only about 11,800 tokens of source per change. Focus prints whole functions, so Haiku read about 15,200. It wrote 7% less, but that didn't make up for it.
+
+<!-- focus tokens -->
+| Tokens per change | Read: card | Read: request | Read: files and searches | Read: Slop's tools | Read: compiler, tests and edit replies | Written, with thinking | Part of it: edits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 3,957 | 736 | 11,759 | 0 | 167 | 39,688 | 1,306 |
+| Haiku 5.5, Slop, read with the new Focus | 4,517 | 812 | 5,794 | 9,398 | 187 | 37,063 | 1,139 |
+| Opus 5.6, Slop | 3,957 | 736 | 31,703 | 0 | 38 | 8,650 | 1,174 |
+| Opus 5.6, Slop, read with the new Focus | 4,517 | 812 | 7,130 | 15,660 | 38 | 8,463 | 1,135 |
+<!-- end focus tokens -->
+
+**The repeats are almost gone.** When Opus read with the old Focus, 43% of the text from Focus had already been printed in the same trial. Now it is 7%. Opus asks for about 48 names per change and almost never asks for the same one twice. With the old Focus, it asked for 64, and 18 of them were repeats. The old trials used another compiler and another card, so we don't compare their token totals.
+
+<!-- focus tasks -->
+| Right on the first submission | Slop | Slop, read with the new Focus |
+| --- | ---: | ---: |
+| [sawk/changed_rule](large/sawk/changed_rule.py) | 8 of 12 | 8 of 12 |
+| [sawk/new_builtin](large/sawk/new_builtin.py) | 5 of 12 | 7 of 12 |
+| [sawk/new_option](large/sawk/new_option.py) | 7 of 12 | 7 of 12 |
+| [sawk/shared_bug](large/sawk/shared_bug.py) | 11 of 12 | 10 of 12 |
+| [sjq/changed_rule](large/sjq/changed_rule.py) | 6 of 12 | 6 of 12 |
+| [sjq/new_builtin](large/sjq/new_builtin.py) | 6 of 12 | 6 of 12 |
+| [sjq/new_option](large/sjq/new_option.py) | 7 of 12 | 6 of 12 |
+| [sjq/shared_bug](large/sjq/shared_bug.py) | 11 of 12 | 11 of 12 |
+<!-- end focus tasks -->
+
 ### Native code
 
 The checked builds stop on overflow and bad indices like Slop does. The next two columns are the usual release builds without the overflow checks. In the last two columns, a number above 1 means Slop runs more instructions.
@@ -425,9 +474,9 @@ The checked builds stop on overflow and bad indices like Slop does. The next two
 | [brackets](brackets/kernel.slop) | 14.1 | 10.3 | 11.3 | 10.7 | 10.7 | 17.7 | 10.3 | 1.37 | 1.24 |
 | [byte_search](byte_search/kernel.slop) | 30.3 | 24.0 | 21.8 | 16.0 | 11.7 | 22.2 | 14.9 | 1.26 | 1.39 |
 | [csv_total](csv_total/kernel.slop) | 24.2 | 21.7 | 22.1 | 21.5 | 22.0 | 15.8 | 18.6 | 1.11 | 1.09 |
-| [decimal_parse](decimal_parse/kernel.slop) | 37.3 | 19.9 | 21.0 | 19.7 | 19.4 | 30.4 | 19.1 | 1.88 | 1.78 |
+| [decimal_parse](decimal_parse/kernel.slop) | 31.7 | 19.9 | 21.0 | 19.7 | 19.4 | 27.0 | 19.1 | 1.60 | 1.51 |
 | [escape_text](escape_text/kernel.slop) | 23.7 | 22.6 | 30.7 | 22.6 | 28.8 | 23.2 | 24.5 | 1.05 | 0.77 |
-| [even_sum](even_sum/kernel.slop) | 3.2 | 2.0 | 1.6 | 1.6 | 1.6 | 2.2 | 1.9 | 1.55 | 2.00 |
+| [even_sum](even_sum/kernel.slop) | 1.6 | 2.0 | 1.6 | 1.6 | 1.6 | 1.9 | 1.9 | 0.78 | 1.00 |
 | [grid_path](grid_path/kernel.slop) | 95.0 | 50.9 | 65.9 | 48.6 | 51.1 | 59.1 | 60.6 | 1.87 | 1.44 |
 | [hash_count](hash_count/kernel.slop) | 6.8 | 5.6 | 5.2 | 5.1 | 4.6 | 7.6 | 5.6 | 1.20 | 1.31 |
 | [lexer](lexer/kernel.slop) | 15.9 | 14.0 | 14.1 | 13.7 | 13.8 | 14.7 | 12.3 | 1.13 | 1.13 |
@@ -437,27 +486,28 @@ The checked builds stop on overflow and bad indices like Slop does. The next two
 | [money_format](money_format/kernel.slop) | 65.0 | 57.9 | 60.2 | 55.9 | 51.5 | 45.9 | 42.6 | 1.12 | 1.08 |
 | [order_total](order_total/kernel.slop) | 13.6 | 1.9 | 1.4 | 1.9 | 1.4 | 14.1 | 1.3 | 7.15 | 9.53 |
 | [range_merge](range_merge/kernel.slop) | 1.4 | 1.7 | 1.4 | 1.7 | 1.4 | 1.4 | 1.3 | 0.83 | 0.97 |
-| [stack_machine](stack_machine/kernel.slop) | 4.9 | 3.3 | 4.4 | 3.3 | 4.1 | 4.1 | 4.5 | 1.47 | 1.11 |
+| [stack_machine](stack_machine/kernel.slop) | 4.1 | 3.3 | 4.4 | 3.3 | 4.1 | 3.6 | 4.5 | 1.23 | 0.93 |
 | [tree_lookup](tree_lookup/kernel.slop) | 14.1 | 11.5 | 12.1 | 11.5 | 12.1 | 11.2 | 9.9 | 1.23 | 1.17 |
 | [utf8_scan](utf8_scan/kernel.slop) | 11.2 | 14.9 | 14.0 | 12.1 | 10.2 | 8.6 | 8.6 | 0.75 | 0.80 |
 | [varint_sum](varint_sum/kernel.slop) | 12.0 | 10.2 | 11.1 | 16.9 | 16.9 | 11.6 | 14.8 | 1.18 | 1.08 |
-| **Geometric mean** |  |  |  |  |  |  |  | **1.32** | **1.30** |
+| **Geometric mean** |  |  |  |  |  |  |  | **1.25** | **1.24** |
 <!-- end native -->
 
-Slop runs fewer instructions than checked Rust in three of the twenty kernels, and fewer than checked C++ in four. Compared with the usual release builds, it runs 37% more than Rust and 43% more than C++.
+Slop runs fewer instructions than checked Rust in four of the twenty kernels, and fewer than checked C++ in five. Compared with the usual release builds, it runs 30% more than Rust and 36% more than C++.
 
 Slop's compiler now leaves out the overflow check for a simple counter in a `for` loop, because the counter can't pass the loop's limit. That changed three kernels. `utf8_scan` runs 24% fewer instructions, `csv_total` runs 0.1% fewer, and `hash_count` runs 1.6% more. Before this change, the averages were 1.34 and 1.32.
 
 A later version does less work to check that a `while` loop makes progress. That barely moves the averages above, which come from Clang. With GCC, Slop runs 13% fewer instructions than before, and 55% fewer in `varint_sum`.
 
+The newest version checks signed arithmetic with the processor's overflow flag, like Rust and C++. Before, it compared the numbers with their limits. `even_sum` now runs 50% fewer instructions, `stack_machine` 16% fewer and `decimal_parse` 15% fewer. The other kernels stay the same. That brought the averages from 1.32 and 1.30 down to 1.25 and 1.24.
+
 To find out why, we removed one cost at a time from a copy of the runtime or the generated C code:
 
 - **Callbacks** explain `order_total`. Slop's version is a pipeline of `and_then` and `map_error`, and every call to those helpers goes through a stack check. It runs 143 instructions per order. Written with `match` instead, it drops to 18, which is fewer than checked Rust's 20. That version is 18 tokens longer.
-- **Signed overflow checks** compare numbers with their limits, while Rust and C++ use the processor's overflow flag. With the flag, `even_sum` runs 50% fewer instructions, `decimal_parse` 37% fewer and `stack_machine` 16% fewer.
 - **Loop checks** test at run time that every `while` loop makes progress. Without them, `lower_bound` runs 30% fewer instructions, `brackets` 27% fewer, `varint_sum` 17% fewer and `lexer` 14% fewer.
-- **Mutable vectors** are copied into a function and back out on every call. Passing a pointer instead saves `grid_path` 30%, but costs `hash_count` 19%.
+- **Mutable vectors** are copied into a function and back out on every call. Passing a pointer instead saves `grid_path` 30%, but costs `hash_count` 19% and `stack_machine` 5%.
 
-Together, the last three changes save 12% on average. We haven't explained the gaps in `byte_search`, `hash_count` and `tree_lookup`.
+Together, the last two changes would save 6% on average. We haven't explained the gaps in `byte_search`, `hash_count` and `tree_lookup`.
 
 ### Code size
 
@@ -470,9 +520,9 @@ This covers all code the kernel can reach in its own file, without shared librar
 | brackets | 740 | 366 | 330 |
 | byte_search | 566 | 271 | 278 |
 | csv_total | 728 | 506 | 605 |
-| decimal_parse | 692 | 336 | 452 |
+| decimal_parse | 581 | 336 | 452 |
 | escape_text | 1,382 | 905 | 1,132 |
-| even_sum | 395 | 91 | 81 |
+| even_sum | 347 | 91 | 81 |
 | grid_path | 2,176 | 1,520 | 2,510 |
 | hash_count | 992 | 576 | 303 |
 | lexer | 786 | 602 | 632 |
@@ -482,7 +532,7 @@ This covers all code the kernel can reach in its own file, without shared librar
 | money_format | 2,775 | 1,552 | 2,297 |
 | order_total | 2,089 | 185 | 184 |
 | range_merge | 933 | 840 | 756 |
-| stack_machine | 1,300 | 756 | 1,070 |
+| stack_machine | 1,101 | 756 | 1,070 |
 | tree_lookup | 308 | 200 | 198 |
 | utf8_scan | 370 | 474 | 410 |
 | varint_sum | 600 | 455 | 528 |
@@ -562,12 +612,14 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.large
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite large
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite reading
+.venv/bin/python -m benchmarks.kernels.projects.trials --suite tools
+.venv/bin/python -m benchmarks.kernels.projects.trials --suite focus
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json) and [reading with Focus](large/reading.json). The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json) and [the new Focus](large/focus.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -575,7 +627,7 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - The authors know all four languages and tried to treat them alike, but they chose the tasks. A different set would give different ratios.
 - The language-only count leaves out imports. That helps Slop most in `even_sum`, where the error type and its conversion come from Slop's library while the others declare their own.
 - Slop has no hex or character literals. We write byte limits and bit masks as decimals in all four languages, but keep `'0'` where the others would normally use it.
-- We chose the pipeline in `order_total` before measuring it, and kept it because it is the documented Slop style. That one kernel moves the average from 21% to 32% more instructions than Rust.
+- We chose the pipeline in `order_total` before measuring it, and kept it because it is the documented Slop style. That one kernel moves the average from 14% to 25% more instructions than Rust.
 - All four versions share their names. Slop and Go need names like `BadLevel`, while Rust and C++ could shorten `Bad::BadLevel` to `Bad::Level`. That would save each of them 16 tokens across all kernels.
 - The checked C++ build also stops when unsigned numbers wrap. Where a kernel wraps on purpose, as in `varint_sum`, `bit_select` and `tree_lookup`, C++ has to use a compiler builtin instead of `*` or `+`.
 - Slop has no library call to fill or pad a buffer, so it uses a loop in `money_format` and `hash_count`. Rust uses a library call in both, C++ in the first and Go in the second.
@@ -589,12 +641,14 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - The whole projects cost only 2,900 to 4,800 tokens to read. They can't show what a tool saves by helping agents read less. The two large programs can, but only for Slop.
 - Agents in Rust, C++ and Go had no language server, just like the plain group in Slop. Only the groups within Slop compare tools.
 - The large-program trials measure what happens when agents can use Focus, rename and holes. They mostly didn't, so we also tried [Focus as the normal way to read](#reading-with-focus).
-- The trials where agents read with Focus compare two whole setups. They can't tell how much of the difference comes from Focus, the shortened files, the search or the card. Our command also finds the file for a name and takes several names at once. `slop focus` needs the file and takes one name, so using it directly would take more commands.
+- The trials where agents read with Focus compare two whole setups. They can't tell how much of the difference comes from Focus, the shortened files, the search or the card. Our command also found the file for a name and took several names at once. The old `slop focus` needed the file and took only one name at a time, so using it directly would have taken more commands. The new version does both itself.
 - The first 48 trials with Focus ran just before the other 144. Compared to the first half of the Focus group, the second half used 1.10 times (0.96–1.24) as many tokens with Haiku, and 0.96 times (0.92–1.01) as many with Opus.
 - Haiku often cut Focus's replies short with filters like `grep`. We count the whole reply. If we count only what Haiku saw, it used 21% more tokens with Focus (3–43%) instead of 26%.
 - In the trials with tests and tools, Haiku broke the rules in 22 of 166 trials. Most of those agents wrote a test file themselves instead of using our command, or opened this repository's copy of the program. One of them was in the plain group. We decided which trials to repeat by looking only at the commands. In the 18 trials we dropped at first, 10 of the first submissions were right. In the other 126 Haiku trials from that round, 54 were right. If we count them instead of their repeats, Haiku got 15 of 48 right without tests, 25 with tests and 24 with tests and tools. No Opus agent broke a rule.
 - In one Haiku trial with tests and tools, we stopped the server by mistake while the agent was still working. At first, we counted that trial as wrong. We noticed the mistake before publishing and restarted the server from its log. After a break of about five minutes, the same agent continued, and its first submission was right. We left out the three messages that failed during the break (3,469 tokens). We then checked all other trials with projects and large programs against their transcripts, and no other trial was cut short.
 - The tests that agents could see come from the programs' own test files, chosen by a fixed rule. We left out two tests that a correct change would break. A project with fewer or weaker tests might help an agent less.
+- In the trials with the new Focus, Haiku broke the rules in 6 of 102 trials, five times with Focus and once without. Four agents read this repository's copy of the program, one edited it, and one listed its folder. We repeated these trials with fresh agents before looking at any results. If we count the six dropped trials instead, Haiku uses 7% more tokens with Focus (2% fewer to 18% more) instead of 3%, and both groups get 17 of 48 right on the first submission. No Opus agent broke a rule.
+- With the new Focus, agents couldn't choose how to read. We don't know how many would use it if plain printing were also available. In the earlier trials, most agents ignored the tools they were offered.
 - We count each piece of text once. A real agent sends the whole conversation again with every message, and what that costs depends on the provider's cache. Shell output and system prompts aren't in the numbers.
 - We checked every command in every transcript. In two of the first 144 trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
 - Agents wrote the projects, the changes and the solutions. Other agents then checked them for unclear requests and missing tests, using hundreds of deliberately wrong solutions.
