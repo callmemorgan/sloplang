@@ -22,40 +22,8 @@ def aliases(names=NAMES):
 
 
 def checks(code):
-    """The overflow checks in a part of a translation. The C holds the measure of a while loop twice."""
+    """The overflow checks in a part of a translation. The C can hold the measure of a while loop twice."""
     return [name for name in map(bytes.decode, versions.calls(code)) if name in NAMES]
-
-
-# A while loop reads its measure before and after each pass.
-MEASURE = re.compile(rb'^((?:size_t )?before = |require\()(.+?)(;| < before, "loop measure did not decrease"\);)$', re.M)
-# It often has the form limit-i, with the limit in a temporary variable unless it is short.
-DISTANCE = re.compile(rb"\((t_\d+) = (.+), sub\(\1, (v_[\w.]+)\)\)|sub\((\S+), (v_[\w.]+)\)")
-CONSTANT = re.compile(rb"f_\w+|len|size_t|UINT64_C|add|sub|sl_mul|sl_usize_max|sl_argc")
-
-
-def progress(function):
-    """Test the progress of a while loop in a way that a C compiler can check in advance.
-
-    If the limit never changes, limit-i falls exactly when i moves toward the
-    limit and not past it. Without overflow checks, C compilers rarely see
-    that the difference falls, but they do see that i rises. Both tests give
-    the same answer for every number, even if a proof is wrong.
-    """
-    def fixed(name):
-        if not name.startswith(b"v_"):
-            return CONSTANT.fullmatch(name)
-        # A type comes before the name in its declaration.
-        return not re.search(rb"(?<!\w )\b%s\b[\w.]* = |&%s\b" % (name, name), function)
-
-    def rises(line):
-        if not (distance := DISTANCE.fullmatch(line[2])):
-            return line[0]
-        limit, i = distance[2] or distance[4], distance[3] or distance[5]
-        if not all(map(fixed, re.findall(rb"[A-Za-z_]\w*", limit))):
-            return line[0]
-        return line[1] + i + line[3].replace(b" < before", b" - before - 1 < (%s) - before" % limit)
-
-    return MEASURE.sub(rises, function)
 
 
 def redirect(code, direct):
@@ -67,7 +35,6 @@ def redirect(code, direct):
 
 def release_part(code, direct=()):
     """Wrap the arithmetic in one part of a translation and restore the checks after it."""
-    code = progress(code)
     used = [name for name in NAMES if name in checks(code)]
     return aliases(used) + redirect(code, direct) + "".join(f"#undef {name}\n" for name in used).encode()
 

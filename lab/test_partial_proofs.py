@@ -475,22 +475,23 @@ fn exact(n:usize)->usize ensures out==n = {
         text += SHOW.format('skip("  x",0)+10*skip("  ",1)+100*meet(9,4)+1000*meet(3,8)+10000*exact(5)')
         self.assertEqual(self.compare(text), (0, b"53422\n", b""))
         self.assertEqual(self.states(text), dict(skip="tested", meet="removed", exact="removed"))
-        code = self.prepare()[0]
-        # The checked version of skip keeps the general form. So does a loop whose limit moves.
-        for line in (b"size_t before = v_i;\n",
-                     b'require(v_i - before - 1 < (v_a.len) - before, "loop measure did not decrease");\n',
-                     b"size_t before = sub(v_a.len, v_i);\n", b"size_t before = sub(v_hi, v_lo);\n"):
-            self.assertEqual(code.count(line), 1, line)
+        code = one_version(self.prepare()[0])
+        # Skip has this check with and without its other checks. The limit in meet moves, so its check looks different.
+        for line, count in ((b"progress(v_a.len, before, v_i);\n", 2), (b"progress(v_n, before, v_k);\n", 1),
+                            (b"size_t before = sub(v_hi, v_lo);\n", 1)):
+            self.assertEqual(code.count(line), count, line)
         # Stand in for a wrong proof. The loop may not run forever, not even past its limit.
-        for right, wrong in ((b"v_i = add(v_i, ((size_t)1));", b"v_i = v_i;"), (b"v_i = add(v_i, ((size_t)1));", b"v_i = 0;"),
-                             (b"v_k = add(v_k, ((size_t)1));", b"v_k = add(v_k, ((size_t)2));")):
+        stuck, passed = b"loop measure did not decrease", b"subtraction underflow"
+        for right, wrong, reason in ((b"v_i = add(v_i, ((size_t)1));", b"v_i = v_i;", stuck),
+                                     (b"v_i = add(v_i, ((size_t)1));", b"v_i = 0;", stuck),
+                                     (b"v_k = add(v_k, ((size_t)1));", b"v_k = add(v_k, ((size_t)2));", passed)):
             broken = code.replace(right, wrong)
             self.assertNotEqual(broken, code)
             subprocess.run(["cc", "-std=c11", "-O2", "-pthread", "-I", builds.ROOT / "bootstrap", "-x", "c", "-", "-lm",
                             "-o", self.output], input=broken, check=True, timeout=60)
             ran = subprocess.run([self.output], capture_output=True, timeout=5)
             self.assertEqual(ran.returncode, 2)
-            self.assertIn(b"loop measure did not decrease", ran.stderr)
+            self.assertIn(reason, ran.stderr)
 
     def test_a_type_named_like_a_function(self):
         text = """type slop_body_0_grow = {n:u8}
@@ -1134,7 +1135,7 @@ sys.exit(verified.main())
         source = self.work / "examples/compare_files.slop"
         built = self.call("build", "--partial", source, "--root", self.work, "--std-root", builds.ROOT/"std",
                           "-o", self.output).stdout.decode()
-        self.assertIn("2 of 6 functions proved · 10 of 10 overflow checks removed\n", built)
+        self.assertIn("2 of 6 functions proved · 9 of 9 overflow checks removed\n", built)
         self.assertIn("differences.slop · in_block, differences\n", built)
         a, b = self.work / "a", self.work / "b"
         a.write_bytes(bytes(1000))

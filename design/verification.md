@@ -28,7 +28,7 @@ A verified native program has a range proof for every `+`, `-` and `*` that woul
 
 This applies to native programs that need the C runtime. Outside callers can ignore a library's preconditions, so the [native libraries](#native-library-proofs) that `slop lib` builds keep their checks. WebAssembly keeps them too. A command that Slop [checks down to its exit instructions](#native-command-proofs) already has no reachable checks left. The JSON report counts these operations under `arithmetic`. A proof cache can now affect which checks a program keeps. That is another reason to use a directory only you can write to.
 
-A `while` loop still tests its progress after each pass, so a wrong proof can't make it run forever. Often the measure is a limit minus a variable, such as `a.len-i`, and nothing in the function changes the limit. In that case, the C code tests how far `i` has moved instead. Both tests give the same answer for every number, even if a proof is wrong. C compilers can drop the second test when they see `i=i+1`, and GCC can then use SIMD.
+A `while` loop still [tests its progress](#progress-in-while-loops) after each pass, so a wrong proof can't make it run forever.
 
 A proved function can have a `requires` clause, a loop and index checks in its own body or in a function it calls. If that clause [has a quick test](#proving-one-function-at-a-time), the C code tests it at the start, even though every caller has already proved it. That way, the C compiler knows it is true too and can drop index checks. The C code skips that test if the only index checks are for slices the function cuts itself, such as `a[lo..hi]`. The C compiler already knows how long those are.
 
@@ -44,6 +44,14 @@ At the start of a pass, the counter is at most the number of passes before it. T
 Only the compiler knows this rule. To prove a function with a counter like this, you still need an invariant such as `n<=i`. Without one, the report says `n+1` can leave the `usize` range, because the proof can't rule it out.
 
 Every build relies on these rules, so they have a proof of their own. `make prove-successor` [compares them with a reviewed copy](../lab/prove_successor.py) and uses Z3 to prove that the sum fits, for both 32-bit and 64-bit numbers. The [tests](../lab/test_prove_successor.py) also run random loops that compare each counter like this with the number of passes.
+
+### Progress in `while` loops
+
+Every build tests that a `while` loop's measure gets smaller on each pass. If it doesn't, the program stops with `loop measure did not decrease`. Normally, the C code computes the measure before and after each pass and compares the two.
+
+Often the measure is a limit minus an index, such as `a.len-i`. If the loop never changes that limit, the measure gets smaller exactly when the index goes up without passing the limit. So the [C code](../bootstrap/runtime.h) tests that instead. The program stops in the same cases with the same messages. The limit can be a number, a local, a field such as `t.src.len` or a sum or difference of these. C compilers can often tell in advance that `i=i+1` passes the test. They then drop it and can use SIMD, even in a program without proofs. GCC rarely managed that when computing the difference twice.
+
+The test stays in a verified program. If a proof is wrong, each pass still has to bring the index closer to the limit. The loop always ends, though that could take a very long time.
 
 ### Versions for newer processors
 
@@ -61,7 +69,7 @@ There are two ways to speed up a program that Slop can't prove as a whole. [`--p
 
 A build with [listed libraries](#check-selected-libraries) drops overflow checks only in the functions that their proofs cover. The driver first matches the C code for those functions to the proof. It then switches each function body to wrapping operations and switches back to checked ones right after it. The rest of the C code stays byte-for-byte the same. The compiler [records where each function's C code starts and ends](#match-generated-code-to-a-module). If one of those sections doesn't contain exactly one proved function, it keeps its checks.
 
-The report counts the checks removed from the C code. The measure of a `while` loop counts twice, because the C code checks it before and after each pass. [Simple counters and `i+1`](#counters-in-for-loops) in a `for` loop don't count, because the compiler writes no check for them. `--keep-checks` doesn't add one either. The report for a fully verified program counts each operation in the source once, including these. There, `--keep-checks` checks all of them. With `--partial`, the JSON report has three numbers under `arithmetic`. `sites` counts the checks that were removed, or all of them with `--keep-checks`. `tested` counts the checks that only run after a call breaks a `requires` clause. `total` counts all of them. If calls test the clause to rule out index checks, that function's entry says `"index_checks": "tested"`.
+The report counts the checks removed from the C code. The measure of a `while` loop counts twice, because the C code computes it before and after each pass. If the C code [tests the index instead](#progress-in-while-loops), it counts once. [Simple counters and `i+1`](#counters-in-for-loops) in a `for` loop don't count, because the compiler writes no check for them. `--keep-checks` doesn't add one either. The report for a fully verified program counts each operation in the source once, including these. There, `--keep-checks` checks all of them. With `--partial`, the JSON report has three numbers under `arithmetic`. `sites` counts the checks that were removed, or all of them with `--keep-checks`. `tested` counts the checks that only run after a call breaks a `requires` clause. `total` counts all of them. If calls test the clause to rule out index checks, that function's entry says `"index_checks": "tested"`.
 
 Code without a proof can still call these functions, because every public function in a listed library has to work for any input of the right type. A private record with a `where` rule is safe too. Only the module that defines it can build one, and the proof covers that module. The [tests](../lab/test_module_proofs.py) trigger overflows in the code before and after the proved functions, try to forge a private record, and run both builds of [an example](../GUIDE.md#speed-up-one-part-of-a-program) on the same files.
 

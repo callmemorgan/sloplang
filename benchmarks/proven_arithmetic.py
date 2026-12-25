@@ -33,7 +33,8 @@ KERNELS = ("total", "signed_total", *(f"{name}, {load}" for name in ("lower_boun
 # For the bare build. Slop uses these names for its byte index and loop measure checks.
 # The runtime's own inline functions come before the last header and keep theirs.
 LAST_HEADER = '#include "system.h"\n'
-BARE = "#define at(s, i) ((s).data[(i)])\n#define require(ok, why) ((void)sizeof(ok))\n"
+BARE = ("#define at(s, i) ((s).data[(i)])\n#define require(ok, why) ((void)sizeof(ok))\n"
+        "#define progress(limit, before, now) ((void)(before))\n")
 HARNESS = r"""
 #undef main
 #include <time.h>

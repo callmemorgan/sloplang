@@ -499,8 +499,8 @@ pub fn count(in a:[u8])->usize ensures out<=a.len = {
         certify.certify(library, compiler=builds.COMPILER, library="count", output=library.with_suffix(".proof"), no_z3=True)
         self.listing.write_text(json.dumps([{"source": "count.slop", "entry": "count", "proof": "count.proof"}]))
         code, report = modules.prepare(*self.inputs)
-        # The measure of the while loop counts twice, but its copy in a test for AVX2 is not a check.
-        self.assertEqual(report["arithmetic"], {"sites": 4, "overflow_checks": "removed"})
+        # The copy of the while loop's measure in a test for AVX2 is not a check.
+        self.assertEqual(report["arithmetic"], {"sites": 3, "overflow_checks": "removed"})
         # The proof names functions by the modules of the library. In the program they have other numbers.
         self.assertIn(b"slop_avx2_1_alike(v_a, v_b);\n", code)
         self.assertEqual(one_version(code).count(

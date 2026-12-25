@@ -2,7 +2,6 @@
 
 from contextlib import redirect_stdout
 import io
-from itertools import product
 import json
 import os
 from pathlib import Path
@@ -99,37 +98,6 @@ fn main()->usize ensures out<=3 = alike("abc","abd")
         restore = "".join(f"#undef {name}\n" for name in names)
         self.assertEqual(len(proven_arithmetic.checks(calls.encode())), 30)
         self.assertEqual(proven_arithmetic.release_part(calls.encode()), (defines + calls + restore).encode())
-
-    def test_a_loop_with_a_fixed_limit_shows_that_its_index_rises(self):
-        def loop(measure, body="", head=""):
-            return (f'{head}while (c) {{\nsize_t before = {measure};\n{body}'
-                    f'require({measure} < before, "loop measure did not decrease");\n}}\n').encode()
-
-        def rises(limit, index="v_i", body="", head=""):
-            return (f'{head}while (c) {{\nsize_t before = {index};\n{body}'
-                    f'require({index} - before - 1 < ({limit}) - before, "loop measure did not decrease");\n}}\n').encode()
-        for limit in ("v_a.len", "v_r.f_rows.len", "((size_t)13)"):
-            self.assertEqual(proven_arithmetic.progress(loop(f"sub({limit}, v_i)")), rises(limit), limit)
-        for limit in ("add(v_n, ((size_t)1))", "(v_r.f_src).len", "sl_argc()"):
-            self.assertEqual(proven_arithmetic.progress(loop(f"(t_4 = {limit}, sub(t_4, v_i))")), rises(limit), limit)
-        self.assertEqual(proven_arithmetic.progress(loop("sub(v_n, v_r.f_pos)")), rises("v_n", "v_r.f_pos"))
-        # Both tests give the same answer for all numbers, which a proof could be wrong about.
-        for limit, old, new in product(range(16), repeat=3):
-            self.assertEqual((limit - new) % 16 < (limit - old) % 16, (new - old - 1) % 16 < (limit - old) % 16)
-        # Declaring the limit is fine. Everything else could move it.
-        head = "size_t v_n = v_a.len;\nsize_t v_nn = 0;\nv_nn = 1;\nv_i = v_n;\n"
-        self.assertEqual(proven_arithmetic.progress(loop("sub(v_n, v_i)", head=head)), rises("v_n", head=head))
-        for body in ("v_n = sub(v_n, 1);\n", "v_n.f_len = 0;\n", "sl_0_grow(&v_n);\n", "if (c) { v_n = 3; }\n"):
-            for measure in ("sub(v_n, v_i)", "(t_4 = add(v_n, v_k), sub(t_4, v_i))"):
-                self.assertEqual(proven_arithmetic.progress(loop(measure, body)), loop(measure, body), body)
-        # Neither may a call whose result could change, or a measure of another form.
-        for measure in ("(t_4 = sl_word_len(v_w), sub(t_4, v_i))", "sub((*slot_n), v_i)", "v_left", "add(v_n, v_i)",
-                        "(t_4 = v_n, sub(t_4, sub(v_i, v_k)))", "sub(v_n, sub(v_i, v_k))"):
-            self.assertEqual(proven_arithmetic.progress(loop(measure)), loop(measure), measure)
-        # Each loop decides alone, also inside another one.
-        inner = loop("sub(v_n, v_i)").decode()
-        self.assertEqual(proven_arithmetic.progress(loop("sub(v_m, v_i)", inner + "v_m = 1;\n")),
-                         loop("sub(v_m, v_i)", rises("v_n").decode() + "v_m = 1;\n"))
 
     def test_the_report_counts_one_check(self):
         for options, state in ((), "removed"), (("--keep-checks",), "kept"):

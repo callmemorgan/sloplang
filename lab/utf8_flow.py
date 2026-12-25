@@ -13,7 +13,7 @@ from lab.prove_scan import RELATIONS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "71f4952811e326855e486fa3c12557a4bb28df12f0a5fff8822e096b03567ee9"
+MODEL = "259dcc724df29fd4a424b947ece1096ad4641b5cd386b001d822795e1b9f3b62"
 
 
 def extract(compiler, target):

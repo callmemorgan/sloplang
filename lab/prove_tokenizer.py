@@ -16,7 +16,7 @@ from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 # Reviewed definitions from Bytes through equal, the unchecked read and the
 # parser's C helpers. These digests force review on drift. They do not verify
 # the C implementation.
-HELPERS = "a0d189ca4ff6d97e68db5481c1d0b6d4ed7f0354ccd950eefde2865b90ddef30"
+HELPERS = "7f00725c970efecdfaf78d31e947001739d08efec3e48f2617c7082bc54700a0"
 HOST_HELPERS = "7cc669b43665e023abb1745b35390f6d1f0306ac5376fc404515c2f8afc5247a"
 PRIMITIVES = {"contains": ["Bytes", "u8"], "starts_with": ["Bytes", "usize", "Bytes"]}
 PREDICATES = {"letter": ("c", "u8"), "digit": ("c", "u8"),

@@ -861,9 +861,9 @@ You don't have to prove a whole program to speed up part of it. [This one](examp
 ./build/compare_files examples/line.txt examples/count.txt
 ```
 
-Slop tries to prove each function on its own. The build reports `2 of 6 functions proved · 10 of 10 overflow checks removed` and names the two functions, both in the library. The other four have no contract and no arithmetic to check. The program prints `8` and exits with status 1 because the files differ.
+Slop tries to prove each function on its own. The build reports `2 of 6 functions proved · 9 of 9 overflow checks removed` and names the two functions, both in the library. The other four have no contract and no arithmetic to check. The program prints `8` and exits with status 1 because the files differ.
 
-The library compares blocks of 192 bytes and counts each block in a `u8`, which holds up to 255. The proof shows that a block's count never goes past 192. With no check after each addition, the C compiler can compare 16 or more bytes at a time. On two 16 MiB files, that takes [7.7 to 15.4 times fewer instructions](benchmarks/README.md#dropping-checks-in-part-of-a-program). Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. Not every loop gains this much. With one `usize` counter for the whole file, GCC gains less and Clang's build can get slower.
+The library compares blocks of 192 bytes and counts each block in a `u8`, which holds up to 255. The proof shows that a block's count never goes past 192. With no check after each addition, the C compiler can compare 16 or more bytes at a time. On two 16 MiB files, that takes [7.7 to 15.5 times fewer instructions](benchmarks/README.md#dropping-checks-in-part-of-a-program). Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. Not every loop gains this much. With one `usize` counter for the whole file, GCC gains less and Clang's build can get slower.
 
 On an x86-64 processor with AVX2, both libraries need even fewer instructions, and the one with a `usize` counter improves with Clang too. AVX2 works on 32 bytes at a time, but not every processor has it. So Slop writes [two versions](design/verification.md#versions-for-newer-processors) of simple loops without overflow checks, and the program picks one while it runs. The program still works on any x86-64 processor, and you don't have to turn anything on.
 
@@ -878,7 +878,7 @@ sed 's/192/300/g' examples/contracts/differences.slop > build/longer/examples/co
 ./slop build --partial build/longer/examples/compare_files.slop --root build/longer -o build/longer/compare_files
 ```
 
-This time the build reports `0 of 10 overflow checks removed`. It shows where the first proof failed, with `operation can leave the u8 range`, because a block could now hold more than 255 differences. The program still counts `8` for the two files above. Given two files with 300 different bytes in a row, it stops with `addition overflow`. Counting with `n+|1`, which stops at 255, doesn't help either. The contract says that if no bytes match, the library must count all of them. It also says when the count is zero and when it is just the difference in length. It doesn't specify the counts in between, so a [test](lab/test_module_proofs.py) checks them against a sum in Python.
+This time the build reports `0 of 9 overflow checks removed`. It shows where the first proof failed, with `operation can leave the u8 range`, because a block could now hold more than 255 differences. The program still counts `8` for the two files above. Given two files with 300 different bytes in a row, it stops with `addition overflow`. Counting with `n+|1`, which stops at 255, doesn't help either. The contract says that if no bytes match, the library must count all of them. It also says when the count is zero and when it is just the difference in length. It doesn't specify the counts in between, so a [test](lab/test_module_proofs.py) checks them against a sum in Python.
 
 Some functions only work for certain inputs. [This version of the library](benchmarks/equal_lengths.slop) needs two inputs of the same length, and its `requires` clause says so.
 
@@ -887,7 +887,7 @@ pub fn differences(in a b:[u8])->usize !{}
   requires a.len==b.len
 ```
 
-The function that calls it has no proof, so nothing shows that the lengths match. The program tests this at the start of each call. If they match, the function runs without overflow checks and [about as fast as the first version](benchmarks/README.md#dropping-checks-in-part-of-a-program). If they don't, it runs with every check and does what it would do without a proof. The report says `differences runs 5 overflow checks only if a call breaks a requires clause`. To see it, put this version into the copy from above and build again.
+The function that calls it has no proof, so nothing shows that the lengths match. The program tests this at the start of each call. If they match, the function runs without overflow checks and [about as fast as the first version](benchmarks/README.md#dropping-checks-in-part-of-a-program). If they don't, it runs with every check and does what it would do without a proof. The report says `differences runs 4 overflow checks only if a call breaks a requires clause`. To see it, put this version into the copy from above and build again.
 
 ```sh
 cp benchmarks/equal_lengths.slop build/longer/examples/contracts/differences.slop

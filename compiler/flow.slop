@@ -49,6 +49,33 @@ fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  }
 }
 
+// A limit is fixed if it has the same value after each pass. That holds for a
+// number, for a local or a part of one that the loop never writes and for sums
+// and differences of fixed values.
+fn fixed(in self:Compiler,id loop:usize)->Bool = {
+ let k=node_kind(id)
+ if k==KNumber then true
+ else if k==KAdd || k==KSub then fixed(child(id,0),loop) && fixed(child(id,1),loop)
+ else path_parts(id)>0 && !may_write(loop,place_root(id))
+}
+
+// In the compiler's own source, a call can write self without naming it.
+fn may_write(in self:Compiler,id:usize,name:Bytes)->Bool =
+ (compiler_mode() && name=="self") || writes_name(id,name) || writes_part(id,name)
+
+// t.rows.push(1) writes a part of t. It has neither an assignment nor mut t.
+fn writes_part(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let mut found=mutating_method(id) && place_root(child(id,0))==name
+ for i in 0..arity(id) { found=found || writes_part(child(id,i),name) }
+ found
+}
+
+// With a fixed limit, the measure limit-i falls exactly when i moves toward
+// the limit and not past it. C compilers rarely see that the difference falls,
+// but they do see that i rises. They can then drop the check or use SIMD.
+fn nears_limit(in self:Compiler,id measure:usize)->Bool =
+ is_kind(measure,KSub) && fixed(child(measure,0),id)
+
 // C break would only leave the switch generated for a match. Target the
 // actual loop and run the decreases check even on a continued iteration.
 fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
@@ -69,6 +96,8 @@ fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
   prepare(child(id,after_invariants(id,1)))
   render(id,"require($m < before, \"loop measure did not decrease\");\n}\n}\n")
  }
+ else if nears_limit(id,child(id,after_invariants(id,1))) then
+  render(child(id,after_invariants(id,1)),"progress($0, before, $1);\n}\n")
  else render(id,"require($m < before, \"loop measure did not decrease\");\n}\n")
  if rem(flags,2)==1 { render(id,"done_$i: ;\n") }
 }

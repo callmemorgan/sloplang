@@ -329,6 +329,30 @@ fn main()->Unit = {
         self.assertEqual(self.places(code), {})
         self.assertNotIn(b"versions.h", code)
 
+    def test_a_loop_whose_test_takes_several_steps_is_not_cheap(self):
+        text = """type Step = More | Done
+fn step(i n:usize)->Step = if i<n then More else Done
+fn last(in v:[u32])->usize = {
+  let mut i=0
+  while (match step(i,v.len) { More => true, Done => false }) decreases v.len-(i+0) { i=i+%1 }
+  i
+}
+fn count(in v:[u32],x:u32)->usize = {
+  let mut n=last(v)
+  for i in 0..v.len { if v[i]==x { n=n+%1 } }
+  n
+}
+fn main()->Unit = {
+  let mut v=Vec[u32]()
+  for i in 0..200 { v.push(7) }
+  print_num(count(v,7))
+}
+"""
+        # A move at the loop in count would call last a second time.
+        code = self.prepare(text)
+        self.assertEqual(self.places(code), {"count": "start"})
+        self.assertEqual(self.run_program(self.compile(code)), (0, b"400\n", b""))
+
     def test_checks_outside_a_loop_stay(self):
         text = """fn level(in v:[u32])->u8 = {
   let mut n=0

@@ -20,7 +20,7 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
 # Detect drift in the trusted definitions. This is not a proof of the C code.
 # A checked WebAssembly module takes the other branch of slice. It changes only
 # the address of an empty slice, and nothing reads a byte there.
-HELPERS = "1ca2961f5f3a40360480747c72a1485ac0fc243d4bda7195a36eb109f1a1692d"
+HELPERS = "14adb2c2f418bdc907877ca49983e2bda51e0579e783fad0ff0d57b8c80b9118"
 
 
 def reviewed_section(source, first, last=b"\n}"):

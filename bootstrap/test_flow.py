@@ -1,6 +1,8 @@
-"""Exercise early exits in both Slop compilers, including jumps across match arms."""
+"""Exercise loop measures and early exits in both Slop compilers, including jumps across match arms."""
 
+from itertools import product
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -196,6 +198,67 @@ fn main()->Unit = {
 """)
         self.assertEqual(result.stdout, b"42\n7\n")
 
+    def test_a_measure_has_to_fall_but_not_below_zero(self):
+        walk = """
+fn walk(n from step:usize)->Unit = {
+  let mut i = from
+  while i!=n decreases n-i {
+    print_num(i)
+    i = if step==9 then i-1 else i+step
+  }
+  print_num(i)
+}
+"""
+        for call, status, out, error in (("4,0,2", 0, b"0\n2\n4\n", b""), ("5,5,0", 0, b"5\n", b""),
+                                         ("5,0,2", 2, b"0\n2\n4\n", b"subtraction underflow"),
+                                         ("5,3,0", 2, b"3\n", b"loop measure did not decrease"),
+                                         ("5,3,9", 2, b"3\n", b"loop measure did not decrease"),
+                                         ("2,3,1", 2, b"", b"subtraction underflow")):
+            with self.subTest(call=call):
+                result = self.execute(walk + f"fn main()->Unit = walk({call})\n", status=status)
+                self.assertEqual(result.stdout, out)
+                self.assertIn(error, result.stderr)
+
+    def test_a_measure_runs_once_before_and_once_after_each_pass(self):
+        result = self.execute("""
+fn show(n:usize)->usize = {
+  print_num(n)
+  n
+}
+fn main()->Unit = {
+  let mut i = 0
+  while i<2 decreases 2-show(i) { i = i+1 }
+  while i>0 decreases show(7)-show(7-i) { i = i-1 }
+}
+""")
+        self.assertEqual(result.stdout.split(), [b"%d" % n for n in (0, 1, 1, 2, 7, 5, 7, 6, 7, 6, 7, 7)])
+
+    def test_a_sum_is_no_distance(self):
+        result = self.execute("""
+fn main()->Unit = {
+  let n = 3
+  let mut i = 2
+  while i>0 decreases n+i { i = i-1 }
+  print_num(i)
+  while i<2 decreases n+i { i = i+1 }
+}
+""", status=2)
+        self.assertEqual(result.stdout, b"0\n")
+        self.assertIn(b"loop measure did not decrease", result.stderr)
+
+    def test_a_loop_can_lower_its_limit(self):
+        result = self.execute("""
+fn lower(mut n:usize)->Unit = { n = n-1 }
+fn main()->Unit = {
+  let mut n = 5
+  while n>3 decreases n-1 { n = n-1 }
+  print_num(n)
+  while n>1 decreases n-0 { lower(mut n) }
+  print_num(n)
+}
+""")
+        self.assertEqual(result.stdout, b"3\n1\n")
+
     def test_reject_bad_return_operands_and_jump_targets(self):
         for source in (
             "fn main()->Unit = { return }",
@@ -225,6 +288,156 @@ fn main()->Unit = {
 
 class NativeFlowTests(FlowChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
+
+    def test_only_a_fixed_limit_compares_indices(self):
+        def compared(limit, body="()", index="i"):
+            """Does the C compare indices instead of measures?"""
+            result = self.compile(f"""
+type Row = {{src:Bytes,end:usize}}
+type Table = {{rows:Vec[usize],name:usize}}
+fn raise(mut n:usize)->Unit = {{ n = n+1 }}
+fn fill(mut v:Vec[usize])->Unit = {{ v.push(1) }}
+fn f(self:Bytes,s:Bytes,in xs:[usize],n:usize)->Unit = {{
+  let mut m = n
+  let mut v = Vec[usize]()
+  fill(mut v)
+  let mut r = Row(s,n)
+  let mut t = Table(Vec[usize](),n)
+  fill(mut t.rows)
+  let mut i = 0
+  while i<n decreases {limit}-{index} {{
+    {body}
+    i = i+1
+  }}
+}}
+fn main()->Unit = {{
+  let v = Vec[usize]()
+  f(arg(0),arg(0),v,0)
+}}
+""")
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            forms = result.stdout.count(b"progress("), result.stdout.count(b" < before, ")
+            self.assertIn(forms, ((1, 0), (0, 1)))
+            return forms == (1, 0)
+        for limit in ("9", "n", "m", "s.len", "self.len", "xs.len", "v.len", "r.end", "r.src.len", "t.name", "t.rows.len",
+                      "(n+1)", "(s.len-1+m)"):
+            with self.subTest(limit=limit):
+                self.assertTrue(compared(limit))
+        for limit in ("n*2", "xs[0]", "usize(1)", "(if n>3 then 3 else n)"):
+            with self.subTest(limit=limit):
+                self.assertFalse(compared(limit))
+        for index in ("(i+0)", "usize(i)", "r.end", "(if i>3 then 3 else i)", "0"):
+            with self.subTest(index=index):
+                self.assertTrue(compared("n", index=index))
+        for body in ("m = 3", "raise(mut m)", "if n>3 { m = 3 }", "for j in 0..n { m = j }"):
+            with self.subTest(body=body):
+                self.assertFalse(compared("m", body))
+                self.assertFalse(compared("(m+1)", body))
+                self.assertFalse(compared("(1+m)", body))
+                self.assertTrue(compared("n", body))
+        # Any method that could write counts, even one that keeps the length.
+        for body in ("v.push(1)", "let last = v.pop()", "v.clear()", "v.set(0,1)", "fill(mut v)", "if n>3 { v.clear() }"):
+            with self.subTest(body=body):
+                self.assertFalse(compared("v.len", body))
+        for limit, body in (("r.end", "raise(mut r.end)"), ("r.src.len", "r = Row(s,3)"), ("r.src.len", "raise(mut r.end)"),
+                            ("t.name", "raise(mut t.name)"), ("(r.src.len-1)", "r = Row(s,3)"),
+                            ("t.rows.len", "t.rows.push(1)"), ("t.rows.len", "let last = t.rows.pop()"),
+                            ("t.rows.len", "fill(mut t.rows)"), ("(1+t.rows.len)", "if n>3 { t.rows.clear() }")):
+            with self.subTest(limit=limit, body=body):
+                self.assertFalse(compared(limit, body))
+
+    def test_a_call_in_the_compiler_can_write_self_without_naming_it(self):
+        loop = "{ let mut i=0\nwhile i<self.n decreases self.n-i { i=i+1 } }"
+        result = self.compile(SCANNER + "type CompilerState = {n:usize}\nfn compile(mut self:Compiler)->Unit = " + loop, "--compiler")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertNotIn(b"progress(", result.stdout)
+
+    def test_a_loop_cannot_chase_its_limit(self):
+        # Each limit rises faster than its index, so the measure never falls.
+        source = """
+type Row = {src:Bytes,end:usize}
+type Table = {rows:Vec[usize],name:usize}
+fn raise(mut n:usize)->Unit = { n = n+2 }
+fn chase(which:usize,s:Bytes)->Unit = {
+  let mut i = 0
+  let mut m = 1
+  let mut r = Row(s[0..1],1)
+  let mut v = Vec[usize]()
+  let mut t = Table(Vec[usize](),0)
+  v.push(0)
+  t.rows.push(0)
+  if which==1 { while i<9 decreases m-i { raise(mut m)
+    i = i+1 } }
+  if which==2 { while i<9 decreases (1+m)-i { m = m+2
+    i = i+1 } }
+  if which==3 { while i<9 decreases r.end-i { raise(mut r.end)
+    i = i+1 } }
+  if which==4 { while i<9 decreases r.src.len-i { r = Row(s[0..r.src.len+2],1)
+    i = i+1 } }
+  if which==5 { while i<9 decreases v.len-i { v.push(1)
+    v.push(1)
+    i = i+1 } }
+  if which==6 { while i<9 decreases t.rows.len-i { t.rows.push(1)
+    t.rows.push(1)
+    i = i+1 } }
+  if which==7 { while i<9 decreases m+i { i = i+1 } }
+}
+fn main()->Unit = chase(arg(0).len,"some text that is long enough")
+"""
+        compiled = self.compile(source)
+        self.assertEqual((compiled.returncode, compiled.stderr), (0, b""))
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "chase"
+            build_native(compiled.stdout, exe)
+            for which in range(1, 8):
+                with self.subTest(which=which):
+                    result = subprocess.run([exe, "x" * which], capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b"loop measure did not decrease", result.stderr)
+
+    def test_a_vector_can_shrink_in_a_loop(self):
+        result = self.execute("""
+fn main()->Unit = {
+  let mut v = Vec[usize]()
+  for i in 0..9 { v.push(i) }
+  while v.len>4 decreases v.len-1 { let last = v.pop() }
+  print_num(v.len)
+  while v.len>0 decreases v.len-0 { v.clear() }
+  print_num(v.len)
+}
+""")
+        self.assertEqual(result.stdout, b"4\n0\n")
+
+    def test_comparing_indices_gives_the_same_answer_as_comparing_measures(self):
+        source = b"""#include "runtime.h"
+int main(int argc, char **argv) {
+    size_t limit = strtoull(argv[1], NULL, 10), before = strtoull(argv[2], NULL, 10);
+    for (int i = 3; i < argc; i++) {
+        progress(limit, limit - before, strtoull(argv[i], NULL, 10));
+        puts(argv[i]);
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+        top = sys.maxsize * 2 + 1
+        numbers = 0, 1, 2, 3, top // 2, top - 2, top - 1, top
+        for cc in filter(shutil.which, ("cc", "clang")):
+            with tempfile.TemporaryDirectory() as tmp:
+                exe = Path(tmp) / "progress"
+                subprocess.run([cc, "-std=c11", "-O2", "-Wall", "-Wno-unused", "-Ibootstrap", "-x", "c", "-", "-o", exe],
+                               cwd=ROOT, input=source, check=True, timeout=60)
+                for limit, before in product(numbers, repeat=2):
+                    if before > limit:
+                        continue
+                    fine = [now for now in numbers if now <= limit and limit-now < limit-before]
+                    ran = subprocess.run([exe, *map(str, (limit, before, *fine))], capture_output=True, timeout=5)
+                    self.assertEqual((ran.returncode, ran.stdout.split()), (0, [b"%d" % now for now in fine]))
+                    for now in set(numbers).difference(fine):
+                        ran = subprocess.run([exe, *map(str, (limit, before, now))], capture_output=True, timeout=5)
+                        reason = b"subtraction underflow" if now > limit else b"loop measure did not decrease"
+                        self.assertEqual((ran.returncode, ran.stdout), (2, b""), (limit, before, now))
+                        self.assertIn(reason, ran.stderr)
 
 
 class PythonFlowTests(FlowChecks, unittest.TestCase):

@@ -79,6 +79,21 @@ static inline uint8_t at(Bytes s, size_t i) {
     return s.data[i];
 }
 
+// Check that the measure limit-i of a loop fell in this pass. It was `before`,
+// so i was limit-before then. C compilers see that i rises more often than
+// that the difference falls.
+static inline void progress(size_t limit, size_t before, size_t i) {
+#ifdef __clang__
+    (void)sub(limit, i);
+    require(i > limit - before, "loop measure did not decrease");
+#else
+    // GCC can more often tell in advance that a single comparison holds.
+    if (i - (limit - before) - 1 < before) return;
+    (void)sub(limit, i);
+    require(false, "loop measure did not decrease");
+#endif
+}
+
 static inline Bytes slice(Bytes s, size_t lo, size_t hi) {
     require(lo <= hi && hi <= s.len, "slice out of range");
 #ifdef SLOP_WASM_STANDALONE

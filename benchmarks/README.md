@@ -266,10 +266,10 @@ The table shows how many instructions (in millions) the program runs on two 16 M
 
 | Library | Files | GCC 16.2.1, kept | Removed | With AVX2 | Clang 23.1.7, kept | Removed | With AVX2 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| A `u8` per block | Nearly equal | 105.4 | 13.7 | 10.7 | 105.1 | 11.2 | 7.6 |
-| A `u8` per block | Different | 155.5 | 13.7 | 10.7 | 172.0 | 11.2 | 7.6 |
-| Equal lengths | Nearly equal | 105.2 | 14.3 | 12.3 | 105.0 | 11.2 | 7.7 |
-| Equal lengths | Different | 155.3 | 14.3 | 12.3 | 171.9 | 11.2 | 7.7 |
+| A `u8` per block | Nearly equal | 105.1 | 13.7 | 10.7 | 105.1 | 11.1 | 7.5 |
+| A `u8` per block | Different | 155.2 | 13.7 | 10.7 | 171.9 | 11.1 | 7.5 |
+| Equal lengths | Nearly equal | 105.1 | 14.3 | 12.3 | 105.2 | 11.1 | 7.5 |
+| Equal lengths | Different | 155.2 | 14.3 | 12.3 | 172.0 | 11.1 | 7.5 |
 | One `usize` | Nearly equal | 102.7 | 60.8 | 22.0 | 102.7 | 106.9 | 34.6 |
 | One `usize` | Different | 152.9 | 60.8 | 22.0 | 169.6 | 106.9 | 34.6 |
 | One `usize`, no contract | Nearly equal | 102.7 | 60.8 | 22.0 | 102.8 | 106.9 | 34.6 |
@@ -279,7 +279,7 @@ With a check after each addition, both compilers handle one byte at a time. With
 
 The example avoids that by using a `u8` counter for each 192-byte block. A block could hold up to 255 bytes, but 192 is a multiple of 64, so the SIMD loop handles every byte of a full block. Without the checks, the program takes 3 to 5 times fewer cycles, depending on how busy the computer is. Once the files are in memory, the whole command runs about 1.5 to 2 times as fast. With Clang on different files, it can take 5 to 10 times fewer cycles. AVX2 saves some instructions here but no cycles, because the program mostly waits for memory on files this large. The exact gain depends on where the loop with checks lands in memory, how much cache the core has and what else runs on it.
 
-The library with equal lengths also uses a `u8` per block. Nothing proves that the two files have the same length, so the program tests that when the call starts and again for each block. That adds 0.6 million instructions with GCC and none with Clang. With AVX2, it adds 1.6 million and 0.1 million.
+The library with equal lengths also uses a `u8` per block. Nothing proves that the two files have the same length, so the program tests that when the call starts and again for each block. That adds 0.6 million instructions with GCC, or 1.6 million with AVX2. With Clang, it adds none.
 
 With checks enabled, the simple library is usually faster than the example. Even against that version, the finished example runs about 1.5 times as fast.
 

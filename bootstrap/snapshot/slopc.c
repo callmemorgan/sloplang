@@ -815,6 +815,10 @@ static void sl_emit_equality(Compiler * v_self, size_t v_d, ty_Type v_t);
 static size_t sl_after_invariants(const Compiler * v_self, size_t v_id, size_t v_first);
 static size_t sl_statement_start(const Compiler * v_self, size_t v_id);
 static void sl_locate_exits(Compiler * v_self, size_t v_id, size_t v_loop_id, size_t v_fn_id);
+static bool sl_fixed(const Compiler * v_self, size_t v_id, size_t v_loop);
+static bool sl_may_write(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_writes_part(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_nears_limit(const Compiler * v_self, size_t v_id, size_t v_measure);
 static void sl_emit_loop(Compiler * v_self, size_t v_id, bool v_range);
 static bool sl_generic(const Compiler * v_self, size_t v_d);
 static size_t sl_formal(const Compiler * v_self, size_t v_d, Bytes v_name);
@@ -1531,7 +1535,7 @@ size_t v_j = add(v_i, ((size_t)1));
 while (((v_j<v_src.len) && (sl_letter(at(v_src, v_j)) || sl_digit(at(v_src, v_j))))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return (sl_keyword(slice(v_src, v_i, v_j)) ? sl_Keyword(v_j) : sl_Name(v_j));
 }
@@ -1551,7 +1555,7 @@ size_t v_j = (((t_14 = add(v_i, ((size_t)1)), (t_14<v_src.len)) && sl_contains(S
 while (((v_j<v_src.len) && sl_digit(at(v_src, v_j)))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return sl_Real(v_j);
 }
@@ -1563,7 +1567,7 @@ size_t v_j = add(v_i, ((size_t)1));
 while (((v_j<v_src.len) && sl_digit(at(v_src, v_j)))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return (((v_j<v_src.len) && sl_has_exponent(v_src, v_j)) ? sl_exponent(v_src, v_j) : sl_Real(v_j));
 }
@@ -1576,7 +1580,7 @@ size_t v_j = add(v_i, ((size_t)1));
 while (((v_j<v_src.len) && sl_digit(at(v_src, v_j)))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return (((((v_j<v_src.len) && sl_contains(SL_BYTES("."), at(v_src, v_j))) && (t_64 = add(v_j, ((size_t)1)), (t_64<v_src.len))) && sl_digit(at(v_src, add(v_j, ((size_t)1))))) ? sl_fraction(v_src, add(v_j, ((size_t)1))) : (((v_j<v_src.len) && sl_has_exponent(v_src, v_j)) ? sl_exponent(v_src, v_j) : sl_Integer(v_j)));
 }
@@ -1588,7 +1592,7 @@ size_t v_j = add(v_i, ((size_t)1));
 while (((v_j<v_src.len) && sl_contains(SL_BYTES(" \t"), at(v_src, v_j)))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return sl_Space(v_j);
 }
@@ -1600,7 +1604,7 @@ size_t v_j = add(v_i, ((size_t)2));
 while (((v_j<v_src.len) && (!sl_contains(SL_BYTES("\r\n"), at(v_src, v_j))))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return sl_Comment(v_j);
 }
@@ -1618,7 +1622,7 @@ bool v_escape = ((sl_contains(SL_BYTES("\\"), at(v_src, v_j)) && (t_55 = add(v_j
 (void)v_escape;
 v_bad = (v_bad || (v_escape && (!sl_contains(SL_BYTES("\"\\nrt"), at(v_src, add(v_j, ((size_t)1)))))));
 v_j = (v_escape ? add(v_j, ((size_t)2)) : add(v_j, ((size_t)1)));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return (((v_j==v_src.len) || (!sl_contains(SL_BYTES("\""), at(v_src, v_j)))) ? sl_UnclosedString(v_j) : (v_bad ? sl_BadEscape(add(v_j, ((size_t)1))) : sl_StringLit(add(v_j, ((size_t)1)))));
 }
@@ -1637,7 +1641,7 @@ size_t v_j = add(v_i, ((size_t)1));
 while ((((v_j<v_src.len) && (t_26 = at(v_src, v_j), (t_26>=((size_t)128)))) && (t_35 = at(v_src, v_j), (t_35<((size_t)192))))) {
 size_t before = sub(v_src.len, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_src.len, v_j) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_j);
 }
 return sl_Invalid(v_j);
 }
@@ -3404,7 +3408,7 @@ size_t v_start = ((size_t)0);
 while (((t_15 = add(v_start, ((size_t)1)), (t_15<v_digits.len)) && (t_24 = at(v_digits, v_start), (t_24==((size_t)48))))) {
 size_t before = sub(v_digits.len, v_start);
 v_start = add(v_start, ((size_t)1));
-require(sub(v_digits.len, v_start) < before, "loop measure did not decrease");
+progress(v_digits.len, before, v_start);
 }
 size_t v_length = sub(v_digits.len, v_start);
 (void)v_length;
@@ -3413,7 +3417,7 @@ size_t v_i = ((size_t)0);
 while ((((v_i<v_length) && (v_i<v_bound.len)) && (t_76 = at(v_digits, add(v_start, v_i)), (t_76==at(v_bound, v_i))))) {
 size_t before = sub(v_length, v_i);
 v_i = add(v_i, ((size_t)1));
-require(sub(v_length, v_i) < before, "loop measure did not decrease");
+progress(v_length, before, v_i);
 }
 return ((v_length<v_bound.len) || ((v_length==v_bound.len) && ((v_i==v_length) || (t_123 = at(v_digits, add(v_start, v_i)), (t_123<at(v_bound, v_i))))));
 }
@@ -4010,7 +4014,7 @@ size_t v_i = v_start;
 while (((v_i<v_s.len) && (!sl_contains(v_stop, at(v_s, v_i))))) {
 size_t before = sub(v_s.len, v_i);
 v_i = add(v_i, ((size_t)1));
-require(sub(v_s.len, v_i) < before, "loop measure did not decrease");
+progress(v_s.len, before, v_i);
 }
 return v_i;
 }
@@ -4040,10 +4044,10 @@ size_t v_next = sl_end_of(v_args, v_j, SL_BYTES(","));
 (void)v_next;
 sl_parameter(v_self, slice(v_args, v_j, v_next));
 v_j = add(v_next, ((size_t)1));
-require((t_84 = add(v_args.len, ((size_t)1)), sub(t_84, v_j)) < before, "loop measure did not decrease");
+progress(t_84, before, v_j);
 }
 v_i = add(v_end, ((size_t)1));
-require((t_37 = add(v_names.len, ((size_t)1)), sub(t_37, v_i)) < before, "loop measure did not decrease");
+progress(t_37, before, v_i);
 }
 }
 }
@@ -4751,7 +4755,7 @@ size_t v_bit = ((size_t)1);
 while (((v_bit<((size_t)512)) && (t_41 = sl_effect_name(v_bit), !equal(t_41, sl_text(v_self, v_name))))) {
 size_t before = sub(((size_t)512), v_bit);
 v_bit = sl_mul(v_bit, ((size_t)2));
-require(sub(((size_t)512), v_bit) < before, "loop measure did not decrease");
+progress(((size_t)512), before, v_bit);
 }
 (t_69 = (v_bit<((size_t)512)), sl_need(v_self, t_69, v_name, SL_BYTES("unknown effect")));
 (t_82 = (!sl_has_effect(v_mask, v_bit)), sl_need(v_self, t_82, v_name, SL_BYTES("duplicate effect")));
@@ -5086,7 +5090,7 @@ size_t v_i = ((size_t)0);
 while (((t_17 = add(v_i, ((size_t)1)), (t_17<v_s.len)) && (t_26 = at(v_s, v_i), (t_26==((size_t)48))))) {
 size_t before = sub(v_s.len, v_i);
 v_i = add(v_i, ((size_t)1));
-require(sub(v_s.len, v_i) < before, "loop measure did not decrease");
+progress(v_s.len, before, v_i);
 }
 sl_write(v_self, SL_BYTES("((size_t)"));
 sl_write(v_self, slice(v_s, v_i, v_s.len));
@@ -5346,7 +5350,7 @@ v_start = add(v_i, ((size_t)1));
 }
 }
 v_i = add(v_i, ((size_t)1));
-require(sub(v_fmt.len, v_i) < before, "loop measure did not decrease");
+progress(v_fmt.len, before, v_i);
 }
 sl_write(v_self, slice(v_fmt, v_start, v_i));
 }
@@ -6396,11 +6400,52 @@ sl_locate_exits(v_self, v_part, v_nested, v_fn_id);
 }
 }
 }
+static bool sl_fixed(const Compiler * v_self, size_t v_id, size_t v_loop) {
+(void)v_self;
+(void)v_id;
+(void)v_loop;
+size_t t_42;
+size_t t_52;
+size_t t_60;
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+return ((eq_NodeKind(v_k, sl_KNumber())) ? true : (((eq_NodeKind(v_k, sl_KAdd())) || (eq_NodeKind(v_k, sl_KSub()))) ? ((t_42 = sl_child(v_self, v_id, ((size_t)0)), sl_fixed(v_self, t_42, v_loop)) && (t_52 = sl_child(v_self, v_id, ((size_t)1)), sl_fixed(v_self, t_52, v_loop))) : ((t_60 = sl_path_parts(v_self, v_id), (t_60>((size_t)0))) && (!sl_may_write(v_self, v_loop, sl_place_root(v_self, v_id))))));
+}
+static bool sl_may_write(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+return (((sl_compiler_mode(v_self) && equal(v_name, SL_BYTES("self"))) || sl_writes_name(v_self, v_id, v_name)) || sl_writes_part(v_self, v_id, v_name));
+}
+static bool sl_writes_part(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_24;
+size_t t_47;
+bool v_found = (sl_mutating_method(v_self, v_id) && (t_24 = sl_place_root(v_self, sl_child(v_self, v_id, ((size_t)0))), equal(t_24, v_name)));
+(void)v_found;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+v_found = (v_found || (t_47 = sl_child(v_self, v_id, v_i), sl_writes_part(v_self, t_47, v_name)));
+}}
+return v_found;
+}
+static bool sl_nears_limit(const Compiler * v_self, size_t v_id, size_t v_measure) {
+(void)v_self;
+(void)v_id;
+(void)v_measure;
+size_t t_22;
+return (sl_is_kind(v_self, v_measure, sl_KSub()) && (t_22 = sl_child(v_self, v_measure, ((size_t)0)), sl_fixed(v_self, t_22, v_id)));
+}
 static void sl_emit_loop(Compiler * v_self, size_t v_id, bool v_range) {
 (void)v_self;
 (void)v_id;
 (void)v_range;
-size_t t_160;
+size_t t_171;
+size_t t_189;
 {
 if (v_range) {
 sl_render(v_self, v_id, SL_BYTES("{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*"));
@@ -6434,10 +6479,14 @@ sl_prepare(v_self, sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((si
 sl_render(v_self, v_id, SL_BYTES("require($m < before, \"loop measure did not decrease\");\n}\n}\n"));
 }
 } else {
+if (sl_nears_limit(v_self, v_id, sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1))))) {
+(t_171 = sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1))), sl_render(v_self, t_171, SL_BYTES("progress($0, before, $1);\n}\n")));
+} else {
 sl_render(v_self, v_id, SL_BYTES("require($m < before, \"loop measure did not decrease\");\n}\n"));
 }
 }
-if (t_160 = sl_rem(v_flags, ((size_t)2)), (t_160==((size_t)1))) {
+}
+if (t_189 = sl_rem(v_flags, ((size_t)2)), (t_189==((size_t)1))) {
 {
 sl_render(v_self, v_id, SL_BYTES("done_$i: ;\n"));
 }
@@ -7456,10 +7505,10 @@ Bytes v_target = sl_disk_field(v_data, v_pos);
 v_same = (((((equal(v_kind, SL_BYTES("std")) || equal(v_kind, SL_BYTES("project"))) && !equal(v_base, SL_BYTES(""))) && sl_under_root(v_base, v_lookup)) && sl_under_root(v_base, v_target)) && (t_367 = sl_real_path(v_lookup), equal(t_367, v_target)));
 }
 }
-require((t_269 = add(v_data.len, ((size_t)1)), sub(t_269, sl_word_get(v_pos, ((size_t)0)))) < before, "loop measure did not decrease");
+progress(t_269, before, sl_word_get(v_pos, ((size_t)0)));
 }
 v_file = add(v_file, ((size_t)1));
-require(sub(v_count, v_file) < before, "loop measure did not decrease");
+progress(v_count, before, v_file);
 }
 return (v_same && (t_392 = sl_word_get(v_pos, ((size_t)0)), (t_392==v_data.len)));
 }
@@ -7602,7 +7651,7 @@ v_valid = ((v_start<v_end) && (v_end<=v_bytes));
 }
 }
 v_rows = add(v_rows, ((size_t)1));
-require(sub(v_count, v_rows) < before, "loop measure did not decrease");
+progress(v_count, before, v_rows);
 }
 return (v_valid && (t_116 = sl_word_get(v_pos, ((size_t)0)), (t_116==v_data.len)));
 }
@@ -7760,7 +7809,7 @@ size_t v_end = sl_find_byte(v_keys, v_start, ((size_t)32));
 (void)v_end;
 (t_47 = sl_parse_type(slice(v_keys, v_start, v_end)), sl_require_equality(v_self, t_47, v_d));
 v_start = ((v_end<v_keys.len) ? add(v_end, ((size_t)1)) : v_end);
-require(sub(v_keys.len, v_start) < before, "loop measure did not decrease");
+progress(v_keys.len, before, v_start);
 }
 }
 }
@@ -7933,7 +7982,7 @@ v_ok = false;
 }
 }
 v_n = add(v_n, ((size_t)1));
-require(sub(v_d, v_n) < before, "loop measure did not decrease");
+progress(v_d, before, v_n);
 }
 Buffer v_dst = sl_buffer();
 (void)v_dst;
@@ -8423,7 +8472,7 @@ while ((((v_file<sl_module_count(v_self)) && (v_i<v_name.len)) && sl_digit(at(v_
 size_t before = sub(v_name.len, v_i);
 v_file = (t_50 = sl_mul(v_file, ((size_t)10)), add(t_50, (t_56 = sl_widen(at(v_name, v_i)), sub(t_56, ((size_t)48)))));
 v_i = add(v_i, ((size_t)1));
-require(sub(v_name.len, v_i) < before, "loop measure did not decrease");
+progress(v_name.len, before, v_i);
 }
 Bytes v_symbol = v_name;
 (void)v_symbol;
@@ -8573,7 +8622,7 @@ ty_Type v_t = (v_result ? sl_child_type(v_self, v_decl, add(v_i, ((size_t)1))) :
 (void)v_t;
 v_complete = (((v_i==((size_t)0)) || sl_label_part(v_dst, SL_BYTES(","))) && (t_209 = sl_type_key(v_t), sl_describe_key(v_self, v_dst, t_209, add(v_depth, ((size_t)1)))));
 v_i = add(v_i, ((size_t)1));
-require(sub(v_count, v_i) < before, "loop measure did not decrease");
+progress(v_count, before, v_i);
 }
 v_complete = (v_complete && sl_label_part(v_dst, SL_BYTES("]")));
 }
@@ -10160,7 +10209,7 @@ v_first = false;
 }
 }
 v_bit = sl_mul(v_bit, ((size_t)2));
-require(sub(((size_t)512), v_bit) < before, "loop measure did not decrease");
+progress(((size_t)512), before, v_bit);
 }
 sl_buf_append(v_dst, SL_BYTES("]"));
 }
@@ -13201,7 +13250,7 @@ sl_driver_number(v_dst, SL_BYTES(","), add(v_i, v_needle.len));
 sl_buf_append(v_dst, SL_BYTES("]"));
 v_count = add(v_count, ((size_t)1));
 v_i = (t_168 = add(v_i, ((size_t)1)), sl_find_bytes(v_body, t_168, v_needle));
-require(sub(v_body.len, v_i) < before, "loop measure did not decrease");
+progress(v_body.len, before, v_i);
 }
 sl_buf_append(v_dst, SL_BYTES("]"));
 if (v_json) {
@@ -15041,7 +15090,7 @@ sl_patch_error(v_self);
 }
 }
 }
-require(sub(v_s.len, v_i) < before, "loop measure did not decrease");
+progress(v_s.len, before, v_i);
 }
 if (v_i==v_s.len) {
 {
@@ -16105,14 +16154,14 @@ v_b = add(v_b, ((size_t)1));
 }
 }}
 v_lo = v_hi;
-require(sub(v_count, v_lo) < before, "loop measure did not decrease");
+progress(v_count, before, v_lo);
 }
 Words v_tmp = v_from;
 (void)v_tmp;
 v_from = v_into;
 v_into = v_tmp;
 v_width = ((v_width<sub(v_count, v_width)) ? sl_mul(v_width, ((size_t)2)) : v_count);
-require(sub(v_count, v_width) < before, "loop measure did not decrease");
+progress(v_count, before, v_width);
 }
 return v_from;
 }
@@ -16594,7 +16643,7 @@ if ((t_166 = v_index.f_types, sl_map_has(t_166, v_name))) {
 }
 }
 }
-require(sub(v_limit, v_i) < before, "loop measure did not decrease");
+progress(v_limit, before, v_i);
 }
 size_t v_pos = ((size_t)0);
 (void)v_pos;
@@ -17229,7 +17278,7 @@ size_t v_j = ((size_t)0);
 while (((v_j<v_count) && (t_93 = SL_VEC_AT(ty_Type, v_self->f_arguments, ((t_89 = v_candidate.f_first, add(t_89, v_j)))), (eq_Type(t_93, SL_VEC_AT(ty_Type, v_self->f_arguments, ((t_100 = v_binding.f_first, add(t_100, v_j))))))))) {
 size_t before = sub(v_count, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_count, v_j) < before, "loop measure did not decrease");
+progress(v_count, before, v_j);
 }
 if (v_j==v_count) {
 {
@@ -17318,7 +17367,7 @@ break;
 }
 default: abort();
 }}
-require(sub(((size_t)64), v_depth) < before, "loop measure did not decrease");
+progress(((size_t)64), before, v_depth);
 }
 (t_179 = (t_175 = (v_self->f_instances).len, (t_175<((size_t)4096))), sl_need(v_self, t_179, v_site, SL_BYTES("too many generic specializations")));
 (t_192 = (v_binding.f_decl).f_raw, sl_clone_tree(v_self, v_site, t_192, true));
@@ -18753,7 +18802,7 @@ ty_Lookahead v_t = sl_scan_one(v_src, v_start, false);
 while ((((t_20 = v_t.f_kind, equal(t_20, SL_BYTES("Space"))) || (t_27 = v_t.f_kind, equal(t_27, SL_BYTES("Comment")))) || (t_35 = v_t.f_kind, equal(t_35, SL_BYTES("Newline"))))) {
 size_t before = sub(v_src.len, v_t.f_start);
 v_t = (t_54 = v_t.f_end, sl_scan_one(v_src, t_54, (v_t.f_newline || (t_60 = v_t.f_kind, equal(t_60, SL_BYTES("Newline"))))));
-require(sub(v_src.len, v_t.f_start) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_t.f_start);
 }
 return v_t;
 }
@@ -18911,7 +18960,7 @@ v_depth = sub(v_depth, ((size_t)1));
 }
 }
 v_i = v_t.f_end;
-require(sub(v_src.len, v_i) < before, "loop measure did not decrease");
+progress(v_src.len, before, v_i);
 }
 return ((v_depth==((size_t)0)) && (t_141 = sl_look(v_src, v_i), sl_follows(v_self, t_141, v_s)));
 }
@@ -19127,7 +19176,7 @@ for (; v_j < stop; ++v_j) {
 v_same = (v_same && (t_410 = (t_407 = (SL_VEC_AT(ty_NodeId, v_self->f_children, ((t_401 = (v_x.f_first).f_raw, add(t_401, v_j))))).f_raw, sub(t_407, v_first)), (t_410==(t_425 = (SL_VEC_AT(ty_NodeId, v_prior->f_children, ((t_419 = (v_y.f_first).f_raw, add(t_419, v_j))))).f_raw, sub(t_425, v_prev)))));
 }}
 v_i = add(v_i, ((size_t)1));
-require(sub(v_count, v_i) < before, "loop measure did not decrease");
+progress(v_count, before, v_i);
 }
 }
 }
@@ -19170,7 +19219,7 @@ ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
 v_same = ((eq_NodeKind(v_k, sl_node_kind(v_prior, v_previous))) && ((!eq_NodeKind(v_k, sl_KUse())) || ((t_181 = sl_use_target(v_self, v_id), (t_181==sl_use_target(v_prior, v_previous))) && sl_same_declaration(v_self, v_prior, v_id, v_previous, false))));
 v_i = add(v_i, ((size_t)1));
-require(sub(v_count, v_i) < before, "loop measure did not decrease");
+progress(v_count, before, v_i);
 }
 v_file = add(v_file, ((size_t)1));
 require((t_51 = sl_module_count(v_self), sub(t_51, v_file)) < before, "loop measure did not decrease");
@@ -19290,7 +19339,7 @@ v_needed = ((!sl_plain_call(v_self, v_name)) || ((v_target!=((size_t)0)) && ((!s
 }
 }
 v_j = add(v_j, ((size_t)1));
-require(sub(v_id, v_j) < before, "loop measure did not decrease");
+progress(v_id, before, v_j);
 }
 return v_needed;
 }
@@ -21821,7 +21870,7 @@ size_t v_i = ((size_t)0);
 while (((t_71 = add(v_i, ((size_t)1)), (t_71<v_s.len)) && (t_80 = at(v_s, v_i), (t_80==((size_t)48))))) {
 size_t before = sub(v_s.len, v_i);
 v_i = add(v_i, ((size_t)1));
-require(sub(v_s.len, v_i) < before, "loop measure did not decrease");
+progress(v_s.len, before, v_i);
 }
 Bytes v_digits = slice(v_s, v_i, v_s.len);
 (void)v_digits;
@@ -25923,7 +25972,7 @@ size_t v_j = v_first;
 while (((v_j<v_loop) && (t_33 = (t_30 = sl_child(v_self, v_block, v_j), sl_writes_of(v_self, t_30, v_name)), (t_33==((size_t)0))))) {
 size_t before = sub(v_loop, v_j);
 v_j = add(v_j, ((size_t)1));
-require(sub(v_loop, v_j) < before, "loop measure did not decrease");
+progress(v_loop, before, v_j);
 }
 if (((v_j==v_loop) && (t_67 = (t_64 = sl_child(v_self, v_block, v_loop), sl_writes_of(v_self, t_64, v_name)), (t_67==((size_t)1))))) {
 {
