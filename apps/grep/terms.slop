@@ -1,0 +1,246 @@
+// Find any of a large set of literal strings. PCRE2 cannot compile an
+// alternation with thousands of them. Walk a prefix tree from each byte
+// that can start a term instead. The leftmost match wins, then the term
+// written first, exactly as in an alternation.
+//
+// Workers share the query, so the tree is frozen into immutable Bytes:
+//   0..256    number of the root's child for each first byte, or 0
+//   256       mode flags
+//   257..265  offsets of the records and the labels
+//   265..     terms, a 16-byte record per node, then a label per node
+// A record holds the 1-based number of the term that ends at the node, then
+// an offset, a size and a child count. Children are consecutive and offset
+// numbers the first. A node that only one term reaches has no children, and
+// offset and size locate the rest of that term.
+use apps.grep.dialect.{metacharacters}
+use apps.grep.query.{Hit,part}
+
+pub type Mode = {fold:Bool,word:Bool,whole:Bool,unicode:Bool}
+type Letter = {value:u8,next:usize}
+
+fn number(t:Bytes,i:usize)->usize !{} = {
+  let b = t[i..i+4]
+  widen(b[0])+widen(b[1])*256+widen(b[2])*65536+widen(b[3])*16777216
+}
+
+fn put_number(mut dst:ByteVec,n:usize)->Unit !{alloc,state} = {
+  vec_push(mut dst,narrow(n%256))
+  vec_push(mut dst,narrow(n/256%256))
+  vec_push(mut dst,narrow(n/65536%256))
+  vec_push(mut dst,narrow(n/16777216))
+}
+
+// Every alternative has to be literal. Store them end to end, with folded
+// letters in lower case. Return false if any needs the regex engine.
+fn split_terms(exprs:WordMap,fixed:Bool,mode:Mode,mut chars:ByteVec,ends:Words)->Bool !{alloc,state} = {
+  for i in 0..map_len(exprs) {
+    let key = map_key(exprs,i)
+    if mode.unicode && !is_ascii(key) && (mode.fold || utf8_error(key)!=key.len) { return false }
+    let mut pos = 0
+    while pos<key.len decreases key.len-pos {
+      let mut c = key[pos]
+      pos = pos+1
+      if !fixed && contains(metacharacters(),c) {
+        if c==124 {
+          word_push(ends,vec_len(chars))
+          continue
+        }
+        if c!=92 || pos==key.len || !contains(metacharacters(),key[pos]) { return false }
+        c = key[pos]
+        pos = pos+1
+      }
+      vec_push(mut chars,if mode.fold && c>=65 && c<=90 then c+32 else c)
+    }
+    word_push(ends,vec_len(chars))
+  }
+  true
+}
+
+// An empty result leaves the search to the regex engine. JIT code is faster
+// for a few dozen short terms, and only the engine can fold all of Unicode.
+pub fn term_tree(exprs:WordMap,fixed:Bool,mode:Mode)->Bytes !{alloc,state} = {
+  let mut chars = byte_vec()
+  let ends = words(1)
+  if !split_terms(exprs,fixed,mode,mut chars,ends) { return "" }
+  let text = vec_bytes(chars)
+  let n = word_len(ends)-1
+  if n<2 || (n<=48 && text.len<=8192) { return "" }
+
+  // Visit nodes by depth. The terms that reach a node are a linked list in
+  // input order. Each child of the node takes its own share of that list.
+  let next = words(n+1)
+  for j in 1..n { word_set(next,j,j+1) }
+  let last = words(256)
+  let heads = words(1)
+  let depths = words(1)
+  word_set(heads,0,1)
+  let mut records = byte_vec()
+  let mut labels = byte_vec()
+  vec_push(mut labels,0)
+  let mut node = 0
+  while node<word_len(heads) decreases usize_max()-node {
+    let head = word_get(heads,node)
+    let depth = word_get(depths,node)
+    let first = word_len(heads)
+    if word_get(next,head)==0 then {
+      let start = word_get(ends,head-1)+depth
+      put_number(mut records,head)
+      put_number(mut records,265+start)
+      put_number(mut records,word_get(ends,head)-start)
+      put_number(mut records,0)
+    } else {
+      let mut term = 0
+      let mut j = head
+      while j<=n decreases n+1-j {
+        let after = word_get(next,j)
+        let at = word_get(ends,j-1)+depth
+        if at==word_get(ends,j) then { if term==0 { term=j } }
+        else {
+          let c = widen(text[at])
+          if word_get(last,c)==0 then {
+            word_push(heads,j)
+            word_push(depths,depth+1)
+            vec_push(mut labels,text[at])
+          } else word_set(next,word_get(last,c),j)
+          word_set(last,c,j)
+          word_set(next,j,0)
+        }
+        j = if after==0 then n+1 else after
+      }
+      for child in first..word_len(heads) {
+        word_set(last,widen(text[word_get(ends,word_get(heads,child)-1)+depth]),0)
+      }
+      put_number(mut records,term)
+      put_number(mut records,first)
+      put_number(mut records,0)
+      put_number(mut records,word_len(heads)-first)
+    }
+    node = node+1
+  }
+
+  // The root's children come first. Both cases of a folded letter share one,
+  // as do the first bytes of the two characters that unit() folds.
+  let starts = words(256)
+  let mut child = 1
+  while child<word_len(heads) && word_get(depths,child)==1 decreases word_len(heads)-child {
+    let c = widen(text[word_get(ends,word_get(heads,child)-1)])
+    word_set(starts,c,child)
+    if mode.fold && c>=97 && c<=122 { word_set(starts,c-32,child) }
+    if mode.fold && mode.unicode && c==107 { word_set(starts,226,child) }
+    if mode.fold && mode.unicode && c==115 { word_set(starts,197,child) }
+    child = child+1
+  }
+  if child>256 { return "" }
+  let mut tree = byte_vec()
+  for c in 0..256 { vec_push(mut tree,narrow(word_get(starts,c))) }
+  vec_push(mut tree,narrow((if mode.fold then 1 else 0)+(if mode.word then 2 else 0)+
+    (if mode.whole then 4 else 0)+(if mode.unicode then 8 else 0)))
+  put_number(mut tree,265+text.len)
+  put_number(mut tree,265+text.len+vec_len(records))
+  vec_extend(mut tree,text)
+  vec_extend(mut tree,vec_bytes(records))
+  vec_extend(mut tree,vec_bytes(labels))
+  vec_bytes(tree)
+}
+
+// Unicode folding also maps the Kelvin sign to k and the long s to s. No
+// other character beyond ASCII folds to an ASCII letter.
+fn unit(s:Bytes,pos:usize,m:Mode)->Letter !{} = {
+  let c = s[pos]
+  if m.fold {
+    if c>=65 && c<=90 { return Letter(c+32,pos+1) }
+    if m.unicode && c==197 && pos+1<s.len && s[pos+1]==191 { return Letter(115,pos+2) }
+    if m.unicode && c==226 && pos+2<s.len && s[pos+1]==132 && s[pos+2]==170 { return Letter(107,pos+3) }
+  }
+  Letter(c,pos+1)
+}
+
+fn after_text(text s:Bytes,start:usize,m:Mode)->usize !{} = {
+  if !m.fold { return if starts_with(s,start,text) then start+text.len else usize_max() }
+  let mut pos = start
+  for i in 0..text.len {
+    if pos==s.len { return usize_max() }
+    let u = unit(s,pos,m)
+    if u.value!=text[i] { return usize_max() }
+    pos = u.next
+  }
+  pos
+}
+
+fn continued(c:u8)->Bool !{} = c>=128 && c<192
+
+// Is there a word character just before or after pos? Beyond ASCII, let the
+// engine test one whole character. Malformed text is never part of a word.
+fn word_before(expr:Pattern,s:Bytes,pos:usize,unicode:Bool)->Bool !{} = {
+  if pos==0 { return false }
+  if s[pos-1]<128 { return part(s[pos-1]) }
+  let mut start = pos-1
+  while start>0 && continued(s[start]) && pos-start<4 decreases start { start=start-1 }
+  unicode && utf8_error(s[start..pos])==pos-start && regex_test(expr,s[start..pos])
+}
+
+fn word_after(expr:Pattern,s:Bytes,pos:usize,unicode:Bool)->Bool !{} = {
+  if pos==s.len { return false }
+  let c = s[pos]
+  if c<128 { return part(c) }
+  let size = if c<224 then 2 else if c<240 then 3 else 4
+  unicode && s.len-pos>=size && utf8_error(s[pos..pos+size])==size && regex_test(expr,s[pos..pos+size])
+}
+
+// The end of the match that starts here, or usize_max().
+fn term_end(t:Bytes,expr:Pattern,s:Bytes,start:usize,m:Mode,empty:Bool)->usize !{} = {
+  let records = number(t,257)
+  let labels = number(t,261)
+  let mut node = records
+  let mut pos = start
+  let mut best = usize_max()
+  let mut found = usize_max()
+  if !empty {
+    let u = unit(s,start,m)
+    if m.fold && m.unicode && u.value>=128 { return found }
+    node = records+16*widen(t[widen(u.value)])
+    pos = u.next
+  }
+  while true decreases t.len-node {
+    let term = number(t,node)
+    let at = number(t,node+4)
+    let count = number(t,node+12)
+    if count==0 {
+      pos = after_text(t[at..at+number(t,node+8)],s,pos,m)
+      if pos==usize_max() { break }
+    }
+    if term!=0 && term<best && (!m.whole || pos==s.len) && (!m.word || !word_after(expr,s,pos,m.unicode)) {
+      best = term
+      found = pos
+    }
+    if count==0 || pos==s.len { break }
+    let u = unit(s,pos,m)
+    let slot = find_byte(t[labels+at..labels+at+count],0,u.value)
+    if slot==count { break }
+    node = records+16*(at+slot)
+    pos = u.next
+  }
+  found
+}
+
+pub fn term_hit(t:Bytes,expr:Pattern,s:Bytes,from:usize)->Hit !{} = {
+  let flags = widen(t[256])
+  let m = Mode(flags%2==1,flags/2%2==1,flags/4%2==1,flags>=8)
+  // An empty term can match before any character.
+  let empty = number(t,number(t,257))!=0
+  let mut pos = from
+  while pos<=s.len decreases s.len+1-pos {
+    if !empty {
+      while pos<s.len && t[widen(s[pos])]==0 decreases s.len-pos { pos=pos+1 }
+      if pos==s.len { break }
+    }
+    if m.whole && pos>0 { break }
+    let inside = m.unicode && pos<s.len && continued(s[pos])
+    if !inside && (!m.word || !word_before(expr,s,pos,m.unicode)) {
+      let end = term_end(t,expr,s,pos,m,empty)
+      if end!=usize_max() { return Hit(true,pos,end,pos) }
+    }
+    pos = pos+1
+  }
+  Hit(false,s.len,s.len,from)
+}

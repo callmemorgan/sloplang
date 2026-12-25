@@ -46,11 +46,12 @@ pub fn scalar(value:usize)->Bytes !{alloc,state} = {
 }
 
 // Keep a quantifier attached to the whole literal. Noncapturing groups
-// leave replacement and backreference IDs alone.
-fn scalar_token(text s:Bytes,end:usize,pcre:Bool)->Result[Bytes,Bytes] !{alloc} = {
+// leave replacement and backreference IDs alone. Verbose patterns can have
+// spaces or comments before the quantifier.
+fn scalar_token(text s:Bytes,end:usize,pcre verbose:Bool)->Result[Bytes,Bytes] !{alloc} = {
   let repeat = end<s.len && contains("?*+{",s[end])
   if repeat && !pcre { return Err("PCRE2 is required for a repeated Unicode literal in byte mode") }
-  Ok(if repeat then join_bytes("(?:",join_bytes(text,")")) else text)
+  Ok(if repeat || verbose then join_bytes("(?:",join_bytes(text,")")) else text)
 }
 
 // The portable engine only sees ASCII subjects. Translate shorthands
@@ -104,13 +105,45 @@ fn property(name:Bytes)->Bytes !{} = {
   if ascii_eq(name,"Other") then "C" else name
 }
 
-fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} = {
-  if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len { return Ok(s) }
+// PCRE2 wants a zero-width test for each named boundary. An empty result
+// marks an unknown name. PCRE2 spells the first two as pseudo-classes.
+fn boundary(name:Bytes)->Bytes !{} = {
+  if name=="start" { return "[[:<:]]" }
+  if name=="end" { return "[[:>:]]" }
+  if name=="start-half" { return "(?<!\\w)" }
+  if name=="end-half" then "(?!\\w)" else ""
+}
+
+// The options that a group such as (?ix-s) or (?x:a) turns on. i is the
+// offset of its question mark. No other kind of group yields an x.
+pub fn inline_flags(s:Bytes,i:usize)->Bytes !{} = s[i+1..skip_any(s,i+1,"^aimnrsuxDJPRSTUW")]
+
+// Is x on inside the group whose question mark is at i?
+fn commented(s:Bytes,i:usize,outside:Bool)->Bool !{} = {
+  let on = inline_flags(s,i)
+  let dash = i+1+on.len
+  let off = if dash<s.len && s[dash]==45 then inline_flags(s,dash) else ""
+  contains(on,120) || (outside && !contains(on,94) && !contains(off,120))
+}
+
+fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
+
+// Syntax errors end the scan. A valid construct that PCRE2 would read as
+// something else sets limit, and the scan goes on. --engine auto may only
+// switch engines for a real error, even one that comes after the limit.
+type Normal = {text:Bytes,limit:Bytes}
+
+fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Normal,Bytes] !{alloc,state} = {
+  if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len { return Ok(Normal(s,"")) }
   let mut dst = byte_vec()
   let mut i = 0
   let mut bracket = false
   let mut first = false
   let mut quantifier = false
+  let mut counted = false
+  let mut verbose = false
+  let outer = words(0)
+  let mut limit = ""
   while i<s.len decreases s.len-i {
     let previous_repeat = quantifier
     quantifier = false
@@ -120,7 +153,7 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
     if bytes && c>=128 {
       if bracket { return Err("a byte class needs single bytes, use a literal or a byte escape") }
       while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
-      let token = scalar_token(s[start..i],s,i,pcre)?
+      let token = scalar_token(s[start..i],s,i,pcre,verbose)?
       vec_extend(mut dst,token)
       continue
     }
@@ -142,13 +175,25 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
         first = false
         continue
       }
+      let named = e==98 && i+1<s.len && s[i]==123 && (s[i+1]<48 || s[i+1]>57)
+      if !bracket && (e==60 || e==62 || named) {
+        let end = if named then find_byte(s,i,125) else i
+        if named && end==s.len { return Err("unfinished word boundary") }
+        let edge = boundary(if e==60 then "start" else if e==62 then "end" else s[i+1..end])
+        if edge.len==0 { return Err("expected start, end, start-half or end-half after \\b") }
+        if !pcre { return Err("PCRE2 is required for this word boundary") }
+        i = if named then end+1 else end
+        let token = scalar_token(edge,s,i,pcre,verbose)?
+        vec_extend(mut dst,token)
+        continue
+      }
       if e==110 && !bracket && !allow_lf { return Err("use -U to match a newline") }
       if contains("xuU",e) then {
         let decoded = hexadecimal(s,e,i)?
         if bytes && decoded.value>=128 && (e!=120 || s[i]==123) then {
           if bracket { return Err("a Unicode scalar cannot be a member of a byte class") }
           let text = scalar(decoded.value)
-          let token = scalar_token(text,s,decoded.end,pcre)?
+          let token = scalar_token(text,s,decoded.end,pcre,verbose)?
           vec_extend(mut dst,token)
         } else if pcre then {
           vec_extend(mut dst,"\\x")
@@ -207,11 +252,33 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
         return Err("use -P or --engine auto for assertions and backreferences")
       }
     }
-    if !extended && !bracket && c==10 && !allow_lf { return Err("use -U to match a newline") }
+    if !bracket && c==40 then {
+      let inside = if starts_with(s,i,"?") then commented(s,i,verbose) else verbose
+      // (?x) lasts until the group around it ends, (?x:a) only for its own.
+      let last = skip_any(s,i,"?^-aimnrsuxDJPRSTUW")
+      let after = if last>i && last<s.len && s[last]==41 then inside else verbose
+      word_push(outer,if after then 1 else 0)
+      verbose = inside
+    } else if !bracket && c==41 && word_len(outer)>0 { verbose=word_pop(outer)==1 }
+    if verbose && !bracket && c==35 {
+      // A comment that ends the pattern would also hide what assemble() adds.
+      i = find_byte(s,i,10)
+      if extended { vec_extend(mut dst,s[start..i]) }
+      quantifier = previous_repeat
+      continue
+    }
+    if !extended && !bracket && c==10 && !allow_lf && !verbose { return Err("use -U to match a newline") }
     if !pcre && c==63 && previous_repeat {
       return Err("PCRE2 is required for lazy quantifiers")
     }
-    quantifier = !bracket && contains("*+?}",c)
+    // In verbose mode PCRE2 also reads across the space in a+ + or a+ ?.
+    let space = verbose && blank(c)
+    if !extended && !bracket && previous_repeat && (c==43 || (c==63 && blank(s[start-1]))) {
+      limit = "group a repeated expression to repeat it again, as in (?:a+)+ (use -P for possessive a++)"
+    }
+    // Without an opening brace, } is a literal that + can repeat.
+    quantifier = !bracket && (contains("*+?",c) || (counted && c==125) || (space && previous_repeat))
+    if !bracket && contains("{}",c) { counted = c==123 }
     if !extended && bracket && c==91 && i<s.len && s[i]==58 {
       let close = find_bytes(s,i+1,":]")
       if close==s.len { return Err("unfinished POSIX character class") }
@@ -231,6 +298,9 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
       i = close+2
       continue
     }
+    if !extended && bracket && (c==91 || (contains("&-~",c) && i<s.len && s[i]==c)) {
+      limit = "nested classes and the class operators && -- ~~ are unsupported (escape a literal [ & - or ~)"
+    }
     if !bracket && c==91 then {
       bracket = true
       first = true
@@ -240,8 +310,10 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
     }
     vec_push(mut dst,c)
   }
-  Ok(vec_bytes(dst))
+  Ok(Normal(vec_bytes(dst),limit))
 }
+
+fn checked(n:Normal)->Result[Bytes,Bytes] !{} = if n.limit.len>0 then Err(n.limit) else Ok(n.text)
 
 // The automatic engine first tries ordinary syntax. In particular,
 // [[:alpha:]] stays an ASCII class unless the pattern needs extensions.
@@ -258,7 +330,7 @@ pub fn needs_perl(exprs:WordMap,allow_lf bytes:Bool)->Bool !{alloc,state} = {
 // A multiline probe must see the same escapes and POSIX classes as the
 // completed default expression. Extended syntax skips these probes.
 pub fn class_text(s:Bytes,bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} =
-  normalize(s,true,false,true,bytes)
+  checked(normalize(s,true,false,true,bytes)?)
 
 // Escape directly into the caller's builder. Even if it grows, the
 // caller receives the updated storage when the exclusive loan ends.
@@ -282,7 +354,7 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
     if i>0 { vec_push(mut dst,124) }
     if fixed then append_literal(mut dst,term)
     else {
-      let prepared = normalize(term,pcre,extended,allow_lf,bytes)?
+      let prepared = checked(normalize(term,pcre,extended,allow_lf,bytes)?)?
       // Inline flags belong to their own -e or -f pattern.
       if pcre && map_len(exprs)>1 && find_bytes(term,0,"(?")<term.len then {
         vec_extend(mut dst,"(?:")

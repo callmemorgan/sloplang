@@ -44,8 +44,9 @@ class PortableGrepTests(DialectCase):
             with self.subTest(c=c):
                 data = ("what\nwhat" + c + "\n").encode()
                 self.assertEqual(self.invoke("-x", "what\\" + c + "?", data=data), data)
-        for pat in (r"a*?", r"a{1,2}?", r"\\+?", r"\*??"):
+        for pat in (r"a*?", r"a{1,2}?", r"\\+?", r"\*??", "a++", r"\<a", r"a\b{end}"):
             self.invoke(pat, data=b'aa\n', status=2)
+        self.assertEqual(self.invoke("-o", "a}+", data=b"a}}a\n"), b"a}}\n")
 
     def test_portable_word_match_keeps_separator_and_capture_numbers(self):
         data = b"12.x 39. 1c 2x 5\n"
@@ -55,6 +56,12 @@ class PortableGrepTests(DialectCase):
         self.assertEqual(self.invoke("-w", r"12\.$", data=b"12.x\n12.\n"), b"12.\n")
         self.assertEqual(self.invoke("-wxr", "$1", r"([0-9]+)\.?", data=b"12.\n12.x\n"), b"12\n")
         self.assertEqual(self.invoke("-wo", r"a.|a", data=b"a.b aa.b\n"), b"a\naa\n")
+
+    def test_many_literals_need_no_engine(self):
+        words = "|".join(f"n{i}" for i in range(60)) + r"|n1\.5|x1|x"
+        self.assertEqual(self.invoke("-o", words, data=b"n1.5 n12 X\nx10\n"), b"n1\nn1\nx1\n")
+        self.assertEqual(self.invoke("-iwo", words, data=b"n1.5 N12 X\nx10\n"), b"n1\nN12\nX\n")
+        self.invoke("-w", words, data="xé\n".encode(), status=2)
 
 
 class GrepDialectTests(DialectCase):
@@ -84,6 +91,54 @@ class GrepDialectTests(DialectCase):
             with self.subTest(expr=expr):
                 self.invoke("--no-unicode", expr, data="éx\n".encode(), status=2)
         self.assertEqual(self.invoke("--no-unicode", "-F", r"\p{L}", data=b"\\p{L}\n"), b"\\p{L}\n")
+
+    def test_syntax_that_pcre_reads_differently_is_rejected(self):
+        self.require_pcre()
+        data = b"aaa\na-1\nb\nz]\n&]\n"
+        for expr in ("[a-z&&[^aeiou]]", "[a-c--b]+", "[a~~b]", "[a[bc]]", "[[ab]c]", "[^[]", "[&&a]", "[--c]",
+                     "a++a", "a?+a", "a*+a", "a{2}+a", "a+?+", "(?x)a+ +a", "(?x)a+ ?a", "(?x)a+ # b\n +a",
+                     "(?x:a)#[a[b]]"):
+            for flags in ((), ("-U",), ("--engine=auto",), ("--no-unicode",)):
+                with self.subTest(expr=expr, flags=flags):
+                    self.invoke(*flags, expr, data=data, status=2)
+        # A single operator byte, an escape and a literal brace stay valid.
+        for expr, expected in (("[&-]", b"a-1\n&]\n"), (r"[\[&\&]", b"&]\n"), (r"[a\-\-]1", b"a-1\n"),
+                               ("[[:digit:]&]", b"a-1\n&]\n"), ("(?:a+)+a", b"aaa\n"), ("a+?a", b"aaa\n")):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke(expr, data=data), expected)
+        self.assertEqual(self.invoke("-o", "a}+", data=b"a}} a}\n"), b"a}}\na}\n")
+        self.assertEqual(self.invoke("-o", r"\{a}+", data=b"{a}} a}\n"), b"{a}}\n")
+        self.assertEqual(self.invoke("-Uo", "(?x)a # C++ [[x]] \\q\n -", data=data), b"a-\n")
+        # A comment needs (?x) in its own group and may hold anything.
+        self.assertEqual(self.invoke("-ow", "-e", "(?x)a # \\q\n -1 # (b", "-e", "z", data=data), b"a-1\nz\n")
+        for expr, expected in ((r"(?x:a )#\<b", b"a#b\n"), (r"((?x)a )#\<b", b"a#b\n"), (r"(?x)(?-x:a #)", b"a #\n"),
+                               (r"(?x)(?-x)a #", b"a #\n"), (r"(?x)(a(?-x)#)#\q", b"a#\na#\n")):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-o", expr, data=b"a#b a#<b a #\n"), expected)
+        # PCRE2 syntax keeps its own meaning, also when auto has to switch.
+        self.invoke("-P", "a++a", data=data, status=1)
+        self.assertEqual(self.invoke("-Po", "[a-z&&b]", data=b"z&\n"), b"z\n&\n")
+        self.assertEqual(self.invoke("--engine=auto", "-o", "[a-z&&b](?=.)", data=b"z&\n"), b"z\n")
+
+    def test_word_boundary_assertions(self):
+        self.require_pcre()
+        data = "foo bar\n<foo>\nfoobar\nbarfoo é\n\\<foo\n".encode()
+        both = b"1:foo\n2:foo\n5:foo\n"
+        for expr, expected in ((r"\<foo\>", both), (r"\b{start}foo\b{end}", both),
+                               (r"\b{start-half}foo\b{end-half}", both),
+                               (r"\<foo", b"1:foo\n2:foo\n3:foo\n5:foo\n"),
+                               (r"foo\b{end}", b"1:foo\n2:foo\n4:foo\n5:foo\n"),
+                               (r"\<+é\>", "4:é\n".encode()), (r"\<*foo\w", b"3:foob\n"),
+                               (r"(?x)\< * foo\w", b"3:foob\n"),
+                               (r"\\<foo", b"5:\\<foo\n"), ("<foo>", b"2:<foo>\n")):
+            for flags in ((), ("--engine=auto",), ("-U",)):
+                with self.subTest(expr=expr, flags=flags):
+                    self.assertEqual(self.invoke("-no", *flags, expr, data=data), expected)
+        self.assertEqual(self.invoke("--no-unicode", "-o", r"\<\w+\>", data="éa\n".encode()), b"a\n")
+        self.assertEqual(self.invoke("-Pn", r"\<foo\>", data=data), b"2:<foo>\n")
+        for expr in (r"\b{foo}", r"\b{Start}a", r"\b{start", r"\b{}a"):
+            with self.subTest(expr=expr):
+                self.invoke(expr, data=data, status=2)
 
     def test_auto_prefers_default_syntax_and_last_engine_wins(self):
         self.require_pcre()

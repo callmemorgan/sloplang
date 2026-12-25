@@ -432,6 +432,30 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-r", "", "(col)?or", data=b"color or orange\n"), b"  ange\n")
         self.assertEqual(self.invoke("-r", "!", "^", data=b"a\nb\n"), b"!a\n!b\n")
 
+    def test_named_captures_in_replacements(self):
+        self.require_pcre()
+        data = b"key=val\nab=c\n"
+        pair = r"(?P<k>\w+)=(?<v>\w+)"
+        for template, expected in (("$v/$k", b"val/key\nc/ab\n"), ("${v}_$v_$1", b"val_key\nc_ab\n"),
+                                   ("$$v$kx$none", b"$v\n$v\n"), ("${v", b"${v\n${v\n")):
+            for flags in ((), ("-w",), ("-x",), ("-U",), ("-P",)):
+                with self.subTest(template=template, flags=flags):
+                    self.assertEqual(self.invoke(*flags, "-r", template, pair, data=data), expected)
+        # Groups count across every pattern, not only the one that matched.
+        self.assertEqual(self.invoke("-o", "-r", "$v<$k>", "-e", r"(z)|[(](q)|\((q)|(?<k>ke)(?:y)", "-e", "=(?<v>.)",
+                                     data=data), b"<ke>\nv<>\nc<>\n")
+        self.assertEqual(self.invoke("-r", "$v", "((((((((((?<v>k))))))))))ey", data=data), b"k=val\n")
+        self.assertEqual(self.invoke("-Fr", "$k", "(?<k>x)", data=b"(?<k>x)\n"), b"\n")
+        for expr in (r"\Q(\E?(k)(?'v'e)", "(?#(a)(k)(?<v>e)", "(?(?=k)(k)|(a))(?<v>e)", "(?<=(k))(?<v>e)"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-Por", "$v", expr, data=data), b"e\n")
+        # The scan does not number these like PCRE2. A plain number still works.
+        for expr in ("(?|(k)|(a))(?<v>.)", "(?n)(k)(?<v>.)", "(?x)(k)(?<v>.) # (a)"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-Pr", "$v", expr, data=data, status=2), b"")
+        self.assertEqual(self.invoke("-or", "$v", "(?x)(k) # (a)\n(?<v>.) # (b)", data=data), b"e\n")
+        self.assertEqual(self.invoke("-Por", "$1", "(?|(k)|(a))(?<v>.)", data=data), b"k\na\na\n")
+
     def test_passthru_matches_and_context_are_distinct(self):
         data = b"preface\n[tag.1] TAG.1\nsubtag.1\n"
         self.assertEqual(self.invoke("-nFiw", "--passthru", "-r", "ok", "tag.1", data=data),
@@ -688,6 +712,58 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-n", "-e", "warn", "-e", "restart", "-e", "pause",
                                      data=data), b"2:warn and wait\n3:pause\n4:restart\n5:warning\n")
 
+    def test_thousands_of_literal_patterns(self):
+        ids = [f"id{i:06}" for i in range(5000)]
+        self.write("ids", "\n".join(ids).encode())
+        data = b"x id000999 y\nother\nid004999id000000\nid00500\nID000004z id000004z"
+        lines = data.split(b"\n")
+        for flags in ((), ("-F",), ("-U",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, "-n", "-f", "ids", data=data),
+                                 b"1:" + lines[0] + b"\n3:" + lines[2] + b"\n5:" + lines[4] + b"\n")
+        self.assertEqual(self.invoke("-Fob", "-f", "ids", data=data),
+                         b"2:id000999\n19:id004999\n27:id000000\n54:id000004\n")
+        self.assertEqual(self.invoke("-Fio", "-r", "<$0$1>", "-f", "ids", data=lines[4]), b"<ID000004>\n<id000004>\n")
+        self.assertEqual(self.invoke("-Fwo", "-f", "ids", data=data), b"id000999\n")
+        self.assertEqual(self.invoke("-Fxn", "-f", "ids", data=b"id000001\n id000001\nid000001 \n"), b"1:id000001\n")
+        self.assertEqual(self.invoke("-Fvc", "-f", "ids", data=data), b"2\n")
+        self.assertEqual(self.invoke("|".join(ids[3000:]) + r"|a\|b", data=b"a|b\na\nid002999\n"), b"a|b\n")
+        self.write("tree/a", data)
+        self.write("tree/b", b"none\n" * 20000 + b"id000001\n")
+        self.assertEqual(self.invoke("--sort", "path", "-cFf", "ids", "tree"), b"tree/a:3\ntree/b:1\n")
+        self.assertEqual(self.invoke("--sort", "path", "-lFf", "ids", "tree"), b"tree/a\ntree/b\n")
+
+    def test_large_literal_sets_keep_the_order_and_boundaries_of_alternation(self):
+        self.require_pcre()
+        filler = [f"-{i:04}" for i in range(3000)]
+        cases = (
+            # The first term written wins at one position, not the longest.
+            (("-Fo",), ["ab", "abc", "bcd", "b"], "abcd xbcd\n", "ab\nbcd\n"),
+            (("-Fo",), ["abc", "ab", "a"], "abcabxa\n", "abc\nab\na\n"),
+            (("-Fwo",), ["ab", "abc", "é"], "abc ab_ éab é aé\n", "abc\né\n"),
+            (("-Fio",), ["ks", "mask"], "KS \u212a\u017f MA\u017fK\n", "KS\n\u212a\u017f\nMA\u017fK\n"),
+            (("-Fio", "--no-unicode"), ["ks", "é"], "KS \u212a\u017f éÉ\n", "KS\né\n"),
+            (("-Fo",), ["é", "東"], "É東é\n", "東\né\n"),
+            # A blank line in the file matches at every other position.
+            (("-Fo",), ["ab", "", "b"], "abb\n", "ab\n\n"),
+            (("-Fxn",), ["", "ab"], "a\n\nab\n", "2:\n3:ab\n"),
+        )
+        for flags, terms, data, expected in cases:
+            with self.subTest(flags=flags, terms=terms):
+                self.write("terms", "\n".join(filler + terms + ["zz"]).encode())
+                self.assertEqual(self.invoke(*flags, "-f", "terms", data=data.encode()).decode(), expected)
+        self.assertEqual(self.invoke("-UFo", "-e", "b\nc", *(x for i in filler for x in ("-e", i)),
+                                     data=b"a\nb\nc\n"), b"b\nc\n")
+        # Only the regex engine has the full case folding tables.
+        self.write("terms", "\n".join(f"É{i}" for i in range(12000)).encode())
+        self.write("patterns", "\n".join(f"x.y{i}" for i in range(12000)).encode())
+        for args, message in ((("-iFf", "terms"), b"too many or too large patterns"),
+                              (("-if", "patterns"), b"too many or too large patterns"),
+                              (("-P", r"\x{110000}"), b"character code point")):
+            proc = subprocess.run([self.exe, *args], cwd=self.root, input=b"x\n", capture_output=True, timeout=10)
+            self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+            self.assertIn(message, proc.stderr)
+
     def test_pcre_lookarounds_backreference_and_utf8(self):
         self.require_pcre()
         data = "α id=459; id=13x id=7;\n".encode()
@@ -718,7 +794,8 @@ class GrepTests(AppTests):
                                      data=b"xazz"), b"az\n")
 
     def test_bad_patterns_use_cli_diagnostics(self):
-        for args in (("[",), ("[z-a]",), ("-U", "[z-a]"), ("-P", "[")):
+        for args in (("[",), ("[z-a]",), ("-U", "[z-a]"), ("-P", "["), ("a\nb",), ("-v", "a\nb"), ("-F", "a\nb"),
+                     ("-Fx", "a\n"), ("-Fe", "a", "-e", "\n"), (r"a\nb",)):
             with self.subTest(args=args):
                 proc = subprocess.run([self.exe, *args], cwd=self.root, input=b"unread\n",
                                       capture_output=True, timeout=10)
@@ -743,6 +820,25 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uc", r"\w+", data=b"one two\nthree"), b"2\n")
         self.assertEqual(self.invoke("-Uc", r"[^\n ]+", data=b"one two\nthree"), b"2\n")
         self.assertEqual(self.invoke("-Uc", "[[:space:]]+", data=b"a b c\n"), b"3\n")
+
+    def test_multiline_anchors_and_newlines_in_records(self):
+        self.require_pcre()
+        data = b"#!x\nx\n#!x"
+        self.assertEqual(self.invoke("-Un", r"\A#!", data=data), b"1:#!x\n")
+        self.assertEqual(self.invoke("-Un", "^#!", data=data), b"1:#!x\n3:#!x\n")
+        self.assertEqual(self.invoke("-Uno", r"x\z", data=data), b"3:x\n")
+        self.assertEqual(self.invoke("-Uvn", r"x\z", data=data), b"1:#!x\n2:x\n")
+        self.assertEqual(self.invoke("-n", r"\A#!", data=data), b"1:#!x\n3:#!x\n")
+        # Only a literal newline needs -U. A class can name one and match others.
+        self.assertEqual(self.invoke("-n", "[^\n]+", data=b"a\nb\n"), b"1:a\n2:b\n")
+        self.assertEqual(self.invoke("-n", "[a\n]+", data=b"a\nb\n"), b"1:a\n")
+        # A record can hold a newline. PCRE2 accepts one that never matches.
+        for expr in ("x\nx", r"x\nx"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("--null-data", expr, data=b"x\nx\0x x\0"), b"x\nx\0")
+                self.assertEqual(self.invoke("-U", expr, data=data), b"#!x\nx\n")
+                self.assertEqual(self.invoke("--engine=auto", expr, data=data, status=1), b"")
+                self.assertEqual(self.invoke("-Pc", "--include-zero", expr, data=data, status=1), b"0\n")
 
     def test_file_failures_keep_the_path_and_partial_output(self):
         missing = os.fsencode(os.strerror(errno.ENOENT))
