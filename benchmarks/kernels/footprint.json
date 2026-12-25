@@ -1,0 +1,418 @@
+{
+ "runs": 5,
+ "tools": {
+  "slopc": "5fdf154422f5e5eb",
+  "python": "3.14.10",
+  "z3": "5.5.0.0",
+  "gcc": "gcc (GCC) 16.2.1 20261122",
+  "clang": "clang version 23.1.7",
+  "linker": "GNU ld (GNU Binutils) 2.47",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+  "go": "go version go1.27.5 linux/amd64"
+ },
+ "libraries": {
+  "libstdc++.so.6": 3292184,
+  "libgcc_s.so.1": 215280,
+  "libm.so.6": 1083808,
+  "libc.so.6": 2366880
+ },
+ "results": {
+  "empty": {
+   "slop": {
+    "empty": {"file": 16560, "stripped": 14520, "start": 138508, "memory": 2184, "private": 140}
+   },
+   "slop-clang": {
+    "empty": {"file": 16584, "stripped": 14536, "start": 138691, "memory": 2172, "private": 136}
+   },
+   "slop-static": {
+    "empty": {"file": 876304, "stripped": 796968, "start": 109349, "memory": 772, "private": 764}
+   },
+   "slop-static-pie": {
+    "empty": {"file": 917776, "stripped": 838376, "start": 26409, "memory": 712, "private": 704}
+   },
+   "rust": {
+    "empty": {"file": 4346552, "stripped": 337672, "start": 276751, "memory": 2572, "private": 384}
+   },
+   "rust-static-pie": {
+    "empty": {"file": 5343320, "stripped": 1259184, "start": 61886, "memory": 1188, "private": 1184}
+   },
+   "rust-small": {
+    "empty": {"file": 1946960, "stripped": 285168, "start": 266131, "memory": 2568, "private": 388}
+   },
+   "cpp": {
+    "empty": {"file": 15784, "stripped": 14320, "start": 2573071, "memory": 4212, "private": 316}
+   },
+   "cpp-clang": {
+    "empty": {"file": 15800, "stripped": 14344, "start": 2573072, "memory": 4200, "private": 316}
+   },
+   "cpp-own": {
+    "empty": {"file": 15784, "stripped": 14320, "start": 133894, "memory": 2036, "private": 140}
+   },
+   "cpp-static": {
+    "empty": {"file": 871600, "stripped": 792912, "start": 108308, "memory": 764, "private": 760}
+   },
+   "cpp-static-pie": {
+    "empty": {"file": 913072, "stripped": 834320, "start": 26089, "memory": 704, "private": 700}
+   },
+   "go": {
+    "empty": {"file": 1900180, "stripped": 1222552, "start": 404419, "memory": 3496, "private": 3484}
+   }
+  },
+  "projects": {
+   "slop": {
+    "ledger": {"file": 34944, "stripped": 31088, "start": 146526, "memory": 2196, "private": 168},
+    "sched": {"file": 51472, "stripped": 47488, "start": 149101, "memory": 2220, "private": 180},
+    "sheet": {"file": 55824, "stripped": 51576, "start": 290861, "memory": 2572, "private": 232}
+   },
+   "slop-clang": {
+    "ledger": {"file": 26160, "stripped": 22904, "start": 146808, "memory": 2216, "private": 160},
+    "sched": {"file": 30592, "stripped": 27104, "start": 149300, "memory": 2176, "private": 164},
+    "sheet": {"file": 34680, "stripped": 31112, "start": 277734, "memory": 2484, "private": 208}
+   },
+   "slop-static": {
+    "ledger": {"file": 902416, "stripped": 821544, "start": 113650, "memory": 836, "private": 828},
+    "sched": {"file": 1049320, "stripped": 964904, "start": 119919, "memory": 968, "private": 960},
+    "sheet": {"file": 1053736, "stripped": 969000, "start": 207457, "memory": 1020, "private": 1012}
+   },
+   "slop-static-pie": {
+    "ledger": {"file": 939792, "stripped": 858856, "start": 28332, "memory": 752, "private": 744},
+    "sched": {"file": 1090784, "stripped": 1006312, "start": 29854, "memory": 908, "private": 900},
+    "sheet": {"file": 1099304, "stripped": 1014504, "start": 119607, "memory": 952, "private": 944}
+   },
+   "rust": {
+    "ledger": {"file": 4376096, "stripped": 360080, "start": 280186, "memory": 2636, "private": 452},
+    "sched": {"file": 4384216, "stripped": 365928, "start": 281530, "memory": 2640, "private": 456},
+    "sheet": {"file": 4377336, "stripped": 360968, "start": 316938, "memory": 2640, "private": 484}
+   },
+   "rust-static-pie": {
+    "ledger": {"file": 5372792, "stripped": 1281520, "start": 65097, "memory": 1228, "private": 1224},
+    "sched": {"file": 5380952, "stripped": 1287408, "start": 66592, "memory": 1224, "private": 1220},
+    "sheet": {"file": 5374040, "stripped": 1282416, "start": 101702, "memory": 1292, "private": 1288}
+   },
+   "rust-small": {
+    "ledger": {"file": 2020200, "stripped": 305440, "start": 268683, "memory": 2560, "private": 400},
+    "sched": {"file": 2023840, "stripped": 308200, "start": 270468, "memory": 2596, "private": 408},
+    "sheet": {"file": 2017280, "stripped": 305240, "start": 320579, "memory": 2608, "private": 432}
+   },
+   "cpp": {
+    "ledger": {"file": 177656, "stripped": 158472, "start": 2604848, "memory": 4432, "private": 468},
+    "sched": {"file": 186784, "stripped": 166664, "start": 2608134, "memory": 4420, "private": 484},
+    "sheet": {"file": 34888, "stripped": 31032, "start": 2634494, "memory": 4284, "private": 380}
+   },
+   "cpp-clang": {
+    "ledger": {"file": 136968, "stripped": 117536, "start": 2605229, "memory": 4388, "private": 428},
+    "sched": {"file": 141896, "stripped": 121632, "start": 2608610, "memory": 4388, "private": 436},
+    "sheet": {"file": 31088, "stripped": 26952, "start": 2633704, "memory": 4244, "private": 368}
+   },
+   "cpp-own": {
+    "ledger": {"file": 2246352, "stripped": 1826080, "start": 299892, "memory": 3848, "private": 1748},
+    "sched": {"file": 2255472, "stripped": 1834272, "start": 301999, "memory": 3800, "private": 1724},
+    "sheet": {"file": 1770000, "stripped": 1379480, "start": 331185, "memory": 3456, "private": 1428}
+   },
+   "cpp-static": {
+    "ledger": {"file": 3245816, "stripped": 2743176, "start": 562433, "memory": 2604, "private": 2600},
+    "sched": {"file": 3254944, "stripped": 2751368, "start": 565642, "memory": 2672, "private": 2668},
+    "sheet": {"file": 2769216, "stripped": 2296712, "start": 580694, "memory": 2184, "private": 2180}
+   },
+   "cpp-static-pie": {
+    "ledger": {"file": 3385592, "stripped": 2882888, "start": 99347, "memory": 2484, "private": 2480},
+    "sched": {"file": 3394712, "stripped": 2891080, "start": 101440, "memory": 2484, "private": 2480},
+    "sheet": {"file": 2908984, "stripped": 2436424, "start": 144089, "memory": 2064, "private": 2060}
+   },
+   "go": {
+    "ledger": {"file": 2424076, "stripped": 1568696, "start": 453438, "memory": 3848, "private": 3836},
+    "sched": {"file": 2425235, "stripped": 1568696, "start": 500917, "memory": 5892, "private": 5880},
+    "sheet": {"file": 2437165, "stripped": 1580984, "start": 553033, "memory": 5916, "private": 5904}
+   }
+  },
+  "kernels": {
+   "slop": {
+    "bit_select": {"file": 22312, "stripped": 18776, "start": 147604, "memory": 2192, "private": 140, "peak": 3028},
+    "brackets": {"file": 21616, "stripped": 18752, "start": 145375, "memory": 2200, "private": 160, "peak": 2848},
+    "byte_search": {"file": 21664, "stripped": 18760, "start": 147102, "memory": 2184, "private": 144, "peak": 2476},
+    "csv_total": {"file": 21856, "stripped": 18776, "start": 147172, "memory": 2208, "private": 160, "peak": 2500},
+    "decimal_parse": {"file": 21616, "stripped": 18752, "start": 145378, "memory": 2148, "private": 156, "peak": 2456},
+    "escape_text": {"file": 21872, "stripped": 18776, "start": 146476, "memory": 2204, "private": 156, "peak": 2660},
+    "even_sum": {"file": 22776, "stripped": 18808, "start": 227294, "memory": 2464, "private": 156, "peak": 3956},
+    "grid_path": {"file": 22136, "stripped": 18784, "start": 150029, "memory": 2200, "private": 160, "peak": 5152},
+    "hash_count": {"file": 22408, "stripped": 18784, "start": 157418, "memory": 2176, "private": 172, "peak": 3444},
+    "lexer": {"file": 21656, "stripped": 18752, "start": 146014, "memory": 2188, "private": 156, "peak": 2408},
+    "log_report": {"file": 25800, "stripped": 22856, "start": 145866, "memory": 2156, "private": 160, "peak": 2472},
+    "lower_bound": {"file": 22376, "stripped": 18784, "start": 147217, "memory": 2168, "private": 148, "peak": 3240},
+    "minute_stats": {"file": 26400, "stripped": 22872, "start": 143993, "memory": 2216, "private": 156, "peak": 3632},
+    "money_format": {"file": 22400, "stripped": 18776, "start": 144006, "memory": 2188, "private": 144, "peak": 3228},
+    "order_total": {"file": 26984, "stripped": 22912, "start": 146390, "memory": 2180, "private": 164, "peak": 3996},
+    "range_merge": {"file": 26400, "stripped": 22872, "start": 143994, "memory": 2184, "private": 168, "peak": 3236},
+    "stack_machine": {"file": 26096, "stripped": 22888, "start": 148671, "memory": 2156, "private": 160, "peak": 4192},
+    "tree_lookup": {"file": 22448, "stripped": 18784, "start": 147682, "memory": 2192, "private": 156, "peak": 3432},
+    "utf8_scan": {"file": 21616, "stripped": 18752, "start": 145356, "memory": 2176, "private": 140, "peak": 2468},
+    "varint_sum": {"file": 17520, "stripped": 14656, "start": 145355, "memory": 2184, "private": 132, "peak": 2280}
+   },
+   "slop-clang": {
+    "bit_select": {"file": 21920, "stripped": 18784, "start": 147699, "memory": 2172, "private": 160, "peak": 3076},
+    "brackets": {"file": 17448, "stripped": 14680, "start": 145828, "memory": 2224, "private": 160, "peak": 2844},
+    "byte_search": {"file": 17464, "stripped": 14688, "start": 147653, "memory": 2208, "private": 156, "peak": 2472},
+    "csv_total": {"file": 17504, "stripped": 14688, "start": 147109, "memory": 2164, "private": 152, "peak": 2492},
+    "decimal_parse": {"file": 17448, "stripped": 14680, "start": 145831, "memory": 2184, "private": 152, "peak": 2452},
+    "escape_text": {"file": 17504, "stripped": 14688, "start": 146420, "memory": 2172, "private": 152, "peak": 2684},
+    "even_sum": {"file": 22344, "stripped": 18816, "start": 227384, "memory": 2488, "private": 160, "peak": 3824},
+    "grid_path": {"file": 21912, "stripped": 18856, "start": 149959, "memory": 2208, "private": 160, "peak": 5132},
+    "hash_count": {"file": 21920, "stripped": 18784, "start": 166479, "memory": 2208, "private": 172, "peak": 3432},
+    "lexer": {"file": 17448, "stripped": 14680, "start": 146486, "memory": 2184, "private": 152, "peak": 2488},
+    "log_report": {"file": 17448, "stripped": 14680, "start": 146270, "memory": 2148, "private": 148, "peak": 2456},
+    "lower_bound": {"file": 22000, "stripped": 18792, "start": 147246, "memory": 2156, "private": 156, "peak": 3204},
+    "minute_stats": {"file": 21920, "stripped": 18784, "start": 144157, "memory": 2188, "private": 152, "peak": 3636},
+    "money_format": {"file": 21920, "stripped": 18784, "start": 144154, "memory": 2208, "private": 168, "peak": 3252},
+    "order_total": {"file": 22432, "stripped": 18824, "start": 146574, "memory": 2160, "private": 160, "peak": 4008},
+    "range_merge": {"file": 21952, "stripped": 18784, "start": 144156, "memory": 2200, "private": 160, "peak": 3252},
+    "stack_machine": {"file": 21776, "stripped": 18800, "start": 148831, "memory": 2164, "private": 136, "peak": 4196},
+    "tree_lookup": {"file": 21920, "stripped": 18784, "start": 147607, "memory": 2148, "private": 136, "peak": 3416},
+    "utf8_scan": {"file": 17448, "stripped": 14680, "start": 145821, "memory": 2184, "private": 156, "peak": 2472},
+    "varint_sum": {"file": 17448, "stripped": 14680, "start": 145823, "memory": 2128, "private": 156, "peak": 2288}
+   },
+   "slop-static": {
+    "bit_select": {"file": 889952, "stripped": 809256, "start": 113544, "memory": 828, "private": 820, "peak": 1764},
+    "brackets": {"file": 881160, "stripped": 801064, "start": 111988, "memory": 780, "private": 772, "peak": 1584},
+    "byte_search": {"file": 885256, "stripped": 805160, "start": 112958, "memory": 780, "private": 772, "peak": 1200},
+    "csv_total": {"file": 889440, "stripped": 809256, "start": 112696, "memory": 824, "private": 816, "peak": 1188},
+    "decimal_parse": {"file": 881160, "stripped": 801064, "start": 111991, "memory": 776, "private": 768, "peak": 1008},
+    "escape_text": {"file": 885376, "stripped": 805160, "start": 112727, "memory": 780, "private": 772, "peak": 1392},
+    "even_sum": {"file": 1020728, "stripped": 936232, "start": 144220, "memory": 908, "private": 900, "peak": 2568},
+    "grid_path": {"file": 889712, "stripped": 809256, "start": 113816, "memory": 832, "private": 824, "peak": 3684},
+    "hash_count": {"file": 890000, "stripped": 809256, "start": 122870, "memory": 844, "private": 836, "peak": 2148},
+    "lexer": {"file": 885296, "stripped": 805160, "start": 112736, "memory": 828, "private": 812, "peak": 1188},
+    "log_report": {"file": 885296, "stripped": 805160, "start": 112488, "memory": 832, "private": 816, "peak": 1188},
+    "lower_bound": {"file": 889952, "stripped": 809256, "start": 113283, "memory": 828, "private": 820, "peak": 1764},
+    "minute_stats": {"file": 889928, "stripped": 809256, "start": 112029, "memory": 824, "private": 816, "peak": 2340},
+    "money_format": {"file": 890040, "stripped": 809256, "start": 112317, "memory": 828, "private": 820, "peak": 1956},
+    "order_total": {"file": 1024872, "stripped": 940328, "start": 117790, "memory": 908, "private": 900, "peak": 2952},
+    "range_merge": {"file": 889928, "stripped": 809256, "start": 112029, "memory": 828, "private": 820, "peak": 1764},
+    "stack_machine": {"file": 889480, "stripped": 809256, "start": 113290, "memory": 828, "private": 820, "peak": 2724},
+    "tree_lookup": {"file": 890040, "stripped": 809256, "start": 113489, "memory": 828, "private": 820, "peak": 2148},
+    "utf8_scan": {"file": 881160, "stripped": 801064, "start": 111970, "memory": 780, "private": 772, "peak": 1008},
+    "varint_sum": {"file": 881160, "stripped": 801064, "start": 111990, "memory": 780, "private": 772, "peak": 1008}
+   },
+   "slop-static-pie": {
+    "bit_select": {"file": 927328, "stripped": 846568, "start": 28948, "memory": 688, "private": 680, "peak": 1636},
+    "brackets": {"file": 926720, "stripped": 846568, "start": 27714, "memory": 720, "private": 712, "peak": 1444},
+    "byte_search": {"file": 922624, "stripped": 842472, "start": 28685, "memory": 688, "private": 680, "peak": 1156},
+    "csv_total": {"file": 926816, "stripped": 846568, "start": 28236, "memory": 748, "private": 740, "peak": 1148},
+    "decimal_parse": {"file": 926720, "stripped": 846568, "start": 27717, "memory": 748, "private": 740, "peak": 956},
+    "escape_text": {"file": 926848, "stripped": 846568, "start": 28179, "memory": 688, "private": 680, "peak": 1352},
+    "even_sum": {"file": 1062200, "stripped": 977640, "start": 57479, "memory": 848, "private": 840, "peak": 2320},
+    "grid_path": {"file": 927088, "stripped": 846568, "start": 29661, "memory": 720, "private": 712, "peak": 3624},
+    "hash_count": {"file": 927376, "stripped": 846568, "start": 37882, "memory": 768, "private": 760, "peak": 2112},
+    "lexer": {"file": 926760, "stripped": 846568, "start": 28346, "memory": 752, "private": 744, "peak": 1148},
+    "log_report": {"file": 930856, "stripped": 850664, "start": 28122, "memory": 684, "private": 676, "peak": 1060},
+    "lower_bound": {"file": 927328, "stripped": 846568, "start": 28296, "memory": 720, "private": 712, "peak": 1732},
+    "minute_stats": {"file": 931400, "stripped": 850664, "start": 27237, "memory": 724, "private": 716, "peak": 2296},
+    "money_format": {"file": 927416, "stripped": 846568, "start": 27240, "memory": 692, "private": 684, "peak": 1892},
+    "order_total": {"file": 1062248, "stripped": 977640, "start": 27822, "memory": 844, "private": 836, "peak": 2704},
+    "range_merge": {"file": 931400, "stripped": 850664, "start": 27239, "memory": 716, "private": 708, "peak": 1832},
+    "stack_machine": {"file": 930952, "stripped": 850664, "start": 29133, "memory": 752, "private": 744, "peak": 2596},
+    "tree_lookup": {"file": 927416, "stripped": 846568, "start": 28815, "memory": 720, "private": 712, "peak": 2120},
+    "utf8_scan": {"file": 922624, "stripped": 842472, "start": 27696, "memory": 716, "private": 708, "peak": 1128},
+    "varint_sum": {"file": 922624, "stripped": 842472, "start": 27694, "memory": 720, "private": 712, "peak": 868}
+   },
+   "rust": {
+    "bit_select": {"file": 4369288, "stripped": 353832, "start": 280310, "memory": 2628, "private": 448, "peak": 3548},
+    "brackets": {"file": 4365424, "stripped": 350888, "start": 279248, "memory": 2604, "private": 444, "peak": 3352},
+    "byte_search": {"file": 4365224, "stripped": 350688, "start": 283079, "memory": 2624, "private": 444, "peak": 2968},
+    "csv_total": {"file": 4369592, "stripped": 354400, "start": 280337, "memory": 2628, "private": 448, "peak": 3164},
+    "decimal_parse": {"file": 4365664, "stripped": 350952, "start": 279660, "memory": 2612, "private": 444, "peak": 2964},
+    "escape_text": {"file": 4371456, "stripped": 355736, "start": 280433, "memory": 2616, "private": 448, "peak": 3200},
+    "even_sum": {"file": 4369120, "stripped": 353664, "start": 279969, "memory": 2632, "private": 444, "peak": 4124},
+    "grid_path": {"file": 4368744, "stripped": 353720, "start": 281077, "memory": 2620, "private": 448, "peak": 5468},
+    "hash_count": {"file": 4369624, "stripped": 354160, "start": 285709, "memory": 2648, "private": 460, "peak": 3932},
+    "lexer": {"file": 4365456, "stripped": 350920, "start": 280451, "memory": 2588, "private": 444, "peak": 2968},
+    "log_report": {"file": 4365912, "stripped": 351272, "start": 280445, "memory": 2604, "private": 444, "peak": 2972},
+    "lower_bound": {"file": 4369672, "stripped": 354112, "start": 279896, "memory": 2616, "private": 444, "peak": 3740},
+    "minute_stats": {"file": 4370896, "stripped": 355320, "start": 278885, "memory": 2608, "private": 448, "peak": 3932},
+    "money_format": {"file": 4371584, "stripped": 355776, "start": 279610, "memory": 2620, "private": 444, "peak": 3744},
+    "order_total": {"file": 4369832, "stripped": 354272, "start": 279594, "memory": 2612, "private": 440, "peak": 4508},
+    "range_merge": {"file": 4370952, "stripped": 355376, "start": 278978, "memory": 2620, "private": 440, "peak": 3936},
+    "stack_machine": {"file": 4370384, "stripped": 354936, "start": 280767, "memory": 2616, "private": 448, "peak": 3932},
+    "tree_lookup": {"file": 4370984, "stripped": 355112, "start": 280248, "memory": 2628, "private": 448, "peak": 3740},
+    "utf8_scan": {"file": 4365376, "stripped": 350840, "start": 279875, "memory": 2608, "private": 444, "peak": 2968},
+    "varint_sum": {"file": 4365056, "stripped": 350520, "start": 279394, "memory": 2616, "private": 440, "peak": 2776}
+   },
+   "rust-static-pie": {
+    "bit_select": {"file": 5366000, "stripped": 1275312, "start": 64862, "memory": 1260, "private": 1256, "peak": 2268},
+    "brackets": {"file": 5362072, "stripped": 1272304, "start": 63787, "memory": 1260, "private": 1256, "peak": 2044},
+    "byte_search": {"file": 5361880, "stripped": 1272112, "start": 65219, "memory": 1248, "private": 1244, "peak": 1680},
+    "csv_total": {"file": 5366248, "stripped": 1275824, "start": 64544, "memory": 1212, "private": 1208, "peak": 1864},
+    "decimal_parse": {"file": 5362376, "stripped": 1272432, "start": 63732, "memory": 1256, "private": 1252, "peak": 1500},
+    "escape_text": {"file": 5368120, "stripped": 1277168, "start": 64308, "memory": 1256, "private": 1252, "peak": 1892},
+    "even_sum": {"file": 5365744, "stripped": 1275056, "start": 64021, "memory": 1240, "private": 1236, "peak": 2856},
+    "grid_path": {"file": 5365440, "stripped": 1275184, "start": 65273, "memory": 1220, "private": 1216, "peak": 4008},
+    "hash_count": {"file": 5366256, "stripped": 1275568, "start": 70079, "memory": 1276, "private": 1272, "peak": 2632},
+    "lexer": {"file": 5362200, "stripped": 1272432, "start": 65148, "memory": 1200, "private": 1196, "peak": 1704},
+    "log_report": {"file": 5362552, "stripped": 1272688, "start": 64662, "memory": 1228, "private": 1224, "peak": 1680},
+    "lower_bound": {"file": 5366296, "stripped": 1275504, "start": 64647, "memory": 1260, "private": 1256, "peak": 2240},
+    "minute_stats": {"file": 5367584, "stripped": 1276784, "start": 63176, "memory": 1264, "private": 1260, "peak": 2792},
+    "money_format": {"file": 5368208, "stripped": 1277168, "start": 63546, "memory": 1216, "private": 1212, "peak": 2460},
+    "order_total": {"file": 5366480, "stripped": 1275696, "start": 63951, "memory": 1228, "private": 1224, "peak": 3200},
+    "range_merge": {"file": 5367656, "stripped": 1276848, "start": 63021, "memory": 1212, "private": 1208, "peak": 2480},
+    "stack_machine": {"file": 5367016, "stripped": 1276336, "start": 64955, "memory": 1236, "private": 1232, "peak": 2420},
+    "tree_lookup": {"file": 5367696, "stripped": 1276592, "start": 64590, "memory": 1220, "private": 1216, "peak": 2192},
+    "utf8_scan": {"file": 5362072, "stripped": 1272304, "start": 63723, "memory": 1228, "private": 1224, "peak": 1680},
+    "varint_sum": {"file": 5361688, "stripped": 1271920, "start": 63857, "memory": 1216, "private": 1212, "peak": 1500}
+   },
+   "rust-small": {
+    "bit_select": {"file": 2016256, "stripped": 299304, "start": 269456, "memory": 2560, "private": 396, "peak": 3452},
+    "brackets": {"file": 2007896, "stripped": 297208, "start": 268178, "memory": 2596, "private": 396, "peak": 3256},
+    "byte_search": {"file": 2008216, "stripped": 297368, "start": 271812, "memory": 2468, "private": 276, "peak": 2872},
+    "csv_total": {"file": 2015512, "stripped": 299904, "start": 268870, "memory": 2588, "private": 400, "peak": 3068},
+    "decimal_parse": {"file": 2007448, "stripped": 296904, "start": 268007, "memory": 2576, "private": 396, "peak": 2872},
+    "escape_text": {"file": 2016992, "stripped": 300472, "start": 268701, "memory": 2480, "private": 276, "peak": 3192},
+    "even_sum": {"file": 2016184, "stripped": 299232, "start": 268251, "memory": 2564, "private": 404, "peak": 4028},
+    "grid_path": {"file": 2010952, "stripped": 299216, "start": 269543, "memory": 2568, "private": 396, "peak": 5180},
+    "hash_count": {"file": 2016728, "stripped": 299648, "start": 282354, "memory": 2564, "private": 372, "peak": 3816},
+    "lexer": {"file": 2008192, "stripped": 297448, "start": 269290, "memory": 2564, "private": 396, "peak": 2868},
+    "log_report": {"file": 2008616, "stripped": 297672, "start": 268946, "memory": 2556, "private": 400, "peak": 2872},
+    "lower_bound": {"file": 2016784, "stripped": 299648, "start": 269235, "memory": 2552, "private": 396, "peak": 3644},
+    "minute_stats": {"file": 2017704, "stripped": 300264, "start": 267473, "memory": 2596, "private": 400, "peak": 3960},
+    "money_format": {"file": 2018296, "stripped": 300576, "start": 268101, "memory": 2592, "private": 400, "peak": 3580},
+    "order_total": {"file": 2017024, "stripped": 299840, "start": 268347, "memory": 2560, "private": 400, "peak": 4412},
+    "range_merge": {"file": 2017496, "stripped": 300160, "start": 267706, "memory": 2568, "private": 400, "peak": 3708},
+    "stack_machine": {"file": 2017528, "stripped": 300264, "start": 269837, "memory": 2564, "private": 400, "peak": 3772},
+    "tree_lookup": {"file": 2017064, "stripped": 299816, "start": 269043, "memory": 2568, "private": 400, "peak": 3624},
+    "utf8_scan": {"file": 2007832, "stripped": 297144, "start": 268464, "memory": 2564, "private": 392, "peak": 2872},
+    "varint_sum": {"file": 2007656, "stripped": 296968, "start": 267776, "memory": 2584, "private": 396, "peak": 2676}
+   },
+   "cpp": {
+    "bit_select": {"file": 17368, "stripped": 14664, "start": 2586293, "memory": 4184, "private": 332, "peak": 4488},
+    "brackets": {"file": 17344, "stripped": 14728, "start": 2581676, "memory": 4236, "private": 336, "peak": 5016},
+    "byte_search": {"file": 17640, "stripped": 14680, "start": 2589305, "memory": 4204, "private": 328, "peak": 5064},
+    "csv_total": {"file": 17968, "stripped": 14784, "start": 2586643, "memory": 4280, "private": 324, "peak": 5064},
+    "decimal_parse": {"file": 17416, "stripped": 14736, "start": 2581623, "memory": 4244, "private": 324, "peak": 4464},
+    "escape_text": {"file": 22160, "stripped": 18816, "start": 2586318, "memory": 4280, "private": 324, "peak": 4876},
+    "even_sum": {"file": 17488, "stripped": 14672, "start": 2582413, "memory": 4216, "private": 320, "peak": 5100},
+    "grid_path": {"file": 17512, "stripped": 14664, "start": 2586058, "memory": 4248, "private": 324, "peak": 7348},
+    "hash_count": {"file": 17488, "stripped": 14680, "start": 2590825, "memory": 4224, "private": 340, "peak": 5064},
+    "lexer": {"file": 17280, "stripped": 14664, "start": 2582954, "memory": 4168, "private": 320, "peak": 4484},
+    "log_report": {"file": 17312, "stripped": 14720, "start": 2582584, "memory": 4240, "private": 324, "peak": 4872},
+    "lower_bound": {"file": 23184, "stripped": 18920, "start": 2600281, "memory": 4300, "private": 336, "peak": 5260},
+    "minute_stats": {"file": 157880, "stripped": 142032, "start": 2597256, "memory": 4340, "private": 440, "peak": 4724},
+    "money_format": {"file": 17480, "stripped": 14680, "start": 2580990, "memory": 4204, "private": 328, "peak": 5528},
+    "order_total": {"file": 17240, "stripped": 14712, "start": 2582982, "memory": 4208, "private": 328, "peak": 4680},
+    "range_merge": {"file": 17312, "stripped": 14648, "start": 2580215, "memory": 4156, "private": 324, "peak": 4680},
+    "stack_machine": {"file": 17760, "stripped": 14736, "start": 2589139, "memory": 4216, "private": 328, "peak": 5064},
+    "tree_lookup": {"file": 17808, "stripped": 14672, "start": 2584549, "memory": 4236, "private": 328, "peak": 4468},
+    "utf8_scan": {"file": 17264, "stripped": 14656, "start": 2581652, "memory": 4208, "private": 328, "peak": 4444},
+    "varint_sum": {"file": 17264, "stripped": 14656, "start": 2581654, "memory": 4228, "private": 328, "peak": 4488}
+   },
+   "cpp-clang": {
+    "bit_select": {"file": 17472, "stripped": 14680, "start": 2586020, "memory": 4216, "private": 328, "peak": 4456},
+    "brackets": {"file": 17520, "stripped": 14760, "start": 2581612, "memory": 4208, "private": 316, "peak": 5028},
+    "byte_search": {"file": 17752, "stripped": 14704, "start": 2588720, "memory": 4220, "private": 328, "peak": 5036},
+    "csv_total": {"file": 18104, "stripped": 14816, "start": 2586218, "memory": 4244, "private": 324, "peak": 5040},
+    "decimal_parse": {"file": 17592, "stripped": 14768, "start": 2581382, "memory": 4232, "private": 328, "peak": 4456},
+    "escape_text": {"file": 18032, "stripped": 14736, "start": 2585790, "memory": 4248, "private": 324, "peak": 4924},
+    "even_sum": {"file": 17504, "stripped": 14688, "start": 2582095, "memory": 4216, "private": 324, "peak": 5052},
+    "grid_path": {"file": 21656, "stripped": 18784, "start": 2585911, "memory": 4224, "private": 328, "peak": 7340},
+    "hash_count": {"file": 17552, "stripped": 14680, "start": 2590065, "memory": 4216, "private": 344, "peak": 5040},
+    "lexer": {"file": 17520, "stripped": 14760, "start": 2582931, "memory": 4224, "private": 240, "peak": 4456},
+    "log_report": {"file": 17248, "stripped": 14728, "start": 2582382, "memory": 4180, "private": 324, "peak": 4828},
+    "lower_bound": {"file": 22624, "stripped": 18832, "start": 2591460, "memory": 4228, "private": 244, "peak": 5260},
+    "minute_stats": {"file": 122896, "stripped": 105192, "start": 2596307, "memory": 4288, "private": 412, "peak": 4764},
+    "money_format": {"file": 17584, "stripped": 14696, "start": 2580685, "memory": 4204, "private": 328, "peak": 5560},
+    "order_total": {"file": 17128, "stripped": 14736, "start": 2582637, "memory": 4236, "private": 336, "peak": 4680},
+    "range_merge": {"file": 17128, "stripped": 14736, "start": 2580193, "memory": 4224, "private": 320, "peak": 4624},
+    "stack_machine": {"file": 17840, "stripped": 14760, "start": 2588373, "memory": 4216, "private": 332, "peak": 5064},
+    "tree_lookup": {"file": 17824, "stripped": 14776, "start": 2584312, "memory": 4224, "private": 320, "peak": 4488},
+    "utf8_scan": {"file": 17520, "stripped": 14760, "start": 2581595, "memory": 4236, "private": 328, "peak": 4488},
+    "varint_sum": {"file": 17520, "stripped": 14760, "start": 2581591, "memory": 4204, "private": 308, "peak": 4452}
+   },
+   "cpp-own": {
+    "bit_select": {"file": 1752296, "stripped": 1363096, "start": 286435, "memory": 3384, "private": 1384, "peak": 3700},
+    "brackets": {"file": 1752272, "stripped": 1363096, "start": 283686, "memory": 3360, "private": 1336, "peak": 4272},
+    "byte_search": {"file": 1761320, "stripped": 1371288, "start": 287326, "memory": 3392, "private": 1356, "peak": 4252},
+    "csv_total": {"file": 1761456, "stripped": 1371392, "start": 285291, "memory": 3448, "private": 1344, "peak": 4244},
+    "decimal_parse": {"file": 1752272, "stripped": 1363096, "start": 283684, "memory": 3320, "private": 1300, "peak": 3732},
+    "escape_text": {"file": 1761568, "stripped": 1371392, "start": 284948, "memory": 3432, "private": 1356, "peak": 4212},
+    "even_sum": {"file": 1752384, "stripped": 1363096, "start": 283888, "memory": 3336, "private": 1296, "peak": 4244},
+    "grid_path": {"file": 1756568, "stripped": 1367192, "start": 285451, "memory": 3388, "private": 1400, "peak": 6588},
+    "hash_count": {"file": 1752272, "stripped": 1363096, "start": 290329, "memory": 3412, "private": 1400, "peak": 4268},
+    "lexer": {"file": 1756280, "stripped": 1367192, "start": 284999, "memory": 3420, "private": 1404, "peak": 3760},
+    "log_report": {"file": 1756360, "stripped": 1367192, "start": 284702, "memory": 3404, "private": 1400, "peak": 4152},
+    "lower_bound": {"file": 1872944, "stripped": 1461400, "start": 287428, "memory": 3464, "private": 1436, "peak": 4620},
+    "minute_stats": {"file": 2226672, "stripped": 1809560, "start": 293124, "memory": 3808, "private": 1780, "peak": 4272},
+    "money_format": {"file": 1756392, "stripped": 1367192, "start": 283061, "memory": 3420, "private": 1356, "peak": 4704},
+    "order_total": {"file": 1752272, "stripped": 1363096, "start": 283997, "memory": 3392, "private": 1356, "peak": 3916},
+    "range_merge": {"file": 1756416, "stripped": 1367192, "start": 282880, "memory": 3404, "private": 1364, "peak": 3752},
+    "stack_machine": {"file": 1761488, "stripped": 1371288, "start": 287026, "memory": 3412, "private": 1348, "peak": 4232},
+    "tree_lookup": {"file": 1756760, "stripped": 1367192, "start": 285118, "memory": 3436, "private": 1400, "peak": 3624},
+    "utf8_scan": {"file": 1752272, "stripped": 1363096, "start": 283661, "memory": 3388, "private": 1348, "peak": 3756},
+    "varint_sum": {"file": 1752272, "stripped": 1363096, "start": 283662, "memory": 3424, "private": 1392, "peak": 3696}
+   },
+   "cpp-static": {
+    "bit_select": {"file": 2751512, "stripped": 2280328, "start": 533910, "memory": 2160, "private": 2156, "peak": 2636},
+    "brackets": {"file": 2751488, "stripped": 2280328, "start": 531379, "memory": 2160, "private": 2156, "peak": 3212},
+    "byte_search": {"file": 2760536, "stripped": 2288520, "start": 535063, "memory": 2160, "private": 2156, "peak": 3140},
+    "csv_total": {"file": 2760504, "stripped": 2288520, "start": 532663, "memory": 2160, "private": 2156, "peak": 3140},
+    "decimal_parse": {"file": 2751488, "stripped": 2280328, "start": 531389, "memory": 2156, "private": 2152, "peak": 2636},
+    "escape_text": {"file": 2760616, "stripped": 2288520, "start": 532438, "memory": 2160, "private": 2156, "peak": 3140},
+    "even_sum": {"file": 2751600, "stripped": 2280328, "start": 531698, "memory": 2160, "private": 2156, "peak": 3212},
+    "grid_path": {"file": 2755776, "stripped": 2284424, "start": 532984, "memory": 2156, "private": 2152, "peak": 5532},
+    "hash_count": {"file": 2751480, "stripped": 2280328, "start": 538149, "memory": 2172, "private": 2168, "peak": 3212},
+    "lexer": {"file": 2751400, "stripped": 2280328, "start": 532559, "memory": 2160, "private": 2156, "peak": 2636},
+    "log_report": {"file": 2755576, "stripped": 2284424, "start": 532272, "memory": 2156, "private": 2152, "peak": 3208},
+    "lower_bound": {"file": 2868056, "stripped": 2374536, "start": 553337, "memory": 2292, "private": 2288, "peak": 3520},
+    "minute_stats": {"file": 3226360, "stripped": 2726792, "start": 556076, "memory": 2344, "private": 2340, "peak": 2948},
+    "money_format": {"file": 2755608, "stripped": 2284424, "start": 530631, "memory": 2156, "private": 2152, "peak": 3756},
+    "order_total": {"file": 2751488, "stripped": 2280328, "start": 531689, "memory": 2160, "private": 2156, "peak": 3020},
+    "range_merge": {"file": 2751528, "stripped": 2280328, "start": 530605, "memory": 2156, "private": 2152, "peak": 2828},
+    "stack_machine": {"file": 2760704, "stripped": 2288520, "start": 535179, "memory": 2160, "private": 2156, "peak": 3140},
+    "tree_lookup": {"file": 2751880, "stripped": 2280328, "start": 533557, "memory": 2160, "private": 2156, "peak": 2636},
+    "utf8_scan": {"file": 2751488, "stripped": 2280328, "start": 531377, "memory": 2160, "private": 2156, "peak": 2636},
+    "varint_sum": {"file": 2751488, "stripped": 2280328, "start": 531378, "memory": 2156, "private": 2152, "peak": 2636}
+   },
+   "cpp-static-pie": {
+    "bit_select": {"file": 2895384, "stripped": 2424136, "start": 99580, "memory": 2100, "private": 2096, "peak": 2504},
+    "brackets": {"file": 2895352, "stripped": 2424136, "start": 96851, "memory": 2096, "private": 2092, "peak": 3080},
+    "byte_search": {"file": 2900304, "stripped": 2428232, "start": 100188, "memory": 2096, "private": 2092, "peak": 3076},
+    "csv_total": {"file": 2900280, "stripped": 2428232, "start": 97584, "memory": 2096, "private": 2092, "peak": 3076},
+    "decimal_parse": {"file": 2895352, "stripped": 2424136, "start": 96850, "memory": 2100, "private": 2096, "peak": 2504},
+    "escape_text": {"file": 2904488, "stripped": 2432328, "start": 97240, "memory": 2036, "private": 2032, "peak": 3072},
+    "even_sum": {"file": 2895464, "stripped": 2424136, "start": 97054, "memory": 2100, "private": 2096, "peak": 3080},
+    "grid_path": {"file": 2895552, "stripped": 2424136, "start": 98476, "memory": 2100, "private": 2096, "peak": 5440},
+    "hash_count": {"file": 2895352, "stripped": 2424136, "start": 103330, "memory": 2112, "private": 2108, "peak": 3204},
+    "lexer": {"file": 2895272, "stripped": 2424136, "start": 98163, "memory": 2100, "private": 2096, "peak": 2504},
+    "log_report": {"file": 2895352, "stripped": 2424136, "start": 97745, "memory": 2100, "private": 2096, "peak": 3080},
+    "lower_bound": {"file": 3007832, "stripped": 2514248, "start": 100590, "memory": 2164, "private": 2160, "peak": 3408},
+    "minute_stats": {"file": 3370224, "stripped": 2870600, "start": 97166, "memory": 2476, "private": 2472, "peak": 3136},
+    "money_format": {"file": 2895384, "stripped": 2424136, "start": 96072, "memory": 2096, "private": 2092, "peak": 3656},
+    "order_total": {"file": 2895352, "stripped": 2424136, "start": 97162, "memory": 2096, "private": 2092, "peak": 2888},
+    "range_merge": {"file": 2895400, "stripped": 2424136, "start": 96047, "memory": 2096, "private": 2092, "peak": 2696},
+    "stack_machine": {"file": 2900472, "stripped": 2428232, "start": 100054, "memory": 2096, "private": 2092, "peak": 3076},
+    "tree_lookup": {"file": 2895744, "stripped": 2424136, "start": 98282, "memory": 2096, "private": 2092, "peak": 2500},
+    "utf8_scan": {"file": 2895352, "stripped": 2424136, "start": 96826, "memory": 2096, "private": 2092, "peak": 2504},
+    "varint_sum": {"file": 2895352, "stripped": 2424136, "start": 96828, "memory": 2096, "private": 2092, "peak": 2504}
+   },
+   "go": {
+    "bit_select": {"file": 2505024, "stripped": 1622904, "start": 485024, "memory": 3872, "private": 3860, "peak": 10236},
+    "brackets": {"file": 2373832, "stripped": 1535928, "start": 417967, "memory": 3784, "private": 3772, "peak": 7908},
+    "byte_search": {"file": 2375577, "stripped": 1535928, "start": 508988, "memory": 5844, "private": 4368, "peak": 5856},
+    "csv_total": {"file": 2387969, "stripped": 1544184, "start": 506000, "memory": 5868, "private": 5856, "peak": 7928},
+    "decimal_parse": {"file": 2374266, "stripped": 1535928, "start": 445814, "memory": 3796, "private": 3784, "peak": 5852},
+    "escape_text": {"file": 2386884, "stripped": 1544184, "start": 472561, "memory": 5852, "private": 5840, "peak": 10024},
+    "even_sum": {"file": 2504787, "stripped": 1622904, "start": 460998, "memory": 5908, "private": 5896, "peak": 10352},
+    "grid_path": {"file": 2405484, "stripped": 1556408, "start": 485614, "memory": 5876, "private": 5864, "peak": 16684},
+    "hash_count": {"file": 2504814, "stripped": 1622904, "start": 460545, "memory": 3872, "private": 3860, "peak": 10348},
+    "lexer": {"file": 2374225, "stripped": 1535928, "start": 460796, "memory": 3804, "private": 3792, "peak": 5848},
+    "log_report": {"file": 2373703, "stripped": 1535928, "start": 437602, "memory": 5832, "private": 5820, "peak": 5860},
+    "lower_bound": {"file": 2393255, "stripped": 1548632, "start": 435771, "memory": 3812, "private": 3800, "peak": 12308},
+    "minute_stats": {"file": 2509911, "stripped": 1627000, "start": 432803, "memory": 3860, "private": 3848, "peak": 12376},
+    "money_format": {"file": 2505624, "stripped": 1622904, "start": 460825, "memory": 3868, "private": 3856, "peak": 10304},
+    "order_total": {"file": 2517147, "stripped": 1631096, "start": 442910, "memory": 3876, "private": 3864, "peak": 10376},
+    "range_merge": {"file": 2510301, "stripped": 1627000, "start": 455616, "memory": 5916, "private": 4372, "peak": 10312},
+    "stack_machine": {"file": 2509518, "stripped": 1627000, "start": 464963, "memory": 5912, "private": 5900, "peak": 10576},
+    "tree_lookup": {"file": 2509932, "stripped": 1627000, "start": 487152, "memory": 5916, "private": 4368, "peak": 5960},
+    "utf8_scan": {"file": 2373632, "stripped": 1535928, "start": 479751, "memory": 5832, "private": 5820, "peak": 5852},
+    "varint_sum": {"file": 2373702, "stripped": 1535928, "start": 449557, "memory": 3792, "private": 3780, "peak": 5848}
+   }
+  }
+ }
+}

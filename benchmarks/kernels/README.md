@@ -15,8 +15,9 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
 - **Native code:** when all three check overflow and indices, Slop runs 25% more instructions than Rust and 24% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 14% and 11%.
 - **Checking and building:** Slop's own compiler finds mistakes with fewer instructions than the other three. A build with GCC takes more instructions than in Rust or Go, but fewer than in C++. The C compiler does nearly all of that work.
+- **Binary size, startup and memory:** a Slop kernel is a 19 KiB file, and a Rust kernel is 345 KiB. C++ files are just as small as Slop's, but they load a large shared library. With that library inside, they are 1,358 KiB. Slop starts with about half as many instructions as Rust. When the files include everything, even the C library, Slop is 839 KiB and Rust is 1,245 KiB. Which one starts faster depends on how we link Slop.
 
-These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json) and, for the cost of checking and building, in [build_cost.json](build_cost.json).
+These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json) with two exceptions: the cost of checking and building is in [build_cost.json](build_cost.json), and the size, startup and memory of the finished programs are in [footprint.json](footprint.json).
 
 ![Token and instruction counts for the kernels](../../assets/kernels.svg)
 
@@ -659,6 +660,66 @@ Slop can't prove any of these programs as a whole yet. With `--partial`, it prov
 
 About half of the work in a `slop check` with proofs goes to hashing the compiler. A proof has to notice if anything changes while it runs, including Slop itself, so it does two of these hashes. Each one costs about 360 million instructions, and so does every `slop focus --json`. Running without Z3 takes 2.2 times as many instructions for a check and 1.6 times as many for a build.
 
+### Binary size, startup and memory
+
+These tables describe the finished programs: how big the files are, what startup costs and how much memory a program needs. They cover whole programs with input and output, while [code size](#code-size) and [memory](#memory) above look at the kernels alone. They say nothing about how fast a kernel runs. Every number is a geometric average.
+
+**A small file isn't always a small program.** A usual C++ build leaves its library in a 3,215 KiB shared file and loads it each time the program starts. Rust and Go put their library into each program. Slop compiles its library together with each program. So the table has three groups. The second group includes C++'s library, which makes it a fairer match for the usual builds of Slop, Rust and Go. In the third group, the files include everything, even the C library. Go's usual build already does that.
+
+- **Stripped file** is the size without symbols and debug information. The programs below are all stripped.
+- **Start** counts all instructions outside the operating system, from loading the program until it exits, with the smallest input that works. Most of those instructions are setup, not the kernel's work.
+- **Memory at exit** is what the program has in memory at the end of that run. **Not shared** leaves out memory that other programs are using at the same time, such as the C library.
+- **Peak** is the most memory a program used at any point with the large input from the instruction counts.
+
+<!-- footprint -->
+| 20 programs, KiB | Stripped file | File as built | Start, thousands of instructions | Memory at exit | Not shared | Peak with a large input |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Usual builds** | | | | | | |
+| Slop with GCC | 19 | 22 | 150 | 2,197 | 154 | 3,077 |
+| Slop with Clang | 16 | 19 | 151 | 2,194 | 155 | 3,078 |
+| Rust | 345 | 4,266 | 280 | 2,617 | 446 | 3,545 |
+| Rust, made for size | 292 | 1,966 | 269 | 2,561 | 382 | 3,437 |
+| C++ with GCC | 16 | 20 | 2,586 | 4,231 | 332 | 4,926 |
+| C++ with Clang | 16 | 19 | 2,585 | 4,224 | 320 | 4,919 |
+| Go | 1,541 | 2,381 | 462 | 4,746 | 4,527 | 8,599 |
+| **With the language's own library in the file** | | | | | | |
+| C++ with GCC | 1,358 | 1,741 | 286 | 3,421 | 1,385 | 4,161 |
+| **With everything in the file, even the C library** | | | | | | |
+| Slop with GCC, `-static-pie` | 839 | 918 | 30 | 732 | 724 | 1,630 |
+| Rust, `-static-pie` | 1,245 | 5,239 | 65 | 1,237 | 1,233 | 2,179 |
+| C++ with GCC, `-static-pie` | 2,393 | 2,856 | 98 | 2,116 | 2,112 | 2,997 |
+| Slop with GCC, `-static` | 800 | 879 | 115 | 821 | 813 | 1,699 |
+| C++ with GCC, `-static` | 2,254 | 2,717 | 535 | 2,175 | 2,171 | 3,092 |
+<!-- end footprint -->
+
+- **Size:** built with GCC, a Slop kernel is a 19 KiB file. Rust takes 345 KiB, or 292 KiB when we build it for size. C++ takes 16 KiB, but 1,358 KiB with its library inside. With everything in the file, Slop takes 839 KiB, Rust 1,245 KiB, Go 1,541 KiB and C++ 2,393 KiB.
+- **Start:** Slop needs 150,000 instructions, about half as many as Rust. The usual C++ build needs 2.6 million, mostly to load its shared library. With the library inside, C++ needs about as many as Rust.
+- **Start with everything in the file:** here, how you link matters more than the language. With plain `-static`, Slop needs 115,000 instructions, and Rust starts faster with 65,000. But Rust links with `-static-pie`. With the same option, Slop needs only 30,000. The difference comes from GCC. With `-static`, it adds code that reads the program's exception tables on every start, even if the program never uses them.
+- **Memory:** in the usual builds of Slop, Rust and C++, most of the memory holds shared libraries. A Slop kernel ends with 2,197 KiB in memory, and only 154 KiB of that isn't shared. Rust has 446 KiB that isn't shared, and C++ has 332 KiB. With everything in the file, Slop needs 732 KiB in total and Rust 1,237 KiB. Go needs the most, because its runtime sets up its own heap before the program starts.
+
+The three projects are larger programs and show the same pattern. We have no large input for them, so this table has no peak.
+
+<!-- project footprint -->
+| 3 programs, KiB | Stripped file | File as built | Start, thousands of instructions | Memory at exit | Not shared |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Usual builds** | | | | | |
+| Slop with GCC | 41 | 45 | 185 | 2,323 | 191 |
+| Slop with Clang | 26 | 30 | 183 | 2,288 | 176 |
+| Rust | 354 | 4,277 | 292 | 2,639 | 464 |
+| Rust, made for size | 299 | 1,973 | 286 | 2,588 | 413 |
+| C++ with GCC | 91 | 103 | 2,616 | 4,378 | 442 |
+| C++ with Clang | 71 | 83 | 2,616 | 4,339 | 410 |
+| Go | 1,536 | 2,372 | 501 | 5,119 | 5,107 |
+| **With the language's own library in the file** | | | | | |
+| C++ with GCC | 1,627 | 2,029 | 311 | 3,697 | 1,627 |
+| **With everything in the file, even the C library** | | | | | |
+| Slop with GCC, `-static-pie` | 935 | 1,016 | 47 | 866 | 858 |
+| Rust, `-static-pie` | 1,254 | 5,250 | 76 | 1,248 | 1,244 |
+| C++ with GCC, `-static-pie` | 2,664 | 3,146 | 113 | 2,335 | 2,331 |
+| Slop with GCC, `-static` | 894 | 976 | 141 | 938 | 930 |
+| C++ with GCC, `-static` | 2,527 | 3,009 | 570 | 2,477 | 2,473 |
+<!-- end project footprint -->
+
 ## What each number means
 
 We keep these measurements separate. They answer different questions, so a sum or an average across them would mean nothing.
@@ -670,6 +731,7 @@ We keep these measurements separate. They answer different questions, so a sum o
 - **Trials with whole projects and large programs** add up everything an agent read and wrote. The trials above only count what it wrote. As before, the part with thinking comes from the model's own tokenizer, and the rest from `o200k_base`.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
 - **Checking and building** counts the work of the tools themselves: compilers, linkers and provers. It says nothing about the programs they build.
+- **Binary size, startup and memory** describe whole finished programs. The builds include different things, so only compare sizes within the same group of the table.
 
 Instruction counts hardly change on a busy computer, which is why we use them. They are not run times. A division counts as one instruction but takes much longer than an addition, and Slop checks some multiplications by dividing.
 
@@ -727,11 +789,12 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite mcp
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.build_cost
+.venv/bin/python -m benchmarks.kernels.footprint
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The `footprint` command works the same way with [footprint.json](footprint.json) and takes a few minutes. It needs GCC, Clang, Rust, Go and the static version of the C library. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -776,4 +839,8 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - Go has no native counts. Its runtime would need a different way to measure them.
 - The instruction counts for checking and building leave out what the operating system does for a tool. That makes the counts look lower for tools that map large files into memory, such as Rust's compiler. CPU time includes that work, but it's only a rough guide because our computer was busy.
 - Go's standard library was already in its cache, and C++ didn't use precompiled headers or modules. `go vet` also looks for suspicious code, so it does more than find errors. Go's counts change the most between runs. In an earlier test, `go vet` varied by up to 63% and `go build` by up to 28%, while everything else stayed within 1%.
+- The startup counts also leave out the operating system's work, such as mapping files into memory. That is a large part of a short run. The kernels are so small that these numbers mostly show what each language adds to an empty program.
+- The memory at exit is exact. The peak is less so, because Linux updates it only now and then. It can be off by a few hundred KiB.
+- We ran every program five times and used the middle value. Go still varies a lot, because its runtime uses several threads. In an earlier full run, its average memory for the projects was 25% lower. The other languages' averages stayed within 10% for memory and 1% for instructions.
+- About 90% of an unstripped Rust file is debug information, nearly all from Rust's own library. Cargo leaves it out with `strip = true`, so compare the stripped sizes.
 - We haven't published run times. They need a quiet computer, several trials and different cache states, as the [evaluation plan](../../design/lab.md#tests-that-could-change-the-design) describes. Our [timing runner](times.py) is ready, but it won't start on a busy computer.

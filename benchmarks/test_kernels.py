@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import build_cost, edits, hard, large, native, projects, report, suite, tokens, trials
+from benchmarks.kernels import build_cost, edits, footprint, hard, large, native, projects, report, suite, tokens, trials
 from benchmarks.kernels.projects import desk, trials as project_trials
 
 
@@ -188,6 +188,24 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual("cannot count instructions" in done.stderr, status == 3)
             row = json.loads(done.stdout)
             self.assertEqual((row["instructions"], row["cycles"], row["allocations"]), (None, None, 0))
+
+    def test_memory_is_exact(self):
+        with tempfile.TemporaryDirectory() as work:
+            helper, program = Path(work) / "footprint", Path(work) / "program"
+            subprocess.run(["gcc", "-std=gnu11", "-O2", "-static", "-Wall", "-Wextra", "-Werror", suite.HERE / "footprint.c", "-o", helper], check=True)
+            # This touches every page of 8 MiB and exits with 3.
+            source = "static volatile char block[8 << 20]; int main(void) { for (int i = 0; i < 8 << 20; i += 4096) block[i] = 1; return 3; }"
+            subprocess.run(["gcc", "-O2", "-static", "-x", "c", "-", "-o", program], input=source, text=True, check=True)
+            done = subprocess.run([helper, "/dev/null", program], capture_output=True, text=True)
+            if done.returncode:  # Virtual machines often don't allow instruction counts.
+                self.assertIn("cannot count instructions", done.stderr)
+            else:
+                row = json.loads(done.stdout)
+                self.assertEqual(row["status"], 3)
+                self.assertLess(8192, row["private"])
+                self.assertLess(row["private"], 8192 + 1024)
+                self.assertLessEqual(row["memory"], row["peak"])
+                self.assertGreater(row["start"], 2048)
 
     def test_scenario_feedback_comes_from_the_failure(self):
         messages = edits.exchange("plus_sign", "slop")
@@ -448,6 +466,49 @@ class BuildCostTests(unittest.TestCase):
                     self.assertEqual(sorted(programs), wanted, (group, phase, label))
         page = report.PAGE.read_text()
         self.assertEqual(page, report.update_page(page, saved, build_cost.TABLES), "run benchmarks.kernels.build_cost --save again")
+
+
+class FootprintTests(unittest.TestCase):
+    """These build and run nothing."""
+
+    def test_every_row_has_a_build(self):
+        rows = {way for ways in footprint.ROWS.values() for way in ways}
+        for group, name in (("empty", "empty"), ("kernels", "lexer"), ("projects", "ledger")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as work:
+                main, inputs = footprint.prepare(group, name, Path(work))
+                builds = footprint.commands(Path(work), main)
+                self.assertEqual(set(builds), rows)
+                for way, (language, command, cc) in builds.items():
+                    words = [*command, *(Path(cc).read_text().split() if way.startswith("slop-static") else [])]
+                    self.assertEqual("-static" in words, way.endswith("-static"), way)
+                    self.assertEqual("-static-pie" in words or "target-feature=+crt-static" in words, way.endswith("-static-pie"), way)
+                    # Each command names its sources, or builds the whole folder.
+                    sources = [word for word in map(str, command) if word.endswith((".slop", ".rs", ".cpp", ".go"))]
+                    self.assertTrue(sources or command[-1] == ".", way)
+                    self.assertEqual([word for word in sources if not (Path(work) / language / word).is_file()], [], way)
+                # Every C++ file of a project has to be in the build.
+                self.assertEqual({word for word in builds["cpp"][1] if word.endswith(".cpp")}, {path.name for path in (Path(work) / "cpp").glob("*.cpp")})
+                self.assertEqual(set(inputs), {"smallest", "workload"} if group == "kernels" else {"smallest"})
+                self.assertEqual({status for _, (_, status) in inputs.values()}, {0})
+
+    def test_table(self):
+        rows = {way: {"a": {"stripped": 1024, "start": 1000}, "b": {"stripped": 4096, "start": 9000}} for ways in footprint.ROWS.values() for way in ways}
+        table = footprint.table(rows, ("stripped", "start"))
+        self.assertEqual(table.count(" | 2 | 3 |\n"), len(rows))
+        self.assertTrue(table.startswith("| 2 programs, KiB | Stripped file | Start, thousands of instructions |\n"))
+
+    def test_saved_footprints_cover_every_program(self):
+        saved = json.loads(footprint.SAVED.read_text())["results"]
+        wanted = {"empty": ["empty"], "projects": sorted(build_cost.PROJECTS), "kernels": suite.names()}
+        self.assertEqual(set(saved), set(wanted))
+        for group, ways in saved.items():
+            self.assertEqual(set(ways), {way for rows in footprint.ROWS.values() for way in rows})
+            for way, programs in ways.items():
+                self.assertEqual(sorted(programs), wanted[group], (group, way))
+                for row in programs.values():
+                    self.assertEqual(set(row), {*footprint.FIELDS} if group == "kernels" else {*footprint.FIELDS} - {"peak"})
+        page = report.PAGE.read_text()
+        self.assertEqual(page, report.update_page(page, saved, footprint.TABLES), "run benchmarks.kernels.footprint --save again")
 
 
 class GraphicTests(unittest.TestCase):
