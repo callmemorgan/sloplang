@@ -545,6 +545,12 @@ fn print_span(job:Search,path data:Bytes,h:Hit,n col:usize)->Unit = {
   }
 }
 
+// An empty match at the very end selects an unterminated last line. As in
+// ripgrep, it is no match of its own to replace or report, and it only counts
+// if nothing selects the line before.
+pub fn at_edge(h:Hit,data:Bytes,delim:u8)->Bool !{} =
+  h.found && data.len>0 && h.start==data.len && data[data.len-1]!=delim
+
 // Keep one pending match while walking lines. "cover" is the exclusive
 // end of the most recent span. Several matches may share a physical line
 // and a single match may cover many lines. Only -o and --vimgrep repeat
@@ -560,7 +566,11 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       if job.quiet || job.names || job.missing || hits==job.max { break }
       h = following(q,data,h)
     }
-    return hits
+    if !at_edge(h,data,f.delim) { return hits }
+    if hits==0 { return 1 }
+    // The walk below finds out whether to count the last line too.
+    h = next_hit(q,data,0)
+    hits = 0
   }
   let mut pos = 0
   let mut n = 0
@@ -571,9 +581,11 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut continued = false
   let mut column = 0
   let mut block = 0
+  let mut skipped = data.len
+  let mut joined = false
   let pass = emit && job.pass
   let context = emit && (job.before>0 || job.after>0)
-  let spans = !q.invert && (f.only || f.vim || f.format.replace)
+  let spans = !q.invert && (!emit || f.only || f.vim || f.format.replace)
   while pos<data.len decreases data.len-pos {
     n = n+1
     let row = n
@@ -584,7 +596,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     // A renderer replaying it must stop before the next excluded hit.
     let remaining = job.max-(if carried && hits>0 then hits-1 else hits)
     if !carried { block=pos }
-    let starts = h.found && h.start<=end && h.start<data.len && (q.invert || hits<job.max)
+    let starts = h.found && h.start<=end && (h.start<data.len || at_edge(h,data,f.delim)) && (q.invert || hits<job.max)
     let take = if q.invert then !carried && !starts && hits<job.max else starts || carried
     if take && (job.quiet || job.names || job.missing) { return 1 }
     if emit && ((pass && n==1) || (!pass && take && hits==0)) { file_heading(job,path,prior) }
@@ -637,10 +649,13 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       }
       h = next_row(q,data,h,f.delim)
       let bare = spans && h.found && h.end==cover
-      if bare { h=following(q,data,h) }
+      if bare {
+        skipped = cover
+        h = following(q,data,h)
+      }
       // If a replacement swallowed a newline, append the next matching
       // row directly. Nonmatching lines never get pulled into the group.
-      if rewrite && cover>end && cover<data.len && hits<job.max && (bare || (h.found && h.start<data.len)) {
+      if rewrite && cover>end && cover<data.len && hits<job.max && (bare || (h.found && h.start<data.len) || at_edge(h,data,f.delim)) {
         let boundary = find_byte(data,cover,f.delim)
         if !bare && h.start<=boundary && !stream && !f.vim then { joins=true }
         else if bare || h.start<=boundary {
@@ -673,6 +688,11 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
       last = n
       if after>0 { after=after-1 }
     }
+    if take && !q.invert && !carried && hits==before && !joined {
+      if emit && (f.only || f.vim) { whole_row(f,path,line_text(f,data,pos,end),row,pos) }
+      hits = hits+1
+    }
+    joined = take || pos==skipped
     pos = next
     if hits==job.max && !pass && after==0 && pos>=cover { break }
   }

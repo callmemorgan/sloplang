@@ -254,6 +254,17 @@ class SearchReportTests(AppTests):
         self.assertEqual([doc["data"]["line_number"] for doc in docs[1:-1]], [1, 5, 8])
         self.assertEqual((stats["matched_lines"], stats["matches"]), (3, 0))
 
+    def test_multiline_reports_an_unterminated_line_selected_at_its_end(self):
+        for args, rows, counts in (((r"\s*$",), [(1, "a\n", 1), (2, "b", 0)], (2, 1)),
+                                   ((r"\s*\z",), [(2, "b", 0)], (1, 0)), ((r"\z",), [(2, "b", 0)], (1, 0)),
+                                   (("-v", r"\s*\z"), [(1, "a\n", 0)], (1, 0))):
+            with self.subTest(args=args):
+                docs, stats = self.events("-U", *args, data=b"a\nb")
+                self.assertEqual([(doc["data"]["line_number"], doc["data"]["lines"]["text"],
+                                   len(doc["data"]["submatches"])) for doc in docs[1:-1]], rows)
+                self.assertEqual((stats["matched_lines"], stats["matches"]), counts)
+        self.assertEqual(self.events("-Uv", r"\s*$", data=b"a\nb", status=1)[0], [])
+
     def test_summary_only_modes_count_all_inputs(self):
         self.write("left", b"x x\n")
         self.write("right", b"x")

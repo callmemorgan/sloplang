@@ -1,6 +1,6 @@
 use apps.grep.events.{Events,Stats,events,begin_file,start_line,submatch,finish_line,end_file,summary}
 use apps.grep.query.{Query,Hit,for_text,next_hit,following,next_row}
-use apps.grep.search.{Search,search_decoded,line_text,text_prefix}
+use apps.grep.search.{Search,search_decoded,line_text,text_prefix,at_edge}
 
 // The serial driver owns one accumulator for the whole invocation. File
 // scopes keep no references in it, so their input can be released at once.
@@ -82,7 +82,8 @@ fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,joi
   }
   let tail=if data[stop-1]==delim then 0 else 1
   let height=count_byte(data[start..stop],delim)+tail
-  Block(stop,height,hits!=0 || (joined && (q.invert || limit>0)),hits,h,next)
+  let bare=joined || (stop==data.len && at_edge(h,data,delim))
+  Block(stop,height,hits!=0 || (bare && (q.invert || limit>0)),hits,h,next)
 }
 
 fn emit(e:Events,job:Search,q:Query,data body:Bytes,start stop n:usize,w:Words,context:Bool)->Unit = {

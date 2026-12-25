@@ -1214,6 +1214,33 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uno", r"^\s*c?", data=data), b"8:c\n")
         self.assertEqual(self.invoke("-Uvn", r"^\s*$", data=b"a\r\n\r\n\r\nb"), b"1:a\r\n4:b\n")
 
+    def test_multiline_selects_an_unterminated_line_by_an_empty_match_at_its_end(self):
+        self.require_pcre()
+        for args, status, expected in (
+            ((r"\s*$",), 0, b"1:a\n2:b\n"), ((r"\s*\z",), 0, b"2:b\n"), ((r"\z",), 0, b"2:b\n"),
+            (("-v", r"\s*$"), 1, b""), (("-v", r"\s*\z"), 0, b"1:a\n"), (("-v", r"\z"), 0, b"1:a\n"),
+            (("-c", r"\s*$"), 0, b"1\n"), (("-c", r"\z"), 0, b"1\n"), (("-vc", r"\z"), 0, b"1\n"),
+            (("-l", r"\z"), 0, b"<stdin>\n"), (("-q", r"\z"), 0, b""), (("--files-without-match", r"\z"), 1, b""),
+            (("-m1", r"\s*$"), 0, b"1:a\n"), (("-B1", r"\z"), 0, b"1-a\n2:b\n"), (("-A1", r"\z"), 0, b"2:b\n"),
+            # It is no match of its own. Unless the line before matches too, the whole line stands in for it.
+            (("-o", r"\s*$"), 0, b""), (("-o", r"\z"), 0, b"2:b\n"), (("--vimgrep", "-I", r"\z"), 0, b"2:b\n"),
+            (("--vimgrep", "-I", r"\s*$"), 0, b"1:2:a\n"), (("-r", "X", r"\s*$"), 0, b"1:aX\n2:b\n"),
+            (("-r", "X", "-M9", r"\s*$"), 0, b"1:aX\n2:b\n"), (("-r", "X", r"a\n|\z"), 0, b"1:Xb\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-Un", *args, data=b"a\nb", status=status), expected)
+        for args, expected in (
+            (("-o",), b"1:a\n4:d\n"), (("-c",), b"2\n"), (("--vimgrep", "-I"), b"1:1:a\n4:d\n"), (("-om1",), b"1:a\n"),
+            (("-o", "-A1"), b"1:a\n2-b\n--\n4:d\n"), (("-o", "-A3"), b"1:a\n2-b\n3-c\n4:d\n"), (("-cm1",), b"1\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-Un", *args, r"a|\z", data=b"a\nb\nc\nd"), expected)
+        # An empty match selects line 2 here, so the last line is not on its own.
+        self.assertEqual(self.invoke("-Uc", r"\s*$", data=b"\n\nb"), b"1\n")
+        self.assertEqual(self.invoke("-Uno", r"\s*$", data=b"\n\nb"), b"")
+        self.assertEqual(self.invoke("-Un", r"\z", data=b"a\nb\n", status=1), b"")
+        self.assertEqual(self.invoke("-Un", r"\s*$", data=b"a\nb\n"), b"1:a\n2:b\n")
+
     def test_multiline_vimgrep_rows_show_the_replacement(self):
         self.require_pcre()
         data = b"xa\nby a\nb\nc\na\nb"
