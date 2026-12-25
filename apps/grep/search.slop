@@ -559,6 +559,8 @@ pub fn at_edge(h:Hit,data:Bytes,delim:u8)->Bool !{} =
 fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let f = job.style
   let q = job.q
+  // The notice for a binary file needs only one match, like -q and -l.
+  let probe = !emit && (!job.count || job.quiet || job.names || job.missing)
   let mut h = next_hit(q,data,0)
   let mut hits = 0
   if !emit && !q.invert {
@@ -566,7 +568,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     let mut edge = data.len
     while h.found && h.start<data.len && (hits<job.max || (h.start<=edge && h.end<=edge+1)) decreases data.len-h.start {
       hits = hits+1
-      if job.quiet || job.names || job.missing { break }
+      if probe { break }
       if hits==job.max { edge=find_byte(data,if h.end>h.start then h.end-1 else h.end,f.delim) }
       h = following(q,data,h)
     }
@@ -599,7 +601,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     if !carried { block=pos }
     let starts = h.found && h.start<=end && (h.start<data.len || at_edge(h,data,f.delim)) && (q.invert || hits<job.max)
     let take = if q.invert then !carried && !starts && hits<job.max else starts || carried
-    if take && (job.quiet || job.names || job.missing) { return 1 }
+    if take && probe { return 1 }
     if emit && ((pass && n==1) || (!pass && take && hits==0)) { file_heading(job,path,prior) }
     if take {
       if context { context_before(job,path,data,pos,n,last) }
@@ -858,10 +860,10 @@ pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !
     if found && job.names && !job.quiet { heading(f,path) }
     return found
   }
-  let count = if binary && !job.count then (if binary_match(job.q,data) then 1 else 0)
+  let count = if job.q.multiline then multiline(job,path,data,emit && !binary,prior)
+    else if binary && !job.count then (if binary_match(job.q,data) then 1 else 0)
     else if job.q.literals.folded && !job.q.invert && (job.names || job.quiet || job.missing) then
       (if selected(job.q,data) then 1 else 0)
-    else if job.q.multiline then multiline(job,path,data,emit,prior)
     else matching_rows(job,path,data,emit,prior,invert_count,clean==data.len)
   let found = if job.missing then count==0 else count!=0
   if job.quiet { return found }

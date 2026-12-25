@@ -1279,6 +1279,23 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-U", "--null-data", "^[BC]=.", data=b"A=1\0B=2\0\nC=3\0"), b"\nC=3\0")
         self.assertEqual(self.invoke("-Uc", "--null-data", r"(?i)\x61", data=b"a A\0a\0"), b"2\0")
 
+    def test_multiline_finds_a_match_across_lines_in_a_binary_file(self):
+        self.require_pcre()
+        data = b"\0hdr\nfoo\nbar\n"
+        self.write("dir/bin", data)
+        notice = b'binary file matches (found "\\0" byte around offset 0)\n'
+        for args, status, expected in (
+            ((), 0, notice), (("-no",), 0, notice), (("-v",), 0, notice), (("-l",), 0, b"dir/bin\n"), (("-q",), 0, b""),
+            (("--files-without-match",), 1, b""), (("-c",), 0, b"1\n"), (("-a",), 0, b"foo\nbar\n"),
+            (("--binary", "-H"), 0, b"dir/bin: " + notice),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-U", *args, r"foo\nbar", "dir/bin", status=status), expected)
+        self.assertEqual(self.invoke("-U", "--binary", r"foo\nbar", "dir"), b"dir/bin: " + notice)
+        self.assertEqual(self.invoke("-U", r"foo\nbar", "dir", status=1), b"")
+        self.assertEqual(self.invoke("-U", r"foo\nbar", data=data), notice)
+        self.assertEqual(self.invoke("-U", r"bar\nfoo", data=data, status=1), b"")
+
     def test_multiline_limit_finishes_its_last_line(self):
         self.require_pcre()
         data = b"foo foo\nfoo\n"
