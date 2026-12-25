@@ -713,6 +713,10 @@ class AwkTests(AppTests):
             self.assertEqual(self.invoke('END {print NF,$2}', first, 'FS=,'), b"2 first\n")
             self.assertEqual(self.invoke('BEGIN {getline v} END {print NF,$2}', first, 'FS=,'),
                              b"2 first\n")
+            # A getline in END can reach FS=, while the record from before
+            # exit is still current. The next rule keeps its old fields.
+            self.assertEqual(self.invoke('NR==3 {exit} END {getline; print NF,$1} END {print NF,$1}',
+                                         first, 'FS=,'), b"2 c\n2 c\n")
             self.assertEqual(self.invoke('BEGIN {getline x}', Path(directory)/"missing", status=2), b"")
         self.assertEqual(self.invoke('{print prefix,$2}', 'prefix=tag', 'FS=:', data=b"a:b"),
                          b"tag b\n")

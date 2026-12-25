@@ -9,13 +9,14 @@ use apps.awk.fast.{Scan,compile_scan,compile_test,scan,guard,string_match,relati
 
 fn blocks(s:State,row:Row,phase:Bytes)->Unit = {
  if failed(s.g.p) { return () }
- if phase=="END" { final_fields(s,row) }
  let g=s.g
  let mut id=first_rule(g)
  let mut left=word_len(g.nodes)
  while id!=0 && !failed(g.p) decreases left {
   let r=node(g,id)
   if r.op==phase {
+   // A getline in one END rule can apply FS=x before the next rule runs.
+   if phase=="END" { final_fields(s,row) }
    let done=execute(Frame(s,row,current_fs(s)),r.c)
    if interrupted(done) { break }
   }
