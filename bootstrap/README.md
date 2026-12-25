@@ -367,7 +367,7 @@ For a specific use of those vectors, [`make prove-report`](../design/verificatio
 
 ## Floating point
 
-In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. Real literals round once and compile to exact hexadecimal C constants. Nonfinite literals are rejected. Write `real(1)+0.5` to convert explicitly.
+In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. Real literals round once and compile to exact hexadecimal C constants. Nonfinite literals are rejected. Write `real(1)+0.5` to convert explicitly. On 32-bit x86, programs built with GCC use SSE2 so each result rounds once, as `f64` requires. They need a processor with SSE2.
 
 `parse_real("12.5ms")` parses the longest numeric prefix and returns zero when none is present. `real_end` reports where parsing stopped. Guard conversions with `real_fits` before calling `real_uint`, which requires a finite, nonnegative input whose truncated value fits. Division and `real_rem` check for zero. [Floating-point arithmetic](real.h) is outside the proof lab.
 

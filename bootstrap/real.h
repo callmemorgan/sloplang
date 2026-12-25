@@ -1,6 +1,12 @@
 #ifndef SLOP_REAL_H
 #define SLOP_REAL_H
 
+// By default GCC computes in 80-bit registers on 32-bit x86, so a result
+// rounds twice and can differ from the same expression stored in memory.
+#if defined(__i386__) && defined(__GNUC__) && !defined(__clang__) && __FLT_EVAL_METHOD__ == 2
+#pragma GCC target("sse2,fpmath=sse")
+#endif
+
 // Ordinary Slop programs use the startup C locale and round-to-nearest.
 #include <float.h>
 #include <math.h>
