@@ -122,9 +122,28 @@ class FinderCase(AppTests):
         self.check_names(("a)", "(a)", "b"), [*table, ("()", ["a)", "(a)", "b"])])
         self.check_names([], [("a)", ["a)", "(a)"])], "-F")
 
+    WIDE_NAMES = ("a", "ab", "é", "éa", "É", "日", "日本", "x日", "naïve.txt", "café")
+
+    def check_whole_characters(self):
+        one = ["a", "é", "É", "日"]
+        self.check_names(self.WIDE_NAMES, [
+            ("^caf.$", ["café"]), ("^na.ve", ["naïve.txt"]), ("^na.-", []), ("^.$", one), ("^.{2}$", ["ab", "éa", "日本", "x日"]),
+            ("^[^a]$", one[1:]), ("^[^-a]$", one[1:]), ("^[^]a-]$", one[1:]), ("^[^[:upper:]b-]$", one), (r"^\D$", one),
+            ("^x[^.].?$", ["x日"]), ("b[^]-a]*$", ["ab"]),
+            # A repeat takes a whole letter too, not its last byte.
+            ("^é?a$", ["a", "éa"]), ("^日?本?$", ["日", "日本"]), ("^é*ab?$", ["a", "ab", "éa"]),
+            (r"^é?[\x61]$", ["a", "éa"]), ("^x?日{1}$", ["日", "x日"]), ("^(日|本)+$", ["日", "日本"])], "-s")
+        self.check_lines(["tree/x\x1b[1;32m日\x1b[0m"], "-calways", ".$", "--and", "^x[^a]$", "tree")
+        # A backtracking engine gives up on these.
+        name = "éq" + "x" * 200
+        self.check_names([name], [("(.*.*)*q", [name]), ("(.?){30}q", [name])])
+
 
 class PortableFinderTests(FinderCase):
     cppflags = ("-DSLOP_NO_PCRE2",)
+
+    def test_whole_characters_without_pcre(self):
+        self.check_whole_characters()
 
     def test_folded_ranges_without_pcre(self):
         self.check_names(("a_b", "ab", "README", "a[b", "7~"), self.RANGES)
@@ -315,6 +334,18 @@ class FinderTests(FinderCase):
         self.check_lines(["tree/\x1b[1;32mfoo.t\x1b[0mxt"], "-calways", "f.+?t", "tree")
         self.check_problems([("a+?(", "missing closing parenthesis"),
                              (r"[\w](?=a)", "assertions and backreferences are unsupported")])
+
+    def test_whole_characters(self):
+        self.check_whole_characters()
+
+    def test_letters_outside_ascii_in_patterns(self):
+        self.require_pcre()
+        self.check_names(self.WIDE_NAMES, [("^[é日]$", ["é", "日"]), ("^[^é]$", ["a", "É", "日"]), ("^[à-ü]$", ["é"])], "-s")
+        self.check_names([], [("^é", ["é", "É", "éa"]), ("^(x|é).?$", ["é", "É", "éa", "x日"]), ("^[é]$", ["é", "É"])], "-i")
+        # PCRE2 gives up on the last name, which is not valid UTF-8.
+        name = os.fsdecode(b"\xc3\xa9" * 60 + b"\xff.")
+        self.check_names([name], [("(é|.)*[xy]$", []), (r"^\wé{9}", [name])])
+        self.check_problems([("(é.{0,200}){0,200}", "regular expression too complex")])
 
     def test_translated_patterns_agree_on_case_paths_and_color(self):
         self.put(".git/index", git_index([(name, 0o100644, 0) for name in ("sub/XFOO.txt", "sub/xfoo.txt")]))

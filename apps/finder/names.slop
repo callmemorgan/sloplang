@@ -9,11 +9,13 @@ use std.pcre.{perl_pattern}
 pub type Suffix = {text:Bytes,whole:Bool,range:Bytes}
 pub type Query = {
   text:Bytes,fold:Bool,fixed:Bool,suffix:Suffix,globs:WordMap,engine:Pattern,
-  // An ERE reads classes such as \w and folds case only for ASCII names.
-  // If mixed, wide matches all the others.
-  wide:Pattern,mixed:Bool
+  // An ERE matches bytes, reads classes such as \w and folds case only for
+  // ASCII names. The others are for wide, but if valid is set, it leaves names
+  // that are not valid UTF-8 to the ERE. PCRE2 can run out of steps on those.
+  wide:Pattern,valid:Bool
 }
-pub fn engine_for(q:Query,name:Bytes)->Pattern = if q.mixed && !is_ascii(name) then q.wide else q.engine
+pub fn engine_for(q:Query,name:Bytes)->Pattern =
+  if is_ascii(name) || (q.valid && utf8_error(name)!=name.len) then q.engine else q.wide
 
 // Captures are never returned by a file search. A non-capturing or named
 // group can use an ordinary ERE group for the same membership test.
@@ -48,6 +50,7 @@ fn token(s:Bytes,i:usize,bracket:Bool)->Token = {
     let close=find_bytes(s,i+2,":]")
     if close<s.len { return Token(close+2,0) }
   }
+  if c>=128 && !bracket { return Token(skip_range(s,i+1,128,191),0) }
   if bracket || (c!=40 && c!=91) { return Token(i+1,widen(c)) }
   let group=group_end(s,i)
   if c==40 { return Token(if group>i then group else i+1,0) }
@@ -284,8 +287,15 @@ fn foreign(s:Bytes)->usize = {
   level
 }
 
+// An ERE has plain groups only, and would repeat just the last byte of a letter
+// that is not in one.
+fn grouped(expr:Bytes,i end:usize,bracket:Bool)->Bytes = {
+  if expr[i]==40 { return "(" }
+  if bracket || expr[i]<128 || end==expr.len || !contains("*+?{",expr[end]) { return expr[i..end] }
+  join_bytes("(",join_bytes(expr[i..end],")"))
+}
+
 fn regex_text(expr:Bytes)->Bytes = {
-  if !contains(expr,92) && !contains(expr,40) { return expr }
   let text=buffer()
   let mut i=0
   let mut bracket=false
@@ -293,8 +303,45 @@ fn regex_text(expr:Bytes)->Bytes = {
     let end=token(expr,i,bracket).end
     if starts_with(expr,i,"\\d") then buf_append(text,"[0-9]")
     else if starts_with(expr,i,"\\D") then buf_append(text,"[^0-9]")
-    else buf_append(text,if expr[i]==40 then "(" else expr[i..end])
+    else buf_append(text,grouped(expr,i,end,bracket))
     bracket=in_class(expr[i],bracket)
+    i=end
+  }
+  buf_bytes(text)
+}
+
+// Rewrite an ERE for names outside ASCII. A dot or a negated set takes a byte
+// that can start a character, and then the bytes that continue it. The faster
+// .* already takes any run of characters.
+fn whole_characters(expr:Bytes)->Bytes = {
+  let b=buffer()
+  buf_push(b,128)
+  buf_push(b,45)
+  buf_push(b,191)
+  let rest=buf_take_bytes(b)
+  let text=buffer()
+  let mut i=0
+  let mut bracket=false
+  let mut open=false
+  while i<expr.len decreases expr.len-i {
+    let mut end=token(expr,i,bracket).end
+    let set=!bracket && starts_with(expr,i,"[^")
+    if set || (!bracket && expr[i]==46 && !starts_with(expr,end,"*")) then {
+      // A - that comes first has to stay there.
+      if set && starts_with(expr,end,"-") { end=end+1 }
+      buf_append(text,"(")
+      buf_append(text,if set then expr[i..end] else "[^")
+      buf_append(text,rest)
+      if !set { buf_push(text,93) }
+      open=true
+    } else { buf_append(text,expr[i..end]) }
+    bracket=in_class(expr[i],bracket)
+    if open && !bracket {
+      buf_push(text,91)
+      buf_append(text,rest)
+      buf_append(text,"]*)")
+      open=false
+    }
     i=end
   }
   buf_bytes(text)
@@ -308,8 +355,8 @@ fn translated(expr:Bytes,pcre:Bool)->Result[Bytes,Bytes] = {
   let mut bracket=false
   while i<expr.len decreases expr.len-i {
     let end=token(expr,i,bracket).end
-    buf_append(text,if pcre && !bracket && expr[i]==36 then "(?:\\z)"
-                    else if !pcre && expr[i]==40 then "("
+    buf_append(text,if !pcre then grouped(expr,i,end,bracket)
+                    else if !bracket && expr[i]==36 then "(?:\\z)"
                     else expr[i..end])
     bracket=in_class(expr[i],bracket)
     i=end
@@ -363,10 +410,13 @@ fn in_range(c:u8,range:Bytes,fold:Bool)->Bool = {
   range[0]<=other && other<=range[2]
 }
 
+fn ere(source:Bytes,fold:Bool)->Result[Pattern,Bytes] = pattern(if fold then fold_ranges(source) else source,fold)
+
 fn ordinary(text:Bytes,source:Result[Bytes,Bytes],fold:Bool)->Result[Query,Bytes] = {
   let expr=source?
-  let engine=pattern(if fold then fold_ranges(expr) else expr,fold)?
-  Ok(Query(text,fold,false,required_suffix(expr),word_map(),engine,engine,false))
+  let engine=ere(expr,fold)?
+  let wide=match ere(whole_characters(expr),fold) { Ok(p) => p, Err(reason) => engine }
+  Ok(Query(text,fold,false,required_suffix(expr),word_map(),engine,wide,false))
 }
 
 // Quote the original argument, before translating escapes and case flags.
@@ -402,16 +452,16 @@ fn quoted_literal(text:Bytes)->Bytes = {
 fn regex_query(raw text:Bytes,fold:Bool)->Result[Query,Bytes] = {
   let level=foreign(text)
   let source=if level==2 then translated(text,false) else Ok(regex_text(text))
-  if level>0 && pcre_available() {
+  if (level>0 || !is_ascii(text)) && pcre_available() {
     match perl_translated(text,fold) {
       Ok(wide) => {
         match ordinary(text,source,fold) {
           Ok(q) => {
             // Only the wide engine folds a non-ASCII literal end.
             let end=if fold && !is_ascii(q.suffix.text) then no_suffix() else q.suffix
-            return Ok(Query(text,fold,false,end,q.globs,q.engine,wide,true))
+            return Ok(Query(text,fold,false,end,q.globs,q.engine,wide,level==0))
           },
-          Err(reason) => { return Ok(Query(text,fold,false,no_suffix(),word_map(),wide,wide,false)) }
+          Err(reason) => if level>0 { return Ok(Query(text,fold,false,no_suffix(),word_map(),wide,wide,false)) }
         }
       },
       Err(reason) => if level==2 { return Err(regex_problem(raw,own_words(reason))) }
