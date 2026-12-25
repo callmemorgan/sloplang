@@ -622,6 +622,8 @@ STANDARD = {
     "heap_set": (VOID, "WordHeap", SIZE, SIZE), "heap_share": (BOOL, "WordHeap", "WordMap", SIZE),
     "heap_part": (SIZE, "WordHeap", SIZE), "heap_swap": (BOOL, "WordHeap", SIZE, SIZE, SIZE),
     **dict.fromkeys(("heap_add", "heap_wait"), (SIZE, "WordHeap", SIZE, SIZE)),
+    "state_open": (SIZE, "WordHeap", "WordMap"), "state_save": (BOOL, "WordHeap", "WordMap", DATA, BOOL, DATA, SIZE),
+    "state_wanted": (BOOL,), "state_changes": (DATA,), "state_restart": (VOID,), "state_hash": (DATA, DATA),
     "strings": ("Strings",), "text_set": (VOID, "Strings", SIZE, DATA),
     "open_input": ("Input", DATA), "input_reopen": (VOID, "Input", DATA),
     "input_error": (SIZE, "Input"), "input_chunk": (DATA, "Input", SIZE), "input_close": (VOID, "Input"),
