@@ -1,0 +1,162 @@
+kernel = "lexer"
+kind = "compile"
+task = "Accept character literals: between single quotes, either any one byte except a backslash, or a backslash and any byte after it. Give them a token kind of their own, but count them together with the texts. If the closing quote is not where it should be, report an open text at the first quote."
+slip = "The new token kind is added and the reader returns it, but the place that counts tokens by kind does not handle it."
+
+[[cases]]
+input = "'a' + x\n"
+output = "1 0 1 1\n"
+status = 0
+
+[[cases]]
+input = "'\\'' '\"'"
+output = "0 0 2 0\n"
+status = 0
+
+[[cases]]
+input = "f('ab')"
+output = "open text at 2\n"
+status = 1
+
+[[cases]]
+input = "x = '"
+output = "open text at 4\n"
+status = 1
+
+[[cases]]
+input = "'\\'"
+output = "open text at 0\n"
+status = 1
+
+[[cases]]
+input = "''"
+output = "open text at 0\n"
+status = 1
+
+[[cases]]
+input = "'''"
+output = "0 0 1 0\n"
+status = 0
+
+[[cases]]
+input = "c = 'a'"
+output = "1 0 1 1\n"
+status = 0
+
+[slop]
+edit = '''
+<<<<<<<
+type Token = Name | Number | Text | Symbol | End
+=======
+type Token = Name | Number | Text | Char | Symbol | End
+>>>>>>>
+<<<<<<<
+      return Ok(Text)
+=======
+      return Ok(Text)
+    }
+    if c==39 {
+      at=at+(if at<src.len && src[at]==92 then 2 else 1)
+      if at>=src.len || src[at]!=39 { return Err(OpenText(start)) }
+      at=at+1
+      return Ok(Char)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+      Text => { texts=texts+1 },
+=======
+      Text | Char => { texts=texts+1 },
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    Text,
+=======
+    Text,
+    Char,
+>>>>>>>
+<<<<<<<
+                return Ok(Token::Text);
+=======
+                return Ok(Token::Text);
+            }
+            b'\'' => {
+                *at += if src.get(*at) == Some(&b'\\') { 2 } else { 1 };
+                if src.get(*at) != Some(&b'\'') {
+                    return Err(Bad::OpenText(start));
+                }
+                *at += 1;
+                return Ok(Token::Char);
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+            Token::Text => counts.texts += 1,
+=======
+            Token::Text | Token::Char => counts.texts += 1,
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+enum class Token { Name, Number, Text, Symbol, End };
+=======
+enum class Token { Name, Number, Text, Char, Symbol, End };
+>>>>>>>
+<<<<<<<
+            return Token::Text;
+=======
+            return Token::Text;
+        }
+        if (c == '\'') {
+            at += at < src.size() && src[at] == '\\' ? 2 : 1;
+            if (at >= src.size() || src[at] != '\'') {
+                return std::unexpected(Bad{Bad::OpenText, start});
+            }
+            ++at;
+            return Token::Char;
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        case Token::Text:
+=======
+        case Token::Text:
+        case Token::Char:
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	Text
+=======
+	Text
+	Char
+>>>>>>>
+<<<<<<<
+			return Text, at + 1, nil
+=======
+			return Text, at + 1, nil
+		case c == '\'':
+			if at < len(src) && src[at] == '\\' {
+				at++
+			}
+			at++
+			if at >= len(src) || src[at] != '\'' {
+				return End, at, Bad{OpenText, start}
+			}
+			return Char, at + 1, nil
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		case Text:
+=======
+		case Text, Char:
+>>>>>>>
+'''

@@ -1,0 +1,83 @@
+kernel = "decimal_parse"
+kind = "clean"
+task = "Files saved on Windows fail with a bad digit. Let every line, also a last one without a newline, end with one optional carriage return that is not part of the number. A line with nothing else is still an empty number, and error positions still count every byte."
+slip = ""
+
+[[cases]]
+input = "12\r\n"
+output = "12\n"
+status = 0
+
+[[cases]]
+input = "1\r\n-2\r\n30"
+output = "29\n"
+status = 0
+
+[[cases]]
+input = "4\r\n5x\r\n"
+output = "bad digit at 4\n"
+status = 1
+
+[[cases]]
+input = "7\n\r\n"
+output = "empty number at 2\n"
+status = 1
+
+[[cases]]
+input = "12\r\r\n"
+output = "bad digit at 2\n"
+status = 1
+
+[[cases]]
+input = "5\r"
+output = "5\n"
+status = 0
+
+[slop]
+edit = '''
+<<<<<<<
+    match total +? number(src,lo,hi)? {
+=======
+    let end=if hi>lo && src[hi-1]==13 then hi-1 else hi
+    match total +? number(src,lo,end)? {
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+        total = total
+            .checked_add(number(src, lo, hi)?)
+=======
+        let end = if hi > lo && src[hi - 1] == b'\r' {
+            hi - 1
+        } else {
+            hi
+        };
+        total = total
+            .checked_add(number(src, lo, end)?)
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+        auto n = number(src, lo, hi);
+=======
+        std::size_t end = hi > lo && src[hi - 1] == '\r' ? hi - 1 : hi;
+        auto n = number(src, lo, end);
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+		n, err := number(src, lo, hi)
+=======
+		end := hi
+		if hi > lo && src[hi-1] == '\r' {
+			end = hi - 1
+		}
+		n, err := number(src, lo, end)
+>>>>>>>
+'''

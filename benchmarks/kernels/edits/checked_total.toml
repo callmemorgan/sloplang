@@ -1,0 +1,157 @@
+kernel = "varint_sum"
+kind = "clean"
+task = "Stop wrapping the total. If adding a number takes it past 64 bits, report \"too big\" with the position where that number starts, in the same form as the other errors. The first error in the input still wins."
+slip = ""
+
+[[cases]]
+input = "\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u0001"
+output = "too big at 10\n"
+status = 1
+
+[[cases]]
+input = "\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u0005"
+output = "too big at 10\n"
+status = 1
+
+[[cases]]
+input = "\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u00ff\u00ff"
+output = "too big at 10\n"
+status = 1
+
+[[cases]]
+input = "\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001\u0000"
+output = "18446744073709551615\n"
+status = 0
+
+[[cases]]
+input = "\u0005\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u00ff\u0001"
+output = "too big at 1\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+type Bad = Truncated(usize) | TooLong(usize)
+=======
+use std.arithmetic.{Overflow}
+
+type Bad = Truncated(usize) | TooLong(usize) | TooBig(usize)
+>>>>>>>
+<<<<<<<
+// Add every number. The total wraps at 64 bits.
+=======
+// Add every number. The total must fit in 64 bits.
+>>>>>>>
+<<<<<<<
+  while at<src.len decreases src.len-at { total=total +% decode(src,mut at)? }
+=======
+  while at<src.len decreases src.len-at {
+    let start=at
+    match total +? decode(src,mut at)? {
+      Ok(next) => { total=next },
+      Err(e) => { return Err(TooBig(start)) }
+    }
+  }
+>>>>>>>
+<<<<<<<
+    TooLong(at) => fail("too long",at)
+=======
+    TooLong(at) => fail("too long",at),
+    TooBig(at) => fail("too big",at)
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    TooLong(usize),
+=======
+    TooLong(usize),
+    TooBig(usize),
+>>>>>>>
+<<<<<<<
+// Add every number. The total wraps at 64 bits.
+=======
+// Add every number. The total must fit in 64 bits.
+>>>>>>>
+<<<<<<<
+        total = total.wrapping_add(decode(src, &mut at)?);
+=======
+        let start = at;
+        total = total
+            .checked_add(decode(src, &mut at)?)
+            .ok_or(Bad::TooBig(start))?;
+>>>>>>>
+<<<<<<<
+        Err(Bad::TooLong(at)) => ("too long", at),
+=======
+        Err(Bad::TooLong(at)) => ("too long", at),
+        Err(Bad::TooBig(at)) => ("too big", at),
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+    enum Kind { Truncated, TooLong } kind;
+=======
+    enum Kind { Truncated, TooLong, TooBig } kind;
+>>>>>>>
+<<<<<<<
+// Add every number. The total wraps at 64 bits.
+=======
+// Add every number. The total must fit in 64 bits.
+>>>>>>>
+<<<<<<<
+    while (at < src.size()) {
+=======
+    while (at < src.size()) {
+        std::size_t start = at;
+>>>>>>>
+<<<<<<<
+        __builtin_add_overflow(total, *value, &total);
+=======
+        if (__builtin_add_overflow(total, *value, &total)) {
+            return std::unexpected(Bad{Bad::TooBig, start});
+        }
+>>>>>>>
+<<<<<<<
+    const char *reasons[] = {"truncated", "too long"};
+=======
+    const char *reasons[] = {"truncated", "too long", "too big"};
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	"io"
+=======
+	"io"
+	"math"
+>>>>>>>
+<<<<<<<
+	TooLong
+=======
+	TooLong
+	TooBig
+>>>>>>>
+<<<<<<<
+// Add every number. The total wraps at 64 bits.
+=======
+// Add every number. The total must fit in 64 bits.
+>>>>>>>
+<<<<<<<
+		total += value
+=======
+		if value > math.MaxUint64-total {
+			return 0, Bad{TooBig, at}
+		}
+		total += value
+>>>>>>>
+<<<<<<<
+	reasons := [...]string{"truncated", "too long"}
+=======
+	reasons := [...]string{"truncated", "too long", "too big"}
+>>>>>>>
+'''

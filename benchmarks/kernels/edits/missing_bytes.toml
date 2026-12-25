@@ -1,0 +1,174 @@
+kernel = "utf8_scan"
+kind = "compile"
+task = "When the input is cut off, also say how many bytes the last character still needs, as in \"truncated at 1, missing 2\". Invalid input is reported as before."
+slip = "The new error value reads the number of remaining bytes from a field called \"left\", but the existing field is called \"need\"."
+
+[[cases]]
+input = "a\u00c3"
+output = "truncated at 1, missing 1\n"
+status = 1
+
+[[cases]]
+input = "ab\u00e2\u0082"
+output = "truncated at 2, missing 1\n"
+status = 1
+
+[[cases]]
+input = "\u00f0\u009f\u0098"
+output = "truncated at 0, missing 1\n"
+status = 1
+
+[[cases]]
+input = "\u00f0"
+output = "truncated at 0, missing 3\n"
+status = 1
+
+[[cases]]
+input = "\u00c3\u00a9\u00e2"
+output = "truncated at 2, missing 2\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+type Bad = Invalid(usize) | Truncated(usize)
+=======
+type Cut = {at:usize,missing:usize}
+type Bad = Invalid(usize) | Truncated(Cut)
+>>>>>>>
+<<<<<<<
+  if rest.need>0 { return Err(Truncated(start)) }
+=======
+  if rest.need>0 { return Err(Truncated(Cut(start,rest.left))) }
+>>>>>>>
+<<<<<<<
+    Truncated(at) => fail("truncated",at)
+=======
+    Truncated(cut) => {
+      print_bytes("truncated at ")
+      write_num(cut.at)
+      print_bytes(", missing ")
+      print_num(cut.missing)
+      1
+    }
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+  if rest.need>0 { return Err(Truncated(Cut(start,rest.left))) }
+=======
+  if rest.need>0 { return Err(Truncated(Cut(start,rest.need))) }
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    Truncated(usize),
+=======
+    Truncated { at: usize, missing: usize },
+>>>>>>>
+<<<<<<<
+        return Err(Bad::Truncated(start));
+=======
+        return Err(Bad::Truncated {
+            at: start,
+            missing: rest.left,
+        });
+>>>>>>>
+<<<<<<<
+    let (reason, at) = match count(&src) {
+        Ok(total) => return println!("{total}"),
+        Err(Bad::Invalid(at)) => ("invalid", at),
+        Err(Bad::Truncated(at)) => ("truncated", at),
+    };
+    println!("{reason} at {at}");
+=======
+    match count(&src) {
+        Ok(total) => return println!("{total}"),
+        Err(Bad::Invalid(at)) => println!("invalid at {at}"),
+        Err(Bad::Truncated { at, missing }) => println!("truncated at {at}, missing {missing}"),
+    }
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+            missing: rest.left,
+=======
+            missing: rest.need,
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+    std::size_t at;
+=======
+    std::size_t at;
+    std::size_t missing = 0;
+>>>>>>>
+<<<<<<<
+        return std::unexpected(Bad{Bad::Truncated, start});
+=======
+        return std::unexpected(Bad{Bad::Truncated, start, rest.left});
+>>>>>>>
+<<<<<<<
+    std::cout << reasons[total.error().kind] << " at " << total.error().at << '\n';
+=======
+    auto [kind, at, missing] = total.error();
+    std::cout << reasons[kind] << " at " << at;
+    if (kind == Bad::Truncated) {
+        std::cout << ", missing " << missing;
+    }
+    std::cout << '\n';
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        return std::unexpected(Bad{Bad::Truncated, start, rest.left});
+=======
+        return std::unexpected(Bad{Bad::Truncated, start, rest.need});
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	kind Kind
+	at   int
+=======
+	kind        Kind
+	at, missing int
+>>>>>>>
+<<<<<<<
+		return Rest{}, Bad{Invalid, at}
+=======
+		return Rest{}, Bad{Invalid, at, 0}
+>>>>>>>
+<<<<<<<
+				return 0, Bad{Invalid, start}
+=======
+				return 0, Bad{Invalid, start, 0}
+>>>>>>>
+<<<<<<<
+		return 0, Bad{Truncated, start}
+=======
+		return 0, Bad{Truncated, start, rest.left}
+>>>>>>>
+<<<<<<<
+	return fmt.Sprint(reasons[bad.kind], " at ", bad.at)
+=======
+	text := fmt.Sprint(reasons[bad.kind], " at ", bad.at)
+	if bad.kind == Truncated {
+		text += fmt.Sprint(", missing ", bad.missing)
+	}
+	return text
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		return 0, Bad{Truncated, start, rest.left}
+=======
+		return 0, Bad{Truncated, start, rest.need}
+>>>>>>>
+'''

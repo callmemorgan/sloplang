@@ -1,10 +1,11 @@
 # Small kernels in four languages
 
-We wrote ten small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs.
+We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs.
 
-- **Whole programs:** Slop and Rust need almost the same number of tokens. Go needs 3% more than Slop and C++ 15% more.
-- **Language only:** without imports, input and output, Rust needs 8% more tokens than Slop, Go 12% and C++ 28%. Compact formatting explains much of this. Without indentation and optional spaces, Slop and Rust are even and Go is 3% longer.
-- **Native code:** Slop runs 23% more instructions than Rust and 28% more than C++ on average, when all three check overflow and indices. Across the ten kernels, that ranges from 17% fewer to twice as many.
+- **Whole programs:** Rust and Go need 3% fewer tokens than Slop, and C++ needs 10% more.
+- **Language only:** without imports, input and output, Rust and Go need 8% more tokens than Slop, and C++ needs 28% more. That lead comes from Slop's compact formatting. Without indentation and optional spaces, Slop, Rust and Go are within 1% of each other.
+- **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages are the shortest, partly because they say less.
+- **Native code:** when all three check overflow and indices, Slop runs 34% more instructions than Rust and 32% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 23% and 19%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
 
@@ -17,10 +18,47 @@ These counts use `o200k_base`. The last column divides each total by Slop's on e
 <!-- tokens -->
 | Tokens | Slop | Rust | C++ | Go | Compared with Slop on 8 tokenizers |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Whole source | 5,105 | 5,110 | 5,860 | 5,241 | Rust 0.96–1.04, C++ 1.11–1.24, Go 0.97–1.10 |
-| Language only | 3,394 | 3,652 | 4,354 | 3,818 | Rust 1.05–1.09, C++ 1.25–1.39, Go 1.00–1.17 |
-| Language only, without layout | 3,012 | 3,003 | 3,563 | 3,093 | Rust 0.98–1.06, C++ 1.14–1.35, Go 0.97–1.03 |
+| Whole source | 10,876 | 10,518 | 12,011 | 10,575 | Rust 0.93–1.00, C++ 1.07–1.20, Go 0.93–1.04 |
+| Language only | 6,797 | 7,310 | 8,690 | 7,314 | Rust 1.04–1.09, C++ 1.24–1.39, Go 0.96–1.12 |
+| Language only, without layout | 6,055 | 6,032 | 7,200 | 6,030 | Rust 0.98–1.05, C++ 1.15–1.36, Go 0.94–1.00 |
 <!-- end tokens -->
+
+### Editing costs
+
+Each change starts with the same request in all four languages. Four of the 14 edits work on the first try. The other ten contain the same slip in every language, followed by the message it causes and a repair. A model writes the edits and repairs and reads the messages, so we count them separately.
+
+<!-- edits -->
+| Tokens | Slop | Rust | C++ | Go | Compared with Slop on 8 tokenizers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First edits | 1,875 | 1,785 | 2,028 | 1,700 | Rust 0.91–0.97, C++ 1.03–1.14, Go 0.85–0.94 |
+| Repairs | 522 | 460 | 502 | 432 | Rust 0.88–0.97, C++ 0.94–1.09, Go 0.81–0.89 |
+| **Written:** edits and repairs | 2,397 | 2,245 | 2,530 | 2,132 | Rust 0.90–0.97, C++ 1.01–1.13, Go 0.84–0.93 |
+| **Read:** compiler and test messages | 278 | 1,152 | 443 | 367 | Rust 3.90–4.69, C++ 1.48–1.81, Go 1.23–1.47 |
+| Changes that needed a repair, out of 14 | 10 | 10 | 9 | 10 |  |
+<!-- end edits -->
+
+<!-- changes -->
+| Written + read | Slop | Rust | C++ | Go |
+| --- | ---: | ---: | ---: | ---: |
+| [average_duration](edits/average_duration.toml) | 171 + 18 | 190 + 367 | 199 | 162 + 31 |
+| [char_literals](edits/char_literals.toml) | 140 + 21 | 144 + 199 | 155 + 45 | 130 + 42 |
+| [checked_total](edits/checked_total.toml) | 208 | 169 | 193 | 143 |
+| [count_lines](edits/count_lines.toml) | 291 | 250 | 306 | 284 |
+| [drop_empty](edits/drop_empty.toml) | 79 + 40 | 92 + 40 | 120 + 40 | 95 + 40 |
+| [empty_as_zero](edits/empty_as_zero.toml) | 208 + 20 | 161 + 170 | 205 + 123 | 155 + 45 |
+| [final_total](edits/final_total.toml) | 223 | 209 | 275 | 202 |
+| [last_position](edits/last_position.toml) | 139 + 38 | 122 + 38 | 137 + 38 | 128 + 38 |
+| [missing_bytes](edits/missing_bytes.toml) | 193 + 18 | 215 + 91 | 203 + 51 | 217 + 27 |
+| [plus_sign](edits/plus_sign.toml) | 124 + 27 | 146 + 27 | 137 + 27 | 114 + 27 |
+| [slow_requests](edits/slow_requests.toml) | 107 + 43 | 118 + 43 | 124 + 43 | 94 + 43 |
+| [space_runs](edits/space_runs.toml) | 327 + 16 | 223 + 140 | 272 + 39 | 215 + 37 |
+| [trailing_spaces](edits/trailing_spaces.toml) | 133 + 37 | 129 + 37 | 146 + 37 | 130 + 37 |
+| [windows_lines](edits/windows_lines.toml) | 54 | 77 | 58 | 63 |
+<!-- end changes -->
+
+Slop takes fewer written tokens than Rust in seven changes and more in the other seven. Two thirds of the total gap comes from `space_runs`. Slop has no short form like Rust's `if let`, so the change turns an `if` into a `match` and indents the whole branch again. In `checked_total`, Slop adds a `match` where Rust chains two calls. In `empty_as_zero`, a `match` has to be indented again.
+
+Five of the slips are meant for a compiler to catch. For those five, Rust's messages add up to 967 tokens and Slop's to 93. Rust shows the code, explains the mistake and sometimes suggests a fix. Slop names the kind of error and its position, but for a type mismatch it doesn't say which types. This study can't tell whether a longer message leads to a better repair.
 
 ### Native code
 
@@ -29,23 +67,39 @@ The checked builds stop on overflow and bad indices like Slop does. The next two
 <!-- native -->
 | Instructions per input byte | Slop | Rust, checked | C++, checked | Rust | C++ | Slop, GCC | C++, GCC | Slop ÷ Rust, checked | Slop ÷ C++, checked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [bit_select](bit_select/kernel.slop) | 2.5 | 2.7 | 2.5 | 2.4 | 2.3 | 2.7 | 2.2 | 0.93 | 1.00 |
+| [brackets](brackets/kernel.slop) | 14.1 | 10.3 | 11.3 | 10.7 | 10.7 | 18.6 | 10.3 | 1.37 | 1.24 |
 | [byte_search](byte_search/kernel.slop) | 30.3 | 24.0 | 21.8 | 16.0 | 11.7 | 25.2 | 14.9 | 1.26 | 1.39 |
 | [csv_total](csv_total/kernel.slop) | 24.2 | 21.7 | 22.1 | 21.5 | 22.0 | 15.9 | 18.6 | 1.12 | 1.09 |
 | [decimal_parse](decimal_parse/kernel.slop) | 39.6 | 19.9 | 21.0 | 19.7 | 19.4 | 38.9 | 19.1 | 1.99 | 1.89 |
+| [escape_text](escape_text/kernel.slop) | 23.7 | 22.6 | 30.7 | 22.6 | 28.8 | 23.2 | 24.5 | 1.05 | 0.77 |
 | [even_sum](even_sum/kernel.slop) | 3.2 | 2.0 | 1.6 | 1.6 | 1.6 | 2.2 | 1.9 | 1.55 | 2.00 |
+| [grid_path](grid_path/kernel.slop) | 95.0 | 50.9 | 65.9 | 48.6 | 51.1 | 64.3 | 60.6 | 1.87 | 1.44 |
+| [hash_count](hash_count/kernel.slop) | 6.7 | 5.6 | 5.2 | 5.1 | 4.6 | 7.6 | 5.6 | 1.18 | 1.29 |
 | [lexer](lexer/kernel.slop) | 15.9 | 14.0 | 14.1 | 13.7 | 13.8 | 21.2 | 12.3 | 1.13 | 1.13 |
 | [log_report](log_report/kernel.slop) | 10.1 | 9.4 | 9.3 | 9.3 | 9.9 | 15.2 | 7.7 | 1.07 | 1.09 |
 | [lower_bound](lower_bound/kernel.slop) | 15.4 | 10.1 | 10.0 | 10.0 | 8.3 | 16.6 | 10.1 | 1.53 | 1.54 |
+| [minute_stats](minute_stats/kernel.slop) | 2.3 | 2.2 | 2.5 | 2.0 | 1.8 | 2.6 | 1.9 | 1.05 | 0.91 |
+| [money_format](money_format/kernel.slop) | 65.0 | 57.9 | 60.2 | 55.9 | 51.5 | 45.9 | 42.6 | 1.12 | 1.08 |
+| [order_total](order_total/kernel.slop) | 13.6 | 1.9 | 1.4 | 1.9 | 1.4 | 14.1 | 1.3 | 7.15 | 9.53 |
 | [range_merge](range_merge/kernel.slop) | 1.4 | 1.7 | 1.4 | 1.7 | 1.4 | 1.4 | 1.3 | 0.83 | 0.97 |
+| [stack_machine](stack_machine/kernel.slop) | 4.9 | 3.3 | 4.4 | 3.3 | 4.1 | 4.1 | 4.5 | 1.47 | 1.11 |
+| [tree_lookup](tree_lookup/kernel.slop) | 14.1 | 11.5 | 12.1 | 11.5 | 12.1 | 19.6 | 9.9 | 1.23 | 1.17 |
 | [utf8_scan](utf8_scan/kernel.slop) | 14.7 | 14.9 | 14.0 | 12.1 | 10.2 | 10.4 | 8.6 | 0.98 | 1.05 |
 | [varint_sum](varint_sum/kernel.slop) | 12.0 | 10.2 | 11.1 | 16.9 | 16.9 | 25.6 | 14.8 | 1.18 | 1.08 |
-| **Geometric mean** |  |  |  |  |  |  |  | **1.23** | **1.28** |
+| **Geometric mean** |  |  |  |  |  |  |  | **1.34** | **1.32** |
 <!-- end native -->
 
-Slop runs more instructions than checked Rust in eight of the ten kernels, and more than checked C++ in nine. Compared with the usual release builds, it runs 28% more than Rust and 38% more than C++. We know the main causes of the three largest gaps:
+Slop runs fewer instructions than checked Rust in three of the twenty kernels, and fewer than checked C++ in three. Compared with the usual release builds, it runs 39% more than Rust and 45% more than C++.
 
-- **`decimal_parse` and `even_sum`** use signed arithmetic. To detect overflow, Slop's runtime compares numbers with their limits. Rust and C++ use the processor's overflow flag. When we tried that in a copy of the runtime, `even_sum` ran 50% fewer instructions and `decimal_parse` 37% fewer. The other eight kernels didn't change.
-- **`lower_bound`** checks on every step that the search range got smaller, because Slop checks at run time that a `while` loop makes progress. It also tests the midpoint for overflow.
+To find out why, we removed one cost at a time from a copy of the runtime or the generated C code:
+
+- **Callbacks** explain `order_total`. Slop's version is a pipeline of `and_then` and `map_error`, and every call to those helpers goes through a stack check. It runs 143 instructions per order. Written with `match` instead, it drops to 18, which is fewer than checked Rust's 20. That version is 18 tokens longer.
+- **Signed overflow checks** compare numbers with their limits, while Rust and C++ use the processor's overflow flag. With the flag, `even_sum` runs 50% fewer instructions, `decimal_parse` 37% fewer and `stack_machine` 16% fewer.
+- **Loop checks** test at run time that every `while` loop makes progress. Without them, `lower_bound` runs 30% fewer instructions, `brackets` 27% fewer, `varint_sum` 17% fewer and `lexer` 14% fewer.
+- **Mutable vectors** are copied into a function and back out on every call. Passing a pointer instead saves `grid_path` 30%, but costs `hash_count` 21%.
+
+Together, the last three changes save 12% on average. We haven't explained the gaps in `byte_search`, `hash_count` and `tree_lookup`.
 
 ### Code size
 
@@ -54,14 +108,24 @@ This covers all code the kernel can reach in its own file, without shared librar
 <!-- code -->
 | Bytes of code | Slop | Rust | C++ |
 | --- | ---: | ---: | ---: |
+| bit_select | 400 | 411 | 443 |
+| brackets | 740 | 366 | 330 |
 | byte_search | 566 | 271 | 278 |
 | csv_total | 737 | 506 | 605 |
 | decimal_parse | 756 | 336 | 452 |
+| escape_text | 1,382 | 905 | 1,132 |
 | even_sum | 395 | 91 | 81 |
+| grid_path | 2,176 | 1,514 | 2,510 |
+| hash_count | 1,018 | 576 | 303 |
 | lexer | 786 | 602 | 632 |
 | log_report | 1,049 | 828 | 878 |
 | lower_bound | 328 | 220 | 221 |
+| minute_stats | 1,007 | 889 | 1,153 |
+| money_format | 2,775 | 1,552 | 2,297 |
+| order_total | 2,089 | 185 | 184 |
 | range_merge | 933 | 840 | 756 |
+| stack_machine | 1,300 | 756 | 1,070 |
+| tree_lookup | 308 | 200 | 198 |
 | utf8_scan | 475 | 474 | 410 |
 | varint_sum | 600 | 455 | 528 |
 <!-- end code -->
@@ -73,6 +137,8 @@ Kernels that don't build a result made no allocator calls in any build. The rest
 <!-- memory -->
 | Kernel | Slop, allocator calls | Rust, allocator calls | C++, allocator calls | Slop, peak heap KiB | Rust, peak heap KiB | C++, peak heap KiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| grid_path | 30 | 34 | 38 | 3,072 | 3,072 | 4,096 |
+| minute_stats | 10 | 12 | 14 | 192 | 192 | 288 |
 | range_merge | 12 | 14 | 16 | 256 | 256 | 384 |
 <!-- end memory -->
 
@@ -82,7 +148,7 @@ We keep these measurements separate. They answer different questions, so a sum o
 
 - **Whole source** counts each complete program as written, with imports, input and output. It depends on the standard library. Rust reads a list of numbers in one line, while Slop needs a small loop.
 - **Language only** counts the kernel's types and functions without imports. All four versions use the same algorithm, names and comments. A second count also drops indentation and optional spaces, because each language has its own formatter. We build and test those stripped versions too.
-- **Editing** counts the messages in a scripted change: the edit, the compiler's or test's reply, and the repair. The replies are real. The edits are written in advance, so this says nothing about how often a model gets them right. The [runner](edits.py) has one [sample change](edits/plus_sign.toml) so far, not enough to compare languages.
+- **Editing** counts the messages in a scripted change: the edit, the reply from the compiler or test, and the repair. The replies are real. The [edits](edits/plus_sign.toml) are written in advance, so this says nothing about how often a model gets them right. The [runner](edits.py) rejects an edit that quotes more of the file than it needs. The request and the file itself aren't in these numbers.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
 
 Instruction counts hardly change on a busy computer, which is why we use them. They are not run times. A division counts as one instruction but takes much longer than an addition, and Slop checks some multiplications by dividing.
@@ -101,6 +167,16 @@ Instruction counts hardly change on a busy computer, which is why we use them. T
 | [varint_sum](varint_sum/kernel.slop) | Decodes variable-length integers with shifts and masks, then adds them with wraparound |
 | [decimal_parse](decimal_parse/kernel.slop) | Parses signed 64-bit decimals up to their exact limits |
 | [range_merge](range_merge/kernel.slop) | Merges sorted intervals into a new vector |
+| [bit_select](bit_select/kernel.slop) | Finds the k-th set bit in a row of 64-bit words |
+| [brackets](brackets/kernel.slop) | Checks nested brackets outside quoted text with a stack kept in one integer |
+| [order_total](order_total/kernel.slop) | Prices a list of orders with a pipeline where each step can fail |
+| [stack_machine](stack_machine/kernel.slop) | Runs a small stack program with checked 32-bit arithmetic and a depth limit |
+| [minute_stats](minute_stats/kernel.slop) | Groups sorted samples by minute and sums up each group in a new vector |
+| [escape_text](escape_text/kernel.slop) | Escapes text for JSON while staying within a byte limit |
+| [money_format](money_format/kernel.slop) | Formats amounts in cents as right-aligned lines with separators |
+| [tree_lookup](tree_lookup/kernel.slop) | Looks up keys in a binary search tree and detects bad links and cycles |
+| [hash_count](hash_count/kernel.slop) | Counts distinct keys in an open-addressing hash table that the caller owns |
+| [grid_path](grid_path/kernel.slop) | Finds the fewest moves through a grid with a breadth-first search |
 
 ## How we keep it fair
 
@@ -108,7 +184,7 @@ Instruction counts hardly change on a busy computer, which is why we use them. T
 - **Same checks in native code.** Slop stops when ordinary arithmetic overflows or an index is out of range, even where that can never happen. The main comparison builds Rust with `overflow-checks=on`. It builds C++ with Clang's integer checks and the standard library's index checks. We also report the usual release builds without them. Slop has one more check that the others lack. It makes sure that every `while` loop makes progress.
 - **Same back end and options.** Slop's C code, C++ and Rust all go through LLVM at their highest optimization level for ordinary x86-64. We turn off the stack guards that some Linux distributions add to C and C++, since Rust has none. A second column uses GCC.
 - **Same memory use.** Kernels that build a result push onto an empty vector. All others must finish without a single allocator call. The [runner](native.py) stops if one doesn't.
-- **Natural code.** Each version should pass review by someone who writes that language. No version may hand its main work to a library routine that the others don't use, and none uses `unsafe`. A second author tried to break every kernel and looked for handicaps as well as shortcuts.
+- **Natural code.** Each version should pass review by someone who writes that language. No version may hand its main work to a library routine that the others don't use, and none uses `unsafe`. Small differences are listed under [Limits](#limits). A second author tried to break every kernel and looked for handicaps as well as shortcuts.
 
 ## Reproduce
 
@@ -130,7 +206,13 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - These are small functions. They can't predict the size or speed of a whole application.
 - The authors know all four languages and tried to treat them alike, but they chose the tasks. A different set would give different ratios.
 - The language-only count leaves out imports. That helps Slop most in `even_sum`, where the error type and its conversion come from Slop's library while the others declare their own.
-- Slop has no hex or character literals. We write byte limits as decimals in all four languages, but keep `'0'` where the others would normally use it.
+- Slop has no hex or character literals. We write byte limits and bit masks as decimals in all four languages, but keep `'0'` where the others would normally use it.
+- We chose the pipeline in `order_total` before measuring it, and kept it because it is the documented Slop style. That one kernel moves the average from 23% to 34% more instructions than Rust.
+- All four versions share their names. Slop and Go need names like `BadLevel`, while Rust and C++ could shorten `Bad::BadLevel` to `Bad::Level`. That would save each of them 16 tokens across all kernels.
+- The checked C++ build also stops when unsigned numbers wrap. Where a kernel wraps on purpose, as in `varint_sum`, `bit_select` and `tree_lookup`, C++ has to use a compiler builtin instead of `*` or `+`.
+- Slop has no library call to fill or pad a buffer, so it uses a loop in `money_format` and `hash_count`. Rust uses a library call in both, C++ in the first and Go in the second.
+- In `grid_path`, C++ and Go use a closure where Slop and Rust need a function. The C++ closure is marked `always_inline`. Without that, the checked build runs twice as many instructions.
+- The slips in the editing study are ours. Other mistakes would give other messages. C++ accepts two of the five slips meant for a compiler to catch, and in one of them it still gets the right answer. Go accepts one.
 - `log_report` adds up digits in 64 bits, which suits Slop and Go. Checked 32-bit arithmetic would make the Rust version slightly shorter.
 - `varint_sum` runs fewer instructions in the checked builds than in the usual ones. The checks tell LLVM how long the loop can get, so it unrolls the loop into larger code.
 - The search in `lower_bound` assumes sorted input and doesn't check it.

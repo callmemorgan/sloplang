@@ -1,0 +1,141 @@
+kernel = "csv_total"
+kind = "behavior"
+task = "Allow spaces after the digits of the selected number, also inside its quotes. Everything else that was a bad number still is, including a digit after such a space, a space before the first digit and a space after the closing quote."
+slip = "A new flag remembers that a space followed the digits, but it is not reset when the field ends. The number in the next row is then rejected."
+
+[[cases]]
+input = "0\n7 \n8\n"
+output = "15\n"
+status = 0
+
+[[cases]]
+input = "1\na,\"12  \",x\nb,30\n"
+output = "42\n"
+status = 0
+
+[[cases]]
+input = "0\n1 2\n"
+output = "bad number at row 0\n"
+status = 1
+
+[[cases]]
+input = "0\n 5\n"
+output = "bad number at row 0\n"
+status = 1
+
+[[cases]]
+input = "0\n\"4\" \n"
+output = "bad number at row 0\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+  let mut empty=true
+=======
+  let mut empty=true
+  let mut spaced=false
+>>>>>>>
+<<<<<<<
+    else {
+      if field==column {
+        if state==Closed || c<48 || c>57 { return Err(BadNumber(row)) }
+=======
+    else if state!=Closed && c==32 && field==column && !empty { spaced=true }
+    else {
+      if field==column {
+        if state==Closed || spaced || c<48 || c>57 { return Err(BadNumber(row)) }
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        empty=true
+=======
+        empty=true
+        spaced=false
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    let mut empty = true;
+=======
+    let mut empty = true;
+    let mut spaced = false;
+>>>>>>>
+<<<<<<<
+            _ => {
+                if field == column {
+                    if state == State::Closed || !c.is_ascii_digit() {
+=======
+            (_, b' ') if state != State::Closed && field == column && !empty => spaced = true,
+            _ => {
+                if field == column {
+                    if state == State::Closed || spaced || !c.is_ascii_digit() {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+                    empty = true;
+=======
+                    empty = true;
+                    spaced = false;
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+    bool empty = true;
+=======
+    bool empty = true, spaced = false;
+>>>>>>>
+<<<<<<<
+        } else {
+            if (field == column) {
+                if (state == State::Closed || c < '0' || c > '9') {
+=======
+        } else if (state != State::Closed && c == ' ' && field == column && !empty) {
+            spaced = true;
+        } else {
+            if (field == column) {
+                if (state == State::Closed || spaced || c < '0' || c > '9') {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+                empty = true;
+=======
+                empty = true;
+                spaced = false;
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	empty := true
+=======
+	empty, spaced := true, false
+>>>>>>>
+<<<<<<<
+		default:
+			if field == column {
+				if state == Closed || c < '0' || c > '9' {
+=======
+		case state != Closed && c == ' ' && field == column && !empty:
+			spaced = true
+		default:
+			if field == column {
+				if state == Closed || spaced || c < '0' || c > '9' {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+				empty = true
+=======
+				empty = true
+				spaced = false
+>>>>>>>
+'''

@@ -1,0 +1,132 @@
+kernel = "even_sum"
+kind = "clean"
+task = "We get overflow errors for lists whose total comes back into range. Only the final total has to fit in 32 bits. If it does not, report the overflow at the last row of the input, even if that row holds an odd number."
+slip = ""
+
+[[cases]]
+input = "6\n2147483642\n-6\n"
+output = "2147483642\n"
+status = 0
+
+[[cases]]
+input = "2147483646\n4\n-2147483648\n-2147483648\n"
+output = "-2147483646\n"
+status = 0
+
+[[cases]]
+input = "1\n3\n2147483646\n5\n7\n2\n9\n"
+output = "overflow at row 6\n"
+status = 1
+
+[[cases]]
+input = "-2147483648\n-2\n4\n"
+output = "-2147483646\n"
+status = 0
+
+[[cases]]
+input = "2147483646\n2\n1\n"
+output = "overflow at row 2\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+use std.stream.{try_fold_at,RowError,at_row}
+
+// Add the even numbers. An error carries the row that overflowed the total.
+fn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} =
+  xs |> filter(|x| x%2==0)
+    |> try_fold_at(0,|total x row| at_row(total +? x,row))
+=======
+use std.stream.{RowError}
+
+// Add the even numbers. If the total does not fit in 32 bits, the error carries the last row.
+fn sum_even(in xs:[i32])->Result[i32,RowError[Overflow]] !{} = {
+  let mut total:i64=0
+  for row in 0..xs.len {
+    let x=xs[row]
+    if x%2==0 { total=total+i64(x) }
+  }
+  if total< -2147483648 || total>2147483647 { return Err(RowError(xs.len-1,Overflow)) }
+  Ok(i32(total))
+}
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+// Add the even numbers. An error carries the row that overflowed the total.
+fn sum_even(xs: &[i32]) -> Result<i32, Overflow> {
+    xs.iter()
+        .enumerate()
+        .filter(|&(_, x)| x % 2 == 0)
+        .try_fold(0i32, |total, (row, &x)| {
+            total.checked_add(x).ok_or(Overflow { row })
+        })
+=======
+// Add the even numbers. If the total does not fit in 32 bits, the error carries the last row.
+fn sum_even(xs: &[i32]) -> Result<i32, Overflow> {
+    let total = xs
+        .iter()
+        .filter(|&x| x % 2 == 0)
+        .fold(0i64, |total, &x| total + i64::from(x));
+    i32::try_from(total).map_err(|_| Overflow { row: xs.len() - 1 })
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+// Add the even numbers. An error carries the row that overflowed the total.
+static std::expected<std::int32_t, Overflow> sum_even(std::span<const std::int32_t> xs) {
+    std::int32_t total = 0;
+    for (std::size_t row = 0; row < xs.size(); ++row) {
+        std::int32_t x = xs[row];
+        if (x % 2 == 0 && __builtin_add_overflow(total, x, &total)) {
+            return std::unexpected(Overflow{row});
+        }
+    }
+    return total;
+=======
+// Add the even numbers. If the total does not fit in 32 bits, the error carries the last row.
+static std::expected<std::int32_t, Overflow> sum_even(std::span<const std::int32_t> xs) {
+    std::int64_t total = 0;
+    for (std::int32_t x : xs) {
+        if (x % 2 == 0) {
+            total += x;
+        }
+    }
+    if (total < INT32_MIN || total > INT32_MAX) {
+        return std::unexpected(Overflow{xs.size() - 1});
+    }
+    return static_cast<std::int32_t>(total);
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+// Add the even numbers. An error carries the row that overflowed the total.
+func sum_even(xs []int32) (int32, error) {
+	total := int64(0)
+	for row, x := range xs {
+		if x%2 == 0 {
+			total += int64(x)
+			if total < math.MinInt32 || total > math.MaxInt32 {
+				return 0, Overflow{row}
+			}
+		}
+=======
+// Add the even numbers. If the total does not fit in 32 bits, the error carries the last row.
+func sum_even(xs []int32) (int32, error) {
+	total := int64(0)
+	for _, x := range xs {
+		if x%2 == 0 {
+			total += int64(x)
+		}
+	}
+	if total < math.MinInt32 || total > math.MaxInt32 {
+		return 0, Overflow{len(xs) - 1}
+>>>>>>>
+'''

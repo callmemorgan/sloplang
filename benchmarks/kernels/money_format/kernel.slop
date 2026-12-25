@@ -1,0 +1,79 @@
+type TooWide = {row:usize}
+
+// Count the characters of an amount. Every three digits add a comma or the point.
+fn measure(cents:i64)->usize !{} = {
+  let mut digits=3
+  let mut rest=cents/1000
+  while rest!=0 decreases 19-digits {
+    digits=digits+1
+    rest=rest/10
+  }
+  digits+digits/3+(if cents<0 then 1 else 0)
+}
+
+// Append one amount, such as -1,234,567.05.
+fn put(mut buffer:Vec[u8],cents:i64)->Unit = {
+  let mut n=if cents<0 then u64(~cents)+1 else u64(cents)
+  if cents<0 { buffer.push(45) }
+  let mut digits=3
+  let mut place:u64=100
+  while place<=n/10 decreases 19-digits {
+    digits=digits+1
+    place=place*10
+  }
+  while digits>0 decreases digits {
+    digits=digits-1
+    buffer.push(48+u8(n/place))
+    if digits==2 { buffer.push(46) } else if digits%3==2 { buffer.push(44) }
+    n=n%place
+    place=place/10
+  }
+}
+
+// Write one right-aligned line per amount, padded with spaces to the width.
+fn format(in amounts:[i64],mut buffer:Vec[u8],width:usize)->Result[Unit,TooWide] = {
+  buffer.clear()
+  for row in 0..amounts.len {
+    let cents=amounts[row]
+    let size=measure(cents)
+    if size>width { return Err(TooWide(row)) }
+    for i in size..width { buffer.push(32) }
+    put(mut buffer,cents)
+    buffer.push(10)
+  }
+  Ok()
+}
+
+// Program
+fn number(src:Bytes)->i64 = {
+  if src[0]!=45 { return i64(parse_num(src)) }
+  let n=parse_num(src[1..src.len])
+  if n==0 then 0 else -1-i64(n-1)
+}
+
+fn read(src:Bytes)->Vec[i64] = {
+  let mut found=Vec[i64]()
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let lo=i
+    while i<src.len && src[i]>32 decreases src.len-i { i=i+1 }
+    if i>lo { found.push(number(src[lo..i])) } else { i=i+1 }
+  }
+  move(found)
+}
+
+fn main(in src:[u8])->usize = {
+  let amounts=read(src)
+  let mut buffer=Vec[u8]()
+  match format(amounts,mut buffer,16) {
+    Ok => {
+      for i in 0..buffer.len { write_byte(buffer[i]) }
+      0
+    },
+    Err(wide) => {
+      print_bytes("too wide at row ")
+      print_num(wide.row)
+      1
+    }
+  }
+}

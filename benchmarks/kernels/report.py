@@ -26,6 +26,10 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
 WIDTH, HEIGHT = 1600, 1180
+# The request and the file are also part of an exchange, but the file already shows up under whole source.
+WRITTEN = ("edit", "repair")
+EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
+             "**Read:** compiler and test messages": ("feedback",)}
 ENOUGH = 6  # Fewer editing scenarios than this say more about the scenario than the language.
 
 
@@ -107,7 +111,44 @@ def memory_table(results):
     return table(["Kernel", *(f"{language}, {what}" for what in ("allocator calls", "peak heap KiB") for language in ("Slop", "Rust", "C++"))], rows)
 
 
-TABLES = {"tokens": token_table, "native": native_table, "code": code_table, "memory": memory_table}
+def spent(changes, parts):
+    """Add up the chosen messages of every scripted change, by language."""
+    return {language: sum(row[language][part] for row in changes.values() for part in parts) for language in LANGUAGES}
+
+
+def edit_table(results):
+    """Show who writes what in the scripted changes, and how the total compares across tokenizers."""
+    changes = results["edits"][ENCODING]
+    rows = []
+    for label, parts in EDIT_ROWS.items():
+        total = spent(changes, parts)
+        spreads = {}
+        for counts in results["edits"].values():
+            by_language = spent(counts, parts)
+            for language in LANGUAGES:
+                spreads.setdefault(language, []).append(by_language[language] / by_language["slop"])
+        rows.append([label, *(f"{n:,}" for n in total.values()),
+                     ", ".join(f"{LANGUAGES[language]} {min(spread):.2f}–{max(spread):.2f}"
+                               for language, spread in spreads.items() if language != "slop")])
+    repaired = [sum(1 for row in changes.values() if row[language]["repair"]) for language in LANGUAGES]
+    rows.append([f"Changes that needed a repair, out of {len(changes)}", *map(str, repaired), ""])
+    return table(["Tokens", *LANGUAGES.values(), f"Compared with Slop on {len(results['edits'])} tokenizers"], rows)
+
+
+def change_table(results):
+    """Show what each scripted change takes to write and to read."""
+    rows = []
+    for name, row in results["edits"][ENCODING].items():
+        cells = []
+        for language in LANGUAGES:
+            read = row[language]["feedback"]
+            cells.append(str(sum(row[language][part] for part in WRITTEN)) + (f" + {read}" if read else ""))
+        rows.append([f"[{name}](edits/{name}.toml)", *cells])
+    return table(["Written + read", *LANGUAGES.values()], rows)
+
+
+TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "native": native_table,
+          "code": code_table, "memory": memory_table}
 
 
 def update_page(page, results):
@@ -133,17 +174,21 @@ def bar(x, y, width, height, color):
             f'q0 {r:.1f} {-r:.1f} {r:.1f}h{r - width:.1f}z" fill="{color}"/>')
 
 
-def bars(x, y, width, step, title, subtitle, values):
-    """Draw one measure as four labeled bars from zero."""
+def bars(x, y, width, step, title, subtitle, values, more=None):
+    """Draw one measure as four labeled bars from zero. A paler part can follow, with its own number."""
     shapes = [text(x, y, title, 25, weight=600), text(x, y + 28, subtitle, 18, SOFT)]
-    top, left, room, thick = y + 46, x + 66, width - 66 - 90, step * 3 // 5
-    scale = room / max(values.values())
+    top, left, room, thick = y + 46, x + 66, width - 66 - (170 if more else 90), step * 3 // 5
+    more = more or dict.fromkeys(values, 0)
+    scale = room / max(values[language] + more[language] for language in values)
     shapes.append(f'<path d="M{left - .5} {top - 4}v{len(values) * step}" stroke="{GRID}"/>')
     for i, (language, value) in enumerate(values.items()):
-        middle = top + step * i + thick / 2
+        middle, end, label = top + step * i + thick / 2, left + value * scale, f"{value:,}"
         shapes += [text(left - 12, middle + 6, LANGUAGES[language], 19, anchor="end"),
-                   bar(left, middle - thick / 2, value * scale, thick, COLORS[language]),
-                   text(left + value * scale + 10, middle + 7, f"{value:,}", 19)]
+                   bar(left, middle - thick / 2, value * scale, thick, COLORS[language])]
+        if more[language]:
+            shapes.append(f'<g opacity="0.35">{bar(end + 2, middle - thick / 2, more[language] * scale, thick, COLORS[language])}</g>')
+            end, label = end + 2 + more[language] * scale, f"{label} + {more[language]:,}"
+        shapes.append(text(end + 10, middle + 7, label, 19))
     return shapes
 
 
@@ -192,18 +237,16 @@ def draw(results):
     kernel = tokens.totals(results["tokens"]["kernel"][ENCODING])
     bare = tokens.totals(results["tokens"]["kernel_without_layout"][ENCODING])
     changes = results["edits"][ENCODING]
-    # The file itself already shows up under whole source.
-    spent = {language: sum(row[language][key] for row in changes.values() for key in ("edit", "feedback", "repair"))
-             for language in LANGUAGES}
     shapes = [text(60, 72, f"What {count} small kernels cost in Slop, Rust, C++ and Go", 38, weight=700),
               text(60, 106, "Each panel answers a different question. Fewer is better in all of them.", 21, SOFT)]
-    panels = [("Whole source", f"Tokens in {count} complete programs, with imports, input and output", whole),
-              ("Language only", "Tokens in the kernels alone. Same algorithms, names and comments", kernel),
-              ("Language only, without layout", "The same kernels without indentation and optional spaces", bare)]
+    panels = [("Whole source", f"Tokens in {count} complete programs, with imports, input and output", whole, None),
+              ("Language only", "Tokens in the kernels alone. Same algorithms, names and comments", kernel, None),
+              ("Language only, without layout", "The same kernels without indentation and optional spaces", bare, None)]
     if len(changes) >= ENOUGH:
-        panels.append(("Editing", f"Tokens in the edits, error messages and repairs of {len(changes)} scripted changes", spent))
-    for i, (title, subtitle, values) in enumerate(panels):
-        shapes += bars(60, 176 + i * 920 / len(panels), 640, 44 if len(panels) < 4 else 38, title, subtitle, values)
+        panels.append(("Editing", f"Tokens in {len(changes)} scripted changes: edits and repairs + messages to read (pale)",
+                       spent(changes, WRITTEN), spent(changes, ("feedback",))))
+    for i, panel in enumerate(panels):
+        shapes += bars(60, 176 + i * 920 / len(panels), 640, 44 if len(panels) < 4 else 38, *panel)
     shapes += dots(800, 176, 740, 880, results)
     note = " The editing count leaves out the request and the file being edited." if len(changes) >= ENOUGH else ""
     shapes += [text(60, 1112, f"Token counts use {ENCODING}.{note}", 17, SOFT),

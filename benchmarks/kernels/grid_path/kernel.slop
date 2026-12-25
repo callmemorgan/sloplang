@@ -1,0 +1,60 @@
+type Bad = Ragged | Blocked | NoPath(usize)
+
+// Count the fewest moves from the first cell to the last. Takes fewer than 2^32 cells.
+fn steps(cells:Bytes,width:usize)->Result[u32,Bad] = {
+  if width==0 || cells.len==0 || cells.len%width!=0 { return Err(Ragged) }
+  let goal=cells.len-1
+  if cells[0]==35 || cells[goal]==35 { return Err(Blocked) }
+  let mut distances=Vec[u32]()
+  for i in 0..cells.len { distances.push(4294967295) }
+  let mut queue=Vec[usize]()
+  visit(cells,0,0,mut distances,mut queue)
+  let mut next=0
+  while next<queue.len decreases cells.len-next {
+    let at=queue[next]
+    if at==goal { return Ok(distances[at]) }
+    let moves=distances[at]+1
+    let column=at%width
+    if at>=width { visit(cells,at-width,moves,mut distances,mut queue) }
+    if at+width<cells.len { visit(cells,at+width,moves,mut distances,mut queue) }
+    if column>0 { visit(cells,at-1,moves,mut distances,mut queue) }
+    if column+1<width { visit(cells,at+1,moves,mut distances,mut queue) }
+    next=next+1
+  }
+  Err(NoPath(queue.len))
+}
+
+// Give a free cell its distance and queue it, unless the search has been there.
+fn visit(cells:Bytes,at:usize,moves:u32,mut distances:Vec[u32],mut queue:Vec[usize])->Unit =
+  if cells[at]!=35 && distances[at]==4294967295 {
+    distances.set(at,moves)
+    queue.push(at)
+  }
+
+// Program
+fn joined(src:Bytes)->Bytes = {
+  let mut cells=byte_vec()
+  for i in 0..src.len {
+    if src[i]!=10 { vec_push(mut cells,src[i]) }
+  }
+  vec_bytes(cells)
+}
+
+fn main(in src:[u8])->usize = match steps(joined(src),find_byte(src,0,10)) {
+  Ok(moves) => {
+    print_num(moves)
+    0
+  },
+  Err(bad) => {
+    match bad {
+      Ragged => print_line("ragged grid"),
+      Blocked => print_line("blocked"),
+      NoPath(reached) => {
+        print_bytes("no path, ")
+        write_num(reached)
+        print_line(" cells reached")
+      }
+    }
+    1
+  }
+}

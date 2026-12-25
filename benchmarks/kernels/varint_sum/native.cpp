@@ -1,8 +1,8 @@
 static Bytes input;
 
-void prepare(Bytes data) { input = data; }
+static void prepare(Bytes data) { input = data; }
 
-bool run(std::int64_t *out) {
+static bool run(std::int64_t *out) {
     auto total = sum(input);
     if (total) {
         out[0] = static_cast<std::int64_t>(*total);

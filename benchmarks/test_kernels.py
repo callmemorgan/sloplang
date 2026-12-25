@@ -27,6 +27,14 @@ class SourceTests(unittest.TestCase):
                                          *(f"kernel.{language}" for language in suite.LANGUAGES)})
                 suite.style(name)
 
+    def test_cpp_adapters_are_private(self):
+        # A public function keeps a second copy of itself, which adds to the code size. The driver calls the extern ones.
+        def public(source):
+            return [found[0] for found in suite.PUBLIC.finditer(source) if not found[0].startswith('extern "C"')]
+        self.assertTrue(public("bool run(std::int64_t *out) {\n"))
+        for name in suite.names():
+            self.assertEqual(public((suite.HERE / name / "native.cpp").read_text()), [], name)
+
     def test_models_reach_success_and_failure(self):
         for name in suite.names():
             with self.subTest(name):

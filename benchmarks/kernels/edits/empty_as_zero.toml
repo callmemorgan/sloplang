@@ -1,0 +1,178 @@
+kernel = "csv_total"
+kind = "compile"
+task = "Count an empty field in the selected column as zero instead of reporting a bad number. The same goes for a pair of quotes with nothing between them. A row without that column is still an error."
+slip = "The helper that adds a finished field loses the parameter for the empty flag, and everything inside the loop is updated, including the first call. The declaration of the flag and the second call, for a last row without a newline, are left as they were, so that call passes one argument too many."
+
+[[cases]]
+input = "1\na,5\nb,"
+output = "5\n"
+status = 0
+
+[[cases]]
+input = "1\na,1\nb,"
+output = "1\n"
+status = 0
+
+[[cases]]
+input = "0\n1\n\"\""
+output = "1\n"
+status = 0
+
+[[cases]]
+input = "0\n1\n\n2\n"
+output = "3\n"
+status = 0
+
+[[cases]]
+input = "0\n\"\"7\n"
+output = "bad number at row 0\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+fn add(sum n:u64,empty:Bool,row:usize)->Result[u64,Bad] !{} = {
+  if empty { return Err(BadNumber(row)) }
+  match sum +? n {
+    Ok(next) => Ok(next),
+    Err(e) => Err(TooBig(row))
+  }
+=======
+fn add(sum n:u64,row:usize)->Result[u64,Bad] !{} = match sum +? n {
+  Ok(next) => Ok(next),
+  Err(e) => Err(TooBig(row))
+>>>>>>>
+<<<<<<<
+        sum=add(sum,n,empty,row)?
+=======
+        sum=add(sum,n,row)?
+>>>>>>>
+<<<<<<<
+        empty=true
+=======
+>>>>>>>
+<<<<<<<
+        empty=false
+=======
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+  let mut empty=true
+=======
+>>>>>>>
+<<<<<<<
+  if field==column then add(sum,n,empty,row) else Ok(sum)
+=======
+  if field==column then add(sum,n,row) else Ok(sum)
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+fn add(sum: u64, n: u64, empty: bool, row: usize) -> Result<u64, Bad> {
+    if empty {
+        return Err(Bad::BadNumber(row));
+    }
+=======
+fn add(sum: u64, n: u64, row: usize) -> Result<u64, Bad> {
+>>>>>>>
+<<<<<<<
+                    sum = add(sum, n, empty, row)?;
+=======
+                    sum = add(sum, n, row)?;
+>>>>>>>
+<<<<<<<
+                    empty = true;
+=======
+>>>>>>>
+<<<<<<<
+                    empty = false;
+=======
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    let mut empty = true;
+=======
+>>>>>>>
+<<<<<<<
+        add(sum, n, empty, row)
+=======
+        add(sum, n, row)
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+static std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, bool empty,
+                                             std::size_t row) {
+    if (empty) {
+        return std::unexpected(Bad{Bad::BadNumber, row});
+    }
+=======
+static std::expected<std::uint64_t, Bad> add(std::uint64_t sum, std::uint64_t n, std::size_t row) {
+>>>>>>>
+<<<<<<<
+                auto next = add(sum, n, empty, row);
+=======
+                auto next = add(sum, n, row);
+>>>>>>>
+<<<<<<<
+                empty = true;
+=======
+>>>>>>>
+<<<<<<<
+                empty = false;
+=======
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    bool empty = true;
+=======
+>>>>>>>
+<<<<<<<
+    return field == column ? add(sum, n, empty, row) : sum;
+=======
+    return field == column ? add(sum, n, row) : sum;
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+func add(sum, n uint64, empty bool, row int) (uint64, error) {
+	if empty {
+		return 0, Bad{BadNumber, row}
+	}
+=======
+func add(sum, n uint64, row int) (uint64, error) {
+>>>>>>>
+<<<<<<<
+				next, err := add(sum, n, empty, row)
+=======
+				next, err := add(sum, n, row)
+>>>>>>>
+<<<<<<<
+				empty = true
+=======
+>>>>>>>
+<<<<<<<
+				empty = false
+=======
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+	empty := true
+=======
+>>>>>>>
+<<<<<<<
+		return add(sum, n, empty, row)
+=======
+		return add(sum, n, row)
+>>>>>>>
+'''

@@ -1,0 +1,183 @@
+kernel = "log_report"
+kind = "compile"
+task = "Report the average duration in place of the slowest one, rounded down. It is zero when there are no lines. The durations together can exceed 32 bits, so add them up in 64 bits."
+slip = "The sum is explicitly 64 bits wide, but each 32-bit duration is added to it without a conversion. Everything else is right, including the conversions around the division."
+
+[[cases]]
+input = "INFO 200 4294967295 /\nINFO 200 7 /\n"
+output = "2 0 2147483651\n"
+status = 0
+
+[[cases]]
+input = "INFO 200 12 /\nINFO 204 7 /a"
+output = "2 0 9\n"
+status = 0
+
+[[cases]]
+input = "INFO 200 5 /\nWARN 404 90 /x\nERROR 200 31 /y\n"
+output = "3 1 42\n"
+status = 0
+
+[[cases]]
+input = "INFO 200 4294967295 /\nINFO 200 4294967295 /\nINFO 200 4294967295 /\n"
+output = "3 0 4294967295\n"
+status = 0
+
+[[cases]]
+input = "INFO 500 1 /\nINFO 200 2 /\n"
+output = "2 1 1\n"
+status = 0
+
+[slop]
+edit = '''
+<<<<<<<
+type Report = {lines:usize,failed:usize,slowest:u32}
+=======
+type Report = {lines:usize,failed:usize,average:u32}
+>>>>>>>
+<<<<<<<
+  let mut slowest:u32=0
+=======
+  let mut sum:u64=0
+>>>>>>>
+<<<<<<<
+    if duration>slowest { slowest=duration }
+  }
+  Ok(Report(lines,failed,slowest))
+=======
+    sum=sum+duration
+  }
+  let average=if lines==0 then 0 else u32(sum/u64(lines))
+  Ok(Report(lines,failed,average))
+>>>>>>>
+<<<<<<<
+    print_num(total.slowest)
+=======
+    print_num(total.average)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    sum=sum+duration
+=======
+    sum=sum+u64(duration)
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+    slowest: u32,
+=======
+    average: u32,
+>>>>>>>
+<<<<<<<
+    let mut slowest = 0;
+=======
+    let mut sum: u64 = 0;
+>>>>>>>
+<<<<<<<
+        slowest = slowest.max(duration);
+    }
+    Ok(Report {
+        lines,
+        failed,
+        slowest,
+=======
+        sum += duration;
+    }
+    let average = if lines == 0 {
+        0
+    } else {
+        (sum / lines as u64) as u32
+    };
+    Ok(Report {
+        lines,
+        failed,
+        average,
+>>>>>>>
+<<<<<<<
+            return println!("{} {} {}", total.lines, total.failed, total.slowest);
+=======
+            return println!("{} {} {}", total.lines, total.failed, total.average);
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        sum += duration;
+=======
+        sum += u64::from(duration);
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+#include <algorithm>
+=======
+>>>>>>>
+<<<<<<<
+    std::uint32_t slowest;
+=======
+    std::uint32_t average;
+>>>>>>>
+<<<<<<<
+    std::uint32_t slowest = 0;
+=======
+    std::uint64_t sum = 0;
+>>>>>>>
+<<<<<<<
+        slowest = std::max(slowest, *duration);
+    }
+    return Report{lines, failed, slowest};
+=======
+        sum += *duration;
+    }
+    std::uint32_t average = lines == 0 ? 0 : static_cast<std::uint32_t>(sum / lines);
+    return Report{lines, failed, average};
+>>>>>>>
+<<<<<<<
+    std::cout << total->lines << ' ' << total->failed << ' ' << total->slowest << '\n';
+=======
+    std::cout << total->lines << ' ' << total->failed << ' ' << total->average << '\n';
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+	slowest       uint32
+=======
+	average       uint32
+>>>>>>>
+<<<<<<<
+	slowest := uint32(0)
+=======
+	sum := uint64(0)
+>>>>>>>
+<<<<<<<
+		slowest = max(slowest, duration)
+	}
+	return Report{lines, failed, slowest}, nil
+=======
+		sum += duration
+	}
+	average := uint32(0)
+	if lines > 0 {
+		average = uint32(sum / uint64(lines))
+	}
+	return Report{lines, failed, average}, nil
+>>>>>>>
+<<<<<<<
+	fmt.Println(total.lines, total.failed, total.slowest)
+=======
+	fmt.Println(total.lines, total.failed, total.average)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		sum += duration
+=======
+		sum += uint64(duration)
+>>>>>>>
+'''

@@ -1,0 +1,135 @@
+kernel = "range_merge"
+kind = "behavior"
+task = "Leave empty intervals, where both ends are equal, out of the result. They still count when the order is checked, like all the others."
+slip = "The test that skips an empty interval comes before the check for the order, so an empty interval in the wrong place goes unnoticed."
+
+[[cases]]
+input = "5 6\n4 4\n"
+output = "unsorted at row 1\n"
+status = 1
+
+[[cases]]
+input = "1 2\n4 6\n9 9\n"
+output = "1 2\n4 6\n"
+status = 0
+
+[[cases]]
+input = "3 3\n"
+output = ""
+status = 0
+
+[[cases]]
+input = "0 0\n0 4\n4 4\n7 9\n"
+output = "0 4\n7 9\n"
+status = 0
+
+[[cases]]
+input = "5 5\n4 6\n"
+output = "unsorted at row 1\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+    let x=xs[i]
+=======
+    let x=xs[i]
+    if x.lo==x.hi { continue }
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    if x.lo==x.hi { continue }
+=======
+>>>>>>>
+<<<<<<<
+    let n=merged.len
+=======
+    if x.lo==x.hi { continue }
+    let n=merged.len
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+        if x.lo > x.hi {
+=======
+        if x.lo == x.hi {
+            continue;
+        }
+        if x.lo > x.hi {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if x.lo == x.hi {
+            continue;
+        }
+=======
+>>>>>>>
+<<<<<<<
+        match merged.last_mut() {
+=======
+        if x.lo == x.hi {
+            continue;
+        }
+        match merged.last_mut() {
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+        if (x.lo > x.hi) {
+=======
+        if (x.lo == x.hi) {
+            continue;
+        }
+        if (x.lo > x.hi) {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if (x.lo == x.hi) {
+            continue;
+        }
+=======
+>>>>>>>
+<<<<<<<
+        if (!merged.empty() && x.lo <= merged.back().hi) {
+=======
+        if (x.lo == x.hi) {
+            continue;
+        }
+        if (!merged.empty() && x.lo <= merged.back().hi) {
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+		if x.lo > x.hi {
+=======
+		if x.lo == x.hi {
+			continue
+		}
+		if x.lo > x.hi {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		if x.lo == x.hi {
+			continue
+		}
+=======
+>>>>>>>
+<<<<<<<
+		n := len(merged)
+=======
+		if x.lo == x.hi {
+			continue
+		}
+		n := len(merged)
+>>>>>>>
+'''

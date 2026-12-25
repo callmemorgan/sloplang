@@ -1,0 +1,200 @@
+kernel = "byte_search"
+kind = "compile"
+task = "A space in the needle should match a whole run of one or more spaces in the text. Continue the search after the end of the text that really matched. The needle never holds two spaces in a row."
+slip = "The comparison now returns where the match ends, or nothing, instead of yes or no. The search loop still uses the result as a yes or no and still moves on by the length of the needle."
+
+[[cases]]
+input = " \na   b c\n"
+output = "2 1 5\n"
+status = 0
+
+[[cases]]
+input = "a b\na   b a b\n"
+output = "2 0 6\n"
+status = 0
+
+[[cases]]
+input = "a \na  a "
+output = "2 0 3\n"
+status = 0
+
+[[cases]]
+input = "a b\nab a\nb\n"
+output = "missing\n"
+status = 1
+
+[[cases]]
+input = "a b\na  "
+output = "missing\n"
+status = 1
+
+[slop]
+edit = '''
+<<<<<<<
+type Hits = {count:usize,first:usize,last:usize}
+=======
+use std.option.{Option}
+
+type Hits = {count:usize,first:usize,last:usize}
+>>>>>>>
+<<<<<<<
+// Compare the needle with the text at one position.
+fn matches(text needle:Bytes,at:usize)->Bool !{} = {
+  for i in 0..needle.len {
+    if text[at+i]!=needle[i] { return false }
+  }
+  true
+=======
+// Find where a match at one position ends. A space matches a whole run of spaces.
+fn matches(text needle:Bytes,at:usize)->Option[usize] !{} = {
+  let mut end=at
+  for i in 0..needle.len {
+    let c=needle[i]
+    if end==text.len || text[end]!=c { return None }
+    end=end+1
+    while c==32 && end<text.len && text[end]==32 decreases text.len-end { end=end+1 }
+  }
+  Some(end)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    if matches(text,needle,at) {
+      if count==0 { first=at }
+      last=at
+      count=count+1
+      at=at+needle.len
+    } else { at=at+1 }
+=======
+    match matches(text,needle,at) {
+      Some(end) => {
+        if count==0 { first=at }
+        last=at
+        count=count+1
+        at=end
+      },
+      None => { at=at+1 }
+    }
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+// Compare the needle with the text at one position.
+fn matches(text: &[u8], needle: &[u8], at: usize) -> bool {
+    needle.iter().enumerate().all(|(i, &c)| text[at + i] == c)
+=======
+// Find where a match at one position ends. A space matches a whole run of spaces.
+fn matches(text: &[u8], needle: &[u8], at: usize) -> Option<usize> {
+    let mut end = at;
+    for &c in needle {
+        if text.get(end) != Some(&c) {
+            return None;
+        }
+        end += 1;
+        while c == b' ' && text.get(end) == Some(&b' ') {
+            end += 1;
+        }
+    }
+    Some(end)
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if matches(text, needle, at) {
+=======
+        if let Some(end) = matches(text, needle, at) {
+>>>>>>>
+<<<<<<<
+            at += needle.len();
+=======
+            at = end;
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+#include <span>
+=======
+#include <optional>
+#include <span>
+>>>>>>>
+<<<<<<<
+// Compare the needle with the text at one position.
+static bool matches(Bytes text, Bytes needle, std::size_t at) {
+    for (std::size_t i = 0; i < needle.size(); ++i) {
+        if (text[at + i] != needle[i]) {
+            return false;
+        }
+    }
+    return true;
+=======
+// Find where a match at one position ends. A space matches a whole run of spaces.
+static std::optional<std::size_t> matches(Bytes text, Bytes needle, std::size_t at) {
+    std::size_t end = at;
+    for (std::uint8_t c : needle) {
+        if (end == text.size() || text[end] != c) {
+            return std::nullopt;
+        }
+        ++end;
+        while (c == ' ' && end < text.size() && text[end] == ' ') {
+            ++end;
+        }
+    }
+    return end;
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if (matches(text, needle, at)) {
+=======
+        if (auto end = matches(text, needle, at)) {
+>>>>>>>
+<<<<<<<
+            at += needle.size();
+=======
+            at = *end;
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+// Compare the needle with the text at one position.
+func matches(text, needle []byte, at int) bool {
+	for i, c := range needle {
+		if text[at+i] != c {
+			return false
+		}
+	}
+	return true
+=======
+// Find where a match at one position ends. A space matches a whole run of spaces.
+func matches(text, needle []byte, at int) (int, bool) {
+	end := at
+	for _, c := range needle {
+		if end == len(text) || text[end] != c {
+			return 0, false
+		}
+		end++
+		for c == ' ' && end < len(text) && text[end] == ' ' {
+			end++
+		}
+	}
+	return end, true
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		if matches(text, needle, at) {
+=======
+		if end, ok := matches(text, needle, at); ok {
+>>>>>>>
+<<<<<<<
+			at += len(needle)
+=======
+			at = end
+>>>>>>>
+'''

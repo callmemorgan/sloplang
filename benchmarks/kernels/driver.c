@@ -15,6 +15,9 @@
 
 void bench_prepare(const uint8_t *data, size_t len);
 int bench_run(int64_t out[4]);
+// Optional. Passes state that the kernel leaves with its caller to bench_use,
+// outside the measured code.
+__attribute__((weak)) void bench_check(void);
 
 // Replace the allocator's entry points, so that calls from Rust's and C++'s
 // libraries count too. glibc keeps the real ones under these names.
@@ -122,6 +125,7 @@ int main(int argc, char **argv) {
     int64_t out[4] = {0}, again[4];
     hashing = 1;
     int status = bench_run(out);
+    if (bench_check) bench_check();
     hashing = 0;
 
     enum { INSTRUCTIONS, BRANCHES, MISSES, CYCLES, EVENTS };

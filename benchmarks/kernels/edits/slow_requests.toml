@@ -1,0 +1,88 @@
+kernel = "log_report"
+kind = "behavior"
+task = "Also count a request as failed when it took at least 1000 ms. A request that failed for several reasons still counts once."
+slip = "The limit is treated as exclusive, so a request of exactly 1000 ms does not count."
+
+[[cases]]
+input = "INFO 200 1000 /\n"
+output = "1 1 1000\n"
+status = 0
+
+[[cases]]
+input = "INFO 200 999 /\n"
+output = "1 0 999\n"
+status = 0
+
+[[cases]]
+input = "ERROR 500 2000 /a\n"
+output = "1 1 2000\n"
+status = 0
+
+[[cases]]
+input = "INFO 200 4294967295 /\nINFO 200 7 /\n"
+output = "2 1 4294967295\n"
+status = 0
+
+[slop]
+edit = '''
+<<<<<<<
+    if level==Error || status>=500 && status<=599 { failed=failed+1 }
+=======
+    if level==Error || status>=500 && status<=599 || duration>1000 { failed=failed+1 }
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+    if level==Error || status>=500 && status<=599 || duration>1000 { failed=failed+1 }
+=======
+    if level==Error || status>=500 && status<=599 || duration>=1000 { failed=failed+1 }
+>>>>>>>
+'''
+
+[rs]
+edit = '''
+<<<<<<<
+        if matches!(level, Level::Error) || matches!(status, 500..=599) {
+=======
+        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration > 1000 {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration > 1000 {
+=======
+        if matches!(level, Level::Error) || matches!(status, 500..=599) || duration >= 1000 {
+>>>>>>>
+'''
+
+[cpp]
+edit = '''
+<<<<<<<
+        if (*level == Level::Error || (*status >= 500 && *status <= 599)) {
+=======
+        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration > 1000) {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration > 1000) {
+=======
+        if (*level == Level::Error || (*status >= 500 && *status <= 599) || *duration >= 1000) {
+>>>>>>>
+'''
+
+[go]
+edit = '''
+<<<<<<<
+		if level == Error || status >= 500 && status <= 599 {
+=======
+		if level == Error || status >= 500 && status <= 599 || duration > 1000 {
+>>>>>>>
+'''
+repair = '''
+<<<<<<<
+		if level == Error || status >= 500 && status <= 599 || duration > 1000 {
+=======
+		if level == Error || status >= 500 && status <= 599 || duration >= 1000 {
+>>>>>>>
+'''

@@ -1,0 +1,64 @@
+type Bad = Mismatch(usize) | TooDeep(usize) | OpenBracket(usize) | OpenText(usize)
+
+// The top three bits of a bracket tell its pair: 1 for (), 2 for [] and 3 for {}.
+fn pair(c:u8)->u64 !{} = u64(c>>5)
+
+// Find the quote that ends the text opened at src[start]. Skip escaped bytes.
+fn closing(src:Bytes,start:usize)->Result[usize,Bad] !{} = {
+  let mut i=start+1
+  while i<src.len decreases src.len+1-i {
+    let c=src[i]
+    if c==34 { return Ok(i) }
+    i=if c==92 then i+2 else i+1
+  }
+  Err(OpenText(start))
+}
+
+// Find the greatest depth. The stack keeps two bits for each open bracket.
+fn depth(src:Bytes)->Result[usize,Bad] !{} = {
+  let mut stack:u64=0
+  let mut level=0
+  let mut deepest=0
+  let mut i=0
+  while i<src.len decreases src.len-i {
+    let c=src[i]
+    if c==34 { i=closing(src,i)? }
+    else if contains("([{",c) {
+      if level==32 { return Err(TooDeep(i)) }
+      stack=stack<<2 | pair(c)
+      level=level+1
+      if level>deepest { deepest=level }
+    } else if contains(")]}",c) {
+      if stack&3!=pair(c) { return Err(Mismatch(i)) }
+      stack=stack>>2
+      level=level-1
+    }
+    i=i+1
+  }
+  if level>0 then Err(OpenBracket(level)) else Ok(deepest)
+}
+
+// Program
+fn fail(reason:Bytes,at:usize)->usize = {
+  print_bytes(reason)
+  print_bytes(" at ")
+  print_num(at)
+  1
+}
+
+fn main(in src:[u8])->usize = match depth(src) {
+  Ok(deepest) => {
+    print_num(deepest)
+    0
+  },
+  Err(bad) => match bad {
+    Mismatch(at) => fail("mismatch",at),
+    TooDeep(at) => fail("too deep",at),
+    OpenBracket(level) => {
+      write_num(level)
+      print_line(" left open")
+      1
+    },
+    OpenText(at) => fail("open text",at)
+  }
+}
