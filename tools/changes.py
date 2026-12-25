@@ -3,7 +3,9 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import difflib
+import hashlib
 from heapq import nlargest
 import json
 import os
@@ -15,7 +17,7 @@ import threading
 from types import SimpleNamespace
 
 import cover
-from names import CONTRACT_CALLS, NUMBERS, Binding, File, Problem, Program
+from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, File, Problem, Program
 from receipt import UNUSED, Receipt, explained, listed, number
 from rename import complain, say
 
@@ -107,6 +109,7 @@ class Item:
         self.names = tuple(names)
         self.head = generics and words(generics), tuple(types), words(result)
         self.code = tokens(source, node.kids[-1].start, node.kids[-1].end, names)
+        self.body = tokens(source, node.kids[-1].start, node.kids[-1].end, names, places(node.kids[-1]))
         self.signature = text(source, node.kids[0].start, result.end)
 
 
@@ -117,7 +120,7 @@ class Side:
         self.tool, self.label, self.folder, self.files, self.links = tool, label, folder, files, links
         self.items, self.uses, self.listed, self.mains, self.broken = {}, {}, {}, set(), {}
         # The programs whose imports are missing with what they would need, and the files whose imports can mean several things.
-        self.partial, self.unclear, self.bases = {}, set(), {}
+        self.partial, self.missing, self.unclear, self.bases = {}, {}, set(), {}
         self.program = Program(tool.compiler, folder, tool.std, trees=tool.trees)
         for path in sorted(files):
             file = File(path, files[path])
@@ -128,10 +131,11 @@ class Side:
                 continue
             self.uses[path] = [tuple(part.text for part in node.kids[0].kids) for node in root.kids if node.kind == "use"]
             self.listed[path] = [[leaf.text for leaf in node.kids[1:]] for node in root.kids if node.kind == "use"]
-            for node in root.kids:
-                if node.kind != "use":
-                    item = Item(path, file, node.kids[0] if node.kind == "public" else node, node.kind == "public")
-                    self.items[item.key] = item
+            # Most files are the same in both versions.
+            if (path, file.source) not in tool.items:
+                tool.items[path, file.source] = [Item(path, file, node.kids[0] if node.kind == "public" else node, node.kind == "public")
+                                                 for node in root.kids if node.kind != "use"]
+            self.items.update((item.key, item) for item in tool.items[path, file.source])
             if (path, "main") in self.items:
                 self.mains.add(path)
 
@@ -149,6 +153,7 @@ class Side:
                 target, real = self.target(parts, base)
                 if real not in self.files:
                     self.partial.setdefault(start, set()).update(found, (target, real))
+                    self.missing.setdefault(start, ".".join(parts))
                     return None
                 waiting.append(real)
         return found
@@ -173,6 +178,16 @@ class Side:
             return None
         return spelled
 
+    def accepted(self, path):
+        """The first folder that the compiler accepts for the imports of a file, and whether that's the only one."""
+        program = Program(self.tool.compiler, self.folder, self.tool.std, trees=self.tool.trees)
+        try:
+            module = program.find(os.path.join(self.folder, path))
+            base = os.path.relpath(module.base or self.folder, self.folder)
+            return "" if base == "." else base, next(program.others(module), None) is None
+        except Problem:
+            return None, False
+
     def base(self, path):
         """The folder where the imports of a file start, and the files that it uses. Without --root, a program tries its own folder first."""
         if path not in self.bases:
@@ -187,38 +202,43 @@ class Side:
             elif works[-1][0] == "" and (self.tool.args.root is not None or all(found == works[0][1] for _, found in works)):
                 self.bases[path] = works[-1]
             elif main or len(works) == 1:
-                self.bases[path] = works[0]
+                self.bases[path] = works[0] if len(works) == 1 else next((work for work in works if work[0] == self.accepted(path)[0]), works[0])
             else:
                 # The programs that import this file decide.
                 known = {base for base, found in map(self.base, self.mains) if found and path in found}
-                self.bases[path] = next((work for work in works if work[0] in known), works[0])
-                if not known & {base for base, _ in works}:
+                accepted, clear = self.accepted(path)
+                self.bases[path] = next((work for work in works if work[0] in known), next((work for work in works if work[0] == accepted), works[0]))
+                if not clear and not known & {base for base, _ in works}:
                     self.unclear.add(path)
         return self.bases[path]
 
 
 class Changes:
-    def __init__(self, args):
-        self.args, self.trees, self.rows, self.unchecked, self.receipts, self.failed = args, {}, [], [], [], []
-        self.compiler = cover.compiler()
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
-        if top.returncode:
-            raise Problem("usage", "this needs a Git repository with files. " + top.stderr.decode(errors="replace").strip().partition("\n")[0])
-        self.top = os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\n")))
+    def __init__(self, args, trees=None, items=None):
+        self.items = {} if items is None else items
+        self.args, self.trees, self.rows, self.unchecked, self.receipts, self.failed = args, {} if trees is None else trees, [], [], [], []
+        self.compiler, self.lines = cover.compiler(), {}
         self.root = os.path.realpath(args.root or ".")
         if not os.path.isdir(self.root) or args.root == "":
             raise Problem("usage", f"--root needs a folder, and {args.root or 'an empty path'} is not one")
-        self.prefix = os.path.relpath(self.root, self.top)
-        if self.prefix.split(os.sep)[0] == "..":
-            raise Problem("usage", f"the root {self.root} is outside the repository {self.top}")
-        self.prefix = "" if self.prefix == "." else self.prefix + os.sep
         self.std = os.path.realpath(cover.library(args.std_root))
         # A library inside the project has its own old and new version.
         inside = os.path.relpath(self.std, self.root)
         self.library = None if inside.split(os.sep)[0] == ".." else inside
 
+    def repository(self):
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
+        if top.returncode:
+            raise Problem("usage", "this needs a Git repository with files. " + top.stderr.decode(errors="replace").strip().partition("\n")[0])
+        self.top = os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\n")))
+        self.prefix = os.path.relpath(self.root, self.top)
+        if self.prefix.split(os.sep)[0] == "..":
+            raise Problem("usage", f"the root {self.root} is outside the repository {self.top}")
+        self.prefix = "" if self.prefix == "." else self.prefix + os.sep
+
     def git(self, *command, problem=None, input=None):
-        done = subprocess.run(["git", "--no-replace-objects", *command], input=input, capture_output=True, check=False)
+        # The settings of a repository can name a program that Git would run here.
+        done = subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *command], input=input or b"", capture_output=True, check=False)
         if done.returncode:
             raise Problem("usage", problem or done.stderr.decode(errors="replace").strip() or f"git {command[0]} failed")
         return done.stdout
@@ -234,6 +254,8 @@ class Changes:
         output, found, at = self.git("cat-file", "--batch", input=b"".join(name + b"\n" for name in names)), [], 0
         for _ in names:
             end = output.index(b"\n", at)
+            if output[at:end].endswith(b" missing"):
+                raise Problem("usage", "this clone leaves out some files of that version. Check it out once, so that Git fetches them")
             size = int(output[at:end].split()[2])
             found.append(output[end + 1:end + 1 + size])
             at = end + size + 2
@@ -242,28 +264,42 @@ class Changes:
     def tree(self, commit):
         """The files of a commit below the root, by path. Git's own settings and attributes can't hide one."""
         rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if row]
-        rows = [(head.split(), os.fsdecode(path)[len(self.prefix):]) for head, path in rows if os.fsdecode(path).startswith(self.prefix)]
+        rows = [(head.split(), os.fsdecode(path)[len(self.prefix):]) for head, path in rows if os.fsdecode(path).startswith(self.prefix) and self.possible(path)]
         found = {path: ("module", head[2]) for head, path in rows if head[1] == b"commit"}
         rows = [(head, path) for head, path in rows if head[1] == b"blob" and self.wanted(path, head[0] == b"120000")]
         for (head, path), data in zip(rows, self.contents([head[2] for head, _ in rows])):
             found[path] = "link" if head[0] == b"120000" else "file", data
         return found
 
+    def possible(self, path):
+        """Tell whether a file can have this name. Git stores any name, but one with `..` in it would lead out of the folder."""
+        parts = os.fsdecode(path).split(os.sep)
+        if not any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+            return True
+        self.skip(SimpleNamespace(label="after"), os.fsdecode(path), "no file can have this name")
+        return False
+
     def wanted(self, path, link=False):
         return path.endswith(".slop") or link or bool(self.args.suite)
 
     def working(self):
         """The files in the folder, also new ones, but not those that Git ignores."""
-        found, sparse = {}, {}
+        found, sparse, plain = {}, {}, {}
         rows = [(row[:1], *row[2:].split(b"\t", 1)) for row in self.git("-C", self.top, "ls-files", "-z", "-t", "-s").split(b"\0") if row]
         rows += [(b"?", b"", path) for path in self.git("-C", self.top, "ls-files", "-z", "-o", "--exclude-standard").split(b"\0") if path]
         for tag, head, path in rows:
             path = os.fsdecode(path)
             file, short = os.path.join(self.top, path), path[len(self.prefix):]
             # Another run can keep its copies in this repository.
-            if not path.startswith(self.prefix) or any(part.startswith(".slop-changes.") for part in path.split(os.sep)):
+            if not path.startswith(self.prefix) or any(part.startswith(".slop-changes.") for part in path.split(os.sep)) or not self.possible(path):
                 continue
-            if head.startswith(b"160000"):
+            above = os.path.dirname(file)
+            if above not in plain:
+                plain[above] = os.path.realpath(above) == above
+            if not plain[above]:
+                # A link took the place of a folder. To Git, the files that were in it are gone.
+                continue
+            if head.startswith(b"160000") and not os.path.islink(file):
                 found[short] = "module", self.module(file, head.split()[1])
             elif os.path.islink(file):
                 found[short] = "link", os.fsencode(os.readlink(file))
@@ -281,19 +317,40 @@ class Changes:
         """The commit of a submodule, or something else if its files differ from that."""
         if not os.path.lexists(os.path.join(folder, ".git")):
             return name
-        return self.git("-C", folder, "rev-parse", "HEAD").strip() + self.git("-C", folder, "status", "--porcelain", "-z")
+        head = self.git("-C", folder, "rev-parse", "HEAD").strip()
+        return head + b" and edits" * self.edited(folder, head.decode())
+
+    def edited(self, top, commit, *paths):
+        """Tell whether files on disk differ from a commit. Git's own commands for that can run programs that the repository names."""
+        for row in self.git("-C", top, "ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths).split(b"\0"):
+            head, _, path = row.partition(b"\t")
+            mode, kind, name = head.split() if head else (b"", b"", b"")
+            file, link = os.path.join(top, os.fsdecode(path)), mode == b"120000"
+            if kind != b"blob" or not self.possible(path) or not self.wanted(os.fsdecode(path), link):
+                continue
+            try:
+                data = os.fsencode(os.readlink(file)) if link else Path(file).read_bytes()
+            except OSError:
+                return True
+            if os.path.islink(file) != link or hashlib.new("sha1" if len(name) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest().encode() != name:
+                return True
+        return any(self.wanted(os.fsdecode(path)) for path in self.git("-C", top, "ls-files", "-z", "-o", "--exclude-standard", "--", *paths).split(b"\0"))
 
     def side(self, label, folder, files):
         sources, links = {}, {}
-        for path, (kind, data) in files.items():
+        # Without any links yet, no file can end up outside the folder.
+        for path, (kind, data) in sorted(files.items(), key=lambda row: row[1][0] == "link"):
             if kind == "module":
                 links[path] = kind, data
                 continue
             target = Path(folder, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             if kind == "link":
-                target.symlink_to(os.fsdecode(data))
                 links[path] = kind, data
+                try:
+                    target.symlink_to(os.fsdecode(data))
+                except OSError as error:
+                    self.skip(SimpleNamespace(label=label), path, f"this link can't be copied: {error.strerror}")
                 continue
             target.write_bytes(data)
             if path.endswith(".slop"):
@@ -413,10 +470,11 @@ class Changes:
                     covered[side].add(path)
                 elif files is None:
                     if path in changed or side.partial.get(path, set()) & moved:
-                        missing = path in side.partial
-                        self.skip(side, path, "one of its imports is missing" if missing else "no program can import a file with this name")
+                        self.skip(side, path, f"one of its imports is missing: {side.missing[path]}" if path in side.missing else "no program can import a file with this name")
+                        covered[side].add(path)
                 elif files & moved and path in side.unclear:
                     self.skip(side, path, "its imports can start in more than one folder. Use --root to choose one")
+                    covered[side].add(path)
                 elif files & moved and path not in side.mains:
                     libraries[side].append(path)
                 elif files & moved and (chosen is None or path in chosen):
@@ -425,7 +483,7 @@ class Changes:
                     left.add(path)
         # Look at the same programs in both versions, even if one of them doesn't use a changed file.
         for side, other, pairs in ((self.old, self.new, self.back), (self.new, self.old, self.pairs)):
-            for path in [path for path in plans[other] if isinstance(path, str) and (path, "main") in pairs]:
+            for path in [path for path in plans[other] if isinstance(path, str) and pairs.get((path, "main"), ("", ""))[1] == "main"]:
                 path = pairs[path, "main"][0]
                 if path not in plans[side] and side.base(path)[1] is not None:
                     plans[side][path] = side.base(path)[0], os.path.join(side.folder, path)
@@ -447,6 +505,13 @@ class Changes:
             for path in sorted(changed & set(side.broken)):
                 problem = side.broken[path]
                 self.skip(side, path, f"line {problem.module.position(problem.start)[0]}: {problem}" if problem.module else str(problem))
+        # A file that can't be read may use one that changed.
+        using = moved | {path for path in self.new.files if path not in self.new.broken and (self.new.base(path)[1] or set()) & moved} if self.new.broken else set()
+        for path in sorted(set(self.new.broken) - changed):
+            folders = ["", *(path[:index] for index, letter in enumerate(path) if letter == os.sep)]
+            if any(self.new.target(re.findall(r"\w+", parts), base)[1] in using for parts, _ in USE.findall(QUOTED.sub(b" ", self.new.files[path]).decode(errors="replace")) for base in folders):
+                problem = self.new.broken[path]
+                self.skip(self.new, path, f"{f'line {problem.module.position(problem.start)[0]}: ' if problem.module else ''}{problem}. It may use a changed file", False)
         if left:
             self.skip(self.new, min(left), f"--entry leaves out this program, which uses a changed file{f', and {len(left) - 1} more' if len(left) > 1 else ''}", False)
         return changed, moved, plans
@@ -458,7 +523,15 @@ class Changes:
             base, files = side.base(path)
             names = sorted((item for item in side.items.values() if item.path == path and item.public), key=lambda item: item.kind != "function")
             # Without a library in the project, `use std` never means one of its files.
-            if not names or files is None or self.library is None and os.path.relpath(path, base or ".").startswith("std" + os.sep):
+            if files is None or self.library is None and os.path.relpath(path, base or ".").startswith("std" + os.sep):
+                continue
+            seen |= files
+            if not names:
+                # Nothing can import this file, so it's all right to make a program of it.
+                file = os.path.join(side.folder, path)
+                with open(file, "ab") as end:
+                    end.write(b"\nfn main()->Unit = ()\n")
+                plans["", base, len(plans)] = base, file
                 continue
             here = groups.setdefault(base, [])
             group = next(((group, item) for group in here for item in names if item.name not in group), None)
@@ -466,7 +539,6 @@ class Changes:
                 here.append({})
                 group = here[-1], names[0]
             group[0][group[1].name] = path
-            seen |= files
         for base, here in groups.items():
             for group in here:
                 plans["", base, len(plans)] = base, group
@@ -634,8 +706,10 @@ class Changes:
                 if set(after.effects.get(item.key, ())) - set(before.effects.get(old.key, after.effects.get(item.key, ()))):
                     self.gained(item, before.effects[old.key], after.effects[item.key], ("can now use", "can no longer use"))
             if item.path not in self.old.broken:
-                effects = sorted(after.effects.get(item.key, ()) or item.effects or ())
+                effects = sorted(after.effects[item.key]) if item.key in after.effects else None
                 self.tell("api", item, "is new" + (f" and can use {', '.join(effects)}" if effects else ""), effects=effects)
+                if item.kind == "function" and effects is None:
+                    self.miss(self.new, item.path, f"no program uses {item.name}, so nothing checked its effects and its proof")
         self.proofs(before, after, altered)
 
     def signature(self, old, new):
@@ -788,6 +862,12 @@ class Changes:
                 pairs.append((key, best[0][old], now, entry))
         for key, was, now, entry in pairs:
             if key not in self.new.items or was and was["status"] == now["status"]:
+                old, new = self.old.items.get(self.back.get(key)), self.new.items.get(key)
+                parts = [[item.body, *(clause[1][0] for clause in item.clauses)] for item in (old, new) if item]
+                if entry is None and key in altered and now["status"] == "unproved" and old and (
+                        len(parts[0]) != len(parts[1]) or not all(self.same(old, one, other) for one, other in zip(*parts))):
+                    # It isn't worse, but nobody should take silence for a proof.
+                    self.skip(self.new, key[0], f"the contract of {key[1]} wasn't proved before and still isn't: {explained(now)}", False)
                 continue
             new = self.new.items[key]
             reason = f": {explained(now)}" if "message" in now else f": {after.doubts[key]}" if now["status"] == "no contract" and key in after.doubts else ""
@@ -829,6 +909,9 @@ class Changes:
     def suite(self, side, *options):
         path = os.path.relpath(os.path.realpath(self.args.suite), self.root)
         if not os.path.isfile(os.path.join(side.folder, path)):
+            return None
+        if not os.path.realpath(os.path.join(side.folder, path)).startswith(side.folder + os.sep):
+            self.skip(side, path, "this link leads out of the project")
             return None
         std = os.path.join(side.folder, self.library) if self.library is not None else self.args.std_root
         command = [str(cover.ROOT / "tools/cover.py"), "--suite", path, "--root", ".", "--json", "--jobs", str(self.args.jobs), *options,
@@ -886,13 +969,12 @@ class Changes:
         path = os.path.relpath(self.std, self.top)
         if self.library is not None or path.split(os.sep)[0] == "..":
             return
-        found = self.git("-C", self.top, "diff", "--name-only", "--no-ext-diff", "--no-renames", "-z", base, *([head] if head else []), "--", path)
-        if not head:
-            found += self.git("-C", self.top, "ls-files", "-z", "-o", "--exclude-standard", "--", path)
-        if b".slop\0" in found:
+        rows = [self.git("-C", self.top, "ls-tree", "-r", "-z", "--full-tree", commit, "--", path) for commit in (base, head) if commit]
+        if rows[0] != rows[1] if head else self.edited(self.top, base, path):
             self.skip(SimpleNamespace(label="after"), os.path.relpath(self.std, self.root), "the standard library changed too. Use a --root that contains it")
 
     def result(self):
+        self.repository()
         first, dots, second = ("HEAD" if self.args.base is None else self.args.base).partition("..")
         if dots and self.args.head is not None:
             raise Problem("usage", "write BASE..HEAD or BASE HEAD, not both")
@@ -902,10 +984,17 @@ class Changes:
                              "If this is a shallow clone, fetch more of its history").decode().strip()
         head = (second or "HEAD" if dots else None) if self.args.head is None else self.args.head
         base, head = self.commit(first or ("HEAD" if dots else "")), None if head is None else self.commit(head)
-        self.lines = {}
         self.outside(base, head)
         # The temporary folder can be inside the project.
         before, now = self.tree(base), self.working() if head is None else self.tree(head)
+        result = self.compared(before, now)
+        if head is None and self.working() != now:
+            raise Problem("changed", "a file changed during the checks. Run slop changes again")
+        return {"base": base, "head": head, **result}
+
+    @contextmanager
+    def versions(self, before, now):
+        """Write two versions into a temporary folder and plan what to check in each."""
         with cover.temporary(".slop-changes.", ignore_cleanup_errors=True) as folder:
             folder = os.path.realpath(folder)
             for name in ("old", "new"):
@@ -913,7 +1002,10 @@ class Changes:
             self.old = self.side("before", os.path.join(folder, "old"), before)
             self.new = self.side("after", os.path.join(folder, "new"), now)
             self.match()
-            changed, moved, plans = self.entries()
+            yield self.entries()
+
+    def compared(self, before, now):
+        with self.versions(before, now) as (changed, moved, plans):
             results = {self.old: {}, self.new: {}}
             with ThreadPoolExecutor(JOBS) as pool:
                 try:
@@ -927,17 +1019,20 @@ class Changes:
                         self.tests()
                 except BaseException:
                     pool.shutdown(wait=False, cancel_futures=True)
-                    for receipt in self.receipts:
-                        if receipt.commands:
-                            receipt.commands.stop()
+                    self.stop()
                     raise
         # What couldn't be checked in either version only needs one line.
         self.unchecked = [row for row in self.unchecked if row["version"] == "after" or {**row, "version": "after"} not in self.unchecked]
         order = list(TITLES)
         self.rows.sort(key=lambda row: (order.index(row["kind"]), not row["regression"], row["file"], row["line"], row["name"], row["message"]))
         worse = sum(row["regression"] for row in self.rows)
-        return {"base": base, "head": head, "files": sorted(changed), "regressions": worse,
+        return {"files": sorted(changed), "regressions": worse,
                 "passed": not worse and not any(row["blocks"] for row in self.unchecked), "tested": bool(self.args.suite), "changes": self.rows, "unchecked": self.unchecked}
+
+    def stop(self):
+        for receipt in self.receipts:
+            if receipt.commands:
+                receipt.commands.stop()
 
 
 # The report
@@ -965,16 +1060,22 @@ def clean(line):
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in line)
 
 
-def report(result):
-    print(clean(heading(result)))
+def lines(result, first=None, untested=UNTESTED):
+    """The report for people."""
+    out = [clean(first or heading(result))]
     for kind, title in TITLES.items():
         rows = [row for row in result["changes"] if row["kind"] == kind]
         if rows:
-            print(f"\n{title}\n" + "\n".join(("! " if row["regression"] else "  ") + clean(sentence(row)) for row in rows))
+            out += ["", title, *(("! " if row["regression"] else "  ") + clean(sentence(row)) for row in rows)]
     if result["unchecked"]:
-        print("\nNot checked\n" + "\n".join(("! " if blocks else "  ") + clean(line) for blocks, line in folded(result["unchecked"])))
+        out += ["", "Not checked", *(("! " if blocks else "  ") + clean(line) for blocks, line in folded(result["unchecked"]))]
     if result["files"] and not result["tested"]:
-        print(f"\n{UNTESTED}")
+        out += ["", untested]
+    return out
+
+
+def report(result):
+    print("\n".join(lines(result)))
 
 
 def code(words):

@@ -170,7 +170,7 @@ pub fn show[T:Copy](x:T,n:usize)->T = { let k=log(n)
   x }
 
 ## an import that's gone
-> ! app.slop after: one of its imports is missing
+> ! app.slop after: one of its imports is missing: 
 --- app.slop
 use lib.t.{Color}
 fn pick(c:Color)->usize = match c {
@@ -815,3 +815,117 @@ only
 pub fn go(n:u8)->u8 = if n<9 then n+1 else 0
 +++ a.slop
 pub fn go(n:u8)->u8 = if n<9 then n else 0
+
+## a contract that still can't be proved
+only
+> m.slop after: the contract of apply wasn't proved before and still isn't
+--- m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(f:Step,n:usize)->usize !{}
+  ensures out==f(n)
+= f(n)
++++ m.slop
+pub type Step = fn(usize)->usize !{}
+pub fn apply(f:Step,n:usize)->usize !{}
+  ensures out==f(n)
+= f(n+1)
+
+## a broken file that may use a changed one
+only
+> late.slop after: line 3: expected }. It may use a changed file
+--- m.slop
+pub fn one()->usize !{} = 1
+--- late.slop
+use m.{one}
+fn main()->Unit = { print_num(one())
+--- other.slop
+// use m.{one}
+fn main()->Unit = { print_num(1)
++++ m.slop
+pub fn one()->usize !{} = 2
+
+## a broken file that uses a changed one through another
+only
+> late.slop after: line 4: expected }. It may use a changed file
+--- m.slop
+pub fn one()->usize !{} = 1
+--- mid.slop
+use m.{one}
+pub fn two()->usize !{} = one()+1
+--- late.slop
+use mid.{two}
+fn main()->Unit = {
+  print_num(two())
++++ m.slop
+pub fn one()->usize !{} = 2
+
+## a program that becomes a library
+only
+> start was renamed from main
+> start is public now
+> main is new and can use io
+--- run.slop
+fn helper(n:usize)->usize = n*2
+fn main()->Unit = {
+  print_num(helper(2))
+  print_line("done")
+}
++++ run.slop
+fn helper(n:usize)->usize = n*2
+pub fn start()->Unit = {
+  print_num(helper(2))
+  print_line("done")
+}
++++ app.slop
+use run.{start}
+fn main()->Unit = start()
+
+## a file with only private functions
+> ! draft.slop after: line 2: type mismatch
+> one has a new signature
+--- m.slop
+pub fn one()->usize !{} = 1
+--- draft.slop
+use m.{one}
+fn two()->usize !{} = one()+1
++++ m.slop
+pub fn one()->Bool !{} = true
+
+## a proof in a file with only private functions
+only
+> ! two was proved and is now known to fail
+--- draft.slop
+fn two(n:usize)->usize !{}
+  requires n<9
+  ensures out==n+1
+= n+1
++++ draft.slop
+fn two(n:usize)->usize !{}
+  requires n<9
+  ensures out==n+1
+= n+2
+
+## a file next to the program that doesn't declare the name
+> ! app/main.slop after: line 2: wrong number of arguments
+--- lib.slop
+pub fn f()->usize = 1
+--- app/lib.slop
+pub fn zz()->usize = 1
+--- app/main.slop
+use lib.{f}
+fn main()->Unit = print_num(f())
++++ lib.slop
+pub fn f(x:usize)->usize = x
+
+## a new generic function that nothing uses
+only
+> log is new
+> ! m.slop after: no program uses log, so nothing checked its effects and its proof
+--- m.slop
+pub fn one()->usize !{} = 1
++++ m.slop
+pub fn one()->usize !{} = 1
+pub fn log[T](x:T)->Unit = {
+  print_line("x")
+  let n:usize="y"
+}

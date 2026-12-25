@@ -165,6 +165,13 @@ fn main()->Unit = {
                               check=True, env={**os.environ, "SLOPC": str(COMPILER)})
         self.assertEqual(done.stderr, "draft.slop: not searched. line 1 uses area, but nothing there declares or imports it\n")
 
+    def test_empty_blocks(self):
+        self.write({"empty.slop": "type R = A | B\nfn quiet()->Unit !{} = {}\nfn both(r:R,n:usize)->Unit = {\n  match r { A => {}, B => {} }\n  if n>1 {} else {}\n"
+                                  "  for i in 0..n {}\n  scratch {}\n}\nfn main()->Unit = {\n  quiet()\n  both(A,1)\n}\n"})
+        self.assertEqual(self.refs("empty.slop", "--symbol", "quiet"), ["empty.slop:2:4: function quiet: fn quiet()->Unit !{} = {}", "empty.slop:10:3: call in main: quiet()",
+                                                                       "1 reference in 1 file"])
+        self.assertEqual(self.refs("empty.slop", "--symbol", "R.A")[1:3], ["empty.slop:4:13: match in both: match r { A => {}, B => {} }", "empty.slop:11:8: value in main: both(A,1)"])
+
     def test_an_owner_on_a_line(self):
         self.write({"add.slop": "type P = {n:usize}\nfn add(p:P,n:usize)->usize = p.n+n\n"})
         self.assertEqual(self.refs("add.slop:2", "--symbol", "P.n")[0], "add.slop:1:11: field P.n: type P = {n:usize}")

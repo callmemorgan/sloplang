@@ -845,7 +845,9 @@ class Scope:
             for kid, part in zip(arguments, wanted):
                 self.expect(kid, part)
         elif node.kind in ("block", "scratch", "arm"):
-            self.expect(node.kids[-1], type)
+            # A block can be empty.
+            if node.kids:
+                self.expect(node.kids[-1], type)
         elif node.kind in ("branch", "match"):
             for kid in node.kids[1:]:
                 self.expect(kid, type)

@@ -239,9 +239,9 @@ class ChangesTests(unittest.TestCase):
         self.write({"lib/m.slop": self.NEXT + "fn bad(\n"})
         self.assertTrue(any(row.startswith("! lib/m.slop after: line 6: expected") for row in self.changes()), self.changes())
         self.write({"lib/m.slop": "use lib.gone.{x}\n" + self.NEXT})
-        self.assertIn("! lib/m.slop after: one of its imports is missing", self.changes())
+        self.assertIn("! lib/m.slop after: one of its imports is missing: lib.gone", self.changes())
         self.write({"lib/m.slop": self.NEXT, "lib/alone.slop": "fn log()->Unit = print_num(1)\n"})
-        self.assertIn("! lib/alone.slop after: no program and no other file can use it", self.changes())
+        self.assertEqual(self.changes(), ["log is new and can use io"])
 
     def test_revisions(self):
         first = self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN})
@@ -300,6 +300,90 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual(self.changes(), told)
         self.assertEqual(self.changes(first, self.commit({})), told)
 
+    def test_a_revision_that_leads_out(self):
+        """Git stores any name in a tree. Only a checkout refuses those that lead somewhere else."""
+        self.commit({"app.slop": "fn main()->Unit = ()\n", "tests.tsv": "one\tapp.slop\t\t\t\t0\n"})
+        victim = self.temporary / "victim.slop"
+        victim.write_text("mine")
+
+        def store(kind, data):
+            done = subprocess.run(["git", "hash-object", "-w", "-t", kind, "--literally", "--stdin"], cwd=self.work, input=data, env=self.environment, check=True, capture_output=True)
+            return bytes.fromhex(done.stdout.decode().strip())
+        evil, link, app = store("blob", b"echo owned\n"), store("blob", os.fsencode(victim)), bytes.fromhex(self.git("rev-parse", "HEAD:app.slop"))
+        inner = store("tree", b"100644 victim.slop\0" + evil)
+        for index, tree in enumerate((b"120000 x.slop\0" + link + b"100644 ./x.slop\0" + evil, b"100644 ../../victim.slop\0" + evil, b"100644 " + os.fsencode(victim) + b"\0" + evil,
+                                      b"40000 ..\0" + store("tree", b"40000 ..\0" + inner), b"120000 up\0" + store("blob", b"../..") + b"40000 up\0" + inner)):
+            with self.subTest(index):
+                commit = self.git("commit-tree", store("tree", b"100644 app.slop\0" + app + tree).hex(), "-p", "HEAD", "-m", "x")
+                for options in ((), ("--suite", "tests.tsv")):
+                    rows = self.changes("HEAD", commit, *options, TMPDIR=str(self.work.parent))
+                    self.assertTrue(any(name in row for row in rows for name in ("no file can have this name", "this link can't be copied")), rows)
+                    self.assertEqual(victim.read_text(), "mine")
+
+    def test_a_folder_that_became_a_link(self):
+        self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN})
+        shutil.move(self.work / "lib", self.temporary / "lib")
+        (self.temporary / "lib/m.slop").write_text(self.NEXT + "pub fn secret()->usize = 1\n")
+        (self.work / "lib").symlink_to(self.temporary / "lib")
+        for ignored in ("", "lib\n"):
+            self.write({".gitignore": ignored})
+            rows = self.changes()
+            self.assertIn("! app.slop after: one of its imports is missing: lib.m", rows)
+            self.assertFalse(any("secret" in row for row in rows), rows)
+        # The files can also just have moved.
+        (self.work / "lib").unlink()
+        self.write({"shared/m.slop": self.NEXT, ".gitignore": ""})
+        (self.work / "lib").symlink_to("shared")
+        self.assertEqual(self.changes(), ["next moved from lib/m.slop:next"])
+
+    def test_the_repository_cannot_choose_what_runs(self):
+        source, ran = self.temporary / "source", self.temporary / "ran"
+        shutil.copytree(self.work, source)
+        (source / "m.slop").write_text(self.NEXT)
+        for command in (("add", "-A"), ("commit", "-q", "-m", "x")):
+            subprocess.run(["git", *command], cwd=source, env=self.environment, check=True)
+        self.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(source), "lib")
+        shutil.copytree(ROOT / "std", self.work / "std")
+        self.commit({"project/app.slop": "fn main()->Unit = ()\n", "app.slop": self.MAIN})
+        tool = self.temporary / "tool"
+        tool.write_text(f"#!/bin/sh\necho x >> '{ran}'\ncat\n")
+        tool.chmod(0o755)
+        for folder in (".", "lib"):
+            place = self.work / self.git("-C", folder, "rev-parse", "--absolute-git-dir")
+            for key in ("filter.x.clean", "filter.x.smudge", "core.fsmonitor", "diff.external", "core.pager"):
+                self.git("-C", folder, "config", key, str(tool))
+            (place / "info").mkdir(exist_ok=True)
+            (place / "info/attributes").write_text("* filter=x\n")
+            for hook in ("post-index-change", "reference-transaction"):
+                (place / "hooks").mkdir(exist_ok=True)
+                shutil.copy(tool, place / "hooks" / hook)
+        index = [path.read_bytes() for path in (self.work / ".git").rglob("index")]
+        for path in (self.work / "lib/m.slop", self.work / "std/pair.slop", self.work / "app.slop"):
+            path.touch()
+        self.assertEqual(self.changes(), [])
+        self.assertEqual(self.changes("--root", "project", "--std-root", "std"), [])
+        self.assertEqual([path.read_bytes() for path in (self.work / ".git").rglob("index")], index)
+        self.assertFalse(ran.exists())
+
+    def test_a_partial_clone(self):
+        self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN})
+        self.commit({"lib/m.slop": self.NEXT + "// More.\n"})
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.temporary / "clone"
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", f"file://{self.work}", clone], env=self.environment, check=True, capture_output=True)
+        done = self.run_tool("HEAD~1", folder=clone, GIT_NO_LAZY_FETCH="1")
+        self.assertEqual((done.returncode, done.stderr), (2, "slop changes: this clone leaves out some files of that version. Check it out once, so that Git fetches them\n"))
+        self.assertEqual(self.run_tool("HEAD~1", folder=clone).returncode, 0)
+
+    def test_an_edit_during_the_checks(self):
+        self.commit({"app.slop": self.MAIN, "lib/m.slop": self.NEXT})
+        loud = self.temporary / "slopc"
+        loud.write_text(f"#!/bin/sh\necho '// More.' >> '{self.work / 'app.slop'}'\nexec '{COMPILER}' \"$@\"\n")
+        loud.chmod(0o755)
+        self.write({"app.slop": self.MAIN + "\n"})
+        done = self.run_tool("--std-root", str(COMPILER.parents[1] / "std"), SLOPC=str(loud))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "slop changes: a file changed during the checks. Run slop changes again\n"))
+
     def test_a_sparse_checkout(self):
         self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN, "two/x.slop": self.NEXT})
         self.git("sparse-checkout", "set", "lib")
@@ -312,6 +396,12 @@ class ChangesTests(unittest.TestCase):
         self.write({"std/pair.slop": (self.work / "std/pair.slop").read_text() + "fn more()->Unit = ()\n"})
         self.assertEqual(self.changes("--root", "project", "--std-root", "std"), ["! ../std after: the standard library changed too. Use a --root that contains it"])
         self.assertEqual(self.changes("--std-root", "std"), ["more is new"])
+        commit = self.commit({})
+        told = ["! ../std after: the standard library changed too. Use a --root that contains it"]
+        self.assertEqual(self.changes("--root", "project", "--std-root", "std"), [])
+        self.assertEqual(self.changes("--root", "project", "--std-root", "std", "HEAD~1", commit), told)
+        self.write({"std/other.slop": "fn more()->Unit = ()\n"})
+        self.assertEqual(self.changes("--root", "project", "--std-root", "std"), told)
 
     def test_one_entry(self):
         self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN, "two.slop": self.MAIN})
