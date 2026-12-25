@@ -1,4 +1,4 @@
-use apps.finder.names.{Query}
+use apps.finder.names.{Query,engine_for}
 
 fn forced(value:Bytes)->Bool !{} = value!="" && value!="0"
 
@@ -22,8 +22,9 @@ fn first_match(q:Query,text:Bytes)->Hit = {
     return if i==text.len then Hit(0,0) else Hit(i,i+q.text.len)
   }
   if map_len(q.globs)>0 { return Hit(0,text.len) }
-  let mut a=regex_start(q.engine,text,0)
-  let mut b=regex_end(q.engine,text,0)
+  let engine=engine_for(q,text)
+  let mut a=regex_start(engine,text,0)
+  let mut b=regex_end(engine,text,0)
   if a>=b { return Hit(0,0) }
   if (continuation(text[a]) || (b<text.len && continuation(text[b]))) && utf8_error(text)==text.len {
     while a>0 && continuation(text[a]) decreases a { a=a-1 }

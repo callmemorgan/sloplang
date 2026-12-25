@@ -47,7 +47,7 @@ def git_index(records, version=2, width=20, extension=b""):
     return bytes(data) + (hashlib.sha1(data) if width == 20 else hashlib.sha256(data)).digest()
 
 
-class FinderTests(AppTests):
+class FinderCase(AppTests):
     name = "fd"
 
     def setUp(self):
@@ -76,6 +76,48 @@ class FinderTests(AppTests):
         self.assertEqual(data.endswith(b"\n"), bool(expected))
         self.assertCountEqual(data.splitlines(), [os.fsencode(s) for s in expected])
 
+    def check_names(self, names, table, *flags):
+        for name in names:
+            self.put(name)
+        for pattern, expected in table:
+            with self.subTest(pattern=pattern, flags=flags):
+                found = self.run_finder("-0", *flags, pattern, "tree").split(b"\0")
+                self.assertCountEqual(found, [b"", *(os.fsencode("tree/" + name) for name in expected)])
+
+    def check_problems(self, table):
+        for pattern, reason in table:
+            with self.subTest(pattern=pattern):
+                proc = subprocess.run([self.exe, pattern, "absent"], cwd=self.cwd, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertEqual(proc.stderr.decode(),
+                                 f"sfd: invalid regular expression: '{pattern}': {reason}\n")
+
+    # fd finds the same names. An ERE can express all of these.
+    ESCAPES = (
+        (r"^[\w.-]+\.txt$", ["foo.txt"]), (r"a[\]]b", ["a]b"]), (r"a\tb", ["a\tb"]),
+        (r"[[:alpha:]\d]7", ["a7b"]), (r"^[^\s\w]", ["-x"]), (r"a\x5db", ["a]b"]),
+        (r"^\Ab\z", ["b"]), (r"don\'t", ["don't"]), (r"\n", ["new\nline", "end\n"]),
+        (r"^new.[\w]+$", ["new\nline"]), (r"^en[\w]$", ["end"]), (r"[^\t\n\w]b$", ["a]b", r"a\b"]),
+        (r"^(?:[\w])\d(?P<Any>[\w])$", ["a7b"]), (r"^([\w]+\s?)*7", ["a7b"]),
+        # A backtracking engine gives up on the longest name here.
+        (r"^(\w+\s?)*$", ["a7b", "atb", "b", "end", "aab", "a\tb", "new\nline", "end\n"]),
+    )
+    NAMES = ("foo.txt", "a]b", "b.log", "b", "a\tb", "a7b", "atb", "aab", "-x", "don't", r"a\b",
+             "new\nline", "end", "end\n", "x" * 200 + ".")
+
+
+class PortableFinderTests(FinderCase):
+    cppflags = ("-DSLOP_NO_PCRE2",)
+
+    def test_escapes_without_pcre(self):
+        self.check_names(self.NAMES, self.ESCAPES)
+        self.check_names([], [(pattern, ["a]b", "b", "a\tb", r"a\b"]) for pattern in (r"\bb$", r"\<b$")])
+        self.check_problems([("a+?", "PCRE2 is required for lazy quantifiers"),
+                             (r"[a\-z]", "PCRE2 is required for this class escape"),
+                             (r"\p{L}", "PCRE2 is required for this escape")])
+
+
+class FinderTests(FinderCase):
     def test_color_first_match_options_and_nul(self):
         self.put("pkg/DocDoc.txt")
         raw = b"tree/pkg/DocDoc.txt"
@@ -179,6 +221,48 @@ class FinderTests(AppTests):
         self.check_lines(["tree/src/ABC7.RS", "tree/src/test.rs", "tree/src/photo.JpG"],
                          "-g", "*.{rs,jpg}", "tree")
         self.check_lines(["tree/src/test.rs"], "--and", "^t", "--and", "st", r"\.rs$", "tree")
+
+    def require_pcre(self):
+        proc = subprocess.run([self.exe, "x+?", "tree"], cwd=self.cwd, capture_output=True, timeout=5)
+        if b"PCRE2 is required" in proc.stderr:
+            self.skipTest("PCRE2 unavailable")
+
+    def test_escapes_and_classes_keep_their_regex_meaning(self):
+        self.check_names(self.NAMES, self.ESCAPES)
+        nested = "nested classes and the class operators && -- ~~ are unsupported (escape a literal [ & - or ~)"
+        self.check_problems([(r"\q", "unsupported escape in default syntax"), ("[a[bc]]", nested),
+                             ("[a&&b]", nested), (r"\x4", "incomplete character escape")])
+
+    def test_lazy_repeats_and_unicode_classes(self):
+        self.require_pcre()
+        self.check_names(self.NAMES, [
+            ("^a+?b", ["aab"]), ("^a??b", ["b", "b.log"]), ("^a{1,2}?b$", ["aab"]),
+            (r"^\w[\w]*?\.", ["foo.txt", "b.log", "x" * 200 + "."]), (r"^en.+?$", ["end", "end\n"]),
+            (r"[\\]b", [r"a\b"]), (r"a[\-\]\\]b", ["a]b", r"a\b"]), (r"[^\W\d]7", ["a7b"]),
+            (r"\b{start}line", ["new\nline"]), (r"^\p{L}+$", ["atb", "b", "end", "aab"])])
+        self.check_names(["é7", "ÉA.md", "日本.md"], [
+            (r"^\w7$", ["é7"]), (r"^[\w]7$", ["é7"]), (r"^\w\w\.md$", ["ÉA.md", "日本.md"]),
+            (r"é\w\.md$", ["ÉA.md"]), (r"\w\.md$", ["ÉA.md", "日本.md"])])
+        self.check_lines(["tree/\x1b[1;32mé7\x1b[0m"], "-calways", r"[\w]7", "--and", "^[^a]", "tree")
+        self.check_lines(["tree/\x1b[1;32mfoo.t\x1b[0mxt"], "-calways", "f.+?t", "tree")
+        self.check_problems([("a+?(", "missing closing parenthesis"),
+                             (r"[\w](?=a)", "assertions and backreferences are unsupported")])
+
+    def test_translated_patterns_agree_on_case_paths_and_color(self):
+        self.put(".git/index", git_index([(name, 0o100644, 0) for name in ("sub/XFOO.txt", "sub/xfoo.txt")]))
+        for mode in ((), ("--tracked",)):
+            lower, both = ["sub/xfoo.txt"], ["sub/XFOO.txt", "sub/xfoo.txt"]
+            self.check_names(both, [
+                # A class name is no uppercase literal, but an escaped letter is.
+                (r"[\w]foo", both), (r"[[:upper:]\d]foo", both), (r"\x66oo", both), (r"^x\x46", []),
+                (r"\x58F", both[:1]), (r"[\x41-\x5a]foo", []), (r"(?i)\x46oo", both), (r"[\w]FOO", both[:1])], *mode)
+            self.check_names([], [(r"[\w]foo", lower), (r"\x66oo\.txt$", lower)], *mode, "-s")
+            self.check_names([], [(r"[\w]foo", both), ("txt$", both)], *mode, "--and", r"^[\w.]+$")
+            self.check_names([], [("txt", both[:1]), ("foo", []), (r"(?i)[\w]foo", both[:1])], *mode, "--and", r"\x46")
+            self.check_names([], [(r"/[\w]+/[x]\w+\.txt$", both), (r"e/[\w]+/", both), (r"sub\x2f[\w]", both),
+                                  (r"^[\w]", [])], *mode, "-p", "-e", "txt")
+        self.check_lines(["tree/sub/x\x1b[1;32mfoo.txt\x1b[0m", "tree/sub/X\x1b[1;32mFOO.txt\x1b[0m"],
+                         "-calways", r"[\x66]oo\.\w+$", "tree")
 
     def test_invalid_regex_fails_before_opening_any_root(self):
         self.put("match.txt")
