@@ -283,7 +283,7 @@ The [history library](../std/history.slop) manages its pages in Slop. Its one [p
 
 Use `--file PATH --overlay-stdin` to check a replacement for an existing entry file while reading its dependencies from disk. This leaves the files untouched. File diagnostics report the source path, a zero-based half-open byte range within that file, and one-based line and byte column. Add `--json` for structured output.
 
-A file overlay or an index can include modules with contracts when you pass `--no-verify` explicitly. This also works for a [checked Focus view or body edit](../tools/focus.md#ask-the-checker) of a file. The compiler still checks types, ownership and effects. Proof requests and compiler sessions reject this flag.
+A file overlay or an index can include modules with contracts when you pass `--no-verify` explicitly. This also works for a [checked Focus view or body edit](../tools/focus.md#ask-the-checker) of a file. `--symbols --checked` also accepts `--no-verify` for a file, though `--symbols` on its own does not. The compiler still checks types, ownership and effects. Proof requests and compiler sessions reject this flag.
 
 ### Standard library root
 

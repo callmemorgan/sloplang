@@ -9363,8 +9363,8 @@ sl_word_set(v_h, v_i, (t_269 = sl_word_get(v_h, v_i), sl_digest_xor(v_tab, t_269
 return sl_digest_hex(v_h);
 }
 static void sl_usage(void) {
-Bytes t_38;
-Bytes t_46;
+Bytes t_42;
+Bytes t_50;
 {
 sl_err_bytes(SL_BYTES("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n"));
 sl_err_bytes(SL_BYTES("       slopc --compiler --session < framed-sources\n"));
@@ -9372,13 +9372,14 @@ sl_err_bytes(SL_BYTES("       slopc --session --file PATH [--root DIR] [--std-ro
 sl_err_bytes(SL_BYTES("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n"));
 sl_err_bytes(SL_BYTES("       slopc --module-map [--proof-tree] --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n"));
 sl_err_bytes(SL_BYTES("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n"));
+sl_err_bytes(SL_BYTES("             [--no-verify] (with --checked and --file)\n"));
 bool v_focus = false;
 (void)v_focus;
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_argc();
 for (; v_i < stop; ++v_i) {
-if (((t_38 = sl_arg(v_i), equal(t_38, SL_BYTES("--focus"))) || (t_46 = sl_arg(v_i), equal(t_46, SL_BYTES("--help"))))) {
+if (((t_42 = sl_arg(v_i), equal(t_42, SL_BYTES("--focus"))) || (t_50 = sl_arg(v_i), equal(t_50, SL_BYTES("--help"))))) {
 {
 v_focus = true;
 }
@@ -9434,15 +9435,15 @@ Bytes t_846;
 Bytes t_853;
 Bytes t_1562;
 Bytes t_1571;
-bool t_1828;
-bool t_2105;
-bool t_2139;
-bool t_2145;
-bool t_2166;
-bool t_2177;
-bool t_2193;
-bool t_2199;
-bool t_2210;
+bool t_1835;
+bool t_2112;
+bool t_2146;
+bool t_2152;
+bool t_2173;
+bool t_2184;
+bool t_2200;
+bool t_2206;
+bool t_2217;
 Bytes v_mode = SL_BYTES("");
 (void)v_mode;
 Bytes v_target = SL_BYTES("");
@@ -9901,7 +9902,7 @@ sl_usage();
 }
 if (v_erase) {
 {
-if ((((((equal(v_file, SL_BYTES("")) || v_core_file) || v_proof) || v_symbols) || v_session) || !equal(v_mode, SL_BYTES("")))) {
+if ((((((equal(v_file, SL_BYTES("")) || v_core_file) || v_proof) || (v_symbols && (!v_checked))) || v_session) || !equal(v_mode, SL_BYTES("")))) {
 {
 sl_usage();
 }
@@ -9913,7 +9914,7 @@ sl_usage();
 }
 }
 }
-if ((v_mapped && (((((((!v_erase) || (!v_json)) || v_index) || !equal(v_name, SL_BYTES(""))) || v_overlay) || !equal(v_directory, SL_BYTES(""))) || v_session))) {
+if ((v_mapped && ((((((((!v_erase) || (!v_json)) || v_symbols) || v_index) || !equal(v_name, SL_BYTES(""))) || v_overlay) || !equal(v_directory, SL_BYTES(""))) || v_session))) {
 {
 sl_usage();
 }
@@ -9940,7 +9941,7 @@ if ((v_proof && ((((!v_json) || v_emit) || v_checked) || v_compact))) {
 sl_usage();
 }
 }
-if ((v_proof_unit && ((((t_1828 = equal(v_name, SL_BYTES("main")), (t_1828==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
+if ((v_proof_unit && ((((t_1835 = equal(v_name, SL_BYTES("main")), (t_1835==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
 {
 sl_usage();
 }
@@ -9998,9 +9999,9 @@ sl_usage();
 }
 ty_CaseOptions v_cases = sl_CaseOptions(v_variant, v_binding, v_arm, v_overrides, v_call);
 (void)v_cases;
-ty_FocusOptions v_query = (t_2105 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2105, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
+ty_FocusOptions v_query = (t_2112 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2112, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
 (void)v_query;
-return (t_2139 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2145 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2166 = (((((v_index || v_checked) || v_preview) || v_proof) || v_proof_tree) || !equal(v_added, SL_BYTES(""))), t_2177 = (v_json || v_session), t_2193 = !equal(v_file, SL_BYTES("")), t_2199 = !equal(v_root_dir, SL_BYTES("")), t_2210 = (v_mapped || v_proof_library), sl_Settings(v_compiler, t_2139, t_2145, t_2166, v_spans, v_symbols, v_tree, t_2177, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2193, t_2199, v_directory, v_stats, v_erase, t_2210, v_proof_tree, v_query));
+return (t_2146 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2152 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2173 = (((((v_index || v_checked) || v_preview) || v_proof) || v_proof_tree) || !equal(v_added, SL_BYTES(""))), t_2184 = (v_json || v_session), t_2200 = !equal(v_file, SL_BYTES("")), t_2206 = !equal(v_root_dir, SL_BYTES("")), t_2217 = (v_mapped || v_proof_library), sl_Settings(v_compiler, t_2146, t_2152, t_2173, v_spans, v_symbols, v_tree, t_2184, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2200, t_2206, v_directory, v_stats, v_erase, t_2217, v_proof_tree, v_query));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;

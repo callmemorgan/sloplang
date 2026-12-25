@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools.app_test import AppTests
+from tools.app_test import AppTests, ROOT
 from bootstrap.sources import compiler_path
 
 
@@ -167,6 +167,7 @@ class DiffTests(AppTests):
                  .replace(b"gone", b"new_fn").replace(b"Some(f(f(3)))", b"Empty"))
         doc = self.replay(left, right, "--slop")
         self.assertFalse(doc["checked"])
+        self.assertNotIn("verification", doc)
         item, f, gone, use_it, new = doc["symbols"]
         self.assertEqual([(s["name"], s["change"], s["public_interface"]) for s in doc["symbols"]],
                          [("Item", "modified", True), ("f", "modified", True), ("gone", "removed", False),
@@ -189,6 +190,8 @@ class DiffTests(AppTests):
         b = a.replace(b"= ()", b'= print_line("go")')
         doc = self.replay(a, b, "--checked")
         self.assertTrue(doc["checked"])
+        # As in Focus, a reader must not take the check for a proof.
+        self.assertEqual(doc["verification"], "disabled")
         self.assertEqual([s["name"] for s in doc["symbols"]], ["emit", "main"])
         for s, change in zip(doc["symbols"], ["modified", "affected"]):
             self.assertEqual(s["change"], change)
@@ -202,6 +205,50 @@ class DiffTests(AppTests):
         self.assertIn(b"outside declarations", self.invoke("--slop", "a", "b"))
         self.assertEqual(len(self.replay(b"", a, "--slop")["symbols"]), 2)
         self.assertEqual(len(self.replay(a, b"", "--slop")["symbols"]), 2)
+
+    def test_slop_checked_accepts_contracts_in_the_file_and_its_imports(self):
+        std = ("--checked", "--std-root", ROOT / "std")
+        own = b"fn one()->usize ensures out==1 = 1\nfn main()->Unit = {\n let n=one()\n}\n"
+        library = b"use std.bounds.{fits_range}\nfn main()->Unit = {\n let n=fits_range(1,2,3)\n}\n"
+        for a in (own, library):
+            with self.subTest(source=a):
+                main, = self.replay(a, a.replace(b"\n}", b"\n print_num(1)\n}"), *std)["symbols"]
+                self.assertEqual((main["name"], main["change"]), ("main", "modified"))
+                self.assertEqual((main["before"]["effects"], main["after"]["effects"]), ([], ["io"]))
+                self.assertEqual(self.invoke(*std, "a", "a", status=0), b"")
+        # A false promise compares, since no contract is proved. Other checks remain.
+        self.files(own, own.replace(b"= 1", b"= 2"))
+        self.assertEqual(self.invoke(*std, "a", "b"), b'modified one  callers ["main"]\n')
+        for rest, reason in [
+            (b"fn main()->Unit = print_num(one()==1)\n", b"type mismatch"),
+            (b"fn main()->Unit !{} = print_num(one())\n", b"missing effect io"),
+            (b"fn put(mut a b:usize)->Unit = {a=b}\n"
+             b"fn main()->Unit = {\n let mut x=one()\n put(mut x,mut x)\n}\n", b"overlapping access"),
+        ]:
+            with self.subTest(source=rest):
+                self.assertIn(reason, self.invoke(*std, "a", "-", data=own[:own.index(b"fn main")]+rest, status=2))
+
+    def test_slop_reports_a_changed_contract_with_and_without_checks(self):
+        a = (b"pub fn cap(n:usize)->usize ensures out<=n = 0\n"
+             b"fn zero()->usize ensures out<1 = 0\nfn main()->Unit = print_num(cap(zero()))\n")
+        for b in (a.replace(b"out<=n", b"out==0").replace(b"out<1", b"out==0"),
+                  a.replace(b" ensures out<=n", b"").replace(b" ensures out<1", b"")):
+            for flag in ("--slop", "--checked"):
+                with self.subTest(source=b, flag=flag):
+                    symbols = self.replay(a, b, flag)["symbols"]
+                    self.assertEqual([(s["name"], s["change"], s["public_interface"]) for s in symbols],
+                                     [("cap", "modified", True), ("zero", "modified", False)])
+                    self.assertEqual(self.invoke(flag, "a", "b"),
+                                     b'modified cap  public interface  callers ["main"]\n'
+                                     b'modified zero  callers ["main"]\n')
+        # Neither report covers imported declarations. Checking adds only their effects.
+        for name, promise in [("old", "out==0"), ("new", "out<=0")]:
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "main.slop").write_text("use lib.{zero}\nfn main()->Unit = print_num(zero())\n")
+            (folder / "lib.slop").write_text(f"pub fn zero()->usize ensures {promise} = 0\n")
+        for flag in ("--slop", "--checked"):
+            self.assertEqual(self.invoke(flag, "old/main.slop", "new/main.slop", status=0), b"")
 
     def test_slop_sibling_roots_and_checked_errors(self):
         src = b"use lib.{sink}\nfn main()->Unit = sink()\n"
@@ -239,6 +286,8 @@ class DiffTests(AppTests):
             fake.write_text("#!/bin/sh\nprintf '%s' '" + payload + "'\n")
             fake.chmod(0o755)
             self.invoke("--slop", "--json", "a", "b", status=2)
+        fake.write_text("#!/bin/sh\necho 'usage: slopc [--json] < source.slop' >&2\nexit 2\n")
+        self.assertIn(b"different versions", self.invoke("--checked", "a", "b", status=2))
 
     def test_usage_and_input_errors(self):
         self.files(b"foo", b"bar")

@@ -5,6 +5,7 @@ fn usage()->Unit = {
  err_bytes("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
  err_bytes("       slopc --module-map [--proof-tree] --json --no-verify --file PATH [--root DIR] [--std-root DIR]\n")
  err_bytes("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n")
+ err_bytes("             [--no-verify] (with --checked and --file)\n")
  let mut focus=false
  for i in 0..argc() {
   if arg(i)=="--focus" || arg(i)=="--help" { focus=true }
@@ -204,12 +205,12 @@ fn read_options()->Settings = {
  // A file edit may type-check a program that imports a contracted module.
  // Opting out never selects a proof request, the compiler or a session.
  if erase {
-  if file=="" || core_file || proof || symbols || session || mode!="" { usage() }
+  if file=="" || core_file || proof || (symbols && !checked) || session || mode!="" { usage() }
   if name!="" && ((!checked && edit==NoEdit) || added!="" || preview || across || transitive || matches) {
    usage()
   }
  }
- if mapped && (!erase || !json || index || name!="" || overlay || directory!="" || session) { usage() }
+ if mapped && (!erase || !json || symbols || index || name!="" || overlay || directory!="" || session) { usage() }
  if proof_tree && !mapped { usage() }
  if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || (target!="" && !proof_unit) || overlay || callers || group || matches || point!="" { usage() }

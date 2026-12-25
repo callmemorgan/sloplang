@@ -87,7 +87,7 @@ pub fn analyze(o:Options,left right:Bytes)->Result[Analysis,Bytes] = {
   let machine=o.mode==JsonDiff
   if machine {
     buf_append(dst,",\"checked\":")
-    buf_append(dst,if o.checked then "true" else "false")
+    buf_append(dst,if o.checked then "true,\"verification\":\"disabled\"" else "false")
     buf_append(dst,",\"symbols\":[")
   }
   let mut count=0

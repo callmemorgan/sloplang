@@ -30,7 +30,11 @@ fn query(o:Options,path src:Bytes)->Result[Bytes,Bytes] = {
   args.push("--file")
   args.push(if starts_with(path,0,"--") then join_bytes("./",path) else path)
   args.push("--overlay-stdin")
-  if o.checked { args.push("--checked") }
+  // Checking covers types, ownership and effects. No contract is proved.
+  if o.checked {
+    args.push("--checked")
+    args.push("--no-verify")
+  }
   if o.root!="" {
     args.push("--root")
     args.push(o.root)
@@ -45,6 +49,10 @@ fn query(o:Options,path src:Bytes)->Result[Bytes,Bytes] = {
       if code==0 && result.stderr=="" { return Ok(result.stdout) }
       let err=result.stderr
       if err.len==0 { return Err(join_bytes("compiler exit ",number_text(code))) }
+      // The arguments above fit the slopc built with this sdiff.
+      if starts_with(err,0,"usage: slopc") {
+        return Err("slopc and sdiff are from different versions, rebuild both")
+      }
       Err(label(err[0..find_byte(err,0,10)]))
     },
     Signalled(sig) => Err(join_bytes("compiler signal ",number_text(sig))),

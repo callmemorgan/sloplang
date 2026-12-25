@@ -155,7 +155,8 @@ pub fn pair(x:usize)->Pair !{}
                     (*FLAGS, "--index"), (*FLAGS, "--module-map"), (*FLAGS, "--overlay-stdin"),
                     ("--no-verify", "--json", "--proof-tree"), (*FLAGS, "--proof-tree", "--proof-tree"),
                     (*FLAGS, "--cache-dir", "cache"), (*FLAGS, "--focus", "main", "--checked"),
-                    (*FLAGS, "--focus", "main", "--proof-unit"), (*FLAGS, "--symbols")):
+                    (*FLAGS, "--focus", "main", "--proof-unit"), (*FLAGS, "--symbols"),
+                    (*FLAGS, "--symbols", "--checked")):
             with self.subTest(options=bad):
                 self.assertIn(b"usage:", self.invoke("--file", self.entry, *bad, status=2))
         self.assertFalse((self.root/"cache").exists())

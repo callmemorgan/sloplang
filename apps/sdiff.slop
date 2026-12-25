@@ -20,7 +20,7 @@ fn help()->Unit = {
   print_line("      --stat             count added and removed lines")
   print_line("      --json             byte edits in the original file, in ascending order")
   print_line("      --slop             report changed declarations, interfaces and callers")
-  print_line("      --checked          also check both programs and compare inferred effects")
+  print_line("      --checked          also check types and compare inferred effects; proves no contracts")
   print_line("      --root DIR         project import root for both Slop sources")
   print_line("      --std-root DIR     standard library root for both Slop sources")
   print_line("Exit statuses are 0 for equal, 1 for different and 2 for an error.")

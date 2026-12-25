@@ -141,6 +141,38 @@ class ProofPolicy(unittest.TestCase):
                                     capture_output=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout), (2, b""), flags)
 
+    def test_checked_symbols_can_erase_contracts_without_a_proof(self):
+        library = "use std.bounds.{fits_range}\nfn main()->Unit = print_num(if fits_range(1,2,3) then 1 else 0)\n"
+        raw = [COMPILER, "--file", self.source, "--std-root", builds.ROOT / "std", "--symbols", "--checked"]
+        for program, effects in [
+            ("fn size()->usize ensures out==0 = 1\nfn main()->Unit = print_num(size())\n",
+             {"size": [], "main": ["io"]}),
+            (library, {"main": ["io"]}),
+        ]:
+            with self.subTest(program=program):
+                self.source.write_text(program)
+                default = subprocess.run(raw, capture_output=True, timeout=10)
+                self.assertEqual((default.returncode, default.stdout), (1, b""))
+                self.assertIn(b"contracts", default.stderr)
+                erased = subprocess.run([*raw, "--no-verify", "--json"], capture_output=True, timeout=10)
+                self.assertEqual((erased.returncode, erased.stderr), (0, b""))
+                self.assertEqual(json.loads(erased.stdout)["effects"], effects)
+                draft = subprocess.check_output([*raw, "--no-verify", "--overlay-stdin"],
+                                                input=program.encode()+b"\n", timeout=10)
+                self.assertEqual(json.loads(draft)["bytes"], len(program)+1)
+        for flags in (["--module-map"], ["--module-map", "--json"], ["--module-map", "--json", "--proof-tree"],
+                      ["--proof-tree"], ["--index"], ["--tree"], ["--compiler"],
+                      ["--cache-dir", self.work / "cache"], ["--target", "native"], ["--session", "--overlay-stdin"],
+                      ["--focus", "main"], ["--focus", "main", "--proof-input", "--json"], ["--at", "0"],
+                      ["--preview"], ["--emit-c"], ["--no-verify"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run([*raw, "--no-verify", *flags], capture_output=True, input=b"", timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: slopc", result.stderr)
+        stdin = subprocess.run([COMPILER, "--symbols", "--checked", "--no-verify"], input=library.encode(),
+                               capture_output=True, timeout=10)
+        self.assertEqual((stdin.returncode, stdin.stdout), (2, b""))
+
     def test_file_views_and_edits_require_an_explicit_opt_out(self):
         helper = self.work/"value.slop"
         helper.write_text("pub fn value()->usize ensures out==0 = 1")

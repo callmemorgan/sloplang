@@ -46,6 +46,8 @@ The compiler writes a single JSON object for [Slop Diff](../apps/README.md#compa
 
 Without `--checked`, `effects` is `null`. With it, the compiler combines the inferred effects of all checked instances of each entry function. Unused generic functions have no entry in `effects`. Use `--overlay-stdin` with `--file` to supply a draft while keeping the file's import paths.
 
+Pass `--no-verify` alongside `--checked` and `--file` when the program or an import has contracts. The compiler skips contracts while still checking types, ownership, and effects.
+
 ## Ask the checker
 
 ```sh
