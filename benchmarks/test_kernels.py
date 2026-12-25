@@ -1,6 +1,7 @@
 """Check the kernel benchmark itself: matching sources, separate measures and honest failures."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -354,7 +355,11 @@ class ProjectTests(unittest.TestCase):
         project = desk.Desk(projects.names()[0], "slop-mcp")
         self.addCleanup(project.close)
         project.files = project.start = {"main.slop": "type Bed = {depth:usize}\n\nfn deep(b:Bed)->usize = b.depth\n\nfn main()->usize = deep(Bed(0))\n"}
-        ask = lambda tool, **arguments: project.run(["mcp", tool, json.dumps(arguments)])
+
+        def ask(tool, **arguments):
+            # The desk answers every command in a thread of its own. The server has to survive that.
+            with ThreadPoolExecutor(1) as thread:
+                return thread.submit(project.run, ["mcp", tool, json.dumps(arguments)]).result()
         first, second = ask("slop_focus", symbols=["deep"]), ask("slop_focus", symbols=["main"])
         self.assertIn("type Bed = {depth:usize}", first)
         self.assertNotIn("type Bed = {depth:usize}", second)
@@ -365,10 +370,20 @@ class ProjectTests(unittest.TestCase):
         revision = re.search(r"Revision: (\w+)", ask("slop_rename", symbol="deep", new_name="depth_of"))[1]
         ask("slop_rename", symbol="deep", new_name="depth_of", dry_run=False, revision=revision)
         self.assertIn("fn main()->usize = depth_of(Bed(0))", project.files["main.slop"])
+        if desk.SANDBOX:
+            # Another session gives the same revision, so the saved commands of a trial still work in a replay.
+            again = desk.Desk(projects.names()[0], "slop-mcp")
+            self.addCleanup(again.close)
+            again.files = again.start = project.start
+            again.run(["edit"], "=== main.slop\n<<<<<<<\nfn deep(b:Bed)->usize = b.depth\n=======\nfn deep(b:Bed)->usize = b.depth+0\n>>>>>>>\n")
+            self.assertIn(revision, again.run(["mcp", "slop_rename", '{"symbol":"deep","new_name":"depth_of"}']))
         # The arguments can also come from stdin. A mistake gets an answer, not a crash.
         self.assertIn("Bed", project.run(["mcp", "slop_focus"], '{"symbols": ["Bed"]}'))
         self.assertIn("isn't valid JSON", project.run(["mcp", "slop_focus", "{deep}"]))
         self.assertIn("no tool", ask("slop_nothing"))
+        with mock.patch.object(project.server, "send", side_effect=BrokenPipeError):
+            self.assertIn("starts it again", ask("slop_outline"))
+        self.assertIn("fn main()->usize", ask("slop_outline"))
         self.assertEqual(project.run(["focus", "deep"]), "Unknown command: focus\n")
         listed = [json.loads(line)["name"] for line in (suite.HERE / "cards/mcp.md").read_text().splitlines() if line.startswith("{")]
         self.assertEqual(listed, list(desk.SERVED))

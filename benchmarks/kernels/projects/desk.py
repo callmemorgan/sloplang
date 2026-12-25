@@ -339,9 +339,9 @@ class Desk:
             if not self.server:
                 self.server = Session(self.start, [ROOT / "slop", "mcp"], [*MEMORY, *CONFINED] if SANDBOX else [], {**os.environ, "SLOPC": str(compiler_path())})
             reply, self.files = self.server.call(self.files, tool, arguments)
-        except TimeoutError:
+        except (TimeoutError, ConnectionError) as error:
             self.close()
-            return "Stopped after two minutes.\n"
+            return "Stopped after two minutes.\n" if isinstance(error, TimeoutError) else "slop mcp stopped. The next call starts it again.\n"
         return reply if len(reply) <= LIMIT else f"{reply[:LIMIT - 100]}\nCut here. The whole answer has {len(reply):,} characters.\n"
 
     def close(self):

@@ -80,3 +80,5 @@ Before the first trial, we settled the rest:
 - We also compare tokens, right answers and the number of commands. If fewer than a quarter of the agents use the tools, the token comparison only shows what offering them costs.
 - We don't report times, because other work keeps the computer busy.
 - Four pilot agents tried the commands on two other changes. Their results don't count.
+- **We repeat the second group.** In the first round, our harness stopped each agent's `slop mcp` server after its first reply, so every later call came back empty. We found this while checking the agents' commands, before we looked at any of their answers. Nine agents ran into it. Fresh agents now repeat all 48 trials in this group. Picking which trials to repeat based on how much each agent used the tools would skew the result. In the dropped round, 18 of the 48 agents called at least one tool.
+- The plain group never starts this server, so its trials stay. The one exception is an agent that used a forbidden tool. We repeat that trial too.

@@ -30,7 +30,10 @@ class Session:
             subprocess.run(["git", "-c", "user.name=desk", "-c", "user.email=desk@example.com", "-c", "commit.gpgsign=false", *step],
                            cwd=self.folder, env={**os.environ, **DATES}, check=True, capture_output=True)
         if confined:
-            confined = [*confined, "--bind", self.folder.parent, self.folder.parent, "--chdir", self.folder]
+            # The server has to outlive the thread that starts it, and bwrap's --die-with-parent ends it together with that thread.
+            # It also stops when its input closes, so it can't stay behind.
+            # The project always has the same path, because slop_rename's revision depends on it. Otherwise a replay couldn't rename anything.
+            confined = [*(part for part in confined if part != "--die-with-parent"), "--bind", self.folder.parent, "/tmp/desk", "--chdir", "/tmp/desk/project"]
         self.server = subprocess.Popen([*confined, *command], cwd=self.folder, env=environment, bufsize=0,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.about = self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "desk", "version": "1"}})["result"]
