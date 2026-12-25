@@ -106,6 +106,9 @@ pub fn crashed(s:Sim)->Bool !{state} = value(s.late)>0
 // removes the plan.
 pub fn crash_after(s:Sim,more:usize)->Unit !{state} = word_set(s.left,0,more +| 1)
 
+// Is a crash from crash_after still to come?
+pub fn will_crash(s:Sim)->Bool !{state} = value(s.left)>0
+
 // Let this many more file operations finish, then fail one with a system error such
 // as 5 or 28. A restart removes the plan.
 pub fn fail_after(s:Sim,more code:usize)->Unit !{state} = {

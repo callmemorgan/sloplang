@@ -11,7 +11,7 @@
 // and the sender never learns what became of it.
 use std.fs.{ReplaceError}
 use std.io.{FileError}
-use std.sim.{Sim,sim,calm,crash_after,crashed,fail_after,fill_after,load_sim,lose_power,restart,save_sim,trace,work}
+use std.sim.{Sim,sim,calm,crash_after,crashed,fail_after,fill_after,load_sim,lose_power,restart,save_sim,steps,trace,will_crash,work}
 
 // What can go wrong. A Fault begins at a time in milliseconds and belongs to node. What
 // span, more and to mean depends on the kind.
@@ -22,7 +22,8 @@ use std.sim.{Sim,sim,calm,crash_after,crashed,fail_after,fill_after,load_sim,los
 //   DiskError  one file operation fails after this many more
 //   DiskFull   the disk is full after this many more file operations, until the program
 //              restarts
-//   Pause      nothing happens on the node during span. Messages wait if it is up.
+//   Pause      nothing happens on the node during span. Messages wait if the program is
+//              up and are lost if it stops before it gets them.
 //   Drift      the clock runs at this percentage of its speed during span, up to 1000
 //   Forward    the clock jumps ahead by this many milliseconds
 //   Back       the clock jumps back by this many
@@ -112,7 +113,11 @@ fn doom()->usize !{} = 8
 fn away()->usize !{} = 9
 // How many faults cut this node off now
 fn alone()->usize !{} = 10
-fn row()->usize !{} = 11
+// When its program started
+fn born()->usize !{} = 11
+// The number of the operation that the crash of doom stops
+fn last()->usize !{} = 12
+fn row()->usize !{} = 13
 
 // The numbers of a fault are its fields and then 0 before it begins, 1 while it lasts,
 // 2 after it and 3 if it waits for the program to start.
@@ -232,7 +237,9 @@ fn find_change(net:Net)->Unit !{state} = {
 pub fn nodes(net:Net)->usize !{} = net.nodes
 
 // The files of one node. A test can look at them. It can also plan a crash of its own
-// while the program is up, which then starts again at once.
+// while the program is up, which then starts again at once. This replaces a Crash or
+// PowerCut that is still to come, unless both stop the same operation. Then the fault
+// decides how long the program is away. A fault that begins later waits for that start.
 pub fn disk(net:Net,node:usize)->Sim !{} = {
   assert(node<net.nodes,"there is no such node")
   if node==0 { return net.a }
@@ -309,11 +316,14 @@ fn set_node_clock(net:Net,node value percent:usize)->Unit !{state} = {
   if get(net,node,up())==1 && get(net,node,ticks())>time_net(net) { plan_tick(net,node) }
 }
 
-// The next tick comes when the clock shows a multiple of the tick length.
+// The next tick comes as soon as the clock reaches a multiple of the tick length. Count
+// from the time when the clock was set, as clock does. What it shows now is rounded down,
+// so a tick planned from there could be late.
 fn plan_tick(net:Net,node:usize)->Unit !{state} = {
   let percent=get(net,node,speed())
-  let rest=tick_length()-clock(net,node)%tick_length()
-  set(net,node,ticks(),if percent==0 then never() else time_net(net)+(100*rest+percent-1)/percent)
+  let next=(clock(net,node)/tick_length()+1)*tick_length()
+  let rest=next-get(net,node,shown())
+  set(net,node,ticks(),if percent==0 then never() else get(net,node,since())+(100*rest+percent-1)/percent)
 }
 
 // Time stands still during an event, so a program can't do too much in one.
@@ -466,7 +476,12 @@ fn cut_off(net:Net,i:usize)->Bool !{state} = {
   arrives(net,i) && part(net,i,3)!=to && get(net,to,alone())>0
 }
 
-// Give a message to the program. It is lost if the node is down or cut off.
+// A message that got to the node before its program started has waited for an earlier
+// one. It is lost, even if no time passed between the two.
+fn missed(net:Net,i:usize)->Bool !{state} = part(net,i,1)<get(net,part(net,i,4),born())
+
+// Give a message to the program. It is lost if the node is down or cut off, or if the
+// program that it waited for has stopped.
 fn open_letter(net:Net,i:usize)->Event !{alloc,state} = {
   let from=part(net,i,3)
   let to=part(net,i,4)
@@ -474,9 +489,11 @@ fn open_letter(net:Net,i:usize)->Event !{alloc,state} = {
   let data=text_get(net.texts,i)
   word_push(net.free,i)
   let down=get(net,to,up())==0
-  let lost=down || cut_off(net,i)
+  let missed=missed(net,i)
+  let lost=down || missed || cut_off(net,i)
   if watching(net) {
-    let how=if down then "  (lost, the node is down)" else if lost then "  (lost, the node is cut off)"
+    let how=if down then "  (lost, the node is down)" else if missed then "  (lost, it waited for a program that stopped)"
+      else if lost then "  (lost, the node is cut off)"
       else if time_net(net)-sent>10 then join_bytes("  (sent at ",join_bytes(number_text(sent),")")) else ""
     remark(net,join_bytes(letter_text(from,to,data),how))
   }
@@ -484,11 +501,12 @@ fn open_letter(net:Net,i:usize)->Event !{alloc,state} = {
 }
 
 // A program that crashed during the last event stays away for a while. If the test itself
-// planned the crash, it starts again at once.
+// planned the crash, it starts again at once. doom is still set if that one replaced a
+// crash from a fault, so look at the operation where the program stopped.
 fn settle(net:Net)->Unit !{alloc,state} = {
   for i in 0..net.nodes {
     if get(net,i,up())==1 && crashed(disk(net,i)) {
-      let doom=get(net,i,doom())
+      let doom=if get(net,i,last())==steps(disk(net,i)) then get(net,i,doom()) else 0
       if doom==2 { set(net,i,power(),1) }
       if watching(net) { say(net,i,join_bytes(last_words(disk(net,i)),if doom==2 then ", the power is off" else "")) }
       fall(net,i,if doom>0 then get(net,i,away()) else 0)
@@ -538,7 +556,7 @@ fn begin(net:Net,i:usize)->Unit !{alloc,state} = {
     return ()
   }
   // There is no program to hit, or another crash comes first.
-  if what<=3 && (!there || what<=1 && get(net,node,doom())>0) {
+  if what<=3 && (!there || what<=1 && will_crash(disk(net,node))) {
     word_set(net.plan,state,3)
     return ()
   }
@@ -546,6 +564,7 @@ fn begin(net:Net,i:usize)->Unit !{alloc,state} = {
   if what<=1 {
     set(net,node,doom(),what+1)
     set(net,node,away(),fault(net,i,4))
+    set(net,node,last(),steps(disk(net,node))+more+1)
     crash_after(disk(net,node),more)
   }
   if what==2 { fail_after(disk(net,node),more,5) }
@@ -645,6 +664,7 @@ fn wake(net:Net,node:usize)->Unit !{alloc,state} = {
   if failed then lose_power(disk(net,node)) else restart(disk(net,node))
   set(net,node,power(),0)
   set(net,node,up(),1)
+  set(net,node,born(),time_net(net))
   plan_tick(net,node)
   if watching(net) {
     let how=if failed then "starts after a power failure" else "starts"
@@ -922,10 +942,13 @@ fn write_down(work:Work,first:u64,tries:usize)->Found !{alloc,state,parallel,pro
 
 // Looking for simpler faults. own counts the runs and says if one of them helped, and
 // tried has every list so far.
-type Search = {check:Check,setup:Setup,wrong:Bytes,own:Words,tried:WordMap}
+type Search = {check:Check,keep:Keep,setup:Setup,wrong:Bytes,own:Words,tried:WordMap}
 
-// Try a list with this seed. Keep it if it fails in the same way.
+// Try a list with this seed, unless keep refuses one of its faults. It is better if it
+// fails in the same way.
 fn improves(search:Search,seed:u64,mut best:Vec[Fault],in list:Vec[Fault])->Bool !{alloc,state,parallel,process} = {
+  let keep=search.keep
+  for i in 0..list.len { if !keep(list[i]) { return false } }
   let key=buffer()
   append_seed(key,seed)
   for i in 0..list.len { append_fault(key,list[i]) }
@@ -1075,10 +1098,13 @@ fn sort(mut faults:Vec[Fault])->Unit !{state} = {
 // and starts over until nothing helps or 2,000 runs are over. Every step is a real run,
 // so the result always fails. There can still be a shorter list. A fault can also be
 // there only because it changes what a later power cut takes.
-pub fn shrink(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Found !{alloc,state,parallel,process} = {
+pub fn shrink(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Found !{alloc,state,parallel,process} =
+  shrink_with(setup,seed,faults,any_fault,check)
+
+fn shrink_with(setup:Setup,seed:u64,in faults:Vec[Fault],keep:Keep,check:Check)->Found !{alloc,state,parallel,process} = {
   let wrong=attempt(Work(setup,seed,0,packed(faults),never(),any_fault,check))
   if wrong=="" { return replay(setup,seed,faults,check) }
-  let search=Search(check,setup,wrong,words(2),word_map())
+  let search=Search(check,keep,setup,wrong,words(2),word_map())
   let mut best=without(faults,0,0)
   let mut now=seed
   for round in 0..usize_max() {
@@ -1101,17 +1127,17 @@ pub fn shrink(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Found !{al
 pub fn hunt(setup:Setup,first:u64,seeds:usize,check:Check)->Found !{alloc,state,parallel,process} =
   hunt_with(setup,first,seeds,any_fault,check)
 
-// The same, but only with random faults for which keep is true. Leases, for example, need
-// clocks that don't jump. The simpler faults can still be of some other kinds. They can
-// have a Crash instead of a PowerCut, a DiskError instead of a DiskFull and a Cut instead
-// of an Alone.
+// The same, but only with faults for which keep is true. Leases, for example, need clocks
+// that don't jump. The simpler faults obey keep too, so a keep that allows PowerCut,
+// DiskFull or Alone should also allow Crash, DiskError or Cut to get the simplest report.
+// Any number of a fault can be 0, and a runtime error in keep stops the whole hunt.
 pub fn hunt_with(setup:Setup,first:u64,seeds:usize,keep:Keep,check:Check)->Found !{alloc,state,parallel,process} = {
   assert(seeds==0 || u64(seeds)-1<=18446744073709551615-first,"there are no seeds after 2^64-1")
   let bad=first_bad(setup,first,seeds,keep,check)
   if bad==seeds { return Found(setup,first,first,Vec[Fault](),"","",seeds) }
   let seed=first+u64(bad)
   let faults=some_faults(setup,seed,keep)
-  let found=shrink(setup,seed,faults,check)
+  let found=shrink_with(setup,seed,faults,keep,check)
   if found.wrong!="" { return move(found) }
   // Only a test that keeps something from one run to the next can do this.
   Found(setup,seed,seed,move(faults),"a run that went well the second time","",bad+1)

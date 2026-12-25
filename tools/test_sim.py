@@ -155,12 +155,14 @@ fn main()->Unit = {
 """
 
 FACTS = """use std.fs.{ReplaceError}
-use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,lose_power,calm,files,fill_after,steps,pick,place,peek,peek_safe,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
+use std.sim.{Sim,sim,crash_after,will_crash,crashed,fail_after,restart,cut_power,lose_power,calm,files,fill_after,steps,pick,place,peek,peek_safe,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
 
 fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
   Ok => print_line("saved"),
   Err(e) => print_line("not saved")
 }
+
+fn ask(s:Sim)->Unit = print_line(if will_crash(s) then "yes" else "no")
 
 fn show(s:Sim)->Unit = {
   let all=files(s)
@@ -258,6 +260,23 @@ fn main()->Unit = {
     wait(s,50)
     restart(s)
     print_num(now(s))
+  } else if fact=="will it crash" {
+    // The crash itself, a restart and the end of all trouble remove the plan.
+    ask(s)
+    crash_after(s,1)
+    ask(s)
+    for i in 0..2 {
+      let done=work(s,"work")
+      ask(s)
+    }
+    restart(s)
+    ask(s)
+    for i in 0..2 {
+      crash_after(s,usize_max())
+      ask(s)
+      if i==0 { restart(s) } else { calm(s) }
+      ask(s)
+    }
   } else if fact=="forever" {
     crash_after(s,0)
     for i in 0..usize_max() { put(s,"a","b") }
@@ -757,6 +776,7 @@ class SimTests(unittest.TestCase):
             "one folder": "not saved\nsaved\n1\n2\n",
             "names": "not saved\nsaved\n.slop-1.tmp\n.slop-2.tmp\nother\n",
             "clock": "1700000000\n7\n0\n100\n",
+            "will it crash": "no\nyes\nyes\nno\nno\nyes\nno\nyes\nno\n",
             "placed": "not saved\nnot saved\n\n3\n",
             "moved": "0\n0\n2\n2\n0\n1\n102\n0\nsaved\na1\nb2\nc3\n",
             "moved to another folder": "0\nsaved\na1\nnew/b2\n",

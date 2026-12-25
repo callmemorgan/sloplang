@@ -162,7 +162,7 @@ Slop can't test a function in a few cases:
 | `Crash` | After `more` operations, the program stops before the next one and starts again after `span`. A load or a send is one operation and a save up to six. |
 | `PowerCut` | The same, but the computer can lose what wasn't synced. |
 | `DiskError`, `DiskFull` | After `more` file operations, one fails or the disk is full until the program starts again. |
-| `Pause` | Nothing happens on the node during `span`. Messages to a running program wait. |
+| `Pause` | Nothing happens on the node during `span`. Messages to a running program wait, but they are lost if it stops before reading them. |
 | `Drift`, `Forward`, `Back` | The clock runs at `more` percent of normal speed during `span`, or jumps by `more`. |
 | `Alone` | Messages the node sends or receives during `span` are lost. |
 | `Cut` | Of the messages that `node` sends to `to` during `span`, only `more` percent arrive. |

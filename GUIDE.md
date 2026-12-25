@@ -761,7 +761,7 @@ Operations 10 and 11 wrote that the mail job started, but nothing synced the fil
 | `move_sim`, `remove_sim` | Rename or remove a file. Returns zero or a system error. A power failure can undo either until you save a file in the same folder. |
 | `now`, `wait`, `set_clock` | Its clock, in seconds. To test a long break, call `wait` after `restart`. |
 | `work(s,name)`, `times(s,name)` | Do some other work, such as sending mail, and count how often it really happened. `work` returns false after a crash. |
-| `crash_after(s,n)` | Let `n` more operations finish, then crash. |
+| `crash_after(s,n)`, `will_crash(s)` | Let `n` more operations finish, then crash. `will_crash` tells you whether that crash is still to come. |
 | `fail_after(s,n,code)` | Let `n` more file operations finish, then fail the next one with a system error. |
 | `fill_after(s,n)` | Let `n` more file operations finish, then keep the disk full until the next restart. |
 | `restart`, `cut_power`, `lose_power` | Start again after a crash. `cut_power` first discards everything that isn't synced, and `lose_power` a random part of it. |
@@ -892,7 +892,7 @@ To see one run, pass the number of servers and a seed. If the run fails, you get
 | `stop_net(net,i)` | The program exited on its own, for example because it couldn't save. It starts again after 50 ms. After a crash this does nothing, so you can call it whenever a save fails. |
 | `running(net,i)`, `time_net(net)`, `disk(net,i)` | Whether the program is running, the time since the start and a node's files. Compare what a node knows with `peek_safe(disk(net,i),path)`, which a power failure can't wipe. |
 | `hunt(setup,first,seeds,play)` | Find the first seed that fails and simplify its faults as far as it can. |
-| `hunt_with(setup,first,seeds,keep,play)` | The same, but only using random faults where `keep(fault)` is true. To test a lease, which needs clocks that run evenly, return false for `Drift`, `Forward` and `Back`. |
+| `hunt_with(setup,first,seeds,keep,play)` | The same, but only using faults where `keep(fault)` is true, even in the simplified run. To test a lease, which needs clocks that run evenly, return false for `Drift`, `Forward` and `Back`. |
 | `random_faults(setup,seed)`, `shrink(setup,seed,faults,play)` | The two steps of `hunt` for one seed. |
 | `replay(setup,seed,faults,play)` | One run with these faults. |
 | `show(found,play)`, `report(found)` | Print the report, or get its text. After a runtime error, `show` runs the test again to show the message. |

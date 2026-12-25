@@ -96,7 +96,7 @@ fn act(net:Net,i:usize,line:Bytes)->Unit = {
     }
   } else if verb=="loads" {
     for j in 0..number(mut rest) { let reply=load_net(node,"log") }
-  } else if verb=="crash" { crash_after(disk(net,i),0) } else {
+  } else if verb=="crash" { crash_after(disk(net,i),number(mut rest)) } else {
     assert(verb=="stop","no such action")
     stop_net(net,i)
   }
@@ -300,6 +300,48 @@ fn twins(net:Net)->Bytes !{alloc,state} = {
   ""
 }
 
+// Node 0 forgets everything when it starts again, but that computer never crashes. Node 1 should not
+// forget, but it does if it has the bug.
+fn memory(net:Net,bug:Bool)->Bytes !{alloc,state} = {
+  let starts=words(2)
+  for step in 0..usize_max() {
+    match next_event(net) {
+      Start(i) => {
+        if word_get(starts,i)==1 && (i==0 || bug) { return join_bytes("a node forgets: node ",number_text(i)) }
+        word_set(starts,i,1)
+      },
+      Tick(i) => send_net(Node(net,i),i,"hello"),
+      Message(mail) => (),
+      Over => { break }
+    }
+  }
+  ""
+}
+fn forgets(net:Net)->Bytes !{alloc,state} = memory(net,true)
+fn remembers(net:Net)->Bytes !{alloc,state} = memory(net,false)
+
+// Node 0 has a lease for 100 ms of its own clock from its first tick on. Node 1 takes over after this
+// many ms of its clock. If both clocks can be wrong by 10%, 101 is too soon and 130 is fine.
+fn lease(net:Net,wait:usize)->Bytes !{alloc,state} = {
+  let first=words(2)
+  for step in 0..usize_max() {
+    match next_event(net) {
+      Start(i) => (),
+      Tick(i) => {
+        if i==0 && word_get(first,0)==0 { for j in 0..2 { word_set(first,j,now_net(Node(net,j))) } }
+        if i==1 && word_get(first,0)>0 && now_net(Node(net,1))>=word_get(first,1)+wait {
+          return if now_net(Node(net,0))<word_get(first,0)+100 then join_bytes("two owners: at ",number_text(time_net(net))) else ""
+        }
+      },
+      Message(mail) => (),
+      Over => { break }
+    }
+  }
+  ""
+}
+fn too_soon(net:Net)->Bytes !{alloc,state} = lease(net,101)
+fn soon_enough(net:Net)->Bytes !{alloc,state} = lease(net,130)
+
 fn wrong_clock(net:Net)->Bytes !{alloc,state} = if now_net(Node(net,0))==1000000 then "" else "a clock is wrong"
 
 fn flood(net:Net)->Bytes !{alloc,state} = {
@@ -357,14 +399,14 @@ NAMES  assert(false,"no such check")
 }
 """.replace("NAMES", "".join(f'  if name=="{name}" {{ return {name} }}\n' for name in (
     "both one_or_both two_ways colon dirty message tick start the_end the_sum fine one_link two_links "
-    "twins wrong_clock flood endless stubborn waiting".split())))
+    "twins forgets remembers too_soon soon_enough wrong_clock flood endless stubborn waiting".split())))
 
 # hunt, replay each of many seeds, shrink or show a run, or write down random faults. The arguments are what to do, the
 # check, the seed, a number of seeds, the setup and the faults.
 RUNS = """use checks.{check}
 use given.{given_faults,given_setup}
 use std.parse.{try_parse_num}
-use std.sim_net.{Fault,Found,What,hunt,hunt_with,random_faults,replay,report,show,shrink}
+use std.sim_net.{Fault,Found,Keep,What,hunt,hunt_with,random_faults,replay,report,show,shrink}
 
 fn seed_number(text:Bytes)->u64 = match try_parse_num[u64](text) {
   Ok(n) => n,
@@ -372,6 +414,17 @@ fn seed_number(text:Bytes)->u64 = match try_parse_num[u64](text) {
 }
 
 fn no_jumps(f:Fault)->Bool !{} = f.what!=Forward && f.what!=Back
+fn crashes(f:Fault)->Bool !{} = f.what==Crash && f.node==1
+fn power_cuts(f:Fault)->Bool !{} = f.what==PowerCut && f.node==1
+fn small_drifts(f:Fault)->Bool !{} = f.what==Drift && f.more>=90 && f.more<=110
+
+fn keep(name:Bytes)->Keep = {
+  if name=="hunt_crashes" { return crashes }
+  if name=="hunt_power_cuts" { return power_cuts }
+  if name=="hunt_small_drifts" { return small_drifts }
+  assert(name=="hunt_some","no such faults")
+  no_jumps
+}
 
 fn main()->Unit = {
   let what=arg(0)
@@ -394,8 +447,8 @@ fn main()->Unit = {
       print_bytes(report(found))
       print_line("---")
     }
-  } else if what=="hunt_some" {
-    let found=hunt_with(setup,first,count,no_jumps,test)
+  } else if starts_with(what,0,"hunt_") {
+    let found=hunt_with(setup,first,count,keep(what),test)
     print_num(found.tries)
     print_bytes(report(found))
   } else if what=="each_some" {
@@ -736,6 +789,17 @@ class SimNetTests(unittest.TestCase):
         self.play("Drift 40 0 0 40 200; Drift 60 0 0 100 50")
         self.assertEqual(self.clock(0, 140), [(20, 20), (40, 40), (50, 60), (60, 80), (90, 100), (110, 120), (130, 140)])
 
+    def test_no_tick_is_late(self):
+        """A tick comes in the first millisecond in which the clock shows the next multiple of 20. A fast clock can skip that."""
+        for percent in (99, 90, 9, 110):
+            for start in (0, 11):
+                with self.subTest(percent=percent, start=start):
+                    self.play(f"Drift 0 0 0 3000 {percent}; PowerCut 0 0 0 {start} 0", trouble=3000)
+                    shown = [time * percent // 100 for time in range(3000)]
+                    expected = [(time, shown[time]) for time in range(start + 1, 3000) if shown[time] // 20 > shown[time - 1] // 20]
+                    self.assertEqual(self.clock(0, 2999), expected)
+                    self.assertTrue(percent > 100 or all(clock % 20 == 0 for _, clock in expected))
+
     def test_clock_jumps(self):
         for fault, later, ticks in (("Forward 30 0 0 0 1000", "ahead by 1000 ms", [(20, 20), (40, 1040), (60, 1060)]),
                                     ("Forward 30 0 0 0 5", "ahead by 5 ms", [(20, 20), (35, 40), (55, 60)]),
@@ -854,7 +918,7 @@ class SimNetTests(unittest.TestCase):
 
     def test_a_crash_that_the_test_plans(self):
         """It is over at once and the power stays on, whatever other faults this node had before."""
-        actions = "0 0 save old; 40 0 send 0 A; 120 0 crash; 120 0 send 1 B; 140 0 send 1 C"
+        actions = "0 0 save old; 40 0 send 0 A; 120 0 crash 0; 120 0 send 1 B; 140 0 send 1 C"
         for fault, trouble, before in (
                 ("", 210, ["41 node 0 gets A from 0"]),
                 ("PowerCut 30 0 0 50 0", 210, ["90 node 0 starts", "90 node 0 has log=old"]),
@@ -865,6 +929,32 @@ class SimNetTests(unittest.TestCase):
                 self.assertEqual(seen, ["0 node 0 saved", *before, "120 node 0 starts", "120 node 0 has log=old", "141 node 1 gets C from 0"])
                 at = trace.index("  120  node 0 crashes before send")
                 self.assertEqual(trace[at + 1], "  120  node 0 starts")
+        # The program stops before that power cut comes, so its operation doesn't matter any more.
+        trace = self.play("PowerCut 30 0 0 70 1", "0 0 save old; 40 0 stop; 100 0 crash 1; 100 0 send 1 A; 120 0 send 1 B")[1]
+        self.assertEqual(trace[-3:], ["  120  node 0 crashes before send", "  120  node 0 starts", "  210  all faults end"])
+
+    def test_a_planned_crash_and_one_from_a_fault(self):
+        """The one that the test plans always happens. It comes before the second message, and the power stays on."""
+        actions = "0 0 save old; 40 0 crash 1; 60 0 send 1 A; 80 0 send 1 B; 100 0 send 1 C; 120 0 send 1 D; 200 0 send 1 E"
+        for what, will, off, after in (("Crash", "crash", "", ""),
+                                       ("PowerCut", "lose its power", ", the power is off", " after a power failure")):
+            planned = ["   61  0 > 1  A", "   80  node 0 crashes before send", "   80  node 0 starts"]
+            with self.subTest(what, begins="later"):
+                # The fault waits for the start.
+                seen, trace = self.play(f"{what} 50 0 0 70 1", actions)
+                self.assertEqual(seen, ["0 node 0 saved", "61 node 1 gets A from 0", "80 node 0 starts", "80 node 0 has log=old",
+                                        "101 node 1 gets C from 0", "190 node 0 starts", "190 node 0 has log=old", "201 node 1 gets E from 0"])
+                self.assertEqual(trace[3:], [
+                    *planned, f"   80  node 0 will {will} after 1 more operation and start again 70 ms later", "  101  0 > 1  C",
+                    f"  120  node 0 crashes before send{off}", f"  190  node 0 starts{after}", "  201  0 > 1  E", "  210  all faults end"])
+            for more in (0, 9):
+                with self.subTest(what, begins="earlier", more=more):
+                    # The plan replaces the fault, whichever would come first.
+                    seen, trace = self.play(f"{what} 30 0 0 70 {more}", actions)
+                    self.assertEqual(seen, ["0 node 0 saved", "61 node 1 gets A from 0", "80 node 0 starts", "80 node 0 has log=old",
+                                            *(f"{time} node 1 gets {name} from 0" for time, name in ((101, "C"), (121, "D"), (201, "E")))])
+                    self.assertEqual(trace[3:], [f"   30  node 0 will {will} after {more} more operations and start again 70 ms later",
+                                                 *planned, "  101  0 > 1  C", "  121  0 > 1  D", "  201  0 > 1  E", "  210  all faults end"])
 
     def test_what_comes_first_at_the_same_time(self):
         """Faults, then programs that start or tick, then messages"""
@@ -931,6 +1021,31 @@ class SimNetTests(unittest.TestCase):
         """It doesn't matter for them if the node is cut off later."""
         seen, _ = self.play("Pause 30 1 0 70 0; Alone 90 1 0 50 0", "40 0 send 1 A; 100 0 send 1 B")
         self.assertEqual(seen, ["100 node 1 gets A from 0"])
+
+    def test_messages_that_wait_are_lost_if_the_program_stops(self):
+        """The next one starts in the same millisecond. It only gets C, which arrives just then, and what comes later."""
+        for fault, plan, will, off, after in (
+                ("; PowerCut 30 1 0 0 0", "", ["   30  node 1 will lose its power after 0 more operations and start again 0 ms later"],
+                 ", the power is off", " after a power failure"),
+                ("", "20 1 crash 0; ", [], "", "")):
+            with self.subTest(fault=fault, plan=plan):
+                seen, trace = self.play("Pause 30 1 0 100 0; Late 110 0 1 20 9" + fault, plan +
+                                        "40 0 send 1 A; 60 0 send 1 B; 120 0 send 1 C; 130 1 send 0 X; 140 0 send 1 D; 140 1 send 0 E")
+                self.assertEqual(seen, ["130 node 1 starts", "130 node 1 gets C from 0", "141 node 1 gets D from 0", "141 node 0 gets E from 1"])
+                self.assertEqual(trace[2:], [
+                    "   30  node 1 is paused for 100 ms",
+                    *will,
+                    "  110  messages from node 0 to node 1 take up to 9 ms longer for 20 ms",
+                    "  130  that ends: messages from node 0 to node 1 take up to 9 ms longer for 20 ms",
+                    f"  130  node 1 crashes before send{off}",
+                    f"  130  node 1 starts{after}",
+                    "  130  0 > 1  A  (lost, it waited for a program that stopped)",
+                    "  130  0 > 1  B  (lost, it waited for a program that stopped)",
+                    "  130  0 > 1  C",
+                    "  141  0 > 1  D",
+                    "  141  1 > 0  E",
+                    "  210  all faults end",
+                ])
 
     def test_messages_wait_in_order_through_two_pauses(self):
         """The end of trouble delivers them "in the same order". The end of the pauses should do so too."""
@@ -1181,6 +1296,20 @@ fn main()->Unit = {{
                 self.assertEqual(self.read(self.find("hunt_some", "two_ways", first, 61 - first)[1])[:2], ("a second start", lowest))
         # It also looks for the seed of a runtime error with these faults only.
         self.assertEqual(self.read(self.find("hunt_some", "stubborn", 1, 5)[1])[0], "a runtime error")
+
+    def test_hunt_reports_only_faults_that_it_may_use(self):
+        """Simpler ones would break a correct program too. So once the bug is fixed, the run in the report is a test that passes."""
+        for keep, check, fixed, wrong, simplest in (
+                ("crashes", "forgets", "remembers", "a node forgets: node 1", "Crash 0 1 0 0 0"),
+                ("power_cuts", "forgets", "remembers", "a node forgets: node 1", "PowerCut 1 1 0 0 0"),
+                ("small_drifts", "too_soon", "soon_enough", "two owners: at 119", "Drift 0 0 0 51 90")):
+            with self.subTest(keep):
+                found = self.read(self.find("hunt_" + keep, check, 1, 2000)[1])
+                self.assertEqual((found[0], found[2]), (wrong, [f"Fault({simplest.replace(' ', ',')})"]))
+                seed = found[3].split(",")[-1]
+                self.assertEqual(self.read(self.find("show", check, seed, faults=simplest)[1])[0], wrong)
+                self.assertEqual(self.read(self.find("show", fixed, seed, faults=simplest)[1])[0], "nothing went wrong")
+                self.assertEqual(self.find("hunt_" + keep, fixed, 1, 2000), (2000, "nothing went wrong in 2000 runs\n"))
 
     def test_hunt_without_a_failure(self):
         for seeds, runs in ((2500, "2500 runs"), (1, "1 run")):
