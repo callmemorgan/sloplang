@@ -1,5 +1,6 @@
 """Local and supplied ignore rules through both compilers and the POSIX runtime."""
 
+import errno
 import os
 from pathlib import Path
 import resource
@@ -31,6 +32,22 @@ fn main(in rules:[u8])->Unit = {
       write_byte(9)
       print_line(tree_bytes(t,i))
     } else ()
+  }
+}
+"""
+
+
+UNREAD = """use std.fs.{last_file_walk}
+fn main()->Unit = {
+  let t = scan_tree_rules(arg(0),parse_num(arg(1)),1,4,0,"")
+  for i in 0..tree_len(t) {
+    if tree_kind(t,i)==1 { print_line(tree_path(t,i)) }
+  }
+  let failure = last_file_walk()
+  if failure.code!=0 {
+    print_bytes(failure.path)
+    print_bytes(": ")
+    print_line(error_text(failure.code))
   }
 }
 """
@@ -368,6 +385,81 @@ class NativeRuleTests(RuleChecks, unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertFalse(result.stdout)
         self.assertIn(b"unavailable on wasm32-wasi", result.stderr)
+
+
+class UnreadRuleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "unread"
+        source = cls.exe.with_suffix(".slop")
+        source.write_text(UNREAD)
+        build_c(cls.exe, subprocess.check_output([ROOT / "build/slopc", "--file", source], timeout=10))
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def put(self, name, data=b"x"):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def check(self, shown, unread="", root="tree", flags=LOCAL):
+        result = subprocess.run([self.exe, root, str(flags)], cwd=self.work, capture_output=True, timeout=10)
+        rows = shown + ([f"{unread}: {os.strerror(errno.EACCES)}"] if unread else [])
+        self.assertEqual((result.returncode, result.stdout.decode().splitlines(), result.stderr), (0, rows, b""))
+
+    @unittest.skipUnless(os.geteuid(), "root can search any directory")
+    def test_a_rule_file_out_of_reach_is_reported(self):
+        self.put("tree/.git/info/exclude", b"private\n")
+        self.put("tree/in/.gitignore", b"*.log\n")
+        for name in ("private", "in/a.log", "in/b"):
+            self.put("tree/" + name)
+        log, kept, private = "tree/in/a.log", "tree/in/b", "tree/private"
+        exclude, above = "/.git/info/exclude", os.path.realpath(self.work / "tree")
+        for name, mode, checks in (
+                ("tree/in", 0o444, (([log, kept], "tree/in/.gitignore"),
+                                    ([log, kept], "tree/in/.gitignore", "tree/in"))),
+                ("tree/.git/info", 0o600, (([kept, private], "tree" + exclude),
+                                           ([kept], above + exclude, "tree/in", LOCAL | INHERIT),
+                                           ([kept], "", "tree/in"))),
+                # The owner of a closed repository need not have any rules. Git does not warn either.
+                ("tree/.git", 0o600, (([kept, private],), ([kept], "", "tree/in", LOCAL | INHERIT))),
+                ("tree/.git", 0, (([kept, private],), ([kept], "", "tree/in", LOCAL | INHERIT)))):
+            path = self.work / name
+            self.addCleanup(path.chmod, 0o755)
+            path.chmod(mode)
+            for args in checks:
+                with self.subTest(name=name, mode=oct(mode), args=args):
+                    self.check(*args)
+            path.chmod(0o755)
+
+    def test_a_missing_or_linked_rule_file_is_no_failure(self):
+        self.put("tree/ok")
+        self.put("rules", b"ok\n")
+        git = self.work / "tree/.git"
+        info = git / "info"
+        for name, change in (
+                ("empty repository", git.mkdir), ("empty info", info.mkdir),
+                ("linked exclude", lambda: (info / "exclude").symlink_to("../../../rules")),
+                ("linked info", lambda: (info.rename(git / "old"), info.symlink_to("old"))),
+                ("broken info", lambda: (info.unlink(), info.symlink_to("absent"))),
+                ("info is a file", lambda: (info.unlink(), info.write_bytes(b""))),
+                ("pointer to nothing", lambda: (git.rename(self.work / "old"), git.write_bytes(b"gitdir: absent\n"))),
+                ("no pointer", lambda: git.write_bytes(b"none\n")),
+                ("broken link", lambda: (git.unlink(), git.symlink_to("absent")))):
+            with self.subTest(name=name):
+                change()
+                self.check(["tree/ok"])
+
+    def test_rules_are_read_or_reported_at_every_limit_on_open_files(self):
+        self.put("tree/.git/info/exclude", b"private\n")
+        self.put("tree/private")
+        error = f"tree/.git/info/exclude: {os.strerror(errno.EMFILE)}"
+        for limit in range(4, 12):
+            result = subprocess.run([self.exe, "tree", str(LOCAL)], cwd=self.work, capture_output=True, timeout=10,
+                                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit)))
+            with self.subTest(limit=limit):
+                self.assertIn(result.stdout.decode().splitlines(), ([], ["tree/private", error]))
 
 
 class PythonRuleTests(RuleChecks, unittest.TestCase):

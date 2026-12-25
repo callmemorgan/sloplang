@@ -153,22 +153,29 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
     return rules;
 }
 
+// Keep the first rule file that could not be reached or read. A missing file,
+// or a symlink where none is followed, just has no rules.
+static void pt_unread(PtWorker *w, const char *directory, const char *prefix, const char *leaf, int error) {
+    if (!error || error == ENOENT || error == ENOTDIR || error == ELOOP || w->unread) return;
+    // For inherited rules, prefix points just after the ancestor's
+    // slash in the resolved path. Local rules use the displayed path.
+    size_t n = prefix ? (size_t)(prefix - directory) : strlen(directory);
+    PtItem *parent = pt_new(w, NULL, directory, n);
+    w->unread = pt_new(w, parent, leaf, strlen(leaf));
+    pt_error(w->unread, error);
+}
+
+static const char pt_exclude[] = ".git/info/exclude";
+
 static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
                         const char *directory, const char *prefix, const char *file, unsigned priority) {
     // Ignore rule files must be ordinary files, never symlinks or FIFOs.
     struct stat st;
-    if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) return rules;
     int error = 0;
-    Bytes text = pt_read(w, fd, file, false, &error, false, NULL);
-    if (error && !w->unread) {
-        // For inherited rules, prefix points just after the ancestor's
-        // slash in the resolved path. Local rules use the displayed path.
-        size_t n = prefix ? (size_t)(prefix - directory) : strlen(directory);
-        PtItem *parent = pt_new(w, NULL, directory, n);
-        const char *leaf = priority == PT_EXCLUDE ? ".git/info/exclude" : file;
-        w->unread = pt_new(w, parent, leaf, strlen(leaf));
-        pt_error(w->unread, error);
-    }
+    Bytes text = {0};
+    if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0) error = errno;
+    else if (S_ISREG(st.st_mode)) text = pt_read(w, fd, file, false, &error, false, NULL);
+    pt_unread(w, directory, prefix, priority == PT_EXCLUDE ? pt_exclude : file, error);
     return pt_parse_rules(w, rules, (char *)text.data, text.len, base, prefix, priority);
 }
 
@@ -424,11 +431,15 @@ enum { PT_LOOKUP = O_PATH | O_DIRECTORY | O_CLOEXEC };
 enum { PT_LOOKUP = O_RDONLY | O_DIRECTORY | O_CLOEXEC };
 #endif
 
+// Set errno like the other lookups when there is no path to return.
 static const char *pt_pointer(PtWorker *w, int fd, const char *name, const char *tag) {
     int error = 0;
     Bytes text = pt_read(w, fd, name, true, &error, false, NULL);
     size_t n = strlen(tag);
-    if (error || text.len <= n || memcmp(text.data, tag, n)) return NULL;
+    if (error || text.len <= n || memcmp(text.data, tag, n)) {
+        errno = error ? error : ENOENT;
+        return NULL;
+    }
     char *path = (char *)text.data + n;
     path[strcspn(path, "\r\n")] = 0;
     return path;
@@ -465,14 +476,13 @@ static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *director
         repo = true;
         if (!(policy & PT_NO_EXCLUDE) && (!prefix || (w->pool->flags & PT_INHERIT))) {
             int git = pt_open_git(w, fd);
-            if (git >= 0) {
-                int info = openat(git, "info", PT_LOOKUP | O_NOFOLLOW);
-                if (info >= 0) {
-                    rules = pt_rules(w, rules, info, base, directory, prefix, "exclude", PT_EXCLUDE);
-                    close(info);
-                }
-                close(git);
-            }
+            int info = git < 0 ? -1 : openat(git, "info", PT_LOOKUP | O_NOFOLLOW);
+            if (info >= 0) {
+                rules = pt_rules(w, rules, info, base, directory, prefix, "exclude", PT_EXCLUDE);
+                close(info);
+            // A repository that is closed to this user need not have the file.
+            } else if (errno != EACCES) pt_unread(w, directory, prefix, pt_exclude, errno);
+            if (git >= 0) close(git);
         }
     }
     // The opt-in extends to the selected root and its descendants. Git
