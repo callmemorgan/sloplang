@@ -1,0 +1,8 @@
+// Return the length of the longest streak, a run of neighboring days that
+// are all different from zero.
+pub fn streak(in days:[u32])->usize !{}
+  // Some streak is this long.
+  ensures !all(0,days.len-out+1,|s| !all(s,s+out,|i| days[i]!=0))
+  // No streak is longer.
+  ensures all(0,days.len-out,|s| !all(s,s+out+1,|i| days[i]!=0))
+= 0

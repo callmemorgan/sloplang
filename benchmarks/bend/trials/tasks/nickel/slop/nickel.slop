@@ -1,0 +1,5 @@
+// Round a price in cents to the nearest price that five-cent coins can pay.
+pub fn nickel(price:u32)->u32 !{}
+  ensures out%5==0
+  ensures out<=price+2 && price<=out+2
+= 0

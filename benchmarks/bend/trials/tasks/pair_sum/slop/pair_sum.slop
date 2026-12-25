@@ -1,0 +1,11 @@
+pub type Option[T] = None | Some(T)
+pub type Spots = {left:usize,right:usize}
+
+// Find two entries that add up to goal. Return their positions, left first.
+pub fn pair_sum(in xs:[u32],goal:u32)->Option[Spots] !{}
+  ensures match out {
+    Some(p) => (p.left<p.right && p.right<xs.len &&
+      xs[p.left]+xs[p.right]==goal),
+    None => all(0,xs.len,|i| all(i+1,xs.len,|j| xs[i]+xs[j]!=goal))
+  }
+= None

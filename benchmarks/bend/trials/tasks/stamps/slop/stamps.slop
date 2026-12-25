@@ -1,0 +1,7 @@
+pub type Stamps = {threes:u32,fives:u32}
+
+// Pay a price of eight cents or more with three-cent and five-cent stamps.
+pub fn stamps(price:u32)->Stamps !{}
+  requires price>=8
+  ensures out.threes*3+out.fives*5==price
+= Stamps(0,0)

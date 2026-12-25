@@ -1,0 +1,4 @@
+// Say whether a sequence reads the same from both ends.
+pub fn palindrome(in xs:[u32])->Bool !{}
+  ensures out==all(0,xs.len,|i| xs[i]==xs[xs.len-1-i])
+= false

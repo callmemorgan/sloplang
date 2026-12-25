@@ -1,0 +1,14 @@
+pub type Hands = {first:Vec[u32],second:Vec[u32]}
+
+// Deal a deck to two players in turn. The first player gets cards 0, 2, 4
+// and so on. The second player gets cards 1, 3, 5 and so on.
+pub fn deal(in deck:[u32])->Hands !{alloc,state}
+  ensures (out.first.len==(deck.len+1)/2 &&
+    all(0,out.first.len,|i| out.first[i]==deck[2*i]))
+  ensures (out.second.len==deck.len/2 &&
+    all(0,out.second.len,|i| out.second[i]==deck[2*i+1]))
+= {
+  let first=Vec[u32]()
+  let second=Vec[u32]()
+  Hands(move(first),move(second))
+}
