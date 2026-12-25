@@ -380,7 +380,8 @@ Types and signatures
         self.assertEqual(done.returncode, 2)
         self.assertIn("slop changes: this needs a Git repository with files. fatal: not a git repository", done.stderr)
         self.git("checkout", "-q", "--orphan", "other")
-        self.git("commit", "-q", "-m", "x")
+        # With the same message, both commits would be the same one if they're made in the same second.
+        self.git("commit", "-q", "-m", "other")
         self.assertIn("have no commit in common", self.run_tool("master...other").stderr + self.run_tool("main...other").stderr)
 
     def test_it_changes_nothing_and_leaves_nothing(self):
