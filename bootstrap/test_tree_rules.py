@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,35 @@ class RuleChecks:
             with self.subTest(rule=rule):
                 self.assertEqual(set(self.scan(policy=8, rules=rule.encode())),
                                  {"tree/" + n for n in names - hidden})
+
+    def test_literal_tails_of_rules(self):
+        names = {"bar", "xbar", "src/a/out", "src/a/xout", "src/out/bar", "src/a*", "src/xa*", "src/ab",
+                 "x.o", "a.O", "a.ob", "o", "a]b"}
+        for name in names:
+            self.put("tree/build/" + name)
+        for rule, hidden in [("**/bar", {"bar", "src/out/bar"}), ("**/a/**", {"src/a/out", "src/a/xout"}),
+                             ("build/src/**/out", {"src/a/out", "src/out/bar"}), ("**/src/**/out/bar", {"src/out/bar"}),
+                             ("a\\*", {"src/a*"}), ("[a-z]*\\*", {"src/a*", "src/xa*"}),
+                             ("[xa].o", {"x.o"}), ("*[.]O", {"a.O"}), ("*]b", {"a]b"}),
+                             # A tail in a parent's rule can reach above the root.
+                             ("/build/x.o", {"x.o"}), ("build/**/bar", {"bar", "src/out/bar"})]:
+            self.put("tree/.ignore", rule.encode())
+            with self.subTest(rule=rule):
+                self.assertEqual(set(self.scan(".", LOCAL | INHERIT, cwd="tree/build")),
+                                 {"./" + n for n in names - hidden})
+        self.put("tree/.ignore", b"X.O\n**/SRC/**/*OUT\n")
+        self.assertEqual(set(self.scan(".", LOCAL | INHERIT, 8, b"/[A]*B\n", cwd="tree/build")),
+                         {"./bar", "./xbar", "./src/a*", "./src/xa*", "./src/ab", "./a.O", "./o"})
+
+    def test_many_rules_do_not_match_every_name_in_full(self):
+        for i in range(5000):
+            self.put(f"tree/f{i}.TXT", b"")
+        # Rules apply from the last one, so every name goes through them all.
+        rules = "*[1-9].txt\n" + "".join(f"name{i}\n*.gen{i}\n**/out{i}/*.o\n" for i in range(8000))
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        found = self.scan(flags=HIDE_SORT, policy=8, rules=rules.encode(), jobs=1)
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 1)
+        self.assertEqual(set(found), {f"tree/f{i}.TXT" for i in range(0, 5000, 10)})
 
     def test_explicit_rules_use_working_directory_even_without_local_rules(self):
         for name in ("temporary", "sub/temporary", "sub/debug.LOG", "cache/file", "ok"):

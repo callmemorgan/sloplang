@@ -17,8 +17,8 @@ enum { PT_BOUNDARY, PT_EXPLICIT, PT_EXCLUDE, PT_GIT_RULE, PT_DOT_RULE, PT_TOOL_R
 typedef struct PtRule {
     struct PtRule *prev;
     char *pattern;
-    const char *components_end, *prefix;
-    size_t base;
+    const char *components_end, *prefix, *tail;
+    size_t base, tail_len;
     unsigned priority;
     bool include, directory, rooted, choices, dots;
 } PtRule;
@@ -62,8 +62,10 @@ static const char *pt_class_end(const char *part) {
 }
 
 // Match ignore patterns bytewise, independent of the process locale.
+static inline char pt_lower_byte(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 'a' - 'A') : c; }
+
 static void pt_lower(char *s) {
-    for (; *s; ++s) if (*s >= 'A' && *s <= 'Z') *s += 'a' - 'A';
+    for (; *s; ++s) *s = pt_lower_byte(*s);
 }
 
 // Paths are lowered too, so [:upper:] has to accept lower case. A range
@@ -119,6 +121,9 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
                 if (w->pool->policy & PT_IGNORE_CASE) pt_lower_pattern(line);
                 const char *slash = strrchr(line, '/');
                 bool dots = include && strchr(".*?[{\\", slash ? slash[1] : *line);
+                const char *tail = line + strlen(line);
+                size_t tail_len = 0;
+                for (; tail > line && !strchr("/*?[]\\{}", tail[-1]); --tail) ++tail_len;
                 PtRule *rule = pt_alloc(w, sizeof *rule);
                 // Split globstars and brace choices by component. Simple names
                 // and anchored patterns stay on the fnmatch fast path.
@@ -138,8 +143,8 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
                         else if (*s == '/') *s = 0;
                     }
                 }
-                *rule = (PtRule){rules, line, end, prefix, base, priority, include, dir, rooted, choices,
-                                 dots || (rules && rules->dots)};
+                *rule = (PtRule){rules, line, end, prefix, tail, base, tail_len, priority, include, dir, rooted,
+                                 choices, dots || (rules && rules->dots)};
                 rules = rule;
             }
         }
@@ -349,6 +354,16 @@ static bool pt_globstar(const PtRule *rule, char *path) {
     }
 }
 
+// A pattern ends with literal bytes after its last slash or glob operator.
+// A basename that ends differently cannot match, whatever comes before.
+static inline bool pt_tail(const PtRule *rule, const PtItem *p, bool fold) {
+    size_t n = rule->tail_len;
+    if (n > p->len - p->offset) return false;
+    const char *end = p->path + p->len - n;
+    while (n--) if ((fold ? pt_lower_byte(end[n]) : end[n]) != rule->tail[n]) return false;
+    return true;
+}
+
 static bool pt_below(const PtItem *p, Bytes dir) {
     return dir.len && p->len > dir.len && p->path[dir.len] == '/' && !memcmp(p->path, dir.data, dir.len);
 }
@@ -359,20 +374,19 @@ static inline int pt_ignored(PtWorker *w, const PtItem *p, bool dir, const PtFil
     PtRule *rule = filter->rules;
     unsigned best = 0;
     int verdict = PT_UNMATCHED;
-    bool vcs = true;
+    bool vcs = true, fold = (w->pool->policy & PT_IGNORE_CASE) != 0;
     for (; rule; rule = rule->prev) {
         if (rule->priority == PT_BOUNDARY) {
             vcs = false;
             continue;
         }
         if (!vcs && (rule->priority == PT_EXCLUDE || rule->priority == PT_GIT_RULE)) continue;
-        if (best >= rule->priority || (rule->directory && !dir)) continue;
+        if (best >= rule->priority || (rule->directory && !dir) || !pt_tail(rule, p, fold)) continue;
         size_t base = rule->rooted ? rule->base : p->offset;
         if (rule->rooted && rule->priority == PT_EXPLICIT && pt_below(p, w->pool->cwd))
             base = w->pool->cwd.len + 1;
         const char *path = p->path + base;
         char *full = NULL;
-        bool fold = (w->pool->policy & PT_IGNORE_CASE) != 0;
         if (fold || rule->components_end || (rule->rooted && rule->prefix)) {
             size_t n = rule->rooted && rule->prefix ? strlen(rule->prefix) + 1 : 0;
             size_t rest = p->len - base;
