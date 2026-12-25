@@ -4,6 +4,8 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import random
+import re
 import shlex
 import shutil
 import subprocess
@@ -11,7 +13,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from lab import module_proofs as modules, test_policy as policy, test_verified as builds, verified
+from lab import module_proofs as modules, prove_vector, test_policy as policy, test_verified as builds, verified
 from tools import certify
 
 
@@ -55,6 +57,7 @@ class ModuleProofs(unittest.TestCase):
         report = json.loads(self.call("build", *flags, "-o", self.output).stdout)
         self.assertEqual([m["verification"] for m in report["modules"]], ["disabled", "source"])
         self.assertEqual(report["libraries"][0]["file"], str(bounds))
+        self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "removed"})
         subprocess.run([self.output], check=True, timeout=5)
         bounds.write_text(bounds.read_text().replace("limit-at", "limit"))
         error = self.call("check", *flags, status=1)
@@ -76,7 +79,7 @@ class ModuleProofs(unittest.TestCase):
         self.assertEqual(built, check)
         subprocess.run([self.output], check=True, timeout=5)
         text = self.call("check", *self.flags).stdout
-        self.assertIn(b"Partial verification (--no-verify)", text)
+        self.assertIn(b"Partial verification (--no-verify)\n", text)
         self.assertIn(b"includes " + bytes(self.status), text)
         self.assertIn(b"Verification disabled for\n  " + bytes(self.source), text)
         self.env.update(PYTHON=sys.executable, MODULE_PROOFS=str(self.listing), VERIFY="0")
@@ -98,7 +101,7 @@ class ModuleProofs(unittest.TestCase):
 
     def test_no_implicit_opt_out_or_silent_downgrade(self):
         trial = ("--module-proofs", self.listing, self.source)
-        for flags in ((), ("--verify",), ("--no-verify", "--proof", self.proof),
+        for flags in ((), ("--verify",), ("--no-verify", "--proof", self.proof), ("--no-verify", "--no-z3"),
                       ("--no-verify", "--module-proofs", self.listing),
                       ("--no-verify", "--recheck", self.output), ("--no-verify", "--cache-dir", self.work)):
             self.call("check", *trial, *flags, status=2)
@@ -137,6 +140,20 @@ class ModuleProofs(unittest.TestCase):
         self.assertEqual(json.loads(error.stderr)["code"], "module_boundary")
         self.assertIn(b"precondition of up", error.stderr)
         self.assertEqual(json.loads(error.stderr)["library"], str(self.filter))
+
+    def test_a_library_has_to_work_for_every_caller(self):
+        # Dropping its checks relies on this.
+        for text, reason in (
+                ("pub fn up(n:u8)->u8 requires n<255 ensures out==n+1 = n+1\n", "the precondition of up"),
+                ("pub fn up(c:u8)->Unit !{io} ensures stdout==byte(c) = write_byte(c)\n", "a pure function"),
+                ("type Step = static fn(u8)->u8 !{}\nfn half(n:u8)->u8 ensures out==n/2 = n/2\n"
+                 "pub fn up(n:u8)->u8 ensures out==n/2 = { let f:Step=half\n f(n) }\n", "callbacks or recursion")):
+            with self.subTest(reason):
+                self.filter.write_text(text)
+                command = verified.command_for(*self.inputs[:2], self.filter, subject="up")
+                _, _, program = verified.prove_unit(command, library=True)
+                with self.assertRaisesRegex(verified.Failure, reason):
+                    modules.check_boundary(program)
 
     def test_changed_proof_unimported_source_or_bad_program_never_reaches_cc(self):
         self.env["CC"] = self.script("not allowed", "touch invoked; exit 82")
@@ -291,3 +308,224 @@ class ModuleProofs(unittest.TestCase):
             with self.assertRaises(verified.Failure) as failure:
                 modules.confirm(*self.inputs, report)
         self.assertEqual(failure.exception.fields["code"], "stale_context")
+
+
+LIMITS = """pub type Span = private {lo:usize,hi:usize} where lo<=hi
+
+pub fn span(a b:usize)->Span ensures out.hi-out.lo==(if a<b then b-a else a-b)
+= if a<b then Span(a,b) else Span(b,a)
+
+// Only the rule on Span keeps this from going below zero.
+pub fn width(s:Span)->usize ensures out==s.hi-s.lo = s.hi-s.lo
+"""
+STEPS = """use limits.{span,width}
+fn next(n:u8)->u8 requires n<255 ensures out==n+1 = n+1
+pub fn step(n:u8)->u8 ensures out==(if n<255 then n+1 else n) = if n<255 then next(n) else n
+pub fn distance(a b:usize)->usize ensures out==(if a<b then b-a else a-b) = width(span(a,b))
+// The compiler never checks i+1 in a for loop. It writes a while loop's measure twice.
+pub fn countdown(in a:[u8])->usize ensures out<=a.len
+= {
+  let mut n=0
+  for i in 0..a.len invariant n<=i {
+    let mut j=a.len
+    while j>i+1 invariant i+1<=j && j<=a.len decreases j-(i+1) { j=j-1 }
+    n=n+1
+  }
+  n
+}
+"""
+PAIRS = """use limits.{Span,width}
+type Pair[T] = {a:T,b:T}
+fn one[T:Copy](p:Pair[T],n:usize)->usize requires n<100 ensures out==n+1 = n+1
+pub fn padded(s:Span)->usize ensures out==(s.hi-s.lo)/2+2
+= width(s)/2+one(Pair[u8](1,2),0)+one(Pair[u32](1,2),0)
+// Three kinds of checks in one function.
+pub fn mixed(n:u8)->i64 ensures out==i64(n)*4-i64(n)+1 = i64(n)*4-i64(n)+1
+"""
+# Nothing proves the first and last file. Their C comes before and after the rest.
+APP = """use steps.{step,distance}
+use limits.{span,width}
+use pairs.{padded,mixed}
+use late.{late}
+fn early(n:u8)->u8 = n+1
+fn main()->usize = {
+  let mut n:u8=0
+  for i in 0..300 { n=step(n) }
+  print_num(usize(n))
+  print_num(distance(9,4)+width(span(4,9))+padded(span(10,0))+usize(mixed(2)))
+  if argc()==1 { print_num(usize(if arg(0)=="early" then early(n) else late(n))) }
+  0
+}
+"""
+CHANGE = re.compile(r"^#(define|undef) (add|sub|sl_mul|slop_int_\w+)\b.*\n", re.M)
+
+
+class DroppedChecks(unittest.TestCase):
+    """A proof releases its own functions and leaves the rest of the program alone."""
+
+    call = policy.ProofPolicy.call
+    script = builds.VerifiedBuild.script
+
+    def setUp(self):
+        builds.VerifiedBuild.setUp(self)
+        self.source, self.listing = self.work / "app.slop", self.work / "proofs.json"
+        for name, text in dict(limits=LIMITS, steps=STEPS, pairs=PAIRS, app=APP,
+                               late="pub fn late(n:u8)->u8 = u8(i64(n+1)*4/4-1+1)\n").items():
+            (self.work / f"{name}.slop").write_text(text)
+        rows = []
+        for name, entry in (("steps", "step"), ("pairs", "padded")):
+            certify.certify(self.work / f"{name}.slop", compiler=builds.COMPILER, library=entry,
+                            output=self.work / f"{name}.proof", no_z3=True)
+            rows.append({"source": f"{name}.slop", "entry": entry, "proof": f"{name}.proof"})
+        self.listing.write_text(json.dumps(rows))
+        self.flags = "--no-verify", "--module-proofs", self.listing, self.source
+        self.inputs = str(builds.COMPILER), str(builds.ROOT), self.source, None, None, self.listing
+
+    def unchecked(self, code):
+        """List the function bodies whose arithmetic lost its checks and those that kept them."""
+        active, name, dropped, kept = set(), None, set(), set()
+        for line in code.splitlines():
+            if change := CHANGE.match(line + "\n"):
+                (active.add if change[1] == "define" else active.discard)(change[2])
+            elif body := modules.BODY.match(line.encode()):
+                name = body[1].decode().removeprefix("slop_body_")
+            else:
+                for op in re.findall(r"\b(add|sub|sl_mul|slop_int_\w+?_(?:add|sub|mul))\(", line):
+                    (dropped if op in active else kept).add(name)
+        self.assertFalse(active)
+        return dropped, kept
+
+    def test_only_proved_functions_change(self):
+        original = modules.application(*self.inputs[:1], *self.inputs[2:5])["candidate_c"]
+        kept, report = modules.prepare(*self.inputs, keep=True)
+        kept = kept.decode()
+        # Only the target checks of the two libraries follow the usual translation.
+        self.assertTrue(kept.startswith(original + "\n_Static_assert("))
+        self.assertEqual(report["arithmetic"], {"sites": 13, "overflow_checks": "kept"})
+        code, report = modules.prepare(*self.inputs)
+        code = code.decode()
+        self.assertNotEqual(code, kept)
+        self.assertEqual(CHANGE.sub("", code), kept)
+        # Both libraries use limits.slop. Its subtraction counts once.
+        self.assertEqual(report["arithmetic"], {"sites": 13, "overflow_checks": "removed"})
+        order = [Path(m["path"]).stem for m in report["modules"]]
+        steps, limits, pairs, late = map(order.index, ("steps", "limits", "pairs", "late"))
+        self.assertLess(max(steps, limits, pairs), late)
+        dropped, kept = self.unchecked(code)
+        generic = {name for name in dropped if name.startswith("0G")}
+        self.assertEqual(len(generic), 2)
+        self.assertEqual(dropped - generic, {f"{steps}_next", f"{steps}_countdown", f"{limits}_width",
+                                             f"{pairs}_padded", f"{pairs}_mixed"})
+        self.assertEqual(kept, {"main", "0_early", f"{late}_late"})
+
+    def test_code_without_a_proof_still_stops_on_overflow(self):
+        seen, used = self.work / "seen.c", self.work / "options"
+        self.env["CC"] = self.script("save", '''echo "$@" > options
+for file do case $file in *.c) cp "$file" seen.c ;; esac; done
+exec cc "$@"''')
+        for options, state in ((), "removed"), (("--keep-checks",), "kept"):
+            with self.subTest(options=options):
+                code, _ = modules.prepare(*self.inputs, keep=bool(options))
+                built = self.call("build", *self.flags, *options, "-o", self.output)
+                self.assertEqual(seen.read_bytes(), code)
+                # GCC 14 and older rarely use SIMD without this flag.
+                self.assertIn("-ftree-vectorize", used.read_text().split())
+                self.assertIn(f"Partial verification (--no-verify) · 13 overflow checks {state}\n", built.stdout.decode())
+                self.assertEqual(self.call("check", *self.flags, *options).stdout, built.stdout)
+                for argument in ((), ("early",), ("late",)):
+                    ran = subprocess.run([self.output, *argument], capture_output=True, text=True, timeout=5)
+                    self.assertEqual(ran.stdout, "255\n24\n")
+                    self.assertEqual((ran.returncode, "addition overflow" in ran.stderr), (2, True) if argument else (0, False))
+                seen.unlink()
+                self.assertEqual(self.call("run", *self.flags, *options, "--", "late", status=2).stdout, b"255\n24\n")
+                self.assertEqual(seen.read_bytes(), code)
+
+    def test_a_caller_cannot_forge_a_value_that_the_proof_relies_on(self):
+        for body, reason in (("print_num(width(Span(9,4)))", "only the defining module can construct this record"),
+                             ("{ let mut s=span(4,9)\n s.hi=0\n print_num(width(s)) }", "fields and slices are read-only")):
+            self.source.write_text("use limits.{Span,span,width}\nuse steps.{step}\nuse pairs.{padded}\n"
+                                   f"fn main()->Unit = {body}\n")
+            failed = self.call("check", *self.flags, "--json", status=1)
+            self.assertEqual(json.loads(failed.stderr)["message"], reason)
+
+    def test_code_that_does_not_match_a_proved_body_keeps_its_checks(self):
+        app = modules.application(*self.inputs[:1], *self.inputs[2:5])
+        code = app["candidate_c"].encode()
+        parts = app["module_map"]["parts"]
+        slot, other = map([Path(m["path"]).stem for m in app["modules"]].index, ("steps", "limits"))
+        command = verified.command_for(*self.inputs[:2], self.work / "steps.slop", subject="step")
+        _, _, program = verified.replay_unit(command, self.work / "steps.proof", library=True)
+
+        self.assertEqual(modules.release(code, app, [program])[1], 6)
+        place = next(i for i, (_, a, b) in enumerate(parts) if b"slop_body_%d_next(uint8_t v_n) {" % slot in code[a:b])
+        owner, first, last = parts[place]
+
+        def unchanged(message):
+            with self.subTest(message):
+                released, sites = modules.release(code, app, [program])
+                self.assertNotIn(b"#define slop_int_u8_add(", released)
+                self.assertEqual(sites, 5)
+
+        parts[place] = [other, first, last]
+        unchanged("another proved file owns this C")
+        parts[place:place+2] = [[owner, first, parts[place+1][2]]]
+        unchanged("two bodies share a range")
+        app = modules.application(*self.inputs[:1], *self.inputs[2:5])
+        parts = app["module_map"]["parts"]
+        del program.functions["0_next"]
+        unchanged("the proof does not cover this function")
+
+    def test_a_changed_vector_helper_stops_the_build(self):
+        with patch.object(prove_vector, "source_digest", return_value="changed"):
+            # The proofs of steps.slop and pairs.slop don't depend on vectors.
+            modules.prepare(*self.inputs)
+        # The proof relies on slop_grow_array to limit the length of a typed slice.
+        # Code without a proof makes the vector here.
+        library = self.work / "doubled.slop"
+        library.write_text("pub fn doubled(in v:[usize])->usize ensures out==v.len+v.len = v.len+v.len\n")
+        self.source.write_text("use doubled.{doubled}\nfn main()->usize = {\n  let mut v=Vec[usize]()\n"
+                               "  v.push(1)\n  doubled(v)\n}\n")
+        certify.certify(library, compiler=builds.COMPILER, library="doubled", output=library.with_suffix(".proof"),
+                        no_z3=True)
+        self.listing.write_text(json.dumps([{"source": "doubled.slop", "entry": "doubled", "proof": "doubled.proof"}]))
+        _, report = modules.prepare(*self.inputs)
+        self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "removed"})
+        with patch.object(prove_vector, "source_digest", return_value="changed"):
+            for action, *rest in (modules.prepare,), (modules.confirm, report):
+                with self.subTest(action.__name__), self.assertRaises(verified.Failure) as failure:
+                    action(*self.inputs, *rest)
+                self.assertEqual(failure.exception.fields["code"], "stale_context")
+
+    def test_the_example_counts_every_difference(self):
+        # Prove the library again, because its saved proof is for 64-bit computers.
+        library, name = Path("examples/contracts/differences.slop"), "examples/compare_files"
+        (self.work / library).parent.mkdir(parents=True)
+        for path in library, f"{name}.slop", f"{name}.modules.json":
+            shutil.copy(builds.ROOT / path, self.work / path)
+        listing = self.work / f"{name}.modules.json"
+        row, = json.loads(listing.read_bytes())
+        certify.certify(self.work / library, compiler=builds.COMPILER, library=row["entry"],
+                        output=listing.parent / row["proof"], no_z3=True)
+        exes = [self.work / "removed", self.work / "kept"]
+        for exe, options in zip(exes, ((), ("--keep-checks",))):
+            self.call("build", self.work / f"{name}.slop", "--root", self.work, "--std-root", builds.ROOT / "std",
+                      "--no-verify", "--module-proofs", listing, *options, "-o", exe)
+        values = random.Random(1)
+        first, second = self.work / "first", self.work / "second"
+        # A block has 192 bytes. A count of 192 needs every bit of its counter.
+        for size in (0, 1, 15, 191, 192, 193, 384, 385, 1000, 70001):
+            a = values.randbytes(size)
+            other = bytes(255 - x for x in a)
+            for b in (a, other, values.randbytes(size), a[:size//2], a + b"more", other[:size//2], other + b"more",
+                      a[:-1] + other[-1:]):
+                first.write_bytes(a)
+                second.write_bytes(b)
+                want = sum(map(int.__ne__, a, b)) + abs(len(a) - len(b))
+                for exe in exes:
+                    for files in ((first, second), (second, first)):
+                        ran = subprocess.run([exe, *files], capture_output=True, text=True, timeout=5)
+                        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (int(want > 0), f"{want}\n", ""))
+        missing = "none: No such file or directory"
+        for files, error in (([first], "usage: compare_files FILE FILE"), ([first, "none"], missing), (["none", first], missing)):
+            ran = subprocess.run([exes[0], *files], capture_output=True, text=True, timeout=5, cwd=self.work)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (2, "", f"{error}\n"))

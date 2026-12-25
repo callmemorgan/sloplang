@@ -53,6 +53,8 @@ To see which files the proofs cover without building the parser, run this comman
 
 The report says `"verification":"partial"`. In `modules`, the reader and position calculations have `"verification":"source"`. The other 13 files, including the parser and binder, have `"verification":"disabled"`. The C compiler and runtime remain trusted.
 
+The build drops [64 overflow checks](../../design/verification.md#in-a-partly-verified-program) that these proofs make redundant. That makes no measurable difference to parsing.
+
 The [build script](../../tools/ts/compile.py) uses Slop's [module checker](../../design/verification.md#check-selected-libraries) to compare each library with the generated C in the application. Omitting either proof stops the build. The script checks the inputs again after linking and keeps the previous executable if a check fails. Use `make build/sts` to give the parser the higher recursion limit it needs for deeply nested TypeScript.
 
 ## Where a line ends

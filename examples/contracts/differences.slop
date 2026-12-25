@@ -1,0 +1,47 @@
+// Count the differences in [lo,hi). A block has at most 192 bytes, so its
+// count fits in a u8. Both slices have the same length, so the loop needs no
+// index checks. Without an overflow check after every addition either, a C
+// compiler can compare 16 or more bytes at a time.
+fn in_block(in a b:[u8],lo hi:usize)->u8 !{}
+  requires lo<=hi && hi<=a.len && hi<=b.len && hi-lo<=192
+  ensures out<=hi-lo
+  ensures (out==0)==all(lo,hi,|i| a[i]==b[i])
+  ensures (out==hi-lo)==all(lo,hi,|i| a[i]!=b[i])
+= {
+  let x=a[lo..hi]
+  let y=b[lo..hi]
+  let mut n:u8=0
+  for i in 0..x.len
+    invariant n<=i
+    invariant (n==0)==all(lo,lo+i,|j| a[j]==b[j])
+    invariant (n==i)==all(lo,lo+i,|j| a[j]!=b[j]) {
+    if x[i]!=y[i] { n=n+1 }
+  }
+  n
+}
+
+// Count the positions where two inputs hold different bytes. A byte past
+// the end of the shorter input has no partner, so it counts too.
+pub fn differences(in a b:[u8])->usize !{}
+  ensures (out==0)==(a==b)
+  // At least the difference in length, and exactly that if the rest matches.
+  ensures a.len-b.len<=out && b.len-a.len<=out
+  ensures (out==a.len-b.len || out==b.len-a.len)==all(0,a.len,|i| i<b.len ==> a[i]==b[i])
+  // At most the longer length, and exactly that if nothing matches.
+  ensures out<=a.len || out<=b.len
+  ensures (out>=a.len && out>=b.len)==all(0,a.len,|i| i<b.len ==> a[i]!=b[i])
+= {
+  let shared=if a.len<b.len then a.len else b.len
+  let mut n=0
+  let mut i=0
+  while i<shared
+    invariant i<=shared && n<=i
+    invariant (n==0)==all(0,i,|j| a[j]==b[j])
+    invariant (n==i)==all(0,i,|j| a[j]!=b[j])
+    decreases shared-i {
+    let end=if shared-i<192 then shared else i+192
+    n=n+usize(in_block(a,b,i,end))
+    i=end
+  }
+  n+(a.len-shared)+(b.len-shared)
+}

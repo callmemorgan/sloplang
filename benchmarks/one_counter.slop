@@ -1,0 +1,23 @@
+// Keep the contract of examples/contracts/differences.slop, but use one
+// counter for the whole input.
+pub fn differences(in a b:[u8])->usize !{}
+  ensures (out==0)==(a==b)
+  // At least the difference in length, and exactly that if the rest matches.
+  ensures a.len-b.len<=out && b.len-a.len<=out
+  ensures (out==a.len-b.len || out==b.len-a.len)==all(0,a.len,|i| i<b.len ==> a[i]==b[i])
+  // At most the longer length, and exactly that if nothing matches.
+  ensures out<=a.len || out<=b.len
+  ensures (out>=a.len && out>=b.len)==all(0,a.len,|i| i<b.len ==> a[i]!=b[i])
+= {
+  let shared=if a.len<b.len then a.len else b.len
+  let x=a[0..shared]
+  let y=b[0..shared]
+  let mut n=0
+  for i in 0..x.len
+    invariant n<=i
+    invariant (n==0)==all(0,i,|j| a[j]==b[j])
+    invariant (n==i)==all(0,i,|j| a[j]!=b[j]) {
+    if x[i]!=y[i] { n=n+1 }
+  }
+  n+(a.len-shared)+(b.len-shared)
+}

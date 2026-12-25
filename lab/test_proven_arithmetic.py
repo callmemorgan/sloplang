@@ -73,6 +73,23 @@ class ProvenArithmetic(unittest.TestCase):
         self.assertNotEqual(report["c_sha256"], other["c_sha256"])
         self.assertEqual(kept.split("\n", 1)[1], removed.replace(proven_arithmetic.aliases().decode(), ""))
 
+    def test_every_operation_has_its_own_wrapping_version(self):
+        names = {"add": "usize_wrap_add", "sub": "usize_wrap_sub", "sl_mul": "usize_wrap_mul"}
+        for ty in "i8 i16 i32 i64 isize u8 u16 u32 u64".split():
+            names.update({f"slop_int_{ty}_{op}": f"{ty}_wrap_{op}" for op in ("add", "sub", "mul")})
+        defines = "".join(f"#define {name}(a, b) slop_int_{wrap}((a), (b))\n" for name, wrap in names.items())
+        calls = "".join(f"x = {name}(x, y);\n" for name in names)
+        self.assertEqual(proven_arithmetic.aliases().decode(), defines)
+        # Text in a string is not a call.
+        calls += 's = SL_BYTES("add(\\"sub(1, 2)");\n'
+        restore = "".join(f"#undef {name}\n" for name in names)
+        self.assertEqual(proven_arithmetic.release_part(calls.encode()), ((defines + calls + restore).encode(), 30))
+
+    def test_the_report_counts_one_check(self):
+        for options, state in ((), "removed"), (("--keep-checks",), "kept"):
+            checked = self.slop("check", EXAMPLE, *options)
+            self.assertIn(f" · 1 overflow check {state}\n", checked.stdout.decode())
+
     def test_both_builds_agree_on_every_permitted_byte_pair(self):
         for ty, ctype, lo, hi in (("u8", "uint8_t", 0, 255), ("i8", "int8_t", -128, 127)):
             driver = "int main(void) {\n" + f"for (int a = {lo}; a <= {hi}; a++) for (int b = {lo}; b <= {hi}; b++) {{\n"
@@ -105,9 +122,13 @@ fn main()->usize !{}
         wrap = "int main(void) { return sl_0_next(255) == 0 ? 7 : 8; }\n"
         self.execute(removed, wrap, status=7)
         self.assertIn("addition overflow", self.execute(kept, wrap, status=2).stderr)
-        for index in ("2", "SIZE_MAX-1"):
-            read = f"int main(void) {{ return sl_0_pick(SL_BYTES(\"abc\"), {index}); }}\n"
+        # SIZE_MAX+1 wraps to 0. An empty slice has no such index, but "abc" does.
+        for data, index in (("abc", "2"), ("", "SIZE_MAX")):
+            read = f"int main(void) {{ return sl_0_pick(SL_BYTES(\"{data}\"), {index}); }}\n"
             self.assertIn("index out of range", self.execute(removed, read, status=2).stderr)
+        read = "int main(void) { return sl_0_pick(SL_BYTES(\"abc\"), SIZE_MAX) == 'a' ? 7 : 8; }\n"
+        self.execute(removed, read, status=7)
+        self.assertIn("addition overflow", self.execute(kept, read, status=2).stderr)
 
     def test_unproved_overflow_never_reaches_the_c_compiler(self):
         self.env["CC"] = "/no-cc"
@@ -147,6 +168,7 @@ fn main()->usize !{}
         result = subprocess.run([self.work / "program"], input=b"a", capture_output=True, timeout=30)
         self.assertEqual((result.returncode, b"addition overflow" in result.stderr), (2, True))
         self.assertEqual(self.slop("build", EXAMPLE, "--no-verify", "--keep-checks").returncode, 2)
+        self.assertEqual(self.slop("check", EXAMPLE, "--keep-checks", "--recheck", "program").returncode, 2)
 
     def test_cached_proof_releases_the_same_translation(self):
         cache = self.work / "cache"

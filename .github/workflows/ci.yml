@@ -50,6 +50,8 @@ jobs:
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
           build/increment
           ./slop check examples/contracts/service.slop --no-verify --module-proofs examples/contracts/service.modules.json
+          ./slop build examples/compare_files.slop --root . --no-verify --module-proofs examples/compare_files.modules.json -o build/compare_files
+          build/compare_files README.md README.md
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
       - name: Check the TypeScript tools and translated Go programs

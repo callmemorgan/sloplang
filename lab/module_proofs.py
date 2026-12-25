@@ -1,4 +1,7 @@
-"""Replay library proofs inside an application that explicitly opts out elsewhere."""
+"""Replay library proofs inside an application that explicitly opts out elsewhere.
+
+The C of the proved functions then drops the overflow checks that the proofs rule out.
+"""
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -7,7 +10,9 @@ import os
 from pathlib import Path
 import re
 
+# This also loads the proof cache before anything else that a proof uses.
 from lab import verified
+from lab import proven_arithmetic, prove_vector
 from lab.focus_proof import Failure, count, native
 
 
@@ -177,6 +182,37 @@ def match_library(app, parts, code, report, program):
     return library.tail
 
 
+# The compiler gives the body of each function a range of its own.
+BODY = re.compile(rb"^SL_LOCAL [^\n;]*\b(slop_body_\w+)\([^\n]*\) \{$", re.M)
+
+
+def release(code, app, programs):
+    """Drop overflow checks from the functions that these proofs cover. Count them too.
+
+    match_library has tied their C to the proofs. check_boundary refused
+    public preconditions, so a caller without a proof cannot pass a value
+    that the range proofs ruled out. All other C stays the same.
+    """
+    slots = {item["path"]: i for i, item in enumerate(app["modules"])}
+    proved = set()
+    for program in programs:
+        numbers = [slots[path] for path in program.paths]
+        proved.update((numbers[f.file], renumber(f"slop_body_{f.symbol}".encode(), numbers))
+                      for f in program.functions.values())
+    owners = {owner for owner, _ in proved}
+    pieces, pos, sites = [], 0, 0
+    for owner, first, last in app["module_map"]["parts"]:
+        # Look inside proved modules only. A translated program can have
+        # tens of thousands of other ranges.
+        names = BODY.findall(code[first:last]) if owner in owners else ()
+        if len(names) == 1 and (owner, names[0]) in proved:
+            part, found = proven_arithmetic.release_part(code[first:last])
+            pieces += code[pos:first], part
+            pos = last
+            sites += found
+    return b"".join([*pieces, code[pos:]]), sites
+
+
 def fingerprint(app):
     # A revision binds the graph and compiler. Also pin the actual emitted
     # bytes and their assignment to modules for the final check after cc.
@@ -193,12 +229,12 @@ def command_for(compiler, project, file, root, std_root, lib):
     return verified.command_for(compiler, project, lib.source, source_root, std_root, subject=lib.entry)
 
 
-def prepare(compiler, project, file, root, std_root, path):
+def prepare(compiler, project, file, root, std_root, path, *, keep=False):
     plan, libraries = manifest(path)
     app = application(compiler, file, root, std_root)
     code = app["candidate_c"].encode()
     parts = Translation.read(app, code)
-    checked, reports, guards = set(), [], []
+    checked, programs, reports, guards = set(), [], [], []
     for lib in libraries:
         if not any(str(lib.source) == m["path"] for m in app["modules"][1:]):
             raise Failure("module_import", f"the application must import {lib.source}")
@@ -211,13 +247,22 @@ def prepare(compiler, project, file, root, std_root, path):
             details = dict(exc.fields, library=str(lib.source), certificate=str(lib.proof), message=message)
             raise Failure(details["code"], message, exc.status, fields=details) from exc
         checked.update(program.paths)
+        programs.append(program)
         reports.append(report)
-    code += b"".join(guards)
+    released, sites = release(code, app, programs)
+    # --keep-checks gives the ordinary translation. SLOP_KEEP_CHECKS would
+    # also check i+1 in every for loop, even in code without a proof.
+    code = (code if keep else released) + b"".join(guards)
     modules = [{"path": m["path"], "sha256": sha256(m["source"].encode()).hexdigest(),
                 "verification": "source" if m["path"] in checked else "disabled"} for m in app["modules"]]
     result = dict(version=1, verification="partial", target="native", usize_bits=app["usize_bits"],
                   file=modules[0]["path"], revision=app["revision"], modules=modules, libraries=reports,
-                  manifest=plan, application_sha256=fingerprint(app), c_sha256=sha256(code).hexdigest())
+                  arithmetic=proven_arithmetic.row(sites, keep), manifest=plan, application_sha256=fingerprint(app),
+                  c_sha256=sha256(code).hexdigest())
+    if any(program.typed_slices or program.storage for program in programs):
+        # These proofs rely on the runtime's limit on the length of a vector.
+        # Here a vector can come from code without a proof.
+        result["storage"] = {"runtime_helpers_sha256": prove_vector.HELPERS}
     confirm(compiler, project, file, root, std_root, path, result)
     return code, result
 
@@ -230,11 +275,12 @@ def confirm(compiler, project, file, root, std_root, path, report):
         for lib, proof in zip(libraries, report["libraries"], strict=True):
             if str(lib.source) != proof["file"] or str(lib.proof) != proof["certificate"]["path"]:
                 raise Failure("stale_context", "a module path changed during verification")
-            verified.confirm(command_for(compiler, project, file, root, std_root, lib), proof["revision"])
+            verified.confirm(command_for(compiler, project, file, root, std_root, lib), proof["revision"],
+                             storage=report.get("storage"))
         current = application(compiler, file, root, std_root)
         if fingerprint(current) != report["application_sha256"]:
             raise Failure("stale_context", "the application or its translation changed")
-        # No compiler subprocess runs between these last reads and release.
+        # No compiler subprocess runs between these last reads and handing over the C.
         if manifest(path) != (plan, libraries):
             raise Failure("stale_context", "the module proof list changed during verification")
         for proof in report["libraries"]:
@@ -247,6 +293,8 @@ def confirm(compiler, project, file, root, std_root, path, report):
 
 def describe(report):
     lines = ["Partial verification (--no-verify)"]
+    if report["arithmetic"]["sites"]:
+        lines[0] += " · " + verified.arithmetic(report)
     for proof in report["libraries"]:
         lines.append(f'{proof["file"]} · {count(len(proof["functions"]), "function")} · '
                      f'{count(proof["obligations"], "obligation")}')

@@ -30,7 +30,7 @@ def confirm(command, revision, *, storage=None, output=None, parallel=None):
     if storage:
         from lab import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
-            raise Failure("stale_context", "vector helpers changed during the build")
+            raise Failure("stale_context", "the vector helpers differ from the ones the proof relies on")
     if output:
         from lab import output_logic
         if output_logic.source_digest() != output["runtime_helpers_sha256"]:
@@ -154,6 +154,11 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
     return code, report, program
 
 
+def arithmetic(report):
+    row = report["arithmetic"]
+    return count(row["sites"], "overflow check") + " " + row["overflow_checks"]
+
+
 def describe(report, as_json):
     if as_json:
         return json.dumps(report)
@@ -173,8 +178,7 @@ def describe(report, as_json):
     if recursive:
         summary += " · " + count(recursive, "recursive function")
     if report.get("arithmetic", {}).get("sites"):
-        row = report["arithmetic"]
-        summary += " · " + count(row["sites"], "overflow check") + " " + row["overflow_checks"]
+        summary += " · " + arithmetic(report)
     if "parallel" in report:
         summary += " · " + count(len(report["parallel"]["calls"]), "parallel fold")
     if "data_types" in report:
@@ -381,7 +385,7 @@ def run(args):
         return
 
     if args.module_proofs:
-        code, report = module_proofs.prepare(*inputs, args.module_proofs)
+        code, report = module_proofs.prepare(*inputs, args.module_proofs, keep=args.keep_checks)
         entry = None
     else:
         code, report, entry = whole_program(args, command)
@@ -454,8 +458,8 @@ def main():
         parser.error("module proofs cannot be combined with a cache or whole-program proof options")
     if (args.proof or args.no_z3) and (args.cache_dir or args.cache_stats):
         parser.error("certificate verification cannot use a cache directory")
-    if args.keep_checks and (args.module_proofs or args.recheck):
-        parser.error("--keep-checks applies to verified programs")
+    if args.keep_checks and args.recheck:
+        parser.error("--keep-checks cannot be combined with --recheck")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
     if (args.library or args.outcomes or args.baseline) and (args.mode != "check" or args.module_proofs):

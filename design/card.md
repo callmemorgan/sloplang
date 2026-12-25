@@ -10,7 +10,7 @@ For a body-only edit, use ASCII and return just the expression after `=`. Keep t
 
 Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
-Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks).
+Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks). In a native program, [proved functions](verification.md#dropping-overflow-checks) drop theirs on `+`, `-` and `*`.
 
 Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the type. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. With `use std.option.{Option}`, you can write `let v:Option[Bytes] = None`.
 
@@ -476,4 +476,4 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [proof example](../examples/contracts/generic_first.slop) adds the `ensures` clause from the [language design](language.md#reading-a-definition). Focus checks both concrete callers.
 
-[Verified builds](verification.md#verified-builds) require a proof for direct arithmetic in the supported subset. Native arithmetic retains its [runtime checks](../bootstrap/README.md#runtime-checks).
+[Verified builds](verification.md#verified-builds) require a proof for direct arithmetic in the supported subset. Native programs [drop the overflow checks that a proof rules out](verification.md#dropping-overflow-checks) and keep their other [runtime checks](../bootstrap/README.md#runtime-checks).

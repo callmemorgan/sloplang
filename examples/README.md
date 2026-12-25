@@ -6,7 +6,7 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 For a verified program, try `./slop run examples/contracts/hello.slop` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The wider examples below use `--no-verify` to exercise parts of Slop outside the proof rules.
 
-Each program here has a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
+Each program here has a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/` or `examples/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
 
 ```sh
 ./slop run --no-verify examples/hello.slop
@@ -45,6 +45,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [inspect_file](inspect_file.slop) | [Inspect a file or link](../GUIDE.md#inspect-a-file-or-link-on-linux) on Linux | `file` or `link`, then a path | File bytes or the raw link target without an added newline |
 | [copy_file](copy_file.slop) | Copy binary data to a new path on Linux | Source path or `-`, then a new destination path | Silent on success, exit 1 on a copy error, 2 for usage |
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
+| [compare_files](compare_files.slop) | Count the bytes that differ. [Prove just the counting](../GUIDE.md#speed-up-one-part-of-a-program) to make it faster. | Two file arguments as above | `8`, exit 1 because the files differ |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
@@ -63,7 +64,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 
 [Try a file copy](../GUIDE.md#copy-a-binary-file-on-linux) in a fresh directory. The default suite checks the usage message. The [file tests](../bootstrap/test_file_sink.py) run actual copies and check failure cases.
 
-[`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+[`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose`, the [launcher tests](../tools/test_cli.py) cover `verify_pair` and the [module proof tests](../lab/test_module_proofs.py) cover `compare_files`.
 
 ## Borrow a window
 
@@ -210,6 +211,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ```
 
 - [Add up to 16 MiB of bytes](contracts/byte_total.slop) proves the sum fits, so a [verified build](../GUIDE.md#drop-overflow-checks-a-proof-makes-redundant) skips the loop's overflow check.
+- [Count differing bytes](contracts/differences.slop) in short blocks, so that a one-byte counter can't overflow. [Use it in a program](../GUIDE.md#speed-up-one-part-of-a-program) that Slop can't prove as a whole.
 - [Search sorted bytes](contracts/lower_bound.slop) proves that each byte before the result is smaller than the key and each byte from there on is at least as large. You can [build it from a saved proof](../GUIDE.md#build-a-byte-search-without-z3). [Round up a half](contracts/upper_half.slop) uses the same [lemma](../GUIDE.md#prove-a-lemma-once) to avoid overflow.
 - [Read and search bytes](contracts/byte_search.slop) in a WebAssembly library with four functions that read a byte, find a byte, read the start of a row and search sorted bytes. [Ship it with its proof](../GUIDE.md#ship-a-library-with-its-proof) so others can check it.
 - [Count pages](contracts/pages.slop) uses two [verified helpers](contracts/offsets.slop) to describe the result. [Try a one-byte error](../GUIDE.md#reuse-a-verified-helper) at a page boundary.

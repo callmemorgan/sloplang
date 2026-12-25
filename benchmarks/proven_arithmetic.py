@@ -140,8 +140,8 @@ def measure(compilers, runs):
             def build(key):
                 label, offset = key
                 exe = work / f"{Path(shlex.split(cc)[0]).name}-{label}-{offset}"
-                subprocess.run([*shlex.split(cc), "-std=gnu11", "-O2", "-w", "-pthread", f"-DOFFSET={offset}",
-                                "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
+                subprocess.run([*shlex.split(cc), "-std=gnu11", "-O2", "-ftree-vectorize", "-w", "-pthread",
+                                f"-DOFFSET={offset}", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
                                input="#define main slop_main\n" + programs[label] + HARNESS, text=True, check=True)
                 return key, exe
             with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:

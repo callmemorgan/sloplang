@@ -1,0 +1,29 @@
+use examples.contracts.differences.{differences}
+use std.io.{FileError,read}
+
+fn compare(a b:Bytes)->Result[usize,FileError] = {
+  let x=read(a)?
+  let y=read(b)?
+  Ok(differences(x,y))
+}
+
+// Print how many bytes differ between two files. Exit with 0 if they are
+// equal, 1 if they differ and 2 if one can't be read.
+fn main()->usize = {
+  if argc()!=2 {
+    err_line("usage: compare_files FILE FILE")
+    return 2
+  }
+  match compare(arg(0),arg(1)) {
+    Ok(n) => {
+      print_num(n)
+      if n==0 then 0 else 1
+    },
+    Err(error) => {
+      err_bytes(error.path)
+      err_bytes(": ")
+      err_line(error_text(error.code))
+      2
+    }
+  }
+}

@@ -28,7 +28,8 @@ print_help() {
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
-        'Use --no-verify --module-proofs LIST with check, build or run to replay only listed libraries.' \
+        'Use --no-verify --module-proofs LIST with check, build or run to replay the proofs of the libraries in LIST.' \
+        'Those libraries and the files they import drop overflow checks that their proofs made redundant. Other files keep theirs.' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
         'Use a trusted private directory. Native translations and proofs have separate entries.' \
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
@@ -50,7 +51,7 @@ print_help() {
         'Verify checks such a library with your own copy of Slop. It needs no Z3, Zig or original sources.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'A verified native program drops overflow checks that its proof made redundant.' \
-        'Use --keep-checks to retain them for a comparison.' \
+        'Use --keep-checks to retain them for a comparison. It also works with --module-proofs.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
@@ -222,7 +223,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$file" ] || usage
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
-if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$keep$outcomes$library$baseline" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$outcomes$library$baseline" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$keep" ] && [ -z "$module_proofs" ]; then usage; fi
 if [ -n "$baseline_root" ] && [ -z "$baseline" ]; then usage; fi
 if [ -n "$library" ] && [ -n "$recheck$keep" ]; then usage; fi
 if [ -n "$keep" ] && [ -n "$recheck" ]; then usage; fi
@@ -377,7 +379,8 @@ if [ "$link" = standalone ]; then
         -ffunction-sections -fdata-sections -nostdlib -static -s -Wl,--gc-sections,--build-id=none \
         -Xlinker -T -Xlinker "$root/tools/command.ld" "$program.c" -o "$program" </dev/null
 else
-    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
+    # GCC 14 and older rarely use SIMD at -O2 unless asked to.
+    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
         "$program.c" -lm -o "$program" </dev/null
 fi
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
