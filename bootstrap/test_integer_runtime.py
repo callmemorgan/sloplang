@@ -143,8 +143,8 @@ class IntegerRuntimeTests(unittest.TestCase):
 #include "integers.h"
 int64_t product(int64_t a, int64_t b) { return slop_int_i64_mul(a, b); }
 """
-        # WebAssembly has no overflow flag, and the check of a linked command doesn't know one.
-        for name in ("", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_COMMAND"):
+        # Builds whose machine code gets checked compare the operands with the limits.
+        for name in ("", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_LIBRARY", "SLOP_VERIFIED_COMMAND"):
             with self.subTest(define=name):
                 define = f"#define {name} 1\n".encode() if name else b""
                 assembly = subprocess.run([*cc, "-std=c11", "-O2", "-Ibootstrap", "-S",

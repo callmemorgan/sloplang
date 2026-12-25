@@ -18,9 +18,10 @@ static inline int64_t slop_int_signed_bits(uint64_t bits, int64_t hi) {
 // Does the result of a signed operation fit? GCC and Clang can read the
 // processor's overflow flag, which needs no division for a product. Otherwise
 // compare the operands with the limits. WebAssembly has no such flag, and
-// neither has the model that checks the code of a linked command.
+// neither has the model that checks the code of a linked command. The model for
+// a linked library has one, but some products then take too much work to prove.
 #if defined(__SIZEOF_INT128__) && !defined(__wasm__) && !defined(SLOP_WASM_STANDALONE) && \
-    !defined(SLOP_VERIFIED_COMMAND)
+    !defined(SLOP_VERIFIED_LIBRARY) && !defined(SLOP_VERIFIED_COMMAND)
 #define SLOP_INT_FITS(T, kind, a, b, compare) (!__builtin_##kind##_overflow(a, b, &(T){0}))
 // A compiler that knows the sign of an operand can drop half of the comparison
 // for a sum or difference. A loop over bytes can then use SIMD instructions,

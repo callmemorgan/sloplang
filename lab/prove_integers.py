@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "547be77360028d1e000b471c2fcc6d0ffdb48efa0e8e0e71e65ef00aac80d956"
+HELPERS = "e04cda7de24b47b7282859b4e418db744bf1d6c518d0f9ec7eac3436fb77eed7"
 
 
 def source_digest():
