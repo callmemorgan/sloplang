@@ -106,20 +106,18 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r lab/requirements.txt -r lab/wasm-requirements.txt
+      - name: Install the 32-bit C library that several tests need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy gcc-multilib
       # Ubuntu 24.04 stops bubblewrap from making a sandbox unless this is off.
       # Its default Clang 18 can't use std::expected from libstdc++.
       - name: Install bubblewrap and Clang 19 for the benchmark tests
         if: matrix.group == 'tests-apps'
         run: |
-          sudo apt-get update -q
           sudo apt-get install -qy bubblewrap clang-19
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
-      - name: Install the 32-bit C library for the floating-point tests
-        if: matrix.group == 'tests-runtime'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy gcc-multilib
       - name: Check the compiler and its tools
         run: |
           # The image caps the stack at 16 MB, and a recursion test needs 64.
