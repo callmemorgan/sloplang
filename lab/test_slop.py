@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from slop import Check, MAX, Rejected, emit_c, z3
+from lab.slop import Check, MAX, Rejected, emit_c, z3
 
 
 HERE = Path(__file__).resolve().parent

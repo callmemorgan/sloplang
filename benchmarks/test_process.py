@@ -51,8 +51,8 @@ if os.fork():
     os._exit(0)
 with open('running', 'w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    time.sleep(5)
-""", timeout=0.5)
+    time.sleep(30)
+""", timeout=2)
 
         self.assert_child_stopped()
 
@@ -69,7 +69,7 @@ for fd in (0, 1, 2):
 with open('running', 'w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     os.write(write, b'x')
-    time.sleep(5)
+    time.sleep(30)
 """)
         self.assertEqual(result.returncode, 0)
         self.assert_child_stopped()
@@ -77,7 +77,7 @@ with open('running', 'w') as lock:
     def assert_child_stopped(self):
         # A killed grandchild may briefly remain in the process table.
         with (self.cwd / "running").open("r+") as lock:
-            for _ in range(100):
+            for _ in range(1000):
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     return

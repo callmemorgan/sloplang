@@ -44,7 +44,7 @@ jobs:
         run: |
           make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
-          python3 -m unittest bootstrap.test_module_map bootstrap.test_copies bootstrap.test_core_library tools.test_ci
+          python3 -m unittest bootstrap.test_module_map bootstrap.test_copies bootstrap.test_core_library tools.test_ci 2>&1 | tee tests.log
           make -s check-certificate build/sts APPFLAGS=-O0
           ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
@@ -55,7 +55,7 @@ jobs:
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
       - name: Check the TypeScript tools and translated Go programs
-        run: make -s check-ts APPFLAGS=-O0 2>&1 | tee tests.log
+        run: make -s check-ts APPFLAGS=-O0 2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
 
@@ -71,12 +71,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Node 22, the default here, can crash if it collects garbage during a WASI call.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Install Z3 and Zig
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
       - name: Check verified builds, including rejected programs
         run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
+      - name: Fail if a test was skipped
+        run: "! grep 'skipped=' tests.log"
+
+  # The compiler, command line and benchmark tests that the other jobs leave out.
+  tests:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [tests-compiler, tests-modules, tests-language, tests-runtime, tests-tools, tests-apps]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the Python packages and Zig
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r lab/requirements.txt -r lab/wasm-requirements.txt
+      # Ubuntu 24.04 stops bubblewrap from making a sandbox unless this is off.
+      - name: Install bubblewrap for a benchmark test
+        if: matrix.group == 'tests-apps'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy bubblewrap
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Check the compiler and its tools
+        run: |
+          # The image caps the stack at 16 MB, and a recursion test needs 64.
+          sudo prlimit --pid $$ --stack=16777216:unlimited
+          make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
+      - name: Check that broken compilers fail their tests
+        if: matrix.group == 'tests-apps'
+        run: make -s test-repairs CFLAGS=-O1 2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
 

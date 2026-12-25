@@ -777,6 +777,8 @@ class CommandTests(unittest.TestCase):
     LIB = "pub fn total(n:usize)->usize = n\n"
 
     def setUp(self):
+        # The commands run in another folder, where a relative path to the compiler means nothing.
+        self.enterContext(patch.dict(os.environ, SLOPC=str(COMPILER)))
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop rename "))).resolve()
         (self.work / "main.slop").write_text(self.MAIN)
         (self.work / "lib.slop").write_text(self.LIB)

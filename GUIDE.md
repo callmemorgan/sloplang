@@ -59,7 +59,7 @@ printf 'no digits' | ./build/digits
 
 This time the answer is `0`. Use `./slop test --no-verify --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program.
 
-`./slop run` lets your program handle Ctrl-C and cleans up the temporary build directory when it exits. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
+`./slop run` passes each Ctrl-C to your program once and cleans up the temporary build directory when it exits. It keeps file descriptors 3, 8 and 9 for itself, so your program can't inherit those. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
 
 ## Pipe data into Slop
 
@@ -2156,6 +2156,7 @@ Choose a check by what you changed.
 | Command | What it checks |
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
+| `make check-tests` | The same without most of the lab, in the six groups that CI uses. Use `make -j2 check-tests` to run two groups at a time. |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
 | `make check-ts-positions` | [Check the machine code](design/verification.md#checking-division-by-five) for the parser’s position helpers in a separate Linux x86-64 library. No Z3 required. |
 | `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |

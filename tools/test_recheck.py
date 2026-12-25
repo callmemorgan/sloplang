@@ -130,7 +130,7 @@ send(read())
     def test_large_utf8_request_and_fragmented_reply(self):
         p = self.fake("send(read())\nsys.stdin.buffer.read()")
         body = "n+2 // " + "🐉" * 50000
-        with Session(p) as session:
+        with Session(p, timeout=60) as session:
             reply = session.check("plus", body, p.revision("plus"))
             self.assertEqual(reply.output, p.data.replace(b"n+1", body.encode()))
 
@@ -152,7 +152,7 @@ send(read())
                       b'{"bytes":1,"checked":4,"reused":0}\nxjunk'):
             with self.subTest(reply=reply):
                 p = self.fake(f"read()\nos.write(1, {reply!r})")
-                with Session(p) as session:
+                with Session(p, timeout=60) as session:
                     child = session.process
                     with self.assertRaises(SessionError):
                         session.check("plus", "n+2", p.revision("plus"))

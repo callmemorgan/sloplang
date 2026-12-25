@@ -29,7 +29,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 .PHONY: prove-ts-maps prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
 # when their aggregate is the sole requested goal.
-ifneq ($(strip $(MAKECMDGOALS)),check-verified)
+ifneq ($(words $(MAKECMDGOALS))$(filter-out check-verified check-tests,$(MAKECMDGOALS)),1)
 .NOTPARALLEL:
 endif
 .DELETE_ON_ERROR:
@@ -410,6 +410,68 @@ test: check
 	$(PYTHON) -m unittest discover -s benchmarks/blood -t .
 	$(PYTHON) -m unittest discover -s tools
 	$(PYTHON) -m unittest benchmarks.test_repairs.ReplayTests
+
+# The compiler, command line and benchmark tests that no other CI job runs. A new
+# module needs a place in one group. tools/test_ci.py fails until it has one.
+TESTS := tests-compiler tests-modules tests-language tests-runtime tests-tools tests-apps
+.PHONY: check-tests $(TESTS)
+check-tests: $(TESTS)
+$(TESTS): build/slop-test build/slop-outline
+
+tests-compiler:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    bootstrap.test_compiler bootstrap.test_type_internals bootstrap.test_node_kinds \
+	    bootstrap.test_checker_stable bootstrap.test_tree_rules bootstrap.test_seed bootstrap.test_seed_tools \
+	    bootstrap.test_parse bootstrap.test_lex bootstrap.test_diagnostics bootstrap.test_pattern_errors
+
+tests-modules:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    bootstrap.test_c_bootstrap bootstrap.test_effects bootstrap.test_callback_effects bootstrap.test_modules \
+	    bootstrap.test_generic_modules bootstrap.test_library_boundaries bootstrap.test_generic_library \
+	    bootstrap.test_file_recheck bootstrap.test_recheck bootstrap.test_disk_cache \
+	    bootstrap.test_private_records bootstrap.test_vector_modules bootstrap.test_generic_parser \
+	    bootstrap.test_vec_parser bootstrap.test_vec_reject
+
+tests-language:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    bootstrap.test_callbacks bootstrap.test_generic_callbacks bootstrap.test_lambdas \
+	    bootstrap.test_ownership bootstrap.test_owner_params bootstrap.test_record_owners \
+	    bootstrap.test_worker_owner bootstrap.test_scratch bootstrap.test_copy bootstrap.test_mut \
+	    bootstrap.test_mut_results bootstrap.test_result bootstrap.test_generics bootstrap.test_records \
+	    bootstrap.test_nested_vectors bootstrap.test_vector_programs bootstrap.test_slices \
+	    bootstrap.test_static_functions bootstrap.test_typed_bindings bootstrap.test_value_equality \
+	    bootstrap.test_match_alternatives bootstrap.test_match_expressions bootstrap.test_match_values \
+	    bootstrap.test_guards bootstrap.test_guarded bootstrap.test_flow bootstrap.test_iter \
+	    bootstrap.test_chunks bootstrap.test_row_error bootstrap.test_recursion
+
+tests-runtime:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    bootstrap.test_system bootstrap.test_stdin bootstrap.test_stream bootstrap.test_stream_runtime \
+	    bootstrap.test_streams bootstrap.test_utf8_stream bootstrap.test_text bootstrap.test_pipes \
+	    bootstrap.test_host bootstrap.test_capture_signals bootstrap.test_command_dirs \
+	    bootstrap.test_process_pool bootstrap.test_workers bootstrap.test_queue bootstrap.test_durable \
+	    bootstrap.test_file_info bootstrap.test_file_input bootstrap.test_file_sink bootstrap.test_inspect \
+	    bootstrap.test_scan_if bootstrap.test_scan_limited bootstrap.test_probe_files \
+	    bootstrap.test_unpack_workers bootstrap.test_search_runtime bootstrap.test_regex bootstrap.test_map \
+	    bootstrap.test_numbered_keys bootstrap.test_word_heap bootstrap.test_history bootstrap.test_real \
+	    bootstrap.test_real_format bootstrap.test_integers bootstrap.test_integer_modes bootstrap.test_bitwise
+
+tests-tools:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    tools.test_cli tools.test_fmt tools.test_rename tools.test_outline tools.test_encoding tools.test_tree_library \
+	    tools.test_wasm tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
+	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
+	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
+	    tools.test_view_diagnostics tools.test_replay_32_bit
+
+tests-apps:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    tools.test_sgrep tools.test_sgrep_dialect tools.test_sgrep_report tools.test_sgrep_style \
+	    tools.test_sgrep_types tools.test_sfd tools.test_sdu tools.test_sjq tools.test_sawk tools.test_scsv \
+	    tools.test_sdiff tools.test_sparallel benchmarks.blood.test_campaign benchmarks.blood.test_memory \
+	    benchmarks.blood.test_options benchmarks.blood.test_run benchmarks.blood.test_saved \
+	    benchmarks.blood.test_series benchmarks.test_baseline benchmarks.test_guided benchmarks.test_kernels \
+	    benchmarks.verified_python.test_verify lab.test_slop lab.test_tokens
 
 # Opt in to building and executing deliberately edited native compilers.
 test-repairs: all

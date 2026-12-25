@@ -383,6 +383,8 @@ On Linux x86-64 the launcher can link a pure command without the C runtime and [
 
 Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
 
+Node 22 can crash if it collects garbage during a WASI call. Use Node 24 or later, or pass `--no-turbo-fast-api-calls` to `node`.
+
 For a pure, loop-free command, [check the linked code](../GUIDE.md#prove-the-linked-webassembly) with `./slop wasm examples/contracts/service.slop --export selected -o build/service.wasm`. The launcher can also [recheck the module](../design/verification.md#webassembly-code-proofs) with `--recheck build/service.wasm` in place of `-o build/service.wasm`.
 
 Use `./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm` to build a [verified WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library). The library has no `_start` and imports nothing.

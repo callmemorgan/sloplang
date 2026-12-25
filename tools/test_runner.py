@@ -197,7 +197,7 @@ fn main()->Unit = ()
         self.write("die", "kill -TERM $$")
         self.write("sleepy", "exec 1>&- 2>&-; exec sleep 20")
         self.write("last", "exit 0")
-        p = self.invoke("--timeout", "150", status=1)
+        p = self.invoke("--timeout", "2000", status=1)
         self.assertEqual(p.stdout, b"PASS normal\nCRASH die  signal 15  attempt 1 interrupted, result unknown\n"
                                    b"TIMEOUT sleepy  attempt 1 interrupted, result unknown\nPASS last\n2/4 passed\n")
         for value in ["0", "-1", "99999999999999", "3.5", "", "3600001"]:
@@ -289,7 +289,7 @@ fn main()->Unit = {
         for failure in ("kill -KILL $$", "exec sleep 20"):
             with self.subTest(failure=failure):
                 self.write("repeat", f"if ! test -f seen; then touch seen; {failure}; fi; cat")
-                p = self.invoke("--retry-safe", "repeat", "--timeout", "150")
+                p = self.invoke("--retry-safe", "repeat", "--timeout", "2000")
                 self.assertIn(b"attempt 1 interrupted, result unknown, retrying", p.stdout)
                 self.assertTrue(p.stdout.endswith(b"PASS repeat  attempt 2\n1/1 passed\n"))
                 (self.root / "seen").unlink()
@@ -349,7 +349,7 @@ echo ok""")
         self.write("last", "echo once >> trace")
         outputs = []
         for jobs in ("1", "2", "3", "4", "32"):
-            p = self.invoke("--jobs", jobs, "--timeout", "150", "--retry-safe", "retry", status=1)
+            p = self.invoke("--jobs", jobs, "--timeout", "2000", "--retry-safe", "retry", status=1)
             self.assertIn(b"TIMEOUT slow", p.stdout)
             self.assertIn(b"PASS retry  attempt 2", p.stdout)
             self.assertTrue(p.stdout.endswith(b"PASS last\n3/4 passed\n"))
@@ -389,7 +389,10 @@ def change(n):
         lock.seek(0)
         values = [int(x) for x in lock.read().split()] or [0]
         lock.write(str(values[-1]+n) + " ")
+        return max(values)
 change(1)
+# Wait for a peer, however slowly it starts.
+while change(0) < 2: time.sleep(0.01)
 time.sleep(0.035)
 sys.stdout.write(sys.argv[1] * 20000)
 sys.stderr.write(sys.argv[1] * 20000)

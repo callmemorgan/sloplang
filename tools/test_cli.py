@@ -2,10 +2,12 @@
 
 import json
 import os
+import resource
 import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -230,36 +232,75 @@ exit 23
         for name in ("entry", "hardlink", "symlink", "other.slop"):
             self.assertEqual((self.work / name).read_text(), source)
 
-    def test_terminal_interrupt_reaches_the_program_and_cleans_workspace(self):
-        # A small stand-in for the linker emits an executable with distinct
-        # interrupt and termination handlers, without depending on a C ABI.
-        self.write("main.slop", "fn main()->Unit = ()")
-        self.env["CC"] = str(self.write("my=linker", """#!/bin/sh
+    def write_linker(self, program):
+        """Stand in for the C compiler with a script, so a signal test needs no C ABI."""
+        body = self.write("program", program)
+        self.env["CC"] = str(self.write("my=linker", f"""#!/bin/sh
 for last do :; done
-cat > "$last" <<'PROGRAM'
-#!/bin/sh
-trap 'echo interrupted; exit 23' INT
-trap 'echo terminated; exit 24' TERM
-echo ready
-while :; do :; done
-PROGRAM
+cat '{body}' > "$last"
 chmod +x "$last"
 """, executable=True))
-        for group in (False, True):
-            with self.subTest(group=group), subprocess.Popen(
-                [SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            ) as p:
-                try:
-                    self.assertTrue(select.select([p.stdout], [], [], 10)[0])
-                    self.assertEqual(p.stdout.readline(), b"ready\n")
-                    (os.killpg if group else os.kill)(p.pid, signal.SIGINT)
-                    out, err = p.communicate(timeout=5)
-                    self.assertEqual((p.returncode, out, err), (130, b"interrupted\n", b""))
-                finally:
-                    if p.poll() is None:
-                        os.killpg(p.pid, signal.SIGKILL)
-            self.assertEqual(list(self.tmp.iterdir()), [])
+        self.write("main.slop", "fn main()->Unit = ()")
+
+    def signal_run(self, sent, *, group, status, output):
+        with self.subTest(sent=sent.name, group=group), subprocess.Popen(
+            [SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as p:
+            try:
+                self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+                self.assertEqual(p.stdout.readline(), b"ready\n")
+                (os.killpg if group else os.kill)(p.pid, sent)
+                out, err = p.communicate(timeout=10)
+                self.assertEqual((p.returncode, out, err), (status, output, b""))
+            finally:
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_terminal_interrupt_reaches_the_program_and_cleans_workspace(self):
+        # The program lingers after a signal, so it also reports a second one.
+        self.write_linker("""#!/bin/sh
+got=
+for name in HUP INT QUIT TERM; do trap "echo $name; got=1" "$name"; done
+echo ready
+while [ -z "$got" ]; do :; done
+sleep 0.2
+exit 23
+""")
+        for sent, status, alone in ((signal.SIGINT, 130, b"INT\n"), (signal.SIGQUIT, 131, b"QUIT\n"),
+                                    (signal.SIGTERM, 143, b"TERM\n"), (signal.SIGHUP, 129, b"TERM\n")):
+            # Ctrl-C reaches the whole group. A plain kill reaches only the launcher,
+            # which passes a hangup on as SIGTERM.
+            self.signal_run(sent, group=True, status=status, output=sent.name[3:].encode() + b"\n")
+            self.signal_run(sent, group=False, status=status, output=alone)
+
+    def test_run_leaves_no_second_process_and_no_core_dump(self):
+        # The launcher runs cat next to the program. This one is slow to end and
+        # reports its limit for core dumps, because Ctrl-\ would leave one.
+        self.write("bin/cat", f"""#!/bin/sh
+echo "$$ $(ulimit -c)" > '{self.work / "seen"}'
+'{shutil.which("cat")}' "$@"
+sleep 0.3
+""", executable=True)
+        self.env["PATH"] = f"{self.work / 'bin'}:{self.env['PATH']}"
+        self.write_linker("#!/bin/sh\nexit 5\n")
+        most = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        p = subprocess.run([SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, input=b"",
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (most, most)),
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stderr), (5, b""))
+        pid, limit = (self.work / "seen").read_text().split()
+        self.assertEqual(limit, "0")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid), 0)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_interrupt_reaches_the_program_without_named_pipes(self):
+        self.write("bin/mkfifo", "#!/bin/sh\nexit 1\n", executable=True)
+        self.env["PATH"] = f"{self.work / 'bin'}:{self.env['PATH']}"
+        self.write_linker("#!/bin/sh\ntrap 'echo interrupted; exit 23' INT\necho ready\nwhile :; do :; done\n")
+        self.signal_run(signal.SIGINT, group=False, status=130, output=b"interrupted\n")
 
     def test_run_preserves_intentionally_ignored_interrupts(self):
         def ignore():

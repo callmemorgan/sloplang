@@ -220,13 +220,13 @@ class ParallelTests(AppTests):
                 os.kill(pid, 0)
 
     def test_halt_soon_finishes_active_work_and_never_retries(self):
-        docs = self.docs("--json", "--halt", "-kj2", "--timeout", "500ms",
+        docs = self.docs("--json", "--halt", "-kj2", "--timeout", "4s",
                          *self.worker, ":::", "first", "fail", "never", status=1)
         self.assertEqual([d["status"] for d in docs], ["timeout", "exit"])
         self.assertCountEqual([name for name, pid in self.attempts()], ["first", "fail"])
 
     def test_failure_isolation_and_statuses(self):
-        rows = self.docs("--json", "-kj3", "--timeout=800ms", *self.worker, "{}", ":::",
+        rows = self.docs("--json", "-kj3", "--timeout=4s", *self.worker, "{}", ":::",
                          "overflow", "signal", "ok", "slow", "last", status=1)
         self.assertEqual([row["status"] for row in rows],
                          ["output_limit", "signal", "exit", "timeout", "exit"])

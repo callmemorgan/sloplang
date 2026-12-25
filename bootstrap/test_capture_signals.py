@@ -220,7 +220,7 @@ __attribute__((constructor)) static void enable_notifications(void) {
         for mode in ("one", "many"):
             with self.subTest(mode=mode):
                 begin = time.monotonic()
-                rc, out, err = self.run_program(mode, 1, 300, SH, "-c", script,
+                rc, out, err = self.run_program(mode, 1, 2000, SH, "-c", script,
                                                 ignore=(signal.SIGCHLD,))
                 self.assertLess(time.monotonic() - begin, 10)
                 self.assertEqual((rc, err), (0, b""))

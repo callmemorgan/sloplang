@@ -14,7 +14,11 @@ Keep the patch focused. Review generated changes, remove private data and add a 
 
 The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. Keep milestone IDs stable when priorities change. When a feature lands, move its ID and a link to a working [example](examples/README.md) to [Unreleased](CHANGELOG.md#unreleased-on-main). Give new milestones the next unused ID.
 
-[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One job rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). Every group in `make check-verified` has its own job. The last two jobs build a library that carries its proof and check that file on a computer with a different processor. CI installs Go 1.27 and Zig 0.16, and a job fails if any of its tests are skipped. You can reproduce the first part from a clean checkout with these commands.
+[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One job rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). Every group in `make check-verified` and `make check-tests` has its own job. The last two jobs build a library that carries its proof and check that file on a computer with a different processor.
+
+CI installs Go 1.27, Node 24 and Zig 0.16 for the jobs that need them. A job fails if any of its tests are skipped. When you add a test module, add it to one group in the [Makefile](Makefile). `tools.test_ci` fails until you do. The `tests-apps` job also runs `make test-repairs`, which builds and runs deliberately broken compilers.
+
+To reproduce the main part of the first job from a clean checkout, run these commands.
 
 ```sh
 make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
@@ -26,6 +30,7 @@ The smoke test skips optimization to keep feedback quick. Run `make check` and `
 For broader checks, install the [development dependencies](GUIDE.md#development-setup) using Python 3.11 or later. Choose the checks that cover your change.
 
 - `make test` runs the compiler, lab, benchmark and tooling tests.
+- `make check-tests` runs the six groups of compiler, benchmark and tooling tests that CI uses. It leaves out `make test-repairs`. It also leaves out most of the lab tests, which `make check-verified` covers. Pick one group with a command like `make tests-runtime` or use `make -j2 check-tests` to run two at a time.
 - `make check-focus` compares [native Focus](tools/focus.md) with the Python reference and verifies edits against clean builds.
 - `python3 -m unittest tools.test_focus_case tools.test_view_diagnostics` checks multi-file previews and borrow diagnostics. It compiles and runs trusted examples in temporary directories.
 - `make check-cache` compares [cached edits, rejections and repeat builds](bootstrap/README.md#persistent-native-cache) against clean processes for the compiler and five app entry files.

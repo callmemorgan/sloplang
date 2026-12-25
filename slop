@@ -439,13 +439,28 @@ if [ "$mode" = check ]; then
     exit 0
 fi
 
-work='' child='' stop=TERM
+work='' child='' canary='' answer='' stop=TERM
+# Ctrl-C reaches every process in the group, so the program already has it. A
+# plain kill can reach this shell alone. The canary waits in the same group and
+# tells the two apart, because a signal to the whole group ends it. If something
+# else ended it, the program misses a plain kill and has to be stopped directly.
+canary_lives() {
+    # The canary repeats a line. If a signal ended it, the read finds nothing.
+    # Its exit status is no help, because bash can lose that while a trap runs.
+    echo alive >&9
+    read -r answer <&8
+}
+has_signal() { [ -n "$answer" ] && ! canary_lives; }
 cleanup() {
     trap '' HUP INT QUIT TERM
     if [ -n "$child" ]; then
-        kill -s "$stop" "$child" 2>/dev/null || :
-        wait "$child" 2>/dev/null || :
+        has_signal 2>/dev/null || kill -s "$stop" "$child" 2>/dev/null || :
     fi
+    # The canary ends when its input closes. Close that first, because bash may
+    # wait for every child if this one died as the trap began. Then wait for the
+    # canary too, so that nothing outlives this shell.
+    exec 9>&-
+    for pid in $child $canary; do wait "$pid" 2>/dev/null || :; done
     if [ -n "$work" ]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
@@ -469,7 +484,7 @@ elif [ -z "${BASH_VERSION-}" ]; then
     trap 'exit 130' INT
     trap 'exit 131' QUIT
 fi
-run_child() {
+start_child() {
     (
         trap - INT QUIT
         if [ -n "$restore" ]; then
@@ -477,7 +492,10 @@ run_child() {
             exec env "--default-signal=$restore" /bin/sh -c 'exec "$@"' slop-child "$@"
         fi
         exec "$@"
-    ) <&3 3<&- &
+    ) <&3 3<&- 8<&- 9>&- &
+}
+run_child() {
+    start_child "$@"
     child=$!
     status=0
     wait "$child" || status=$?
@@ -520,5 +538,16 @@ if [ "$mode" = build ]; then
     mv -f "$program" "$output"
     if [ "$proof_driver" = yes ]; then cat "$work/report"; else unverified_report; fi
 else
+    # Without named pipes there is no canary, and Ctrl-C can reach the program twice.
+    if mkfifo "$work/ask" "$work/answer" 2>/dev/null; then
+        exec 8<>"$work/answer" 9<>"$work/ask"
+        # Ctrl-\ ends the canary too, and its core dump would help nobody.
+        start_child /bin/sh -c 'ulimit -c 0; exec cat' 3<"$work/ask" >"$work/answer" 2>/dev/null
+        canary=$!
+        # Keep just the reading end, so that a read ends when the canary does.
+        exec 8<"$work/answer"
+        # Some shells start it with Ctrl-C ignored. It answers once that is over.
+        canary_lives || :
+    fi
     run_child "$program" "$@"
 fi

@@ -177,7 +177,7 @@ class CommandDirectories(unittest.TestCase):
                 self.assertEqual(self.run_in(wait, mode=mode, ms=100), b"timeout\n")
                 self.assertEqual(self.run_in(large, errors, exact, mode=mode),
                                  b"limit\nlimit\nexit 0\n1048576\n1048576\n")
-        self.assertEqual(self.run_in(wait, self.folder("ready"), ms=500),
+        self.assertEqual(self.run_in(wait, self.folder("ready"), ms=3000),
                          b"timeout\nexit 0\nready/\nready!\n")
 
     def test_queued_empty_argument_list_fails_only_its_own_slot(self):

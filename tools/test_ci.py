@@ -1,4 +1,4 @@
-"""CI runs every verified group, and the groups cover every check in lab/."""
+"""CI runs every test module once, and every proof in lab/ has a test."""
 
 import pathlib
 import re
@@ -8,28 +8,38 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAB = ROOT / "lab"
 MAKEFILE = (ROOT / "Makefile").read_text().replace("\\\n", " ")
-GROUPS = re.search(r"^check-verified: (.+)$", MAKEFILE, re.M)[1].split()
+WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M)
+GROUPS = " ".join(re.findall(r"^(?:check-verified:|TESTS :=) (.+)$", MAKEFILE, re.M)).split()
 
 
 class WorkflowTests(unittest.TestCase):
     maxDiff = None
 
-    def test_every_verified_group_has_a_job(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        jobs = re.search(r"^ +group: \[(.+)\]$", workflow, re.M)[1].split(", ")
+    def test_every_group_has_a_job(self):
+        jobs = ", ".join(re.findall(r"^ +group: \[(.+)\]$", WORKFLOW, re.M)).split(", ")
         self.assertEqual(sorted(jobs), sorted(GROUPS))
+        for job in re.split(r"^  (?=\w)", WORKFLOW, flags=re.M):
+            if "matrix:" in job:
+                self.assertIn("make -s ${{ matrix.group }} ", job)
 
-    def test_every_lab_module_belongs_to_one_group(self):
-        """Without a job, a proof can stay broken until someone runs it by hand."""
-        run = []
-        for group in GROUPS:
-            recipes = re.findall(rf"^{group}:.*\n((?:\t.*\n)+)", MAKEFILE, re.M)
-            self.assertEqual(len(recipes), 1, f"{group} needs exactly one recipe")
-            # The shell skips a name after #, and one class is not the whole module.
-            run += [word for word in shlex.split(recipes[0], comments=True) if word.startswith("lab.test_")]
-        # The Python prototype and the token count need packages that CI leaves out.
-        run += ["lab.test_slop", "lab.test_tokens"]
-        self.assertCountEqual(run, [f"lab.{path.stem}" for path in LAB.glob("test_*.py")])
+    def test_every_module_runs_once(self):
+        """Without a job, a test can stay broken until someone runs it by hand."""
+        commands = [line for line in WORKFLOW.splitlines() if "-m unittest" in line]
+        made = " ".join(re.findall(r"\bmake -s ([^|\n]+)", WORKFLOW)).split()
+        for target in {*GROUPS, *made}:
+            recipes = re.findall(rf"^{re.escape(target)}:.*\n((?:\t.*\n)+)", MAKEFILE, re.M)
+            if target in GROUPS:
+                self.assertEqual(len(recipes), 1, f"{target} needs exactly one recipe")
+            for recipe in recipes:
+                self.assertNotRegex(recipe, r"(?m)^\t[@+]*-", "make would ignore a failure")
+            commands += [recipe for recipe in recipes if "-m unittest" in recipe]
+        # The shell skips a name after #, and one class is not the whole module.
+        run = [word for command in commands for word in shlex.split(command, comments=True)
+               if re.match(r"(bootstrap|benchmarks|lab|tools)\.(\w+\.)*test_", word)]
+        found = [".".join(path.relative_to(ROOT).with_suffix("").parts)
+                 for folder in ("bootstrap", "benchmarks", "lab", "tools")
+                 for path in (ROOT / folder).rglob("test_*.py")]
+        self.assertCountEqual(run, found)
 
     def test_every_proof_has_a_test(self):
         tests = "\n".join(path.read_text() for path in LAB.glob("test_*.py"))
