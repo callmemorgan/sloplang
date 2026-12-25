@@ -567,6 +567,34 @@ class ShortRun(codeproof.Obligation):
                 raise
 
 
+def require_a_caller(spec, name, pages):
+    """Some call has to keep its promises and fit in memory. If none can, the proof says nothing about any result.
+
+    The source proof can't tell, since it knows nothing about this memory.
+    """
+    proof = codeproof.Obligation(spec, name, pages)
+    most = pages[1]*codeproof.PAGE
+    # An empty slice always fits, and 4 GiB has room for any single slice. Two that can't overlap may need more.
+    if proof.promised is None or len(proof.regions) < (2 if most >= 1 << 32 else 1):
+        return
+    ops = proof.ops
+    never = ops.Not(ops.And(proof.promised, proof.valid))
+    # Give each slice an equal share of the memory first. Known addresses make an allowed call easier to find.
+    share = most // len(proof.regions)
+    apart = ops.And(*(ops.And(start == i*share, length <= share) for i, (start, length) in enumerate(proof.regions)))
+    limit = f"This module never has more than {'4 GiB' if most >= 1 << 32 else f'{most >> 10} KiB'} of memory"
+    for claim in (ops.Implies(apart, never), never):
+        try:
+            proof.require(claim, "has a caller")
+        except Failure as error:
+            if error.fields["code"] == "code_mismatch":
+                return
+            if claim is never:
+                codeproof.fail("code_unknown", f"could not find a call of {name} that meets its requires clauses and "
+                               f"fits in memory. {limit}", function=name, detail=error.fields.get("detail", ""))
+    codeproof.fail("code_mismatch", f"{name} stops on every input that meets its requires clauses. {limit}", function=name)
+
+
 def check(spec, name, data, exits, pages, errors):
     """Check every input to one function."""
     # Read it once without proofs, so a malformed body fails at once.
@@ -577,7 +605,7 @@ def check(spec, name, data, exits, pages, errors):
         # before spending any time on the loops.
         proof.settle()
     try:
-        return body(proof, data, exits), proof.integer_refutations
+        report = body(proof, data, exits)
     except Failure as error:
         if not proof.loops and error.fields["code"] != "code_loop":
             raise
@@ -592,6 +620,8 @@ def check(spec, name, data, exits, pages, errors):
         except (Invalid, *errors):
             pass
         raise
+    require_a_caller(spec, name, pages)
+    return report, proof.integer_refutations
 
 
 def validate(data, spec):

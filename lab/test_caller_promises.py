@@ -154,6 +154,58 @@ class Promises(Checks):
         for error in self.denies(reader("unreachable", **module), "code_mismatch", "five stops on every input", never):
             self.assertNotIn("inputs", error)
 
+    def test_a_result_that_only_careless_callers_see_proves_nothing(self):
+        # Each module answers 7, which is wrong. No caller who keeps the promise ever gets that far.
+        seven = guarded("i32.const 7; return;")
+        first = "pub fn first(in src:[u8])->u8 !{} requires src.len>0 ensures out==src[0] = src[0]\n"
+        long = "pub fn first(in src:[u8])->u32 !{} requires src.len>65536 ensures out==5 = 5\n"
+        for source, module, most in ((first, dict(inputs=(32, 32), memory=b"\x01\x00\x00"), 0),
+                                     (long, dict(inputs=(32, 32), memory=b"\x01\x01\x01"), 64)):
+            both = self.source_specs(source, "first")
+            for error in self.denies(reader(seven, name="first", **module), "code_mismatch",
+                                     "first stops on every input that meets its requires clauses. "
+                                     f"This module never has more than {most} KiB of memory", both):
+                self.assertNotIn("inputs", error)
+            # With one more page, somebody can keep the promise and see the wrong answer.
+            low, high = module["memory"][1:]
+            module["memory"] = bytes((1, low, high+1))
+            for error in self.denies(reader(seven, name="first", **module), "code_mismatch", "violate its Slop postcondition", both):
+                self.assertNotIn("breaks_precondition", error)
+        # A right answer is fine once a single allowed slice fits.
+        self.accepts(reader(guarded("i32.const 5; return;"), name="first", inputs=(32, 32), memory=b"\x01\x01\x02"), both)
+
+    def test_two_slices_have_to_fit_in_memory_together(self):
+        def module(code, *memory):
+            checks = CHECK+CHECK.replace("get 1", "get 3").replace("get 0", "get 2")
+            return reader(guarded(code, checks), name="two", inputs=(32,)*4, memory=bytes(memory))
+
+        def contract(clauses):
+            return self.source_specs(f"pub fn two(in s t:[u8])->u32 !{{}} requires {clauses} ensures out==5 = 5\n", "two")
+
+        five, seven, any_memory = "i32.const 5; return;", "i32.const 7; return;", (0, 1)
+        # In 4 GiB, two slices this long share the middle byte of t. The last clause rules that out.
+        long = "s.len>3000000000 && t.len>3000000000"
+        differ = " && all(0,s.len,|i| s[i]!=t[1500000000])"
+        for error in self.denies(module(seven, *any_memory), "code_mismatch", "two stops on every input that meets its "
+                                 "requires clauses. This module never has more than 4 GiB of memory", contract(long+differ)):
+            self.assertNotIn("inputs", error)
+        both = contract(long)
+        self.accepts(module(five, *any_memory), both)
+        self.denies(module(seven, *any_memory), "code_mismatch", "violate its Slop postcondition", both)
+        # Neither route may refuse an ordinary promise about two slices.
+        rising = "s.len>=9 && all(1,s.len,|i| s[i-1]<s[i])"
+        for clauses in ("s.len==t.len && s.len%64==0 && s.len>0", "s.len==256 && all(0,256,|i| s[i]<16) && t.len>=16",
+                        rising+" && all(1,t.len,|i| t[i-1]<=t[i])"):
+            with self.subTest(clauses=clauses):
+                both = contract(clauses)
+                self.accepts(module(five, *any_memory), both)
+                self.accepts(module(five, 1, 1, 2), both)
+        # Here one slice has to lie inside the other. Only Z3 finds such a call, and the other route says what is open.
+        z3, local = contract(rising+" && t.len>40000")
+        self.accepts(module(five, 1, 1, 1), (z3,))
+        self.denies(module(five, 1, 1, 1), "code_unknown", "could not find a call of two that meets its requires clauses "
+                    "and fits in memory. This module never has more than 64 KiB of memory", (local,))
+
     def test_a_division_may_stop_a_careless_call(self):
         for ty, needs in (("u32", "d>0"), ("i32", "d>0 && n>=0")):
             divide = f"get 0; get 1; i32.div_{ty[0].replace('i', 's')};"
@@ -231,6 +283,9 @@ class Promises(Checks):
         self.assertIn(" exact results for all allowed inputs to at\n", text)
         self.assertIn("\nA call that breaks a requires clause of at can stop or return a wrong result. "
                       "It still finishes and reads only its slices\n", text)
+        self.assertNotIn("The memory of this module", text)
+        self.output.write_bytes(reader(guarded(REFUSE+READ), name="at", memory=b"\x01\x00\x03"))
+        self.assertIn("\nThe memory of this module never holds more than 192 KiB\n", self.call(*command).stdout.decode())
         self.source.write_text("pub fn half(n m:u32)->u32 !{} requires n>=2 ensures out==n/2 = n/2\n")
         self.output.write_bytes(pair("get 0; i32.const 1; i32.shr_u", "half"))
         text = self.call("wasm", self.source, "--library", "half", "--recheck", self.output).stdout.decode()

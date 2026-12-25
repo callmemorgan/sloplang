@@ -446,6 +446,8 @@ A `requires` clause is a promise that every Slop caller proves. An outside calle
 
 If the finished code needs the promise to keep a load inside a slice or to end a loop, Slop rejects the library. The checks Slop leaves in the compiled code usually handle both. When Slop finds a failing input, the report shows it. If Slop can tell that the input breaks a `requires` clause, the report notes that too. When Slop can't show that a loop stops, the report names the function but doesn't include an input. In a JSON report, `precondition` marks each function that relies on a promise.
 
+Some call has to keep the promise with its slices inside memory. A module can declare a memory that is too small for that. Two slices that can't overlap may even need more than the 4 GiB that a 32-bit address can reach. Every careful call would then stop, and the proof would say nothing about results. Slop refuses such a library. It also refuses one if it can't find an allowed call. If a library reads slices and its memory can't grow to 4 GiB, the printed result states the limit.
+
 ### Reading a slice
 
 A `[u8]` or `Bytes` argument arrives as two `i32` words: the address of its first byte and its length. The launcher wraps the function in a short range check. It adds both words in 64-bit arithmetic and traps if the slice reaches past the end of memory. The checker does not trust this wrapper. It checks the wrapper's instructions along with the rest.

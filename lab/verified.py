@@ -203,6 +203,8 @@ def describe(report, as_json):
                         ("allowed " if promised else "") + "inputs to " + ", ".join(exports))
         if readers:
             summary += f'\nReads stay inside the slices passed to {", ".join(readers)}. A slice that leaves memory stops the call'
+            if (pages := proof["memory_limit_pages"]) < 1 << 16:
+                summary += f"\nThe memory of this module never holds more than {pages*64} KiB"
         if promised:
             summary += (f'\nA call that breaks a requires clause of {", ".join(promised)} can stop or return a wrong result. '
                         "It still finishes" + (" and reads only its slices" if {*promised} & {*readers} else ""))
