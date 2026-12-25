@@ -125,12 +125,26 @@ fn boundary(name:Bytes)->Bytes !{} = {
 // offset of its question mark. No other kind of group yields an x.
 pub fn inline_flags(s:Bytes,i:usize)->Bytes !{} = s[i+1..skip_any(s,i+1,"^aimnrsuxDJPRSTUW")]
 
-// Is x on inside the group whose question mark is at i?
-fn commented(s:Bytes,i:usize,outside:Bool)->Bool !{} = {
-  let on = inline_flags(s,i)
-  let dash = i+1+on.len
-  let off = if dash<s.len && s[dash]==45 then inline_flags(s,dash) else ""
-  contains(on,120) || (outside && !contains(on,94) && !contains(off,120))
+// The flags x, m and s as the bits 1, 2 and 4.
+fn flag_bits(s:Bytes)->usize !{} =
+  (if contains(s,120) then 1 else 0)+(if contains(s,109) then 2 else 0)+(if contains(s,115) then 4 else 0)
+
+// Which of those flags are on inside the parenthesis that ends at i? Leave
+// the ones that are on after the group on the stack outer.
+fn open_group(s:Bytes,i flags:usize,outer:Words)->usize = {
+  let mut inside = flags
+  let mut after = flags
+  if starts_with(s,i,"?") {
+    let on = inline_flags(s,i)
+    let dash = i+1+on.len
+    let off = if dash<s.len && s[dash]==45 then inline_flags(s,dash) else ""
+    inside = (if contains(on,94) then 0 else flags & ~flag_bits(off)) | flag_bits(on)
+    // (?x) lasts until the group around it ends, (?x:a) only for its own.
+    let last = skip_any(s,i,"?^-aimnrsuxDJPRSTUW")
+    if last<s.len && s[last]==41 { after=inside }
+  }
+  word_push(outer,after)
+  inside
 }
 
 fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
@@ -148,16 +162,21 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
   let mut first = false
   let mut quantifier = false
   let mut counted = false
-  let mut verbose = false
+  let mut flags = 2
   let outer = words(0)
+  // Can an earlier part of this top-level alternative match a newline?
+  let mut crossed = false
   let mut limit = ""
   while i<s.len decreases s.len-i {
     let previous_repeat = quantifier
     quantifier = false
     let bracket = classes>0
+    let verbose = flags & 1 != 0
+    let lines = multiline && flags & 2 != 0
     let start = i
     let c = s[i]
     i = i+1
+    if contains("\\[.\n",c) { crossed=true }
     if bytes && c>=128 {
       if bracket { return Err("a byte class needs single bytes, use a literal or a byte escape") }
       while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
@@ -265,14 +284,9 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     }
     // POSIX would read a stray ) as a literal.
     if !pcre && !bracket && c==41 && word_len(outer)==0 { return Err("unmatched closing parenthesis") }
-    if !bracket && c==40 then {
-      let inside = if starts_with(s,i,"?") then commented(s,i,verbose) else verbose
-      // (?x) lasts until the group around it ends, (?x:a) only for its own.
-      let last = skip_any(s,i,"?^-aimnrsuxDJPRSTUW")
-      let after = if last>i && last<s.len && s[last]==41 then inside else verbose
-      word_push(outer,if after then 1 else 0)
-      verbose = inside
-    } else if !bracket && c==41 && word_len(outer)>0 { verbose=word_pop(outer)==1 }
+    if !bracket && c==40 then { flags=open_group(s,i,flags,outer) }
+    else if !bracket && c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
+    else if !bracket && c==124 && word_len(outer)==0 { crossed=false }
     if verbose && !bracket && c==35 {
       // A comment that ends the pattern would also hide what assemble() adds.
       i = find_byte(s,i,10)
@@ -327,7 +341,12 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     // A POSIX dot matches a newline, but in glibc never a NUL.
     if !pcre && !dotall && !bracket && c==46 then vec_extend(mut dst,"[^\n]")
     // PCRE2's $ also matches before a newline that ends the record.
-    else if pcre && !extended && !multiline && !bracket && c==36 then vec_extend(mut dst,"(?:\\z)")
+    else if pcre && !extended && !lines && !bracket && c==36 then vec_extend(mut dst,"(?:\\z)")
+    // Its ^ does not match after that newline. Add the position only if an
+    // earlier part can match the newline, because PCRE2 finds a plain ^ much
+    // faster. This misses an earlier round of a group, as in (^$|b\n){2}.
+    else if pcre && !extended && lines && allow_lf && !bracket && c==94 && crossed then
+      vec_extend(mut dst,"(?:^|(?<=\\n)\\z)")
     else vec_push(mut dst,c)
   }
   // Another pattern or the guard for -w would close the class.

@@ -1241,6 +1241,26 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Un", r"\z", data=b"a\nb\n", status=1), b"")
         self.assertEqual(self.invoke("-Un", r"\s*$", data=b"a\nb\n"), b"1:a\n2:b\n")
 
+    def test_multiline_caret_matches_after_the_final_newline(self):
+        self.require_pcre()
+        for expr in (r"o\n^", r"foo\n^$", r"o\n(^|x)", r"o\n^*", r"(?i)O\n^", r"o\n(?-m)(?m:^)",
+                     r"o\n(?:(?-m)x|(?m)^)", "o\n^", "o[^x]^", "(?s)o.^", r"x|o\n^", r"(?x)o\n ^ # x"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("-Un", expr, data=b"foo\n"), b"1:foo\n")
+        data = b"foo\n\nbar\n\n"
+        self.assertEqual(self.invoke("-Un", r"\n^$", data=data), b"1:foo\n3:bar\n4:\n")
+        self.assertEqual(self.invoke("-Ur", "X", r"\n^", data=data), b"fooXXbarXX\n")
+        self.assertEqual(self.invoke("-Uno", "^$", data=b"foo\n", status=1), b"")
+        for args in ((r"o\n(?-m:^)",), (r"(?-m)o\n^",), (r"o(?-m:$)",), ("-P", r"o\n^")):
+            with self.subTest(args=args):
+                self.invoke("-U", *args, data=b"foo\n", status=1)
+        self.invoke("-U", r"(?x) (^|x) \z", data=b"foo\nbar", status=1)
+        # Whether another record follows decides nothing about the end of this one.
+        for expr in ("^$", "(?i)^$", "[x]*^$"):
+            with self.subTest(expr=expr):
+                self.invoke("-U", "--null-data", expr, data=b"c\n\0", status=1)
+        self.assertEqual(self.invoke("-U", "--null-data", r"c\n^", data=b"c\n\0c\n"), b"c\n\0c\n\0")
+
     def test_multiline_vimgrep_rows_show_the_replacement(self):
         self.require_pcre()
         data = b"xa\nby a\nb\nc\na\nb"
