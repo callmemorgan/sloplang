@@ -500,12 +500,18 @@ def promises(types, fn, base, source):
 
 
 def agrees(old, helper):
-    """A contract uses only the equation of a helper. Its other clauses have to say the same thing."""
+    """A contract uses only the equation of a helper. Its other clauses and its type have to allow that value."""
     check = Question(old, helper)
     inputs = check.arguments()
     for clause in helper.pre:
         check.add(check.predicate(clause, inputs))
-    value = check.expr(old.equations.values[helper.symbol], inputs, None, old=inputs, expected=helper.result)
+    equation = old.equations.values[helper.symbol]
+    value = check.expr(equation, inputs, None, old=inputs, expected=helper.result)
+    if helper.result in old.bounds:
+        lo, hi = old.bounds[helper.result]
+        check.prove(check.ops.And(lo <= value, value <= hi), equation, "contradictory_helper",
+                    f"{helper.name} promises a value outside {helper.result}", goal=old.source(helper, equation),
+                    outcome={"out": value})
     for clause in helper.post:
         check.prove(check.predicate(clause, {**inputs, "out": value}, inputs), clause, "contradictory_helper",
                     f"{helper.name} contradicts itself", goal=old.source(helper, clause), outcome={"out": value})

@@ -218,10 +218,10 @@ def expect(program, exports, path, compiler):
         if name not in exports:
             raise verified.Failure("removed_function", f"this library does not export {name}")
     # Without pub this would count as a helper, and nothing would hold the export to its contract.
-    for found in re.finditer(rb"^[ \t]*fn[ \t]+(\w+)", wanted.sources[0], re.M):
-        if (name := found[1].decode()) in exports:
-            raise verified.Failure("private_expectation", f"{path} describes {name} without pub. Write pub fn {name} "
-                                   "to check the library against it, or rename your helper", 2)
+    for fn in wanted.functions.values():
+        if not fn.file and not fn.public and fn.base in exports:
+            raise verified.Failure("private_expectation", f"{path} describes {fn.base} without pub. Write pub fn "
+                                   f"{fn.base} to check the library against it, or rename your helper", 2)
     evidence = certificates.Evidence(no_z3=True)
     try:
         baseline.compare(program, wanted, evidence=evidence, names=names, linked=True)

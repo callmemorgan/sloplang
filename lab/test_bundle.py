@@ -498,9 +498,11 @@ pub fn has(in t:[u8],b:u8)->Bool ensures t.len==0 ==> !out = false
                 self.assertIn("locate allows every result", error["message"])
         # Someone who forgets pub wants the check too. A helper needs another name.
         has = "pub fn has(in t:[u8],b:u8)->Bool ensures t.len==0 ==> !out = false\n"
-        error = json.loads(self.expect(has+self.SEARCH.replace("pub ", ""), 2, "--json"))
-        self.assertEqual(error["code"], "private_expectation")
-        self.assertIn("Write pub fn locate", error["message"])
+        for start in ("fn", "fn // Find a byte.\n", "// Find a byte.\rfn", "fn spare(n:u8)->u8 = n fn"):
+            with self.subTest(start=start):
+                error = json.loads(self.expect(has+self.SEARCH.replace("pub fn", start), 2, "--json"))
+                self.assertEqual(error["code"], "private_expectation")
+                self.assertIn("Write pub fn locate", error["message"])
         # A reader's helper must not hide behind an operator with the same name.
         source = self.work / "count.slop"
         source.write_text("pub fn pages(n:u8)->u8 ensures out==n/4 = n/4\n")
@@ -529,6 +531,14 @@ pub fn locate(in t:[u8],b:u8)->usize ensures out<t.len ==> is(t,out,b) = 0
         self.assertEqual([error[k] for k in ("code", "file", "line", "function", "goal", "inputs", "outcome")],
                          ["contradictory_helper", "wanted.slop", 3, "late", "ensures n<9 ==> out", {"n": 0}, {"out": False}])
         self.assertEqual(self.expect(bad, 1).splitlines()[0], "wanted.slop:3:3 late contradicts itself")
+        # A helper can't return a value that its own type rules out.
+        narrow = "fn next(n:u32)->u16\n  requires n<LIMIT\n  ensures out==n+1\n= 0\n"
+        want = want.replace("NAME(code) && code<600", "500<next(if code<700 then code else 0)<=600")
+        self.expect(narrow.replace("LIMIT", "65535")+want)
+        error = json.loads(self.expect(narrow.replace("LIMIT", "65536")+want, 1, "--json"))
+        self.assertEqual([error[k] for k in ("code", "line", "function", "goal", "inputs", "outcome")],
+                         ["contradictory_helper", 3, "next", "n+1", {"n": 65535}, {"out": 65536}])
+        want = "pub fn selected(code:u32)->Bool ensures out==(NAME(code) && code<600) = false\n"
         # It can also sit in another file, or behind another helper.
         file, use = self.work / "lib.slop", "use lib.{late}\n"
         for text in (use+want.replace("NAME", "late"),

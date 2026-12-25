@@ -1740,7 +1740,7 @@ locate(text=[0, 0], byte=0)
 This library gives out=0 here. Your contract rules that out too.
 ```
 
-Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other.
+Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other or promise a value that doesn't fit its result type.
 
 Checking takes work, and a small file can ask for a lot of it. `verify` gives up if Slop or its compiler needs more than 300 seconds of processor time or 1,024 MiB of memory. It also gives up after an hour on the clock, which is 12 times the limit on processor time. The library above takes about 7 seconds and 31 MiB. If you want to give a file more, raise the limits:
 
