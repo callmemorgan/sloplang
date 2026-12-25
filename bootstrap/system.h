@@ -239,7 +239,18 @@ static inline size_t sl_read_into(Buffer target, Bytes name) {
 
     struct SlBuffer pending = {.next = target->next};
     int error = 0;
-    while (!from_stdin || !slop_stdin_finished()) {
+    // Refuse a file that does not fit in memory before reading any of it.
+    struct stat st;
+    bool regular = !from_stdin && !fstat(fd, &st) && S_ISREG(st.st_mode);
+    if (regular && st.st_size) {
+        if ((uintmax_t)st.st_size <= PTRDIFF_MAX) pending.data = malloc((size_t)st.st_size);
+        if (pending.data) pending.cap = (size_t)st.st_size;
+        else error = ENOMEM;
+    }
+    while (!error && (!from_stdin || !slop_stdin_finished())) {
+        // Some generated files, such as /proc/self/pagemap, are practically
+        // endless. They report no size.
+        if (regular && !st.st_size && pending.len >= 64 << 20) { error = EFBIG; break; }
         uint8_t chunk[8192];
         ssize_t n = read(fd, chunk, sizeof chunk);
         if (n > 0) {

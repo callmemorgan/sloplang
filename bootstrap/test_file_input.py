@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import resource
 import shlex
 import subprocess
 import sys
@@ -80,6 +81,31 @@ fn main(in path:[u8])->Unit = {
                            (b"exists/child", errno.ENOTDIR), (b".", errno.EISDIR)]:
             with self.subTest(path=path):
                 self.assertEqual(self.run_program(data=path), f"{code}\nold".encode())
+
+    def test_files_too_large_to_read_are_errors(self):
+        self.build("""
+fn main()->Unit = {
+  let b = buffer()
+  buf_append(b,"old")
+  for i in 0..argc() {
+    print_num(read_into(b,arg(i)))
+    buf_write(b)
+  }
+}
+""")
+        with open(self.work / "sparse", "wb") as f:
+            f.truncate(300 << 20)
+        (self.work / "small").write_bytes(b"new")
+        # pagemap reports no size and covers the whole address space.
+        endless = f"/proc/{os.getpid()}/pagemap"
+        paths, codes = ["sparse"], [errno.ENOMEM]
+        if os.access(endless, os.R_OK):
+            paths.append(endless)
+            codes.append(errno.EFBIG)
+        result = subprocess.run([self.exe, *paths, "small"], cwd=self.work, capture_output=True, timeout=20,
+                                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (200 << 20,) * 2))
+        expected = "".join(f"{code}\nold" for code in codes) + "0\nnew"
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected.encode(), b""))
 
     def test_partial_read_error_does_not_commit_or_close_stdin(self):
         self.build("""
