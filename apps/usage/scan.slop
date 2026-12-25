@@ -155,18 +155,45 @@ pub fn excluded_entry(t:Listing,i:usize,filters:WordMap)->Bool !{alloc,state} = 
   false
 }
 
+fn cache_tag()->Bytes !{} = "Signature: 8a477f597d28d172789f06886806bc55"
+
+// The marker must be a regular file in this directory even under -L.
+fn may_mark(t:PathTree,i:usize,follow:Bool,meta:Words)->Bool =
+  tree_is(t,i,File) && tree_name(t,i)=="CACHEDIR.TAG" && tree_size(t,i)>=cache_tag().len &&
+  (!follow || (stat_path(tree_path(t,i),meta)==0 && is_kind(mode_kind(word_get(meta,0)),File)))
+
 fn mark_caches(t:PathTree,mark:Words,follow:Bool)->Unit = {
-  let tag="Signature: 8a477f597d28d172789f06886806bc55"
+  let tag=cache_tag()
   let meta=words(3)
   for i in 1..tree_len(t) {
-    // The marker must be a regular file in this directory even under -L.
-    if tree_is(t,i,File) && tree_name(t,i)=="CACHEDIR.TAG" && tree_size(t,i)>=tag.len &&
-       (!follow || (stat_path(tree_path(t,i),meta)==0 && is_kind(mode_kind(word_get(meta,0)),File))) &&
-       read_prefix(tree_path(t,i),tag.len)==tag {
+    if may_mark(t,i,follow,meta) && read_prefix(tree_path(t,i),tag.len)==tag {
       let parent=tree_parent(t,i)
       word_set(mark,parent,if parent==0 then 3 else 1)
     }
   }
+}
+
+// A marker that cannot be read leaves its directory in the total. Say so,
+// unless a filter or a cache further up leaves that directory out anyway.
+fn unread_markers(t:PathTree,mark:Words,follow:Bool)->usize = {
+  let meta=words(3)
+  let mut errors=0
+  for i in 1..tree_len(t) {
+    if word_get(mark,tree_parent(t,i))==0 && may_mark(t,i,follow,meta) {
+      let input=open_input(tree_path(t,i))
+      let first=input_chunk(input,1)
+      let code=input_error(input)
+      input_close(input)
+      if code!=0 {
+        err_bytes("sdu: cannot read '")
+        err_bytes(label(tree_path(t,i)))
+        err_bytes("': ")
+        err_line(error_text(code))
+        errors=errors+1
+      }
+    }
+  }
+  errors
 }
 
 // The first root takes precedence. Within a root the lexically first file
@@ -223,7 +250,7 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
       }
     }
   }
-  errors
+  if enabled(c,"exclude-caches") then errors+unread_markers(t,mark,follow) else errors
 }
 
 // Each size vector starts with entry-local charges. Parent rows precede

@@ -176,6 +176,34 @@ class DiskUsageTests(DiskUsageCase):
         self.assertEqual((summary["dir_count"], summary["file_count"], summary["total_bytes"]), (1, 0, 0))
         self.assertEqual(summary["entries"], [])
 
+    @unittest.skipUnless(os.geteuid(), "root can read any file")
+    def test_an_unreadable_cache_marker_is_an_error(self):
+        tag = b"Signature: 8a477f597d28d172789f06886806bc55\n"
+        for name in ("t/cache", "t/ok/inner", "t/private/cache"):
+            self.put(name + "/CACHEDIR.TAG", tag).chmod(0)
+            self.put(name + "/blob", b"x" * 1000)
+        self.put("t/ok/CACHEDIR.TAG", tag)
+        self.put("t/kept/CACHEDIR.TAG", b"short").chmod(0)
+        self.put("t/kept/note", b"data")
+        error = f"sdu: cannot read 't/cache/CACHEDIR.TAG': {os.strerror(errno.EACCES)}\n".encode()
+
+        def usage(*args):
+            run = subprocess.run([self.exe, "-b", "--exclude-caches", *args, "t"], cwd=self.work,
+                                 capture_output=True, timeout=5)
+            return run.returncode, run.stdout, run.stderr
+        # The marker inside t/ok does not matter, since t/ok is a cache itself.
+        size = 5 + 4 + 1000 + len(tag)
+        self.assertEqual(usage("-s", "-Eprivate"), (1, b"%d\tt\n" % size, error))
+        self.assertEqual(usage("-sL", "-Eprivate"), (1, b"%d\tt\n" % size, error))
+        self.assertEqual(usage("-s", "-Eprivate", "-Ecache"), (0, b"9\tt\n", b""))
+        # A pattern that hides the marker does not hide the cache.
+        self.assertEqual(usage("-s", "-Eprivate", "-ECACHEDIR.TAG"), (1, b"1004\tt\n", error))
+        status, out, err = usage("--json", "-Eprivate")
+        self.assertEqual((status, json.loads(out)["error_count"], err), (1, 1, error))
+        status, _, err = usage("-s")
+        self.assertEqual((status, sorted(err.splitlines())),
+                         (1, sorted([error.strip(), error.strip().replace(b"t/c", b"t/private/c")])))
+
     def test_symlink_to_another_cache_marker_is_not_a_marker(self):
         tag = b"Signature: 8a477f597d28d172789f06886806bc55"
         self.put("t/cache/CACHEDIR.TAG", tag)
