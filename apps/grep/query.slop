@@ -9,7 +9,7 @@ use std.result.{map_error}
 // Keep a required literal when possible, so that a fast byte
 // search can skip whole lines before asking the regex engine for a match.
 pub type LiteralSet = {terms:Bytes,leads:Bytes,folded:Bool}
-pub type Query = {literal:Bool,prefix:Bytes,alternate:Bytes,expr:Pattern,word:Bool,invert:Bool,empty:Bool,multiline:Bool,shift:usize,behind:Bool,fold:Bool,pcre:Bool,ascii_only:Bool,initial:Bool,literals:LiteralSet,sequence:Bytes,tree:Bytes}
+pub type Query = {literal:Bool,prefix:Bytes,alternate:Bytes,expr:Pattern,word:Bool,invert:Bool,empty:Bool,multiline:Bool,shift:usize,behind:Bool,fold:Bool,pcre:Bool,ascii_only:Bool,initial:Bool,literals:LiteralSet,sequence:Bytes,tree:Bytes,scan:Bool}
 pub type Hit = {found:Bool,start:usize,end:usize,from:usize}
 
 // A top-level literal run in a concatenation has to occur somewhere on
@@ -532,8 +532,13 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
     else if anchor.len>0 then sequence(term,anchor.len+5)
     else if initial then sequence(term,head.len) else ""
   let restricted = !pcre && !bytes && (fold || word || (!literal && alternate.len==0 && tree.len==0 && size>0))
+  // Can one search of a block of lines find the next line with a match? Leave
+  // out repeats, since (x+)+: can run out of steps on a line without a colon.
+  // PCRE2 rules that line out at once if it doesn't see the lines after it.
+  let scan = wide && !multiline && size==1 && !word && !whole && !on(opts,"v") && prefix.len==0 && tree.len==0 &&
+    find_any(term,0,"^$*+{")==term.len
   Ok(Query(literal,prefix,alternate,compiled,word && tree.len==0 && (literal || alternate.len>0 || !pcre),on(opts,"v"),
-    size==0,multiline,if (whole || word) && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program,tree))
+    size==0,multiline,if (whole || word) && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program,tree,scan))
 }
 
 // Fast literal rules use byte comparisons on ASCII only. For non-ASCII
@@ -542,7 +547,7 @@ pub fn for_text(q:Query,s:Bytes)->Query !{} = {
   if q.pcre && (q.fold || q.word) && !is_ascii(s) {
     let required = if q.word && !q.fold && q.alternate.len==0 then q.prefix else ""
     let literals = if q.literals.folded then q.literals else LiteralSet("","",false)
-    return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"","")
+    return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"","",false)
   }
   q
 }

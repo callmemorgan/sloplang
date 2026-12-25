@@ -339,6 +339,10 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let need_span = !q.invert && (job.total || (emit && (f.only || f.vim || f.column || f.format.replace || f.color || f.details)))
   let skip = !q.invert && q.prefix.len>0 && !contains(q.prefix,f.delim) &&
     !contains(q.alternate,f.delim) && !pass
+  // One search of a block takes less time than one of each line, unless many
+  // lines match. PCRE2 is far slower on malformed text, so a block stops there.
+  // The line where a block stops, even halfway, is always tested on its own.
+  let mut stop = 0
   let mut left = 0
   let mut right = 0
   let mut n = 0
@@ -348,10 +352,19 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut hits = 0
   let mut count = 0
   while pos<data.len decreases data.len-pos {
-    if skip && after==0 {
+    let idle = q.scan && n-last>=16
+    if idle && pos>=stop {
+      let most = if data.len-pos>16384 then pos+16384 else data.len
+      stop = pos+utf8_error(data[pos..most])
+    }
+    if after==0 && (skip || idle) {
       // Cache the next candidate for each literal so repeated hits in
       // one alternative never rescan the rest of the file for the other.
-      if left<=pos { left=find_literal(data,pos,q.prefix,q.fold) }
+      if left<=pos {
+        left = if skip then find_literal(data,pos,q.prefix,q.fold) else pos+regex_start(q.expr,data[pos..stop],0)
+        // The last line can still have an empty match at its end.
+        if !skip && left==data.len { left=left-1 }
+      }
       if right<=pos {
         right = if q.alternate.len>0 then find_bytes(data,pos,q.alternate) else data.len
       }

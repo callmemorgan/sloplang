@@ -1263,6 +1263,24 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uno", "(?x)[ ]x]", data=b"a]\n"), b"1:]\n")
         self.assertEqual(self.invoke("-Ur", "", "(?i)foo", data=b"foo"), b"\n")
 
+    def test_multiline_searches_ahead_for_a_rare_match(self):
+        self.require_pcre()
+        self.write("blank", b"\n" * 10_000_000 + b"Hit")
+        self.assertEqual(self.invoke("-Uc", "(?i)hit", *["blank"] * 10, limit=(resource.RLIMIT_CPU, 1)),
+                         b"blank:1\n" * 10)
+        # Rare and frequent matches, malformed lines, and a match that the first block cuts in two.
+        lines = [b"\xc3\xa9"[:i % 50] + b"Hit" * (i % 97 in (40, *range(75, 97))) + b"x" * (i % 60) for i in range(4000)]
+        self.write("log", b"\n" * 16 + b"x" * 16383 + b"Hit\n" + b"\n".join(lines))
+        for args in ("hit",), ("-v", "hit"), ("--passthru", "hit"), ("-A20", "hit"), ("^hit",), ("hit$",):
+            with self.subTest(args=args):
+                args = (*args[:-1], "(?i)" + args[-1], "log")
+                self.assertEqual(self.invoke("-Un", *args), self.invoke("-n", *args))
+        # Only an empty match at its end selects the last line.
+        self.write("end", b"\n" * 40 + b"abc")
+        self.assertEqual(self.invoke("-Un", r"\b{end}", "end"), b"41:abc\n")
+        # PCRE2 would give up on the first line if it saw that a colon follows.
+        self.assertEqual(self.invoke("-Uc", "(?i)(x+)+:", data=(b"x" * 40 + b"\n") * 100 + b"x:\n"), b"1\n")
+
     def test_multiline_matches_cross_nul_ended_records(self):
         self.require_pcre()
         data = b"A=1\0B=2\0C=3\0"
