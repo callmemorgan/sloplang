@@ -12,6 +12,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens at first. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, it even cost more tokens because it printed the same types and signatures again and again.
 - **A Focus without repeats:** the new `slop focus` prints each type and signature only once. With it, Opus used 19% fewer tokens in the same eight changes and got just as many right. For Haiku, it made no clear difference.
 - **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
+- **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
 - **Native code:** when all three check overflow and indices, Slop runs 25% more instructions than Rust and 24% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 14% and 11%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
@@ -463,6 +464,63 @@ The [new Focus](../../tools/focus.md) takes many names at once, finds their file
 | [sjq/shared_bug](large/sjq/shared_bug.py) | 11 of 12 | 11 of 12 |
 <!-- end focus tasks -->
 
+### `slop mcp` by choice
+
+In the trials with the new Focus, agents had no other way to print a whole function. That doesn't show whether they would pick Slop's tools themselves. So in the last set of trials, nothing was forbidden. Two groups made the same eight changes three times with each model, for 96 trials in all. Both could print any file in the program. In one group, each agent also had its own [`slop mcp`](../../tools/mcp.md) server, which stays open and remembers what it has shown. This group's [card](cards/mcp.md) ends with what the server says about itself and its eight tools, word for word. The request said that using them was up to the agent. We set the rules in the [plan](large/PLAN.md) in [`44b55de`](https://github.com/callmemorgan/sloplang/commit/44b55de1bbacd956e6ea52d932482d2812453135) before the first trial.
+
+<!-- mcp use -->
+| Agents that used | Any of the tools | `slop_outline` | `slop_focus` | `slop_refs` | `slop_holes` | `slop_rename` | `slop_preview_edit` | `slop_receipt` | `slop_changes` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5 | 6 of 24 | 2 of 24 | 3 of 24 | 1 of 24 | 0 of 24 | 0 of 24 | 0 of 24 | 2 of 24 | 0 of 24 |
+| Opus 5.6 | 10 of 24 | 7 of 24 | 6 of 24 | 0 of 24 | 0 of 24 | 0 of 24 | 0 of 24 | 0 of 24 | 0 of 24 |
+<!-- end mcp use -->
+
+**Most agents didn't use the tools.** 6 of 24 Haiku agents and 10 of 24 Opus agents called at least one. Those 16 agents made 33 calls in all, mostly to `slop_focus` and `slop_outline`. No agent used `slop_holes`, `slop_rename`, `slop_preview_edit` or `slop_changes`, although the server asks agents to run `slop_changes` at the end.
+
+Many calls were for something the plain commands can't do. 15 of the 33 calls asked about Slop's standard library, which those commands don't print. One change adds an option to `sawk` that needs the library's regular expressions. All six agents with that change used the tools to look up the regular expressions. In the other seven changes, 10 of 42 agents used the tools.
+
+<!-- mcp -->
+| Model and group | Right on the first submission | Right in the end | Submissions | Failed compilations | Commands | All tokens | All tokens without the card | All tokens, compared with plain Slop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 12 of 24 | 22 of 24 | 1.8 | 0.2 | 33.1 | 55,553 | 51,596 |  |
+| Haiku 5.5, Slop with slop mcp | 11 of 24 | 22 of 24 | 2.1 | 0.2 | 37.1 | 58,433 | 52,493 | 1.05 (0.86–1.27) |
+| Opus 5.6, Slop | 23 of 24 | 24 of 24 | 1.0 | 0.0 | 18.0 | 43,891 | 39,934 |  |
+| Opus 5.6, Slop with slop mcp | 23 of 24 | 24 of 24 | 1.0 | 0.0 | 18.7 | 45,996 | 40,056 | 1.05 (0.99–1.11) |
+<!-- end mcp -->
+
+<!-- mcp steps -->
+| Groups | All tokens | Right on the first submission, out of 100 |
+| --- | ---: | ---: |
+| Haiku 5.5, Slop with slop mcp, compared with Slop | 1.05 (0.86–1.27) | -4 (-21 to +12) |
+| Opus 5.6, Slop with slop mcp, compared with Slop | 1.05 (0.99–1.11) | +0 (+0 to +0) |
+<!-- end mcp steps -->
+
+**Offering the tools saved nothing.** Both models used 5% more tokens per change, which could be due to chance. The tool descriptions make the card 1,983 tokens longer, and for Opus that is almost the whole difference. Haiku got 11 of 24 right on the first submission with the tools and 12 without. Opus got 23 of 24 in both groups. In the end, Haiku got 22 right and Opus got all 24 in both groups.
+
+<!-- mcp tokens -->
+| Tokens per change | Read: card | Read: request | Read: files and searches | Read: Slop's tools | Read: compiler, tests and edit replies | Written, with thinking | Part of it: edits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 3,957 | 736 | 13,706 | 0 | 155 | 36,998 | 1,298 |
+| Haiku 5.5, Slop with slop mcp | 5,940 | 798 | 13,580 | 159 | 167 | 37,790 | 1,231 |
+| Opus 5.6, Slop | 3,957 | 736 | 30,739 | 0 | 29 | 8,430 | 1,136 |
+| Opus 5.6, Slop with slop mcp | 5,940 | 798 | 29,205 | 1,432 | 27 | 8,595 | 1,161 |
+<!-- end mcp tokens -->
+
+Opus saved 19% when Focus was the only way to print a whole function. When it had a choice, it mostly printed files as usual, and that saving was gone.
+
+<!-- mcp tasks -->
+| Right on the first submission | Slop | Slop with slop mcp |
+| --- | ---: | ---: |
+| [sawk/changed_rule](large/sawk/changed_rule.py) | 4 of 6 | 3 of 6 |
+| [sawk/new_builtin](large/sawk/new_builtin.py) | 4 of 6 | 4 of 6 |
+| [sawk/new_option](large/sawk/new_option.py) | 4 of 6 | 5 of 6 |
+| [sawk/shared_bug](large/sawk/shared_bug.py) | 6 of 6 | 6 of 6 |
+| [sjq/changed_rule](large/sjq/changed_rule.py) | 4 of 6 | 3 of 6 |
+| [sjq/new_builtin](large/sjq/new_builtin.py) | 4 of 6 | 4 of 6 |
+| [sjq/new_option](large/sjq/new_option.py) | 3 of 6 | 4 of 6 |
+| [sjq/shared_bug](large/sjq/shared_bug.py) | 6 of 6 | 5 of 6 |
+<!-- end mcp tasks -->
+
 ### Native code
 
 The checked builds stop on overflow and bad indices like Slop does. The next two columns are the usual release builds without the overflow checks. In the last two columns, a number above 1 means Slop runs more instructions.
@@ -614,12 +672,13 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite reading
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite tools
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite focus
+.venv/bin/python -m benchmarks.kernels.projects.trials --suite mcp
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json) and [the new Focus](large/focus.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -648,7 +707,10 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - In one Haiku trial with tests and tools, we stopped the server by mistake while the agent was still working. At first, we counted that trial as wrong. We noticed the mistake before publishing and restarted the server from its log. After a break of about five minutes, the same agent continued, and its first submission was right. We left out the three messages that failed during the break (3,469 tokens). We then checked all other trials with projects and large programs against their transcripts, and no other trial was cut short.
 - The tests that agents could see come from the programs' own test files, chosen by a fixed rule. We left out two tests that a correct change would break. A project with fewer or weaker tests might help an agent less.
 - In the trials with the new Focus, Haiku broke the rules in 6 of 102 trials, five times with Focus and once without. Four agents read this repository's copy of the program, one edited it, and one listed its folder. We repeated these trials with fresh agents before looking at any results. If we count the six dropped trials instead, Haiku uses 7% more tokens with Focus (2% fewer to 18% more) instead of 3%, and both groups get 17 of 48 right on the first submission. No Opus agent broke a rule.
-- With the new Focus, agents couldn't choose how to read. We don't know how many would use it if plain printing were also available. In the earlier trials, most agents ignored the tools they were offered.
+- With the new Focus, agents couldn't choose how to read. When they could, [most didn't use Slop's tools](#slop-mcp-by-choice).
+- In the trials with `slop mcp`, agents called the tools through our own command. If a client offers them as native tools, agents might use them more. With three tries per change, small differences don't show up. For Haiku, the 95% range goes from 14% fewer tokens to 27% more.
+- The group with `slop mcp` ran twice. In the first round, our harness stopped each agent's server after the server's first reply. We found this while checking the commands, before we looked at any answers, and dropped all 48 trials from that group. In that round, 18 of the 48 agents called a tool. On the first submission, Haiku got 10 of 24 right and Opus got 22 of 24. The plain group never starts the server, so we kept its trials from the first round. Those trials started about 25 minutes earlier.
+- In these trials, Haiku broke the rules three times: one agent in the plain group tried to edit our command, one in the dropped round edited this repository's copy of the program, and one in the second round searched that copy. We repeated the first and last of those trials with fresh agents before looking at any answers. Both of those dropped trials were right on the first submission. If we count them instead of their repeats, Haiku gets 12 of 24 right with `slop mcp` instead of 11, and the plain group has just as many right as before. One Opus agent in the plain group forgot some quotes, so its shell wrote a message from our command into a file. We kept that trial.
 - We count each piece of text once. A real agent sends the whole conversation again with every message, and what that costs depends on the provider's cache. Shell output and system prompts aren't in the numbers.
 - We checked every command in every transcript. In two of the first 144 trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
 - Agents wrote the projects, the changes and the solutions. Other agents then checked them for unclear requests and missing tests, using hundreds of deliberately wrong solutions.

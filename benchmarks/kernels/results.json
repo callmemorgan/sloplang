@@ -4523,9 +4523,269 @@
   }
  },
  "machine": "Linux x86_64",
- "mcp_ratios": {},
- "mcp_tasks": {},
- "mcp_trials": {},
+ "mcp_ratios": {
+  "Haiku 5.5": {
+   "slop-files": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-mcp": [
+    1.052,
+    0.862,
+    1.273
+   ]
+  },
+  "Opus 5.6": {
+   "slop-files": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-mcp": [
+    1.048,
+    0.994,
+    1.108
+   ]
+  }
+ },
+ "mcp_steps": {
+  "slop-mcp against slop-files": {
+   "right": {
+    "Haiku 5.5": [
+     -4.2,
+     -20.8,
+     12.5
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     -2.1,
+     -10.4,
+     6.2
+    ]
+   },
+   "tokens": {
+    "Haiku 5.5": {
+     "slop-files": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "slop-mcp": [
+      1.052,
+      0.862,
+      1.273
+     ]
+    },
+    "Opus 5.6": {
+     "slop-files": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "slop-mcp": [
+      1.048,
+      0.994,
+      1.108
+     ]
+    }
+   }
+  }
+ },
+ "mcp_tasks": {
+  "sawk/changed_rule": {
+   "slop-files": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 3,
+    "solved": 5,
+    "trials": 6
+   }
+  },
+  "sawk/new_builtin": {
+   "slop-files": {
+    "first_try": 4,
+    "solved": 5,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sawk/new_option": {
+   "slop-files": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 5,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sawk/shared_bug": {
+   "slop-files": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/changed_rule": {
+   "slop-files": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/new_builtin": {
+   "slop-files": {
+    "first_try": 4,
+    "solved": 5,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 4,
+    "solved": 5,
+    "trials": 6
+   }
+  },
+  "sjq/new_option": {
+   "slop-files": {
+    "first_try": 3,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 4,
+    "solved": 6,
+    "trials": 6
+   }
+  },
+  "sjq/shared_bug": {
+   "slop-files": {
+    "first_try": 6,
+    "solved": 6,
+    "trials": 6
+   },
+   "slop-mcp": {
+    "first_try": 5,
+    "solved": 6,
+    "trials": 6
+   }
+  }
+ },
+ "mcp_trials": {
+  "Haiku 5.5": {
+   "slop-files": {
+    "calls": 794,
+    "card": 94968,
+    "edits": 31157,
+    "failed_checks": 5,
+    "first_try": 12,
+    "later": 211917,
+    "messages": 3719,
+    "output": 887963,
+    "read": 328940,
+    "solved": 22,
+    "submissions": 43,
+    "task": 17676,
+    "tools": 0,
+    "total": 1333266,
+    "trials": 24
+   },
+   "slop-mcp": {
+    "calls": 891,
+    "card": 142560,
+    "edits": 29555,
+    "failed_checks": 6,
+    "first_try": 11,
+    "later": 300478,
+    "messages": 3998,
+    "output": 906952,
+    "read": 325931,
+    "solved": 22,
+    "submissions": 51,
+    "task": 19140,
+    "tools": 3814,
+    "total": 1402395,
+    "trials": 24,
+    "used_mcp": 6,
+    "used_slop_changes": 0,
+    "used_slop_focus": 3,
+    "used_slop_holes": 0,
+    "used_slop_outline": 2,
+    "used_slop_preview_edit": 0,
+    "used_slop_receipt": 2,
+    "used_slop_refs": 1,
+    "used_slop_rename": 0
+   }
+  },
+  "Opus 5.6": {
+   "slop-files": {
+    "calls": 432,
+    "card": 94968,
+    "edits": 27268,
+    "failed_checks": 1,
+    "first_try": 23,
+    "later": 9988,
+    "messages": 696,
+    "output": 202316,
+    "read": 737738,
+    "solved": 24,
+    "submissions": 25,
+    "task": 17676,
+    "tools": 0,
+    "total": 1053394,
+    "trials": 24
+   },
+   "slop-mcp": {
+    "calls": 448,
+    "card": 142560,
+    "edits": 27863,
+    "failed_checks": 0,
+    "first_try": 23,
+    "later": 1545,
+    "messages": 640,
+    "output": 206282,
+    "read": 700918,
+    "solved": 24,
+    "submissions": 25,
+    "task": 19140,
+    "tools": 34367,
+    "total": 1103907,
+    "trials": 24,
+    "used_mcp": 10,
+    "used_slop_changes": 0,
+    "used_slop_focus": 6,
+    "used_slop_holes": 0,
+    "used_slop_outline": 7,
+    "used_slop_preview_edit": 0,
+    "used_slop_receipt": 0,
+    "used_slop_refs": 0,
+    "used_slop_rename": 0
+   }
+  }
+ },
  "native": {
   "bit_select": {
    "code_bytes": {

@@ -28,13 +28,13 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 3124
+WIDTH, HEIGHT = 1600, 3316
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
              "**Read:** compiler and test messages": ("feedback",)}
 # Which groups are compared, not only in tokens but also in right answers.
-STEPS = {"tools": (("slop-tests", "slop-files"), ("slop-tools", "slop-tests"), ("slop-tools", "slop-files")), "focus": (("slop-names", "slop-files"),)}
+STEPS = {"tools": (("slop-tests", "slop-files"), ("slop-tools", "slop-tests"), ("slop-tools", "slop-files")), "focus": (("slop-names", "slop-files"),), "mcp": (("slop-mcp", "slop-files"),)}
 ENOUGH = 6  # Fewer editing scenarios than this say more about the scenario than the language.
 
 
@@ -291,6 +291,12 @@ def use_table(results):
     return table(["Agents that used", "`dev test`", "`slop refs`", "`slop holes`", "`slop cover`", "Tokens after the first submission"], rows)
 
 
+def choice_table(results):
+    """Show how many agents chose to use slop mcp, and which of its tools."""
+    rows = [[model, *(f"{arms['slop-mcp'][f'used_{tool}']} of {arms['slop-mcp']['trials']}" for tool in ("mcp", *desk.SERVED))] for model, arms in results["mcp_trials"].items()]
+    return table(["Agents that used", "Any of the tools", *(f"`{tool}`" for tool in desk.SERVED)], rows)
+
+
 def project_task_table(results, suite="projects"):
     arms = projects.GROUPS[suite]
     rows = [[f"[{name}]({f'projects/{name.replace("/", "/tasks/")}' if suite == 'projects' else f'large/{name}'}.py)",
@@ -307,6 +313,8 @@ TABLES = {"projects": project_table, "project tokens": project_token_table, "pro
           "tools tokens": lambda results: project_token_table(results, "tools"), "tools tasks": lambda results: project_task_table(results, "tools"),
           "focus": lambda results: project_table(results, "focus"), "focus steps": lambda results: step_table(results, "focus"),
           "focus tokens": lambda results: project_token_table(results, "focus"), "focus tasks": lambda results: project_task_table(results, "focus"),
+          "mcp": lambda results: project_table(results, "mcp"), "mcp steps": lambda results: step_table(results, "mcp"), "mcp use": choice_table,
+          "mcp tokens": lambda results: project_token_table(results, "mcp"), "mcp tasks": lambda results: project_task_table(results, "mcp"),
           "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
@@ -442,7 +450,7 @@ def focused(models):
 def project_panels(x, y, results, suite, title, subtitle):
     """Show the trials with whole projects or with large programs. All groups that edit Slop have its color."""
     models = results[f"{suite}_trials"]
-    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes", "slop-reader": "Focus", "slop-files": "Slop", "slop-tests": "Tests", "slop-tools": "Tools", "slop-names": "Focus"}.items() if arm in next(iter(models.values()))}
+    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes", "slop-reader": "Focus", "slop-files": "Slop", "slop-tests": "Tests", "slop-tools": "Tools", "slop-names": "Focus", "slop-mcp": "MCP"}.items() if arm in next(iter(models.values()))}
     labels = dict(sorted(labels.items(), key=lambda item: list(desk.ARMS).index(item[0])))
     colors = {arm: COLORS[arm.split("-")[0]] for arm in labels}
     right, whole = first_tries(models, labels)
@@ -486,6 +494,10 @@ def draw(results):
         shapes += project_panels(60, 2672, results, "tools", "With tools", "Once more, with the program's own tests, or with tests, refs, holes and cover")
     if results["focus_trials"]:
         shapes += project_panels(60, 2902, results, "focus", "New Focus", "Read with a Focus that prints each type and signature only once")
+    if results["mcp_trials"]:
+        rows = [arms["slop-mcp"] for arms in results["mcp_trials"].values()]
+        shapes += project_panels(60, 3094, results, "mcp", "Offered slop mcp",
+                                 f"{sum(row['used_mcp'] for row in rows) or 'None'} of {sum(row['trials'] for row in rows)} agents with slop mcp used its tools. Nothing is forbidden")
     shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
                text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '

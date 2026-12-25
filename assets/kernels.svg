@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 3124" width="1600" height="3124" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
-<rect width="1600" height="3124" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 3316" width="1600" height="3316" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
+<rect width="1600" height="3316" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What code costs to read, change and run in Slop, Rust, C++ and Go</text>
 <text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">20 small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
@@ -540,6 +540,38 @@
 <path d="M1246.0 2986.0h19.3q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.3z" fill="#257de0"/>
 <g opacity="0.35"><path d="M1271.3 2986.0h73.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-73.4z" fill="#257de0"/></g>
 <text x="1358.7" y="3004.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,463 + 28,158</text>
-<text x="60.0" y="3062.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="3088.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 3046H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="3094.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Offered slop mcp: right on the first submission</text>
+<text x="60.0" y="3122.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">16 of 48 agents with slop mcp used its tools. Nothing is forbidden</text>
+<path d="M125.5 3136v76" stroke="#e4e4e4"/>
+<text x="114.0" y="3157.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 3140.0h309.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-309.5z" fill="#257de0"/>
+<text x="449.5" y="3158.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">35 of 48</text>
+<text x="114.0" y="3195.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">MCP</text>
+<path d="M126.0 3178.0h300.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-300.6z" fill="#257de0"/>
+<text x="440.6" y="3196.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">34 of 48</text>
+<text x="800.0" y="3094.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Offered slop mcp: Haiku 5.5</text>
+<text x="800.0" y="3122.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M865.5 3136v76" stroke="#e4e4e4"/>
+<text x="854.0" y="3157.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 3140.0h74.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-74.5z" fill="#257de0"/>
+<g opacity="0.35"><path d="M946.5 3140.0h35.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-35.4z" fill="#257de0"/></g>
+<text x="995.9" y="3158.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">36,998 + 18,554</text>
+<text x="854.0" y="3195.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">MCP</text>
+<path d="M866.0 3178.0h76.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-76.2z" fill="#257de0"/>
+<g opacity="0.35"><path d="M948.2 3178.0h39.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-39.8z" fill="#257de0"/></g>
+<text x="1002.0" y="3196.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">37,790 + 20,643</text>
+<text x="1180.0" y="3094.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Offered slop mcp: Opus 5.6</text>
+<text x="1180.0" y="3122.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M1245.5 3136v76" stroke="#e4e4e4"/>
+<text x="1234.0" y="3157.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 3140.0h18.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-18.7z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1270.7 3140.0h91.6q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-91.6z" fill="#257de0"/></g>
+<text x="1376.3" y="3158.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,430 + 35,462</text>
+<text x="1234.0" y="3195.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">MCP</text>
+<path d="M1246.0 3178.0h19.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.2z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1271.2 3178.0h96.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.8z" fill="#257de0"/></g>
+<text x="1382.0" y="3196.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,595 + 37,401</text>
+<text x="60.0" y="3254.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="3280.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>
