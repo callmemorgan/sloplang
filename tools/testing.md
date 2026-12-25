@@ -4,7 +4,7 @@ After [`make check`](../README.md#build-and-run), the [test runner](test.slop) c
 
 ```sh
 ./slop test --list
-./slop test --no-verify reply unhex --timing
+./slop test --no-verify --all --timing reply unhex
 ./slop test --no-verify --jobs 4
 ```
 
@@ -32,6 +32,27 @@ Running prebuilt executables requires `--no-verify` because the test runner has 
 Names must be unique and use letters, digits, underscores, dots and hyphens. A leading hyphen and the names `.` and `..` are reserved. Source paths and program arguments are relative to the current directory. The project root sets the boundary for local imports. To select a trusted standard library for every build in a suite, add [`--std-root DIR`](../bootstrap/README.md#standard-library-root). `make check` calls the same runner with `--no-verify --built build/examples`, which skips compilation and runs an existing executable named after each test in that directory.
 
 Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
+
+## Skip unchanged tests
+
+If a test passed and nothing it depends on has changed, the next run skips it.
+
+```text
+$ ./slop test --no-verify --suite build/tests.tsv --root .
+PASS hello  unchanged
+PASS port  unchanged
+2/2 passed, 2 unchanged
+```
+
+Edit a file, and only the tests that import it run again. A test also runs again if you change its row in the suite, the timeout or the kind of proof. Any edit to Slop or its verifier reruns every test, and so does a new version of Python, Z3 or the C toolchain. So does changing the number of processors or setting a new limit on memory, stack, processor time or processes.
+
+Some tests always run. The compiler knows which services a program can use, so Slop never skips one that can reach files, other programs, the clock or environment variables. Two of the [contract examples](../examples/contracts/tests.tsv) can read the clock, for instance. PCRE2 functions and `unpack` load a system library, so programs that use them always run too. The same goes for a test that uses workers and expects an error, since two workers can fail in either order. A failed test always runs again, and so does one that needed a retry to pass.
+
+If Slop can't tell whether its tools are still the same, it runs every test and saves no results. This happens when `CC`, `SLOPC` or `PYTHON` names a script, when an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` is set or when a tool changes during the run. A file size limit also turns skipping off. Skipping works only on Linux. Programs with more than about 150 KB of source always run because the compiler's description of them is too long for the runner.
+
+Pass `--all` to run every test. The release checks do. `--built` never skips a test, because nothing says what a prebuilt program was built from.
+
+The runner keeps its records in Slop's own `build/tests` directory for 30 days. Each record holds [a copy of the source files](saved_passes.slop) and the settings, and the runner compares all of them before skipping a test. You can delete the directory whenever no tests are running.
 
 ## Isolated workers
 

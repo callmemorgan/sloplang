@@ -186,7 +186,7 @@ EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_off
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
-build/slop-test: tools/test.slop std/process.slop std/option.slop std/supervisor.slop std/io.slop | ready
+build/slop-test: tools/test.slop tools/saved_passes.slop compiler/tokenizer.slop std/process.slop std/option.slop std/supervisor.slop std/io.slop std/fs.slop | ready
 	@set -eu; tmp=build/test.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	"$(SLOPC)" --root . --file tools/test.slop > "$$tmp.c"; \
@@ -307,11 +307,12 @@ check-no-z3: build/slop-test
 	printf '%s\n' '#!/bin/sh' 'exec "$$SLOP_CHECK_PYTHON" -I -S "$$@"' > "$$work/python"; \
 	chmod 700 "$$work/python"; \
 	SLOP_CHECK_PYTHON="$(PYTHON)" PYTHON="$$PWD/$$work/python" SLOPC="$(SLOPC)" \
-	    ./slop test --no-z3 --suite examples/contracts/tests.tsv --root examples/contracts
+	    ./slop test --all --no-z3 --suite examples/contracts/tests.tsv --root examples/contracts
 
 # The same examples again, with Z3 answering the proof questions.
 verified-examples: check-no-z3
-	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
+	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --all --suite examples/contracts/tests.tsv --root examples/contracts
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_runner
 
 # Start the two longest groups first when running two at a time.
 check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples

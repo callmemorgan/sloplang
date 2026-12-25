@@ -1,0 +1,246 @@
+// Remember which tests passed, so that the runner can skip a test if nothing
+// that could change its result has changed.
+//
+// A record holds the settings of the test and a copy of every source file it
+// was built from. It is only a shortcut. Any doubt means that the test runs.
+use compiler.tokenizer.{Token,next_token}
+use std.io.{read}
+
+// Every field starts with its length, so no two lists of fields look the same.
+pub fn field(dst:Buffer,data:Bytes)->Unit = {
+  buf_append(dst,number_text(data.len))
+  buf_push(dst,58)
+  buf_append(dst,data)
+}
+
+type Field = {data:Bytes,next:usize}
+
+// Past the end of the data, next is usize_max().
+fn field_at(record:Bytes,at:usize)->Field = {
+  if at>record.len { return Field("",usize_max()) }
+  let end=skip_range(record,at,48,57)
+  if end==at || end-at>9 || end==record.len || record[end]!=58 { return Field("",usize_max()) }
+  let size=parse_num(record[at..end])
+  if size>record.len-end-1 { return Field("",usize_max()) }
+  Field(record[end+1..end+1+size],end+1+size)
+}
+
+// Compare a record with the files as they are now. The settings must match,
+// each import must still lead to the same file and each file must have the
+// same contents. The last field shows that none of them are missing.
+pub fn unchanged(record settings:Bytes)->Bool = {
+  let first=field_at(record,0)
+  if first.next>=record.len || first.data!=settings { return false }
+  let mut at=first.next
+  while at<record.len decreases record.len-at {
+    let lookup=field_at(record,at)
+    if lookup.next==record.len { return at>first.next && lookup.data=="end" }
+    let target=field_at(record,lookup.next)
+    let source=field_at(record,target.next)
+    if source.next>record.len || real_path(lookup.data)!=target.data { return false }
+    match read(target.data) {
+      Ok(now) => { if now!=source.data { return false } },
+      Err(e) => { return false }
+    }
+    at=source.next
+  }
+  false
+}
+
+fn add_path(seen:WordMap,path:Bytes,mut paths:Vec[Bytes])->Unit = {
+  if !map_has(seen,path) {
+    map_put(seen,path,1)
+    paths.push(if starts_with(path,0,"/") then path else join_bytes("./",path))
+  }
+}
+
+// List each file of a record and everything on the way to it, because any part
+// of the path can be a link.
+pub fn add_paths(record:Bytes,mut paths:Vec[Bytes])->Unit = {
+  let seen=word_map()
+  let mut at=field_at(record,0).next
+  while at<record.len decreases record.len-at {
+    let lookup=field_at(record,at)
+    let target=field_at(record,lookup.next)
+    let source=field_at(record,target.next)
+    if source.next>record.len { return () }
+    add_path(seen,target.data,mut paths)
+    let path=lookup.data
+    for end in 1..path.len { if path[end]==47 { add_path(seen,path[0..end],mut paths) } }
+    add_path(seen,path,mut paths)
+    at=source.next
+  }
+}
+
+// The compiler's own tokenizer reads the imports, so both always agree on
+// comments and line ends. A plain word is a name that isn't a keyword. The
+// word after the last one is empty.
+type Word = {text:Bytes,next:usize,plain:Bool}
+
+fn word_at(src:Bytes,start:usize)->Word = {
+  let mut at=start
+  while at<src.len decreases src.len-at {
+    let mut end=src.len
+    let mut plain=false
+    match next_token(src,at) {
+      Space(e) => {
+        at=e
+        continue
+      },
+      Newline(e) => {
+        at=e
+        continue
+      },
+      Comment(e) => {
+        at=e
+        continue
+      },
+      Name(e) => {
+        end=e
+        plain=true
+      },
+      Keyword(e) => { end=e },
+      Punct(e) => { end=e },
+      Operator(e) => { end=e },
+      Integer(e) => { end=e },
+      Real(e) => { end=e },
+      StringLit(e) => { end=e },
+      Eof(e) => (),
+      Invalid(e) => (),
+      BadEscape(e) => (),
+      UnclosedString(e) => ()
+    }
+    return Word(src[at..end],end,plain)
+  }
+  Word("",src.len+1,false)
+}
+
+// Add the path of each import. All of them come before the first declaration.
+// Return false for anything unexpected, or if the source uses PCRE2 or unpack.
+// Those load a library from the system when they first run, and the compiler
+// doesn't report that as an effect.
+fn add_imports(src root library:Bytes,mut paths:Vec[Bytes])->Bool = {
+  let mut word=word_at(src,0)
+  while word.text=="use" decreases src.len+1-word.next {
+    let path=buffer()
+    let mut head=""
+    let mut parts=0
+    word=word_at(src,word.next)
+    while word.text!="{" decreases src.len+1-word.next {
+      if !word.plain { return false }
+      if parts==0 then { head=word.text }
+      else {
+        buf_push(path,47)
+        buf_append(path,word.text)
+      }
+      parts=parts+1
+      word=word_at(src,word.next)
+      if word.text!="." { return false }
+      word=word_at(src,word.next)
+    }
+    while word.text!="}" decreases src.len+1-word.next {
+      if word.text=="" { return false }
+      word=word_at(src,word.next)
+    }
+    buf_append(path,".slop")
+    // On its own, std is a file of the project.
+    let base=if head=="std" && parts>1 then library else join_bytes(root,join_bytes("/",head))
+    paths.push(join_bytes(base,buf_take_bytes(path)))
+    word=word_at(src,word.next)
+  }
+  while word.text!="" decreases src.len+1-word.next {
+    if word.text=="use" || word.text=="unpack" || starts_with(word.text,0,"pcre_") { return false }
+    word=word_at(src,word.next)
+  }
+  true
+}
+
+// The end of a JSON string that starts after its opening quote.
+fn string_end(json:Bytes,start:usize)->usize = {
+  let mut at=find_any(json,start,"\"\\")
+  while at+1<json.len && json[at]==92 decreases json.len-at { at=find_any(json,at+2,"\"\\") }
+  at
+}
+
+// Read the path of each file from the compiler's module map.
+fn list_modules(map:Bytes,listed:WordMap)->Bool = {
+  let head="\"modules\":["
+  let start=find_bytes(map,0,head)
+  if start==map.len { return false }
+  let mut at=start+head.len
+  while starts_with(map,at,"{\"path\":\"") decreases map.len-at {
+    let end=string_end(map,at+9)
+    let path=map[at+9..end]
+    // No need to decode an escaped path. Its test just runs every time.
+    if contains(path,92) || !starts_with(map,end,"\",\"source\":\"") { return false }
+    map_put(listed,path,1)
+    let close=string_end(map,end+12)
+    if !starts_with(map,close,"\"}") { return false }
+    at=if starts_with(map,close+2,",") then close+3 else close+2
+  }
+  starts_with(map,at,"]") && map_len(listed)>0
+}
+
+// Describe a test and the files it is built from. The result is empty if the
+// files on disk don't account for exactly the modules that the compiler read.
+pub fn list_files(settings entry root library map:Bytes)->Bytes = {
+  let listed=word_map()
+  if !list_modules(map,listed) { return "" }
+  let record=buffer()
+  field(record,settings)
+  let mut paths=Vec[Bytes]()
+  paths.push(entry)
+  let queued=word_map()
+  let found=word_map()
+  let mut i=0
+  let mut left=100000
+  while i<paths.len && left>0 decreases left {
+    left=left-1
+    let path=paths[i]
+    i=i+1
+    if map_has(queued,path) { continue }
+    map_put(queued,path,1)
+    let target=real_path(path)
+    if !map_has(listed,target) { return "" }
+    map_put(found,target,1)
+    let mut source=""
+    match read(target) {
+      Ok(data) => { source=data },
+      Err(e) => { return "" }
+    }
+    if !add_imports(source,root,library,mut paths) { return "" }
+    field(record,path)
+    field(record,target)
+    field(record,source)
+  }
+  if i<paths.len || map_len(found)!=map_len(listed) { return "" }
+  field(record,"end")
+  buf_take_bytes(record)
+}
+
+// Decide from the compiler's index whether main depends only on what a record
+// holds. It may use memory, its arguments and the standard streams. Workers are
+// only fine without errors, because the first of several errors ends the program.
+pub fn steady(index entry:Bytes,workers:Bool)->Bool = {
+  let start=find_bytes(index,0,join_bytes("{\"file\":\"",join_bytes(entry,"\",\"name\":\"main\"")))
+  let list="\"effects\":["
+  let open=find_bytes(index,start,list)
+  if open==index.len { return false }
+  let mut at=open+list.len
+  while starts_with(index,at,"\"") decreases index.len-at {
+    let end=find_byte(index,at+1,34)
+    if end==index.len { return false }
+    let effect=index[at+1..end]
+    if effect!="alloc" && effect!="args" && effect!="io" && effect!="state" && !(workers && effect=="parallel") { return false }
+    at=if starts_with(index,end+1,",") then end+2 else end+1
+  }
+  starts_with(index,at,"]")
+}
+
+// A short file name for a record. The record itself says what it is about, so
+// two tests with the same name only cost each other an extra run.
+pub fn record_name(key:Bytes)->Bytes = {
+  let mut hash=1469598103934665603
+  for i in 0..key.len { hash=(hash^widen(key[i])) *% 1099511628211 }
+  number_text(hash)
+}

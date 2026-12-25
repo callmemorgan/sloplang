@@ -6,7 +6,7 @@ if [ "$root" = "$0" ]; then root=.; fi
 print_help() {
     printf '%s\n' \
         'usage: slop build [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
-        '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
+        '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
         '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop run [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
@@ -71,6 +71,93 @@ fail() {
     exit 2
 }
 
+hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+# Print the file that a command runs. Fail for a script, which could run anything.
+program() {
+    file=$(command -v "$1") && [ -f "$file" ] && [ "$(dd bs=2 count=1 < "$file" 2>/dev/null)" != '#!' ] && printf '%s\n' "$file"
+}
+# Print how the tests are built, or nothing if this run doesn't build them.
+test_policy() {
+    policy=--verify
+    previous=''
+    for option in "$@"; do
+        case $previous in
+            --suite|--root|--std-root|--jobs|--timeout|--retry-safe|--retries) previous=''; continue ;;
+        esac
+        previous=$option
+        case $option in
+            --no-verify) policy=$option ;;
+            --list|--built) return ;;
+        esac
+    done
+    printf '%s\n' "$policy"
+}
+# Describe everything outside a test suite that can change a result. That is
+# Slop, the C compiler and the system, plus the verifier's own files, Python and
+# Z3 for a verified build. A test that passed runs again once any of them changes.
+# Fail if something can't be described or has changed since the start of the
+# run, and then no test is skipped or saved.
+test_tools() {
+    # Sort names in the same way everywhere.
+    LC_ALL=C
+    export LC_ALL
+    # These can lead a tool to files that aren't listed here.
+    for name in CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS \
+        LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_RUN_PATH GNUTARGET GLIBC_TUNABLES \
+        DEPENDENCIES_OUTPUT SUNPRO_DEPENDENCIES PYTHONPATH PYTHONHOME; do
+        eval "value=\${$name+set}"
+        [ -z "$value" ] || return 1
+    done
+    # Saving a long record would end the runner under a limit on file sizes.
+    [ "$(ulimit -f)" = unlimited ] || return 1
+    cc=$(program "${CC:-cc}") || return 1
+    compiler=$(program "$SLOP_TEST_COMPILER") || return 1
+    # An update can replace one of these without a new C compiler.
+    as=$(program "$("$cc" -print-prog-name=as)") && ld=$(program "$("$cc" -print-prog-name=ld)") || return 1
+    set -- "$cc" "$as" "$ld"
+    file=$("$cc" -print-prog-name=cc1)
+    if [ -f "$file" ]; then set -- "$@" "$file"; fi
+    # Clang keeps its code generator in a library. That can be too large to read
+    # for every run, so its size and times have to do.
+    libraries=$(ldd "$@" 2>/dev/null | sed -n 's|^.* => /|/|; s|^[^/]*\(/.*\) (0x.*|\1|p' | sort -u |
+        tr '\n' '\0' | xargs -0 -r stat -L -c '%n %i %s %y %z' 2>/dev/null) || return 1
+    for file in "$("$cc" -print-file-name=libc.so.6)" "$("$cc" -print-file-name=libm.so.6)"; do
+        if [ -f "$file" ]; then set -- "$@" "$file"; fi
+    done
+    set -- "$@" "$root/slop" "$root/build/slop-test" "$compiler" "$root/tools/command.ld" "$root"/bootstrap/*.h
+    python=''
+    if [ "$policy" = --verify ]; then
+        python=${PYTHON:-"$root/.venv/bin/python"}
+        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        file=$(program "$python") || return 1
+        set -- "$@" "$file" "$root"/compiler/*.slop
+        for source in "$root"/lab/*.py; do
+            case ${source##*/} in test_*) ;; *) set -- "$@" "$source" ;; esac
+        done
+    fi
+    # Look at the links and at the files behind them. A file that was moved away
+    # and back keeps its contents and its time, but not the time of its status.
+    sums=$(hash "$@" 2>/dev/null) && changed=$(find "$@" -cnewer "$work/+start" && find -L "$@" -cnewer "$work/+start") &&
+        [ -z "$changed" ] || return 1
+    about=$({
+        # Only the last part of each name, because the launcher can be called by several paths.
+        printf '%s\n' "$sums" | sed 's|^\([^ ]*\).*/|\1 |'
+        "$cc" --version
+        uname -srm
+        # Workers and recursion can depend on the processors and these limits.
+        getconf _NPROCESSORS_ONLN
+        for limit in s v d t u; do (ulimit "-$limit") || :; done
+        if [ -n "$python" ]; then
+            "$python" -c 'import sys, importlib.metadata as m, importlib.util as u
+print(sys.version)
+try: print(m.version("z3-solver"))
+except m.PackageNotFoundError:
+    if u.find_spec("z3"): import z3; print(z3.get_full_version())'
+        fi
+    } 2>&1 </dev/null) || return 1
+    printf '%s\n' "$cc" "$libraries" "$about" | hash
+}
+
 case ${1-} in
     -h|--help) print_help; exit 0 ;;
     --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.1.0'; exit 0 ;;
@@ -105,13 +192,40 @@ case ${1-} in
         [ -x "$runner" ] || fail "cannot find $runner. Run make check."
         case ${1-} in -h|--help) exec "$runner" "$@" ;; esac
         work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
+        SLOP_TEST_COMPILER=${SLOPC:-$root/build/slopc}
+        SLOP_TEST_COMPILER=$(command -v "$SLOP_TEST_COMPILER" || printf '%s\n' "$SLOP_TEST_COMPILER")
+        SLOP_TEST_FIND=$(command -v find) || SLOP_TEST_FIND=''
+        SLOP_TEST_STORE=''
+        SLOP_TEST_NEW=''
+        SLOP_TEST_TOOLS=''
         child=''
-        trap 'rm -rf -- "$work"' EXIT
+        trap 'rm -rf -- "$work"; if [ -n "$SLOP_TEST_NEW" ]; then rm -rf -- "$SLOP_TEST_NEW"; fi' EXIT
         trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 130' HUP INT TERM
+        policy=$(test_policy "$@")
+        # Slop's own file service, which writes the results, needs Linux.
+        if [ -n "$policy" ] && [ "$(uname -s)" = Linux ]; then
+            SLOP_TEST_STORE=$root/build/tests
+            # Each program lies next to this file, but no test can have this name.
+            : > "$work/+start"
+            if mkdir -p "$SLOP_TEST_STORE" 2>/dev/null && SLOP_TEST_NEW=$(mktemp -d "$SLOP_TEST_STORE/.new.XXXXXXXX" 2>/dev/null); then
+                find "$SLOP_TEST_STORE/." -maxdepth 1 -name '[0-9]*' -type f -mtime +30 -exec rm -f {} + 2>/dev/null || :
+                find "$SLOP_TEST_STORE/." -maxdepth 1 -name '.new.*' -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || :
+                SLOP_TEST_TOOLS=$(test_tools) || SLOP_TEST_TOOLS=''
+            fi
+        fi
+        export SLOP_TEST_COMPILER SLOP_TEST_FIND SLOP_TEST_STORE SLOP_TEST_NEW SLOP_TEST_TOOLS
         SLOP_TEST_WORK=$work SLOP_TEST_DRIVER=$root/slop "$runner" "$@" </dev/null &
         child=$!
         status=0
         wait "$child" || status=$?
+        child=''
+        # A tool that changed in the meantime may have built some of the tests.
+        if [ -n "$SLOP_TEST_TOOLS" ] && [ -n "$(ls "$SLOP_TEST_NEW" 2>/dev/null)" ] && [ "$(test_tools)" = "$SLOP_TEST_TOOLS" ]; then
+            for file in "$SLOP_TEST_NEW"/*; do
+                # Another run may have finished the same test since this one started.
+                if ! [ "$SLOP_TEST_STORE/${file##*/}" -nt "$work/+start" ]; then mv -f "$file" "$SLOP_TEST_STORE" || :; fi
+            done
+        fi
         exit "$status" ;;
     wasm|lib|certify|verify|fmt|fuzz|rename)
         mode=$1
