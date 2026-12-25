@@ -91,12 +91,14 @@ static inline FileMapping sl_try_mapping(Bytes path) {
             else if (errno != EINTR) error = errno;
         }
     } else if (!error) {
-        // procfs reports a size of zero for files that hold data.
+        // procfs reports a size of zero for files that hold data. Some of
+        // them, such as pagemap, are practically endless.
         uint8_t chunk[8192];
         size_t cap = 0;
         ssize_t n;
         while (!error && (n = read(fd, chunk, sizeof chunk)) != 0) {
-            if (n > 0) {
+            if (n > 0 && size >= 64 << 20) error = EFBIG;
+            else if (n > 0) {
                 data = slop_grow_array(data, &cap, add(size, (size_t)n), 1);
                 memcpy(data + size, chunk, (size_t)n);
                 size += (size_t)n;

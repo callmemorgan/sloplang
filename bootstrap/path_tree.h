@@ -93,6 +93,7 @@ static inline size_t slop_file_mtime(const struct stat *s) {
 }
 
 static inline size_t slop_file_mtime_ns(const struct stat *s) {
+    if (s->st_mtime < 0) return 0;
 #ifdef __APPLE__
     return (size_t)s->st_mtimespec.tv_nsec;
 #else

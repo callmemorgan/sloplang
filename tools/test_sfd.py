@@ -687,6 +687,13 @@ class FinderTests(FinderCase):
         # The runtime represents file seconds as an unsigned, saturating usize.
         self.check_lines([], "--changed-before", "1970-01-01", "", "tree")
         self.check_lines(["tree/old"], "--changed-before", "1970-01-01T00:00:01Z", "", "tree")
+        # A file from before 1970 has no fraction of a second either.
+        os.utime(self.root / "old", ns=(-29_750_000_000,) * 2)
+        self.put(".git/index", git_index([("old", 0o100644, 0)]))
+        for mode in ((), ("--tracked",)):
+            with self.subTest(mode=mode):
+                self.check_lines([], *mode, "--changed-within", "1970-01-01", "", "tree")
+                self.check_lines(["tree/old"], *mode, "--changed-before", "1970-01-01T00:00:00.1Z", "", "tree")
 
     def test_tracked_uses_the_index_and_preserves_unmerged_entries(self):
         self.put("src/untracked.txt")

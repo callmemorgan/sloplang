@@ -87,7 +87,9 @@ class FileInfoChecks:
             path = item.relative_to(self.work)
             info = item.lstat()
             seconds, nanos = divmod(info.st_mtime_ns, 10**9)
-            seconds = max(0, min(limit, seconds))
+            if seconds < 0:
+                seconds = nanos = 0
+            seconds = min(limit, seconds)
             records.extend([str(path), str(seconds), str(nanos)])
             for n in (3, 4, 5):
                 with self.subTest(path=path, slots=n):
