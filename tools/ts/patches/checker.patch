@@ -12,6 +12,19 @@ translate.py applies this to a temporary copy of the source at commit
 - instantiateTypeWithAlias: use the type itself as the key in most caches,
   and skip caches that nothing can read.
 - Several tables become lists indexed by node or symbol number.
+- infer_memo.go: when inferring from one object type to another did nothing
+  but look at members, keep the list of those. Skip a walk that found no type
+  parameter the last time.
+- tag_memo.go: a conditional type that picks a member of a union by its tag
+  compares only the tag.
+- managed_memo.go: use JSX.LibraryManagedAttributes again for each <div>.
+- property_walk.go: find the properties of two types in the order of their
+  lists.
+- flow_mentions.go: pass assignments and conditions that can't be about the
+  variable in question.
+- relation_table.go, maybe_keys.go: smaller tables for comparisons.
+- No work for suggestions, which tsc never prints.
+- NameResolver: pass nodes that have no scope.
 
 --- a/internal/ast/checkflags.go
 +++ b/internal/ast/checkflags.go
@@ -23,6 +36,75 @@ translate.py applies this to a temporary copy of the source at commit
  	CheckFlagsIndexSymbol            CheckFlags = 1 << 26 // Synthetic property created from index signature
  	CheckFlagsSynthetic                         = CheckFlagsSyntheticProperty | CheckFlagsSyntheticMethod
  	CheckFlagsNonUniformAndLiteral              = CheckFlagsHasNonUniformType | CheckFlagsHasLiteralType
+--- a/internal/ast/diagnostic.go
++++ b/internal/ast/diagnostic.go
+@@ -258,6 +258,7 @@
+ type DiagnosticsCollection struct {
+ 	mu                       sync.Mutex
+ 	count                    int
++	Added                    int // counts those that were there already too
+ 	fileDiagnostics          map[tspath.PathKey][]*Diagnostic
+ 	fileDiagnosticsSorted    collections.Set[tspath.PathKey]
+ 	nonFileDiagnostics       []*Diagnostic
+@@ -270,6 +271,7 @@
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+ 
++	c.Added++
+ 	key := getDiagnosticLocationKey(diagnostic)
+ 	if existing := c.diagnosticIndex[key]; existing != nil {
+ 		if EqualDiagnostics(existing, diagnostic) {
+--- a/internal/ast/flow.go
++++ b/internal/ast/flow.go
+@@ -31,6 +31,7 @@
+ 	Node        *Node     // Associated AST node
+ 	Antecedent  *FlowNode // Antecedent for all but FlowLabel
+ 	Antecedents *FlowList // Linked list of antecedents for FlowLabel
++	Mentions    uint64    // Names in an assignment or a condition, set by the checker
+ }
+ 
+ type FlowList struct {
+--- a/internal/binder/nameresolver.go
++++ b/internal/binder/nameresolver.go
+@@ -22,6 +22,26 @@
+ 	OnSuccessfullyResolvedSymbol     func(location *ast.Node, result *ast.Symbol, meaning ast.SymbolFlags, lastLocation *ast.Node, associatedDeclarationForContainingInitializerOrBindingName *ast.Node, withinDeferredContext bool)
+ }
+ 
++// Kinds of nodes that have no locals and nothing to do in Resolve.
++var passedKinds = func() (table [ast.KindCount]bool) {
++	for _, kind := range []ast.Kind{
++		ast.KindIdentifier, ast.KindQualifiedName, ast.KindPropertyAccessExpression, ast.KindElementAccessExpression, ast.KindCallExpression, ast.KindNewExpression,
++		ast.KindObjectLiteralExpression, ast.KindPropertyAssignment, ast.KindShorthandPropertyAssignment, ast.KindSpreadAssignment, ast.KindArrayLiteralExpression,
++		ast.KindSpreadElement, ast.KindParenthesizedExpression, ast.KindBinaryExpression, ast.KindConditionalExpression, ast.KindTemplateExpression, ast.KindTemplateSpan,
++		ast.KindTaggedTemplateExpression, ast.KindAwaitExpression, ast.KindYieldExpression, ast.KindAsExpression, ast.KindSatisfiesExpression, ast.KindNonNullExpression,
++		ast.KindPrefixUnaryExpression, ast.KindPostfixUnaryExpression, ast.KindTypeOfExpression, ast.KindDeleteExpression, ast.KindVoidExpression,
++		ast.KindReturnStatement, ast.KindExpressionStatement, ast.KindVariableStatement, ast.KindVariableDeclarationList, ast.KindVariableDeclaration, ast.KindIfStatement,
++		ast.KindThrowStatement, ast.KindTryStatement, ast.KindWhileStatement, ast.KindDoStatement,
++		ast.KindJsxElement, ast.KindJsxSelfClosingElement, ast.KindJsxOpeningElement, ast.KindJsxFragment, ast.KindJsxAttributes, ast.KindJsxAttribute,
++		ast.KindJsxSpreadAttribute, ast.KindJsxExpression,
++		ast.KindTypeReference, ast.KindUnionType, ast.KindIntersectionType, ast.KindArrayType, ast.KindTupleType, ast.KindTypeLiteral, ast.KindParenthesizedType,
++		ast.KindTypeOperator, ast.KindIndexedAccessType, ast.KindLiteralType, ast.KindPropertySignature,
++	} {
++		table[kind] = true
++	}
++	return table
++}()
++
+ func (r *NameResolver) Resolve(location *ast.Node, name string, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, excludeGlobals bool) *ast.Symbol {
+ 	var result *ast.Symbol
+ 	var lastLocation *ast.Node
+@@ -34,6 +54,11 @@
+ 	nameIsConst := name == "const"
+ loop:
+ 	for location != nil {
++		if passedKinds[location.Kind] && !nameIsConst {
++			lastLocation = location
++			location = location.Parent
++			continue
++		}
+ 		if nameIsConst && ast.IsConstAssertion(location) {
+ 			// `const` in an `as const` has no symbol, but issues no error because there is no *actual* lookup of the type
+ 			// (it refers to the constant type of the expression instead)
 --- a/internal/checker/augment_filter.go
 +++ b/internal/checker/augment_filter.go
 @@ -0,0 +1,38 @@
@@ -74,7 +156,17 @@ translate.py applies this to a temporary copy of the source at commit
  	"fmt"
  	"iter"
  	"maps"
-@@ -594,6 +593,11 @@
+@@ -586,6 +585,9 @@
+ var nextCheckerID atomic.Uint32
+ 
+ type Checker struct {
++	pairs                                       []*ast.Symbol // The source properties that the property walks in work have found
++	memberChanges                               int           // How often the members of a resolved type were replaced
++	longLists                                   map[**ast.Symbol]*longList
+ 	id                                          uint32
+ 	program                                     Program
+ 	compilerOptions                             *core.CompilerOptions
+@@ -594,6 +596,11 @@
  	compareSymbols                              func(*ast.Symbol, *ast.Symbol) int
  	compareSymbolChains                         func([]*ast.Symbol, []*ast.Symbol) int
  	TypeCount                                   uint32
@@ -86,7 +178,7 @@ translate.py applies this to a temporary copy of the source at commit
  	SymbolCount                                 uint32
  	SignatureCount                              uint32
  	TotalInstantiationCount                     uint32
-@@ -695,7 +699,7 @@
+@@ -695,7 +702,7 @@
  	mergedSymbols                               map[*ast.Symbol]*ast.Symbol
  	mergedExportsChecked                        collections.Set[*ast.Symbol]
  	factory                                     ast.NodeFactory
@@ -95,7 +187,7 @@ translate.py applies this to a temporary copy of the source at commit
  	signatureLinks                              nodeLinkStore[SignatureLinks]
  	symbolNodeLinks                             nodeLinkStore[SymbolNodeLinks]
  	typeNodeLinks                               nodeLinkStore[TypeNodeLinks]
-@@ -705,9 +709,9 @@
+@@ -705,9 +712,9 @@
  	switchStatementLinks                        core.LinkStore[*ast.Node, SwitchStatementLinks]
  	jsxElementLinks                             core.LinkStore[*ast.Node, JsxElementLinks]
  	computedNameLinks                           core.LinkStore[*ast.Node, ComputedNameNodeLinks]
@@ -107,7 +199,7 @@ translate.py applies this to a temporary copy of the source at commit
  	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
  	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]
  	moduleSymbolLinks                           core.LinkStore[*ast.Symbol, ModuleSymbolLinks]
-@@ -716,7 +720,7 @@
+@@ -716,7 +723,7 @@
  	membersAndExportsLinks                      core.LinkStore[*ast.Symbol, MembersAndExportsLinks]
  	typeAliasLinks                              core.LinkStore[*ast.Symbol, TypeAliasLinks]
  	declaredTypeLinks                           core.LinkStore[*ast.Symbol, DeclaredTypeLinks]
@@ -116,7 +208,34 @@ translate.py applies this to a temporary copy of the source at commit
  	varianceLinks                               core.LinkStore[*ast.Symbol, VarianceLinks]
  	ReverseMappedSymbolLinks                    core.LinkStore[*ast.Symbol, ReverseMappedSymbolLinks]
  	markedAssignmentSymbolLinks                 core.LinkStore[*ast.Symbol, MarkedAssignmentSymbolLinks]
-@@ -920,7 +924,7 @@
+@@ -765,6 +772,17 @@
+ 	uniqueLiteralType                           *Type
+ 	uniqueLiteralMapper                         *TypeMapper
+ 	reliabilityFlags                            RelationComparisonResult
++	inferActions                                map[InferenceKey][]inferCall
++	freeInferRecorder                           *inferRecorder
++	unsettledReads                              uint64
++	inferencesFound                             uint64
++	inferSteps                                  uint64
++	blindWalks                                  map[CacheHashKey]struct{}
++	openMembers                                 int
++	deepestInstantiation                        int
++	tagExtendsType                              *Type
++	tagCompared                                 uint32
++	managedMemo                                 map[managedKey]managedEvaluation
+ 	reportUnreliableMapper                      *TypeMapper
+ 	reportUnmeasurableMapper                    *TypeMapper
+ 	restrictiveMapper                           *TypeMapper
+@@ -839,6 +857,8 @@
+ 	lastFlowNodeReachable                       bool
+ 	flowNodeReachable                           map[*ast.FlowNode]bool
+ 	flowNodePostSuper                           map[*ast.FlowNode]bool
++	resolvedSpecifiers                          map[*ast.Node]resolvedSpecifier
++	merges                                      int
+ 	renamedBindingElementsInTypes               []*ast.Node
+ 	contextualInfos                             []ContextualInfo
+ 	inferenceContextInfos                       []InferenceContextInfo
+@@ -920,7 +940,7 @@
  	ctx                                         context.Context
  	packagesMap                                 map[string]bool
  	activeMappers                               []*TypeMapper
@@ -125,7 +244,24 @@ translate.py applies this to a temporary copy of the source at commit
  	ambientModulesOnce                          sync.Once
  	ambientModules                              []*ast.Symbol
  	withinUnreachableCode                       bool
-@@ -4589,6 +4593,7 @@
+@@ -1087,6 +1107,7 @@
+ 	c.flowLoopCache = make(map[FlowLoopKey]*Type)
+ 	c.flowNodeReachable = make(map[*ast.FlowNode]bool)
+ 	c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
++	c.resolvedSpecifiers = make(map[*ast.Node]resolvedSpecifier)
+ 	c.subtypeRelation = &Relation{}
+ 	c.strictSubtypeRelation = &Relation{}
+ 	c.assignableRelation = &Relation{}
+@@ -3079,7 +3100,7 @@
+ 			}
+ 		}
+ 		symbol := c.getResolvedSymbolOrNil(node)
+-		if symbol != nil {
++		if symbol != nil && !noSuggestions {
+ 			if core.Some(symbol.Declarations(), func(d *ast.Node) bool { return ast.IsTypeDeclaration(d) && c.IsDeprecatedDeclaration(d) }) {
+ 				c.addDeprecatedSuggestion(c.getDeprecatedSuggestionNode(node), symbol.Declarations(), symbol.Name())
+ 			}
+@@ -4589,6 +4610,7 @@
  			result.objectFlags |= ObjectFlagsMembersResolved
  			result.AsObjectType().members = resolved.members
  			result.AsObjectType().properties = resolved.properties
@@ -133,7 +269,35 @@ translate.py applies this to a temporary copy of the source at commit
  			return result
  		}
  	case t.flags&TypeFlagsIntersection != 0:
-@@ -10925,7 +10930,7 @@
+@@ -7054,7 +7076,7 @@
+ 	}
+ 	if ast.IsImportSpecifier(node) {
+ 		targetSymbol := c.resolveAliasWithDeprecationCheck(symbol, node)
+-		if c.isDeprecatedSymbol(targetSymbol) && targetSymbol.Declarations() != nil {
++		if !noSuggestions && c.isDeprecatedSymbol(targetSymbol) && targetSymbol.Declarations() != nil {
+ 			c.addDeprecatedSuggestion(node, targetSymbol.Declarations(), targetSymbol.Name())
+ 		}
+ 	}
+@@ -8566,7 +8588,7 @@
+ }
+ 
+ func (c *Checker) checkDeprecatedSignature(sig *Signature, node *ast.Node) {
+-	if sig.flags&SignatureFlagsIsSignatureCandidateForOverloadFailure != 0 {
++	if noSuggestions || sig.flags&SignatureFlagsIsSignatureCandidateForOverloadFailure != 0 {
+ 		return
+ 	}
+ 	if sig.declaration != nil && c.IsDeprecatedDeclaration(sig.declaration) {
+@@ -10647,7 +10669,9 @@
+ 	if declaration != nil && !ast.IsIdentifier(declaration.Name()) {
+ 		// if inference didn't come up with anything but unknown, fall back to the binding pattern if present.
+ 		if links.resolvedType == c.unknownType {
++			c.openMembers++ // the initializers in the pattern can see the unknown type
+ 			links.resolvedType = c.getTypeFromBindingPattern(declaration.Name(), false, false)
++			c.openMembers--
+ 		}
+ 		c.assignBindingElementTypes(declaration.Name(), links.resolvedType)
+ 	}
+@@ -10925,7 +10949,7 @@
  					debug.Assert(t.symbol != nil, "Instantiation expression source type must have a symbol")
  					symbol.SetDeclarations(t.symbol.Declarations())
  					result := c.newObjectType(ObjectFlagsAnonymous|ObjectFlagsInstantiationExpressionType, symbol)
@@ -142,7 +306,90 @@ translate.py applies this to a temporary copy of the source at commit
  					result.AsInstantiationExpressionType().node = node
  					return result
  				}
-@@ -14623,7 +14628,7 @@
+@@ -11292,7 +11316,7 @@
+ 	}
+ 	localOrExportSymbol := c.getExportSymbolOfValueSymbolIfExported(symbol)
+ 	targetSymbol := c.resolveAliasWithDeprecationCheck(localOrExportSymbol, node)
+-	if len(targetSymbol.Declarations()) != 0 && c.isDeprecatedSymbol(targetSymbol) && c.isUncalledFunctionReference(node, targetSymbol) {
++	if !noSuggestions && len(targetSymbol.Declarations()) != 0 && c.isDeprecatedSymbol(targetSymbol) && c.isUncalledFunctionReference(node, targetSymbol) {
+ 		c.addDeprecatedSuggestion(node, targetSymbol.Declarations(), node.Text())
+ 	}
+ 	declaration := localOrExportSymbol.ValueDeclaration()
+@@ -11599,7 +11623,7 @@
+ 		}
+ 	} else {
+ 		targetPropSymbol := c.resolveAliasWithDeprecationCheck(prop, right)
+-		if c.isDeprecatedSymbol(targetPropSymbol) && c.isUncalledFunctionReference(node, targetPropSymbol) && targetPropSymbol.Declarations() != nil {
++		if !noSuggestions && c.isDeprecatedSymbol(targetPropSymbol) && c.isUncalledFunctionReference(node, targetPropSymbol) && targetPropSymbol.Declarations() != nil {
+ 			c.addDeprecatedSuggestion(right, targetPropSymbol.Declarations(), right.Text())
+ 		}
+ 		c.checkPropertyNotUsedBeforeDeclaration(prop, node, right)
+@@ -11670,9 +11694,15 @@
+ }
+ 
+ func (c *Checker) getControlFlowContainer(node *ast.Node) *ast.Node {
+-	return ast.FindAncestor(node.Parent, func(node *ast.Node) bool {
+-		return ast.IsFunctionLike(node) && ast.GetImmediatelyInvokedFunctionExpression(node) == nil || ast.IsModuleBlock(node) || ast.IsSourceFile(node) || ast.IsPropertyDeclaration(node)
+-	})
++	for node = node.Parent; node != nil; node = node.Parent {
++		switch kind := node.Kind; {
++		case kind == ast.KindModuleBlock || kind == ast.KindSourceFile || kind == ast.KindPropertyDeclaration:
++			return node
++		case ast.IsFunctionLikeKind(kind) && ast.GetImmediatelyInvokedFunctionExpression(node) == nil:
++			return node
++		}
++	}
++	return nil
+ }
+ 
+ func (c *Checker) getFlowTypeOfProperty(reference *ast.Node, prop *ast.Symbol) *Type {
+@@ -13398,7 +13428,8 @@
+ 	// Grammar checking
+ 	c.checkGrammarObjectLiteralExpression(node.AsObjectLiteralExpression(), inDestructuringPattern)
+ 	var allPropertiesTable ast.SymbolTable
+-	if c.strictNullChecks {
++	// Only a spread reads this table.
++	if c.strictNullChecks && core.Some(node.Properties(), ast.IsSpreadAssignment) {
+ 		allPropertiesTable = make(ast.SymbolTable)
+ 	}
+ 	propertiesTable := make(ast.SymbolTable)
+@@ -13433,7 +13464,7 @@
+ 	offset := 0
+ 	createObjectLiteralType := func() *Type {
+ 		var indexInfos []*IndexInfo
+-		isReadonly := c.isConstContext(node)
++		isReadonly := inConstContext
+ 		if hasComputedStringProperty {
+ 			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, propertiesArray[offset:], c.stringType))
+ 		}
+@@ -13594,8 +13625,18 @@
+ 	return createObjectLiteralType()
+ }
+ 
++// tsc prints no suggestion, so it needs no work that can only find one.
++const noSuggestions = true
++
+ func (c *Checker) checkContextualDeprecations(node *ast.Node) {
++	if noSuggestions && !ast.IsJsxAttributes(node) {
++		return
++	}
++	// The type of the attributes of an element like <div> is asked for only here. It can be an error.
+ 	contextualType := c.getApparentTypeOfContextualType(node, ContextFlagsNone)
++	if noSuggestions {
++		return
++	}
+ 	for _, property := range node.Properties() {
+ 		if c.isCanceled() {
+ 			return
+@@ -14420,6 +14461,7 @@
+  * If target is not transient, mergeSymbol will produce a transient clone, mutate that and return it.
+  */
+ func (c *Checker) mergeSymbol(target *ast.Symbol, source *ast.Symbol, unidirectional bool) *ast.Symbol {
++	c.merges++
+ 	if target.Flags()&getExcludedSymbolFlags(source.Flags()) == 0 || (source.Flags()|target.Flags())&ast.SymbolFlagsAssignment != 0 {
+ 		if source == target {
+ 			// This can happen when an export assigned namespace exports something also erroneously exported at the top level
+@@ -14623,7 +14665,7 @@
  }
  
  func (c *Checker) getMergedSymbol(symbol *ast.Symbol) *ast.Symbol {
@@ -151,7 +398,7 @@ translate.py applies this to a temporary copy of the source at commit
  		merged := c.mergedSymbols[symbol]
  		if merged != nil {
  			return merged
-@@ -14640,6 +14645,7 @@
+@@ -14640,6 +14682,7 @@
  }
  
  func (c *Checker) recordMergedSymbol(target *ast.Symbol, source *ast.Symbol) {
@@ -159,7 +406,38 @@ translate.py applies this to a temporary copy of the source at commit
  	c.mergedSymbols[source] = target
  }
  
-@@ -16137,7 +16143,7 @@
+@@ -15398,12 +15441,29 @@
+ }
+ 
+ func (c *Checker) resolveExternalModuleName(location *ast.Node, moduleReferenceExpression *ast.Node, ignoreErrors bool, importAttributesType *Type) *ast.Symbol {
++	// Each name of an import asks for the module again. After a call that found it and reported its errors,
++	// a call from the same place finds the same module, and its errors are not kept.
++	if importAttributesType == nil {
++		if last, ok := c.resolvedSpecifiers[moduleReferenceExpression]; ok && last.location == location && last.merges == c.merges {
++			return last.module
++		}
++	}
+ 	errorMessage := c.getCannotResolveModuleNameErrorForSpecificModule(moduleReferenceExpression)
+ 	if errorMessage == nil {
+ 		errorMessage = diagnostics.Cannot_find_module_0_or_its_corresponding_type_declarations
+ 	}
+ 	ignoreErrors = ignoreErrors || c.compilerOptions.NoCheck.IsTrue()
+-	return c.resolveExternalModuleNameWorker(location, moduleReferenceExpression, core.IfElse(ignoreErrors, nil, errorMessage), ignoreErrors, false /*isForAugmentation*/, importAttributesType)
++	module := c.resolveExternalModuleNameWorker(location, moduleReferenceExpression, core.IfElse(ignoreErrors, nil, errorMessage), ignoreErrors, false /*isForAugmentation*/, importAttributesType)
++	if module != nil && !ignoreErrors && importAttributesType == nil {
++		c.resolvedSpecifiers[moduleReferenceExpression] = resolvedSpecifier{location, module, c.merges}
++	}
++	return module
++}
++
++type resolvedSpecifier struct {
++	location *ast.Node
++	module   *ast.Symbol
++	merges   int
+ }
+ 
+ func (c *Checker) getCannotResolveModuleNameErrorForSpecificModule(moduleName *ast.Node) *diagnostics.Message {
+@@ -16137,7 +16197,7 @@
  	links.target = symbol
  	links.originatingImport = referenceParent
  	resolvedModuleType := c.resolveStructuredTypeMembers(moduleType)
@@ -168,7 +446,29 @@ translate.py applies this to a temporary copy of the source at commit
  	return result
  }
  
-@@ -17789,65 +17795,43 @@
+@@ -16717,11 +16777,11 @@
+ }
+ 
+ func (c *Checker) resolveAliasWithDeprecationCheck(symbol *ast.Symbol, location *ast.Node) *ast.Symbol {
+-	if symbol.Flags()&ast.SymbolFlagsAlias == 0 || c.isDeprecatedSymbol(symbol) || c.getDeclarationOfAliasSymbol(symbol) == nil {
++	if symbol.Flags()&ast.SymbolFlagsAlias == 0 || !noSuggestions && c.isDeprecatedSymbol(symbol) || c.getDeclarationOfAliasSymbol(symbol) == nil {
+ 		return symbol
+ 	}
+ 	targetSymbol := c.resolveAlias(symbol)
+-	if targetSymbol == c.unknownSymbol {
++	if targetSymbol == c.unknownSymbol || noSuggestions {
+ 		return targetSymbol
+ 	}
+ 	for symbol.Flags()&ast.SymbolFlagsAlias != 0 {
+@@ -16952,6 +17012,7 @@
+ func (c *Checker) getTypeOfVariableOrParameterOrProperty(symbol *ast.Symbol) *Type {
+ 	links := c.valueSymbolLinks.Get(symbol)
+ 	if links.resolvedType == nil {
++		c.unsettledReads++ // the type of a contextual parameter is not kept
+ 		t := c.getTypeOfVariableOrParameterOrPropertyWorker(symbol)
+ 		if t == nil {
+ 			panic("Unexpected nil type")
+@@ -17789,65 +17850,43 @@
  	return xxh3.Uint128(k) == xxh3.Uint128{}
  }
  
@@ -186,16 +486,16 @@ translate.py applies this to a temporary copy of the source at commit
 -		return CacheHashKey(xxh3.Hash128(b.inlineBuffer[:b.inlineLength]))
 -	}
 -	return CacheHashKey(xxh3.Hash128(append(b.overflowBuffer, b.inlineBuffer[:b.inlineLength]...)))
--}
--
++	return CacheHashKey{Hi: b.b, Lo: b.a}
+ }
+ 
 -// spill moves the buffered bytes onto the end of overflowBuffer, so the key's byte
 -// stream stays overflowBuffer followed by inlineBuffer.
 -func (b *keyBuilder) spill() {
 -	b.overflowBuffer = append(b.overflowBuffer, b.inlineBuffer[:b.inlineLength]...)
 -	b.inlineLength = 0
-+	return CacheHashKey{Hi: b.b, Lo: b.a}
- }
- 
+-}
+-
 -func (b *keyBuilder) reserve(size int) {
 -	if b.overflowBuffer != nil || b.inlineLength+size > len(b.inlineBuffer) {
 -		b.overflowBuffer = slices.Grow(b.overflowBuffer, b.inlineLength+size)
@@ -255,7 +555,7 @@ translate.py applies this to a temporary copy of the source at commit
  }
  
  func (b *keyBuilder) writeInt(value int) {
-@@ -17863,7 +17847,6 @@
+@@ -17863,7 +17902,6 @@
  }
  
  func (b *keyBuilder) writeTypes(types []*Type) {
@@ -263,7 +563,7 @@ translate.py applies this to a temporary copy of the source at commit
  	b.writeInt(len(types))
  	for _, t := range types {
  		b.writeType(t)
-@@ -18052,9 +18035,8 @@
+@@ -18052,9 +18090,8 @@
  		b.writeByte('g')
  		constrained = b.writeGenericTypeReferences(source, target, ignoreConstraints)
  	} else {
@@ -275,7 +575,51 @@ translate.py applies this to a temporary copy of the source at commit
  	}
  	b.writeUint32(uint32(intersectionState))
  	return b.hash(), constrained
-@@ -19289,7 +19271,7 @@
+@@ -18070,9 +18107,24 @@
+ }
+ 
+ func isTypeReferenceWithGenericArguments(t *Type) bool {
+-	return isNonDeferredTypeReference(t) && core.Some(t.checker.getTypeArguments(t), func(t *Type) bool {
+-		return t.flags&TypeFlagsTypeParameter != 0 || isTypeReferenceWithGenericArguments(t)
+-	})
++	if t.objectFlags&ObjectFlagsReference == 0 {
++		return false
++	}
++	r := t.AsTypeReference()
++	if r.node != nil {
++		return false
++	}
++	if r.generic == 0 {
++		// The arguments of a reference that is not deferred never change.
++		r.generic = 1
++		for _, a := range t.checker.getTypeArguments(t) {
++			if a.flags&TypeFlagsTypeParameter != 0 || isTypeReferenceWithGenericArguments(a) {
++				r.generic = 2
++				break
++			}
++		}
++	}
++	return r.generic == 2
+ }
+ 
+ func isNonDeferredTypeReference(t *Type) bool {
+@@ -19213,10 +19265,15 @@
+ 	result := c.typeResolutions[lastIndex].result
+ 	c.typeResolutions[lastIndex] = TypeResolution{} // Clear the last entry to avoid memory leaks
+ 	c.typeResolutions = c.typeResolutions[:lastIndex]
++	if !result {
++		// A circle leaves a first answer in some links, and the last one replaces it.
++		c.inferActions, c.blindWalks = nil, nil
++	}
+ 	return result
+ }
+ 
+ func (c *Checker) findResolutionCycleStartIndex(target TypeSystemEntity, propertyName TypeSystemPropertyName) int {
++	c.unsettledReads++
+ 	for i := len(c.typeResolutions) - 1; i >= c.resolutionStart; i-- {
+ 		resolution := &c.typeResolutions[i]
+ 		if c.typeResolutionHasProperty(resolution) {
+@@ -19289,7 +19346,7 @@
  
  func (c *Checker) getPropertiesOfObjectType(t *Type) []*ast.Symbol {
  	if t.flags&TypeFlagsObject != 0 {
@@ -284,7 +628,7 @@ translate.py applies this to a temporary copy of the source at commit
  	}
  	return nil
  }
-@@ -19300,7 +19282,7 @@
+@@ -19300,7 +19357,7 @@
  		var checked collections.Set[string]
  		props := []*ast.Symbol{}
  		for _, current := range d.types {
@@ -293,7 +637,7 @@ translate.py applies this to a temporary copy of the source at commit
  				if !checked.Has(prop.Name()) {
  					checked.Add(prop.Name())
  					combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
-@@ -19337,7 +19319,7 @@
+@@ -19337,7 +19394,7 @@
  	switch {
  	case t.flags&TypeFlagsObject != 0:
  		resolved := c.resolveStructuredTypeMembers(t)
@@ -302,7 +646,7 @@ translate.py applies this to a temporary copy of the source at commit
  		if symbol != nil {
  			if !includeTypeOnlyMembers && t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 && c.moduleSymbolLinks.Get(t.symbol).typeOnlyExportStarMap[name] != nil {
  				// If this is the type of a module, `resolved.members.get(name)` might have effectively skipped over
-@@ -19349,7 +19331,7 @@
+@@ -19349,7 +19406,7 @@
  				return symbol
  			}
  		}
@@ -311,7 +655,7 @@ translate.py applies this to a temporary copy of the source at commit
  			return nil
  		}
  		var functionType *Type
-@@ -19373,7 +19355,7 @@
+@@ -19373,7 +19430,7 @@
  		if prop != nil {
  			return prop
  		}
@@ -320,7 +664,17 @@ translate.py applies this to a temporary copy of the source at commit
  			return c.getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment)
  		}
  		return nil
-@@ -19549,6 +19531,7 @@
+@@ -19500,6 +19557,9 @@
+ 
+ func (c *Checker) resolveStructuredTypeMembers(t *Type) *StructuredType {
+ 	if t.objectFlags&ObjectFlagsMembersResolved == 0 {
++		c.unsettledReads++
++		c.openMembers++
++		defer func() { c.openMembers-- }()
+ 		switch {
+ 		case t.flags&TypeFlagsObject != 0:
+ 			switch {
+@@ -19549,6 +19609,7 @@
  	var constructSignatures []*Signature
  	var indexInfos []*IndexInfo
  	var instantiated bool
@@ -328,7 +682,7 @@ translate.py applies this to a temporary copy of the source at commit
  	resolved := c.resolveDeclaredMembers(source)
  	if slices.Equal(typeParameters, typeArguments) {
  		members = resolved.declaredMembers
-@@ -19558,7 +19541,6 @@
+@@ -19558,7 +19619,6 @@
  	} else {
  		instantiated = true
  		mapper = newTypeMapper(typeParameters, typeArguments)
@@ -336,7 +690,7 @@ translate.py applies this to a temporary copy of the source at commit
  		callSignatures = c.instantiateSignatures(resolved.declaredCallSignatures, mapper)
  		constructSignatures = c.instantiateSignatures(resolved.declaredConstructSignatures, mapper)
  		indexInfos = c.instantiateIndexInfos(resolved.declaredIndexInfos, mapper)
-@@ -19569,12 +19551,20 @@
+@@ -19569,12 +19629,20 @@
  			members = maps.Clone(members)
  		}
  		thisArgument := core.LastOrNil(typeArguments)
@@ -359,7 +713,7 @@ translate.py applies this to a temporary copy of the source at commit
  			callSignatures = core.Concatenate(callSignatures, c.getSignaturesOfType(instantiatedBaseType, SignatureKindCall))
  			constructSignatures = core.Concatenate(constructSignatures, c.getSignaturesOfType(instantiatedBaseType, SignatureKindConstruct))
  			var inheritedIndexInfos []*IndexInfo
-@@ -19588,6 +19578,10 @@
+@@ -19588,6 +19656,10 @@
  			}))
  		}
  	}
@@ -370,7 +724,7 @@ translate.py applies this to a temporary copy of the source at commit
  	c.setStructuredTypeMembers(t, members, callSignatures, constructSignatures, indexInfos)
  }
  
-@@ -19789,7 +19783,7 @@
+@@ -19789,7 +19861,7 @@
  func (c *Checker) getSingleSignature(t *Type, kind SignatureKind, allowMembers bool) *Signature {
  	if t.flags&TypeFlagsObject != 0 {
  		resolved := c.resolveStructuredTypeMembers(t)
@@ -379,7 +733,7 @@ translate.py applies this to a temporary copy of the source at commit
  			if kind == SignatureKindCall && len(resolved.CallSignatures()) == 1 && len(resolved.ConstructSignatures()) == 0 {
  				return resolved.CallSignatures()[0]
  			}
-@@ -20051,6 +20045,7 @@
+@@ -20051,6 +20123,7 @@
  		members := c.getMembersOfSymbol(t.symbol)
  		d.declaredMembersResolved = true
  		d.declaredMembers = members
@@ -387,7 +741,7 @@ translate.py applies this to a temporary copy of the source at commit
  		d.declaredCallSignatures = c.getSignaturesOfSymbol(d.declaredMembers[ast.InternalSymbolNameCall])
  		d.declaredConstructSignatures = c.getSignaturesOfSymbol(d.declaredMembers[ast.InternalSymbolNameNew])
  		d.declaredIndexInfos = c.getIndexInfosOfSymbol(t.symbol)
-@@ -21136,7 +21131,7 @@
+@@ -21136,7 +21209,7 @@
  		if baseConstructorIndexInfo != nil {
  			indexInfos = append(indexInfos, baseConstructorIndexInfo)
  		}
@@ -396,7 +750,7 @@ translate.py applies this to a temporary copy of the source at commit
  			return c.getTypeOfSymbol(prop).flags&TypeFlagsNumberLike != 0
  		})) {
  			indexInfos = append(indexInfos, c.enumNumberIndexInfo)
-@@ -21844,7 +21839,7 @@
+@@ -21844,7 +21917,7 @@
  func (c *Checker) getPropertyOfObjectType(t *Type, name string) *ast.Symbol {
  	if t.flags&TypeFlagsObject != 0 {
  		resolved := c.resolveStructuredTypeMembers(t)
@@ -405,7 +759,37 @@ translate.py applies this to a temporary copy of the source at commit
  		if symbol != nil && c.symbolIsValue(symbol) {
  			return symbol
  		}
-@@ -22624,16 +22619,38 @@
+@@ -22279,6 +22352,14 @@
+  * no constituent property has type 'never', but the intersection of the constituent property types is 'never'.
+  */
+ func (c *Checker) getReducedType(t *Type) *Type {
++	// Nearly all calls are for other types, and a call that is only this test is inlined.
++	if t.flags&TypeFlagsUnionOrIntersection == 0 {
++		return t
++	}
++	return c.getReducedTypeWorker(t)
++}
++
++func (c *Checker) getReducedTypeWorker(t *Type) *Type {
+ 	switch {
+ 	case t.flags&TypeFlagsUnion != 0:
+ 		if t.objectFlags&ObjectFlagsContainsIntersections != 0 {
+@@ -22355,6 +22436,14 @@
+ }
+ 
+ func (c *Checker) getReducedApparentType(t *Type) *Type {
++	// An object type that is not mapped is its own reduced and its own apparent type.
++	if t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsMapped == 0 {
++		return t
++	}
++	return c.getReducedApparentTypeWorker(t)
++}
++
++func (c *Checker) getReducedApparentTypeWorker(t *Type) *Type {
+ 	// Since getApparentType may return a non-reduced union or intersection type, we need to perform
+ 	// type reduction both before and after obtaining the apparent type. For example, given a type parameter
+ 	// 'T extends A | B', the type 'T & X' becomes 'A & X | B & X' after obtaining the apparent type, and
+@@ -22624,31 +22713,99 @@
  		return c.errorType
  	}
  	index := c.findActiveMapper(m)
@@ -452,7 +836,9 @@ translate.py applies this to a temporary copy of the source at commit
  	}
  	c.TotalInstantiationCount++
  	c.instantiationCount++
-@@ -22642,13 +22659,58 @@
+ 	c.instantiationStack = append(c.instantiationStack, t)
++	c.deepestInstantiation = max(c.deepestInstantiation, len(c.instantiationStack))
+ 	result := c.instantiateTypeWorker(t, m, alias)
  	if index == -1 {
  		c.popActiveMapper()
  	} else {
@@ -512,7 +898,7 @@ translate.py applies this to a temporary copy of the source at commit
  func (c *Checker) getCircularTypeNames() []string {
  	typeCounts := make(map[*Type]int)
  	var circularTypeNames []string
-@@ -22669,38 +22731,14 @@
+@@ -22669,38 +22826,14 @@
  	return circularTypeNames
  }
  
@@ -553,7 +939,7 @@ translate.py applies this to a temporary copy of the source at commit
  	}
  }
  
-@@ -22831,47 +22869,65 @@
+@@ -22831,47 +22964,65 @@
  	var declaration *ast.Node
  	var target *Type
  	var typeParameters []*Type
@@ -653,15 +1039,59 @@ translate.py applies this to a temporary copy of the source at commit
  	}
  	if len(typeParameters) == 0 {
  		return t
-@@ -25725,6 +25781,7 @@
+@@ -23028,9 +23179,17 @@
+ 			// distributive conditional type T extends U ? X : Y is instantiated with A | B for T, the
+ 			// result is (A extends U ? X : Y) | (B extends U ? X : Y).
+ 			if distributionType != nil && checkType != distributionType && distributionType.flags&(TypeFlagsUnion|TypeFlagsNever) != 0 {
+-				result = c.mapTypeWithAlias(distributionType, func(t *Type) *Type {
+-					return c.getConditionalType(root, prependTypeMapping(checkType, t, newMapper), forConstraint, nil)
+-				}, alias)
++				if tags := c.newTagLoop(root, typeArguments, distributionType, forConstraint); tags != nil {
++					result = c.mapTypeWithAlias(distributionType, func(t *Type) *Type {
++						return c.mapTaggedMember(tags, t, func() *Type {
++							return c.getConditionalType(root, prependTypeMapping(checkType, t, newMapper), false, nil)
++						})
++					}, alias)
++				} else {
++					result = c.mapTypeWithAlias(distributionType, func(t *Type) *Type {
++						return c.getConditionalType(root, prependTypeMapping(checkType, t, newMapper), forConstraint, nil)
++					}, alias)
++				}
+ 			} else {
+ 				result = c.getConditionalType(root, newMapper, forConstraint, alias)
+ 			}
+@@ -24946,6 +25105,7 @@
+ 			// types with type parameters mapped to the wildcard type, the most permissive instantiations
+ 			// possible (the wildcard type is assignable to and from all types). If those are not related,
+ 			// then no instantiations will be and we can just return the false branch type.
++			made := c.SymbolCount + c.SignatureCount
+ 			if inferredExtendsType.flags&TypeFlagsAnyOrUnknown == 0 && (checkType.flags&TypeFlagsAny != 0 || !c.isTypeAssignableTo(c.getPermissiveInstantiation(checkType), c.getPermissiveInstantiation(inferredExtendsType))) {
+ 				// Return union of trueType and falseType for 'any' since it matches anything. Furthermore, for a
+ 				// distributive conditional type applied to the constraint of a type variable, include trueType if
+@@ -24976,6 +25136,9 @@
+ 						continue
+ 					}
+ 				}
++				if checkType.flags&TypeFlagsAny == 0 {
++					c.tagExtendsType, c.tagCompared = inferredExtendsType, c.SymbolCount+c.SignatureCount-made
++				}
+ 				result = c.instantiateType(falseType, mapper)
+ 				break
+ 			}
+@@ -25723,8 +25886,12 @@
+ }
+ 
  func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
++	if t.objectFlags&ObjectFlagsMembersResolved != 0 {
++		c.memberChanges++
++	}
  	t.objectFlags |= ObjectFlagsMembersResolved
  	data := t.AsStructuredType()
 +	data.lazy = nil
  	data.members = members
  	data.properties = c.getNamedMembers(members, t.symbol)
  	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
-@@ -26249,6 +26306,29 @@
+@@ -26249,6 +26416,29 @@
  }
  
  func (c *Checker) getUnionTypeWorker(types []*Type, unionReduction UnionReduction, alias *TypeAlias, origin *Type) *Type {
@@ -691,7 +1121,7 @@ translate.py applies this to a temporary copy of the source at commit
  	set := c.getTemporaryTypeSet()
  	defer c.releaseTemporaryTypeSet(set)
  	typeSet, includes := c.addTypesToUnion(types, set.values[:0])
-@@ -26278,9 +26358,11 @@
+@@ -26278,9 +26468,11 @@
  		}
  		if includes&TypeFlagsStringLiteral != 0 && includes&(TypeFlagsTemplateLiteral|TypeFlagsStringMapping) != 0 {
  			typeSet = c.removeStringLiteralsMatchedByTemplateLiterals(typeSet)
@@ -703,7 +1133,7 @@ translate.py applies this to a temporary copy of the source at commit
  		}
  		if unionReduction == UnionReductionSubtype {
  			typeSet = c.removeSubtypes(typeSet, includes&TypeFlagsObject != 0)
-@@ -27080,7 +27162,7 @@
+@@ -27080,7 +27272,7 @@
  }
  
  func (c *Checker) isEmptyResolvedType(t *StructuredType) bool {
@@ -712,7 +1142,7 @@ translate.py applies this to a temporary copy of the source at commit
  }
  
  func (c *Checker) isEmptyObjectType(t *Type) bool {
-@@ -27219,6 +27301,15 @@
+@@ -27219,6 +27411,15 @@
  }
  
  func containsType(types []*Type, t *Type) bool {
@@ -728,7 +1158,16 @@ translate.py applies this to a temporary copy of the source at commit
  	_, ok := slices.BinarySearchFunc(types, t, CompareTypes)
  	return ok
  }
-@@ -27741,7 +27832,7 @@
+@@ -27624,7 +27825,7 @@
+ 		}
+ 		prop := c.getPropertyOfType(objectType, propName)
+ 		if prop != nil {
+-			if accessFlags&AccessFlagsReportDeprecated != 0 && accessNode != nil && len(prop.Declarations()) != 0 && c.isDeprecatedSymbol(prop) && c.isUncalledFunctionReference(accessNode, prop) {
++			if accessFlags&AccessFlagsReportDeprecated != 0 && !noSuggestions && accessNode != nil && len(prop.Declarations()) != 0 && c.isDeprecatedSymbol(prop) && c.isUncalledFunctionReference(accessNode, prop) {
+ 				var deprecatedNode *ast.Node
+ 				if accessExpression != nil {
+ 					deprecatedNode = accessExpression.AsElementAccessExpression().ArgumentExpression
+@@ -27741,7 +27942,7 @@
  					c.addDiagnostic(createDiagnosticForNode(accessExpression, diagnostics.Property_0_does_not_exist_on_type_1, indexType.AsLiteralType().value, c.TypeToString(objectType)))
  					return c.undefinedType
  				} else if indexType.flags&(TypeFlagsNumber|TypeFlagsString) != 0 {
@@ -737,7 +1176,7 @@ translate.py applies this to a temporary copy of the source at commit
  						return c.getTypeOfSymbol(prop)
  					})
  					return c.getUnionType(append(types, c.undefinedType))
-@@ -27968,7 +28059,7 @@
+@@ -27968,7 +28169,7 @@
  }
  
  func (c *Checker) isStringIndexSignatureOnlyTypeWorker(t *Type) bool {
@@ -746,7 +1185,27 @@ translate.py applies this to a temporary copy of the source at commit
  		t.flags&TypeFlagsUnionOrIntersection != 0 && core.Every(t.Types(), c.isStringIndexSignatureOnlyType)
  }
  
-@@ -31788,7 +31879,7 @@
+@@ -28713,9 +28914,8 @@
+ 	if t.objectFlags&ObjectFlagsReference == 0 || t.Target().objectFlags&ObjectFlagsClassOrInterface == 0 {
+ 		return nil
+ 	}
+-	key := CachedTypeKey{kind: CachedTypeKindEquivalentBaseType, typeId: t.id}
+ 	if t.objectFlags&ObjectFlagsIdenticalBaseTypeCalculated != 0 {
+-		return c.cachedTypes[key]
++		return t.AsTypeReference().identicalBase
+ 	}
+ 	t.objectFlags |= ObjectFlagsIdenticalBaseTypeCalculated
+ 	target := t.Target()
+@@ -28745,7 +28945,7 @@
+ 	if len(c.getTypeArguments(t)) > len(typeParameters) {
+ 		instantiatedBase = c.getTypeWithThisArgument(instantiatedBase, core.LastOrNil(c.getTypeArguments(t)), false)
+ 	}
+-	c.cachedTypes[key] = instantiatedBase
++	t.AsTypeReference().identicalBase = instantiatedBase
+ 	return instantiatedBase
+ }
+ 
+@@ -31788,7 +31988,7 @@
  	// We do a quick check for a "bind" property before performing the more expensive subtype
  	// check. This gives us a quicker out in the common case where an object type is not a function.
  	resolved := c.resolveStructuredTypeMembers(t)
@@ -755,7 +1214,7 @@ translate.py applies this to a temporary copy of the source at commit
  }
  
  func (c *Checker) getTypeWithFacts(t *Type, include TypeFacts) *Type {
-@@ -32284,7 +32375,7 @@
+@@ -32284,7 +32484,7 @@
  			// member should more exactly be the kind of (declarationless) symbol we want.
  			// (See #44364 and #45031 for relevant implementation PRs)
  			if metaProp.KeywordToken == ast.KindImportKeyword && node.Text() == "meta" {
@@ -764,9 +1223,499 @@ translate.py applies this to a temporary copy of the source at commit
  			}
  			// no other meta properties are valid syntax, thus no others should have symbols
  			return nil
+--- a/internal/checker/flow.go
++++ b/internal/checker/flow.go
+@@ -46,6 +46,8 @@
+ 	depth           int
+ 	sharedFlowStart int
+ 	reduceLabels    []*ast.FlowReduceLabelData
++	names, root     uint64 // See readReference. Zero before a walk needs them
++	hasNames        bool
+ 	next            *FlowState
+ }
+ 
+@@ -125,6 +127,7 @@
+ 		c.reportFlowControlError(f.reference)
+ 		return FlowType{t: c.errorType}
+ 	}
++	depth := f.depth
+ 	f.depth++
+ 	var sharedFlow *ast.FlowNode
+ 	for {
+@@ -135,7 +138,7 @@
+ 			// antecedent of more than one node.
+ 			for i := f.sharedFlowStart; i < len(c.sharedFlows); i++ {
+ 				if c.sharedFlows[i].flow == flow {
+-					f.depth--
++					f.depth = depth
+ 					return c.sharedFlows[i].flowType
+ 				}
+ 			}
+@@ -144,6 +147,17 @@
+ 		var t FlowType
+ 		switch {
+ 		case flags&ast.FlowFlagsAssignment != 0:
++			if !f.hasNames {
++				f.hasNames = true
++				c.readReference(f)
++			}
++			if flow.Mentions == 0 {
++				flow.Mentions = assignmentMentions(flow.Node)
++			}
++			if flow.Mentions&f.names&^mentionsKnown == 0 {
++				flow = flow.Antecedent
++				continue
++			}
+ 			t = c.getTypeAtFlowAssignment(f, flow)
+ 			if t.isNil() {
+ 				flow = flow.Antecedent
+@@ -156,7 +170,25 @@
+ 				continue
+ 			}
+ 		case flags&ast.FlowFlagsCondition != 0:
+-			t = c.getTypeAtFlowCondition(f, flow)
++			if !f.hasNames {
++				f.hasNames = true
++				c.readReference(f)
++			}
++			if flow.Mentions == 0 {
++				flow.Mentions = mentionsKnown | c.conditionMentions(flow.Node, 0)
++			}
++			if flow.Mentions&f.root&^mentionsKnown != 0 {
++				t = c.getTypeAtFlowCondition(f, flow)
++				break
++			}
++			// Go calls this function again for the antecedent. It stops at the same depth here. A shared node still needs
++			// the call: a later visit must find the type of this node, not an incomplete one of a loop before it.
++			if sharedFlow == nil && f.depth < 2000 {
++				f.depth++
++				flow = flow.Antecedent
++				continue
++			}
++			t = c.getTypeAtFlowNode(f, flow.Antecedent)
+ 		case flags&ast.FlowFlagsSwitchClause != 0:
+ 			t = c.getTypeAtSwitchClause(f, flow)
+ 		case flags&ast.FlowFlagsBranchLabel != 0:
+@@ -200,7 +232,7 @@
+ 			// Record visited node and the associated type in the cache.
+ 			c.sharedFlows = append(c.sharedFlows, SharedFlow{flow: sharedFlow, flowType: t})
+ 		}
+-		f.depth--
++		f.depth = depth
+ 		return t
+ 	}
+ }
+--- a/internal/checker/flow_mentions.go
++++ b/internal/checker/flow_mentions.go
+@@ -0,0 +1,147 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/ast"
++
++// A flow node of an assignment or a condition keeps a small set of the names
++// that it mentions. A walk for a reference passes a node that mentions none of
++// its names, because Go's code gives the type of the antecedent there.
++const (
++	mentionsKnown uint64 = 1 << 63
++	mentionsThis  uint64 = 1 << 62
++	mentionsAll   uint64 = ^uint64(0)
++)
++
++func mentionOfName(name string) uint64 {
++	n := uint(len(name))
++	if n == 0 {
++		return mentionsAll
++	}
++	return 1 << ((n*7 + uint(name[0]) + uint(name[n-1])*3 + uint(name[n/2])*5) % 62)
++}
++
++// readReference finds what the names of the reference are: names has all of
++// them, root only the leftmost one.
++func (c *Checker) readReference(f *FlowState) {
++	f.names, f.root = mentionsAll, mentionsAll
++	names := uint64(0)
++	for node := f.reference; ; node = node.Expression() {
++		switch node.Kind {
++		case ast.KindPropertyAccessExpression:
++			names |= mentionOfName(node.Name().Text())
++			continue
++		case ast.KindParenthesizedExpression, ast.KindNonNullExpression:
++			continue
++		case ast.KindIdentifier:
++			// All names that are not found have the same symbol.
++			if ast.IsThisInTypeQuery(node) || c.getResolvedSymbol(node) == c.unknownSymbol {
++				return
++			}
++			f.root = mentionOfName(node.Text())
++		case ast.KindThisKeyword:
++			f.root = mentionsThis
++		case ast.KindObjectBindingPattern, ast.KindArrayBindingPattern, ast.KindFunctionDeclaration,
++			ast.KindFunctionExpression, ast.KindArrowFunction, ast.KindMethodDeclaration:
++			// No assignment matches it, but a condition can.
++			f.names = 0
++			return
++		default:
++			return
++		}
++		break
++	}
++	f.names = names | f.root
++	// Go finalizes an evolving array type at each condition.
++	if f.declaredType == c.autoType || f.declaredType == c.autoArrayType {
++		f.root = mentionsAll
++	}
++}
++
++func assignmentMentions(node *ast.Node) uint64 {
++	switch node.Kind {
++	case ast.KindVariableDeclaration:
++		if ast.IsForInStatement(node.Parent.Parent) {
++			return mentionsAll
++		}
++		fallthrough
++	case ast.KindBindingElement:
++		if name := node.Name(); name != nil && ast.IsIdentifier(name) {
++			return mentionsKnown | mentionOfName(name.Text())
++		}
++	case ast.KindIdentifier:
++		return mentionsKnown | mentionOfName(node.Text())
++	case ast.KindPropertyAccessExpression:
++		return mentionsKnown | mentionOfName(node.Name().Text())
++	}
++	return mentionsAll
++}
++
++// conditionMentions gives the names that narrowType can compare with the
++// leftmost name of a reference, also through const variables.
++func (c *Checker) conditionMentions(node *ast.Node, depth int) uint64 {
++	if depth > 8 {
++		return mentionsAll
++	}
++	switch node.Kind {
++	case ast.KindIdentifier:
++		symbol := c.getResolvedSymbol(node)
++		if symbol == c.unknownSymbol {
++			return mentionsAll
++		}
++		result := mentionOfName(node.Text())
++		if c.isConstantVariable(symbol) {
++			if declaration := symbol.ValueDeclaration(); declaration != nil {
++				if ast.GetSourceFileOfNode(declaration) != ast.GetSourceFileOfNode(node) {
++					return mentionsAll // Another program can have the same node, but another declaration.
++				}
++				if ast.IsBindingElement(declaration) {
++					declaration = declaration.Parent.Parent
++				}
++				if ast.IsVariableDeclaration(declaration) && declaration.Type() == nil && declaration.Initializer() != nil {
++					result |= c.conditionMentions(declaration.Initializer(), depth+1)
++				}
++			}
++		}
++		return result
++	case ast.KindThisKeyword:
++		return mentionsThis
++	case ast.KindSuperKeyword, ast.KindMetaProperty:
++		return mentionsAll
++	case ast.KindParenthesizedExpression, ast.KindNonNullExpression, ast.KindSatisfiesExpression,
++		ast.KindPropertyAccessExpression, ast.KindTypeOfExpression:
++		return c.conditionMentions(node.Expression(), depth)
++	case ast.KindElementAccessExpression:
++		if !ast.IsStringOrNumericLiteralLike(node.AsElementAccessExpression().ArgumentExpression) {
++			return mentionsAll
++		}
++		return c.conditionMentions(node.Expression(), depth)
++	case ast.KindCallExpression:
++		result := uint64(0)
++		if node.Expression().Kind != ast.KindIdentifier || ast.IsOptionalChain(node) {
++			result = c.conditionMentions(node.Expression(), depth)
++		}
++		for _, argument := range node.Arguments() {
++			result |= c.conditionMentions(argument, depth)
++		}
++		return result
++	case ast.KindPrefixUnaryExpression:
++		if node.AsPrefixUnaryExpression().Operator == ast.KindExclamationToken {
++			return c.conditionMentions(node.AsPrefixUnaryExpression().Operand, depth)
++		}
++	case ast.KindBinaryExpression:
++		binary := node.AsBinaryExpression()
++		switch operator := binary.OperatorToken.Kind; {
++		case operator == ast.KindAmpersandAmpersandToken || operator == ast.KindBarBarToken:
++			// It can make a union.
++			return mentionsAll
++		case operator == ast.KindEqualsEqualsToken || operator == ast.KindExclamationEqualsToken ||
++			operator == ast.KindEqualsEqualsEqualsToken || operator == ast.KindExclamationEqualsEqualsToken ||
++			operator == ast.KindInstanceOfKeyword || operator == ast.KindInKeyword || operator == ast.KindCommaToken ||
++			ast.IsAssignmentOperator(operator):
++			if ast.IsPrivateIdentifier(binary.Left) {
++				return mentionsAll
++			}
++			return c.conditionMentions(binary.Left, depth) | c.conditionMentions(binary.Right, depth)
++		}
++	}
++	return 0
++}
+--- a/internal/checker/infer_memo.go
++++ b/internal/checker/infer_memo.go
+@@ -0,0 +1,124 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/core"
++
++// Go infers from the members of the same two object types again and again, for each call of the same function and for
++// each contextual return type. inferFromObjectTypes itself only looks up members and calls inferFromTypes. When a run had
++// no effect of its own and read nothing that is still being computed, the next one makes the same calls.
++
++type inferCall struct {
++	source, target           *Type
++	priority                 InferencePriority
++	contravariant, bivariant bool
++}
++
++type inferRecorder struct {
++	calls  []inferCall
++	nested uint64 // effects inside the calls
++	unsafe bool   // read the inferences directly
++	next   *inferRecorder
++}
++
++// inferEffects moves when the checker makes or instantiates something, or reads something that is not final.
++func (c *Checker) inferEffects() uint64 {
++	return uint64(c.TypeCount) + uint64(c.SymbolCount) + uint64(c.SignatureCount) + uint64(c.TotalInstantiationCount) + c.unsettledReads + uint64(len(c.deferredDiagnosticCallbacks)) + uint64(c.diagnostics.Added)
++}
++
++func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *Type) {
++	key := InferenceKey{source: source.id, target: target.id, priority: n.priority &^ InferencePriorityReturnType, contravariant: n.contravariant, bivariant: n.bivariant}
++	if calls, ok := c.inferActions[key]; ok {
++		if len(calls) == 0 {
++			return
++		}
++		priority, contravariant, bivariant := n.priority, n.contravariant, n.bivariant
++		returnType := priority & InferencePriorityReturnType
++		for i := range calls {
++			call := &calls[i]
++			n.priority, n.contravariant, n.bivariant = call.priority|returnType, call.contravariant, call.bivariant
++			c.inferFromTypesWorker(n, call.source, call.target)
++		}
++		n.priority, n.contravariant, n.bivariant = priority, contravariant, bivariant
++		return
++	}
++	if c.openMembers != 0 || c.skipDirectInferenceNodes.Len() != 0 {
++		c.inferFromObjectTypesWorker(n, source, target)
++		return
++	}
++	r := c.freeInferRecorder
++	if r == nil {
++		r = &inferRecorder{}
++	} else {
++		c.freeInferRecorder = r.next
++	}
++	n.recorder = r
++	effects := c.inferEffects()
++	flags := c.reliabilityFlags
++	c.reliabilityFlags = 0
++	c.inferFromObjectTypesWorker(n, source, target)
++	if c.inferEffects()-effects == r.nested && !r.unsafe && c.reliabilityFlags == 0 {
++		if c.inferActions == nil {
++			c.inferActions = make(map[InferenceKey][]inferCall)
++		}
++		var calls []inferCall
++		if len(r.calls) != 0 {
++			calls = append(calls, r.calls...)
++		}
++		c.inferActions[key] = calls
++	}
++	c.reliabilityFlags |= flags
++	n.recorder = nil
++	clear(r.calls)
++	*r = inferRecorder{calls: r.calls[:0], next: c.freeInferRecorder}
++	c.freeInferRecorder = r
++}
++
++// inferFromTypesOnce keeps the walks that found none of the type parameters of their inferences. Such a walk changes
++// nothing and reads nothing else of the inferences, so a later one for the same type parameters is not needed.
++func (c *Checker) inferFromTypesOnce(n *InferenceState, source *Type, target *Type) {
++	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {
++		return
++	}
++	if c.skipDirectInferenceNodes.Len() != 0 || source.flags&TypeFlagsPrimitive != 0 {
++		c.inferFromTypesWorker(n, source, target)
++		return
++	}
++	var b keyBuilder
++	b.writeType(source)
++	b.writeType(target)
++	b.writeUint64(uint64(n.priority&^InferencePriorityReturnType)<<1 | uint64(core.IfElse(n.contravariant, 1, 0)))
++	for _, inference := range n.inferences {
++		b.writeType(inference.typeParameter)
++	}
++	key := b.hash()
++	if _, ok := c.blindWalks[key]; ok {
++		return
++	}
++	effects, found, steps := c.inferEffects(), c.inferencesFound, c.inferSteps
++	flags := c.reliabilityFlags
++	c.reliabilityFlags = 0
++	c.inferFromTypesWorker(n, source, target)
++	if c.inferSteps-steps >= 4 && found == c.inferencesFound && effects == c.inferEffects() && c.reliabilityFlags == 0 && c.openMembers == 0 {
++		if c.blindWalks == nil {
++			c.blindWalks = make(map[CacheHashKey]struct{})
++		}
++		c.blindWalks[key] = struct{}{}
++	}
++	c.reliabilityFlags |= flags
++}
++
++func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) {
++	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {
++		return
++	}
++	r := n.recorder
++	if r == nil {
++		c.inferFromTypesWorker(n, source, target)
++		return
++	}
++	r.calls = append(r.calls, inferCall{source, target, n.priority &^ InferencePriorityReturnType, n.contravariant, n.bivariant})
++	n.recorder = nil
++	effects := c.inferEffects()
++	c.inferFromTypesWorker(n, source, target)
++	r.nested += c.inferEffects() - effects
++	n.recorder = r
++}
 --- a/internal/checker/inference.go
 +++ b/internal/checker/inference.go
-@@ -837,10 +837,14 @@
+@@ -30,6 +30,7 @@
+ 	sourceStack       []*Type
+ 	targetStack       []*Type
+ 	next              *InferenceState
++	recorder          *inferRecorder
+ }
+ 
+ func (c *Checker) getInferenceState() *InferenceState {
+@@ -61,14 +62,12 @@
+ 	n.priority = priority
+ 	n.inferencePriority = InferencePriorityMaxValue
+ 	n.contravariant = contravariant
+-	c.inferFromTypes(n, originalSource, originalTarget)
++	c.inferFromTypesOnce(n, originalSource, originalTarget)
+ 	c.putInferenceState(n)
+ }
+ 
+-func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) {
+-	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {
+-		return
+-	}
++func (c *Checker) inferFromTypesWorker(n *InferenceState, source *Type, target *Type) {
++	c.inferSteps++
+ 	if source == c.wildcardType || source == c.blockedStringType {
+ 		// We are inferring from an 'any' type. We want to infer this type for every type parameter
+ 		// referenced in the target type, so we record it as the propagation type and infer from the
+@@ -155,7 +154,7 @@
+ 		if c.isFromInferenceBlockedSource(source) {
+ 			return
+ 		}
+-		inference := getInferenceInfoForType(n, target)
++		inference := c.getInferenceInfoForType(n, target)
+ 		if inference != nil {
+ 			// If target is a type parameter, make an inference, unless the source type contains
+ 			// a "non-inferrable" type. Types with this flag set are markers used to prevent inference.
+@@ -473,7 +472,7 @@
+ 		// equal priority (i.e. of equal quality) to what we would infer for a naked type
+ 		// parameter.
+ 		for _, t := range targets {
+-			if getInferenceInfoForType(n, t) != nil {
++			if c.getInferenceInfoForType(n, t) != nil {
+ 				nakedTypeVariable = t
+ 				typeVariableCount++
+ 			} else {
+@@ -493,7 +492,7 @@
+ 			// If every target is an intersection of types containing a single naked type variable,
+ 			// make a lower priority inference to that type variable. This handles inferring from
+ 			// 'A | B' to 'T & (X | Y)' where we want to infer 'A | B' for T.
+-			intersectionTypeVariable := getSingleTypeVariableFromIntersectionTypes(n, targets)
++			intersectionTypeVariable := c.getSingleTypeVariableFromIntersectionTypes(n, targets)
+ 			if intersectionTypeVariable != nil {
+ 				c.inferWithPriority(n, source, intersectionTypeVariable, InferencePriorityNakedTypeVariable)
+ 			}
+@@ -520,7 +519,7 @@
+ 		// make from nested naked type variables and given slightly higher priority by virtue
+ 		// of being first in the candidates array.
+ 		for _, t := range targets {
+-			if getInferenceInfoForType(n, t) != nil {
++			if c.getInferenceInfoForType(n, t) != nil {
+ 				typeVariableCount++
+ 			} else {
+ 				c.inferFromTypes(n, source, t)
+@@ -533,20 +532,20 @@
+ 	// we only infer to single naked type variables.
+ 	if targetFlags&TypeFlagsIntersection != 0 && typeVariableCount == 1 || targetFlags&TypeFlagsIntersection == 0 && typeVariableCount > 0 {
+ 		for _, t := range targets {
+-			if getInferenceInfoForType(n, t) != nil {
++			if c.getInferenceInfoForType(n, t) != nil {
+ 				c.inferWithPriority(n, source, t, InferencePriorityNakedTypeVariable)
+ 			}
+ 		}
+ 	}
+ }
+ 
+-func getSingleTypeVariableFromIntersectionTypes(n *InferenceState, types []*Type) *Type {
++func (c *Checker) getSingleTypeVariableFromIntersectionTypes(n *InferenceState, types []*Type) *Type {
+ 	var typeVariable *Type
+ 	for _, t := range types {
+ 		if t.flags&TypeFlagsIntersection == 0 {
+ 			return nil
+ 		}
+-		v := core.Find(t.Types(), func(t *Type) bool { return getInferenceInfoForType(n, t) != nil })
++		v := core.Find(t.Types(), func(t *Type) bool { return c.getInferenceInfoForType(n, t) != nil })
+ 		if v == nil || typeVariable != nil && v != typeVariable {
+ 			return nil
+ 		}
+@@ -594,7 +593,7 @@
+ 			// If we are inferring from a string literal type to a type variable whose constraint includes one of the
+ 			// allowed template literal placeholder types, infer from a literal type corresponding to the constraint.
+ 			if source.flags&TypeFlagsStringLiteral != 0 && target.flags&TypeFlagsTypeVariable != 0 {
+-				if inferenceContext := getInferenceInfoForType(n, target); inferenceContext != nil {
++				if inferenceContext := c.getInferenceInfoForType(n, target); inferenceContext != nil {
+ 					if constraint := c.getBaseConstraintOfType(inferenceContext.typeParameter); constraint != nil && !IsTypeAny(constraint) {
+ 						allTypeFlags := TypeFlagsNone
+ 						for _, t := range constraint.Distributed() {
+@@ -707,7 +706,7 @@
+ 	}
+ }
+ 
+-func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *Type) {
++func (c *Checker) inferFromObjectTypesWorker(n *InferenceState, source *Type, target *Type) {
+ 	if source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && (source.Target() == target.Target() || c.isArrayType(source) && c.isArrayType(target)) {
+ 		// If source and target are references to the same generic type, infer from type arguments
+ 		c.inferFromReferenceTypeArguments(n, source, target)
+@@ -767,7 +766,7 @@
+ 				if middleLength == 2 {
+ 					if elementInfos[startLength].flags&elementInfos[startLength+1].flags&ElementFlagsVariadic != 0 {
+ 						// Middle of target is [...T, ...U] and source is tuple type
+-						targetInfo := getInferenceInfoForType(n, elementTypes[startLength])
++						targetInfo := c.getInferenceInfoForType(n, elementTypes[startLength])
+ 						if targetInfo != nil && targetInfo.impliedArity >= 0 {
+ 							// Infer slices from source based on implied arity of T.
+ 							c.inferFromTypes(n, c.sliceTupleType(source, startLength, endLength+sourceArity-targetInfo.impliedArity), elementTypes[startLength])
+@@ -776,7 +775,7 @@
+ 					} else if elementInfos[startLength].flags&ElementFlagsVariadic != 0 && elementInfos[startLength+1].flags&ElementFlagsRest != 0 {
+ 						// Middle of target is [...T, ...rest] and source is tuple type
+ 						// if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
+-						if info := getInferenceInfoForType(n, elementTypes[startLength]); info != nil {
++						if info := c.getInferenceInfoForType(n, elementTypes[startLength]); info != nil {
+ 							constraint := c.getBaseConstraintOfType(info.typeParameter)
+ 							if constraint != nil && isTupleType(constraint) && constraint.TargetTupleType().combinedFlags&ElementFlagsVariable == 0 {
+ 								impliedArity := constraint.TargetTupleType().fixedLength
+@@ -789,7 +788,7 @@
+ 					} else if elementInfos[startLength].flags&ElementFlagsRest != 0 && elementInfos[startLength+1].flags&ElementFlagsVariadic != 0 {
+ 						// Middle of target is [...rest, ...T] and source is tuple type
+ 						// if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
+-						if info := getInferenceInfoForType(n, elementTypes[startLength+1]); info != nil {
++						if info := c.getInferenceInfoForType(n, elementTypes[startLength+1]); info != nil {
+ 							constraint := c.getBaseConstraintOfType(info.typeParameter)
+ 							if constraint != nil && isTupleType(constraint) && constraint.TargetTupleType().combinedFlags&ElementFlagsVariable == 0 {
+ 								impliedArity := constraint.TargetTupleType().fixedLength
+@@ -837,10 +836,14 @@
  }
  
  func (c *Checker) inferFromProperties(n *InferenceState, source *Type, target *Type) {
@@ -783,9 +1732,123 @@ translate.py applies this to a temporary copy of the source at commit
  			c.inferFromTypes(n, c.removeMissingType(c.getTypeOfSymbol(sourceProp), sourceProp.Flags()&ast.SymbolFlagsOptional != 0), c.removeMissingType(c.getTypeOfSymbol(targetProp), targetProp.Flags()&ast.SymbolFlagsOptional != 0))
  		}
  	}
+@@ -969,7 +972,7 @@
+ 		// where T is a type variable. Use inferTypeForHomomorphicMappedType to infer a suitable source
+ 		// type and then make a secondary inference from that type to T. We make a secondary inference
+ 		// such that direct inferences to T get priority over inferences to Partial<T>, for example.
+-		inference := getInferenceInfoForType(n, constraintType.AsIndexType().target)
++		inference := c.getInferenceInfoForType(n, constraintType.AsIndexType().target)
+ 		if inference != nil && !inference.isFixed && !c.isFromInferenceBlockedSource(source) {
+ 			inferredType := c.inferTypeForHomomorphicMappedType(source, target, constraintType)
+ 			if inferredType != nil {
+@@ -1528,11 +1531,15 @@
+ 	return nil
+ }
+ 
+-func getInferenceInfoForType(n *InferenceState, t *Type) *InferenceInfo {
++func (c *Checker) getInferenceInfoForType(n *InferenceState, t *Type) *InferenceInfo {
+ 	if t.flags&TypeFlagsTypeVariable != 0 {
++		if n.recorder != nil {
++			n.recorder.unsafe = true
++		}
+ 		t = getNonDistributedTypeParameter(t)
+ 		for _, inference := range n.inferences {
+ 			if t == inference.typeParameter {
++				c.inferencesFound++
+ 				return inference
+ 			}
+ 		}
+--- a/internal/checker/jsx.go
++++ b/internal/checker/jsx.go
+@@ -1018,6 +1018,9 @@
+ func (c *Checker) getJsxManagedAttributesFromLocatedAttributes(context *ast.Node, ns *ast.Symbol, attributesType *Type) *Type {
+ 	managedSym := c.getJsxLibraryManagedAttributes(ns)
+ 	if managedSym != nil {
++		if !ast.IsJsxOpeningFragment(context) && isJsxIntrinsicTagName(context.TagName()) && len(c.instantiationStack) == 0 && c.conditionalConstraintDepth == 0 && c.skipDirectInferenceNodes.Len() == 0 && c.tracer == nil {
++			return c.managedAttributesOfIntrinsic(context, managedSym, attributesType)
++		}
+ 		ctorType := c.getStaticTypeOfReferencedJsxConstructor(context)
+ 		result := c.instantiateAliasOrInterfaceWithDefaults(managedSym, []*Type{ctorType, attributesType}, ast.IsInJSFile(context))
+ 		if result != nil {
+--- a/internal/checker/managed_memo.go
++++ b/internal/checker/managed_memo.go
+@@ -0,0 +1,46 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/ast"
++
++// Go makes a new signature type for each <div>, so no cache finds JSX.LibraryManagedAttributes for it again. When two
++// evaluations in a row gave the same type and made as many types, symbols, signatures and instantiations, each later one
++// does the same work for another new signature, so it only adds the instantiations.
++
++type managedKey struct {
++	symbol     *ast.Symbol
++	element    *Type
++	attributes *Type
++	javaScript bool
++}
++
++type managedEvaluation struct {
++	result                                     *Type
++	types, symbols, signatures, instantiations uint32
++	errors                                     int
++	repeats                                    bool
++}
++
++func (c *Checker) managedAttributesOfIntrinsic(context *ast.Node, managedSym *ast.Symbol, attributesType *Type) *Type {
++	key := managedKey{managedSym, c.getIntrinsicAttributesTypeFromJsxOpeningLikeElement(context), attributesType, ast.IsInJSFile(context)}
++	last, known := c.managedMemo[key]
++	if known && last.repeats && c.instantiationCount+last.instantiations < 5_000_000 {
++		c.instantiationCount += last.instantiations
++		c.TotalInstantiationCount += last.instantiations
++		return last.result
++	}
++	types, symbols, signatures, instantiations, errors := c.TypeCount, c.SymbolCount, c.SignatureCount, c.TotalInstantiationCount, c.diagnostics.Added
++	ctorType := c.getStaticTypeOfReferencedJsxConstructor(context)
++	result := c.instantiateAliasOrInterfaceWithDefaults(managedSym, []*Type{ctorType, attributesType}, ast.IsInJSFile(context))
++	if result == nil {
++		result = attributesType
++	}
++	now := managedEvaluation{result, c.TypeCount - types, c.SymbolCount - symbols, c.SignatureCount - signatures, c.TotalInstantiationCount - instantiations, c.diagnostics.Added - errors, false}
++	if now.errors == 0 {
++		now.repeats = known && last.result == now.result && last.types == now.types && last.symbols == now.symbols && last.signatures == now.signatures && last.instantiations == now.instantiations
++		if c.managedMemo == nil {
++			c.managedMemo = make(map[managedKey]managedEvaluation)
++		}
++		c.managedMemo[key] = now
++	}
++	return result
++}
+--- a/internal/checker/maybe_keys.go
++++ b/internal/checker/maybe_keys.go
+@@ -0,0 +1,24 @@
++package checker
++
++import "slices"
++
++// Up to this many keys, a look at each is cheaper than a set.
++const maybeScanLimit = 16
++
++func (r *Relater) hasMaybeKey(k CacheHashKey) bool {
++	if len(r.maybeKeys) <= maybeScanLimit {
++		return slices.Contains(r.maybeKeys, k)
++	}
++	return r.maybeKeysSet.Has(k)
++}
++
++func (r *Relater) pushMaybeKey(k CacheHashKey) {
++	r.maybeKeys = append(r.maybeKeys, k)
++	if n := len(r.maybeKeys); n > maybeScanLimit+1 {
++		r.maybeKeysSet.Add(k)
++	} else if n == maybeScanLimit+1 {
++		for _, k := range r.maybeKeys {
++			r.maybeKeysSet.Add(k)
++		}
++	}
++}
 --- a/internal/checker/member_layout.go
 +++ b/internal/checker/member_layout.go
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,189 @@
 +package checker
 +
 +import (
@@ -933,6 +1996,9 @@ translate.py applies this to a temporary copy of the source at commit
 +		}
 +		c.memberLayouts[key] = layout
 +	}
++	if t.objectFlags&ObjectFlagsMembersResolved != 0 {
++		c.memberChanges++
++	}
 +	t.objectFlags |= ObjectFlagsMembersResolved
 +	data := t.AsStructuredType()
 +	data.members = nil
@@ -1024,9 +2090,195 @@ translate.py applies this to a temporary copy of the source at commit
  		// don't include an empty object literal if there were no other static-side
  		// properties to write, i.e. `abstract class C { }` becomes `abstract new () => {}`
  		// and not `(abstract new () => {}) & {}`
+--- a/internal/checker/property_walk.go
++++ b/internal/checker/property_walk.go
+@@ -0,0 +1,109 @@
++package checker
++
++import (
++	"slices"
++
++	"github.com/microsoft/TypeScript/tsc/internal/ast"
++)
++
++// propertyCursor finds the properties of one type by name. Callers mostly ask in the order of the list.
++type propertyCursor struct {
++	view propertyView
++	next int
++	ok   bool
++}
++
++func (c *Checker) newPropertyCursor(t *Type) propertyCursor {
++	if t.flags&TypeFlagsObject == 0 || t.objectFlags&ObjectFlagsMapped != 0 || t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
++		return propertyCursor{}
++	}
++	return propertyCursor{view: c.resolveStructuredTypeMembers(t).propertyView(), ok: true}
++}
++
++func (c *Checker) nextProperty(p *propertyCursor, t *Type, name string) *ast.Symbol {
++	if p.ok {
++		if p.next < len(p.view.declared) && p.view.declared[p.next].Name() == name {
++			p.next++
++			return c.propertyAt(p.view, p.next-1)
++		}
++		if p.view.lazy != nil {
++			if i, ok := p.view.lazy.layout.index[name]; ok {
++				p.next = int(i) + 1
++				return c.lazyMemberAt(p.view.lazy, int(i))
++			}
++		} else if len(p.view.declared) <= 8 {
++			for i, s := range p.view.declared {
++				if s.Name() == name {
++					p.next = i + 1
++					return s
++				}
++			}
++		} else {
++			return c.getPropertyOfType(t, name)
++		}
++		if !c.mayBeAugmented(name) {
++			return nil
++		}
++	}
++	return c.getPropertyOfType(t, name)
++}
++
++// hasNextProperty is nextProperty for callers that do not need the symbol.
++func (c *Checker) hasNextProperty(p *propertyCursor, t *Type, name string) bool {
++	if p.next < len(p.view.declared) && p.view.declared[p.next].Name() == name {
++		p.next++
++		return true
++	}
++	if p.view.lazy != nil {
++		if i, ok := p.view.lazy.layout.index[name]; ok {
++			p.next = int(i) + 1
++			return true
++		}
++		if !c.mayBeAugmented(name) {
++			return false
++		}
++	}
++	return c.nextProperty(p, t, name) != nil
++}
++
++// longList keeps the places of a long property list by name, and the places that every source must look at.
++type longList struct {
++	asked  []int32
++	byName map[string]int32
++	n      int
++}
++
++// placesToPair gives the places in a long list that are required or that the source can have.
++func (c *Checker) placesToPair(p *propertyCursor, target propertyView) []int32 {
++	if !p.ok || len(p.view.declared) >= len(target.declared) {
++		return nil
++	}
++	c.mayBeAugmented("")
++	if !c.augmentNames.ready {
++		return nil
++	}
++	key := &target.declared[0]
++	l := c.longLists[key]
++	if l == nil || l.n != len(target.declared) {
++		l = &longList{byName: make(map[string]int32, len(target.declared)), n: len(target.declared)}
++		for i, s := range target.declared {
++			l.byName[s.Name()] = int32(i)
++			if s.Flags()&ast.SymbolFlagsOptional == 0 && s.CheckFlags()&ast.CheckFlagsPartial == 0 || c.mayBeAugmented(s.Name()) {
++				l.asked = append(l.asked, int32(i))
++			}
++		}
++		if c.longLists == nil {
++			c.longLists = make(map[**ast.Symbol]*longList)
++		}
++		c.longLists[key] = l
++	}
++	places := make([]int32, len(l.asked), len(l.asked)+len(p.view.declared))
++	copy(places, l.asked)
++	for _, s := range p.view.declared {
++		if i, ok := l.byName[s.Name()]; ok {
++			places = append(places, i)
++		}
++	}
++	slices.Sort(places)
++	return slices.Compact(places)
++}
 --- a/internal/checker/relater.go
 +++ b/internal/checker/relater.go
-@@ -679,7 +679,7 @@
+@@ -97,13 +97,21 @@
+ 
+ type Relation struct {
+ 	results map[CacheHashKey]RelationComparisonResult
++	plain   relationTable
+ }
+ 
+ func (r *Relation) get(key CacheHashKey) RelationComparisonResult {
++	if k, ok := plainKey(key); ok {
++		return r.plain.get(k)
++	}
+ 	return r.results[key]
+ }
+ 
+ func (r *Relation) set(key CacheHashKey, result RelationComparisonResult) {
++	if k, ok := plainKey(key); ok {
++		r.plain.set(k, result)
++		return
++	}
+ 	if r.results == nil {
+ 		r.results = make(map[CacheHashKey]RelationComparisonResult)
+ 	}
+@@ -111,7 +119,7 @@
+ }
+ 
+ func (r *Relation) size() int {
+-	return len(r.results)
++	return len(r.results) + r.plain.used
+ }
+ 
+ func (c *Checker) isTypeIdenticalTo(source *Type, target *Type) bool {
+@@ -176,7 +184,12 @@
+ 	if source == target {
+ 		return true
+ 	}
+-	if relation != c.identityRelation {
++	if source.flags&target.flags&TypeFlagsObject != 0 {
++		// No simple rule is for two object types.
++		if relation == c.identityRelation && source.flags != target.flags {
++			return false
++		}
++	} else if relation != c.identityRelation {
+ 		if relation == c.comparableRelation && target.flags&TypeFlagsNever == 0 && c.isSimpleTypeRelatedTo(target, source, relation, nil) || c.isSimpleTypeRelatedTo(source, target, relation, nil) {
+ 			return true
+ 		}
+@@ -202,6 +215,10 @@
+ 	return false
+ }
+ 
++// The rules for primitive types need one of these flags in the source.
++const primitiveRuleSource = TypeFlagsStringLike | TypeFlagsNumberLike | TypeFlagsBigIntLike | TypeFlagsBooleanLike | TypeFlagsESSymbolLike |
++	TypeFlagsEnum | TypeFlagsEnumLiteral | TypeFlagsUndefined | TypeFlagsNull
++
+ func (c *Checker) isSimpleTypeRelatedTo(source *Type, target *Type, relation *Relation, errorReporter ErrorReporter) bool {
+ 	s := source.flags
+ 	t := target.flags
+@@ -214,6 +231,9 @@
+ 	if t&TypeFlagsNever != 0 {
+ 		return false
+ 	}
++	if s&primitiveRuleSource == 0 {
++		goto rest
++	}
+ 	if s&TypeFlagsStringLike != 0 && t&TypeFlagsString != 0 {
+ 		return true
+ 	}
+@@ -254,6 +274,7 @@
+ 	if s&TypeFlagsNull != 0 && (!c.strictNullChecks && t&TypeFlagsUnionOrIntersection == 0 || t&TypeFlagsNull != 0) {
+ 		return true
+ 	}
++rest:
+ 	if s&TypeFlagsObject != 0 && t&TypeFlagsNonPrimitive != 0 && !(relation == c.strictSubtypeRelation && c.IsEmptyAnonymousObjectType(source) && source.objectFlags&ObjectFlagsFreshLiteral == 0) {
+ 		return true
+ 	}
+@@ -679,7 +700,7 @@
  func (c *Checker) isWeakType(t *Type) bool {
  	if t.flags&TypeFlagsObject != 0 {
  		resolved := c.resolveStructuredTypeMembers(t)
@@ -1035,7 +2287,7 @@ translate.py applies this to a temporary copy of the source at commit
  			return p.Flags()&ast.SymbolFlagsOptional != 0
  		})
  	}
-@@ -693,7 +693,7 @@
+@@ -693,7 +714,7 @@
  }
  
  func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsxAttributes bool) bool {
@@ -1044,20 +2296,28 @@ translate.py applies this to a temporary copy of the source at commit
  		if c.isKnownProperty(target, prop.Name(), isComparingJsxAttributes) {
  			return true
  		}
-@@ -975,8 +975,8 @@
+@@ -975,20 +996,29 @@
  }
  
  func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requireOptionalProperties bool, matchDiscriminantProperties bool, propsOut *[]*ast.Symbol) *ast.Symbol {
 -	properties := c.getPropertiesOfType(target)
 -	for _, targetProp := range properties {
 +	properties := c.getPropertyView(target)
++	cursor := c.newPropertyCursor(source)
 +	for i, targetProp := range properties.declared {
++		if !requireOptionalProperties && targetProp.Flags()&ast.SymbolFlagsOptional != 0 {
++			continue
++		}
  		// TODO: remove this when we support static private identifier fields and find other solutions to get privateNamesAndStaticFields test to pass
  		if isStaticPrivateIdentifierProperty(targetProp) {
  			continue
-@@ -984,11 +984,13 @@
+ 		}
  		if requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {
- 			sourceProp := c.getPropertyOfType(source, targetProp.Name())
+-			sourceProp := c.getPropertyOfType(source, targetProp.Name())
++			if !matchDiscriminantProperties && cursor.ok && c.hasNextProperty(&cursor, source, targetProp.Name()) {
++				continue
++			}
++			sourceProp := c.nextProperty(&cursor, source, targetProp.Name())
  			if sourceProp == nil {
 +				targetProp = c.propertyAt(properties, i)
  				if propsOut == nil {
@@ -1069,7 +2329,7 @@ translate.py applies this to a temporary copy of the source at commit
  				targetType := c.getTypeOfSymbol(targetProp)
  				if targetType.flags&TypeFlagsUnit != 0 {
  					sourceType := c.getTypeOfSymbol(sourceProp)
-@@ -1152,7 +1154,9 @@
+@@ -1152,7 +1182,9 @@
  func (c *Checker) getKeyPropertyCandidateName(types []*Type) string {
  	for _, t := range types {
  		if t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0 {
@@ -1080,7 +2340,57 @@ translate.py applies this to a temporary copy of the source at commit
  				if isUnitType(c.getTypeOfSymbol(p)) {
  					return p.Name()
  				}
-@@ -2709,7 +2713,7 @@
+@@ -1431,6 +1463,9 @@
+ 			}
+ 		}
+ 	}
++	if len(links.variances) == 0 {
++		c.unsettledReads++
++	}
+ 	return links.variances
+ }
+ 
+@@ -2048,6 +2083,7 @@
+ 
+ func (c *Checker) getTypePredicateOfSignature(sig *Signature) *TypePredicate {
+ 	if sig.getResolvedTypePredicate(c) == nil {
++		c.unsettledReads++
+ 		switch {
+ 		case sig.target != nil:
+ 			targetTypePredicate := c.getTypePredicateOfSignature(sig.target)
+@@ -2066,7 +2102,9 @@
+ 					}
+ 				case ast.IsFunctionLikeDeclaration(sig.declaration) && (sig.resolvedReturnType == nil || sig.resolvedReturnType.flags&TypeFlagsBoolean != 0) && c.getParameterCount(sig) > 0:
+ 					sig.setResolvedTypePredicate(c, c.noTypePredicate) // avoid infinite loop
++					c.openMembers++                                    // the body can see noTypePredicate
+ 					sig.setResolvedTypePredicate(c, c.getTypePredicateFromBody(sig.declaration))
++					c.openMembers--
+ 				}
+ 			}
+ 		}
+@@ -2607,7 +2645,9 @@
+ }
+ 
+ func (c *Checker) putRelater(r *Relater) {
+-	r.maybeKeysSet.Clear()
++	if len(r.maybeKeys) > maybeScanLimit {
++		r.maybeKeysSet.Clear()
++	}
+ 	*r = Relater{
+ 		c:            c,
+ 		maybeKeys:    r.maybeKeys[:0],
+@@ -2692,7 +2732,9 @@
+ 			}
+ 		}
+ 	}
+-	if r.relation == r.c.comparableRelation && target.flags&TypeFlagsNever == 0 && r.c.isSimpleTypeRelatedTo(target, source, r.relation, nil) ||
++	if source.flags&target.flags&TypeFlagsObject != 0 {
++		// No simple rule is for two object types.
++	} else if r.relation == r.c.comparableRelation && target.flags&TypeFlagsNever == 0 && r.c.isSimpleTypeRelatedTo(target, source, r.relation, nil) ||
+ 		r.c.isSimpleTypeRelatedTo(source, target, r.relation, core.IfElse(reportErrors, r.reportError, nil)) {
+ 		return TernaryTrue
+ 	}
+@@ -2709,7 +2751,7 @@
  		isPerformingCommonPropertyChecks := (r.relation != r.c.comparableRelation || isUnitType(source)) &&
  			intersectionState&IntersectionStateTarget == 0 &&
  			source.flags&(TypeFlagsPrimitive|TypeFlagsObject|TypeFlagsIntersection) != 0 && source != r.c.globalObjectType &&
@@ -1089,7 +2399,7 @@ translate.py applies this to a temporary copy of the source at commit
  		isComparingJsxAttributes := source.objectFlags&ObjectFlagsJsxAttributes != 0
  		if isPerformingCommonPropertyChecks && !r.c.hasCommonProperties(source, target, isComparingJsxAttributes) {
  			if reportErrors {
-@@ -2867,8 +2871,25 @@
+@@ -2867,8 +2909,25 @@
  
  func (c *Checker) isTypeSubsetOfUnion(source *Type, target *Type) bool {
  	if source.flags&TypeFlagsUnion != 0 {
@@ -1117,7 +2427,89 @@ translate.py applies this to a temporary copy of the source at commit
  				return false
  			}
  		}
-@@ -4282,12 +4303,18 @@
+@@ -3119,7 +3178,7 @@
+ 		return TernaryFalse
+ 	}
+ 	// If source and target are already being compared, consider them related with assumptions
+-	if r.maybeKeysSet.Has(id) {
++	if r.hasMaybeKey(id) {
+ 		return TernaryMaybe
+ 	}
+ 	// A constrained key indicates that we have type references that reference constrained
+@@ -3127,7 +3186,7 @@
+ 	// were unconstrained.
+ 	if constrained {
+ 		broadestEquivalentId, _ := getRelationKey(source, target, intersectionState, r.relation == r.c.identityRelation, true /*ignoreConstraints*/)
+-		if r.maybeKeysSet.Has(broadestEquivalentId) {
++		if r.hasMaybeKey(broadestEquivalentId) {
+ 			return TernaryMaybe
+ 		}
+ 	}
+@@ -3138,8 +3197,7 @@
+ 		return TernaryMaybe
+ 	}
+ 	maybeStart := len(r.maybeKeys)
+-	r.maybeKeys = append(r.maybeKeys, id)
+-	r.maybeKeysSet.Add(id)
++	r.pushMaybeKey(id)
+ 	saveExpandingFlags := r.expandingFlags
+ 	if recursionFlags&RecursionFlagsSource != 0 {
+ 		r.sourceStack = append(r.sourceStack, source)
+@@ -3201,12 +3259,17 @@
+ 
+ func (r *Relater) resetMaybeStack(maybeStart int, propagatingVarianceFlags RelationComparisonResult, markAllAsSucceeded bool) {
+ 	for i := maybeStart; i < len(r.maybeKeys); i++ {
+-		r.maybeKeysSet.Delete(r.maybeKeys[i])
++		if maybeStart > maybeScanLimit {
++			r.maybeKeysSet.Delete(r.maybeKeys[i])
++		}
+ 		if markAllAsSucceeded {
+ 			r.relation.set(r.maybeKeys[i], RelationComparisonResultSucceeded|propagatingVarianceFlags)
+ 			r.relationCount--
+ 		}
+ 	}
++	if maybeStart <= maybeScanLimit && len(r.maybeKeys) > maybeScanLimit {
++		r.maybeKeysSet.Clear()
++	}
+ 	r.maybeKeys = r.maybeKeys[:maybeStart]
+ }
+ 
+@@ -4263,7 +4326,33 @@
+ 		}
+ 	}
+ 	requireOptionalProperties := (r.relation == r.c.subtypeRelation || r.relation == r.c.strictSubtypeRelation) && !isObjectLiteralType(source) && !r.c.isEmptyArrayLiteralType(source) && !isTupleType(source)
+-	unmatchedProperty := r.c.getUnmatchedProperty(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/)
++	// This is getUnmatchedProperty, but it keeps what it finds for the walk below.
++	var unmatchedProperty *ast.Symbol
++	pairBase, seen := len(r.c.pairs), r.c.memberChanges
++	defer func() { r.c.pairs = r.c.pairs[:pairBase] }()
++	targetProperties := r.c.getPropertyView(target)
++	cursor := r.c.newPropertyCursor(source)
++	var places []int32 // The places to look at in a long list, or nil for all
++	if !requireOptionalProperties && len(targetProperties.declared) >= 16 {
++		places = r.c.placesToPair(&cursor, targetProperties)
++	}
++	for k := range core.IfElse(places != nil, len(places), len(targetProperties.declared)) {
++		i := k
++		if places != nil {
++			i = int(places[k])
++		}
++		targetProp := targetProperties.declared[i]
++		var sourceProp *ast.Symbol
++		if (requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0) && !isStaticPrivateIdentifierProperty(targetProp) {
++			sourceProp = r.c.nextProperty(&cursor, source, targetProp.Name())
++			if sourceProp == nil {
++				unmatchedProperty = r.c.propertyAt(targetProperties, i)
++				break
++			}
++		}
++		r.c.pairs = append(r.c.pairs, sourceProp)
++	}
++	cursor.next = 0
+ 	if unmatchedProperty != nil {
+ 		if reportErrors && r.c.shouldReportUnmatchedPropertyError(source, target) {
+ 			r.reportUnmatchedProperty(source, target, unmatchedProperty, requireOptionalProperties)
+@@ -4282,12 +4371,33 @@
  	}
  	// We only call this for union target types when we're attempting to do excess property checking - in those cases, we want to get _all possible props_
  	// from the target union, across all members
@@ -1125,19 +2517,90 @@ translate.py applies this to a temporary copy of the source at commit
 +	properties := r.c.getPropertyView(target)
  	numericNamesOnly := isTupleType(source) && isTupleType(target)
 -	for _, targetProp := range excludeProperties(properties, excludedProperties) {
-+	for i, targetProp := range properties.declared {
++	if seen != r.c.memberChanges {
++		places = nil
++	}
++	for k := range core.IfElse(places != nil, len(places), len(properties.declared)) {
++		i := k
++		if places != nil {
++			i = int(places[k])
++		}
++		targetProp := properties.declared[i]
  		name := targetProp.Name()
 +		if excludedProperties.Len() != 0 && excludedProperties.Has(name) {
 +			continue
 +		}
  		if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 && (!numericNamesOnly || isNumericLiteralName(name) || name == "length") && (!optionalsOnly || targetProp.Flags()&ast.SymbolFlagsOptional != 0) {
- 			sourceProp := r.c.getPropertyOfType(source, name)
+-			sourceProp := r.c.getPropertyOfType(source, name)
++			var sourceProp *ast.Symbol
++			if seen == r.c.memberChanges {
++				if sourceProp = r.c.pairs[pairBase+k]; sourceProp == nil {
++					sourceProp = r.c.nextProperty(&cursor, source, name)
++				}
++			} else {
++				sourceProp = r.c.getPropertyOfType(source, name)
++			}
 +			if sourceProp != nil {
 +				targetProp = r.c.propertyAt(properties, i)
 +			}
  			if sourceProp != nil && sourceProp != targetProp {
  				related := r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)
  				if related == TernaryFalse {
+--- a/internal/checker/relation_table.go
++++ b/internal/checker/relation_table.go
+@@ -0,0 +1,52 @@
++package checker
++
++// relationTable holds the results of plain keys: two type ids and a state in one word.
++type relationTable struct {
++	keys []uint64
++	vals []uint8
++	used int
++}
++
++func plainKey(k CacheHashKey) (uint64, bool) {
++	// The state is in Hi (state + 1). Ids up to 2^30 leave two bits for it.
++	if k.Hi > 4 || k.Lo>>62 != 0 || k.Lo&(3<<30) != 0 {
++		return 0, false
++	}
++	return k.Lo | (k.Hi-1)<<30, true
++}
++
++func (t *relationTable) find(k uint64) int {
++	mask := uint64(len(t.keys) - 1)
++	i := (k * 0x9e3779b97f4a7c15 >> 32) & mask
++	for t.keys[i] != 0 && t.keys[i] != k {
++		i = (i + 1) & mask
++	}
++	return int(i)
++}
++
++func (t *relationTable) get(k uint64) RelationComparisonResult {
++	if len(t.keys) == 0 {
++		return 0
++	}
++	return RelationComparisonResult(t.vals[t.find(k)])
++}
++
++func (t *relationTable) set(k uint64, v RelationComparisonResult) {
++	if t.used*2 >= len(t.keys) {
++		old := *t
++		n := max(1024, len(old.keys)*2)
++		t.keys, t.vals = make([]uint64, n), make([]uint8, n)
++		for i, x := range old.keys {
++			if x != 0 {
++				j := t.find(x)
++				t.keys[j], t.vals[j] = x, old.vals[i]
++			}
++		}
++	}
++	i := t.find(k)
++	if t.keys[i] == 0 {
++		t.keys[i] = k
++		t.used++
++	}
++	t.vals[i] = uint8(v)
++}
 --- a/internal/checker/services.go
 +++ b/internal/checker/services.go
 @@ -154,7 +154,7 @@
@@ -1149,6 +2612,220 @@ translate.py applies this to a temporary copy of the source at commit
  		if c.isNamedMember(symbol, name) {
  			cb(symbol, name)
  		}
+--- a/internal/checker/tag_memo.go
++++ b/internal/checker/tag_memo.go
+@@ -0,0 +1,211 @@
++package checker
++
++import "github.com/microsoft/TypeScript/tsc/internal/ast"
++
++// A conditional type `R extends I<Tag, infer A, ..> ? X : never` over a union of n types I<"name", ..> is asked for each
++// of the n names. For all but n of the n * n pairs the tags differ and the answer is never. When a member has given
++// never twice after the same work, each other tag gives never too, so only the counts are added.
++
++const minTagMembers = 8
++
++// The memo does nothing where the stack of instantiations gets deeper than this. Go gives up at 100. Slop looks closer at
++// a file that gets half as deep, because its order of files can be another one.
++const deepestTagStack = 50
++
++// tagTest is a conditional type whose extends type depends on no other outer type parameter than the tag.
++type tagTest struct {
++	target    *Type
++	argument  int // the place of the tag in the type arguments of the target
++	parameter int // the place of the tag in the outer type parameters
++}
++
++type tagPair struct {
++	tag     *Type
++	count   uint32
++	depth   int
++	repeats bool
++}
++
++type tagMemo struct {
++	ready bool
++	test  *tagTest
++	pairs map[*Type]tagPair
++}
++
++type tagLoop struct {
++	root *ConditionalRoot
++	args []*Type
++}
++
++func (c *Checker) newTagLoop(root *ConditionalRoot, typeArguments []*Type, union *Type, forConstraint bool) *tagLoop {
++	if forConstraint || union.flags&TypeFlagsUnion == 0 || len(union.Types()) < minTagMembers || c.tracer != nil {
++		return nil
++	}
++	if !root.tags.ready {
++		n := root.node
++		e := ast.SkipTypeParentheses(n.ExtendsType)
++		if ast.SkipTypeParentheses(n.FalseType).Kind != ast.KindNeverKeyword || !ast.IsTypeReferenceNode(e) || len(e.TypeArguments()) == 0 {
++			root.tags.ready = true
++			return nil
++		}
++	} else if root.tags.test == nil || !isTag(typeArguments[root.tags.test.parameter]) {
++		return nil
++	}
++	if c.skipDirectInferenceNodes.Len() != 0 || c.conditionalConstraintDepth != 0 || c.findActiveMapper(c.permissiveMapper) != -1 {
++		return nil
++	}
++	return &tagLoop{root: root, args: typeArguments}
++}
++
++func isTag(t *Type) bool {
++	return t.flags&(TypeFlagsStringLiteral|TypeFlagsEnumLiteral) == TypeFlagsStringLiteral
++}
++
++func isPlainReference(t *Type) bool {
++	return t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node == nil && t.Target().objectFlags&ObjectFlagsClassOrInterface != 0
++}
++
++func (c *Checker) mapTaggedMember(tags *tagLoop, t *Type, evaluate func() *Type) *Type {
++	memo := &tags.root.tags
++	last, known := memo.pairs[t]
++	if known && last.repeats && memo.test != nil {
++		tag := tags.args[memo.test.parameter]
++		if c.getRegularTypeOfLiteralType(tag) != last.tag && len(c.instantiationStack)+last.depth < deepestTagStack && c.instantiationCount+last.count < 5_000_000 {
++			c.instantiationCount += last.count
++			c.TotalInstantiationCount += last.count
++			c.deepestInstantiation = max(c.deepestInstantiation, len(c.instantiationStack)+last.depth)
++			return c.neverType
++		}
++	}
++	stack, outer := len(c.instantiationStack), c.deepestInstantiation
++	c.deepestInstantiation = stack
++	flags := c.reliabilityFlags
++	c.reliabilityFlags = 0
++	c.tagExtendsType = nil
++	count, total, symbols, signatures, flows, deferred, errors := c.instantiationCount, c.TotalInstantiationCount, c.SymbolCount, c.SignatureCount, c.flowInvocationCount, len(c.deferredDiagnosticCallbacks), c.diagnostics.Added
++	result := evaluate()
++	deepest := c.deepestInstantiation
++	c.deepestInstantiation = max(deepest, outer)
++	reliable := c.reliabilityFlags == 0
++	c.reliabilityFlags |= flags
++	extendsType := c.tagExtendsType
++	c.tagExtendsType = nil
++	if extendsType == nil || result != c.neverType || !reliable || deepest >= deepestTagStack || c.SymbolCount+c.SignatureCount-symbols-signatures != c.tagCompared ||
++		flows != c.flowInvocationCount || errors != c.diagnostics.Added || deferred != len(c.deferredDiagnosticCallbacks) || c.instantiationCount-count != c.TotalInstantiationCount-total {
++		return result
++	}
++	tag := c.tagDecides(tags, t, extendsType)
++	if tag == nil {
++		return result
++	}
++	pair := tagPair{tag: tag, count: c.instantiationCount - count, depth: deepest - stack}
++	pair.repeats = known && last.count == pair.count && last.depth == pair.depth
++	if memo.pairs == nil {
++		memo.pairs = make(map[*Type]tagPair)
++	}
++	memo.pairs[t] = pair
++	return result
++}
++
++// tagDecides gives the tag of t when it is not the one of the loop and each other tag makes the comparison fail: two
++// references to one class or interface are compared by their type arguments when all variances are reliable.
++func (c *Checker) tagDecides(tags *tagLoop, t *Type, extendsType *Type) *Type {
++	memo := &tags.root.tags
++	if !memo.ready {
++		memo.test = c.findTagTest(tags.root)
++		memo.ready = true
++	}
++	test := memo.test
++	if test == nil || t.objectFlags&ObjectFlagsReference == 0 || t.Target() != test.target || !isPlainReference(extendsType) || extendsType.Target() != test.target {
++		return nil
++	}
++	loopTag := tags.args[test.parameter]
++	tag := c.getRegularTypeOfLiteralType(c.getTypeArguments(t)[test.argument])
++	args := c.getTypeArguments(extendsType)
++	if !isTag(tag) || !isTag(loopTag) || tag == c.getRegularTypeOfLiteralType(loopTag) || args[test.argument] != loopTag {
++		return nil
++	}
++	variances := c.getVariances(test.target)
++	if len(variances) <= test.argument {
++		return nil
++	}
++	for _, v := range variances {
++		if v&VarianceFlagsAllowsStructuralFallback != 0 {
++			return nil
++		}
++	}
++	switch variances[test.argument] & VarianceFlagsVarianceMask {
++	case VarianceFlagsCovariant, VarianceFlagsContravariant, VarianceFlagsInvariant:
++	default:
++		return nil
++	}
++	for _, a := range args {
++		if a.flags&TypeFlagsVoid != 0 {
++			return nil
++		}
++	}
++	// The comparison looks at the members of extendsType first. Without members that depend on the tag, that only makes
++	// members of a type that nobody else has.
++	if len(c.getIndexInfosOfType(extendsType)) != 0 {
++		return nil
++	}
++	for _, b := range c.getBaseTypes(test.target) {
++		if c.couldContainTypeVariables(b) {
++			return nil
++		}
++	}
++	if c.getPermissiveInstantiation(t) != t || c.getPermissiveInstantiation(extendsType) != extendsType || len(c.getMembersOfSymbol(test.target.symbol)) == 0 {
++		return nil
++	}
++	return tag
++}
++
++func (c *Checker) findTagTest(root *ConditionalRoot) *tagTest {
++	extendsType := root.extendsType
++	if !isPlainReference(extendsType) {
++		return nil
++	}
++	var test *tagTest
++	for argument, t := range c.getTypeArguments(extendsType) {
++		if c.isFreeOfOuterTypes(root, t) {
++			continue
++		}
++		parameter := -1
++		for i, p := range root.outerTypeParameters {
++			if p == t {
++				parameter = i
++			}
++		}
++		if parameter < 0 || t == root.checkType || test != nil {
++			return nil
++		}
++		test = &tagTest{target: extendsType.Target(), argument: argument, parameter: parameter}
++	}
++	for _, p := range root.inferTypeParameters {
++		constraint := c.getConstraintOfTypeParameter(p)
++		if constraint != nil && c.couldContainTypeVariables(constraint) {
++			return nil
++		}
++	}
++	return test
++}
++
++func (c *Checker) isFreeOfOuterTypes(root *ConditionalRoot, t *Type) bool {
++	if !c.couldContainTypeVariables(t) {
++		return true
++	}
++	for _, p := range root.inferTypeParameters {
++		if p == t {
++			return true
++		}
++	}
++	if !isPlainReference(t) {
++		return false
++	}
++	for _, a := range c.getTypeArguments(t) {
++		if !c.isFreeOfOuterTypes(root, a) {
++			return false
++		}
++	}
++	return true
++}
 --- a/internal/checker/types.go
 +++ b/internal/checker/types.go
 @@ -1117,6 +1117,7 @@
@@ -1184,7 +2861,16 @@ translate.py applies this to a temporary copy of the source at commit
  }
  
  func (t *ObjectType) AsObjectType() *ObjectType { return t }
-@@ -1235,6 +1233,7 @@
+@@ -1216,6 +1214,8 @@
+ 	ObjectType
+ 	node                  *ast.Node // TypeReferenceNode | ArrayTypeNode | TupleTypeNode when deferred, else nil
+ 	resolvedTypeArguments []*Type
++	generic               uint8 // 0: not known, 1: no type parameter among the arguments, 2: one
++	identicalBase         *Type // What getSingleBaseForNonAugmentingSubtype found
+ }
+ 
+ func (t *TypeReference) AsTypeReference() *TypeReference { return t }
+@@ -1235,6 +1235,7 @@
  	declaredCallSignatures      []*Signature    // Declared call signatures
  	declaredConstructSignatures []*Signature    // Declared construct signatures
  	declaredIndexInfos          []*IndexInfo    // Declared index signatures
@@ -1192,3 +2878,11 @@ translate.py applies this to a temporary copy of the source at commit
  }
  
  func (t *InterfaceType) AsInterfaceType() *InterfaceType { return t }
+@@ -1474,6 +1475,7 @@
+ 	outerTypeParameters []*Type
+ 	instantiations      map[CacheHashKey]*Type
+ 	alias               *TypeAlias
++	tags                tagMemo
+ }
+ 
+ type ConditionalType struct {

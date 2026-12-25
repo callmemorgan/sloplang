@@ -159,6 +159,34 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 ```
 
+## ts-rattle
+
+The [patch for TypeScript's checker](tools/ts/patches/checker.patch) adapts how [ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/7816fdbcce30d89ebb68157f62fccedd50874434) remembers inference steps, tag comparisons and JSX attributes. The six `infer_from_*.ts` programs in [tools/ts/testdata/shortcuts](tools/ts/testdata/shortcuts) come from its tests. ts-rattle is a port of [ts-rust](https://github.com/pingdotgg/ts-rust), and both use this license.
+
+```text
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## External software
 
 Slop's native tools can load PCRE2, zlib and Zstandard from the host system. The optional compiler cache can also use the system OpenSSL library (`libcrypto.so.3`) for BLAKE2s-256. The [TypeScript comparison](apps/ts/README.md#check-it) uses a copy of TypeScript that you supply. The [benchmarks](benchmarks/README.md) can download optional tokenizer data and [Blood executables](benchmarks/blood/README.md) on request. Those libraries, data files and executables are separate from this source distribution and retain their own licenses.

@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M51 and M55 to M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M51 and M54 to M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -63,7 +63,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55 and M59. Together, the two changes cut the longest chain of work in a check roughly in half. It now runs 51 billion instructions in a row instead of 95. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, not the language it's written in. Counted in instructions, [M60](#m60-check-again-after-an-edit) reaches the second goal for most edits. A small edit takes 1.6 to 2 billion instructions, compared to 51 for a fresh run of ts-rattle. We still have to time it.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55, M59 and M54. Together, the three changes cut the longest chain of work in a check by more than half. It ran 95 billion instructions in a row before them, and 51 after the first two. M54 cuts off about another third. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, not the language it's written in. Counted in instructions, [M60](#m60-check-again-after-an-edit) reaches the second goal for most edits. A small edit takes 1.6 to 2 billion instructions, compared to 51 for a fresh run of ts-rattle. We still have to time it.
 
 The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
@@ -78,7 +78,7 @@ The times below are for a full check of that server on our test computer. For st
 | M55 · [Read files in parallel](#m55-read-files-in-parallel) · Delivered | Eight copies of the program read, parse and bind the files. On the server, the busiest copy runs 3 to 5 billion instructions. A single process used to run 29 billion. |
 | M59 · [Share the checking evenly](#m59-share-the-checking-evenly) · Delivered | Eight copies check the files, and a new plan gives each one roughly the same amount of work. On the server, the slowest copy runs 46 billion instructions instead of 66. |
 | M60 · [Check again after an edit](#m60-check-again-after-an-edit) · Delivered | `tsc` can save the loaded project and resume from it. After a change inside one function, checking the server takes 1.6 billion instructions instead of 359. |
-| M54 · Skip more checking work | Count what each idea in ts-rust would save before building it. |
+| M54 · [Skip more checking work](#m54-skip-more-checking-work) · Delivered | Remember more answers in the checker and skip searches that can't find anything. A full check of the server takes 252 billion instructions instead of 360. |
 
 M52 and M53 are no longer separate steps. Smaller values cut memory use by about a fifth in a trial build, but they stopped saving time once the other changes were in. M56 to M58 cover cheaper text, maps and calls.
 
@@ -363,6 +363,35 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M55 | [Read files in parallel](#m55-read-files-in-parallel) |
 | M59 | [Share the checking evenly](#m59-share-the-checking-evenly) |
 | M60 | [Check again after an edit](#m60-check-again-after-an-edit) |
+| M54 | [Skip more checking work](#m54-skip-more-checking-work) |
+
+### M54. Skip more checking work
+
+Go's checker answers many questions more than once. Before building anything, we counted how often that happens on T3 Code and how much each answer costs. Several of our ideas come from ts-rust and ts-rattle, two other ports of the same compiler that remember a lot more. Next, we tried each idea in a small Go version. Here are the ones we kept and what each saves in Go with one checker:
+
+| What the checker does now | `apps/server` | `apps/web` |
+| --- | ---: | ---: |
+| When inferring types from one object to another, it saves the steps for next time and skips searches that found nothing before | 11.2% | 5.1% |
+| When a type picks a union member by its tag, it compares only the tag instead of the whole member | 5.5% | none |
+| When finding a variable's type at a given point, it skips assignments and conditions that can't affect that variable | 3.9% | 5.8% |
+| When comparing two objects, it steps through both property lists in order because the names are mostly in the same places | 1.6% | 6.4% |
+| It checks first whether a type can be simplified at all | 2.8% | 3.3% |
+| It works out the attributes of `<div>` once instead of for every `<div>` | none | 1.9% |
+| It skips work for editor suggestions, which `tsc` never prints | 1.1% | 1.2% |
+| Everything together, with some smaller changes | 26.5% | 24.2% |
+
+The Slop build saves about as much:
+
+| Billions of instructions in a full check | Before | Now | Go | ts-rattle |
+| --- | ---: | ---: | ---: | ---: |
+| `apps/server` | 360 | 252 | 394 | 51 |
+| `apps/server`, in a row | 59 | 38 | | |
+| `apps/web` | 345 | 264 | 262 | 38 |
+| `apps/web`, in a row | 41 | 32 | | |
+
+The rows marked "in a row" show the longest chain of work, which decides how long you wait when enough processors are free. We'll add times when our test computer is quiet.
+
+Remembering an answer is only safe if nothing can change it. A second reviewer tried to break each idea. Five of the first versions printed wrong errors on small programs. Neither T3 Code nor TypeScript's own test files caught any of them. In one case, a function returned early for both kinds of a union, and a loop after it used a property that no longer exists there. We fixed two of those ideas, used another version of the third and dropped the other two. Those small programs are now [part of our tests](../tools/ts/testdata/shortcuts). The output matches Go's across all 12,976 of TypeScript's test files, all 40 of T3 Code's projects and 720 random programs.
 
 ### M60. Check again after an edit
 
