@@ -17,7 +17,7 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import bit_logic, certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage, versions
+from lab import certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage, versions
 from lab.contracts import OPTIONS, Program, Rejected
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, proof_order
@@ -45,10 +45,6 @@ def names(parts):
 def stated(node):
     """Every part of the contracts, rules and proof steps in a declaration."""
     return [part for outer in walk(node) if outer[0] in STATED for part in walk(outer)]
-
-
-def bitwise(node):
-    return node[0] == "complement" or node[0] == "binary" and node[6][4] in bit_logic.BINARY
 
 
 def arithmetic(node):
@@ -171,13 +167,10 @@ class Tree:
                 found[name] = item
                 todo += names([item["node"]])
                 todo += [key for _, key, _ in item.get("substitution", ())]
-                logic = stated(item["node"])
-                if any(map(bitwise, logic)):
-                    raise Unproved("unsupported_contract", "a contract with a bit operation needs a proof of the "
-                                   "whole program")
                 # A case can have the name of a contract operator, such as byte. Without
                 # its union, the same contract would mean something else in this proof.
-                todo += sorted({ty for part in logic if part[0] == "NAME" for ty in self.named.get(part[4], ())})
+                todo += sorted({ty for part in stated(item["node"]) if part[0] == "NAME"
+                                for ty in self.named.get(part[4], ())})
         modules = [{**module, "unions": [ty for ty in module.get("unions", ()) if ty in found]}
                    for module in self.data["modules"]]
         return {"proof_ir": 1, "revision": self.data["revision"], "usize_bits": self.data["usize_bits"],

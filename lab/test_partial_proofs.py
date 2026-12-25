@@ -835,23 +835,46 @@ fn sum(a:Left,b:Right)->u8 ensures out<=9 = 4+5
         text = token + "fn f(n:u8)->Token ensures out==byte(n) = byte(n)\nfn g(n:u8)->Bool ensures out==(byte(n)==decimal(n)) = false\n"
         self.assertEqual(self.states(text + SHOW.format("if g(1) then 1 else 0")), {"f": "proved", "g": "proved"})
 
-    def test_contracts_with_bit_operations_wait(self):
+    def test_contracts_with_bit_operations(self):
         text = """fn low(n:u8)->u8 ensures out==n&15 = n&15
 fn mask(n:u8)->u8 ensures out<=16 = (n&15)+1
 fn mixed(n:u8)->u8 ensures out<=16 = { prove n&15<=15
   (n&15)+1 }
-fn user(n:u8)->u8 ensures out<=255 = if low(n)<200 then low(n)+1 else 0
+fn user(n:u8)->u8 ensures out<=16 = low(n)+1
 """
         self.assertEqual(self.states(text + SHOW.format("widen(mask(low(9))+mixed(1)+user(1))")),
-                         dict(low="unsupported_contract", mask="removed", mixed="unsupported_contract",
-                              user="out_of_range"))
+                         dict(low="proved", mask="removed", mixed="removed", user="removed"))
         text = """type Even = private {n:u8} where n&1==0
-fn half(e:Even)->u8 ensures out<=127 = e.n/2
+fn even(n:u8)->Even = Even(n&254)
+fn next(e:Even)->u8 ensures out==e.n|1 = e.n+1
 fn flip(n:u8)->u8 ensures out==~n = ~n
 fn shift(n:u8)->u8 ensures out==n<<1 = n<<1
 """
-        self.assertEqual(self.states(text + SHOW.format("widen(half(Even(4)))+widen(flip(1))+widen(shift(1))")),
-                         dict.fromkeys(("half", "flip", "shift"), "unsupported_contract"))
+        self.assertEqual(self.states(text + SHOW.format("widen(next(even(9)))+widen(flip(1))+widen(shift(1))")),
+                         dict(even="proved", next="removed", flip="proved", shift="proved"))
+        # Each proof has to read ~n as the same number, whoever calls the function.
+        text = """type Part = Some(u8) | None
+fn flip(p:Part)->u8 ensures out==(match p { Some(n) => ~n, None => 0 }) = match p { Some(n) => ~n, None => 0 }
+fn user(p:Part)->u8 ensures out>0 = if p==Some(255) then 1 else match p { Some(n) => flip(p)+0, None => 1 }
+"""
+        self.assertEqual(self.states(text + SHOW.format("widen(user(Some(3)))")), dict(flip="proved", user="removed"))
+        # No one could mix these two types in code. The clause only costs this function its proof.
+        text = """fn odd(n:u32)->u64 ensures out==(3<<31)+n = u64(n)+6442450944
+fn user(n:u32)->u64 ensures out>=n = odd(n)+0
+fn other(n:u8)->u8 ensures out<=127 = (n>>1)+0
+"""
+        self.assertEqual(self.states(text + SHOW.format("if user(3)==odd(3) then widen(other(4)) else 1")),
+                         dict(odd="contract_type", user="postcondition", other="removed"))
+
+    def test_a_clause_with_a_bit_operation_has_no_quick_test(self):
+        text = """fn count(in v:[u8],n:u8)->u8 requires n&15==0 && v.len<16 ensures out==n+v.len = {
+  let mut m=n
+  for i in 0..v.len invariant m==n+i { m=m+1 }
+  m
+}
+"""
+        self.assertEqual(self.states(text + SHOW.format('widen(count("abcdefg",250))')), dict(count="unproved_call"))
+        self.stops(b"addition overflow")
 
     def test_the_length_of_a_vector(self):
         text = """fn doubled(in v:[usize])->usize ensures out==v.len+v.len = v.len+v.len
