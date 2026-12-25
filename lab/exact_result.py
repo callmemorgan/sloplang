@@ -5,24 +5,52 @@ result. For weaker contracts compare the actual linked return with the
 source checker's symbolic value for these exact arguments.
 """
 
+from dataclasses import replace
+
 from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms, slice_terms
 from .contracts import Check, Marker, Option, Outcome, Slice, Union
 from .data_types import Product
 from .proof_calls import equation
 
 
+def typed(program, ops, element, data):
+    """Every cell holds a value of its type. The type checker promises this of each write."""
+    low, high = program.bounds[element]
+    i = ops.Int("cell")
+    return ops.ForAll(i, ops.And(low <= data[i], data[i] <= high))
+
+
 def unique(proof, fn):
-    """Refute the existence of two permitted results for the same inputs."""
+    """Refute the existence of two permitted outcomes for the same inputs.
+
+    An outcome is the result and the final contents of each writable slice.
+    """
     program, ops = proof.spec.program, proof.ops
     facts = list(proof.arguments)
+    elements = {name: ty for name, ty, mode in fn.params if mode == "exclusive_slice"}
     # A contract knows a slice only by its bytes and length. Ranges of one
     # memory are a special case, so leave their addresses out.
-    inputs = {name: Slice("u8", ops.Array("source_"+name, ops.IntSort(), ops.IntSort()), ops.IntVal(0), value.length, [])
+    kinds = {name: ty for name, ty, mode in fn.params if mode in ("borrowed", "exclusive_slice")}
+    inputs = {name: Slice(kinds.get(name, value.element), ops.Array("source_"+name, ops.IntSort(), ops.IntSort()),
+                          ops.IntVal(0), value.length, [], fixed=name in elements)
               if isinstance(value, Slice) else value for name, value in proof.inputs.items()}
+    # The old contents can bound the new ones, as in dst[i]==old(dst[i]).
+    facts.extend(typed(program, ops, ty, inputs[name].data) for name, ty in elements.items())
     check = Check(program, fn)
     facts.extend(check.predicate(clause, inputs) for clause in fn.pre)
     results = []
+    finals = []
     for side in ("left", "right"):
+        after = {}
+        for name, ty in elements.items():
+            data = ops.Array(f"final_{name}_{side}", ops.IntSort(), ops.IntSort())
+            facts.append(typed(program, ops, ty, data))
+            after[name] = replace(inputs[name], data=data)
+        finals.append(after)
+        if fn.result == "Unit":
+            check = Check(program, fn)
+            facts.extend(check.predicate(c, {**inputs, **after}, inputs) for c in fn.post)
+            continue
         raw = ops.Int("machine_result_"+side)
         if fn.result == "Bool":
             facts.extend((0 <= raw, raw <= 1))
@@ -33,9 +61,14 @@ def unique(proof, fn):
             out = raw
         results.append(raw)
         check = Check(program, fn)
-        facts.extend(check.predicate(c, {**inputs, "out": out}, inputs) for c in fn.post)
-    facts.append(results[0] != results[1])
-    return refutes(ops, facts)
+        facts.extend(check.predicate(c, {**inputs, **after, "out": out}, inputs) for c in fn.post)
+    # Ask about one part of the outcome at a time.
+    claims = [results[0] != results[1]] if results else []
+    i = ops.Int("element")
+    for name in elements:
+        left, right = (side[name].data[i] for side in finals)
+        claims.append(ops.Not(ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), left == right))))
+    return all(refutes(ops, [*facts, claim]) for claim in claims)
 
 
 def refutes(ops, facts):
@@ -249,14 +282,21 @@ def counted(proof):
 
 
 def plan(proof, fn):
-    if equation(fn) is not None:
+    # An equation settles the result, but says nothing about a writable slice.
+    if equation(fn) is not None and not proof.outputs:
         return "definition", None
     if unique(proof, fn):
         counted(proof)
         return "unique_contract", None
-    result = direct(proof, fn)
+    result = None if proof.outputs else direct(proof, fn)
     if result is None:
         from .codeproof import fail
-        fail("code_result", f"cannot prove that the contract of {fn.name} allows only one result. "
-             "Add a postcondition that determines the result for each input.", function=fn.name)
+        claim = f"cannot prove that the contract of {fn.name}"
+        if not proof.outputs:
+            fail("code_result", f"{claim} allows only one result. "
+                 "Add a postcondition that determines the result for each input.", function=fn.name)
+        names, both = [*proof.outputs], "the result and " if fn.result != "Unit" else ""
+        fail("code_result", f"{claim} settles {both}every byte of {' and '.join(names)}. Say what each byte holds in "
+             f"the end, as in all(0,{names[0]}.len,|i| {names[0]}[i]==...), with the plain index on the left. "
+             f"Try ./slop check FILE --library {fn.name} --outcomes to see what is still open.", function=fn.name)
     return "body", result

@@ -399,7 +399,11 @@ def explain(info):
         lines.append("Slop could not rule out this state at the start of an iteration. An actual run might never reach it.")
     elif info.get("witness") == "induction":
         for head in info["loop_heads"]:
-            lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
+            state = head["values"]
+            # A buffer reads better as a list, next to the one it had on entry.
+            sliced = any(isinstance(v, dict) and v.keys() == {"len", "default", "items"} for v in state.values())
+            lines.append(f'Loop at byte {head["start"]} admits ' +
+                         (show_outcomes(state, source) if sliced else json.dumps(state)))
         lines.append("The invariant allows this state. An actual run might never reach it.")
     if info.get("witness") == "contract" and compared:
         replay = info["replay"]

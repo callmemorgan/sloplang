@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from . import integer_kernel as kernel, loop_samples, machine_words, replay_terms
+from . import integer_kernel as kernel, linked_memory, loop_samples, machine_words, replay_terms
 from .contracts import Rejected
 from .induction import PROOF_ONLY, loop_parts
 from .wasm_binary import Invalid
@@ -24,6 +24,8 @@ MAX_TRIES = 1024   # Ways to fill in one source claim.
 MAX_BOUNDS = 4096  # Simple facts to try. Those about two locals add up quickly.
 MAX_FRAMES = 32
 MAX_PLACES = 4
+MEMORY = -1  # the last item of a state, after all of its locals
+BEFORE = -2  # what the memory held when the function that owns a claim began
 BINDINGS = ("bind", "typed_bind", "mutable", "typed_mutable")
 # A guess that has no meaning in some state is simply not a fact about it.
 UNUSABLE = (Rejected, KeyError, ValueError, TypeError, AttributeError, IndexError, kernel.Invalid)
@@ -79,7 +81,9 @@ class Rounds:
 
     def same(self, ops, state):
         """Nothing else can change here, so an unchanged state repeats forever."""
-        return ops.And(*(self.head[i][1] == state[i][1] for i in sorted(self.changed)))
+        if self.head[MEMORY][1] is not state[MEMORY][1]:
+            return ops.BoolVal(False)  # Something was written. Whether that changed a byte is another question.
+        return ops.And(*(self.head[i][1] == state[i][1] for i in sorted(self.changed) if i != MEMORY))
 
 
 class Trial:
@@ -90,9 +94,10 @@ class Trial:
 
     trial = True
 
-    def __init__(self, proof, loop=None):
+    def __init__(self, proof, loop=None, entry=None):
         self.proof = proof
         self.loop = loop
+        self.entry = entry  # what holds whenever the loop begins
 
     def __getattr__(self, name):
         return getattr(self.proof, name)
@@ -106,12 +111,28 @@ class Trial:
     def operand(self, value, **options):
         return value
 
-    def load(self, address, offset, size, guard):
-        return self.proof.word(address+offset if offset else address, size)
+    def within(self, guard):
+        return self.proof.ops.And(self.entry, guard) if self.loop else None
+
+    def address(self, word, offset, guard):
+        address = self.unwrapped(word, guard, self.simplify(word)) if self.outputs else word
+        return address+offset if offset else address
+
+    def load(self, word, offset, size, guard, memory):
+        return self.proof.word(self.address(word, offset, guard), size, self.within(guard), memory)
+
+    def store(self, word, offset, size, value, guard, memory):
+        return self.proof.stored(self.address(word, offset, guard), size, value, self.within(guard), memory)
+
+    def fill(self, start, length, value, guard, memory):
+        return self.proof.filled(start, length, value, self.within(guard), memory)
+
+    def move(self, target, source, length, guard, memory):
+        return self.proof.moved(target, source, length, self.within(guard), memory)
 
     # Dropping a wrap takes a proof. Only the search for facts gains from it.
     def unwrapped(self, word, guard, otherwise):
-        return self.proof.unwrapped(word, guard, otherwise) if self.loop else otherwise
+        return self.proof.unwrapped(word, self.within(guard) if self.outputs else guard, otherwise) if self.loop else otherwise
 
     def amount(self, word, bits, guard):
         return self.proof.amount(word, bits, guard) if self.loop else word % bits
@@ -151,7 +172,9 @@ def source(proof):
     The compiler copies a helper into its caller, where the helper's loop runs
     on the caller's arguments. Each frame gives its parameters those values.
     A local that is set once to a simple expression also has a known value.
-    The others could be in any machine local, so the search has to guess.
+    The others could be in any machine local, so the search has to guess. A
+    writable slice holds whatever the memory of the state does, and old(...)
+    looks at the memory from when its function began.
     """
     program, found = proof.spec.program, Source()
     root = proof.spec.exports.get(proof.name)
@@ -161,7 +184,9 @@ def source(proof):
         frame = next(frames, None)
         if frame is None:
             return
-        check, known, nodes, entry = proof.contract(fn), set(), [], given.copy()
+        check, known, nodes = proof.contract(fn), set(), []
+        entry = {name: Claim(claim.used, lambda env, claim=claim: claim.build({**env, MEMORY: env.get(BEFORE)}))
+                 for name, claim in given.items()}
 
         def values(claims, env):
             settled = {}
@@ -204,9 +229,9 @@ def source(proof):
             for child in node.args:
                 visit(child)
             if node.kind == "call" and (target := program.functions.get(node.args[0].text)) is not None:
-                # A helper's writable parameter is one of the caller's locals.
-                gather(target, {name: value(arg) for (name, _, mode), arg in zip(target.params, node.args[1:])
-                                if mode != "exclusive"})
+                # Any other writable parameter is one of the caller's locals.
+                gather(target, {name: value(lent(arg) if mode == "exclusive_slice" else arg)
+                                for (name, _, mode), arg in zip(target.params, node.args[1:]) if mode != "exclusive"})
 
         visit(fn.body)
         for node in nodes:
@@ -227,9 +252,25 @@ def source(proof):
                 found.facts += [value(part) for part in conjuncts(node.args[0])]
                 found.measures.append(value(measure))
 
+    def argument(name):
+        value = proof.inputs[name]
+        if name not in proof.outputs:
+            return Claim((), lambda env: value)
+        region = proof.outputs[name]
+        return Claim((), lambda env: replace(value, data=env[MEMORY].within(region)) if env.get(MEMORY) else value)
+
     if root is not None:
-        gather(root, {name: Claim((), lambda env, name=name: proof.inputs[name]) for name in proof.inputs})
+        gather(root, {name: argument(name) for name in proof.inputs})
     return found
+
+
+def lent(node):
+    """The slice that a writable loan names, as an expression that reads it."""
+    if node.kind == "slice":
+        return replace(node, args=(lent(node.args[0]), *node.args[1:]))
+    if node.kind == "borrow_mut" and len(node.args) == 1:
+        return replace(node, kind="variable")
+    return node
 
 
 def preorder_all(*nodes):
@@ -260,6 +301,7 @@ def places(proof, source):
 def readings(proof, changed, start, ty, places):
     """Machine expressions that might hold a source local of this type."""
     spec = proof.spec
+    changed = [i for i in changed if i != MEMORY]
     if ty != "Bool" and ty not in spec.program.bounds:
         return
     words = []
@@ -289,21 +331,33 @@ def ranked(proof, entry, changed, start, source, name, places, runs):
     for reading in usable(readings(proof, changed, start, source.types[name], places), start):
         same = False
         with suppress(*UNUSABLE):
-            claim = reading(start) == source.initial[name].build({})
+            claim = reading(start) == source.initial[name].build({MEMORY: start[MEMORY][1]})
             same = (loop_samples.holds(proof.ops, claim, [run.states[0] for run in runs])
                     and proof.implied(entry, claim))
         (first if same else rest).append(reading)
     return first, rest
 
 
-def translate(claim, choices):
+def translate(claim, choices, before=(None,)):
     """Fill in a source claim with combinations of machine expressions, up to a limit."""
-    for picks in islice(product(*(choices[name] for name in claim.used)), MAX_TRIES):
-        yield lambda state, picks=picks: claim.build({name: pick(state) for name, pick in zip(claim.used, picks)})
+    for picks in islice(product(before, *(choices[name] for name in claim.used)), MAX_TRIES):
+        yield lambda state, picks=picks: claim.build(
+            {MEMORY: state[MEMORY][1], BEFORE: picks[0], **{name: pick(state) for name, pick in zip(claim.used, picks[1:])}})
+
+
+def untouched(proof, start):
+    """Each writable slice might be one that this loop leaves alone."""
+    ops, at = proof.ops, proof.ops.Int("machine_index")
+    for region in proof.outputs.values():
+        low, length = region
+        yield lambda state, region=region, low=low, length=length: ops.ForAll(at, ops.Implies(
+            ops.And(low <= at, at < low+length),
+            state[MEMORY][1].within(region)[at] == start[MEMORY][1].within(region)[at]))
 
 
 def bounds(proof, changed, start, places, flags, ratios):
     """Simple facts that a compiler relies on, whatever the source says."""
+    changed = [i for i in changed if i != MEMORY]
     for (i, j), ratio in ratios.items():
         # An address can take several bytes for each step of a counter.
         yield lambda state, i=i, j=j, ratio=ratio: state[i][1]-start[i][1] == ratio*(state[j][1]-start[j][1])
@@ -311,7 +365,7 @@ def bounds(proof, changed, start, places, flags, ratios):
         for i in changed:
             yield lambda state, i=i: state[i][1] <= 1
     limits = []
-    for i, (bits, word) in enumerate(start):
+    for i, (bits, word) in enumerate(start[:MEMORY]):
         word = proof.simplify(word)
         # A bound that wraps around is only good for counting down to it.
         if (i not in changed and machine_words.unwrapped(proof.ops, word, bits) is None and
@@ -332,7 +386,7 @@ def bounds(proof, changed, start, places, flags, ratios):
             if bits == start[i][0]:
                 yield lambda state, i=i, limit=limit: state[i][1] <= limit
                 yield lambda state, i=i, limit=limit: limit <= state[i][1]
-    for i in changed:
+    for i in changed if not proof.outputs else ():
         for j in changed:
             if i != j and proof.ops.is_int_value(start[j][1]) and start[j][1].as_long() == 0:
                 # The second counter runs down from zero, so it wraps on its first step.
@@ -348,6 +402,43 @@ def bounds(proof, changed, start, places, flags, ratios):
                 for k in (i, j):
                     yield lambda state, i=i, j=j, k=k, a=a, b=b: proof.ops.Or(
                         state[k][1] == 0, state[i][1]+state[j][1] == a+b)
+
+
+def lockstep(proof, changed, start, head, places, runs):
+    """Tie each counter to one that it moves with, up to a multiple of its width.
+
+    Loops that write keep several addresses, and one can wrap to zero at the
+    end of a full 4 GiB memory. Count from a constant or a length if possible.
+    """
+    ops, states = proof.ops, [state for run in runs for state in run.states]
+
+    def simple(i):
+        return ops.is_int_value(start[i][1]) or any(start[i][1].eq(length) for _, length in places)
+
+    order = sorted((i for i in changed if i != MEMORY), key=lambda i: not simple(i))
+    for n, i in enumerate(order):
+        for j, sign in product(order[:n], (1, -1)):
+            width = 1 << start[i][0]
+            if start[i][0] != start[j][0]:
+                continue
+            a, b = start[i][1], start[j][1]
+            wrapped = lambda state, i=i, j=j, a=a, b=b, sign=sign, width=width: (
+                state[i][1] == (a + (state[j][1]-b if sign > 0 else b-state[j][1])) % width)
+            if loop_samples.holds(ops, wrapped(head), states):
+                yield lambda state, i=i, j=j, a=a, b=b, sign=sign: (
+                    state[i][1]-state[j][1] == a-b if sign > 0 else state[i][1]+state[j][1] == a+b)
+                yield wrapped
+                if states:
+                    break
+
+
+def distinct(proof, entry, head, readings):
+    """Keep one of several machine expressions that always agree."""
+    found = []
+    for reading in usable(readings, head):
+        if not any(proof.implied(entry, reading(head) == other(head)) for other in found):
+            found.append(reading)
+    return found
 
 
 def usable(facts, state):
@@ -368,7 +459,8 @@ def plausible(proof, guesses, start, head, runs):
 def noted(ops, guess, start, head):
     """A guess as a fact about the start of an iteration."""
     now = guess(head)
-    changing = {loop_samples.name(ops, now) for (_, was), (_, now) in zip(start, head) if was is not now}
+    changing = {loop_samples.name(ops, part) for (_, was), (_, now) in zip(start, head) if was is not now
+                for part in ([array for _, array in now.changed] if isinstance(now, linked_memory.Unknown) else [now])}
     bare, ranged, words = ops is replay_terms, False, set()
     todo, seen = [now], set()
     while todo:
@@ -381,41 +473,60 @@ def noted(ops, guess, start, head):
             ranged = True
         if term.op == "Int" if bare else ops.is_const(term) and term.decl().kind() == ops.Z3_OP_UNINTERPRETED:
             words.add(loop_samples.name(ops, term))
+        if bare and term.op == "read":
+            words.add(term.args[0])
         todo.extend((arg for arg in term.args if isinstance(arg, replay_terms.Term)) if bare else term.children())
     equation = now.op == "=" if bare else ops.is_eq(now)
     return Fact(guess, now, ranged, frozenset(words & changing), equation and not ranged)
 
 
 def follows(proof, guard, facts, claim, own=None):
-    """Whether these facts imply a claim, which can be what one of them says after another iteration.
+    """Which of these facts imply a claim, or None. The claim can be what one of them says after another iteration.
 
-    Most facts need only the ones about the same locals and the equations. A
-    solver can lose its way among the others, so add those last.
+    Most facts need only the ones about the same locals, perhaps with the
+    equations. A solver can lose its way among the others, so add those last.
     """
-    near = facts if own is None else [fact for fact in facts if fact.words <= own.words or fact.equation]
-    for some in ([near, facts] if len(near) < len(facts) else [facts]):
+    tries = [facts]
+    if own is not None:
+        same = [fact for fact in facts if fact.words <= own.words]
+        near = [fact for fact in facts if fact.words <= own.words or fact.equation]
+        tries = [some for some, more in ((same, near), (near, facts)) if len(some) < len(more)] + [facts]
+    for some in tries:
         ranges = [fact.now for fact in some if fact.ranged]
         if proof.implied(proof.ops.And(guard, *(fact.now for fact in some if not fact.ranged)), claim,
                          ranges if some is facts or own.ranged else ()):
-            return True
-    return False
+            return some
+    return None
 
 
-def inductive(proof, entry, start, head, edges, guesses, known=()):
+def inductive(proof, entry, start, head, edges, guesses, known=(), proved=None):
     """The largest set of guesses that survives entry and every path back."""
     ops = proof.ops
-    kept = [noted(ops, guess, start, head) for guess in guesses if proof.implied(entry, guess(start))]
+    # An earlier loop can have left a range as this one needs it.
+    kept = [fact for fact in (noted(ops, guess, start, head) for guess in guesses)
+            if proof.implied(entry, fact.at(start), proof.ranges if fact.ranged else ())]
+    reasons = {}
+
+    def survives(fact, n, facts):
+        """An earlier answer still stands while every fact that it used does."""
+        used = reasons.get((id(fact), n))
+        if used is None or not {id(part) for part in used} <= {id(part) for part in facts}:
+            guard, state = edges[n]
+            used = reasons[id(fact), n] = follows(proof, ops.And(entry, guard), facts, fact.at(state), fact)
+        return used is not None
+
     while True:
-        survivors = [fact for fact in kept if all(follows(
-            proof, ops.And(entry, guard), [*known, *kept], fact.at(state), fact) for guard, state in edges)]
+        survivors = [fact for fact in kept if all(survives(fact, n, [*known, *kept]) for n in range(len(edges)))]
         if len(survivors) == len(kept):
             break
         kept = survivors
+    if proved is not None:
+        proved.extend(fact.at for fact in kept)
     # Leave out whatever the other facts already say. That changes neither
     # what they assume together nor what they have to preserve.
     for fact in reversed(kept.copy()):
         others = [f for f in kept if f is not fact]
-        if follows(proof, entry, [*known, *others], fact.now):
+        if follows(proof, entry, [*known, *others], fact.now) is not None:
             kept = others
     return kept
 
@@ -428,26 +539,35 @@ def enter(proof, live, slots, changed, follow):
     start = slots.copy()
     head = slots.copy()
     for i in changed:
-        head[i] = (slots[i][0], proof.arbitrary(slots[i][0]))
+        head[i] = (slots[i][0], proof.unknown_memory() if i == MEMORY else proof.arbitrary(slots[i][0]))
     if proof.trial:
         # An outer loop is looking for facts. Assume nothing about this one.
         if proof.loop is not None:
             proof.loop.nested = True
         slots[:] = head
         return Loop(frozenset(changed), head, edges=[])
-    before = len(proof.domain), len(proof.parts)
-    trial = Loop(frozenset(changed), head, edges=[])
-    follow(Trial(proof, trial), trial, head.copy())
+    before = len(proof.domain), len(proof.parts), len(proof.unknown)
+
+    def forget():
+        del proof.domain[before[0]:], proof.parts[before[1]:], proof.unknown[before[2]:]
+
+    def attempt():
+        trial = Loop(frozenset(changed), head, edges=[])
+        follow(Trial(proof, trial, live), trial, head.copy())
+        return trial
+
+    trial = attempt()
     if not trial.edges:
         # Nothing branches back, so the body runs once from the actual state.
-        del proof.domain[before[0]:], proof.parts[before[1]:]
+        forget()
         return Loop(frozenset(changed), start)
     # A loop inside this one has an unknown state, which no run can follow.
     runs = [] if trial.nested else loop_samples.runs(
         proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
+    proof.samples.extend(state for run in runs for state in run.states)
     known = source(proof)
     near = places(proof, known)
-    order = [*changed]
+    order = [i for i in changed if i != MEMORY]
     ratios = {(order[i], order[j]): ratio
               for (i, j), ratio in loop_samples.ratios(ops, [head[i][1] for i in order], runs).items()}
     choices = {name: ranked(proof, live, changed, start, known, name, near, runs)
@@ -457,26 +577,49 @@ def enter(proof, live, slots, changed, follow):
     # The compiler can start a counter elsewhere, for instance after moving
     # one iteration out of the loop. Try that only for facts on one local.
     single = [claim for claim in known.facts if len(claim.used) == 1]
-    guesses = [*(fact for claim in known.facts for fact in translate(claim, likely)),
-               *islice(bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
-               *(fact for claim in single for fact in translate(claim, others))]
-    kept = inductive(proof, live, start, head, trial.edges, plausible(proof, guesses, start, head, runs))
+    # A helper can begin with the memory of this loop or that of the call.
+    olds = [start[MEMORY][1], *([proof.start] if start[MEMORY][1] is not proof.start else [])]
+
+    def suggest(likely, wanted=None):
+        guesses = [*(fact for claim in known.facts for fact in translate(claim, likely, olds)),
+                   *(untouched(proof, start) if MEMORY in changed else ()),
+                   *(lockstep(proof, changed, start, head, near, runs) if proof.outputs else ()),
+                   *islice(bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
+                   *(fact for claim in single for fact in translate(claim, others))]
+        if wanted is not None:
+            guesses = [guess for guess in usable(guesses, start) if noted(ops, guess, start, head).ranged == wanted]
+        return plausible(proof, guesses, start, head, runs)
+
+    kept = []
+    if proof.outputs:
+        # Which slice an address belongs to is only clear once the counters
+        # have bounds. Learn those first and follow the body again.
+        guesses, settled = suggest(likely, False), []
+        kept = inductive(proof, live, start, head, trial.edges, guesses, proved=settled)
+        proof.domain.extend(ops.Implies(proof.simplify(live), fact.now) for fact in kept)
+        trial = attempt()
+        likely = {name: distinct(proof, live, head, some) for name, some in likely.items()}
+        guesses = [*suggest(likely, True), *(guess for guess in guesses if not any(guess is fact for fact in settled))]
+    else:
+        guesses = suggest(likely)
+    kept += inductive(proof, live, start, head, trial.edges, guesses, kept)
     if proof.promised is not None:
         # An invariant can depend on a precondition, such as sorted input.
-        rest = (fact for claim in known.facts for fact in translate(claim, likely))
+        rest = (fact for claim in known.facts for fact in translate(claim, likely, olds))
         rest = plausible(proof, rest, start, head, [run for run in runs if run.kept])
         rest = [lambda state, fact=fact: proof.kept(fact(state)) for fact in rest]
         kept += inductive(proof, live, start, head, trial.edges, rest, kept)
 
     def shrinks(measure):
         return loop_samples.shrinks(ops, measure(head), runs) and all(
-            follows(proof, ops.And(live, guard), kept, ops.And(0 <= measure(state), measure(state) < measure(head)))
+            follows(proof, ops.And(live, guard), kept,
+                    ops.And(0 <= measure(state), measure(state) < measure(head))) is not None
             for guard, state in trial.edges)
 
     options = [*(m for claim in known.measures for m in translate(claim, likely)),
                *readings(proof, changed, start, "usize", near)]
     measure = next(filter(shrinks, usable(options, start)), None)
-    del proof.domain[before[0]:], proof.parts[before[1]:]
+    forget()
     if measure is None:
         why = ". It has another loop inside, which this checker can rarely follow" if trial.nested else ""
         if proof.promised is not None:

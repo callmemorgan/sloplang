@@ -1,0 +1,80 @@
+// A library that writes into its caller's buffers. Each function changes only
+// the slices marked mut, and its contract says what every byte of them holds
+// afterwards. Only copy asks its caller for a promise.
+
+// Copy all of src to the start of dst. The caller has to promise that it fits.
+pub fn copy(in src:[u8],mut dst:[u8])->Unit !{state}
+  requires src.len<=dst.len
+  ensures all(0,dst.len,|i| dst[i]==(if i<src.len then src[i] else old(dst[i])))
+= {
+  for i in 0..src.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then src[j] else old(dst[j]))) {
+    dst.set(i,src[i])
+  }
+}
+
+// Set every byte.
+pub fn fill(mut dst:[u8],byte:u8)->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==byte)
+= {
+  for i in 0..dst.len
+    invariant all(0,i,|j| dst[j]==byte) {
+    dst.set(i,byte)
+  }
+}
+
+fn upper(c:u8)->u8 !{}
+  ensures out==(if 97<=c<=122 then c-32 else c)
+= if c>=97 && c<=122 then c-32 else c
+
+// Turn a to z into A to Z. Every other byte stays the same, so UTF-8 stays valid.
+pub fn to_upper(mut text:[u8])->Unit !{state}
+  ensures all(0,text.len,|i| text[i]==upper(old(text[i])))
+= {
+  for i in 0..text.len
+    invariant all(0,text.len,|j| text[j]==(if j<i then upper(old(text[j])) else old(text[j]))) {
+    let c=upper(text[i])
+    text.set(i,c)
+  }
+}
+
+// Reverse the order of the bytes.
+pub fn reverse(mut dst:[u8])->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==old(dst[dst.len-1-i]))
+= {
+  for i in 0..dst.len/2
+    invariant all(0,dst.len,|j| dst[j]==(if j<i || j>=dst.len-i then old(dst[dst.len-1-j])
+                                         else old(dst[j]))) {
+    let far=dst.len-1-i
+    let a=dst[i]
+    let b=dst[far]
+    dst.set(i,b)
+    dst.set(far,a)
+  }
+}
+
+// Replace every byte equal to from.
+pub fn replace_byte(mut dst:[u8],from to:u8)->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==(if old(dst[i])==from then to else old(dst[i])))
+= {
+  for i in 0..dst.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i && old(dst[j])==from then to else old(dst[j]))) {
+    if dst[i]==from { dst.set(i,to) }
+  }
+}
+
+// Exchange the bytes that both buffers have. The rest of the longer one stays.
+pub fn exchange(mut left right:[u8])->Unit !{state}
+  ensures all(0,left.len,|i| left[i]==(if i<right.len then old(right[i]) else old(left[i])))
+  ensures all(0,right.len,|i| right[i]==(if i<left.len then old(left[i]) else old(right[i])))
+= {
+  let n=if left.len<right.len then left.len else right.len
+  for i in 0..n
+    invariant all(0,left.len,|j| left[j]==(if j<i then old(right[j]) else old(left[j])))
+    invariant all(0,right.len,|j| right[j]==(if j<i then old(left[j]) else old(right[j]))) {
+    let a=left[i]
+    let b=right[i]
+    left.set(i,b)
+    right.set(i,a)
+  }
+}

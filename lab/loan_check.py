@@ -12,10 +12,14 @@ from dataclasses import dataclass, field
 
 if __package__:
     from .induction import PROOF_ONLY
-    from .storage import BINDINGS, operation
+    from .storage import BINDINGS, element, operation
 else:
     from induction import PROOF_ONLY
-    from storage import BINDINGS, operation
+    from storage import BINDINGS, element, operation
+
+
+WRITES = ("exclusive", "exclusive_slice")
+LENT = ("0V", "ByteView")
 
 
 def place(node):
@@ -41,6 +45,17 @@ def is_view(node):
     return operation(node) == "view" or node.kind == "slice" and node.ty.startswith("0V")
 
 
+def shows(node):
+    """List the places whose elements a value shows without copying them."""
+    if node.kind in ("branch", "match"):
+        return [p for arm in node.args[1:] for p in shows(arm)]
+    if node.kind in ("block", "arm"):
+        return shows(node.args[-1]) if node.args else []
+    if node.kind in ("variable", "field", "project", "slice", "index", "slot_index") or operation(node) == "view":
+        return [place(node)]
+    return []
+
+
 def written(program, node):
     """Return the place that a node can write to, and whether it moves the owner away."""
     kind = node.kind
@@ -51,9 +66,18 @@ def written(program, node):
         return ("self",) if function and function.params[0][2].startswith("exclusive") else (), False
     if kind == "assign":
         return (node.args[0].text,), False
+    if kind == "store":
+        return place(node.args[0]), False
     if kind == "borrow_mut" or kind == "method" and operation(node) != "view":
         return place(node), False
     return (), False
+
+
+def writes_in(program, node):
+    """List every place that a node or anything in it can write to."""
+    yield written(program, node)[0]
+    for child in node.args:
+        yield from writes_in(program, child)
 
 
 def names_in(node):
@@ -61,6 +85,8 @@ def names_in(node):
     if node.kind in ("variable", "field", "length", "index", "slice", "slot_index", "method", "borrow_mut"):
         if node.args[0].kind == "NAME":
             yield node.args[0].text
+    elif node.kind == "implicit_call":
+        yield "self"
 
 
 def names_after(node):
@@ -70,9 +96,13 @@ def names_after(node):
     elements later still. The compiler protects the whole statement here, so this can also name a finished read.
     """
     yield from place(node)[:1] if node.kind in ("index", "slice", "slot_index") else ()
+    if node.kind == "implicit_call":
+        yield "self"
     for child in node.args:
         if child.kind != "NAME":
             yield from place(child)[:1]
+            for path in shows(child):
+                yield from path[:1]
 
 
 def reads_in(node):
@@ -92,6 +122,8 @@ def check_views(program, fn):
             if name in stale:
                 program.reject(fn, stale[name], "live_view", "a named view still borrows this owner",
                                owner=".".join(views[name]), view=name)
+
+    fixed = {name for name, _, mode in fn.params if mode in ("borrowed", "shared")}
 
     def visit(node, views, stale):
         kind, args = node.kind, node.args
@@ -129,9 +161,13 @@ def check_views(program, fn):
                 # A view of a view reads the storage of the first owner.
                 views[name] = views[source[0]] if source[0] in views else source
                 found.add(id(node))
+            elif value.ty.startswith(LENT) and shows(value):
+                program.reject(fn, value, "loan_origin", "a vector view needs a named source")
             return
         path, _ = written(program, node)
         if path:
+            if path[0] in views or path[0] in fixed:
+                program.reject(fn, node, "borrow_mode", "a read-only place cannot change", name=path[0])
             stale.update((name, node) for name, source in views.items() if overlaps(path, source))
         for child in args:
             visit(child, views, stale)
@@ -144,7 +180,7 @@ def check_views(program, fn):
 @dataclass
 class Scope:
     moved: set = field(default_factory=set)
-    views: set = field(default_factory=set)
+    views: dict = field(default_factory=dict)  # Each view and the place of its first owner.
 
     def nested(self):
         return Scope(self.moved.copy(), self.views.copy())
@@ -183,10 +219,14 @@ def check(program):
             for arm in a[1:]:
                 visit(arm, scope.nested())
             return
+        if (k in BINDINGS or k in ("assign", "ok", "err")) and not is_view(a[-1]) and any(
+                origin(path, scope)[0] in slices for path in shows(a[-1]) if path) and a[-1].ty not in program.bounds:
+            program.reject(fn, a[-1], "byte_loan", "this could keep a writable slice as immutable Bytes")
         if k in BINDINGS:
             visit(a[-1], scope)
+            scope.views.pop(a[0].text, None)
             if is_view(a[-1]):
-                scope.views.add(a[0].text)
+                scope.views[a[0].text] = origin(place(a[-1]), scope)
             return
         moving = operation(node) == "move"
         if moving:
@@ -207,11 +247,80 @@ def check(program):
             moves += 1
             scope.moved.add(path[0])
             return
+        if k in ("index", "slice", "slot_index", "method"):
+            # The proof looks at the owner first, and C may evaluate the index first. A view has its own rule.
+            if any(overlaps(place(node), p) for operand in a[1:] for p in writes_in(program, operand)):
+                program.reject(fn, node, "loan_conflict", "overlapping access to a mutable argument")
+        if k in ("call", "implicit_call", "indirect_call"):
+            separate(node, scope)
+            passing(node, scope)
         for child in a:
             visit(child, scope)
 
+    def origin(path, scope):
+        """Follow a view to the storage of its first owner."""
+        return scope.views.get(path[0], path) if path else path
+
+    def touched(node):
+        if node.kind != "NAME" and (path := place(node)):
+            yield path
+        for child in node.args:
+            yield from touched(child)
+
+    def separate(node, scope):
+        """Two arguments of one call must not reach the same elements if it can write to them.
+
+        The proof gives each argument its own contents. A write through one
+        of them has to leave all the others alone. Ranges of one owner
+        count as overlapping, whatever their bounds are.
+        """
+        target = program.functions.get(node.args[0].text)
+        if node.kind == "indirect_call" or target is None or all(mode not in WRITES for _, _, mode in target.params):
+            return
+        args = (None,)*(node.kind == "implicit_call") + node.args[1:]
+        lent, seen = [], []
+        for (_, ty, mode), arg in zip(target.params, args, strict=True):
+            path = ("self",) if arg is None else origin(place(arg), scope)
+            if mode in WRITES and arg is not None and arg.kind != "borrow_mut" and not (
+                    arg.kind == "slice" and arg.args[0].kind == "borrow_mut"):
+                program.reject(fn, arg, "borrow_mode", "expected an explicit mut argument")
+            later = [path] if arg is None else [origin(p, scope) for p in touched(arg)]
+            if any(overlaps(a, b) for a in lent for b in later):
+                program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
+            if mode in WRITES:
+                if not path or path in seen or any(overlaps(path, b) for b in seen):
+                    program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
+                lent.append(path)
+            elif mode != "values" or keeps(ty):
+                shown = [path] if arg is None else [origin(p, scope) for p in shows(arg)]
+                # A value was copied before the loan began, unless it shows the bytes of a writable slice.
+                seen += [p for p in shown if p and (mode != "values" or p[0] in slices)]
+
+    def keeps(ty):
+        """Can a value of this type show bytes that belong to someone else?"""
+        item = element(ty) or ty
+        return item not in ("", "Unit", "Bool") and item not in program.bounds
+
+    def passing(node, scope):
+        """Bytes never change, so a callee may keep a Bytes argument.
+
+        A writable [u8] can stand for one only if the callee has nowhere to
+        put it. Otherwise a later write would change a value that the proof
+        treats as fixed.
+        """
+        for arg in node.args[1:]:
+            path = next((p for p in (origin(q, scope) for q in shows(arg)) if len(p) == 1 and slices.get(p[0]) == "u8"), ())
+            if not path or arg.kind == "slice" and arg.args[0].kind == "borrow_mut" or arg.ty in program.bounds:
+                continue
+            target = program.functions.get(node.args[0].text)
+            outputs = [ty for _, ty, mode in target.params if mode == "exclusive"] if target else []
+            if node.kind == "indirect_call" or any(map(keeps, (node.ty, *outputs))):
+                program.reject(fn, arg, "byte_loan", "this call could keep a writable slice as immutable Bytes",
+                               owner=path[0])
+
     for fn in program.functions.values():
-        loans = {name for name, _, mode in fn.params if mode in ("borrowed", "shared", "exclusive")}
+        loans = {name for name, _, mode in fn.params if mode in ("borrowed", "shared", *WRITES)}
+        slices = {name: ty for name, ty, mode in fn.params if mode == "exclusive_slice"}
         visit(fn.body, Scope())
         views += check_views(program, fn)
     return {"moves": moves, "named_views": views}

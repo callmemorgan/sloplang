@@ -94,6 +94,18 @@ def profile(program):
     reject("certificates do not support this arithmetic profile", "certificate_profile")
 
 
+def answer(facts):
+    """Decide a question without a solver. The kernel checks the evidence before anyone uses it."""
+    from . import integer_terms, local_ranges, range_kernel
+    try:
+        nodes, _ = integer_terms.encode(facts, ranges=True)
+        (kind, found), = local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget()).items()
+        range_kernel.check(nodes, found, kernel.Budget(), witness=kind == "witness")
+        return kind, found
+    except kernel.Invalid:
+        return None, None
+
+
 class Evidence:
     """The file supplies hints, never assumptions, declarations or questions."""
 
@@ -109,6 +121,7 @@ class Evidence:
         self.count = self.witnesses = self.probes = self.clause_queries = self.case_queries = 0
         self.bound = False
         self.incomplete = False
+        self.local_first = False
 
     def begin(self, program, target, library, *, focus=False):
         if self.bound:
@@ -117,6 +130,7 @@ class Evidence:
         self.ranges = self.format in RANGE_FORMATS or (
             self.format in (PRODUCT_FORMAT, DIVISION_FORMAT) and program.quantified)
         self.slices = program.typed_slices and not self.ranges
+        self.local_first = program.writable_slices
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -229,6 +243,21 @@ class Evidence:
         self.probe()
         self.case_queries += 1
 
+    def suggested(self, nodes, kind):
+        """Try the search without a solver first where it is much quicker.
+
+        Contents written in several loops or calls leave many cases. The
+        local search shares conflicts between them. It has to reach the
+        solver's verdict, and the caller still checks every step.
+        """
+        if not self.local_first:
+            return None
+        from . import local_ranges
+        try:
+            return local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget()).get(kind)
+        except kernel.Invalid:
+            return None
+
     def record(self, fn, site, facts, model, *, failure=False):
         from .integer_search import refutation
         import z3
@@ -242,7 +271,8 @@ class Evidence:
             elif self.ranges:
                 from . import range_search
                 kind = "witness" if model is not None else "refutation"
-                row[kind] = range_search.evidence(nodes, variables, model, self.probe, self.clause_probe)
+                row[kind] = self.suggested(nodes, kind) or range_search.evidence(
+                    nodes, variables, model, self.probe, self.clause_probe)
             elif model is not None:
                 values = [model.eval(term, model_completion=True) for term in variables]
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]

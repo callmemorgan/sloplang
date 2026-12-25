@@ -132,7 +132,7 @@ def fold(check, node, env, path, symbol):
     lo = check.fresh("usize", node)
     hi = check.fresh("usize", node)
     n = source.length
-    part = replace(source, start=source.start+lo, length=hi-lo, literal=None, encoding=None, parts=())
+    part = replace(source, start=source.start+lo, length=hi-lo, literal=None, encoding=None, parts=(), fixed=False)
     # Overapproximate the runtime split. It always consumes at least one
     # byte and ends at a delimiter or EOF. Empty input invokes no worker.
     def boundary(i):

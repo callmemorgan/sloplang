@@ -79,7 +79,7 @@ def concat(ops, left, right):
     if left.literal is not None and right.literal is not None and len(left.literal)+len(right.literal) <= 128:
         raw = left.literal + right.literal
         return replace(left, data=literal_array(ops, raw), start=ops.IntVal(0),
-                       length=ops.IntVal(len(raw)), reads=[], literal=raw)
+                       length=ops.IntVal(len(raw)), reads=[], literal=raw, fixed=False)
     i = ops.Int("output_offset")
     data = ops.Lambda(i, ops.If(i < left.length, left.data[left.start+i],
                                 right.data[right.start+i-left.length]))
@@ -89,7 +89,7 @@ def concat(ops, left, right):
     if isinstance(right.encoding, Decimal) and left.literal is not None:
         encoding = replace(right.encoding, before=left.literal+right.encoding.before)
     return replace(left, data=data, start=ops.IntVal(0), length=left.length+right.length,
-                   reads=[], literal=None, encoding=encoding, parts=(left, right))
+                   reads=[], literal=None, encoding=encoding, parts=(left, right), fixed=False)
 
 
 def pieces(view):

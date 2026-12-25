@@ -339,15 +339,15 @@ class ViewLifetimes(unittest.TestCase):
             with self.subTest(read=read):
                 late = node("block", rows, node("call", name("two"), read, write))
                 with self.assertRaises(Refused):
-                    loan_check.check_views(Proof, type("Function", (), {"body": late}))
+                    loan_check.check_views(Proof, type("Function", (), {"params": (), "body": late}))
                 fine = node("block", rows, node("call", name("two"), read, number), write)
-                self.assertEqual(loan_check.check_views(Proof, type("Function", (), {"body": fine})), 1)
+                self.assertEqual(loan_check.check_views(Proof, type("Function", (), {"params": (), "body": fine})), 1)
         with self.assertRaises(Refused):
-            loan_check.check_views(Proof, type("Function", (), {"body": node("block", rows, node("index", row, write))}))
+            loan_check.check_views(Proof, type("Function", (), {"params": (), "body": node("block", rows, node("index", row, write))}))
         # A view ends with its scratch block. Later, its name can stand for something else.
         again = node("range_loop", name("v"), number, number, node("call", name("show"), node("variable", name("v"))))
         body = node("block", node("scratch", rows, node("call", name("show"), read)), write, again)
-        self.assertEqual(loan_check.check_views(Proof, type("Function", (), {"body": body})), 1)
+        self.assertEqual(loan_check.check_views(Proof, type("Function", (), {"params": (), "body": body})), 1)
 
     def test_nested_loops_take_no_time(self):
         """The check of a proof once went through each loop twice, and through a loop in a loop four times."""
@@ -355,9 +355,9 @@ class ViewLifetimes(unittest.TestCase):
         for number in range(200):
             statements = [("loop", None, statements, [], str(number))]
         started = time.monotonic()
-        loan_check.check_views(Proof, type("Function", (), {"body": tree([("view", "v", "xs"), *statements, ("write", "xs", 0)])}))
+        loan_check.check_views(Proof, type("Function", (), {"params": (), "body": tree([("view", "v", "xs"), *statements, ("write", "xs", 0)])}))
         with self.assertRaises(Refused):
-            loan_check.check_views(Proof, type("Function", (), {"body": tree([("view", "v", "xs"), ("loop", None, [*statements, ("write", "xs", 0)], [], "x")])}))
+            loan_check.check_views(Proof, type("Function", (), {"params": (), "body": tree([("view", "v", "xs"), ("loop", None, [*statements, ("write", "xs", 0)], [], "x")])}))
         self.assertLess(time.monotonic() - started, 10)
 
     def test_random_programs(self):
@@ -369,7 +369,7 @@ class ViewLifetimes(unittest.TestCase):
                 "let mut ys=Vec[usize]()\nys.push(3)\n" + "\n".join(source(statements)) + "\n}\n"
             run = self.compile(text)
             try:
-                loan_check.check_views(Proof, type("Function", (), {"body": tree(statements)}))
+                loan_check.check_views(Proof, type("Function", (), {"params": (), "body": tree(statements)}))
                 refused = False
             except Refused:
                 refused = True

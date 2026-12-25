@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import codeproof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
+from lab import codeproof, linked_memory, test_byte_contracts as binary, test_policy as policy, test_verified as builds
 from lab import linked_integer, verified, wasm_binary, wasm_proof
 from tools import wasm
 
@@ -515,7 +515,8 @@ class Concrete:
     ops = z3
     trial = False
     loop = promised = None
-    regions = ()
+    regions, outputs = (), {}
+    start = linked_memory.Memory()
 
     def __init__(self, params, result, args):
         self.params = params

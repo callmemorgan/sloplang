@@ -1,0 +1,37 @@
+// Lay out two fields in one row. Each call receives a range of the row and
+// can change nothing outside it.
+fn copy(in src:[u8],mut dst:[u8])->Unit !{state}
+  requires src.len<=dst.len
+  ensures all(0,dst.len,|i| dst[i]==(if i<src.len then src[i] else old(dst[i])))
+= {
+  for i in 0..src.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then src[j] else old(dst[j]))) {
+    dst.set(i,src[i])
+  }
+}
+
+// The name starts at column 0 and the count at column 5.
+fn columns(in name count:[u8],mut row:[u8])->Unit !{state}
+  requires name.len<=5 && row.len>=5+count.len
+  ensures all(0,5,|i| row[i]==(if i<name.len then name[i] else old(row[i])))
+  ensures all(5,row.len,|i| row[i]==(if i<5+count.len then count[i-5] else old(row[i])))
+= {
+  copy(name,mut row[0..5])
+  copy(count,mut row[5..row.len])
+}
+
+fn main()->Unit !{alloc,io,state}
+  ensures stdout=="nut..7\n"
+= {
+  let mut row=Vec[u8]()
+  for i in 0..6
+    invariant row.len==i && all(0,i,|j| row[j]==46) {
+    row.push(46)
+  }
+  columns("nut","7",mut row)
+  for i in 0..row.len
+    invariant stdout.len==i && all(0,i,|j| stdout[j]==row[j]) {
+    write_byte(row[i])
+  }
+  write_byte(10)
+}

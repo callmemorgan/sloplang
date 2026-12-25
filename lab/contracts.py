@@ -9,7 +9,7 @@ A recursive edge can use the induction hypothesis only after proving descent.
 from __future__ import annotations
 
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
 import re
@@ -47,6 +47,9 @@ EXPLICIT = {op + suffix for op in "+-*" for suffix in "?%|"}
 # A call to one of these in a contract is an operator, even beside a function of
 # the same name. The compiler reserves the names of the other operators.
 OPERATORS = {"all", "byte", "concat", "decimal", "trunc_div", "trunc_rem"}
+# A call can change what these parameters name. The second kind is a view of
+# elements that the caller owns, so only their contents can change.
+WRITABLE = ("exclusive", "exclusive_slice")
 
 
 def literal(node):
@@ -213,7 +216,8 @@ class Function:
 
     @property
     def output_slots(self):
-        slots = {name: ty for name, ty, mode in self.params if mode == "exclusive"}
+        slots = {name: "0V"+ty if mode == "exclusive_slice" else ty
+                 for name, ty, mode in self.params if mode in WRITABLE}
         if self.result != "Unit":
             slots["out"] = self.result
         return slots
@@ -378,8 +382,10 @@ class Program:
         self.constructors = self.types.scopes(self.unions, self.visible_unions, self.visible_option)
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
-        self.typed_slices = any(mode == "borrowed" and ty != "u8"
+        self.typed_slices = any(mode in ("borrowed", "exclusive_slice") and ty != "u8"
                                 for f in self.functions.values() for _, ty, mode in f.params)
+        self.writable_slices = any(mode == "exclusive_slice" for f in self.functions.values()
+                                   for _, _, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results, function_types)
         self.static = static_calls.Registry(self, function_types)
         self.output = output_logic.Effects(self.functions, self.static.targets)
@@ -394,7 +400,7 @@ class Program:
         self.called_names = {n.args[0].text for root in clauses for n in preorder(root)
                             if n.kind in ("call", "implicit_call")}
         self.byte_terms = (any(node.uses_arrays(include_all=False) for node in clauses)
-                           or any(ty == "u8" and mode == "borrowed" for f in self.functions.values()
+                           or any(ty == "u8" and mode in ("borrowed", "exclusive_slice") for f in self.functions.values()
                                   for _, ty, mode in f.params)
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
         self.quantified = (self.storage is not None or any(self.output.used.values())
@@ -476,7 +482,7 @@ class Program:
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
             try:
-                self.storage.update(model(self.data["usize_bits"], self.evidence))
+                self.storage.update(model(self.data["usize_bits"], self.evidence, lent=self.writable_slices))
             except (OSError, ValueError) as exc:
                 f = next(iter(self.targets or self.functions.values()))
                 self.reject(f, f.node.args[0], "storage_model", str(exc))
@@ -506,10 +512,6 @@ class Program:
                 for n in preorder(fn.node):
                     if n.kind == "call" and n.args[0].text == "run_copies":
                         self.reject(fn, n, "unsupported_operation", "run_copies has no proof rule yet")
-        for fn in self.functions.values():
-            for group in fn.node.args[1].args:
-                if group.kind == "exclusive_slice":
-                    self.reject(fn, group, "unsupported_operation", "a writable slice has no proof rule yet")
         self.static.check(self)
         if self.evidence is not None:
             if cache is not None or not deployed and not self.evidence.uses_kernel:
@@ -655,6 +657,8 @@ class Slice:
     encoding: byte_logic.Decimal | byte_logic.Choice | None = None
     labels: tuple = ()
     parts: tuple = ()
+    # A writable slice keeps its place and length. Only its contents change.
+    fixed: bool = False
 
     def concrete(self, model):
         import z3
@@ -776,6 +780,10 @@ def update(scope, path, value):
         scope[key] = value
 
 
+def settled_start(ops, *views):
+    return all(ops.is_int_value(v.start) and v.start.as_long() == 0 for v in views)
+
+
 def merge(ops, test, yes, no):
     if yes is no:
         return yes
@@ -794,6 +802,8 @@ def merge(ops, test, yes, no):
     if isinstance(yes, Slice):
         if not isinstance(no, Slice) or yes.element != no.element:
             raise ValueError("incompatible vector elements")
+        if yes.fixed and no.fixed and yes.length is no.length and settled_start(ops, yes, no):
+            return replace(yes, data=ops.If(test, yes.data, no.data), reads=[], literal=None, encoding=None, parts=())
         return Slice(yes.element, ops.If(test, yes.data, no.data), ops.If(test, yes.start, no.start),
                      ops.If(test, yes.length, no.length), [], encoding=byte_logic.choice(test, yes, no),
                      labels=yes.labels)
@@ -851,6 +861,12 @@ class Replay:
     def frame(self):
         return self.witness.frame() if self.program.replaying else self.program.ops.Model()
 
+    def symbol(self, term):
+        ops = self.program.ops
+        if self.program.replaying:
+            return term.op == "Int"
+        return ops.is_const(term) and term.decl().kind() == ops.Z3_OP_UNINTERPRETED
+
     def bind(self, dest, formals, src, actuals):
         ops = self.program.ops
 
@@ -858,6 +874,17 @@ class Replay:
             actual = actuals[name]
             if isinstance(formal, Slice):
                 self.spend()
+                if formal.fixed:
+                    # The callee counts elements from zero. The length is a
+                    # new name on entry and a term of the caller afterwards.
+                    i = ops.Int("replay_index")
+                    data = ops.Lambda(i, actual.data[i+actual.start]) if values(src, actual.start) else actual.data
+                    dest.update_value(formal.data, src.eval(data))
+                    if self.symbol(formal.length):
+                        self.bind(dest, {"len": formal.length}, src, {"len": actual.length})
+                    elif values(dest, formal.length) != values(src, actual.length):
+                        raise ValueError("a writable slice changed its length")
+                    continue
                 dest.update_value(formal.data, src.eval(actual.data))
                 self.bind(dest, {"start": formal.start, "len": formal.length}, src,
                           {"start": actual.start, "len": actual.length})
@@ -1017,20 +1044,56 @@ class Check:
             self.unsupported(site, "a vector of functions without any stored targets")
         return static.labels[ty][:len(static.targets[ty])]
 
+    def cells(self, ty, labels):
+        """Arbitrary contents, once the length and place are known."""
+        data = self.ops.Array(f"slice{self.serial}", self.ops.IntSort(), self.ops.IntSort())
+        if self.program.quantified and not labels:
+            lo, hi = self.program.bounds[ty]
+            i = self.ops.Int("cell")
+            return data, (self.ops.ForAll(i, self.ops.And(lo <= data[i], data[i] <= hi)),)
+        return data, ()
+
+    def rewritten(self, view, site):
+        """The same elements after somebody wrote to any of them.
+
+        The length stays the very same term. No contract or invariant has
+        to say that it is unchanged. Count from zero, so that a claim about
+        every element does not carry the offset of a lent range.
+        """
+        self.serial += 1
+        if self.serial > 4096:
+            self.reject(site, "proof_limit", "too many symbolic values")
+        data, typed = self.cells(view.element, view.labels)
+        self.add(*typed)
+        return replace(view, data=data, start=self.ops.IntVal(0), reads=[], literal=None, encoding=None, parts=())
+
+    def final(self, ty, mode, before, site):
+        """Any value that a call can leave in a writable parameter."""
+        return self.rewritten(before, site) if mode == "exclusive_slice" else self.fresh(ty, site)
+
+    def parameter(self, name, ty, mode, site):
+        """Any argument that a caller can pass."""
+        if mode in ("borrowed", "exclusive_slice"):
+            value = self.borrowed(ty, site)
+            if mode == "borrowed":
+                return value
+            self.locals[name] = "0V"+ty
+            return replace(value, start=self.ops.IntVal(0), fixed=True)
+        if mode == "exclusive":
+            self.locals[name] = ty
+        return self.fresh(ty, site)
+
     def borrowed(self, ty, site, *, owner=False):
         labels = self.element_labels(ty, site)
         length = self.fresh("usize", site)
         start = self.ops.Int(f"start{self.serial}")
-        data = self.ops.Array(f"slice{self.serial}", self.ops.IntSort(), self.ops.IntSort())
+        data, typed = self.cells(ty, labels)
         self.add(start == 0)
         # Only typed vector storage has the slop_grow_array size bound.
         # Byte strings include files, stdin, literals and subranges.
         if ty != "u8" or owner:
             self.add(length <= storage.limit(self.program.bounds, ty, self.program.static.types))
-        if self.program.quantified and not labels:
-            lo, hi = self.program.bounds[ty]
-            i = self.ops.Int("cell")
-            self.add(self.ops.ForAll(i, self.ops.And(lo <= data[i], data[i] <= hi)))
+        self.add(*typed)
         return Slice(ty, data, start, length, [], labels=labels)
 
     def literal(self, data):
@@ -1114,7 +1177,8 @@ class Check:
         return facts if self.context is None else [t.translate(self.context) for t in facts]
 
     def add(self, *facts):
-        if self.program.evidence is not None or "count_byte" in self.program.called_names:
+        if (self.program.evidence is not None or "count_byte" in self.program.called_names or
+                self.program.writable_slices):
             self.facts.extend(facts)
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
@@ -1143,6 +1207,15 @@ class Check:
             if evidence is not None:
                 evidence.probe()
             result = solver.check()
+        if result == self.ops.unknown and self.program.writable_slices:
+            # The answers to earlier questions can lead this one astray. Ask
+            # a new solver, which sees the same facts and nothing else.
+            solver = self.ops.SolverFor(self.program.logic, ctx=self.context)
+            solver.set(**OPTIONS)
+            solver.add(*self.solver.assertions(), *terms)
+            if evidence is not None:
+                evidence.probe()
+            result = solver.check()
         # A merged return can put a large choice inside a quantified
         # read. Retry the full question under each of a few path guards.
         # Their complement covers the fallthrough and any other returns,
@@ -1157,6 +1230,18 @@ class Check:
                 result = solver.check(*terms, guard)
                 if result != self.ops.unsat:
                     break
+        if result == self.ops.unknown and self.program.writable_slices and not diagnostic and not self.counts.used:
+            # Z3 also depends on what this process proved before. The
+            # search without a solver does not.
+            from . import certificates
+            question = (*self.facts, test, *assumptions)
+            kind, found = certificates.answer(question)
+            if kind == "refutation":
+                result = self.ops.unsat
+            elif kind == "witness" and not defer_failure:
+                if evidence is not None:
+                    evidence.record(self.fn, site, question, found)
+                return True  # Such a question only asks if a case exists.
         model = solver.model() if result == self.ops.sat else None
         if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
             model = bit_logic.small_witness(self.ops, self.solver, terms)
@@ -1353,17 +1438,10 @@ class Check:
             self.reject(f.node.args[0], "unsupported_effect", "this effect has no proof model",
                         effects=f.effects)
         for name, ty, mode in f.params:
-            if mode == "borrowed":
-                self.initial[name] = self.borrowed(ty, f.node.args[1])
-                continue
-            if mode == "shared" and (storage.element(ty) or ty in self.program.records):
-                self.initial[name] = self.fresh(ty, f.node.args[1])
-                continue
-            if mode not in ("values", "exclusive"):
+            if (mode not in ("values", "borrowed", *WRITABLE) and
+                    not (mode == "shared" and (storage.element(ty) or ty in self.program.records))):
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
-            self.initial[name] = self.fresh(ty, f.node.args[1])
-            if mode == "exclusive":
-                self.locals[name] = ty
+            self.initial[name] = self.parameter(name, ty, mode, f.node.args[1])
         for clause in f.pre:
             self.precondition = clause
             self.add(self.predicate(clause, self.initial, check_reads=True))
@@ -1384,8 +1462,8 @@ class Check:
         # body. A vacuous postcondition cannot justify a behavioral claim.
         possible = self.initial.copy()
         for name, ty, mode in f.params:
-            if mode == "exclusive":
-                possible[name] = self.fresh(ty, f.node.args[1])
+            if mode in WRITABLE:
+                possible[name] = self.final(ty, mode, self.initial[name], f.node.args[1])
         if f.result != "Unit":
             possible["out"] = self.fresh(f.result, f.node.args[2])
         self.add_streams(f, possible, f.node)
@@ -1461,8 +1539,11 @@ class Check:
             if not any(output_logic.defines(rule, name) for rule in f.post):
                 check(name, self.trace(f.node), stream=True)
         if f.public or f.symbol == "main":
-            for name, ty in f.output_slots.items():
-                check(name, self.fresh(ty, f.node))
+            slots = {name: (ty, mode) for name, ty, mode in f.params if mode in WRITABLE}
+            if f.result != "Unit":
+                slots["out"] = f.result, "values"
+            for name, (ty, mode) in slots.items():
+                check(name, self.final(ty, mode, self.initial.get(name), f.node))
 
     def measure(self, fn, env, guard=None):
         previous = self.scope
@@ -1624,7 +1705,7 @@ class Check:
         return path if self.ops.is_true(self.live) else self.ops.And(path, self.live)
 
     def outputs(self, env, value):
-        changes = {key: env[key] for key, _, mode in self.fn.params if mode == "exclusive"}
+        changes = {key: env[key] for key, _, mode in self.fn.params if mode in WRITABLE}
         for stream in self.streams:
             changes[stream] = env[stream]
         if self.fn.result != "Unit":
@@ -2320,6 +2401,8 @@ class Check:
             view = view[name]
         if not isinstance(view, Slice):
             self.unsupported(receiver, "this vector receiver")
+        if view.fixed and op != "set":
+            self.unsupported(node, "a change to the length of a writable slice")
         if op == "extend":
             self.require_bytes(operands[0], node)
         if view.labels and op in ("set", "push"):
@@ -2419,22 +2502,59 @@ class Check:
         # retains its earlier value even if a later one changes its source.
         # A mutable loan freezes its place through the rest of this call.
         actual, writes = {}, {}
-        for (param, _, mode), arg in zip(target.params, args, strict=True):
-            if arg is None:
-                actual[param] = env["self"]
-                if mode == "exclusive":
-                    writes[param] = ["self"]
-            elif mode == "exclusive":
-                place = self.path(arg)
-                value = env
-                for key in place:
-                    value = value[key]
-                actual[param] = value
-                writes[param] = place
+        for (param, ty, mode), arg in zip(target.params, args, strict=True):
+            if mode in WRITABLE:
+                place = ["self"] if arg is None else self.path(arg.args[0] if self.lends_range(arg, mode) else arg)
+                value = self.place(env, place)
+                if mode == "exclusive_slice":
+                    actual[param] = self.lend(arg, ty, value, env, path)
+                elif isinstance(value, Slice) and value.fixed:
+                    # The callee could change the length of its own vector.
+                    self.unsupported(arg or node, "a writable slice in place of a vector")
+                else:
+                    actual[param] = value
+                writes[param] = place, value
             else:
-                actual[param] = self.expr(arg, env, path)
+                actual[param] = env["self"] if arg is None else self.expr(arg, env, path)
+        for param, (place, value) in writes.items():
+            # Native checking freezes a lent place until the call ends.
+            if isinstance(value, Slice) and self.place(env, place) is not value:
+                self.unsupported(node, "a write to an argument that is already lent")
         # Arguments run first. A ? in any of them can skip this call.
         return self.invoke(node, target, actual, writes, env, self.active(path))
+
+    @staticmethod
+    def place(env, path):
+        for key in path:
+            env = env[key]
+        return env
+
+    @staticmethod
+    def lends_range(arg, mode):
+        return (mode == "exclusive_slice" and arg.kind == "slice" and len(arg.args) == 3
+                and arg.args[0].kind == "borrow_mut")
+
+    def lend(self, arg, ty, value, env, path):
+        """The elements that a call can write, as the callee sees them."""
+        # The head of a loop finds the places that change by this node.
+        borrows = arg is None or arg.kind == "borrow_mut" or self.lends_range(arg, "exclusive_slice")
+        if not isinstance(value, Slice) or value.element != ty or not borrows:
+            self.unsupported(arg or self.fn.node, "this writable slice argument")
+        if arg is not None and self.lends_range(arg, "exclusive_slice"):
+            bounds = [self.integer(self.expr(b, env, path), b) for b in arg.args[1:]]
+            value = self.access(arg, value, bounds, path, None)
+        return replace(value, literal=None, encoding=None, parts=(), fixed=True)
+
+    def returned(self, before, lent, after):
+        """Put the callee's contents back. Every element outside the loan keeps its value."""
+        data = after.data
+        start = after.start
+        if lent.length is not before.length:
+            i = self.ops.Int("lent_index")
+            inside = self.ops.And(lent.start <= i, i < lent.start+lent.length)
+            data = self.ops.Lambda(i, self.ops.If(inside, data[i-lent.start], before.data[i]))
+            start = before.start
+        return replace(before, data=data, start=start, reads=[], literal=None, encoding=None, parts=())
 
     def invoke(self, node, target, actual, writes, env, path):
         self.preconditions(node, target, actual, path)
@@ -2447,9 +2567,9 @@ class Check:
         # Only these slots may change. Native checking has already established
         # that the mutable paths do not overlap, including nested fields.
         after = actual.copy()
-        for param, ty, _ in target.params:
+        for param, ty, mode in target.params:
             if param in writes:
-                after[param] = self.fresh(ty, node)
+                after[param] = self.final(ty, mode, actual[param], node)
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
         self.add_streams(target, after, node)
@@ -2459,8 +2579,11 @@ class Check:
         # entire contract. Publish them only after taking the old snapshot.
         # update copies the record path, preserving earlier reads of it.
         results = {key: after[key] for key in writes}
-        for key, place in writes.items():
-            update(env, place, results[key])
+        for param, _, mode in target.params:
+            if param in writes:
+                place, before = writes[param]
+                update(env, place, results[param] if mode == "exclusive" else
+                       self.returned(before, actual[param], results[param]))
         for stream in self.program.output.writes[target.symbol]:
             results[stream] = after[stream]
             env[stream] = byte_logic.concat(self.ops, env[stream], after[stream])
@@ -2478,12 +2601,23 @@ class Check:
 
     def writes_self(self, part):
         return (part.kind == "implicit_call" and part.args[0].text in self.program.functions
-                and self.program.functions[part.args[0].text].params[0][2] == "exclusive")
+                and self.program.functions[part.args[0].text].params[0][2] in WRITABLE)
+
+    def lent_slices(self, body):
+        """The places that this code only lends as slices. Their lengths stay the same."""
+        for item in body:
+            for part in preorder(item):
+                target = part.kind == "call" and self.program.functions.get(part.args[0].text)
+                for (_, _, mode), arg in zip(target.params, part.args[1:]) if target else ():
+                    if mode == "exclusive_slice":
+                        yield id(arg.args[0] if self.lends_range(arg, mode) else arg)
 
     def loop_head(self, body, env, first):
         # Native checking forbids shadowing. Preserve the frame, including
         # untouched siblings of a field which is written or lent via mut.
         modified = set()
+        contents, whole = set(), set()
+        lent = set(self.lent_slices(body))
         for item in body:
             for part in preorder(item):
                 modified.update((key,) for key in self.changed_streams(part))
@@ -2501,6 +2635,7 @@ class Check:
                     continue
                 if place[0] in env:
                     modified.add(tuple(place))
+                    (contents if id(part) in lent else whole).add(tuple(place))
         head = env.copy()
         for place in sorted(modified):
             if any(place[:i] in modified for i in range(1, len(place))):
@@ -2516,6 +2651,12 @@ class Check:
                 value = value[field]
             if not ty:
                 self.unsupported(body[0], "mutation without a local type")
+            if isinstance(value, Slice) and (value.fixed or place in contents-whole):
+                # Every write in the loop keeps the length. The old value of
+                # an element survives only if the invariant says so.
+                fresh = self.rewritten(value, body[0])
+                update(head, place, fresh if first is None else merge(self.ops, first, value, fresh))
+                continue
             fresh = self.fresh(ty, body[0])
             update(head, place, fresh if first is None else merge(self.ops, first, value, fresh))
         return head, {p[0]: head[p[0]] for p in sorted(modified)}
@@ -2526,7 +2667,8 @@ class Check:
             self.prove(self.ops.Implies(guard, claim), rule, "invariant_" + stage,
                        ("loop invariant may fail on entry" if stage == "entry" else
                         "an iteration may break the loop invariant"), goal=self.program.source(self.fn, rule),
-                       outcome={k: v for k, v in env.items() if k in self.locals and not isinstance(v, Slice)})
+                       outcome={k: v for k, v in env.items()
+                                if k in self.locals and (not isinstance(v, Slice) or v.fixed)})
 
     def join_jumps(self, state, jumps):
         # Each jump freezes the state at that statement. Discard any locals

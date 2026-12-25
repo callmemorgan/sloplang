@@ -245,8 +245,8 @@ check-certificate: ready
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives
 # each group its own job.
-.PHONY: verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-contracts verified-models verified-examples
-verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-contracts verified-models: build/slop-test
+.PHONY: verified-language verified-data verified-code verified-wasm verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models verified-examples
+verified-language verified-data verified-code verified-wasm verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models: build/slop-test
 
 verified-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -272,6 +272,16 @@ verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises
 
+# Functions that write into their caller's slice. The first group has the source
+# proof and hand-written modules. The second compiles its programs with Zig.
+verified-writes:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_loan_check lab.test_write_proofs lab.test_linked_memory
+
+verified-buffers:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_wasm_writes lab.test_buffers
+
 verified-library:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_library lab.test_bundle lab.test_verify_limits lab.test_native_proof
@@ -288,7 +298,7 @@ verified-contracts:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts \
 	    lab.test_union_contracts lab.test_generic_contracts lab.test_focus_proof lab.test_proof_cache \
-	    lab.test_proof_session lab.test_writable_slices \
+	    lab.test_proof_session \
 	    tools.test_focus_preview tools.test_fuzz
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
@@ -316,7 +326,7 @@ verified-examples: check-no-z3
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_runner tools.test_files tools.test_parse tools.test_sim
 
 # Start the two longest groups first when running two at a time.
-check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples
+check-verified: verified-wasm verified-writes verified-buffers verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples
 
 check-proofs: ready check-verified
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest benchmarks.test_guided

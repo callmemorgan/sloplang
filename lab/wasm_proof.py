@@ -9,7 +9,7 @@ contracts. They never execute provided code or consult a compiler listing.
 from dataclasses import dataclass, field, replace
 import operator
 
-from . import bit_logic, codeproof, machine_words, wasm_loops
+from . import bit_logic, codeproof, linked_memory, machine_words, wasm_loops
 from .contracts import truncating_division
 from .focus_proof import Failure
 from .wasm_binary import Invalid, Reader, read
@@ -22,6 +22,9 @@ LOADS = {0x28: (32, 4, False), 0x29: (64, 8, False),
          0x2c: (32, 1, True), 0x2d: (32, 1, False), 0x2e: (32, 2, True), 0x2f: (32, 2, False),
          0x30: (64, 1, True), 0x31: (64, 1, False), 0x32: (64, 2, True), 0x33: (64, 2, False),
          0x34: (64, 4, True), 0x35: (64, 4, False)}
+# Operand width and bytes written for each integer store.
+STORES = {0x36: (32, 4), 0x37: (64, 8), 0x3a: (32, 1), 0x3b: (32, 2), 0x3c: (64, 1), 0x3d: (64, 2), 0x3e: (64, 4)}
+MEMORY = -1  # where a state keeps the memory, after all of its locals
 # Instructions that take nothing from the bytes after them.
 BARE = {0x00, 0x01, 0x05, 0x0f, 0x1a, 0x1b, 0x45, *range(0x46, 0x5b), *range(0x6a, 0x79), *range(0x7c, 0x8b),
         0xa7, 0xac, 0xad, *range(0xc0, 0xc5)}
@@ -55,7 +58,7 @@ class Block:
             for i, (bits, prior) in enumerate(saved):
                 value = slots[i][1]
                 if not prior.eq(value):
-                    slots[i] = (bits, ops.If(guard, prior, value))
+                    slots[i] = (bits, linked_memory.merge(ops, guard, prior, value))
         return live
 
 
@@ -186,6 +189,7 @@ def body(proof, data, exits, *, rounds=0):
     for _ in range(code.count(MAX_LOCALS)):
         count = code.count(MAX_LOCALS - len(slots))
         slots.extend([(code.width(), ops.IntVal(0))] * count)
+    slots.append((0, proof.start))
     # Every continuation starts just after an empty-stack block. The
     # first one keeps any pending outer branches. Additional paths only
     # carry the enclosing block depth and their own incoming edges.
@@ -195,9 +199,9 @@ def body(proof, data, exits, *, rounds=0):
         return None
     if rounds:
         # Longer runs are missing, so this can only find a failure.
-        for guard, result in cases:
+        for guard, result, *memory in cases:
             if result is not None:
-                proof.finish(result, guard=guard)
+                proof.finish(result, *memory, guard=guard)
         return None
     codeproof.finish_paths(proof, cases)
     return {**proof.report(), "instructions": steps}
@@ -221,14 +225,14 @@ def unsupported(op, code):
 
 
 def written(code):
-    """Locals assigned before the end of the loop that starts here.
+    """Locals assigned before the end of the loop that starts here, then the memory if it writes any.
 
     Any that the loop reads first come first. The rest usually hold
     temporary values, which say little about the next iteration.
     """
     scan = Reader(code.data)
     scan.pos = code.pos
-    first, found, depth = {}, set(), 1
+    first, found, stores, depth = {}, set(), (), 1
     while depth:
         op = scan.byte()
         if op in (0x02, 0x03, 0x04, 0x3f):
@@ -245,18 +249,31 @@ def written(code):
                 found.add(index)
         elif op in (0x41, 0x42):
             scan.integer(32 if op == 0x41 else 64, signed=True)
-        elif op in LOADS:
+        elif op in LOADS or op in STORES:
             scan.integer(), scan.integer()
+            if op in STORES:
+                stores = MEMORY,
+        elif op == 0xfc:
+            scan.take(bulk(scan)[1])
+            stores = MEMORY,
         elif op not in BARE:
             raise unsupported(op, scan)
         # The main pass stops at any write that this scan missed.
-    return tuple(sorted(found, key=lambda i: (first[i] != 0x20, i)))
+    return *sorted(found, key=lambda i: (first[i] != 0x20, i)), *stores
+
+
+def bulk(code):
+    """A copy or fill of a whole range, with the number of memory indexes that follow."""
+    op = code.integer()
+    if op not in (10, 11):
+        raise Invalid(f"unsupported opcode 0xfc {op} at body byte {code.pos-1}")
+    return op == 10, 2 if op == 10 else 1
 
 
 def loop_start(proof, code, exits, live, slots):
     """Learn what every iteration preserves, then continue from an arbitrary one."""
     changed = written(code)
-    if any(i >= len(slots) for i in changed):
+    if any(i >= len(slots)-1 for i in changed):
         raise Invalid("invalid local index")
 
     def follow(trial, loop, state):
@@ -325,18 +342,34 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 return amount, [n & mask for n in values]
         return None
 
+    def leave(live):
+        """A normal return, with the memory that the caller finds afterwards."""
+        result = pop(proof.results[0]) if proof.results else ops.IntVal(0)
+        cases.append((live, result, slots[MEMORY][1]) if proof.outputs else (live, result))
+
+    def write(memory):
+        if any(not isinstance(f, Block) and MEMORY not in f.changed for f in frames):
+            raise Invalid("unexpected write inside a loop")
+        slots[MEMORY] = 0, memory
+        if not proof.trial:
+            proof.writes.add(code.pos)
+
     command = proof.name == "_start"
     closed = False
     for steps in range(previous+1, MAX_STEPS+1):
         op = code.byte()
         if closed and op not in (0x05, 0x0b):
             raise Invalid("unexpected instructions after control transfer")
+        if not proof.trial and (op in (0x03, 0xfc) or op in LOADS or op in STORES):
+            live = proof.restated(live)
         if op == 0x03:  # loop
             if len(frames) >= MAX_DEPTH or code.byte() != 0x40 or stack:
                 raise Invalid("expected a loop without operands or results")
             if rounds:
                 frames.append(wasm_loops.Rounds(code.pos, rounds, frozenset(written(code)), slots.copy()))
                 continue
+            if not proof.trial:
+                live = proof.admitted(live)
             frames.append(loop_start(proof, code, exits, live, slots))
             continue
         if op in (0x02, 0x04):  # block, if
@@ -363,7 +396,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
         if op == 0x0b:  # end
             if not frames:
                 if not closed:
-                    cases.append((live, ops.IntVal(0) if command else pop(proof.results[0])))
+                    leave(live)
                 break
             if stack:
                 raise Invalid("block leaves unexpected stack values")
@@ -388,6 +421,10 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                         continue
                     if ops.is_false(live):
                         live, slots = guard, saved
+                    elif proof.outputs and all(a[1].eq(b[1]) for a, b in zip(slots, saved)):
+                        # The test for overlapping slices has several ways to
+                        # pass, and what follows is the same for each of them.
+                        live = ops.Or(live, guard)
                     else:
                         work.append((code.pos, steps, edges, kept_loops(frames), guard, saved))
             live = block.merge(live, slots, ops)
@@ -424,7 +461,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 proof.stop(live)
                 cases.append((live, None))
             else:
-                cases.append((live, ops.IntVal(0) if command else pop(proof.results[0])))
+                leave(live)
             if stack:
                 raise Invalid("unexpected operands at an early exit")
             live, closed = ops.BoolVal(False), True
@@ -447,7 +484,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             stack.append((bits, ops.If(nonzero(test), yes, no)))
         elif 0x20 <= op <= 0x22:  # local.get, set, tee
             index = code.integer()
-            if index >= len(slots):
+            if index >= len(slots)-1:
                 raise Invalid("invalid local index")
             if op != 0x20:
                 if any(not isinstance(f, Block) and index not in f.changed for f in frames):
@@ -465,13 +502,27 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             align, offset = code.integer(), code.integer()
             if align > 3 or 1 << align > size:
                 raise Invalid("invalid load alignment")
-            value = proof.load(pop(32), offset, size, live)
+            value = proof.load(pop(32), offset, size, live, slots[MEMORY][1])
             if not proof.trial:
                 proof.reads.add(code.pos)
             if extend:
                 push_signed(bits, signed(ops, value, 8*size))
             else:
                 stack.append((bits, value))
+        elif op in STORES and proof.outputs:
+            bits, size = STORES[op]
+            align, offset = code.integer(), code.integer()
+            if align > 3 or 1 << align > size:
+                raise Invalid("invalid store alignment")
+            value, address = pop(bits), pop(32)
+            write(proof.store(address, offset, size, value, live, slots[MEMORY][1]))
+        elif op == 0xfc and proof.outputs:  # memory.copy, memory.fill
+            copies, indexes = bulk(code)
+            if any(code.take(indexes)):
+                raise Invalid("expected the only memory")
+            size, value, target = pop(32), pop(32), pop(32)
+            write(proof.move(target, value, size, live, slots[MEMORY][1]) if copies else
+                  proof.fill(target, size, value, live, slots[MEMORY][1]))
         elif op == 0x3f and proof.regions:  # memory.size
             if code.byte() != 0:
                 raise Invalid("expected the only memory")

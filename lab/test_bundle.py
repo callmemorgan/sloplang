@@ -399,7 +399,7 @@ class RoundTrips(BundleCase):
             call.replace("...", "") + "===" + top for call, top in zip(found, ("2**32-1", "2**32-1", "2n**64n-1n"))])])
 
     def test_the_report_explains_operators_that_work_differently_in_code(self):
-        every, size, rounding, truncating, chain, bits = verify.NOTES.values()
+        _, every, size, rounding, truncating, chain, bits = verify.NOTES.values()
         accepts, helper = "500<=code<600", "fn hundreds(n:u32)->u32 ensures out==n/100 = n/100\n"
         for contract, expected in ((accepts, []), ("code/100==5", [rounding]), ("trunc_div(code,100)==5", [truncating]),
                                    ("code-500>=0 && code+0<600", [size]), ("code*1/100==5", [size, rounding]),

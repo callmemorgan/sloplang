@@ -319,10 +319,10 @@ class Loops(Checks):
         def facts(proof, start, head, guesses):
             return [wasm_loops.noted(proof.ops, guess, start, head) for guess in guesses]
 
-        def anything(proof, entry, start, head, edges, guesses):
+        def anything(proof, entry, start, head, edges, guesses, *known):
             return facts(proof, start, head, guesses)
 
-        def anything_true_at_first(proof, entry, start, head, edges, guesses):
+        def anything_true_at_first(proof, entry, start, head, edges, guesses, *known):
             return facts(proof, start, head, [g for g in guesses if proof.implied(entry, g(start))])
 
         def then_any_measure(*args):

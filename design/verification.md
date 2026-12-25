@@ -73,7 +73,7 @@ The report counts the checks removed from the C code. The measure of a `while` l
 
 Code without a proof can still call these functions, because every public function in a listed library has to work for any input of the right type. A private record with a `where` rule is safe too. Only the module that defines it can build one, and the proof covers that module. The [tests](../lab/test_module_proofs.py) trigger overflows in the code before and after the proved functions, try to forge a private record, and run both builds of [an example](../GUIDE.md#speed-up-one-part-of-a-program) on the same files.
 
-A proof assumes that a slice doesn't change during a call. If a private record has a `where` rule about bytes it holds, those bytes must stay the same for as long as the program uses the record. Both matter for a file opened with [`mapped`](../std/io.slop). If another process writes to the file, a proved function may return a wrong number where a checked build might have stopped. Reads still stay inside the slice.
+A proof assumes that nothing outside the program changes a slice during a call. If a private record has a `where` rule about bytes it holds, those bytes must stay the same for as long as the program uses the record. Both matter for a file opened with [`mapped`](../std/io.slop). If another process writes to the file, a proved function may return a wrong number where a checked build might have stopped. Reads still stay inside the slice.
 
 ### Proving one function at a time
 
@@ -97,7 +97,7 @@ This covers functions without effects that don't call themselves and don't store
 
 For each return value, writable argument or written stream that needs a contract, Slop asks whether changing just that output could break the contract. Slop holds the inputs and other outputs fixed, starting from an outcome that meets **all** the clauses together. Changing that one output needs to matter for at least one allowed outcome. The contract can still allow more than one result.
 
-For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both clauses hold for any bytes on stdout when the exit status is zero. Slop rejects this with `vacuous_output`. [A swap](../examples/contracts/swap.slop) that promises only the new left value gets `vacuous_postcondition` for the right argument. One clause can cover two writable arguments if it relates them, such as `ensures left==right`.
+For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both clauses hold for any bytes on stdout when the exit status is zero. Slop rejects this with `vacuous_output`. [A swap](../examples/contracts/swap.slop) that promises only the new left value gets `vacuous_postcondition` for the right argument. One clause can cover two writable arguments if it relates them, such as `ensures left==right`. The length of a [writable slice](#writable-slices) never changes, so a clause about its length alone promises nothing.
 
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
@@ -157,7 +157,7 @@ A call can return a value and change one or more arguments. Each argument runs o
 
 Only the selected branch of an expression changes the caller's state. An early return or a failed `?` keeps the writes made so far and skips the remaining operands. The [tests](../lab/test_mut_contracts.py) check that a failed call can update the cursor, that disjoint fields stay independent and that every output of a public function matters to its contract.
 
-[Try a cursor update](../GUIDE.md#prove-a-cursor-update). The [linked code check](#local-state-in-linked-code) covers a scalar interface with internal mutation. It still excludes exported functions that take writable arguments.
+[Try a cursor update](../GUIDE.md#prove-a-cursor-update). The [linked code check](#local-state-in-linked-code) covers internal mutation, and a WebAssembly library can also export functions with [writable byte slices](#writing-into-a-slice). It still excludes exported functions with any other writable argument.
 
 ## Source proof certificates
 
@@ -255,9 +255,9 @@ The [source rules](../lab/byte_logic.py) can cancel identical prefixes and suffi
 
 ## Vector certificates
 
-A `slop-vector-1` proof checks [vector contents and bounds](#owned-vectors) and includes the [storage model](../lab/prove_vector.py). For each of its 25 claims the checker needs two answers. A witness shows that the premises can hold. A refutation rules out every violation. Both certificate writers use [local search](../lab/integer_search.py) for these questions. Replay checks the evidence without rerunning the search. The report includes these 50 questions in `certificate.questions` and lists their count separately in `certificate.model_questions`.
+A `slop-vector-1` proof checks [vector contents and bounds](#owned-vectors) and includes the [storage model](../lab/prove_vector.py). It has 25 claims, or 27 if a function takes a [writable slice](#writable-slices). For each claim the checker needs two answers. A witness shows that the premises can hold. A refutation rules out every violation. Both certificate writers use [local search](../lab/integer_search.py) for these questions. Replay checks the evidence without rerunning the search. The report includes these 50 or 54 questions in `certificate.questions` and lists their count separately in `certificate.model_questions`.
 
-Four claims cover byte offsets for an arbitrary element width. For example, if `0<=i<cap` and `width>0`, the entire element at `i` fits because `i*width+width<=cap*width`. The [checker](../lab/product_kernel.py) expands products and treats `x*y` and `y*x` as the same integer. When both expressions are at most zero, their product is at least zero. These bounds can allow extra assignments, so a contradiction still rules out every real counterexample. For a witness, the checker evaluates the original multiplications.
+Two claims apply only to a writable slice. A range of one stays inside its allocation, and so does each element written through it. Four claims cover byte offsets for an arbitrary element width. For example, if `0<=i<cap` and `width>0`, the entire element at `i` fits because `i*width+width<=cap*width`. The [checker](../lab/product_kernel.py) expands products and treats `x*y` and `y*x` as the same integer. When both expressions are at most zero, their product is at least zero. These bounds can allow extra assignments, so a contradiction still rules out every real counterexample. For a witness, the checker evaluates the original multiplications.
 
 The other 21 claims check growth, access, slicing, reset, byte extension and snapshots for the target width. The [tests](../lab/test_vector_certificates.py) reject corrupted evidence and changes to the helpers or their model. Allocation success, the translation of the C helpers into arithmetic and the compiled instructions remain assumptions. The native compiler and the [second ownership check](../lab/loan_check.py) still enforce the loan rules.
 
@@ -360,7 +360,7 @@ The [checker](../lab/exact_result.py) first checks the linked result against the
 | `unique_contract` | Two different results cannot satisfy all the clauses for the same input. This handles the [midpoint](../examples/contracts/midpoint.slop), which specifies rounding with inequalities. |
 | `body` | The checker substitutes the actual arguments into the source proof's symbolic result and compares it with the value returned on every reachable instruction path. |
 
-The interface takes scalars and returns one. On WebAssembly it also takes [byte slices](#reading-a-slice). Inside the function, the checker follows loop-free calls through records, tagged unions, `Option` and `Result`, including local writes. It gives each call its own bindings and matches records and variants by declaration. The [retry delay](../GUIDE.md#check-a-retry-delay-through-two-helpers) uses a private record, a parser that can fail and an optional delay.
+The interface takes scalars and returns one. On WebAssembly it also takes [byte slices](#reading-a-slice), and it can [write into them](#writing-into-a-slice). For a function that writes, only `unique_contract` counts, and it has to determine every byte of each writable slice as well as the result. A clause such as `out==x+1` says nothing about those bytes. Inside the function, the checker follows loop-free calls through records, tagged unions, `Option` and `Result`, including local writes. It gives each call its own bindings and matches records and variants by declaration. The [retry delay](../GUIDE.md#check-a-retry-delay-through-two-helpers) uses a private record, a parser that can fail and an optional delay.
 
 In the proof, a `None` still has a slot for the missing value. Each call gets a fresh, arbitrary value for every unused slot. Before replacing those placeholders with constants, the checker proves that their values cannot change the final answer for the same inputs. [The tests](../lab/test_structured_results.py) cover a helper whose answer depends on an unresolved value and check that two calls with identical inputs keep those values separate.
 
@@ -446,9 +446,9 @@ Outside the supported source profile the standard build verifies the source and 
 
 ## Local state in linked code
 
-The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments. An exported function accepts integers and Booleans by value, and a WebAssembly library can also [read byte slices](#reading-a-slice). The function can update local copies without changing the caller’s memory.
+The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments. An exported function accepts integers and Booleans by value, and a WebAssembly library can also [read](#reading-a-slice) and [write](#writing-into-a-slice) byte slices. The function can update local copies without changing the caller’s memory.
 
-The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject writes to ordinary memory and any read outside a slice argument. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap, with two exceptions. A call stops if a [slice](#reading-a-slice) reaches outside memory, and it may stop if the caller breaks a [promise](#promises-from-a-caller).
+The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers reject every read outside a slice argument and every write outside a writable one. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap, with two exceptions. A call stops if a [slice](#reading-a-slice) reaches outside memory or a [writable slice](#writing-into-a-slice) overlaps another one, and it may stop if the caller breaks a [promise](#promises-from-a-caller).
 
 The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../GUIDE.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
 
@@ -486,22 +486,22 @@ A [WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library) uses `
 
 ### Calling an exported function
 
-Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a read-only [byte slice](#reading-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean. A WebAssembly export can have [preconditions](#promises-from-a-caller), but a native one can't. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
+Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a [byte slice](#reading-a-slice), which can be [writable](#writing-into-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean, or `Unit` if it has a writable slice. A WebAssembly export can have [preconditions](#promises-from-a-caller), but a native one can't. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
 
 Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
 
 ### Promises from a caller
 
-A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. First, the result meets the contract and matches what the source returns. Second, a call with valid slices doesn't trap. The checker proves the rest for every argument:
+A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. First, the result and the final bytes of each writable slice meet the contract and match what the source produces. Second, a call with valid slices doesn't trap. The checker proves the rest for every argument:
 
 - The call finishes.
-- Every load stays inside a slice argument.
-- A slice that reaches past the end of memory still stops the call.
+- Every load stays inside a slice argument and every store inside a writable one.
+- A slice that reaches past the end of memory still stops the call, and so does a writable slice that overlaps another one.
 - The result still fits its type and fills its whole machine word.
 
 After a broken promise, the result can even depend on the high bits that a narrow argument normally ignores.
 
-If the finished code needs the promise to keep a load inside a slice or to end a loop, Slop rejects the library. The checks Slop leaves in the compiled code usually handle both. When Slop finds a failing input, the report shows it. If Slop can tell that the input breaks a `requires` clause, the report notes that too. When Slop can't show that a loop stops, the report names the function but doesn't include an input. In a JSON report, `precondition` marks each function that relies on a promise.
+If the finished code needs the promise to keep a load or store inside a slice or to end a loop, Slop rejects the library. The checks Slop leaves in the compiled code usually handle both. When Slop finds a failing input, the report shows it. If Slop can tell that the input breaks a `requires` clause, the report notes that too. When Slop can't show that a loop stops, the report names the function but doesn't include an input. In a JSON report, `precondition` marks each function that relies on a promise.
 
 At least one call must keep the promise with its slices inside memory. A module can declare a memory that is too small for that. Two slices that can't overlap may even need more than the 4 GiB a 32-bit address can reach. Every careful call would then stop, and the proof would say nothing about results. Slop refuses such a library. It also refuses one if it can't find an allowed call. If a library reads slices and its memory can't grow to 4 GiB, the printed result states the limit.
 
@@ -509,15 +509,31 @@ At least one call must keep the promise with its slices inside memory. A module 
 
 A `[u8]` or `Bytes` argument arrives as two `i32` words: the address of its first byte and its length. The launcher wraps the function in a short range check. It adds both words in 64-bit arithmetic and traps if the slice reaches past the end of memory. The checker does not trust this wrapper. It checks the wrapper's instructions along with the rest.
 
-The [checker](../lab/codeproof.py) models memory as one array of unknown bytes. Its size is also unknown because a caller can grow it between calls, up to 4 GiB or a smaller maximum that the module declares. Slices can sit anywhere and overlap. In the contract, `src[i]` means the byte at the slice's address plus `i`.
+The [checker](../lab/codeproof.py) models memory as one array of unknown bytes. Its size is also unknown because a caller can grow it between calls, up to 4 GiB or a smaller maximum that the module declares. Slices can sit anywhere, and read-only ones can overlap. In the contract, `src[i]` means the byte at the slice's address plus `i`.
 
 An `all` range counts through indexes, while the code works with addresses. To make the two easier to match, the checker [restates the range](../lab/address_ranges.py) in addresses. This step is part of the trusted instruction model. Without Z3, a range stays as written if its index also decides what `concat` joins.
 
 - Every byte of every load must lie inside a single slice argument. This includes wide loads and loads whose result the code throws away.
 - If a slice goes outside memory, the function must trap before it reads anything. Its instructions cannot trap for any other reason, unless the caller breaks a [promise](#promises-from-a-caller). An engine can still stop a call on its own, for example when it runs out of stack.
-- Stores, `memory.grow`, shared memories and data segments are rejected. Nothing can change the bytes during a call.
+- `memory.grow`, shared memories and data segments are rejected. So are stores, unless the function takes a [writable slice](#writing-into-a-slice). Nothing else can change the bytes during a call.
 
 The [tests](../lab/test_wasm_memory.py) shift an address, widen a load, drop a range check and let a 32-bit sum wrap. They also make hundreds of small edits to a working function. Every edited module that the checker accepts has to agree with a real engine at the edges of memory.
+
+### Writing into a slice
+
+A `mut dst:[u8]` argument uses the same two words. The [checker](../lab/codeproof.py) adds these rules to the ones above.
+
+- If a writable slice shares a byte with another slice, the function must trap before it reads or writes anything. An empty slice overlaps nothing, and slices that only touch do not overlap. The launcher adds this test after the range checks. The checker trusts only the instructions, and it accepts any test it can prove equivalent to this rule.
+- Every byte of every store must lie inside a single writable slice, no matter what the store writes. Writing the old byte back to a read-only slice also fails. All other memory stays the same because no instruction can change it.
+- When the function returns, each writable slice must hold exactly the bytes that the contract allows. In a contract, `dst[i]` reads memory at the end and `old(dst[i])` reads it at the start.
+
+A call with valid slices that keeps its promises can't trap, so it never stops halfway. If the caller breaks a `requires` clause, the call can trap after some writes or leave wrong bytes. It still can't touch a byte outside its writable slices.
+
+The solver never sees a write. The [checker](../lab/linked_memory.py) keeps a history of the writes along each path. To answer a load, it checks which earlier write hits that address and what was there before any of them. The answer only mentions bytes that the caller left or that a loop started with. A valid call keeps each writable slice separate from every other slice, so each has its own history. Compilers often combine four byte stores into one wide store. The checker breaks such a word apart again if none of its parts touch the same byte. `memory.fill` and `memory.copy` count as one write.
+
+If a [loop](#loops-in-linked-code) writes, each writable slice holds unknown bytes at the start of an iteration. The search then also guesses facts about their contents, taken from the source invariants. Like all facts, they have to hold at the start and survive every iteration.
+
+The [tests](../lab/test_linked_memory.py) contain correct modules in many shapes and wrong ones that write next to a slice, skip a byte, swap two buffers or compare addresses with sums that wrap. They compare random programs against a real engine across all of memory. [More tests](../lab/test_wasm_writes.py) make 200 small edits to a compiled function, and every edited module that the checker accepts has to agree with the engine. The [example libraries](../lab/test_buffers.py) run through thousands of calls, some of them at the end of a 4 GiB memory. In a JSON report, `writes` counts the instructions that write.
 
 ### Loops in linked code
 
@@ -548,7 +564,7 @@ The [tests](../lab/test_wasm_loops.py) prove one search written with an index, w
 2. Write the carried sources to an empty private directory. The local compiler checks them there. A carried project file can't stand in for `std`.
 3. Rebuild every proof question from those sources and replay the certificate. It can supply answers, never questions.
 4. Check the instructions of each export against the source, using the rules in this section.
-5. With `--expect FILE`, [compare](#comparing-two-versions) the library's contracts with the ones in that file. The library must accept every input they allow and promise at least as much. They describe what a caller sees, so `Bytes` and `in [u8]` count as the same type, and a missing `state` effect doesn't matter. A contract that allows every result is refused. So is a function without `pub` that shares its name with an export, because nothing would compare it. The comparison uses only a helper's equation. If one of its other clauses doesn't follow from that equation, or the value doesn't always fit the helper's result type, the file is refused.
+5. With `--expect FILE`, [compare](#comparing-two-versions) the library's contracts with the ones in that file. The library must accept every input they allow and promise at least as much. They describe what a caller sees, so `Bytes` and `in [u8]` count as the same type, and a missing `state` effect doesn't matter. A slice has to be `mut` in both or in neither, because the two traps differ. The contract also has to say something about each writable slice and about the result. A contract that allows every result is refused. So is a function without `pub` that shares its name with an export, because nothing would compare it. The comparison uses only a helper's equation. If one of its other clauses doesn't follow from that equation, or the value doesn't always fit the helper's result type, the file is refused.
 
 The build runs the same check on the finished file before it replaces the output.
 
@@ -559,7 +575,7 @@ The build runs the same check on the finished file before it replaces the output
 | The proof kernel and the WebAssembly model | Z3, or the search that found the proof |
 | Your WebAssembly engine, Python and computer | The names and comments in the file |
 
-Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `refers_to` gives the full names of these functions and types, since two modules can use the same name for different things. `notes` explains the operators in the contracts. Quoted text is plain ASCII without comments. Any other character appears as its UTF-8 bytes, such as `\xc3\xa9` for `é`. A long string shows each space as `\x20`, because a terminal could wrap it and make some of its words look like a line of the report. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
+Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `slices` lists the slice arguments of each function and `writable` lists the ones it can change. `refers_to` gives the full names of the functions and types that a contract mentions, since two modules can use the same name for different things. `notes` explains the operators in the contracts. Quoted text is plain ASCII without comments. Any other character appears as its UTF-8 bytes, such as `\xc3\xa9` for `é`. A long string shows each space as `\x20`, because a terminal could wrap it and make some of its words look like a line of the report. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
 
 A standard module that differs from the reader's copy produces a warning, because its names may not mean what the reader expects. The exit status is still 0, so scripts should check `warnings`. The file records no Slop version. A verifier that asks different questions rejects the certificate. Files can be up to 13 MiB with up to 256 modules. A small file can ask for a lot of work, so `verify` has [limits](#limits-on-a-check). If the file changes during the check, `verify` stops with `stale_context`. It can still change afterwards, so a script should compare `executable_sha256` with the bytes it loads.
 
@@ -577,11 +593,12 @@ The [tests](../lab/test_bundle.py) change each byte of the code and a sample of 
 
 A count of steps would give the same answer on every computer. The proof kernel already has one, but no single count covers the rest. A file can keep `slopc`, the JSON reader, the verifier, the instruction checker or the loop search busy. The system's limits cover all of them. The time limit counts processor time because a busy computer hardly changes it. While we measured this, the clock ran 3 to 8 times as long as the processor. The limit on the clock is much higher so a busy computer alone does not end an honest check. It covers several runs of `slopc`, which each get their own allowance, and a process that only waits.
 
-We measured 105 libraries from our examples and tests. The slowest took 8 seconds and none used more than 33 MiB. Larger and hostile files gave these results on a busy computer with 24 cores:
+We measured 105 libraries that only read, from our examples and tests. The slowest took 8 seconds and none used more than 33 MiB. Larger and hostile files gave these results on a busy computer with 24 cores:
 
 | File | Size | Processor time | Memory in use |
 | --- | --- | --- | --- |
-| Four functions that search bytes | 17 KB | 7 seconds | 31 MiB |
+| Five functions that search or copy bytes | 38 KB | 9 seconds | 38 MiB |
+| Six functions that write into a buffer | 56 KB | 17 seconds | 36 MiB |
 | 64 copies of one search | 189 KB | 39 seconds | 29 MiB |
 | 6,427 proof questions | 744 KB | 40 seconds | 223 MiB |
 | 60,000 small functions | 2.7 MB | 33 seconds | 489 MiB |
@@ -589,7 +606,7 @@ We measured 105 libraries from our examples and tests. The slowest took 8 second
 | 30 loops in each of 64 functions | 86 KB | Stopped at 300 seconds | 29 MiB |
 | 2,000 long functions | 7.6 MB | Stopped after 1 second | Stopped at the limit |
 
-The defaults leave a wide margin for honest files, even on a slow computer. They stop the last two. Without limits, the first of these was still running after 25 minutes and the second used more than 3.3 GiB. An accepted file can still take several minutes, so choose lower limits if you check many files from strangers.
+The defaults leave a wide margin for honest files, even on a slow computer. They stop the last two. Without limits, the first of these was still running after 25 minutes and the second used more than 3.3 GiB. An accepted file can still take several minutes, so choose lower limits if you check many files from strangers. A second loop that writes can make a big difference. A function that pads text on the right in one loop took 2 seconds. Padding on the left with two loops took 62 seconds.
 
 The memory limit counts addresses, which is more than a process really uses. The smallest check needs about 130 MiB of them. Python and `slopc` can each use the full amount at the same time, and the parent holds the report until it is complete. macOS does not enforce a limit on addresses, so we expect only the time limits to work there. We have not tested it.
 
@@ -605,9 +622,9 @@ The [tests](../lab/test_verify_limits.py) reach a limit while reading the eviden
 
 ### What the checker reads
 
-The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The optional table and stack pointer are inaccessible to the supported instructions. Memory is too, unless the function takes a slice.
+The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The optional table and stack pointer are inaccessible to the supported instructions. Memory is too, unless the function takes a slice. Only a function with a [writable slice](#writing-into-a-slice) can contain a store.
 
-The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals, `select` and [integer loads](#reading-a-slice). It follows branches to enclosing blocks and [loops](#loops-in-linked-code), handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker accounts for traps on every reachable path and rejects stores and internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code and check malformed modules. They also read random code with unknown inputs and compare the result with a separate WebAssembly engine.
+The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals, `select`, [integer loads](#reading-a-slice) and [stores](#writing-into-a-slice). It follows branches to enclosing blocks and [loops](#loops-in-linked-code), handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker accounts for traps on every reachable path and rejects internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code and check malformed modules. They also read random code with unknown inputs and compare the result with a separate WebAssembly engine.
 
 Compilers often test a byte against a few characters with one shift and a mask. For example, `c==32 || c==9 || c==10 || c==13` can become `1 << (c-9)` combined with a constant that has one bit for each of those characters. When the checker doesn't know the shift amount, it considers every amount that matters. WebAssembly uses only the low five or six bits, so there are 32 or 64 of them. If the shifted word is a constant, each amount produces a constant, and a mask only changes those constants. Shifting an unknown word by an unknown amount leaves a much larger question, so many of those functions are still refused, especially without Z3. The [tests](../lab/test_byte_sets.py) flip each bit of a mask and make sure the report names the character it gets wrong.
 
@@ -765,6 +782,21 @@ After a failure, the verifier tries shorter slices and smaller values. These opt
 
 The slice proof assumes valid input storage and excludes mutation of the backing storage and allocation.
 
+## Writable slices
+
+A function with a `mut dst:[T]` parameter [writes into its caller's storage](card.md#writable-slices). The proof covers all integer element types. Each `dst.set(i,x)` must stay in bounds. In a contract, `dst[i]` is the element after the call and `old(dst[i])` is the element before it. The length is fixed for the whole call, so a contract doesn't need to say it stays the same.
+
+A call replaces everything it lends. After `fill(mut row[a..b],0)`, the caller only knows what `fill`'s contract promises about that range, while the rest of `row` stays unchanged. A loop that writes starts each iteration with unknown elements that meet its invariants. Most of these loops need an invariant for the elements they haven't reached yet, such as `all(n,dst.len,|i| dst[i]==old(dst[i]))`.
+
+```slop
+fn fill(mut dst:[u8],byte:u8)->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==byte)
+```
+
+This only works if no other argument in a call reaches the same elements. The [compiler](../compiler/ownership.slop) rejects those calls, even with `--no-verify`. The [tests](../bootstrap/test_writable_slices.py) pair every way to pass a vector, a slice or a field with every other one. A [second check](../lab/loan_check.py) looks for overlaps again in the tree the proof reads. It also makes sure a function that reads the slice as `Bytes` can't keep those bytes. [Libraries with saved proofs](#check-selected-libraries) can't contain a function that writes, and [`--partial`](#in-a-partly-verified-program) builds one with all its checks.
+
+A failure shows the slice before and after. The [tests](../lab/test_write_proofs.py) check correct and wrong programs with Z3 and without it. They also edit the checked tree by hand to create overlaps that the compiler would refuse.
+
 ## Owned vectors
 
 The [countdown](../examples/contracts/countdown.slop) proves the length and every element of its result for all `u16` inputs. Its loop relies on a helper that appends one number and preserves the entire prefix. The [walkthrough](../GUIDE.md#prove-what-an-append-preserves) shows how to state that guarantee using `old(xs[j])`.
@@ -773,7 +805,7 @@ The [storage model](../lab/storage.py) keeps a length and an array for each vers
 
 Every indexed read and replacement must stay in bounds. An append must fit in `isize.max` bytes including the previous elements. A byte snapshot also reserves space for the arena header. [The native loan checker](../compiler/ownership.slop) rules out overlapping writes and escaping views. A [second pass](../lab/loan_check.py) checks moves and named views on the proof tree, including individual record fields. Both run on a proof cache hit.
 
-The JSON `storage` section lists the operations, element limits and allocation assumption. It reports 25 checks on a [model of the runtime helpers](../lab/prove_vector.py) separately from the obligations in Slop functions. Verification runs that model for the target width and stops if the reviewed helpers change. The build driver confirms their digest again after compilation.
+The JSON `storage` section lists the operations, element limits and allocation assumption. It reports 25 checks, or 27 with a [writable slice](#writable-slices), on a [model of the runtime helpers](../lab/prove_vector.py) separately from the obligations in Slop functions. Verification runs that model for the target width and stops if the reviewed helpers change. The build driver confirms their digest again after compilation.
 
 **What remains trusted.** The proof assumes valid incoming storage, successful allocation, correct copying and cleanup, and agreement between the model and the C implementation. It covers integer elements, including native word sizes, and static function values. A vector of owners or records still falls outside this profile. [Execution tests](../lab/test_storage.py) check growth boundaries and trace allocations and releases on success, early return and propagated errors. The [report proof](#report-storage-and-cleanup) checks generated cleanup code for one particular program.
 

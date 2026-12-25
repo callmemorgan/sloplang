@@ -41,12 +41,16 @@ ASSUMED = (
     "Your engine runs WebAssembly the way that model describes.",
     "Python and this computer work correctly.",
 )
+# Only a call that writes can be caught in the middle.
+HALFWAY = "If you or your engine stops a call early, a mut slice can be half written."
 # A comparison normally looks at two versions of one program.
 BROKEN = {"stronger_precondition": "{} refuses an input that your contract allows",
           "weaker_postcondition": "{} allows a result that your contract rules out",
           "empty_domain": "no input meets what your contract requires, so nothing was compared"}
 # A contract does not always calculate the way code does.
-NOTES = {("all",): "all(a,b,|i| rule) says that the rule holds for every i from a up to but not including b.",
+NOTES = {("old", "mut"): "In an ensures clause a mut slice means its bytes after the call, and old(x) means x before "
+                         "the call. No slice changes its length.",
+         ("all",): "all(a,b,|i| rule) says that the rule holds for every i from a up to but not including b.",
          ("+", "-", "*"): "Numbers have no size limit, so +, - and * never overflow or wrap around.",
          ("/", "%"): "/ rounds down and % is never negative.",
          ("trunc_div", "trunc_rem"): "trunc_div rounds toward zero, and trunc_rem is what remains.",
@@ -147,17 +151,18 @@ def extent(pages):
 
 def exported(program, fn, row):
     """Join one proved interface with what the instruction checker reports about it."""
-    # The claims in check() fit numbers passed by value and byte slices that
-    # a function only reads. Any other kind of pointer needs its own account
-    # of what a caller must do.
+    # The claims in check() fit numbers passed by value and byte slices. Any
+    # other kind of pointer needs its own account of what a caller must do.
     scalar = {*program.bounds, "Bool"}
-    slices = [name for name, ty, mode in fn.params if codeproof.byte_slice(ty, mode)]
-    if (fn.result not in scalar or
+    slices = [name for name, ty, mode in fn.params if codeproof.linked_slice(ty, mode)]
+    writable = [name for name, ty, mode in fn.params if codeproof.output_slice(ty, mode)]
+    if (fn.result not in scalar and not (writable and fn.result == "Unit") or
             any(name not in slices and (mode != "values" or ty not in scalar) for name, ty, mode in fn.params)):
         raise verified.Failure("bundle_profile", f"cannot describe how to call {fn.name} yet")
     words = [", ".join(f"i{bits}" for bits in row[side]) for side in ("parameters", "results")]
-    return {**interface(program, fn.symbol), "wasm_signature": f"({words[0]}) -> {words[1]}", "slices": slices,
-            "reads": 0, "loops": 0, **{k: v for k, v in row.items() if k not in ("name", "file")}}
+    return {**interface(program, fn.symbol), "wasm_signature": f"({words[0]}) -> {words[1] or '()'}", "slices": slices,
+            "writable": writable, "reads": 0, "writes": 0, "loops": 0,
+            **{k: v for k, v in row.items() if k not in ("name", "file")}}
 
 
 def mentioned(program, exports):
@@ -191,6 +196,8 @@ def notes(program, symbols):
     """Explain the operators in the contracts of these functions."""
     functions = [program.functions[symbol] for symbol in symbols if symbol in program.functions]
     found = {operator(n) for fn in functions for clause in (*fn.pre, *fn.post) for n in preorder(clause)}
+    if any(codeproof.output_slice(ty, mode) for fn in functions for _, ty, mode in fn.params):
+        found.add("mut")  # Even without old, dst[i] has to say which moment it means.
     return [text for operators, text in NOTES.items() if found.intersection(operators)]
 
 
@@ -293,12 +300,13 @@ def check(raw, compiler, expected=None, folder=None):
                 **({"local_copy": local_copy(m)} if m.role == "std" else {})} for m in carried.modules]
     warnings = [f"{m['path']} is {LOCAL[m['local_copy']]}. Names from it may not mean what you expect."
                 for m in modules if m.get("local_copy", "same") != "same"]
-    reads = any(row["slices"] for row in exports)
+    reads, writes = (any(row[k] for row in exports) for k in ("slices", "writable"))
     promised = [row["name"] for row in exports if row["requires"]]
+    spoiled = any(row["writable"] for row in exports if row["requires"])
     certificate = dict(source["certificate"], sha256=sha256(carried.certificate).hexdigest(),
                        bytes=len(carried.certificate))
     report = {
-        "version": 1, "verification": "bundle", "warnings": warnings, "artifact": "wasm_library",
+        "version": 2, "verification": "bundle", "warnings": warnings, "artifact": "wasm_library",
         "format": bundle.FORMAT, "target": bundle.TARGET, "usize_bits": source["usize_bits"],
         "executable_sha256": sha256(raw).hexdigest(), "bytes": len(raw), "entry": entry.path,
         "exports": exports, "definitions": definitions, "notes": notes(program, symbols),
@@ -307,13 +315,23 @@ def check(raw, compiler, expected=None, folder=None):
         "checked": [
             "The carried sources meet their contracts. The carried proof answers "
             f"{question_count(certificate)}, replayed without Z3.",
-            "Each exported function finishes and returns what its Slop source returns, for every input" +
+            ("Each exported function finishes, returns what its Slop source returns and leaves in its mut slices what "
+             "its contract says, for every input" if writes else
+             "Each exported function finishes and returns what its Slop source returns, for every input") +
             (" that meets its requires clauses. Such a call " if promised else ". It ") +
-            ("traps if a slice reaches past the end of memory, and for no other reason." if reads else "never traps."),
-            *([f"A call that breaks a requires clause of {', '.join(promised)} can trap or return a wrong result. "
+            ("traps if a slice reaches past the end of memory or a mut slice overlaps another slice, and for no other "
+             "reason." if writes else
+             "traps if a slice reaches past the end of memory, and for no other reason." if reads else "never traps."),
+            *([f"A call that breaks a requires clause of {', '.join(promised)} can trap" +
+               (", return a wrong result or leave any bytes in its mut slices. " if spoiled else
+                " or return a wrong result. ") +
                "It still finishes, and the rest of this list holds for it."] if promised else []),
             *(["A slice is two words, the address of its first byte and its length. A call reads only the bytes "
-               "inside its slices, whatever the rest of memory holds. Nothing in the module writes to memory."]
+               "inside its slices, whatever the rest of memory holds. " +
+               ("It writes only inside its mut slices, and every other byte of memory stays the same. A trap over a "
+                "bad slice comes before any read or write. Two slices overlap if they share a byte, so an empty one "
+                "never does." if writes else
+                "Nothing in the module writes to memory.")]
               if reads else []),
             # After a broken promise, nothing ties the result to the source, so it can depend on any bit.
             ("In a call that meets the requires clauses, narrow" if promised else "Narrow") +
@@ -329,6 +347,7 @@ def check(raw, compiler, expected=None, folder=None):
                     # A few nested counters can need longer than the age of the universe.
                     *(["You can stop a call that takes too long. Every loop ends, but nothing here says how soon."]
                       if any(row["loops"] for row in exports) else []),
+                    *([HALFWAY] if writes else []),
                     *(f"The proof of other carried functions {line[0].lower()}{line[1:]}."
                       for line in assumptions(source) if line.startswith("Assumes"))],
     }
@@ -353,10 +372,15 @@ def describe(report):
     names = {m["path"]: m["path"] + (f", {LOCAL[m['local_copy']]}" if "local_copy" in m else "")
              for m in report["modules"]}
     for row in report["exports"]:
-        calls = [f"Pass {name} as its address and its length in bytes." for name in row["slices"]]
+        calls = [f"Pass {name} as its address and its length in bytes." +
+                 (" The call can change those bytes." if name in row["writable"] else "") for name in row["slices"]]
         if wide := UNSIGNED.get(row["result_type"]):
             calls.append(f"In JavaScript, write {wide.format(row['name'])}. A large result looks negative otherwise.")
-        show(row, f"WebAssembly {row['wasm_signature']}", *calls, TIES.get(row["result_check"], row["result_check"]))
+        # Only a contract that settles everything passes with a mut slice.
+        tie = TIES.get(row["result_check"], row["result_check"]) if not row["writable"] else (
+            f"The contract settles {'the result and ' if row['results'] else ''}every byte of "
+            f"{' and '.join(row['writable'])}.")
+        show(row, f"WebAssembly {row['wasm_signature']}", *calls, tie)
     for row in report["definitions"]:
         show(row, f"Not exported. A contract above refers to it. From {names[row['module']]}.")
     used = {*report["notes"], *report.get("expected", {}).get("notes", ())}

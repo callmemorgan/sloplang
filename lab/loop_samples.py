@@ -16,6 +16,7 @@ TRIES = 240
 ROUNDS = 8
 LONGEST = 64  # The longest range to go through from end to end.
 BYTES = (0, 1, 32, 97, 127, 128, 255)
+CELL = "machine_cell"
 UNREADABLE = (kernel.Invalid, KeyError, TypeError, ValueError)
 
 
@@ -66,7 +67,7 @@ class Question:
                 return binders[args[0]]
             if op == "read":
                 address = visit(args[1], binders)
-                return None if address is None else state.cells.get(address, 0)
+                return None if address is None else state.cells[args[0]].get(address, 0)
             if op == "forall":
                 points = whole(args[0], binders)
                 tried = [visit(args[0], (at, *binders)) for at in (state.points if points is None else points)]
@@ -99,7 +100,7 @@ class State:
     """The inputs of a call and the locals of its loop at the start of an iteration."""
 
     words: dict
-    cells: dict
+    cells: dict  # the bytes of each memory
     points: tuple
 
 
@@ -117,13 +118,19 @@ def inputs(proof, rng):
     """Short slices close together, with few distinct bytes, and scalars that often match them."""
     ops = proof.ops
     letters = rng.sample(BYTES, rng.choice((1, 2, 3)))
-    size = 16
+    size = 32 if proof.outputs else 16
     data = [rng.choice(letters) for _ in range(size)]
     if rng.random() < .5:
         data.sort(reverse=rng.random() < .2)
-    words, places = {}, []
-    for start, length in proof.regions:
-        place = rng.choice((0, 1, 3)), rng.choice((0, 1, 2, 3, 5, 9, 12))
+    words, places, end = {}, [], 0
+    order = rng.sample(proof.regions, len(proof.regions)) if proof.outputs else proof.regions
+    for start, length in order:
+        place = end+rng.choice((0, 1, 3)), rng.choice((0, 1, 2, 3, 5, 9, 12))
+        if proof.outputs:
+            # None of these may overlap. Equal lengths are common in real calls.
+            same = places and rng.random() < .5
+            place = place[0], min(places[1] if same else place[1], size-place[0])
+            end = sum(place)
         places.extend(place)
         words[name(ops, start)], words[name(ops, length)] = place
     for word, bits in proof.parts:
@@ -131,7 +138,19 @@ def inputs(proof, rng):
             top = (1 << bits)-1
             near = rng.choice((0, 1, 2, 3, top, *letters, *places, sum(places[:2])))
             words[key] = 1 if proof.regions and word is proof.pages else min(near, top)
-    return State(words, dict(enumerate(data)), tuple(range(-1, size+1)))
+    return State(words, {name(ops, memory): dict(enumerate(data)) for memory in proof.unknown}, tuple(range(-1, size+1)))
+
+
+def starts(proof, rng):
+    """Where a loop could begin. States that an earlier loop really got to come first.
+
+    Made up contents would rarely fit what is known about the memory that it left.
+    """
+    for past in proof.samples:
+        fresh = inputs(proof, rng)
+        yield State({**fresh.words, **past.words}, {**fresh.cells, **past.cells}, fresh.points)
+    for _ in range(TRIES):
+        yield inputs(proof, rng)
 
 
 def runs(proof, known, entry, changed, start, head, edges):
@@ -140,23 +159,40 @@ def runs(proof, known, entry, changed, start, head, edges):
     with suppress(*UNREADABLE):
         ready = Question(ops, ops.And(*known, entry))
         promised = None if proof.promised is None else Question(ops, proof.promised)
-        names = [name(ops, head[i][1]) for i in changed]
-        first = [Question(ops, start[i][1]) for i in changed]
-        steps = [(Question(ops, guard), [Question(ops, state[i][1]) for i in changed]) for guard, state in edges]
-        for _ in range(TRIES):
-            state = inputs(proof, rng)
+        order = [i for i in changed if i >= 0]
+        names = [name(ops, head[i][1]) for i in order]
+
+        def questions(state):
+            return [Question(ops, state[i][1]) for i in order], [
+                (name(ops, array), Question(ops, state[-1][1].within(region)[ops.Int(CELL)]))
+                for region, array in (head[-1][1].changed if len(order) < len(changed) else ())]
+
+        def after(asked, state):
+            """The state that these questions describe, including any new contents of the memory."""
+            words, memories = asked
+            cells = state.cells.copy()
+            for key, question in memories:
+                cells[key] = {at: question.value(State({**state.words, CELL: at}, state.cells, state.points))
+                              for at in state.points}
+                if None in cells[key].values():
+                    raise ValueError("unknown contents")
+            return State({**state.words, **dict(zip(names, [q.value(state) for q in words]))}, cells, state.points)
+
+        first = questions(start)
+        steps = [(Question(ops, guard), questions(state)) for guard, state in edges]
+        for state in starts(proof, rng):
             if ready.value(state) is not True:
                 continue
             kept = promised is None or promised.value(state) is True
             if sum(run.kept == kept for run in found) >= RUNS:
                 continue
-            states, values = [], first
-            for _ in range(ROUNDS):
-                state = State({**state.words, **dict(zip(names, [q.value(state) for q in values]))},
-                              state.cells, state.points)
+            states, asked = [], first
+            # Contents tell more after a loop is done, and a later loop starts from there.
+            for _ in range(2*ROUNDS if proof.outputs else ROUNDS):
+                state = after(asked, state)
                 states.append(state)
-                values = next((after for guard, after in steps if guard.value(state) is True), None)
-                if values is None:
+                asked = next((following for guard, following in steps if guard.value(state) is True), None)
+                if asked is None:
                     break
             found.append(Run(kept, states))
         return found

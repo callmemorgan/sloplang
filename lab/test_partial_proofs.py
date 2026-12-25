@@ -59,6 +59,19 @@ class PartialProofs(unittest.TestCase):
             result[name] = row["reason"]["code"] if "reason" in row and checks != "tested" else checks
         return result
 
+    def test_a_function_with_a_writable_slice_keeps_its_checks(self):
+        # It has the effect state, even if it never writes.
+        self.assertEqual(self.states("""fn size(mut xs:[u8],k:usize)->usize requires k<=9 ensures out==k*9 = k*9
+fn fill(mut xs:[u8],x:u8)->Unit ensures all(0,xs.len,|i| xs[i]==x)
+= { for i in 0..xs.len invariant all(0,i,|j| xs[j]==x) { xs.set(i,x) } }
+fn main()->Unit = {
+ let mut v=Vec[u8]()
+ v.push(3)
+ fill(mut v,4)
+ print_num(size(mut v,7))
+}
+"""), {"size": "unsupported_effect", "fill": "unsupported_effect"})
+
     def report(self, text):
         self.source.write_text(text)
         return self.call("check", "--partial", self.source).stdout.decode().replace(f"{self.source}:", "")

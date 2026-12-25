@@ -1,8 +1,9 @@
 use halves.{split_fits}
 use std.arithmetic.{Overflow}
 
-// A library that looks into its caller's bytes. It reads only those bytes,
-// whatever arguments a program in another language passes.
+// A library that works on its caller's bytes. It reads only the slices that it
+// gets and writes only to dst, whatever arguments a program in another
+// language passes.
 
 // Return the byte at i, or the fallback past the end.
 pub fn peek(in src:[u8],i:usize,fallback:u8)->u8 !{}
@@ -53,4 +54,21 @@ pub fn row_start(in src:[u8],header width count index:usize,fallback:u8)->u8 !{}
     Ok(size) => if size<=src.len-header then src[header+index*width] else fallback,
     Err(e) => fallback
   }
+}
+
+// Copy the bytes before the first CR or LF and return how many there are. If
+// the result is more than dst.len, dst holds only the start of the line.
+pub fn first_line(in src:[u8],mut dst:[u8])->usize !{state}
+  ensures (out<=src.len && (out==src.len || src[out]==13 || src[out]==10)
+           && all(0,out,|i| src[i]!=13 && src[i]!=10)
+           && all(0,dst.len,|i| dst[i]==(if i<out then src[i] else old(dst[i]))))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| src[j]!=13 && src[j]!=10)
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then src[j] else old(dst[j]))) {
+    let c=src[i]
+    if c==13 || c==10 { return i }
+    if i<dst.len { dst.set(i,c) }
+  }
+  src.len
 }

@@ -148,6 +148,10 @@ class ModuleProofs(unittest.TestCase):
         for text, reason in (
                 ("pub fn up(n:u8)->u8 requires n<255 ensures out==n+1 = n+1\n", "the precondition of up"),
                 ("pub fn up(c:u8)->Unit !{io} ensures stdout==byte(c) = write_byte(c)\n", "a pure function"),
+                ("pub fn up(mut xs:[u8])->Unit !{state} ensures all(0,xs.len,|i| xs[i]==0)\n"
+                 "= { for i in 0..xs.len invariant all(0,i,|j| xs[j]==0) { xs.set(i,0) } }\n", "a pure function"),
+                # The compiler infers the effect if the list is missing.
+                ("pub fn up(mut xs:[u8])->Unit requires xs.len>0 ensures xs[0]==0 = xs.set(0,0)\n", "a pure function"),
                 ("type Step = static fn(u8)->u8 !{}\nfn half(n:u8)->u8 ensures out==n/2 = n/2\n"
                  "pub fn up(n:u8)->u8 ensures out==n/2 = { let f:Step=half\n f(n) }\n", "callbacks or recursion")):
             with self.subTest(reason):

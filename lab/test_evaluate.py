@@ -953,6 +953,11 @@ class Meaning(Programs):
                         allowed = self.decide(evaluate.permits, program, fn, inputs, candidate)
                         if allowed is None:
                             continue
+                        if any(candidate[name]["len"] != inputs[name]["len"]
+                               for name, _, mode in fn.params if mode == "exclusive_slice"):
+                            # No call can change the length of a slice, so the verifier never asks.
+                            self.assertFalse(allowed)
+                            continue
                         try:
                             evaluate.Run(program).slots(slots(program, fn), candidate)
                         except evaluate.Invalid:

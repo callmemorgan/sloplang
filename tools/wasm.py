@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -40,22 +41,35 @@ def standalone(code, spec):
             lines.extend(("    uint32_t status = sl_main() % 256u;", "    if (status) slop_code_exit(status);"))
         lines.append("}")
     for i, (name, fn) in enumerate(spec.exports.items()):
-        inputs, (width,) = spec.signature(name)
+        inputs, results = spec.signature(name)
         params = ", ".join(f"uint{bits}_t a{j}" for j, bits in enumerate(inputs)) or "void"
-        lines.extend((f'__attribute__((export_name("{name}")))', f'uint{width}_t slop_export_{i}({params}) {{'))
-        args = []
+        result = f"uint{results[0]}_t" if results else "void"
+        lines.extend((f'__attribute__((export_name("{name}")))', f'{result} slop_export_{i}({params}) {{'))
+        args, slices = [], []
         words = iter(f"a{j}" for j in range(len(inputs)))
         for _, ty, mode in fn.params:
             word = next(words)
-            if codeproof.byte_slice(ty, mode):
+            writable = codeproof.output_slice(ty, mode)
+            if codeproof.linked_slice(ty, mode):
                 # Refuse a range that leaves memory before touching any byte.
                 # Use 64 bits, since both a sum and a full memory pass 2**32.
                 size = next(words)
                 lines.append(f"    if ((uint64_t){word} + {size} > (uint64_t)__builtin_wasm_memory_size(0) * "
                              f"{codeproof.PAGE}u) __builtin_trap();")
-                word = f"((Bytes){{(const uint8_t *)(uintptr_t){word}, {size}}})"
+                slices.append((word, size, writable))
+                word = (f"((SlopSlice){{(void *)(uintptr_t){word}, {size}}})" if writable else
+                        f"((Bytes){{(const uint8_t *)(uintptr_t){word}, {size}}})")
             args.append(word)
-        lines.extend((f'    return sl_{fn.symbol}({", ".join(args)});', '}'))
+        for (a, n, writes), (b, m, also) in combinations(slices, 2):
+            if writes or also:
+                # The source relies on this, and nothing else tells a caller in another
+                # language. Compare numbers, since LLVM may assume that a sum of pointers
+                # never wraps. The hint and each & keep it one branch. With && the
+                # checker would have to follow the rest of the function four times.
+                lines.append(f"    if (__builtin_unpredictable(({n} != 0) & ({m} != 0) & ((uint64_t){a} + {n} > {b}) & "
+                             f"((uint64_t){b} + {m} > {a}))) __builtin_trap();")
+        call = f'sl_{fn.symbol}({", ".join(args)});'
+        lines.extend((f"    return {call}" if results else f"    {call}", '}'))
     prefix = b"#define SLOP_WASM_STANDALONE 1\n#define main slop_hosted_entry\n"
     return prefix + code + ("\n".join(lines) + "\n").encode()
 
@@ -214,7 +228,10 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
 
 
 def note(report):
-    """Say what the evidence section contributes to this result."""
+    """Say what the linked code can change and what the evidence section contributes to this result."""
+    if writers := [row["name"] for row in report.get("executable_proof", {}).get("functions", ()) if "writes" in row]:
+        print(f"Writes stay inside the mut slices passed to {', '.join(writers)}. "
+              "A mut slice that overlaps another slice stops the call")
     if "bundle" in report:
         for warning in report["bundle"]["warnings"]:
             print(f"WARNING {warning}")

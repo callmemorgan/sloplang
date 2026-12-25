@@ -224,7 +224,9 @@ def describe(report, as_json):
             if (pages := proof["memory_limit_pages"]) < 1 << 16:
                 summary += f"\nThe memory of this module never holds more than {pages*64} KiB"
         if promised:
-            summary += (f'\nA call that breaks a requires clause of {", ".join(promised)} can stop or return a wrong result. '
+            spoiled = any("writes" in f for f in proof["functions"] if "precondition" in f)
+            wrong = ", return a wrong result or leave wrong bytes in its mut slices" if spoiled else " or return a wrong result"
+            summary += (f'\nA call that breaks a requires clause of {", ".join(promised)} can stop{wrong}. '
                         "It still finishes" + (" and reads only its slices" if {*promised} & {*readers} else ""))
     # The functions in a linked library have no outside effects. Others in the file may.
     library = "executable_proof" in report and "exit_status" not in report["executable_proof"]

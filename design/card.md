@@ -299,17 +299,17 @@ fn first_line(in src:[u8],mut dst:[u8])->usize !{state} = {
 }
 ```
 
-Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(line,mut row[4..12])`. The bounds follow the same rules as for a read. The callee can change nothing outside the range, and index 0 is the first element it received. A `mut xs:[T]` parameter takes a `Vec[T]`, a vector in a record field or another writable slice. A `ByteVec` works as a `mut dst:[u8]`. Elements need the `Copy` property. Try [the runnable example](../examples/columns.slop).
+Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(line,mut row[4..12])`. The bounds follow the same rules as a read. The callee can't change anything outside the range, and index 0 is the first element it receives. A `mut xs:[T]` parameter takes a `Vec[T]`, a vector in a record field or another writable slice. A `ByteVec` works as a `mut dst:[u8]`. Elements need the `Copy` property. Try [the runnable example](../examples/columns.slop).
 
-Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
+Each write goes straight to the caller's storage, so nothing is copied back. An early return keeps any writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
 
-- Two loans of one owner in the same call are an error, even if their ranges are apart. A call like `swap(mut xs,i,j)` with two indices is the usual way around this.
+- Two loans from the same owner in one call are an error, even if their ranges don't overlap. A call like `swap(mut xs,i,j)` with two indices is the usual way around this.
 - Read a value first if a later argument needs it. Write `let x=xs[j]` and then `xs.set(i,x)`.
 - A view such as `let w=xs[0..4]` blocks writes until its last use.
 
-You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
+You can pass a writable slice to `in xs:[T]`, or lend a range of it. You can also pass a `mut dst:[u8]` to a `Bytes` or `in src:[u8]` parameter, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
 
-Verification has no rule for writable slices yet. `check` and `focus --prove` name the parameter and stop, so run these programs with `--no-verify`.
+A contract can say what every element holds after the call. In `ensures`, `dst[i]` is the final element and `old(dst[i])` is the one before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other elements, use `--no-verify`.
 
 ### Filter and fold a vector
 

@@ -53,7 +53,7 @@ You can build a [native library](GUIDE.md#build-a-verified-native-library) or a 
 
 For supported exports, Slop checks that the linked function returns the same value as its source for every allowed input. [Change a retry policy](GUIDE.md#catch-a-stale-binary-even-when-the-contract-still-holds) and see why an older library fails the check even though it still meets the written contract.
 
-A WebAssembly library can also [carry its own proof](GUIDE.md#ship-a-library-with-its-proof). Build it with `--certified`, and anyone with Slop can check the file using `./slop verify`. They don't need your source files, Z3 or a network connection, and they can hold the library to their own contract.
+A WebAssembly library can also [carry its own proof](GUIDE.md#ship-a-library-with-its-proof). Build it with `--certified`, and anyone with Slop can check the file using `./slop verify`. They don't need your source files, Z3 or a network connection, and they can hold the library to their own contract. A library like this can also [write into its caller's buffer](GUIDE.md#write-into-your-callers-buffer). Slop then proves what every byte of the buffer holds and that all other memory stays the same.
 
 A proof only shows that code keeps its contract, so the contract has to say enough. Pass `--outcomes` to see [an input for which a contract allows two results](GUIDE.md#see-what-a-contract-leaves-open), or `--baseline` to check whether a new version [promises less than an old one](GUIDE.md#keep-the-promises-of-an-older-version).
 

@@ -132,6 +132,9 @@ def check_boundary(program):
         raise Failure("module_boundary", "select a public function in a library without main")
     if program.static.types or program.recursive:
         raise Failure("module_boundary", "module proofs do not yet support callbacks or recursion")
+    # The compiler refuses overlapping arguments in unproved files too, so a
+    # caller could not break a function that writes into its slice that way.
+    # Such a function still has the effect state and stops here.
     for f in program.functions.values():
         if f.effects:
             raise Failure("module_boundary", f"module proof requires a pure function ({f.name})")

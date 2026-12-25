@@ -15,7 +15,7 @@ import re
 from .focus_proof import Failure, count, native
 from . import evaluate, proof_calls, storage
 from .codeproof import byte_slice
-from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, Check, Marker, Option, Outcome, Rejected, Slice, Union, values)
+from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, values)
 from .data_types import Product
 from .output_logic import mentions
 
@@ -166,15 +166,15 @@ class Question(Check):
 
     def arguments(self):
         fn, site = self.fn, self.fn.node.args[1]
-        self.initial = {name: self.borrowed(ty, site) if mode == "borrowed" else self.fresh(ty, site)
-                        for name, ty, mode in fn.params}
+        self.initial = {name: self.parameter(name, ty, mode, site) for name, ty, mode in fn.params}
         self.shown = {"inputs": self.initial}
         return self.initial
 
     def outcomes(self):
         """Any well-typed result and final values, and any bytes on each stream that the contract allows."""
         fn = self.fn
-        changes = {name: self.fresh(ty, fn.node.args[1]) for name, ty, mode in fn.params if mode == "exclusive"}
+        changes = {name: self.final(ty, mode, self.initial[name], fn.node.args[1])
+                   for name, ty, mode in fn.params if mode in WRITABLE}
         if fn.result != "Unit":
             changes["out"] = self.fresh(fn.result, fn.node.args[2])
         allowed = streams(self.program, fn)
@@ -400,18 +400,22 @@ def signature(types, fn, base, linked):
         # Linked code gets the same address and length for either spelling.
         return ("Bytes", "values") if linked and byte_slice(ty, mode) else (ty, mode)
 
-    def require(ok, what, site, now, then):
+    def require(ok, what, site, now, then, why=""):
         if not ok:
             change = ("now uses a type from another module" if now == then else
                       f"is {now} here and {then} in your contract" if linked else f"changed from {then} to {now}")
-            new.reject(fn, site, "changed_signature", f"{what} of {fn.name} {change}", goal=goal)
+            new.reject(fn, site, "changed_signature", f"{what} of {fn.name} {change}{why}", goal=goal)
 
     if len(fn.params) != len(base.params):
         new.reject(fn, fn.node.args[0], "changed_signature", f"{fn.name} takes "
                    f"{count(len(fn.params), 'argument')} instead of {len(base.params)}", goal=goal)
     for i, ((site, now), (_, then)) in enumerate(zip(slots(new, fn), slots(old, base), strict=True)):
         (ty, mode), (prior, was) = argument(*fn.params[i][1:]), argument(*base.params[i][1:])
-        require(mode == was and types.same(ty, prior, fn, site), f"parameter {i+1}", site, now, then)
+        why = ""
+        if linked and "exclusive_slice" in (mode, was) and mode != was:
+            why = (". The library can change those bytes" if mode == "exclusive_slice" else
+                   ". The library never changes those bytes")
+        require(mode == was and types.same(ty, prior, fn, site), f"parameter {i+1}", site, now, then, why)
     site = fn.node.args[2]
     require(types.same(fn.result, base.result, fn, site), "the result type", site,
             new.source(fn, site), old.source(base, base.node.args[2]))
@@ -517,24 +521,41 @@ def agrees(old, helper):
                     f"{helper.name} contradicts itself", goal=old.source(helper, clause), outcome={"out": value})
 
 
-def vacuous(old, base):
-    """Does this contract allow every result?"""
+def vacuous(old, base, output=None):
+    """Does this contract allow every result? With an output, ask about that part of the outcome alone."""
     if not base.post:
         return True
     check = Question(old, base)
     inputs = check.arguments()
     for clause in base.pre:
         check.add(check.predicate(clause, inputs))
-    changes, written = check.outcomes()
-    claim = check.ops.And(*[check.predicate(c, {**inputs, **changes, **written}, inputs) for c in base.post])
-    return check.model(check.ops.Not(claim), base.post[0]) is None
+    outcome, written = check.outcomes()
+
+    def meets(changes):
+        return check.ops.And(*[check.predicate(c, {**inputs, **changes, **written}, inputs) for c in base.post])
+
+    if output is not None:
+        # Start from an outcome that meets the contract and change one part of it.
+        check.add(meets(outcome))
+        outcome = {**outcome, output: check.outcomes()[0][output]}
+    return check.model(check.ops.Not(meets(outcome)), base.post[0]) is None
 
 
 def restricts(old, base):
-    """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet."""
-    if vacuous(old, base):
-        old.reject(base, base.post[0] if base.post else base.node.args[0], "vacuous_postcondition",
-                   f"the contract of {base.name} allows every result, so it asks for nothing")
+    """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet.
+
+    A writable slice is an output too. Each output has to matter on its own, as
+    in the proof of a public function. Otherwise a reader could name dst, say
+    nothing about its bytes and still see the library pass.
+    """
+    outputs = tuple(base.output_slots)
+    for name in outputs or ("out",):
+        if vacuous(old, base, name if len(outputs) > 1 else None):
+            silent = ("allows every result, so it asks for nothing" if len(outputs) < 2 else
+                      "says nothing about its result" if name == "out" else
+                      f"says nothing about what {name} holds after the call")
+            old.reject(base, base.post[0] if base.post else base.node.args[0], "vacuous_postcondition",
+                       f"the contract of {base.name} {silent}", **({"output": name} if len(outputs) > 1 else {}))
 
 
 def promises_nothing(new, old, base):

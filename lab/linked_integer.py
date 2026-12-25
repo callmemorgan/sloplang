@@ -117,7 +117,7 @@ def failing(proof, condition, original, assumed=()):
     inputs = range_kernel.inputs(question)
     allowed = [("Int", arg.args[0]) for arg, _ in proof.parts]
     if proof.regions:
-        allowed.append(("Array", proof.memory.args[0]))
+        allowed.extend(("Array", memory.args[0]) for memory in proof.unknown)
     if [key for key in inputs if key[0] != "Array"] != allowed[:len(proof.parts)] or not inputs.keys() <= {*allowed}:
         raise kernel.Unsupported("expected only the input word parts and memory")
     if linked_ranges.needed(question):

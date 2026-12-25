@@ -19,7 +19,7 @@ import sys
 
 from . import bit_logic, chunk_logic, output_logic, proof_calls, storage
 from .byte_logic import decode_literal
-from .contracts import COMPARE, SLICE_ELEMENTS, Check, update
+from .contracts import COMPARE, SLICE_ELEMENTS, WRITABLE, Check, update
 from .data_types import Product, cases
 from .induction import PROOF_ONLY, loop_parts
 from .prove_chunks import CHUNK
@@ -108,7 +108,7 @@ def element(ty):
 
 
 def parameters(fn):
-    return {name: "0V"+ty if mode == "borrowed" else ty for name, ty, mode in fn.params}
+    return {name: "0V"+ty if mode in ("borrowed", "exclusive_slice") else ty for name, ty, mode in fn.params}
 
 
 def writable(fn):
@@ -528,14 +528,28 @@ class Body(Frame):
         # Arguments run once from left to right. The compiler keeps later
         # ones away from a place that is already lent for writing.
         values, places = ([self.env["self"]], [["self"]]) if implicit else ([], [])
+        ranges = {}
         for arg in args:
-            values.append(self.expr(arg))
-            places.append([part.text for part in arg.args])
+            place = arg
+            if arg.kind == "slice" and arg.args[0].kind == "borrow_mut":
+                # The callee works on a copy of the range. It returns below.
+                place, *bounds = arg.args
+                whole, (lo, hi) = self.expr(place), map(self.expr, bounds)
+                if not lo <= hi <= len(whole):
+                    self.fault("slice out of range")
+                ranges[len(values)] = whole, lo
+                values.append(self.run.cells(whole.element, whole[lo:hi]))
+            else:
+                values.append(self.expr(arg))
+            places.append([part.text for part in place.args])
         env = dict(zip(parameters(target), values, strict=True))
         result = self.run.invoke(target, env)
-        for (name, _, mode), place in zip(target.params, places):
-            if mode == "exclusive":
+        for i, ((name, _, mode), place) in enumerate(zip(target.params, places)):
+            if mode in WRITABLE and i not in ranges:
                 update(self.env, place, env[name])
+        for i, (whole, start) in ranges.items():
+            cells = env[target.params[i][0]]
+            whole[start:start+len(cells)] = cells
         return result
 
     def vector(self, node, op):
@@ -838,6 +852,8 @@ def permits(program, fn, inputs, outcome, *, steps=STEPS):
             after = run.slots(fn.output_slots | dict.fromkeys(streams, "Bytes"), outcome)
         except Invalid:
             return False
+        if any(mode == "exclusive_slice" and len(after[name]) != len(before[name]) for name, _, mode in fn.params):
+            return False  # A writable slice keeps its length, whatever its contract says.
         if any(after[name] for name in streams if name not in writable(fn)):
             return False
         if not Clause(run, fn, before).holds(fn.pre):

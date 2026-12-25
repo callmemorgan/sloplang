@@ -424,7 +424,11 @@ A helper can also write into part of a vector. In [this example](examples/column
 ./slop run --no-verify examples/columns.slop
 ```
 
-It prints `bolts.......42  |` and then `7`, the number of bytes copied. See [writable slices](design/card.md#writable-slices) for the rules.
+It prints `bolts.......42  |` and then `7`, the number of bytes copied. See [writable slices](design/card.md#writable-slices) for the rules. A [similar program with contracts](examples/contracts/columns.slop) also proves what every column holds.
+
+```sh
+./slop run examples/contracts/columns.slop
+```
 
 ## Count items by name
 
@@ -1866,7 +1870,7 @@ Slop proves these facts about the finished module for any memory contents, any a
 - It finishes, however long the slice is. The proof doesn't say how soon.
 - If the slice reaches past the end of memory, the call stops with a trap before reading anything.
 
-Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
+Slices can be `[u8]` or `Bytes`. A function can take several, and slices that it only reads can overlap. A library can also [write into a slice](#write-into-your-callers-buffer). Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
 
 ## Rely on a promise from the caller
 
@@ -1891,12 +1895,71 @@ This prints `2 3`. Both calls look for the first byte that is at least `b`. The 
 
 Slop proves the result only for callers that keep the promise. A caller that breaks it can get a wrong result or a trap, but nothing worse. The call still finishes and only reads from its own slice. The checks Slop leaves in the compiled code usually handle both. If the finished code still needs the `requires` clause for either one, Slop refuses to build the library.
 
-## Ship a library with its proof
+## Write into your caller's buffer
 
-Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte, reads the start of a row and searches sorted bytes. Only the first command needs [Zig](#development-setup).
+A library can fill a buffer that belongs to its caller. Mark the slice `mut` and say in the contract what every byte holds after the call. This [function](examples/contracts/byte_search.slop) copies the first line of a text and returns the length of that line.
+
+```slop
+pub fn first_line(in src:[u8],mut dst:[u8])->usize !{state}
+  ensures (out<=src.len && (out==src.len || src[out]==13 || src[out]==10)
+           && all(0,out,|i| src[i]!=13 && src[i]!=10)
+           && all(0,dst.len,|i| dst[i]==(if i<out then src[i] else old(dst[i]))))
+```
+
+In an `ensures` clause, `dst[i]` is the byte after the call and `old(dst[i])` is the byte before it. If the line is longer than the buffer, the buffer gets the start of the line. Compare the result with the size of your buffer to find out.
+
+The body writes one byte at a time with `dst.set(i,c)`:
+
+```slop
+  for i in 0..src.len
+    invariant all(0,i,|j| src[j]!=13 && src[j]!=10)
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then src[j] else old(dst[j]))) {
+    let c=src[i]
+    if c==13 || c==10 { return i }
+    if i<dst.len { dst.set(i,c) }
+  }
+  src.len
+```
+
+The second invariant covers every byte of `dst`, even the ones the loop hasn't reached yet. Most loops that write need an invariant like this. To change a byte in place, read it first, as in `let b=dst[i]`. Then write it with `dst.set(i,b+1)`. The [language card](design/card.md#writable-slices) lists the rules for `set` and for lending a slice. The [verification notes](design/verification.md#writable-slices) say more about these proofs.
 
 ```sh
-./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --export lower_bound --no-z3 --certified -o build/bytes.wasm
+./slop wasm examples/contracts/byte_search.slop --library first_line --no-z3 -o build/line.wasm
+node - <<'JS'
+const fs = require("node:fs")
+const mod = new WebAssembly.Module(fs.readFileSync("build/line.wasm"))
+const {memory,first_line} = new WebAssembly.Instance(mod, {}).exports
+const bytes = new Uint8Array(memory.buffer)
+const text = new TextEncoder().encode("id,name\n42,Ada\n")
+bytes.set(text)
+const buffer = bytes.subarray(100,112).fill(46)
+const length = first_line(0,text.length,100,buffer.length)
+console.log(length, new TextDecoder().decode(buffer))
+try { first_line(0,text.length,8,4) } catch (error) { console.log(error.message) }
+JS
+```
+
+This prints `7 id,name.....`. The last call asks for a buffer in the middle of the text. It stops with a trap, and Node prints `unreachable`.
+
+Slop proves these facts about the finished module for any memory contents, any addresses and any lengths:
+
+- After the call, every byte of `dst` holds what the contract says.
+- Every other byte of memory stays the same.
+- If a slice reaches past the end of memory or `dst` shares a byte with another slice, the call stops with a trap before it reads or writes anything. Slices that only touch are fine.
+- Nothing else in the module stops the call, and it finishes, so it never leaves a buffer half written. Your engine can still end a call early, for example at a time limit.
+
+[More functions](examples/contracts/buffers.slop) copy, fill, reverse or exchange buffers. `copy` has a `requires` clause. A caller that breaks it can get a trap or wrong bytes in `dst`, but nothing outside `dst` changes.
+
+The library build needs a contract that leaves no byte open. Say what `dst[i]` holds for every `i`, as in the last line of the contract above. A clause about `dst[2*i]` can be proved in the source, but it doesn't settle the bytes for the library build. If the build says some bytes are open, [`--outcomes`](#see-what-a-contract-leaves-open) can show you two buffers that the contract allows. Only slices of bytes can be `mut` in a library. Vectors and slices of larger numbers work inside a program.
+
+Slop refuses some correct functions because their proof gets too big. Bit operations on the bytes of a slice are a common reason. If `c>>4` and `c&15` fail, try `c/16` and `c%16`. One loop that writes is also much easier to check than two, so put an `if` inside a single loop where you can.
+
+## Ship a library with its proof
+
+Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte, reads the start of a row, searches sorted bytes and copies a line. Only the first command needs [Zig](#development-setup).
+
+```sh
+./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --export lower_bound --export first_line --no-z3 --certified -o build/bytes.wasm
 ./slop verify build/bytes.wasm
 ```
 
@@ -1924,9 +1987,9 @@ locate(text=[0, 0], byte=0)
 This library gives out=0 here. Your contract rules that out too.
 ```
 
-Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other or promise a value that doesn't fit its result type.
+Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A slice that the library writes to has to be `mut` in your file too, and your contract has to say something about its bytes. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other or promise a value that doesn't fit its result type.
 
-Checking takes work, and a small file can ask for a lot of it. `verify` gives up if Slop or its compiler needs more than 300 seconds of processor time or 1,024 MiB of memory. It also gives up after an hour on the clock, which is 12 times the limit on processor time. The library above takes about 7 seconds and 31 MiB. If you want to give a file more, raise the limits:
+Checking takes work, and a small file can ask for a lot of it. `verify` gives up if Slop or its compiler needs more than 300 seconds of processor time or 1,024 MiB of memory. It also gives up after an hour on the clock, which is 12 times the limit on processor time. The library above takes about 9 seconds and 38 MiB. If you want to give a file more, raise the limits:
 
 ```sh
 ./slop verify build/bytes.wasm --max-seconds 900 --max-memory 4096

@@ -11,7 +11,7 @@ much. If a body fails on some input, ask whether any result would do there.
 """
 
 from . import byte_logic, evaluate, static_calls, storage
-from .contracts import Check, Marker, Option, Outcome, Rejected, Slice, Union, values
+from .contracts import WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, values
 from .focus_proof import Failure
 from .induction import preorder
 
@@ -28,7 +28,7 @@ def inputs(check):
     fn = check.fn
     for name, ty, mode in fn.params:
         site = fn.node.args[1]
-        check.initial[name] = check.borrowed(ty, site) if mode == "borrowed" else check.fresh(ty, site)
+        check.initial[name] = check.parameter(name, ty, mode, site)
     for clause in fn.pre:
         check.precondition = clause
         check.add(check.predicate(clause, check.initial, check_reads=True))
@@ -40,8 +40,8 @@ def result(check):
     fn = check.fn
     env = check.initial.copy()
     for name, ty, mode in fn.params:
-        if mode == "exclusive":
-            env[name] = check.fresh(ty, fn.node.args[1])
+        if mode in WRITABLE:
+            env[name] = check.final(ty, mode, check.initial[name], fn.node.args[1])
     if fn.result != "Unit":
         env["out"] = check.fresh(fn.result, fn.node.args[2])
     for stream in check.program.output.used[fn.symbol]:

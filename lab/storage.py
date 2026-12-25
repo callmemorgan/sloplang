@@ -54,7 +54,9 @@ def profile(functions, bounds, records, results, static_types=()):
     elements.update(elt for fields in results.values() for ty in fields if (elt := element(ty)))
     operations = set()
     for fn in functions:
-        elements.update(ty for _, ty, mode in fn.params if mode == "borrowed" and ty in static_types)
+        # Writable slices use the vector helpers for their bounds and stores.
+        elements.update(ty for _, ty, mode in fn.params
+                        if mode == "exclusive_slice" or mode == "borrowed" and ty in static_types)
         for ty in (fn.result, *(ty for _, ty, _ in fn.params)):
             if item := element(ty):
                 elements.add(item)
@@ -84,7 +86,7 @@ def profile(functions, bounds, records, results, static_types=()):
     return report
 
 
-def verify_model(bits, evidence=None):
+def verify_model(bits, evidence=None, *, lent=False):
     if __package__:
         from . import prove_vector
     else:
@@ -94,6 +96,8 @@ def verify_model(bits, evidence=None):
     if prove_vector.source_digest() != prove_vector.HELPERS:
         raise ValueError("review changed vector helpers and their model")
     goals = prove_vector.byte_arithmetic(evidence) + prove_vector.check_width(bits, evidence)["goals"]
+    if lent:  # Only then can a function write through a range.
+        goals += prove_vector.range_arithmetic(evidence)
     return {"runtime_helpers_sha256": prove_vector.HELPERS, "arithmetic_checks": len(goals)}
 
 
@@ -127,7 +131,8 @@ def change(ops, view, op, args, guard, prove, node, bounds, static_types=()):
     elif op == "set":
         i, value = args
         prove(ops.Implies(guard, ops.And(0 <= i, i < size)), node, "out_of_bounds",
-              "replacement index may be outside the vector", outcome={"length": size, "index": i})
+              f"replacement index may be outside the {'slice' if view.fixed else 'vector'}",
+              outcome={"length": size, "index": i})
         data = ops.Store(data, i, value)
     elif op == "pop":
         prove(ops.Implies(guard, size > 0), node, "empty_pop", "the vector may be empty",
