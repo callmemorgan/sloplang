@@ -132,6 +132,14 @@ static int counted_match(const SlopPcreCode *code, const uint8_t *text, size_t n
     return pcre_match(code, text, n, from, options, data, context);
 }
 
+// Say that PCRE2 ran out of steps, unless it matches where it began.
+static int starved_match(const SlopPcreCode *code, const uint8_t *text, size_t n, size_t from,
+                         uint32_t options, SlopPcreData *data,
+                         struct pcre2_real_match_context_8 *context) {
+    int rc = pcre_match(code, text, n, from, options, data, context);
+    return rc == -1 || (rc > 0 && slop_pcre.get_ovector_pointer(data)[0] > from) ? -47 : rc;
+}
+
 // Search the whole subject on the interpreter with one direct call each.
 static void whole(Pattern p, Bytes s, size_t from) {
     SlopPcreData *data = slop_pcre.match_data_create_from_pattern(p->pcre, NULL);
@@ -257,9 +265,16 @@ int main(int argc, char **argv) {
         }
 #ifdef SLOP_PCRE_NATIVE
         else if (kind == 'W' && sl_pcre_available()) whole(sl_pcre_compile(pattern, fold), s, from);
+        else if ((kind == 'S' || kind == 's') && sl_pcre_available()) {
+            Pattern p = kind == 'S' ? sl_pcre_compile(pattern, fold) : sl_pcre_bytes_compile(pattern, fold);
+            pcre_match = slop_pcre.match;
+            slop_pcre.match = starved_match;
+            find_all(p, s, from);
+            slop_pcre.match = pcre_match;
+        }
         else if (kind == 'J' && sl_pcre_available()) printf(" %d", sl_pcre_compile(pattern, fold)->jit);
 #endif
-        else if (kind == 'J' || kind == 'W') printf(" nopcre");
+        else if (strchr("JWSs", kind)) printf(" nopcre");
         else if (kind == 'F') printf(" %zu", sl_find_bytes(s, from, pattern));
         else if (kind == 'f') printf(" %zu", sl_find_ascii_fold(s, from, pattern));
         else abort();
@@ -545,6 +560,31 @@ class SearchRuntimeTests(unittest.TestCase):
             if not case[1].decode(errors="replace").endswith("\ufffd"):
                 with self.subTest(pattern=case[0], size=len(case[1]), start=case[2]):
                     self.assertEqual(got[1:], want[1:])
+
+    def test_pcre_answers_do_not_change_after_running_out_of_steps(self):
+        # Every search that does not match at its first offset must take the
+        # other route to the same answer, groups included.
+        rng = random.Random(5)
+        patterns = [rb"\bab", b"(a|ab)(c|bcd)?", b"(?<=a)(b+?)", b"(?m)^(b*)$", rb"(?:a+)+b|(\s)x",
+                    b"(?<!\xc3\xa9)(x)", rb"(\w)\B.", rb"(?=(a))\w+?c", b"$", b"(?m)$", b"^b", b"x*",
+                    b"(?(?=ab)a|\xc3\xa9)", rb"\W(.)$", rb"(\R)+", b"(?:(a)|b)*c", b"(ab?)(?1)", b"c??(?!a)(b)?",
+                    rb"[^\w\s]|\A(x)", rb"(\S+ ?)+\z"]
+        pieces = [b"a", b"b", b"b", b"ab", b"c", b"x", b" ", b"\n", b"\r\n", b"\xc3\xa9", b"\xe2\x82\xac"]
+        cases = []
+        for _ in range(1000):
+            subject = b"".join(rng.choices(pieces, k=rng.randrange(0, 60)))
+            cases.append((rng.choice(patterns), subject, rng.randrange(0, len(subject) + 1),
+                          rng.random() < 0.2))
+        data = b"".join(record(kind, *case) for kind in "PSBs" for case in cases)
+        for exe in (self.build("plain", "-DSEARCH_GNU"), self.sanitized(),
+                    self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT")):
+            self.require_malformed_search(exe)
+            lines = self.run_records(exe, data)
+            self.assertEqual(len(lines), 4 * len(cases))
+            for i, case in enumerate(cases * 2):
+                want = i + (i >= len(cases)) * len(cases)
+                with self.subTest(build=exe.name, pattern=case[0], size=len(case[1]), start=case[2]):
+                    self.assertEqual(lines[want + len(cases)][1:], lines[want][1:])
 
     def require_malformed_search(self, exe):
         # PCRE2 10.34 added searches of subjects that hold malformed UTF-8.

@@ -94,6 +94,8 @@ class FinderCase(AppTests):
                 self.assertEqual(proc.stderr.decode(),
                                  f"sfd: invalid regular expression: '{pattern}': {reason}\n")
 
+    ACCENTED = "x" * 100 + "é" + "x" * 99 + "."
+
     # fd finds the same names. An ERE can express all of these.
     ESCAPES = (
         (r"^[\w.-]+\.txt$", ["foo.txt"]), (r"a[\]]b", ["a]b"]), (r"a\tb", ["a\tb"]),
@@ -101,7 +103,7 @@ class FinderCase(AppTests):
         (r"^\Ab\z", ["b"]), (r"don\'t", ["don't"]), (r"\n", ["new\nline", "end\n"]),
         (r"^new.[\w]+$", ["new\nline"]), (r"^en[\w]$", ["end"]), (r"[^\t\n\w]b$", ["a]b", r"a\b"]),
         (r"^(?:[\w])\d(?P<Any>[\w])$", ["a7b"]), (r"^([\w]+\s?)*7", ["a7b"]),
-        # A backtracking engine gives up on the longest name here.
+        # A backtracking engine gives up on the two longest names here.
         (r"^(\w+\s?)*$", ["a7b", "atb", "b", "end", "aab", "a\tb", "new\nline", "end\n"]),
     )
     RANGES = (
@@ -110,7 +112,7 @@ class FinderCase(AppTests):
         (r"(?i)^[\w][A-_]", ["a_b", "ab", "README", "a[b"]),
     )
     NAMES = ("foo.txt", "a]b", "b.log", "b", "a\tb", "a7b", "atb", "aab", "-x", "don't", r"a\b",
-             "new\nline", "end", "end\n", "x" * 200 + ".")
+             "new\nline", "end", "end\n", "x" * 200 + ".", ACCENTED)
 
     def check_stray_parentheses(self):
         # A literal ) needs an escape or a class.
@@ -294,9 +296,13 @@ class FinderTests(FinderCase):
         self.require_pcre()
         self.check_names(self.NAMES, [
             ("^a+?b", ["aab"]), ("^a??b", ["b", "b.log"]), ("^a{1,2}?b$", ["aab"]),
-            (r"^\w[\w]*?\.", ["foo.txt", "b.log", "x" * 200 + "."]), (r"^en.+?$", ["end", "end\n"]),
+            (r"^\w[\w]*?\.", ["foo.txt", "b.log", *self.NAMES[-2:]]), (r"^en.+?$", ["end", "end\n"]),
             (r"[\\]b", [r"a\b"]), (r"a[\-\]\\]b", ["a]b", r"a\b"]), (r"[^\W\d]7", ["a7b"]),
-            (r"\b{start}line", ["new\nline"]), (r"^\p{L}+$", ["atb", "b", "end", "aab"])])
+            (r"\b{start}line", ["new\nline"]), (r"^\p{L}+$", ["atb", "b", "end", "aab"]),
+            (r"^([\w-]+?\s?)*$", ["a7b", "atb", "b", "end", "aab", "a\tb", "new\nline", "end\n", "-x"])])
+        # The part to color can come after a start that takes too many steps.
+        self.check_lines([f"tree/{self.ACCENTED[:100]}\x1b[1;32m{self.ACCENTED[100:]}\x1b[0m"],
+                         "-calways", r"^(\w+\s?)*$|é\w+\.$", "--and", "é", "tree")
         self.check_names(["é7", "ÉA.md", "日本.md"], [
             (r"^\w7$", ["é7"]), (r"^[\w]7$", ["é7"]), (r"^\w\w\.md$", ["ÉA.md", "日本.md"]),
             (r"é\w\.md$", ["ÉA.md"]), (r"\w\.md$", ["ÉA.md", "日本.md"])])

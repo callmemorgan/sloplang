@@ -32,7 +32,28 @@ static struct {
     int (*match)(const SlopPcreCode *, const uint8_t *, size_t, size_t, uint32_t,
                  SlopPcreData *, struct pcre2_real_match_context_8 *);
     size_t *(*get_ovector_pointer)(SlopPcreData *);
+    int (*dfa_match)(const SlopPcreCode *, const uint8_t *, size_t, size_t, uint32_t,
+                     SlopPcreData *, struct pcre2_real_match_context_8 *, int *, size_t);
+    struct pcre2_real_match_context_8 *(*match_context_create)(
+        struct pcre2_real_general_context_8 *);
+    void (*match_context_free)(struct pcre2_real_match_context_8 *);
+    int (*set_match_limit)(struct pcre2_real_match_context_8 *, uint32_t);
+    int (*set_depth_limit)(struct pcre2_real_match_context_8 *, uint32_t);
 } slop_pcre;
+
+// What it takes to compile a pattern again for pcre2_dfa_match. Few
+// patterns ever need that, and the first to need it may be in a worker.
+typedef struct SlopPcreSpare {
+    struct SlopPcreSpare *next;
+    const SlopPcreCode *code;  // Only compared, never read.
+    SlopPcreCode *dfa;
+    uint32_t options;
+    bool tried;
+    size_t len;
+    uint8_t source[];
+} SlopPcreSpare;
+static SlopPcreSpare *slop_pcre_spares;
+static pthread_mutex_t slop_pcre_spares_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static inline void slop_pcre_free_scratch(void *data) {
     slop_pcre.match_data_free(data);
@@ -45,6 +66,12 @@ static inline void slop_pcre_release_scratch(void) {
         void *data = pthread_getspecific(slop_pcre.scratch);
         if (data) slop_pcre_free_scratch(data);
         pthread_key_delete(slop_pcre.scratch);
+    }
+    while (slop_pcre_spares) {
+        SlopPcreSpare *spare = slop_pcre_spares;
+        slop_pcre_spares = spare->next;
+        if (spare->dfa) slop_pcre.code_free(spare->dfa);
+        free(spare);
     }
 }
 
@@ -80,6 +107,11 @@ static inline bool slop_pcre_open(void) {
 #ifndef SLOP_NO_PCRE2_JIT
     SLOP_PCRE_LOAD(jit_compile, false);
 #endif
+    SLOP_PCRE_LOAD(dfa_match, false);
+    SLOP_PCRE_LOAD(match_context_create, false);
+    SLOP_PCRE_LOAD(match_context_free, false);
+    SLOP_PCRE_LOAD(set_match_limit, false);
+    SLOP_PCRE_LOAD(set_depth_limit, false);
 #undef SLOP_PCRE_FN
 #undef SLOP_PCRE_LOAD
     enum { CONFIG_UNICODE = 9 };
@@ -167,6 +199,18 @@ static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool byte
            sl_find_bytes(source, 0, (Bytes){limit, sizeof limit - 1}) == source.len &&
            slop_pcre.jit_compile(code, JIT_COMPLETE) == 0 &&
            slop_pcre.pattern_info(code, JIT_SIZE, &size) == 0 && size;
+    if (slop_pcre.dfa_match && slop_pcre.match_context_create && slop_pcre.match_context_free &&
+        slop_pcre.set_match_limit && slop_pcre.set_depth_limit) {
+        SlopPcreSpare *spare = malloc(add(sizeof *spare, source.len));
+        if (!spare) slop_pcre.code_free(code);
+        require(spare != NULL, "out of memory");
+        *spare = (SlopPcreSpare){.code = code, .options = options, .len = source.len};
+        if (source.len) memcpy(spare->source, source.data, source.len);
+        pthread_mutex_lock(&slop_pcre_spares_lock);
+        spare->next = slop_pcre_spares;
+        slop_pcre_spares = spare;
+        pthread_mutex_unlock(&slop_pcre_spares_lock);
+    }
     return code;
 }
 
@@ -234,10 +278,106 @@ static inline int slop_pcre_interpret(const SlopPcreCode *code, Bytes s, size_t 
     return slop_pcre.match(code, s.data, s.len, from, 0, data, NULL);
 }
 
+// An atomic group and a possessive repeat keep a single way to match, and
+// pcre2_dfa_match can keep a different one. Their + can follow a repeat
+// after (?x) space, a comment or \E. Settings and verbs start with (*.
+// PCRE2 disagrees with itself about \X inside a row of flag emoji.
+// A false alarm only means that the pattern gets no second chance.
+static inline bool slop_pcre_atomic(Bytes s) {
+    for (size_t i = 1; i < s.len; ++i) {
+        uint8_t before = s.data[i-1], c = s.data[i];
+        if (before == '\\' && (c == 'E' || c == 'X')) return true;
+        if (c == '+' && strchr("*+?", before)) return true;
+        if (c == '+' && before == '}' && i > 1 && strchr("0123456789, \t", s.data[i-2]))
+            return true;
+        if (before != '(') continue;
+        if (c == '*') return true;
+        for (size_t k = i + 1; c == '?' && k < s.len; ++k) {
+            if (strchr("x>#", s.data[k])) return true;
+            if (!strchr("^-", s.data[k]) && (uint8_t)((s.data[k] | 32) - 'a') > 25) break;
+        }
+    }
+    return false;
+}
+
+static inline const SlopPcreCode *slop_pcre_dfa_code(const SlopPcreCode *code) {
+    pthread_mutex_lock(&slop_pcre_spares_lock);
+    SlopPcreSpare *spare = slop_pcre_spares;
+    while (spare && spare->code != code) spare = spare->next;
+    if (spare && !spare->tried) {
+        spare->tried = true;
+        int error;
+        size_t where;
+        // Without MATCH_INVALID_UTF, which pcre2_dfa_match refuses.
+        if (!slop_pcre_atomic((Bytes){spare->source, spare->len}))
+            spare->dfa = slop_pcre.compile(spare->source, spare->len, spare->options,
+                                           &error, &where, NULL);
+    }
+    pthread_mutex_unlock(&slop_pcre_spares_lock);
+    return spare ? spare->dfa : NULL;
+}
+
+// Answer a search that used up its steps going back over the subject.
+// pcre2_dfa_match goes forward only, following every way to match at once.
+// It finds the same start as Perl's rules, or no match, but not always the
+// same end, and no captures. It stops at whatever would break this, such as
+// \K and backreferences. Return what the ordinary matcher would, or 0.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static int slop_pcre_retry(const SlopPcreCode *code, bool bytes, bool jit, Bytes s, size_t from,
+                           SlopPcreData *data) {
+    enum { ALL_OPTIONS = 0, NOMATCH = -1, JIT_STACKLIMIT = -46, DEPTHLIMIT = -53,
+           NO_UTF_CHECK = 0x40000000, MOST_STATES = 8192, DEPTH = 200 };
+    // Check all of it. PCRE2 checks only as far back as the longest
+    // lookbehind and then takes \b there for the start of the subject.
+    if (!bytes && sl_utf8_error(s) != s.len) return 0;
+    const SlopPcreCode *dfa = slop_pcre_dfa_code(code);
+    uint32_t options;
+    if (!dfa || slop_pcre.pattern_info(dfa, ALL_OPTIONS, &options)) return 0;
+    // Every start takes a pass over the rest, unless the pattern is anchored.
+    // Each character then compares the states in pairs, and x+ adds a state
+    // for every x. Bound the work to a few seconds at the very worst with
+    // fewer states for a long subject. A name of 255 letters fits.
+    double n = (double)(s.len - from) + 1, passes = options & 0x80000000u ? 1 : n / 2;
+    size_t states = MOST_STATES;
+    while (passes * n * (double)states * (double)states > 0x1p35) --states;
+    size_t cells = 2 + 6 * states;
+    int *space = malloc(cells * sizeof *space);
+    struct pcre2_real_match_context_8 *context = slop_pcre.match_context_create(NULL);
+    require(space && context, "out of memory");
+    // An assertion or a recursion takes a pass of its own, with up to 166
+    // states whatever the size of the workspace. Allow none at first. A
+    // pattern that needs them gets far fewer passes.
+    slop_pcre.set_match_limit(context, (uint32_t)(0x1p27 / n));
+    slop_pcre.set_depth_limit(context, 0);
+    int rc = slop_pcre.dfa_match(dfa, s.data, s.len, from, NO_UTF_CHECK, data, context,
+                                 space, cells);
+    if (rc == DEPTHLIMIT) {
+        slop_pcre.set_match_limit(context, (uint32_t)(0x1p21 / n));
+        slop_pcre.set_depth_limit(context, DEPTH);
+        rc = slop_pcre.dfa_match(dfa, s.data, s.len, from, NO_UTF_CHECK, data, context,
+                                 space, cells);
+    }
+    slop_pcre.match_context_free(context);
+    free(space);
+    if (rc < 0) return rc == NOMATCH ? rc : 0;
+    size_t start = slop_pcre.get_ovector_pointer(data)[0];
+    // Another search can only help past the starts that used up the steps.
+    if (start == from) return 0;
+    // The interpreter always makes that partial check for MATCH_INVALID_UTF,
+    // so give it the second form of the pattern.
+    rc = slop_pcre.match(jit ? code : dfa, s.data, s.len, start, NO_UTF_CHECK, data, NULL);
+    if (rc == JIT_STACKLIMIT)
+        rc = slop_pcre.match(dfa, s.data, s.len, start, NO_UTF_CHECK, data, NULL);
+    return rc > 0 && slop_pcre.get_ovector_pointer(data)[0] == start ? rc : 0;
+}
+
 static inline bool slop_pcre_exec(const SlopPcreCode *code, size_t groups, bool bytes, bool jit,
                                  uint32_t lookbehind, Bytes s, size_t from,
                                  SlopCapture *spans, size_t count) {
-    enum { JIT_BADOPTION = -45, JIT_STACKLIMIT = -46, NO_JIT = 0x00002000 };
+    enum { JIT_BADOPTION = -45, JIT_STACKLIMIT = -46, MATCHLIMIT = -47, DEPTHLIMIT = -53,
+           HEAPLIMIT = -63, NO_JIT = 0x00002000 };
     bool temporary = false;
     SlopPcreData *data = slop_pcre_scratch(code, groups, &temporary);
     // Search offsets are bytes. Advance a mid-character starting point to
@@ -274,6 +414,9 @@ static inline bool slop_pcre_exec(const SlopPcreCode *code, size_t groups, bool 
         if (sl_utf8_error((Bytes){s.data + lo, s.len - lo}) != s.len - lo)
             rc = slop_pcre.match(code, s.data, s.len, s.len, NO_JIT, data, NULL);
     }
+    // \G stands for the offset where the search began, so do not move that.
+    if ((rc == MATCHLIMIT || rc == DEPTHLIMIT || rc == HEAPLIMIT) && !anchored)
+        rc = slop_pcre_retry(code, bytes, jit, s, from, data);
     if (rc > 0) {
         size_t *offsets = slop_pcre.get_ovector_pointer(data);
         for (size_t i = 0; i < count && i < (size_t)rc; ++i) {

@@ -251,6 +251,8 @@ fn main(in src:[u8])->Unit = {
             ("^", b"\x80abc"), ("$", b"a" * 63 + b"\xff"),
             (r"\B", b"\x80abc"), (r"(.+)", b"\xffok\xfe"),
             (r"(?<=(x))(\w+)", "xélan".encode()), ("(x)?$", b"a" * 513),
+            # Both run out of steps at the first word.
+            (r"^(?:\w+\s?)*$|(m|menu)(.)", ("é" + "x" * 60 + ". menu").encode()),
         ):
             with self.subTest(expr=expr):
                 args = ["pcre", expr, "-", "0", "0", "1", "2"]
@@ -269,6 +271,42 @@ fn main(in src:[u8])->Unit = {
                     outcomes.append((got.returncode, got.stdout, got.stderr))
                 self.assertEqual(outcomes[0], outcomes[1])
 
+    def test_pcre_search_that_runs_out_of_steps(self):
+        # Trying every way to split a run of letters takes too many steps.
+        # The start, end and groups must still follow Perl's rules.
+        line = ("é" + "x" * 60 + ".").encode()
+        menu = line + b" menu"
+        for expr, text, start, offsets in (
+            (r"^(\w+\s?)*$", line, 0, {0: None, 1: None}),
+            (r"(\w+\s?)*$", line, 0, {0: (63, 63), 1: None}),
+            (r"(?i)^(É?x+)+$", line[:-1] + "é".encode(), 0, {0: None, 1: None}),
+            (r"(?m)^(\w+\s?)*$", line + b"\nab", 0, {0: (64, 66), 1: (64, 66)}),
+            (r"^(\w+\s?)*$|(m|menu)", menu, 0, {0: (64, 65), 1: None, 2: (64, 65)}),
+            (r"(\w+\s?)+[!]?$|(\.)", menu, 5, {0: (62, 63), 1: None, 2: (62, 63)}),
+            (r"\B(\w+\s?)+;*(?!.)", menu, 3, {0: (65, 68), 1: (65, 68)}),
+            (r"(\w+\s?)+\W$|(?<=\.)\s\b(m)(\w)*", menu, 0,
+             {0: (63, 68), 1: None, 2: (64, 65), 3: (67, 68)}),
+            # The x before ab is out of reach of PCRE2's own check of the text.
+            (r"^(\w+\s?)*$|(?=c)(?:(?<=\bab)(c)|cd)", line + b" xabcd", 0,
+             {0: (67, 69), 1: None, 2: None}),
+        ):
+            self.probe("pcre", expr, text, offsets, start)
+        # The way out has no captures to compare, keeps the longest choice of
+        # an atomic group, and refuses malformed text. A limit stays a limit.
+        # Reading the rest of a long line from every start takes too long.
+        for expr, text in (
+            (r"^(\w+\s?)*\1$", menu), (r"^(\w+\s?)*$|(?>m|me)n", menu),
+            (r"^(\w+\s?)*$|(?:m|me)?+n", menu), (r"^(\w+\s?)*$", menu + b"\xe9"),
+            (r"(*LIMIT_MATCH=1000)^(\w+\s?)*$", menu),
+            (r"(?=(?:\w+\s?)+$)", (b"x" * 20 + b" ") * 500 + b"."),
+        ):
+            for name, app in self.apps.items():
+                with self.subTest(compiler=name, expr=expr, tail=text[-1:]):
+                    got = subprocess.run([app, "pcre", expr, "-", "0", "0"], input=text,
+                                         capture_output=True, timeout=5)
+                    self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                     (2, b"", b"Slop runtime error: regex match failed\n"))
+
     def test_pcre_shared_patterns_and_private_worker_state(self):
         self.probe("pcre", "x", b"x", {0: (0, 1)})
         exe = self.work / "workers"
@@ -279,9 +317,13 @@ fn main(in src:[u8])->Unit = {
 #include <pthread.h>
 #include "runtime.h"
 #include "byte_search.h"
-static Pattern single, many;
+static Pattern single, many, slow;
 static void *worker(void *arg) {
     uint8_t data[128];
+    // All the threads find at once that this one takes too many steps.
+    memset(data, 'x', sizeof data);
+    data[100] = '.';
+    if (sl_regex_capture_start(slow, (Bytes){data, 101}, 0, 1) != 100) abort();
     for (size_t i = 0; i < 500; ++i) {
         size_t pos = (i + *(const size_t *)arg) % 40;
         memset(data, '-', sizeof data);
@@ -295,13 +337,19 @@ static void *worker(void *arg) {
     }
     return NULL;
 }
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     uint8_t text[210];
+    if (!sl_pcre_available()) abort();
+    // An older library may lack this. The search then fails as it always did.
+    if (argc > 1) slop_pcre.dfa_match = NULL;
+    slow = sl_pcre_compile((Bytes){(const uint8_t *)"^(?:x+)+$|([.])", 15}, false);
     for (size_t i = 0; i < sizeof text; i += 3) memcpy(text + i, "(x)", 3);
     single = sl_pcre_compile((Bytes){text, 3}, false);
     many = sl_pcre_compile((Bytes){text, sizeof text}, false);
     pthread_t threads[4];
     size_t ids[] = {1, 11, 21, 31};
+    if (argc > 1) worker(ids);
     for (size_t i = 0; i < 4; ++i)
         if (pthread_create(&threads[i], NULL, worker, ids + i)) abort();
     worker(ids);
@@ -311,6 +359,9 @@ int main(void) {
 }
 """, exe)
         subprocess.run([exe], check=True, timeout=15)
+        got = subprocess.run([exe, "old"], capture_output=True, timeout=15)
+        self.assertEqual(got.returncode, 2)
+        self.assertIn(b"regex match failed", got.stderr)
 
     def test_pcre_is_optional(self):
         for app in self.apps.values():
