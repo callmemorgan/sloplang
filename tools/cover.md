@@ -35,14 +35,23 @@ Contracts don't run, so their conditions don't count. Neither do functions that 
 
 ## Choose what to show
 
-Add `--all` to list the branches that ran too, with the tests that ran them.
+A report with more than 50 missed branches and uncalled functions is hard to read. If you haven't chosen anything to show, you get a summary for each file instead. It shows missed branch counts for the functions with the most misses:
+
+```text
+apps/json/ordering.slop: 40 of 95 branches ran
+  missed most: predicate 27, compare_names 5, rank 3, compare 3, compare_nodes 2
+  never called: includes
+```
+
+Choose what to list:
 
 - `--function NAME` shows one function.
 - `--file FILE` shows one file.
 - `--variant NAME` shows every arm that handles a variant, such as `Failed` or `Reply.Failed`. Use it after you [add a case](focus.md#add-a-reply-case) to see which of the new arms are tested.
 - `--since REVISION` shows branches with lines that changed since a Git revision, including changes you haven't committed.
+- `--all` lists every branch, including those that ran, with the tests that ran them.
 
-You can repeat `--function` and `--file`, and combine all four. If nothing in your programs matches, such as after a typo in a name, you get an error. Only `--since` can leave you with an empty report. Pass test names to run only those:
+You can repeat `--function` and `--file`, and combine all of these. If nothing in your programs matches, such as after a typo in a name, you get an error. Only `--since` can leave you with an empty report. Pass test names to run only those:
 
 ```text
 $ ./slop cover --variant Reply.Failed --all reply

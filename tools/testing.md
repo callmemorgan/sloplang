@@ -31,7 +31,7 @@ Running prebuilt executables requires `--no-verify` because the test runner has 
 
 Names must be unique and use letters, digits, underscores, dots and hyphens. A leading hyphen and the names `.` and `..` are reserved. Source paths and program arguments are relative to the current directory. The project root sets the boundary for local imports. To select a trusted standard library for every build in a suite, add [`--std-root DIR`](../bootstrap/README.md#standard-library-root). `make check` calls the same runner with `--no-verify --built build/examples`, which skips compilation and runs an existing executable named after each test in that directory.
 
-Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
+Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
 
 To see which branches your tests run, use [`slop cover`](cover.md).
 
@@ -63,6 +63,14 @@ You can edit files while the tests run. If a file, folder or link on the path to
 ## Isolated workers
 
 Each test runs in its own process group with private input, stdout and stderr. By default, each test has a ten-second deadline. Set a two-second limit with `./slop test --no-verify --timeout 2000 reply`. Values from 1 through 3,600,000 milliseconds are accepted. Builds have a separate 60-second limit.
+
+If the output is different, you see where the first difference is and what's on that line:
+
+```text
+FAIL total  stdout byte 11 expected 50, got 49: line 3 expected "sum: 2\n", got "sum: 1\n"
+```
+
+Bytes count from 0 and lines from 1. The text uses the same format as the suite, so a tab shows up as `\t`. A long line is cut to 40 bytes on each side of the difference, with `...` for the rest.
 
 `FAIL` means a mismatched result, `TIMEOUT` means a missed deadline, `CRASH` means a fatal signal and `OUTPUT LIMIT` means more than 1 MiB on either output stream. Exit code 124 still counts as a normal exit. The runner stops the rest of that process group before moving on.
 

@@ -698,15 +698,19 @@ def cover(args, commands=None):
     return {"summary": summary, "tests": tests, "branches": rows}
 
 
-def listed(tests):
-    return ", ".join(tests[:4]) + (f" and {len(tests) - 4} more" if len(tests) > 4 else "")
+def listed(names, most=4):
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+# Without a filter, a longer report than this only counts the branches of each function.
+LONG = 50
 
 
 def report(args, result):
     rows, failed = result["branches"], [test for test in result["tests"] if test["status"] != "passed"]
     for test in failed:
         print(test["message"])
-    unused = {(row["file"], row["start"], row["end"]) for row in rows if row["kind"] == "function" and row["covered"] is False}
+    unused, files = {(row["file"], row["start"], row["end"]) for row in rows if row["kind"] == "function" and row["covered"] is False}, {}
     for file in dict.fromkeys(row["file"] for row in rows):
         here = [row for row in rows if row["file"] == file]
         wanted = []
@@ -714,10 +718,20 @@ def report(args, result):
             inside = any(path == file and start <= row["start"] and row["end"] <= end for path, start, end in unused)
             if args.all or not row["covered"] and (row["kind"] == "function" or not inside):
                 wanted.append(row)
-        if not wanted:
-            continue
+        if wanted:
+            files[file] = here, wanted
+    brief = sum(len(wanted) for _, wanted in files.values()) > LONG and not (args.all or args.file or args.function or args.variant or args.since is not None)
+    for file, (here, wanted) in files.items():
         ran = [row["covered"] for row in here if row["kind"] != "function" and row["covered"] is not None]
         print(f"{shown(file)}: {sum(ran)} of {len(ran)} branches ran")
+        if brief:
+            missed = Counter(row["function"] for row in wanted if row["kind"] != "function" and row["covered"] is False)
+            never = [row["function"] for row in wanted if row["kind"] == "function" and row["covered"] is False]
+            if missed:
+                print(f"  missed most: {listed([f'{name} {count}' for name, count in missed.most_common()], 6)}")
+            if never:
+                print(f"  never called: {listed(never, 6)}")
+            continue
         places = [f"{row['line']}:{row['column']}" for row in wanted]
         texts = [row["text"] for row in wanted]
         for row, place, text in zip(wanted, places, texts):
@@ -727,6 +741,8 @@ def report(args, result):
     summary = result["summary"]
     parts = [f"{summary[kind]['covered']} of {summary[kind]['total']} {kind}" for kind in ("branches", "functions")]
     unknown = sum(summary[kind]["unmeasured"] for kind in summary)
+    if brief:
+        print("To list the branches, add --file, --function or --since. Add --all to list every branch.")
     print(f"{len(result['tests']) - len(failed)}/{len(result['tests'])} tests passed. They ran {' and '.join(parts)}"
           + (f", and {unknown} can't be measured." if unknown else "."))
 
@@ -744,7 +760,7 @@ def main():
     parser.add_argument("--variant", metavar="NAME", help="show only the arms for this variant, such as Cancelled or Reply.Cancelled")
     parser.add_argument("--since", metavar="REVISION", help="show only branches with lines that changed since a Git revision")
     parser.add_argument("--std", action="store_true", help="include the standard library")
-    parser.add_argument("--all", action="store_true", help="also show the branches that ran, with their tests")
+    parser.add_argument("--all", action="store_true", help="list every branch, also those that ran, with their tests")
     parser.add_argument("--check", action="store_true", help="exit with 1 if a shown branch or function never ran")
     parser.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     args = parser.parse_args()

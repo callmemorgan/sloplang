@@ -299,7 +299,7 @@ fn main()->Unit = print_num(slow(3))
         self.assertEqual(checks["tests"], ("failed", "1 of 2 tests passed. They ran 2 of 2 branches."))
         self.assertEqual(checks["proof"], ("skipped", "You asked to skip this."))
         self.assertTrue(result["failed"])
-        self.assertEqual([*receipt.failures(result)], ["FAIL b  stdout byte 0 expected 49, got 50"])
+        self.assertEqual([*receipt.failures(result)], ['FAIL b  stdout byte 0 expected 49, got 50: line 1 expected "1\\n", got "2\\n"'])
         self.assertEqual(self.checks(self.receipt(source, tests[2:], skip=["proof"]))["tests"],
                          ("skipped", f"No test in {self.work}/tests.tsv runs this program."))
 

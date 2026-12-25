@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -157,6 +158,27 @@ fn main(in s:[u8])->usize = {
         self.assertIn(b"stderr byte 0 expected 97, got 98", p.stdout)
         self.assertIn(b"expected exit 0, got 13", p.stdout)
         self.assertTrue(p.stdout.endswith(b"PASS last\n1/4 passed\n"))
+
+    def test_a_mismatch_shows_the_line(self):
+        cases = {
+            "json": (b'{"a":1}\n', b'{"a":2}\n', r'byte 5 expected 49, got 50: line 1 expected "{"a":1}\n", got "{"a":2}\n"'),
+            "third": (b"x\ny\nsum 2\n", b"x\ny\nsum 1\nz\n", r'byte 8 expected 50, got 49: line 3 expected "sum 2\n", got "sum 1\n"'),
+            "short": (b"ab\n", b"ab", r'byte 2 expected 10, got EOF: line 1 expected "ab\n", got "ab"'),
+            "extra": (b"one\n", b"one\ntwo\n", r'byte 4 expected EOF, got 116: line 2 expected nothing, got "two\n"'),
+            "empty": (b"one\n", b"", r'byte 0 expected 111, got EOF: line 1 expected "one\n", got nothing'),
+            "breaks": (b"a\tb\\\r\n", b"a\tb\\\n", r'byte 4 expected 13, got 10: line 1 expected "a\tb\\\r\n", got "a\tb\\\n"'),
+            "binary": (b"a\0\xff\x1b\n", b"a\0\xfe\x7f\n", r'byte 2 expected 255, got 254: line 1 expected "a\x00\xff\x1b\n", got "a\x00\xfe\x7f\n"'),
+            # A long line is cut on both sides, but never inside a character.
+            "long": (b"a" * 90 + b"b" * 90, b"a" * 90 + b"c" * 90, 'byte 90 expected 98, got 99: line 1 expected ..."%s"..., got ..."%s"...' % ("a" * 40 + "b" * 40, "a" * 40 + "c" * 40)),
+            "marks": (("\N{EURO SIGN}" * 30 + "x" + "\N{EURO SIGN}" * 30).encode(), ("\N{EURO SIGN}" * 30 + "y").encode(),
+                      'byte 90 expected 120, got 121: line 1 expected ..."%s"..., got ..."%s"' % ("\N{EURO SIGN}" * 13 + "x" + "\N{EURO SIGN}" * 13, "\N{EURO SIGN}" * 13 + "y")),
+        }
+        escaped = {name: "".join(f"\\x{byte:02x}" for byte in wanted) for name, (wanted, _, _) in cases.items()}
+        self.suite.write_text("".join(f"{name}\tx\t\t{text}\t\t0\n" for name, text in escaped.items()))
+        for name, (_, found, _) in cases.items():
+            (self.root / f"{name}.out").write_bytes(found)
+            self.write(name, f"cat {shlex.quote(str(self.root / name))}.out")
+        self.assertEqual(self.invoke(status=1).stdout.decode().splitlines(), [*(f"FAIL {name}  stdout {told}" for name, (_, _, told) in cases.items()), f"0/{len(cases)} passed"])
 
     def test_build_or_launch_error_is_distinct_from_failed_test(self):
         self.suite.write_text("missing\tnot-there.slop\t\t\t\t127\n")

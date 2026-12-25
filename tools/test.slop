@@ -5,6 +5,7 @@ use std.fs.{replace_durable}
 use std.io.{read,FileError}
 use std.process.{Status,Report,Batch,batch,capture_for,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
+use std.utf8.{feed_utf8,finish_utf8,utf8_check}
 use tools.saved_passes.{Left,field,unchanged,add_paths,forget,list_files,record_name,same_files,steady}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
@@ -199,13 +200,69 @@ fn load_suite(opts:Options,names:WordMap,mut cases:Vec[Case],mut arguments:Vec[B
   if cases.len==0 { problem="empty suite" }
 }
 
+fn valid_utf8(s:Bytes)->Bool = {
+  let mut state=utf8_check()
+  feed_utf8(mut state,s)
+  match finish_utf8(state) { Ok(count) => true, Err(e) => false }
+}
+
+// The rest of a line, spelled like a cell of a suite. It can be binary or
+// very long, so escape what isn't text and stop a little after the difference.
+fn append_line(dst:Buffer,s:Bytes,first at:usize)->Unit = {
+  if first==s.len {
+    buf_append(dst,"nothing")
+    return ()
+  }
+  let stop=find_byte(s,at,10)
+  let line=if stop<s.len then stop+1 else stop
+  let mut end=if line-at>40 then at+40 else line
+  // Don't cut a character in two.
+  while end<line && end>at && s[end]>=128 && s[end]<192 decreases end { end=end-1 }
+  let shown=s[first..end]
+  let readable=valid_utf8(shown)
+  let hex="0123456789abcdef"
+  buf_push(dst,34)
+  for i in 0..shown.len {
+    let c=shown[i]
+    if c==9 || c==10 || c==13 || c==92 then {
+      buf_push(dst,92)
+      buf_push(dst,if c==9 then 116 else if c==10 then 110 else if c==13 then 114 else 92)
+    } else if c<32 || c==127 || c>127 && !readable then {
+      buf_append(dst,"\\x")
+      buf_push(dst,hex[widen(c)/16])
+      buf_push(dst,hex[widen(c)%16])
+    } else { buf_push(dst,c) }
+  }
+  buf_push(dst,34)
+  if end<line { buf_append(dst,"...") }
+}
+
 fn difference(label expected actual:Bytes)->Bytes = {
   let mut i=0
   while i<expected.len && i<actual.len && expected[i]==actual[i] decreases expected.len-i { i=i+1 }
   let wanted=if i<expected.len then number_text(widen(expected[i])) else "EOF"
   let found=if i<actual.len then number_text(widen(actual[i])) else "EOF"
-  let location=join_bytes(label,join_bytes(" byte ",number_text(i)))
-  join_bytes(location,join_bytes(" expected ",join_bytes(wanted,join_bytes(", got ",found))))
+  let mut line=1
+  let mut start=0
+  let mut stop=find_byte(expected,0,10)
+  while stop<i decreases expected.len-start {
+    line=line+1
+    start=stop+1
+    stop=find_byte(expected,start,10)
+  }
+  let mut first=if i-start>40 then i-40 else start
+  while first>start && first<i && expected[first]>=128 && expected[first]<192 decreases i-first { first=first+1 }
+  let dst=buffer()
+  buf_append(dst,label)
+  buf_append(dst,join_bytes(" byte ",number_text(i)))
+  buf_append(dst,join_bytes(" expected ",wanted))
+  buf_append(dst,join_bytes(", got ",found))
+  buf_append(dst,join_bytes(": line ",number_text(line)))
+  buf_append(dst,if first>start then " expected ..." else " expected ")
+  append_line(dst,expected,first,i)
+  buf_append(dst,if first>start then ", got ..." else ", got ")
+  append_line(dst,actual,first,i)
+  buf_take_bytes(dst)
 }
 
 fn check_result(item:Case,report:Report)->Verdict = match report.status {

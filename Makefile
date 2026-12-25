@@ -186,7 +186,7 @@ EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_off
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
-build/slop-test: tools/test.slop tools/saved_passes.slop compiler/tokenizer.slop std/process.slop std/option.slop std/supervisor.slop std/files.slop std/inspect.slop std/io.slop std/fs.slop | ready
+build/slop-test: tools/test.slop tools/saved_passes.slop compiler/tokenizer.slop std/process.slop std/option.slop std/supervisor.slop std/files.slop std/inspect.slop std/io.slop std/fs.slop std/utf8.slop | ready
 	@set -eu; tmp=build/test.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	"$(SLOPC)" --root . --file tools/test.slop > "$$tmp.c"; \

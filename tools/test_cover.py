@@ -610,6 +610,21 @@ class CommandTests(CoverTest):
 2/2 tests passed. They ran 5 of 6 branches and 1 of 1 functions.
 """)
 
+    def test_a_long_report(self):
+        """Nobody reads hundreds of branches, so without a filter this only counts them."""
+        chain = "".join(f"if n=={n} then {n} else " for n in range(1, 27)) + "0"
+        self.write({"main.slop": f"fn many(n:usize)->usize = {chain}\nfn lots(n:usize)->usize = {chain}\nfn one(n:usize)->usize = if n==1 then 1 else 0\n"
+                    + "".join(f"fn f{n}()->usize = {n}\n" for n in range(8)) + "fn main()->Unit = print_num(many(99)+lots(99)+one(1)+one(2))\n"}, [("t", "main.slop", "1\\n")])
+        self.assertEqual(self.run_cover().stdout, """main.slop: 54 of 106 branches ran
+  missed most: many 26, lots 26
+  never called: f0, f1, f2, f3, f4, f5 and 2 more
+To list the branches, add --file, --function or --since. Add --all to list every branch.
+1/1 tests passed. They ran 54 of 106 branches and 4 of 12 functions.
+""")
+        self.assertEqual(self.run_cover("--file", "main.slop").stdout.count(" never "), 60)
+        self.assertEqual(len(self.run_cover("--all").stdout.splitlines()), 106 + 12 + 2)
+        self.assertEqual(self.run_cover("--function", "f1").stdout.splitlines()[1], "  5:1  fn f1  never called")
+
     def test_a_report_with_an_unmeasured_branch(self):
         """It has a line of its own, and --check doesn't pass."""
         names = ", ".join(f"t{n}" for n in range(1, 5))
@@ -635,7 +650,7 @@ fn odd(n:usize,m:usize)->Result[usize,usize] = {
         self.assertEqual(self.run_cover("--check", "one").returncode, 1)
         self.assertEqual(self.run_cover("--check", "--function", "main", "none", "one", "two", "three").returncode, 0)
         done = self.run_cover("one", "wrong")
-        self.assertEqual((done.returncode, done.stdout.split("\n")[0]), (1, "FAIL wrong  stdout byte 0 expected 52, got 51"))
+        self.assertEqual((done.returncode, done.stdout.split("\n")[0]), (1, "FAIL wrong  stdout byte 0 expected 52, got 51: line 1 expected \"4\\n\", got \"3\\n\""))
         self.assertIn("1/2 tests passed.", done.stdout)
 
     def test_json(self):
