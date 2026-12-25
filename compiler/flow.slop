@@ -41,7 +41,11 @@ fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
   }
   if k==KRangeLoop { mark_successors(id) }
   let nested=if k==KRangeLoop || k==KLoop then id else loop_id
-  for i in 0..arity(id) { locate_exits(child(id,i),nested,fn_id) }
+  for i in 0..arity(id) {
+   let part=child(id,i)
+   if is_kind(part,KRangeLoop) { mark_counters(id,i) }
+   locate_exits(part,nested,fn_id)
+  }
  }
 }
 

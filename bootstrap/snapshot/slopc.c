@@ -1422,9 +1422,16 @@ static void sl_check_store(Compiler * v_self, size_t v_id);
 static void sl_emit_store(Compiler * v_self, size_t v_id);
 static void sl_emit_state(Compiler * v_self);
 static bool sl_cursor_helper(Bytes v_name);
-static void sl_mark_next_pair(Compiler * v_self, size_t v_cursor, size_t v_one, Bytes v_index);
+static void sl_mark_next_pair(Compiler * v_self, size_t v_cursor, size_t v_one, Bytes v_name);
+static void sl_mark_next(Compiler * v_self, size_t v_id, Bytes v_name);
 static void sl_mark_next_body(Compiler * v_self, size_t v_id, Bytes v_index);
 static void sl_mark_successors(Compiler * v_self, size_t v_id);
+static void sl_mark_counters(Compiler * v_self, size_t v_block, size_t v_loop);
+static bool sl_starts_at_zero(const Compiler * v_self, size_t v_id);
+static bool sl_zero(const Compiler * v_self, size_t v_id);
+static void sl_mark_counter(Compiler * v_self, size_t v_block, size_t v_first, size_t v_loop, Bytes v_name);
+static size_t sl_writes_of(const Compiler * v_self, size_t v_id, Bytes v_name);
+static void sl_mark_step(Compiler * v_self, size_t v_id, Bytes v_name);
 static bool sl_marked_one(const Compiler * v_self, size_t v_id);
 static bool sl_proven_next(const Compiler * v_self, size_t v_id);
 static bool sl_scalar(const Compiler * v_self, ty_Type v_t);
@@ -2986,7 +2993,7 @@ size_t v_d = sl_child(v_self, v_file, v_i);
 (void)v_d;
 if (sl_static_callback(v_self, v_d)) {
 {
-v_left = add(v_left, ((size_t)1));
+v_left = SL_NEXT_PROVEN(v_left, ((size_t)1));
 }
 } else {
 if (((!sl_is_kind(v_self, v_d, sl_KFunction())) && (!sl_is_kind(v_self, v_d, sl_KCallback())))) {
@@ -5127,19 +5134,8 @@ static bool sl_writes_name(const Compiler * v_self, size_t v_id, Bytes v_name) {
 (void)v_self;
 (void)v_id;
 (void)v_name;
-Bytes t_37;
-size_t t_60;
-ty_NodeKind v_k = sl_node_kind(v_self, v_id);
-(void)v_k;
-bool v_changed = (((eq_NodeKind(v_k, sl_KAssign())) || (eq_NodeKind(v_k, sl_KBorrowMut()))) && (t_37 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_37, v_name)));
-(void)v_changed;
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_id);
-for (; v_i < stop; ++v_i) {
-v_changed = (v_changed || (t_60 = sl_child(v_self, v_id, v_i), sl_writes_name(v_self, t_60, v_name)));
-}}
-return v_changed;
+size_t t_17;
+return (t_17 = sl_writes_of(v_self, v_id, v_name), (t_17>((size_t)0)));
 }
 static bool sl_read_before_write(const Compiler * v_self, size_t v_id, size_t v_i) {
 (void)v_self;
@@ -6330,7 +6326,6 @@ size_t t_134;
 size_t t_131;
 bool t_160;
 bool t_182;
-size_t t_246;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
@@ -6380,7 +6375,14 @@ size_t v_nested = (((eq_NodeKind(v_k, sl_KRangeLoop())) || (eq_NodeKind(v_k, sl_
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_id);
 for (; v_i < stop; ++v_i) {
-(t_246 = sl_child(v_self, v_id, v_i), sl_locate_exits(v_self, t_246, v_nested, v_fn_id));
+size_t v_part = sl_child(v_self, v_id, v_i);
+(void)v_part;
+if (sl_is_kind(v_self, v_part, sl_KRangeLoop())) {
+{
+sl_mark_counters(v_self, v_id, v_i);
+}
+}
+sl_locate_exits(v_self, v_part, v_nested, v_fn_id);
 }}
 }
 }
@@ -7818,7 +7820,7 @@ v_self->f_reused = value;
 }
 }
 SL_VEC_PUSH(Bytes, &v_self->f_disk_needs, (v_eq));
-v_j = add(v_j, ((size_t)1));
+v_j = SL_NEXT_PROVEN(v_j, ((size_t)1));
 }
 }
 }}
@@ -10234,7 +10236,7 @@ size_t stop = (v_self->f_definitions).len;
 for (; v_i < stop; ++v_i) {
 if (t_29 = sl_template_of(v_self, ((SL_VEC_AT(ty_Definition, v_self->f_definitions, (v_i))).f_node).f_raw), (t_29!=((size_t)0))) {
 {
-v_specializations = add(v_specializations, ((size_t)1));
+v_specializations = SL_NEXT_PROVEN(v_specializations, ((size_t)1));
 }
 }
 }}
@@ -14019,7 +14021,7 @@ sl_buf_append(v_dst, SL_BYTES(","));
 }
 }
 sl_focus_instance(v_self, v_dst, v_instance, v_offset);
-v_count = add(v_count, ((size_t)1));
+v_count = SL_NEXT_PROVEN(v_count, ((size_t)1));
 }
 }
 }}
@@ -16305,7 +16307,7 @@ size_t stop = v_s.len;
 for (; v_i < stop; ++v_i) {
 if (((t_19 = SL_AT_PROVEN(v_s, v_i), (t_19<((size_t)128))) || (t_27 = SL_AT_PROVEN(v_s, v_i), (t_27>=((size_t)192))))) {
 {
-v_n = add(v_n, ((size_t)1));
+v_n = SL_NEXT_PROVEN(v_n, ((size_t)1));
 }
 }
 }}
@@ -16458,7 +16460,7 @@ sl_buf_append(v_dst, (v_record ? SL_BYTES(",") : SL_BYTES(" | ")));
 }
 } else {
 {
-v_omitted = add(v_omitted, ((size_t)1));
+v_omitted = SL_NEXT_PROVEN(v_omitted, ((size_t)1));
 }
 }
 }}
@@ -16639,7 +16641,7 @@ sl_buf_append(v_selected, SL_BYTES(","));
 }
 }
 sl_buf_append(v_selected, v_name);
-v_count = add(v_count, ((size_t)1));
+v_count = SL_NEXT_PROVEN(v_count, ((size_t)1));
 }
 }
 }}
@@ -19331,7 +19333,7 @@ size_t v_previous = sl_child(v_prior, v_base, v_i);
 (t_112 = ((v_k<(v_prior->f_definitions).len) && (t_105 = (SL_VEC_AT(ty_Definition, v_prior->f_definitions, (v_k))).f_node, (eq_NodeId(t_105, sl_NodeId(v_previous))))), sl_ensure(t_112, SL_BYTES("mismatched base definitions")));
 ty_Definition v_def = SL_VEC_AT(ty_Definition, v_prior->f_definitions, (v_k));
 (void)v_def;
-v_k = add(v_k, ((size_t)1));
+v_k = SL_NEXT_PROVEN(v_k, ((size_t)1));
 if ((sl_same_declaration(v_self, v_prior, v_id, v_previous, false) && ((sl_compiler_mode(v_self) && (!v_discovered)) || (!sl_needs_binding_pass(v_prior, v_previous))))) {
 {
 (t_167 = (t_160 = (v_def.f_start).f_raw, (t_160<(v_def.f_end).f_raw)), sl_ensure(t_167, SL_BYTES("empty definition in checked base")));
@@ -20962,7 +20964,7 @@ size_t stop = sl_arity(v_self, v_types);
 for (; v_j < stop; ++v_j) {
 if (sl_mentions(v_self, v_pattern, (t_198 = sl_child(v_self, v_types, v_j), sl_spelling(v_self, t_198, ((size_t)0))))) {
 {
-v_keys = add(v_keys, ((size_t)1));
+v_keys = SL_NEXT_PROVEN(v_keys, ((size_t)1));
 }
 }
 }}
@@ -24988,7 +24990,7 @@ ty_NodeKind v_k = sl_node_kind(v_self, sl_child(v_self, v_file, v_i));
 (void)v_k;
 if (((!eq_NodeKind(v_k, sl_KFunction())) && (!eq_NodeKind(v_k, sl_KCallback())))) {
 {
-v_left = add(v_left, ((size_t)1));
+v_left = SL_NEXT_PROVEN(v_left, ((size_t)1));
 }
 }
 }}
@@ -25627,25 +25629,24 @@ static bool sl_cursor_helper(Bytes v_name) {
 (void)v_name;
 return (((((((((equal(v_name, SL_BYTES("start_parser")) || equal(v_name, SL_BYTES("enter"))) || equal(v_name, SL_BYTES("leave"))) || equal(v_name, SL_BYTES("set_current"))) || equal(v_name, SL_BYTES("record_node"))) || equal(v_name, SL_BYTES("advance"))) || equal(v_name, SL_BYTES("set_wrap"))) || equal(v_name, SL_BYTES("leaf"))) || equal(v_name, SL_BYTES("finish"))) || equal(v_name, SL_BYTES("fail")));
 }
-static void sl_mark_next_pair(Compiler * v_self, size_t v_cursor, size_t v_one, Bytes v_index) {
+static void sl_mark_next_pair(Compiler * v_self, size_t v_cursor, size_t v_one, Bytes v_name) {
 (void)v_self;
 (void)v_cursor;
 (void)v_one;
-(void)v_index;
+(void)v_name;
 Bytes t_24;
 Bytes t_42;
 size_t t_54;
-if ((((sl_is_kind(v_self, v_cursor, sl_KVariable()) && (t_24 = sl_spelling(v_self, v_cursor, ((size_t)0)), equal(t_24, v_index))) && sl_is_kind(v_self, v_one, sl_KNumber())) && (t_42 = sl_spelling(v_self, v_one, ((size_t)0)), equal(t_42, SL_BYTES("1"))))) {
+if ((((sl_is_kind(v_self, v_cursor, sl_KVariable()) && (t_24 = sl_spelling(v_self, v_cursor, ((size_t)0)), equal(t_24, v_name))) && sl_is_kind(v_self, v_one, sl_KNumber())) && (t_42 = sl_spelling(v_self, v_one, ((size_t)0)), equal(t_42, SL_BYTES("1"))))) {
 {
 (t_54 = sl_child(v_self, v_one, ((size_t)0)), sl_note_number(v_self, t_54, ((size_t)1)));
 }
 }
 }
-static void sl_mark_next_body(Compiler * v_self, size_t v_id, Bytes v_index) {
+static void sl_mark_next(Compiler * v_self, size_t v_id, Bytes v_name) {
 (void)v_self;
 (void)v_id;
-(void)v_index;
-size_t t_65;
+(void)v_name;
 {
 if (sl_is_kind(v_self, v_id, sl_KAdd())) {
 {
@@ -25653,15 +25654,24 @@ size_t v_left = sl_child(v_self, v_id, ((size_t)0));
 (void)v_left;
 size_t v_right = sl_child(v_self, v_id, ((size_t)1));
 (void)v_right;
-sl_mark_next_pair(v_self, v_left, v_right, v_index);
-sl_mark_next_pair(v_self, v_right, v_left, v_index);
+sl_mark_next_pair(v_self, v_left, v_right, v_name);
+sl_mark_next_pair(v_self, v_right, v_left, v_name);
 }
 }
+}
+}
+static void sl_mark_next_body(Compiler * v_self, size_t v_id, Bytes v_index) {
+(void)v_self;
+(void)v_id;
+(void)v_index;
+size_t t_31;
+{
+sl_mark_next(v_self, v_id, v_index);
 {
 size_t v_j = ((size_t)0);
 size_t stop = sl_arity(v_self, v_id);
 for (; v_j < stop; ++v_j) {
-(t_65 = sl_child(v_self, v_id, v_j), sl_mark_next_body(v_self, t_65, v_index));
+(t_31 = sl_child(v_self, v_id, v_j), sl_mark_next_body(v_self, t_31, v_index));
 }}
 }
 }
@@ -25678,6 +25688,111 @@ size_t stop = sl_arity(v_self, v_id);
 for (; v_j < stop; ++v_j) {
 (t_30 = sl_child(v_self, v_id, v_j), sl_mark_next_body(v_self, t_30, v_index));
 }}
+}
+}
+static void sl_mark_counters(Compiler * v_self, size_t v_block, size_t v_loop) {
+(void)v_self;
+(void)v_block;
+(void)v_loop;
+size_t t_42;
+size_t t_51;
+{
+{
+size_t v_j = ((v_loop>((size_t)17)) ? sub(v_loop, ((size_t)17)) : ((size_t)0));
+size_t stop = v_loop;
+for (; v_j < stop; ++v_j) {
+if (sl_starts_at_zero(v_self, sl_child(v_self, v_block, v_j))) {
+{
+(t_42 = SL_NEXT_PROVEN(v_j, ((size_t)1)), sl_mark_counter(v_self, v_block, t_42, v_loop, (t_51 = sl_child(v_self, v_block, v_j), sl_spelling(v_self, t_51, ((size_t)0)))));
+}
+}
+}}
+}
+}
+static bool sl_starts_at_zero(const Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+Bytes t_34;
+return (sl_is_kind(v_self, v_id, sl_KMutable()) ? sl_zero(v_self, sl_child(v_self, v_id, ((size_t)1))) : ((sl_is_kind(v_self, v_id, sl_KTypedMutable()) && (t_34 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_34, SL_BYTES("usize")))) && sl_zero(v_self, sl_child(v_self, v_id, ((size_t)2)))));
+}
+static bool sl_zero(const Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+Bytes t_20;
+return (sl_is_kind(v_self, v_id, sl_KNumber()) && (t_20 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_20, SL_BYTES("0"))));
+}
+static void sl_mark_counter(Compiler * v_self, size_t v_block, size_t v_first, size_t v_loop, Bytes v_name) {
+(void)v_self;
+(void)v_block;
+(void)v_first;
+(void)v_loop;
+(void)v_name;
+size_t t_33;
+size_t t_30;
+size_t t_67;
+size_t t_64;
+size_t t_94;
+size_t t_91;
+{
+size_t v_j = v_first;
+(void)v_j;
+while (((v_j<v_loop) && (t_33 = (t_30 = sl_child(v_self, v_block, v_j), sl_writes_of(v_self, t_30, v_name)), (t_33==((size_t)0))))) {
+size_t before = sub(v_loop, v_j);
+v_j = add(v_j, ((size_t)1));
+require(sub(v_loop, v_j) < before, "loop measure did not decrease");
+}
+if (((v_j==v_loop) && (t_67 = (t_64 = sl_child(v_self, v_block, v_loop), sl_writes_of(v_self, t_64, v_name)), (t_67==((size_t)1))))) {
+{
+{
+size_t v_i = ((size_t)3);
+size_t stop = sl_arity(v_self, sl_child(v_self, v_block, v_loop));
+for (; v_i < stop; ++v_i) {
+(t_94 = (t_91 = sl_child(v_self, v_block, v_loop), sl_child(v_self, t_91, v_i)), sl_mark_step(v_self, t_94, v_name));
+}}
+}
+}
+}
+}
+static size_t sl_writes_of(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_31;
+size_t t_59;
+size_t v_n = (((sl_is_kind(v_self, v_id, sl_KAssign()) || sl_is_kind(v_self, v_id, sl_KBorrowMut())) && (t_31 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_31, v_name))) ? ((size_t)1) : ((size_t)0));
+(void)v_n;
+{
+size_t v_j = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_j < stop; ++v_j) {
+v_n = add(v_n, (t_59 = sl_child(v_self, v_id, v_j), sl_writes_of(v_self, t_59, v_name)));
+}}
+return v_n;
+}
+static void sl_mark_step(Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_29;
+size_t t_41;
+size_t t_78;
+{
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+if (((eq_NodeKind(v_k, sl_KAssign())) && (t_29 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_29, v_name)))) {
+(t_41 = sl_child(v_self, v_id, ((size_t)1)), sl_mark_next(v_self, t_41, v_name));
+} else {
+if ((((!eq_NodeKind(v_k, sl_KRangeLoop())) && (!eq_NodeKind(v_k, sl_KLoop()))) && (!eq_NodeKind(v_k, sl_KLambda())))) {
+{
+{
+size_t v_j = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_j < stop; ++v_j) {
+(t_78 = sl_child(v_self, v_id, v_j), sl_mark_step(v_self, t_78, v_name));
+}}
+}
+}
+}
 }
 }
 static bool sl_marked_one(const Compiler * v_self, size_t v_id) {

@@ -324,7 +324,7 @@ STEPS = """use limits.{span,width}
 fn next(n:u8)->u8 requires n<255 ensures out==n+1 = n+1
 pub fn step(n:u8)->u8 ensures out==(if n<255 then n+1 else n) = if n<255 then next(n) else n
 pub fn distance(a b:usize)->usize ensures out==(if a<b then b-a else a-b) = width(span(a,b))
-// The compiler never checks i+1 in a for loop. It writes a while loop's measure twice.
+// The compiler never checks i+1 or n+1 in this for loop. It writes the measure of a while loop twice.
 pub fn countdown(in a:[u8])->usize ensures out<=a.len
 = {
   let mut n=0
@@ -404,13 +404,13 @@ class DroppedChecks(unittest.TestCase):
         kept = kept.decode()
         # Only the target checks of the two libraries follow the usual translation.
         self.assertTrue(kept.startswith(original + "\n_Static_assert("))
-        self.assertEqual(report["arithmetic"], {"sites": 13, "overflow_checks": "kept"})
+        self.assertEqual(report["arithmetic"], {"sites": 12, "overflow_checks": "kept"})
         code, report = modules.prepare(*self.inputs)
         code = code.decode()
         self.assertNotEqual(code, kept)
         self.assertEqual(CHANGE.sub("", code), kept)
         # Both libraries use limits.slop. Its subtraction counts once.
-        self.assertEqual(report["arithmetic"], {"sites": 13, "overflow_checks": "removed"})
+        self.assertEqual(report["arithmetic"], {"sites": 12, "overflow_checks": "removed"})
         order = [Path(m["path"]).stem for m in report["modules"]]
         steps, limits, pairs, late = map(order.index, ("steps", "limits", "pairs", "late"))
         self.assertLess(max(steps, limits, pairs), late)
@@ -433,7 +433,7 @@ exec cc "$@"''')
                 self.assertEqual(seen.read_bytes(), code)
                 # GCC 14 and older rarely use SIMD without this flag.
                 self.assertIn("-ftree-vectorize", used.read_text().split())
-                self.assertIn(f"Partial verification (--no-verify) · 13 overflow checks {state}\n", built.stdout.decode())
+                self.assertIn(f"Partial verification (--no-verify) · 12 overflow checks {state}\n", built.stdout.decode())
                 self.assertEqual(self.call("check", *self.flags, *options).stdout, built.stdout)
                 for argument in ((), ("early",), ("late",)):
                     ran = subprocess.run([self.output, *argument], capture_output=True, text=True, timeout=5)
@@ -459,7 +459,7 @@ exec cc "$@"''')
         command = verified.command_for(*self.inputs[:2], self.work / "steps.slop", subject="step")
         _, _, program = verified.replay_unit(command, self.work / "steps.proof", library=True)
 
-        self.assertEqual(modules.release(code, app, [program])[1], 6)
+        self.assertEqual(modules.release(code, app, [program])[1], 5)
         place = next(i for i, (_, a, b) in enumerate(parts) if b"slop_body_%d_next(uint8_t v_n) {" % slot in code[a:b])
         owner, first, last = parts[place]
 
@@ -467,7 +467,7 @@ exec cc "$@"''')
             with self.subTest(message):
                 released, sites = modules.release(code, app, [program])
                 self.assertNotIn(b"#define slop_int_u8_add(", released)
-                self.assertEqual(sites, 5)
+                self.assertEqual(sites, 4)
 
         parts[place] = [other, first, last]
         unchanged("another proved file owns this C")
@@ -500,7 +500,7 @@ pub fn count(in a:[u8])->usize ensures out<=a.len = {
         self.listing.write_text(json.dumps([{"source": "count.slop", "entry": "count", "proof": "count.proof"}]))
         code, report = modules.prepare(*self.inputs)
         # The measure of the while loop counts twice, but its copy in a test for AVX2 is not a check.
-        self.assertEqual(report["arithmetic"], {"sites": 5, "overflow_checks": "removed"})
+        self.assertEqual(report["arithmetic"], {"sites": 4, "overflow_checks": "removed"})
         # The proof names functions by the modules of the library. In the program they have other numbers.
         self.assertIn(b"slop_avx2_1_alike(v_a, v_b);\n", code)
         self.assertEqual(one_version(code).count(

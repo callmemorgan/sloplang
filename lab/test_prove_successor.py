@@ -1,6 +1,8 @@
 """Check the successor selector and run both C expansions near SIZE_MAX."""
 
 import json
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -35,33 +37,48 @@ class SuccessorProof(unittest.TestCase):
                                           "--compiler", "build/slopc"], cwd=successor.ROOT)
         report = json.loads(result)
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
-        self.assertEqual(report["proved"], "mark_successors")
+        self.assertEqual(report["proved"], ["mark_successors", "mark_counters"])
         self.assertEqual(set(report["checks"]), {"32", "64"})
         for bits, check in report["checks"].items():
             self.assertEqual(check["usize_max"], 2**int(bits) - 1)
             for goal in ("exact emission in either order", "strict upper bound",
-                         "i+1 fits usize", "1+i fits usize"):
+                         "i+1 fits usize", "1+i fits usize", "n+1 fits usize", "1+n fits usize"):
                 self.assertIn(goal, check["goals"])
 
     def test_equivalent_rules(self):
-        successor.verify(self.mutate("mark_next_pair", 'is_kind(cursor,KVariable) && spelling(cursor,0)==index',
-                                     '!(!is_kind(cursor,KVariable) || spelling(cursor,0)!=index)'))
+        successor.verify(self.mutate("mark_next_pair", 'is_kind(cursor,KVariable) && spelling(cursor,0)==name',
+                                     '!(!is_kind(cursor,KVariable) || spelling(cursor,0)!=name)'))
         successor.verify(self.mutate("proven_next", "marked_one(child(id,0)) || marked_one(child(id,1))",
                                      "marked_one(child(id,1)) || marked_one(child(id,0))"))
 
     def test_selection_and_hook_mutations(self):
         for name, old, new, reason in (
-            ("mark_next_pair", "spelling(cursor,0)==index", "true", "mark only the direct pair counterexample"),
+            ("mark_next_pair", "spelling(cursor,0)==name", "true", "mark only the direct pair counterexample"),
             ("mark_next_pair", 'is_kind(one,KNumber)', "true", "operand shape before reading"),
             ("mark_next_pair", 'spelling(one,0)=="1"', "true", "mark only the direct pair"),
             ("mark_next_pair", 'spelling(one,0)=="1"', 'spelling(one,0)=="2"', "unsupported successor predicate"),
             ("mark_next_pair", "note_number(child(one,0),1)", "note_number(one,1)", "unsupported successor marker"),
-            ("mark_next_body", "right,left,index", "left,right,index", "unsupported successor traversal"),
+            ("mark_next", "right,left,name", "left,right,name", "unsupported successor traversal"),
+            ("mark_next_body", "mark_next(id,index)", "mark_next(id,spelling(id,0))", "unsupported successor traversal"),
             ("mark_successors", "3..arity", "2..arity", "unsupported successor body roots"),
             ("marked_one", "==1", "!=1", "exact emission in either order"),
             ("proven_next", "||", "&&", "exact emission in either order"),
             ("locate_exits", 'k==KRangeLoop { mark_successors', 'k==KLoop { mark_successors',
              "unsupported successor hook"),
+            ("locate_exits", "mark_counters(id,i)", "mark_counters(id,i+1)", "unsupported successor hook"),
+            ("locate_exits", "is_kind(part,KRangeLoop)", "is_kind(part,KLoop)", "unsupported successor hook"),
+            # Nothing else may mark an addition.
+            *(("check_try", " let input=child(id,0)\n", f" let input=child(id,0)\n {name}({rest})\n",
+               f"unexpected callers of {name}") for name, rest in (
+                ("mark_counter", 'id,0,1,"n"'), ("mark_step", 'id,"n"'), ("note_number", "child(input,0),1"))),
+            ("mark_counters", "j+1", "loop", "review the counter rule in mark_counters"),
+            ("starts_at_zero", '=="usize"', '!="u8"', "review the counter rule in starts_at_zero"),
+            ("zero", '"0"', '"9"', "review the counter rule in zero"),
+            ("mark_counter", "==0 decreases", "<2 decreases", "review the counter rule in mark_counter"),
+            ("mark_counter", "j==loop && ", "", "review the counter rule in mark_counter"),
+            ("mark_counter", ",name)==1", ",name)>0", "review the counter rule in mark_counter"),
+            ("writes_of", " || is_kind(id,KBorrowMut)", "", "review the counter rule in writes_of"),
+            ("mark_step", "k!=KLoop && ", "", "review the counter rule in mark_step"),
             ("locate_exits", "0..arity(id)", "1..arity(id)", "unsupported successor hook"),
             ("locate_exits", "nested,fn_id", "nested,id", "unsupported successor hook"),
             ("locate_exits", "k==KLambda", "k==KAdd", "unsupported successor hook"),
@@ -156,6 +173,123 @@ fn main()->Unit = {
         self.assertIn(b"SL_NEXT_PROVEN(v_i, ((size_t)1))", code)
         self.assertEqual(code.count(b"add("), 4)
         self.assertIn(b"slop_int_u16_add(", code)
+
+    def additions(self, body, before="", ty="usize"):
+        """Compile a function. Name the counters it steps without a check and count all additions to n and m."""
+        code = successor.native(successor.DEFAULT_COMPILER, f"""{before}
+fn next(mut n:{ty})->{ty} = {{ n=n+9
+ n }}
+fn f(v:Bytes,k:usize)->Unit = {{
+{body}
+}}
+fn main()->Unit = f(arg(0),argc())
+""".encode()).split(b"\nSL_LOCAL void slop_body_f(")[1].split(b"\nSL_LOCAL ")[0]
+        found = re.findall(rb"^v_([nm]) = (SL_NEXT_PROVEN|add|slop_int_\w+)\(", code, re.M)
+        return "".join(name.decode() for name, op in found if op == b"SL_NEXT_PROVEN"), len(found)
+
+    def test_a_counter_of_passes_needs_no_check(self):
+        for body in ("for i in 0..v.len { if v[i]==65 { n=n+1 } }",
+                     "for i in k..v.len { n=1+n }",
+                     "for i in 0..v.len {\n n=n+1\n if v[i]==66 { break }\n if v[i]==67 { continue }\n if v[i]==68 { return () }\n }",
+                     "print_num(n)\n let later=n+7\n for i in n..v.len {\n print_num(n+k)\n n=n+1\n print_num(n)\n }",
+                     "for i in 0..v.len { match o {\n A(x) => { n=n+1 },\n B => ()\n } }",
+                     "for i in 0..v.len { scratch { if i>3 then { print_num(i) } else { n=n+1 } } }"):
+            for start in ("let mut n=0", "let mut n:usize=0"):
+                with self.subTest(body=body, start=start):
+                    self.assertEqual(self.additions(f" {start}\n let o=if k>1 then A(k) else B\n {body}",
+                                                    "type Option = A(usize) | B"), ("n", 1))
+        for body, found in ((" let mut n=0\n let mut m=0\n for i in 0..v.len { if v[i]>9 then { n=n+1 } else { m=m+1 } }", ("nm", 2)),
+                            # Every run of the outer loop starts a new counter.
+                            (" for j in 0..k {\n let mut n=0\n for i in 0..v.len { n=n+1 }\n print_num(n)\n }", ("n", 1)),
+                            # Only the first loop starts at 0.
+                            (" let mut n=0\n for i in 0..v.len { n=n+1 }\n for i in 0..v.len { n=n+1 }\n n=n+1", ("n", 3))):
+            with self.subTest(body=body):
+                self.assertEqual(self.additions(body), found)
+        for before in range(3):
+            for between in (15, 16, 17):
+                with self.subTest(before=before, between=between):
+                    body = " print_num(k)\n" * before + " let mut n=0\n" + " print_num(n)\n" * between
+                    self.assertEqual(self.additions(body + " for i in 0..v.len { n=n+1 }"), ("n" * (between < 17), 1))
+
+    def test_other_counters_keep_their_check(self):
+        for body in ("for i in 0..v.len {\n n=n+1\n n=n+1\n }",
+                     "for i in 0..v.len { if v[i]==65 then { n=n+1 } else { n=n+1 } }",
+                     "for i in 0..v.len {\n n=n+1\n if v[i]==65 { n=k }\n }",
+                     "for i in 0..v.len {\n n=n+1\n print_num(next(mut n))\n }",
+                     "for i in 0..next(mut n) { n=n+1 }",
+                     "for i in 0..v.len { for j in 0..k { n=n+1 } }",
+                     "for i in 0..v.len {\n let mut j=k\n while j>0 decreases j {\n j=j-1\n n=n+1\n }\n }",
+                     "print_num(next(mut n))\n for i in 0..v.len { n=n+1 }",
+                     "n=k\n for i in 0..v.len { n=n+1 }",
+                     "if k>1 { n=k }\n for i in 0..v.len { n=n+1 }",
+                     "for j in 0..k { n=n+1\n for i in 0..v.len { n=n+1 } }",
+                     "let mut i=0\n while i<v.len decreases v.len-i {\n i=i+2\n n=n+1\n }",
+                     "for i in 0..v.len { n=n+2 }", "for i in 0..v.len { n=n+i }", "for i in 0..v.len { n=k+1 }",
+                     "for i in 0..v.len { n=n+1+i }", "for i in 0..v.len { n=n+01 }",
+                     "for i in 0..v.len { n=if v[i]==65 then n+1 else n }"):
+            with self.subTest(body=body):
+                self.assertEqual(self.additions(f" let mut n=0\n {body}")[0], "")
+        loop = "\n for i in 0..v.len { n=n+1 }"
+        for start in ("let mut n=1", "let mut n=k", "let mut n=v.len-v.len", "let mut n=00", "let mut n=0+0"):
+            with self.subTest(start=start):
+                self.assertEqual(self.additions(f" {start}{loop}"), ("", 1))
+        self.assertEqual(self.additions(f" let mut n:u8=0{loop}", ty="u8"), ("", 1))
+        # The first of these loops is in a block of its own.
+        self.assertEqual(self.additions(f" let mut n=0\n if k>1 {{{loop} }}{loop}"), ("", 2))
+
+    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    def test_counters_in_random_loops_never_pass_the_number_of_passes(self):
+        rng = random.Random(32)
+
+        def block(depth, counters, looping):
+            """Write random statements. They step, set or read the counters in scope and nest up to `depth` deep."""
+            lines = []
+            for _ in range(rng.randint(1, 3)):
+                name = f"n{next(numbers)}"
+                other = rng.choice(counters or ["k"])
+                kind = rng.choice(("use", "leave", "if", "while", "count", "count", "count") if depth else ("use", "leave"))
+                if kind == "use" and counters:
+                    lines.append(rng.choice((f"{other}={other}+1", f"{other}={rng.choice(counters)}+1", f"{other}=k",
+                                             f"up(mut {other})", f"print_num({other})", f"print_num({other}+k)")))
+                elif kind == "leave" and looping:
+                    lines.append(f"if k%{rng.randint(2, 5)}==1 {{ {rng.choice(('break', 'continue'))} }}")
+                elif kind == "if":
+                    lines += [f"if k%{rng.randint(2, 4)}=={rng.randint(0, 1)} {{", *block(depth - 1, counters, looping), "}"]
+                elif kind == "while":
+                    lines += [f"let mut {name}=3", f"while {name}>0 decreases {name} {{", f"{name}={name}-1",
+                              *block(depth - 1, counters, True), "}"]
+                elif kind == "count":
+                    counter = f"n{next(numbers)}"
+                    step = rng.choice([f"{counter}={counter}+1"]*3 + [f"{counter}=1+{counter}", f"{counter}={counter}+2"])
+                    if rng.random() < .3:
+                        step = f"if k%{rng.randint(2, 4)}=={rng.randint(0, 1)} {{ {step} }}"
+                    if rng.random() < .1:
+                        step = f"for n{next(numbers)} in 0..{rng.randint(1, 3)} {{ {step} }}"
+                    seen = rng.choice((counters, counters, [*counters, counter]))
+                    before, inside, after = (block(depth - 1, names, flag) if rng.random() < .5 else []
+                                             for names, flag in ((seen, looping), (seen, True), (seen, True)))
+                    span = rng.choice(("0..k%7", "0..5", "3..k", f"{other}..{other}+4", f"{other}..6"))
+                    lines += [f"let mut {counter}{rng.choice(('', ':usize'))}={rng.choice('00001k')}", *before,
+                              f"for {name} in {span} {{",
+                              *inside, step, *after, "}"]
+                    counters = [*counters, counter]
+            return lines or ["()"]
+
+        numbers = iter(range(10**9))
+        functions = [f"fn f{i}(k:usize)->Unit = {{\n" + "\n".join(block(3, [], False)) + "\n}\n" for i in range(200)]
+        source = "fn up(mut n:usize)->Unit = { n=n+1 }\n" + "".join(functions) + "fn main()->Unit = {\n for k in 0..13 {\n"
+        source += "".join(f"f{i}(k)\n" for i in range(len(functions))) + "}\n}\n"
+        code = successor.native(successor.DEFAULT_COMPILER, source.encode())
+        # Compare each counter without a check to the number of passes that its loop has finished.
+        code = re.sub(rb"(size_t (v_n\d+) = .*;\nsize_t stop = .*;\n)", rb"\1const size_t *now = &\2, first = \2;\n", code)
+        code, marked = re.subn(rb"(v_n\d+) = SL_NEXT_PROVEN\((?:\(\(size_t\)1\), )?\1(?:, \(\(size_t\)1\))?\)",
+                               rb'require(\1 <= *now - first, "ahead of the loop"); \1 = \1 + 1', code)
+        self.assertNotIn(b"SL_NEXT_PROVEN", code)
+        checked = len(re.findall(rb"(v_n\d+) = add\((?:\(\(size_t\)1\), )?\1\b", code))
+        self.assertGreater(min(marked, checked), 100)
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = subprocess.run([build(code, tmp, False)], capture_output=True, timeout=20)
+        self.assertEqual((ran.returncode, ran.stderr), (0, b""))
 
     @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
     def test_maximum_successor_and_checked_compiler(self):

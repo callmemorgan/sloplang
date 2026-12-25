@@ -1,0 +1,10 @@
+// The library in one_counter.slop without its contract. The compiler can
+// tell by itself that n+1 fits, because n counts steps of the loop.
+pub fn differences(in a b:[u8])->usize !{} = {
+  let shared=if a.len<b.len then a.len else b.len
+  let x=a[0..shared]
+  let y=b[0..shared]
+  let mut n=0
+  for i in 0..x.len { if x[i]!=y[i] { n=n+1 } }
+  n+(a.len-shared)+(b.len-shared)
+}

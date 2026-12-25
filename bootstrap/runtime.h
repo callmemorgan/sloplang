@@ -366,6 +366,7 @@ static inline int finish_program(size_t status) {
 #endif
 
 // In a counted range, the index is strictly less than a usize endpoint.
+// So is a counter that starts at 0 and goes up at most once per pass.
 #ifdef SLOP_KEEP_CHECKS
 #define SL_NEXT_PROVEN(a, b) add((a), (b))
 #else

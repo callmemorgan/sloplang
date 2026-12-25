@@ -8,10 +8,14 @@ from .induction import PROOF_ONLY
 HEADER = re.compile(rb"\w+ (.*?)\b(slop_\w+)\((.*)\) \{\n")
 PARAMETER = re.compile(rb"\bv_\w+(?=,|$)")
 INDEX = re.compile(rb"\b(?:at\(|SL_VEC_AT\(\w+, )(v_\w+)")
+CUT = re.compile(rb"^\w+ (v_\w+) = .*\b(?:slop_vec_)?slice\(", re.M)
 # A string can hold text that looks like a call.
 CALL = re.compile(rb'"(?:[^"\\]|\\.)*"|\b([A-Za-z_]\w*) ?\(')
 # The first loop of a function. A test or a measure with several steps gets lines of its own inside the loop.
 LOOP = re.compile(rb"^for \(; (\w+) < stop; |^while (.*) \{\nsize_t before = (.*);\n|^before = (.*);\n", re.M)
+# Every loop starts on a line of its own.
+ANY_LOOP = re.compile(rb"^(?:for|while) .*\{$", re.M)
+BRACE = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}]')
 # The constructor of a record fits on one line.
 BUILDER = re.compile(rb"^SL_LOCAL [^\n]*?\b(sl_\w+)\([^\n]*?\) \{ ([^\n]*) \}$", re.M)
 # These only compute. Doing one again changes nothing and takes next to no time.
@@ -59,9 +63,25 @@ def hand_over(function, version, test):
     return begin(function, b"if (__builtin_expect(%s, 1)) %s\n" % (test, enter(version)))
 
 
-def indexes_parameter(function):
-    """Could a clause about the parameters rule out an index check in this function?"""
-    return not set(INDEX.findall(function)).isdisjoint(PARAMETER.findall(HEADER.match(function)[3]))
+def with_callers(chosen, functions):
+    """Add every function that calls one of these, itself or through others. Each function comes with its C."""
+    called = {key: set(calls(function)) for key, function in functions}
+    found, names = set(), set()
+    while chosen:
+        found |= chosen
+        names |= {b"sl_" + symbol(name) for _, name in chosen}
+        chosen = {key for key in called if key not in found and called[key] & names}
+    return found
+
+
+def indexing(functions):
+    """Find the functions with an index check that a requires clause could rule out.
+
+    The C compiler can move such a check into the loop of a caller. It already
+    knows the length of a slice that the function itself cuts from another one.
+    """
+    return with_callers({key for key, function in functions
+                         if not set(INDEX.findall(function)) <= set(CUT.findall(function))}, functions)
 
 
 def rely(function, test):
@@ -95,10 +115,22 @@ def counts(loop):
             and {part[4] for part in walk(steps[0][6])} - {"", "+%"} == {index, "1"})
 
 
-def loops(definitions):
-    """Find the functions with a loop and say if it is one that could use SIMD.
+def loop_bodies(function):
+    """Return the C of each loop. The order is the one in the source, except for a loop inside an endpoint."""
+    for loop in ANY_LOOP.finditer(function):
+        depth = 0
+        for brace in BRACE.finditer(function, loop.start()):
+            depth += {b"{": 1, b"}": -1}.get(brace[0], 0)
+            if not depth and brace[0] == b"}":
+                yield function[loop.start():brace.end()]
+                break
 
-    Only a function without effects can start over in another version.
+
+def loops(definitions):
+    """Find the functions with loops. For each loop in the source, say if it could use SIMD.
+
+    Only a function without effects can start over in another version. A wrong
+    answer about SIMD would only cost speed.
     """
     def simple(loop):
         return counts(loop) and not any(part[0] in NO_SIMD for child in loop[5:] for part in walk(child, PROOF_ONLY))
@@ -109,28 +141,15 @@ def loops(definitions):
         if kind == "function" and not item["effects"]:
             inside = [part for part in walk(body, PROOF_ONLY) if part[0] in ("loop", "range_loop")]
             if inside:
-                found[item["file"], f"slop_body_{item['node'][5][4]}".encode()] = any(map(simple, inside))
+                inside.sort(key=lambda loop: loop[1])
+                found[item["file"], f"slop_body_{item['node'][5][4]}".encode()] = list(map(simple, inside))
     return found
 
 
-def with_avx2(functions, simple):
-    """Choose the functions that get a version for AVX2. Each comes with its C.
-
-    `simple` says if one of its loops could use SIMD. A loop that calls such a
-    function gains if both of them use AVX2.
-    """
-    called = {key: set(calls(function)) for key, function in functions}
-    chosen, names = set(), set()
-    while more := {key for key in called if key not in chosen and (simple[key] or called[key] & names)}:
-        chosen |= more
-        names |= {b"sl_" + symbol(name) for _, name in more}
-    return chosen
-
-
 def cheap(code, functions):
-    """Find the functions that take next to no time. They have no loop or recursion and need no cleaning up."""
+    """Name the functions that take next to no time. They have no loop or recursion and need no cleaning up."""
     rest = {name: calls(body) for name, body in BUILDER.findall(code)}
-    rest.update((b"sl_" + symbol(name), calls(function.split(b"\n", 1)[1])) for name, function in functions
+    rest.update((b"sl_" + symbol(name), calls(function.split(b"\n", 1)[1])) for (_, name), function in functions
                 if not LOOP.search(function))
     found = set()
     while more := {name for name, called in rest.items()

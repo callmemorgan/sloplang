@@ -245,7 +245,7 @@ def prepare(compiler, project, file, root, std_root, path, *, keep=False):
         reports.append(report)
     released, sites = release(code, app, programs)
     # --keep-checks gives the ordinary translation. SLOP_KEEP_CHECKS would
-    # also check i+1 in every for loop, even in code without a proof.
+    # also check i+1 and simple counters in for loops, even without a proof.
     code = (code if keep else released) + b"".join(guards)
     modules = [{"path": m["path"], "sha256": sha256(m["source"].encode()).hexdigest(),
                 "verification": "source" if m["path"] in checked else "disabled"} for m in app["modules"]]

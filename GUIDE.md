@@ -867,6 +867,8 @@ The library compares blocks of 192 bytes and counts each block in a `u8`, which 
 
 On an x86-64 processor with AVX2, both libraries need even fewer instructions, and the one with a `usize` counter improves with Clang too. AVX2 works on 32 bytes at a time, but not every processor has it. So Slop writes [two versions](design/verification.md#versions-for-newer-processors) of simple loops without overflow checks, and the program picks one while it runs. The program still works on any x86-64 processor, and you don't have to turn anything on.
 
+Some counters don't even need a proof. If a `usize` starts at 0 just before a `for` loop and that loop adds 1 to it in only one place, it can never be larger than the number of passes. The compiler knows this and leaves out the check in every build. Without its contract, [the library with one counter](benchmarks/no_contract.slop) is just as fast in a `--partial` build. A counter that could go up twice in one pass keeps its check. Here is [the exact rule](design/verification.md#counters-in-for-loops).
+
 If an edit breaks a proof, the program still builds and the checks come back. Change each `192` to `300` in a copy and build that.
 
 ```sh

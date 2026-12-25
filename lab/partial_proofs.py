@@ -47,10 +47,6 @@ def stated(node):
     return [part for outer in walk(node) if outer[0] in STATED for part in walk(outer)]
 
 
-def arithmetic(node):
-    return node[0] in ("add", "sub") or node[0] == "binary" and node[6][4] == "*"
-
-
 def reason(code, message):
     return {"code": code, "message": message}
 
@@ -127,17 +123,15 @@ class Tree:
         """Does the source state something to prove here?"""
         return self.contract(symbol) or any(part[0] == "prove" for part in walk(self.functions[symbol][-1]))
 
-    def screen(self, symbol, cycles):
+    def screen(self, symbol, cycles, checked):
         """Skip a function that has nothing to gain or that no proof of a single function covers."""
-        node = self.functions[symbol]
-        if (not self.claims(symbol) and symbol not in self.bound
-                and not any(map(arithmetic, walk(node[-1], PROOF_ONLY)))):
+        if symbol not in checked and symbol not in self.bound and not self.claims(symbol):
             raise Unproved("nothing_to_prove", "no contract and no overflow check")
         if symbol in cycles:
             raise Unproved("recursive_call", "a recursive function needs a proof of the whole program")
         if self.items[symbol]["effects"]:
             raise Unproved("unsupported_effect", "a function with effects needs a proof of the whole program")
-        if sum(1 for _ in walk(node)) > LONGEST:
+        if sum(1 for _ in walk(self.functions[symbol])) > LONGEST:
             raise Unproved("proof_limit", "this function is too long for a proof of its own")
 
     def unit(self, symbol, proved):
@@ -223,8 +217,11 @@ def attempt(unit, symbol, no_z3, model):
                  test=promises.condition(program, program.functions[symbol]))
 
 
-def prove(tree, *, no_z3=False):
-    """Try each function after the ones it mentions. Return the proofs and why the others have none."""
+def prove(tree, checked, *, no_z3=False):
+    """Try each function after the ones it mentions. Return the proofs and why the others have none.
+
+    The C of the functions in `checked` has overflow checks.
+    """
     unknown = verified.solver_errors(no_z3)
     # The model of a vector only depends on the width of usize. A certificate needs its own copy.
     model = storage.verify_model if no_z3 else cache(storage.verify_model)
@@ -232,7 +229,7 @@ def prove(tree, *, no_z3=False):
     order, cycles, _ = proof_order(tree.mentions)
     for symbol in order:
         try:
-            tree.screen(symbol, cycles)
+            tree.screen(symbol, cycles, checked)
             proofs[symbol] = attempt(tree.unit(symbol, proofs), symbol, no_z3, model)
         except Unproved as exc:
             reasons[symbol] = exc.reason
@@ -318,17 +315,19 @@ def settle(tree, proofs):
     return holding, released, failing, kept
 
 
-def second_versions(tree, proofs, holding, released, sites, tests):
+def second_versions(tree, proofs, holding, released, useful, tests):
     """Choose the functions that keep their checks and get a second version without them.
 
-    A call without a proof of the requires clauses can go there after a test.
-    Any other second version is for callers without checks. Also return the
-    functions that only run their checks after a call breaks a requires
-    clause. One without a test of its own can still have callers that do test.
+    A second version can be faster if the function is in `useful` or calls
+    one that has a second version. A call without a proof of the requires
+    clauses can go there after a test. Any other second version is for
+    callers without checks. Also return the functions that only run their
+    checks after a call breaks a requires clause. One without a test of its
+    own can still have callers that do test.
     """
     second, tested = [], set()
     for symbol in proofs:  # These start with the functions that call no other one.
-        if symbol in holding - released and (sites[symbol] or any(symbol in tree.callers[name] for name in second)):
+        if symbol in holding - released and (symbol in useful or any(symbol in tree.callers[name] for name in second)):
             second.append(symbol)
     for symbol in reversed(list(second)):
         callers = tree.callers[symbol]
@@ -346,14 +345,17 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     parts = app["module_map"]["parts"]
     tree = Tree(app)
     slots = {(tree.items[symbol]["file"], f"slop_body_{symbol}".encode()): symbol for symbol in tree.functions}
-    sites = {slots.get(name): len(proven_arithmetic.checks(code[first:last]))
-             for name, first, last in proven_arithmetic.bodies(code, parts)}
+    bodies = [(name, code[first:last]) for name, first, last in proven_arithmetic.bodies(code, parts)]
+    sites = {slots.get(name): len(proven_arithmetic.checks(body)) for name, body in bodies}
     if sites.keys() != tree.functions.keys():
         raise Failure("module_map", "the C and the checked tree hold different functions")
-    proofs, reasons = prove(tree, no_z3=no_z3)
+    proofs, reasons = prove(tree, {symbol for symbol in sites if sites[symbol]}, no_z3=no_z3)
     holding, released, failing, kept = settle(tree, proofs)
     tests = {symbol: proofs[symbol].test.encode() for symbol in holding if proofs[symbol].test}
-    second, tested = second_versions(tree, proofs, holding, released, sites, tests)
+    # Only a function with a loop has a test. The C compiler can then drop index checks from the loop.
+    faster = {slots[name] for name in versions.indexing(bodies)} & tests.keys()
+    useful = {symbol for symbol in holding if sites[symbol]} | faster
+    second, tested = second_versions(tree, proofs, holding, released, useful, tests)
     if not keep:
         names = {symbol: name for name, symbol in slots.items()}
         code, _ = proven_arithmetic.release_functions(
@@ -373,6 +375,8 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
         else:
             row["claims"] = tree.claims(symbol)
             row["reason"] = failing[symbol] if symbol in failing else reasons[symbol]
+        if symbol in faster and symbol in second and not keep:
+            row["index_checks"] = "tested"
         if sites[symbol]:
             row["arithmetic"] = proven_arithmetic.row(sites[symbol], keep or symbol not in released)
             if symbol in tested and not keep:
@@ -385,8 +389,8 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
         rows.append(row)
     total = sum(sites.values())
     arithmetic = proven_arithmetic.row(total if keep else sum(sites[symbol] for symbol in released), keep)
-    if tested and not keep:
-        arithmetic["tested"] = sum(sites[symbol] for symbol in tested)
+    if (skipped := sum(sites[symbol] for symbol in tested)) and not keep:
+        arithmetic["tested"] = skipped
     report = dict(version=1, verification="partial", target="native", usize_bits=app["usize_bits"],
                   file=app["modules"][0]["path"], revision=app["revision"], functions=rows,
                   modules=[{"path": m["path"], "sha256": sha256(m["source"].encode()).hexdigest()}
@@ -438,6 +442,8 @@ def describe(report):
         if checks == "tested":
             lines.append(f'{row["name"]} runs {count(row["arithmetic"]["sites"], "overflow check")} only if a call '
                          "breaks a requires clause")
+        elif "index_checks" in row:
+            lines.append(f'{row["name"]} can skip index checks unless a call breaks a requires clause')
         elif "reason" in row:
             what = (f'{row["name"]} keeps {count(row["arithmetic"]["sites"], "overflow check")}' if checks and not kept
                     else f'The proof of {row["name"]} may not cover every call')

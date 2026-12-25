@@ -49,8 +49,9 @@ class Clauses:
         # A 32-bit target has no 128-bit type.
         self.types = TYPES if program.bounds["usize"][1] >= 2**32 else TYPES[:2]
         # The tree gives a slice parameter the type of its elements. Only its length has a quick test.
+        # A clause about a writable parameter has none yet.
         self.places = {name: (f"v_{name}", "Bytes" if mode == "borrowed" else ty)
-                       for name, ty, mode in fn.params if mode != "exclusive"}
+                       for name, ty, mode in fn.params if not mode.startswith("exclusive")}
         self.names = {name for name, *_ in fn.params}
 
     def room(self, *numbers):

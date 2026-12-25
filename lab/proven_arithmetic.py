@@ -58,17 +58,18 @@ def progress(function):
     return MEASURE.sub(rises, function)
 
 
-def release_part(code, direct=()):
-    """Wrap the arithmetic in one part of a translation and restore the checks after it.
+def redirect(code, direct):
+    """In one part of a translation, send calls to the functions in `direct` straight to another version."""
+    called = [name for name in dict.fromkeys(versions.calls(code)) if name in direct]
+    return b"".join([*(b"#define %s(...) %s(__VA_ARGS__)\n" % (name, direct[name]) for name in called), code,
+                     *(b"#undef %s\n" % name for name in called)])
 
-    A call to a function in `direct` goes straight to another version of it.
-    """
+
+def release_part(code, direct=()):
+    """Wrap the arithmetic in one part of a translation and restore the checks after it."""
     code = progress(code)
     used = [name for name in NAMES if name in checks(code)]
-    called = [name for name in dict.fromkeys(versions.calls(code)) if name in direct]
-    routes = b"".join(b"#define %s(...) %s(__VA_ARGS__)\n" % (name, direct[name]) for name in called)
-    restore = b"".join(b"#undef %s\n" % name for name in (*map(str.encode, used), *called))
-    return aliases(used) + routes + code + restore
+    return aliases(used) + redirect(code, direct) + "".join(f"#undef {name}\n" for name in used).encode()
 
 
 # The compiler gives the body of each function a range of its own.
@@ -92,16 +93,22 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}):
     `second` keeps its checks and gets a second version without them. Only
     code without checks calls that one directly. `tests` has a C condition for
     the requires clauses of some functions. Any other call to such a function
-    goes to the second version if the condition holds. A function in `loops`
-    can also get a version for AVX2 if it has no overflow checks left. See
-    versions.loops.
+    goes to the second version if the condition holds. `loops` says for each
+    loop of a function if it could use SIMD. The function also gets a version
+    for AVX2 if one of these has no overflow checks left. See versions.loops.
     """
     known = proved.union(second)
     found = list(bodies(code, parts))
+    functions = [(key, code[first:last]) for key, first, last in found]
     unguarded = set(UNGUARDED.findall(code))
-    cheap = versions.cheap(code, [(key[1], code[first:last]) for key, first, last in found])
-    wide = versions.with_avx2([(key, code[first:last]) for key, first, last in found
-                               if key in loops and (key in known or not checks(code[first:last]))], loops)
+    cheap, indexing = versions.cheap(code, functions), versions.indexing(functions)
+    simple = {key: any(simd and (key in known or not checks(loop))
+                       for simd, loop in zip(loops[key], versions.loop_bodies(function)))
+              for key, function in functions if key in loops}
+    # A loop that calls such a function gains if both of them use AVX2.
+    wide = versions.with_callers({key for key in simple if simple[key]},
+                                 [(key, function) for key, function in functions if key in simple
+                                  and (simple[key] or key in known or not checks(function))])
 
     def direct(prefix, keys):
         return {b"sl_" + versions.symbol(name): prefix + versions.symbol(name)
@@ -120,15 +127,18 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}):
             checked, part = part, versions.copy(part, b"slop_proved_")
             declared.append(versions.declare(part))
         # Any other function can have callers that break its requires clauses.
-        if key in known and key in tests and (checked or versions.indexes_parameter(part)):
+        if key in known and key in tests and (checked or key in indexing):
             if checked:
                 checked = versions.hand_over(checked, part, tests[key])
             part = versions.rely(part, tests[key])
         if key in wide:
             part, avx2 = versions.for_avx2(part, cheap)
             declared.append(versions.when_avx2(versions.declare(avx2)))
-            avx2 = versions.when_avx2(release_part(avx2, routes_avx2 if key in known else open_avx2))
-        pieces += code[pos:first], release_part(part, routes if key in known else ()), avx2, checked
+            avx2 = release_part(avx2, routes_avx2) if key in known else redirect(avx2, open_avx2)
+            avx2 = versions.when_avx2(avx2)
+        if key in known:
+            part = release_part(part, routes)
+        pieces += code[pos:first], part, avx2, checked
         pos = last
         # A version can repeat the measure of a loop, so count the checks in the original.
         sites += len(checks(code[first:last])) * (key in proved)

@@ -1,4 +1,4 @@
-"""Check the compiler's narrow range-index successor rule for both operand orders."""
+"""Check when the compiler can leave out the check of i+1 for a range index or a simple counter."""
 
 import argparse
 import json
@@ -20,13 +20,49 @@ from lab.prove_bounds import (
     nodes,
     range_guard,
 )
-from tools.focus import DEFAULT_COMPILER, ROOT, native
+from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 # Checked add and the two expansions of SL_NEXT_PROVEN, with LF endings.
 HELPERS = "a202e51c882f9949ad414f8869b40cc7de3ba864bc73f2c7eba0f7fe8ff1b06a"
-ID, INDEX, CURSOR, LITERAL = map(scan.var, ("id", "index", "cursor", "one"))
+ID, INDEX, NAME, CURSOR, LITERAL = map(scan.var, ("id", "index", "name", "cursor", "one"))
 ZERO, ONE = ("number", "0"), ("number", "1")
 LEFT, RIGHT = ("call", "child", ID, ZERO), ("call", "child", ID, ONE)
+
+# The reviewed rule for counters. At each range loop in a statement list, it
+# looks back for a usize that starts at 0. No statement in between may write
+# this local, and only one place in the loop may, inside no other loop or
+# lambda. So the counter is 0 when the loop starts and grows once per pass at
+# most. Each new run of the statement list declares the local again.
+COUNTERS = b"""
+fn mark_counters(mut self:Compiler,block loop:usize)->Unit = {
+ for j in (if loop>17 then loop-17 else 0)..loop {
+  if starts_at_zero(child(block,j)) { mark_counter(block,j+1,loop,spelling(child(block,j),0)) }
+ }
+}
+fn starts_at_zero(in self:Compiler,id:usize)->Bool =
+ if is_kind(id,KMutable) then zero(child(id,1))
+ else is_kind(id,KTypedMutable) && spelling(id,1)=="usize" && zero(child(id,2))
+fn zero(in self:Compiler,id:usize)->Bool = is_kind(id,KNumber) && spelling(id,0)=="0"
+fn mark_counter(mut self:Compiler,block first loop:usize,name:Bytes)->Unit = {
+ let mut j=first
+ while j<loop && writes_of(child(block,j),name)==0 decreases loop-j { j=j+1 }
+ if j==loop && writes_of(child(block,loop),name)==1 {
+  for i in 3..arity(child(block,loop)) { mark_step(child(child(block,loop),i),name) }
+ }
+}
+fn writes_of(in self:Compiler,id:usize,name:Bytes)->usize = {
+ let mut n=if (is_kind(id,KAssign) || is_kind(id,KBorrowMut)) && spelling(id,0)==name then 1 else 0
+ for j in 0..arity(id) { n=n+writes_of(child(id,j),name) }
+ n
+}
+fn mark_step(mut self:Compiler,id:usize,name:Bytes)->Unit = {
+ let k=node_kind(id)
+ if k==KAssign && spelling(id,0)==name then mark_next(child(id,1),name)
+ else if k!=KRangeLoop && k!=KLoop && k!=KLambda {
+  for j in 0..arity(id) { mark_step(child(id,j),name) }
+ }
+}
+"""
 
 
 def check_runtime():
@@ -50,8 +86,10 @@ def check_context(functions):
     # The traversal carries the concrete function ID. Its return type is
     # available even when a generic argument needs to be checked before its
     # siblings. Require the same ID at every recursive step.
-    visit = ("call", "locate_exits", ("call", "child", ID, scan.var("i")),
-             scan.var("nested"), scan.var("fn_id"))
+    part = scan.var("part")
+    visit = (("bind", "part", ("call", "child", ID, scan.var("i"))),
+             ("branch", node_is(part, "range_loop"), ("block", ("call", "mark_counters", ID, scan.var("i")))),
+             ("call", "locate_exits", part, scan.var("nested"), scan.var("fn_id")))
     if ("call", "locate_exits", scan.var("body"), ZERO, ID) not in nodes(functions["inspect"]):
         raise ValueError("unsupported function traversal")
     match functions["locate_exits"][-1]:
@@ -59,7 +97,7 @@ def check_context(functions):
             if (binding != tag or inline != ("either", kind_is(kind, "lambda"), ("call", "proof_only", kind))
                     or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
                     or hook != ("branch", is_range, ("block", ("call", "mark_successors", ID)))
-                    or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), visit)):
+                    or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), *visit)):
                 raise ValueError("unsupported successor hook")
         case _:
             raise ValueError("unsupported loop traversal")
@@ -105,10 +143,16 @@ def checked_rule(compiler, data):
     events = Counter(n[:2] for fn in functions.values() for n in nodes(fn) if n[0] in ("call", "string"))
     if sum(count for (kind, value), count in events.items() if kind == "string" and "SL_NEXT_PROVEN" in value) != 1:
         raise ValueError("unexpected use of the successor macro")
-    for name, count in (("locate_exits", 2), ("mark_successors", 1), ("mark_next_body", 2), ("mark_next_pair", 2),
-                        ("proven_next", 1), ("marked_one", 2)):
+    # A number on the literal 1 of any other addition would drop a check that it needs. Before you
+    # change the last count, make sure that no new call can write one there.
+    for name, count in (("locate_exits", 2), ("mark_successors", 1), ("mark_counters", 1), ("mark_next_body", 2),
+                        ("mark_next", 2), ("mark_next_pair", 2), ("proven_next", 1), ("marked_one", 2),
+                        ("mark_counter", 1), ("mark_step", 2), ("note_number", 35)):
         if events["call", name] != count:
             raise ValueError(f"unexpected callers of {name}")
+    for fn in declarations(compiler, COUNTERS):
+        if (reviewed := scan.tree(fn, COUNTERS)) != functions.get(reviewed[1]):
+            raise ValueError(f"review the counter rule in {reviewed[1]}")
 
     def routine(name, *args, mut=True):
         params = ("params", ("exclusive" if mut else "shared", "self", "Compiler"), *args)
@@ -118,23 +162,23 @@ def checked_rule(compiler, data):
         return fn[-1]
 
     # The only roots are body statements. All recursive descents retain
-    # the same active index. The two calls feed opposite operand orders.
+    # the same active name. The two calls feed opposite operand orders.
     def walk(start):
         return ("range_loop", "j", ("number", start), ("call", "arity", ID),
                 ("call", "mark_next_body", ("call", "child", ID, scan.var("j")), INDEX))
 
     node = ("values", "id", "usize")
-    index = ("values", "index", "Bytes")
+    index, name = ("values", "index", "Bytes"), ("values", "name", "Bytes")
     if routine("mark_successors", node) != (
             "block", ("bind", "index", ("call", "spelling", ID, ZERO)), walk("3")):
         raise ValueError("unsupported successor body roots")
     a, b = scan.var("left"), scan.var("right")
     pair = ("block", ("bind", "left", LEFT), ("bind", "right", RIGHT),
-            ("call", "mark_next_pair", a, b, INDEX), ("call", "mark_next_pair", b, a, INDEX))
-    if routine("mark_next_body", node, index) != (
-            "block", ("branch", node_is(ID, "add"), pair), walk("0")):
+            ("call", "mark_next_pair", a, b, NAME), ("call", "mark_next_pair", b, a, NAME))
+    if (routine("mark_next", node, name) != ("block", ("branch", node_is(ID, "add"), pair))
+            or routine("mark_next_body", node, index) != ("block", ("call", "mark_next", ID, INDEX), walk("0"))):
         raise ValueError("unsupported successor traversal")
-    match routine("mark_next_pair", ("values", "cursor", "one", "usize"), index):
+    match routine("mark_next_pair", ("values", "cursor", "one", "usize"), name):
         case ("branch", select, ("block", ("call", "note_number", leaf, ("number", "1")))):
             if leaf == ("call", "child", LITERAL, ZERO):
                 return (guard, select, routine("marked_one", node, mut=False),
@@ -149,12 +193,12 @@ class Operand:
         self.value = z3.Int(side)
         tag = z3.Int(side + "_tag")
         self.variable, self.number = tag == 1, tag == 2
-        self.same, self.exact = z3.Bools(f"{side}_same_index {side}_spells_one")
+        self.same, self.exact = z3.Bools(f"{side}_same_name {side}_spells_one")
         self.cursor = z3.And(self.variable, self.same)
         self.one = z3.And(self.number, self.exact)
 
-    def frame(self, proof):
-        return z3.And(proof.fits(self.value), z3.Implies(self.cursor, self.value == proof.i),
+    def frame(self, proof, named):
+        return z3.And(proof.fits(self.value), z3.Implies(self.cursor, self.value == named),
                       z3.Implies(self.one, self.value == 1))
 
 
@@ -186,7 +230,7 @@ class Proof(scan.Proof):
         def marked(cursor, one):
             chosen = self.predicate(select, {
                 node_is(CURSOR, "variable"): (cursor.variable, None),
-                ("compare", ("call", "spelling", CURSOR, ZERO), "==", INDEX): (cursor.same, cursor.variable),
+                ("compare", ("call", "spelling", CURSOR, ZERO), "==", NAME): (cursor.same, cursor.variable),
                 node_is(LITERAL, "number"): (one.number, None),
                 equals(("call", "spelling", LITERAL, ZERO), "1"): (one.exact, one.number),
             }, always)
@@ -208,13 +252,22 @@ class Proof(scan.Proof):
         lo, hi, i = self.start, self.length, self.i
         tested = z3.And(self.fits(lo), self.fits(hi), self.fits(i), lo <= i, scan.RELATIONS[guard](i, hi))
         self.prove("strict upper bound", tested, i < hi)
-        path = z3.And(tested, raw, left.frame(self), right.frame(self))
+        n = z3.Int("n")
+
+        def counts(n, i):
+            """The counter is at most the number of passes before this one."""
+            return z3.And(0 <= n, n <= i - lo)
+
+        self.prove("a counter before the first pass", self.fits(lo), counts(z3.IntVal(0), lo))
+        self.prove("a counter after a pass", z3.And(tested, counts(n, i)), z3.And(counts(n, i + 1), counts(n + 1, i + 1)))
         total = left.value + right.value
-        for name, order in (("i+1", forward), ("1+i", reverse)):
-            case = z3.And(path, order)
-            if not self.satisfiable(name, case, hi == self.maximum, i == hi - 1, lo == i):
-                raise ValueError(f"missing {name} maximum witness")
-            self.prove(f"{name} fits usize", case, z3.And(self.fits(total), total == i + 1, total <= hi))
+        for name, value, fact in (("i", i, always), ("n", n, counts(n, i))):
+            path = z3.And(tested, fact, raw, left.frame(self, value), right.frame(self, value))
+            for label, order in ((f"{name}+1", forward), (f"1+{name}", reverse)):
+                case = z3.And(path, order)
+                if not self.satisfiable(label, case, hi == self.maximum, i == hi - 1, value == i):
+                    raise ValueError(f"missing {label} maximum witness")
+                self.prove(f"{label} fits usize", case, z3.And(self.fits(total), total == value + 1, total <= hi))
 
 
 def verify(data=None, compiler=DEFAULT_COMPILER):
@@ -231,15 +284,18 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         proof.rule(*rule)
         checks[bits] = {"usize_max": proof.maximum, "goals": proof.goals}
     return {
-        "proved": "mark_successors", "checks": checks, "compiler_source_sha256": sha256(data).hexdigest(),
+        "proved": ["mark_successors", "mark_counters"], "checks": checks, "compiler_source_sha256": sha256(data).hexdigest(),
         "slopc_sha256": binary, "runtime_helpers_sha256": HELPERS,
         "solver": {"z3": z3.get_version_string(), "logic": scan.LOGIC, **scan.OPTIONS},
         "requires": "a reached body of for i in lo..hi with usize endpoints and an immutable index",
-        "ensures": "marked i+1 and 1+i with the exact literal 1 equal the mathematical successor and fit usize",
+        "ensures": "a marked i+1 or 1+i with the exact literal 1 equals the mathematical successor and fits usize, "
+                   "where i is the index or a counter that starts at 0 and grows at most once per pass",
         "assumes": ["native parser and type checker", "this translation and Z3",
                     "WordMap returns the last value stored for a name or zero for a missing name",
-                    "unshadowed active index, unique NUMBER leaves with no other numeric writers",
-                    "the emitted loop test dominates body evaluation and the endpoint is a usize snapshot"],
+                    "unshadowed active index and counter, unique NUMBER leaves with no other numeric writers",
+                    "only an assignment or a mut argument can change a local number",
+                    "the emitted loop test dominates body evaluation and the endpoint is a usize snapshot",
+                    "the statements of a block run in order, and only a loop or a lambda can repeat a part of a pass"],
         "unproved": ["other arithmetic including the bounds", "compiler state and table slot bounds",
                      "body termination", "C compiler and runtime"],
     }

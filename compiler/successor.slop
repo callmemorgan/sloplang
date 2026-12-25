@@ -1,18 +1,22 @@
 // A range body has i < stop <= usize.max. Mark the literal's private
 // NUMBER leaf, leaving the enclosing expressions' types intact.
-fn mark_next_pair(mut self:Compiler,cursor one:usize,index:Bytes)->Unit =
- if is_kind(cursor,KVariable) && spelling(cursor,0)==index &&
+fn mark_next_pair(mut self:Compiler,cursor one:usize,name:Bytes)->Unit =
+ if is_kind(cursor,KVariable) && spelling(cursor,0)==name &&
     is_kind(one,KNumber) && spelling(one,0)=="1" {
   note_number(child(one,0),1)
  }
 
-fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
+fn mark_next(mut self:Compiler,id:usize,name:Bytes)->Unit = {
  if is_kind(id,KAdd) {
   let left=child(id,0)
   let right=child(id,1)
-  mark_next_pair(left,right,index)
-  mark_next_pair(right,left,index)
+  mark_next_pair(left,right,name)
+  mark_next_pair(right,left,name)
  }
+}
+
+fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
+ mark_next(id,index)
  for j in 0..arity(id) { mark_next_body(child(id,j),index) }
 }
 
@@ -21,6 +25,51 @@ fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
 fn mark_successors(mut self:Compiler,id:usize)->Unit = {
  let index=spelling(id,0)
  for j in 3..arity(id) { mark_next_body(child(id,j),index) }
+}
+
+// A counter that starts at 0 just before a range loop and goes up by 1 at
+// most once per pass counts some of the passes. While a pass runs, fewer
+// than stop-start have finished, so there is room for one more. A counter
+// tends to start right before its loop. Looking back at 17 statements at most
+// keeps this fast in generated code with many locals.
+fn mark_counters(mut self:Compiler,block loop:usize)->Unit = {
+ for j in (if loop>17 then loop-17 else 0)..loop {
+  if starts_at_zero(child(block,j)) { mark_counter(block,j+1,loop,spelling(child(block,j),0)) }
+ }
+}
+
+// Without a type, a local that starts at 0 is a usize.
+fn starts_at_zero(in self:Compiler,id:usize)->Bool =
+ if is_kind(id,KMutable) then zero(child(id,1))
+ else is_kind(id,KTypedMutable) && spelling(id,1)=="usize" && zero(child(id,2))
+
+fn zero(in self:Compiler,id:usize)->Bool = is_kind(id,KNumber) && spelling(id,0)=="0"
+
+// No statement before the loop and only one place in the loop may write the
+// counter.
+fn mark_counter(mut self:Compiler,block first loop:usize,name:Bytes)->Unit = {
+ let mut j=first
+ while j<loop && writes_of(child(block,j),name)==0 decreases loop-j { j=j+1 }
+ if j==loop && writes_of(child(block,loop),name)==1 {
+  for i in 3..arity(child(block,loop)) { mark_step(child(child(block,loop),i),name) }
+ }
+}
+
+// The checker rejects a second local with this name in the loop. Only an
+// assignment or a mut argument can change a number.
+fn writes_of(in self:Compiler,id:usize,name:Bytes)->usize = {
+ let mut n=if (is_kind(id,KAssign) || is_kind(id,KBorrowMut)) && spelling(id,0)==name then 1 else 0
+ for j in 0..arity(id) { n=n+writes_of(child(id,j),name) }
+ n
+}
+
+// An inner loop or a function value could run the step twice in one pass.
+fn mark_step(mut self:Compiler,id:usize,name:Bytes)->Unit = {
+ let k=node_kind(id)
+ if k==KAssign && spelling(id,0)==name then mark_next(child(id,1),name)
+ else if k!=KRangeLoop && k!=KLoop && k!=KLambda {
+  for j in 0..arity(id) { mark_step(child(id,j),name) }
+ }
 }
 
 fn marked_one(in self:Compiler,id:usize)->Bool =

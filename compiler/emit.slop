@@ -36,12 +36,7 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
 // Take the earlier plain value before entering that arm. A call through
 // mut writes in the middle of an expression in the same way. Loans stay under
 // check_owners and cannot be invalidated during the remaining arguments.
-fn writes_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
- let k=node_kind(id)
- let mut changed=(k==KAssign || k==KBorrowMut) && spelling(id,0)==name
- for i in 0..arity(id) { changed=changed || writes_name(child(id,i),name) }
- changed
-}
+fn writes_name(in self:Compiler,id:usize,name:Bytes)->Bool = writes_of(id,name)>0
 
 fn read_before_write(in self:Compiler,id i:usize)->Bool = {
  let mut save=false

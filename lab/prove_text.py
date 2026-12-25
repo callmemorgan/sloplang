@@ -21,7 +21,7 @@ ENTRY = ROOT / "examples/text.slop"
 RUNTIME = ROOT / "bootstrap/runtime.h"
 # The two branches of slice differ only in the address of an empty slice, and
 # this model has no addresses.
-MODEL = "a747fa3aa5d4847b3f60892bcd0826b6eef49a8e6218c41b62dda0fdd5367485"
+MODEL = "2daf027ed9866282079db20787fdb3c14cf636228c5d08c04940a57d757e9cdc"
 
 
 def generate(compiler, target):
@@ -41,7 +41,7 @@ def read(unit, runtime):
     r.capture("left", "if ((", "!?", "sl_1_is_boundary(v_value, v_lo)))")
     r.capture("right", "if ((", "!?", "sl_1_is_boundary(v_value, v_hi)))")
     r.capture("count", "for (; v_i ", "<|<=", " stop; ++v_i) {\nif (sl_1_starts_scalar")
-    r.capture("increment", "v_total = add(v_total, ((size_t)", "[012]", "));")
+    r.capture("increment", "v_total = SL_NEXT_PROVEN(v_total, ((size_t)", "[012]", "));")
     r.capture("block", "while (source.len - i ", ">=|>|<=", " 8) {")
     r.capture("mask", "if (word & UINT64_C(0x", "[a-f0-9]{16}", ")) break;")
     byte = "[a-f0-9]{2}"

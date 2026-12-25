@@ -2,9 +2,10 @@
 
 Only the library that counts differing bytes is proved. The rest of
 examples/compare_files.slop reads its arguments and files, which Slop can't
-prove yet. The benchmark builds it with three versions of that library. The
-last one requires inputs of the same length, which the program tests itself.
-Another build leaves out the versions for AVX2, as if the processor were older.
+prove yet. The benchmark builds it with four versions of that library. One
+has no contract. The last one requires inputs of the same length, which the
+program tests itself. Another build leaves out the versions for AVX2, as if the
+processor were older.
 """
 
 import argparse
@@ -27,9 +28,11 @@ from bootstrap.sources import compiler_path
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("examples/compare_files.slop")
 LIBRARY = Path("examples/contracts/differences.slop")
-LIBRARIES = {"one counter": ROOT / "benchmarks/one_counter.slop", "a counter per block": ROOT / LIBRARY,
-             "equal lengths": ROOT / "benchmarks/equal_lengths.slop"}
-BUILDS = "kept", "removed", "removed, no AVX2"
+LIBRARIES = {"no contract": ROOT / "benchmarks/no_contract.slop", "one counter": ROOT / "benchmarks/one_counter.slop",
+             "a counter per block": ROOT / LIBRARY, "equal lengths": ROOT / "benchmarks/equal_lengths.slop"}
+# The first build even checks the additions that the compiler knows to be safe. Setting the include guard
+# of a header leaves it out.
+BUILDS = {"kept": "-DSLOP_KEEP_CHECKS", "removed": "", "removed, no AVX2": "-DSLOP_VERSIONS_H"}
 SIZE = 1 << 24
 
 
@@ -57,16 +60,13 @@ def project(folder, library):
 
 def build(folder, number, cc, label):
     # Two compilers can have the same file name.
-    exe = folder / f"{number}-{BUILDS.index(label)}"
-    if label == "removed, no AVX2":
-        # Setting the include guard of a header leaves it out.
-        script = exe.with_suffix(".sh")
-        script.write_text(f'#!/bin/sh\nexec {shlex.quote(cc)} -DSLOP_VERSIONS_H "$@"\n')
-        script.chmod(0o700)
-        cc = str(script)
+    exe = folder / f"{number}-{list(BUILDS).index(label)}"
+    script = exe.with_suffix(".sh")
+    script.write_text(f'#!/bin/sh\nexec {shlex.quote(cc)} {BUILDS[label]} "$@"\n')
+    script.chmod(0o700)
     subprocess.run([ROOT / "slop", "build", "--partial", "--no-z3", folder / APP, "--root", folder,
                     *["--keep-checks"] * (label == "kept"), "-o", exe],
-                   env={**os.environ, "CC": cc, "SLOPC": str(compiler_path()), "PYTHON": sys.executable},
+                   env={**os.environ, "CC": str(script), "SLOPC": str(compiler_path()), "PYTHON": sys.executable},
                    check=True, stdout=subprocess.DEVNULL)
     return exe
 

@@ -233,12 +233,13 @@ class Versions(unittest.TestCase):
                      "grid", "between", "skip", "sum")
         self.assertEqual(self.places(code), dict.fromkeys(at_a_loop, "loop")
                          | dict.fromkeys(("after_loop", "after_recursion", "nested"), "start"))
-        # Code without a proof calls this one. It has no overflow check, so there is no version that relies on the clause.
+        # Code without a proof calls this one. Only the version behind the test may rely on the clause.
         self.assertNotIn(b"clause", re.search(rb"slop_body_0_sevens\(.*?^}$", code, re.M | re.S)[0])
         # GCC can't use SIMD for a loop that could leave for another version.
         self.assertNotRegex(code, rb"before = [^\n]*\n#ifdef SLOP_AVX2\n")
         # One AVX2 version goes straight to another.
-        self.assertEqual(code.count(b"#define sl_0_block(...) slop_avx2_0_block(__VA_ARGS__)\n"), 1)
+        for name in (b"block", b"largest"):  # The second one has no proof.
+            self.assertEqual(code.count(b"#define sl_0_%s(...) slop_avx2_0_%s(__VA_ARGS__)\n" % (name, name)), 1)
         self.assertNotIn(b"versions.h", self.prepare(SHAPES, keep=True))
         # A function with an effect could not start over. A loop with an overflow check has no use for SIMD.
         # Nor does one that can stop early, skips items or has to read its limit from the data.
@@ -295,13 +296,29 @@ fn total(in v:[u32])->u32 = {
   for i in 0..v.len { n=n+v[i] }
   n
 }
+// The loop without a check can stop early, and the other one has a check.
+fn total_without(in v:[u32],x:u32)->u32 = {
+  let mut n:u32=0
+  for i in 0..v.len { n=n+v[i] }
+  for i in 0..v.len { if v[i]==x { return 0 } }
+  n
+}
+// The loop goes on after the brace in the string and after the inner block.
+fn total_after(in v:[u32],name:Bytes)->u32 = {
+  let mut n:u32=0
+  for i in 0..v.len {
+    if name=="}" { n=0 }
+    n=n+v[i]
+  }
+  n
+}
 fn show(in v:[u32])->Unit = { for i in 0..v.len { print_num(v[i]) } }
 fn main()->Unit = {
   let mut v=Vec[u32]()
   for i in 0..3 { v.push(1) }
   double(mut v)
   show(v)
-  print_num(total(v)^every_other(v)^counted(v)^until(v,3)^merge(v,v))
+  print_num(total(v)^every_other(v)^counted(v)^until(v,3)^merge(v,v)^total_without(v,3)^total_after(v,""))
   match digits(v) {
     Ok(h) => print_num(h),
     Err(e) => ()
@@ -311,6 +328,32 @@ fn main()->Unit = {
         code = self.prepare(text)
         self.assertEqual(self.places(code), {})
         self.assertNotIn(b"versions.h", code)
+
+    def test_checks_outside_a_loop_stay(self):
+        text = """fn level(in v:[u32])->u8 = {
+  let mut n=0
+  for i in 0..v.len { if v[i]==7 { n=n+1 } }
+  u8(n/2)+100
+}
+// This loop needs its check, so a copy for AVX2 would gain nothing.
+fn both(in v:[u32])->u8 = {
+  let mut n:u8=0
+  for i in 0..2 { n=n+(level(v)-200) }
+  n
+}
+fn main()->Unit = {
+  let mut v=Vec[u32]()
+  for i in 0..400 { v.push(7) }
+  print_num(both(v[0..300]))
+  print_num(level(v[0..300]))
+  print_num(level(v))
+}
+"""
+        code = self.prepare(text)
+        self.assertEqual(self.places(code), {"level": "loop"})
+        for edits in ((), (NO_AVX2,)):
+            self.assertEqual(self.run_program(self.compile(code, *edits)),
+                             (2, b"100\n250\n", b"Slop runtime error: addition overflow\n"))
 
     def test_only_a_long_loop_moves(self):
         info = Path("/proc/cpuinfo")
