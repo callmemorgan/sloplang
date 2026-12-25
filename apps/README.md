@@ -205,12 +205,15 @@ printf '%s\n' '{"status":503,"path":"/upload"}' | ./slop jq -c 'select(.status >
 printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop jq -c 'isempty(.alerts[])'
 ```
 
-- Supports comments and nonrecursive `def` functions with filter and value parameters. Multi-result assignments are unsupported.
+- Supports comments and nonrecursive `def` functions with filter and value parameters.
+- The left side of an assignment can use fields, indexes, `.[]`, `select` and a final slice, but not a comma, `//` or `if`. The right side can give at most one value. Inside a `reduce` step, an object member or an operand, `.[]` and `select` can't appear directly on the left of an assignment, so use `map` there.
 - The second command prints `false`, `true` and `false`. `isempty(filter)` stops after the first result, even when that value is `false` or `null`. Errors before any result still matter.
 - You can put options after the filter or `-f FILE`. Add `--` before any filename or positional argument that starts with a dash.
 - Use `*` to merge objects recursively. When both objects share a key, the right value wins unless both values are objects. Assignment binds more tightly than `//`, so write `.a = (.b // 1)` to assign the fallback.
 - A single-valued object member can use a pipe, as in `{n: .items | length}`. In an update like `.items[]?.count += 1`, `?` skips values you can't iterate over. Errors in later steps still stop the filter.
-- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check. Regex support depends on the installed engine.
+- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check.
+- Without PCRE2, `test` exits with status 5 for patterns that the system engine would get wrong, and the first line of the error says why. These include the `x` flag, lookaround, possessive repeats such as `a++`, and repeated groups that contain `^`, `$` or `\b`. For text that isn't ASCII, they also include `\w`, `\b`, back references and some uses of the `i` flag.
+- A filter that is too long or nested too deeply exits with status 3 before reading any input. The limits are about 108 `.[]` stages or 54 nested `map` calls.
 - A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
 - Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
 - A `reduce` that adds a new key or appends to an array at every step gets slower as the result grows, because each step copies it. For many distinct keys, `group_by` or `from_entries` is faster. With three or more large variables from different documents, the smallest one is copied for each row that binds another variable.
