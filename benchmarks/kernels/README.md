@@ -1,11 +1,13 @@
 # Small kernels in four languages
 
-We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs. We also had two models edit them.
+We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use the same algorithm and produce the same answers. Then we counted their tokens and the instructions their native code runs. We also had two models edit them, first with small changes and then with harder ones.
 
 - **Whole programs:** Rust and Go need 3% fewer tokens than Slop, and C++ needs 10% more.
 - **Language only:** without imports, input and output, Rust and Go need 8% more tokens than Slop, and C++ needs 28% more. That lead comes from Slop's compact formatting. Without indentation and optional spaces, Slop, Rust and Go are within 1% of each other.
 - **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages are the shortest, partly because they say less.
 - **Blind trials:** two models made the same 14 changes without seeing our edits. They got 222 of 224 right on the first try, including 54 of 56 in Slop, which they only knew from a reference card. With thinking included, a change took about 1.5 times as many tokens in Slop as in Rust.
+- **Harder blind trials:** on 12 larger changes and bug fixes, the models got 48 of 48 right on the first try in Go, 46 in Rust, 46 in C++ and 42 in Slop. One repair was enough for every Slop change. With thinking included, Haiku used 1.8 times as many tokens in Slop as in Rust, and Opus used 1.6 times as many.
+- **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
 - **Native code:** when all three check overflow and indices, Slop runs 34% more instructions than Rust and 32% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 23% and 19%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
@@ -84,7 +86,73 @@ Agents that edit Slop also get the main part of its [language card](../../design
 
 Both failures are the same mistake. Haiku gave a Slop variant two values, as Rust allows. Each time, one line from the compiler was enough to fix it: `expected a variant with at most one payload`.
 
-These changes are too easy to show which language leads to more mistakes. The token costs differ more. Slop's replies are 5% to 7% longer than Rust's, much like in the scripted changes. With thinking included, they take 1.5 to 1.6 times as many tokens as in Rust, and also more than in C++ and Go. We can't tell how much of that comes from the language itself and how much from meeting it for the first time.
+These changes are too easy to show which language leads to more mistakes, so there is a [harder set](#harder-blind-trials) below. The token costs differ more. Slop's replies are 5% to 7% longer than Rust's, much like in the scripted changes. With thinking included, they take 1.5 to 1.6 times as many tokens as in Rust, and also more than in C++ and Go. We can't tell how much of that comes from the language itself and how much from meeting it for the first time.
+
+### Harder blind trials
+
+These 12 [changes](hard/) are larger. Some add a feature that touches several functions, such as jumps in the stack machine, nested comments in the lexer or a hash table that grows. Others change how errors work or how numbers may overflow. Two ask for a fix after a user's bug report, and we planted the bugs. The rules are the same as above, and both models make every change twice in each language. We locked in the changes, the hidden tests and the number of trials before the first trial started.
+
+<!-- hard trials -->
+| Model and language | Right on the first try | Right in the end | Repairs | Written tokens | Read tokens | Written, with thinking | With thinking, compared with Slop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 19 of 24 | 24 of 24 | 5 | 742 | 4 | 13,017 |  |
+| Haiku 5.5, Rust | 22 of 24 | 24 of 24 | 3 | 639 | 11 | 7,142 | 0.55 (0.45–0.67) |
+| Haiku 5.5, C++ | 22 of 24 | 24 of 24 | 2 | 713 | 8 | 7,965 | 0.61 (0.52–0.74) |
+| Haiku 5.5, Go | 24 of 24 | 24 of 24 | 0 | 633 | 0 | 6,952 | 0.53 (0.42–0.68) |
+| Opus 5.6, Slop | 23 of 24 | 24 of 24 | 1 | 586 | 1 | 2,100 |  |
+| Opus 5.6, Rust | 24 of 24 | 24 of 24 | 0 | 507 | 0 | 1,353 | 0.64 (0.57–0.74) |
+| Opus 5.6, C++ | 24 of 24 | 24 of 24 | 0 | 607 | 0 | 1,478 | 0.70 (0.63–0.81) |
+| Opus 5.6, Go | 24 of 24 | 24 of 24 | 0 | 499 | 0 | 1,309 | 0.62 (0.51–0.77) |
+<!-- end hard trials -->
+
+The last column divides the tokens with thinking by Slop's, so 0.55 means 45% fewer. The range in parentheses covers 95% of the results when we pick the 12 changes again at random.
+
+<!-- hard tasks -->
+| Right on the first try | Slop | Rust | C++ | Go | Slop, short card | Slop, no card |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [csv_money](hard/csv_money.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 0 of 4 |
+| [deep_brackets](hard/deep_brackets.py) | 3 of 4 | 4 of 4 | 3 of 4 | 4 of 4 | 4 of 4 | 1 of 4 |
+| [escape_unicode](hard/escape_unicode.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 1 of 4 |
+| [grid_route](hard/grid_route.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 1 of 4 |
+| [growing_table](hard/growing_table.py) | 1 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 1 of 4 |
+| [late_samples](hard/late_samples.py) | 3 of 4 | 3 of 4 | 4 of 4 | 4 of 4 | 3 of 4 | 2 of 4 |
+| [lexer_literals](hard/lexer_literals.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+| [merge_bug](hard/merge_bug.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+| [slowest_path](hard/slowest_path.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 1 of 4 |
+| [stack_jumps](hard/stack_jumps.py) | 4 of 4 | 4 of 4 | 3 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+| [tree_ranges](hard/tree_ranges.py) | 3 of 4 | 3 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 0 of 4 |
+| [utf8_bug](hard/utf8_bug.py) | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+<!-- end hard tasks -->
+
+Six first tries in Slop failed with its full card:
+
+- Three named a variable `old`. Slop reserves that word for proofs, and the card never says that ordinary code can't use it.
+- One gave a variant two values, the same mistake as in the easy trials.
+- One matched a success without a value as `Ok()`. Slop wants `Ok` there, although the program has to write `Ok()` to create it.
+- One quoted text that wasn't in the program, so the edit didn't apply.
+
+Rust's two failures were an overflow in a new sum and an edit that didn't apply. In C++, one try left out a field and ran into a compiler warning that counts as an error. The other named the wrong operation in its error. Slop's compiler caught all five of its language mistakes, so none of them gave a wrong answer.
+
+### A shorter card
+
+Slop's card is long, and an agent has to read it before every change. We wrote a [shorter one](cards/short.md) with 3,497 tokens instead of 10,064. It starts with a table of habits from other languages that don't work in Slop, and then states each rule once with a small example. Its authors knew nothing about the 12 changes. Both models made the Slop changes again with this card, and once more without any card.
+
+<!-- cards -->
+| Model and card | Right on the first try | Right in the end | Repairs | Written tokens | Read tokens | Written, with thinking | With thinking, compared with the full card |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, full card | 19 of 24 | 24 of 24 | 5 | 742 | 4 | 13,017 |  |
+| Haiku 5.5, short card | 23 of 24 | 24 of 24 | 1 | 699 | 14 | 13,200 | 1.01 (0.88–1.17) |
+| Haiku 5.5, no card | 9 of 24 | 21 of 24 | 31 | 934 | 30 | 19,890 | 1.53 (1.21–1.83) |
+| Opus 5.6, full card | 23 of 24 | 24 of 24 | 1 | 586 | 1 | 2,100 |  |
+| Opus 5.6, short card | 24 of 24 | 24 of 24 | 0 | 535 | 0 | 1,779 | 0.85 (0.77–0.94) |
+| Opus 5.6, no card | 14 of 24 | 23 of 24 | 13 | 729 | 17 | 4,056 | 1.93 (1.38–2.76) |
+<!-- end cards -->
+
+The shorter card did at least as well. Its only failed first try was an edit that didn't apply, so no try failed because of the language. It lists the reserved names, and nobody used `old`. The difference between 47 and 42 right out of 48 could still be chance.
+
+It saves 6,567 tokens of reading per agent. For Opus, it also cut thinking and writing tokens by 15%. That brings Slop from 1.6 times Rust's tokens down to 1.3 times. Haiku showed no clear change and stayed at 1.8 times. So a better card explains part of Slop's extra thinking for one model, but not for the other.
+
+Without a card, the models got 23 of 48 right on the first try and 44 of 48 after repairs. They also used 1.5 to 1.9 times as many tokens as with the full card. The short card is a draft for this experiment. The official card hasn't changed.
 
 ### Native code
 
@@ -175,7 +243,7 @@ We keep these measurements separate. They answer different questions, so a sum o
 - **Whole source** counts each complete program as written, with imports, input and output. It depends on the standard library. Rust reads a list of numbers in one line, while Slop needs a small loop.
 - **Language only** counts the kernel's types and functions without imports. All four versions use the same algorithm, names and comments. A second count also drops indentation and optional spaces, because each language has its own formatter. We build and test those stripped versions too.
 - **Editing** counts the messages in a scripted change: the edit, the reply from the compiler or test, and the repair. The replies are real. The [edits](edits/plus_sign.toml) are written in advance, so this says nothing about how often a model gets them right. The [runner](edits.py) rejects an edit that quotes more of the file than it needs. The request and the file itself aren't in these numbers.
-- **Blind trials** count what models did, so those numbers never mix with the scripted ones. The last column of that table includes thinking and comes from each model's own tokenizer. Don't compare it with the other columns.
+- **Blind trials** count what models did, so those numbers never mix with the scripted ones. The easy trials, the harder trials and the comparison of cards each have a table of their own. The columns with thinking come from each model's own tokenizer. Don't compare them with the other columns.
 - **Native cost** counts the instructions, allocator calls and code bytes of the kernel alone. The input is decoded before counting starts.
 
 Instruction counts hardly change on a busy computer, which is why we use them. They are not run times. A division counts as one instruction but takes much longer than an addition, and Slop checks some multiplications by dividing.
@@ -222,12 +290,14 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.tokens --check
 .venv/bin/python -m benchmarks.kernels.edits
 .venv/bin/python -m benchmarks.kernels.trials
+.venv/bin/python -m benchmarks.kernels.hard
+.venv/bin/python -m benchmarks.kernels.trials --suite hard
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The trials command tests the [saved replies](trials.json) again and doesn't call a model. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes again and don't call a model. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -243,10 +313,12 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - The slips in the editing study are ours. Other mistakes would give other messages. C++ accepts two of the five slips meant for a compiler to catch, and in one of them it still gets the right answer. Go accepts one.
 - We ran the first round of blind trials with a file viewer that puts a number and a tab before each line. Haiku copied that tab into 8 of its 28 Go replies, so those edits didn't match the file. We threw out all of Haiku's replies, in every language, and ran them again with plain text. In that first round, it got 25 of 28 right in Slop, 28 in Rust, 28 in C++ and 20 in Go. Opus had passed all 112 of its trials, so we kept those.
 - The agents could have opened other files. We checked every transcript, and none did. They also saw this project's notes for maintainers and its latest commit titles, which say nothing about Slop's syntax or how to make these changes.
-- Both models come from one company, and two tries per change can't show small differences.
+- Both models come from one company, and two tries per change can't show small differences. Even in the harder trials, Opus got 95 of 96 first tries right across the four languages.
+- We made every harder change ourselves in all four languages before the trials. For 11 of the 12, a second author also looked for unclear requests and missing tests. The tests can't check a few of the rules, such as "without recursion". For three changes with rules like that, fresh agents read 68 of the 69 finished programs and found none that clearly broke them. One rule says that `slowest_path` may never keep more than three requests. Two programs briefly hold a fourth while they insert it, which we didn't count as a mistake.
+- We only count the message that holds the reply. Opening the task takes a few tokens before that, and an agent with a card also opens the card and sometimes thinks in between. On a first try, this leaves out about 300 tokens for Haiku in Slop and 120 in the other languages. For Opus, it leaves out about 160 and 70.
 - `log_report` adds up digits in 64 bits, which suits Slop and Go. Checked 32-bit arithmetic would make the Rust version slightly shorter.
 - `varint_sum` runs fewer instructions in the checked builds than in the usual ones. The checks tell LLVM how long the loop can get, so it unrolls the loop into larger code.
 - The search in `lower_bound` assumes sorted input and doesn't check it.
 - The Slop code size includes a small function that prints runtime errors. The matching functions in Rust and C++ live in their libraries and aren't counted.
 - Go appears only in the token counts. Its runtime would need a different way to measure native code.
-- We haven't published run times. They need a quiet computer, several trials and different cache states, as the [evaluation plan](../../design/lab.md#tests-that-could-change-the-design) describes.
+- We haven't published run times. They need a quiet computer, several trials and different cache states, as the [evaluation plan](../../design/lab.md#tests-that-could-change-the-design) describes. Our [timing runner](times.py) is ready, but it won't start on a busy computer.

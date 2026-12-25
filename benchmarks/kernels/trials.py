@@ -35,6 +35,7 @@ from .suite import CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, version
 
 SAVED = {"easy": HERE / "trials.json", "hard": HERE / "hard/trials.json"}
 CARDS = {"full": "full card", "short": "short card", "none": "no card"}
+CARD_TOKENS = {"full": 10064, "short": 3497, "none": 0}  # In o200k_base when the hard trials ran. The full card can change later.
 REPAIRS = 3
 BUILT = {
     "slop": "The Slop compiler translates the file to C. Only the modules in Slop's standard library are available.",

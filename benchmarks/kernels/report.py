@@ -1,7 +1,8 @@
 """Collect every measure into results.json, then draw the graphic and fill in the README tables.
 
-The graphic keeps whole source, language only and editing costs in separate
-panels with separate axes. They answer different questions, so never add them.
+The graphic keeps whole source, language only, editing costs and each set of
+blind trials in separate panels with separate axes. They answer different
+questions, so never add them.
 """
 
 import argparse
@@ -25,7 +26,7 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 1470
+WIDTH, HEIGHT = 1600, 1970
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
@@ -54,7 +55,19 @@ def collect(chosen, extended):
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
             "tokens": tokens.measure(chosen, encoders),
             "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
-            "native": costs}
+            **collect_hard(encoders[ENCODING]), "native": costs}
+
+
+def collect_hard(encoder):
+    """Summarize the hard suite. Trials with another card only count towards the comparison of cards."""
+    saved = trials.load("hard")
+    current = [trial for trial in saved if "card" not in trial]
+    slop = [trial for trial in saved if trial["language"] == "slop"]
+    return {"hard_trials": trials.summarize(current, encoder), "hard_tasks": trials.by_task(saved),
+            "hard_ratios": trials.compare(current, lambda trial: trial["language"], "slop"),
+            "card_trials": trials.summarize(slop, encoder, trials.carried),
+            "card_ratios": trials.compare(slop, trials.carried, "full"),
+            "card_tokens": trials.CARD_TOKENS}
 
 
 def ratios(results, build, against, label="workload"):
@@ -148,20 +161,41 @@ def change_table(results):
     return table(["Written + read", *LANGUAGES.values()], rows)
 
 
-def trial_table(results):
+def trial_table(results, suite="trials", labels=LANGUAGES, group="language", ratios=None, base=""):
     """Show how often each model got a change right. Tokens are averages per trial."""
     rows = []
-    for model, languages in results["trials"].items():
-        for language, row in sorted(languages.items(), key=lambda item: list(LANGUAGES).index(item[0])):
+    for model, summary in results[suite].items():
+        for name in (name for name in labels if name in summary):
+            row = summary[name]
             count = row["trials"]
-            rows.append([f"{model}, {LANGUAGES[language]}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["repairs"]),
-                         *(f"{row[part] / count:,.0f}" for part in ("written", "read", "output"))])
-    return table(["Model and language", "Right on the first try", "Right in the end", "Repairs", "Written tokens", "Read tokens",
-                  "Written, with thinking"], rows)
+            cells = [f"{model}, {labels[name]}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["repairs"]),
+                     *(f"{row[part] / count:,.0f}" for part in ("written", "read", "output"))]
+            if ratios:
+                middle, low, high = results[ratios][model][name]
+                cells.append("" if name == next(iter(labels)) else f"{middle:.2f} ({low:.2f}–{high:.2f})")
+            rows.append(cells)
+    return table([f"Model and {group}", "Right on the first try", "Right in the end", "Repairs", "Written tokens", "Read tokens",
+                  "Written, with thinking", *([f"With thinking, compared with {base}"] if ratios else [])], rows)
 
 
-TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "native": native_table,
-          "code": code_table, "memory": memory_table}
+def hard_table(results):
+    return trial_table(results, "hard_trials", ratios="hard_ratios", base="Slop")
+
+
+def card_table(results):
+    return trial_table(results, "card_trials", trials.CARDS, "card", "card_ratios", "the full card")
+
+
+def task_table(results):
+    """Show which hard changes went wrong, and where."""
+    columns = {**LANGUAGES, "slop, short": "Slop, short card", "slop, none": "Slop, no card"}
+    rows = [[f"[{name}](hard/{name}.py)", *(f"{row[column]['first_try']} of {row[column]['trials']}" for column in columns)]
+            for name, row in sorted(results["hard_tasks"].items())]
+    return table(["Right on the first try", *columns.values()], rows)
+
+
+TABLES = {"tokens": token_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
+          "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
 def update_page(page, results):
@@ -187,17 +221,21 @@ def bar(x, y, width, height, color):
             f'q0 {r:.1f} {-r:.1f} {r:.1f}h{r - width:.1f}z" fill="{color}"/>')
 
 
-def bars(x, y, width, step, title, subtitle, values, more=None, unit=""):
-    """Draw one measure as four labeled bars from zero. A paler part can follow, with its own number."""
+def bars(x, y, width, step, title, subtitle, values, more=None, whole=0, labels=LANGUAGES, colors=COLORS):
+    """Draw one measure as labeled bars from zero. A paler part can follow, with its own number.
+
+    With whole, every number is a part of that many, and a full bar means all of them.
+    """
     shapes = [text(x, y, title, 25, weight=600), text(x, y + 28, subtitle, 18, SOFT)]
+    unit = f" of {whole}" if whole else ""
     top, left, room, thick = y + 46, x + 66, width - 66 - (170 if more else 90) - 9 * len(unit), step * 3 // 5
     more = more or dict.fromkeys(values, 0)
-    scale = room / max(values[language] + more[language] for language in values)
+    scale = room / (whole or max(values[language] + more[language] for language in values))
     shapes.append(f'<path d="M{left - .5} {top - 4}v{len(values) * step}" stroke="{GRID}"/>')
     for i, (language, value) in enumerate(values.items()):
         middle, end, label = top + step * i + thick / 2, left + value * scale, f"{value:,}{unit}"
-        shapes += [text(left - 12, middle + 6, LANGUAGES[language], 19, anchor="end"),
-                   bar(left, middle - thick / 2, value * scale, thick, COLORS[language])]
+        shapes += [text(left - 12, middle + 6, labels[language], 19, anchor="end"),
+                   *([bar(left, middle - thick / 2, value * scale, thick, colors[language])] if value else [])]
         if more[language]:
             shapes.append(f'<g opacity="0.35">{bar(end + 2, middle - thick / 2, more[language] * scale, thick, COLORS[language])}</g>')
             end, label = end + 2 + more[language] * scale, f"{label} + {more[language]:,}"
@@ -244,18 +282,42 @@ def dots(x, y, width, height, results):
     return shapes
 
 
-def trial_panels(x, y, results):
-    """Show the blind trials in a band of their own."""
-    models = results["trials"]
-    asked = sum(rows["slop"]["trials"] for rows in models.values())
-    right = {language: sum(rows[language]["first_try"] for rows in models.values()) for language in LANGUAGES}
-    shapes = [f'<path d="M{x} {y - 48}H{WIDTH - x}" stroke="{GRID}"/>',
-              *bars(x, y, 640, 38, "Blind trials: right on the first try",
-                    f"{' and '.join(models)} make the same changes without seeing any test", right, unit=f" of {asked}")]
+def spending(x, y, models, title, subtitle, labels=LANGUAGES, colors=COLORS):
+    """Draw one panel per model with the tokens that an average change takes."""
+    shapes = []
     for i, (model, rows) in enumerate(models.items()):
-        each = {language: round(rows[language]["output"] / rows[language]["trials"]) for language in LANGUAGES}
-        shapes += bars(800 + 380 * i, y, 360, 38, f"Blind trials: {model}", "Tokens per change: the reply and its thinking", each)
+        each = {name: round(rows[name]["output"] / rows[name]["trials"]) for name in labels}
+        shapes += bars(x + 380 * i, y, 360, 38, f"{title}: {model}", subtitle, each, labels=labels, colors=colors)
     return shapes
+
+
+def first_tries(models, labels):
+    """Add up the first tries that were right, and count how many there were."""
+    right = {name: sum(rows[name]["first_try"] for rows in models.values()) for name in labels}
+    return right, sum(rows[next(iter(labels))]["trials"] for rows in models.values())
+
+
+def rule(x, y):
+    """Set the next band apart from the one above it."""
+    return f'<path d="M{x} {y - 48}H{WIDTH - x}" stroke="{GRID}"/>'
+
+
+def trial_panels(x, y, models, title, subtitle):
+    """Show one suite of blind trials in a band of its own."""
+    right, whole = first_tries(models, LANGUAGES)
+    return [rule(x, y), *bars(x, y, 640, 38, f"{title}: right on the first try", subtitle, right, whole=whole),
+            *spending(800, y, models, title, "Tokens per change: the reply and its thinking")]
+
+
+def card_panels(x, y, results):
+    """Show what the reference card does for Slop. Every bar is Slop, so they all have its color."""
+    labels, colors = {"full": "Full", "short": "Short", "none": "None"}, dict.fromkeys(trials.CARDS, COLORS["slop"])
+    models = results["card_trials"]
+    right, whole = first_tries(models, labels)
+    size = {name: results["card_tokens"][name] for name in labels}
+    return [rule(x, y), *bars(x, y, 340, 38, "Slop's card: size", "Tokens that an agent reads first", size, labels=labels, colors=colors),
+            *bars(x + 370, y, 340, 38, "First tries that are right", "The harder changes, in Slop", right, whole=whole, labels=labels, colors=colors),
+            *spending(800, y, models, "By card", "Tokens per change: reply and thinking", labels, colors)]
 
 
 def draw(results):
@@ -276,9 +338,12 @@ def draw(results):
         shapes += bars(60, 176 + i * 920 / len(panels), 640, 44 if len(panels) < 4 else 38, *panel)
     shapes += dots(800, 176, 740, 880, results)
     note = " The editing count leaves out the request and the file being edited." if len(changes) >= ENOUGH else ""
-    shapes += trial_panels(60, 1172, results)
-    shapes += [text(60, 1408, f"Token counts use {ENCODING}, except in the blind trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
-               text(60, 1434, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
+    shapes += trial_panels(60, 1172, results["trials"], "Blind trials", f"{' and '.join(results['trials'])} make the same changes without seeing any test")
+    if results["hard_trials"]:
+        shapes += trial_panels(60, 1442, results["hard_trials"], "Harder trials", f"{len(results['hard_tasks'])} larger changes and bug fixes, with the same rules")
+        shapes += card_panels(60, 1712, results)
+    shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
+               text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '
             f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels in four languages">\n'
             f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")

@@ -1,5 +1,124 @@
 {
  "base_revision": "4959a5785b2a794ba971bf961826eabe0a50b089",
+ "card_ratios": {
+  "Haiku 5.5": {
+   "full": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "none": [
+    1.528,
+    1.213,
+    1.832
+   ],
+   "short": [
+    1.014,
+    0.884,
+    1.166
+   ]
+  },
+  "Opus 5.6": {
+   "full": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "none": [
+    1.932,
+    1.375,
+    2.756
+   ],
+   "short": [
+    0.847,
+    0.768,
+    0.939
+   ]
+  }
+ },
+ "card_tokens": {
+  "full": 10064,
+  "none": 0,
+  "short": 3497
+ },
+ "card_trials": {
+  "Haiku 5.5": {
+   "full": {
+    "compiler": 5,
+    "first_try": 19,
+    "output": 312409,
+    "read": 107,
+    "refused": 0,
+    "repairs": 5,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 17810
+   },
+   "none": {
+    "compiler": 30,
+    "first_try": 9,
+    "output": 477366,
+    "read": 708,
+    "refused": 0,
+    "repairs": 31,
+    "solved": 21,
+    "test": 4,
+    "trials": 24,
+    "written": 22406
+   },
+   "short": {
+    "compiler": 0,
+    "first_try": 23,
+    "output": 316811,
+    "read": 347,
+    "refused": 1,
+    "repairs": 1,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 16783
+   }
+  },
+  "Opus 5.6": {
+   "full": {
+    "compiler": 0,
+    "first_try": 23,
+    "output": 50394,
+    "read": 17,
+    "refused": 1,
+    "repairs": 1,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 14069
+   },
+   "none": {
+    "compiler": 11,
+    "first_try": 14,
+    "output": 97341,
+    "read": 410,
+    "refused": 0,
+    "repairs": 13,
+    "solved": 23,
+    "test": 3,
+    "trials": 24,
+    "written": 17507
+   },
+   "short": {
+    "compiler": 0,
+    "first_try": 24,
+    "output": 42701,
+    "read": 0,
+    "refused": 0,
+    "repairs": 0,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 12846
+   }
+  }
+ },
  "edits": {
   "Mistral-7B-v0.1": {
    "average_duration": {
@@ -3375,6 +3494,468 @@
      "request": 104,
      "source": 640
     }
+   }
+  }
+ },
+ "hard_ratios": {
+  "Haiku 5.5": {
+   "cpp": [
+    0.612,
+    0.517,
+    0.739
+   ],
+   "go": [
+    0.534,
+    0.418,
+    0.677
+   ],
+   "rs": [
+    0.549,
+    0.452,
+    0.67
+   ],
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "Opus 5.6": {
+   "cpp": [
+    0.704,
+    0.63,
+    0.805
+   ],
+   "go": [
+    0.624,
+    0.513,
+    0.766
+   ],
+   "rs": [
+    0.644,
+    0.57,
+    0.743
+   ],
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  }
+ },
+ "hard_tasks": {
+  "csv_money": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 0,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "deep_brackets": {
+   "cpp": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "escape_unicode": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "grid_route": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "growing_table": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "late_samples": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 2,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 3,
+    "trials": 4
+   }
+  },
+  "lexer_literals": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "merge_bug": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "slowest_path": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 1,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "stack_jumps": {
+   "cpp": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "tree_ranges": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 3,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 0,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  },
+  "utf8_bug": {
+   "cpp": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "go": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "rs": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, none": {
+    "first_try": 4,
+    "trials": 4
+   },
+   "slop, short": {
+    "first_try": 4,
+    "trials": 4
+   }
+  }
+ },
+ "hard_trials": {
+  "Haiku 5.5": {
+   "cpp": {
+    "compiler": 1,
+    "first_try": 22,
+    "output": 191169,
+    "read": 196,
+    "refused": 0,
+    "repairs": 2,
+    "solved": 24,
+    "test": 1,
+    "trials": 24,
+    "written": 17119
+   },
+   "go": {
+    "compiler": 0,
+    "first_try": 24,
+    "output": 166857,
+    "read": 0,
+    "refused": 0,
+    "repairs": 0,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 15193
+   },
+   "rs": {
+    "compiler": 1,
+    "first_try": 22,
+    "output": 171411,
+    "read": 270,
+    "refused": 1,
+    "repairs": 3,
+    "solved": 24,
+    "test": 1,
+    "trials": 24,
+    "written": 15337
+   },
+   "slop": {
+    "compiler": 5,
+    "first_try": 19,
+    "output": 312409,
+    "read": 107,
+    "refused": 0,
+    "repairs": 5,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 17810
+   }
+  },
+  "Opus 5.6": {
+   "cpp": {
+    "compiler": 0,
+    "first_try": 24,
+    "output": 35480,
+    "read": 0,
+    "refused": 0,
+    "repairs": 0,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 14559
+   },
+   "go": {
+    "compiler": 0,
+    "first_try": 24,
+    "output": 31426,
+    "read": 0,
+    "refused": 0,
+    "repairs": 0,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 11981
+   },
+   "rs": {
+    "compiler": 0,
+    "first_try": 24,
+    "output": 32471,
+    "read": 0,
+    "refused": 0,
+    "repairs": 0,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 12170
+   },
+   "slop": {
+    "compiler": 0,
+    "first_try": 23,
+    "output": 50394,
+    "read": 17,
+    "refused": 1,
+    "repairs": 1,
+    "solved": 24,
+    "test": 0,
+    "trials": 24,
+    "written": 14069
    }
   }
  },

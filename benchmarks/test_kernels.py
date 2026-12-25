@@ -235,10 +235,14 @@ class GraphicTests(unittest.TestCase):
         encoders = {report.ENCODING: tokens.counters()[report.ENCODING]}
         for measure, rows in tokens.measure(suite.names(), encoders).items():
             self.assertEqual(saved["tokens"][measure][report.ENCODING], rows[report.ENCODING], "run benchmarks.kernels.report again")
-        for model, languages in saved["trials"].items():
-            for language, row in languages.items():
-                replies = [trial["replies"] for trial in trials.load() if (trial["model"], trial["language"]) == (model, language)]
-                self.assertEqual((row["trials"], row["repairs"]), (len(replies), sum(len(reply) - 1 for reply in replies)))
+        for part, rows in (("trials", trials.load()), ("hard_trials", trials.load("hard")), ("card_trials", trials.load("hard"))):
+            for model, groups in saved[part].items():
+                for group, row in groups.items():
+                    wanted = ("slop", group) if part == "card_trials" else (group, "full")
+                    replies = [trial["replies"] for trial in rows if (trial["model"], trial["language"], trials.carried(trial)) == (model, *wanted)]
+                    self.assertEqual((row["trials"], row["repairs"]), (len(replies), sum(len(reply) - 1 for reply in replies)))
+        self.assertEqual(saved["card_tokens"], trials.CARD_TOKENS)
+        self.assertEqual(encoders[report.ENCODING](trials.card("short")), trials.CARD_TOKENS["short"])
         self.assertEqual(report.GRAPHIC.read_text(), report.draw(saved))
         page = report.PAGE.read_text()
         self.assertEqual(page, report.update_page(page, saved))
