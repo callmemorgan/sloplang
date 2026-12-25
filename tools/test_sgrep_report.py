@@ -379,7 +379,8 @@ class SlowDiskTests(AppTests):
         if os.access(self.root / "1/010", os.R_OK):
             self.skipTest("this account can read files with mode 000")
         errors = [f"sgrep: ./{name}: {os.strerror(errno.EACCES)}" for name in ("1/010", "3", "4/202", "6/.ignore")]
-        for args in (("--json",), ("--stats", "--sort", "path"), ("--sortr", "path"), ("-d2",)):
+        modes = (("--json",), ("--stats", "--sort", "path"), ("--sortr", "path"), ("-d2",))
+        for args in (*modes, *(("--hidden", *args) for args in modes)):
             with self.subTest(args=args):
                 status, _, shown = self.invoke(*args, "pear", ".")
                 self.assertEqual((status, sorted(shown.decode().splitlines())), (2, errors))

@@ -62,6 +62,9 @@ fn enough(v:Visit,data:Bytes,size:usize)->Bool !{} =
 
 fn warn(run:Run,path:Bytes,code:usize)->Unit = if run.messages { file_error(path,code) }
 
+fn silent(run:Run)->Run !{} =
+  Run(run.encoding,run.details,run.json,false,run.stats,run.waits,run.ignored,run.output)
+
 fn was_read(root path data:Bytes)->usize !{} = 1
 
 // Read one input. A listed file may have become a pipe since, and opening
@@ -82,7 +85,11 @@ fn contents(path:Bytes,explicit:Bool)->Result[Bytes,FileError] = {
   enable(mut options,FollowRoot)
   enable(mut options,MaxDepth(0))
   let n = sum_files(path,options.flags,1,path,was_read)
-  if n==1 { return if data.len==0 then read(path) else Ok(read_prefix(path,usize_max())) }
+  if n==1 {
+    let whole = if data.len==0 then data else read_prefix(path,usize_max())
+    // The file may have moved away since, and only read() reports a failure.
+    return if whole.len==0 then read(path) else Ok(whole)
+  }
   Err(FileError(path,if n==0 then 22 else last_file_walk().code)) // EINVAL, as in a parallel walk
 }
 
@@ -259,8 +266,10 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   for index in 0..tree_len(tree) {
     let i = if backwards then tree_len(tree)-1-index else index
     let kind = entry_kind(tree,i)
+    // With --hidden, the ignore file named above is also an entry here.
+    let entry_run = if unread.code!=0 && tree_path(tree,i)==unread.path then silent(run) else run
     if is_kind(kind,EntryError) then {
-      warn(run,display(tree_path(tree,i),implicit),tree_error(tree,i))
+      warn(entry_run,display(tree_path(tree,i),implicit),tree_error(tree,i))
       failed = true
     } else if tree_path(tree,i)!=own && (is_kind(kind,File) || (files && i==0 && is_kind(kind,Other))) &&
         (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {
@@ -271,7 +280,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
       } else {
         // --passthru can print a file without a match.
         shown = shown || stdout_bytes()>0
-        let status = file_search(run,job,path,tree_path(tree,i),i==0,shown)?
+        let status = file_search(entry_run,job,path,tree_path(tree,i),i==0,shown)?
         found = found || status.found
         failed = failed || status.failed
       }

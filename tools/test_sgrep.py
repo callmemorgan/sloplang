@@ -1415,8 +1415,49 @@ class GrepTests(AppTests):
                         self.assertTrue(shown.startswith(out), shown)
                         shown = out
                     self.assertEqual((run.returncode, shown, run.stderr), (status, out, b"" if quiet else error))
+        # Now it is also a file to search, which fails for the same reason.
+        for args in ((), ("--json",), ("--stats",), ("--sortr=path",), ("--max-depth=3",), ("--line-buffered",),
+                     ("--ignore-file-case-insensitive",), ("-q",), ("-q", "--max-depth=3")):
+            with self.subTest(args=args):
+                run = subprocess.run([self.exe, "--hidden", *args, "nope", "d"], cwd=self.root,
+                                     input=b"", capture_output=True, timeout=5)
+                self.assertEqual((run.returncode, run.stderr), (2, error))
         blocked.chmod(0o600)
         self.assertEqual(self.invoke("--files", "d"), b"d/sub/hit\n")
+
+    @unittest.skipUnless(os.geteuid(), "root can search any directory")
+    def test_every_mode_reports_an_ignore_file_out_of_reach(self):
+        self.write("d/.git/info/exclude", b"private\n")
+        self.write("d/private", b"x\n")
+        self.write("d/sub/.ignore", b"*.log\n")
+        self.write("d/sub/a.log", b"x\n")
+        denied = ": " + os.strerror(errno.EACCES)
+        modes = (("--files",), ("--files", "--sortr=path"), ("-d9", "x"), ("--json", "x"), ("--stats", "x"),
+                 ("--sort=path", "x"), ("-q", "nope"))
+        for name, mode, unread, calls in (("d/sub", 0o444, "d/sub/.ignore", modes[:2]),
+                                          ("d/.git/info", 0o600, "d/.git/info/exclude", modes)):
+            path = self.root / name
+            path.chmod(mode)
+            self.addCleanup(path.chmod, 0o755)
+            for args in calls:
+                with self.subTest(name=name, args=args):
+                    run = subprocess.run([self.exe, *args, "d"], cwd=self.root,
+                                         input=b"", capture_output=True, timeout=5)
+                    self.assertEqual((run.returncode, run.stderr), (2, f"sgrep: {unread}{denied}\n".encode()))
+            # The rule file and the other file of this folder each fail once.
+            if name == "d/sub":
+                for args in (("-d9",), ("--sortr=path",), ("--max-filesize=9", "--stats"), ("--json",)):
+                    with self.subTest(name=name, args=args):
+                        run = subprocess.run([self.exe, "--hidden", *args, "x", name], cwd=self.root,
+                                             input=b"", capture_output=True, timeout=5)
+                        self.assertEqual((run.returncode, sorted(run.stderr.decode().splitlines())),
+                                         (2, [f"sgrep: d/sub/{leaf}{denied}" for leaf in (".ignore", "a.log")]))
+            path.chmod(0o755)
+        # The owner of a closed repository need not have any rules.
+        (self.root / "d/.git").chmod(0)
+        self.addCleanup((self.root / "d/.git").chmod, 0o755)
+        self.assertEqual(self.invoke("--sort=path", "x", "d"), b"d/private:x\n")
+        self.assertEqual(self.invoke("x", "d/sub", status=1), b"")
 
     @unittest.skipUnless(os.access("/proc/self/pagemap", os.R_OK), "needs Linux procfs")
     def test_a_file_without_an_end_is_an_error(self):
@@ -1451,6 +1492,54 @@ class GrepTests(AppTests):
                      ("--max-filesize", "18446744073709551615G", "x"), ("--engine", "fake", "x")):
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, status=2), b"")
+
+
+class MovedLogTests(AppTests):
+    """A large file is read by a worker first. Here it moves away just after that."""
+
+    name = "grep"
+
+    @classmethod
+    def translate(cls, compiler, source):
+        first = b'#include "runtime.h"\n'
+        code = super().translate(compiler, source)
+        assert code.count(first) == 1
+        # Workers use openat, so the second open is the one that follows them.
+        return code.replace(first, first + b"""
+#include <fcntl.h>
+static void before_open(const char *path) {
+    static int opened;
+    if (!strcmp(path, "logs/app.log") && ++opened == 2) rename(path, "app.log.1");
+}
+#define open(path, ...) (before_open(path), open(path, __VA_ARGS__))
+""")
+
+    def test_a_large_file_that_moves_away_is_an_error(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("logs", "kept"):
+            (root / name).mkdir()
+        log = root / "logs/app.log"
+        log.write_bytes(b"needle\n")
+        os.truncate(log, 64 << 20)
+        os.link(log, root / "kept/app.log")
+        error = f"sgrep: logs/app.log: {os.strerror(errno.ENOENT)}\n".encode()
+        for args, count in (("-d1", b""), ("--sortr=path", b""), ("--stats", b"\n%d files searched\n"),
+                            ("--json", b'"searches":%d,')):
+            with self.subTest(args=args):
+                def search(folder):
+                    run = subprocess.run([self.exe, "-a", args, "needle", folder], cwd=root, capture_output=True,
+                                         stdin=subprocess.DEVNULL, timeout=30)
+                    return run.returncode, run.stdout, run.stderr
+                status, out, err = search("kept")
+                self.assertEqual((status, err), (0, b""))
+                self.assertIn(count % 1 if count else b"kept/app.log:needle\n", out)
+                status, out, err = search("logs")
+                self.assertEqual((status, err), (2, error))
+                if count:
+                    self.assertIn(count % 0, out)
+                else:
+                    self.assertEqual(out, b"")
+                (root / "app.log.1").rename(log)
 
 
 class NarrowGrepTests(AppTests):
