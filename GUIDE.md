@@ -2,7 +2,7 @@
 
 Start with a program that counts digits in piped input. Then try [tagged unions](#handle-every-possible-reply), [vectors](#growable-vectors) and [modules](#share-types-between-files). The examples here use the native compiler on `main` unless marked as experiments.
 
-[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Testing](tools/testing.md)
+[Example index](examples/README.md) · [Syntax reference](design/card.md#native-compiler) · [Standard library](#standard-library) · [Focus](tools/focus.md) · [Formatter](tools/fmt.md) · [Rename](tools/rename.md) · [Holes](tools/holes.md) · [Coverage](tools/cover.md) · [Testing](tools/testing.md)
 
 ## Build and run
 
@@ -57,7 +57,7 @@ The program prints `3`. It counts the two digits in `42` and the one in `3`.
 printf 'no digits' | ./build/digits
 ```
 
-This time the answer is `0`. Use `./slop test --no-verify --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program.
+This time the answer is `0`. Use `./slop test --no-verify --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program. To find out what your tests miss, run `./slop cover --suite tests.tsv --root .`. It lists the [branches that no test runs](tools/cover.md).
 
 `./slop run` passes each Ctrl-C to your program once and cleans up the temporary build directory when it exits. It keeps file descriptors 3, 8 and 9 for itself, so your program can't inherit those. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
 

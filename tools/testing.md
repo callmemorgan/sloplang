@@ -33,6 +33,8 @@ Names must be unique and use letters, digits, underscores, dots and hyphens. A l
 
 Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
 
+To see which branches your tests run, use [`slop cover`](cover.md).
+
 ## Skip unchanged tests
 
 If a test passed and nothing it depends on has changed, the next run skips it.
