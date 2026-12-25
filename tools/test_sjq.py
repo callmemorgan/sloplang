@@ -14,8 +14,15 @@ from tools.app_test import AppTests
 class JsonTests(AppTests):
     name = "jq"
 
-    def check(self, argv, source, expected, status=0):
-        result = subprocess.run([self.exe, *argv], input=source, capture_output=True, timeout=10)
+    def check(self, argv, source, expected, status=0, memory=None):
+        def limit_memory():
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_AS, (memory << 20, memory << 20))
+
+        limited = memory and sys.platform.startswith("linux")
+        result = subprocess.run([self.exe, *argv], input=source, capture_output=True, timeout=10,
+                                preexec_fn=limit_memory if limited else None)
         self.assertEqual(result.returncode, status, (argv, source[:120], result.stderr))
         self.assertEqual(result.stdout, expected)
         if status in (2, 3, 5):
@@ -46,6 +53,56 @@ class JsonTests(AppTests):
         result = subprocess.run([self.exe, ".", "--", "-c"], cwd=root, input=b"9",
                                 capture_output=True, timeout=5)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"7\n", b""))
+
+    def test_rows_release_copies_of_outer_bindings(self):
+        # Each row may copy the document bound to $r, 100 KB here.
+        rows = [{"n": i % 7, "pad": "x" * 80} for i in range(1000)]
+        data = json.dumps({"rate": 2, "items": rows}).encode()
+        doubled = [row["n"] * 2 for row in rows]
+        for query, expected in (
+                ("[.items[] as $x | $x.n * $r.rate]", doubled),
+                ("[(.items[].n + 1) as $x | $x * $r.rate - $r.rate]", doubled),
+                ("[(.items[].n + 1) | . as $x | $x * $r.rate - $r.rate]", doubled),
+                (".items | sort_by(. as $x | $x.n * $r.rate) | map(.n * 2)", sorted(doubled)),
+                ("isempty((.items[].n + 1) as $x | select($x > 7 * $r.rate))", True)):
+            with self.subTest(query=query):
+                self.check(["-c", ". as $r | " + query], data,
+                           json.dumps(expected, separators=(",", ":")).encode() + b"\n", memory=96)
+
+    def test_sorting_releases_memory_after_each_comparison(self):
+        # A comparison may decode two strings or keys, or index two wide objects.
+        order = [i * 7919 % 40000 for i in range(40000)]
+        names = [f"caf\u00e9 {i:05}" for i in order]
+        self.check(["-c", "sort | [length, .[0], .[-1]]"], json.dumps(names).encode(),
+                   '[40000,"café 00000","café 39999"]\n'.encode(), memory=64)
+        rows = [{"caf\u00e9": i % 5000} for i in order]
+        self.check(["-c", "unique | [length, .[-1]]"], json.dumps(rows).encode(),
+                   '[5000,{"café":4999}]\n'.encode(), memory=64)
+        rows = [{'say "hi"': i} for i in range(1200)]
+        self.check(["-c", "(.[:600] - .[600:]) | length"], json.dumps(rows).encode(), b"600\n", memory=64)
+        wide = [{**{f"k{k:02}": 1 for k in range(40)}, "z": i % 1000} for i in order[:3000]]
+        for query in ("unique | length", "group_by(.) | length", "([.[0]] - .), (. - .[:1]) | length",
+                      "[.[] as $x | select($x == {z:1}) | 1] | length"):
+            with self.subTest(query=query):
+                kept = [w for w in wide if w != wide[0]]
+                expected = {"([": b"0\n%d\n" % len(kept), "[.": b"0\n"}.get(query[:2], b"1000\n")
+                self.check(["-c", query], json.dumps(wide).encode(), expected, memory=64)
+
+    def test_adding_objects_drops_replaced_members(self):
+        # Only the value of the accumulator counts towards the 64 MiB limit.
+        for steps, size in ((70, 1000000), (5, 25000000), (3, 40000000)):
+            member = f'{{last:("x" * {size})}}'
+            for query in (f"reduce .[] as $i ({{}}; . + {member})", f"reduce .[] as $i ({{}}; . * {member})",
+                          f"map({member}) | add"):
+                with self.subTest(size=size, query=query):
+                    self.check(["-c", query + " | [length, (.last | length)]"],
+                               json.dumps(list(range(steps))).encode(), b"[1,%d]\n" % size)
+        self.check(["-c", '[{a:1,b:("x" * 40000000)}, {c:2,"\\u0062":("y" * 40000000)}, {a:3}] | add | [keys, .a, .b[:2]]'],
+                   b"null", b'[["a","b","c"],3,"yy"]\n')
+        self.check(["-c", '{a:("x" * 40000000)} + {b:("x" * 40000000)}'], b"null", b"", 5)
+        self.check(["-c", "reduce .[] as $i ({b:0,a:0}; . + {a:$i,c:{d:$i,e:1}} | .c += {d:[$i,1e-8+0]})"],
+                   json.dumps(list(range(3000))).encode(),
+                   b'{"b":0,"a":2999,"c":{"d":[2999,1e-08],"e":1}}\n')
 
     def test_reduce_limits_each_accumulator_independently(self):
         # The sum of the intermediate lengths exceeds 64 MiB. The largest
@@ -825,6 +882,45 @@ group_by(.team) | map({
         for query in ("10 * .[]", ".[] + .[]", "10 * (1,2)"):
             self.check(["-c", query], b"[1,2]", b"", 3)
         self.check(["-c", ".[] // 5"], b"[1,2]", b"", 5)
+
+    def test_long_operator_chains_and_pipes(self):
+        data = b'{"id":299,"a":1,"s":"x"}'
+        any_id = " or ".join(f".id=={i}" for i in range(300))
+        self.check(["-c", f"select({any_id}) | .id"], data + b'{"id":300}', b"299\n")
+        self.check(["-c", any_id], data + b'{"id":300}', b"true\nfalse\n")
+        self.check(["-c", " and ".join([".a==1"] * 300)], data, b"true\n")
+        self.check(["-c", "+".join([".a"] * 600)], data, b"600\n")
+        self.check(["-c", '"-" + ' + '+","+'.join([".s"] * 300)], data,
+                   b'"-' + b",".join([b"x"] * 300) + b'"\n')
+        self.check(["-c", ".id" + "-1" * 500 + " | [.]"], data, b"[-201]\n")
+        self.check(["-c", "(.x // .a) " + "* 2 " * 60 + "/ 2" * 60 + " == 1"], data, b"true\n")
+        self.check(["-c", "[" + ",".join([".a", ".id"] * 300) + "] | [length, .[-1], add]"], data,
+                   b"[600,299,90000]\n")
+        self.check(["-c", "(" + ",".join([".a", ".id"] * 300) + ") | select(. > 298)"], data, b"299\n" * 300)
+        self.check(["-c", ".a" + "|.+1" * 550], data, b"551\n")
+        self.check(["-c", "[select((.a" + "|.+1" * 500 + ") == 501) | .a]"], data, b"[1]\n")
+        self.check(["-c", "isempty(" + "empty," * 500 + ".a), isempty(" + "empty," * 100 + "empty)"], data,
+                   b"false\ntrue\n")
+        # An error in a chain still comes after the results before it.
+        self.check(["-c", ".a,.id.x," + ",".join([".s"] * 300)], data, b"1\n", 5)
+        # A filter that is too long is refused before it reads any input.
+        self.check(["-c", " or ".join([".id==1"] * 700)], data, b"", 3)
+
+    def test_deeply_nested_values_can_be_compared(self):
+        for opening, closing, levels in (("[", "]", 255), ('{"a":', "}", 255), ('[{"a":', "}]", 127)):
+            x, y = ((opening * levels + leaf + closing * levels) for leaf in "12")
+            data = f'{{"x":{x},"y":{y}}}'.encode()
+            for query, expected in ((".x == .y", b"false\n"), (".x < .y", b"true\n"),
+                                    ("[.y,.x] | sort | [length, .[0] == .[1]]", b"[2,false]\n"),
+                                    ("[.x,.y,.x] | unique | length", b"2\n"),
+                                    ('select(.x != .y) | "differs"', b'"differs"\n'),
+                                    ("([.x,.y] - [.x]) == [.y]", b"true\n"),
+                                    ("[.x,.y] | max == .[1]", b"true\n"),
+                                    ("[.x,.y] | index([[0]])", b"null\n"),
+                                    (".x as $x | .y | contains($x)", b"false\n"),
+                                    (".x as $x | .x | contains($x)", b"true\n")):
+                with self.subTest(opening=opening, query=query):
+                    self.check(["-c", query], data, expected)
 
     def test_one_scientific_number_does_not_slow_down_every_row(self):
         # Each row must not scan the whole document again.

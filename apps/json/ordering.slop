@@ -16,14 +16,16 @@ pub fn compare(a b:Bytes)->usize = {
   if next_json(lhs,0)!=a.len || next_json(rhs,0)!=b.len { return compare_bytes(a,b) }
   return compare_nodes(lhs,1,rhs,1)
  }
- if x==3 then compare_numbers(a,b)
- else if x==4 then compare_bytes(decoded(inner(a)),decoded(inner(b)))
- else 1
+ if x==4 {
+  let p=inner(a)
+  let q=inner(b)
+  if !contains(p,92) && !contains(q,92) { return compare_bytes(p,q) }
+  scratch { return compare_bytes(decoded(p),decoded(q)) }
+ }
+ if x==3 then compare_numbers(a,b) else 1
 }
 
-// Arrays compare lexicographically. Objects first compare their sorted key
-// lists, then values in key order. Both operands can share a scratch stack.
-fn compare_entries(a b:Json,lo hi start stop:usize)->usize = {
+fn compare_names(a b:Json,lo hi start stop:usize)->usize = {
  let n=if hi-lo<stop-start then hi-lo else stop-start
  for i in 0..n {
   let x=name_of(a,word_get(a.scratch,lo+i))
@@ -31,25 +33,33 @@ fn compare_entries(a b:Json,lo hi start stop:usize)->usize = {
   let cmp=compare_bytes(x,y)
   if cmp!=1 { return cmp }
  }
- if hi-lo!=stop-start { return if hi-lo<stop-start then 0 else 2 }
- for i in 0..n {
-  let cmp=compare_nodes(a,word_get(a.scratch,lo+i),b,word_get(b.scratch,start+i))
-  if cmp!=1 { return cmp }
- }
- 1
+ if hi-lo==stop-start then 1 else if hi-lo<stop-start then 0 else 2
 }
 
+// Arrays compare lexicographically. Objects first compare their sorted key
+// lists, then values in key order. Both operands can share a scratch stack.
+// One call per level leaves room for the parser's full depth. A sort makes
+// many comparisons, so free decoded names and key lists after each object.
 pub fn compare_nodes(a:Json,x:usize,b:Json,y:usize)->usize = {
  let c=kind(a,x)
  if c!=kind(b,y) || (c!=91 && c!=123) { return compare(value(a,x),value(b,y)) }
  if c==123 {
-  let lo=object_keys(a,x,true)
-  let hi=word_len(a.scratch)
-  let start=object_keys(b,y,true)
-  let cmp=compare_entries(a,b,lo,hi,start,word_len(b.scratch))
-  word_truncate(b.scratch,start)
-  word_truncate(a.scratch,lo)
-  return cmp
+  scratch {
+   let lo=object_keys(a,x,true)
+   let hi=word_len(a.scratch)
+   let start=object_keys(b,y,true)
+   let mut cmp=compare_names(a,b,lo,hi,start,word_len(b.scratch))
+   for i in 0..hi-lo {
+    if cmp!=1 { break }
+    let p=word_get(a.scratch,lo+i)
+    let q=word_get(b.scratch,start+i)
+    let k=kind(a,p)
+    cmp=if k==91 || k==123 then compare_nodes(a,p,b,q) else compare(value(a,p),value(b,q))
+   }
+   word_truncate(b.scratch,start)
+   word_truncate(a.scratch,lo)
+   return cmp
+  }
  }
  let mut i=x+5
  let mut j=y+5
@@ -64,16 +74,6 @@ pub fn compare_nodes(a:Json,x:usize,b:Json,y:usize)->usize = {
  if i<left then 2 else if j<right then 0 else 1
 }
 
-fn element(a:Json,x:usize,b:Json,y:usize)->Bool = {
- let end=children_end(a,x)
- let mut i=x+5
- while i<end decreases end-i {
-  if includes(a,i,b,y) { return true }
-  i=children_end(a,i)
- }
- false
-}
-
 fn includes(a:Json,x:usize,b:Json,y:usize)->Bool = {
  let c=kind(a,x)
  if rank(c)!=rank(kind(b,y)) { return false }
@@ -83,10 +83,13 @@ fn includes(a:Json,x:usize,b:Json,y:usize)->Bool = {
   return part.len==0 || find_bytes(text,0,part)<text.len
  }
  if c==91 {
+  let stop=children_end(a,x)
   let end=children_end(b,y)
   let mut i=y+5
   while i<end decreases end-i {
-   if !element(a,x,b,i) { return false }
+   let mut k=x+5
+   while k<stop && !includes(a,k,b,i) decreases stop-k { k=children_end(a,k) }
+   if k==stop { return false }
    i=children_end(b,i)
   }
   return true

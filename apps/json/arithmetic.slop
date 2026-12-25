@@ -118,8 +118,10 @@ fn repeat_text(s:Bytes,n:f64)->Result[Bytes,CalcError] !{alloc,state} = {
  Ok(vec_bytes(b))
 }
 
-fn combine(a b:Bytes)->Result[Bytes,CalcError] !{alloc,state} = {
- if a.len>67108864 || b.len>67108864-a.len { return Err(ValueLimit) }
+fn combine(a b:Bytes)->Result[Bytes,CalcError] = {
+ if a.len>67108864 || b.len>67108864-a.len {
+  return if a[0]==123 then merge_objects(a,b,false) else Err(ValueLimit)
+ }
  let left=inner(a)
  let right=inner(b)
  let mut result=byte_vec()
@@ -146,7 +148,7 @@ fn members(j:Json,id:usize)->WordMap = {
  m
 }
 
-fn merge_into(dst:Buffer,a b:Json,x y:usize)->Unit = {
+fn merge_into(dst:Buffer,a b:Json,x y:usize,deep:Bool)->Unit = {
  scratch {
   let left=members(a,x)
   let right=members(b,y)
@@ -165,21 +167,23 @@ fn merge_into(dst:Buffer,a b:Json,x y:usize)->Unit = {
    let s=row.src
    buf_append(dst,s[word_get(row.tape,id+3)-1..word_get(row.tape,id+4)+1])
    buf_push(dst,58)
-   if kind(a,l)==123 && kind(b,r)==123 then merge_into(dst,a,b,l,r)
+   if deep && kind(a,l)==123 && kind(b,r)==123 then merge_into(dst,a,b,l,r,true)
    else buf_append(dst,value(row,id))
   }
   buf_push(dst,125)
  }
 }
 
-fn merge_objects(a b:Bytes)->Result[Bytes,CalcError] = {
- // The output uses original key and value spans and never exceeds their combined size.
- if a.len>67108864 || b.len>67108864-a.len { return Err(ValueLimit) }
+// The operands can exceed 64 MiB together. Members that are replaced do not
+// count towards the limit.
+fn merge_objects(a b:Bytes,deep:Bool)->Result[Bytes,CalcError] = {
+ if a.len>67108864 || b.len>67108864 { return Err(ValueLimit) }
  let left=json(a)
  let right=json(b)
  if next_json(left,0)!=a.len || next_json(right,0)!=b.len { return Err(BadNumber) }
  let dst=buffer()
- merge_into(dst,left,right,1,1)
+ merge_into(dst,left,right,1,1,deep)
+ if buf_size(dst)>67108864 { return Err(ValueLimit) }
  Ok(buf_take_bytes(dst))
 }
 
@@ -287,7 +291,7 @@ pub fn arithmetic(a b:Bytes,op:usize)->Result[Bytes,CalcError] = {
   if b=="null" { return Ok(a) }
   if a[0]==b[0] && contains("\"[{",a[0]) { return combine(a,b) }
  } else if op==65 && a[0]==91 && b[0]==91 then { return difference(a,b) }
- else if op==66 && a[0]==123 && b[0]==123 then { return merge_objects(a,b) }
+ else if op==66 && a[0]==123 && b[0]==123 then { return merge_objects(a,b,true) }
  else if op==66 && a[0]==34 then {
   let n=number(b)?
   return repeat_text(a,n)
@@ -308,7 +312,7 @@ fn add_range(j:Json,id base end:usize,object:Bool)->Result[Bytes,CalcError] = {
  let mut total=real(0)
  let mut count=0
  let mut first=""
- let mut b=byte_vec()
+ let b=buffer()
  while i<end decreases end-i {
   let child=if object then word_get(j.scratch,i) else i
   i=if object then i+1 else children_end(j,i)
@@ -322,18 +326,25 @@ fn add_range(j:Json,id base end:usize,object:Bool)->Result[Bytes,CalcError] = {
    total=total+n
   } else if term[0]==first[0] && contains("\"[{",term[0]) then {
    let body=inner(term)
-   if count==1 { vec_push(mut b,term[0]) }
+   if count==1 { buf_push(b,term[0]) }
    if term[0]!=34 && skip_space(body,0)==body.len { continue }
-   if term[0]!=34 && vec_len(b)>1 { vec_push(mut b,44) }
-   if vec_len(b)>67108863 || body.len>67108863-vec_len(b) { return Err(ValueLimit) }
-   vec_extend(mut b,body)
+   let comma=if term[0]!=34 && buf_size(b)>1 then 1 else 0
+   if buf_size(b)+comma>67108863 || body.len>67108863-comma-buf_size(b) then {
+    if term[0]!=123 { return Err(ValueLimit) }
+    buf_push(b,125)
+    let merged=merge_objects(buf_take_bytes(b),term,false)?
+    buf_append(b,merged[0..merged.len-1])
+   } else {
+    if comma!=0 { buf_push(b,44) }
+    buf_append(b,body)
+   }
   } else if count>1 { return Err(WrongKind) }
  }
  if count==0 { return Ok("null") }
  if count==1 { return Ok(if rendered(j) then first else retained(first)) }
  if numeric(first[0]) { return Ok(formatted(total)) }
- vec_push(mut b,first[first.len-1])
- Ok(vec_bytes(b))
+ buf_push(b,first[first.len-1])
+ Ok(buf_take_bytes(b))
 }
 
 pub fn add_values(j:Json,id:usize)->Result[Bytes,CalcError] = {
