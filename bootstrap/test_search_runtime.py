@@ -569,7 +569,11 @@ class SearchRuntimeTests(unittest.TestCase):
                     self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT")):
             self.require_malformed_search(exe)
             lines = self.run_records(exe, data)
+            # Before 10.43, PCRE2 also lets \z match in front of malformed bytes.
+            early = self.run_records(exe, record("P", rb"\z", b"caf\xe9", 0)) == [b"P 3:3 - - 4:4 - -"]
             for (pattern, subject, start, want), got in zip(cases, lines, strict=True):
+                if early and pattern == rb"\z":
+                    want = b" 3:3 - -" + want
                 with self.subTest(build=exe.name, pattern=pattern, subject=subject[-6:], start=start):
                     self.assertEqual(got, b"P" + want)
 
