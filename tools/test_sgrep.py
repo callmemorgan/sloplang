@@ -1283,6 +1283,15 @@ class GrepTests(AppTests):
             self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/sub/hit:x\n", os.fsencode(error)))
             blocked.unlink()
 
+    @unittest.skipUnless(os.access("/proc/self/pagemap", os.R_OK), "needs Linux procfs")
+    def test_a_file_without_an_end_is_an_error(self):
+        # Its size is 0, but it covers the whole address space of this process.
+        path = f"/proc/{os.getpid()}/pagemap"
+        run = subprocess.run([self.exe, "needle", path], capture_output=True, timeout=30,
+                             preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)))
+        error = f"sgrep: {path}: {os.strerror(errno.EFBIG)}\n"
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", error.encode()))
+
     def test_only_selected_files_can_fail_to_open(self):
         self.write("d/a.c", b"x\n")
         for name in ("d/b.txt", "d/no.c"):

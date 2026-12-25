@@ -246,6 +246,26 @@ class NativeLimitedTests(LimitedChecks, unittest.TestCase):
                 self.assertFalse(result.stdout)
                 self.assertIn(b"unavailable on wasm32-wasi", result.stderr)
 
+    @unittest.skipUnless(os.access("/proc/self/cmdline", os.R_OK), "needs Linux procfs")
+    def test_a_generated_file_past_the_cap_is_an_error(self):
+        # A lower cap stands in for the usual 64 MiB.
+        code = subprocess.check_output(self.compiler, input=DUMP.encode(), cwd=self.work, timeout=10)
+        self.exe = self.work / "capped"
+        build_c(self.exe, b"#define PT_GENERATED 8192\n" + code)
+        child = subprocess.Popen(["sh", "-c", "echo; read line", "x" * 9000],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.communicate)
+        child.stdout.read(1)
+        (self.tree / "endless").symlink_to(f"/proc/{child.pid}/cmdline")
+        (self.tree / "large").write_bytes(b"y" * 20000)
+        large = (b"tree", 1, 0, 20000, b"y" * 20000)
+        for limit in ("all", 20000, 8191):
+            with self.subTest(limit=limit):
+                rows = self.scan("tree", 512+8+4, 1, limit)
+                self.assertEqual(rows[b"tree/large"], large if limit != 8191 else (*large[:4], b""))
+                kind, error, *_, data = rows[b"tree/endless"][1:]
+                self.assertEqual((kind, error, data), (1, 0, b"") if limit == 8191 else (0, errno.EFBIG, b""))
+
     def test_oversized_sparse_file_and_descriptor_races(self):
         # Interpose inside this one C translation unit. Do not depend on
         # scheduler timing or require LD_PRELOAD on static builds.

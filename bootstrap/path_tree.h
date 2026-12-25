@@ -375,6 +375,12 @@ static uint8_t *pt_buffer(PtWorker *w, size_t cap, bool transient) {
     return w->scratch;
 }
 
+// Some generated files, such as /proc/self/pagemap, are practically endless.
+// They report no size, so stop reading one that gets this large.
+#ifndef PT_GENERATED
+#define PT_GENERATED (64 << 20)
+#endif
+
 // Read only regular files. Do not trust the directory entry's type, or
 // assume a mutable file still has exactly the length returned by fstat.
 static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
@@ -435,6 +441,10 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
                     close(fd);
                     return empty;
                 }
+            }
+            if (!s.st_size && len >= PT_GENERATED) {
+                *error = EFBIG;
+                break;
             }
             size_t bigger = cap < 4096 ? 4096 : add(cap, cap);
             if (bigger > limit) bigger = limit + 1;
