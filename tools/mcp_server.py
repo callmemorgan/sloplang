@@ -1093,65 +1093,73 @@ class Tools:
 
 # What the client sees
 
-def text(description, **more):
-    return {"type": "string", "description": description, **more}
+def text(description=None, **more):
+    return {"type": "string", **({"description": description} if description else {}), **more}
 
 
-def flag(description):
-    return {"type": "boolean", "description": description}
+def flag(description=None):
+    return {**text(description), "type": "boolean"}
 
 
-def words(description):
-    return {"type": "array", "items": {"type": "string"}, "description": description}
+def words(description=None):
+    return {**text(description), "type": "array", "items": {"type": "string"}}
 
 
-FORMAT = text("text (default, much shorter) or json", enum=["text", "json"])
-SUITE = "Path of a test suite. This runs the project's programs"
-FILE = "Path of a Slop file, from the root. If it's unique, its end is enough"
+def some(schema):
+    return {**schema, "minItems": 1, "maxItems": 100}
+
+
+def rare(schema):
+    """Something that programs pass, but hardly any agent. It works, but listed() leaves it out."""
+    return {**schema, "rare": True}
+
+
+NUMBER = {"type": "integer", "minimum": 1}
+# A client shows its model all of this before the first call, so every word costs something in each session. INSTRUCTIONS says once what several tools share.
+SUITE = "Test suite to run, such as tests.tsv"
 TOOLS = {
-    "slop_outline": ("List the types and functions of a Slop file, folder or project, with signatures, effects and contracts but no bodies. Start here in unknown code.",
-                     {"path": text("File or folder (default: the whole project)"), "effects": flag("Also infer effects that aren't declared (default: only for a single file)")}, ()),
-    "slop_focus": ("Show the source of functions or types by name, with the types and signatures that they use, their imports and what's declared nearby. You don't need to know the file. "
-                   "Pass all names you need at once. What this session already showed isn't repeated unless it changed.",
-                   {"symbols": {**words("Names, such as [\"parse\", \"Reply\", \"eval.slop.split\"]. The end of a file's path can come first"), "minItems": 1, "maxItems": 100},
-                    "file": text("Only look in this file. std/ names a file of the standard library"),
-                    "context": flag("Also show what they use and what's nearby (default: true)"), "include_seen": flag("Repeat what this session already showed, if you no longer have it"),
-                    "callers": flag("Also list what uses each one"), "suite": text(SUITE + ". Also list the branches that no test reaches")}, ("symbols",)),
-    "slop_refs": ("Find the declaration of a name and every reference to it. Follows imports and scopes, so there are no false matches as with grep.",
-                  {"symbol": text("NAME, or OWNER.NAME for a field, variant, parameter or local"), "file": text("A file that declares or uses it. Only needed if the name isn't unique"),
-                   "line": {"type": "integer", "minimum": 1, "description": "A line where the name appears in file"}, "callers": flag("List the functions that use it instead of each place")}, ("symbol",)),
-    "slop_holes": ("For each _ in a file, show the type that's needed there and what fits. The compiler has checked every suggestion.", {"file": text(FILE), "all": flag("Try every function that could fit, however many there are")}, ("file",)),
-    "slop_rename": ("Rename a declaration and everything that refers to it, in all files. A dry run by default. To write the files, pass dry_run false and the revision from the dry run.",
-                    {"symbol": text("NAME, or OWNER.NAME for a field, variant, parameter or local"), "new_name": text("The new name"), "file": text("A file that declares or uses it"),
-                     "line": {"type": "integer", "minimum": 1}, "column": {"type": "integer", "minimum": 1}, "dry_run": flag("Default: true"),
-                     "revision": text("What the dry run gave you")}, ("symbol", "new_name")),
-    "slop_preview_edit": ("Check edits before you save them: types, ownership and effects in every program that uses the files. Shows the first mistake in each. Never writes to the project.",
-                          {"edits": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "additionalProperties": False, "required": ["file"], "properties": {
-                              "file": text("Path of a Slop file, from the root"), "revision": text("The file's revision from slop_outline or slop_focus. Leave it out for a new file"),
-                              "content": text("The whole new file"), "old_text": text("Text that appears exactly once"), "new_text": text("What replaces old_text"),
-                              "symbol": text("A function"), "body": text("Its new body, the part after =")}}},
-                           "prove": flag("Also compare effects, contracts and proofs with the files on disk, like slop_changes. Slower")}, ("edits",)),
-    "slop_receipt": ("Check a program in every way: types, proofs, generated inputs and, with a suite, tests. Says what each check found, assumed or left out.",
-                     {"file": text("A program, with a main"), "suite": text(SUITE), "skip": {"type": "array", "items": {"type": "string", "enum": ["proof", "tests", "inputs"]}, "description": "Checks to leave out"}}, ("file",)),
-    "slop_changes": ("Show what the uncommitted edits, or two Git revisions, do to effects, contracts, proofs and signatures. Lines with ! are regressions or couldn't be checked, and make strict fail. Use it before you finish.",
-                     {"base": text("The old revision (default: HEAD)"), "head": text("The new revision (default: the files on disk)"), "strict": flag("Say whether the CI gate would fail"),
-                      "entry": words("Only check these programs"), "suite": text(SUITE)}, ()),
+    "slop_outline": ("List what a file, a folder or std/ declares: signatures, effects and contracts, no bodies.",
+                     {"path": text("Default: the whole project"), "effects": flag("Infer undeclared effects")}, ()),
+    "slop_focus": ("Show the source of functions and types by name, with the signatures they use and what's nearby. You don't need to know the file. Pass every name you need at once.",
+                   {"symbols": some(words()), "file": text(), "context": flag("false: only the source"), "callers": flag("Also list what uses them"),
+                    "suite": text(SUITE + ". Lists branches that no test reaches"), "include_seen": flag("Repeat signatures shown before")}, ("symbols",)),
+    "slop_refs": ("Find every use of a name, without grep's false matches.",
+                  {"symbol": text(), "file": text(), "line": NUMBER, "callers": flag("Only list the functions that use it")}, ("symbol",)),
+    "slop_holes": ("Show the type that each _ in a file needs, and what fits there.", {"file": text(), "all": flag("Try every function")}, ("file",)),
+    "slop_rename": ("Rename a declaration and all its uses. Shows the changes first. To write them, pass dry_run false and the revision it gave you.",
+                    {"symbol": text(), "new_name": text(), "file": text(), "line": NUMBER, "column": NUMBER, "dry_run": flag(), "revision": text()}, ("symbol", "new_name")),
+    "slop_preview_edit": ("Check edits before you save them, in every program that uses the files. Each needs content (a whole file), old_text and new_text, or symbol and body (what follows a function's =).",
+                          {"edits": some({"type": "array", "items": {"type": "object", "required": ["file"], "properties": {
+                              "file": text(), "revision": text("Of the file, as other tools show it"), "content": text(), "old_text": text(), "new_text": text(), "symbol": text(), "body": text()}}}),
+                           "prove": flag("Also compare contracts and proofs")}, ("edits",)),
+    "slop_receipt": ("Check a program in every way: types, proofs, generated inputs and tests.",
+                     {"file": text(), "suite": text(SUITE), "skip": {"type": "array", "items": text(enum=["proof", "tests", "inputs"])}}, ("file",)),
+    "slop_changes": ("Show what uncommitted edits do to effects, contracts, proofs and signatures. Lines with ! are regressions or couldn't be checked.",
+                     {"base": text("Git revision, default HEAD"), "head": text("Default: the files on disk"), "suite": text(SUITE),
+                      "strict": rare(flag()), "entry": rare(words())}, ()),
 }
 for _, properties, _ in TOOLS.values():
-    properties["format"] = FORMAT
+    properties["format"] = rare(text(enum=["text", "json"]))
+# fits() explains these to those who break them.
+LIMITS = {"minItems", "maxItems", "minimum"}
 # Only code may contain zero bytes. The compiler says what's wrong with them.
 CODE = {"content", "old_text", "new_text", "body"}
 WRITES, RUNS = {"slop_rename"}, {"slop_focus", "slop_receipt", "slop_changes"}
-INSTRUCTIONS = """Slop's own tools, checked by its compiler. Prefer them to grep and cat for .slop files. Find code with slop_outline, slop_focus and slop_refs. \
-Pass the revision you got to slop_preview_edit, which checks an edit before you save it. When you're done, run slop_changes. \
-A report without regressions isn't a proof: read what it says under Not checked and Assumed."""
+INSTRUCTIONS = """Slop's compiler answers these, so prefer them to grep and cat for .slop files. \
+A symbol is a name like parse or Reply.Failed, and the end of its file's path can come first, as in eval.slop.parse or std.option.map. The end of a path is enough for a file too. \
+Before you finish, run slop_changes. No regressions isn't a proof: read Not checked and Assumed."""
+
+
+def brief(schema):
+    """A schema without what an agent doesn't have to read."""
+    return {key: brief(value) if isinstance(value, dict) else value for key, value in schema.items() if key not in LIMITS and not (isinstance(value, dict) and value.get("rare"))}
 
 
 def listed():
     rows = []
     for name, (description, properties, required) in TOOLS.items():
         rows.append({"name": name, "description": description,
-                     "inputSchema": {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False},
+                     "inputSchema": {"type": "object", "properties": brief(properties), **({"required": list(required)} if required else {})},
                      "annotations": {"readOnlyHint": name not in WRITES | RUNS, "destructiveHint": name in WRITES | RUNS, "openWorldHint": name in RUNS}})
     return rows
 
@@ -1276,7 +1284,7 @@ class Server:
 
     def call(self, name, arguments):
         """The result of a tool. A tool that fails gives an answer too, so the agent can read why."""
-        description, properties, required = TOOLS[name]
+        _, properties, required = TOOLS[name]
         arguments, form, choices, project = dict(arguments), arguments.get("format"), None, self.tools.project
         try:
             fits(arguments, {"type": "object", "properties": properties, "required": required}, "the call")

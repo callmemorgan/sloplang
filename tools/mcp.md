@@ -38,7 +38,9 @@ The server works in the folder the client starts it in. Choose another one with 
 
 The agent doesn't have to know which file something is in. If a name has several declarations, `slop_focus` shows them all, and `slop_refs` and `slop_rename` ask for the file. The end of a file's path can come before a name, so `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work if only one file ends that way. The same goes for file paths. Your project comes first. If it also declares `map`, ask for `std.option.map` to see the one in the standard library.
 
-Answers are short text by default, because an agent pays for every word it reads. With `"format": "json"`, a tool returns an object instead. A long outline first leaves out contracts, private functions and inferred effects, then shows only names, files or folders. It always says what's missing. Any other answer over 30,000 characters is cut, and says so.
+An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 900 tokens (3,900 characters). Parameters that only programs need aren't listed there, but they still work: `format` for every tool, and `strict` and `entry` for `slop_changes`. A wrong call gets an answer that names every parameter.
+
+Answers are short text by default. With `"format": "json"`, a tool returns an object instead. A long outline first leaves out contracts, private functions and inferred effects, then shows only names, files or folders. It always says what's missing. Any other answer over 30,000 characters is cut, and says so.
 
 ### What's nearby
 

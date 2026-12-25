@@ -167,10 +167,25 @@ class McpTests(unittest.TestCase):
         tools = {tool["name"]: tool for tool in client.ask("tools/list")["tools"]}
         self.assertEqual(sorted(tools), ["slop_changes", "slop_focus", "slop_holes", "slop_outline", "slop_preview_edit", "slop_receipt", "slop_refs", "slop_rename"])
         for tool in tools.values():
-            self.assertEqual((tool["inputSchema"]["type"], tool["inputSchema"]["additionalProperties"]), ("object", False))
-            self.assertLessEqual(set(tool["inputSchema"]["required"]), set(tool["inputSchema"]["properties"]))
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+            self.assertLessEqual(set(tool["inputSchema"].get("required", ())), set(tool["inputSchema"]["properties"]))
         self.assertEqual([name for name, tool in tools.items() if tool["annotations"]["readOnlyHint"]], ["slop_outline", "slop_refs", "slop_holes", "slop_preview_edit"])
         self.assertEqual(client.close(), 0)
+
+    def test_what_an_agent_pays_before_its_first_call(self):
+        client = self.start()
+        told = client.ask("initialize", {})["instructions"]
+        tools = [{key: tool[key] for key in ("name", "description", "inputSchema")} for tool in client.ask("tools/list")["tools"]]
+        # Every session of every agent reads this, even if it never calls a tool.
+        self.assertLess(len(told) + len(json.dumps(tools, separators=(",", ":"))), 4_000)
+        shown = json.dumps(tools)
+        for word in ("additionalProperties", "minItems", "maxItems", "minimum", "rare", "format", "strict", "entry"):
+            self.assertNotIn(f'"{word}"', shown)
+        # What isn't listed works anyway, and a wrong call says so.
+        self.assertEqual(client.data("outline", path="main.slop")["files"][0]["file"], "main.slop")
+        self.assertIn("It takes base, head, suite, strict, entry, format", client.problem("changes", nope=1))
+        self.assertIn("symbols needs 1 to 100 items", client.problem("focus", symbols=[]))
+        self.assertIn("line has to be at least 1", client.problem("refs", symbol="main", file="main.slop", line=0))
 
     def test_messages_that_make_no_sense(self):
         client = self.start()

@@ -28,7 +28,7 @@ BOOL, BYTES, USIZE, INTEGER, NUMBER = ("Bool", ()), ("Bytes", ()), ("usize", ())
 USE = re.compile(r"\buse\s+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)")
 # These read the bytes of a file that may not even parse.
 QUOTED = re.compile(rb'"(?:\\.|[^"\\\n])*"|//[^\r\n]*')
-MAIN = re.compile(rb"\bfn\s+main\b")
+MAIN = re.compile(rb"fn(?<!\wfn)\s+main\b")
 STORED = re.compile(rb"\bstatic\s+fn\b")
 # The folder that slop mcp works in. It never reads a project's file outside it, even to see whether that uses a name.
 CONFINED = os.environ.get("SLOP_CONFINED")

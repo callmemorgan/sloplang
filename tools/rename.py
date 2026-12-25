@@ -196,7 +196,8 @@ def repository(path):
 
 def spelling(*names):
     """Match whole words in the bytes of a file."""
-    return re.compile(rb"(?<![A-Za-z0-9_])(?:" + "|".join(names).encode() + rb")(?![A-Za-z0-9_])")
+    # The regex starts with the name itself, so Python can jump to it.
+    return re.compile("|".join(rf"{name}(?<![A-Za-z0-9_]{name})(?![A-Za-z0-9_])" for name in names).encode())
 
 
 def mentions(root, target, inside):
