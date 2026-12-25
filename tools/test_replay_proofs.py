@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from tools import replay_proofs
+
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT/"examples/contracts"
@@ -89,6 +91,13 @@ class ReplayTests(unittest.TestCase):
         self.replay(0, "Replayed 2 saved proofs")
         (self.work/"gone.proof").symlink_to("nowhere.proof")
         self.replay(1, "gone.proof: cannot read this proof", "Replayed 2 saved proofs without Z3. 1 failed.")
+
+    @unittest.skipUnless((ROOT/".git").exists(), "needs a Git checkout")
+    def test_every_saved_proof_in_the_repository_is_found(self):
+        ran = subprocess.run(["git", "ls-files", "-z", "*.proof"], cwd=ROOT, capture_output=True, text=True, check=True)
+        saved = {ROOT/name for name in ran.stdout.split("\0") if name}
+        self.assertTrue(saved)
+        self.assertLessEqual(saved, {*replay_proofs.find(ROOT)[0]})
 
     def test_no_proofs_is_an_error(self):
         for path in self.work.glob("*.proof"):

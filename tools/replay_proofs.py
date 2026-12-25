@@ -46,19 +46,28 @@ def named_after(proof):
     return max(beside, key=lambda path: len(path.stem), default=None)
 
 
-def replay(proof, sources, bits):
-    """Return why a proof was left out and why it failed. Both are empty when it replays."""
+def locate(proof, sources):
+    """Return the source, target, word size and library function of a proof. A ValueError says why there are none."""
     try:
         unit = json.loads(proof.read_bytes())["unit"]
         covered, target, width = unit["modules"][0], unit["target"], unit["usize_bits"]
         library = unit["entry"].partition("_")[2] if unit["library"] else None
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
-        return "", f"cannot read this proof. {type(exc).__name__}: {exc}"
+        raise ValueError(f"cannot read this proof. {type(exc).__name__}: {exc}") from exc
     source, expected = sources.get(covered), named_after(proof)
     if source is None:
-        return "", "it covers a source file that has changed or is missing"
+        raise ValueError("it covers a source file that has changed or is missing")
     if expected and digest(expected) != covered:
-        return "", f"it covers {os.path.relpath(source, proof.parent)}, not {expected.name}"
+        raise ValueError(f"it covers {os.path.relpath(source, proof.parent)}, not {expected.name}")
+    return source, target, width, library
+
+
+def replay(proof, sources, bits):
+    """Return why a proof was left out and why it failed. Both are empty when it replays."""
+    try:
+        source, target, width, library = locate(proof, sources)
+    except ValueError as exc:
+        return "", str(exc)
     if target == "native" and width != bits:
         return f"needs a {width}-bit compiler", ""
     command = [sys.executable, "-I", "-S", ROOT/"tools/certify.py", source, "--target", target, "--recheck", proof]

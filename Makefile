@@ -24,7 +24,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-ts-maps prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
@@ -241,6 +241,31 @@ check-certificate: ready
 	$(PYTHON) -I -S tools/certify.py apps/ts/utf8.slop --library char_at \
 	    --recheck "$$work/reader.proof"
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/replay_proofs.py
+
+# Check the proof of the kernel's rules in proofs/kernel. Then let the proved
+# checker decide every saved proof again. Both need the pinned Lean release.
+# Native proofs for the other word size also need build/slopc32.
+LEAN ?= $(if $(wildcard build/lean/bin/lake),$(abspath build/lean/bin))
+check-kernel-proof: export PATH := $(if $(LEAN),$(LEAN):)$(PATH)
+check-kernel-proof: ready
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/check_kernel_proof.py --compiler "$(SLOPC)" $(patsubst %,--compiler %,$(wildcard build/slopc32))
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_kernel_proof
+
+# Network access is opt-in. The archive must have the pinned hash before
+# anything reads it. It holds programs for Linux on x86-64.
+LEAN_PIN = proofs/kernel/lean.sha256
+LEAN_ARCHIVE = $(lastword $(shell cat $(LEAN_PIN)))
+LEAN_RELEASE = $(lastword $(subst :, ,$(shell cat proofs/kernel/lean-toolchain)))
+fetch-lean: | build
+	curl -fsSL --retry 3 -o "build/$(LEAN_ARCHIVE)" "https://github.com/leanprover/lean4/releases/download/$(LEAN_RELEASE)/$(LEAN_ARCHIVE)"
+	cd build && sha256sum --check ../$(LEAN_PIN)
+	rm -rf build/lean && mkdir build/lean
+	tar --zstd -xf "build/$(LEAN_ARCHIVE)" -C build/lean --strip-components=1
+	rm "build/$(LEAN_ARCHIVE)"
+
+build/slopc32: build/compiler.slop | ready
+	"$(SLOPC)" --compiler < $< > $@.c
+	$(call NATIVE,-m32) $@ < $@.c
 
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives

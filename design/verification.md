@@ -176,6 +176,24 @@ Replay needs no solver installation. It trusts the compiler front end, the sourc
 
 `make check-certificate` first builds and checks native proofs for the filter and the [TypeScript reader](../GUIDE.md#prove-the-typescript-reader-from-source), along with a WebAssembly proof for binary search, all without Z3. It then [replays every saved proof](../tools/replay_proofs.py) in the repository using Python’s isolated mode with site packages disabled. Each proof identifies its sources by content, and the script uses that to locate them. A proof fails if a source has changed or is missing, or if the proof is named after a different file beside it. The script reads the target and any library function from the proof itself. WebAssembly proofs replay on both 32-bit and 64-bit hosts. The script skips native proofs for the other word size and lists them by name. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
+## A proof of the kernel's rules
+
+The checker for saved proofs is called the proof kernel. [One page](proof-kernel.md) describes all of its rules and says why each one is right. Those rules now have a [machine-checked proof](../proofs/kernel/README.md) in Lean 4. That proof covers a second checker that follows the Python kernel rule by rule. If that checker accepts a refutation, no assignment makes the question true. If it accepts a witness, some assignment does.
+
+[Run `make check-kernel-proof`](../GUIDE.md#check-the-proof-kernel-itself) to check it all. The target builds the proof with a pinned Lean release and lists its axioms, which are statements a proof assumes. It also checks that the compiled checker runs the code the proof covers. Then it [replays every saved proof](../tools/check_kernel_proof.py) in the repository, writes down each question and has the proved checker decide it again. All answers must be yes. A [fixed set of questions](../proofs/kernel/cases.json) with mostly bad evidence makes sure it can also say no. The [tests](../tools/test_kernel_proof.py) break a rule, leave a gap in the proof, swap the checker's code and damage a certificate. Each time, the target fails.
+
+What a reader of a saved proof still trusts:
+
+| Part | What we know about it |
+| --- | --- |
+| `slopc`, the source rules, the models of the runtime and the expression builder | Tests and review. This code decides which questions to ask, and it is much larger than the kernel. |
+| The Python kernel | Its rules are proved, but the Python code is not. Apart from limits on size and work, tests found no difference between it and the proved checker. |
+| Python, its standard library and the computer | Nothing. |
+
+For the saved proofs in this repository, the proved checker can replace the Python kernel in that list. Then you trust Lean and [a few files](../proofs/kernel/README.md#what-you-still-have-to-trust) instead. They define a question, state the theorems, read the questions and run the check. `./slop check` and `./slop verify` always run the Python kernel.
+
+The theorem also covers the extra rules for linked code, but those checks keep no evidence. So only a few fixed questions and the proof connect the two checkers there.
+
 ## Local proof search
 
 With [`--no-z3` on a build](../GUIDE.md#build-without-z3-or-a-saved-proof), the driver serializes the proof in memory. It asks the compiler for a fresh tree, regenerates the questions and checks every step. It compares the revision, modules, target, word size, function reports, obligation count and generated C digest across the two runs. Only the replayed tree supplies the C code for the build. There is no proof file to keep in sync.
@@ -580,6 +598,8 @@ The build runs the same check on the finished file before it replaces the output
 | The Python verifier, which turns them into questions | The compiler and linker that produced the instructions |
 | The proof kernel and the WebAssembly model | Z3, or the search that found the proof |
 | Your WebAssembly engine, Python and computer | The names and comments in the file |
+
+The rules of the proof kernel have [a proof of their own](#a-proof-of-the-kernels-rules). The kernel stays in this table because `verify` runs the Python code, which that proof doesn't cover.
 
 Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `slices` lists the slice arguments of each function and `writable` lists the ones it can change. `refers_to` gives the full names of the functions and types that a contract mentions, since two modules can use the same name for different things. `notes` explains the operators in the contracts. Quoted text is plain ASCII without comments. Any other character appears as its UTF-8 bytes, such as `\xc3\xa9` for `é`. A long string shows each space as `\x20`, because a terminal could wrap it and make some of its words look like a line of the report. With `--expect`, `expected` gives the hash of that file and of each file it imports. It also lists the functions it describes and, under `not_mentioned`, the exports it leaves out.
 

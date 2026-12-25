@@ -14,7 +14,7 @@ Keep the patch focused. Review generated changes, remove private data and add a 
 
 The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. Keep milestone IDs stable when priorities change. When a feature lands, move its ID and a link to a working [example](examples/README.md) to [Unreleased](CHANGELOG.md#unreleased-on-main). Give new milestones the next unused ID.
 
-[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One job rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). Every group in `make check-verified` and `make check-tests` has its own job. The last two jobs build a library that carries its proof and check that file on a computer with a different processor.
+[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One job rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). Every group in `make check-verified` and `make check-tests` has its own job. Another job checks the [proof of the proof kernel's rules](proofs/kernel/README.md). The last two jobs build a library that carries its proof and check that file on a computer with a different processor.
 
 CI installs Go 1.27, Node 24 and Zig 0.16 for the jobs that need them. A job fails if any of its tests are skipped. When you add a test module, add it to one group in the [Makefile](Makefile). `tools.test_ci` fails until you do. The `tests-apps` job also runs `make test-repairs`, which builds and runs deliberately broken compilers.
 
@@ -35,6 +35,7 @@ For broader checks, install the [development dependencies](GUIDE.md#development-
 - `python3 -m unittest tools.test_focus_case tools.test_view_diagnostics` checks multi-file previews and borrow diagnostics. It compiles and runs trusted examples in temporary directories.
 - `make check-cache` compares [cached edits, rejections and repeat builds](bootstrap/README.md#persistent-native-cache) against clean processes for the compiler and five app entry files.
 - `make check-verified` includes the [proofs about parts of the compiler and the C runtime](GUIDE.md#verification-experiments). Each proof records a digest of the source it describes and fails when that source changes. Review the change against the proof before you update the digest.
+- `make check-kernel-proof` checks the [proof of the proof kernel's rules](GUIDE.md#check-the-proof-kernel-itself) and has the proved checker decide every saved proof again. It needs Lean, which `make fetch-lean` downloads.
 - `make check-map` tests [ordered maps](design/card.md#ordered-maps), compares inventory reports with Python and [replays compiler lookups](design/building-slop.md#measure-a-map-on-compiler-bindings).
 - `make verify-seed` checks that the pinned compiler reproduces both generated files. An ordinary compiler edit can change that output. Follow the [snapshot guide](bootstrap/snapshot/README.md) when deliberately updating the seed.
 

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import z3
 
-from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms, replay_terms, slice_terms
+from lab import (division_kernel, integer_kernel as kernel, integer_search as search, integer_terms as terms, product_kernel,
+                 range_kernel, replay_terms, slice_terms)
 
 
 def question(*facts):
@@ -235,6 +236,26 @@ assert "z3" not in sys.modules
                 with self.subTest(nodes=nodes), self.assertRaises(kernel.Invalid):
                     check()
         kernel.evaluate([a, b, one, ("=", 0, 2), ("and", 1, 3)], [1, True])
+
+    def test_the_cases_for_the_proved_checker_get_the_same_answers_here(self):
+        # CI gives this file to the checker in proofs/kernel too.
+        path = Path(__file__).resolve().parents[1]/"proofs/kernel/cases.json"
+        problems = {"scalar": division_kernel.Problem, "slices": division_kernel.Problem, "model": product_kernel.ModelProblem,
+                    "operand": lambda nodes, _: kernel.Problem(nodes), "linked": division_kernel.InstructionProblem}
+        for case in json.loads(path.read_bytes())["questions"]:
+            nodes, kind, budget = [tuple(n) for n in case["nodes"]], "witness" if "witness" in case else "refutation", kernel.Budget()
+            with self.subTest(case["why"]):
+                try:
+                    if case["checker"] == "ranges":
+                        range_kernel.check(nodes, case[kind], budget, witness=kind == "witness")
+                    elif kind == "witness":
+                        kernel.evaluate(slice_terms.lower(nodes), case[kind])
+                    else:
+                        problems[case["checker"]](slice_terms.lower(nodes), budget).refute(case[kind], budget)
+                    answer = "accept"
+                except kernel.Invalid:
+                    answer = "reject"
+                self.assertEqual(answer, case["expected"])
 
     def test_resource_and_profile_limits_do_not_prove_a_claim(self):
         x, y = z3.Ints("x y")

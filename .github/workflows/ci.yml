@@ -131,6 +131,27 @@ jobs:
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
 
+  # The rules of the proof kernel have a proof of their own. The checker that
+  # belongs to it then decides every saved proof again, for both word sizes.
+  kernel-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean and a 32-bit C library
+        run: |
+          make -s fetch-lean
+          sudo apt-get update -q
+          sudo apt-get install -qy gcc-multilib
+      - name: Build Slop for both word sizes
+        run: make -s build/slopc32 CFLAGS=-O1
+      - name: Check the proof of the kernel's rules and every saved proof
+        run: make -s check-kernel-proof 2>&1 | tee tests.log
+      - name: Fail if a proof or a test was left out
+        run: "! grep -E '^Skipped|skipped=' tests.log"
+
   # One computer builds a library. Another one with a different processor then
   # checks that file by itself, offline and without Z3 or a linker.
   library:

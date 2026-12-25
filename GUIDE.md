@@ -1210,6 +1210,21 @@ For a module without a `main` function, name a contracted function with `--libra
 
 [The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves), [byte counts](#prove-recursion-across-files) and [parallel folds](#prove-a-parallel-byte-count). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
+## Check the proof kernel itself
+
+A small checker decides whether the evidence in a saved proof settles its questions. The [rules of that checker](design/proof-kernel.md) have a [proof in Lean](proofs/kernel/README.md). On Linux with an x86-64 processor, two commands check it. You need `curl`, `zstd` and a C compiler.
+
+```sh
+make fetch-lean
+make check-kernel-proof
+```
+
+The first one downloads Lean 4.37.1, compares it with a pinned hash and unpacks it into `build/lean`. Together that takes about 4 GB while it runs. `make clean` deletes it along with the rest of `build`. The second one builds the proof and lists its axioms, the statements that it assumes. They must be Lean's own. It then replays every saved proof in the repository and has the proved checker decide each question again. That takes about a minute. The last line before the tests counts the questions.
+
+The proof covers the rules of the checker. It doesn't cover the Python code that `./slop check` and `./slop verify` run, or the code that writes the questions. The [verification page](design/verification.md#a-proof-of-the-kernels-rules) lists what you still have to trust.
+
+On a 64-bit computer, the one saved proof for 32-bit computers is skipped. To include it, install a 32-bit C library and run `make build/slopc32` first. On another system, [install Lean](https://lean-lang.org/install/) yourself and run only the second command. It stops if the version is wrong.
+
 ## Check the contract suite without Z3
 
 From the repository root, run the [contract suite](examples/contracts/tests.tsv) with the native compiler and Python 3.11 or later.

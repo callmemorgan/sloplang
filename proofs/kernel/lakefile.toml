@@ -1,0 +1,11 @@
+name = "kernel"
+defaultTargets = ["Kernel", "check"]
+# With everything else that make builds, so that make clean removes it.
+buildDir = "../../build/kernel-proof"
+
+[[lean_lib]]
+name = "Kernel"
+
+[[lean_exe]]
+name = "check"
+root = "Main"

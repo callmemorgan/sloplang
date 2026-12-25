@@ -22,6 +22,12 @@ class WorkflowTests(unittest.TestCase):
             if "matrix:" in job:
                 self.assertIn("make -s ${{ matrix.group }} ", job)
 
+    def test_the_proof_of_the_kernel_has_a_job(self):
+        job = WORKFLOW.partition("\n  kernel-proof:\n")[2].partition("\n\n")[0]
+        for command in ("make -s fetch-lean", "make -s build/slopc32 ", "make -s check-kernel-proof 2>&1 | tee tests.log",
+                        "! grep -E '^Skipped|skipped=' tests.log"):
+            self.assertIn(command, job)
+
     def test_every_module_runs_once(self):
         """Without a job, a test can stay broken until someone runs it by hand."""
         commands = [line for line in WORKFLOW.splitlines() if "-m unittest" in line]

@@ -58,7 +58,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
 | V39 · [Programs that carry their evidence](verification.md#libraries-with-their-own-evidence) · First library delivered | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
 | V40 · Effects | Establish what a program does with files, output, failures and workers. |
-| V41 · The trusted core | Justify the checker's basic rules without relying on the checker. |
+| V41 · [The trusted core](verification.md#a-proof-of-the-kernels-rules) · Rules of the proof kernel delivered | Justify the checker's basic rules without relying on the checker. The rules of the proof kernel have a proof in Lean, and a checker with that proof accepts every saved proof in the repository. Still trusted: the Python kernel itself, `slopc`, the source rules and the encoder that writes the questions. |
 | V42 onward · Check Slop with Slop | Verify more of the compiler and runtime in the language itself. |
 
 ## A faster TypeScript compiler
