@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 2510" width="1600" height="2510" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
-<rect width="1600" height="2510" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 2702" width="1600" height="2702" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
+<rect width="1600" height="2702" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What code costs to read, change and run in Slop, Rust, C++ and Go</text>
 <text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">20 small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
@@ -433,6 +433,38 @@
 <path d="M1246.0 2372.0h19.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.0z" fill="#257de0"/>
 <g opacity="0.35"><path d="M1271.0 2372.0h94.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-94.1z" fill="#257de0"/></g>
 <text x="1379.1" y="2390.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,050 + 34,316</text>
-<text x="60.0" y="2448.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="2474.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 2432H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="2480.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Read with Focus: right on the first submission</text>
+<text x="60.0" y="2508.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">The same changes. In the Focus group, only Focus prints whole functions</text>
+<path d="M125.5 2522v76" stroke="#e4e4e4"/>
+<text x="114.0" y="2543.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M126.0 2526.0h287.1q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-287.1z" fill="#257de0"/>
+<text x="427.1" y="2544.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">65 of 96</text>
+<text x="114.0" y="2581.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M126.0 2564.0h273.7q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-273.7z" fill="#257de0"/>
+<text x="413.7" y="2582.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">62 of 96</text>
+<text x="800.0" y="2480.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Read with Focus: Haiku 5.5</text>
+<text x="800.0" y="2508.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M865.5 2522v76" stroke="#e4e4e4"/>
+<text x="854.0" y="2543.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M866.0 2526.0h63.4q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-63.4z" fill="#257de0"/>
+<g opacity="0.35"><path d="M935.4 2526.0h27.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-27.0z" fill="#257de0"/></g>
+<text x="976.5" y="2544.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">36,343 + 16,732</text>
+<text x="854.0" y="2581.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M866.0 2564.0h75.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-75.0z" fill="#257de0"/>
+<g opacity="0.35"><path d="M947.0 2564.0h41.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-41.0z" fill="#257de0"/></g>
+<text x="1002.0" y="2582.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">42,599 + 24,238</text>
+<text x="1180.0" y="2480.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Read with Focus: Opus 5.6</text>
+<text x="1180.0" y="2508.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: written + read (pale)</text>
+<path d="M1245.5 2522v76" stroke="#e4e4e4"/>
+<text x="1234.0" y="2543.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Slop</text>
+<path d="M1246.0 2526.0h18.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-18.5z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1270.5 2526.0h90.9q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-90.9z" fill="#257de0"/></g>
+<text x="1375.4" y="2544.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,099 + 34,201</text>
+<text x="1234.0" y="2581.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Focus</text>
+<path d="M1246.0 2564.0h19.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.5z" fill="#257de0"/>
+<g opacity="0.35"><path d="M1271.5 2564.0h96.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.5z" fill="#257de0"/></g>
+<text x="1382.0" y="2582.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,468 + 36,200</text>
+<text x="60.0" y="2640.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="2666.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>

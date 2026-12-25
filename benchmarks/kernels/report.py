@@ -27,7 +27,7 @@ INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
 # A language keeps its color in every panel.
 COLORS = {"slop": "#257de0", "rs": "#f47230", "cpp": "#00b894", "go": "#f2a600"}
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
-WIDTH, HEIGHT = 1600, 2510
+WIDTH, HEIGHT = 1600, 2702
 # The request and the file are also part of an exchange, but the file already shows up under whole source.
 WRITTEN = ("edit", "repair")
 EDIT_ROWS = {"First edits": ("edit",), "Repairs": ("repair",), "**Written:** edits and repairs": WRITTEN,
@@ -56,7 +56,8 @@ def collect(chosen, extended):
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
             "tokens": tokens.measure(chosen, encoders), "tokens_before": tokens.measure(chosen, encoders, edits.original)["whole"],
             "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
-            **collect_hard(encoders[ENCODING]), **collect_projects("projects", encoders[ENCODING]), **collect_projects("large", encoders[ENCODING]), "native": costs}
+            **collect_hard(encoders[ENCODING]), "native": costs,
+            **{key: part for suite in projects.SUITES for key, part in collect_projects(suite, encoders[ENCODING]).items()}}
 
 
 def collect_hard(encoder):
@@ -249,14 +250,16 @@ def project_token_table(results, suite="projects"):
 
 def project_task_table(results, suite="projects"):
     arms = projects.GROUPS[suite]
-    rows = [[f"[{name}]({suite}/{name.replace('/', '/tasks/') if suite == 'projects' else name}.py)",
+    rows = [[f"[{name}]({f'projects/{name.replace("/", "/tasks/")}' if suite == 'projects' else f'large/{name}'}.py)",
              *(f"{row[arm]['first_try']} of {row[arm]['trials']}" for arm in arms)] for name, row in sorted(results[f"{suite}_tasks"].items())]
     return table(["Right on the first submission", *(desk.ARMS[arm] for arm in arms)], rows)
 
 
 TABLES = {"projects": project_table, "project tokens": project_token_table, "project tasks": project_task_table,
           "large": lambda results: project_table(results, "large"), "large tokens": lambda results: project_token_table(results, "large"),
-          "large tasks": lambda results: project_task_table(results, "large"), "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
+          "large tasks": lambda results: project_task_table(results, "large"),
+          "reading": lambda results: project_table(results, "reading"), "reading tokens": lambda results: project_token_table(results, "reading"),
+          "reading tasks": lambda results: project_task_table(results, "reading"), "tokens": token_table, "library": library_table, "edits": edit_table, "changes": change_table, "trials": trial_table, "hard trials": hard_table,
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
@@ -391,7 +394,7 @@ def focused(models):
 def project_panels(x, y, results, suite, title, subtitle):
     """Show the trials with whole projects or with large programs. All groups that edit Slop have its color."""
     models = results[f"{suite}_trials"]
-    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes"}.items() if arm in next(iter(models.values()))}
+    labels = {arm: label for arm, label in {**LANGUAGES, "slop-focus": "Focus", "slop-holes": "Holes", "slop-reader": "Focus"}.items() if arm in next(iter(models.values()))}
     labels = dict(sorted(labels.items(), key=lambda item: list(desk.ARMS).index(item[0])))
     colors = {arm: COLORS[arm.split("-")[0]] for arm in labels}
     right, whole = first_tries(models, labels)
@@ -429,6 +432,8 @@ def draw(results):
         shapes += project_panels(60, 1944, results, "projects", "Whole projects", f"{len(results['projects_tasks'])} changes across several files. {focused(results['projects_trials'])}")
     if results["large_trials"]:
         shapes += project_panels(60, 2250, results, "large", "Large programs", f"{len(results['large_tasks'])} changes to 40,000 or 49,000 tokens of Slop. {focused(results['large_trials'])}")
+    if results["reading_trials"]:
+        shapes += project_panels(60, 2480, results, "reading", "Read with Focus", "The same changes. In the Focus group, only Focus prints whole functions")
     shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
                text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '

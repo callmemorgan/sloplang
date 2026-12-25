@@ -9,7 +9,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Harder blind trials:** on 12 larger changes and bug fixes, the models got 48 of 48 right on the first try in Go, 46 in Rust, 46 in C++ and 42 in Slop. One repair was enough for every Slop change. With thinking included, Haiku used 1.8 times as many tokens in Slop as in Rust, and Opus used 1.6 times as many.
 - **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
 - **Whole projects:** in nine changes across small multi-file projects, all 180 agents got their change right in the end, and 172 got it right on the first submission. A change cost about 1.6 times as many tokens in Slop as in Rust, partly because agents have to read a card about Slop first.
-- **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved nothing. Agents who could use them mostly didn't.
+- **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, Haiku used 26% more tokens than without it. Opus used 6% more, which could be chance.
 - **Native code:** when all three check overflow and indices, Slop runs 34% more instructions than Rust and 32% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 23% and 19%.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json).
@@ -287,7 +287,54 @@ The two models worked differently. Opus printed about two thirds as much text as
 
 These changes are hard enough to separate the models. Opus got 66 of 72 right on the first submission, and Haiku got 28 of 72. In the end, 139 of 144 were right. The differences between the three groups could be due to chance: plain Slop and the holes group got 33 of 48 right on the first submission, and the Focus group got 28.
 
-The most common mistake was missing a second place that needs the same change. In `changed_rule` for sjq, nine Haiku agents changed how numbers print but overlooked the fast path for compact output. In `new_builtin` for sawk, nine agents, five of them Opus, wrote a sort that stopped with an index error when it saw a new subscript.
+The most common mistake was missing a second place affected by the change. In `changed_rule` for sjq, nine Haiku agents changed how numbers are printed, but missed the fast path for compact output. In `new_builtin` for sawk, nine agents (six of them Opus) stored plain array numbers in the syntax tree. sawk's fast path expects nodes there, so the program stopped with an index error.
+
+### Reading with Focus
+
+As long as agents could print whole files, they mostly ignored Focus. So we tried making it the normal way to read. Two new groups make the same eight changes. One group has only the plain commands. In the other, printing a file leaves out what is inside its functions, and Focus is the only command that prints a whole function. Search also names the function around each match. This group gets rename and holes too, and its [card](cards/reader.md) explains how to read by name.
+
+Each group makes every change six times with both models, for 192 trials in all. We locked in the commands, card and rules in [`fb911f4`](https://github.com/callmemorgan/sloplang/commit/fb911f4e4c2d368b5b2dfb2d94217bd7216d03cc) before the first trial. While the first 48 trials were running, and before we looked at any results, we [raised the number](https://github.com/callmemorgan/sloplang/commit/963b5fcedbd8e0091868976428c6369c9f0bd6ac) and added the plain group.
+
+<!-- reading -->
+| Model and group | Right on the first submission | Right in the end | Submissions | Failed compilations | Commands | All tokens | All tokens without the card | All tokens, compared with plain Slop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 19 of 48 | 46 of 48 | 1.9 | 0.4 | 31.9 | 53,074 | 49,278 |  |
+| Haiku 5.5, Slop, read with Focus | 20 of 48 | 43 of 48 | 1.9 | 0.3 | 33.3 | 66,837 | 62,416 | 1.26 (1.07–1.49) |
+| Opus 5.6, Slop | 46 of 48 | 48 of 48 | 1.0 | 0.0 | 17.1 | 42,301 | 38,505 |  |
+| Opus 5.6, Slop, read with Focus | 42 of 48 | 48 of 48 | 1.1 | 0.2 | 20.3 | 44,668 | 40,247 | 1.06 (1.00–1.12) |
+<!-- end reading -->
+
+**Reading with Focus didn't save tokens.** Haiku used 26% more tokens per change, and the whole range is above 1. Opus used 6% more, which could be chance. The changes weren't right more often either. On the first submission, 62 of 96 were right with Focus and 65 of 96 without it. In the end, it was 91 and 94.
+
+<!-- reading tokens -->
+| Tokens per change | Read: card | Read: request | Read: files and searches | Read: Slop's tools | Read: compiler, tests and edit replies | Written, with thinking | Part of it: edits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, Slop | 3,796 | 736 | 12,048 | 0 | 151 | 36,343 | 2,053 |
+| Haiku 5.5, Slop, read with Focus | 4,421 | 812 | 6,604 | 12,237 | 163 | 42,599 | 1,202 |
+| Opus 5.6, Slop | 3,796 | 736 | 29,640 | 0 | 29 | 8,099 | 1,084 |
+| Opus 5.6, Slop, read with Focus | 4,421 | 812 | 7,418 | 23,493 | 56 | 8,468 | 1,135 |
+<!-- end reading tokens -->
+
+This time all 96 agents with Focus used it. Opus asked Focus for about 64 names per change, and still read as much as the plain group. The reason is what Focus prints around a function: the types it uses and the signatures of what it calls. For Opus, that was 55% of the text from Focus, and most of it had been printed before in the same trial.
+
+**Focus repeats itself, and that could be fixed.** It takes one name at a time and prints the same types and signatures again for each one. Without those repeated lines, Opus would have read about 9,500 fewer tokens per change. If nothing else changed, that would put it 17% below the plain group. Haiku would still need 17% more, because it also thinks more when it reads with Focus. We worked this out from the saved replies and haven't tested it.
+
+<!-- reading tasks -->
+| Right on the first submission | Slop | Slop, read with Focus |
+| --- | ---: | ---: |
+| [sawk/changed_rule](large/sawk/changed_rule.py) | 7 of 12 | 8 of 12 |
+| [sawk/new_builtin](large/sawk/new_builtin.py) | 6 of 12 | 6 of 12 |
+| [sawk/new_option](large/sawk/new_option.py) | 9 of 12 | 10 of 12 |
+| [sawk/shared_bug](large/sawk/shared_bug.py) | 11 of 12 | 11 of 12 |
+| [sjq/changed_rule](large/sjq/changed_rule.py) | 6 of 12 | 6 of 12 |
+| [sjq/new_builtin](large/sjq/new_builtin.py) | 8 of 12 | 7 of 12 |
+| [sjq/new_option](large/sjq/new_option.py) | 7 of 12 | 7 of 12 |
+| [sjq/shared_bug](large/sjq/shared_bug.py) | 11 of 12 | 7 of 12 |
+<!-- end reading tasks -->
+
+Two changes stand out. In `new_builtin` for sawk, all six Opus agents with Focus made the mistake with the array numbers, compared to two of six without it. The six Haiku agents with Focus all got it right. In `shared_bug` for sjq, five of six Haiku agents with Focus fixed only part of the bug. Without Focus, five of six fixed all of it. With six tries each, we can't tell how much of this is chance.
+
+**Haiku had trouble with the restriction.** In 6 of its 54 trials with Focus, it went around our commands and tried to read this repository's own copy of the program. We threw those trials out and repeated them until an agent followed the rules. So Haiku's numbers here favor the agents that coped. No Opus agent and no plain agent did this.
 
 ### Native code
 
@@ -432,12 +479,13 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.projects.trials
 .venv/bin/python -m benchmarks.kernels.large
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite large
+.venv/bin/python -m benchmarks.kernels.projects.trials --suite reading
 .venv/bin/python -m benchmarks.kernels.native
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' [saved](projects/trials.json) [commands](large/trials.json) again. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json) and [reading with Focus](large/reading.json). The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 ## Limits
 
@@ -458,9 +506,12 @@ Add kernel names to run only those. The first run builds everything and takes a 
 - We only count the message that holds the reply. Opening the task takes a few tokens before that, and an agent with a card also opens the card and sometimes thinks in between. On a first try, this leaves out about 300 tokens for Haiku in Slop and 120 in the other languages. For Opus, it leaves out about 160 and 70.
 - The whole projects cost only 2,900 to 4,800 tokens to read. They can't show what a tool saves by helping agents read less. The two large programs can, but only for Slop.
 - Agents in Rust, C++ and Go had no language server, just like the plain group in Slop. Only the groups within Slop compare tools.
-- The large-program trials measure what happens when agents can use Focus, rename and holes. They mostly didn't. A different card, or fewer plain commands, could change that.
+- The large-program trials measure what happens when agents can use Focus, rename and holes. They mostly didn't, so we also tried [Focus as the normal way to read](#reading-with-focus).
+- The trials where agents read with Focus compare two whole setups. They can't tell how much of the difference comes from Focus, the shortened files, the search or the card. Our command also finds the file for a name and takes several names at once. `slop focus` needs the file and takes one name, so using it directly would take more commands.
+- The first 48 trials with Focus ran just before the other 144. Compared to the first half of the Focus group, the second half used 1.10 times (0.96–1.24) as many tokens with Haiku, and 0.96 times (0.92–1.01) as many with Opus.
+- Haiku often cut Focus's replies short with filters like `grep`. We count the whole reply. If we count only what Haiku saw, it used 21% more tokens with Focus (3–43%) instead of 26%.
 - We count each piece of text once. A real agent sends the whole conversation again with every message, and what that costs depends on the provider's cache. Shell output and system prompts aren't in the numbers.
-- We checked every command in all 324 transcripts. In two trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
+- We checked every command in every transcript. In two of the first 144 trials with large programs, Haiku searched or edited this repository's own files instead of using the commands we gave it. We threw out both and repeated them with fresh agents. One Haiku agent with holes read its task and answered "done" without trying. By our rules it counts as a failure. Without it, that group would have used 51,300 tokens per change instead of 49,400.
 - Agents wrote the projects, the changes and the solutions. Other agents then checked them for unclear requests and missing tests, using hundreds of deliberately wrong solutions.
 - Rust, C++ and Go could get shorter or longer with other choices. In C++, `std::println` would save about 100 tokens, but the GCC 13 on our test server doesn't have it. In `range_merge` and `minute_stats`, Rust prints without a buffer. Using a buffer would cost 70 tokens more.
 - The programs treat a broken list of numbers differently. The Slop and Rust programs stop with an error. The C++ programs, and seven of the nine Go programs, use the numbers before the bad one instead. Stopping with an error would cost Go 141 more tokens. The suite never sends a list like that.

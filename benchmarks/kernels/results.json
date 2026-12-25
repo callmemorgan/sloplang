@@ -7405,6 +7405,206 @@
    }
   }
  },
+ "reading_ratios": {
+  "Haiku 5.5": {
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-reader": [
+    1.259,
+    1.071,
+    1.492
+   ]
+  },
+  "Opus 5.6": {
+   "slop": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "slop-reader": [
+    1.056,
+    0.998,
+    1.116
+   ]
+  }
+ },
+ "reading_tasks": {
+  "sawk/changed_rule": {
+   "slop": {
+    "first_try": 7,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 8,
+    "solved": 12,
+    "trials": 12
+   }
+  },
+  "sawk/new_builtin": {
+   "slop": {
+    "first_try": 6,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 6,
+    "solved": 12,
+    "trials": 12
+   }
+  },
+  "sawk/new_option": {
+   "slop": {
+    "first_try": 9,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 10,
+    "solved": 12,
+    "trials": 12
+   }
+  },
+  "sawk/shared_bug": {
+   "slop": {
+    "first_try": 11,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 11,
+    "solved": 12,
+    "trials": 12
+   }
+  },
+  "sjq/changed_rule": {
+   "slop": {
+    "first_try": 6,
+    "solved": 11,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 6,
+    "solved": 11,
+    "trials": 12
+   }
+  },
+  "sjq/new_builtin": {
+   "slop": {
+    "first_try": 8,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 7,
+    "solved": 11,
+    "trials": 12
+   }
+  },
+  "sjq/new_option": {
+   "slop": {
+    "first_try": 7,
+    "solved": 12,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 7,
+    "solved": 11,
+    "trials": 12
+   }
+  },
+  "sjq/shared_bug": {
+   "slop": {
+    "first_try": 11,
+    "solved": 11,
+    "trials": 12
+   },
+   "slop-reader": {
+    "first_try": 7,
+    "solved": 10,
+    "trials": 12
+   }
+  }
+ },
+ "reading_trials": {
+  "Haiku 5.5": {
+   "slop": {
+    "calls": 1533,
+    "card": 182208,
+    "edits": 98528,
+    "failed_checks": 17,
+    "first_try": 19,
+    "messages": 7266,
+    "output": 1744458,
+    "read": 578288,
+    "solved": 46,
+    "submissions": 90,
+    "task": 35352,
+    "tools": 0,
+    "total": 2547572,
+    "trials": 48
+   },
+   "slop-reader": {
+    "calls": 1598,
+    "card": 212208,
+    "edits": 57679,
+    "failed_checks": 13,
+    "first_try": 20,
+    "messages": 7840,
+    "output": 2044746,
+    "read": 316980,
+    "solved": 43,
+    "submissions": 92,
+    "task": 39000,
+    "tools": 587390,
+    "total": 3208164,
+    "trials": 48,
+    "used_focus": 48,
+    "used_holes": 1,
+    "used_rename": 0
+   }
+  },
+  "Opus 5.6": {
+   "slop": {
+    "calls": 819,
+    "card": 182208,
+    "edits": 52034,
+    "failed_checks": 2,
+    "first_try": 46,
+    "messages": 1381,
+    "output": 388771,
+    "read": 1422721,
+    "solved": 48,
+    "submissions": 50,
+    "task": 35352,
+    "tools": 0,
+    "total": 2030433,
+    "trials": 48
+   },
+   "slop-reader": {
+    "calls": 974,
+    "card": 212208,
+    "edits": 54488,
+    "failed_checks": 10,
+    "first_try": 42,
+    "messages": 2664,
+    "output": 406475,
+    "read": 356044,
+    "solved": 48,
+    "submissions": 54,
+    "task": 39000,
+    "tools": 1127676,
+    "total": 2144067,
+    "trials": 48,
+    "used_focus": 48,
+    "used_holes": 0,
+    "used_rename": 0
+   }
+  }
+ },
  "tokens": {
   "kernel": {
    "Mistral-7B-v0.1": {

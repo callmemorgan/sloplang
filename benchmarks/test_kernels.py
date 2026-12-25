@@ -1,5 +1,6 @@
 """Check the kernel benchmark itself: matching sources, separate measures and honest failures."""
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -342,10 +343,11 @@ class GraphicTests(unittest.TestCase):
                     wanted = ("slop", group) if part == "card_trials" else (group, "full")
                     replies = [trial["replies"] for trial in rows if (trial["model"], trial["language"], trials.carried(trial)) == (model, *wanted)]
                     self.assertEqual((row["trials"], row["repairs"]), (len(replies), sum(len(reply) - 1 for reply in replies)))
-        for model, groups in saved["projects_trials"].items():
-            for arm, row in groups.items():
-                self.assertEqual(row["trials"], sum((trial["model"], trial["arm"]) == (model, arm) for trial in project_trials.load()))
-                self.assertEqual(row["total"], sum(row[part] for part in ("card", "task", "read", "tools", "messages", "output")))
+        for part in project_trials.SUITES:
+            count = Counter((trial["model"], trial["arm"]) for trial in project_trials.load(part))
+            self.assertEqual({(model, arm): row["trials"] for model, groups in saved[f"{part}_trials"].items() for arm, row in groups.items()}, dict(count))
+            for row in (row for groups in saved[f"{part}_trials"].values() for row in groups.values()):
+                self.assertEqual(row["total"], sum(row[kind] for kind in ("card", "task", "read", "tools", "messages", "output")))
         self.assertEqual(saved["card_tokens"], trials.CARD_TOKENS)
         self.assertEqual(encoders[report.ENCODING](trials.card("short")), trials.CARD_TOKENS["short"])
         self.assertEqual(report.GRAPHIC.read_text(), report.draw(saved))
