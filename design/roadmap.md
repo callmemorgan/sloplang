@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M48 to M51, M55 to M59 and M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M46, M48 to M51 and M55 to M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -63,7 +63,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55 and M59. Together, the two changes cut the longest chain of work in a check roughly in half. It now runs 51 billion instructions in a row instead of 95. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, not the language it's written in.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55 and M59. Together, the two changes cut the longest chain of work in a check roughly in half. It now runs 51 billion instructions in a row instead of 95. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, not the language it's written in. Counted in instructions, [M60](#m60-check-again-after-an-edit) reaches the second goal for most edits. A small edit takes 1.6 to 2 billion instructions, compared to 51 for a fresh run of ts-rattle. We still have to time it.
 
 The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
@@ -77,7 +77,7 @@ The times below are for a full check of that server on our test computer. For st
 | M58 · [Do less in the checker](#m58-do-less-in-the-checker) · Delivered | 6.1 seconds with a profile-guided build. Members of a class or interface are created when something reads them, and cache keys take less work. |
 | M55 · [Read files in parallel](#m55-read-files-in-parallel) · Delivered | Eight copies of the program read, parse and bind the files. On the server, the busiest copy runs 3 to 5 billion instructions. A single process used to run 29 billion. |
 | M59 · [Share the checking evenly](#m59-share-the-checking-evenly) · Delivered | Eight copies check the files, and a new plan gives each one roughly the same amount of work. On the server, the slowest copy runs 46 billion instructions instead of 66. |
-| M60 · Check again after an edit | A few tenths of a second for a small edit. Save the loaded project and notice every change that makes it out of date. |
+| M60 · [Check again after an edit](#m60-check-again-after-an-edit) · Delivered | `tsc` can save the loaded project and resume from it. After a change inside one function, checking the server takes 1.6 billion instructions instead of 359. |
 | M54 · Skip more checking work | Count what each idea in ts-rust would save before building it. |
 
 M52 and M53 are no longer separate steps. Smaller values cut memory use by about a fifth in a trial build, but they stopped saving time once the other changes were in. M56 to M58 cover cheaper text, maps and calls.
@@ -362,6 +362,31 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M58 | [Do less in the checker](#m58-do-less-in-the-checker) |
 | M55 | [Read files in parallel](#m55-read-files-in-parallel) |
 | M59 | [Share the checking evenly](#m59-share-the-checking-evenly) |
+| M60 | [Check again after an edit](#m60-check-again-after-an-edit) |
+
+### M60. Check again after an edit
+
+Most checks follow a small edit, and nearly everything the last check found is still true. If `TS_STATE` names a folder, `tsc` saves its memory there after a check: the syntax trees, the errors, what each file shows to others and which files use which. The next run maps that memory back in at the same address instead of loading the project again.
+
+First it has to find out what changed. The saved state lists every question the last run asked the disk, about 28,000 for T3 Code's server: which files exist, what they contain and what each folder holds. The next run asks all of them again. If every answer is the same, it prints the saved errors. If source files were changed or added, it parses those and carries on. Anything else, such as a changed setting or a deleted file, leads to an ordinary run.
+
+Then it has to find out which errors an edit can change. Go's `incremental` option compares the declarations of a changed file before and after the edit. If they differ, it checks every file that uses the module, even through other files. That misses some changes. The functions `f = () => c ? 1 : 2` and `f = (): 1 | 2 => c ? 1 : 2` have the same declaration, but `let x = f()` can only be assigned another number with the first one. It also checks far too much, because one new export counts as a change for every file that uses the module.
+
+`tsc` compares what other files can see of the source text instead. That leaves out function bodies and private helpers. Where a type isn't written, it uses the one the checker found. Because it compares each exported name, an edit only affects files that mention a changed name and the files that use those. If a project's errors could depend on the order of checking, it saves nothing at all.
+
+| Edit in `apps/server` | Files to check, of 4,474 | Billions of instructions | In a row |
+| --- | ---: | ---: | ---: |
+| Nothing | 0 | 0.01 | 0.01 |
+| The body of a function | 1 | 1.6 | 1.4 |
+| A new export | 1 | 2.0 | 1.6 |
+| Another member in a type that much of the server uses | 1,013 | 262 | 54 |
+| Any edit, without `TS_STATE` | 4,474 | 359 | 61 |
+
+The third column counts all processes together. The last column is the longest chain of work, which decides how long you wait if enough processors are free. A fresh run of ts-rattle takes 51 billion instructions for this project, and Go takes 394. We'll add times when our test computer is quiet.
+
+Changing a type that most of the project uses still costs about as much as a full check. In T3 Code's web app, changing the type of almost any export costs that much because it reaches a `declare module` block that applies everywhere. A new export or a change inside a function checks 4 of its 7,017 files.
+
+To test this, [a script](../tools/ts/random_edits.py) makes random edits to a project and compares every run with a fresh run of Go. After 4,000 edits, there was no difference. Nine reviewers also tried to make earlier versions print stale errors, and often did. Every kind of edit that worked is now among the 418 cases in [another script](../tools/ts/repeat_cases.py).
 
 ### M59. Share the checking evenly
 

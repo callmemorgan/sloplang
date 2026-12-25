@@ -59,6 +59,12 @@ func main() {
 			c.settle()
 		}
 	}
+	// A program that can save its heap goes on in this function in a later run.
+	if o, ok := last.Types.Scope().Lookup("resumed").(*types.Func); ok {
+		c.current = ""
+		c.again = c.fnRef(o, nil)
+		c.settle()
+	}
 	tail := c.finish()
 	// Each package sets its late variables and then runs its init functions.
 	order, late := p.startOrder()
@@ -107,7 +113,12 @@ func main() {
 	b.WriteString(c.plainStart())
 	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  heap_set(self.h,1,%d)\n  heap_set(self.h,38,heap_len(self.h))\n  heap_set(self.h,60,%d)\n  heap_set(self.h,61,%d)\n  plain_fns()\n%s\n  %s()\n%s}\n",
 		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), c.entry, ending)
-	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(word_heap(%d),word_map())\n  start(g)\n  let code=heap_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
+	begin := "  start(g)\n"
+	if c.again != "" {
+		fmt.Fprintf(&b, "fn go_on(self:G)->Unit = {\n  heap_set(self.h,60,%d)\n  %s()\n%s}\n", c.globalNext, c.again, ending)
+		begin = "  let kept=state_open(g.h,g.names)\n  if kept>1 { return kept-2 }\n  if kept==1 { go_on(g) } else { start(g) }\n"
+	}
+	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(word_heap(%d),word_map())\n%s  let code=heap_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack), begin)
 	if *out == "" {
 		os.Stdout.WriteString(b.String())
 	} else if err := os.WriteFile(*out, []byte(b.String()), 0o644); err != nil {

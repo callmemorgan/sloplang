@@ -525,6 +525,9 @@ func Readlink(name string) (string, error) {
 //slop:list_dir(path)
 func listDir(path string) string
 
+// Listing is what ReadDir starts from.
+func Listing(path string) string { return listDir(path) }
+
 type dirEntry struct {
 	name string
 	kind byte

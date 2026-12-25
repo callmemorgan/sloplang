@@ -132,7 +132,7 @@ func (f *fn) exprStmt(s *ast.ExprStmt) bool {
 	if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
 		// Nothing in Slop ends the program from deep inside, but main can
 		// return after os.Exit has stored the code.
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && (f.name == f.c.entry || f.name == f.c.again) {
 			if o := f.q.Info.Uses[sel.Sel]; o != nil && o.Pkg() != nil && o.Pkg().Path() == "os" && o.Name() == "Exit" {
 				v := f.expr(call.Args[0])
 				f.line("heap_set(self.h,43,(int_word(%s)&255)+1)", v.s)

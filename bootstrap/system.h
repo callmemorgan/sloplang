@@ -355,5 +355,8 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "workers.h"
 #include "supervised_chunks.h"
 #include "copies.h"
+#ifdef SLOP_SAVED_STATE
+#include "saved_state.h"
+#endif
 #endif
 #endif

@@ -633,13 +633,19 @@ int main(int argc, char **argv) {
         assertions = []
         c_types = TYPES | {"0Vusize": "SlopVec", "u32": "uint32_t", "FileSink": "FileSink"}
         c_types.update({t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")})
+        # Only 64-bit Linux can save its state, and only a build that asks for it.
+        saving = []
+        if sys.platform == "linux" and sys.maxsize > 1 << 32:
+            saving = ['-DSLOP_SAVED_STATE="STATE"', "-DSLOP_HEAP_WORDS=1048576", "-DSLOP_NUMBERED_KEYS", "-DSLOP_KEY_BASE=((uintptr_t)1<<42)"]
         for name, (params, result) in (live | {"0N_" + k: v for k, v in NATIVE_ONLY.items()}).items():
+            if name.startswith("state_") and not saving:
+                continue
             args = ", ".join(c_types[t] for t in params) or "void"
             assertions.append(f'_Static_assert(_Generic(&sl_{name}, {c_types[result]} (*)({args}): 1, '
                               f'default: 0), "{name}");')
         # Use an ordinary compile. Some C drivers expect a physical output
         # even with -fsyntax-only on a translation unit read from stdin.
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", "-x", "c",
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", *saving, "-x", "c",
                         "-c", "-", "-o", self.work / "signatures.o"], cwd=ROOT, check=True, timeout=30,
                        input=self.live_c + ("\n" + "\n".join(assertions) + "\n").encode())
 

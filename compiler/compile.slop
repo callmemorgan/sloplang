@@ -129,6 +129,13 @@ fn prelude(mut self:Compiler)->Unit = {
  service(alloc+shared,"usize","WordHeap,usize","heap_part")
  service(shared,"usize","WordHeap,usize,usize","heap_add heap_wait")
  service(shared,"Bool","WordHeap,usize,usize,usize","heap_swap")
+ // Only a build that defines SLOP_SAVED_STATE has these.
+ native(io+fs+alloc+shared,"usize","WordHeap,WordMap","state_open")
+ native(io+fs+alloc+shared,"Bool","WordHeap,WordMap,Bytes,Bool,Bytes,usize","state_save")
+ native(shared,"Bool","","state_wanted")
+ native(alloc+shared,"Bytes","","state_changes")
+ native(io+shared,"Unit","","state_restart")
+ native(alloc,"Bytes","Bytes","state_hash")
  service(alloc+serial,"Strings","","strings")
  service(alloc+shared,"Unit","Strings,usize,Bytes","text_set")
  service(alloc+shared,"Bytes","Strings,usize","text_get")

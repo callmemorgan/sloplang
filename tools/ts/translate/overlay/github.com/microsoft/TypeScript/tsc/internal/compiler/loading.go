@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"bytes"
+
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/binder"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -37,6 +39,7 @@ type board struct {
 
 	found    [][]*parseTask // by copy
 	packages []*packagejson.InfoCache
+	asked    [][]byte // for a program that will be saved
 }
 
 const allDone = 1 << 40
@@ -54,6 +57,7 @@ func newBoard(files int) *board {
 		tasks:    make([]*parseTask, size),
 		found:    make([][]*parseTask, loaders),
 		packages: make([]*packagejson.InfoCache, loaders),
+		asked:    make([][]byte, loaders),
 	}
 }
 
@@ -109,6 +113,7 @@ func (b *board) take() *parseTask {
 
 func (b *board) work(loader *fileLoader, me int) {
 	var found []*parseTask
+	asked := len(slop.Asked)
 	for t := b.take(); t != nil; {
 		// Another copy made this task, and its own fields are not ready for that.
 		c := &parseTask{
@@ -151,6 +156,7 @@ func (b *board) work(loader *fileLoader, me int) {
 	}
 	b.found[me] = found
 	b.packages[me] = loader.resolver.GetResolutionData().Packages().Clone()
+	b.asked[me] = bytes.Clone(slop.Asked[asked:])
 }
 
 // loadedFiles has the files from the copies while the caller walks.
@@ -166,6 +172,9 @@ func (w *filesParser) loadInCopies(loader *fileLoader, tasks []*parseTask) {
 		// These remember more between files than the copies hand over.
 		len(loader.contentMapperExtensions) > 0 || loader.opts.canUseProjectReferenceSource() ||
 		options.PreserveSymlinks.IsTrue() || !loader.caseSensitivity.IsCaseSensitive() {
+		return
+	}
+	if h, ok := loader.host.(interface{ LoadsAlone() bool }); ok && h.LoadsAlone() {
 		return
 	}
 	if h, ok := loader.host.(keeper); ok && h.KeepsSourceFiles() {
@@ -212,6 +221,9 @@ func (w *filesParser) loadInCopies(loader *fileLoader, tasks []*parseTask) {
 	}
 	for _, p := range b.packages {
 		loader.resolver.GetResolutionData().Packages().Merge(p)
+	}
+	for _, list := range b.asked {
+		slop.Asked = append(slop.Asked, list...)
 	}
 }
 

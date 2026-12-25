@@ -102,6 +102,13 @@ func processors() (count int) {
 }
 
 func (p *checkerPool) createCheckers() {
+	p.createChecker()
+	if s := sharesOf[p]; s.copies > 1 && s.numbers == nil {
+		s.numbers = p.program.FileNumbers()
+	}
+}
+
+func (p *checkerPool) createChecker() {
 	p.createCheckersOnce.Do(func() {
 		files, s := p.program.files, sharesOf[p]
 		var tracer *checker.Tracer
@@ -114,14 +121,16 @@ func (p *checkerPool) createCheckers() {
 		for _, file := range files {
 			p.fileAssociations[file] = p.checkers[0]
 		}
-		if s.copies == 1 {
-			return
-		}
-		s.numbers = make(map[*ast.SourceFile]int, len(files))
-		for i, file := range files {
-			s.numbers[file] = i + 1
-		}
 	})
+}
+
+// FileNumbers gives each file its place in the program, counted from 1.
+func (p *Program) FileNumbers() map[*ast.SourceFile]int {
+	numbers := make(map[*ast.SourceFile]int, len(p.files))
+	for i, file := range p.files {
+		numbers[file] = i + 1
+	}
+	return numbers
 }
 
 // goShares gives the copy of each file that needs checking. Go shares out all of
@@ -407,10 +416,12 @@ func (s *shares) keysIn(c *checker.Checker, file *ast.SourceFile) (keys []int) {
 
 // errorKey is a number that stands for an error. It must be the same in all
 // copies.
-func (s *shares) errorKey(d *ast.Diagnostic) int {
+func (s *shares) errorKey(d *ast.Diagnostic) int { return errorKey(d, s.numbers[d.File()]) }
+
+func errorKey(d *ast.Diagnostic, file int) int {
 	h := uint64(14695981039346656037)
 	number := func(n int) { h = (h ^ uint64(n)) * 1099511628211 }
-	number(s.numbers[d.File()])
+	number(file)
 	number(d.Pos())
 	number(d.End())
 	for _, b := range []byte(d.String()) {

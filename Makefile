@@ -494,7 +494,7 @@ apps: $(addprefix build/,$(APPS))
 
 # Compare the TypeScript parser with trees recorded from TypeScript 7.1.
 check-ts: ready
-	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader tools.test_ts_positions tools.test_ts_compare tools.test_ts_translate
+	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader tools.test_ts_positions tools.test_ts_compare tools.test_ts_translate tools.test_saved_state
 
 # Check a separately linked copy of the parser's arithmetic on Linux x86-64.
 check-ts-positions: ready

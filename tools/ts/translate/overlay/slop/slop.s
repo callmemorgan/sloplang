@@ -28,3 +28,18 @@ TEXT ·Wait(SB), NOSPLIT, $0
 
 TEXT ·TextID(SB), NOSPLIT, $0
 	RET
+
+TEXT ·Wanted(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Hash(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Changes(SB), NOSPLIT, $0
+	RET
+
+TEXT ·Restart(SB), NOSPLIT, $0
+	RET
+
+TEXT ·save(SB), NOSPLIT, $0
+	RET

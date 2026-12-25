@@ -33,6 +33,43 @@ python3 tools/ts/race.py --memory --option=--noEmit \
   --tool "slop=TS_LIBS=/path/to/libs build/tsc" path/to/project
 ```
 
+## Check again after an edit
+
+`tsc` can keep its work for the next run. Set `TS_STATE` to a folder and check the same project twice.
+
+```sh
+TS_STATE=~/.cache/slop-tsc TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/project --noEmit
+```
+
+The first run prints the errors, then saves the loaded project in that folder. The next one asks the disk everything the first one asked: which files are there, what they hold and what each folder lists. What happens next depends on the answers.
+
+- **Nothing is different.** It prints the saved errors.
+- **Source files were changed or added.** It resumes from the saved project. It reads those files and compares what other files can see of them, name by name. Then it checks the edited files, those that mention a changed name and all files that use those.
+- **Anything else has changed**, such as a setting or a deleted file. It checks everything as usual and saves the result.
+
+Every run prints what an ordinary run would. If a file changes while `tsc` runs, the next run notices. If the saved files are damaged, `tsc` starts from scratch.
+
+We counted instructions on T3 Code because the test computer was busy. The first number is for all processes together, in billions. The second is for the longest chain of work, which decides how long you wait if enough processors are free.
+
+| Run | `apps/server` | In a row | `apps/web` | In a row |
+| --- | ---: | ---: | ---: | ---: |
+| Without `TS_STATE` | 359 | 61 | 345 | 44 |
+| First run (saves the project) | 363 | 61 | 348 | 43 |
+| Nothing changed | 0.01 | 0.01 | 0.01 | 0.01 |
+| A change inside one function | 1.6 | 1.4 | 2.3 | 1.9 |
+| A new export | 2.0 | 1.6 | 2.4 | 2.0 |
+| A different type for something many files use | 262 | 54 | 327 | 40 |
+
+Fresh runs of Go take 394 and 262 billion instructions in all, and fresh runs of ts-rattle take 51 and 38. On the web app, Go uses fewer instructions than `tsc` built with Slop, where eight copies each work out some of the same types.
+
+A change to an exported type can cost as much as a full check if most of the project uses that type, even through other files. In the web app, changing the type of almost any export costs that much because it reaches a `declare module` block that applies everywhere.
+
+This only works for projects that check types without writing files. `tsc` saves nothing for a project with `references`, `composite`, `incremental` or `declaration`, one without source files or one on a network drive. It also saves nothing when an error could depend on the order of checking, for example when types refer to each other in a circle. One kind of change goes unnoticed: a program that writes to a file on `tmpfs` through `mmap`, because Linux doesn't update the file's timestamp.
+
+The folder holds up to 64 projects or 8 GB, at up to about 1.5 GB each. The ones you haven't checked for the longest time are removed first. Only you can read the folder, and deleting it is safe.
+
+To see how many files a run checked, set `SLOP_STATE_WHY` to 1. With 2, it also says why.
+
 ## Compare it with Go
 
 Build the same command with Go, then run both on projects, files or a list of paths.
@@ -57,6 +94,13 @@ python3 tools/ts/compare_shares.py ~/gotsc build/tsc path/to/TypeScript/tsc/inte
 ```
 
 It needs a computer with at least eight processors. [One kind of case](../../../design/roadmap.md#m59-share-the-checking-evenly) can still make a difference. Pass `--checkers 4` to match Go's shares exactly.
+
+To test `TS_STATE`, make [random edits](../random_edits.py) to a copy of a project and compare each check with a fresh Go check. [`repeat_cases.py`](../repeat_cases.py) does the same for small projects where an old error could easily stick around.
+
+```sh
+python3 tools/ts/random_edits.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs tools/ts/testdata/repeat
+python3 tools/ts/repeat_cases.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs
+```
 
 ## Build and compare esbuild
 

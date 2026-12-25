@@ -463,9 +463,21 @@ static size_t slop_keys_used, slop_keys_end = SLOP_KEY_SPACE;
 
 static void slop_more_keys(size_t size); // in sharing.h
 
+// A saved heap needs its texts where they were, so its build defines an address
+// for them in SLOP_KEY_BASE. If something else is there, nothing can be saved.
 static void slop_open_keys(void) {
     if (slop_keys) return;
-    void *p = mmap(NULL, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+    void *p = MAP_FAILED;
+#ifdef SLOP_KEY_BASE
+    void *base = (void *)SLOP_KEY_BASE;
+    p = mmap(base, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, flags | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p != MAP_FAILED && p != base) {
+        munmap(p, SLOP_KEY_SPACE);
+        p = MAP_FAILED;
+    }
+#endif
+    if (p == MAP_FAILED) p = mmap(NULL, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, flags, -1, 0);
     require(p != MAP_FAILED, "out of memory");
     slop_keys = p;
 }

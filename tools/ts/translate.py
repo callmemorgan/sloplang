@@ -29,6 +29,9 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OWN = ("one", "check", "bundle")
+# A command that can save its heap between runs, the variable that names the
+# folder for that, and the other variables that it reads.
+STATES = {"./cmd/one": ("TS_STATE", ("TS_LIBS", "PWD", "TS_GO_DEBUG_STACK_LIMIT"))}
 PATCHES = {"one": HERE / "patches/checker.patch", "check": HERE / "patches/checker.patch"}
 
 if not __package__:
@@ -65,7 +68,7 @@ def patched(folder, patch, copy):
     return copy
 
 
-def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("-O1",), slopc=None, keep=False, profile=None, unpatched=False):
+def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("-O1",), slopc=None, keep=False, profile=None, unpatched=False, state=None):
     folder, output = pathlib.Path(folder).resolve(), pathlib.Path(output).resolve()
     patch = None if unpatched else PATCHES.get(package)
     if package in OWN:
@@ -100,11 +103,17 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
         code.write_bytes(checked)
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
 
+        saving = []
+        if state or package in STATES:
+            switch, names = state or STATES[package]
+            saving = [f'-DSLOP_SAVED_STATE="{switch}"', '-DSLOP_STATE_ENV="' + "".join(name + "\\0" for name in names) + '"',
+                     "-DSLOP_KEY_BASE=((uintptr_t)1<<42)"]
+
         def compile_c(target, *more):
             # Clang would round x*y+z once when it knows the numbers or the
             # processor can. Go and JavaScript on x86-64 round twice.
             subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
-                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", "-fPIE", "-pie",
+                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", *saving, "-fPIE", "-pie",
                             "-pthread", code, "-lm", "-o", target], check=True)
             check_frames(target.parent)
 
