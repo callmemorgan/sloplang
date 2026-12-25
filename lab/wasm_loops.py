@@ -460,9 +460,23 @@ def usable(facts, state):
 
 def plausible(proof, guesses, start, head, runs):
     """The first few guesses that no run contradicts."""
-    states = [state for run in runs for state in run.states]
+    ops, states, seen = proof.ops, [state for run in runs for state in run.states], {}
+
+    def new(guess):
+        """Different readings of the source often lead to the same claim, and a range on its own needs no guess."""
+        if ops is replay_terms:
+            claim = proof.simplify(guess(head))
+            key = tuple(map(tuple, replay_terms.encode_value(claim)))
+        else:
+            claim = ops.simplify(guess(head))
+            key = claim.get_id()
+        if key in seen or ops.is_true(claim):
+            return False
+        seen[key] = claim  # Keeping the claim keeps its key.
+        return True
+
     return list(islice((guess for guess in usable(guesses, start)
-                        if loop_samples.holds(proof.ops, guess(head), states)), MAX_GUESSES))
+                        if new(guess) and loop_samples.holds(ops, guess(head), states)), MAX_GUESSES))
 
 
 def noted(ops, guess, start, head):
@@ -489,7 +503,7 @@ def noted(ops, guess, start, head):
     return Fact(guess, now, ranged, frozenset(words & changing), equation and not ranged)
 
 
-def follows(proof, guard, facts, claim, own=None):
+def follows(proof, guard, facts, claim, own=None, *, quick=False):
     """Which of these facts imply a claim, or None. The claim can be what one of them says after another iteration.
 
     Most facts need only the ones about the same locals, perhaps with the
@@ -503,7 +517,7 @@ def follows(proof, guard, facts, claim, own=None):
     for some in tries:
         ranges = [fact.now for fact in some if fact.ranged]
         if proof.implied(proof.ops.And(guard, *(fact.now for fact in some if not fact.ranged)), claim,
-                         ranges if some is facts or own.ranged else ()):
+                         ranges if some is facts or own.ranged else (), quick=quick):
             return some
     return None
 
@@ -512,35 +526,44 @@ def inductive(proof, entry, start, head, edges, guesses, known=(), proved=None):
     """The largest set of guesses that survives entry and every path back."""
     ops = proof.ops
     # An earlier loop can have left a range as this one needs it.
-    kept = [fact for fact in (noted(ops, guess, start, head) for guess in guesses)
+    pool = [fact for fact in (noted(ops, guess, start, head) for guess in guesses)
             if proof.implied(entry, fact.at(start), proof.ranges if fact.ranged else ())]
-    reasons = {}
+    reasons, basis = {}, []
+
+    def alive(facts, left):
+        return {id(fact) for fact in facts} <= {id(fact) for fact in left}
 
     def survives(fact, n, facts):
         """An earlier answer still stands while every fact that it used does."""
         used = reasons.get((id(fact), n))
-        if used is None or not {id(part) for part in used} <= {id(part) for part in facts}:
+        if used is None or not alive(used, facts):
             guard, state = edges[n]
             used = reasons[id(fact), n] = follows(proof, ops.And(entry, guard), facts, fact.at(state), fact)
         return used is not None
 
+    # Many guesses only repeat what others say. One that follows from the rest
+    # in every state also holds in the next one, so prove the rest instead.
+    # Look at it again if any of them fails.
+    spare = {}
     while True:
-        survivors = [fact for fact in kept if all(survives(fact, n, [*known, *kept]) for n in range(len(edges)))]
-        if len(survivors) == len(kept):
+        spare = {key: used for key, used in spare.items() if alive(used, [*known, *pool])}
+        basis = [fact for fact in pool if id(fact) not in spare]
+        for fact in reversed(basis.copy()):
+            others = [other for other in basis if other is not fact]
+            used = follows(proof, entry, [*known, *others], fact.now, quick=True)
+            if used is not None:
+                spare[id(fact)] = used
+                basis = others
+        failed = [fact for fact in basis if not all(survives(fact, n, [*known, *basis]) for n in range(len(edges)))]
+        if not failed:
             break
-        kept = survivors
+        pool = [fact for fact in pool if not any(fact is other for other in failed)]
     if proved is not None:
-        proved.extend(fact.at for fact in kept)
-    # Leave out whatever the other facts already say. That changes neither
-    # what they assume together nor what they have to preserve.
-    for fact in reversed(kept.copy()):
-        others = [f for f in kept if f is not fact]
-        if follows(proof, entry, [*known, *others], fact.now) is not None:
-            kept = others
-    return kept
+        proved.extend(fact.at for fact in pool)
+    return basis
 
 
-def enter(proof, live, slots, changed, needed, follow):
+def enter(proof, live, slots, changed, needed, follow, position):
     """Replace what the loop changes by arbitrary values, then learn about them.
 
     Only the first few locals, as many as needed, matter to the next iteration.
@@ -559,6 +582,9 @@ def enter(proof, live, slots, changed, needed, follow):
         slots[:] = head
         return Loop(frozenset(changed), head, edges=[])
     before = len(proof.domain), len(proof.parts), len(proof.unknown)
+    proof.imagine(live, [word for i, (_, word) in enumerate(head) if i in changed and i != MEMORY])
+
+    clean = before[0] + sum(i != MEMORY for i in changed)  # without anything but the range of each new word
 
     def forget():
         del proof.domain[before[0]:], proof.parts[before[1]:], proof.unknown[before[2]:]
@@ -577,6 +603,8 @@ def enter(proof, live, slots, changed, needed, follow):
     runs = [] if trial.nested else loop_samples.runs(
         proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
     proof.samples.extend(state for run in runs for state in run.states)
+    if runs:
+        proof.pool.states.extend(state for run in runs for state in run.states)
     known = source(proof)
     near = places(proof, known)
     order = changed[:needed]
@@ -608,35 +636,59 @@ def enter(proof, live, slots, changed, needed, follow):
             guesses = [guess for guess in usable(guesses, start) if noted(ops, guess, start, head).ranged == wanted]
         return plausible(proof, guesses, start, head, runs)
 
-    kept = []
-    if proof.outputs:
-        # Which slice an address belongs to is only clear once the counters
-        # have bounds. Learn those first and follow the body again.
-        guesses, settled = suggest(likely, False), []
-        kept = inductive(proof, live, start, head, trial.edges, guesses, proved=settled)
-        proof.domain.extend(ops.Implies(proof.simplify(live), fact.now) for fact in kept)
-        trial = attempt()
-        likely = {name: distinct(proof, live, head, some) for name, some in likely.items()}
-        guesses = [*suggest(likely, True), *(guess for guess in guesses if not any(guess is fact for fact in settled))]
-    else:
-        guesses = suggest(likely)
-    kept += inductive(proof, live, start, head, trial.edges, guesses, kept)
-    if proof.promised is not None:
-        # An invariant can depend on a precondition, such as sorted input.
-        rest = (fact for claim in known.facts for fact in translate(claim, likely, olds))
-        rest = plausible(proof, rest, start, head, [run for run in runs if run.kept])
-        rest = [lambda state, fact=fact: proof.kept(fact(state)) for fact in rest]
-        kept += inductive(proof, live, start, head, trial.edges, rest, kept)
-
     def shrinks(measure):
         return loop_samples.shrinks(ops, measure(head), runs) and all(
             follows(proof, ops.And(live, guard), kept,
                     ops.And(0 <= measure(state), measure(state) < measure(head))) is not None
             for guard, state in trial.edges)
 
+    kept, measure = [], None
+    recipe = None if proof.thorough else proof.recipes.get(position)
+    if recipe is not None:
+        # An earlier path came here with other values. Its facts often hold for this one as well.
+        plain, ranged, tried_before = recipe
+        kept = inductive(proof, live, start, head, trial.edges, plain)
+        if len(kept) == len(plain):
+            del proof.domain[clean:]
+            for fact in kept:
+                proof.learn(live, fact.now)
+            trial = attempt()
+            kept += inductive(proof, live, start, head, trial.edges, ranged, kept)
+        if len(kept) == len(plain)+len(ranged) and shrinks(tried_before):
+            measure = tried_before
+        else:
+            del proof.domain[clean:]
+            trial, kept = attempt(), []
+    if measure is not None:
+        pass
+    elif proof.outputs:
+        # Which slice an address belongs to is only clear once the counters
+        # have bounds. Learn those first and follow the body again.
+        guesses, settled = suggest(likely, False), []
+        kept = inductive(proof, live, start, head, trial.edges, guesses, proved=settled)
+        # What the body read may have been at an address that these facts now simplify.
+        del proof.domain[clean:]
+        for fact in kept:
+            proof.learn(live, fact.now)
+        trial = attempt()
+        likely = {name: distinct(proof, live, head, some) for name, some in likely.items()}
+        guesses = [*suggest(likely, True), *(guess for guess in guesses if not any(guess is fact for fact in settled))]
+    else:
+        guesses = suggest(likely)
+    if measure is None:
+        kept += inductive(proof, live, start, head, trial.edges, guesses, kept)
+    if measure is None and proof.promised is not None:
+        # An invariant can depend on a precondition, such as sorted input.
+        rest = (fact for claim in known.facts for fact in translate(claim, likely, olds))
+        rest = plausible(proof, rest, start, head, [run for run in runs if run.kept])
+        rest = [lambda state, fact=fact: proof.kept(fact(state)) for fact in rest]
+        kept += inductive(proof, live, start, head, trial.edges, rest, kept)
+
     options = [*(m for claim in known.measures for m in translate(claim, likely)),
                *readings(proof, tried, start, "usize", near)]
-    measure = next(filter(shrinks, usable(options, start)), None)
+    measure = measure or next(filter(shrinks, usable(options, start)), None)
+    if measure is not None and proof.outputs:
+        proof.recipes[position] = ([fact.at for fact in kept if not fact.ranged], [fact.at for fact in kept if fact.ranged], measure)
     forget()
     if measure is None:
         why = ". It has another loop inside, which this checker can rarely follow" if trial.nested else ""
@@ -647,6 +699,6 @@ def enter(proof, live, slots, changed, needed, follow):
     for fact in kept:
         proof.require(ops.Implies(live, fact.at(start)), "can enter a loop in an unexpected state")
     for fact in kept:
-        (proof.ranges if fact.ranged else proof.domain).append(ops.Implies(proof.simplify(live), fact.now))
+        proof.learn(live, fact.now, ranged=fact.ranged)
     slots[:] = head
     return Loop(frozenset(changed), head, [fact.at for fact in kept], measure)

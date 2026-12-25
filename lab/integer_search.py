@@ -412,6 +412,7 @@ def derive(rows, budget, *, trail=None, learned=None):
     work = list(rows)
     steps = []
     active = list(range(len(rows)))
+    lefts = {}  # each row without its constant, as a key. No row ever changes.
     if learned is not None:
         extra = tighten(work, steps, budget)
         active.extend(i for i in extra if i >= len(rows))
@@ -421,15 +422,18 @@ def derive(rows, budget, *, trail=None, learned=None):
         # Among equal left sides, keep only the tightest bound.
         best = {}
         for i in active:
-            key = tuple(sorted((k, v) for k, v in work[i].items() if k))
-            if key and (key not in best or work[i].get(0, 0) > work[best[key]].get(0, 0)):
+            key = lefts.get(i)
+            if key is None:
+                key = lefts[i] = tuple(sorted([item for item in work[i].items() if item[0]]))
+            if key and ((other := best.get(key)) is None or work[i].get(0, 0) > work[other].get(0, 0)):
                 best[key] = i
         active = list(best.values())
         columns = {}
-        for i in active:
-            for k, v in work[i].items():
-                if k:
-                    columns.setdefault(k, ([], []))[v > 0].append(i)
+        for key, i in best.items():
+            for k, v in key:
+                if (column := columns.get(k)) is None:
+                    column = columns[k] = [], []
+                column[v > 0].append(i)
         if not columns:
             break
 

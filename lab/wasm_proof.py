@@ -42,7 +42,8 @@ class Block:
     incoming: list = field(default_factory=list)
     otherwise: tuple | None = None
 
-    def merge(self, live, slots, ops):
+    def merge(self, live, slots, proof):
+        ops = proof.ops
         # Branches can jump across several blocks. Rejoin only the states
         # that target this end, plus the implicit false side of an if.
         if self.otherwise is not None:
@@ -55,7 +56,7 @@ class Block:
                 slots[:] = saved
                 live = guard
                 continue
-            live = ops.Or(live, guard)
+            live = proof.either(live, guard)
             for i, (bits, prior) in enumerate(saved):
                 value = slots[i][1]
                 if not prior.eq(value):
@@ -315,7 +316,7 @@ def loop_start(proof, code, exits, live, slots):
     new = not proof.trial and code.pos not in proof.loops
     if new:
         proof.loops.add(code.pos)
-    loop = wasm_loops.enter(proof, live, slots, changed, needed, follow)
+    loop = wasm_loops.enter(proof, live, slots, changed, needed, follow, code.pos)
     if new and loop.measure is None:
         proof.loops.remove(code.pos)  # Nothing branches back to it.
     return loop
@@ -355,7 +356,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
     def nonzero(word):
         if masked and word is masked[0]:
             return ops.Not(masked[1])
-        return word != 0
+        # Every premise of a path goes through here, so keep a comparison as it was.
+        test = machine_words.predicate_bit(ops, word)
+        return word != 0 if test is None else test
 
     def flag(test):
         stack.append((32, ops.If(test, 1, 0)))
@@ -409,8 +412,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             frame = Block()
             if op == 0x04:
                 condition = pop(32)
-                frame.otherwise = (ops.And(live, condition == 0), slots.copy())
-                live = ops.And(live, condition != 0)
+                test = nonzero(condition)
+                frame.otherwise = (ops.And(live, ops.Not(test)), slots.copy())
+                live = ops.And(live, test)
             if stack:
                 raise Invalid("block requires an empty incoming stack")
             frames.append(frame)
@@ -455,10 +459,10 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                     elif proof.outputs and all(a[1].eq(b[1]) for a, b in zip(slots, saved)):
                         # The test for overlapping slices has several ways to
                         # pass, and what follows is the same for each of them.
-                        live = ops.Or(live, guard)
+                        live = proof.either(live, guard)
                     else:
                         work.append((code.pos, steps, edges, kept_loops(frames), guard, saved))
-            live = block.merge(live, slots, ops)
+            live = block.merge(live, slots, proof)
             closed = False
             continue
         if op in (0x0c, 0x0d):  # br, br_if
@@ -562,7 +566,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             bits = 32 if op == 0x41 else 64
             stack.append((bits, ops.IntVal(code.integer(bits, signed=True) % (1 << bits))))
         elif op in (0x45, 0x50):
-            flag(pop(32 if op == 0x45 else 64) == 0)
+            word = pop(32 if op == 0x45 else 64)
+            test = machine_words.predicate_bit(ops, word)
+            flag(word == 0 if test is None else ops.Not(test))
         elif 0x46 <= op <= 0x5a:
             bits, rel = (32, op-0x46) if op < 0x50 else (64, op-0x51)
             y, x = pop(bits), pop(bits)

@@ -5,7 +5,7 @@ from itertools import combinations, product
 import re
 
 if __package__:
-    from . import linked_memory
+    from . import linked_memory, replay_terms
     from .contracts import Check, Function, Products, Program, Rejected, Slice, values
     from .focus_proof import Failure
     from .induction import loops
@@ -16,6 +16,7 @@ else:
 
 
 OPTIONS = {"random_seed": 0, "rlimit": 1_000_000}
+SHORT = (500_000, 500_000, 1_000_000, 1_000_000)  # steps for each attempt at a question about ranges
 MAX_EXPORTS = 64
 PAGE = 65536  # bytes in a WebAssembly page, and the most pages a memory can have
 
@@ -242,17 +243,20 @@ def finish_paths(proof, cases):
             proof.finish(result, *memory, guard=guard)
 
 
-def conditions(ops, guard):
-    """What a path has tested so far, in order."""
-    from .address_ranges import operands
-    found, todo = [], [guard]
-    while todo:
-        op, args = operands(ops, term := todo.pop())
-        if op == "and":
-            todo.extend(reversed(args))
-        elif not ops.is_true(term):
-            found.append(term)
-    return found
+def refuted(context, query, limits):
+    """Ask about one question several times, with a new solver for each attempt.
+
+    A question about ranges can take 50 times as long with one seed as with
+    another. So a few short attempts settle more than a single long one.
+    """
+    import z3
+    for seed, limit in enumerate(limits):
+        solver = z3.Solver(ctx=context)
+        solver.set(random_seed=seed, rlimit=limit)
+        solver.add(*query)
+        if (outcome := solver.check()) != z3.unknown:
+            break
+    return outcome, solver
 
 
 class Obligation:
@@ -303,6 +307,10 @@ class Obligation:
         self.readable = []   # the ranges that only the caller can write to
         self.outputs = {}    # the name of each writable slice, with its range
         self.tested = {}     # what the first tests on a path say about the slices
+        self.learned = {}    # facts about loops, with the tests on the way there
+        self.split = {}      # and the separate tests of each path
+        self.simpler = {}    # each of those without the wraps that never happen
+        self.bytes = {}      # where the domain says that a cell holds a byte
         self.reads = set()   # positions of the instructions that read memory
         self.writes = set()
         self.loops = set()   # and of the loops that can repeat
@@ -347,9 +355,11 @@ class Obligation:
                                       *(self.apart(a, b) for a, b in combinations(self.outputs.values(), 2)))
         self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts] + limits
         self.arguments = tuple(self.domain)
+        self.recipes = {}      # what was enough for each loop when an earlier path entered it
         self.skipped = False   # whether the search for loop facts passed over a local that no iteration reads
         self.thorough = False  # and whether to try those as well
         self.samples = []  # states that short runs of the loops got to
+        self.pool = None   # and all of those that can show that a claim is wrong
         self.ranges = []  # loop facts that use all(...), kept apart because they cost the most
         self.count = 0
         if self.split_paths:
@@ -431,6 +441,7 @@ class Obligation:
     def require(self, condition, message, **observed):
         self.count += 1
         original = condition
+        domain, ranges = self.assumed(condition)
         # A full-width input can be sign-extended, multiplied and
         # narrowed again. Both proof paths can drop redundant casts.
         if self.simplify_words:
@@ -438,7 +449,7 @@ class Obligation:
             condition = machine_words.simplify(self.ops, condition, self.parts, self.signed_parts)
         if self.spec.program.replaying:
             from . import linked_integer
-            linked_integer.require(self, condition, message, observed, original)
+            linked_integer.require(self, domain, ranges, condition, message, observed, original)
             return
         import z3
 
@@ -446,13 +457,13 @@ class Obligation:
         # solver search. Only a separately checked refutation suffices.
         if self.product_guards:
             from . import linked_integer
-            if linked_integer.refuted_product(self.domain, condition):
+            if linked_integer.refuted_product(domain, condition):
                 self.integer_refutations += 1
                 return
 
         # The ABI domain bounds each input part. Remove only redundant
         # truncations to that width, including ones exposed by a move.
-        query, = self.products.hide(z3.And(*self.domain, z3.Not(condition)))
+        query, = self.products.hide(z3.And(*domain, z3.Not(condition)))
         identities = [(x % (1 << bits), x) for x, bits in self.parts]
         if identities:
             for _ in range(4):
@@ -462,17 +473,17 @@ class Obligation:
                 query = reduced
         # Isolate the solver from allocation order in earlier functions.
         context = z3.Context()
-        solver = z3.Solver(ctx=context)
-        solver.set(**OPTIONS)
-        solver.add(query.translate(context))
-        outcome = solver.check()
+        plain = query.translate(context)
+        outcome, solver = refuted(context, [plain], (OPTIONS["rlimit"],))
         # Most claims need only the bounds above. Add ranges if they do not
         # settle it. A contract can also read cells that the code never loads.
-        for fact in (z3.And(*self.ranges), self.every_byte()) if self.regions else ():
+        # Usually a single range is enough, and the others only slow Z3 down.
+        for some, limits in (*(([fact], SHORT[:1]) for fact in ranges if len(ranges) > 1), (ranges, SHORT),
+                             ([*ranges, self.every_byte()], SHORT)) if self.regions else ():
             if outcome == z3.unsat:
                 break
-            solver.add(self.products.hide(fact)[0].translate(context))
-            outcome = solver.check()
+            extra = [part.translate(context) for part in self.products.hide(*some)]
+            outcome, solver = refuted(context, [plain, *extra], limits)
         if outcome == z3.unknown:
             fail("code_unknown", f"could not decide the code proof for {self.name}",
                  function=self.name, detail=solver.reason_unknown())
@@ -554,32 +565,119 @@ class Obligation:
         else:
             self.require(self.kept(self.ops.Not(guard)), "can reach a WebAssembly trap")
 
+    def conditions(self, guard):
+        """What a path has tested so far, in order. That the slices are valid stays one test once the path knows it."""
+        from .address_ranges import operands
+        key = guard.get_id() if hasattr(guard, "get_id") else id(guard)
+        if key not in self.split:
+            found, todo = {}, [guard]
+            while todo:
+                term = todo.pop()
+                op, args = operands(self.ops, term)
+                if op == "and" and not term.eq(self.valid):
+                    todo.extend(reversed(args))
+                elif not self.ops.is_true(term):
+                    found.setdefault(term.get_id() if hasattr(term, "get_id") else id(term), term)
+            self.split[key] = guard, tuple(found.values())  # Keeping the guard keeps its key.
+        return self.split[key][1]
+
+    def learn(self, guard, fact, *, ranged=False):
+        """Note a proved fact that holds on one path and on every path that continues it."""
+        entry = self.ops.Implies(self.simplify(guard), fact)
+        self.learned[id(entry)] = entry, self.keys(guard), fact
+        (self.ranges if ranged else self.domain).append(entry)
+
+    def keys(self, guard):
+        return {test.get_id() if hasattr(test, "get_id") else id(test) for test in self.conditions(guard)}
+
+    def given(self, facts, guard, *, all_=True):
+        """The same facts, but without the tests that this path has already passed.
+
+        That is only the second half of an implication whose first half is
+        assumed anyway. A question with more tests to compare takes much
+        longer. Facts about another path can stay out of a mere guess.
+        """
+        keys = self.keys(guard)
+        for entry in facts:
+            _, needed, fact = self.learned.get(id(entry), (None, None, None))
+            if needed is None or needed <= keys:
+                yield entry if needed is None else fact
+            elif all_:
+                yield entry
+
+    def assumed(self, condition):
+        """What to assume while proving a condition, first the plain facts and then those about ranges."""
+        from .address_ranges import operands
+        op, args = operands(self.ops, condition)
+        guard = args[0] if op == "=>" else self.ops.BoolVal(True)
+        return [*self.given(self.domain, guard)], [*self.given(self.ranges, guard)]
+
+    def plain(self, test):
+        """One test of a path without the wraps that never happen. Later questions ask about the same tests."""
+        key = test.get_id() if hasattr(test, "get_id") else id(test)
+        if key not in self.simpler:
+            self.simpler[key] = test, test if test.eq(self.valid) else self.simplify(test)
+        return self.simpler[key][1]
+
+    def either(self, left, right):
+        """Two paths meet. Name what both have tested only once, since facts about loops depend on it."""
+        ops = self.ops
+        if ops.is_false(left) or ops.is_false(right):
+            return right if ops.is_false(left) else left
+        a, b = self.conditions(left), self.conditions(right)
+        both = self.keys(left) & self.keys(right)
+        if not both:
+            return ops.Or(left, right)
+
+        def split(tests):
+            keys = [test.get_id() if hasattr(test, "get_id") else id(test) for test in tests]
+            return ([test for key, test in zip(keys, tests) if key in both], [test for key, test in zip(keys, tests) if key not in both])
+
+        (common, a), (_, b) = split(a), split(b)
+        if not a or not b or len(a) == len(b) == 1 and (a[0].eq(ops.Not(b[0])) or b[0].eq(ops.Not(a[0]))):
+            return ops.And(*common)
+        return ops.And(*common, ops.Or(ops.And(*a), ops.And(*b)))
+
+    def imagine(self, guard=None, words=()):
+        """Add states to look at before a proof, with some that get to this point if the caller names it."""
+        from . import loop_samples
+        if self.pool is None:
+            self.pool = loop_samples.Pool(self.ops)
+        self.pool.states.extend(loop_samples.imagined(self, guard, words))
+
     def implied(self, guard, claim, ranges=(), *, quick=False):
         """Try to settle a useful fact about one path. Failure costs nothing but time."""
         ops = self.ops
+        if self.pool is None:
+            self.imagine()
+        claim = self.simplify(claim)
+        tests = [self.plain(test) for test in self.conditions(guard)]
+        domain, ranges = [*self.given(self.domain, guard, all_=False)], [*self.given(ranges, guard, all_=False)]
+        if self.pool.refutes([*tests, *domain, *ranges], claim):
+            return False
         if self.outputs:
             # Once each access has its slice, nothing else depends on how
             # the slices lie relative to each other. Those are many cases.
-            guard = ops.And(*(self.fits if test.eq(self.valid) else test for test in conditions(ops, guard)))
+            tests = [self.fits if test.eq(self.valid) else test for test in tests]
+        guard = ops.And(*tests)
         if self.spec.program.replaying:
             from . import linked_integer
-            # Each byte of a wide store adds a case.
-            work = 200_000 if quick else 8_000_000 if self.outputs else 2_000_000
-            return linked_integer.implied(self, guard, claim, ranges, work)
+            # Each byte of a wide store adds a case. Questions about addresses alone are short or hopeless.
+            work = 200_000 if quick else 1_000_000 if not ranges else 8_000_000 if self.outputs else 2_000_000
+            return linked_integer.implied(self, domain, guard, claim, ranges, work)
         import z3
         context = z3.Context()
         probe = z3.Solver(ctx=context)
         probe.set(random_seed=0, rlimit=20_000 if quick else 200_000)
-        question, = self.products.hide(z3.And(*self.domain, guard, ops.Not(claim)))
+        question, = self.products.hide(z3.And(*domain, guard, ops.Not(claim)))
         probe.add(question.translate(context))
         if probe.check() == z3.unsat:
             return True
         if not ranges:
             return False
         # A range takes more steps to use than a plain fact.
-        probe.set(rlimit=1_000_000)
-        probe.add(self.products.hide(z3.And(*ranges))[0].translate(context))
-        return probe.check() == z3.unsat
+        query = question.translate(context), self.products.hide(z3.And(*ranges))[0].translate(context)
+        return refuted(context, query, SHORT)[0] == z3.unsat
 
     def unwrapped(self, word, guard, otherwise):
         """The sum behind a 32-bit word, if it stays in range on this path."""
@@ -612,7 +710,7 @@ class Obligation:
 
     def allowed(self, guard):
         """Whether the code is known to have refused every call that it has to refuse."""
-        return any(test.eq(self.valid) for test in conditions(self.ops, guard))
+        return any(test.eq(self.valid) for test in self.conditions(guard))
 
     def restated(self, guard):
         """Say what the first tests on a path mean, instead of how they work.
@@ -621,17 +719,19 @@ class Obligation:
         long sums and flags, and all that follows depends on the answer. Both
         directions have to hold, since guards also tell paths apart.
         """
+        from .address_ranges import operands
         if not self.outputs or self.allowed(guard):
             return guard
-        ops, tests = self.ops, conditions(self.ops, guard)
-        left, found, others = conditions(ops, self.valid), [], []
+        ops, tests = self.ops, self.conditions(guard)
+        left, found, others = list(operands(ops, self.valid)[1]), [], []
         for size, test in enumerate(tests, 1):
             key = tuple(part.get_id() if hasattr(part, "get_id") else id(part) for part in tests[:size])
             if key not in self.tested:
                 # Usually one test settles one of the rules. Keep these terms
                 # alive, since the key only names them.
+                about = self.unknowns(test)
                 self.tested[key] = tests[:size], next(
-                    (rule for rule in left if self.same([*found, *others], test, rule)), None)
+                    (rule for rule in left if self.unknowns(rule) == about and self.same([*found, *others], test, rule)), None)
             if (rule := self.tested[key][1]) is None:
                 others.append(test)
                 continue
@@ -641,15 +741,28 @@ class Obligation:
                 return ops.And(self.valid, *others, *tests[size:])
         return guard
 
+    def unknowns(self, test):
+        """The names in a test. Two tests about different ones rarely say the same, so nobody tries to prove it."""
+        from . import loop_samples
+        from .address_ranges import operands, visit
+        return {loop_samples.name(self.ops, part) for part in visit(self.ops, test)
+                if (part.op in ("Int", "Bool") if self.spec.program.replaying else
+                    self.ops.is_const(part) and part.decl().kind() == self.ops.Z3_OP_UNINTERPRETED)}
+
     def admitted(self, guard):
         """Settle that the slices are fine before the search for facts about a loop.
 
         Every guess would fail otherwise, and each of those takes a while.
         """
+        from .address_ranges import operands
         if not self.outputs or self.allowed(guard):
             return guard
         self.require(self.ops.Implies(guard, self.valid), "can enter a loop with a slice outside memory or an overlap")
-        return self.ops.And(self.valid, guard)
+        # The tests that led here often say the same in a longer way.
+        rules = operands(self.ops, self.valid)[1]
+        return self.ops.And(self.valid, *(
+            test for test in self.conditions(guard)
+            if not any(self.unknowns(test) <= self.unknowns(rule) and self.implied(rule, test, quick=True) for rule in rules)))
 
     def same(self, known, left, right):
         """Whether two claims agree on every input that meets some others."""
@@ -715,7 +828,13 @@ class Obligation:
             # Each address in the model holds a byte, whatever the host or an
             # earlier iteration wrote. Say so only about unknown contents. A
             # stored byte can have been simplified for its own path.
-            self.domain.extend(ops.And(0 <= cell, cell <= 255) for cell in query.cells)
+            for cell in query.cells:
+                key = cell.get_id() if hasattr(cell, "get_id") else tuple(replay_terms.encode_value(cell))
+                at, fact = self.bytes.get(key, (0, None))
+                # A search can take back what it added.
+                if fact is None or at >= len(self.domain) or self.domain[at] is not fact:
+                    self.bytes[key] = len(self.domain), ops.And(0 <= cell, cell <= 255)
+                    self.domain.append(self.bytes[key][1])
             word = byte if word is None else word + byte*(1 << 8*i)
         return word
 

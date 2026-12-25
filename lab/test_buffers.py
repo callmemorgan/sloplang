@@ -155,6 +155,40 @@ pub fn exchange(mut a b:[u8])->Unit
 """),
 )
 
+# Three tests on each byte, and a contract that adds up three answers. The loop
+# facts need more steps than the source proof does.
+SUM = """(old(dst[k])+(if k>0 && k-1<row.len && row[k-1]!=0 then 1 else 0)+
+    (if k<row.len && row[k]!=0 then 1 else 0)+(if k+1<dst.len && k+1<row.len && row[k+1]!=0 then 1 else 0))%256"""
+NEIGHBOURS = f"""pub fn add_row(in row:[u8],mut dst:[u8])->Unit !{{state}}
+  ensures all(0,dst.len,|k| dst[k]=={SUM})
+= {{
+  let w=dst.len
+  for j in 0..w
+    invariant all(0,dst.len,|k| dst[k]==(if k<j then {SUM} else old(dst[k]))) {{
+    let mut n:usize=0
+    if j>0 && j-1<row.len && row[j-1]!=0 {{ n=n+1 }}
+    if j<row.len && row[j]!=0 {{ n=n+1 }}
+    if j+1<w && j+1<row.len && row[j+1]!=0 {{ n=n+1 }}
+    let b=dst[j]
+    dst.set(j,b+%u8(n))
+  }}
+}}
+"""
+COUNT = """const assert=require("node:assert/strict"),fs=require("node:fs")
+const lib=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))).exports
+const mem=new Uint8Array(lib.memory.buffer)
+let seed=7; const random=n=>(seed=(Math.imul(seed,1103515245)+12345)>>>0)%65521%n
+for (let round=0;round<2000;round++) {
+  for (let i=1024;i<1100;i++) mem[i]=random(3) ? random(256) : 0
+  const before=mem.slice(), m=random(20), w=random(20), row=1030, dst=1060
+  const live=j=>+(j>=0 && j<m && before[row+j]!==0)
+  lib.add_row(row,m,dst,w)
+  const wanted=before.slice()
+  for (let j=0;j<w;j++) wanted[dst+j]=before[dst+j]+live(j-1)+live(j)+(j+1<w ? live(j+1) : 0)
+  assert.deepEqual(Buffer.compare(Buffer.from(mem),Buffer.from(wanted)),0)
+}
+"""
+
 
 def engine(file, *seeds):
     """Thousands of calls, compared with JavaScript in all of memory."""
@@ -223,6 +257,19 @@ class Libraries(BundleCase):
         for part in ("Writes stay inside the mut slices passed to copy, fill,", "A mut slice that overlaps another slice stops the call",
                      "of copy can stop, return a wrong result or leave wrong bytes in its mut slices."):
             self.assertIn(part, words)
+
+    def test_counts_of_neighbours_carry_their_proof(self):
+        source = self.work / "life.slop"
+        source.write_text(NEIGHBOURS)
+        self.certified(source, "add_row")
+        row, = self.report()["exports"]
+        self.assertEqual((row["slices"], row["writable"]), (["row", "dst"], ["dst"]))
+        subprocess.run([binary.NODE, "-e", COUNT, self.output], check=True, timeout=60)
+        # Count one neighbour twice, in the finished file.
+        code, document = bundle.split(self.output.read_bytes())
+        load = b"\x2d\x00\x00"
+        self.assertGreater(code.count(load), 0)
+        self.refused(bundle.attach(code.replace(load, b"\x2d\x00\x01", 1), document), "code_mismatch")
 
     def test_the_report_says_which_bytes_a_contract_means_even_without_old(self):
         self.certified(BUFFERS, "fill")

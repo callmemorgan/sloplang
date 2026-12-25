@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import focus_proof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
+from lab import codeproof, focus_proof, test_byte_contracts as binary, test_policy as policy, test_verified as builds, verified
 from lab import loop_samples, proof_calls, replay_terms, wasm_binary, wasm_loops, wasm_proof
 from lab.test_wasm_memory import Checks, EngineChecks, assemble, guarded, mutants, reader, specs
 from tools import wasm
@@ -338,7 +338,7 @@ class Loops(Checks):
                     self.assertEqual(error["witness"], "induction")
         # Here the search takes the first measure it sees for a loop that never ends.
         with (patch.object(wasm_loops, "inductive", then_any_measure),
-              patch.object(wasm_loops, "follows", lambda *args: bool(gullible) or follows(*args))):
+              patch.object(wasm_loops, "follows", lambda *args, **options: bool(gullible) or follows(*args, **options))):
             self.denies(search(ENDLESS["no step"]), "code_mismatch", "can repeat a loop forever", self.locate)
             # This counter only ever grows, so nothing about it can keep shrinking.
             forever = search(f"loop; {NEXT} br 0; end; unreachable;")
@@ -356,6 +356,66 @@ class Loops(Checks):
         # A write that the scan misses would leave an old value in place for every iteration.
         with patch.object(wasm_proof, "written", return_value=((), 0)):
             self.denies(search(FIRST), "code_format", "unexpected write inside a loop", self.locate)
+
+    def test_a_fact_about_a_loop_stays_on_its_path(self):
+        for spec in self.locate:
+            proof = codeproof.Obligation(spec, "locate")
+            ops, (start, length), needle = proof.ops, proof.regions[0], proof.inputs["needle"]
+            first, second, third, fact = length > 3, needle == 7, start < 9, length < 5
+            proof.learn(ops.And(first, ops.And(second)), fact)
+            learned = proof.domain[-1]
+            before = len(proof.domain)-1
+            for guard, there in ((ops.And(first, second), True), (ops.And(third, ops.And(second, first)), True),
+                                 (first, False), (ops.And(first, third), False), (ops.BoolVal(True), False),
+                                 (ops.Or(first, second), False), (ops.Not(ops.And(first, second)), False)):
+                self.assertIs([*proof.given(proof.domain, guard)][-1], fact if there else learned)
+                self.assertEqual(len([*proof.given(proof.domain, guard, all_=False)]), before+there)
+                self.assertEqual(proof.implied(guard, fact), there)
+                self.assertIs(proof.assumed(ops.Implies(guard, fact))[0][-1], fact if there else learned)
+            proof.require(ops.Implies(ops.And(first, second), fact), "holds")
+            for guard in (first, ops.Or(first, second)):
+                with self.assertRaises(verified.Failure) as caught:
+                    proof.require(ops.Implies(guard, fact), "is wrong")
+                self.assertEqual(caught.exception.fields["code"], "code_mismatch")
+
+    def test_two_paths_that_meet_keep_every_state_of_both(self):
+        for spec in self.locate:
+            proof = codeproof.Obligation(spec, "locate")
+            ops, (start, length), rng = proof.ops, proof.regions[0], random.Random(5)
+            tests = [length > 3, start == 2, start < length, length < 9, proof.valid]
+            tests += [ops.Not(test) for test in tests]
+            proof.imagine()
+            states = proof.pool.states
+
+            def guard():
+                found = ops.BoolVal(True)
+                for test in rng.choices(tests, k=rng.randrange(5)):
+                    found = ops.And(found, test)
+                return found if rng.random() < .8 else ops.Or(found, rng.choice(tests))
+
+            for _ in range(200):
+                left, right = guard(), guard()
+                joined = [loop_samples.Question(ops, claim) for claim in (proof.either(left, right), ops.Or(left, right))]
+                for state in states:
+                    self.assertEqual(*(question.value(state) for question in joined), (left, right))
+            false = ops.BoolVal(False)
+            self.assertIs(proof.either(false, tests[0]), tests[0])
+            self.assertIs(proof.either(tests[0], false), tests[0])
+
+    def test_a_state_never_rules_out_what_a_proof_shows(self):
+        implied, refutes, seen = codeproof.Obligation.implied, loop_samples.Pool.refutes, []
+
+        def both(proof, *args, **options):
+            asked = []
+            with patch.object(loop_samples.Pool, "refutes", lambda *question: asked.append(refutes(*question))):
+                shown = implied(proof, *args, **options)
+            seen.append((asked[0], shown))
+            return shown
+
+        with patch.object(codeproof.Obligation, "implied", both):
+            self.accepts(search(FIRST), self.locate)
+        self.assertNotIn((True, True), seen)
+        self.assertIn((True, False), seen)
 
     def test_runs_on_small_inputs_never_contradict_a_proved_fact(self):
         inductive, holds, verdicts, checked = wasm_loops.inductive, loop_samples.holds, [], []

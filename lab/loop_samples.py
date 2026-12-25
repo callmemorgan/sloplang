@@ -13,6 +13,7 @@ from . import integer_kernel as kernel, replay_terms
 
 RUNS = 12
 TRIES = 240
+STATES = 16  # Kinds of input to look at before a proof.
 ROUNDS = 8
 LONGEST = 64  # The longest range to go through from end to end.
 BYTES = (0, 1, 32, 97, 127, 128, 255)
@@ -102,6 +103,80 @@ class State:
     words: dict
     cells: dict  # the bytes of each memory
     points: tuple
+
+
+class Pool:
+    """States that answer a question with no before anyone tries to prove it.
+
+    A claim cannot follow from some facts if they hold in a state where it
+    fails. Searching for such a proof takes longest, since it has to give up.
+    """
+
+    def __init__(self, ops):
+        self.ops = ops
+        self.states = []
+        self.answers = {}
+
+    def tell(self, term):
+        """The states in which a claim holds and those in which it fails, as two sets of bits."""
+        key = id(term) if self.ops is replay_terms else term.get_id()
+        if key not in self.answers:
+            question = None
+            with suppress(*UNREADABLE):
+                question = Question(self.ops, term)
+            self.answers[key] = [term, question, 0, 0, 0]  # Keeping the term keeps its key.
+        answer = self.answers[key]
+        _, question, seen, yes, no = answer
+        if question is not None and seen < len(self.states):
+            for i in range(seen, len(self.states)):
+                with suppress(*UNREADABLE):
+                    value = question.value(self.states[i])
+                    yes |= (value is True) << i
+                    no |= (value is False) << i
+            answer[2:] = len(self.states), yes, no
+        return answer[3], answer[4]
+
+    def refutes(self, facts, claim):
+        left = self.tell(claim)[1]
+        for fact in facts:
+            if not left:
+                break
+            left &= self.tell(fact)[0]
+        return bool(left)
+
+
+def imagined(proof, guard, unknown):
+    """Ordinary inputs, some at the edges of what a word can hold, and some that meet a guard with unknown words."""
+    ops, rng = proof.ops, Random(len(proof.pool.states))
+
+    def edge(state, words):
+        near = [*state.words.values(), *BYTES]
+        changed = {}
+        for word, bits in words:
+            n = rng.choice(((1 << bits)-1, 1 << (bits-1), *near)) + rng.choice((-3, -2, -1, 0, 0, 0, 1))
+            changed[name(ops, word)] = max(0, min((1 << bits)-1, n))
+        return State({**state.words, **changed}, state.cells, state.points)
+
+    if guard is None:
+        for _ in range(STATES):
+            yield inputs(proof, rng)
+            yield edge(inputs(proof, rng), proof.parts)
+        return
+    ready = None
+    with suppress(*UNREADABLE):
+        ready = Question(ops, ops.And(*proof.domain, guard))
+    names = {name(ops, word) for word in unknown}
+    free = [(word, bits) for word, bits in proof.parts if name(ops, word) in names]
+    found = 0
+    for _ in range(TRIES if ready else 0):
+        state = inputs(proof, rng)
+        with suppress(*UNREADABLE):
+            if ready.value(state) is True:
+                yield state
+                yield from (edge(state, free) for _ in range(3))
+                found += 1
+        if found == STATES:
+            break
 
 
 @dataclass(frozen=True)

@@ -63,25 +63,25 @@ def refute(facts, work=kernel.MAX_WORK):
     division_kernel.InstructionProblem(question, kernel.Budget(work)).refute(steps, kernel.Budget(work))
 
 
-def implied(proof, guard, claim, ranges, work):
+def implied(proof, domain, guard, claim, ranges, work):
     """Settle a helpful fact about one path, or give up."""
     condition = replay_terms.Implies(guard, claim)
     attempts = [lambda: [replay_terms.Not(condition)]]
     if proof.signed_parts:
-        attempts.append(lambda: [replay_terms.Not(simpler)] if (simpler := with_signs(proof, condition)) is not None else None)
+        attempts.append(lambda: [replay_terms.Not(simpler)] if (simpler := with_signs(proof, domain, condition)) is not None else None)
     if ranges:
         attempts.append(lambda: [*ranges, replay_terms.Not(condition)])
     for attempt in attempts:
         try:
             if (question := attempt()) is not None:
-                refute([*proof.domain, *question], work)
+                refute([*domain, *question], work)
                 return True
         except kernel.Invalid:
             continue
     return False
 
 
-def with_signs(proof, condition):
+def with_signs(proof, domain, condition):
     """Restate a claim after proving which arguments are negative on its path.
 
     Decoding a signed word chooses between two values. Once a path has
@@ -95,7 +95,7 @@ def with_signs(proof, condition):
         for positive in (True, False):
             test = word < 1 << bits-1 if positive else word >= 1 << bits-1
             try:
-                refute([*proof.domain, guard, replay_terms.Not(test)])
+                refute([*domain, guard, replay_terms.Not(test)])
             except kernel.Invalid:
                 continue
             signs.append((word, bits, positive))
@@ -108,11 +108,13 @@ def with_signs(proof, condition):
     return replay_terms.Implies(replay_terms.And(*tests, guard), claim)
 
 
-def failing(proof, condition, original, assumed=()):
+def failing(proof, domain, condition, original, assumed=()):
     """Return an assignment that breaks a claim, or None once a proof of it checks."""
     # The ABI domain introduces every input part, in order, before any
     # auxiliary variables for division, wrapping or conditional results.
-    facts = [*proof.domain, *assumed, replay_terms.Not(condition)]
+    facts = [*domain, *assumed, replay_terms.Not(condition)]
+    # The search for loop facts gets as much. It may have settled this very claim with fewer facts.
+    work = 4*kernel.MAX_WORK if proof.outputs else kernel.MAX_WORK
     question = replay_terms.encode(facts)
     inputs = range_kernel.inputs(question)
     allowed = [("Int", arg.args[0]) for arg, _ in proof.parts]
@@ -121,32 +123,32 @@ def failing(proof, condition, original, assumed=()):
     if [key for key in inputs if key[0] != "Array"] != allowed[:len(proof.parts)] or not inputs.keys() <= {*allowed}:
         raise kernel.Unsupported("expected only the input word parts and memory")
     if linked_ranges.needed(question):
-        parts = linked_ranges.answer(question, kernel.Budget())
+        parts = linked_ranges.answer(question, kernel.Budget(work))
         if parts is None:
             return None
         # Check any alleged violation on the full expressions before
         # reporting a concrete failing input after a word rewrite.
         if original is not condition:
-            raw = replay_terms.encode([*proof.domain, *assumed, replay_terms.Not(original)])
+            raw = replay_terms.encode([*domain, *assumed, replay_terms.Not(original)])
             known = dict(zip(inputs, parts, strict=True))
-            linked_ranges.find(raw, kernel.Budget(), values=[
+            linked_ranges.find(raw, kernel.Budget(work), values=[
                 known.get(key, [0, []] if key[0] == "Array" else 0) for key in range_kernel.inputs(raw)])
         return local_witness.assignment(facts, {"values": parts})
     # Each read becomes one integer. Equal addresses hold equal bytes.
     question = slice_terms.lower(question)
-    problem = division_kernel.InstructionProblem(question, kernel.Budget())
+    problem = division_kernel.InstructionProblem(question, kernel.Budget(work))
     try:
-        steps = integer_search.refutation(problem, kernel.Budget())
+        steps = integer_search.refutation(problem, kernel.Budget(work))
     except kernel.Unsupported as error:
-        if (simpler := with_signs(proof, condition)) is not None:
+        if (simpler := with_signs(proof, domain, condition)) is not None:
             try:
-                refute([*proof.domain, replay_terms.Not(simpler)])
+                refute([*domain, replay_terms.Not(simpler)], work)
                 return None
             except kernel.Invalid:
                 pass
         # Use the same input search as the source checker, including
         # combinations of factors with independent fallback values.
-        budget = kernel.Budget()
+        budget = kernel.Budget(work)
         state = problem.propagate(set(), budget)
         if state is not None:
             for parts in integer_search.witnesses(question, problem, state[1], budget):
@@ -160,21 +162,25 @@ def failing(proof, condition, original, assumed=()):
         raise error
     # Construct the checker's clauses afresh. No state from search
     # other than the steps themselves can support a successful check.
-    division_kernel.InstructionProblem(question, kernel.Budget()).refute(steps, kernel.Budget())
+    division_kernel.InstructionProblem(question, kernel.Budget(work)).refute(steps, kernel.Budget(work))
     return None
 
 
-def require(proof, condition, message, observed, original):
+def require(proof, domain, ranges, condition, message, observed, original):
     # Most claims need only plain bounds. Add ranges if they do not settle
     # it. A contract can also read cells that the code never loads.
-    attempts = [()]
-    if proof.ranges:
-        attempts.append(tuple(proof.ranges))
+    from .address_ranges import operands, visit
+    ranged = any(operands(replay_terms, part)[0] == "forall" for part in visit(replay_terms, condition))
+    attempts = [] if ranged and ranges else [()]
+    if ranges:
+        # Usually a single one is enough, and the others only add cases.
+        attempts.extend((fact,) for fact in ranges if len(ranges) > 1)
+        attempts.append(tuple(ranges))
     if proof.regions:
-        attempts.append((*proof.ranges, proof.every_byte()))
+        attempts.append((*ranges, proof.every_byte()))
     for assumed in attempts:
         try:
-            model, problem = failing(proof, condition, original, assumed), None
+            model, problem = failing(proof, domain, condition, original, assumed), None
         except kernel.Invalid as exc:
             model, problem = None, exc
         if model is None and problem is None:
