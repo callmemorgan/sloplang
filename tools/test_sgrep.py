@@ -1319,9 +1319,10 @@ class GrepTests(AppTests):
                 self.assertTrue(out.startswith(b"".join(rows) + b"\n2 matches\n"), out)
         status, out, err = search("--json", "foo")
         self.assertEqual((status, err, out.count(b'"type":"match"')), (2, (error % "m").encode(), 2))
-        # A quiet search reads this name before the others.
+        # A quiet search tries this name first. After the failure it goes through
+        # the files again until one matches, so their order decides what it reports.
         (self.root / "m").rename(self.root / "@")
-        self.assertEqual(search("-q", "foo"), (0, b"", (error % "@").encode()))
+        self.assertEqual(search("-q", "--sort=path", "foo"), (0, b"", (error % "@").encode()))
 
     def test_a_listed_file_can_become_a_pipe(self):
         # The output of m fills the pipe, so the search waits while its neighbours change.
