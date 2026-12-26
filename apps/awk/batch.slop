@@ -1,5 +1,5 @@
 use apps.awk.reader.{intern}
-use apps.awk.directive.{compile_format}
+use apps.awk.directive.{compile_format,spec_arg_count}
 use apps.awk.format.{append_converted_raw}
 use apps.awk.plan.{Program,Node,node,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_cmp_op,is_inc_op}
 use apps.awk.fast.{phase,column,first_active}
@@ -294,18 +294,6 @@ fn emit_printf_arg(g:Program,p:Batch,arg_id:usize)->Unit = {
  let invalid=reject(p)
 }
 
-fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
- let start=spec_id-1
- let segs=word_get(specs,start)
- let mut needed=0
- let mut off=start+1
- for i in 0..segs {
-  if word_get(specs,off)>=2 { needed=needed+1 }
-  off=off+4
- }
- needed
-}
-
 fn emit_printf(g:Program,s:State,p:Batch,first:usize)->Unit = {
  let nodes=g.nodes
  if node_op(nodes,first)!=11 {
@@ -497,6 +485,9 @@ pub fn compile_batch(g:Program,s:State,base:usize)->Batch = {
 }
 
 pub fn no_batch()->Batch = Batch(words(0),words(0),words(0),words(0))
+
+pub fn batch_is_guarded(b:Batch)->Bool !{state} =
+ word_len(b.meta)>4 && word_get(b.meta,4)!=0
 
 type Record = {text:Bytes,spans:Words,count:usize}
 

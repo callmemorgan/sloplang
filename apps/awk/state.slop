@@ -80,7 +80,7 @@ pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:Wor
 pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_spans:Words,
  control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
- cursor:Cursor}
+ split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
 pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
@@ -229,9 +229,12 @@ pub fn state(g:Program)->State = {
  word_set(ctrl,25,1)
  word_set(ctrl,27,has_funcs)
  word_set(ctrl,28,if map_has(g.writes,"CONVFMT") then 1 else 0)
+ let sk=strings()
+ for i in 0..64 { text_set(sk,i,number_text(i+1)) }
  let s=State(g.nodes,words(n*3),word_map(),words(5),words(n),
   buffer(),buffer(),strings(),strings(),words(2),ctrl,p.pool,p.state,
   words(1),words(1),words(word_len(g.nodes)/5+2),
+  sk,words(n),words(1),
   Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays))
  store(s,ofmt_id,string("%.6g"))
  store(s,convfmt_id,string("%.6g"))
@@ -253,7 +256,7 @@ pub fn state(g:Program)->State = {
 // An entry has five words: owner, string key index, previous entry with the
 // same key, next in this array and value slot. One hash table can therefore
 // serve independent arrays without constructing a prefixed key per lookup.
-fn lookup(s:State,owner prev:usize)->usize = {
+pub fn lookup(s:State,owner prev:usize)->usize = {
  let mut link=prev
  while link!=0 decreases link {
   if word_get(s.links,link)==owner { return word_get(s.links,link+4) }

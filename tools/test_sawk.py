@@ -1072,6 +1072,342 @@ class AwkTests(AppTests):
                 if proc.poll() is None:
                     proc.kill()
 
+    def test_format_signed_edge_cases(self):
+        prog = r'''BEGIN {
+            printf "%d|%i|%d|%d|%d|%d|%d|%d\n", -0.0, 0.0, -0.9, 0.9, -42.7, 42.7, 1e999-1e999, 1e999
+            printf "%d|%d|%d|%d\n", -1e999, -9223372036854775808, 9223372036854774784, 9223372036854775808
+            printf "[%05d][%-5d][%+d][% d][%.0d][%.4d]\n", -7, 7, 7, 7, 0, -12
+            printf "%d|%d|%d\n", "007", "", "abc"
+        }'''
+        self.assertEqual(
+            self.invoke(prog),
+            b"0|0|0|0|-42|42|0|9223372036854775807\n"
+            b"-9223372036854775808|-9223372036854775808|9223372036854774784|9223372036854775807\n"
+            b"[-0007][7    ][+7][ 7][][-0012]\n"
+            b"7|0|0\n",
+        )
+
+    def test_prefilter_patterns_and_mode6_substitutions(self):
+        data = b"a\nb\nab\nabc\nbc\nxxbc\naabc\naabbc\nabbc\n]abc\na]cd\n|abc\n(?abc\n```sh\nx ```sh\n```bash\n```\n"
+        cases = [
+            (r'/^a|b/ { print $0 }', b"a\nb\nab\nabc\nbc\nxxbc\naabc\naabbc\nabbc\n]abc\na]cd\n|abc\n(?abc\n```bash\n"),
+            (r'/^(a|b)/ { print $0 }', b"a\nb\nab\nabc\nbc\naabc\naabbc\nabbc\na]cd\n"),
+            (r'/^abc?/ { print $0 }', b"ab\nabc\nabbc\n"),
+            (r'/^a*bc/ { print $0 }', b"abc\nbc\naabc\n"),
+            (r'/^a+bc/ { print $0 }', b"abc\naabc\n"),
+            (r'/^```(sh|bash)$/ { print $0 }', b"```sh\n```bash\n"),
+            (r'/[^]]abc/ { print $0 }', b"aabc\n|abc\n(?abc\n"),
+            (r'/[]ab]cd/ { print $0 }', b"a]cd\n"),
+            (r'/[|]abc/ { print $0 }', b"|abc\n"),
+            (r'/[(?]abc/ { print $0 }', b"(?abc\n"),
+            (r'/^ab{0,2}c/ { print $0 }', b"abc\nabbc\n"),
+            (r'/^ab{2}c/ { print $0 }', b"abbc\n"),
+        ]
+        for prog, want in cases:
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=data), want)
+
+        # Mode 6 (/c[^c]*$/) in sub, gsub, match, and guarded rules (with &, \&, \\, empty, no-match).
+        names = b"foo.bar.py\n.hidden\ntrailing.\nnodot\na/b/c\na$b$c\na[b[c\n"
+        self.assertEqual(
+            self.invoke(r'{ x = $0; c = sub(/\.[^.]*$/, "", x); print c, x }', data=names),
+            b"1 foo.bar\n1 \n1 trailing\n0 nodot\n0 a/b/c\n0 a$b$c\n0 a[b[c\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ x = $0; c = gsub(/\.[^.]*$/, "[&]", x); print c, x }', data=names),
+            b"1 foo.bar[.py]\n1 [.hidden]\n1 trailing[.]\n0 nodot\n0 a/b/c\n0 a$b$c\n0 a[b[c\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ x = $0; c = sub(/\.[^.]*$/, "\\&", x); print c, x }', data=names),
+            b"1 foo.bar&\n1 &\n1 trailing&\n0 nodot\n0 a/b/c\n0 a$b$c\n0 a[b[c\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ x = $0; c = sub(/\.[^.]*$/, "\\\\&", x); print c, x }', data=names),
+            b"1 foo.bar\\.py\n1 \\.hidden\n1 trailing\\.\n0 nodot\n0 a/b/c\n0 a$b$c\n0 a[b[c\n",
+        )
+        self.assertEqual(
+            self.invoke("--posix", r'{ x = $0; c = sub(/\.[^.]*$/, "\\\\_", x); print c, x }', data=b"a.b\nc\n"),
+            b"1 a\\_\n0 c\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ m = match($0, /\.[^.]*$/); print m, RSTART, RLENGTH }', data=b"a.b.c\n.x\nnodot\n"),
+            b"4 4 2\n1 1 2\n0 0 -1\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ x = $0; c = sub(/\/[^/]*$/, "", x); print c, x }', data=b"a/b/c\nflat\n"),
+            b"1 a/b\n0 flat\n",
+        )
+        self.assertEqual(
+            self.invoke(r'/\.[^.]*$/ { print $0 }', data=b"a.b\nnodot\nc.\n"),
+            b"a.b\nc.\n",
+        )
+        self.assertEqual(
+            self.invoke(r'$0 ~ /^```/ { print NR }', data=b"x ```\n```sh\nplain\n"),
+            b"2\n",
+        )
+        self.assertEqual(
+            self.invoke(r'$0 !~ /^```/ { print NR }', data=b"x ```\n```sh\nplain\n"),
+            b"1\n3\n",
+        )
+
+    def test_prefilter_range_chunks_multifile_and_guards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            f1 = Path(directory) / "f1"
+            f2 = Path(directory) / "f2"
+            filler = b"plain filler line 12345 foo bar\n"
+            f1.write_bytes(filler * 9000 + b"```sh\necho one\n```\n" + filler * 200 + b"```bash\necho two\n")
+            f2.write_bytes(b"echo three\n```\n" + filler * 100 + b"last alpha beta")
+            prog = (
+                r'/^```(sh|bash)$/, /^```$/ { if ($0 !~ /^```/) { n++; print NR, FNR, $0 } } '
+                r'END { print n+0, NR, FNR, $0, $1, $2, NF }'
+            )
+            self.assertEqual(
+                self.invoke(prog, f1, f2),
+                b"9002 9002 echo one\n"
+                b"9205 9205 echo two\n"
+                b"9206 1 echo three\n"
+                b"3 9308 103 last alpha beta last alpha 3\n",
+            )
+            # Same-line open and close runs once and closes immediately.
+            f1.write_bytes(b"skip\nopen close\nmid\n")
+            self.assertEqual(
+                self.invoke(r'/^open/, /close/ { n++; print NR, $0 } END { print n+0, NR, $0 }', f1),
+                b"2 open close\n1 3 mid\n",
+            )
+            # Zero matches still leave exact NR/FNR/$0/$1/NF for END.
+            f1.write_bytes(b"one two\nthree four five")
+            self.assertEqual(
+                self.invoke(r'/^```(sh|bash)$/, /^```$/ { n++ } END { print n+0, NR, FNR, $0, $1, $2, NF }', f1),
+                b"0 2 2 three four five three four 3\n",
+            )
+            # Dense matches (>64 hits) trigger adaptive bailout with exact output.
+            f1.write_bytes(b"```sh\necho x\n```\n" * 100)
+            self.assertEqual(
+                self.invoke(r'/^```(sh|bash)$/, /^```$/ { if ($0 !~ /^```/) n++ } END { print n+0, NR, $0 }', f1),
+                b"100 300 ```\n",
+            )
+            # Field-anchored $2 ~ /^err/ must NOT skip mid-line matches as mode 2.
+            f1.write_bytes(b"a err1\nb xerr2\nc err3\n")
+            self.assertEqual(
+                self.invoke(r'$2 ~ /^err/ { n++; print NR } END { print n+0, NR, $1 }', f1),
+                b"1\n3\n2 3 c\n",
+            )
+            # Last matched line edits survive for END; earlier matched edits do not leak past non-match.
+            f1.write_bytes(b"```sh a\nplain b\n")
+            self.assertEqual(
+                self.invoke(r'/^```sh/ { $1 = "Z" } END { print $1, $2, NF }', f1),
+                b"plain b 2\n",
+            )
+            f1.write_bytes(b"plain b\n```sh a\n")
+            self.assertEqual(
+                self.invoke(r'/^```sh/ { $1 = "Z" } END { print $1, $2, NF }', f1),
+                b"Z a 2\n",
+            )
+            # Range rule with non-regex end expression.
+            f1.write_bytes(b"a\n```sh\nb\nc\nd\n")
+            self.assertEqual(
+                self.invoke(r'/^```sh/, NR == 4 { n++; print NR, $0 } END { print n+0, NR, $0 }', f1),
+                b"2 ```sh\n3 b\n4 c\n3 5 d\n",
+            )
+
+    def test_split_dense_cache_delete_and_empty(self):
+        long_in = b".".join(f"f{i}".encode() for i in range(1, 71)) + b"\n"
+        prog = (
+            r'{ n = split($0, p, "."); print n, length(p), p[1], p[64], p[70]; '
+            r'delete p[2]; print (2 in p), length(p); '
+            r'n2 = split("x.y", p, "."); print n2, (2 in p), (3 in p), length(p); '
+            r'n3 = split("", p, "."); print n3, (1 in p), length(p) }'
+        )
+        self.assertEqual(
+            self.invoke(prog, data=long_in),
+            b"70 70 f1 f64 f70\n0 69\n2 1 0 2\n0 0 0\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ n = split(p[2], p, "."); print n, p[1], p[2] }', data=b"a.b\n"),
+            b"0  \n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN { split("x.y.z", p, "."); n = split(p[2], p, "."); print n, p[1] }'),
+            b"1 y\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ n = split($0, p, /\./); print n, p[1], p[n] }', data=b"a.b.c\n"),
+            b"3 a c\n",
+        )
+
+    def test_vm_semantics_nan_strings_in_and_guards(self):
+        # `in` must never insert (runs in vm.slop); `a[k]` read must insert kind 5 (runs in vm.slop).
+        self.assertEqual(
+            self.invoke(r'BEGIN { a["z"] = 1; delete a["z"] } { s = $1; v = $2 + 0; if (!(s in a)) z++ } END { print z+0, length(a), ("x" in a) }',
+                        data=b"x 1\ny 2\nx 3\n"),
+            b"3 0 0\n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN { a["z"] = 1; delete a["z"] } { s = $1; v = $2 + 0; x = a[s] } END { print length(a), ("x" in a), ("y" in a) }',
+                        data=b"x 1\ny 2\n"),
+            b"2 1 1\n",
+        )
+        # NaN ordered comparisons must not invert via De Morgan.
+        self.assertEqual(
+            self.invoke(r'{ s = $1; v = ($2 == "nan") ? (1e999 - 1e999) : ($2 + 0); if (!(s in n)) { lo[s] = v; hi[s] = v } n[s]++; if (v < lo[s]) lo[s] = v; if (!(v < lo[s])) ge++; if (v > hi[s]) hi[s] = v } END { print n["a"], lo["a"], hi["a"], ge+0 }',
+                        data=b"a 10\na nan\na 2\n"),
+            b"3 2 10 3\n",
+        )
+        # String vs numeric comparisons inside VM.
+        self.assertEqual(
+            self.invoke(r'{ x = $1; y = $2; v = $3 + 0; if (x < y) lt++; if ("10" < "2") slt++; if (10 < "2") nslt++; if (x == y) eq++ } END { print lt+0, slt+0, nslt+0, eq+0 }',
+                        data=b"10 2 1\n007 7 1\n"),
+            b"0 2 2 1\n",
+        )
+        # Group key overwritten inside `if (s in a)` and inside `sub` RHS must not reuse stale cur_grp.
+        self.assertEqual(
+            self.invoke(r'{ s = $1; v = $2 + 0; if (s in a) { s = "other" }; a[s]++ } END { print a["a"]+0, a["b"]+0, a["other"]+0 }',
+                        data=b"a 1\na 2\nb 3\na 4\n"),
+            b"1 1 2\n",
+        )
+        self.assertEqual(
+            self.invoke(r'{ s = $1; v = $2 + 0; a[s] = sub(/a/, "z", s) } END { print s, a["a"]+0, a["b"]+0, a["z"]+0 }',
+                        data=b"a 1\nb 2\n"),
+            b"b 1 0 0\n",
+        )
+        # Short-circuit && / || over `in` inside VM.
+        self.assertEqual(
+            self.invoke(r'BEGIN { b["z"] = 1; delete b["z"] } { s = $1; t = $2; v = $3 + 0; if (t == "ok" || (s in a)) a[s]++; if (t == "no" && (s in b)) b[s]++ } END { print a["k1"]+0, a["k2"]+0, length(b) }',
+                        data=b"k1 ok 1\nk1 no 2\nk2 ok 3\nk2 no 4\n"),
+            b"2 2 0\n",
+        )
+        # Division / modulo by zero inside VM flushes dirty scalars before status 2.
+        for op in ("/", "%"):
+            with self.subTest(op=op):
+                proc = subprocess.run(
+                    [self.exe, f'{{ s += $1; n++; x = $1 {op} $2 }} END {{ print s+0, n+0 }}'],
+                    input=b"3 2\n5 0\n", capture_output=True, timeout=5,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, b"")
+                self.assertTrue(proc.stderr.startswith(b"sawk: "), proc.stderr)
+        # CONVFMT positional change between files must bypass VM safely.
+        with tempfile.TemporaryDirectory() as directory:
+            f1 = Path(directory) / "f1"
+            f2 = Path(directory) / "f2"
+            f1.write_bytes(b"1.234567\n")
+            f2.write_bytes(b"2.345678\n")
+            self.assertEqual(
+                sorted(self.invoke(
+                    r'{ s = $1; v = $1 + 0; a[v] = s } END { for (k in a) print k, a[k] }',
+                    f1, "CONVFMT=%.2f", f2,
+                ).splitlines()),
+                [b"1.23457 1.234567", b"2.35 2.345678"],
+            )
+        # VM split + p[n] + toupper + mode 6 sub + printf + length + substr.
+        self.assertEqual(
+            self.invoke(
+                r'{ n = split($0, p, "."); ext = n > 1 ? toupper(p[n]) : "NONE"; stem = $0; sub(/\.[^.]*$/, "", stem); printf "%d %s %s %d %s\n", NR, ext, stem, length(stem), substr(stem, 1, 3) }',
+                data=b"foo.bar.py\nMakefile\n.env\n\na.\n",
+            ),
+            b"1 PY foo.bar 7 foo\n2 NONE Makefile 8 Mak\n3 ENV  0 \n4 NONE  0 \n5  a 1 a\n",
+        )
+        # Streaming printf in eval.slop still evaluates extra args (Bug 8) and rolls back errors.
+        for prog in (r'{ s += $1; printf "%d\n", $1, $1/$2 }', r'{ printf "%u\n", $1 }'):
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=b"1e40 0\n", status=2), b"")
+
+    def test_vm_sub_zero_len_and_nested_side_effects(self):
+        # Bug 1: Zero-length literal regexes must never use replace_literal in VM.
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $0; c1 = sub(/^/, "X", s); s2 = $0; c2 = gsub(/^/, "X", s2); '
+                r's3 = $0; c3 = sub(/$/, "X", s3); s4 = $0; c4 = gsub(/$/, "X", s4); '
+                r's5 = $0; c5 = sub(/^$/, "X", s5); s6 = $0; c6 = gsub(/^$/, "X", s6); '
+                r's7 = $0; c7 = sub(//, "X", s7); s8 = $0; c8 = gsub(//, "X", s8); '
+                r'print c1, s, c2, s2, c3, s3, c4, s4, c5, s5, c6, s6, c7, s7, c8, s8 }',
+                data=b"\na\nab\n",
+            ),
+            b"1 X 1 X 1 X 1 X 1 X 1 X 1 X 1 X\n"
+            b"1 Xa 1 Xa 1 aX 1 aX 0 a 0 a 1 Xa 2 XaX\n"
+            b"1 Xab 1 Xab 1 abX 1 abX 0 ab 0 ab 1 Xab 3 XaXbX\n",
+        )
+        # Bug 2: sub/gsub inside if / ! / && / || / ?: with bound array group key a[s].
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; if (sub(/a/, "z", s)) { a[s] = 99 }; print s, a["a"]+0, a["z"]+0 }',
+                data=b"a\nb\n",
+            ),
+            b"z 1 99\nb 1 99\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; if (!sub(/a/, "z", s)) { x = 1 }; a[s] += 10; print s, a["a"]+0, a["z"]+0 }',
+                data=b"a\nb\n",
+            ),
+            b"z 1 10\nb 1 10\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; if (sub(/a/, "z", s) && 1) { a[s] += 10 }; a[s] += 100; print s, a["a"]+0, a["z"]+0 }',
+                data=b"a\nb\n",
+            ),
+            b"z 1 110\nb 1 110\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; if ($2 == "y" || sub(/a/, "z", s)) { a[s] += 5 }; a[s] += 10; print s, a["a"]+0, a["z"]+0 }',
+                data=b"a n\na y\n",
+            ),
+            b"z 1 15\na 16 15\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; x = ($2 == "y" ? sub(/a/, "z", s) : sub(/b/, "w", s)); a[s] += 10; print x, s, a["a"]+0, a["b"]+0, a["z"]+0, a["w"]+0 }',
+                data=b"a y\nb n\n",
+            ),
+            b"1 z 1 0 10 0\n1 w 1 1 10 10\n",
+        )
+        # Bug 3: sub/gsub alongside live s in printf, +, ==, substr, and s = sub(/a/, "z", s).
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; printf "%s %d %s\n", s, sub(/a/, "z", s), s }',
+                data=b"abc\nbbb\n",
+            ),
+            b"abc 1 zbc\nbbb 0 bbb\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; x = s + sub(/1/, "9", s); print x, s }',
+                data=b"10\n20\n",
+            ),
+            b"11 90\n20 20\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; x = (s == sub(/1/, "9", s)); print x, s }',
+                data=b"1\n2\n",
+            ),
+            b"1 9\n0 2\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; x = substr(s, 1, sub(/a/, "zzzz", s) + 2); print x, s }',
+                data=b"abcde\nxyz\n",
+            ),
+            b"abc zzzzbcde\nxy xyz\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; s = sub(/a/, "z", s); a[s] += 10; print s, a["a"]+0, a["z"]+0, a["1"]+0 }',
+                data=b"a\nb\n",
+            ),
+            b"1 1 0 10\n0 1 0 10\n",
+        )
+        # Direct c = sub(...) must still unbind s so later a[s] uses the updated key.
+        self.assertEqual(
+            self.invoke(
+                r'{ s = $1; a[s] = 1; c = sub(/a/, "z", s); a[s] += 10; print c, s, a["a"]+0, a["z"]+0 }',
+                data=b"a\nb\n",
+            ),
+            b"1 z 1 10\n0 b 1 10\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,8 +26,8 @@ fn character(v:Value)->Bytes = {
 }
 
 fn signed_digits(scratch:Buffer,n:f64)->Bytes = {
- if n>=parse_real("9223372036854775808") { return "9223372036854775807" }
- if n<=parse_real("-9223372036854775808") { return "-9223372036854775808" }
+ if n>=real_bits(0,1138753536) { return "9223372036854775807" }
+ if n<=real_bits(0,3286237184) { return "-9223372036854775808" }
  if n==real(0) || !real_finite(n) { return "0" }
  let neg=n<real(0)
  let mag=if neg then -n else n
@@ -53,13 +53,8 @@ fn num_digits(n:usize)->usize !{} = {
 // Fast zero-allocation integer formatting straight into `output` for %d/%i.
 pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Unit = {
  let n=real_trunc(x)
- let precise=(flags%2)!=0
- let left=((flags/2)%2)!=0
- let zero_flag=((flags/4)%2)!=0
- let plus=((flags/8)%2)!=0
- let space=((flags/16)%2)!=0
- let capped_pos=n>=parse_real("9223372036854775808")
- let capped_neg=n<=parse_real("-9223372036854775808")
+ let capped_pos=n>=real_bits(0,1138753536)
+ let capped_neg=n<=real_bits(0,3286237184)
  if capped_pos || capped_neg {
   let txt=if capped_pos then "9223372036854775807" else "-9223372036854775808"
   append_padded_buf_raw(output,4,width_req,digits,flags,txt)
@@ -72,6 +67,16 @@ pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Uni
   return ()
  }
  let u=real_uint(mag)
+ if flags==0 && width_req==0 {
+  if neg { buf_push(output,45) }
+  append_num(output,u)
+  return ()
+ }
+ let precise=(flags%2)!=0
+ let left=((flags/2)%2)!=0
+ let zero_flag=((flags/4)%2)!=0
+ let plus=((flags/8)%2)!=0
+ let space=((flags/16)%2)!=0
  let body_len=if precise && digits==0 && u==0 then 0 else num_digits(u)
  let count=if precise && digits>body_len then digits else body_len
  let sign_byte=if neg then 45 else if plus then 43 else if space then 32 else 0

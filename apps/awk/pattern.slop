@@ -1,11 +1,32 @@
 // A simple ERE can be searched directly without entering the regex
 // engine on every record. Unsupported escapes or syntax stay with POSIX.
-// Modes are dynamic, contains, prefix, suffix, exact and byte membership.
+// Modes are dynamic, contains, prefix, suffix, exact, byte membership,
+// and suffix-after-last-byte (c[^c]*$).
 pub type Literal = {mode:usize,text:Bytes}
+pub type Prefilter = {mode:usize,lit:Bytes}
 
 fn special(c:u8)->Bool !{} = contains("[]$^.*+?(){}|\\",c)
 
-pub fn analyze(pattern:Bytes)->Literal = {
+fn suffix_char(pattern:Bytes)->Literal = {
+ let n=pattern.len
+ let mut c=narrow(0)
+ let mut off=0
+ if n==7 && !special(pattern[0]) then {
+  c=pattern[0]
+  off=1
+ } else if n==8 && pattern[0]==92 && special(pattern[1]) then {
+  c=pattern[1]
+  off=2
+ } else { return Literal(0,"") }
+ if c==92 || c==93 { return Literal(0,"") }
+ if pattern[off]==91 && pattern[off+1]==94 && pattern[off+2]==c &&
+    pattern[off+3]==93 && pattern[off+4]==42 && pattern[off+5]==36 {
+  return Literal(6,pattern[off-1..off])
+ }
+ Literal(0,"")
+}
+
+fn analyze_plain(pattern:Bytes)->Literal = {
  let prefix=starts_with(pattern,0,"^")
  let suffix=pattern.len!=0 && pattern[pattern.len-1]==36
  let stop=if suffix then pattern.len-1 else pattern.len
@@ -33,6 +54,175 @@ pub fn analyze(pattern:Bytes)->Literal = {
  if alternatives && width!=1 { return Literal(0,"") }
  let mode=if alternatives then 5 else if prefix && suffix then 4 else if prefix then 2 else if suffix then 3 else 1
  Literal(mode,vec_bytes(data))
+}
+
+pub fn analyze(pattern:Bytes)->Literal = {
+ let plain=analyze_plain(pattern)
+ if plain.mode!=0 then plain else suffix_char(pattern)
+}
+
+fn skip_brace(pat:Bytes,start:usize)->usize !{} = {
+ let end=find_byte(pat,start,125)
+ if end==pat.len then usize_max() else end+1
+}
+
+fn flush_run(mut run:ByteVec,is_prefix:Bool,out:Strings)->Unit = {
+ if vec_len(run)!=0 {
+  let cand=vec_bytes(run)
+  vec_clear(mut run)
+  if is_prefix && cand.len>=2 { text_set(out,0,cand) }
+  if cand.len>text_length(out,1) { text_set(out,1,cand) }
+ }
+}
+
+// Extract a sound mandatory literal prefilter from an ERE.
+// mode: 0=none, 1=contains, 2=anchored prefix (len >= 2).
+pub fn extract_prefilter(pat:Bytes)->Prefilter = {
+ let len=pat.len
+ let mut i=0
+ let mut depth=0
+ let mut run=byte_vec()
+ let mut run_is_prefix=false
+ let out=strings()
+ if len!=0 && pat[0]==94 {
+  run_is_prefix=true
+  i=1
+ }
+ while i<len decreases len-i {
+  let c=pat[i]
+  i=i+1
+  if c==92 {
+   if i==len { return Prefilter(0,"") }
+   let x=pat[i]
+   i=i+1
+   if !special(x) { return Prefilter(0,"") }
+   if depth==0 {
+    if i<len && (pat[i]==63 || pat[i]==42 || pat[i]==123) {
+     flush_run(mut run,run_is_prefix,out)
+     run_is_prefix=false
+     if pat[i]==123 {
+      let next=skip_brace(pat,i+1)
+      if next==usize_max() { return Prefilter(0,"") }
+      i=next
+     } else { i=i+1 }
+    } else {
+     vec_push(mut run,x)
+     if i<len && pat[i]==43 {
+      flush_run(mut run,run_is_prefix,out)
+      run_is_prefix=false
+      i=i+1
+     }
+    }
+   }
+   continue
+  }
+  if c==91 {
+   if depth==0 {
+    flush_run(mut run,run_is_prefix,out)
+    run_is_prefix=false
+   }
+   if i<len && pat[i]==94 { i=i+1 }
+   if i<len && pat[i]==93 { i=i+1 }
+   let mut closed=false
+   while i<len decreases len-i {
+    let bc=pat[i]
+    if bc==93 {
+     i=i+1
+     closed=true
+     break
+    }
+    if bc==91 && i+1<len && (pat[i+1]==58 || pat[i+1]==46 || pat[i+1]==61) {
+     let delim=pat[i+1]
+     let mut j=i+2
+     let mut found=false
+     while j+1<len decreases len-j {
+      if pat[j]==delim && pat[j+1]==93 {
+       found=true
+       break
+      }
+      j=j+1
+     }
+     if !found { return Prefilter(0,"") }
+     i=j+2
+    } else { i=i+1 }
+   }
+   if !closed { return Prefilter(0,"") }
+   if depth==0 && i<len {
+    if pat[i]==123 {
+     let next=skip_brace(pat,i+1)
+     if next==usize_max() { return Prefilter(0,"") }
+     i=next
+    } else if pat[i]==63 || pat[i]==42 || pat[i]==43 { i=i+1 }
+   }
+   continue
+  }
+  if c==40 {
+   if i<len && pat[i]==63 { return Prefilter(0,"") }
+   if depth==0 {
+    flush_run(mut run,run_is_prefix,out)
+    run_is_prefix=false
+   }
+   depth=depth+1
+   continue
+  }
+  if c==41 {
+   if depth==0 { return Prefilter(0,"") }
+   depth=depth-1
+   if depth==0 && i<len {
+    if pat[i]==123 {
+     let next=skip_brace(pat,i+1)
+     if next==usize_max() { return Prefilter(0,"") }
+     i=next
+    } else if pat[i]==63 || pat[i]==42 || pat[i]==43 { i=i+1 }
+   }
+   continue
+  }
+  if c==124 {
+   if depth==0 { return Prefilter(0,"") }
+   continue
+  }
+  if depth>0 { continue }
+  if c==46 || c==94 || c==36 || c==43 || c==63 || c==42 || c==123 {
+   flush_run(mut run,run_is_prefix,out)
+   run_is_prefix=false
+   if c==123 {
+    let next=skip_brace(pat,i)
+    if next==usize_max() { return Prefilter(0,"") }
+    i=next
+   }
+   continue
+  }
+  if c==10 { return Prefilter(0,"") }
+  if i<len && (pat[i]==63 || pat[i]==42 || pat[i]==123) {
+   flush_run(mut run,run_is_prefix,out)
+   run_is_prefix=false
+   if pat[i]==123 {
+    let next=skip_brace(pat,i+1)
+    if next==usize_max() { return Prefilter(0,"") }
+    i=next
+   } else { i=i+1 }
+   continue
+  }
+  vec_push(mut run,c)
+  if i<len && pat[i]==43 {
+   flush_run(mut run,run_is_prefix,out)
+   run_is_prefix=false
+   i=i+1
+  }
+ }
+ if depth!=0 { return Prefilter(0,"") }
+ flush_run(mut run,run_is_prefix,out)
+ let prefix_lit=text_get(out,0)
+ let best_lit=text_get(out,1)
+ if prefix_lit.len>=2 && prefix_lit.len>=best_lit.len {
+  if find_byte(prefix_lit,0,10)!=prefix_lit.len { return Prefilter(0,"") }
+  return Prefilter(2,prefix_lit)
+ }
+ if best_lit.len>=1 {
+  if find_byte(best_lit,0,10)!=best_lit.len { return Prefilter(0,"") }
+  return Prefilter(1,best_lit)
+ }
+ Prefilter(0,"")
 }
 
 // Use an out-of-range sentinel because a zero-width match at EOF is valid.

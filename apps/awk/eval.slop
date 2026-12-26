@@ -1,5 +1,5 @@
 use std.regex.{pattern}
-use apps.awk.directive.{directive,compile_format,append_padded_buf,mode_code}
+use apps.awk.directive.{directive,compile_format,append_padded_buf,mode_code,spec_arg_count}
 use apps.awk.format.{converted,append_converted_raw}
 use apps.awk.input.{reads,pull,filename,record_number,file_number}
 use apps.awk.pattern.{Literal,locate_literal,extent}
@@ -91,8 +91,16 @@ fn literal(f:Frame,id:usize)->Literal = {
 }
 
 fn test_pattern(f:Frame,id:usize,text:Bytes)->Bool = {
- let direct=literal(f,id)
- if direct.mode!=0 { return locate_literal(direct,text,0)!=usize_max() }
+ let nodes=f.s.nodes
+ if node_op(nodes,id)==12 {
+  let b=node_b(nodes,id)
+  if b==6 {
+   let pat=symbol_of(f.s.pool,node_c(nodes,id))
+   return find_byte(text,0,pat[0])<text.len
+  }
+  if b!=0 { return locate_literal(Literal(b,symbol_of(f.s.pool,node_c(nodes,id))),text,0)!=usize_max() }
+  return regex_test(regex_compile(symbol_of(f.s.pool,node_a(nodes,id)),false),text)
+ }
  match pattern(regex_text(f,id),false) {
   Ok(re) => regex_test(re,text),
   Err(reason) => {
@@ -105,20 +113,34 @@ fn test_pattern(f:Frame,id:usize,text:Bytes)->Bool = {
 // Capture APIs distinguish no match from a zero-width match at EOF.
 fn locate(f:Frame,id:usize)->Value = {
  let s=f.s
+ let nodes=s.nodes
  let text=as_text(s,operand(f,id))
- let arg=node_tail(s.nodes,id)
+ let arg=node_tail(nodes,id)
  let direct=literal(f,arg)
  let mut start=usize_max()
  let mut length=0
- if direct.mode==0 then {
-  match pattern(regex_text(f,arg),false) {
-   Err(reason) => {
-    fail_state(s.p_state,reason)
-    return blank()
-   },
-   Ok(re) => {
-    start=regex_capture_start(re,text,0,0)
-    if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+ if direct.mode==6 then {
+  let dt=direct.text
+  let at=rfind_byte(text,text.len,dt[0])
+  if at!=text.len {
+   start=at
+   length=text.len-at
+  }
+ } else if direct.mode==0 then {
+  if node_op(nodes,arg)==12 then {
+   let re=regex_compile(symbol_of(s.pool,node_a(nodes,arg)),false)
+   start=regex_capture_start(re,text,0,0)
+   if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+  } else {
+   match pattern(regex_text(f,arg),false) {
+    Err(reason) => {
+     fail_state(s.p_state,reason)
+     return blank()
+    },
+    Ok(re) => {
+     start=regex_capture_start(re,text,0,0)
+     if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+    }
    }
   }
  } else {
@@ -132,6 +154,29 @@ fn locate(f:Frame,id:usize)->Value = {
  result
 }
 
+fn split_cache_base(s:State,arr_id:usize)->usize = {
+ if arr_id>=word_len(s.split_base) { return 0 }
+ let mut base=word_get(s.split_base,arr_id)
+ if base==0 {
+  base=word_len(s.split_slots)
+  for i in 0..64 { word_push(s.split_slots,0) }
+  word_set(s.split_base,arr_id,base)
+ }
+ base
+}
+
+fn split_slot(s:State,arr_id base count:usize)->usize = {
+ if base!=0 && count>=1 && count<=64 {
+  let at=base+count-1
+  let cached=word_get(s.split_slots,at)
+  if cached!=0 { return cached }
+  let id=slot(s,arr_id,text_get(s.split_keys,count-1))
+  word_set(s.split_slots,at,id)
+  return id
+ }
+ slot(s,arr_id,number_text(count))
+}
+
 fn split(f:Frame,id:usize)->Value = {
  let s=f.s
  let nodes=s.nodes
@@ -139,27 +184,59 @@ fn split(f:Frame,id:usize)->Value = {
  let arr_node=node_tail(nodes,id)
  let arr_id=node_a(nodes,arr_node)
  let arg3_id=node_tail(nodes,arr_node)
+ let mut one_byte=false
+ let mut sep_c=narrow(0)
  let mut fs=frame_fs(f)
  if node_op(nodes,arg3_id)==12 then {
-  fs=Separator(false,false,0,true,regex_compile(symbol_of(s.pool,node_a(nodes,arg3_id)),false))
+  let lit=literal(f,arg3_id)
+  let lt=lit.text
+  if lit.mode==1 && lt.len==1 && lt[0]!=32 then {
+   one_byte=true
+   sep_c=lt[0]
+  } else {
+   fs=Separator(false,false,0,true,regex_compile(symbol_of(s.pool,node_a(nodes,arg3_id)),false))
+  }
  } else if arg3_id!=0 then {
   let sep=as_text(s,operand(f,arg3_id))
-  if sep.len>1 {
-   let issue=regex_error(sep,false)
-   if issue.len!=0 {
-    fail_state(s.p_state,issue)
-    return blank()
+  if sep.len==1 && sep[0]!=32 then {
+   one_byte=true
+   sep_c=sep[0]
+  } else {
+   if sep.len>1 {
+    let issue=regex_error(sep,false)
+    if issue.len!=0 {
+     fail_state(s.p_state,issue)
+     return blank()
+    }
    }
+   fs=separator(sep)
   }
-  fs=separator(sep)
  } else { fs=current_fs(s) }
  clear_array(s,arr_id)
+ if text.len==0 { return number(0) }
+ let base=split_cache_base(s,arr_id)
+ if one_byte {
+  let mut count=0
+  let mut pos=0
+  let len=text.len
+  let mut remaining=len+1
+  while pos<=len && remaining>0 decreases remaining {
+   remaining=remaining-1
+   let stop=find_byte(text,pos,sep_c)
+   count=count+1
+   let id_slot=split_slot(s,arr_id,base,count)
+   store_plain(s.vars,s.values,id_slot,source(text[pos..stop]))
+   pos=stop+1
+  }
+  return number(count)
+ }
  let mut count=0
  let mut i=first_cell(text,fs)
  while i<=text.len decreases text.len+1-i {
   count=count+1
   let part=cell(text,fs,i)
-  store_plain(s.vars,s.values,slot(s,arr_id,number_text(count)),source(part.text))
+  let id_slot=split_slot(s,arr_id,base,count)
+  store_plain(s.vars,s.values,id_slot,source(part.text))
   i=part.next
  }
  number(count)
@@ -214,6 +291,17 @@ fn replace(buf:Buffer,s:Bytes,re:Pattern,by:Bytes,all posix:Bool)->usize = {
 }
 
 pub fn replace_literal(buf:Buffer,s:Bytes,pattern:Literal,by:Bytes,all posix:Bool)->usize = {
+ if pattern.mode==6 {
+  let pt=pattern.text
+  let start=rfind_byte(s,s.len,pt[0])
+  if start==s.len { return 0 }
+  buf_append(buf,s[0..start])
+  if by.len!=0 {
+   if find_any(by,0,"&\\")==by.len then buf_append(buf,by)
+   else replacement(buf,by,s[start..s.len],posix)
+  }
+  return 1
+ }
  let mut pos=0
  let mut count=0
  let plain=find_any(by,0,"&\\")==by.len
@@ -240,11 +328,20 @@ fn substitute(f:Frame,id:usize,all:Bool)->Value = {
  let by=as_text(f.s,operand(f,arg2))
  let target=address(f,node_tail(nodes,arg2))
  let s=as_text(f.s,read_at(f,target))
+ if lit.mode==6 && by.len==0 {
+  let lt=lit.text
+  let start=rfind_byte(s,s.len,lt[0])
+  if start==s.len { return number(0) }
+  write_at(f,target,string(s[0..start]))
+  return number(1)
+ }
  let buf=f.s.scratch
  buf_clear(buf)
  let mut count=0
  if direct then { count=replace_literal(buf,s,lit,by,all,posix_mode(f.s)) }
- else match pattern(source_pattern,false) {
+ else if node_op(nodes,id)==12 then {
+  count=replace(buf,s,regex_compile(source_pattern,false),by,all,posix_mode(f.s))
+ } else match pattern(source_pattern,false) {
   Ok(re) => { count=replace(buf,s,re,by,all,posix_mode(f.s)) },
   Err(reason) => fail_state(f.s.p_state,reason)
  }
@@ -302,9 +399,19 @@ fn transform(f:Frame,op id:usize)->Value = {
   return string(text[start..end])
  }
  let lower=op==54
+ let mut first_change=text.len
+ for i in 0..text.len {
+  let c=text[i]
+  if (lower && c>=65 && c<=90) || (!lower && c>=97 && c<=122) {
+   first_change=i
+   break
+  }
+ }
+ if first_change==text.len { return string(text) }
  let buf=f.s.scratch
  buf_clear(buf)
- for i in 0..text.len {
+ if first_change!=0 { buf_append(buf,text[0..first_change]) }
+ for i in first_change..text.len {
   let c=text[i]
   if lower && c>=65 && c<=90 then buf_push(buf,narrow(widen(c)+32))
   else if !lower && c>=97 && c<=122 then buf_push(buf,narrow(widen(c)-32))
@@ -414,6 +521,59 @@ fn printf(f:Frame,cmd_id first:usize)->Unit = {
  } else {
   fmt=as_text(s,eval(f,first))
  }
+ if spec_id!=0 && word_get(s.control,16)==0 && word_get(s.control,28)==0 {
+  let first_arg=node_tail(nodes,first)
+  let mut count=0
+  let mut scan=first_arg
+  let mut left=word_len(nodes)
+  while scan!=0 && left>0 decreases left {
+   count=count+1
+   scan=node_tail(nodes,scan)
+   left=left-1
+  }
+  if count<=spec_arg_count(s.specs,spec_id) {
+   let specs=s.specs
+   let start=spec_id-1
+   let segs=word_get(specs,start)
+   let mut off=start+1
+   let mut cur=first_arg
+   let mark=buf_size(s.buf)
+   for i in 0..segs {
+    let code=word_get(specs,off)
+    let a=word_get(specs,off+1)
+    let b=word_get(specs,off+2)
+    let c=word_get(specs,off+3)
+    off=off+4
+    if code==0 {
+     buf_append(s.buf,fmt[a..b])
+    } else if code==1 {
+     buf_push(s.buf,37)
+    } else {
+     if cur==0 {
+      buf_truncate(s.buf,mark)
+      fail_state(s.p_state,"missing printf argument")
+      return ()
+     }
+     let v=operand(f,cur)
+     if failed_state(s.p_state) {
+      buf_truncate(s.buf,mark)
+      return ()
+     }
+     match append_converted_raw(s,s.buf,code,a,b,c,v) {
+      Ok(ok) => (),
+      Err(reason) => {
+       buf_truncate(s.buf,mark)
+       fail_state(s.p_state,reason)
+       return ()
+      }
+     }
+     cur=node_tail(nodes,cur)
+    }
+   }
+   sync(s)
+   return ()
+  }
+ }
  let mut args=argument_values(f,node_tail(nodes,first))
  if failed_state(s.p_state) { return () }
  let mark=buf_size(s.buf)
@@ -457,7 +617,15 @@ pub fn condition(f:Frame,id:usize)->Bool = {
  if op==31 { return (condition(f,a) || condition(f,b))!=invert }
  if op==12 && b!=0 {
   let line=if edited(s)==0 then f.line else read_field_bytes(f,0)
-  return (locate_literal(Literal(b,symbol_of(s.pool,node_c(nodes,source_id))),line,0)!=usize_max())!=invert
+  let pat=symbol_of(s.pool,node_c(nodes,source_id))
+  let hit=if b==6 then find_byte(line,0,pat[0])<line.len else locate_literal(Literal(b,pat),line,0)!=usize_max()
+  return hit!=invert
+ }
+ if op==27 || op==28 {
+  if node_op(nodes,a)==7 && node_b(nodes,a)==1 && node_op(nodes,b)==12 {
+   let line=if edited(s)==0 then f.line else read_field_bytes(f,0)
+   return (test_pattern(f,b,line)!=(op==28))!=invert
+  }
  }
  if op==25 || op==26 {
   if node_op(nodes,a)==7 && node_b(nodes,a)>0 && node_op(nodes,b)==11 {

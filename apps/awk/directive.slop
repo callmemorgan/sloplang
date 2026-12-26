@@ -118,6 +118,18 @@ pub fn compile_format(specs:Words,fmt:Bytes)->usize = {
  header+1
 }
 
+pub fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
+ let start=spec_id-1
+ let segs=word_get(specs,start)
+ let mut needed=0
+ let mut off=start+1
+ for i in 0..segs {
+  if word_get(specs,off)>=2 { needed=needed+1 }
+  off=off+4
+ }
+ needed
+}
+
 pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
  if !starts_with(fmt,0,"%") { return Err("expected a numeric format") }
  let spec=directive(fmt,1)?

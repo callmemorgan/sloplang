@@ -1,11 +1,11 @@
 use apps.awk.plan.{Program,Node,node,symbol,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_cmp_op}
 use apps.awk.reader.{digits,failed}
-use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,reset_fields,make_frame,opt_fs,opt_ofs,opt_ors,failed_state}
+use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,changed_fs,refresh_fs,reset_fields,make_frame,opt_fs,opt_ofs,opt_ors,failed_state}
 use apps.awk.columns.{line_end,column_span}
 use apps.awk.fields.{Separator,plain_field,field,pair,space_end,skip_space,first_cell,cell,record_field}
-use apps.awk.eval.{eval,relates_op}
+use apps.awk.eval.{eval,execute,condition,exiting,relates_op}
 use apps.awk.project.{compile_output,render}
-use apps.awk.pattern.{analyze,Literal,locate_literal}
+use apps.awk.pattern.{analyze,extract_prefilter,Literal,Prefilter,locate_literal}
 use apps.awk.values.{numeric_text,read_number,small_uint,compare_num}
 
 // Filter kinds:
@@ -16,10 +16,13 @@ use apps.awk.values.{numeric_text,read_number,small_uint,compare_num}
 //  7=computed, 8=weighted, 9=group_fields
 pub type Filter = {kind:usize,index:usize,op:usize,rhs:Bytes,rhs2:Bytes,number:usize,binding:usize,re:Pattern,negate:Bool,terms:WordMap}
 pub type Extras = {counts:Words,steps:Words,alias:usize,rhs:usize,math:usize,factor:f64}
+pub type RangePlan = {rule_id:usize,col:usize,pref_mode:usize,pref_lit:Bytes,
+ re_a:Pattern,has_end:Bool,end_is_re:Bool,end_node:usize,end_lit:Literal,re_b:Pattern,body_id:usize}
 pub type Scan = {op:usize,test:Filter,target:usize,a:usize,b:usize,pair:Bool,extra:Extras}
 
 fn filter(kind:usize)->Filter = Filter(kind,0,0,"","",0,0,regex_compile("",false),false,word_map())
 fn empty()->Extras = Extras(words(0),words(0),0,0,0,real(0))
+pub fn no_range()->RangePlan = RangePlan(0,0,0,"",regex_compile("",false),false,false,0,Literal(0,""),regex_compile("",false),0)
 fn fallback()->Scan = Scan(0,filter(0),0,0,0,false,empty())
 
 pub fn column(g:Program,id:usize)->usize = {
@@ -65,7 +68,7 @@ fn regex(index:usize,pattern:Bytes,invert:Bool)->Filter = {
  let terms=choices(text,anchored)
  let optimized=analyze(pattern)
  if optimized.mode!=0 {
-  if optimized.mode==1 { return Filter(8,index,0,optimized.text,"",0,0,re,invert,terms) }
+  if optimized.mode==1 || optimized.mode==6 { return Filter(8,index,0,optimized.text,"",0,0,re,invert,terms) }
   if optimized.mode==4 { return Filter(2,index,25,optimized.text,"",0,0,re,invert,terms) }
   return Filter(4,index,0,optimized.text,"",optimized.mode,0,re,invert,terms)
  }
@@ -418,6 +421,40 @@ fn finish_counts(s:State,counts:Words,hits:usize)->Unit = {
  }
 }
 
+pub fn compile_prefilter(g:Program,s:State,base:usize)->RangePlan = {
+ if word_get(s.control,21)!=0 { return no_range() }
+ let rule_id=first_active(g,first_rule(g),base)
+ if rule_id==0 { return no_range() }
+ let r=phase(g,node(g,rule_id),base)
+ if !ends_record(g,r) && first_active(g,r.tail,base)!=0 { return no_range() }
+ if r.op!=78 || r.a==0 { return no_range() }
+ let nodes=g.nodes
+ let a_op=node_op(nodes,r.a)
+ let mut col=0
+ let mut pat=""
+ if a_op==12 {
+  pat=symbol_of(g.p.pool,node_a(nodes,r.a))
+ } else if a_op==27 && node_op(nodes,node_b(nodes,r.a))==12 {
+  col=column(g,node_a(nodes,r.a))
+  if col==usize_max() { return no_range() }
+  pat=symbol_of(g.p.pool,node_a(nodes,node_b(nodes,r.a)))
+ } else { return no_range() }
+ let pref=extract_prefilter(pat)
+ if pref.mode==0 || pref.lit.len<2 { return no_range() }
+ if col>0 && pref.mode!=1 { return no_range() }
+ let re_a=regex_compile(pat,false)
+ let has_end=r.b!=0
+ let mut end_is_re=false
+ let mut end_lit=Literal(0,"")
+ let mut re_b=regex_compile("",false)
+ if has_end && node_op(nodes,r.b)==12 {
+  end_is_re=true
+  end_lit=Literal(node_b(nodes,r.b),symbol_of(g.p.pool,node_c(nodes,r.b)))
+  re_b=regex_compile(symbol_of(g.p.pool,node_a(nodes,r.b)),false)
+ }
+ RangePlan(rule_id,col,pref.mode,pref.lit,re_a,has_end,end_is_re,r.b,end_lit,re_b,r.c)
+}
+
 pub fn compile_scan(g:Program,s:State,base:usize)->Scan = {
  let id=first_active(g,first_rule(g),base)
  if id==0 { return Scan(1,filter(1),0,0,0,false,empty()) }
@@ -607,12 +644,6 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
  let vars=s.vars
  let values=s.values
  let mut sum=as_num(load_val(vars,values,q.target))
- if all && fs.one && !fs.spaces && q.a>0 && q.op==5 && op==0 {
-  let pass=sum_column(src,fs.c,q.a,sum)
-  store_num(vars,q.target,pass.sum)
-  finish_counts(s,q.extra.counts,pass.lines)
-  return Row(src[pass.start..pass.end],prior.file,prior.nr+pass.lines,prior.fnr+pass.lines)
- }
  let mut pos=0
  let mut last=prior.line
  let mut lines=0
@@ -715,40 +746,153 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
  Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
 }
 
-pub fn scan(g:Program,s:State,q:Scan,prior:Row,src:Bytes)->Row = {
+pub fn scan_prefilter(g:Program,s:State,ranges:Words,rp:RangePlan,prior:Row,src:Bytes)->Row = {
  if src.len==0 { return prior }
+ let rule_id=rp.rule_id
+ let col=rp.col
+ let pref_mode=rp.pref_mode
+ let lit=rp.pref_lit
+ let re_a=rp.re_a
+ let has_end=rp.has_end
+ let end_is_re=rp.end_is_re
+ let end_node=rp.end_node
+ let end_lit=rp.end_lit
+ let end_txt=end_lit.text
+ let end_ch=if end_lit.mode==6 then end_txt[0] else narrow(0)
+ let re_b=rp.re_b
+ let body_id=rp.body_id
+ let mut fs=refresh_fs(s)
+ let mut in_range=has_end && word_get(ranges,rule_id)!=0
+ let mut pos=0
+ let mut nr=prior.nr
+ let mut fnr=prior.fnr
+ let mut last=prior.line
+ let mut hits=0
+ let mut skipped_lines=0
+ let mut dense=false
+ let mut dirty_fields=false
  reset_fields(s)
- if q.op==1 {
-  // END may refer to the last record even when there are no rule bodies.
-  let end=if src[src.len-1]==10 then src.len-1 else src.len
-  let lines=count_byte(src,10)+(if end==src.len then 1 else 0)
-  let last=rfind_byte(src,end,10)
-  let start=if last==src.len then 0 else last+1
-  return Row(src[start..end],prior.file,prior.nr+lines,prior.fnr+lines)
+ let len=src.len
+ while pos<len && !failed_state(s.p_state) && !exiting(s) decreases len-pos {
+  if !in_range && !dense {
+   let hit=find_bytes(src,pos,lit)
+   if hit==len {
+    if dirty_fields { reset_fields(s) }
+    let end=if src[len-1]==10 then len-1 else len
+    let added=count_byte(src[pos..len],10)+(if src[len-1]!=10 then 1 else 0)
+    let prev=rfind_byte(src,end,10)
+    let lstart=if prev==len then 0 else prev+1
+    return Row(src[lstart..end],prior.file,nr+added,fnr+added)
+   }
+   let rel=rfind_byte(src[pos..hit],hit-pos,10)
+   let lstart=if rel==hit-pos then pos else pos+rel+1
+   let lend=find_byte(src,hit,10)
+   let skipped=count_byte(src[pos..lstart],10)
+   nr=nr+skipped+1
+   fnr=fnr+skipped+1
+   skipped_lines=skipped_lines+skipped
+   hits=hits+1
+   last=src[lstart..lend]
+   pos=if lend==len then lend else lend+1
+   if hits>=64 && skipped_lines<hits*8 { dense=true }
+   if pref_mode==2 && hit!=lstart {
+    if dirty_fields && pos==len {
+     reset_fields(s)
+     dirty_fields=false
+    }
+    continue
+   }
+   let target=if col==0 then last else record_field(src,lstart,lend,fs,col)
+   if !regex_test(re_a,target) {
+    if dirty_fields && pos==len {
+     reset_fields(s)
+     dirty_fields=false
+    }
+    continue
+   }
+  } else {
+   let lend=find_byte(src,pos,10)
+   let lstart=pos
+   last=src[lstart..lend]
+   pos=if lend==len then lend else lend+1
+   nr=nr+1
+   fnr=fnr+1
+   if !in_range {
+    let target=if col==0 then last else record_field(src,lstart,lend,fs,col)
+    if !regex_test(re_a,target) {
+     if dirty_fields && pos==len {
+      reset_fields(s)
+      dirty_fields=false
+     }
+     continue
+    }
+   }
+  }
+  reset_fields(s)
+  dirty_fields=true
+  let f=make_frame(s,last,prior.file,nr,fnr,fs)
+  if has_end {
+   let closed=if end_lit.mode==6 then find_byte(last,0,end_ch)<last.len
+    else if end_lit.mode!=0 then locate_literal(end_lit,last,0)!=usize_max()
+    else if end_is_re then regex_test(re_b,last)
+    else condition(f,end_node)
+   in_range=!closed
+   word_set(ranges,rule_id,if in_range then 1 else 0)
+  }
+  let flow=execute(f,body_id)
+  if changed_fs(s) { fs=refresh_fs(s) }
  }
- let fs=current_fs(s)
- if q.op==9 { return scan_group_fields(s,q,prior,src,fs) }
- if q.op>=5 && q.op<=8 { return reduce(s,q,prior,src,fs) }
- let sep=ofs(s)
- let endmark=ors(s)
- let nl_ors=endmark=="\n"
+ Row(last,prior.file,nr,fnr)
+}
+
+fn scan_count(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
  let test=q.test
  let kind=test.kind
- let any=kind==1
- let exact=kind==2
- let choice=kind==3
  let natural=kind==10
  let len_test=kind==14
  let rule=relation(test.op)
- let regex_test_needed=kind==7
- let alternatives=kind==9
- let literal=kind==4
- let set=kind==5
- let some=kind==6
- let printing=q.op==3
- let output=q.op==4
  let global=kind==12
  let numbered=global || kind==13
+ let mut pos=0
+ let mut hits=0
+ let mut lines=0
+ let mut last=prior.line
+ while pos<src.len decreases src.len-pos {
+  let start=pos
+  let end=find_byte(src,pos,10)
+  last=src[start..end]
+  lines=lines+1
+  pos=if end==src.len then end else end+1
+  if numbered then {
+   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) { continue }
+  } else if kind!=1 {
+   let v=if test.index==0 then last else record_field(src,start,end,fs,test.index)
+   let accept=if len_test then length_match(v.len,test.number,rule)
+    else if natural then integer_match(v,test.rhs,test.number,rule)
+    else string_match(test,v)
+   if accept==test.negate { continue }
+  }
+  hits=hits+1
+ }
+ finish_counts(s,q.extra.counts,hits)
+ Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
+}
+
+fn scan_project(g:Program,s:State,q:Scan,prior:Row,src:Bytes,fs:Separator,sep endmark:Bytes)->Row = {
+ let nl_ors=endmark=="\n"
+ let buf=s.buf
+ let a=q.a
+ let b=q.b
+ let pair=q.pair
+ let test=q.test
+ let kind=test.kind
+ let any=kind==1
+ let natural=kind==10
+ let len_test=kind==14
+ let rule=relation(test.op)
+ let global=kind==12
+ let numbered=global || kind==13
+ let alias=q.extra.alias
  let mut assigned=""
  let mut pos=0
  let mut hits=0
@@ -766,30 +910,99 @@ pub fn scan(g:Program,s:State,q:Scan,prior:Row,src:Bytes)->Row = {
    let v=if test.index==0 then last else record_field(src,start,end,fs,test.index)
    let accept=if len_test then length_match(v.len,test.number,rule)
     else if natural then integer_match(v,test.rhs,test.number,rule)
-    else if exact then (v==test.rhs)==(test.op==25)
-    else if choice then v==test.rhs2 || v==test.rhs
-    else if literal then locate_literal(Literal(test.number,test.rhs),v,0)!=usize_max()
-    else if set then map_has(test.terms,v)
-    else if some then any_literal(test.terms,v)
-    else if regex_test_needed then regex_test(test.re,v)
-    else has(v,test.rhs) || (alternatives && has(v,test.rhs2))
+    else string_match(test,v)
    if accept==test.negate { continue }
   }
   hits=hits+1
-  if printing || output {
-   if q.extra.alias!=0 { assigned=last }
-   if printing then project(s.buf,src,start,end,fs,sep,q.a,q.b,q.pair)
-   else render(g,q.extra.steps,s.buf,last,fs,sep,prior.nr+lines,prior.fnr+lines)
-   if nl_ors then buf_push(s.buf,10) else buf_append(s.buf,endmark)
-   if buf_size(s.buf)>=262144 {
-    buf_write(s.buf)
-    buf_clear(s.buf)
-   }
+  if alias!=0 { assigned=last }
+  project(buf,src,start,end,fs,sep,a,b,pair)
+  if nl_ors then buf_push(buf,10) else buf_append(buf,endmark)
+  if buf_size(buf)>=262144 {
+   buf_write(buf)
+   buf_clear(buf)
   }
  }
- if q.extra.alias!=0 && hits>0 {
-  store(s,q.extra.alias,source(field(assigned,fs,column(g,q.extra.rhs))))
+ if alias!=0 && hits>0 {
+  store(s,alias,source(field(assigned,fs,column(g,q.extra.rhs))))
  }
  finish_counts(s,q.extra.counts,hits)
  Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
+}
+
+fn scan_render(g:Program,s:State,q:Scan,prior:Row,src:Bytes,fs:Separator,sep endmark:Bytes)->Row = {
+ let nl_ors=endmark=="\n"
+ let buf=s.buf
+ let steps=q.extra.steps
+ let test=q.test
+ let kind=test.kind
+ let any=kind==1
+ let len_test=kind==14
+ let natural=kind==10
+ let rule=relation(test.op)
+ let global=kind==12
+ let numbered=global || kind==13
+ let alias=q.extra.alias
+ let mut assigned=""
+ let mut pos=0
+ let mut hits=0
+ let mut lines=0
+ let mut last=prior.line
+ while pos<src.len decreases src.len-pos {
+  let start=pos
+  let end=find_byte(src,pos,10)
+  last=src[start..end]
+  lines=lines+1
+  pos=if end==src.len then end else end+1
+  if numbered then {
+   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) { continue }
+  } else if !any {
+   let v=if test.index==0 then last else record_field(src,start,end,fs,test.index)
+   let accept=if len_test then length_match(v.len,test.number,rule)
+    else if natural then integer_match(v,test.rhs,test.number,rule)
+    else string_match(test,v)
+   if accept==test.negate { continue }
+  }
+  hits=hits+1
+  if alias!=0 { assigned=last }
+  render(g,steps,buf,last,fs,sep,prior.nr+lines,prior.fnr+lines)
+  if nl_ors then buf_push(buf,10) else buf_append(buf,endmark)
+  if buf_size(buf)>=262144 {
+   buf_write(buf)
+   buf_clear(buf)
+  }
+ }
+ if alias!=0 && hits>0 {
+  store(s,alias,source(field(assigned,fs,column(g,q.extra.rhs))))
+ }
+ finish_counts(s,q.extra.counts,hits)
+ Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
+}
+
+pub fn scan(g:Program,s:State,q:Scan,prior:Row,src:Bytes)->Row = {
+ if src.len==0 { return prior }
+ reset_fields(s)
+ if q.op==1 {
+  // END may refer to the last record even when there are no rule bodies.
+  let end=if src[src.len-1]==10 then src.len-1 else src.len
+  let lines=count_byte(src,10)+(if end==src.len then 1 else 0)
+  let last=rfind_byte(src,end,10)
+  let start=if last==src.len then 0 else last+1
+  return Row(src[start..end],prior.file,prior.nr+lines,prior.fnr+lines)
+ }
+ let fs=current_fs(s)
+ if q.op==5 && q.test.kind==1 && fs.one && !fs.spaces && q.a>0 && q.extra.math==0 {
+  let vars=s.vars
+  let sum=as_num(load_val(vars,s.values,q.target))
+  let pass=sum_column(src,fs.c,q.a,sum)
+  store_num(vars,q.target,pass.sum)
+  finish_counts(s,q.extra.counts,pass.lines)
+  return Row(src[pass.start..pass.end],prior.file,prior.nr+pass.lines,prior.fnr+pass.lines)
+ }
+ if q.op==9 { return scan_group_fields(s,q,prior,src,fs) }
+ if q.op>=5 && q.op<=8 { return reduce(s,q,prior,src,fs) }
+ if q.op==2 { return scan_count(s,q,prior,src,fs) }
+ let sep=ofs(s)
+ let endmark=ors(s)
+ if q.op==3 { return scan_project(g,s,q,prior,src,fs,sep,endmark) }
+ scan_render(g,s,q,prior,src,fs,sep,endmark)
 }
