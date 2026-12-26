@@ -264,6 +264,36 @@ class ParallelTests(AppTests):
         # Early numbers are short, so a tight limit still works.
         self.assertEqual(self.invoke("-s20", "echo", "{#}", ":::", "abcdefgh").stdout, b"1 abcdefgh\n")
 
+    def test_xargs_default_fills_argument_slots_in_input_order(self):
+        items = [str(i) for i in range(8200)]
+        data = " ".join(items).encode()
+        for flags in ((), ("-k",), ("-n4095",)):
+            with self.subTest(flags=flags):
+                rows = self.docs("--xargs", "--dry-run", *flags, "printf", "%s\\n", data=data)
+                self.assertEqual([len(row) for row in rows], [4096, 4096, 14])
+                self.assertEqual([item for row in rows for item in row[2:]], items)
+        # Exercise the native launcher at its limit and a shorter last job.
+        output = self.invoke("--xargs", "-kP3", "printf", "%s\\n", data=data).stdout
+        self.assertEqual(output.splitlines(), data.split())
+        old = self.docs("--xargs", "--dry-run", "-n", "256", "echo", data=b"x " * 513)
+        self.assertEqual([len(row) - 1 for row in old], [256, 256, 1])
+
+    def test_xargs_default_stops_at_the_byte_budget_and_keeps_the_next_item(self):
+        # Fill all 131,072 bytes, including the program name and each NUL.
+        prefix = b"abc " * 300
+        last = b"x" * (131072 - len(b"echo\0") - len(prefix) - 1)
+        data = prefix + last + b" 'more here' ''"
+        first, second = self.docs("--xargs", "--dry-run", "echo", data=data)
+        self.assertEqual(first, ["echo"] + ["abc"] * 300 + [last.decode()])
+        self.assertEqual(second, ["echo", "more here", ""])
+        # With a custom delimiter, empty items each take one slot and one byte.
+        for flag, sep in (("-0", b"\0"), ("-d:", b":")):
+            rows = self.docs("--xargs", "--dry-run", "-s305", flag, "echo", data=sep * 301)
+            self.assertEqual(rows, [["echo"] + [""] * 300, ["echo", ""]])
+        for flags in (("-I{}",), ("--pipe",)):
+            self.assertEqual(len(self.docs("--xargs", "--dry-run", *flags, "cat", data=b"a\nb\n")), 2)
+        self.assertEqual(len(self.docs("--dry-run", "echo", data=b"a\nb\n")), 2)
+
     def test_xargs_fast_words_and_argument_slot_reuse(self):
         for data in (b"abcdef ", b"'abcdef' ", b"abcdef"):
             error = self.invoke("--xargs", "--dry-run", "-s10", "echo", data=data, status=2, errors=True)
@@ -511,5 +541,7 @@ class ParallelTests(AppTests):
             with self.subTest(args=args):
                 self.assertTrue(self.invoke(*args, status=2, errors=True, data=data).stderr)
         self.assertIn(b"--keep-order", self.invoke("--help").stdout)
-        self.assertIn(b"xargs", self.invoke("--xargs", "--help").stdout)
+        help_text = self.invoke("--xargs", "--help").stdout
+        for phrase in (b"xargs", b"4,096 arguments", b"131,072 bytes", b"-n 256"):
+            self.assertIn(phrase, help_text)
         self.assertIn(b"sparallel", self.invoke("--version").stdout)

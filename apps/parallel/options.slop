@@ -72,7 +72,7 @@ fn foreign(s marker:Bytes)->Bytes = {
 pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
   let flags=word_map()
   let mut jobs=if xargs then 1 else 4
-  let mut batch=if xargs then 256 else 1
+  let mut batch=1
   let mut limit=131072
   let mut ms=0
   let mut delim=10
@@ -143,7 +143,9 @@ pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
   if batch==0 { return Err("expected a positive item count") }
   let pipe=map_has(flags,"pipe")
   let replace=map_has(flags,"marker")
-  if xargs && (replace || pipe) && !map_has(flags,"batch") { batch=1 }
+  // Ordinary xargs fills the available argv slots. The reader reserves
+  // space for fixed arguments and closes a batch at the byte limit too.
+  if xargs && !replace && !pipe && !map_has(flags,"batch") { batch=4095 }
   if limit==0 || limit>131072 { return Err("expected a command size between 1 and 131072 bytes") }
   if !pipe && batch>4095 { return Err("at most 4095 items per command") }
   if pipe && replace { return Err("--pipe and -I cannot be combined") }

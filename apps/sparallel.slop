@@ -8,7 +8,9 @@ fn usage(xargs:Bool)->Bytes =
 fn help(xargs:Bool)->Unit = {
   print_line(usage(xargs))
   if xargs then {
-    print_line("Read quoted words from stdin. Defaults are one worker and up to 256 items.")
+    print_line("Read quoted words from stdin using one worker by default.")
+    print_line("By default, xargs packs up to 4,096 arguments or 131,072 bytes per command.")
+    print_line("Use -n 256 for the old grouping. -I and --pipe default to one item per job.")
     print_line("Omit COMMAND to use /bin/echo.")
     print_line("Use -I STRING to read literal lines and replace STRING in each argument.")
   } else {
