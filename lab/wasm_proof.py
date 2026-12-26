@@ -6,10 +6,11 @@ The decoder and this checker consume only the linked bytes and source
 contracts. They never execute provided code or consult a compiler listing.
 """
 
+import copy
 from dataclasses import dataclass, field, replace
 import operator
 
-from . import bit_logic, codeproof, linked_memory, machine_words, wasm_loops
+from . import bit_logic, codeproof, linked_memory, machine_words, replay_terms, wasm_loops
 from .contracts import Rejected, solver_problem, truncating_division
 from .focus_proof import Failure
 from .machine_words import constant
@@ -37,6 +38,17 @@ MAX_PATHS = 16
 MAX_ROUNDS = 4  # iterations to try when looking for a real failing input
 
 
+def shared(ops, prior, value):
+    """The value of a local where two paths meet with equal terms.
+
+    trace() notes facts about a term, such as what each amount of a shift
+    gives. They can rest on tests that only one path made, and they belong to
+    that one object. So continue with a new one, unless both paths got theirs
+    from before they split.
+    """
+    return value if prior is value else copy.copy(value) if ops is replay_terms else copy.deepcopy(value)
+
+
 @dataclass
 class Block:
     incoming: list = field(default_factory=list)
@@ -59,8 +71,8 @@ class Block:
             live = proof.either(live, guard)
             for i, (bits, prior) in enumerate(saved):
                 value = slots[i][1]
-                if not prior.eq(value):
-                    slots[i] = (bits, linked_memory.merge(ops, guard, prior, value))
+                slots[i] = (bits, shared(ops, prior, value) if prior.eq(value) else
+                            linked_memory.merge(ops, guard, prior, value))
         return live
 
 
@@ -367,13 +379,17 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
         """List what this instruction gives for each amount of a shift, if every result is a constant.
 
         Compilers test a byte against a set of characters with (1 << n) & mask.
+        The amount can rest on what this path has tested, so the list only
+        counts on paths that passed the same tests. They come first.
         """
         if index >= 10 and constant(ops, x) is not None and constant(ops, y) is None:
-            return proof.amount(y, bits, live), [constant(ops, shifted(ops, index, x, k, bits) % (1 << bits)) for k in range(bits)]
+            return (live, proof.amount(y, bits, live),
+                    [constant(ops, shifted(ops, index, x, k, bits) % (1 << bits)) for k in range(bits)])
         for word, other in ((x, y), (y, x)):
             if index == 7 and id(word) in tables and (mask := constant(ops, other)) is not None:
-                _, amount, values = tables[id(word)]
-                return amount, [n & mask for n in values]
+                _, tested, amount, values = tables[id(word)]
+                if proof.keys(tested) <= proof.keys(live):
+                    return tested, amount, [n & mask for n in values]
         return None
 
     def leave(live):
@@ -460,6 +476,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                         # The test for overlapping slices has several ways to
                         # pass, and what follows is the same for each of them.
                         live = proof.either(live, guard)
+                        slots = [(bits, shared(ops, prior, value)) for (bits, value), (_, prior) in zip(slots, saved)]
                     else:
                         work.append((code.pos, steps, edges, kept_loops(frames), guard, saved))
             live = block.merge(live, slots, proof)
@@ -601,14 +618,14 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                     push(bits, ops.If(machine_words.xor_sign(a, b, narrow), -1, 0))
                     continue
             if (found := table(index, bits, x, y)) is not None:
-                amount, values = found
+                tested, amount, values = found
                 usual = max(values, key=values.count)
                 word = ops.IntVal(usual)
                 for k in reversed(range(bits)):
                     if values[k] != usual:
                         word = ops.If(amount == k, values[k], word)
                 stack.append((bits, word))
-                tables[id(word)] = word, amount, values
+                tables[id(word)] = word, tested, amount, values
                 continue
             push(bits, binary(proof, index, bits, x, y, live))
             if index == 7 and or_value:

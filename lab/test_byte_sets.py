@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from lab import codeproof, test_byte_contracts as binary
-from lab.test_wasm_memory import Checks, EngineChecks, reader
+from lab.test_wasm_memory import Checks, EngineChecks, guarded, reader
 
 
 BLANK = """pub fn blank(c:u8)->Bool !{}
@@ -102,6 +102,28 @@ class Sets(Checks):
             wrong = module(WIDE.format(mask=BRACKETS ^ 1 << bit), "bracket")
             for error in self.denies(wrong, "code_mismatch", "violate its Slop postcondition", both):
                 self.assertEqual(error["inputs"], {"c": 40+bit})
+
+    def test_what_one_path_knows_about_a_shift_stays_there(self):
+        # Shift a word by the first byte in 64 bits if it is 32 or more, and in 32 bits otherwise. Both paths then hold
+        # the same expression. It only stands for one of 32 constants on the second path.
+        word, mask, top = 0xffbfec3a, 0x80268840, 1 << 31
+        members = [k for k in range(32) if word << k & top]
+        code = f"""get 1; i32.eqz; if; i32.const 0; return; end; get 0; i32.load8_u 0 0; tee 3;
+            i32.const 63; i32.gt_u; if; i32.const 0; return; end; get 1; i32.const 77; i32.ne; if;
+            get 3; i32.const 32; i32.ge_u; if; i64.const {word}; get 3; extend; i64.shl; i64.const {mask}; i64.and; wrap; set 2;
+            else; i32.const {word-2**32}; get 3; i32.shl; i32.const {mask-2**32}; i32.and; set 2; end;
+            get 2; i32.const {-top}; i32.and; i32.const 31; i32.shr_u; return; else; i32.const 0; return; end;"""
+        raw = reader(guarded(code), name="odd", inputs=(32, 32), locals_=b"\x01\x02\x7f")
+        for more in ((), range(32, 64)):
+            test = " || ".join(f"s[0]=={k}" for k in (*members, *more))
+            both = self.source_specs(f"""pub fn odd(s:Bytes)->Bool !{{}}
+  ensures out==(s.len>0 && s.len!=77 && ({test}))
+= s.len>0 && s.len!=77 && ({test})
+""", "odd")
+            if more:
+                self.denies(raw, "code_mismatch", "violate its Slop postcondition", both)
+            else:
+                self.accepts(raw, both)
 
 
 @unittest.skipUnless(binary.NODE and binary.ZIG, "Node and Zig required to run compiled libraries")
