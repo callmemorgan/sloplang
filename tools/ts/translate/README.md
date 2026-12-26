@@ -52,10 +52,10 @@ TS_STATE=~/.cache/slop-tsc TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs 
 The first run prints the errors, then saves the loaded project in that folder. The next one asks the disk everything the first one asked: which files are there, what they hold and what each folder lists. What happens next depends on the answers.
 
 - **Nothing is different.** It prints the saved errors.
-- **Source files were changed or added.** It resumes from the saved project. It reads those files and compares what other files can see of them, name by name. It checks the edited files and the files that use a changed name. If that changes another export, it goes on to the files that use it.
+- **Source files were changed or added.** It reads those files and compares what other files can see of them, name by name. It follows a changed name to the files that use it. When a function accepts more types, some simple calls don't need another check. Adding a plain comment at the end of a file can leave the whole check unchanged.
 - **Anything else has changed**, such as a setting or a deleted file. It checks everything as usual and saves the result.
 
-**For a final check, unset `TS_STATE` and pass `--checkers 4`** to match Go's default division of work. In [18 cases](../../../design/roadmap.md#known-differences-from-go) the order of checking changed a message or which errors appeared. In one of them, a check after an edit reported success despite a type error.
+**For a final check, unset `TS_STATE` and pass `--checkers 4`** to match how Go splits up the work. Of the [18 cases that differed from Go before M65](../../../design/roadmap.md#known-differences-from-go), 9 still differ in the same tests. Eight change only the message and one misses a possibly null loop variable. Fresh checks with matching checker counts agreed in all 18 cases.
 
 If a file changes while `tsc` runs, the next run notices. If the saved files are damaged, `tsc` starts from scratch.
 
@@ -72,7 +72,7 @@ We counted instructions on T3 Code. The first number is for all processes togeth
 
 Fresh runs of Go take 394 and 262 billion instructions in all, and fresh runs of ts-rattle take 51 and 38. On the web app, Go uses fewer instructions than `tsc` built with Slop, where eight copies each work out some of the same types.
 
-The [last two changes](../../../design/roadmap.md#m62-follow-a-changed-type) reached 1,012 files on the server and 12 in the web app. Changing a widely used type can still cost as much as a full check. If an edit introduces errors, or if the project already has them, checking how file order affects those errors can take even longer. In one web app edit, the longest chain reached 121 billion instructions, up from 35 billion for a full first check.
+The [last two changes](../../../design/roadmap.md#m62-follow-a-changed-type) reached 1,012 files on the server and 12 in the web app when we measured them. With [M65](../../../design/roadmap.md#m65-reuse-work-when-checking-an-edit), letting that parameter accept more types or undoing the edit checks just 4 files. Changing a widely used type can still take as much work as a full check, and checking whether Go could drop an error can take even longer.
 
 This only works for projects that check types without writing files. `tsc` saves nothing for a project with `references`, `composite`, `incremental` or `declaration`, one without source files or one on a network drive. It also saves nothing when it detects that an error could depend on the order of checking, for example when types refer to each other in a circle. One kind of change goes unnoticed: a program that writes to a file on `tmpfs` through `mmap`, because Linux doesn't update the file's timestamp.
 
@@ -103,7 +103,7 @@ In a few programs, Go's own errors change with the number of checkers. Slop has 
 python3 tools/ts/compare_shares.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs
 ```
 
-It needs a computer with at least eight processors. The [known differences](../../../design/roadmap.md#known-differences-from-go) include deeply nested types and the order of union members. Pass `--checkers 4` to match how Go splits the files across checkers.
+It needs a computer with at least eight processors. The [known differences](../../../design/roadmap.md#known-differences-from-go) include a possibly null loop variable and the order of union members. Pass `--checkers 4` to match how Go splits the files across checkers.
 
 To test `TS_STATE`, make [random edits](../random_edits.py) to a copy of a project and compare each check with a fresh Go check. [`repeat_cases.py`](../repeat_cases.py) does the same for small projects where an old error could easily stick around.
 

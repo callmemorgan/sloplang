@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M51 and M54 through M64 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M51 and M54 through M65 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -65,7 +65,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55, M59 and M54. Together, the three changes cut the longest chain of work in a check by more than half. It ran 95 billion instructions in a row before them, and 51 after the first two. M54 cuts off about another third. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, so changing the language alone won't close it. With [M60](#m60-check-again-after-an-edit) and [M62](#m62-follow-a-changed-type), changing a server constant took 0.34 seconds to check. A change to a widely used type or an edit in a project with errors can still take longer than a fresh run of ts-rattle.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check took 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We measured those times before M55, M59 and M54. Together, the three changes cut the longest chain of work in a check by more than half. It ran 95 billion instructions in a row before them, and 51 after the first two. M54 cuts off about another third. We don't have a plan to reach 1.6 seconds. Most of the gap comes from the work Go's checker does, so changing the language alone won't close it. With [M60](#m60-check-again-after-an-edit) and [M62](#m62-follow-a-changed-type), changing a server constant took 0.34 seconds to check. [M65](#m65-reuse-work-when-checking-an-edit) skips rechecking some callers when a function accepts more types. A change to a widely used type or an edit that introduces errors can still take longer than a fresh run of ts-rattle.
 
 The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
@@ -82,6 +82,7 @@ The times below are for a full check of that server on our test computer. For st
 | M60 · [Check again after an edit](#m60-check-again-after-an-edit) · Delivered | `tsc` can save the loaded project and resume from it. After a change inside one function, checking the server takes 1.6 billion instructions instead of 359. |
 | M54 · [Skip more checking work](#m54-skip-more-checking-work) · Delivered | Remember more answers in the checker and skip searches that can't find anything. A full check of the server takes 252 billion instructions instead of 360. |
 | M62 · [Follow a changed type](#m62-follow-a-changed-type) · Delivered | After an edit, `tsc` follows each changed name from file to file. Changing a function parameter in T3 Code's web app took 1.17 seconds to check, down from 2.56. |
+| M65 · [Reuse work when checking an edit](#m65-reuse-work-when-checking-an-edit) · Delivered | Letting `isWindowsPlatform` accept `null` in T3 Code's web app now checks 4 files, down from 12. When several checks for a dropped error need the same return type, they can share that work. |
 
 M52 and M53 are no longer separate steps. Smaller values cut memory use by about a fifth in a trial build, but they stopped saving time once the other changes were in. M56 to M58 cover cheaper text, maps and calls.
 
@@ -368,6 +369,31 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M60 | [Check again after an edit](#m60-check-again-after-an-edit) |
 | M54 | [Skip more checking work](#m54-skip-more-checking-work) |
 | M62 | [Follow a changed type](#m62-follow-a-changed-type) |
+| M65 | [Reuse work when checking an edit](#m65-reuse-work-when-checking-an-edit) |
+
+### M65. Reuse work when checking an edit
+
+Changing a function from `f(x: string): boolean` to `f(x: string | null): boolean` doesn't have to make the checker revisit every caller. Any string that worked before still works, and the result is still a boolean. The Slop build of `tsc` uses that shortcut for simple calls through named imports. It still rechecks overloads, callbacks, inferred return types, earlier errors and uses of the function as a value. It also recognizes an immediate undo. If you edit a caller in between, it checks the narrower type again.
+
+When you add a plain comment at the end of a TypeScript file, `tsc` can reuse the old syntax tree as long as the statements, their positions and the weight Go assigns to that file stay the same. It still reads the file and records the edit, and a directive like `@ts-expect-error` still gets the usual check.
+
+[M62](#m62-follow-a-changed-type) tries different ways to reach an error because Go can drop one while reporting another message. Several of those runs start by working out the same function's return type, so one checker now does that work once. Each run then continues in its own copy, so the types it looks up can't affect the others. Independent starting points can also run at the same time. After an edit, `tsc` uses the way Go assigns files to checkers to skip pairs that can't run together on this edit.
+
+If many files import a name that disappears, those extra runs can take more work than a full check. In that case `tsc` can keep the parsed project and check all of its files together again. That way each worker can reuse the library types it works out for the first file. Some edits that introduce errors can still take longer than a fresh check, and the [known differences from Go](#known-differences-from-go) still apply.
+
+We timed three edits in T3 Code's web app. Before the last two edits, we renamed `setDraftThreadContext` so the project already had 39 errors.
+
+| Edit | Before M62 | M62 | M65 | Fresh ts-rattle |
+| --- | ---: | ---: | ---: | ---: |
+| Let `isWindowsPlatform` take `null` | 5.71 s | 2.58 s | 0.47 s | 2.15 s |
+| Add a comment at the end of `BranchToolbar.tsx` | 4.41 s | 6.50 s | 0.10 s | 2.26 s |
+| Add an export to `AddProjectToMachineDialog.tsx` | 3.64 s | 5.80 s | 5.19 s | 1.96 s |
+
+Each time is the median of three edits. We rotated which build ran first, used `TS_STATE` for the Slop builds, and timed the undos separately. The machine was busy, so compare the times within each row. The comment needed no type checks, while the new export still required checking 22 files and ran slower than both the build before M62 and a fresh ts-rattle run.
+
+Letting `isWindowsPlatform` accept `null` checked 4 of 7,017 files, down from 12 with M62. On the server, adding a field to `ServerConfig` still reached 1,012 of 4,474 files.
+
+We repeated eight edits that introduced errors and were slow with M62. M65 shortened the longest chain of work in all eight. Renaming an export in `src/state/assets.ts` ran 32.4 billion instructions in a row, down from 121 billion, compared with 35.7 billion for a full first check. Six of the eight edits had shorter chains than a full first check. Compared with the version before M62, five improved and three still ran 6–14% more instructions in a row. These counts do not measure elapsed time or total work.
 
 ### M62. Follow a changed type
 
@@ -395,6 +421,8 @@ M62 matched Go on all 12,976 TypeScript test files, all 40 T3 Code projects and 
 - **2 missed an error.** One missed a possibly null loop variable. The other missed an invalid assignment between deeply nested generic types (`TS2322`) after a comment edit and exited successfully.
 
 Three of the union cases differed even on a fresh check. The other 15 differed only after resuming. For a final check, unset `TS_STATE` and pass the same explicit checker count to both builds, such as `--checkers 4`. Fresh checks with matching counts agreed in all 18 cases.
+
+With [M65](#m65-reuse-work-when-checking-an-edit), 9 of those 18 cases now match Go, including the one that used to pass after missing `TS2322`. Of the 9 that still differ, 8 change only the message and one misses a possibly null loop variable. That last case still reports other errors. Three of the union cases differ on the first check. The other six differences occur only after resuming.
 
 ### M54. Skip more checking work
 

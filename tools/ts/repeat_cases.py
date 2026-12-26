@@ -142,6 +142,24 @@ def main():
         edits.append({"a.ts": text})
     if args.only in "files to check":
         todo.append(("files to check", edits, [count for _, _, count in EDITS]))
+    if args.only in "wider parameter and undo":
+        narrow = "export function ok(v: string): boolean { return !!v; }\n"
+        wide = narrow.replace("v: string", "v: string | null")
+        user = 'import { ok } from "./a";\nexport const good = ok(value);\n'
+        todo.append(("wider parameter and undo",
+                     [{"a.ts": narrow, "b.ts": 'const value = "x";\n' + user}, {"a.ts": wide},
+                      {"a.ts": narrow}, {"a.ts": wide}, {"b.ts": "const value = null;\n" + user},
+                      {"a.ts": narrow}, {"a.ts": wide}], [1, 1, 1, 1, 2, 2]))
+    if args.only in "trailing comments on a file with errors":
+        source = "export const n: string = 1;\n"
+        fixed = 'export const n: string = "a";\n'
+        # Neither a skipped comment nor its removal should mask the next edit.
+        todo.append(("trailing comments on a file with errors",
+                     [{"a.ts": text} for text in (
+                         source, source + "// notes\n", source + "// later\n", source,
+                         source + "// @ts-expect-error\n", fixed, fixed + "// notes\n", source,
+                         source + "// " + "x" * 100 + "\n", source + "// notes\rnewName;\n")],
+                     [0, 0, 0, 1, 1, 0, 1, 1, 1]))
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for (name, steps, *_), wrong in zip(todo, pool.map(lambda c: case(*c), todo)):

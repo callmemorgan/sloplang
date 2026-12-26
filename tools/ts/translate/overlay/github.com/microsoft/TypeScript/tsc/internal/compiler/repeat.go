@@ -4,9 +4,11 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"slop"
 )
@@ -358,6 +360,42 @@ func (p *Program) Alone() func() {
 	return func() { s.copies = copies }
 }
 
+// sameStatements permits keeping the original tree, including every diagnostic
+// position and every link to a node in it. Only plain comment lines and white
+// space after the last statement can differ. A directive, a new parse error, or
+// even a different weight in Go's distribution of files needs the usual check.
+func sameStatements(a, b *ast.SourceFile) bool {
+	if a.Text() == b.Text() {
+		return true
+	}
+	if a.ScriptKind != core.ScriptKindTS && a.ScriptKind != core.ScriptKindTSX ||
+		len(a.Diagnostics()) != 0 || len(b.Diagnostics()) != 0 ||
+		a.NodeCount != b.NodeCount || len(a.Statements.Nodes) == 0 || len(a.Statements.Nodes) != len(b.Statements.Nodes) ||
+		getCheckerAssociationBaseWeight(a.NodeCount, len(a.Text())) != getCheckerAssociationBaseWeight(b.NodeCount, len(b.Text())) {
+		return false
+	}
+	last := len(a.Statements.Nodes) - 1
+	end := a.Statements.Nodes[last].End()
+	if end != b.Statements.Nodes[last].End() || a.Text()[:end] != b.Text()[:end] {
+		return false
+	}
+	plain := func(tail string) bool {
+		first, rest, _ := strings.Cut(tail, "\n")
+		if strings.Trim(first, " \t\r") != "" {
+			return false
+		}
+		for line := range strings.SplitSeq(rest, "\n") {
+			line = strings.Trim(line, " \t\r")
+			if line != "" && (!strings.HasPrefix(line, "//") || strings.HasPrefix(line, "///") ||
+				strings.ContainsAny(line, "@\r\u2028\u2029")) {
+				return false
+			}
+		}
+		return true
+	}
+	return plain(a.Text()[end:]) && plain(b.Text()[end:])
+}
+
 // ReplaceFile is ReuseProgram for a program without content mappers. It also
 // takes a file that imports the JSX runtime by itself, as long as the import is
 // still the same one. Go loads the whole program again for that.
@@ -376,6 +414,9 @@ func (p *Program) ReplaceFile(path tspath.PathKey, host CompilerHost) (*Program,
 	jsx, reference := p.jsxRuntimeImportSpecifiers[path], p.jsxRuntimeImportSpecifier(file)
 	if jsx == nil && reference != "" || jsx != nil && jsx.moduleReference != reference {
 		return nil, false
+	}
+	if !p.Options().Pretty.IsTrue() && sameStatements(old, file) {
+		return p, true
 	}
 	result := &Program{
 		opts:                           p.opts,

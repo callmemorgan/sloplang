@@ -214,6 +214,12 @@ func Resume() int {
 		// read the changed files a second time.
 		program = compiler.NewProgram(compiler.ProgramOptions{Config: s.config, Host: host})
 	}
+	if !made && program == old.Program() {
+		// File contents were read again and must be saved even if the same
+		// trees still describe them. In particular, keep watching these paths.
+		old.Checked, old.Signatures = 0, 0
+		return int(s.finish(false, changed))
+	}
 	s.program = incremental.NewRepeat(program, old, made)
 	status := s.finish(made, changed)
 	if !Last.Saved && !s.program.Ran() {

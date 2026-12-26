@@ -41,6 +41,7 @@ var watched struct {
 	peeked  *ast.SourceFile
 	trial   bool                     // this checker only tries whether an error gets lost
 	raised  map[*ast.SourceFile]bool // files with an error that came up, if that is all that matters
+	prefix  []*ast.Diagnostic        // errors before copies separate to try different places
 	place   *ast.Node                // the errors here don't count for that
 	writes  Writes
 	hints   []*ast.Diagnostic // what the checker writes then that nobody sees
@@ -93,6 +94,7 @@ func (c *Checker) WatchErrors(file *ast.SourceFile, checked map[*ast.SourceFile]
 func forgetErrors() {
 	watched.done, watched.early, watched.dropped = map[*ast.SourceFile]bool{}, map[*ast.SourceFile]*ast.SourceFile{}, map[*ast.SourceFile]bool{}
 	watched.writes, watched.away = Writes{}, map[*ast.Symbol]bool{}
+	watched.prefix = nil
 	watched.trial, watched.raised, watched.place, watched.never, watched.keeps = false, nil, nil, nil, nil
 	watched.late, watched.peeks, watched.wrote = false, false, false
 }
@@ -174,15 +176,28 @@ func Starts(places []*ast.Node) (starts [][]*ast.Node) {
 	return starts
 }
 
-// BringUp works out declarations, types and expressions as if this was for the text
-// of an error. The checker is new, so it knows as little as possible. It lists the
-// files with an error that Go drops.
-func (c *Checker) BringUp(nodes []*ast.Node, checked map[*ast.SourceFile]int) map[*ast.SourceFile]bool {
+// StartTrial works out the first node of one or more trials. Only trials
+// with exactly the same starting node and mode may share the result. Each
+// copy then finishes one trial in isolation, including deferred diagnostics.
+func (c *Checker) StartTrial(first *ast.Node, checked map[*ast.SourceFile]int, quick bool) {
 	forgetErrors()
-	watched.trial = true
+	if quick {
+		// Keep the diagnostics until the copy knows which place to leave out.
+		watched.raised = map[*ast.SourceFile]bool{}
+		watched.prefix = []*ast.Diagnostic{}
+	} else {
+		watched.trial = true
+		c.serializationLevel = maxSerializationLevel - 1
+	}
 	c.WatchErrors(nil, checked)
-	c.serializationLevel = maxSerializationLevel - 1
-	for _, node := range nodes {
+	c.currentNode = first
+	c.workOut(first)
+}
+
+// BringUp continues a trial as if the checker was writing an error.
+// It lists the files with an error that Go drops.
+func (c *Checker) BringUp(rest []*ast.Node) map[*ast.SourceFile]bool {
+	for _, node := range rest {
 		c.currentNode = node
 		c.workOut(node)
 	}
@@ -199,14 +214,16 @@ func (c *Checker) BringUp(nodes []*ast.Node, checked map[*ast.SourceFile]int) ma
 //
 // If there is only one place, the error at that place doesn't count. It can't get
 // lost because of itself.
-func (c *Checker) ComesUp(starts [][]*ast.Node, places []*ast.Node, checked map[*ast.SourceFile]int) map[*ast.SourceFile]bool {
-	forgetErrors()
-	watched.raised = map[*ast.SourceFile]bool{}
+func (c *Checker) ComesUp(starts [][]*ast.Node, places []*ast.Node) map[*ast.SourceFile]bool {
 	if len(places) == 1 {
 		watched.place = places[0]
 	}
-	c.WatchErrors(nil, checked)
-	seen := map[*ast.Node]bool{}
+	prefix := watched.prefix
+	watched.prefix = nil
+	for _, d := range prefix {
+		raise(d)
+	}
+	seen := map[*ast.Node]bool{starts[0][0]: true}
 	for _, start := range starts {
 		for _, node := range start {
 			if !seen[node] {
@@ -222,6 +239,10 @@ func (c *Checker) ComesUp(starts [][]*ast.Node, places []*ast.Node, checked map[
 }
 
 func raise(diagnostic *ast.Diagnostic) {
+	if watched.prefix != nil {
+		watched.prefix = append(watched.prefix, diagnostic)
+		return
+	}
 	in, at := diagnostic.File(), watched.place
 	if at == nil || ast.GetSourceFileOfNode(at) != in || diagnostic.Pos() < at.Pos() || diagnostic.End() > at.End() {
 		watched.raised[in] = true

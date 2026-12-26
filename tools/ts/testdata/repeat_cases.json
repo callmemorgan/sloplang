@@ -1,4 +1,37 @@
 {
+  "parameter, use as a value": [
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n", "b.ts": "import { f } from \"./a\";\nexport const g = f;\n", "c.ts": "import { g } from \"./b\";\ng(null);\n"},
+    {"a.ts": "export function f(v: string | null): boolean { return !!v; }\n"},
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n"}
+  ],
+  "parameter, suppressed call": [
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n", "b.ts": "import { f } from \"./a\";\nconst v = null;\n// @ts-expect-error\nf(v);\n"},
+    {"a.ts": "export function f(v: string | null): boolean { return !!v; }\n"},
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n"}
+  ],
+  "parameter, another caller": [
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n", "b.ts": "import { f } from \"./a\";\nexport const g = f(\"ok\");\n"},
+    {"a.ts": "export function f(v: string | null): boolean { return !!v; }\n"},
+    {"c.ts": "import { f } from \"./a\";\nconst v = null;\nf(v);\n"},
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n"}
+  ],
+  "parameter, overload selection": [
+    {"a.ts": "export function f(v: string): 0;\nexport function f(v: unknown): 1;\nexport function f(v: unknown): number { return 0; }\n", "b.ts": "import { f } from \"./a\";\nconst v = null;\nexport const g: 1 = f(v);\n"},
+    {"a.ts": "export function f(v: string | null): 0;\nexport function f(v: unknown): 1;\nexport function f(v: unknown): number { return 0; }\n"}
+  ],
+  "parameter, function body changes the result type": [
+    {"a.ts": "export function f(v: string): boolean { return !!v; }\n", "b.ts": "import { f } from \"./a\";\nconst v = \"a\";\nexport const test: boolean = f(v);\n"},
+    {"a.ts": "export function f(v: string | null) { return v; }\n"}
+  ],
+  "union order after new exports": [
+    {"a.ts": "import { v } from './k';\nexport function f({ a = 1 }) { return a; }\nexport const z0=0;\n", "b.ts": "export function g({ b = 1 }) { return b; }\n", "k.ts": "export const v=1;\nexport const z0=0;\n", "u.ts": "import { f } from './a';\nimport { g } from './b';\ndeclare let p: Parameters<typeof g>[0] | Parameters<typeof f>[0];\nexport const s: string = p;\n", "q.ts": "import { f } from './a';\n", "m0.ts": "import { f } from './a';\nf({ a: 2 });\n", "m2.ts": "import { f } from './a';\n", "m3.ts": "export {};\nexport const z0=0;\nexport const z1=0;\nexport const z2=0;\nexport const z3=0;\nexport const z4=0;\nexport const z5=0;\n"},
+    {"k.ts": "export const v=1;\nexport const z0=0;\nexport const added0=0;\nexport const added1=0;\nexport const added2=0;\nexport const added3=0;\nexport const added4=0;\nexport const added5=0;\nexport const added6=0;\nexport const added7=0;\nexport const added8=0;\nexport const added9=0;"}
+  ],
+  "related source line after a new export": [
+    {"args": ["--pretty", "true"], "a.ts": "export interface Value { a: number; }", "b.ts": "export type { Value } from \"./a\";\n", "c.ts": "import type { Value } from \"./b\";\nconst x: Value = { a: \"bad\" };\n"},
+    {"a.ts": "export interface Value { a: number; } export const foo = 1;\n"},
+    {"a.ts": "export interface Value { a: number; }"}
+  ],
   "never": [
     {"a.ts": "export const fail: (m: string) => never = (m: string) => { throw new Error(m); };\n", "b.ts": "import { fail } from \"./a\";\nexport function g(x: string | undefined): string {\n  if (!x) fail(\"no\");\n  return x;\n}\n"},
     {"a.ts": "export const fail = (m: string): never => { throw new Error(m); };\n"},

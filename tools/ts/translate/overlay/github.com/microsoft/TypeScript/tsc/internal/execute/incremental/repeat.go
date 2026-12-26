@@ -43,6 +43,8 @@ type Repeat struct {
 	noting  bool                                                // SLOP_STATE_WHY is 2
 	notes   string                                              // for that
 
+	accepted string // a narrower parameter that these same callers passed
+
 	// What the last run did, for tests.
 	Checked, Signatures int
 }
@@ -251,6 +253,15 @@ func (r *Repeat) next(ctx context.Context) {
 	}
 	old := r.old
 	r.old = nil
+	if replies[0] == "" {
+		// Reuse the loaded program, but divide all files as on the first
+		// check. Every worker now uses just one checker for its share.
+		if os.Getenv("SLOP_STATE_WHY") == "2" {
+			os.Stderr.WriteString("state: many users of a removed export\n")
+		}
+		r.first(ctx)
+		return
+	}
 	reply := &ast.ReplyReader{Reply: replies[0], Files: files}
 	if r.globals = reply.Diagnostics(); len(r.globals) > 0 {
 		return
@@ -305,6 +316,7 @@ func (r *Repeat) next(ctx context.Context) {
 	}
 	noted := compiler.NewNoted()
 	noted.Read(r.program, reply)
+	r.accepted = reply.Text()
 	slop.Asked = append(slop.Asked, reply.Text()...)
 	if notes := reply.Text(); notes != "" {
 		os.Stderr.WriteString(notes)
@@ -383,7 +395,8 @@ func (r *Repeat) next(ctx context.Context) {
 	}
 }
 
-// plan runs in a copy. The reply has the errors of a new checker, the changed
+// plan runs in a copy. An empty reply asks for another complete check.
+// Otherwise the reply has the errors of a new checker, the changed
 // references and signatures, the errors of the files that this copy checked, the
 // files that others should check, those that changed or use something that did, what
 // the watch noticed, the questions to the disk and notes for SLOP_STATE_WHY=2.
@@ -491,6 +504,9 @@ func (r *Repeat) plan(ctx context.Context) string {
 	// file.
 	x := &spread{r: r, ctx: ctx, s: s, watch: watch, numbers: numbers, copies: copies, everything: everything, global: global, again: again, changes: map[tspath.PathKey]map[string]bool{},
 		needs: map[tspath.PathKey]map[string]map[string]bool{}, looks: map[*ast.SourceFile]*look{}}
+	if !r.made && !everything && len(edited) == 1 && x.manyMissing(edited[0]) {
+		return ""
+	}
 	for _, file := range p.WrongFromTheStart() {
 		again[file.PathKey()] = true
 		r.why("an error from the start", file.PathKey())
@@ -537,6 +553,7 @@ func (r *Repeat) plan(ctx context.Context) string {
 	}
 	w.Int(0)
 	watch.Write(ctx, w)
+	w.Text(r.accepted)
 	w.Text(string(slop.Asked[asked:]))
 	w.Text(r.notes)
 	return string(w.Bytes)
@@ -838,6 +855,55 @@ const (
 	commonWork  = 3_000_000
 )
 
+// A removed export can cause an error at every import. Following those
+// errors and trying each position with a fresh checker can cost much more
+// than checking the already loaded project in parallel. Prefer that when
+// enough files import a missing name, or their users account for a large
+// part of the previous check. An unused export needs no such work.
+func (x *spread) manyMissing(file *ast.SourceFile) bool {
+	path := file.PathKey()
+	old := x.r.old.program.GetSourceFileByPath(path)
+	if x.copies < 4 || file.Symbol == nil || old == nil || old.Symbol == nil {
+		return false
+	}
+	missing := map[string]bool{}
+	for name := range old.Symbol.Exports() {
+		if file.Symbol.Exports()[name] == nil {
+			missing[name] = true
+		}
+	}
+	if len(missing) == 0 {
+		return false
+	}
+	x.changes[path] = missing
+	users := x.uses(path)
+	delete(x.changes, path)
+	if len(users) == 0 {
+		return false
+	}
+	project := 0
+	for _, cost := range x.r.old.work {
+		project += cost
+	}
+	if project < commonWork {
+		return false
+	}
+	if len(users) >= x.copies/2 {
+		return true
+	}
+	reached := map[tspath.PathKey]bool{}
+	for _, use := range users {
+		if x.s.reach(use.user, reached, x.global) {
+			return true
+		}
+	}
+	work := 0
+	for from := range reached {
+		work += x.r.old.work[from]
+	}
+	return work/2 > project/5
+}
+
 // look checks files and describes what others can see of them. If that takes a
 // large part of the work for the whole project, it does nothing and returns
 // false. Copies that share out the files from the start are faster then.
@@ -1104,6 +1170,9 @@ func (x *spread) follow(edited, others []*ast.SourceFile, gone []tspath.PathKey)
 	for _, file := range others {
 		x.visit(file.PathKey())
 		x.change(file.PathKey(), whole)
+	}
+	if !x.r.made && !x.everything && len(edited) == 1 && len(others) == 0 && len(gone) == 0 && x.sameCalls(edited[0]) {
+		return
 	}
 	for len(x.queue) > 0 && !x.everything {
 		var uses []use
