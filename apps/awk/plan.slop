@@ -170,7 +170,7 @@ fn var_opcode(name:Bytes)->usize !{} = {
  if name=="FNR" { return 4 }
  if name=="FILENAME" { return 5 }
  if name=="NF" { return 6 }
- if name=="FS" || name=="OFS" || name=="ORS" || name=="OFMT" || name=="CONVFMT" { return 2 }
+ if name=="FS" || name=="OFS" || name=="ORS" || name=="OFMT" || name=="CONVFMT" || name=="SUBSEP" { return 2 }
  1
 }
 

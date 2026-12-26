@@ -84,6 +84,7 @@ pub fn compare(s:State,a b:Value)->usize =
 // 33: convfmt_gen (bumped whenever CONVFMT is written)
 // 34: rec0_gen (convfmt_gen snapshot when $0 was last rebuilt from fields)
 // 35: rec0_dirty (1 when a field $k, k > 0, was written and $0 is not yet rebuilt)
+// 36: opt_subsep (symbol id for SUBSEP)
 pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:WordMap}
 pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_vals:Words,field_spans:Words,
@@ -220,10 +221,22 @@ pub fn store(s:State,id:usize,v:Value)->Unit = {
    }
   }
   word_set(c,4,1)
+  store_plain(s.vars,s.values,id,if v.kind==3 then string(fs) else v)
+  return ()
  } else if id==word_get(c,9) {
-  word_set(c,17,if v.kind!=3 && v.text==" " then 1 else 0)
+  sync_rec0(s)
+  let out=if v.kind==3 then string(as_text(s,v)) else v
+  word_set(c,17,if out.text==" " then 1 else 0)
+  store_plain(s.vars,s.values,id,out)
+  return ()
  } else if id==word_get(c,10) {
-  word_set(c,18,if v.kind!=3 && v.text=="\n" then 1 else 0)
+  let out=if v.kind==3 then string(as_text(s,v)) else v
+  word_set(c,18,if out.text=="\n" then 1 else 0)
+  store_plain(s.vars,s.values,id,out)
+  return ()
+ } else if id==word_get(c,36) {
+  store_plain(s.vars,s.values,id,if v.kind==3 then string(as_text(s,v)) else v)
+  return ()
  }
  store_plain(s.vars,s.values,id,v)
 }
@@ -252,6 +265,7 @@ pub fn state(g:Program)->State = {
  word_set(ctrl,13,rstart_id)
  word_set(ctrl,14,rlength_id)
  word_set(ctrl,15,result_id)
+ word_set(ctrl,36,subsep)
  let has_funcs=if map_len(g.functions)!=0 then 1 else 0
  let reads_flag=word_get(p.state,4)
  let mut_print=if has_funcs!=0 || reads_flag!=0 || map_has(g.writes,"OFMT") || map_has(g.writes,"OFS") then 1 else 0
@@ -335,6 +349,7 @@ pub fn erase(s:State,owner:usize,key:Bytes)->Unit = {
   let k=word_get(s.vars,si)
   if k!=0 && k!=7 {
    word_set(s.vars,si,0)
+   text_set(s.values,id,"")
    word_set(s.arr_len,owner,word_get(s.arr_len,owner)-1)
    word_set(s.control,31,1)
   }
@@ -381,6 +396,7 @@ pub fn clear_array(s:State,owner:usize)->Unit = {
   let sid=word_get(s.links,link+4)
   let next=word_get(s.links,link+3)
   word_set(s.vars,sid*3,7)
+  text_set(s.values,sid,"")
   word_set(s.links,link+3,0)
   link=next
   rem=rem-1
@@ -585,7 +601,6 @@ pub fn extend_fields(f:Frame,n:usize)->Unit = {
 // Changing OFS flushes any pending $0 rebuild using the previous OFS.
 pub fn set_variable(f:Frame,id:usize,v:Value)->Unit = {
  if id==opt_fs(f.s) && edited(f.s)==0 { materialize(f.s,f.line,frame_fs(f)) }
- if id==opt_ofs(f.s) { sync_rec0(f.s) }
  store(f.s,id,v)
 }
 

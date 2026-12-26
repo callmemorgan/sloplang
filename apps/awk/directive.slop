@@ -208,11 +208,10 @@ pub fn append_padded_buf_raw(output:Buffer,code width_req digits flags:usize,tex
  let alternate=((flags/32)%2)!=0
  let neg=signed && starts_with(text,0,"-")
  let prefix=if neg then "-" else if signed && plus then "+" else if signed && space then " "
-  else if alternate && whole && text!="0" then
+  else if alternate && whole && text!="0" && text.len!=0 then
    (if eff_code==7 then (if precise && digits>text.len then "" else "0") else if eff_code==9 then "0X" else "0x")
   else ""
- let body=if neg then text[1..text.len]
-  else if whole && precise && digits==0 && text=="0" && eff_code!=7 then "" else text
+ let body=if neg then text[1..text.len] else text
  let count=if whole && precise && digits>body.len then digits else body.len
  let width=prefix.len+count
  let zero=zero_flag && !left && !bytes && !(whole && precise)
@@ -246,11 +245,10 @@ pub fn append_padded(mut output:ByteVec,spec:Spec,text:Bytes)->Unit = {
  let signed=!nonfin && contains("difFeEgG",mode[0])
  let neg=signed && starts_with(text,0,"-")
  let prefix=if neg then "-" else if signed && spec.plus then "+" else if signed && spec.space then " "
-  else if spec.alternate && whole && text!="0" then
+  else if spec.alternate && whole && text!="0" && text.len!=0 then
    (if mode=="o" then (if spec.precise && spec.digits>text.len then "" else "0") else if mode=="X" then "0X" else "0x")
   else ""
- let body=if neg then text[1..text.len]
-  else if whole && spec.precise && spec.digits==0 && text=="0" && mode!="o" then "" else text
+ let body=if neg then text[1..text.len] else text
  let count=if whole && spec.precise && spec.digits>body.len then spec.digits else body.len
  let width=prefix.len+count
  let zero=spec.zero && !spec.left && !bytes && !(whole && spec.precise)

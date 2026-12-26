@@ -2529,6 +2529,140 @@ class AwkTests(AppTests):
             b"4 abcd\n",
         )
 
+    def test_m8c_multipiece_grow_delete_printf_and_special_vars(self):
+        # Multi-piece O(N) string growth and aliasing/order edge cases.
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<20000;i++) s = s i "\\n"; print length(s)}'),
+            b"108890\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<20000;i++) s = s (i ","); print length(s), substr(s,1,8)}'),
+            b"108890 0,1,2,3,\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<20000;i++) s = s sprintf("%d,", i); print length(s), substr(s,1,8)}'),
+            b"108890 0,1,2,3,\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<10000;i++) a[i]="v"i; for(i=0;i<10000;i++) s = s a[i] "\\n"; print length(s), substr(s,1,9)}'),
+            b"58890 v0\nv1\nv2\n\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<10000;i++) s = s substr("abcdef",(i%6)+1,1) tolower("X"); print length(s), substr(s,1,8)}'),
+            b"20000 axbxcxdx\n",
+        )
+        self.assertEqual(
+            self.invoke('{s = s (s ? "," : "") $0} END{print s}', data=b"one\ntwo\nthree\n"),
+            b"one,two,three\n",
+        )
+        self.assertEqual(
+            self.invoke('{s = s "," $1} END{print s}', data=b"one\ntwo\nthree\n"),
+            b",one,two,three\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="ab"; s = s "x" s; print s}'),
+            b"abxab\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="p"; i=1; s = s i (++i); print s, i}'),
+            b"p12 2\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="a"; s = s (s = "z") "y"; print s}'),
+            b"azy\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="a"; x=1; s = s (x = 2) x; print s}'),
+            b"a22\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="a"; x=1; s = s x (x = 2); print s}'),
+            b"a12\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{a[1]=1; s="k"; s = s (1 in a) (2 in a); print s}'),
+            b"k10\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{s="a"; srand(1); r=srand(1); s="a"; s = s srand(s = "z") "y"; print (s == "a" r "y")}'),
+            b"1\n",
+        )
+        # Deleting array entries frees value strings (single delete, sliding window, delete a).
+        self.assertEqual(
+            self.invoke('BEGIN{x=sprintf("%1000s",""); for(i=0;i<20000;i++){a[i]=x; delete a[i]} print "ok", length(a)}'),
+            b"ok 0\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{x=sprintf("%1000s",""); for(i=0;i<20000;i++){a[i]=x; delete a[i-5]} print length(a)}'),
+            b"5\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{x=sprintf("%1000s",""); for(i=0;i<20;i++){for(j=0;j<200;j++)a[j]=x; delete a} print length(a)}'),
+            b"0\n",
+        )
+        # printf .0 precision for integer conversions (static and dynamic).
+        fmt_prog = r'''BEGIN{
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", 0, 0, 0, 0, 0, 0
+          printf "[%#.0o][%#.0x][%#.0X]\n", 0, 0, 0
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", -0.0, -0.0, -0.0, -0.0, -0.0, -0.0
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", "", "", "", "", "", ""
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", -0.5, -0.5, -0.5, -0.5, -0.5, -0.5
+          printf "[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n", 1e-300, 1e-300, 1e-300, 1e-300, 1e-300, 1e-300
+          printf "[%4.0d][%+4.0d][%4.0o][%#4.0o][%#4.0x]\n", 0, 0, 0, 0, 0
+          printf "[%4.0d][%+4.0d][%4.0o][%.0d]\n", 0.5, -0.5, 0.5, 1
+        }'''
+        expected_fmt = (
+            b"[][][][][][]\n"
+            b"[0][][]\n"
+            b"[][][][][][]\n"
+            b"[][][][][][]\n"
+            b"[0][0][0][0][0][0]\n"
+            b"[0][0][0][0][0][0]\n"
+            b"[0][0][0][0][0][0]\n"
+            b"[    ][   +][    ][   0][    ]\n"
+            b"[   0][  +0][   0][1]\n"
+        )
+        self.assertEqual(self.invoke(fmt_prog), expected_fmt)
+        dyn_fmt_prog = r'''BEGIN{
+          f1="[%.0d][%.0i][%.0u][%.0o][%.0x][%.0X]\n"
+          f2="[%#.0o][%#.0x][%#.0X]\n"
+          f3="[%4.0d][%+4.0d][%4.0o][%#4.0o][%#4.0x]\n"
+          f4="[%4.0d][%+4.0d][%4.0o][%.0d]\n"
+          printf f1, 0, 0, 0, 0, 0, 0
+          printf f2, 0, 0, 0
+          printf f1, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0
+          printf f1, "", "", "", "", "", ""
+          printf f1, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+          printf f1, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5
+          printf f1, 1e-300, 1e-300, 1e-300, 1e-300, 1e-300, 1e-300
+          printf f3, 0, 0, 0, 0, 0
+          printf f4, 0.5, -0.5, 0.5, 1
+        }'''
+        self.assertEqual(self.invoke(dyn_fmt_prog), expected_fmt)
+        # Trailing OFS=- operand after a file must not alter pending $0 rebuild.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f"
+            path.write_text("a b\n")
+            self.assertEqual(self.invoke("{$1=$1} END{print}", str(path), "OFS=-"), b"a b\n")
+        # Numeric OFS/ORS/FS/SUBSEP convert to string on assignment using current CONVFMT.
+        self.assertEqual(
+            self.invoke('BEGIN{OFS=1/3; CONVFMT="%.2f"; print 1,2}'),
+            b"10.3333332\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{ORS=1/3; CONVFMT="%.2f"; print 1}'),
+            b"10.333333",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{SUBSEP=1/3; CONVFMT="%.2f"; a[1,2]=9; for(k in a) print k}'),
+            b"10.3333332\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{FS=1/3; CONVFMT="%.2f"} {print $1"|"$2}', data=b"a0.333333b\na0.33b\n"),
+            b"a|b\na0.33b|\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

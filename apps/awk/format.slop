@@ -82,7 +82,7 @@ pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Uni
  let zero_flag=((flags/4)%2)!=0
  let plus=((flags/8)%2)!=0
  let space=((flags/16)%2)!=0
- let body_len=if precise && digits==0 && u==0 then 0 else num_digits(u)
+ let body_len=if precise && digits==0 && x==real(0) then 0 else num_digits(u)
  let count=if precise && digits>body_len then digits else body_len
  let sign_byte=if neg then 45 else if plus then 43 else if space then 32 else 0
  let prefix_len=if sign_byte!=0 then 1 else 0
@@ -151,7 +151,8 @@ pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:us
  }
  let word=real_uint(magnitude)
  let unsigned=if n<real(0) then usize_max()-(word-1) else word
- let txt=if code==6 then number_text(unsigned) else radix(unsigned,if code==7 then 8 else 16,code==9)
+ let txt=if precise && digits==0 && x==real(0) then (if code==7 && ((flags/32)%2)!=0 then "0" else "")
+  else if code==6 then number_text(unsigned) else radix(unsigned,if code==7 then 8 else 16,code==9)
  append_padded_buf_raw(output,code,width_req,digits,flags,txt)
  Ok(0)
 }
@@ -173,7 +174,10 @@ pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
   return Ok(if spec.alternate then apply_alt_float(raw,mode_code(mode[0]),spec.digits,spec.precise) else raw)
  }
  let n=real_trunc(x)
- if mode=="d" || mode=="i" { return Ok(signed_digits(s.scratch,n)) }
+ if mode=="d" || mode=="i" {
+  if spec.precise && spec.digits==0 && x==real(0) { return Ok("") }
+  return Ok(signed_digits(s.scratch,n))
+ }
  if !real_finite(n) {
   return Ok(if mode=="X" then upper_ascii(scalar_text(x)) else scalar_text(x))
  }
@@ -183,6 +187,9 @@ pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
  }
  let word=real_uint(magnitude)
  let unsigned=if n<real(0) then usize_max()-(word-1) else word
+ if spec.precise && spec.digits==0 && x==real(0) {
+  return Ok(if mode=="o" && spec.alternate then "0" else "")
+ }
  if mode=="u" then Ok(number_text(unsigned))
  else Ok(radix(unsigned,if mode=="o" then 8 else 16,mode=="X"))
 }

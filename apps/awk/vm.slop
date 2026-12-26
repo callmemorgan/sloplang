@@ -924,6 +924,45 @@ fn has_mut(nodes:Words,id depth:usize)->Bool = {
  false
 }
 
+fn expr_may_write_var_list(nodes:Words,first sym depth:usize)->Bool = {
+ let mut cur=first
+ let mut left=word_len(nodes)
+ while cur!=0 && left>0 decreases left {
+  if expr_may_write_var(nodes,cur,sym,depth+1) { return true }
+  cur=node_tail(nodes,cur)
+  left=left-1
+ }
+ false
+}
+
+fn expr_may_write_var(nodes:Words,id sym depth:usize)->Bool = {
+ if id==0 { return false }
+ if depth>64 { return true }
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ if op==47 || op==57 || op==58 || op==59 || op==94 { return true }
+ if is_inc_op(op) {
+  return (node_op(nodes,a)==1 && node_a(nodes,a)==sym) || expr_may_write_var(nodes,a,sym,depth+1)
+ }
+ if is_assign_op(op) {
+  return (node_op(nodes,a)==1 && node_a(nodes,a)==sym) ||
+   expr_may_write_var(nodes,a,sym,depth+1) || expr_may_write_var(nodes,b,sym,depth+1)
+ }
+ if op==7 { return expr_may_write_var(nodes,a,sym,depth+1) }
+ if op==8 { return expr_may_write_var(nodes,b,sym,depth+1) }
+ if op==13 || op==51 || op==52 || op==56 || op==60 || op==90 { return expr_may_write_var_list(nodes,a,sym,depth) }
+ if (op>=14 && op<=28) || op==30 || op==31 { return expr_may_write_var(nodes,a,sym,depth+1) || expr_may_write_var(nodes,b,sym,depth+1) }
+ if op==29 || op==32 || op==33 || op==34 || op==49 || op==53 || op==54 || op==55 || (op>=85 && op<=89) || op==92 {
+  return expr_may_write_var(nodes,a,sym,depth+1)
+ }
+ if op==46 {
+  return expr_may_write_var(nodes,a,sym,depth+1) || expr_may_write_var(nodes,b,sym,depth+1) ||
+   expr_may_write_var(nodes,node_c(nodes,id),sym,depth+1)
+ }
+ !(op==1 || op==3 || op==4 || op==5 || op==6 || op==9 || op==10 || op==11 || op==12 || op==50 || op==91)
+}
+
 fn compile_expr(c:Ctx,id depth:usize)->usize = {
  if node_op(c.g.nodes,id)==1 {
   let r=var_reg(c,node_a(c.g.nodes,id))
@@ -1386,6 +1425,55 @@ fn compile_into(c:Ctx,id dst depth:usize)->Unit = {
   return ()
  }
  if (op>=14 && op<=20) || (op>=21 && op<=26) {
+  if op==20 {
+   let saved=word_get(c.cs,1)
+   let pieces=words(0)
+   let mut base=id
+   while node_op(nodes,base)==20 && word_len(pieces)<16 decreases 16-word_len(pieces) {
+    word_push(pieces,node_b(nodes,base))
+    base=node_a(nodes,base)
+   }
+   let k=word_len(pieces)
+   if k>=2 && node_op(nodes,base)==1 {
+    let sym=node_a(nodes,base)
+    if var_reg(c,sym)==dst {
+     let mut clean=true
+     for idx in 0..k {
+      if expr_may_write_var(nodes,word_get(pieces,idx),sym,depth+1) {
+       clean=false
+       break
+      }
+     }
+     if clean {
+      let smut=words(k)
+      let mut mut_after=false
+      for idx in 0..k {
+       word_set(smut,idx,if mut_after then 1 else 0)
+       if has_mut(nodes,word_get(pieces,idx),0) { mut_after=true }
+      }
+      let regs=words(k)
+      let mut j=k
+      while j>0 decreases j {
+       j=j-1
+       let mut r=compile_expr_snap(c,word_get(pieces,j),word_get(smut,j)!=0,depth+1)
+       if r==dst {
+        let t=alloc_tmp(c.cs)
+        let x=emit(c.code,11,t,dst,0,0,0)
+        r=t
+       }
+       word_set(regs,j,r)
+      }
+      let mut j2=k
+      while j2>0 decreases j2 {
+       j2=j2-1
+       let x=emit(c.code,41,dst,dst,word_get(regs,j2),0,0)
+      }
+      word_set(c.cs,1,saved)
+      return ()
+     }
+    }
+   }
+  }
   let saved=word_get(c.cs,1)
   let ra=compile_expr_snap(c,a,has_mut(nodes,b,0),depth+1)
   let rb=compile_expr(c,b,depth+1)
@@ -3786,10 +3874,12 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
    let hi=word_get(code,pc+5)
    let mut npc=pc+6
    if grow_r!=usize_max() {
-    let keep_grow=op==41 || op==1 || op==2 || op==3 || op==45 ||
-     ((op==4 || op==5 || op==6 || op==7 || op==8 || op==9 || op==10 || op==39 || op==43 || op==72) && a!=grow_r) ||
-     ((op==11 || op==12 || op==19 || op==20 || op==21 || op==23 || op==44 || op==46 || op==73 || op==74) && a!=grow_r && b!=grow_r) ||
-     ((op==13 || op==14 || op==15 || op==16 || op==17 || op==18 || op==22) && a!=grow_r && b!=grow_r && c!=grow_r)
+    let keep_grow=op==41 || op==65 || op==1 || op==2 || op==3 || op==45 ||
+     ((op==4 || op==5 || op==6 || op==7 || op==8 || op==9 || op==10 || op==24 || op==26 || op==39 || op==43 || op==72) && a!=grow_r) ||
+     ((op==11 || op==12 || op==19 || op==20 || op==21 || op==23 || op==36 || op==37 || op==44 || op==46 || op==73 || op==74) && a!=grow_r && b!=grow_r) ||
+     ((op==13 || op==14 || op==15 || op==16 || op==17 || op==18 || op==22) && a!=grow_r && b!=grow_r && c!=grow_r) ||
+     (op==57 && a!=grow_r && lo!=grow_r) ||
+     (op==38 && a!=grow_r && b!=grow_r && c!=grow_r && lo!=grow_r)
     if !keep_grow { grow_r=flush_grow(grow_buf,rs,grow_r) }
    }
    if op==6 {
@@ -4395,6 +4485,18 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      set_num(rk,roff,rlen,a,rs_v)
     }
    } else if op==65 {
+    if grow_r!=usize_max() {
+     let mut hit=a==grow_r
+     if !hit {
+      for j in 0..lo {
+       if word_get(args,hi+j)==grow_r {
+        hit=true
+        break
+       }
+      }
+     }
+     if hit { grow_r=flush_grow(grow_buf,rs,grow_r) }
+    }
     let fmt=symbol_of(pool,b)
     let start=c-1
     let mut off=start+1
@@ -4479,6 +4581,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     }
     if failed_fmt {
      unwind_owned(s,owned_base)
+     grow_r=flush_grow(grow_buf,rs,grow_r)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
      flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields,rec0_dirty)
      fail_state(s.p_state,buf_bytes(s.scratch))
@@ -4885,7 +4988,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      }
      scratch { buf_append(grow_buf,reg_text(src,rk,roff,rlen,rs,c)) }
     } else {
-     grow_r=flush_grow(grow_buf,rs,grow_r)
+     if grow_r!=usize_max() && (a==grow_r || b==grow_r || c==grow_r) { grow_r=flush_grow(grow_buf,rs,grow_r) }
      scratch { set_str(rk,roff,rlen,rs,a,1,join_bytes(reg_text(src,rk,roff,rlen,rs,b),reg_text(src,rk,roff,rlen,rs,c))) }
     }
    } else if op==42 {
