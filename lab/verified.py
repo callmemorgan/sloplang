@@ -115,6 +115,10 @@ def target_checks(program, report):
                 raise ValueError("invalid function type key in vector layout")
             check += (f'_Static_assert(sizeof(ty_{ty}) == sizeof(size_t) && '
                       f'_Alignof(ty_{ty}) <= _Alignof(size_t), "proof function slot layout mismatch");\n')
+        for ty, width in storage.get("record_widths", {}).items():
+            if not re.fullmatch(r"(?:[0-9]+_[A-Za-z0-9_]+|0G[0-9]+)", ty):
+                raise ValueError("invalid record type key in vector layout")
+            check += f'_Static_assert(sizeof(ty_{ty}) == {width}, "proof record slot layout mismatch");\n'
         if "snapshot_limit" in storage:
             check += '_Static_assert(sizeof(SlByteBlock) <= 3*sizeof(size_t), "proof snapshot header mismatch");\n'
     if "parallel" in report:

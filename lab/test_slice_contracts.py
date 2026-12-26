@@ -298,5 +298,5 @@ fn f(in xs:[u32])->Result[u32,usize]
         self.check("fn f(in xs:[u8])->usize ensures out==xs.len = xs.len")
         for ty in ("f64", "Bool", "Row"):
             with self.subTest(ty=ty):
-                self.check(f"type Row = {{id:u32}}\nfn f(in xs:[{ty}])->usize ensures out==xs.len = xs.len",
+                self.check(f"type Row = {{id:f64}}\nfn f(in xs:[{ty}])->usize ensures out==xs.len = xs.len",
                            code="unsupported_proof")

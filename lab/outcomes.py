@@ -106,12 +106,15 @@ def covered(check):
 def equal(check, ty, left, right):
     ops = check.ops
     if storage.element(ty):
-        if not left.labels:
+        if not left.labels and not isinstance(left.data, storage.Columns):
             return byte_logic.equal(ops, left, right)
-        # A cell names one of a few functions. Compare the names, since
-        # several raw values can stand for the same function.
-        i, count = ops.Int("slot"), len(left.labels)
-        same = left.data[left.start+i] % count == right.data[right.start+i] % count
+        i = ops.Int("slot")
+        a, b = left.data[left.start+i], right.data[right.start+i]
+        if left.labels:
+            # Several raw values can stand for the same function.
+            same = a % len(left.labels) == b % len(left.labels)
+        else:
+            same = check.payload_equal(left.element, a, b, check.fn.node)
         return ops.And(left.length == right.length,
                        ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < left.length), same)))
     return check.payload_equal(ty, left, right, check.fn.node)
@@ -205,7 +208,7 @@ def fixed(ops, term, value):
             raise evaluate.Unsupported("cannot fix the contents of this slice")
         yield term.length == size
         for i in range(size):
-            yield term.data[term.start+i] == items.get(i, default)
+            yield from fixed(ops, term.data[term.start+i], items.get(i, default))
     elif isinstance(term, dict):
         for name, part in term.items():
             yield from fixed(ops, part, value[name])

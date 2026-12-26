@@ -80,11 +80,12 @@ class Equations:
         self.checked.clear()
         self.values.clear()
         scalar = set(program.bounds) | {"Bool"}
+        elements = program.bounds.keys() | (program.storage or {}).get("record_widths", {}).keys()
 
         def pure(fn):
             return (not fn.effects and not program.output.used[fn.symbol]
                     and all((mode == "values" and (ty in scalar or ty == "Bytes")) or
-                            (mode == "borrowed" and ty in program.bounds)
+                            (mode == "borrowed" and ty in elements)
                             for _, ty, mode in fn.params))
 
         # A lemma is a property of its inputs. Classify the declaration
@@ -142,7 +143,8 @@ class Equations:
                                        "a stored proof call needs a pure function type and a scalar result")
                 if not pure(target):
                     program.reject(caller, site, "unsupported_proof",
-                                   "a proof call needs a pure function taking scalars, bytes or read-only integer slices",
+                                   "a proof call needs a pure function taking scalars, bytes or read-only slices "
+                                   "of integers or plain records",
                                    callee=target.name)
                 if target.result == "Unit":
                     if id(site) not in statements:

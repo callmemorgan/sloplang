@@ -226,15 +226,19 @@ class Run:
         raise Invalid(f"{value!r:.80} is not a value of type {ty}")
 
     def encode(self, value):
-        """Write a value in that format. The most common cell of a slice becomes its default."""
+        """Write a value in that format, choosing a default for each slice."""
         program = self.program
         if isinstance(value, Cells):
             targets = program.static.targets.get(value.element)
-            if not targets and value.element not in SLICE_ELEMENTS:
-                raise Unsupported(f"a vector of {value.element} as an output")
-            default = Case(value.element, targets[0]) if targets else 0
-            if value:
-                default = Counter(value).most_common(1)[0][0]
+            if value.element in program.records:
+                # A product is a dictionary, so it cannot be a Counter key.
+                default = value[0] if value else None
+            else:
+                if not targets and value.element not in SLICE_ELEMENTS:
+                    raise Unsupported(f"a vector of {value.element} as an output")
+                default = Case(value.element, targets[0]) if targets else 0
+                if value:
+                    default = Counter(value).most_common(1)[0][0]
             return {"len": len(value), "default": self.encode(default),
                     "items": [[i, self.encode(item)] for i, item in enumerate(value) if item != default]}
         if isinstance(value, Product):

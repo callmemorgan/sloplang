@@ -470,7 +470,10 @@ class Program:
         self.equations = proof_calls.Equations(self.functions, self.static)
         self.definitions = definitions.find(self)
         # What Z3 leaves open gets a second look without a solver, for at most this many steps.
-        self.second_look = 8_000_000 if self.definitions or self.writable_slices else 0
+        # A record read involves several arrays. The local search can often
+        # supply a small checked witness for all of them at once.
+        retry = self.definitions or self.writable_slices or (self.storage or {}).get("record_widths")
+        self.second_look = 8_000_000 if retry else 0
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
         self.called_names = {n.args[0].text for root in clauses for n in preorder(root)
@@ -816,7 +819,7 @@ class Slice:
     """Immutable view. All subranges share the array and its observed indices."""
 
     element: str
-    data: z3.ArrayRef
+    data: z3.ArrayRef | storage.Columns
     start: z3.ArithRef
     length: z3.ArithRef
     reads: list
@@ -852,10 +855,15 @@ class Slice:
 
     def describe(self, model):
         start, size = values(model, self.start), values(model, self.length)
-        if hasattr(model, "describe_array"):
-            description = model.describe_array(self.data, start, size)
-        else:
-            description = byte_logic.describe(model, self.data, start, size)
+
+        def describe(array):
+            if hasattr(model, "describe_array"):
+                return model.describe_array(array, start, size)
+            return byte_logic.describe(model, array, start, size)
+
+        if isinstance(self.data, storage.Columns):
+            return self.data.describe(describe, size)
+        description = describe(self.data)
         if self.labels and "default" in description:
             def label(index):
                 name, file = self.labels[index % len(self.labels)]
@@ -1033,9 +1041,10 @@ def merge(ops, test, yes, no):
     if isinstance(yes, Slice):
         if not isinstance(no, Slice) or yes.element != no.element:
             raise ValueError("incompatible vector elements")
+        data = storage.map_arrays(lambda a, b: ops.If(test, a, b), yes.data, no.data)
         if yes.fixed and no.fixed and yes.length is no.length and settled_start(ops, yes, no):
-            return replace(yes, data=ops.If(test, yes.data, no.data), reads=[], literal=None, encoding=None, parts=())
-        return Slice(yes.element, ops.If(test, yes.data, no.data), ops.If(test, yes.start, no.start),
+            return replace(yes, data=data, reads=[], literal=None, encoding=None, parts=())
+        return Slice(yes.element, data, ops.If(test, yes.start, no.start),
                      ops.If(test, yes.length, no.length), [], encoding=byte_logic.choice(test, yes, no),
                      labels=yes.labels)
     if isinstance(yes, Marker):
@@ -1106,18 +1115,22 @@ class Replay:
             actual = actuals[name]
             if isinstance(formal, Slice):
                 self.spend()
+
+                def bind_array(variable, data):
+                    if formal.fixed and values(src, actual.start):
+                        i = ops.Int("replay_index")
+                        data = ops.Lambda(i, data[i+actual.start])
+                    dest.update_value(variable, src.eval(data))
+
+                storage.map_arrays(bind_array, formal.data, actual.data)
                 if formal.fixed:
                     # The callee counts elements from zero. The length is a
                     # new name on entry and a term of the caller afterwards.
-                    i = ops.Int("replay_index")
-                    data = ops.Lambda(i, actual.data[i+actual.start]) if values(src, actual.start) else actual.data
-                    dest.update_value(formal.data, src.eval(data))
                     if self.symbol(formal.length):
                         self.bind(dest, {"len": formal.length}, src, {"len": actual.length})
                     elif values(dest, formal.length) != values(src, actual.length):
                         raise ValueError("a writable slice changed its length")
                     continue
-                dest.update_value(formal.data, src.eval(actual.data))
                 self.bind(dest, {"start": formal.start, "len": formal.length}, src,
                           {"start": actual.start, "len": actual.length})
             elif isinstance(formal, static_calls.Reference):
@@ -1297,7 +1310,7 @@ class Check:
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
     def element_labels(self, ty, site):
-        if ty in SLICE_ELEMENTS:
+        if ty in SLICE_ELEMENTS or ty in (self.program.storage or {}).get("record_widths", {}):
             return ()
         static = self.program.static
         if ty not in static.types:
@@ -1306,12 +1319,36 @@ class Check:
             self.unsupported(site, "a vector of functions without any stored targets")
         return static.labels[ty][:len(static.targets[ty])]
 
-    def cells(self, ty, labels):
+    def columns(self, ty, site, *, empty=False):
+        """Check all field bounds and record rules at the same arbitrary index."""
+        fields = self.program.records[ty]
+        arrays = {}
+        for key, field in fields.items():
+            if field in self.program.records:
+                arrays[key] = self.columns(field, site, empty=empty)
+            elif empty:
+                arrays[key] = self.ops.K(self.ops.IntSort(), self.ops.IntVal(0))
+            else:
+                self.serial += 1
+                if self.serial > 4096:
+                    self.reject(site, "proof_limit", "too many symbolic values")
+                arrays[key], typed = self.cells(field, (), site)
+                self.add(*typed)
+        data = storage.Columns(ty, fields, arrays)
+        owner = self.program.layouts[ty]
+        if not empty and owner.invariant:
+            i = self.ops.Int("cell")
+            self.add(self.ops.ForAll(i, self.predicate(owner.invariant, data[i], owner=owner)))
+        return data
+
+    def cells(self, ty, labels, site):
         """Arbitrary contents, once the length and place are known."""
+        if ty in self.program.records:
+            return self.columns(ty, site), ()
         data = self.ops.Array(f"slice{self.serial}", self.ops.IntSort(), self.ops.IntSort())
         self.tables.elements[f"slice{self.serial}"] = ty
         if self.program.quantified and not labels:
-            lo, hi = self.program.bounds[ty]
+            lo, hi = (0, 1) if ty == "Bool" else self.program.bounds[ty]
             i = self.ops.Int("cell")
             return data, (self.ops.ForAll(i, self.ops.And(lo <= data[i], data[i] <= hi)),)
         return data, ()
@@ -1326,7 +1363,7 @@ class Check:
         self.serial += 1
         if self.serial > 4096:
             self.reject(site, "proof_limit", "too many symbolic values")
-        data, typed = self.cells(view.element, view.labels)
+        data, typed = self.cells(view.element, view.labels, site)
         self.add(*typed)
         return replace(view, data=data, start=self.ops.IntVal(0), reads=[], literal=None, encoding=None, parts=())
 
@@ -1346,17 +1383,22 @@ class Check:
             self.locals[name] = ty
         return self.fresh(ty, site)
 
+    def element_limit(self, ty):
+        if ty in self.program.records:
+            return self.program.storage["element_limits"][ty]
+        return storage.limit(self.program.bounds, ty, self.program.static.types)
+
     def borrowed(self, ty, site, *, owner=False):
         labels = self.element_labels(ty, site)
         length = self.fresh("usize", site)
         start = self.ops.Int(f"start{self.serial}")
         self.tables.starts.add(f"start{self.serial}")
-        data, typed = self.cells(ty, labels)
+        data, typed = self.cells(ty, labels, site)
         self.add(start == 0)
         # Only typed vector storage has the slop_grow_array size bound.
         # Byte strings include files, stdin, literals and subranges.
         if ty != "u8" or owner:
-            self.add(length <= storage.limit(self.program.bounds, ty, self.program.static.types))
+            self.add(length <= self.element_limit(ty))
         self.add(*typed)
         return Slice(ty, data, start, length, [], labels=labels)
 
@@ -1727,7 +1769,8 @@ class Check:
         # Prefer small cell values too, while keeping any short lengths.
         if any(x.reads for x in inputs):
             sizes = [x.length == values(model, x.length) for x in inputs]
-            bits = [self.ops.And(-1 <= x.data[i], x.data[i] <= 1) for x in inputs for i in x.reads]
+            bits = [self.ops.And(-1 <= a[i], a[i] <= 1) for x in inputs
+                    for a in (x.data.leaves() if isinstance(x.data, storage.Columns) else (x.data,)) for i in x.reads]
             smaller = self.model(violation, None, *self.tables.local, *sizes, *bits, diagnostic=True)
             if smaller is not None:
                 model = smaller
@@ -2622,6 +2665,7 @@ class Check:
                 and node.ty not in self.program.options and node.ty not in self.program.unions
                 and node.ty not in self.program.static.types
                 and not (node.ty.startswith("0V") and (node.ty[2:] in SLICE_ELEMENTS or
+                                                       node.ty[2:] in self.program.records or
                                                        node.ty[2:] in self.program.static.types))):
             self.unsupported(node, f"type {node.ty}")
 
@@ -3016,7 +3060,7 @@ class Check:
             # longer than any runtime argument. Establish the same bounds
             # that the helper's proof assumed at entry.
             limit = (self.program.bounds["usize"][1] if element == "u8"
-                     else storage.limit(self.program.bounds, element))
+                     else self.element_limit(element))
             fits = self.ops.And(0 <= value.length, value.length <= limit)
             self.prove(self.ops.Implies(guard, fits), node, "contract_range",
                        f"argument {name} to {target.name} may be too long",
@@ -3058,7 +3102,9 @@ class Check:
             item = storage.element(node.ty)
             labels = self.element_labels(item, node)
             zero = self.ops.IntVal(0)
-            return Slice(item, self.ops.K(self.ops.IntSort(), zero), zero, zero, [], labels=labels)
+            data = (self.columns(item, node, empty=True) if item in self.program.records else
+                    self.ops.K(self.ops.IntSort(), zero))
+            return Slice(item, data, zero, zero, [], labels=labels)
         if op == "move":
             # Native move checking consumes the binding. All reads of the
             # new name see the transferred contents. No copy of data occurs.
@@ -3095,7 +3141,7 @@ class Check:
         if view.labels and op in ("set", "push"):
             operands[-1] = static_calls.require(self, operands[-1], view.element, node).tag
         updated, result = storage.change(self.ops, view, op, operands, self.active(path), self.prove, node,
-                                         self.program.bounds, self.program.static.types)
+                                         self.program.storage["element_limits"])
         if op == "pop":
             result = view.decode(result)
         update(env, place, updated)
@@ -3243,7 +3289,10 @@ class Check:
         if lent.length is not before.length:
             i = self.ops.Int("lent_index")
             inside = self.ops.And(lent.start <= i, i < lent.start+lent.length)
-            data = self.ops.Lambda(i, self.ops.If(inside, data[i-lent.start], before.data[i]))
+
+            def restore(new, old):
+                return self.ops.Lambda(i, self.ops.If(inside, new[i-lent.start], old[i]))
+            data = storage.map_arrays(restore, data, before.data)
             start = before.start
         return replace(before, data=data, start=start, reads=[], literal=None, encoding=None, parts=())
 

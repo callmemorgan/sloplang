@@ -461,7 +461,12 @@ class Tables:
 
     def terms(self, actual):
         for value in actual.values():
-            yield from (value.data, value.start, value.length) if hasattr(value, "data") else (value,)
+            if not hasattr(value, "data"):
+                yield value
+                continue
+            yield from value.data.leaves() if isinstance(value.data, storage.Columns) else (value.data,)
+            yield value.start
+            yield value.length
 
     # Reads.
 

@@ -231,8 +231,10 @@ def check(program):
             for arm in a[1:]:
                 visit(arm, scope.nested())
             return
-        if (k in BINDINGS or k in ("assign", "ok", "err")) and not is_view(a[-1]) and any(
-                origin(path, scope)[0] in slices for path in shows(a[-1]) if path) and a[-1].ty not in program.bounds:
+        # A copied record slot has no reference back to the writable slice.
+        if ((k in BINDINGS or k in ("assign", "ok", "err")) and not is_view(a[-1]) and
+                a[-1].ty not in program.bounds and
+                any(slices.get(origin(path, scope)[0]) == "u8" for path in shows(a[-1]) if path)):
             program.reject(fn, a[-1], "byte_loan", "this could keep a writable slice as immutable Bytes")
         if k in BINDINGS:
             visit(a[-1], scope)

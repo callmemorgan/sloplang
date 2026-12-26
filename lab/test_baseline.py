@@ -809,6 +809,23 @@ pub fn open(b:Box,k:Kind)->Kind
 """
         self.keeps(self.project(order, text=nested), self.project("maybe pairs kinds", text=nested))
 
+    def test_record_elements_use_each_versions_module_numbers_and_layouts(self):
+        body = """
+pub fn copy(in xs:[Pair])->Vec[Pair]
+  requires xs.len>0
+  ensures out.len==1 && out[0]==xs[0]
+= {
+  let mut v=Vec[Pair]()
+  v.push(xs[0])
+  move(v)
+}
+"""
+        old = self.project("pairs kinds", text=body)
+        new = self.project("kinds pairs", text=body)
+        self.keeps(new, old)
+        changed = {**new, "pairs.slop": "pub type Pair = {b:u8,a:u8}\n"}
+        self.breaks(changed, old, "changed_type", "type Pair = {a:u8,b:u8}")
+
     def test_types_belong_to_their_module(self):
         new = self.project("kinds pairs maybe")
         moved = {**new, "app.slop": new["app.slop"].replace("use kinds", "use more.kinds"),

@@ -369,6 +369,8 @@ class BlobStore:
         cutoff = time.time() - 86400
         total = 0
         candidates = []
+        # On Btrfs, rewind the directory fd to see the blobs just published.
+        os.lseek(self.fd, 0, os.SEEK_SET)
         with os.scandir(self.fd) as items:
             for item in items:
                 blob = BLOB_NAME.fullmatch(item.name)

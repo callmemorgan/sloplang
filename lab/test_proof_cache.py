@@ -186,6 +186,27 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_record_vectors_depend_on_field_order_and_invariants(self):
+        source = """type Span = private {start:u32,end:u32} where start<=end
+fn example(in xs:[Span])->u32
+  requires xs.len>0
+  ensures out==xs[0].start && out<=xs[0].end
+= {
+  let mut v=Vec[Span]()
+  v.push(Span(xs[0].start,xs[0].end))
+  v[0].start
+}
+"""
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 1)
+        self.assertEqual(self.paired()["cache"], "hit")
+        self.entry.write_text(source.replace("start:u32,end:u32", "end:u32,start:u32"))
+        self.paired(code="record_invariant")
+        self.entry.write_text(source.replace("where start<=end", "where true"))
+        self.paired(code="postcondition")
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_slice_replay_and_bounds_on_cached_and_edited_helpers(self):
         from lab.test_slice_contracts import FIRST, LAST, LOOKUP
 

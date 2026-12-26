@@ -82,6 +82,8 @@ class Types:
         def match(left, right):
             return len(left) == len(right) and all(self.same(x, y, fn, site) for x, y in zip(left, right))
 
+        if storage.element(new) in a.records and storage.element(old) in b.records:
+            return self.same(storage.element(new), storage.element(old), fn, site)
         if new in a.results and old in b.results:
             if not match(a.results[new], b.results[old]):
                 return False
@@ -119,6 +121,11 @@ class Types:
 
     def translate(self, value):
         """The same payload terms under the type names of the baseline."""
+        if isinstance(value, Slice) and isinstance(value.data, storage.Columns):
+            return replace(value, element=self.pairs[value.element], data=self.translate(value.data))
+        if isinstance(value, storage.Columns):
+            ty = self.pairs[value.ty]
+            return storage.Columns(ty, self.old.records[ty], {k: self.translate(a) for k, a in value.arrays.items()})
         if isinstance(value, Product):
             return Product(self.pairs[value.ty], {k: self.translate(v) for k, v in value.items()})
         if isinstance(value, Union):
@@ -255,7 +262,7 @@ def joint(new, old, evidence):
     pair = copy(new), copy(old)
     for program in pair:
         vars(program).update(evidence=evidence, logic=logic, quantified=quantified, typed_slices=typed,
-                             byte_terms=new.byte_terms or old.byte_terms, storage=new.storage or old.storage,
+                             byte_terms=new.byte_terms or old.byte_terms, storage=program.storage or new.storage or old.storage,
                              called_names=new.called_names | old.called_names)
         program.output = copy(program.output)
         program.output.expand = new.output.expand or old.output.expand
