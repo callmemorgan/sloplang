@@ -1,0 +1,138 @@
+// jq uses Oniguruma. A property outside brackets checks the original
+// character. Inside brackets, i adds the case equivalents of each member,
+// even when the member itself is a complement, as in [\P{Lu}].
+use apps.json.unicode.{spelling,sequences,repeated_sequences}
+
+pub type Part = {end:usize,text:Bytes}
+
+fn property(s:Bytes)->Bytes = {
+ if ascii_eq(s,"Lu") || ascii_eq(s,"Uppercase_Letter") || ascii_eq(s,"UppercaseLetter") { return "Lu" }
+ if ascii_eq(s,"Ll") || ascii_eq(s,"Lowercase_Letter") || ascii_eq(s,"LowercaseLetter") { return "Ll" }
+ if ascii_eq(s,"Lt") || ascii_eq(s,"Titlecase_Letter") || ascii_eq(s,"TitlecaseLetter") { return "Lt" }
+ if ascii_eq(s,"LC") || ascii_eq(s,"Cased_Letter") || ascii_eq(s,"CasedLetter") { return "LC" }
+ if ascii_eq(s,"L") || ascii_eq(s,"Letter") { return "L" }
+ if ascii_eq(s,"Upper") || ascii_eq(s,"Uppercase") { return "upper" }
+ if ascii_eq(s,"Lower") || ascii_eq(s,"Lowercase") { return "lower" }
+ if ascii_eq(s,"Alpha") || ascii_eq(s,"Alphabetic") { return "alpha" }
+ if ascii_eq(s,"Digit") || ascii_eq(s,"Nd") || ascii_eq(s,"Decimal_Number") || ascii_eq(s,"DecimalNumber") { return "digit" }
+ if ascii_eq(s,"P") || ascii_eq(s,"Punctuation") || ascii_eq(s,"Punct") { return "P" }
+ if ascii_eq(s,"Word") { return "word" }
+ if ascii_eq(s,"Alnum") { return "alnum" }
+ if ascii_eq(s,"Graph") { return "graph" }
+ if ascii_eq(s,"Print") { return "print" }
+ if ascii_eq(s,"XDigit") { return "xdigit" }
+ if ascii_eq(s,"ASCII") { return "ascii" }
+ if ascii_eq(s,"Cntrl") || ascii_eq(s,"Cc") || ascii_eq(s,"Control") { return "cntrl" }
+ if ascii_eq(s,"Blank") { return "blank" }
+ if ascii_eq(s,"Space") || ascii_eq(s,"White_Space") { return "space" }
+ ""
+}
+
+fn complement(atom:Bytes)->Bytes = join_bytes("(?s:(?!",join_bytes(atom,").)"))
+
+// In a repeated class, ss is already two matches for a letter. Keep
+// expansions that add a new match, such as i followed by a combining dot.
+fn extra(s:Bytes,end:usize,key:Bytes)->Bytes = {
+ if starts_with(s,end,"]+") || starts_with(s,end,"]*") { return repeated_sequences(key) }
+ sequences(key)
+}
+
+fn translated(name:Bytes,inverse bracket fold expand:Bool,s:Bytes,end:usize)->Bytes = {
+ if name=="" { return "" }
+ let key=if fold then join_bytes(if inverse then "-" else "+",name) else ""
+ let mut atom=if fold then spelling(key) else ""
+ if atom=="" {
+  atom=spelling(name)
+  if atom=="" { return "" }
+  // Outside brackets Oniguruma includes the Latin-1 superscripts and
+  // vulgar fractions in its word test.
+  if name=="word" && !bracket { atom=join_bytes("(?:[²³¹¼-¾]|",join_bytes(atom,")")) }
+  if inverse { atom=complement(atom) }
+ }
+ // Freeze scalar membership on engines that fold Lu, Ll and Lt. Only
+ // the full case folds, such as ss for sharp s, inherit the outer i.
+ let single=join_bytes("(?-i:",join_bytes(atom,")"))
+ let many=if expand then extra(s,end,key) else ""
+ if many=="" then single else join_bytes("(?:",join_bytes(single,join_bytes("|",join_bytes(many,")"))))
+}
+
+// The backslash starts at i. Empty text leaves the escape for PCRE2.
+pub fn escaped(s:Bytes,i:usize,bracket fold expand:Bool)->Part = {
+ let c=s[i+1]
+ if contains("hHvV",c) { return Part(i+2,s[i+1..i+2]) }
+ if c==81 {
+  let end=find_bytes(s,i+2,"\\E")
+  return Part(if end==s.len then end else end+2,"")
+ }
+ if contains("pP",c) && starts_with(s,i+2,"{") {
+  let end=find_byte(s,i+3,125)
+  if end==s.len { return Part(end,"") }
+  let flip=starts_with(s,i+3,"^")
+  let name=property(s[if flip then i+4 else i+3..end])
+  return Part(end+1,translated(name,(c==80)!=flip,bracket,fold,expand,s,end+1))
+ }
+ let name=if contains("wW",c) then "word" else if contains("sS",c) then "space" else if contains("dD",c) then "digit" else ""
+ Part(i+2,translated(name,c<97,bracket,fold,expand,s,i+2))
+}
+
+// Keep ordinary ranges in a bracket and join the named members as
+// alternatives. An outer ^ excludes their union and consumes one scalar.
+pub fn bracketed(s:Bytes,start:usize,fold:Bool)->Result[Part,Bytes] = {
+ let inverse=starts_with(s,start+1,"^")
+ let first=if inverse then start+2 else start+1
+ let mut i=if starts_with(s,first,"]") then first+1 else first
+ let mut copied=first
+ let plain=buffer()
+ let choices=buffer()
+ while i<s.len && s[i]!=93 decreases s.len-i {
+  let mut end=i+1
+  let mut text=""
+  if s[i]==92 && i+1<s.len then {
+   let part=escaped(s,i,true,fold,fold && !inverse)
+   end=part.end
+   text=part.text
+   if contains("hHvV",s[i+1]) {
+    buf_append(plain,s[copied..i])
+    buf_append(plain,text)
+    copied=end
+    text=""
+   }
+  } else if starts_with(s,i,"[:") {
+   let close=find_bytes(s,i+2,":]")
+   if close==s.len { return Ok(Part(s.len,"")) }
+   let flip=starts_with(s,i+2,"^")
+   let key=s[if flip then i+3 else i+2..close]
+   if key.len!=0 && key[0]>=97 && key[0]<=122 {
+    text=translated(key,flip,true,fold,fold && !inverse,s,close+2)
+   }
+   end=close+2
+  }
+  if text!="" {
+   buf_append(plain,s[copied..i])
+   // Preserve a potential range endpoint for PCRE2 to validate.
+   // Surrogates cannot match a scalar in a decoded JSON string.
+   if i>copied && s[i-1]==45 { buf_append(plain,"\\p{Cs}") }
+   if buf_size(choices)>0 { buf_push(choices,124) }
+   buf_append(choices,text)
+   if buf_size(choices)>1048576 { return Err("class expansion exceeds the limit") }
+   copied=end
+   if copied<s.len && contains("^-",s[copied]) {
+    buf_push(plain,92)
+    buf_push(plain,s[copied])
+    copied=copied+1
+    end=copied
+   }
+  }
+  i=end
+ }
+ if i==s.len || copied==first { return Ok(Part(if i==s.len then i else i+1,"")) }
+ buf_append(plain,s[copied..i])
+ if buf_size(plain)>0 {
+  if buf_size(choices)>0 { buf_push(choices,124) }
+  buf_push(choices,91)
+  buf_append(choices,buf_bytes(plain))
+  buf_push(choices,93)
+ }
+ let atom=buf_take_bytes(choices)
+ Ok(Part(i+1,if inverse then complement(atom) else join_bytes("(?:",join_bytes(atom,")"))))
+}

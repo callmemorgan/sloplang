@@ -982,6 +982,50 @@ group_by(.team) | map({
             ("ⅰ", "(?i)[[:upper:]]", "", True), ("Ⓐ", "[[:lower:]]", "i", True), ("ⓐ", "^[^[:upper:]]$", "i", False),
             ("ᵃ", "[[:lower:]]", "", True), ("ᵃ", "[[:upper:]]", "i", False), ("ǅ", "(?i)[[:lower:]]", "", True)))
 
+    def test_unicode_classes_in_both_pcre_versions(self):
+        probe = subprocess.run([self.exe, r'test("\\p{L}")'], input=b'"a"', capture_output=True, timeout=10)
+        if b"needs PCRE2" in probe.stderr:
+            self.skipTest("PCRE2 unavailable")
+        # jq 1.8.2 with Oniguruma 6.9.10. These include characters added
+        # after Unicode 14, changed in 17 and still unassigned in 16.
+        self.check_matches((
+            ("\u1c89", "[[:upper:]]", "", True), ("\u1c8a", "[[:upper:]]", "i", True),
+            ("\U00010d50", r"\p{Uppercase_Letter}", "", True), ("\U00010d70", r"[\p{Lu}]", "i", True),
+            ("\U00031350", "[[:alpha:]]", "", True), ("\U000323b0", "[[:alpha:]]", "", False),
+            ("\ua7ce", "[[:upper:]]", "", False), ("\U00016ea0", "[[:alpha:]]", "i", False),
+            ("\u0295", r"\p{Ll}", "", True), ("\U0001e030", "[[:lower:]]", "", True),
+            ("\U00011f50", r"\d", "", True), ("\U00011de0", "[[:digit:]]", "", False),
+            ("Ⅰ", r"\w", "", True), ("Ⓐ", "[[:alnum:]]", "", True), ("\u0301", r"[\w]", "", True),
+            ("²", r"\w", "", True), ("²", r"[\w]", "", False), ("\u180e", "[[:blank:]]", "", False),
+            ("♥", "[[:punct:]]", "", True), ("♥", r"\p{Punct}", "", False),
+            ("ⅰ", r"\p{Uppercase}", "i", False), ("ⅰ", r"[\p{Uppercase}]", "i", True),
+            ("A", r"[\P{Lu}]", "i", True), ("A", r"[^\p{Lu}]", "i", False),
+            ("ᾈ", r"(?i)[\p{Lt}]", "", True), ("ᾈ", "(?i)[[:upper:]]", "", False),
+            ("ı", "[[:upper:]]", "i", False), ("İ", "[[:lower:]]", "i", False),
+            ("K", "[[:ascii:]]", "i", True), ("K", "[[:^ascii:]]", "i", True),
+            ("ſ", "(?-i:[[:ascii:]])", "i", False), ("ﬃ", "[[:upper:]]", "i", False),
+            ("ß", "^[[:upper:]]$", "i", True), ("sſ", "^(?i:[[:upper:]])$", "", True),
+            ("I\u0307", "^[[:upper:]]$", "i", True), ("i\u0307", "^[[:lower:]]$", "i", False),
+            ("FF", "^[[:upper:]]$", "i", False), ("FF", "^[[:lower:]]$", "i", True),
+            ("ffi", "^[[:lower:][:digit:]]$", "i", True), ("ff", "^[^[:upper:]]$", "i", False),
+            ("ff", r"^\p{Lowercase}$", "i", False), ("ff", r"^[\p{Lowercase}]$", "i", True),
+            ("^", "[[:upper:]^]", "", True), ("-", "[[:lower:]-a]", "", True),
+            ("-", "[a-[:upper:]]", "", None), ("-", r"[a\-[:upper:]]", "", True),
+            ("a", "(?i)[^[:upper:]0-9]", "", False), ("xİ", "(?i)^x(?-i:[[:upper:]])$", "", True),
+            ("aa", r"(?i)^([\p{Lu}])\1$", "", True), ("aa", r"(?i)^(\p{Lu})\1$", "", False)))
+        self.check_matches((
+            ("i\u0307i\u0307", "^[[:upper:]]+$", "i", True),
+            ("ff", "^[[:lower:]]*$", "i", True), ("fff", "^[[:lower:]]{2}$", "i", True)))
+        # Each s can already match by itself. Trying every alternative
+        # grouping into ss would exhaust the regex engine on this near miss.
+        self.check(['test("^[[:upper:]]+$";"i")'], json.dumps("s" * 4096 + "!").encode(), b"false\n")
+        # A large counted repeat can exceed PCRE2's compiled size limit.
+        self.check_matches((
+            ("x" + "é" * 200 + "x", r"^(x)[[:alpha:]]{200}\1$", "i", True),
+            ("x" + "é" * 200 + "z", r"^(x)[[:alpha:]]{200}\1$", "i", False),
+            ("Å" * 1000, "(?i)^[[:lower:]]{1000}$ # end", "x", True),
+            ("A" * 999, r"^\w{1000}$", "", False)))
+
     def test_reduce_preserves_source_and_computed_number_spellings(self):
         self.check(["-c", "reduce .[] as $x (0; $x)"], b"[1e3] [1e-8]", b"1E+3\n1E-8\n")
         self.check(["-c", "reduce .[] as $x (1e3; .)"], b"[] [1]", b"1E+3\n1E+3\n")
