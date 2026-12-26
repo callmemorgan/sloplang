@@ -74,6 +74,38 @@ class RenameTests(unittest.TestCase):
             self.assertEqual((self.work / path).read_text(), plain(text), path)
         return caught.exception
 
+    def test_a_dependency_that_changes_during_a_rename(self):
+        files = {"main.slop": "use mid.{get}\nfn @foo()->usize = get()\nfn main()->Unit = print_num(@foo())\n",
+                 "mid.slop": "use dep.{value}\npub fn get()->usize = value()\n",
+                 "one.slop": "pub fn value()->usize = 1\n", "two.slop": "pub fn value()->usize = 2\n"}
+        link = self.work / "dep.slop"
+        for operation in ("compare", "write"):
+            with self.subTest(operation=operation):
+                link.unlink(missing_ok=True)
+                link.symlink_to("one.slop")
+                original = getattr(rename, operation)
+
+                def changed(*args):
+                    link.unlink()
+                    link.symlink_to("two.slop")
+                    return original(*args)
+                with patch.object(rename, operation, changed):
+                    self.refuse(files, "bar", "stale_context", "dep.slop changed")
+
+    def test_a_new_name_must_replace_every_occurrence_in_the_generated_c(self):
+        source = "fn f(@count:usize)->usize = @count\nfn main()->Unit = print_num(f(5))\n"
+        calls = []
+
+        def run(checker, version, entry):
+            name = version[2] or "count"
+            calls.append(name)
+            right = "count" if name == "partialCount" else name
+            return f"size_t f(size_t v_{name}) {{ return v_{right}; }}".encode(), None
+        with patch.object(rename.Checker, "run", run):
+            self.check(source, "newCount")
+            self.assertEqual(calls, ["count", "newCount"])
+            self.refuse(source, "partialCount", "unsupported", "differently")
+
     def test_locals_in_every_binding_form(self):
         for source in (
             "fn f(a @x b:usize)->usize = @x*a+b*@x\nfn g(x:usize)->usize = x\n",

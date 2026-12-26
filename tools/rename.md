@@ -58,9 +58,9 @@ A file that can't be read or parsed is skipped with a note if it only happens to
 
 ## How it checks its work
 
-The [resolver](names.py) finds what every name refers to. After making the change in memory, it resolves the whole program again and checks that every name keeps its meaning. That includes contracts and generic functions that nothing calls, which the compiler doesn't check.
+The [resolver](names.py) finds what every name refers to. After making the change in memory, it rechecks the edited modules and everything that imports them. That includes contracts and generic functions that nothing calls, which the compiler doesn't check. For independent modules, it reuses earlier answers only while their files and imports stay the same.
 
-Then it compiles the program three times: as it was, with a name that appears nowhere else, and with the new name. The generated C has to be the same apart from the name. For a library without `main`, it adds an empty one to a temporary copy.
+Then Slop compares the C generated before and after the rename. If the original C contains the old name and the new name doesn't appear anywhere in the original sources or C, Slop tries replacing one name with the other in both directions. When both results match exactly, those two builds are enough. Otherwise it also compiles with a separate name that doesn't appear in the sources and checks both versions against that build. It always uses this extra check when it needs the compiler to identify a field. For a library without `main`, it adds an empty one to a temporary copy.
 
 A rename doesn't run proofs. A saved certificate is tied to its source, so [make a new one](../GUIDE.md#make-a-proof-without-z3) afterwards.
 

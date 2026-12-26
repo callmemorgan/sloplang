@@ -15,9 +15,11 @@ TYPES = {"record", "union", "callback type", "type parameter"}
 VERBS = {"call": "calls it", "contract": "names it in a contract", "match": "matches it", "write": "writes it", "type": "names the type", "value": "uses it"}
 
 
-def roles(module):
+def roles(module, name):
     """How each name in a file is used, by its index: imported, called, matched, written, a type, part of a contract or a value."""
-    found, waiting = {}, [(module.root, None, 0, None)]
+    word = name.encode()
+    found, waiting = {}, [(node, module.root, index, None) for index, node in enumerate(module.root.kids)
+                          if module.source.find(word, node.start, node.end) >= 0]
     while waiting:
         node, parent, index, role = waiting.pop()
         kind = parent.kind if parent else ""
@@ -73,7 +75,13 @@ def refs(args):
     args.file, line, column = place(args)
     if args.symbol is None and column is None:
         raise Problem("usage", "write FILE --symbol NAME, or FILE:LINE:COLUMN")
-    program, module = load(args)
+
+    def reference(module):
+        if args.symbol:
+            return os.fsencode(args.symbol.rpartition(".")[2])
+        return next((leaf.text.encode() for leaf in module.names if module.position(leaf.start)[0] == line
+                     and 0 <= column - module.position(leaf.start)[1] < leaf.end - leaf.start), None)
+    program, module = load(args, reference)
     try:
         target = pick(program, module, args.symbol, line, column)
     except Problem as problem:
@@ -91,7 +99,7 @@ def refs(args):
             unsure = target.kind == "field" and path in hubs and leaf.text == target.name and leaf.index in item.unknown
             if meaning is not target and not unsure or leaf is target.leaf and item is target.module:
                 continue
-            used = used or roles(item)
+            used = used or roles(item, target.name)
             role, owner = used[leaf.index], item.inside(leaf.start)
             role = "type" if role == "value" and target.kind in TYPES else role
             # The compiler decides whether Ok builds a Result or the program's own type.

@@ -201,7 +201,9 @@ class McpTests(unittest.TestCase):
         told = client.ask("initialize", {})["instructions"]
         tools = [{key: tool[key] for key in ("name", "description", "inputSchema")} for tool in client.ask("tools/list")["tools"]]
         # Every session of every agent reads this, even if it never calls a tool.
-        self.assertLess(len(told) + len(json.dumps(tools, separators=(",", ":"))), 4_300)
+        self.assertLess(len(told) + len(json.dumps(tools, separators=(",", ":"))), 3_800)
+        for word in ("dry_run", "std.option.map", "slop_changes"):
+            self.assertIn(word, told)
         shown = json.dumps(tools)
         for word in ("additionalProperties", "minItems", "maxItems", "minimum", "rare", "format", "strict", "entry"):
             self.assertNotIn(f'"{word}"', shown)

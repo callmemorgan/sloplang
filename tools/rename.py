@@ -343,11 +343,27 @@ def rewrite(program, edits, text):
     return {path: edit(program.modules[path].source, leaves, text) for path, leaves in edits.items()}
 
 
+def check_imports(modules):
+    """Reading the old files again can't tell whether a link now leads to a different one."""
+    for spelled, target in sorted({link for module in modules for link in module.spelled}):
+        if os.path.realpath(spelled) != target:
+            raise Problem("stale_context", f"{shown(spelled)} changed during the rename. Preview the rename again")
+
+
 def compare(program, target, new, edits):
-    """Resolve the result from scratch. Every name has to keep its meaning."""
+    """Resolve the edited modules and all their callers again. Every name has to keep its meaning."""
     after = Program(program.compiler, program.root, program.std, rewrite(program, edits, new), program.trees)
     after.words = program.words
+    # A module outside the edit's import graph has exactly the same dependencies and bindings.
+    # Reuse it as a whole, so that imports in the two versions can point to the same declaration.
+    affected = program.dependents(edits)
+    after.modules = {path: module for path, module in program.modules.items() if path not in affected}
+    check_imports(after.modules.values())
     for path, module in program.modules.items():
+        if after.modules.get(path) is module:
+            if Path(path).read_bytes() != module.source:
+                raise Problem("stale_context", f"{shown(path)} changed during the rename. Preview the rename again")
+            continue
         try:
             after.load(path, module.base)
         except Problem as problem:
@@ -361,6 +377,8 @@ def compare(program, target, new, edits):
     after.resolve()
     for path, module in program.modules.items():
         other, chosen = after.modules[path], {leaf.index for leaf in edits.get(path, ())}
+        if module is other:
+            continue
         if module.shape != other.shape:
             raise Problem("invalid_name", f"{module.label} would be read differently with {new}")
         for index, (reason, known) in other.clashes.items():
@@ -498,7 +516,7 @@ def callers(program):
 
 
 def verify(program, module, target, new, edits, hubs, folder):
-    """Compile the program with its old name, a name used nowhere else, and the new name."""
+    """Compare the generated C in both versions using a name that appears nowhere else."""
     doubtful = {}
     for path in hubs if target.kind == "field" else ():
         item = program.modules[path]
@@ -529,6 +547,18 @@ def verify(program, module, target, new, edits, hubs, folder):
                     refuse("unsupported", f"cannot tell which record {leaf.text} belongs to here, because nothing calls "
                            + item.name, program.modules[path], leaf)
                 waiting += above.get(item.key, {}).values()
+    # A new spelling that's absent from both the sources and the original C can itself be the stand-in.
+    # If the compiler omits the name, or it overlaps another word in the output, use a separate probe as usual.
+    name, old = new.encode(), target.name.encode()
+    final, checked = None, {}
+    if not doubtful and all(name not in item.source for item in program.modules.values()) and all(old in code and name not in code for _, code in entries):
+        final = checker.version(edits, new)
+        for entry, before in entries:
+            checked[entry] = after, error = checker.run(final, entry)
+            if error or after.replace(name, old) != before or before.replace(old, name) != after:
+                break
+        else:
+            return
     fresh = "zq"
     while any(fresh.encode() in item.source for item in program.modules.values()):
         fresh += "q"
@@ -536,9 +566,9 @@ def verify(program, module, target, new, edits, hubs, folder):
     if doubtful:
         # That can have added more places.
         compare(program, target, new, edits)
-    final = checker.version(edits, new)
+    final = final or checker.version(edits, new)
     for (entry, before), middle in zip(entries, neutral):
-        after, error = checker.run(final, entry)
+        after, error = checked.get(entry) or checker.run(final, entry)
         if error:
             raise Problem("name_conflict", f"the renamed program does not compile: {error}", error.module, error.start, error.end)
         for code, name in ((before, target.name), (after, new)):
@@ -623,6 +653,7 @@ def write(program, target, changed, known, inside):
             # This reads every file of the project, so it comes first.
             if known is not None and {path for path, found in mentions(program.root, target, inside)[0].items() if found} != known:
                 raise Problem("stale_context", f"another file under {shown(program.root)} started or stopped using {target.name}")
+            check_imports(program.modules.values())
             for path, module in program.modules.items():
                 if Path(path).read_bytes() != module.source:
                     raise Problem("stale_context", f"{shown(path)} changed during the rename")
@@ -674,7 +705,7 @@ def start(args):
     return Program(compiler, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None), file
 
 
-def load(args):
+def load(args, reference=None):
     """The program, and the module of the file in it."""
     program, file = start(args)
     module = program.find(file)
@@ -686,6 +717,8 @@ def load(args):
                 with contextlib.suppress(Problem):
                     program.find(path)
         module = program.modules.get(file) or program.find(file)
+    if reference:
+        program.reference = reference(module)
     program.resolve()
     return program, module
 

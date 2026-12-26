@@ -385,6 +385,30 @@ fn f(a:T)->Unit = {
                 result = self.run_native(source)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (1, b"", error))
 
+    def test_lists_indices_and_slices(self):
+        for source in (
+                "type T = A | B()", "fn f(a:Vec[])->Unit = ()", "type T = {}", "type T = private {}", "type T = opaque {}",
+                "use a.b.{}", "type T[] = A", "fn f[]()->Unit = ()",
+                "fn f(in a:[])->T=a", "fn f(mut a:[T,U])->T=a", "fn f()->T=g[]()", "fn f()->T=a |> g[]",
+                *("fn f(a b:T)->U = " + expr for expr in (
+                    "g(mut a[0])", "g(mut a.b[0])", "a.f(mut b[0])", "a |> g(mut b[0])", "g(mut a[T])",
+                    "g(mut a[b[i..j]])", "a[]", "a[i,j]", "a[0..1].f(1)", "a.b[0..1].f(1)", "g(a[i]).f()",
+                    "{ a[0..1] = b }", "{ a.b[0..1] = c }", "{ a.b[i] = x }", "{ a[i][j] = x }", "{ a }.f()"))):
+            with self.subTest(source=source):
+                self.assertIsNone(tree(source.encode()))
+                result = self.run_native(source.encode())
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+        for source in (
+                "type T=static fn()->Unit !{}", "fn f()->Unit !{}=()", "fn f(in a:[Vec[T,U]],mut b:[T])->T=a",
+                "fn f(x:T)->usize = match x { A() => 1 }",
+                *("fn f(a:T)->T = " + expr for expr in (
+                    "g()", "g(mut a.b.c)", "g(mut a.b[lo+?1..hi*2])", "g(mut a[lo // first\n..hi])",
+                    "a[i..j][k].f()", "{ a[i..j].field=x }", "(a[i..j])[k]", "a[b[i..j]].f()", "{ a[b[i..j]]=x }"))):
+            with self.subTest(source=source):
+                same = self.compare(source.encode())
+                self.assertIsNotNone(same)
+                self.same_program(*same)
+
     def test_deep_nesting(self):
         for depth in (120, 2000):
             source = b"fn f()->Unit = " + b"g(" * depth + b"1" + b")" * depth + b"\n"

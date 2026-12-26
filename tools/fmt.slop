@@ -104,11 +104,13 @@ fn number(slot:Slot)->usize !{} = match slot {
 fn get(self:Layout,slot:Slot)->usize = word_get(self.slots,number(slot))
 fn set(self:Layout,slot:Slot,value:usize)->Unit = word_set(self.slots,number(slot),value)
 
-// Only a place can be written, and only an indexed item can be indexed again.
+// A direct index can be written. Other indices and slices can still be indexed again.
 fn other()->usize !{} = 0
 fn place()->usize !{} = 1
 fn item()->usize !{} = 2
-fn braces()->usize !{} = 3
+fn nested_item()->usize !{} = 3
+fn sliced()->usize !{} = 4
+fn indexed(shape:usize)->Bool !{} = shape==item() || shape==nested_item() || shape==sliced()
 
 fn text(self:Layout)->Bytes = spelling(self.src,self.rows,get(At))
 fn on(self:Layout,s:Bytes)->Bool = text()==s
@@ -185,14 +187,17 @@ fn close(self:Layout,end:Bytes,line:usize)->Unit = {
 
 // Brackets indent their contents one level from the line that opens them, and
 // at least as far as the code around them would continue.
-type Entry = Names | Types | Generics | Fields | Params | Args | Value
+type Entry = Names | Types | Generics | Fields | Params | Args | Value | View | Index | MutSlice
 
-fn bracket(self:Layout,open end:Bytes,entry:Entry)->Unit = {
+fn bracket(self:Layout,open end:Bytes,entry:Entry,empty:Bool)->Unit = {
   let back=get(Level)
   let line=settle()
   expect(open)
   set(Level,larger(line+1,back))
-  if !on(end) { entries(entry) }
+  if !empty || !on(end) {
+    if entry==Value || entry==View || entry==Index || entry==MutSlice then one(entry)
+    else entries(entry)
+  }
   close(end,line)
   set(Level,back)
 }
@@ -236,7 +241,7 @@ fn part(self:Layout,entry:Entry)->Unit = match entry {
     if loan { advance() }
     names()
     expect(":")
-    if loan && on("[") then bracket("[","]",Types) else type_name()
+    if loan && on("[") then bracket("[","]",View,false) else type_name()
   },
   Args => if on("mut") then {
     advance()
@@ -245,13 +250,22 @@ fn part(self:Layout,entry:Entry)->Unit = match entry {
       advance()
       identifier()
     }
-    if on("[") { index() }
+    if on("[") { bracket("[","]",MutSlice,false) }
   } else {
     let mix=grouped()
   },
-  Value => {
+  Value => { let mix=grouped() },
+  View => type_name(),
+  Index => {
     let mix=grouped()
-    if on("..") { range(mix,true) }
+    if on("..") then {
+      range(mix,true)
+      set(Shape,sliced())
+    } else set(Shape,item())
+  },
+  MutSlice => {
+    let mix=grouped()
+    if on("..") then range(mix,true) else fail("..")
   }
 }
 
@@ -262,13 +276,13 @@ fn names(self:Layout)->Unit = {
 
 fn type_name(self:Layout)->Unit = {
   identifier()
-  if on("[") { bracket("[","]",Types) }
+  if on("[") { bracket("[","]",Types,false) }
 }
 
 fn effects(self:Layout)->Unit = {
   space()
   expect("!")
-  bracket("{","}",Names)
+  bracket("{","}",Names,true)
 }
 
 // Finish a range after its lower bound.
@@ -324,14 +338,14 @@ fn import_names(self:Layout)->Unit = {
   }
   set(Wrapped,0)
   expect(".")
-  bracket("{","}",Names)
+  bracket("{","}",Names,false)
 }
 
 fn type_declaration(self:Layout)->Unit = {
   advance()
   set(Level,1)
   identifier()
-  if on("[") { bracket("[","]",Generics) }
+  if on("[") { bracket("[","]",Generics,false) }
   space()
   expect("=")
   space()
@@ -341,7 +355,7 @@ fn type_declaration(self:Layout)->Unit = {
   }
   if on("fn") then {
     advance()
-    bracket("(",")",Types)
+    bracket("(",")",Types,true)
     expect("->")
     type_name()
     effects()
@@ -350,7 +364,7 @@ fn type_declaration(self:Layout)->Unit = {
       advance()
       space()
     }
-    bracket("{","}",Fields)
+    bracket("{","}",Fields,false)
     if on("where") { clause() }
   } else {
     variant()
@@ -365,7 +379,7 @@ fn type_declaration(self:Layout)->Unit = {
 
 fn variant(self:Layout)->Unit = {
   identifier()
-  if on("(") { bracket("(",")",Types) }
+  if on("(") { bracket("(",")",Types,false) }
 }
 
 // A signature continues two levels in, so that it stands apart from the body.
@@ -373,8 +387,8 @@ fn function(self:Layout)->Unit = {
   advance()
   set(Level,2)
   identifier()
-  if on("[") { bracket("[","]",Generics) }
-  bracket("(",")",Params)
+  if on("[") { bracket("[","]",Generics,false) }
+  bracket("(",")",Params,true)
   expect("->")
   type_name()
   if on("!") { effects() }
@@ -413,7 +427,7 @@ fn block(self:Layout,line:usize)->Unit = {
   close("}",line)
   set(Wrapped,outer)
   set(Level,back)
-  set(Shape,braces())
+  set(Shape,other())
 }
 
 fn assign(self:Layout,line:usize)->Unit = {
@@ -602,7 +616,7 @@ fn arm(self:Layout,outer:usize)->Unit = {
   let line=settle()
   set(Level,line+1)
   identifier()
-  if on("(") && !empty_pattern() then bracket("(",")",Names)
+  if on("(") && !empty_pattern() then bracket("(",")",Names,false)
   else {
     empty_payload()
     while on("|") decreases left() {
@@ -623,7 +637,7 @@ fn arm(self:Layout,outer:usize)->Unit = {
 fn empty_pattern(self:Layout)->Bool =
   on("(") && spelling(self.src,self.rows,after(self.rows,get(At)))==")"
 
-fn empty_payload(self:Layout)->Unit = if empty_pattern() { bracket("(",")",Names) }
+fn empty_payload(self:Layout)->Unit = if empty_pattern() { bracket("(",")",Names,true) }
 
 // These match power() in compiler/parser.slop. Larger numbers bind tighter.
 fn power(self:Layout)->usize = {
@@ -689,21 +703,21 @@ fn operators(self:Layout,limit:usize)->Mix = {
 
 fn pipe_step(self:Layout)->Unit = {
   identifier()
-  if on("[") && !broken() { bracket("[","]",Types) }
-  if on("(") && !broken() { bracket("(",")",Args) }
+  if on("[") && !broken() { bracket("[","]",Types,false) }
+  if on("(") && !broken() { bracket("(",")",Args,true) }
   if on("?") && !broken() { advance() }
   set(Shape,other())
 }
 
 fn suffixes(self:Layout)->Unit = {
-  while !broken() && (on("?") || on(".") || (on("[") && get(Shape)==item())) decreases left() {
-    if on("[") then index()
+  while !broken() && (on("?") || on(".") || (on("[") && indexed(get(Shape)))) decreases left() {
+    if on("[") then index(false)
     else if on("?") then {
       advance()
       set(Shape,other())
     } else {
       advance()
-      member(get(Shape)!=other())
+      member(get(Shape)!=other() && get(Shape)!=sliced())
     }
   }
 }
@@ -712,17 +726,17 @@ fn member(self:Layout,callable:Bool)->Unit = {
   let call=callable && next_is("(")
   identifier()
   if call then {
-    bracket("(",")",Args)
+    bracket("(",")",Args,true)
     set(Shape,other())
   } else {
     set(Shape,place())
-    if on("[") && !broken() { index() }
+    if on("[") && !broken() { index(false) }
   }
 }
 
-fn index(self:Layout)->Unit = {
-  bracket("[","]",Value)
-  set(Shape,item())
+fn index(self:Layout,direct:Bool)->Unit = {
+  bracket("[","]",Index,false)
+  if !direct && get(Shape)==item() { set(Shape,nested_item()) }
 }
 
 // Parentheses and brackets allow a line break before an operator.
@@ -750,7 +764,7 @@ fn applied(self:Layout)->Bool = {
 
 fn atom(self:Layout)->Unit = {
   set(Shape,other())
-  if on("(") then bracket("(",")",Value)
+  if on("(") then bracket("(",")",Value,true)
   else if on("{") then {
     let line=settle()
     block(line)
@@ -758,12 +772,14 @@ fn atom(self:Layout)->Unit = {
   else if is(Word) || (on("move") && next_is("(")) then {
     advance()
     if broken() { return () }
-    if on("[") && applied() { bracket("[","]",Types) }
+    if on("[") && applied() { bracket("[","]",Types,false) }
     if on(".") then {
       advance()
       member(true)
-    } else if on("(") then bracket("(",")",Args)
-    else if on("[") { index() }
+    } else if on("(") then {
+      bracket("(",")",Args,true)
+      set(Shape,other())
+    } else if on("[") { index(true) }
   } else fail("an expression")
 }
 

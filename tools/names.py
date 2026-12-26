@@ -114,6 +114,10 @@ class Module(File):
         super().__init__(path, source)
         self.label, self.base, self.standard = label, base, base is None
         self.root, self.names, self.shape = tree
+        self.declared = tuple((node.kids[0], True) if node.kind == "public" else (node, False)
+                              for node in self.root.kids if node.kind != "use")
+        self.visibility = {node.kids[0].text: public for node, public in self.declared}
+        self.has_main = any(node.kind == "function" and node.kids[0].text == "main" for node, _ in self.declared)
         self.uses, self.spelled = [], set()
         self.clear()
 
@@ -125,21 +129,12 @@ class Module(File):
         self.after = None
 
     def declarations(self):
-        for node in self.root.kids:
-            if node.kind == "public":
-                yield node.kids[0], True
-            elif node.kind != "use":
-                yield node, False
+        return iter(self.declared)
 
     def inside(self, offset):
         """The declaration that contains a byte."""
-        nodes = [node for node, _ in self.declarations()]
-        index = bisect.bisect_right(nodes, offset, key=lambda node: node.start) - 1
-        return self.table[nodes[index].kids[0].index] if index >= 0 else None
-
-    @property
-    def has_main(self):
-        return any(node.kind == "function" and node.kids[0].text == "main" for node, _ in self.declarations())
+        index = bisect.bisect_right(self.declared, offset, key=lambda entry: entry[0].start) - 1
+        return self.table[self.declared[index][0].kids[0].index] if index >= 0 else None
 
 
 class Program:
@@ -149,6 +144,8 @@ class Program:
         self.compiler, self.root, self.std, self.chosen = str(compiler), root, std, chosen
         self.overlay, self.trees = overlay or {}, {} if trees is None else trees
         self.modules, self.words = {}, {}
+        # A lookup can skip bodies that don't mention the name. Declarations and signatures still apply everywhere.
+        self.reference = None
 
     def tree(self, source, path):
         if source in self.trees:
@@ -259,7 +256,7 @@ class Program:
             every = {**self.modules, **found}
             for module in found.values():
                 for use, _, target in module.uses:
-                    public = {node.kids[0].text: public for node, public in every[target].declarations()}
+                    public = every[target].visibility
                     if every[target].has_main:
                         self.miss("does_not_compile", f"{every[target].label} has a main, so nothing can import it", module,
                                   use.kids[0])
@@ -401,19 +398,23 @@ class Program:
                     return "Result", tuple(("Unit", ()) if name in empty else None for name in ("Ok", "Err"))
         return None
 
-    def resolve(self):
-        """Find out what each name means. A module that was resolved before stays as it is, unless something that it imports is new."""
-        after = {path: [self.modules[target] for _, _, target in module.uses] for path, module in self.modules.items()}
-        stale, waiting = {}, [path for path, module in self.modules.items() if module.after != after[path]]
-        users = {}
+    def dependents(self, changed):
+        """The changed modules and all modules that import them, directly or through another module."""
+        users, waiting, seen = {}, list(changed), set()
         for path, module in self.modules.items():
             for _, _, target in module.uses:
                 users.setdefault(target, []).append(path)
         while waiting:
             path = waiting.pop()
-            if path not in stale:
-                stale[path] = None
+            if path not in seen:
+                seen.add(path)
                 waiting += users.get(path, ())
+        return seen
+
+    def resolve(self):
+        """Find out what each name means. A module that was resolved before stays as it is, unless something that it imports is new."""
+        after = {path: [self.modules[target] for _, _, target in module.uses] for path, module in self.modules.items()}
+        stale = self.dependents(path for path, module in self.modules.items() if module.after != after[path])
         fresh = [module for path, module in self.modules.items() if path in stale]
         for step in (declare, import_names, signatures, bodies):
             for module in fresh:
@@ -661,7 +662,13 @@ def signatures(program, module):
 # Function bodies and contracts
 
 def bodies(program, module):
+    # Finding a hole changes type inference in the rest of the file.
+    word = program.reference
+    if word and any(leaf.text == "_" for leaf in module.names):
+        word = None
     for node, _ in module.declarations():
+        if word and module.source.find(word, node.start, node.end) < 0:
+            continue
         item = module.table[node.kids[0].index]
         scope = Scope(program, module, item)
         if node.kind == "function":

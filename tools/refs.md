@@ -54,6 +54,8 @@ By default, `slop refs` searches the file's Git repository, or just the file's o
 
 Hidden files and folders are left out unless `FILE` is inside one.
 
+Slop still reads declarations and signatures across imports, but to find uses of a name it only looks inside functions that mention that name. If a file contains a `_` hole, Slop checks all its functions because the hole can affect type inference.
+
 The files have to parse and their imports have to exist, but they don't have to compile. So you can use it in the middle of an edit. If a file that seems to use the name can't be read, `slop refs` warns about it and still shows the rest. In a generic function, Slop can't always tell which record a field belongs to. Those places are marked `maybe`. So are uses of a variant called `Ok` or `Err`, because the same name can build a `Result`. If a file uses the name without declaring or importing it, you get a warning.
 
 Names built into the language, such as `print_num`, have no declaration, so `slop refs` can't look them up.

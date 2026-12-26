@@ -73,6 +73,17 @@ fn main()->Unit = {
             with self.subTest(arguments):
                 self.assertEqual(self.refs(*arguments), expected)
 
+    def test_a_hole_in_another_function(self):
+        self.write({"draft.slop": "type Row = {tag:usize}\nfn unfinished[T](xx:T)->usize = _\n"
+                    "fn get[T](x:Row)->usize = {\n  let y = 1 << x\n  y.tag\n}\nfn main()->Unit = ()\n"})
+        result = json.loads(self.refs("draft.slop", "--symbol", "Row.tag", "--json")[0])
+        self.assertEqual(result["references"], [])
+        self.assertIn("nothing there declares or imports it", result["skipped"][0]["message"])
+
+    def test_an_unreadable_name(self):
+        result = json.loads(self.refs("app.slop", "--symbol", os.fsdecode(b"\xff"), "--json", code=1)[0])
+        self.assertEqual(result["code"], "unknown_name")
+
     def test_where_it_looks(self):
         self.write({"lib/unused.slop": "fn alone()->Unit = ()\n"})
         self.assertEqual(self.refs("lib/unused.slop", "--symbol", "alone")[1:], ["No references under ."])

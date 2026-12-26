@@ -20,6 +20,8 @@ Run [`make check`](../README.md#build-and-run) first to build it.
 
 An error names the file, line and byte column, such as `draft.slop:3:1: expected )`. The other files are still formatted.
 
+An empty parameter list like `fn f()` is fine, but a type argument list like `Vec[]` needs a type. A writable slice argument needs both bounds, as in `mut xs[lo..hi]`. You can assign to `xs[i]`, but you can't assign to a slice or call a method directly on one.
+
 In a directory, `slop fmt` looks for names ending in `.slop`. It skips symbolic links and names that start with a dot. A file or link that you name yourself is always read.
 
 ## What it changes

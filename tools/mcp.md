@@ -38,7 +38,7 @@ The server works in the folder the client starts it in. Choose another one with 
 
 The agent doesn't have to know which file something is in. If a name has several declarations, `slop_focus` shows them all, and `slop_refs` and `slop_rename` ask for the file. The end of a file's path can come before a name, so `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work if only one file ends that way. The same goes for file paths. Your project comes first. If it also declares `map`, ask for `std.option.map` to see the one in the standard library.
 
-An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 1,000 tokens (4,300 characters). Parameters that only programs need aren't listed there, though they still work. Those are `format` for every tool, `strict` and `entry` for `slop_changes`, and `revision` for `slop_rename`. A wrong call gets an answer that names every parameter.
+An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 820 tokens (3,700 characters) with the o200k_base tokenizer. Parameters that only programs need aren't listed there, though they still work. Those are `format` for every tool, `strict` and `entry` for `slop_changes`, and `revision` for `slop_rename`. A wrong call gets an answer that names every parameter.
 
 Answers are short text by default. With `"format": "json"`, a tool returns an object instead. A long outline first leaves out contracts, private functions and inferred effects, then shows only names, files or folders. It always says what's missing. Any other answer over 30,000 characters is cut, and says so.
 
@@ -183,12 +183,12 @@ The server keeps what it has parsed. It reads every Slop file again for each que
 
 | Question | apps: first | again | after an edit | repository: first | again | after an edit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `slop_outline` | 63 | 4 | 12 | 79 | 13 | 32 |
-| `slop_focus` | 181 | 4 | 124 | 238 | 13 | 164 |
-| `slop_refs` | 164 | 3 | 112 | 227 | 12 | 153 |
-| `slop_edit` | 999 | 51 | 62 | 2,236 | 142 | 143 |
+| `slop_outline` | 79 | 8 | 18 | 81 | 16 | 35 |
+| `slop_focus` | 137 | 4 | 52 | 169 | 15 | 112 |
+| `slop_refs` | 114 | 4 | 45 | 225 | 24 | 141 |
+| `slop_edit` | 872 | 61 | 70 | 5,054 | 249 | 266 |
 
-`apps` has 97 files (1.0 MB), and the whole repository has 534 files (2.2 MB). "After an edit" means one file changed since the last question. The test machine (Ryzen 9 9900X3D) was busy with other work, so expect lower times on a quiet one. Receipts, `slop_changes` and edits with `prove` run new proofs each time and take seconds or more.
+We measured five sessions per tool on a busy Ryzen 9 9900X3D. The `apps` sample had 98 files (1.1 MB) and the repository sample had 545 files (2.5 MB). The first answer includes parsing. "Again" repeats the same question. "After an edit" changes a comment in `apps/json/arithmetic.slop` before each call. For `slop_edit`, the edit itself was a dry run that added a file. Receipts, `slop_changes` and edits with `prove` run new proofs each time and take seconds or more.
 
 ## For client authors
 

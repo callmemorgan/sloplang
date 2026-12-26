@@ -892,6 +892,7 @@ class Tools:
         """The types and functions that a declaration names, in the order they appear."""
         program = self.project.program()
         module = program.find(path)
+        program.reference = row.name.encode()
         program.resolve()
         found = {}
         for leaf, item in zip(module.names, module.table):
@@ -1781,28 +1782,28 @@ def rare(schema):
 
 NUMBER = {"type": "integer", "minimum": 1}
 # A client shows its model all of this before the first call, so every word costs something in each session. INSTRUCTIONS says once what several tools share.
-SUITE = "Test suite to run, such as tests.tsv"
+SUITE = "Run a suite like tests.tsv"
 TOOLS = {
-    "slop_outline": ("List what a file, a folder or std/ declares: signatures, effects and contracts, no bodies.",
-                     {"path": text("Default: the whole project"), "find": text("Words to search in names, signatures and comments, also of std/ and built-ins"), "effects": flag("Infer undeclared effects")}, ()),
-    "slop_focus": ("Show the source of functions and types by name, with the signatures they use and what's nearby. You don't need to know the file. Pass every name you need at once.",
-                   {"symbols": some(words()), "file": text(), "context": flag("false: only the source"), "callers": flag("Also list what uses them"),
-                    "suite": text(SUITE + ". Lists branches that no test reaches"), "include_seen": flag("Repeat signatures shown before"), "around": text("In a long function, only show the lines near this word")}, ("symbols",)),
-    "slop_refs": ("Find every use of a name, without grep's false matches.",
-                  {"symbol": text(), "file": text(), "line": NUMBER, "callers": flag("Only list the functions that use it")}, ("symbol",)),
-    "slop_holes": ("Show the type that each _ in a file needs, and what fits there.", {"file": text(), "all": flag("Try every function")}, ("file",)),
-    "slop_edit": ("Change .slop files, and save them only if everything that uses them still compiles. An edit is either code or old_text and new_text. "
-                  "code is whole declarations: they replace those of the same name (look at those first), and new ones are added. use lines only add names. "
-                  "What isn't saved is a draft: pass its number with edits to it, or alone to save it.",
+    "slop_outline": ("List signatures, effects and contracts in a file, folder or std/.",
+                     {"path": text("Defaults to the project"), "find": text("Search names, signatures and comments, including std/ and built-ins"), "effects": flag("Infer undeclared effects")}, ()),
+    "slop_focus": ("Read functions and types by name with nearby names and signatures they use. Ask for several at once, even without a file.",
+                   {"symbols": some(words()), "file": text(), "context": flag("Set false for source only"), "callers": flag("List callers"),
+                    "suite": text(SUITE + ". Show untested branches"), "include_seen": flag("Repeat known signatures"), "around": text("Excerpt near this word")}, ("symbols",)),
+    "slop_refs": ("Find references to a name.",
+                  {"symbol": text(), "file": text(), "line": NUMBER, "callers": flag("Only list callers")}, ("symbol",)),
+    "slop_holes": ("Show the type and suggestions for each _.", {"file": text(), "all": flag("Try every function")}, ("file",)),
+    "slop_edit": ("Slop checks callers before saving. Send old_text and new_text or whole declarations in code. "
+                  "Read declarations first. Matching names are replaced, others added. Imports only add names. "
+                  "Pass a draft number with fixes or alone to save.",
                   {"edits": {"type": "array", "maxItems": 100, "items": {"type": "object", "properties": {
-                      "file": text("Only needed for new names. A new path makes a file"), "symbol": text("Replace this one (empty code deletes it), or only look in it"), "code": text(), "old_text": text(), "new_text": text()}}},
-                   "draft": NUMBER, "dry_run": flag(), "prove": flag("Refuse regressions of contracts, effects and proofs too")}, ()),
-    "slop_rename": ("Rename a declaration, field, parameter or local and all its uses, if everything still compiles.",
+                      "file": text("For new or ambiguous names. Can create files"), "symbol": text("Limit search or replace this declaration. Empty code deletes it"), "code": text(), "old_text": text(), "new_text": text()}}},
+                   "draft": NUMBER, "dry_run": flag(), "prove": flag("Refuse contract, effect or proof regressions")}, ()),
+    "slop_rename": ("Rename a symbol and its uses if they still compile.",
                     {"symbol": text(), "new_name": text(), "file": text(), "line": NUMBER, "column": NUMBER, "dry_run": flag(), "revision": rare(text())}, ("symbol", "new_name")),
-    "slop_receipt": ("Check a program in every way: types, proofs, generated inputs and tests.",
+    "slop_receipt": ("Check types, proofs, generated inputs and tests.",
                      {"file": text(), "suite": text(SUITE), "skip": {"type": "array", "items": text(enum=["proof", "tests", "inputs"])}}, ("file",)),
-    "slop_changes": ("Show what uncommitted edits do to effects, contracts, proofs and signatures. Lines with ! are regressions or couldn't be checked.",
-                     {"base": text("Git revision, default HEAD"), "head": text("Default: the files on disk"), "suite": text(SUITE),
+    "slop_changes": ("Compare effects, contracts, proofs and signatures. ! marks regressions or unchecked changes.",
+                     {"base": text("Git revision, default HEAD"), "head": text("Defaults to disk"), "suite": text(SUITE),
                       "strict": rare(flag()), "entry": rare(words())}, ()),
 }
 for _, properties, _ in TOOLS.values():
@@ -1812,9 +1813,8 @@ LIMITS = {"minItems", "maxItems", "minimum"}
 # Only code may contain zero bytes. The compiler says what's wrong with them.
 CODE = {"code", "old_text", "new_text"}
 WRITES, RUNS = {"slop_edit", "slop_rename"}, {"slop_focus", "slop_receipt", "slop_changes"}
-INSTRUCTIONS = """Slop's compiler answers these, so prefer them to grep, cat and text edits for .slop files. \
-A symbol is a name like parse or Reply.Failed, and the end of its file's path can come first, as in eval.slop.parse or std.option.map. The end of a path is enough for a file too. \
-Before you finish, run slop_changes. No regressions isn't a proof: read Not checked and Assumed."""
+INSTRUCTIONS = """Prefer these compiler tools for .slop files. File paths may use a unique suffix. Symbols include parse, Reply.Failed and std.option.map. \
+Use dry_run to preview edits and renames. Finish with slop_changes. Read Not checked and Assumed even without regressions."""
 
 
 def brief(schema):
@@ -1964,7 +1964,9 @@ class Server:
             if name in ("slop_outline", "slop_focus", "slop_refs") and not arguments.get("suite"):
                 answer, data = project.remember(lambda: tool(**arguments), name, arguments)
             else:
-                project.look()
+                # An edit already takes a fresh snapshot on each attempt.
+                if name != "slop_edit":
+                    project.look()
                 answer, data = tool(**arguments)
             if name == "slop_focus":
                 self.tools.giving = {**self.tools.complete((row["file"], row["name"]) for entry in data["symbols"] for row in entry.get("context", ())),
