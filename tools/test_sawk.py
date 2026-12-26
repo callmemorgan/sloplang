@@ -2262,7 +2262,7 @@ class AwkTests(AppTests):
             (r'/[\w]/', b"w\na\n\\\n", b"w\n"),
             (r'/[\]-a]/', b"]\n^\n_\na\nb\n", b"]\n^\n_\na\n"),
             (r'/\x41/', b"A\nB\n", b"A\n"),
-            (r'/\x2e/', b"a.b\naxb\n", b"a.b\n"),
+            (r'/\x2e/', b"a.b\naxb\n", b"a.b\naxb\n"),
             (r'/\101/', b"A\nB\n", b"A\n"),
             (r'/\033/', b"\x1b[31m\nplain\n", b"\x1b[31m\n"),
             (r'/^\w+$/', b"abc_1\na-b\n", b"abc_1\n"),
@@ -2403,6 +2403,131 @@ class AwkTests(AppTests):
         # Reading $0 after NF / partial split must not clobber scan_done.
         self.assertEqual(self.invoke('{ n = NF; r = $0; print n, $2, $3, r }',
                                      data=b"a b c\n"), b"3 b c a b c\n")
+
+    def test_m8b_regex_escapes_and_brackets(self):
+        cases = [
+            (r'/\S+/', b"   \nfoo\n", b"foo\n"),
+            (r'/\W+/', b"abc\na-b\n", b"a-b\n"),
+            (r'/\<bar\>/', b"foobar\nfoo bar\n", b"foo bar\n"),
+            (r'/o\B/', b"fo\nfoo\n", b"foo\n"),
+            (r'/\`a/', b"abc\nxa\n", b"abc\n"),
+            (r"/c\'/", b"abc\ncx\n", b"abc\n"),
+            (r'/a\174b/', b"a\nb\nc\na|b\n", b"a\nb\na|b\n"),
+            (r'{print ($0 ~ "\\S+")}', b"   \na\n", b"0\n1\n"),
+            (r'BEGIN{print ("S" ~ /[\S]/), ("a" ~ /[\S]/), ("W" ~ /[\W]/), (" " ~ /[\W]/)}', b"", b"1 0 1 0\n"),
+            (r'/[a-c-]/', b"a\nc\n-\nd\n", b"a\nc\n-\n"),
+            (r'/[-a-c]/', b"a\nc\n-\nd\n", b"a\nc\n-\n"),
+            (r'/[a[b]/', b"a\n[\nb\nc\n", b"a\n[\nb\n"),
+        ]
+        for prog, inp, want in cases:
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=inp), want)
+        self.assertEqual(self.invoke("-F", r"\\W+", "{print NF, $1, $2}", data=b"a--b\n"), b"2 a b\n")
+        for bad_re in (r'/[a-c-e]/', r'/[a-c--e]/', r'/[[:]]/', r'/[[:]/', r'/[[:foo]/', r'/[a[:]/'):
+            with self.subTest(bad_re=bad_re):
+                self.assertEqual(self.invoke(bad_re, data=b"a\n", status=2), b"")
+
+    def test_m8b_rec0_dirty_and_ofs_convfmt(self):
+        self.assertEqual(self.invoke('{$1=$1; OFS=":"; print}', data=b"a b\n"), b"a b\n")
+        self.assertEqual(
+            self.invoke('{$1=$1; OFS=":"; sub(/x/,"",$3); print "[" $0 "]"}', data=b"a b\n"),
+            b"[a b]\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=$1; sub(/x/,"",$3); print "[" $0 "]"}', data=b"a b\n"),
+            b"[a b ]\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=$1; print; sub(/x/,"",$3); print "[" $0 "]"}', data=b"a b\n"),
+            b"a b\n[a b]\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=1.25; OFS=":"; CONVFMT="%.3f"; print $0}', data=b"1 2\n"),
+            b"1.25 2\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=1.25; CONVFMT="%.3f"; OFS=":"; print $0}', data=b"1 2\n"),
+            b"1.250 2\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=1.25} END {CONVFMT="%.3f"; print $0}', data=b"1 2\n"),
+            b"1.250 2\n",
+        )
+        self.assertEqual(
+            self.invoke('{$1=$1} END {print "[" $0 "]"}', data=b"a   b\n"),
+            b"[a b]\n",
+        )
+
+    def test_m8b_fflush_forin_snapshot_substr_values_and_printf(self):
+        self.assertEqual(
+            self.invoke('BEGIN{print fflush(), fflush("/dev/stdout"), fflush("")}'),
+            b"0 0 0\n",
+        )
+        self.assertEqual(
+            self.invoke('{x=fflush(); print x, $1}', data=b"hi\n"),
+            b"0 hi\n",
+        )
+        # for (k in a) snapshots live keys before iterating, matching gawk.
+        self.assertEqual(
+            self.invoke('BEGIN{a["x"]=1;a["y"]=2;a["z"]=3;n=0;for(k in a){n++;delete a}print n,length(a)}'),
+            b"3 0\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{a["x"]=1;a["y"]=2;n=0;for(k in a){n++;a["z"]=3}print n,length(a)}'),
+            b"2 3\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{a["x"]=1;a["y"]=2;n=0;for(k in a){n++;if(n==1)break}print n}'),
+            b"1\n",
+        )
+        # Nested and recursive for-in snapshot isolation (eval and VM paths).
+        self.assertEqual(
+            self.invoke('function f(d,a,  k,c){c=0;for(k in a){c++;if(d>0)c+=f(d-1,a);delete a[k]}return c} '
+                        'BEGIN{a["x"]=1;a["y"]=2;print f(1,a),length(a)}'),
+            b"4 0\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{a["x"]=1;a["y"]=2;b["p"]=1;b["q"]=2;t=0;'
+                        'for(k in a){for(j in b){t++;delete b[j]}delete a[k]}print t,length(a),length(b)}'),
+            b"2 0 0\n",
+        )
+        # substr NaN/inf handling in both eval and VM.
+        self.assertEqual(
+            self.invoke('BEGIN{print "["substr("abc",1,"+nan"+0)"]["substr("abc","+nan"+0,2)"]["substr("abc",1,"+inf"+0)"]["substr("abc","+inf"+0)"]"}'),
+            b"[][ab][abc][]\n",
+        )
+        self.assertEqual(
+            self.invoke('{print "["substr($1,1,"+nan"+0)"]["substr($1,"+nan"+0,2)"]["substr($1,1,"+inf"+0)"]["substr($1,"+inf"+0)"]"}',
+                        data=b"abc\n"),
+            b"[][ab][abc][]\n",
+        )
+        # Trailing VT (\x0b) and FF (\x0c) in numeric strings.
+        self.assertEqual(
+            self.invoke('BEGIN{print ("1\x0b"+0), ("1\x0c"+0), ("2.5\x0b"==2.5), ("2.5\x0c"==2.5)}'),
+            b"1 1 0 0\n",
+        )
+        self.assertEqual(
+            self.invoke('{print ($1==2.5)}', data=b"2.5\x0b\n2.5\x0c\n"),
+            b"1\n1\n",
+        )
+        # printf ' flag and non-finite float formatting (static and dynamic).
+        self.assertEqual(
+            self.invoke(r'''BEGIN{printf "[%'d][%'.2f][%+f][%F][%010f][%010E][%010G]\n", 1234567, 1234.5, -log(0), -log(0), -log(0), log(0), -log(0)}'''),
+            b"[1234567][1234.50][+inf][+INF][      +inf][      -INF][      +INF]\n",
+        )
+        self.assertEqual(
+            self.invoke(r'''BEGIN{f="[%'d][%'.2f][%+f][%F][%010f][%010E][%010G]\n"; printf f, 1234567, 1234.5, -log(0), -log(0), -log(0), log(0), -log(0)}'''),
+            b"[1234567][1234.50][+inf][+INF][      +inf][      -INF][      +INF]\n",
+        )
+        # O(N) grow_buf concat and cross-record concat.
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<50000;i++)s=s "ab"; print length(s), (s?1:0), substr(s,1,4)}'),
+            b"100000 1 abab\n",
+        )
+        self.assertEqual(
+            self.invoke('{s=s $1} END{print length(s), s}', data=b"a\nb\nc\nd\n"),
+            b"4 abcd\n",
+        )
 
 
 if __name__ == "__main__":

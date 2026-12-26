@@ -46,10 +46,16 @@ pub fn read_number(s:Bytes)->f64 !{} = {
  parse_real(s)
 }
 
+fn skip_ws(s:Bytes,start:usize)->usize !{} = {
+ let mut i=start
+ while i<s.len && (s[i]==32 || (s[i]>=9 && s[i]<=13)) decreases s.len-i { i=i+1 }
+ i
+}
+
 pub fn numeric_text(s:Bytes)->Bool !{} = {
  if small_uint(s)!=usize_max() { return true }
  let end=real_end(s)
- if end!=0 && skip_any(s,end," \t\r\n")==s.len { return true }
+ if end!=0 && skip_ws(s,end)==s.len { return true }
  special_real_code(s)!=0
 }
 

@@ -127,6 +127,11 @@ pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:us
  }
  let x=as_num(v)
  if code>=10 {
+  if !real_finite(x) {
+   let txt=if code==11 || code==13 || code==15 then upper_ascii(scalar_text(x)) else scalar_text(x)
+   append_padded_buf_raw(output,2,width_req,digits,flags,txt)
+   return Ok(0)
+  }
   let raw=real_format(x,mode_bytes(code),if precise then digits else 6)
   let txt=if ((flags/32)%2)!=0 then apply_alt_float(raw,code,digits,precise) else raw
   append_padded_buf_raw(output,code,width_req,digits,flags,txt)
@@ -161,6 +166,9 @@ pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
  if mode=="c" { return Ok(character(v)) }
  let x=as_num(v)
  if contains("fFeEgG",mode[0]) {
+  if !real_finite(x) {
+   return Ok(if contains("EFG",mode[0]) then upper_ascii(scalar_text(x)) else scalar_text(x))
+  }
   let raw=real_format(x,mode,if spec.precise then spec.digits else 6)
   return Ok(if spec.alternate then apply_alt_float(raw,mode_code(mode[0]),spec.digits,spec.precise) else raw)
  }

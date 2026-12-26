@@ -8,7 +8,7 @@ use apps.awk.plan.{symbol_of,node_op,node_a,node_b,node_c,node_tail,is_inc_op,is
 use apps.awk.reader.{intern}
 use apps.awk.fields.{Separator,separator,first_cell,cell}
 use apps.awk.values.{byte_code,compare_num,read_number}
-use apps.awk.state.{State,Frame,Value,append_value,erase,present,revive_slot,alloc_arr_owner,release_arr_owner,ofs,ors,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,resolve_array,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field_val,extend_fields,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
+use apps.awk.state.{State,Frame,Value,append_value,erase,present,revive_slot,alloc_arr_owner,release_arr_owner,ofs,ors,flush,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,resolve_array,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field_val,extend_fields,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
 use apps.awk.loop.{run_for_loop}
 
 // kind: 0=plain var or array slot, 1=special var (FS/OFS/ORS/OFMT/CONVFMT), 2=field
@@ -455,35 +455,38 @@ pub fn replace_literal(buf:Buffer,s:Bytes,pattern:Literal,by:Bytes,all posix:Boo
 
 fn substitute(f:Frame,id:usize,all:Bool)->Value = {
  let nodes=f.s.nodes
- let lit=literal(f,id)
- let direct=lit.mode!=0 && extent(lit)!=0
- let source_pattern=if direct then "" else regex_text(f,id)
- let arg2=node_tail(nodes,id)
- let by=as_text(f.s,operand(f,arg2))
- let target=address(f,node_tail(nodes,arg2))
- let s=as_text(f.s,read_at(f,target))
- if lit.mode==6 && by.len==0 {
-  let lt=lit.text
-  let start=rfind_byte(s,s.len,lt[0])
-  if start==s.len {
-   if target.kind==2 && target.id>0 { extend_fields(f,target.id) }
-   return number(0)
-  }
-  write_at(f,target,string(s[0..start]))
-  return number(1)
- }
- let buf=f.s.scratch
- buf_clear(buf)
  let mut count=0
- if direct then { count=replace_literal(buf,s,lit,by,all,posix_mode(f.s)) }
- else if node_op(nodes,id)==12 then {
-  count=replace(buf,s,regex_compile(source_pattern,false),by,all,posix_mode(f.s))
- } else match pattern(normalize_regex(source_pattern),false) {
-  Ok(re) => { count=replace(buf,s,re,by,all,posix_mode(f.s)) },
-  Err(reason) => fail_state(f.s.p_state,reason)
+ scratch {
+  let lit=literal(f,id)
+  let direct=lit.mode!=0 && extent(lit)!=0
+  let source_pattern=if direct then "" else regex_text(f,id)
+  let arg2=node_tail(nodes,id)
+  let by=as_text(f.s,operand(f,arg2))
+  let target=address(f,node_tail(nodes,arg2))
+  let s=as_text(f.s,read_at(f,target))
+  if lit.mode==6 && by.len==0 {
+   let lt=lit.text
+   let start=rfind_byte(s,s.len,lt[0])
+   if start==s.len {
+    if target.kind==2 && target.id>0 { extend_fields(f,target.id) }
+   } else {
+    write_at(f,target,string(s[0..start]))
+    count=1
+   }
+  } else {
+   let buf=f.s.scratch
+   buf_clear(buf)
+   if direct then { count=replace_literal(buf,s,lit,by,all,posix_mode(f.s)) }
+   else if node_op(nodes,id)==12 then {
+    count=replace(buf,s,regex_compile(source_pattern,false),by,all,posix_mode(f.s))
+   } else match pattern(normalize_regex(source_pattern),false) {
+    Ok(re) => { count=replace(buf,s,re,by,all,posix_mode(f.s)) },
+    Err(reason) => fail_state(f.s.p_state,reason)
+   }
+   if count>0 { write_at(f,target,string(buf_bytes(buf))) }
+   else if target.kind==2 && target.id>0 { extend_fields(f,target.id) }
+  }
  }
- if count>0 { write_at(f,target,string(buf_bytes(buf))) }
- else if target.kind==2 && target.id>0 { extend_fields(f,target.id) }
  number(count)
 }
 
@@ -512,7 +515,9 @@ fn transform(f:Frame,op id:usize)->Value = {
    let st=node_b(nodes,id)
    if st!=0 { return number(read_field_bytes(f,st-1).len) }
   }
-  return number(as_text(f.s,operand(f,id)).len)
+  let mut n=0
+  scratch { n=as_text(f.s,operand(f,id)).len }
+  return number(n)
  }
  let first=operand(f,id)
  let text=as_text(f.s,first)
@@ -525,13 +530,13 @@ fn transform(f:Frame,op id:usize)->Value = {
    return number(if pos==text.len && needle.len!=0 then 0 else pos+1)
   }
   let pos_r=real_trunc(as_num(second))
-  let start=if pos_r<=real(1) then 0 else if real_fits(pos_r) then real_uint(pos_r)-1 else text.len
+  let start=if !(pos_r>real(1)) then 0 else if real_fits(pos_r) then real_uint(pos_r)-1 else text.len
   if start>=text.len { return string("") }
   let arg3=node_tail(nodes,arg2)
   let mut end=text.len
   if arg3!=0 {
    let n=real_trunc(eval_num(f,arg3))
-   if n<real(0) then { end=start }
+   if !(n>=real(0)) then { end=start }
    else if real_fits(n) && real_uint(n)<end-start { end=start+real_uint(n) }
   }
   return string(text[start..end])
@@ -1007,7 +1012,8 @@ pub fn execute(f:Frame,id:usize)->Flow = {
    continue
   }
   if op==64 { // if
-   let branch=if condition(f,ca) then cb else cc
+   let mut branch=0
+   scratch { branch=if condition(f,ca) then cb else cc }
    if branch!=0 {
     let b_first=if node_op(nodes,branch)==63 then node_a(nodes,branch) else 0
     let inner=if b_first!=0 && node_tail(nodes,b_first)==0 then b_first else branch
@@ -1018,7 +1024,7 @@ pub fn execute(f:Frame,id:usize)->Flow = {
       if interrupted(res.flow) { fail_state(s.p_state,"exit requires a statement call") }
       store_plain(s.vars,s.values,opt_result(s),res.value)
      } else {
-      store_plain(s.vars,s.values,opt_result(s),eval(f,ret_expr))
+      scratch { store_plain(s.vars,s.values,opt_result(s),eval(f,ret_expr)) }
      }
      return Returned
     }
@@ -1054,7 +1060,7 @@ pub fn execute(f:Frame,id:usize)->Flow = {
     if interrupted(res.flow) { fail_state(s.p_state,"exit requires a statement call") }
     store_plain(s.vars,s.values,opt_result(s),res.value)
    } else {
-    store_plain(s.vars,s.values,opt_result(s),eval(f,ca))
+    scratch { store_plain(s.vars,s.values,opt_result(s),eval(f,ca)) }
    }
    return Returned
   }
@@ -1144,38 +1150,43 @@ pub fn execute(f:Frame,id:usize)->Flow = {
    }
   } else if op==66 { // for_in
    let owner=resolve_array(s,cb)
+   let snap_base=word_len(s.for_keys)
    let mut link=word_get(s.heads,owner)
    let mut rem=word_len(s.links)
-   while link!=0 && rem>0 && !failed_state(s.p_state) decreases rem {
+   while link!=0 && rem>0 decreases rem {
     let next=word_get(s.links,link+3)
     let index=word_get(s.links,link+4)
-    if present(s,index) {
-     let mut jump=0
-     scratch {
-      let key=map_key(s.keys,word_get(s.links,link+1))
-      set_variable(f,ca,string(key))
-      match execute(f,cc) {
-       Normal => (),
-       ResumeLoop => (),
-       LeaveLoop => { jump=1 },
-       NextRecord => { jump=2 },
-       ExitProgram => { jump=3 },
-       Returned => { jump=4 }
-      }
-     }
-     if jump==1 { break }
-     if jump==2 { return NextRecord }
-     if jump==3 { return ExitProgram }
-     if jump==4 { return Returned }
-    }
+    if present(s,index) { word_push(s.for_keys,word_get(s.links,link+1)) }
     link=next
     rem=rem-1
    }
+   let snap_end=word_len(s.for_keys)
+   let mut jump=0
+   for si in snap_base..snap_end {
+    if failed_state(s.p_state) { break }
+    scratch {
+     let key=map_key(s.keys,word_get(s.for_keys,si))
+     set_variable(f,ca,string(key))
+     match execute(f,cc) {
+      Normal => (),
+      ResumeLoop => (),
+      LeaveLoop => { jump=1 },
+      NextRecord => { jump=2 },
+      ExitProgram => { jump=3 },
+      Returned => { jump=4 }
+     }
+    }
+    if jump!=0 { break }
+   }
+   word_truncate(s.for_keys,snap_base)
+   if jump==2 { return NextRecord }
+   if jump==3 { return ExitProgram }
+   if jump==4 { return Returned }
   } else if op==75 { // print
-   print_list(f,ca)
+   scratch { print_list(f,ca) }
    sync(s)
   } else if op==76 { // printf
-   printf(f,cur,ca)
+   scratch { printf(f,cur,ca) }
   } else if op==74 { return NextRecord
   } else if op==93 {
    word_set(s.control,32,1)
@@ -1184,13 +1195,15 @@ pub fn execute(f:Frame,id:usize)->Flow = {
   } else if op==70 { return ResumeLoop
   } else if op==72 { // exit
    if ca!=0 then {
-    let code=byte_code(eval_num(f,ca))
-    word_set(s.control,0,code+1)
+    scratch {
+     let code=byte_code(eval_num(f,ca))
+     word_set(s.control,0,code+1)
+    }
    } else if !exiting(s) { word_set(s.control,0,1) }
    return ExitProgram
   } else if op==73 { // delete
    if cb!=0 then clear_array(s,resolve_array(s,ca))
-   else erase(s,resolve_array(s,node_a(nodes,ca)),as_text(s,eval(f,node_b(nodes,ca))))
+   else { scratch { erase(s,resolve_array(s,node_a(nodes,ca)),as_text(s,eval(f,node_b(nodes,ca)))) } }
   }
   if interrupted(flow) { return flow }
   cur=next_tail
@@ -1238,12 +1251,15 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
   let mut old_k=0
   let mut old_lo=0
   let mut old_hi=0
-  let mut old_txt=""
+  let save_s_mark=word_get(s.control,29)
   if old_active>0 {
    old_k=word_get(s.vars,st_i)
    old_lo=word_get(s.vars,st_i+1)
    old_hi=word_get(s.vars,st_i+2)
-   if old_k==1 || old_k==2 { old_txt=text_get(s.values,storage) }
+   if old_k==1 || old_k==2 {
+    scratch { text_set(s.save_strs,save_s_mark,text_get(s.values,storage)) }
+    word_set(s.control,29,save_s_mark+1)
+   }
   }
   store_plain(s.vars,s.values,storage,av)
   word_set(s.control,2,depth+1)
@@ -1261,7 +1277,11 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
    word_set(s.vars,st_i,old_k)
    word_set(s.vars,st_i+1,old_lo)
    word_set(s.vars,st_i+2,old_hi)
-   if old_k==1 || old_k==2 { text_set(s.values,storage,old_txt) }
+   if old_k==1 || old_k==2 {
+    scratch { text_set(s.values,storage,text_get(s.save_strs,save_s_mark)) }
+    text_set(s.save_strs,save_s_mark,"")
+    word_set(s.control,29,save_s_mark)
+   }
   }
   word_set(s.fn_active,fn_idx,old_active)
   word_set(s.control,2,depth)
@@ -1289,20 +1309,31 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
   let mut k1=0
   let mut lo1=0
   let mut hi1=0
-  let mut t1=""
   let mut k2=0
   let mut lo2=0
   let mut hi2=0
-  let mut t2=""
+  let save_s_mark=word_get(s.control,29)
+  let mut si1=save_s_mark
+  let mut si2=save_s_mark
   if old_active>0 {
+   let mut save_s_cur=save_s_mark
    k1=word_get(s.vars,i1)
    lo1=word_get(s.vars,i1+1)
    hi1=word_get(s.vars,i1+2)
-   if k1==1 || k1==2 { t1=text_get(s.values,st1) }
+   if k1==1 || k1==2 {
+    si1=save_s_cur
+    scratch { text_set(s.save_strs,si1,text_get(s.values,st1)) }
+    save_s_cur=save_s_cur+1
+   }
    k2=word_get(s.vars,i2)
    lo2=word_get(s.vars,i2+1)
    hi2=word_get(s.vars,i2+2)
-   if k2==1 || k2==2 { t2=text_get(s.values,st2) }
+   if k2==1 || k2==2 {
+    si2=save_s_cur
+    scratch { text_set(s.save_strs,si2,text_get(s.values,st2)) }
+    save_s_cur=save_s_cur+1
+   }
+   word_set(s.control,29,save_s_cur)
   }
   store_plain(s.vars,s.values,st1,v1)
   store_plain(s.vars,s.values,st2,v2)
@@ -1321,11 +1352,18 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
    word_set(s.vars,i1,k1)
    word_set(s.vars,i1+1,lo1)
    word_set(s.vars,i1+2,hi1)
-   if k1==1 || k1==2 { text_set(s.values,st1,t1) }
+   if k1==1 || k1==2 {
+    scratch { text_set(s.values,st1,text_get(s.save_strs,si1)) }
+    text_set(s.save_strs,si1,"")
+   }
    word_set(s.vars,i2,k2)
    word_set(s.vars,i2+1,lo2)
    word_set(s.vars,i2+2,hi2)
-   if k2==1 || k2==2 { text_set(s.values,st2,t2) }
+   if k2==1 || k2==2 {
+    scratch { text_set(s.values,st2,text_get(s.save_strs,si2)) }
+    text_set(s.save_strs,si2,"")
+   }
+   word_set(s.control,29,save_s_mark)
   }
   word_set(s.fn_active,fn_idx,old_active)
   word_set(s.control,2,depth)
@@ -1438,7 +1476,7 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
    let hi=word_get(s.vars,st_i+2)
    let si=save_s_cur
    if k==1 || k==2 {
-    text_set(s.save_strs,si,text_get(s.values,storage))
+    scratch { text_set(s.save_strs,si,text_get(s.values,storage)) }
     save_s_cur=si+1
    }
    word_push(s.save_words,storage)
@@ -1484,7 +1522,7 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
    word_set(s.vars,st_i+2,hi)
   } else if tag==11 || tag==12 {
    word_set(s.vars,st_i,tag-10)
-   text_set(s.values,storage,text_get(s.arg_strs,si))
+   scratch { text_set(s.values,storage,text_get(s.arg_strs,si)) }
    text_set(s.arg_strs,si,"")
   } else {
    word_set(s.vars,st_i,5)
@@ -1524,7 +1562,7 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
    word_set(s.vars,st_i+1,lo)
    word_set(s.vars,st_i+2,hi)
    if k==1 || k==2 {
-    text_set(s.values,storage,text_get(s.save_strs,si))
+    scratch { text_set(s.values,storage,text_get(s.save_strs,si)) }
     text_set(s.save_strs,si,"")
    }
   }
@@ -1624,6 +1662,11 @@ pub fn eval_num(f:Frame,id:usize)->f64 = {
  if op==92 {
   if a==0 { return awk_srand(s.rng,false,real(0)) }
   return awk_srand(s.rng,true,eval_num(f,a))
+ }
+ if op==94 {
+  if a!=0 { let ig=operand(f,a) }
+  flush(s)
+  return real(0)
  }
  as_num(eval(f,id))
 }
@@ -1727,6 +1770,11 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op==92 {
   if a==0 { return numeric(awk_srand(s.rng,false,real(0))) }
   return numeric(awk_srand(s.rng,true,eval_num(f,a)))
+ }
+ if op==94 {
+  if a!=0 { let ig=operand(f,a) }
+  flush(s)
+  return number(0)
  }
  blank()
 }

@@ -89,24 +89,26 @@ fn records(g:Program,ranges:Words,s:State,plan:Scan,batch:Batch,prior:Row,src:By
   let line=src[pos..end]
   row=Row(line,prior.file,row.nr+1,row.fnr+1)
   pos=if end==src.len then end else end+1
-  let mut active=!numbered || by_number(test,if global then row.nr else row.fnr)
   if changed_fs(s) { fs=refresh_fs(s) }
-  if predicate {
-   let v=if test.index==0 then line else field(line,fs,test.index)
-   let yes=if len_test then length_match(v.len,test.number,rule)
-    else if natural then integer_match(v,test.rhs,test.number,rule)
-    else if variable then relates_op(compare(s,source(v),load_val(s.vars,s.values,test.binding)),test.op)
-    else string_match(test,v)
-   active=yes!=test.negate
+  scratch {
+   let mut active=!numbered || by_number(test,if global then row.nr else row.fnr)
+   if predicate {
+    let v=if test.index==0 then line else field(line,fs,test.index)
+    let yes=if len_test then length_match(v.len,test.number,rule)
+     else if natural then integer_match(v,test.rhs,test.number,rule)
+     else if variable then relates_op(compare(s,source(v),load_val(s.vars,s.values,test.binding)),test.op)
+     else string_match(test,v)
+    active=yes!=test.negate
+   }
+   let f=make_frame(s,row.line,row.file,row.nr,row.fnr,fs)
+   if q.rhs!=0 && active!=q.either {
+    active=if right_count then by_number(q.second,if right_nr then row.nr else row.fnr)
+     else condition(f,q.rhs)
+   }
+   if (active && q.skip) || (!active && q.rest==0) { continue }
+   if q.body!=0 && active && interrupted(execute(f,q.body)) { continue }
+   if q.rest!=0 { rules(g,ranges,f,q.rest) }
   }
-  let f=make_frame(s,row.line,row.file,row.nr,row.fnr,fs)
-  if q.rhs!=0 && active!=q.either {
-   active=if right_count then by_number(q.second,if right_nr then row.nr else row.fnr)
-    else condition(f,q.rhs)
-  }
-  if (active && q.skip) || (!active && q.rest==0) { continue }
-  if q.body!=0 && active && interrupted(execute(f,q.body)) { continue }
-  if q.rest!=0 { rules(g,ranges,f,q.rest) }
  }
  row
 }

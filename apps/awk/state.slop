@@ -83,14 +83,15 @@ pub fn compare(s:State,a b:Value)->usize =
 // 32: skip_file (1 when nextfile requested for the current input file)
 // 33: convfmt_gen (bumped whenever CONVFMT is written)
 // 34: rec0_gen (convfmt_gen snapshot when $0 was last rebuilt from fields)
-// 35: has_num_field (1 if a numeric value was assigned to some $k, k > 0)
+// 35: rec0_dirty (1 when a field $k, k > 0, was written and $0 is not yet rebuilt)
 pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:WordMap}
 pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_vals:Words,field_spans:Words,
  control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
  pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor,
  arr_len:Words,slot_link:Words,fn_active:Words,save_words:Words,save_strs:Strings,
- arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words,rng:Words}
+ arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words,rng:Words,
+ for_keys:Words}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
 pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
@@ -272,7 +273,7 @@ pub fn state(g:Program)->State = {
   sk,words(n),words(1),
   Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays),
   words(n),words(n),words(word_len(g.nodes)/5+2),words(0),strings(),
-  words(0),strings(),words(0),words(0),words(0),words(6))
+  words(0),strings(),words(0),words(0),words(0),words(6),words(0))
  store(s,ofmt_id,string("%.6g"))
  store(s,convfmt_id,string("%.6g"))
  // The default subscript separator is ASCII file separator (octal 034).
@@ -480,19 +481,21 @@ pub fn nf(f:Frame)->usize = {
 fn sync_rec0(s:State)->Unit = {
  let c=s.control
  let count=word_get(c,1)
- if count<=1 || word_get(c,35)==0 || word_get(c,34)==word_get(c,33) { return () }
+ if count<=1 || word_get(c,35)==0 { return () }
  let fv=s.field_vals
- if word_len(fv)>0 && word_get(fv,0)==3 { return () }
- let sep=ofs(s)
- let buf=s.scratch
- buf_clear(buf)
- for i in 1..count {
-  if i>1 { buf_append(buf,sep) }
-  if i*3+2<word_len(fv) && word_get(fv,i*3)==3 then buf_append(buf,as_text(s,get_field_val(s,i)))
-  else text_append(buf,s.fields,i)
+ scratch {
+  let sep=ofs(s)
+  let buf=s.scratch
+  buf_clear(buf)
+  for i in 1..count {
+   if i>1 { buf_append(buf,sep) }
+   if i*3+2<word_len(fv) && word_get(fv,i*3)==3 then buf_append(buf,as_text(s,get_field_val(s,i)))
+   else text_append(buf,s.fields,i)
+  }
+  text_set(s.fields,0,buf_bytes(buf))
  }
- text_set(s.fields,0,buf_bytes(buf))
- word_set(c,34,word_get(c,33))
+ set_field_meta(fv,0,1,0,0)
+ word_set(c,35,0)
 }
 
 pub fn read_field_bytes(f:Frame,n:usize)->Bytes = {
@@ -531,7 +534,11 @@ pub fn last_field_cached(f:Frame)->Bytes = {
  let c=f.s.control
  if word_get(c,1)!=0 {
   let count=word_get(c,1)
-  return if count<=1 then text_get(f.s.fields,0) else text_get(f.s.fields,count-1)
+  if count<=1 {
+   sync_rec0(f.s)
+   return text_get(f.s.fields,0)
+  }
+  return text_get(f.s.fields,count-1)
  }
  let n=nf(f)
  if n==0 then f.line else read_field_bytes(f,n)
@@ -554,14 +561,13 @@ fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
  word_set(s.control,35,0)
 }
 
-// Extend NF for a 0-match sub/gsub on $n (n > NF). Only rebuild $0 if
-// the record had already been edited (matching gawk).
+// Extend NF for a 0-match sub/gsub on $n (n > NF). Leave rec0_dirty untouched
+// so $0 rebuilds only if a field write was already pending (matching gawk).
 pub fn extend_fields(f:Frame,n:usize)->Unit = {
  let s=f.s
  if n==0 { return () }
- let was_edited=edited(s)!=0
  let mut count=edited(s)
- if !was_edited {
+ if count==0 {
   materialize(s,f.line,frame_fs(f))
   count=edited(s)
  }
@@ -571,88 +577,47 @@ pub fn extend_fields(f:Frame,n:usize)->Unit = {
    set_field_meta(s.field_vals,i,2,0,0)
   }
   word_set(s.control,1,n+1)
-  if was_edited {
-   let sep=ofs(s)
-   let fv=s.field_vals
-   let buf=s.scratch
-   buf_clear(buf)
-   for i in 1..n+1 {
-    if i>1 { buf_append(buf,sep) }
-    if i*3+2<word_len(fv) && word_get(fv,i*3)==3 then buf_append(buf,as_text(s,get_field_val(s,i)))
-    else text_append(buf,s.fields,i)
-   }
-   text_set(s.fields,0,buf_bytes(buf))
-   set_field_meta(fv,0,1,0,0)
-   word_set(s.control,34,word_get(s.control,33))
-  }
  }
 }
 
 // Changing FS applies to subsequent input. Retain the current fields for
 // later actions, including END, until a new record replaces them.
+// Changing OFS flushes any pending $0 rebuild using the previous OFS.
 pub fn set_variable(f:Frame,id:usize,v:Value)->Unit = {
  if id==opt_fs(f.s) && edited(f.s)==0 { materialize(f.s,f.line,frame_fs(f)) }
+ if id==opt_ofs(f.s) { sync_rec0(f.s) }
  store(f.s,id,v)
 }
 
 // Assignment to $0 resplits the record with the current FS while preserving
-// $0's own type. Rebuilding after a field write uses OFS and marks $0 string.
+// $0's own type. Field writes mark $0 dirty for lazy rebuild on next read.
 pub fn write_field_val(f:Frame,n:usize,val:Value)->Unit = {
  let s=f.s
- let text=as_text(s,val)
  let vk=val.kind
  let vlo=if vk==3 then real_lo(val.num) else 0
  let vhi=if vk==3 then real_hi(val.num) else 0
  if n==0 then {
-  materialize(s,text,current_fs(s))
+  scratch { materialize(s,as_text(s,val),current_fs(s)) }
   set_field_meta(s.field_vals,0,vk,vlo,vhi)
+  word_set(s.control,35,0)
  } else {
-  let sep=ofs(s)
   let v=s.fields
   let fv=s.field_vals
-  let buf=s.scratch
-  buf_clear(buf)
   let mut count=edited(s)
-  if count==0 then {
-   let line=f.line
-   let fs=frame_fs(f)
-   count=1
-   let mut pos=first_cell(line,fs)
-   while pos<=line.len decreases line.len+1-pos {
-    let part=cell(line,fs,pos)
-    let value=if n==count then text else part.text
-    text_set(v,count,value)
-    if n==count then set_field_meta(fv,count,vk,vlo,vhi)
-    else set_field_meta(fv,count,2,0,0)
-    if count>1 { buf_append(buf,sep) }
-    buf_append(buf,value)
-    pos=part.next
-    count=count+1
-   }
-  } else {
-   if n<count {
-    text_set(v,n,text)
-    set_field_meta(fv,n,vk,vlo,vhi)
-   }
-   for i in 1..count {
-    if i>1 { buf_append(buf,sep) }
-    if i!=n && i*3+2<word_len(fv) && word_get(fv,i*3)==3 then buf_append(buf,as_text(s,get_field_val(s,i)))
-    else text_append(buf,v,i)
-   }
+  if count==0 {
+   materialize(s,f.line,frame_fs(f))
+   count=edited(s)
   }
-  for i in count..n+1 {
-   if i>1 { buf_append(buf,sep) }
-   let value=if i==n then text else ""
-   text_set(v,i,value)
-   if i==n then set_field_meta(fv,i,vk,vlo,vhi)
-   else set_field_meta(fv,i,2,0,0)
-   buf_append(buf,value)
+  scratch { text_set(v,n,as_text(s,val)) }
+  set_field_meta(fv,n,vk,vlo,vhi)
+  if n>=count {
+   for i in count..n {
+    text_set(v,i,"")
+    set_field_meta(fv,i,2,0,0)
+   }
+   word_set(s.control,1,n+1)
   }
-  word_set(s.control,1,if count>n then count else n+1)
-  text_set(v,0,buf_bytes(buf))
-  set_field_meta(fv,0,1,0,0)
-  word_set(s.control,34,word_get(s.control,33))
-  if vk==3 { word_set(s.control,35,1) }
+  word_set(s.control,35,1)
  }
 }
 

@@ -99,6 +99,7 @@ pub fn op_atan2()->usize !{} = 90
 pub fn op_rand()->usize !{} = 91
 pub fn op_srand()->usize !{} = 92
 pub fn op_nextfile()->usize !{} = 93
+pub fn op_fflush()->usize !{} = 94
 
 pub fn unsupported_var(name:Bytes)->Bytes !{} = {
  if name=="RS" { return "RS is unsupported; records are separated by newlines" }
@@ -193,6 +194,7 @@ fn builtin_opcode(name:Bytes)->usize !{} = {
  if name=="atan2" { return 90 }
  if name=="rand" { return 91 }
  if name=="srand" { return 92 }
+ if name=="fflush" { return 94 }
  0
 }
 
@@ -484,6 +486,8 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
   if count!=0 { fail(p,"rand takes no arguments") }
  } else if op==92 then {
   if count>1 { fail(p,"srand takes at most one argument") }
+ } else if op==94 then {
+  if count>1 { fail(p,"fflush takes at most one argument") }
  } else fail(p,"unsupported function")
  build(g,op,first,0,0)
 }

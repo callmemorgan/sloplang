@@ -93,7 +93,7 @@ fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
 }
 
 pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
- let w=skip_any(s,start,"-0+ #")
+ let w=skip_any(s,start,"-0+ #'")
  let flags=s[start..w]
  let width_star=w<s.len && s[w]==42
  let dot=if width_star then w+1 else skip_any(s,w,"0123456789")
@@ -192,7 +192,7 @@ pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
 }
 
 pub fn append_padded_buf_raw(output:Buffer,code width_req digits flags:usize,text:Bytes)->Unit = {
- let nonfin=code>=4 && code<=9 && text.len>=3 &&
+ let nonfin=code>=4 && text.len>=3 &&
   (starts_with(text,0,"+i") || starts_with(text,0,"-i") || starts_with(text,0,"+n") ||
    starts_with(text,0,"-n") || starts_with(text,0,"+I") || starts_with(text,0,"-I") ||
    starts_with(text,0,"+N") || starts_with(text,0,"-N"))
@@ -237,7 +237,7 @@ pub fn append_padded_buf(output:Buffer,spec:Spec,text:Bytes)->Unit = {
 
 pub fn append_padded(mut output:ByteVec,spec:Spec,text:Bytes)->Unit = {
  let mode=spec.mode
- let nonfin=contains("diuoxX",mode[0]) && text.len>=3 &&
+ let nonfin=contains("diuoxXeEfFgG",mode[0]) && text.len>=3 &&
   (starts_with(text,0,"+i") || starts_with(text,0,"-i") || starts_with(text,0,"+n") ||
    starts_with(text,0,"-n") || starts_with(text,0,"+I") || starts_with(text,0,"-I") ||
    starts_with(text,0,"+N") || starts_with(text,0,"-N"))
