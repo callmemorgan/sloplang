@@ -183,6 +183,8 @@ class Side:
 
     def imported(self, path):
         """How a file is spelled in a use line, or None if it can't be."""
+        if not path.endswith(".slop"):
+            return None
         spelled = ".".join(path[:-5].split(os.sep))
         try:
             self.program.tree(f"use {spelled}.{{x}}\n".encode(errors="surrogateescape"), path)
@@ -354,6 +356,8 @@ class Changes:
 
     def side(self, label, folder, files):
         sources, links = {}, {}
+        # What a link calls a Slop file is one.
+        aimed = {os.path.normpath(os.path.join(os.path.dirname(path), os.fsdecode(data))) for path, (kind, data) in files.items() if kind == "link" and path.endswith(".slop")}
         # Without any links yet, no file can end up outside the folder.
         for path, (kind, data) in sorted(files.items(), key=lambda row: row[1][0] == "link"):
             if kind == "module":
@@ -369,7 +373,7 @@ class Changes:
                     self.skip(SimpleNamespace(label=label), path, f"this link can't be copied: {error.strerror}")
                 continue
             target.write_bytes(data)
-            if path.endswith(".slop"):
+            if path.endswith(".slop") or path in aimed:
                 try:
                     path.encode()
                 except UnicodeEncodeError:
@@ -544,6 +548,9 @@ class Changes:
             if files is None or self.library is None and os.path.relpath(path, base or ".").startswith("std" + os.sep):
                 continue
             seen |= files
+            if not names and any(path in (side.base(other)[1] or ()) for other in side.files if other != path):
+                # Another file imports something that isn't public any more. That's its mistake.
+                continue
             if not names:
                 # Nothing can import this file, so it's all right to make a program of it.
                 file = os.path.join(side.folder, path)

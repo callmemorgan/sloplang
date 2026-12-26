@@ -32,7 +32,7 @@ print_help() {
         '       slop cover [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--file FILE] [--function NAME] [--variant NAME] [--since REVISION] [--std] [--all] [--check] [--json] [NAME ...]' \
         '       slop receipt FILE [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--skip proof|tests|inputs] [--json]' \
         '       slop refs FILE[:LINE[:COLUMN]] [--symbol NAME] [--callers] [--root DIR] [--std-root DIR] [--json]' \
-        '       slop mcp [--root DIR] [--std-root DIR]' \
+        '       slop mcp [--root DIR] [--std-root DIR] [--read-only]' \
         '       slop lsp [--root DIR] [--std-root DIR] [--contracts]' \
         '       slop changes [BASE [HEAD]] [--strict] [--entry FILE] [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--json | --markdown]' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \

@@ -1066,10 +1066,37 @@ class CommandTests(unittest.TestCase):
                         raise OSError(5, "Input/output error")
                     real(source, target)
                 with patch("os.replace", fail), self.assertRaises(Problem) as caught:
-                    rename.swap(staged, kept)
+                    rename.swap(staged, kept, dict.fromkeys(paths, b"old"), dict.fromkeys(paths, b"new"))
                 self.assertIn(message, str(caught.exception))
                 left = [Path(path).read_text() for path in paths]
                 self.assertEqual(left, ["old"] * 3 if len(broken) == 1 else ["new", "old", "old"])
+
+    def test_a_change_right_before_the_swap(self):
+        paths = [str(self.work / name) for name in ("main.slop", "lib.slop")]
+        for path in paths:
+            Path(path).write_text("old")
+        staged, kept = ({path: rename.stage(path, text, ".slop-rename-") for path in paths} for text in (b"new", b"old"))
+        Path(paths[1]).write_text("theirs")
+        with self.assertRaises(Problem) as caught:
+            rename.swap(staged, kept, dict.fromkeys(paths, b"old"), dict.fromkeys(paths, b"new"))
+        self.assertEqual((caught.exception.code, [Path(path).read_text() for path in paths]), ("stale_context", ["old", "theirs"]))
+        self.assertIn("it has just changed", str(caught.exception))
+
+    def test_a_change_during_rollback(self):
+        paths = [str(self.work / name) for name in ("main.slop", "lib.slop")]
+        for path in paths:
+            Path(path).write_text("old")
+        staged, kept = ({path: rename.stage(path, text, ".slop-rename-") for path in paths} for text in (b"new", b"old"))
+
+        def fail(source, target, real=os.replace):
+            if target == paths[1]:
+                Path(paths[0]).write_text("theirs")
+                raise OSError(5, "Input/output error")
+            real(source, target)
+        with patch("os.replace", fail), self.assertRaises(Problem) as caught:
+            rename.swap(staged, kept, dict.fromkeys(paths, b"old"), dict.fromkeys(paths, b"new"))
+        self.assertIn("Could not put back the old text", str(caught.exception))
+        self.assertEqual([Path(path).read_text() for path in paths], ["theirs", "old"])
 
     def test_files_keep_their_mode_and_nothing_is_left_behind(self):
         os.chmod(self.work / "lib.slop", 0o640)

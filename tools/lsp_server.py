@@ -22,6 +22,7 @@ from urllib.parse import quote, unquote_to_bytes
 
 import cover
 from cover import Commands
+from edits import above
 import fmt
 from focus_names import large
 import mcp_server
@@ -1195,7 +1196,7 @@ class Server(mcp_server.Server):
         if not row:
             return None, ""
         # A comment is code here, so nothing in it can turn into a link or a picture.
-        comment = file.source[self.tools.comment(file.source, row.start):row.start].decode(errors="replace").splitlines()
+        comment = file.source[above(file.source, row.start):row.start].decode(errors="replace").splitlines()
         code = "\n".join([*(line.strip() for line in comment), row.signature, *("  " + clause for clause in row.contract)])
         note = ""
         if row.kind == "function" and row.effects is None:

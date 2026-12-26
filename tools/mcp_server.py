@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import select
 import signal
 import subprocess
@@ -23,12 +24,14 @@ from types import SimpleNamespace
 
 import changes
 import cover
+from edits import Code, above, applied, covered, edited, empty, ending
+from fmt import Failed, discard, stage
 import holes
 import names
 from names import QUOTED, USE, Binding, File, Problem, Program, sources
 import receipt
 import refs
-from rename import explain
+from rename import explain, swap
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # The longest message in bytes, and the longest answers in characters. An agent pays for every word of an answer.
@@ -37,6 +40,10 @@ LONGEST, ANSWER, OUTLINE, OBJECT = 16 << 20, 30_000, 20_000, 400_000
 ABOVE, BELOW = 8, 2
 # A use line with more characters than this isn't shown in full.
 WIDE = 600
+# How many characters of unseen code an answer has room for, how many mistakes, and how many drafts the server keeps.
+SHOWN, MOST, DRAFTS = 20_000, 10, 20
+# New versions of files wait under this name until all of them are written.
+STAGED = ".slop-edit-"
 TOP = ("function", "record", "union", "callback type")
 KINDS = {"function": "function", "tags": "union", "callback": "callback type", "static_callback": "callback type"}
 SURROGATE = re.compile("[\ud800-\udfff]")
@@ -55,6 +62,11 @@ def revision(source):
     return hashlib.sha256(source).hexdigest()[:16]
 
 
+def sealed(source):
+    """A short name for some code as an agent sees it."""
+    return revision(source.decode(errors="replace").encode())
+
+
 def parsed(line):
     """A JSON value. The tools need deep recursion, and older versions of Python would crash on deeply nested JSON."""
     depth = 0
@@ -68,6 +80,11 @@ def parsed(line):
 
 def refuse_constant(name):
     raise ValueError(f"{name} isn't JSON")
+
+
+def spell(name):
+    """The parts of a name that can start with the path of a file."""
+    return [part for part in re.split(r"[./:]", name) if part] or [name]
 
 
 def say(text, name="slop mcp"):
@@ -115,6 +132,10 @@ def detail(row, source=b""):
         who = f"argument {row['argument']} of {row['callee'].rpartition('.')[2]}: " if "argument" in row and "callee" in row else ""
         return f"{text} ({who}expected {row['expected']}, got {row['actual']})"
     return text + (f". {row['help']}" if row.get("help") else "")
+
+
+def either(names):
+    return " or ".join([*names[:5], *["others"] * (len(names) > 5)])
 
 
 class Declaration:
@@ -383,6 +404,10 @@ class Tools:
         self.hints = HINTS
         # The signatures and contracts that this session has shown, by file and name, and those in the current answer.
         self.seen, self.shown = {}, {}
+        # The same for the source of declarations, which an edit can replace only if the agent knows it.
+        self.given, self.giving = {}, {}
+        # The new versions of files that an edit didn't save, by number.
+        self.drafts, self.count, self.read_only = {}, 0, False
 
     # Running the other tools
 
@@ -564,10 +589,11 @@ class Tools:
         report = tried("suite", "nobody knows what the tests reach", self.tested, suite, functions) if suite and functions else None
         for choices in chosen:
             for path, source, row, _ in choices:
-                first = self.comment(source, row.start)
+                # Comments above it and at its end are a part of it.
+                first, last = above(source, row.start), ending(source, row.end)
                 line = File(path, source).position(first)[0]
                 entry = {"name": row.name, "kind": row.kind, "file": project.label(path), "line": line, "end_line": row.last, "revision": revision(source), "signature": row.signature, "contract": row.contract,
-                         "source": source[first:row.end].decode(errors="replace")}
+                         "source": source[first:last].decode(errors="replace")}
                 if any((entry["file"], row.name, line) == (one["file"], one["name"], one["line"]) for one in found):
                     continue
                 same = next((one for one in found if (row.name, entry["source"]) == (one["name"], one["source"])), None)
@@ -665,18 +691,25 @@ class Tools:
         """A short name for the signature and contract of a declaration."""
         return revision("\n".join([one["signature"], *one["contract"]]).encode(errors="replace"))
 
+    def complete(self, rows):
+        """The types whose signature is all there is, among some declarations. Whoever has seen that can replace them."""
+        files, found = {}, {}
+        for file, name in rows:
+            files.setdefault(file, set()).add(name)
+        for file, chosen in files.items():
+            path = os.path.join(self.project.root, file)
+            source = self.project.now[False].get(path)
+            code = self.code(path, source)
+            for row in code.rows:
+                text = source[row.start:row.end]
+                if row.name in chosen and row.kind != "function" and b"//" not in text and self.given.get((file, row.name)) != sealed(code.shown(row)):
+                    found[file, row.name] = sealed(text)
+        return found
+
     def skipped(self, result):
         """The files that weren't searched, and why. The reason can already start with the name of the file."""
         rows = [(self.project.label(row["file"]), self.plain(row["message"])) for row in result["skipped"]]
         return {name: message.removeprefix(name + ":") for name, message in rows}
-
-    def comment(self, source, start):
-        """Where the comment right above a declaration starts."""
-        while True:
-            line = source.rfind(b"\n", 0, max(start - 1, 0)) + 1
-            if start == 0 or not source[line:start].lstrip().startswith(b"//"):
-                return start
-            start = line
 
     def used(self, path, row):
         """The types and functions that a declaration names, in the order they appear."""
@@ -781,9 +814,8 @@ class Tools:
         result = self.answer("holes", *(["--all"] if all else []), "--", self.project.slop(file))
         return self.printed(holes.report, result), result
 
-    def rename(self, symbol, new_name, file=None, line=None, column=None, dry_run=True, revision=None):
-        if not dry_run and not revision:
-            raise Problem("usage", "pass the revision that the dry run gave you")
+    def rename(self, symbol, new_name, file=None, line=None, column=None, dry_run=False, revision=None):
+        only = dry_run or self.read_only
         if (line or column) and not (line and column and file):
             raise Problem("usage", "a position needs file, line and column")
         if file:
@@ -793,16 +825,39 @@ class Tools:
             path, _, symbol = self.only(symbol)
             if not path.startswith(self.project.root.rstrip(os.sep) + os.sep):
                 raise Problem("outside_root", f"{symbol} is part of the standard library, which isn't in this project")
-        result = self.answer("rename", "--file", path, *([f"--at={line}:{column}"] if line else []), *(["--preview"] if dry_run else []),
-                             *([f"--against={revision}"] if revision else []), "--", symbol, new_name)
-        places = {}
-        for row in result["edits"]:
-            places.setdefault(self.project.label(row["file"]), []).append(row["line"])
-        out = [f"{'Would rename' if dry_run else 'Renamed'} {result['kind']} {symbol} to {new_name} in {changes.number(len(result['edits']), 'place')}. "
-               + (f"Nothing is written yet. Revision: {result['revision']}" if dry_run else "The files are written.")]
-        out += [f"  {name}: line{'s' * (len(lines) > 1)} {', '.join(map(str, lines))}" for name, lines in places.items()]
-        out += [f"Still says {symbol.rpartition('.')[2]} in a comment or string: {self.project.label(row['file'])}:{row['line']}" for row in result["mentions"]]
+        before = self.files()
+        try:
+            result = self.answer("rename", "--file", path, *([f"--at={line}:{column}"] if line else []), *(["--preview"] if only else []),
+                                 *([f"--against={revision}"] if revision else []), "--", symbol, new_name)
+        except Problem as problem:
+            if problem.code == "stopped" and not only:
+                self.project.look()
+                now = self.files()
+                if changed := sorted(path for path in before if now.get(path) != before[path]):
+                    raise Problem("stopped", f"{problem}, but these files have changed: {receipt.listed(changed, 10)}") from None
+            raise
+        places, left = {}, {}
+        for rows, found in ((result["edits"], places), (result["mentions"], left)):
+            for row in rows:
+                found.setdefault(self.project.label(row["file"]), []).append(row["line"])
+
+        def lines(name, rows):
+            rows = list(dict.fromkeys(rows))
+            return f"{name}: line{'s' * (len(rows) > 1)} {', '.join(map(str, rows))}"
+        out = [f"{'Would rename' if only else 'Renamed'} {result['kind']} {symbol} to {new_name} in {changes.number(len(result['edits']), 'place')}, and everything still compiles."
+               + (" Nothing is saved, because slop mcp runs with --read-only." if self.read_only else " Nothing is saved." * only)]
+        out += ["  " + lines(name, rows) for name, rows in places.items()]
+        out += [f"Still says {symbol.rpartition('.')[2]} in a comment or string: {lines(name, rows)}" for name, rows in left.items()]
         out += [f"{name}: skipped. {message}" for name, message in self.skipped(result).items()]
+        if not only:
+            self.project.look()
+            now = self.files()
+            for name in places:
+                # Somebody else can have changed the file too.
+                source = before[name][1] if name in before else b""
+                text, known = applied(source, [(row["start"], row["end"], new_name.encode(), None) for row in result["edits"] if self.project.label(row["file"]) == name], name, self.ranges(name, source))
+                if name in now and now[name][1] == text:
+                    self.follow(name, text, known)
         return self.plain("\n".join(out)), result
 
     def files(self):
@@ -817,100 +872,445 @@ class Tools:
                 found[os.path.relpath(path, root)] = "link", os.fsencode(os.path.relpath(real, os.path.dirname(path)))
         return found
 
-    def edited(self, source, edit):
-        """The new contents of a file."""
-        ways = {"content": (), "old_text": ("new_text",), "symbol": ("body",)}
-        given = set(edit) - {"file", "revision"}
-        way = next((way for way, more in ways.items() if given == {way, *more}), None)
-        if not way:
-            raise Problem("usage", "each edit needs either content, or old_text and new_text, or symbol and body")
-        if way == "content":
-            return edit["content"].encode()
-        if way == "old_text":
-            old = edit["old_text"].encode()
-            # Two places can overlap.
-            count = len(re.findall(b"(?=" + re.escape(old) + b")", source)) if old else 0
-            if count != 1:
-                raise Problem("no_match", f"old_text appears {count} times in {edit['file']}, and it has to appear once")
-            return source.replace(old, edit["new_text"].encode())
-        rows = self.project.declarations(edit["file"], source)
-        if isinstance(rows, str):
-            raise Problem("does_not_compile", f"{edit['file']}: {rows}")
-        row = next((row for row in rows if row.name == edit["symbol"] and row.kind == "function"), None)
-        if not row:
-            raise Problem("unknown_name", f"there is no function {edit['symbol']} in {edit['file']}")
-        # Replace everything after the =, also parentheses around the old body. A comment can hold another =.
-        start, body = row.node.kids[-2].end, re.sub(r"\A[ \t\r\n]*=(?!=)", "", edit["body"]).strip(" \t\r\n").encode()
-        equals = start + QUOTED.sub(lambda text: b" " * len(text[0]), source[start:row.body.start]).index(b"=") + 1
-        after = source[row.end:]
-        # What comes next mustn't end up in a comment.
-        ends = b"\n" * (b"//" in body.rpartition(b"\n")[2] and not re.match(rb"[ \t\r]*(\n|\Z)", after))
-        return source[:equals] + b" " + body + ends + after
+    def edit(self, edits=(), draft=None, dry_run=False, prove=False):
+        """Change files if every program that uses them still compiles. Otherwise, keep the new versions as a draft."""
+        if not edits and draft is None:
+            raise Problem("usage", "this needs edits")
+        if draft is not None and draft not in self.drafts:
+            raise Problem("no_draft", f"there's no draft {draft}. " + (f"The last one is {max(self.drafts)}" if self.drafts else "An edit only leaves one if it isn't saved"))
+        old = self.drafts.get(draft) or SimpleNamespace(files={}, unread=[])
+        # Two agents can share this server, so each draft has a number of its own.
+        self.count += 1
+        number, dry = self.count, "read_only" if self.read_only else "dry_run" if dry_run else None
+        for _ in range(3):
+            state, before = self.project.look(), self.files()
+            made = self.proposed(edits, before, old, draft)
+            if made.failed:
+                raise self.failure(made, len(edits), number)
+            found = self.judged(before, made, dry, prove, number)
+            # Any other file can matter to the compiler too.
+            if not found.save or self.project.look() == state:
+                break
+        else:
+            raise Problem("stale_context", "nothing is saved, because other files keep changing while the compiler checks this. Try again")
+        if found.save:
+            try:
+                self.save(made.files)
+            except Problem as problem:
+                if problem.code == "not_editable":
+                    self.keep(number, made)
+                    raise Problem(problem.code, f"{problem}\nOnce that works, pass draft {number} and no edits.", draft=number) from None
+                raise
+            self.drafts.pop(draft, None)
+            for path, one in made.files.items():
+                self.follow(path, one.new, one.known)
+        elif made.files:
+            self.keep(number, made)
+        return found.text, found.data
 
-    def preview_edit(self, edits, prove=False):
-        project, before = self.project, self.files()
-        now, new = dict(before), {}
-        for edit in edits:
-            name = edit["file"]
-            path = os.path.relpath(project.inside(name, None), project.root)
-            # A visible link can lead into a hidden folder.
-            if not path.endswith(".slop") or path not in now and any(part.startswith(".") for part in os.path.normpath(name).split(os.sep)):
-                raise Problem("usage", f"{name} is not a Slop file of this project")
-            for above in list(map(str, Path(path).parents))[:-1]:
-                if now.get(above, ("",))[0] == "file" or os.path.isfile(os.path.join(project.root, above)):
-                    raise Problem("usage", f"{name} can't be a file, because {above} isn't a folder")
-            if path not in now:
-                if why := project.closed.get(os.path.join(project.root, path)):
-                    raise Problem("not_readable", f"{name}: {why}")
-                if "revision" in edit or "content" not in edit:
-                    like = [project.label(one) for one in project.ending(project.parts(name), False)]
-                    raise Problem("not_found", f"there is no file {name}. " + (f"Did you mean {' or '.join(like[:5])}?" if like else "To propose a new one, pass content and no revision"))
-                if os.path.lexists(os.path.join(project.root, path)) or any(one.startswith(path + os.sep) for one in now):
-                    raise Problem("usage", f"{name} is not a file")
-                now[path] = "file", b""
-            elif path not in new or "revision" in edit:
-                # Several edits of one file are all based on what's on disk.
-                there = revision(before[path][1]) if path in before else None
-                if edit.get("revision") != there:
-                    raise Problem("stale_revision", f"{name} {f'has revision {there}' if there else 'is new'}, but this edit is for {edit.get('revision') or 'a new file'}. Read it again before you change it")
-            now[path] = "file", self.edited(now[path][1], {**edit, "file": path})
-            new[path] = now[path][1]
-        same = all(path in before and before[path][1] == source for path, source in new.items())
-        if same:
-            # The programs that use these files are worth checking anyway, and only changed files say which those are.
-            before = {**before, **{path: ("file", source + b"\n") for path, source in new.items()}}
-        project.parse([(path, source) for path, (kind, source) in now.items() if kind == "file"])
-        files = [{"file": path, "revision_if_saved": revision(source)} for path, source in sorted(new.items())]
+    def keep(self, number, made):
+        self.drafts[number] = made
+        while len(self.drafts) > DRAFTS:
+            del self.drafts[min(self.drafts)]
+
+    def failure(self, made, count, number):
+        """Why some edits don't work. The others wait in a draft, so nobody has to send them again."""
+        rows = {}
+        for index, problem in sorted(made.failed.items()):
+            rows.setdefault(str(problem), []).append(f"edits[{index}]")
+        first, left = made.failed[min(made.failed)], count - len(made.failed)
+        text = next(iter(rows)) if count == 1 else "\n".join(f"{' and '.join(names)}: {message}" for message, names in rows.items())
+        if not left or not made.files:
+            return Problem(first.code, text)
+        self.keep(number, made)
+        return Problem(first.code, f"{text}\nNothing is saved. The other {'edit is' if left == 1 else f'{left} edits are'} in draft {number}. Pass that draft and only {'this one' if len(made.failed) == 1 else 'these'} again.", draft=number)
+
+    def parsed(self, name, source):
+        rows = self.project.declarations(name, source)
+        if isinstance(rows, str):
+            raise Problem("does_not_compile", f"{name} can't be read. {rows}\n" + (
+                "It has to be whole declarations, such as fn one()->usize = 1" if name == "code" else "To repair it, pass old_text and new_text, but no symbol"))
+        return Code(source, rows, self.project.program().tree(source, name)[0])
+
+    def proposed(self, edits, before, draft, number=None):
+        """The new version of each file that some edits change, what they would overwrite unseen, and the edits that don't work."""
+        project, files, unread, failed, plan, uses = self.project, dict(draft.files), list(draft.unread), {}, {}, False
+        for path, one in files.items():
+            full = os.path.join(project.root, path)
+            if (before[path][1] if path in before else None) != one.old or os.path.realpath(full) != full or one.old is None and os.path.lexists(full):
+                raise Problem("stale_context", f"{path} has changed since draft {number}. Look at it again, and send your edits without that draft")
+            # An edit can be about something that's only in the draft.
+            project.now[full in project.now[True]][full] = one.new
+        for index, edit in enumerate(edits):
+            try:
+                if {"code", "old_text", "new_text"} & set(edit) not in ({"code"}, {"old_text", "new_text"}):
+                    raise Problem("usage", "each edit needs either code, or old_text and new_text. To delete a declaration, pass its symbol and empty code")
+                code = edit.get("code", "").strip() and self.parsed("code", edit["code"].encode())
+                if "code" in edit and not code and not edit.get("symbol"):
+                    raise Problem("usage", "code is empty. To delete a declaration, pass its symbol")
+                uses = uses or bool(code and code.uses)
+                path = self.place(edit, {row.name for row in code.rows} if code else set(), before, files)
+                for other in files.keys() | plan.keys():
+                    if path.startswith(other + os.sep) or other.startswith(path + os.sep):
+                        raise Problem("usage", f"{path} and {other} can't both be files")
+                plan.setdefault(path, []).append((index, {**edit, "symbol": spell(edit["symbol"])[-1]} if edit.get("symbol") else edit))
+            except Problem as problem:
+                failed[index] = problem
+        for path, rows in plan.items():
+            one = files.get(path) or SimpleNamespace(old=before[path][1] if path in before else None, new=None, became={}, sent=set())
+            now, known = (one.new, one.known) if path in files else (one.old, self.ranges(path, one.old))
+            found = None
+            while rows and not found:
+                try:
+                    found = self.fresh(rows[0][1]["code"]) if now is None and len(rows) == 1 else edited(path, now or b"", [edit for _, edit in rows], self.parsed, known, f"draft {number} of {path}" if path in files else path)
+                    if len(found.new) > names.LARGEST:
+                        raise Problem("usage", f"{path} would have {len(found.new) / (1 << 20):.1f} MiB, and these tools leave out files over {names.LARGEST >> 20} MiB")
+                except Problem as problem:
+                    wrong, found = problem.details.get("edits") or range(len(rows)), None
+                    failed.update({rows[at][0]: problem for at in wrong})
+                    rows = [row for at, row in enumerate(rows) if at not in wrong]
+            if not found:
+                continue
+            became, code = dict(one.became), None
+            for name, start, end, new in found.gone:
+                became[next((first for first, last in became.items() if last == name), name)] = new
+                if not covered(now, start, end, known):
+                    if code is None:
+                        code, file = self.code(path, now), File(path, now)
+                        by_name = {row.name: row for row in code.rows}
+                    row = by_name[name]
+                    unread.append({"symbol": name, "file": path, "line": file.position(code.first(row))[0], "end_line": row.last, "source": code.shown(row)})
+            files[path] = SimpleNamespace(old=one.old, new=found.new, known=found.known, became=became, sent=one.sent | set(found.sent))
+        files = {path: one for path, one in files.items() if one.old != one.new}
+        # A copy in an unrelated declaration or comment doesn't mean that this version has been seen.
+        unread = [row for row in unread if row["file"] in files and self.given.get((row["file"], row["symbol"])) != sealed(row["source"])]
+        return SimpleNamespace(files=files, unread=unread, failed=failed, uses=uses)
+
+    def fresh(self, code):
+        """A new file, exactly as the agent wrote it."""
+        new = code.replace("\r\n", "\n").strip("\n").encode() + b"\n"
+        return SimpleNamespace(new=new, known=[(0, len(new))], sent=[row.name for row in self.parsed("code", new).rows], gone=[])
+
+    def declaring(self, name):
+        """The files of the project that declare a name, with the declaration. If there are none, also why."""
+        root, last = self.project.root.rstrip(os.sep) + os.sep, spell(name)[-1]
+        try:
+            rows = self.project.find(name)[0]
+        except Problem as problem:
+            if problem.code != "unknown_name":
+                raise
+            return {}, str(problem)
+        found = {path[len(root):]: row for path, _, row, _ in rows if path.startswith(root) and row.name == last}
+        path, _, row, _ = rows[0]
+        return found, None if found else f"{last} is only a part of {row.name}. Pass symbol {row.name}" if row.name != last else f"{last} is in the standard library ({self.project.label(path)}), which slop_edit doesn't change"
+
+    def place(self, edit, names, before, made):
+        """The file that an edit is about, as a path from the root. Its code can declare some names."""
+        project, symbol, root = self.project, edit.get("symbol"), self.project.root.rstrip(os.sep) + os.sep
+        old = edit.get("old_text", "").replace("\r\n", "\n").encode()
+
+        def text(path, row=None):
+            source = made[path].new if path in made else before[path][1]
+            return (Code(source).shown(row) if row else source).replace(b"\r\n", b"\n")
+        if "file" not in edit:
+            asked, why = [symbol] if symbol else sorted(names), None
+            if asked:
+                found = {}
+                for name in asked:
+                    rows, reason = self.declaring(name)
+                    found.update(rows)
+                    why = why or reason
+            else:
+                paths = {path for path, (kind, _) in before.items() if kind == "file"} | made.keys()
+                found = {path: None for path in sorted(paths) if old and old in text(path)}
+            for chosen in ({path for path, row in found.items() if old and old in text(path, row)}, found.keys() & made.keys()):
+                if len(chosen) == 1 and len(found) > 1:
+                    return chosen.pop()
+            if len(found) == 1:
+                return next(iter(found))
+            if found:
+                raise Problem("ambiguous_symbol", f"{len(found)} files {'declare ' + either(asked) if asked else 'have this old_text'}. Pass file:" + "".join(f"\n  {path}" + (f":{row.line} {row.signature}" if row else "") for path, row in list(found.items())[:20]))
+            if symbol:
+                raise Problem("unknown_name", why)
+            if old or not asked:
+                raise Problem("no_match" if old else "usage", "no file of this project has this old_text" if old else "pass the file of this edit")
+            raise Problem("usage", f"nothing in this project declares {either(asked)}. Pass file to say where it goes" + "".join("\n" + line for line in (why or "").split("\n")[1:]))
+        name = edit["file"]
+        path = os.path.relpath(project.inside(name, None), project.root)
+        if path not in made and before.get(path, ("",))[0] != "file":
+            path = self.new(edit, name, path, names, before, made)
+        if symbol and len(parts := spell(symbol)) > 1:
+            above = project.parts("/".join(parts[:-1]))
+            if project.parts(path)[-len(above):] != above:
+                raise Problem("unknown_name", f"{symbol} isn't a declaration of {path}. A symbol here has to be a whole function or type")
+        return path
+
+    def new(self, edit, name, path, names, before, made):
+        """Where a path leads that isn't a file yet: to a file whose path ends like that, or to a new one."""
+        project, root = self.project, self.project.root.rstrip(os.sep) + os.sep
+        if why := project.closed.get(os.path.join(project.root, path)):
+            raise Problem("not_readable", f"{name}: {why}")
+        if path.split(os.sep)[0] == "std" and project.library == "std/":
+            raise Problem("outside_root", "std/ is the standard library, which slop_edit doesn't change")
+        # The end of a path is enough, unless this could be a new file. Every program has a main, so that says nothing.
+        like = [] if name.startswith("./") else [one[len(root):] for one in project.ending(project.parts(name)) if one.startswith(root)]
+        about = edit.get("symbol") or "old_text" in edit
+        if len(like) == 1:
+            rows = project.declarations(like[0], made[like[0]].new if like[0] in made else before[like[0]][1])
+            folder = os.path.dirname(name)
+            if about or not isinstance(rows, str) and (names - {"main"}) & {row.name for row in rows} or folder and not os.path.lexists(os.path.join(project.root, folder)):
+                return like[0]
+        if like or about:
+            raise Problem("not_found", f"there is no file {name}. {f'Did you mean {either(like)}? ' * bool(like)}To make a new one, pass ./{path} and only code")
+        # A visible link can lead into a hidden folder.
+        if not path.endswith(".slop") or any(part.startswith(".") for part in os.path.normpath(name).split(os.sep)):
+            raise Problem("usage", f"{name} is not a Slop file of this project")
+        for above in list(map(str, Path(path).parents))[:-1]:
+            if before.get(above, ("",))[0] == "file" or os.path.isfile(os.path.join(project.root, above)):
+                raise Problem("usage", f"{name} can't be a file, because {above} isn't a folder")
+        if os.path.lexists(os.path.join(project.root, path)) or any(one.startswith(path + os.sep) for one in before):
+            raise Problem("usage", f"{name} is not a file")
+        return path
+
+    def judged(self, before, made, dry, prove, number):
+        """What the compiler says about some edits, and whether that's good enough to save them."""
+        project, plain = self.project, self.plain
+        data = {"saved": False, "reasons": [], "draft": None, "compiles": None, "files": [], "checked": [], "problems": [], "unchecked": [], "unread": []}
+        if not made.files:
+            return SimpleNamespace(save=False, text="The files already say exactly that." + " A use line in code only adds names. To remove one, use old_text." * made.uses, data={**data, "reasons": ["unchanged"]})
+        now = {**before, **{path: ("file", one.new) for path, one in made.files.items()}}
         problems, unchecked, programs = self.compiled(self.changing(), before, now)
-        fresh = [row for row in problems if not row["on_disk"]]
+        files = [self.summary(path, one) for path, one in sorted(made.files.items())]
         # Without a program there's nothing that the compiler could refuse.
         good = None if not problems and not programs else not problems
-        out = ["These edits don't change anything."] * same
-        out.append(("It compiles, but not everything was checked." if unchecked else "It compiles.") if good else "It doesn't compile." if fresh else
-                   "It doesn't compile, but neither do the files on disk." if problems else "Nothing could be compiled.")
-        if good:
-            out.append(f"Checked types, ownership and effects in {', '.join(programs[:6])}{f' and {len(programs) - 6} more files' if len(programs) > 6 else ''}, with everything they import.")
-        out += ["The compiler stops at the first mistake in each program, so there can be more."] * bool(problems)
+        # What was broken before can stay broken, as long as this edit isn't the reason for the mistake.
+        broken = [row for row in problems if self.blamed(row, made.files, files)]
+        told = []
         for row in problems:
-            if os.path.isabs(row["file"]):
-                row["file"] = project.label(row["file"])
-        rows = [f"{row['file']}{':%d:%d' % (row['line'], row['column']) if row['line'] else ''}: {row['message']}{', as used by ' + row['program'] if row.pop('again') else ''}"
-                f"{' (also on disk)' * row['on_disk']}{row.pop('excerpt')}" for row in problems]
-        for row in problems:
-            del row["span"]
+            row["file"] = project.label(row["file"]) if os.path.isabs(row["file"]) else row["file"]
+            told.append(plain(f"{row['file']}{':%d:%d' % (row['line'], row['column']) if row['line'] else ''}{' in ' + row['owner'] if row['owner'] else ''}: {row['message']}{', as used by ' + row['program'] if row.pop('again') else ''}"
+                              f"{' (also on disk)' * row['on_disk']}") + row.pop("excerpt"))
+            row["symbol"] = row.pop("owner")
+            for key in ("span", "breaks", "fresh", "names", "generic"):
+                del row[key]
+        # Nobody would find out that nothing has checked a file. Saying so once is enough.
+        blind = [row for row in unchecked if row.pop("blind", False) and row["file"] in made.files and self.given.get((row["file"], "")) != row["message"]]
+        self.giving.update({(row["file"], ""): row["message"] for row in blind})
+        data.update(compiles=good, files=files, checked=programs, problems=problems, unchecked=unchecked, unread=[{**row, "source": row["source"].decode(errors="replace")} for row in made.unread])
+        result = None
         if prove and good:
             result = self.changing().compared(before, now)
             listed = {row["file"] for row in result["unchecked"]}
             result["unchecked"] += [{"version": "after", "file": row["file"], "message": row["message"], "blocks": True} for row in unchecked if row["file"] not in listed]
             result["passed"] = result["passed"] and not result["unchecked"]
+            data.update({**result, "files": files})
+        weaker = prove and not (result and result["passed"])
+        whys = {"does_not_compile": broken and "this doesn't compile",
+                "unread": made.unread and f"you haven't seen the current version of {receipt.listed([row['symbol'] for row in made.unread], 10)}, which this replaces",
+                "unchecked": blind and f"the compiler can't check {receipt.listed(sorted({row['file'] for row in blind}), 10)}",
+                "regressions" if result and result["regressions"] else "not_compared": weaker and ("there's nothing to compare" if not result else "there are regressions" if result["regressions"] else "not everything could be compared"),
+                "read_only": dry == "read_only" and "slop mcp runs with --read-only", "dry_run": dry == "dry_run" and "this is a dry run"}
+        whys = {key: why for key, why in whys.items() if why}
+        data.update(saved=not whys, reasons=list(whys), draft=number if whys else None)
+        if not whys:
+            out = [f"Saved {receipt.listed([self.line(row) for row in files], 10)}."]
+        else:
+            # A mistake comes first, and nobody has to know what else would be missing.
+            reasons = list(whys.values())[:1] if broken else list(whys.values())
+            out = [f"Nothing is saved{' yet' * (not broken and not dry)}, because {', and '.join(reasons)}."]
+            if broken:
+                out.append(f"To fix this, pass draft {number} and only what has to change in it.")
+            elif not self.read_only:
+                out.append(f"To save it{' anyway' * (list(whys) != ['dry_run'])}, pass draft {number} and no edits.")
+        if good:
+            out.append(f"It compiles in {receipt.listed(programs, 4)}." + " Contracts, proofs and tests weren't checked." * (not prove))
+        elif good is None:
+            out.append("There's no program here that the compiler could check." * (not blind))
+        else:
+            out.append("It doesn't compile, but it didn't before either." * (not broken) + " " * (not broken) + "The compiler stops at the first mistake in each program, so there can be more" + ", also in the new code" * (not broken) + ".")
+        out = [" ".join(filter(None, out))]
+        for row in files:
+            out += [f"{name} loses {'; '.join(lost)}" for name, lost in row["weaker"].items() if not broken and not result]
+            out += [f"The contract of {name} still names {receipt.listed(gone, 5)}, which {'is' if len(gone) == 1 else 'are'} gone." for name, gone in row["dangling"].items()]
+            out += [f"{row['file']} has no main any more, so it's not a program."] * ("main" in row["removed"])
+        if result:
             worse = result["regressions"]
-            first = f"Nothing is saved. Compared with the files on disk: {changes.number(worse, 'regression') if worse else 'no regressions'}" + (
-                "" if result["passed"] or worse else " found, but not everything was checked")
-            told = "\n".join([" ".join(out), "", *changes.lines(result, first, "Tests weren't run.")])
-            return self.plain(told), {"saved": False, "compiles": good, "edited": files, "checked": programs, "problems": problems, **result}
-        out = [" ".join([*out, *["Contracts, proofs and tests weren't checked."] * (not problems), "Nothing is saved."])]
-        out += [*rows, *(f"Not checked: {row['file']}: {row['message']}" for row in unchecked)]
-        return self.plain("\n".join(out)), {"saved": False, "compiles": good, "proofs": "not checked", "edited": files, "checked": programs, "problems": problems, "unchecked": unchecked}
+            first = "Compared with the files on disk: " + (changes.number(worse, "regression") if worse else "no regressions" + " found, but not everything was checked" * (not result["passed"])) + "."
+            out += changes.lines(result, first, "Tests weren't run.")
+        else:
+            missed = [plain(f"Not checked: {row['file']}: {row['message']}") for row in sorted(unchecked, key=lambda row: row["file"] not in made.files)]
+            for rows, what in ((told, "place"), (missed, "file")):
+                out += rows[:MOST] + [f"And {changes.number(len(rows) - MOST, 'more ' + what)}."] * (len(rows) > MOST)
+        unseen = self.unseen(made.unread, number, broken)
+        if unseen and len("\n".join(out + unseen)) > ANSWER:
+            # A cut answer doesn't count as seen. Leave enough space to make progress on the next call.
+            out = [out[0][:1000], "Some details didn't fit. Ask for format json to see more."]
+        return SimpleNamespace(save=not whys, text="\n".join(out + unseen), data=data)
+
+    def blamed(self, row, made, files):
+        """Whether some edits are the reason for a mistake, and not something that was already wrong before."""
+        if row["breaks"]:
+            return True
+        if row["on_disk"]:
+            return False
+        if row["owner"] is None:
+            return row["fresh"]
+        mine = {(one["file"], name) for one in files for name in (*one["changed"], *one["added"], *made[one["file"]].sent)}
+        if (row["file"], row["owner"]) in mine:
+            return True
+        # It's in code that didn't change, so another declaration did.
+        for path, one in made.items():
+            there, here = self.code(path, one.old), self.code(path, one.new)
+            left = {declared.name: declared.signature for declared in here.rows}
+            if any((path, declared.name) in row["names"] and left.get(declared.name) != declared.signature for declared in there.rows):
+                return True
+            # A generic function is only checked for the types that its callers use.
+            word = re.compile(rb"\b%s\b" % re.escape(row["owner"].encode()))
+            if row["generic"] and any((path, declared.name) in mine and word.search(here.source, declared.start, declared.end) for declared in here.rows):
+                return True
+        return False
+
+    def unseen(self, rows, number, broken):
+        """Show the current version of what some edits replace, as much as fits. Only that counts as seen."""
+        out, room, left, long = [], SHOWN, [], []
+        for row in rows:
+            source = row["source"].decode(errors="replace")
+            entry = f"{row['file']}:{row['line']}-{row['end_line']}\n{source}"
+            if len(entry) > SHOWN:
+                long.append(row["symbol"])
+            elif len(entry) > room:
+                left.append(row["symbol"])
+            else:
+                room -= len(entry) + 1
+                out.append(entry)
+                self.giving[row["file"], row["symbol"]] = sealed(row["source"])
+        if out:
+            out.insert(0, "Also, you haven't seen the current version of what this replaces:" if broken else "This is what it replaces:")
+        out += [f"There wasn't enough room for {receipt.listed(left, 10)}. The next answer about draft {number} shows more."] * bool(left)
+        return out + [f"{receipt.listed(long, 10)} {'is' if len(long) == 1 else 'are'} too long to show here. Call slop_focus with format json, or use old_text instead."] * bool(long)
+
+    def summary(self, path, one):
+        """Which declarations of a file are new, gone or different."""
+        there, here = self.code(path, one.old), self.code(path, one.new)
+        old, new = ({row.name: code.shown(row) for row in code.rows} for code in (there, here))
+        found = {"file": path, "revision": revision(one.new), "new": one.old is None, "changed": [name for name in new if name in old and old[name] != new[name]],
+                 "added": [name for name in new if name not in old], "removed": [name for name in old if name not in new], "weaker": {}, "dangling": {}}
+        if one.old is not None and isinstance(self.project.declarations(path, one.old), str):
+            # Nobody knows what was there before.
+            found.update(changed=[name for name in new if name in one.sent], added=[])
+
+        def clauses(source, row):
+            return changes.Item(path, File(path, source), row.node, row.public).clauses
+        rows = {row.name: row for row in here.rows}
+        for row in there.rows:
+            # Nothing fails without a contract, so a missing one is easy to overlook.
+            after = rows.get(one.became.get(row.name) or row.name)
+            if row.contract and after:
+                left = [clause[:2] for clause in clauses(one.new, after)]
+                if lost := [clause[2] for clause in clauses(one.old, row) if clause[:2] not in left]:
+                    found["weaker"][row.name] = lost
+        known = {name.text for use in here.uses for name in use.names} | set(new)
+        for row in here.rows:
+            words = set(re.findall(r"\w+", " ".join(row.contract))) - set(re.findall(r"\w+", row.signature))
+            if gone := sorted(words & set(found["removed"]) - known):
+                found["dangling"][row.name] = gone
+        return found
+
+    def code(self, path, source):
+        """The declarations of a file, or none if it can't be read."""
+        rows = "" if source is None or empty(source) else self.project.declarations(path, source)
+        return Code(source or b"") if isinstance(rows, str) else Code(source, rows, self.project.program().tree(source, path)[0])
+
+    def line(self, row):
+        parts = [f"{what} {receipt.listed(row[what], 10)}" for what in ("changed", "added", "removed") if row[what]]
+        return row["file"] + (" (new)" if row["new"] else f" ({'; '.join(parts)})" if parts else "")
+
+    def ranges(self, path, source):
+        """The parts of a file that this session has shown, if they're still the same. Somebody else may have changed the others."""
+        code, found = self.code(path, source), []
+        for row in code.rows:
+            for start, end in ((code.first(row), code.last(row)), (row.start, row.end)):
+                if self.given.get((path, row.name)) == sealed(source[start:end]):
+                    found.append((start, end))
+                    break
+        return found
+
+    def follow(self, path, source, known):
+        """Remember what the agent knows about the new version of a file."""
+        code = self.code(path, source)
+        for row in code.rows:
+            for start, end in ((code.first(row), code.last(row)), (row.start, row.end)):
+                if covered(source, start, end, known):
+                    self.giving[path, row.name] = sealed(source[start:end])
+                    self.shown[path, row.name] = self.words({"signature": row.signature, "contract": row.contract})
+                    break
+
+    def save(self, made):
+        """Write all files or none, unless somebody has changed one of them."""
+        staged, kept, fresh, folders, done = {}, {}, {}, [], []
+        old = {os.path.join(self.project.root, path): one.old for path, one in made.items() if one.old is not None}
+        try:
+            for path, one in made.items():
+                full = os.path.join(self.project.root, path)
+                try:
+                    if full in old:
+                        staged[full], kept[full] = stage(full, one.new, STAGED), None
+                        kept[full] = stage(full, one.old, STAGED)
+                        continue
+                    for folder in reversed([str(folder) for folder in Path(full).parents if not os.path.lexists(folder)]):
+                        os.mkdir(folder)
+                        folders.append(folder)
+                    draft = os.path.join(os.path.dirname(full), STAGED + secrets.token_hex(8))
+                    with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "wb") as out:
+                        fresh[full] = draft
+                        out.write(one.new)
+                        out.flush()
+                        os.fsync(out.fileno())
+                except Failed as error:
+                    raise Problem("not_editable", f"nothing is saved. {error}") from None
+                except OSError as error:
+                    raise Problem("not_editable", f"nothing is saved, because {path} can't be written: {error.strerror}") from None
+            for path, one in made.items():
+                full = os.path.join(self.project.root, path)
+                if (Path(full).read_bytes() if os.path.lexists(full) else None) != one.old:
+                    raise Problem("stale_context", f"nothing is saved, because {path} has just changed. Look at it again")
+            with self.lock:
+                if self.stopped:
+                    raise Problem("stopped", "stopped")
+            try:
+                for full, draft in fresh.items():
+                    # Unlike a rename, this never replaces a file.
+                    os.link(draft, full)
+                    done.append(full)
+                swap(staged, kept, old, {os.path.join(self.project.root, path): one.new for path, one in made.items()})
+            except (Problem, OSError) as error:
+                stuck = []
+                for full in done:
+                    # A later save belongs to somebody else, even while we're rolling back.
+                    path = self.project.label(full)
+                    try:
+                        if os.path.samefile(full, fresh[full]) and Path(full).read_bytes() == made[path].new:
+                            os.unlink(full)
+                        else:
+                            stuck.append(path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        stuck.append(path)
+                if stuck or isinstance(error, Problem) and error.details.get("unrestored"):
+                    more = f". Could not remove {', '.join(stuck)}" if stuck else ""
+                    raise Problem("stale_context", f"couldn't undo all the changes. {error}{more}. Check the files before trying again") from None
+                raise Problem(error.code, f"nothing is saved. {error}") if isinstance(error, Problem) else Problem("not_editable", f"nothing is saved, because a new file can't be written: {error.strerror}") from None
+            folders = []
+        finally:
+            # Whatever happens to these, the answer is about the files themselves.
+            for draft in (*staged.values(), *kept.values(), *fresh.values()):
+                with contextlib.suppress(OSError):
+                    if draft:
+                        discard(draft)
+            for folder in reversed(folders):
+                with contextlib.suppress(OSError):
+                    os.rmdir(folder)
 
     def changing(self):
         """A comparison of two versions, which stops with this call. Nobody chose the root as the folder where imports start."""
@@ -925,21 +1325,34 @@ class Tools:
         """Compile everything that an edit is part of, in its new version. Say which mistakes the old one has too, unless nobody asks. Leave out programs that aren't `mine`."""
         problems, unchecked, checked = [], [], set()
 
+        def words(line):
+            # A new comment doesn't make it another mistake.
+            return QUOTED.sub(lambda text: b"" if text[0].startswith(b"//") else text[0], line).strip()
+
         def told(side, file, message, line=None, column=None, around=0, start=None, end=None, **details):
             """A mistake in one version. It's the same one in the other version if it's about the same code, wherever that is now."""
             source = side.files.get(file) or self.project.now[True].get(file, b"")
             rows = source.split(b"\n")
-            text = rows[line - 1].strip() if line and line <= len(rows) else b""
+            text = words(rows[line - 1]) if line and line <= len(rows) else b""
             at = sum(len(row) + 1 for row in rows[:line - 1]) + (column or 1) - 1 if text else -1
-            owner = next((key for key, item in side.items.items() if key[0] == file and item.node.start <= at < item.node.end), None)
-            return {"file": file, "line": line, "column": column, "message": message, "excerpt": excerpt(source, line, around) if text else "", "span": (start, end), **details}, (file, message, text, owner)
+            owner = next((item for key, item in side.items.items() if key[0] == file and item.node.start <= at < item.node.end), None)
+            row = {"file": file, "line": line, "column": column, "message": message, "excerpt": excerpt(source, line, around) if text else "", "span": (start, end), "owner": owner and owner.name, **details}
+            if compare and side is work.new:
+                # What the code around it names tells whether an edit somewhere else can be the reason.
+                named = set(re.findall(r"\w+", source[owner.node.start:owner.node.end].decode(errors="replace"))) if owner else set()
+                reach = set().union(*(one.imports(file) for one in (work.old, work.new) if file in one.uses))
+                row.update(message=message + self.hinted(work, file, owner, row), generic=bool(owner and owner.kind == "function" and owner.head[0]), names={(file, name) for name in named} | {key for key in reach if key[1] in named},
+                           fresh=not text or text not in map(words, work.old.files.get(file, b"").split(b"\n")))
+            return row, (file, message, text, owner and owner.key)
 
-        def tell(mistake, was, program=None):
-            row = {**mistake[0], "program": program or mistake[0]["file"], "on_disk": bool(was) and was[1] == mistake[1], "again": False}
+        def tell(mistake, was, program=None, breaks=None):
+            row = {**mistake[0], "program": program or mistake[0]["file"], "on_disk": bool(was) and was[1] == mistake[1], "again": False, "breaks": not was if breaks is None else breaks}
             known = [one for one in problems if all(row[key] == one[key] for key in ("file", "line", "column", "message"))]
             # Another program can reach the same mistake only since the edit.
             if all(one["on_disk"] and not row["on_disk"] for one in known):
                 problems.append({**row, "again": bool(known)})
+            for one in known:
+                one["breaks"] |= row["breaks"]
 
         def unreadable(side, path):
             """The mistake that keeps a file from being read or imported, if there is one."""
@@ -953,6 +1366,19 @@ class Tools:
                         return told(side, path, f"cannot find {name}", *File(path, side.files[path]).position(use.start(1)))
                 return told(side, path, f"one of its imports is missing: {name}")
             return None
+
+        def form(side, path, base):
+            """How to compile one file of a version: as the program that it is, or else with one that imports it."""
+            if path in side.mains:
+                return path, base, os.path.join(side.folder, path)
+            names = sorted((item for item in side.items.values() if item.path == path and item.public), key=lambda item: item.kind != "function")
+            place = os.path.relpath(path, base or ".")
+            if names and side.imported(place) and (work.library is not None or not place.startswith("std" + os.sep)):
+                return "alone", base, {names[0].name: path}
+            # Nothing can import it, so it's all right to make a program of it. Other programs can still see the file itself.
+            copy = os.path.join(side.folder, os.path.dirname(path), changes.ENTRY)
+            Path(copy).write_bytes(side.files[path] + b"\nfn main()->Unit = ()\n")
+            return path, base, copy
 
         def refused(side, name, base, file):
             """The first mistake that the compiler finds in one program."""
@@ -968,21 +1394,51 @@ class Tools:
             # A library outside of the project keeps its own path.
             place = os.path.relpath(place, side.folder) if place.startswith(side.folder + os.sep) else place
             if place.endswith(changes.ENTRY):
-                # The mistake is in how the file is imported.
-                return told(side, next(iter(file.values())), cover.worded(row), code=row.get("code"))
+                if isinstance(file, dict):
+                    # The mistake is in how the file is imported.
+                    return told(side, next(iter(file.values())), cover.worded(row), code=row.get("code"))
+                place = name
             return told(side, place, detail(row, side.files.get(place) or self.project.now[True].get(place, b"")), row.get("line"), row.get("column"), 2 * (row.get("category") == "syntax"), row.get("start"), row.get("end"),
-                        **{key: row[key] for key in ("code", "expected", "actual", "argument") if key in row})
-        with work.versions(before, now) as (_, _, plans):
+                        **{key: row[key] for key in ("code", "expected", "actual", "argument", "missing") if key in row})
+
+        def earlier(path, base):
+            """The first mistake in the old version of a file, which can have been a program or a library."""
+            if path not in work.old.files:
+                return None
+            first = work.old.base(path)[0]
+            return unreadable(work.old, path) or refused(work.old, *form(work.old, path, base if first is None else first))
+
+        def anywhere(path):
+            """Try a file that no program can import from each folder where its own imports can start."""
+            folders = [str(folder) for folder in Path(path).parents]
+            folders = ["" if folder == "." else folder for folder in folders]
+            found = [{base: refused(side, *form(side, path, base)) for base in folders if side.closure(path, base) is not None} if path in side.files and path not in side.broken else {} for side in (work.old, work.new)]
+            if not found[1]:
+                return False
+            if all(found[1].values()):
+                # It's worth telling about a folder where it worked before.
+                base = next((base for base, error in found[0].items() if not error and base in found[1]), next(iter(found[1])))
+                tell(found[1][base], found[0].get(base), breaks=path not in work.old.files or not all(found[0].values()) if found[0] else None)
+            checked.add(path)
+            return True
+        with work.versions(before, now) as (changed, _, plans):
             if dead := next((problem for side in (work.new, work.old) for problem in side.broken.values() if not problem.module), None):
                 # That's no mistake in the file. The compiler itself failed, and it may work next time.
                 raise dead
             for row in work.unchecked:
                 # Where imports start doesn't matter for a syntax error.
-                if row["version"] == "after" and (row["file"] in work.new.broken or mine(row["file"])):
-                    if row["blocks"] and (found := unreadable(work.new, row["file"])):
-                        tell(found, unreadable(work.old, row["file"]))
-                    else:
-                        unchecked.append({"file": row["file"], "message": row["message"]})
+                path = row["file"]
+                if row["version"] != "after" or path not in work.new.broken and not mine(path):
+                    continue
+                found = unreadable(work.new, path) if row["blocks"] else None
+                was = found and unreadable(work.old, path)
+                if found and (not compare or path in work.new.broken or not was or path in work.old.broken):
+                    tell(found, was)
+                elif found:
+                    # The import was missing before, so nobody can tell whether that's a mistake.
+                    unchecked.append({"file": path, "message": found[0]["message"] + self.above(work.new.missing[path]), "blind": True})
+                elif not (compare and row["blocks"] and path in changed and path in work.new.files and path not in work.new.missing and anywhere(path)):
+                    unchecked.append({"file": path, "message": row["message"], **({"blind": True} if compare and row["blocks"] and path in changed else {})})
             unchecked += [{"file": self.project.label(path), "message": message} for path, message in self.project.closed.items() if path.startswith(self.project.root.rstrip(os.sep) + os.sep)]
             waiting = []
             for key, (base, file) in plans[work.new].items():
@@ -992,37 +1448,69 @@ class Tools:
                     continue
                 # A file that nothing can import became a program of its own.
                 alone = isinstance(key, tuple) and not isinstance(file, dict)
-                waiting.append((os.path.relpath(file, work.new.folder) if alone or isinstance(key, str) else f"g{key[2]}", base, file, alone))
+                waiting.append((os.path.relpath(file, work.new.folder) if alone or isinstance(key, str) else f"g{key[2]}", base, file))
             while waiting:
-                name, base, file, alone = waiting.pop(0)
+                name, base, file = waiting.pop(0)
                 error = refused(work.new, name, base, file)
                 if error and isinstance(file, dict) and len(file) > 1:
                     # One of these files is wrong, or they can't be imported together. That's no mistake.
-                    waiting += [(f"{name}_{index}", base, {item: path}, False) for index, (item, path) in enumerate(file.items())]
+                    waiting += [(f"{name}_{index}", base, {item: path}) for index, (item, path) in enumerate(file.items())]
                     continue
                 paths = set(file.values()) if isinstance(file, dict) else {name}
                 checked |= paths
                 if error:
-                    old = file if isinstance(file, dict) else os.path.join(work.old.folder, name)
-                    if compare and alone and name in work.old.files and not any(old == one for _, one in plans[work.old].values()):
-                        with open(old, "ab") as end:
-                            end.write(b"\nfn main()->Unit = ()\n")
-                    was, there = None, {path for path in paths if path in work.old.files}
-                    if compare and there == paths:
-                        first = work.old.base(min(paths))[0]
-                        first = base if first is None else first
-                        was = refused(work.old, name, first, old)
-                        if not was and first != base:
-                            # The folder where imports start on disk explains more than another guess.
-                            error = refused(work.new, name, first, file)
+                    path = min(paths)
+                    was = earlier(path, base) if compare else None
+                    if compare and not was and path in work.old.files and work.old.base(path)[0] not in (None, base):
+                        # The folder where imports start on disk explains more than another guess.
+                        error = refused(work.new, name, work.old.base(path)[0], file)
                     if error:
-                        tell(error, was, min(paths))
+                        tell(error, was, path)
             files = set().union(*(work.new.base(path)[1] or () for path in checked))
             unused = {}
             for path, name in self.unused(work, files):
                 unused.setdefault(path, []).append(name)
             unchecked += [{"file": path, "message": f"the compiler skips generic functions that nothing uses: {receipt.listed(names, 10)}", **({} if compare else {"unused": names})} for path, names in unused.items()]
         return problems, [row for index, row in enumerate(unchecked) if row not in unchecked[:index]], sorted(checked)
+
+    def above(self, name):
+        """Why an import can be missing, if the root is a folder inside of the one where imports start."""
+        parts, root = name.split("."), self.project.root.split(os.sep)
+        for count in range(1, len(parts)):
+            if root[-count:] == parts[:count] and os.path.isfile(os.path.join(self.project.root, *parts[count:]) + ".slop"):
+                return f". Imports seem to start at {os.sep.join(root[:-count]) or os.sep}, so start slop mcp with that --root"
+        return ""
+
+    def hinted(self, work, file, owner, row):
+        """What else helps to repair a mistake: where an unknown name is, or which other matches need the new case too."""
+        side, missing = work.new, row.get("missing", "").rpartition(".")[2]
+        if row.get("code") == "missing_case" and missing:
+            union = next((item for item in side.items.values() if item.node.kind == "tags" and missing in item.parts and (item.path == file or any(key[0] == item.path for key in side.imports(file)))), None)
+            found = {}
+            for item in side.items.values() if union else ():
+                waiting = [item.node] if item.kind == "function" and item is not owner and (item.path == union.path or any(key[0] == union.path for key in side.imports(item.path))) else []
+                while waiting:
+                    node = waiting.pop()
+                    waiting += node.kids
+                    cases = {arm.kids[0].text for arm in node.kids if arm.kind == "arm"} if node.kind == "match" else set()
+                    if cases & union.parts.keys() and missing not in cases:
+                        found[f"{item.name} ({item.path}:{File(item.path, side.files[item.path]).position(node.start)[0]})"] = None
+            return f". So are these: {receipt.listed(sorted(found), 12)}" * bool(found)
+        name = re.fullmatch(r"unknown (?:function|type|constructor|local) (\w+)", row["message"])
+        if not name or name[1] == "_":
+            return ""
+        found, base = [], side.base(file)[0] or "."
+        for key, item in side.items.items():
+            if (key[1] == name[1] or name[1] in item.parts and item.node.kind == "tags") and key[0] != file:
+                spelled = side.imported(os.path.relpath(key[0], base))
+                found.append((item.public and spelled is not None, spelled, item.name, key[0]))
+        for path, source in self.project.now[True].items() if work.library is None else ():
+            rows = self.project.declarations(path, source) if re.search(rb"\b%s\b" % name[1].encode(), source) else ()
+            found += [(row.public, "std." + ".".join(os.path.relpath(path, self.project.std)[:-5].split(os.sep)), row.name, self.project.label(path)) for row in rows if not isinstance(rows, str) and name[1] in (row.name, *row.members * (row.kind == "union"))]
+        uses = [f"use {spelled}.{{{one}}}" for public, spelled, one, _ in sorted(found, key=lambda one: one[1] or "") if public]
+        if uses:
+            return f". Does it need {' or '.join(uses[:3])}?"
+        return f". {receipt.listed(sorted({path for *_, path in found}), 3)} {'has' if len({path for *_, path in found}) == 1 else 'have'} one, but it isn't pub" if found else ""
 
     def unused(self, work, files):
         """The generic functions that no other code of some files calls, if an edit can matter to them. The compiler only checks one for the types that it's called with."""
@@ -1126,12 +1614,14 @@ TOOLS = {
     "slop_refs": ("Find every use of a name, without grep's false matches.",
                   {"symbol": text(), "file": text(), "line": NUMBER, "callers": flag("Only list the functions that use it")}, ("symbol",)),
     "slop_holes": ("Show the type that each _ in a file needs, and what fits there.", {"file": text(), "all": flag("Try every function")}, ("file",)),
-    "slop_rename": ("Rename a declaration and all its uses. Shows the changes first. To write them, pass dry_run false and the revision it gave you.",
-                    {"symbol": text(), "new_name": text(), "file": text(), "line": NUMBER, "column": NUMBER, "dry_run": flag(), "revision": text()}, ("symbol", "new_name")),
-    "slop_preview_edit": ("Check edits before you save them, in every program that uses the files. Each needs content (a whole file), old_text and new_text, or symbol and body (what follows a function's =).",
-                          {"edits": some({"type": "array", "items": {"type": "object", "required": ["file"], "properties": {
-                              "file": text(), "revision": text("Of the file, as other tools show it"), "content": text(), "old_text": text(), "new_text": text(), "symbol": text(), "body": text()}}}),
-                           "prove": flag("Also compare contracts and proofs")}, ("edits",)),
+    "slop_edit": ("Change .slop files, and save them only if everything that uses them still compiles. An edit is either code or old_text and new_text. "
+                  "code is whole declarations: they replace those of the same name (look at those first), and new ones are added. use lines only add names. "
+                  "What isn't saved is a draft: pass its number with edits to it, or alone to save it.",
+                  {"edits": {"type": "array", "maxItems": 100, "items": {"type": "object", "properties": {
+                      "file": text("Only needed for new names. A new path makes a file"), "symbol": text("Replace this one (empty code deletes it), or only look in it"), "code": text(), "old_text": text(), "new_text": text()}}},
+                   "draft": NUMBER, "dry_run": flag(), "prove": flag("Refuse regressions of contracts, effects and proofs too")}, ()),
+    "slop_rename": ("Rename a declaration, field, parameter or local and all its uses, if everything still compiles.",
+                    {"symbol": text(), "new_name": text(), "file": text(), "line": NUMBER, "column": NUMBER, "dry_run": flag(), "revision": rare(text())}, ("symbol", "new_name")),
     "slop_receipt": ("Check a program in every way: types, proofs, generated inputs and tests.",
                      {"file": text(), "suite": text(SUITE), "skip": {"type": "array", "items": text(enum=["proof", "tests", "inputs"])}}, ("file",)),
     "slop_changes": ("Show what uncommitted edits do to effects, contracts, proofs and signatures. Lines with ! are regressions or couldn't be checked.",
@@ -1143,9 +1633,9 @@ for _, properties, _ in TOOLS.values():
 # fits() explains these to those who break them.
 LIMITS = {"minItems", "maxItems", "minimum"}
 # Only code may contain zero bytes. The compiler says what's wrong with them.
-CODE = {"content", "old_text", "new_text", "body"}
-WRITES, RUNS = {"slop_rename"}, {"slop_focus", "slop_receipt", "slop_changes"}
-INSTRUCTIONS = """Slop's compiler answers these, so prefer them to grep and cat for .slop files. \
+CODE = {"code", "old_text", "new_text"}
+WRITES, RUNS = {"slop_edit", "slop_rename"}, {"slop_focus", "slop_receipt", "slop_changes"}
+INSTRUCTIONS = """Slop's compiler answers these, so prefer them to grep, cat and text edits for .slop files. \
 A symbol is a name like parse or Reply.Failed, and the end of its file's path can come first, as in eval.slop.parse or std.option.map. The end of a path is enough for a file too. \
 Before you finish, run slop_changes. No regressions isn't a proof: read Not checked and Assumed."""
 
@@ -1155,12 +1645,12 @@ def brief(schema):
     return {key: brief(value) if isinstance(value, dict) else value for key, value in schema.items() if key not in LIMITS and not (isinstance(value, dict) and value.get("rare"))}
 
 
-def listed():
-    rows = []
+def listed(read_only=False):
+    rows, able = [], RUNS if read_only else WRITES | RUNS
     for name, (description, properties, required) in TOOLS.items():
-        rows.append({"name": name, "description": description,
+        rows.append({"name": name, "description": description + " This server never saves anything." * (read_only and name in WRITES),
                      "inputSchema": {"type": "object", "properties": brief(properties), **({"required": list(required)} if required else {})},
-                     "annotations": {"readOnlyHint": name not in WRITES | RUNS, "destructiveHint": name in WRITES | RUNS, "openWorldHint": name in RUNS}})
+                     "annotations": {"readOnlyHint": name not in able, "destructiveHint": name in able, "openWorldHint": name in RUNS}})
     return rows
 
 
@@ -1184,7 +1674,7 @@ def fits(value, schema, place):
         for index, item in enumerate(value):
             fits(item, schema["items"], f"{place}[{index}]")
     if kind == "object":
-        for name in schema["required"]:
+        for name in schema.get("required", ()):
             if name not in value:
                 raise Problem("usage", f"{place} needs {name}")
         for name, item in value.items():
@@ -1204,8 +1694,9 @@ class Refused(Exception):
 class Server:
     """Reads one message per line. Tools run one after another in their own thread, so that a long check doesn't hold up a ping."""
 
-    def __init__(self, project, input, output):
+    def __init__(self, project, input, output, read_only=False):
         self.tools, self.input, self.output = Tools(project), input, output
+        self.tools.read_only = read_only
         # The calls that have no answer yet, the one that runs now, and those that the client gave up on.
         self.waiting, self.open, self.current, self.cancelled, self.ending = queue.Queue(), set(), None, set(), False
         self.lock, self.writing, self.done = threading.Lock(), threading.Lock(), threading.Event()
@@ -1253,13 +1744,15 @@ class Server:
 
     def request(self, id, method, params):
         if method == "initialize":
-            wanted, self.tools.seen = params.get("protocolVersion"), {}
+            wanted = params.get("protocolVersion")
+            # A call of the session before can still be running.
+            self.waiting.put((None, None, None))
             self.reply(id, {"protocolVersion": wanted if wanted in VERSIONS else VERSIONS[0], "capabilities": {"tools": {"listChanged": False}},
                             "serverInfo": {"name": "slop", "title": "Slop", "version": "0.1.0"}, "instructions": INSTRUCTIONS})
         elif method == "ping":
             self.reply(id, {})
         elif method == "tools/list":
-            self.reply(id, {"tools": listed()})
+            self.reply(id, {"tools": listed(self.tools.read_only)})
         elif method == "tools/call":
             name, arguments = params.get("name"), params.get("arguments")
             if not isinstance(name, str) or name not in TOOLS:
@@ -1285,45 +1778,57 @@ class Server:
     def call(self, name, arguments):
         """The result of a tool. A tool that fails gives an answer too, so the agent can read why."""
         _, properties, required = TOOLS[name]
-        arguments, form, choices, project = dict(arguments), arguments.get("format"), None, self.tools.project
+        arguments, form, choices, draft, project = dict(arguments), arguments.get("format"), None, None, self.tools.project
         try:
             fits(arguments, {"type": "object", "properties": properties, "required": required}, "the call")
             arguments.pop("format", None)
             tool = getattr(self.tools, name.removeprefix("slop_"))
-            again, self.tools.shown = arguments.pop("include_seen", False), {}
+            again, self.tools.shown, self.tools.giving = arguments.pop("include_seen", False), {}, {}
             if name in ("slop_outline", "slop_focus", "slop_refs") and not arguments.get("suite"):
                 answer, data = project.remember(lambda: tool(**arguments), name, arguments)
             else:
                 project.look()
                 answer, data = tool(**arguments)
+            if name == "slop_focus":
+                self.tools.giving = {**self.tools.complete((row["file"], row["name"]) for entry in data["symbols"] for row in entry.get("context", ())),
+                                     **{(entry["file"], entry["name"]): revision(entry["source"].encode()) for entry in data["symbols"]}}
             if form != "json" and name == "slop_focus":
                 answer = self.tools.focused(answer, again)
             elif form != "json" and name == "slop_outline":
                 answer, full = answer
                 if full:
                     self.tools.shown = {(entry["file"], row["name"]): self.tools.words(row) for entry in data["files"] for row in entry.get("declarations", ())}
+                    self.tools.giving = self.tools.complete(self.tools.shown)
             if form == "json":
+                if name == "slop_edit":
+                    self.tools.giving.update({(row["file"], row["symbol"]): revision(row["source"].encode()) for row in data["unread"]})
                 data = project.short(data)
                 answer = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-                if len(answer) > OBJECT:
+                if len(answer) > OBJECT and name in WRITES:
+                    # The files can be different now, so this can't fail any more.
+                    data = {**{key: value for key, value in data.items() if not isinstance(value, (dict, list)) or key == "reasons"}, "files": sorted({row["file"] for row in data.get("files", data.get("edits", ()))}), "shortened": True}
+                    answer, self.tools.shown, self.tools.giving = json.dumps(data, ensure_ascii=False, separators=(",", ":")), {}, {}
+                elif len(answer) > OBJECT:
                     raise Problem("too_long", f"this answer has {len(answer)} characters. Ask for less at once, or for text")
                 return {"content": [{"type": "text", "text": answer}], "structuredContent": data, "isError": False}
         except Problem as problem:
-            code, answer, choices = problem.code, self.tools.said(problem), problem.details.get("choices")
+            code, answer, choices, draft = problem.code, self.tools.said(problem), problem.details.get("choices"), problem.details.get("draft")
         except (OSError, RecursionError, UnicodeError, MemoryError) as error:
             why = f"{project.label(os.fsdecode(error.filename)) + ': ' if error.filename else ''}{error.strerror}" if isinstance(error, OSError) and error.strerror else str(error) or "there isn't enough memory"
             code, answer = "failed", f"slop couldn't answer: {why}"
         else:
             if len(answer) > ANSWER:
-                self.tools.shown = {}
+                self.tools.shown, self.tools.giving = {}, {}
                 end = answer.rfind("\n", 0, ANSWER)
                 # One long line can be nearly the whole answer.
                 end = end if end > ANSWER - 2000 else ANSWER
                 left = answer.count("\n", end)
                 answer = f"{answer[:end]}\n\nThis is only the start. {changes.number(left, 'more line')} didn't fit. Ask for less at once."
             return {"content": [{"type": "text", "text": answer}], "isError": False}
+        # Nobody has seen what isn't in the answer.
+        self.tools.shown, self.tools.giving = {}, {}
         return {"content": [{"type": "text", "text": answer}], "isError": True,
-                **({"structuredContent": {"error": code, "message": answer, **({"choices": project.short(choices)} if choices else {})}} if form == "json" else {})}
+                **({"structuredContent": {"error": code, "message": answer, **({"choices": project.short(choices)} if choices else {}), **({"draft": draft} if draft else {})}} if form == "json" else {})}
 
     def serve(self):
         try:
@@ -1335,6 +1840,9 @@ class Server:
         """Answer calls until there are no more."""
         while (row := self.waiting.get()) is not None:
             id, name, arguments = row
+            if name is None:
+                self.tools.seen, self.tools.given, self.tools.drafts = {}, {}, {}
+                continue
             self.tools.begin()
             with self.lock:
                 self.current, skip, result = id, self.ending or id in self.cancelled, None
@@ -1353,6 +1861,7 @@ class Server:
                 self.open.discard(id)
             if result is not None and not done:
                 self.tools.seen.update(self.tools.shown)
+                self.tools.given.update(self.tools.giving)
                 try:
                     self.reply(id, result)
                 except (OSError, ValueError):
@@ -1494,6 +2003,7 @@ def main():
     parser = argparse.ArgumentParser(prog="slop mcp", description=__doc__)
     parser.add_argument("--root", metavar="DIR", default=".", help="the project. No tool reads or writes other files, except the standard library (default: the current folder)")
     parser.add_argument("--std-root", metavar="DIR", help="the standard library to use")
+    parser.add_argument("--read-only", action="store_true", help="check edits and renames, but never save them")
     if not (begun := begin(parser)):
         return 2
     args, input, output = begun
@@ -1506,7 +2016,7 @@ def main():
     code = 0
     try:
         cover.handle_signals()
-        Server(project, input, output).run()
+        Server(project, input, output, args.read_only).run()
     except SystemExit as stop:
         code = stop.code
     # A client that's gone can't take what's left, and Python would wait for that.

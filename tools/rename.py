@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import errno
 import gc
 import hashlib
 import json
@@ -580,22 +581,27 @@ def workspace():
                 shutil.rmtree(folder, ignore_errors=True)
 
 
-def swap(staged, kept):
-    """Put every new file in place, or none."""
+def swap(staged, kept, known, changed):
+    """Put every new file in place, or none. Right before that, each one still has to say what's `known`."""
     done = []
     for path in staged:
         try:
+            if Path(path).read_bytes() != known[path]:
+                raise OSError(errno.ESTALE, "it has just changed")
             os.replace(staged[path], path)
             done.append(path)
         except OSError as error:
             stuck = []
             for other in done:
                 try:
+                    if Path(other).read_bytes() != changed[other]:
+                        stuck.append(shown(other))
+                        continue
                     os.replace(kept[other], other)
                 except OSError:
                     stuck.append(shown(other))
-            raise Problem("not_editable", f"cannot replace {shown(path)}: {error.strerror}" + (
-                f". Could not put back the old text of {', '.join(stuck)}" if stuck else "")) from None
+            raise Problem("stale_context" if error.errno == errno.ESTALE else "not_editable", f"cannot replace {shown(path)}: {error.strerror}" + (
+                f". Could not put back the old text of {', '.join(stuck)}" if stuck else ""), unrestored=stuck) from None
 
 
 def write(program, target, changed, known, inside):
@@ -609,15 +615,16 @@ def write(program, target, changed, known, inside):
                     kept[path] = stage(shown(path), program.modules[path].source, STAGED)
                 except OSError as error:
                     raise Problem("not_editable", f"cannot write a file beside {shown(path)}: {error.strerror}") from None
+            # This reads every file of the project, so it comes first.
+            if known is not None and {path for path, found in mentions(program.root, target, inside)[0].items() if found} != known:
+                raise Problem("stale_context", f"another file under {shown(program.root)} started or stopped using {target.name}")
             for path, module in program.modules.items():
                 if Path(path).read_bytes() != module.source:
                     raise Problem("stale_context", f"{shown(path)} changed during the rename")
-            if known is not None and {path for path, found in mentions(program.root, target, inside)[0].items() if found} != known:
-                raise Problem("stale_context", f"another file under {shown(program.root)} started or stopped using {target.name}")
             # If someone has asked to stop by now, do. The signal arrives when held() ends.
             stopped = any(signal.getsignal(number) != signal.SIG_IGN for number in SIGNALS & signal.sigpending())
             if not stopped:
-                swap(staged, kept)
+                swap(staged, kept, {path: program.modules[path].source for path in staged}, changed)
         finally:
             for path in (*staged.values(), *kept.values()):
                 with contextlib.suppress(OSError):
