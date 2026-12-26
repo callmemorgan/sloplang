@@ -1,7 +1,7 @@
 // Compile the requested name filter once. Literal and suffix checks avoid
 // entering the regex engine for the common fixed parts of a filename.
 use apps.common.glob.{expand_glob,valid_glob,end_fits}
-use apps.grep.dialect.{hexadecimal,combine,open_group}
+use apps.grep.dialect.{hexadecimal,combine,open_group,class_body}
 use std.tree.{EntryKind,decode_kind}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern}
@@ -54,8 +54,7 @@ fn token(s:Bytes,i:usize,bracket:Bool)->Token = {
   if bracket || (c!=40 && c!=91) { return Token(i+1,widen(c)) }
   let group=group_end(s,i)
   if c==40 { return Token(if group>i then group else i+1,0) }
-  let first=if starts_with(s,i+1,"^") then i+2 else i+1
-  Token(if starts_with(s,first,"]") then first+1 else first,0)
+  Token(class_body(s,i+1,false),0)
 }
 
 fn in_class(c:u8,bracket:Bool)->Bool = if c==91 || c==93 then c==91 else bracket
@@ -80,10 +79,13 @@ fn uppercase(text:Bytes,syntax:usize)->Bool = {
           continue
         }
       }
-    }
-    else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
-    else if c==35 && flags & 1 != 0 {
+    } else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
+    else if text[i]==35 && flags & 1 != 0 then {
       i=find_byte(text,i,10)
+      continue
+    } else if c==91 && flags & 1 != 0 {
+      bracket=true
+      i=class_body(text,i+1,true)
       continue
     }
     let next=token(text,i,bracket)

@@ -150,6 +150,24 @@ pub fn open_group(s:Bytes,i flags:usize,outer:Words)->usize = {
 
 pub fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
 
+fn skip_blanks(s:Bytes,start:usize)->usize !{} = {
+  let mut i=start
+  while i<s.len decreases s.len-i {
+    if s[i]==35 then { i=find_byte(s,i,10) }
+    else if blank(s[i]) then { i=i+1 }
+    else { break }
+  }
+  i
+}
+
+// A ] is literal at the start of a class, even after a negation or
+// a comment. Start just past the opening bracket.
+pub fn class_body(s:Bytes,start:usize,verbose:Bool)->usize !{} = {
+  let mut i=if verbose then skip_blanks(s,start) else start
+  if i<s.len && s[i]==94 { i=if verbose then skip_blanks(s,i+1) else i+1 }
+  if i<s.len && s[i]==93 then i+1 else i
+}
+
 // Syntax errors end the scan. A valid construct that PCRE2 would read as
 // something else sets limit, and the scan goes on. --engine auto may only
 // switch engines for a real error, even one that comes after the limit.
@@ -288,7 +306,7 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     if !bracket && c==40 then { flags=open_group(s,i,flags,outer) }
     else if !bracket && c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
     else if !bracket && c==124 && word_len(outer)==0 { crossed=false }
-    if verbose && !bracket && c==35 {
+    if verbose && (!bracket || !extended) && c==35 {
       // A comment that ends the pattern would also hide what assemble() adds.
       i = find_byte(s,i,10)
       if extended { vec_extend(mut dst,s[start..i]) }

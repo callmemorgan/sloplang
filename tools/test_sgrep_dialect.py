@@ -194,6 +194,23 @@ class GrepDialectTests(DialectCase):
             with self.subTest(flags=flags):
                 self.assertEqual(self.invoke("-Pn", *flags, "(?x)a[ b]", data=data), b"1:ab\n3:a b\n")
 
+    def test_verbose_comments_inside_classes(self):
+        self.require_pcre()
+        data = b"a\nA\nb\nB\n#\n]\n"
+        for flags in ((), ("-U",), ("--engine=auto",), ("-U", "--no-unicode")):
+            for expr, expected in (
+                    ("(?x)[a # B ] (?i) \\q\n b]", b"a\nA\nb\nB\n"),
+                    ("(?x)[ # C\n ]b]", b"b\nB\n]\n"),
+                    ("(?x)[a # X\n\\#]", b"a\nA\n#\n"),
+                    ("(?x)[a # É\n b]", b"a\nA\nb\nB\n"),
+                    ("(?x)a # É\n", b"a\nA\n"),
+                    ("(?x:[a # A\n b])|#Q", b"a\nb\n")):
+                with self.subTest(flags=flags, expr=expr):
+                    self.assertEqual(self.invoke("-S", *flags, expr, data=data), expected)
+        self.invoke("(?x)[a#]", data=data, status=2)
+        self.assertEqual(self.invoke("-P", "(?x)[a#]", data=data), b"a\n#\n")
+        self.assertEqual(self.invoke("-U", "(?x)a[ # ]\n\\n]b", data=b"a\nb\n"), b"a\nb\n")
+
     def test_smart_case_looks_only_at_literals(self):
         self.require_pcre()
         # Without a literal, case counts. A class or name with an uppercase letter does not hold one.

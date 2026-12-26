@@ -1,6 +1,6 @@
 use apps.grep.sequence.{Scan,sequence,sequence_end}
 use apps.grep.options.{Args,on,text_opt}
-use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags,open_group,blank}
+use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,class_body,inline_flags,open_group,blank}
 use apps.grep.terms.{Mode,term_tree,term_hit}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern,byte_pattern}
@@ -39,15 +39,13 @@ fn required_literal(s:Bytes)->Bytes = {
 }
 
 fn class_end(s:Bytes,start:usize,verbose:Bool)->usize = {
-  let skip = if verbose then " \t\r\n" else ""
-  let mut i = skip_any(s,start+1,skip)
-  if i<s.len && s[i]==94 { i=skip_any(s,i+1,skip) }
-  if i<s.len && s[i]==93 { i=i+1 }
+  let mut i = class_body(s,start+1,verbose)
   while i<s.len decreases s.len-i {
     let c = s[i]
     i = i+1
     if c==93 { return i }
     if c==92 && i<s.len then { i=i+1 }
+    else if verbose && c==35 then { i=find_byte(s,i,10) }
     else if c==91 && i<s.len && s[i]==58 {
       let close = find_bytes(s,i,":]")
       if close==s.len { break }
@@ -285,10 +283,7 @@ fn smart_fold(exprs:WordMap,available fixed extended:Bool)->Result[Bool,Bytes] !
   let outer = words(0)
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
-    if !is_ascii(s) {
-      if !available { return Err("PCRE2 is required for Unicode smart case") }
-      if regex_test(pcre_compile("(?=[^A-Z])\\p{Uppercase}",false),s) { return Ok(false) }
-    }
+    if !available && !is_ascii(s) { return Err("PCRE2 is required for Unicode smart case") }
     let mut flags = 0
     let mut close = 0
     let mut pos = 0
@@ -297,6 +292,15 @@ fn smart_fold(exprs:WordMap,available fixed extended:Bool)->Result[Bool,Bytes] !
       let bracket = pos<close
       let verbose = flags & 1 != 0
       if c>=65 && c<=90 { return Ok(false) }
+      // Only inspect Unicode text that the syntax scan didn't skip, so
+      // an uppercase letter in a comment or a group name doesn't count.
+      if c>=128 {
+        let end=skip_range(s,pos,128,255)
+        if regex_test(pcre_compile("\\p{Uppercase}",false),s[pos..end]) { return Ok(false) }
+        literal=true
+        pos=end
+        continue
+      }
       pos = pos+1
       if fixed then { literal=true }
       else if extended then { if c==92 && pos<s.len { pos=pos+1 } }
@@ -315,11 +319,11 @@ fn smart_fold(exprs:WordMap,available fixed extended:Bool)->Result[Bool,Bytes] !
         } else if contains("pP",e) && pos<s.len then { pos=pos+1 }
         else if !contains("dDwWsSbBAz<>",e) { literal=true }
       } else if verbose && blank(c) then { continue }
+      else if verbose && c==35 then { pos=find_byte(s,pos,10) }
       else if bracket then {
         if starts_with(s,pos-1,"[:") && find_bytes(s,pos,":]")<s.len then { pos=find_bytes(s,pos,":]")+2 }
         else if !contains("^-]",c) { literal=true }
-      } else if verbose && c==35 then { pos=find_byte(s,pos,10) }
-      else if c==91 then { close=class_end(s,pos-1,verbose) }
+      } else if c==91 then { close=class_end(s,pos-1,verbose) }
       else if c==40 then {
         flags = open_group(s,pos,flags,outer)
         if starts_with(s,pos,"?") {

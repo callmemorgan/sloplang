@@ -334,6 +334,14 @@ class FinderTests(FinderCase):
             ("(?U)foo", both), ("(?Ux:foo # Bar\n)", both), ("(?x-U)foo # Bar", both), ("(?U:foo)|Q", ["foo"]),
             ("(?x)foo # b\n|Q", ["foo"]), (r"(?x)foo|\#Q", ["foo"]), ("(?x:foo)|#Q", ["foo"]), ("(?x)foo|(?-x:#Q)", ["foo"])])
 
+    def test_verbose_comments_in_character_classes(self):
+        self.require_pcre()
+        names = ["a", "A", "b", "B", "#", "]"]
+        self.check_names(names, [
+            ("(?x)[a # B ] (?i) \\q\n b]", names[:4]), ("(?x)[ # X\n ]b]", ["b", "B", "]"]),
+            ("(?x)[a # B\n\\#]", ["a", "A", "#"]), ("(?x:[a # A\n b])|#Q", ["a", "b"])])
+        self.assertEqual(self.run_finder("(?x)[a#]", "tree", status=2, error=True), b"")
+
     def test_lazy_repeats_and_unicode_classes(self):
         self.require_pcre()
         self.check_names(self.NAMES, [
