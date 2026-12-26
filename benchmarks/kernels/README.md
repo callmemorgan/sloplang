@@ -14,11 +14,11 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **A Focus without repeats:** the new `slop focus` prints each type and signature only once. With it, Opus used 19% fewer tokens in the same eight changes and got just as many right. For Haiku, it made no clear difference.
 - **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
 - **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
-- **Native code** — With overflow and index checks, Slop runs 2.7% more instructions than Rust and 1.2% more than C++ on average. The latest change cut the instruction count for tree lookup by 9% with Clang, while the GCC count stayed the same.
+- **Native code** — With proofs off (`--no-verify`), Slop runs 1.2% more instructions than checked Rust and 0.3% fewer than checked Clang C++ on average. When `--partial` drops checks it can prove (reported separately), Clang Slop runs 8.0% fewer instructions than checked Rust, 9.4% fewer than checked C++, 4.5% fewer than release Rust and 0.3% fewer than release C++. GCC Slop with `--partial` runs 1.2% fewer than checked G++.
 - **Checking and building** — With proofs off, Slop uses fewer instructions than Rust, Go or C++ to check these programs. The C compiler does most of the build work. In an earlier comparison on 42 small programs, faster compiler hashing cut the instructions for a full check by 39%.
 - **Binary size, startup and memory** — A stripped Slop kernel built with GCC is 19 KiB, while the Rust build is 345 KiB. C++ is 16 KiB with a shared C++ library, or 1,358 KiB with the library built into the file. On Linux, leaving out an unused math library cut Slop's startup instruction count by 25% across the 20 kernels.
 
-These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. [results.json](results.json) lists the exact versions and counts. We keep the [cost of checking and building](build_cost.json) and the [size, startup and memory of the finished programs](footprint.json) in separate files.
+These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. [results.json](results.json) lists the exact versions and counts. We keep the [proof-guided (`--partial`) native counts](partial_native.json), the [cost of checking and building](build_cost.json) and the [size, startup and memory of the finished programs](footprint.json) in separate files.
 
 ![Token and instruction counts for the kernels](../../assets/kernels.svg)
 
@@ -671,36 +671,37 @@ The first three builds check for overflow and bad indices. The next two are the 
 | Instructions per input byte | Slop | Rust, checked | C++, checked | Rust | C++ | Slop, GCC | C++, GCC | Slop ÷ Rust, checked | Slop ÷ C++, checked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [bit_select](bit_select/kernel.slop) | 2.5 | 2.7 | 2.5 | 2.4 | 2.3 | 2.7 | 2.2 | 0.93 | 1.00 |
-| [brackets](brackets/kernel.slop) | 10.9 | 10.3 | 11.3 | 10.7 | 10.7 | 12.4 | 10.3 | 1.05 | 0.96 |
-| [byte_search](byte_search/kernel.slop) | 30.3 | 24.0 | 21.8 | 16.0 | 11.7 | 22.2 | 14.9 | 1.26 | 1.39 |
+| [brackets](brackets/kernel.slop) | 10.2 | 10.3 | 11.3 | 10.7 | 10.7 | 11.7 | 10.3 | 0.99 | 0.90 |
+| [byte_search](byte_search/kernel.slop) | 42.2 | 24.0 | 21.8 | 16.0 | 11.7 | 24.2 | 14.9 | 1.76 | 1.93 |
 | [csv_total](csv_total/kernel.slop) | 23.5 | 21.7 | 22.1 | 21.5 | 22.0 | 15.3 | 18.6 | 1.08 | 1.06 |
-| [decimal_parse](decimal_parse/kernel.slop) | 21.0 | 19.9 | 21.0 | 19.7 | 19.4 | 19.6 | 19.1 | 1.06 | 1.00 |
-| [escape_text](escape_text/kernel.slop) | 23.7 | 22.6 | 30.7 | 22.6 | 28.8 | 23.2 | 24.5 | 1.05 | 0.77 |
+| [decimal_parse](decimal_parse/kernel.slop) | 21.6 | 19.9 | 21.0 | 19.7 | 19.4 | 19.6 | 19.1 | 1.09 | 1.03 |
+| [escape_text](escape_text/kernel.slop) | 22.7 | 22.6 | 30.7 | 22.6 | 28.8 | 23.2 | 24.5 | 1.01 | 0.74 |
 | [even_sum](even_sum/kernel.slop) | 1.6 | 2.0 | 1.6 | 1.6 | 1.6 | 1.9 | 1.9 | 0.78 | 1.00 |
-| [grid_path](grid_path/kernel.slop) | 66.5 | 50.9 | 65.9 | 48.6 | 51.1 | 59.1 | 60.6 | 1.31 | 1.01 |
-| [hash_count](hash_count/kernel.slop) | 6.8 | 5.6 | 5.2 | 5.1 | 4.6 | 7.6 | 5.6 | 1.20 | 1.31 |
-| [lexer](lexer/kernel.slop) | 14.5 | 14.0 | 14.1 | 13.7 | 13.8 | 12.7 | 12.3 | 1.03 | 1.03 |
-| [log_report](log_report/kernel.slop) | 9.7 | 9.4 | 9.3 | 9.3 | 9.9 | 8.3 | 7.7 | 1.03 | 1.05 |
+| [grid_path](grid_path/kernel.slop) | 64.8 | 50.9 | 65.9 | 48.6 | 51.1 | 62.1 | 60.6 | 1.27 | 0.98 |
+| [hash_count](hash_count/kernel.slop) | 5.9 | 5.6 | 5.2 | 5.1 | 4.6 | 6.7 | 5.6 | 1.05 | 1.14 |
+| [lexer](lexer/kernel.slop) | 13.6 | 14.0 | 14.1 | 13.7 | 13.8 | 12.1 | 12.3 | 0.97 | 0.97 |
+| [log_report](log_report/kernel.slop) | 10.2 | 9.4 | 9.3 | 9.3 | 9.9 | 8.3 | 7.7 | 1.08 | 1.10 |
 | [lower_bound](lower_bound/kernel.slop) | 10.8 | 10.1 | 10.0 | 10.0 | 8.3 | 10.9 | 10.1 | 1.07 | 1.08 |
-| [minute_stats](minute_stats/kernel.slop) | 2.3 | 2.2 | 2.5 | 2.0 | 1.8 | 2.6 | 1.9 | 1.05 | 0.91 |
-| [money_format](money_format/kernel.slop) | 65.0 | 57.9 | 60.2 | 55.9 | 51.5 | 45.9 | 42.6 | 1.12 | 1.08 |
+| [minute_stats](minute_stats/kernel.slop) | 2.0 | 2.2 | 2.5 | 2.0 | 1.8 | 2.6 | 1.9 | 0.93 | 0.81 |
+| [money_format](money_format/kernel.slop) | 62.0 | 57.9 | 60.2 | 55.9 | 51.5 | 49.4 | 42.6 | 1.07 | 1.03 |
 | [order_total](order_total/kernel.slop) | 1.4 | 1.9 | 1.4 | 1.9 | 1.4 | 1.8 | 1.3 | 0.75 | 1.00 |
-| [range_merge](range_merge/kernel.slop) | 1.4 | 1.7 | 1.4 | 1.7 | 1.4 | 1.4 | 1.3 | 0.83 | 0.97 |
-| [stack_machine](stack_machine/kernel.slop) | 4.1 | 3.3 | 4.4 | 3.3 | 4.1 | 3.6 | 4.5 | 1.23 | 0.93 |
-| [tree_lookup](tree_lookup/kernel.slop) | 12.8 | 11.5 | 12.1 | 11.5 | 12.1 | 11.2 | 9.9 | 1.11 | 1.06 |
+| [range_merge](range_merge/kernel.slop) | 1.4 | 1.7 | 1.4 | 1.7 | 1.4 | 1.3 | 1.3 | 0.82 | 0.96 |
+| [stack_machine](stack_machine/kernel.slop) | 3.7 | 3.3 | 4.4 | 3.3 | 4.1 | 3.5 | 4.5 | 1.11 | 0.84 |
+| [tree_lookup](tree_lookup/kernel.slop) | 13.1 | 11.5 | 12.1 | 11.5 | 12.1 | 13.3 | 9.9 | 1.13 | 1.08 |
 | [utf8_scan](utf8_scan/kernel.slop) | 11.2 | 14.9 | 14.0 | 12.1 | 10.2 | 8.6 | 8.6 | 0.75 | 0.80 |
-| [varint_sum](varint_sum/kernel.slop) | 11.1 | 10.2 | 11.1 | 16.9 | 16.9 | 11.3 | 14.8 | 1.09 | 1.00 |
-| **Geometric mean** |  |  |  |  |  |  |  | **1.03** | **1.01** |
+| [varint_sum](varint_sum/kernel.slop) | 10.0 | 10.2 | 11.1 | 16.9 | 16.9 | 10.4 | 14.8 | 0.98 | 0.90 |
+| **Geometric mean** |  |  |  |  |  |  |  | **1.01** | **1.00** |
 <!-- end native -->
 
-On [`a540523a`](https://github.com/callmemorgan/sloplang/commit/a540523a06afb00c3c732ca9f3f2f26696059f58), Slop ran fewer instructions than checked Rust in 5 of the 20 kernels and fewer than checked C++ in 9. Five C++ comparisons differed by less than 0.1%. In `even_sum`, for example, Slop and checked C++ were only three instructions apart out of about 1.4 million. Against the usual release builds, Slop ran 6.6% more instructions than Rust and 11.3% more than C++.
+On [`168cec5f`](https://github.com/callmemorgan/sloplang/commit/168cec5ff0b4578569d7e579de01c2fa05e37ab4), `--no-verify` Slop ran fewer instructions than checked Rust in 9 of the 20 kernels and fewer than checked C++ in 9, with three C++ comparisons within 0.1%. In `even_sum`, Slop and checked C++ were only four instructions apart out of about 1.4 million. Against the usual release builds, `--no-verify` Slop ran 5.0% more instructions than Rust and 9.7% more than C++.
 
-The 20 programs and their inputs have stayed the same since [the run after the recursion checks changed](https://github.com/callmemorgan/sloplang/blob/9fa9f0c3be0ca22f37c77e6919fd0c0727eb6b2a/benchmarks/kernels/results.json). With Clang, Slop dropped from 1.128 to 1.027 times the instruction count of checked Rust and from 1.111 to 1.012 times that of checked C++ (by geometric mean). With GCC, Slop ran 1.071 times as many instructions as C++ with just its index checks. Four compiler changes account for most of that improvement.
+The 20 programs and their inputs have stayed the same since [the run after the recursion checks changed](https://github.com/callmemorgan/sloplang/blob/9fa9f0c3be0ca22f37c77e6919fd0c0727eb6b2a/benchmarks/kernels/results.json). With Clang, `--no-verify` Slop dropped from 1.128 to 1.012 times the instruction count of checked Rust and from 1.111 to 0.997 times that of checked C++ (by geometric mean). With GCC, Slop ran 1.071 times as many instructions as C++ with just its index checks. Five sets of compiler changes account for most of that shift:
 
 - **Arithmetic.** Slop's `+?`, `-?` and `*?` return a value or an overflow error. On this machine Slop now [keeps the value](https://github.com/callmemorgan/sloplang/commit/b5ea50d0460f7bd75a5c46eb3eff84effcd7f48a) that Clang or GCC computes while checking for overflow. In `decimal_parse`, each digit takes a multiplication by ten and a subtraction. Its instruction count fell 34% with Clang and 28% with GCC. WebAssembly and builds with machine-code proofs still compare the inputs with the type's limits.
 - **Vector updates.** In `grid_path`, the search calls `visit` for each neighbour. Because `visit` has no loop and exclusive use of two vectors, it can now [update them in place](https://github.com/callmemorgan/sloplang/commit/9af2664fa52d418df5126f8d4b1a5c0a29eefd91) instead of copying their lengths, capacities and pointers in and out. With Clang the program ran 30% fewer instructions. With GCC the count barely changed.
 - **Loop progress.** In `lower_bound`, every step of a binary search shrinks the range between `lo` and `hi`. The compiler can [see that from the code](../../design/verification.md#progress-in-while-loops) and skip the comparison at the end of each step. That saved 30% with Clang and 34% with GCC. In `brackets`, skipping a comparison when the index advances saved 23% and 30%. The compiler still checks the measure on entry and keeps any bounds checks it can't rule out. WebAssembly and builds with proofs keep the independent progress check.
 - **Counters.** In `tree_lookup`, the search stops when it has visited as many nodes as the tree contains. The compiler can now [tell that adding one to the counter is safe](../../design/verification.md#more-counters-in-native-builds). Compared with [the previous run](https://github.com/callmemorgan/sloplang/blob/c2c80aca6d88dd51ad5170e7e4fd76666e0713e4/benchmarks/kernels/results.json), that saved 9.2% with Clang and left the GCC count unchanged. Both builds ran fewer instructions in `csv_total`, `log_report` and `lexer`. In `brackets`, Clang's count fell by 0.2%, while GCC's rose by 0.07%. WebAssembly and builds with proofs keep the earlier rules for counters.
+- **Plain vector operations, borrowed byte slices and continuation-only loop checks.** Since [the `a540523a` run](https://github.com/callmemorgan/sloplang/blob/239ecca536ad6f836f94c32f78a3bc421a81080e/benchmarks/kernels/results.json), Slop added a fast path to `Vec.push` when `len < cap`, skipped destructor checks in `Vec.set` and `clear` for non-owning element types and stopped copying borrowed byte slices. Those changes cut `--no-verify` instruction counts in `hash_count` (-12.5% Clang, -12.0% GCC), `minute_stats` (-11.4% Clang), `varint_sum` (-10.2% Clang, -8.0% GCC), `stack_machine` (-9.6% Clang), `lexer` (-6.5% Clang), `brackets` (-5.7% Clang, -5.5% GCC), `money_format` (-4.6% Clang), `escape_text` (-4.2% Clang) and `grid_path` (-2.6% Clang). Over the same span, Slop changed `while`-loop progress checks to compare consecutive true loop entries instead of measuring on exit. Where `--no-verify` keeps a runtime progress check, that extra entry state raised counts in `byte_search` (+39.5% Clang, +9.0% GCC), `log_report` (+4.6% Clang), `decimal_parse` (+3.1% Clang), `tree_lookup` (+1.9% Clang, +17.9% GCC) and, with GCC, `grid_path` (+5.0%) and `money_format` (+7.5%).
 
 In `order_total`, an [earlier change](https://github.com/callmemorgan/sloplang/commit/c0cf3764b1f3b1e757e9637741b5036dc2d3b4bc) let the compiler rule out recursion at four points in a pipeline of `and_then` and `map_error` calls. The checks stay when recursion is possible and in libraries that can take callbacks from other programs. On 60,000 orders, removing the checks took Slop from 143 instructions per order to 17 with Clang and from 148 to 27 with GCC. Reusing the arithmetic result brought those counts down to 15 and 19. Checked Rust used 20 and checked C++ used 15.
 
@@ -712,6 +713,44 @@ Slop then started checking signed arithmetic with the processor's overflow flag,
 
 Before these changes, we tried removing individual checks in copies of the runtime and generated C code. That pointed us to the loop and vector changes above. Those experiments also showed where other kernels spend their time. Removing both the sum and index checks in `text[at+i]` saved 32% in `byte_search`. Removing the overflow check in `start+step` saved 16% in `hash_count`. In that earlier experiment, removing the checks on the loop and the visit counter saved 15% in `tree_lookup`. The current compiler keeps the visit limit and skips only the overflow check on the increment.
 
+#### Proof-guided check elision (`--partial`)
+
+With `--partial`, Slop tries to prove individual arithmetic, `while`-loop progress, index, slice, `Vec.set`, `Vec.pop` and variable-divisor `usize` division or remainder checks. It drops only the checks it proves and leaves every unproved check in place. We record `--partial` separately in [partial_native.json](partial_native.json), using the same adapters, workloads and answer, allocation and leak checks as `--no-verify`, and keep it separate from the `--no-verify` counts, token counts and trials.
+
+![Native instruction counts with --partial proof-guided check elision](../../assets/kernels-partial.svg)
+
+<!-- native partial -->
+| Instructions per input byte | Slop (`--partial`) | Slop (`--partial`, GCC) | Checks dropped | ÷ Rust, checked | ÷ C++, checked | ÷ Rust | ÷ C++ | GCC ÷ C++, GCC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [bit_select](bit_select/kernel.slop) | 2.4 | 2.5 | 14/22 | 0.90 | 0.96 | 1.00 | 1.04 | 1.12 |
+| [brackets](brackets/kernel.slop) | 11.5 | 12.8 | 12/13 | 1.11 | 1.01 | 1.07 | 1.07 | 1.24 |
+| [byte_search](byte_search/kernel.slop) | 13.8 | 13.6 | 8/11 | 0.57 | 0.63 | 0.86 | 1.18 | 0.92 |
+| [csv_total](csv_total/kernel.slop) | 23.5 | 15.3 | 8/8 | 1.08 | 1.06 | 1.09 | 1.07 | 0.82 |
+| [decimal_parse](decimal_parse/kernel.slop) | 18.6 | 17.2 | 12/12 | 0.94 | 0.89 | 0.95 | 0.96 | 0.90 |
+| [escape_text](escape_text/kernel.slop) | 22.6 | 23.1 | 9/10 | 1.00 | 0.74 | 1.00 | 0.79 | 0.94 |
+| [even_sum](even_sum/kernel.slop) | 1.6 | 1.9 | 9/11 | 0.78 | 1.00 | 1.00 | 1.00 | 1.00 |
+| [grid_path](grid_path/kernel.slop) | 55.7 | 55.4 | 17/21 | 1.09 | 0.85 | 1.14 | 1.09 | 0.91 |
+| [hash_count](hash_count/kernel.slop) | 5.1 | 5.8 | 16/18 | 0.91 | 0.99 | 1.00 | 1.12 | 1.04 |
+| [lexer](lexer/kernel.slop) | 13.3 | 11.7 | 31/31 | 0.94 | 0.94 | 0.97 | 0.96 | 0.95 |
+| [log_report](log_report/kernel.slop) | 9.8 | 8.0 | 27/27 | 1.04 | 1.05 | 1.05 | 0.99 | 1.04 |
+| [lower_bound](lower_bound/kernel.slop) | 8.3 | 8.4 | 23/25 | 0.82 | 0.83 | 0.83 | 1.01 | 0.83 |
+| [minute_stats](minute_stats/kernel.slop) | 2.0 | 2.6 | 15/18 | 0.93 | 0.81 | 1.00 | 1.14 | 1.35 |
+| [money_format](money_format/kernel.slop) | 61.0 | 49.4 | 17/25 | 1.05 | 1.01 | 1.09 | 1.18 | 1.16 |
+| [order_total](order_total/kernel.slop) | 1.4 | 1.8 | 17/19 | 0.75 | 1.00 | 0.75 | 1.00 | 1.36 |
+| [range_merge](range_merge/kernel.slop) | 1.4 | 1.3 | 23/26 | 0.82 | 0.96 | 0.82 | 0.96 | 1.00 |
+| [stack_machine](stack_machine/kernel.slop) | 3.7 | 3.3 | 26/30 | 1.11 | 0.84 | 1.11 | 0.90 | 0.74 |
+| [tree_lookup](tree_lookup/kernel.slop) | 12.1 | 9.9 | 20/29 | 1.05 | 1.00 | 1.05 | 1.00 | 1.00 |
+| [utf8_scan](utf8_scan/kernel.slop) | 11.2 | 8.6 | 1/1 | 0.75 | 0.80 | 0.92 | 1.10 | 1.00 |
+| [varint_sum](varint_sum/kernel.slop) | 10.0 | 10.4 | 7/7 | 0.98 | 0.90 | 0.59 | 0.59 | 0.70 |
+| **Geometric mean** |  |  | **312/364** | **0.92** | **0.91** | **0.95** | **1.00** | **0.99** |
+<!-- end native partial -->
+
+On [`168cec5f`](https://github.com/callmemorgan/sloplang/commit/168cec5ff0b4578569d7e579de01c2fa05e37ab4), `--partial` proves 21 of 162 functions outright and drops 312 of 364 checked sites across the 20 kernels: 166 of 185 overflow checks (89.7%), 38 of 41 `while`-loop progress checks (92.7%), 80 of 104 index checks (76.9%), 17 of 23 slice checks (73.9%), 7 of 7 `Vec.set` checks, 2 of 2 `Vec.pop` checks and 2 of 2 variable-divisor division or remainder checks. Every `--partial` build produces the exact same output, exit status and allocator counts as `--no-verify` on both valid and failing workloads, with zero leaked bytes.
+
+By geometric mean across all 20 kernels, Clang `--partial` runs 0.909 times as many instructions as `--no-verify` Clang: 0.920 times checked Rust (fewer in 12 of 20), 0.906 times checked C++ (fewer in 14 of 20, within 0.1% in 2), 0.955 times usual release Rust and 0.997 times usual release C++. GCC `--partial` runs 0.922 times `--no-verify` GCC and 0.988 times checked G++, even though G++ skips overflow checks.
+
+The biggest drops come where proofs clear out inner-loop progress, index and overflow checks. With Clang, `byte_search` falls from 42.2 to 13.8 instructions per input byte (0.57× checked Rust, 0.63× checked C++, 0.86× release Rust, and 0.92× checked G++ with GCC) and shrinks from 590 to 215 bytes of code. `lower_bound` drops from 10.8 to 8.3 (0.82× checked Rust, 0.83× release Rust), `hash_count` from 5.9 to 5.1 (0.91× checked Rust, 1.00× release Rust), `decimal_parse` from 21.6 to 18.6 (0.94× checked Rust, 0.95× release Rust), `grid_path` from 64.8 to 55.7 (0.85× checked C++, 0.91× checked G++) and `tree_lookup` from 13.1 to 12.1 (1.00× checked and release C++). One code-layout regression remains: in `brackets`, `--partial` drops 12 of 13 checks and shrinks the code from 706 to 375 bytes, yet Clang runs 12% more instructions than `--no-verify` (11.5 vs 10.2) and GCC runs 9% more (12.8 vs 11.7). Keep in mind that `--partial` adds Z3 proof work at build time, which isn't part of these runtime counts, and user-space instruction counts leave out kernel work and don't measure elapsed time.
+
 ### Code size
 
 For the three matched builds, this measures all the code each kernel can reach in its own file, excluding shared libraries. Removing recursion checks cut Slop's `order_total` from 2,089 to 160 bytes and `even_sum` from 347 to 81. The arithmetic change cut `order_total` to 152 bytes.
@@ -720,25 +759,25 @@ For the three matched builds, this measures all the code each kernel can reach i
 | Bytes of code | Slop | Rust | C++ |
 | --- | ---: | ---: | ---: |
 | bit_select | 400 | 411 | 443 |
-| brackets | 717 | 366 | 330 |
-| byte_search | 566 | 271 | 278 |
+| brackets | 706 | 366 | 330 |
+| byte_search | 590 | 271 | 278 |
 | csv_total | 508 | 506 | 605 |
-| decimal_parse | 527 | 336 | 452 |
-| escape_text | 1,382 | 905 | 1,132 |
+| decimal_parse | 580 | 336 | 452 |
+| escape_text | 1,397 | 905 | 1,132 |
 | even_sum | 81 | 91 | 81 |
-| grid_path | 2,097 | 1,520 | 2,510 |
-| hash_count | 992 | 576 | 303 |
-| lexer | 690 | 602 | 632 |
-| log_report | 947 | 828 | 878 |
+| grid_path | 1,852 | 1,520 | 2,510 |
+| hash_count | 598 | 576 | 303 |
+| lexer | 699 | 602 | 632 |
+| log_report | 1,016 | 828 | 878 |
 | lower_bound | 243 | 220 | 221 |
-| minute_stats | 1,007 | 889 | 1,153 |
-| money_format | 2,775 | 1,552 | 2,297 |
+| minute_stats | 971 | 889 | 1,153 |
+| money_format | 3,162 | 1,552 | 2,297 |
 | order_total | 152 | 185 | 184 |
-| range_merge | 933 | 840 | 756 |
-| stack_machine | 1,101 | 756 | 1,070 |
-| tree_lookup | 293 | 200 | 198 |
+| range_merge | 902 | 840 | 756 |
+| stack_machine | 908 | 756 | 1,070 |
+| tree_lookup | 348 | 200 | 198 |
 | utf8_scan | 370 | 474 | 410 |
-| varint_sum | 582 | 455 | 528 |
+| varint_sum | 542 | 455 | 528 |
 <!-- end code -->
 
 ### Memory
@@ -787,7 +826,7 @@ For the projects, the one-line edit rewords a message in a file that no other fi
 - **Building.** The C compiler does most of the work. With proofs off, building a Slop kernel with GCC takes 1.5 times as many instructions as Go and 6.2 times as many as a Rust debug build. After a one-line edit to a project, those ratios rise to 3.5 and 13 because Slop rebuilds everything. Switching from GCC to Clang saves 35% of the instructions for a kernel and 55% for a project after a one-line edit. With the same compiler, C++ builds cost more than Slop builds.
 - **Proving.** `slop check --partial` takes about 43 times as many instructions as `slop check --no-verify` for a kernel and 41 times as many for a project from scratch. Both are still cheaper than checking the same programs in C++.
 
-Slop can't prove any of these kernels or projects as a whole yet. With `--partial`, it proves none of the 162 functions in the kernels and 1 of the 116 in the projects. The next table covers 43 smaller programs in [examples/contracts](../../examples/contracts) that Slop proves in full. Because the two tables use different programs, their costs aren't directly comparable.
+At `068865c1`, when we measured the table above, Slop couldn't prove any of these kernels or projects as a whole, and `--partial` proved none of the 162 functions in the kernels and 1 of the 116 in the projects. On `168cec5f`, `--partial` proves 21 of 162 kernel functions and drops 312 of 364 checked sites across the 20 kernels, plus 2 of 116 project functions and 95 of 192 checked sites across the 3 projects. We haven't re-run the `build_cost` table since `068865c1`. The next table covers 43 smaller programs in [examples/contracts](../../examples/contracts) that Slop proves in full. Because the two tables use different programs, their costs aren't directly comparable.
 
 <!-- proof cost -->
 | Millions of instructions (CPU time) | 43 proved programs |
@@ -939,13 +978,14 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite focus
 .venv/bin/python -m benchmarks.kernels.projects.trials --suite mcp
 .venv/bin/python -m benchmarks.kernels.native
+.venv/bin/python -m benchmarks.kernels.partial_native
 .venv/bin/python -m benchmarks.kernels.build_cost
 .venv/bin/python -m benchmarks.kernels.footprint
 .venv/bin/python -m benchmarks.kernels.report --extended
 .venv/bin/python -m unittest benchmarks.test_kernels
 ```
 
-Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The `footprint` command works the same way with [footprint.json](footprint.json) and takes a few minutes. It needs GCC, Clang, Rust, Go and the static version of the C library. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The `partial_native` command measures the 20 kernels built with `--partial`. It needs Z3, and adding `--save` (which also needs `rsvg-convert`) updates [partial_native.json](partial_native.json), [kernels-partial.svg](../../assets/kernels-partial.svg) and its table on this page. The `footprint` command works the same way with [footprint.json](footprint.json) and takes a few minutes. It needs GCC, Clang, Rust, Go and the static version of the C library. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
 
 The syntax study saves each reply and its exact feedback [before](held_out/before.json) and [after](held_out/after.json) the change. The report reads these files directly. To recheck the feedback, build the two [pinned versions](large/PLAN.md#3-friendlier-syntax-and-messages) separately with `make check`. Copy this revision's `benchmarks/kernels/` directory into each checkout, keeping that checkout's own compiler and library. Run `python -m benchmarks.kernels.trials --suite before --check` in the earlier checkout and `--suite after --check` in the later checkout. Use separate build directories so each compiler checks its own replies.
 
@@ -955,7 +995,7 @@ The syntax study saves each reply and its exact feedback [before](held_out/befor
 - The authors know all four languages and tried to treat them alike, but they chose the tasks. A different set would give different ratios.
 - The language-only count leaves out imports. That helps Slop most in `even_sum`, where the error type and its conversion come from Slop's library while the others declare their own.
 - Slop has no hex or character literals. We write byte limits and bit masks as decimals in all four languages, but keep `'0'` where the others would normally use it.
-- We chose the pipeline in `order_total` before measuring it and kept it because it follows the documented Slop style. Without that kernel, Slop averages 4.4% more instructions than checked Rust, compared with 2.7% across all 20 kernels.
+- We chose the pipeline in `order_total` before measuring it and kept it because it follows the documented Slop style. Without that kernel, `--no-verify` Slop averages 2.8% more instructions than checked Rust, compared with 1.2% across all 20 kernels, and `--partial` averages 7.0% fewer, compared with 8.0% fewer across all 20.
 - All four versions share their names. Slop and Go need names like `BadLevel`, while Rust and C++ could shorten `Bad::BadLevel` to `Bad::Level`. That would save each of them 16 tokens across all kernels.
 - The checked C++ build also stops when unsigned numbers wrap. Where a kernel wraps on purpose, as in `varint_sum`, `bit_select` and `tree_lookup`, C++ has to use a compiler builtin instead of `*` or `+`.
 - Slop has no library call to fill or pad a buffer, so it uses a loop in `money_format` and `hash_count`. Rust uses a library call in both, C++ in the first and Go in the second.

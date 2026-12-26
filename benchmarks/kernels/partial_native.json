@@ -1,0 +1,1614 @@
+{
+ "base_revision": "168cec5ff0b4578569d7e579de01c2fa05e37ab4",
+ "kernels": {
+  "bit_select": {
+   "checks": {
+    "arith": [
+     8,
+     13
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     3,
+     5
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     2
+    ],
+    "total_functions": 10
+   },
+   "code_bytes": {
+    "slop-partial": 329,
+    "slop-partial-gcc": 547
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 180070,
+      "instructions": 1560400,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 210832,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 180070,
+      "instructions": 1620395,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 210832,
+      "releases": 0
+     }
+    },
+    "input_bytes": 642888
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 180107,
+      "instructions": 1560444,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 210816,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 180109,
+      "instructions": 1620487,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 210816,
+      "releases": 0
+     }
+    },
+    "input_bytes": 642747
+   }
+  },
+  "brackets": {
+   "checks": {
+    "arith": [
+     8,
+     9
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     2,
+     2
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 0,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 5
+   },
+   "code_bytes": {
+    "slop-partial": 375,
+    "slop-partial-gcc": 415
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 4004545,
+      "instructions": 11073127,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2476903,
+      "instructions": 12304996,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 964328
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 3863535,
+      "instructions": 10683530,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2394873,
+      "instructions": 11901872,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 929707
+   }
+  },
+  "byte_search": {
+   "checks": {
+    "arith": [
+     6,
+     7
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     1,
+     1
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     1,
+     1
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     2
+    ],
+    "total_functions": 3
+   },
+   "code_bytes": {
+    "slop-partial": 215,
+    "slop-partial-gcc": 307
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1723200,
+      "instructions": 7367746,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1723200,
+      "instructions": 7308019,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 534573
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1714021,
+      "instructions": 7327623,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1713705,
+      "instructions": 7266871,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 532504
+   }
+  },
+  "csv_total": {
+   "checks": {
+    "arith": [
+     5,
+     5
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     1,
+     1
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     0,
+     0
+    ],
+    "proved_functions": 2,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     2,
+     2
+    ],
+    "total_functions": 6
+   },
+   "code_bytes": {
+    "slop-partial": 508,
+    "slop-partial-gcc": 860
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 4333137,
+      "instructions": 13876139,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3042879,
+      "instructions": 9030677,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 589877
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 4329706,
+      "instructions": 13864690,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3040057,
+      "instructions": 9022686,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 589581
+   }
+  },
+  "decimal_parse": {
+   "checks": {
+    "arith": [
+     7,
+     7
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     3,
+     3
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 5
+   },
+   "code_bytes": {
+    "slop-partial": 339,
+    "slop-partial-gcc": 378
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2590477,
+      "instructions": 7948662,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2653436,
+      "instructions": 7322949,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 426055
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2595790,
+      "instructions": 7963897,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2659442,
+      "instructions": 7339502,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 427171
+   }
+  },
+  "escape_text": {
+   "checks": {
+    "arith": [
+     4,
+     4
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     3,
+     4
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     0,
+     0
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     2,
+     2
+    ],
+    "total_functions": 4
+   },
+   "code_bytes": {
+    "slop-partial": 1414,
+    "slop-partial-gcc": 1374
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2479711,
+      "instructions": 7979458,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3156808,
+      "instructions": 8140636,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 352407
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2500297,
+      "instructions": 8044682,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3183254,
+      "instructions": 8208258,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 240888,
+      "releases": 0
+     }
+    },
+    "input_bytes": 355338
+   }
+  },
+  "even_sum": {
+   "checks": {
+    "arith": [
+     4,
+     4
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     2,
+     4
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 0,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 13
+   },
+   "code_bytes": {
+    "slop-partial": 81,
+    "slop-partial-gcc": 89
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 500075,
+      "instructions": 1400390,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 273516,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 500075,
+      "instructions": 1700390,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 273516,
+      "releases": 0
+     }
+    },
+    "input_bytes": 878074
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 499782,
+      "instructions": 1399803,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 273236,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 499782,
+      "instructions": 1698938,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 273236,
+      "releases": 0
+     }
+    },
+    "input_bytes": 878228
+   }
+  },
+  "grid_path": {
+   "checks": {
+    "arith": [
+     8,
+     10
+    ],
+    "divrem": [
+     2,
+     2
+    ],
+    "index": [
+     6,
+     7
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     0,
+     1
+    ],
+    "proved_functions": 0,
+    "set": [
+     1,
+     1
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 4
+   },
+   "code_bytes": {
+    "slop-partial": 1767,
+    "slop-partial-gcc": 1755
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 30,
+      "branches": 4083505,
+      "instructions": 13485867,
+      "peak_heap_bytes": 3145744,
+      "peak_rss_kib": 294568,
+      "releases": 2
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 30,
+      "branches": 4083542,
+      "instructions": 13392246,
+      "peak_heap_bytes": 3145744,
+      "peak_rss_kib": 294568,
+      "releases": 2
+     }
+    },
+    "input_bytes": 250500
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 30,
+      "branches": 4230182,
+      "instructions": 13947418,
+      "peak_heap_bytes": 3145744,
+      "peak_rss_kib": 294520,
+      "releases": 2
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 30,
+      "branches": 4230223,
+      "instructions": 13870576,
+      "peak_heap_bytes": 3145744,
+      "peak_rss_kib": 294520,
+      "releases": 2
+     }
+    },
+    "input_bytes": 250500
+   }
+  },
+  "hash_count": {
+   "checks": {
+    "arith": [
+     6,
+     7
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     5,
+     6
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     2,
+     2
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 11
+   },
+   "code_bytes": {
+    "slop-partial": 540,
+    "slop-partial-gcc": 576
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 799217,
+      "instructions": 4705351,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 950378,
+      "instructions": 5311221,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     }
+    },
+    "input_bytes": 882422
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 756116,
+      "instructions": 4528731,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 906630,
+      "instructions": 5131036,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     }
+    },
+    "input_bytes": 885667
+   }
+  },
+  "lexer": {
+   "checks": {
+    "arith": [
+     17,
+     17
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     8,
+     8
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     6,
+     6
+    ],
+    "proved_functions": 2,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 5
+   },
+   "code_bytes": {
+    "slop-partial": 590,
+    "slop-partial-gcc": 633
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1968442,
+      "instructions": 6498560,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2171833,
+      "instructions": 5739297,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     }
+    },
+    "input_bytes": 489731
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1980784,
+      "instructions": 6528056,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2186305,
+      "instructions": 5770249,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294568,
+      "releases": 0
+     }
+    },
+    "input_bytes": 491956
+   }
+  },
+  "log_report": {
+   "checks": {
+    "arith": [
+     17,
+     17
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     7,
+     7
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     3,
+     3
+    ],
+    "proved_functions": 2,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 5
+   },
+   "code_bytes": {
+    "slop-partial": 876,
+    "slop-partial-gcc": 719
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1183390,
+      "instructions": 4994806,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294688,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1285667,
+      "instructions": 4101115,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294688,
+      "releases": 0
+     }
+    },
+    "input_bytes": 512370
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1182131,
+      "instructions": 4991456,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294688,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1284567,
+      "instructions": 4097939,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 294688,
+      "releases": 0
+     }
+    },
+    "input_bytes": 511656
+   }
+  },
+  "lower_bound": {
+   "checks": {
+    "arith": [
+     11,
+     12
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     6,
+     7
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     3,
+     3
+    ],
+    "proved_functions": 2,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     3,
+     3
+    ],
+    "total_functions": 11
+   },
+   "code_bytes": {
+    "slop-partial": 229,
+    "slop-partial-gcc": 267
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1472599,
+      "instructions": 6559589,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311168,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1825439,
+      "instructions": 6639583,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311168,
+      "releases": 0
+     }
+    },
+    "input_bytes": 788932
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1472754,
+      "instructions": 6559421,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311168,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1824728,
+      "instructions": 6639414,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311168,
+      "releases": 0
+     }
+    },
+    "input_bytes": 788824
+   }
+  },
+  "minute_stats": {
+   "checks": {
+    "arith": [
+     7,
+     8
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     5,
+     7
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 12
+   },
+   "code_bytes": {
+    "slop-partial": 971,
+    "slop-partial-gcc": 1117
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 10,
+      "branches": 250718,
+      "instructions": 1473342,
+      "peak_heap_bytes": 196616,
+      "peak_rss_kib": 311168,
+      "releases": 1
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 10,
+      "branches": 350636,
+      "instructions": 1867859,
+      "peak_heap_bytes": 196616,
+      "peak_rss_kib": 311168,
+      "releases": 1
+     }
+    },
+    "input_bytes": 722638
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 10,
+      "branches": 250766,
+      "instructions": 1473740,
+      "peak_heap_bytes": 196616,
+      "peak_rss_kib": 311168,
+      "releases": 1
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 10,
+      "branches": 350598,
+      "instructions": 1867895,
+      "peak_heap_bytes": 196616,
+      "peak_rss_kib": 311168,
+      "releases": 1
+     }
+    },
+    "input_bytes": 722725
+   }
+  },
+  "money_format": {
+   "checks": {
+    "arith": [
+     10,
+     14
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     3,
+     5
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     3,
+     5
+    ],
+    "proved_functions": 0,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 11
+   },
+   "code_bytes": {
+    "slop-partial": 2698,
+    "slop-partial-gcc": 2956
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 3282669,
+      "instructions": 17379618,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3158175,
+      "instructions": 14081532,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 285282
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 3280253,
+      "instructions": 17363873,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 3155270,
+      "instructions": 14066517,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 284833
+   }
+  },
+  "order_total": {
+   "checks": {
+    "arith": [
+     9,
+     9
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     5,
+     7
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 20
+   },
+   "code_bytes": {
+    "slop-partial": 152,
+    "slop-partial-gcc": 466
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 300072,
+      "instructions": 900391,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 360075,
+      "instructions": 1140416,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 630809
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 300069,
+      "instructions": 900381,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 360069,
+      "instructions": 1140385,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 630483
+   }
+  },
+  "range_merge": {
+   "checks": {
+    "arith": [
+     11,
+     11
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     8,
+     11
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 2,
+    "set": [
+     1,
+     1
+    ],
+    "slice": [
+     1,
+     1
+    ],
+    "total_functions": 11
+   },
+   "code_bytes": {
+    "slop-partial": 902,
+    "slop-partial-gcc": 622
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 12,
+      "branches": 252003,
+      "instructions": 814321,
+      "peak_heap_bytes": 262152,
+      "peak_rss_kib": 311360,
+      "releases": 1
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 12,
+      "branches": 223778,
+      "instructions": 792040,
+      "peak_heap_bytes": 262152,
+      "peak_rss_kib": 311360,
+      "releases": 1
+     }
+    },
+    "input_bytes": 595913
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 12,
+      "branches": 252000,
+      "instructions": 814306,
+      "peak_heap_bytes": 262152,
+      "peak_rss_kib": 311360,
+      "releases": 1
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 12,
+      "branches": 223783,
+      "instructions": 792031,
+      "peak_heap_bytes": 262152,
+      "peak_rss_kib": 311360,
+      "releases": 1
+     }
+    },
+    "input_bytes": 595859
+   }
+  },
+  "stack_machine": {
+   "checks": {
+    "arith": [
+     11,
+     12
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     7,
+     8
+    ],
+    "pop": [
+     2,
+     2
+    ],
+    "progress": [
+     1,
+     1
+    ],
+    "proved_functions": 1,
+    "set": [
+     3,
+     3
+    ],
+    "slice": [
+     2,
+     4
+    ],
+    "total_functions": 7
+   },
+   "code_bytes": {
+    "slop-partial": 908,
+    "slop-partial-gcc": 1141
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 660296,
+      "instructions": 2258355,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 640566,
+      "instructions": 2038498,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 614780
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 659889,
+      "instructions": 2256461,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 640497,
+      "instructions": 2036951,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 614000
+   }
+  },
+  "tree_lookup": {
+   "checks": {
+    "arith": [
+     12,
+     14
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     4,
+     10
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     3,
+     3
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     1,
+     2
+    ],
+    "total_functions": 11
+   },
+   "code_bytes": {
+    "slop-partial": 289,
+    "slop-partial-gcc": 443
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2223932,
+      "instructions": 9451797,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2193931,
+      "instructions": 7753907,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 781209
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 2220113,
+      "instructions": 9435557,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 2190111,
+      "instructions": 7740524,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 781395
+   }
+  },
+  "utf8_scan": {
+   "checks": {
+    "arith": [
+     1,
+     1
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     0,
+     0
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     0,
+     0
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 4
+   },
+   "code_bytes": {
+    "slop-partial": 370,
+    "slop-partial-gcc": 392
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1238015,
+      "instructions": 5097983,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1179608,
+      "instructions": 3943464,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 459746
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 1246883,
+      "instructions": 5144346,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 1187318,
+      "instructions": 3966307,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 460885
+   }
+  },
+  "varint_sum": {
+   "checks": {
+    "arith": [
+     4,
+     4
+    ],
+    "divrem": [
+     0,
+     0
+    ],
+    "index": [
+     1,
+     1
+    ],
+    "pop": [
+     0,
+     0
+    ],
+    "progress": [
+     2,
+     2
+    ],
+    "proved_functions": 1,
+    "set": [
+     0,
+     0
+    ],
+    "slice": [
+     0,
+     0
+    ],
+    "total_functions": 4
+   },
+   "code_bytes": {
+    "slop-partial": 542,
+    "slop-partial-gcc": 463
+   },
+   "failing_workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 666553,
+      "instructions": 3317602,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 810474,
+      "instructions": 3455434,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 331720
+   },
+   "workload": {
+    "builds": {
+     "slop-partial": {
+      "allocator_calls": 0,
+      "branches": 666032,
+      "instructions": 3315320,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     },
+     "slop-partial-gcc": {
+      "allocator_calls": 0,
+      "branches": 810083,
+      "instructions": 3453414,
+      "peak_heap_bytes": 0,
+      "peak_rss_kib": 311360,
+      "releases": 0
+     }
+    },
+    "input_bytes": 331492
+   }
+  }
+ },
+ "machine": "Linux x86_64",
+ "tools": {
+  "clang": "clang version 23.1.7",
+  "clang++": "clang version 23.1.7",
+  "g++": "g++ (GCC) 16.2.1 20261122",
+  "gcc": "gcc (GCC) 16.2.1 20261122",
+  "go": "go version go1.27.5 linux/amd64",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+ }
+}

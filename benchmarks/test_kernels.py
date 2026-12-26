@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from benchmarks.kernels import build_cost, edits, footprint, hard, large, native, projects, report, suite, tokens, trials
+from benchmarks.kernels import build_cost, edits, footprint, hard, large, native, partial_native, projects, report, suite, tokens, trials
 from benchmarks.kernels.projects import desk, trials as project_trials
 
 
@@ -645,6 +645,28 @@ class FootprintTests(unittest.TestCase):
                     self.assertEqual(set(row), {*footprint.FIELDS} if group == "kernels" else {*footprint.FIELDS} - {"peak"})
         page = report.PAGE.read_text()
         self.assertEqual(page, report.update_page(page, saved, footprint.TABLES), "run benchmarks.kernels.footprint --save again")
+
+
+class PartialNativeTests(unittest.TestCase):
+    """These read saved results and need no compiler, Z3 or hardware counter."""
+
+    def test_saved_partial_results_match_the_sources(self):
+        base = json.loads(report.RESULTS.read_text())
+        saved = json.loads(partial_native.SAVED.read_text())
+        self.assertEqual(saved["base_revision"], base["base_revision"])
+        self.assertEqual(sorted(saved["kernels"]), suite.names())
+        for name, row in saved["kernels"].items():
+            self.assertEqual(set(row["code_bytes"]), set(partial_native.BUILDS), name)
+            for label in native.WORKLOADS:
+                self.assertEqual(set(row[label]["builds"]), set(partial_native.BUILDS), (name, label))
+                self.assertEqual(row[label]["input_bytes"], base["native"][name][label]["input_bytes"], (name, label))
+            for kind in partial_native.CHECK_KINDS:
+                dropped, total = row["checks"][kind]
+                self.assertTrue(0 <= dropped <= total, (name, kind))
+        self.assertEqual(partial_native.GRAPHIC.read_text(), partial_native.draw(saved, base))
+        page = report.PAGE.read_text()
+        self.assertEqual(page, report.update_page(page, saved, partial_native.TABLES),
+                         "run benchmarks.kernels.partial_native --chart-only again")
 
 
 class GraphicTests(unittest.TestCase):

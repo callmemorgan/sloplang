@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1060" width="1600" height="1060" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Instruction counts for 20 kernels built with --partial">
+<rect width="1600" height="1060" fill="#ffffff"/>
+<text x="60.0" y="72.0" font-size="36" fill="#191919" text-anchor="start" font-weight="700">Native code with proof-guided check elision (--partial)</text>
+<text x="60.0" y="106.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">20 kernels on 168cec5f: 312 of 364 checked sites dropped by proofs (0.909x --no-verify Clang; 0.988x checked G++ with GCC).</text>
+<text x="60.0" y="160.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Compared with checked Rust and C++</text>
+<text x="60.0" y="188.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Clang --partial vs Rust and C++ builds that check overflow and indices</text>
+<circle cx="67" cy="218" r="7" fill="#f47230"/>
+<text x="81.0" y="224.0" font-size="18" fill="#191919" text-anchor="start" font-weight="400">compared with checked Rust</text>
+<circle cx="357" cy="218" r="7" fill="#00b894"/>
+<text x="371.0" y="224.0" font-size="18" fill="#191919" text-anchor="start" font-weight="400">compared with checked C++</text>
+<text x="218.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">0.5x</text>
+<path d="M218.0 264V924.0" stroke="#e4e4e4"/>
+<text x="489.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">same</text>
+<path d="M489.0 264V924.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="760.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">2x</text>
+<path d="M760.0 264V924.0" stroke="#e4e4e4"/>
+<text x="204.0" y="286.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">byte search</text>
+<path d="M489.0 275.5H272.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 285.5H308.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="272.3" cy="275.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="308.3" cy="285.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="319.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">utf8 scan</text>
+<path d="M489.0 308.5H375.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 318.5H400.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="375.7" cy="308.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="400.5" cy="318.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="352.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lower bound</text>
+<path d="M489.0 341.5H413.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 351.5H417.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="413.7" cy="341.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="417.7" cy="351.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="385.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">escape text</text>
+<path d="M489.0 374.5H490.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 384.5H370.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="490.4" cy="374.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="370.3" cy="384.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="418.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">order total</text>
+<path d="M489.0 407.5H376.6" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 417.5H489.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="376.6" cy="407.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="489.0" cy="417.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="451.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">minute stats</text>
+<path d="M489.0 440.5H459.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 450.5H406.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="459.4" cy="440.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="406.4" cy="450.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="484.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">even sum</text>
+<path d="M489.0 473.5H390.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 483.5H489.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="390.9" cy="473.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="489.0" cy="483.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="517.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">range merge</text>
+<path d="M489.0 506.5H411.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 516.5H473.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="411.3" cy="506.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="473.6" cy="516.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="550.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">decimal parse</text>
+<path d="M489.0 539.5H464.1" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 549.5H443.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="464.1" cy="539.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="443.0" cy="549.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="583.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">bit select</text>
+<path d="M489.0 572.5H446.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 582.5H474.2" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="446.3" cy="572.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="474.2" cy="582.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="616.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
+<path d="M489.0 605.5H480.2" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 615.5H447.1" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="480.2" cy="605.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="447.1" cy="615.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="649.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lexer</text>
+<path d="M489.0 638.5H466.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 648.5H466.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="466.7" cy="638.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="466.3" cy="648.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="682.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">hash count</text>
+<path d="M489.0 671.5H451.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 681.5H484.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="451.9" cy="671.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="484.0" cy="681.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="715.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">grid path</text>
+<path d="M489.0 704.5H524.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 714.5H423.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="524.3" cy="704.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="423.3" cy="714.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="748.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">stack machine</text>
+<path d="M489.0 737.5H530.1" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 747.5H422.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="530.1" cy="737.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="422.0" cy="747.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="781.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">tree lookup</text>
+<path d="M489.0 770.5H507.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 780.5H487.8" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="507.5" cy="770.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="487.8" cy="780.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="814.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
+<path d="M489.0 803.5H509.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 813.5H493.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="509.4" cy="803.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="493.6" cy="813.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="847.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
+<path d="M489.0 836.5H502.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 846.5H508.2" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="502.9" cy="836.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="508.2" cy="846.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="880.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">brackets</text>
+<path d="M489.0 869.5H531.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 879.5H494.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="531.4" cy="869.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="494.4" cy="879.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="204.0" y="913.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
+<path d="M489.0 902.5H520.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M489.0 912.5H512.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="520.4" cy="902.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="512.6" cy="912.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="60.0" y="958.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 0.920x checked Rust and 0.906x checked C++.</text>
+<text x="820.0" y="160.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Compared with release Rust and C++</text>
+<text x="820.0" y="188.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Clang --partial vs usual release builds without overflow or C++ index checks</text>
+<circle cx="827" cy="218" r="7" fill="#f47230"/>
+<text x="841.0" y="224.0" font-size="18" fill="#191919" text-anchor="start" font-weight="400">compared with release Rust</text>
+<circle cx="1117" cy="218" r="7" fill="#00b894"/>
+<text x="1131.0" y="224.0" font-size="18" fill="#191919" text-anchor="start" font-weight="400">compared with release C++</text>
+<text x="978.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">0.5x</text>
+<path d="M978.0 264V924.0" stroke="#e4e4e4"/>
+<text x="1249.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">same</text>
+<path d="M1249.0 264V924.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="1520.0" y="254.0" font-size="17" fill="#666666" text-anchor="middle" font-weight="400">2x</text>
+<path d="M1520.0 264V924.0" stroke="#e4e4e4"/>
+<text x="964.0" y="286.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">byte search</text>
+<path d="M1249.0 275.5H1190.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 285.5H1314.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1190.5" cy="275.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1314.0" cy="285.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="319.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">utf8 scan</text>
+<path d="M1249.0 308.5H1216.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 318.5H1285.9" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1216.8" cy="308.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1285.9" cy="318.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="352.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lower bound</text>
+<path d="M1249.0 341.5H1177.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 351.5H1251.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1177.7" cy="341.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1251.4" cy="351.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="385.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">escape text</text>
+<path d="M1249.0 374.5H1250.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 384.5H1154.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1250.4" cy="374.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1154.5" cy="384.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="418.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">order total</text>
+<path d="M1249.0 407.5H1136.6" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 417.5H1249.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1136.6" cy="407.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1249.0" cy="417.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="451.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">minute stats</text>
+<path d="M1249.0 440.5H1248.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 450.5H1300.9" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1248.7" cy="440.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1300.9" cy="450.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="484.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">even sum</text>
+<path d="M1249.0 473.5H1249.0" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 483.5H1249.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1249.0" cy="473.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1249.0" cy="483.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="517.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">range merge</text>
+<path d="M1249.0 506.5H1171.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 516.5H1233.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1171.3" cy="506.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1233.6" cy="516.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="550.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">decimal parse</text>
+<path d="M1249.0 539.5H1227.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 549.5H1232.7" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1227.8" cy="539.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1232.7" cy="549.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="583.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">bit select</text>
+<path d="M1249.0 572.5H1249.0" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 582.5H1264.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1249.0" cy="572.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1264.4" cy="582.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="616.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
+<path d="M1249.0 605.5H1043.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 615.5H1043.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1043.3" cy="605.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1043.3" cy="615.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="649.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lexer</text>
+<path d="M1249.0 638.5H1237.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 648.5H1234.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1237.7" cy="638.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1234.3" cy="648.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="682.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">hash count</text>
+<path d="M1249.0 671.5H1248.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 681.5H1294.6" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1248.9" cy="671.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1294.6" cy="681.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="715.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">grid path</text>
+<path d="M1249.0 704.5H1301.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 714.5H1282.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1301.8" cy="704.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1282.5" cy="714.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="748.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">stack machine</text>
+<path d="M1249.0 737.5H1290.1" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 747.5H1207.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1290.1" cy="737.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1207.3" cy="747.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="781.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">tree lookup</text>
+<path d="M1249.0 770.5H1267.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 780.5H1249.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1267.5" cy="770.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1249.0" cy="780.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="814.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
+<path d="M1249.0 803.5H1282.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 813.5H1315.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1282.7" cy="803.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1315.0" cy="813.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="847.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
+<path d="M1249.0 836.5H1266.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 846.5H1244.3" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1266.5" cy="836.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1244.3" cy="846.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="880.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">brackets</text>
+<path d="M1249.0 869.5H1275.7" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 879.5H1276.2" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1275.7" cy="869.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1276.2" cy="879.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="964.0" y="913.5" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
+<path d="M1249.0 902.5H1284.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1249.0 912.5H1274.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1284.3" cy="902.5" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1274.5" cy="912.5" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="820.0" y="958.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 0.955x release Rust and 0.997x release C++.</text>
+<text x="60.0" y="1014.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Left of the dashed line, Slop runs fewer instructions. Counts cover the kernel only, at -O3 with Clang and Rust. Kept separate from --no-verify counts, tokens and trials. Not run times.</text>
+</svg>
