@@ -3258,7 +3258,6 @@ fn load_field_str_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st fv_k fv_
     word_set(roff,a,usize_max())
    } else set_str(rk,roff,rlen,rs,a,fk,text_get(rec_strs,0))
   } else set_sl(rk,roff,rlen,a,2,ls,le-ls)
-  word_set(scan_st,2,if edited_rec || ls==le then 1 else 0)
   return fcount0
  }
  if edited_rec {
@@ -3318,7 +3317,6 @@ fn load_field_num_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st fv_k fv_
    } else if fk==0 then set_num(rk,roff,rlen,a,real(0))
    else set_num(rk,roff,rlen,a,read_number(text_get(rec_strs,0)))
   } else set_num(rk,roff,rlen,a,read_number(src[ls..le]))
-  word_set(scan_st,2,if edited_rec || ls==le then 1 else 0)
   return fcount0
  }
  if edited_rec {
@@ -3685,7 +3683,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      } else { set_str(rk,roff,rlen,rs,a,2,"") }
     } else {
      fcount=load_field_str_slow(src,ls,le,fs,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,rk,roff,rlen,rs,a,b,c,max_col,has_dyn,edited_rec,fcount)
-     scan_done=word_get(scan_st,2)!=0
+     if b!=0 { scan_done=word_get(scan_st,2)!=0 }
     }
    } else if op==7 {
     if !edited_rec && b!=0 && b<=fcount {
@@ -3700,7 +3698,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      } else { set_num(rk,roff,rlen,a,real(0)) }
     } else {
      fcount=load_field_num_slow(src,ls,le,fs,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,rk,roff,rlen,a,b,c,max_col,has_dyn,edited_rec,fcount)
-     scan_done=word_get(scan_st,2)!=0
+     if b!=0 { scan_done=word_get(scan_st,2)!=0 }
     }
    } else if op==47 || op==48 {
     let idx_r=real_trunc(reg_num(src,rk,roff,rlen,rs,b))
@@ -4496,9 +4494,10 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
        wrote_rec=true
       }
      } else if tgt_kind==2 && fidx>0 {
-      if extend_field_vm(src,ls,le,fs,between,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,s.scratch,fidx) {
-       fcount=word_get(scan_st,0)
-       scan_done=true
+      let extended=extend_field_vm(src,ls,le,fs,between,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,s.scratch,fidx)
+      fcount=word_get(scan_st,0)
+      scan_done=word_get(scan_st,2)!=0
+      if extended {
        edited_rec=true
        wrote_rec=true
       }

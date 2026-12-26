@@ -2384,6 +2384,26 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke("{getline g; x=0; print $-x, $-(x)}", data=b"a b\nign\n"), b"a b a b\n")
         self.assertEqual(self.invoke("{getline g; x=1; print $-x}", data=b"a b\nign\n", status=2), b"")
 
+    def test_m8_sub_no_match_preserves_later_fields_and_nf(self):
+        # Zero-match sub/gsub on an early field must sync fcount and scan_done in VM.
+        self.assertEqual(self.invoke('{ sub(/z/, "", $1); print $2 }', data=b"a b\n"), b"b\n")
+        self.assertEqual(
+            self.invoke('{ gsub(/,/, "", $1); s += $2 } END { print s }',
+                        data=b"a 10\nb,c 20\nd 30\n"),
+            b"60\n",
+        )
+        self.assertEqual(self.invoke('{ sub(/z/, "", $2); print NF, $3, $4 }',
+                                     data=b"a b c d\n"), b"4 c d\n")
+        self.assertEqual(self.invoke("-F,", '{ sub(/z/, "", $1); print NF, $2, $3 }',
+                                     data=b"a,b,c\n"), b"3 b c\n")
+        self.assertEqual(self.invoke("-F", "[:,]+", '{ sub(/z/, "", $1); print NF, $2, $3 }',
+                                     data=b"a:,b:c\n"), b"3 b c\n")
+        self.assertEqual(self.invoke("-F", "", '{ sub(/z/, "", $1); print NF, $2, $3 }',
+                                     data=b"abc\n"), b"3 b c\n")
+        # Reading $0 after NF / partial split must not clobber scan_done.
+        self.assertEqual(self.invoke('{ n = NF; r = $0; print n, $2, $3, r }',
+                                     data=b"a b c\n"), b"3 b c a b c\n")
+
 
 if __name__ == "__main__":
     unittest.main()
