@@ -929,6 +929,7 @@ static WordMap sl_captured_locals(const Compiler * v_self, size_t v_first, size_
 static size_t sl_closure_start(const Compiler * v_self, size_t v_cb);
 static void sl_emit_adapter(Compiler * v_self, size_t v_d, size_t v_cb);
 static bool sl_value_adapter(const Compiler * v_self, size_t v_cb);
+static void sl_emit_requested_adapter(Compiler * v_self, size_t v_d, WordMap v_requests);
 static void sl_emit_adapters(Compiler * v_self);
 static void sl_emit_provider(Compiler * v_self, size_t v_id);
 static bool sl_copyable_value(const Compiler * v_self, ty_Type v_t);
@@ -9132,11 +9133,30 @@ v_found = (v_found || sl_large_record(v_self, sl_child_type(v_self, v_args, v_i)
 }}
 return v_found;
 }
+static void sl_emit_requested_adapter(Compiler * v_self, size_t v_d, WordMap v_requests) {
+(void)v_self;
+(void)v_d;
+(void)v_requests;
+{
+size_t v_cb = sl_map_get(v_requests, sl_spelling(v_self, v_d, ((size_t)0)));
+(void)v_cb;
+if (v_cb!=((size_t)0)) {
+{
+size_t v_start = sl_code_offset(v_self);
+(void)v_start;
+sl_emit_adapter(v_self, v_d, v_cb);
+sl_code_part(v_self, v_d, v_start);
+}
+}
+}
+}
 static void sl_emit_adapters(Compiler * v_self) {
 (void)v_self;
 size_t t_10;
 size_t t_40;
 size_t t_53;
+WordMap t_102;
+Bytes t_108;
 if (t_10 = (v_self->f_effects).len, (t_10!=((size_t)0))) {
 {
 WordMap v_closures = sl_word_map();
@@ -9155,21 +9175,24 @@ size_t v_cb = sl_callback_id(v_self, sl_inferred_type(v_self, v_id));
 (void)v_cb;
 if (((v_cb!=((size_t)0)) && (sl_has_environment(v_self, v_cb) || sl_value_adapter(v_self, v_cb)))) {
 {
-WordMap v_seen = (sl_has_environment(v_self, v_cb) ? v_closures : v_values);
-(void)v_seen;
-Bytes v_name = sl_spelling(v_self, v_d, ((size_t)0));
-(void)v_name;
-if ((!sl_map_has(v_seen, v_name))) {
+(t_102 = (sl_has_environment(v_self, v_cb) ? v_closures : v_values), t_108 = sl_spelling(v_self, v_d, ((size_t)0)), sl_map_put(t_102, t_108, v_cb));
+}
+}
+}
+}
+}}
+size_t v_file = sl_root(v_self);
+(void)v_file;
 {
-sl_map_put(v_seen, v_name, ((size_t)1));
-size_t v_start = sl_code_offset(v_self);
-(void)v_start;
-sl_emit_adapter(v_self, v_d, v_cb);
-sl_code_part(v_self, v_d, v_start);
-}
-}
-}
-}
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_file);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_file, v_i);
+(void)v_d;
+if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+{
+sl_emit_requested_adapter(v_self, v_d, v_closures);
+sl_emit_requested_adapter(v_self, v_d, v_values);
 }
 }
 }}

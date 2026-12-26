@@ -80,6 +80,17 @@ fn value_adapter(in self:Compiler,cb:usize)->Bool = {
  found
 }
 
+fn emit_requested_adapter(mut self:Compiler,d:usize,requests:WordMap)->Unit = {
+ let cb=map_get(requests,spelling(d,0))
+ if cb!=0 {
+  let start=code_offset()
+  emit_adapter(d,cb)
+  code_part(d,start)
+ }
+}
+
+// Focus may parse the entry file after its imports. Collect requests by
+// provider, then emit in declaration order, independent of node numbers.
 fn emit_adapters(mut self:Compiler)->Unit = if self.effects.len!=0 {
  let closures=word_map()
  let values=word_map()
@@ -88,15 +99,16 @@ fn emit_adapters(mut self:Compiler)->Unit = if self.effects.len!=0 {
    let d=number_of(child(id,0))
    let cb=callback_id(inferred_type(id))
    if cb!=0 && (has_environment(cb) || value_adapter(cb)) {
-    let seen=if has_environment(cb) then closures else values
-    let name=spelling(d,0)
-    if !map_has(seen,name) {
-     map_put(seen,name,1)
-     let start=code_offset()
-     emit_adapter(d,cb)
-     code_part(d,start)
-    }
+    map_put(if has_environment(cb) then closures else values,spelling(d,0),cb)
    }
+  }
+ }
+ let file=root()
+ for i in 0..arity(file) {
+  let d=child(file,i)
+  if is_kind(d,KFunction) {
+   emit_requested_adapter(d,closures)
+   emit_requested_adapter(d,values)
   }
  }
 }

@@ -203,6 +203,33 @@ fn main()->Unit = {
         (self.work / "main.slop").write_text(text.replace("fn own", "fn run(n:usize)->usize = n\nfn own"))
         self.reject("", *flags, message="callback parameter hides a callable name")
 
+    def test_focus_and_clean_builds_order_wide_callback_adapters_identically(self):
+        # Focus reparses the edited entry after its imports. Each module
+        # supplies a stored function whose record parameter needs an adapter.
+        (self.work / "imported.slop").write_text("""pub type R = {a:usize,b:usize,c:usize,d:usize,e:usize}
+pub type Read = static fn(R)->usize !{}
+fn last(r:R)->usize = r.e
+pub fn other()->Read = last
+""")
+        source = """use imported.{R,Read,other}
+fn first(r:R)->usize = r.a
+fn help()->usize = 1
+fn main()->Unit = {
+ let r=R(1,2,3,4,5)
+ let a:Read=first
+ let b=other()
+ print_num(a(r)+b(r)+help())
+}
+"""
+        entry = self.work / "main.slop"
+        entry.write_text(source)
+        flags = ("--file", entry)
+        changed = source.replace("help()->usize = 1", "help()->usize = 2")
+        clean = self.generated(changed, *flags, "--overlay-stdin")
+        edit = self.generated("", *flags, "--focus", "help", "--body", "2", "--emit-c")
+        self.assertEqual(clean.count(b"SL_LOCAL size_t value_"), 2)
+        self.assertEqual(edit, clean)
+
     def test_focus_shows_the_declaration_and_the_call(self):
         view = json.loads(subprocess.check_output(
             [SLOPC, "--file", ROOT / "examples/commands.slop", "--focus", "run", "--json", "--checked"]))
