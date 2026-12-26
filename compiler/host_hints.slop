@@ -289,6 +289,31 @@ fn transfer_state(in self:Compiler,value:usize,name:Bytes)->usize = {
  state
 }
 
+// The next argument hasn't been checked yet. Compare explicit paths only,
+// stopping at the whole path so that log.other doesn't count as log.data.
+fn mentions_place(in self:Compiler,loan n:usize)->Bool = {
+ let path=path_parts(n)>0
+ let mut found=path && overlaps(loan,n)
+ if !path {
+  for i in 0..arity(n) { found=found || mentions_place(loan,child(n,i)) }
+ }
+ found
+}
+
+// The byte-vector primitives take their writable argument first. Showing
+// both read types would hide the missing mut and print ByteVec twice.
+fn byte_slot_hint(in self:Compiler,call id:usize)->Bytes = {
+ let need=join_bytes(callee_text(call)," needs a writable ByteVec")
+ let root=if path_parts(id)==0 then "" else place_root(id)
+ let place=if root=="" then "" else protected_place(id)
+ if is_kind(id,KCall) then join_bytes(need,". Give it a name with let mut first, then pass it with mut")
+ else if root=="" then join_bytes(need,". Pass a name or field with mut")
+ else if !writable(root) then sentence(need,", but ",join_bytes(root," is read-only here"))
+ else if arity(call)>2 && mentions_place(id,child(call,2)) then
+  sentence(need,". Read ",sentence(place," before the call, then pass mut ",place))
+ else sentence(need,". Pass mut ",place)
+}
+
 fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = {
  let p=parent_of(id)
  let bound=p!=0 && (is_binding(node_kind(p)) || is_kind(p,KAssign))
@@ -296,6 +321,7 @@ fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = {
  let name=receiver_text(id)
  let reads=(owner(read_type(actual)) && owner(want)) || (want==TBytes && vector_view(read_type(actual)))
  if is_kind(id,KBorrowMut) && reads then sentence("this place only reads ",name,join_bytes(". Leave out mut and write ",name))
+ else if want==TByteSlot && actual==TByteVec && p!=0 && is_kind(p,KCall) then byte_slot_hint(p,id)
  else if want==TBytes && read_type(actual)==TByteVec && named then
   sentence(name," is a ByteVec, not Bytes. Write vec_bytes(",join_bytes(name,")"))
  else if named && bound && owner(read_type(actual)) && (want==TUnknown || same_type(read_type(actual),want)) then move_hint(id)
@@ -304,7 +330,7 @@ fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = {
  else if p!=0 && is_kind(p,KCompare) && owner(read_type(actual)) then "two owners cannot be compared. Compare their elements in a loop"
  else if want!=TUnknown && !(owner(actual) && owner(want)) then
   sentence(if named then join_bytes(name," is ") else if is_kind(id,KCall) && !vector_new(id) then join_bytes(callee_text(id)," returns ") else "this is ",
-   short_type(actual),join_bytes(", but this place needs ",short_type(want)))
+   short_type(actual),join_bytes(", but this place needs ",if want==TByteSlot then type_key(want) else short_type(want)))
  else if is_kind(id,KCall) && owner(actual) then
   sentence(callee_text(id)," returns a new owner that needs a name. Write let ",
    sentence(spare(id,"v"),"=",sentence(snippet(id)," on a line above and then use ",spare(id,"v"))))
