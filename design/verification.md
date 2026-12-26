@@ -1074,6 +1074,8 @@ These retries share a budget of 40 million steps per function. Checking [linked 
 
 The word calculation leaves out facts it can’t represent, which gives the solver less to work with when trying to prove the claim. If it finds a possible counterexample, Slop checks it against the full question before using it. A search restricted to small values can find a counterexample. An empty search proves nothing.
 
+When Slop only needs to know whether an example exists, it can ask Z3 to try slices with at most two elements first. For example, one short input is enough to show that a caller can satisfy the `requires` clauses. If that search comes up empty, Slop asks again without the extra limit. The function body still has to work for every permitted input.
+
 For a source question that stays open, Slop can also try [local proof search](#local-proof-search). An ordinary function gets one retry like this, with a million units of work, while programs with recursive definitions or writable slices keep their existing allowance. The kernel checks every local proof, and this extra search never overrides a counterexample.
 
 An unresolved source question has code `unknown`. When checking the body, `--json` reports the open `obligation` and suggests a next step in `help`. A `detail` value of `steps`, `memory`, or `function` shows which limit was hit. On a successful check, `retry_routes` lists any retry methods that supplied answers during that run (`z3` or `local_ranges`). The [proof cache](#when-a-proof-can-be-reused) keeps only successful proofs and checks the solver settings before reusing them.

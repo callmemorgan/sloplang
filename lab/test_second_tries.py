@@ -406,6 +406,29 @@ class Programs(unittest.TestCase):
         self.assertIn("lemma", error["help"])
         self.assertEqual(focus_proof.explain(error).count(error["help"]), 1)
 
+    def test_a_short_witness_does_not_need_a_model_in_the_shared_context(self):
+        source = """pub fn pick(in left right:[usize],root:usize)->usize !{}
+ requires left.len==right.len && root<left.len
+ requires all(0,left.len,|i| left[i]<=i)
+ requires all(0,right.len,|i| right[i]<=i)
+ ensures out<=root
+= if left[root]<right[root] then left[root] else right[root]
+"""
+        with patch.object(z3.ModelRef, "translate", side_effect=AssertionError("unused model")):
+            self.prove(source)
+            self.prove(source.replace("left[i]<=i)\n requires all(0,right.len,|i|", "left[i]<=i &&"))
+
+    def test_small_slices_cannot_establish_a_proof_or_an_empty_domain(self):
+        source = """pub fn length(in xs:[u8])->usize !{}
+ requires all(0,xs.len,|i| xs[i]!=0)
+ ensures out==xs.len
+= xs.len
+"""
+        self.prove(source.replace("requires", "requires xs.len>2\n requires"))
+        self.refuse(source.replace("requires", "requires xs.len>2 && xs.len<3\n requires"), "empty_domain")
+        error = self.refuse(source.replace("= xs.len", "= if xs.len<=2 then xs.len else 0"), "postcondition")
+        self.assertGreater(error["inputs"]["xs"]["len"], 2)
+
     def test_the_answer_does_not_depend_on_earlier_functions(self):
         other = SWAP.replace("pub fn swap_bytes", "fn again").replace("n&255\n", "n&255 && out==out\n")
         alone = self.prove(SWAP)["functions"]

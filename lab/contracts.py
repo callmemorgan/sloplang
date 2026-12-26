@@ -1472,6 +1472,16 @@ class Check:
                 return self.certify(evidence.decide, site, question)
         terms = self.terms((test, *assumptions))
         solver = self.solver
+        # A caller asking only about existence needs no model unless a
+        # certificate or an abstract count or product needs checking too.
+        enough = existence_only and evidence is None and not self.counts.used and self.products is None
+        if enough and site is not None and self.program.quantified:
+            # A short input is a witness to the full question. The bounds
+            # are assumptions for just this check. Any other answer means
+            # we must still ask about inputs of every length.
+            short = [v.length <= 2 for v in self.initial.values() if isinstance(v, Slice)]
+            if short and self.check(solver, *terms, *self.terms(short)) == self.ops.sat:
+                return True
         result = self.check(solver, *terms)
         if result == self.ops.unknown and self.program.quantified and self.program.writable_slices:
             from . import instances
@@ -1578,6 +1588,10 @@ class Check:
                         self.program.retry_routes.add("local_ranges")
                         return True
         if model is not None:
+            if enough:
+                # Copying even an unread model into the shared context moves
+                # Z3's fresh-name counter for unrelated functions.
+                return True
             if self.context is not None:
                 model = model.translate(test.ctx)
             if self.products is not None and not self.products.confirm(model, (*self.facts, test, *assumptions)):
@@ -2051,7 +2065,7 @@ class Check:
                         f"found no short example that shows how the contract limits {name}"):
                     return
             elif rules:
-                if self.model(self.ops.And(exits, violates(actual)), None) is not None:
+                if self.model(self.ops.And(exits, violates(actual)), None, existence_only=True) is not None:
                     return
                 # Another permitted outcome might distinguish this output.
                 if self.model(self.ops.And(contract, violates(possible)), rules[0], existence_only=True,
