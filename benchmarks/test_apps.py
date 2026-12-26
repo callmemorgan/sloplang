@@ -36,8 +36,7 @@ class AppsTests(unittest.TestCase):
 
     def test_other_answers_are_known(self):
         other = {(name, who) for rows in self.saved["work"].values() for name, found in rows.items() for who, row in found.items() if not row["same"]}
-        refused = {(name, next(who for who in self.saved["work"][app][name] if who != app)) for app, name in cases.REFUSED}
-        self.assertEqual(other, {("B long lines", "gawk"), ("B change text", "gawk")} | refused)
+        self.assertEqual(other, {("B long lines", "gawk"), ("B change text", "gawk")})
 
     def test_the_page_shows_the_saved_counts(self):
         page = report.PAGE.read_text()

@@ -10,7 +10,7 @@ from math import exp, log
 from pathlib import Path
 from statistics import median
 
-from .cases import APPS, NEW, PARTS, REFUSED
+from .cases import APART, APPS, NEW, PARTS
 
 
 HERE = Path(__file__).resolve().parent
@@ -44,7 +44,7 @@ def ratios(saved, app, other, parts, version=None):
     """Compare only runs with the same answer. Earlier versions of a tool meet the same runs of the other programs."""
     mine = lambda name, rows: version["instructions"][app][name] if version else count(rows[app])
     return [mine(name, rows) / count(rows[other]) for name, rows in saved["work"][app].items()
-            if name[0] in parts and other in rows and rows[other]["same"] and (other, name) not in CRASHES and (app, name) not in REFUSED]
+            if name[0] in parts and other in rows and rows[other]["same"] and (other, name) not in CRASHES and (app, name) not in APART]
 
 
 def mean(found, spread=True):
@@ -89,9 +89,6 @@ def work(part):
         for app in APPS:
             for name, rows in saved["work"][app].items():
                 if name[0] != part:
-                    continue
-                if (app, name) in REFUSED:
-                    lines.append(f"| `{app}` {name[2:]} | not supported |" + " |" * 6)
                     continue
                 mine = rows[app]
                 for other in (key for key in rows if key != app and not key.endswith(" -j1")):

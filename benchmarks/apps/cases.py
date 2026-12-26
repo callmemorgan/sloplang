@@ -17,8 +17,8 @@ APPS = ("sgrep", "sfd", "sdu", "sjq", "sawk", "scsv", "sdiff", "sparallel", "sts
 PARTS = "ABCD"
 # The part that is new to a tool. It was published after the last change that had the earlier parts in view.
 NEW = {"sgrep": "D", "sfd": "B", "sdu": "B", "sjq": "B", "sawk": "D", "scsv": "C", "sdiff": "C", "sparallel": "D", "sts": "B"}
-# Commands that a tool can't run. sawk has no `delete` for a whole array.
-REFUSED = {("sawk", "D summarise distinct clients and slow requests per block of log lines")}
+# Commands that the averages leave out. sawk refused this one until eb6024c4, whose authors knew why.
+APART = {("sawk", "D summarise distinct clients and slow requests per block of log lines")}
 # The other programs, by the name in the tables. The rest of a command follows it.
 PROGRAMS = {"rg": ["rg"], "grep": ["grep"], "fd": ["fd"], "find": ["find"], "du": ["du"], "jq": ["jq"], "gawk": ["gawk"],
             "gawk, LC_ALL=C": ["env", "LC_ALL=C", "gawk"], "gawk --csv": ["gawk", "--csv"], "python csv": ["python3", "-I", "-c"],
