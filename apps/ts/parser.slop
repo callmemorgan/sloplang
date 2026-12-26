@@ -2909,7 +2909,6 @@ fn look(self:P,l:usize)->Bool = {
   rewind(back)
   yes
 }
-fn same_line(self:P)->Bool = !lb()
 fn ahead(self:P,l:usize)->Bool = {
   // These read the current token first.
   if l==l_type_member() { return type_member_ahead() }

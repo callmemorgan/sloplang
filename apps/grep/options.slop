@@ -3,7 +3,7 @@ use apps.common.glob.{expand_glob,end_fits}
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
 use std.tree.{TreeOption,TreeOptions,tree_options,tree_depth_limit,enable,EntryKind,decode_kind,is_kind}
-use std.io.{FileError,read}
+use std.io.{read}
 use std.encoding.{encoding}
 use apps.grep.style.{decode_path,unescape}
 // The raw arguments are read once. The search loops use typed, immutable plans.

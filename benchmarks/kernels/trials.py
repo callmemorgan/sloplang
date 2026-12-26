@@ -27,6 +27,7 @@ counts in tokens.py.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -46,12 +47,22 @@ CARDS = {"full": "full card", "short": "short card", "none": "no card"}
 SHORT = {"before": "short_v2.md", "after": "short_v3.md"}  # The hard suite had the first short card.
 CARD_TOKENS = {"full": 10064, "short": 3497, "none": 0}  # In o200k_base when the hard trials ran. The full card can change later.
 REPAIRS = 3
-BUILT = {
-    "slop": "The Slop compiler translates the file to C. Only the modules in Slop's standard library are available.",
-    "rs": f"{version(RUSTC)} builds the file with --edition=2024. Only the standard library is available.",
-    "cpp": f"{version(CXX)} builds the file with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available.",
-    "go": f"{version(['go'], 'version').removeprefix('go version ')} builds the file. Only the standard library is available.",
-}
+
+
+@cache
+def built(language):
+    """Describe the toolchain for one language on demand, so importing this module needs no compilers."""
+    if language == "slop":
+        return "The Slop compiler translates the file to C. Only the modules in Slop's standard library are available."
+    if language == "rs":
+        return f"{version(RUSTC)} builds the file with --edition=2024. Only the standard library is available."
+    if language == "cpp":
+        return f"{version(CXX)} builds the file with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available."
+    if language == "go":
+        return f"{version(['go'], 'version').removeprefix('go version ')} builds the file. Only the standard library is available."
+    raise KeyError(language)
+
+
 TASK = """{request}Copy whole lines into the old text, and change only what the request needs.
 {built}
 Hidden tests compare the output and the exit status with the expected ones.
@@ -126,7 +137,7 @@ def prompt(name, language, replies=(), kind="full", turns=None):
     """Return the task for this trial's next agent, with the exchange so far."""
     source, task, _ = start(name, language)
     text = TASK.format(request=edits.REQUEST.format(language=LANGUAGES[language], task=task.strip()),
-                       built=BUILT[language], language=language, source=source)
+                       built=built(language), language=language, source=source)
     if language == "slop" and kind != "none":
         text += CARD
     for number, (reply, (outcome, feedback)) in enumerate(zip(replies, turns or play(name, language, replies)), 1):

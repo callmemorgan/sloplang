@@ -1,4 +1,4 @@
-use std.http.{Status,parse_status,is_server_error}
+use std.http.{parse_status,is_server_error}
 
 pub fn selected(code:u32)->Bool !{}
 = match parse_status(code) {

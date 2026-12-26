@@ -12,7 +12,7 @@ use examples.replicated_kv.store.{Store,text_of,last_number,last_answer}
 use std.linearize.{History,Model,Outcome,begin,describe,explain,finish,key_values,linearize,new_history,register}
 use std.parse.{try_parse_num}
 use std.sim.{peek_safe}
-use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,network,next_event,nodes,random_faults,remark,replay,running,save_net,send_net,show,shrink,shrink_more,stop_net,time_net,trouble_ms,watching}
+use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,next_event,nodes,random_faults,remark,replay,running,save_net,send_net,show,shrink,shrink_more,stop_net,time_net,trouble_ms,watching}
 
 // The last two nodes of the network have a caller each. The other two callers share a node
 // with a server and only read. If that node is cut off, they can still ask this server.

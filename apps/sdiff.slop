@@ -4,7 +4,7 @@ use apps.diff.lines.{lines}
 use apps.diff.edit.{compare}
 use apps.diff.unified.{unified}
 use apps.diff.json.{json_diff,total}
-use apps.diff.report.{Analysis,analyze}
+use apps.diff.report.{analyze}
 use apps.usage.names.{label}
 
 fn help()->Unit = {

@@ -1,5 +1,5 @@
 use apps.json.query.{Query,unbound,compile_query}
-use apps.json.data.{Json,json,next_json,slurp}
+use apps.json.data.{json,next_json,slurp}
 use apps.json.output.{Output,publish}
 use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count,first_chunk}
 use std.io.{FileError,read,mapped}

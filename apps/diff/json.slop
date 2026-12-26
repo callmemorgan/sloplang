@@ -1,4 +1,4 @@
-use apps.diff.lines.{Lines,Range,offset,changes,get}
+use apps.diff.lines.{Lines,offset,changes,get}
 use apps.usage.names.{quoted}
 use apps.json.strings.{put_num,quote}
 

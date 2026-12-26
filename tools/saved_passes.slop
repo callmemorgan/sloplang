@@ -5,7 +5,7 @@ use compiler.tokenizer.{Token,next_token}
 use std.files.{Load,Save}
 use std.fs.{ReplaceError}
 use std.inspect.{read_link}
-use std.io.{FileError,read}
+use std.io.{read}
 
 // Every field starts with its length, so no two lists of fields look the same.
 pub fn field(dst:Buffer,data:Bytes)->Unit = {

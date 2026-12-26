@@ -7,7 +7,7 @@ use apps.ts.flags.{f_InWithStatement}
 use apps.ts.scanner.{has}
 use apps.ts.state.{P,text_of}
 use apps.ts.tables.{identifier_starts,identifier_parts,keywords,long_keywords}
-use std.io.{FileError,read}
+use std.io.{read}
 
 fn ends(path tail:Bytes)->Bool !{} = path.len>=tail.len && path[path.len-tail.len..path.len]==tail
 fn ambient(path:Bytes)->Bool = ends(path,".d.ts") || ends(path,".d.mts") || ends(path,".d.cts")

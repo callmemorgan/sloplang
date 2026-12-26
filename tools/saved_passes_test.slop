@@ -3,7 +3,7 @@
 // is forget. The other steps follow tools/test.slop and the slop launcher.
 use std.fs.{ReplaceError}
 use std.io.{FileError}
-use std.sim.{Sim,sim,calm,crash_after,crashed,cut_power,fail_after,fill_after,load_sim,move_sim,peek,pick,place,remove_sim,restart,save_sim,trace}
+use std.sim.{Sim,sim,crash_after,crashed,cut_power,fail_after,fill_after,load_sim,move_sim,peek,pick,place,remove_sim,restart,save_sim,trace}
 use tools.saved_passes.{Left,forget}
 
 // version stands for everything that the test depends on, and all for --all.

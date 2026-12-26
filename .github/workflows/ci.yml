@@ -45,7 +45,7 @@ jobs:
         run: dirname "$(clang -print-prog-name=llvm-profdata)" >> "$GITHUB_PATH"
       - name: Rebuild Slop and check the examples, Focus and command-line tools
         run: |
-          make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
+          make -s check check-apps check-unused CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
           python3 -m unittest bootstrap.test_module_map bootstrap.test_copies bootstrap.test_core_library tools.test_ci 2>&1 | tee tests.log
           make -s check-certificate build/sts APPFLAGS=-O0

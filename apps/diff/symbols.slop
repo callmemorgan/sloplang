@@ -1,6 +1,6 @@
 // Ask Focus for one snapshot of each entry source. The bytes on stdin
 // also drive the textual diff. No source under comparison is executed.
-use std.process.{Status,Report,capture_for}
+use std.process.{Status,capture_for}
 use apps.diff.options.{Options}
 use apps.common.decimal.{number}
 use apps.json.data.{Json,json,next_json,field,name_of,value,kind,inner,children_end}

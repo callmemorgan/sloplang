@@ -33,6 +33,13 @@ long syscall(long number, long a, long b, long c, long d, long e, long f) {
 missing = sorted(tool for tool in TOOLS if not shutil.which(tool))
 
 
+def require_prompt_tools(case):
+    """Skip multi-language prompt tests on hosts that lack one of the target compilers."""
+    lacking = sorted({tool for tool in (suite.RUSTC[0], suite.CXX[0], "go") if not shutil.which(tool)})
+    if lacking:
+        case.skipTest(f"needs {', '.join(lacking)}")
+
+
 class SourceTests(unittest.TestCase):
     """These need no compiler."""
 
@@ -251,6 +258,7 @@ class TrialTests(unittest.TestCase):
         self.assertNotEqual(trials.clean("Here it is:\n" + edit), edit)
 
     def test_agents_see_one_language_and_no_test(self):
+        require_prompt_tools(self)
         for language in suite.LANGUAGES:
             text = trials.prompt("plus_sign", language)
             spec = edits.load("plus_sign")
@@ -263,6 +271,7 @@ class TrialTests(unittest.TestCase):
                 self.assertEqual(f"kernel.{other}:" in text, other == language)
 
     def test_hard_tasks_hide_their_solution(self):
+        require_prompt_tools(self)
         for name in hard.names():
             task = hard.load(name)
             self.assertEqual(set(task.SOLUTION), set(suite.LANGUAGES), name)
@@ -330,6 +339,41 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(full, short)
         self.assertEqual(full, none + trials.CARD)
 
+    def test_missing_cxx_defers_probe_until_cpp_prompt(self):
+        script = """
+import io, unittest
+from benchmarks import test_bend, test_kernels
+from benchmarks.kernels import trials
+from benchmarks.kernels.projects import desk
+
+assert "kernel.slop:" in trials.prompt("merge_bug", "slop", kind="none")
+assert "Change this Slop project." in desk.prompt("sheet/ranges", "slop", "dev")
+for fn in (trials.built, desk.built):
+    try:
+        fn("cpp")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("expected FileNotFoundError for missing CXX")
+
+loader = unittest.TestLoader()
+suite = unittest.TestSuite([
+    loader.loadTestsFromName("test_agents_see_one_language_and_no_test", test_kernels.TrialTests),
+    loader.loadTestsFromName("test_an_agent_sees_no_solution_and_no_other_language", test_kernels.ProjectTests),
+])
+result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+assert result.wasSuccessful() and len(result.skipped) == 2 and not result.errors and not result.failures, result
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=suite.ROOT,
+            env={**os.environ, "CXX": "/nonexistent-clang++"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_saved_trials_are_complete(self):
         for suite_name, scenarios in (("easy", edits.scenarios()), ("hard", hard.names())):
             saved = trials.load(suite_name)
@@ -374,6 +418,7 @@ class ProjectTests(unittest.TestCase):
                 self.assertLessEqual({name.split(".")[1] for name in files}, set(projects.SUFFIXES[language]))
 
     def test_an_agent_sees_no_solution_and_no_other_language(self):
+        require_prompt_tools(self)
         for task in projects.names():
             spec = projects.load(task)
             for arm in project_trials.GROUPS["projects"]:

@@ -8,7 +8,7 @@ use std.fs.{ReplaceError}
 use std.io.{FileError}
 use std.parse.{try_parse_num}
 use std.sim.{peek_safe,place}
-use std.sim_net.{Check,Event,Mail,Net,Node,Setup,disk,hunt,load_net,network,next_event,nodes,random_faults,remark,running,save_net,send_net,show,shrink,stop_net,time_net,watching}
+use std.sim_net.{Check,Event,Mail,Net,Node,Setup,disk,hunt,load_net,next_event,nodes,random_faults,remark,running,save_net,send_net,show,shrink,stop_net,time_net,watching}
 
 // The client is the last node of the network.
 fn servers(net:Net)->usize !{} = nodes(net)-1

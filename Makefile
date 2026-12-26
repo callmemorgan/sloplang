@@ -35,7 +35,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-unused check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-ts-maps prove-bounds prove-successor prove-progress prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
@@ -233,6 +233,9 @@ check: all
 # This opt-in comparison needs Python. The command itself is native.
 check-focus: ready
 	$(PYTHON) -m tools.check_focus --compiler "$(SLOPC)" --jobs 3
+
+check-unused: ready
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/check_unused.py
 
 check-cache: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest bootstrap.test_disk_cache bootstrap.test_file_recheck \
@@ -521,7 +524,7 @@ tests-tools: build/slop-fmt
 	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
-	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card
+	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card tools.test_unused
 
 # CI only lets this group mount folders, as test_sdu and test_tree_library do.
 tests-apps:

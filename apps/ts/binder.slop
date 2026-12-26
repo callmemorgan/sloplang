@@ -272,12 +272,6 @@ fn body(self:B,n:usize)->usize = {
   if k==k_ModuleDeclaration() { return at(n,3) }
   0
 }
-fn initializer(self:B,n:usize)->usize = {
-  let k=kd(n)
-  if k==k_VariableDeclaration() || k==k_BindingElement() || k==k_PropertyAssignment() { return at(n,3) }
-  if k==k_PropertyDeclaration() { return at(n,4) }
-  0
-}
 fn root_declaration(self:B,n:usize)->usize = {
   let mut r=n
   let mut fuel=word_len(self.w)

@@ -1,8 +1,8 @@
 // Each case names a trusted Slop program. The suite is data, with no shell
 // expansion, interpolation or default acceptance of an unexpected exit.
 use std.fs.{replace_durable}
-use std.io.{read,FileError}
-use std.process.{Status,Report,Batch,batch,capture_for,enqueue,run_batch}
+use std.io.{read}
+use std.process.{Status,Report,batch,capture_for,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
 use std.utf8.{feed_utf8,finish_utf8,utf8_check}
 use tools.saved_passes.{field,unchanged,add_paths,list_files,same_files,ticket}

@@ -32,8 +32,6 @@ pub fn print_name(path:Bytes,nul:Bool,separator links:Bytes,color:Bool)->Unit !{
   write_byte(if nul then 0 else 10)
 }
 
-pub fn print_path(path:Bytes,nul:Bool)->Unit = print_name(path,nul,"/","",false)
-
 fn terminator(f:Style)->Unit = {
   if f.crlf && f.delim==10 { write_byte(13) }
   write_byte(f.delim)

@@ -12,6 +12,7 @@ just its list of commands.
 """
 
 import contextlib
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -46,10 +47,22 @@ LIMIT = 28000  # Characters in one reply. The agent's shell would cut a longer o
 # What each command costs is reported under one of these headings.
 KINDS = {"list": "read", "show": "read", "find": "read", "edit": "messages", "check": "messages", "submit": "messages", "test": "messages",
          "focus": "tools", "rename": "tools", "holes": "tools", "refs": "tools", "cover": "tools", "mcp": "tools"}
-BUILT = {"slop": "The Slop compiler translates it to C. Only Slop's standard library is available.",
-         "rs": f"{version(RUSTC)} builds main.rs with --edition=2024. Only the standard library is available.",
-         "cpp": f"{version(CXX)} builds all .cpp files with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available.",
-         "go": f"{version(['go'], 'version').removeprefix('go version ')} builds the folder as one package. Only the standard library is available."}
+
+
+@cache
+def built(language):
+    """Describe the toolchain for one language on demand, so importing this module needs no compilers."""
+    if language == "slop":
+        return "The Slop compiler translates it to C. Only Slop's standard library is available."
+    if language == "rs":
+        return f"{version(RUSTC)} builds main.rs with --edition=2024. Only the standard library is available."
+    if language == "cpp":
+        return f"{version(CXX)} builds all .cpp files with -std=c++23 -Wall -Wextra -Werror. Only the standard library is available."
+    if language == "go":
+        return f"{version(['go'], 'version').removeprefix('go version ')} builds the folder as one package. Only the standard library is available."
+    raise KeyError(language)
+
+
 TASK = """Change this {language} project. {request}
 
 The project is a program that reads stdin and writes to stdout. {built}{entry}
@@ -136,7 +149,7 @@ def prompt(task, arm, dev):
             more, tools = "dev mcp TOOL JSON   call a tool of slop mcp. Long JSON can come from stdin instead\n", ()
         elif tools:
             entry += f" Where the card says main.slop, use the entry file. {', '.join(tools[:-1]).capitalize()} and {tools[-1]} get --root . by themselves."
-    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=BUILT[language], entry=entry, dev=dev, reading=NAMING if arm in READERS else PRINTING, submissions=SUBMISSIONS,
+    return TASK.format(language=LANGUAGES[language], request=home(task).load(task).TASK.strip(), built=built(language), entry=entry, dev=dev, reading=NAMING if arm in READERS else PRINTING, submissions=SUBMISSIONS,
                        suffix=language, more=more + "".join(f"{f'dev {name} ARGS':19} run slop {name} ARGS in the project\n" for name in tools), files=Desk(task, arm).list())
 
 
