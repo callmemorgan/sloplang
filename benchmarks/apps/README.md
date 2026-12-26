@@ -339,6 +339,8 @@ These are millions of instructions for everything a command starts. Checking wit
 - For `sts`, the comparison covers reading, parsing, binding and describing files, but no type checking. [parsebind.go](parsebind.go) and [graph.go](../../tools/ts/graph.go) are small helper programs we wrote using TypeScript's own Go packages.
 - We only compared jobs that both sides can do. Most of these tools also have options that the other side lacks, and the other way around.
 
+Keep cold hints off. At `f16844f3`, marking single-call startup helpers as cold raised GCC instruction counts by 8.2% on `sawk`, 20.1% on `scsv`, 16.7% on `sdiff`, and 0.9% on `sgrep`, while Clang stayed within 0.05% per tool. These numbers are per-tool geometric means across 70 app commands (median of three runs per command) on x86-64 Linux with GCC 16.2 and Clang 23.1 (`-O3 -march=native`). No kernel qualified.
+
 ## Measure again
 
 You need Linux on x86-64 with hardware counters, GCC, the full Git history and the other programs. The first run creates about 500 MB of inputs.
