@@ -7,7 +7,7 @@ use apps.awk.plan.{symbol_of,node_op,node_a,node_b,node_c,node_tail,is_inc_op,is
 use apps.awk.reader.{intern}
 use apps.awk.fields.{Separator,separator,first_cell,cell}
 use apps.awk.values.{byte_code,compare_num,read_number}
-use apps.awk.state.{State,Frame,Value,append_value,erase,present,ofs,ors,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,resolve_array,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
+use apps.awk.state.{State,Frame,Value,append_value,erase,present,revive_slot,alloc_arr_owner,release_arr_owner,ofs,ors,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,resolve_array,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
 use apps.awk.loop.{run_for_loop}
 
 // kind: 0=plain var or array slot, 1=special var (FS/OFS/ORS/OFMT/CONVFMT), 2=field
@@ -27,6 +27,8 @@ fn operand(f:Frame,id:usize)->Value = {
   return string(symbol_of(f.s.pool,node_a(nodes,id)))
  } else if op==1 {
   return load_val(f.s.vars,f.s.values,node_a(nodes,id))
+ } else if op==8 {
+  return load_val(f.s.vars,f.s.values,array_slot_node(f,node_a(nodes,id),node_b(nodes,id)))
  }
  eval(f,id)
 }
@@ -40,12 +42,109 @@ fn position(f:Frame,id:usize)->usize = {
  real_uint(n)
 }
 
+fn eval_ic_slot(s:State,owner idx:usize,insert:Bool)->usize = {
+ if idx>=1 && idx<=64 {
+  if owner<word_len(s.split_base) {
+   let base=word_get(s.split_base,owner)
+   if base!=0 {
+    let cached=word_get(s.split_slots,base+idx-1)
+    if cached!=0 {
+     if insert {
+      let ck=word_get(s.vars,cached*3)
+      if ck==0 || ck==7 { revive_slot(s,owner,cached) }
+     }
+     return cached
+    }
+   }
+  }
+  if insert { return split_slot(s,owner,split_cache_base(s,owner),idx) }
+  return 0
+ }
+ let ic=s.eval_ic
+ if word_len(ic)==12288 {
+  let at=((owner*131+idx)%4096)*3
+  if word_get(ic,at)==owner && word_get(ic,at+1)==idx {
+   let sid=word_get(ic,at+2)
+   if sid!=0 {
+    if insert {
+     let ck=word_get(s.vars,sid*3)
+     if ck==0 || ck==7 { revive_slot(s,owner,sid) }
+    }
+    return sid
+   }
+  }
+  if !insert { return 0 }
+  let sid=slot(s,owner,number_text(idx))
+  word_set(ic,at,owner)
+  word_set(ic,at+1,idx)
+  word_set(ic,at+2,sid)
+  return sid
+ }
+ if !insert { return 0 }
+ while word_len(ic)<12288 decreases 12288-word_len(ic) { word_push(ic,0) }
+ let at=((owner*131+idx)%4096)*3
+ let sid=slot(s,owner,number_text(idx))
+ word_set(ic,at,owner)
+ word_set(ic,at+1,idx)
+ word_set(ic,at+2,sid)
+ sid
+}
+
+fn array_slot_node(f:Frame,arr_node key_node:usize)->usize = {
+ let s=f.s
+ let owner=resolve_array(s,arr_node)
+ if word_get(s.control,20)!=0 {
+  let kop=node_op(s.nodes,key_node)
+  let mut have_num=false
+  let mut xn=real(0)
+  if kop==1 {
+   let ki=node_a(s.nodes,key_node)*3
+   if word_get(s.vars,ki)==3 {
+    have_num=true
+    xn=real_bits(word_get(s.vars,ki+1),word_get(s.vars,ki+2))
+   }
+  } else if kop==9 && node_c(s.nodes,key_node)==1 {
+   have_num=true
+   xn=real(node_b(s.nodes,key_node))
+  }
+  if have_num && xn>=real(0) && real_fits(xn) && real_trunc(xn)==xn {
+   return eval_ic_slot(s,owner,real_uint(xn),true)
+  }
+ }
+ slot(s,owner,as_text(s,operand(f,key_node)))
+}
+
+fn array_member_node(f:Frame,arr_node key_node:usize)->Bool = {
+ let s=f.s
+ let owner=resolve_array(s,arr_node)
+ if word_get(s.control,20)!=0 {
+  let kop=node_op(s.nodes,key_node)
+  let mut have_num=false
+  let mut xn=real(0)
+  if kop==1 {
+   let ki=node_a(s.nodes,key_node)*3
+   if word_get(s.vars,ki)==3 {
+    have_num=true
+    xn=real_bits(word_get(s.vars,ki+1),word_get(s.vars,ki+2))
+   }
+  } else if kop==9 && node_c(s.nodes,key_node)==1 {
+   have_num=true
+   xn=real(node_b(s.nodes,key_node))
+  }
+  if have_num && xn>=real(0) && real_fits(xn) && real_trunc(xn)==xn {
+   let sid=eval_ic_slot(s,owner,real_uint(xn),false)
+   if sid!=0 { return present(s,sid) }
+   return member(s,owner,number_text(real_uint(xn)))
+  }
+ }
+ member(s,owner,as_text(s,operand(f,key_node)))
+}
+
 fn address(f:Frame,id:usize)->Address = {
  let nodes=f.s.nodes
  let op=node_op(nodes,id)
  if op==8 {
-  let key=as_text(f.s,operand(f,node_b(nodes,id)))
-  return Address(0,slot(f.s,resolve_array(f.s,node_a(nodes,id)),key))
+  return Address(0,array_slot_node(f,node_a(nodes,id),node_b(nodes,id)))
  }
  if op==7 {
   let st=node_b(nodes,id)
@@ -197,7 +296,11 @@ fn split_slot(s:State,arr_id base count:usize)->usize = {
  if base!=0 && count>=1 && count<=64 {
   let at=base+count-1
   let cached=word_get(s.split_slots,at)
-  if cached!=0 { return cached }
+  if cached!=0 {
+   let ck=word_get(s.vars,cached*3)
+   if ck==0 || ck==7 { revive_slot(s,arr_id,cached) }
+   return cached
+  }
   let id=slot(s,arr_id,text_get(s.split_keys,count-1))
   word_set(s.split_slots,at,id)
   return id
@@ -619,9 +722,17 @@ fn printf(f:Frame,cmd_id first:usize)->Unit = {
 fn boolean(b:Bool)->Value = number(if b then 1 else 0)
 
 fn step(f:Frame,op lhs_id:usize)->Value = {
+ let nodes=f.s.nodes
+ let down=op==43 || op==45
+ if node_op(nodes,lhs_id)==1 {
+  let id=node_a(nodes,lhs_id)
+  let prev=load_num_fast(f.s.vars,f.s.values,id)
+  let updated=if down then prev-real(1) else prev+real(1)
+  store_num(f.s.vars,id,updated)
+  return numeric(if op==42 || op==43 then prev else updated)
+ }
  let a=address(f,lhs_id)
  let prev=as_num(read_at(f,a))
- let down=op==43 || op==45
  let updated=if down then prev-real(1) else prev+real(1)
  if a.kind==2 then write_field(f,a.id,as_text(f.s,numeric(updated)))
  else if a.kind==1 then set_variable(f,a.id,numeric(updated))
@@ -772,187 +883,198 @@ pub fn exiting(s:State)->Bool !{state} = word_get(s.control,0)!=0
 pub fn execute(f:Frame,id:usize)->Flow = {
  let s=f.s
  let nodes=s.nodes
- let op=node_op(nodes,id)
- let ca=node_a(nodes,id)
- let cb=node_b(nodes,id)
- let cc=node_c(nodes,id)
- if op==63 { // block
-  let mut current=ca
-  let mut left=word_len(nodes)
-  while current!=0 && !failed_state(s.p_state) decreases left {
-   let flow=execute(f,current)
+ let mut cur=id
+ let mut is_seq=false
+ if node_op(nodes,cur)==63 {
+  cur=node_a(nodes,cur)
+  is_seq=true
+ }
+ let mut seq_left=word_len(nodes)
+ while cur!=0 && !failed_state(s.p_state) && seq_left>0 decreases seq_left {
+  seq_left=seq_left-1
+  let next_tail=if is_seq then node_tail(nodes,cur) else 0
+  let op=node_op(nodes,cur)
+  let ca=node_a(nodes,cur)
+  let cb=node_b(nodes,cur)
+  let cc=node_c(nodes,cur)
+  if op==63 { // block
+   if next_tail==0 {
+    cur=ca
+    is_seq=true
+    continue
+   }
+   let flow=execute(f,cur)
    if interrupted(flow) { return flow }
-   current=node_tail(nodes,current)
-   left=left-1
+   cur=next_tail
+   continue
   }
-  return Normal
- }
- if op==62 { // eval
-  if node_op(nodes,ca)==47 { return invoke(f,node_a(nodes,ca),node_b(nodes,ca)).flow }
-  let result=eval(f,ca)
-  return Normal
- }
- if op==64 { // if
-  let branch=if condition(f,ca) then cb else cc
-  if branch!=0 { return execute(f,branch) }
-  return Normal
- }
- if op==65 { // for
-  let init_id=node_a(nodes,cb)
-  let cmp_id=node_b(nodes,cb)
-  let step_id=node_c(nodes,cb)
-  let cmp_op=node_op(nodes,cmp_id)
-  let cmp_b=node_b(nodes,cmp_id)
-  let ascending=cmp_op==21 || cmp_op==22
-  let var_is_plain=node_op(nodes,node_a(nodes,cmp_id))==1
-  let init_v=eval(f,init_id)
-  if var_is_plain then store_plain(s.vars,s.values,ca,init_v) else set_variable(f,ca,init_v)
-  let mut bound=eval_num(f,cmp_b)
-  if var_is_plain && init_v.kind==3 && word_get(s.vars,ca*3)==3 && run_for_loop(f,id,load_num_fast(s.vars,s.values,ca),bound,eval_num) { return Normal }
-  let mut limit=usize_max()
-  while !failed_state(s.p_state) && relates_op(compare_num(load_num_fast(s.vars,s.values,ca),bound),cmp_op) decreases limit {
-   let before=load_num_fast(s.vars,s.values,ca)
-   let flow=execute(f,cc)
-   if escapes(flow) { return flow }
-   if breaks(flow) { break }
-   let update=eval(f,step_id)
-   let order=compare_num(before,load_num_fast(s.vars,s.values,ca))
-   if order!=(if ascending then 0 else 2) { fail_state(s.p_state,"loop counter did not advance") }
-   // Reevaluate the bound once per test. Reject a bound moving away
-   // from the counter, including the nonterminating i < i + 1.
-   let after=eval_num(f,cmp_b)
-   if compare_num(bound,after)==(if ascending then 0 else 2) {
-    fail_state(s.p_state,"loop bound moved away from the counter")
+  if op==64 { // if
+   let branch=if condition(f,ca) then cb else cc
+   if branch!=0 {
+    let b_first=if node_op(nodes,branch)==63 then node_a(nodes,branch) else 0
+    let inner=if b_first!=0 && node_tail(nodes,b_first)==0 then b_first else branch
+    if node_op(nodes,inner)==71 {
+     let ret_expr=node_a(nodes,inner)
+     if node_op(nodes,ret_expr)==47 {
+      let res=invoke(f,node_a(nodes,ret_expr),node_b(nodes,ret_expr))
+      if interrupted(res.flow) { fail_state(s.p_state,"exit requires a statement call") }
+      store_plain(s.vars,s.values,opt_result(s),res.value)
+     } else {
+      store_plain(s.vars,s.values,opt_result(s),eval(f,ret_expr))
+     }
+     return Returned
+    }
+    if next_tail==0 {
+     if node_op(nodes,branch)==63 {
+      cur=node_a(nodes,branch)
+      is_seq=true
+     } else {
+      cur=branch
+      is_seq=false
+     }
+     continue
+    }
+    let flow=execute(f,branch)
+    if interrupted(flow) { return flow }
    }
-   bound=after
-   limit=limit-1
+   cur=next_tail
+   continue
   }
-  return Normal
- }
- if op==67 || op==68 { // while / do
-  let mut remaining=usize_max()
-  let mut first=op==68
-  while !failed_state(s.p_state) decreases remaining {
-   let mut jump=0
-   scratch { jump=iteration(f,ca,cb,first) }
-   if jump==1 { break }
-   if jump==2 { return NextRecord }
-   if jump==3 { return ExitProgram }
-   if jump==4 { return Returned }
-   first=false
-   remaining=remaining-1
-  }
-  return Normal
- }
- if op==66 { // for_in
-  let owner=resolve_array(s,cb)
-  let mut link=word_get(s.heads,owner)
-  while link!=0 && !failed_state(s.p_state) decreases link {
-   let index=word_get(s.links,link+4)
-   if present(s,index) {
-    let key=map_key(s.keys,word_get(s.links,link+1))
-    set_variable(f,ca,string(key))
-    let flow=execute(f,cc)
-    if escapes(flow) { return flow }
-    if breaks(flow) { break }
+  if op==62 { // eval
+   if node_op(nodes,ca)==47 {
+    let flow=invoke(f,node_a(nodes,ca),node_b(nodes,ca)).flow
+    if interrupted(flow) { return flow }
+   } else {
+    let result=eval(f,ca)
    }
-   link=word_get(s.links,link+3)
+   cur=next_tail
+   continue
   }
-  return Normal
- }
- if op==75 { // print
-  print_list(f,ca)
-  sync(s)
-  return Normal
- }
- if op==76 { // printf
-  printf(f,id,ca)
-  return Normal
- }
- if op==71 { // return
-  store_plain(s.vars,s.values,opt_result(s),eval(f,ca))
-  return Returned
- }
- if op==74 { return NextRecord }
- if op==69 { return LeaveLoop }
- if op==70 { return ResumeLoop }
- if op==72 { // exit
-  if ca!=0 then {
-   let code=byte_code(eval_num(f,ca))
-   word_set(s.control,0,code+1)
-  } else if !exiting(s) { word_set(s.control,0,1) }
-  return ExitProgram
- }
- if op==73 { // delete
-  if cb!=0 then clear_array(s,resolve_array(s,ca))
-  else erase(s,resolve_array(s,node_a(nodes,ca)),as_text(s,eval(f,node_b(nodes,ca))))
-  return Normal
+  if op==71 { // return
+   if node_op(nodes,ca)==47 {
+    let res=invoke(f,node_a(nodes,ca),node_b(nodes,ca))
+    if interrupted(res.flow) { fail_state(s.p_state,"exit requires a statement call") }
+    store_plain(s.vars,s.values,opt_result(s),res.value)
+   } else {
+    store_plain(s.vars,s.values,opt_result(s),eval(f,ca))
+   }
+   return Returned
+  }
+  let mut flow=Normal
+  if op==65 { // for
+   let init_id=node_a(nodes,cb)
+   let cmp_id=node_b(nodes,cb)
+   let step_id=node_c(nodes,cb)
+   let cmp_op=node_op(nodes,cmp_id)
+   let cmp_b=node_b(nodes,cmp_id)
+   let ascending=cmp_op==21 || cmp_op==22
+   let var_is_plain=node_op(nodes,node_a(nodes,cmp_id))==1
+   let init_v=eval(f,init_id)
+   if var_is_plain then store_plain(s.vars,s.values,ca,init_v) else set_variable(f,ca,init_v)
+   let mut bound=eval_num(f,cmp_b)
+   if !(var_is_plain && init_v.kind==3 && word_get(s.vars,ca*3)==3 && run_for_loop(f,cur,load_num_fast(s.vars,s.values,ca),bound,eval_num)) {
+    let mut limit=usize_max()
+    while !failed_state(s.p_state) && relates_op(compare_num(load_num_fast(s.vars,s.values,ca),bound),cmp_op) decreases limit {
+     let before=load_num_fast(s.vars,s.values,ca)
+     let bf=execute(f,cc)
+     if escapes(bf) { return bf }
+     if breaks(bf) { break }
+     let update=eval(f,step_id)
+     let order=compare_num(before,load_num_fast(s.vars,s.values,ca))
+     if order!=(if ascending then 0 else 2) { fail_state(s.p_state,"loop counter did not advance") }
+     let after=eval_num(f,cmp_b)
+     if compare_num(bound,after)==(if ascending then 0 else 2) {
+      fail_state(s.p_state,"loop bound moved away from the counter")
+     }
+     bound=after
+     limit=limit-1
+    }
+   }
+  } else if op==84 { // for_gen
+   let init_id=node_a(nodes,ca)
+   let cond_id=node_b(nodes,ca)
+   let step_id=node_c(nodes,ca)
+   if init_id!=0 { let ig=eval(f,init_id) }
+   let mut remaining=usize_max()
+   while !failed_state(s.p_state) decreases remaining {
+    let mut jump=0
+    scratch {
+     if cond_id!=0 && !condition(f,cond_id) { jump=1 }
+     else {
+      match execute(f,cb) {
+       Normal => { if step_id!=0 { let ig=eval(f,step_id) } },
+       ResumeLoop => { if step_id!=0 { let ig=eval(f,step_id) } },
+       LeaveLoop => { jump=1 },
+       NextRecord => { jump=2 },
+       ExitProgram => { jump=3 },
+       Returned => { jump=4 }
+      }
+     }
+    }
+    if jump==1 { break }
+    if jump==2 { return NextRecord }
+    if jump==3 { return ExitProgram }
+    if jump==4 { return Returned }
+    remaining=remaining-1
+   }
+  } else if op==67 || op==68 { // while / do
+   let mut remaining=usize_max()
+   let mut first=op==68
+   while !failed_state(s.p_state) decreases remaining {
+    let mut jump=0
+    scratch { jump=iteration(f,ca,cb,first) }
+    if jump==1 { break }
+    if jump==2 { return NextRecord }
+    if jump==3 { return ExitProgram }
+    if jump==4 { return Returned }
+    first=false
+    remaining=remaining-1
+   }
+  } else if op==66 { // for_in
+   let owner=resolve_array(s,cb)
+   let mut link=word_get(s.heads,owner)
+   let mut rem=word_len(s.links)
+   while link!=0 && rem>0 && !failed_state(s.p_state) decreases rem {
+    let next=word_get(s.links,link+3)
+    let index=word_get(s.links,link+4)
+    if present(s,index) {
+     let key=map_key(s.keys,word_get(s.links,link+1))
+     set_variable(f,ca,string(key))
+     let bf=execute(f,cc)
+     if escapes(bf) { return bf }
+     if breaks(bf) { break }
+    }
+    link=next
+    rem=rem-1
+   }
+  } else if op==75 { // print
+   print_list(f,ca)
+   sync(s)
+  } else if op==76 { // printf
+   printf(f,cur,ca)
+  } else if op==74 { return NextRecord
+  } else if op==69 { return LeaveLoop
+  } else if op==70 { return ResumeLoop
+  } else if op==72 { // exit
+   if ca!=0 then {
+    let code=byte_code(eval_num(f,ca))
+    word_set(s.control,0,code+1)
+   } else if !exiting(s) { word_set(s.control,0,1) }
+   return ExitProgram
+  } else if op==73 { // delete
+   if cb!=0 then clear_array(s,resolve_array(s,ca))
+   else erase(s,resolve_array(s,node_a(nodes,ca)),as_text(s,eval(f,node_b(nodes,ca))))
+  }
+  if interrupted(flow) { return flow }
+  cur=next_tail
  }
  Normal
 }
 
-// Evaluate arguments from left to right before assigning any of the
-// callee's slots. This also handles nested calls to the same function.
-fn bind(f:Frame,formal actual:usize)->Unit = {
- if formal!=0 {
-  let s=f.s
-  let nodes=s.nodes
-  let storage=node_b(nodes,formal)
-  let pkind=node_c(nodes,formal)
-  let mut is_arr=false
-  let mut owner=0
-  let mut v=blank()
-  if actual==0 {
-   if pkind==2 {
-    is_arr=true
-    owner=storage
-   }
-  } else {
-   let aop=node_op(nodes,actual)
-   if aop==61 {
-    let target=node_a(nodes,actual)
-    if node_b(nodes,actual)==0 {
-     if pkind==1 {
-      fail_state(s.p_state,"cannot pass array to scalar parameter")
-      return ()
-     }
-     is_arr=true
-     owner=resolve_array(s,target)
-    } else if word_get(s.vars,target*3)==6 {
-     if pkind==1 {
-      fail_state(s.p_state,"cannot pass array to scalar parameter")
-      return ()
-     }
-     is_arr=true
-     owner=word_get(s.vars,target*3+1)
-    } else {
-     if pkind==2 {
-      fail_state(s.p_state,"cannot pass scalar to array parameter")
-      return ()
-     }
-     v=load_val(s.vars,s.values,target)
-    }
-   } else {
-    if pkind==2 {
-     fail_state(s.p_state,"cannot pass scalar to array parameter")
-     return ()
-    }
-    v=eval(f,actual)
-   }
-  }
-  bind(f,node_tail(nodes,formal),node_tail(nodes,actual))
-  if is_arr {
-   if actual==0 { clear_array(s,storage) }
-   let si=storage*3
-   word_set(s.vars,si,6)
-   word_set(s.vars,si+1,owner)
-   word_set(s.vars,si+2,0)
-  } else {
-   store_plain(s.vars,s.values,storage,v)
-  }
- }
-}
-
+// Iterative argument binding and save/restore stack for recursive and mutually
+// recursive functions. All actual arguments are evaluated left-to-right before
+// modifying any callee parameter slots; recursive activations receive fresh
+// pooled owners for omitted local array parameters.
 type Invocation = {flow:Flow,value:Value}
 
 fn invoke(f:Frame,id arguments:usize)->Invocation = {
@@ -963,12 +1085,331 @@ fn invoke(f:Frame,id arguments:usize)->Invocation = {
   fail_state(s.p_state,"function call nesting limit")
   return Invocation(Normal,blank())
  }
+ let fn_idx=id/5
+ let first_formal=node_a(nodes,id)
+ let old_active=word_get(s.fn_active,fn_idx)
+ if first_formal==0 {
+  word_set(s.control,2,depth+1)
+  word_set(s.fn_active,fn_idx,old_active+1)
+  let flow=execute(f,node_b(nodes,id))
+  word_set(s.fn_active,fn_idx,old_active)
+  word_set(s.control,2,depth)
+  return match flow {
+   Returned => Invocation(Normal,load_val(s.vars,s.values,opt_result(s))),
+   Normal => Invocation(Normal,blank()),
+   NextRecord => Invocation(NextRecord,blank()),
+   ExitProgram => Invocation(ExitProgram,blank()),
+   LeaveLoop => Invocation(LeaveLoop,blank()),
+   ResumeLoop => Invocation(ResumeLoop,blank())
+  }
+ }
+ if node_tail(nodes,first_formal)==0 && node_c(nodes,first_formal)!=2 && arguments!=0 && node_op(nodes,arguments)!=61 {
+  let storage=node_b(nodes,first_formal)
+  let av=eval(f,arguments)
+  if failed_state(s.p_state) { return Invocation(Normal,blank()) }
+  let st_i=storage*3
+  let mut old_k=0
+  let mut old_lo=0
+  let mut old_hi=0
+  let mut old_txt=""
+  if old_active>0 {
+   old_k=word_get(s.vars,st_i)
+   old_lo=word_get(s.vars,st_i+1)
+   old_hi=word_get(s.vars,st_i+2)
+   if old_k==1 || old_k==2 { old_txt=text_get(s.values,storage) }
+  }
+  store_plain(s.vars,s.values,storage,av)
+  word_set(s.control,2,depth+1)
+  word_set(s.fn_active,fn_idx,old_active+1)
+  let flow=execute(f,node_b(nodes,id))
+  let ret_val=match flow {
+   Returned => load_val(s.vars,s.values,opt_result(s)),
+   Normal => blank(),
+   NextRecord => blank(),
+   ExitProgram => blank(),
+   LeaveLoop => blank(),
+   ResumeLoop => blank()
+  }
+  if old_active>0 {
+   word_set(s.vars,st_i,old_k)
+   word_set(s.vars,st_i+1,old_lo)
+   word_set(s.vars,st_i+2,old_hi)
+   if old_k==1 || old_k==2 { text_set(s.values,storage,old_txt) }
+  }
+  word_set(s.fn_active,fn_idx,old_active)
+  word_set(s.control,2,depth)
+  return match flow {
+   Returned => Invocation(Normal,ret_val),
+   Normal => Invocation(Normal,blank()),
+   NextRecord => Invocation(NextRecord,blank()),
+   ExitProgram => Invocation(ExitProgram,blank()),
+   LeaveLoop => Invocation(LeaveLoop,blank()),
+   ResumeLoop => Invocation(ResumeLoop,blank())
+  }
+ }
+ let fp2=node_tail(nodes,first_formal)
+ if fp2!=0 && node_tail(nodes,fp2)==0 && node_c(nodes,first_formal)!=2 && node_c(nodes,fp2)!=2 &&
+    arguments!=0 && node_tail(nodes,arguments)!=0 && node_op(nodes,arguments)!=61 &&
+    node_op(nodes,node_tail(nodes,arguments))!=61 {
+  let ap2=node_tail(nodes,arguments)
+  let st1=node_b(nodes,first_formal)
+  let st2=node_b(nodes,fp2)
+  let v1=eval(f,arguments)
+  let v2=eval(f,ap2)
+  if failed_state(s.p_state) { return Invocation(Normal,blank()) }
+  let i1=st1*3
+  let i2=st2*3
+  let mut k1=0
+  let mut lo1=0
+  let mut hi1=0
+  let mut t1=""
+  let mut k2=0
+  let mut lo2=0
+  let mut hi2=0
+  let mut t2=""
+  if old_active>0 {
+   k1=word_get(s.vars,i1)
+   lo1=word_get(s.vars,i1+1)
+   hi1=word_get(s.vars,i1+2)
+   if k1==1 || k1==2 { t1=text_get(s.values,st1) }
+   k2=word_get(s.vars,i2)
+   lo2=word_get(s.vars,i2+1)
+   hi2=word_get(s.vars,i2+2)
+   if k2==1 || k2==2 { t2=text_get(s.values,st2) }
+  }
+  store_plain(s.vars,s.values,st1,v1)
+  store_plain(s.vars,s.values,st2,v2)
+  word_set(s.control,2,depth+1)
+  word_set(s.fn_active,fn_idx,old_active+1)
+  let flow=execute(f,node_b(nodes,id))
+  let ret_val=match flow {
+   Returned => load_val(s.vars,s.values,opt_result(s)),
+   Normal => blank(),
+   NextRecord => blank(),
+   ExitProgram => blank(),
+   LeaveLoop => blank(),
+   ResumeLoop => blank()
+  }
+  if old_active>0 {
+   word_set(s.vars,i1,k1)
+   word_set(s.vars,i1+1,lo1)
+   word_set(s.vars,i1+2,hi1)
+   if k1==1 || k1==2 { text_set(s.values,st1,t1) }
+   word_set(s.vars,i2,k2)
+   word_set(s.vars,i2+1,lo2)
+   word_set(s.vars,i2+2,hi2)
+   if k2==1 || k2==2 { text_set(s.values,st2,t2) }
+  }
+  word_set(s.fn_active,fn_idx,old_active)
+  word_set(s.control,2,depth)
+  return match flow {
+   Returned => Invocation(Normal,ret_val),
+   Normal => Invocation(Normal,blank()),
+   NextRecord => Invocation(NextRecord,blank()),
+   ExitProgram => Invocation(ExitProgram,blank()),
+   LeaveLoop => Invocation(LeaveLoop,blank()),
+   ResumeLoop => Invocation(ResumeLoop,blank())
+  }
+ }
+ let arg_w_mark=word_len(s.arg_words)
+ let arg_s_mark=word_get(s.control,30)
+ let mut arg_s_cur=arg_s_mark
+ let mut fp=first_formal
+ let mut ap=arguments
+ let mut rem=word_len(nodes)
+ while fp!=0 && !failed_state(s.p_state) && rem>0 decreases rem {
+  rem=rem-1
+  let pkind=node_c(nodes,fp)
+  let mut tag=0
+  let mut lo=0
+  let mut hi=0
+  let mut txt=""
+  if ap==0 {
+   if pkind==2 { tag=2 }
+  } else {
+   let aop=node_op(nodes,ap)
+   if aop==61 {
+    let target=node_a(nodes,ap)
+    if node_b(nodes,ap)==0 {
+     if pkind==1 {
+      fail_state(s.p_state,"cannot pass array to scalar parameter")
+      break
+     }
+     tag=1
+     lo=resolve_array(s,target)
+    } else if word_get(s.vars,target*3)==6 {
+     if pkind==1 {
+      fail_state(s.p_state,"cannot pass array to scalar parameter")
+      break
+     }
+     tag=1
+     lo=word_get(s.vars,target*3+1)
+    } else {
+     if pkind==2 {
+      fail_state(s.p_state,"cannot pass scalar to array parameter")
+      break
+     }
+     let v=load_val(s.vars,s.values,target)
+     if v.kind==3 {
+      tag=13
+      lo=real_lo(v.num)
+      hi=real_hi(v.num)
+     } else {
+      tag=10+(if v.kind==0 then 5 else v.kind)
+      txt=v.text
+     }
+    }
+   } else {
+    if pkind==2 {
+     fail_state(s.p_state,"cannot pass scalar to array parameter")
+     break
+    }
+    let v=eval(f,ap)
+    if v.kind==3 {
+     tag=13
+     lo=real_lo(v.num)
+     hi=real_hi(v.num)
+    } else {
+     tag=10+(if v.kind==0 then 5 else v.kind)
+     txt=v.text
+    }
+   }
+   ap=node_tail(nodes,ap)
+  }
+  if failed_state(s.p_state) { break }
+  let si=arg_s_cur
+  if tag==11 || tag==12 {
+   text_set(s.arg_strs,si,txt)
+   arg_s_cur=si+1
+   word_set(s.control,30,arg_s_cur)
+  }
+  word_push(s.arg_words,tag)
+  word_push(s.arg_words,lo)
+  word_push(s.arg_words,hi)
+  word_push(s.arg_words,si)
+  fp=node_tail(nodes,fp)
+ }
+ if failed_state(s.p_state) {
+  while word_len(s.arg_words)>arg_w_mark decreases word_len(s.arg_words) {
+   let ig=word_pop(s.arg_words)
+  }
+  word_set(s.control,30,arg_s_mark)
+  return Invocation(Normal,blank())
+ }
+ let save_w_mark=word_len(s.save_words)
+ let save_s_mark=word_get(s.control,29)
+ if old_active>0 {
+  let mut save_s_cur=save_s_mark
+  fp=first_formal
+  rem=word_len(nodes)
+  while fp!=0 && rem>0 decreases rem {
+   rem=rem-1
+   let storage=node_b(nodes,fp)
+   let st_i=storage*3
+   let k=word_get(s.vars,st_i)
+   let lo=word_get(s.vars,st_i+1)
+   let hi=word_get(s.vars,st_i+2)
+   let si=save_s_cur
+   if k==1 || k==2 {
+    text_set(s.save_strs,si,text_get(s.values,storage))
+    save_s_cur=si+1
+   }
+   word_push(s.save_words,storage)
+   word_push(s.save_words,k)
+   word_push(s.save_words,lo)
+   word_push(s.save_words,hi)
+   word_push(s.save_words,si)
+   fp=node_tail(nodes,fp)
+  }
+  word_set(s.control,29,save_s_cur)
+ }
+ let owned_mark=word_len(s.owned_arrs)
+ fp=first_formal
+ let mut ai=arg_w_mark
+ rem=word_len(nodes)
+ while fp!=0 && rem>0 decreases rem {
+  rem=rem-1
+  let storage=node_b(nodes,fp)
+  let tag=word_get(s.arg_words,ai)
+  let lo=word_get(s.arg_words,ai+1)
+  let hi=word_get(s.arg_words,ai+2)
+  let si=word_get(s.arg_words,ai+3)
+  ai=ai+4
+  let st_i=storage*3
+  if tag==2 {
+   let mut owner=storage
+   if old_active==0 then {
+    clear_array(s,storage)
+   } else {
+    owner=alloc_arr_owner(s)
+    word_push(s.owned_arrs,owner)
+   }
+   word_set(s.vars,st_i,6)
+   word_set(s.vars,st_i+1,owner)
+   word_set(s.vars,st_i+2,0)
+  } else if tag==1 {
+   word_set(s.vars,st_i,6)
+   word_set(s.vars,st_i+1,lo)
+   word_set(s.vars,st_i+2,0)
+  } else if tag==13 {
+   word_set(s.vars,st_i,3)
+   word_set(s.vars,st_i+1,lo)
+   word_set(s.vars,st_i+2,hi)
+  } else if tag==11 || tag==12 {
+   word_set(s.vars,st_i,tag-10)
+   text_set(s.values,storage,text_get(s.arg_strs,si))
+   text_set(s.arg_strs,si,"")
+  } else {
+   word_set(s.vars,st_i,5)
+   text_set(s.values,storage,"")
+  }
+  fp=node_tail(nodes,fp)
+ }
+ while word_len(s.arg_words)>arg_w_mark decreases word_len(s.arg_words) {
+  let ig=word_pop(s.arg_words)
+ }
+ word_set(s.control,30,arg_s_mark)
  word_set(s.control,2,depth+1)
- bind(f,node_a(nodes,id),arguments)
+ word_set(s.fn_active,fn_idx,old_active+1)
  let flow=execute(f,node_b(nodes,id))
+ let ret_val=match flow {
+  Returned => load_val(s.vars,s.values,opt_result(s)),
+  Normal => blank(),
+  NextRecord => blank(),
+  ExitProgram => blank(),
+  LeaveLoop => blank(),
+  ResumeLoop => blank()
+ }
+ while word_len(s.owned_arrs)>owned_mark decreases word_len(s.owned_arrs) {
+  release_arr_owner(s,word_pop(s.owned_arrs))
+ }
+ if old_active>0 {
+  let mut ri=word_len(s.save_words)
+  while ri>save_w_mark decreases ri {
+   ri=ri-5
+   let storage=word_get(s.save_words,ri)
+   let k=word_get(s.save_words,ri+1)
+   let lo=word_get(s.save_words,ri+2)
+   let hi=word_get(s.save_words,ri+3)
+   let si=word_get(s.save_words,ri+4)
+   let st_i=storage*3
+   word_set(s.vars,st_i,k)
+   word_set(s.vars,st_i+1,lo)
+   word_set(s.vars,st_i+2,hi)
+   if k==1 || k==2 {
+    text_set(s.values,storage,text_get(s.save_strs,si))
+    text_set(s.save_strs,si,"")
+   }
+  }
+  while word_len(s.save_words)>save_w_mark decreases word_len(s.save_words) {
+   let ig=word_pop(s.save_words)
+  }
+  word_set(s.control,29,save_s_mark)
+ }
+ word_set(s.fn_active,fn_idx,old_active)
  word_set(s.control,2,depth)
  match flow {
-  Returned => Invocation(Normal,load_val(s.vars,s.values,opt_result(s))),
+  Returned => Invocation(Normal,ret_val),
   Normal => Invocation(Normal,blank()),
   NextRecord => Invocation(NextRecord,blank()),
   ExitProgram => Invocation(ExitProgram,blank()),
@@ -1014,6 +1455,14 @@ pub fn eval_num(f:Frame,id:usize)->f64 = {
   let idx=if b!=0 then b-1 else position(f,a)
   return read_number(read_field_bytes(f,idx))
  }
+ if op==8 {
+  return load_num_fast(s.vars,s.values,array_slot_node(f,a,b))
+ }
+ if op==47 {
+  let result=invoke(f,a,b)
+  if interrupted(result.flow) { fail_state(s.p_state,"exit requires a statement call") }
+  return as_num(result.value)
+ }
  if op>=14 && op<=19 {
   let x=eval_num(f,a)
   let y=eval_num(f,b)
@@ -1057,8 +1506,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
   return read_field(f,position(f,a))
  }
  if op==8 {
-  let key=as_text(s,operand(f,b))
-  return load_val(s.vars,s.values,slot(s,resolve_array(s,a),key))
+  return load_val(s.vars,s.values,array_slot_node(f,a,b))
  }
  if op==35 { // =
   let addr=address(f,a)
@@ -1097,7 +1545,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op==27 || op==28 {
   return boolean(test_pattern(f,b,as_text(s,operand(f,a)))!=(op==28))
  }
- if op==29 { return boolean(member(s,resolve_array(s,b),as_text(s,operand(f,a)))) }
+ if op==29 { return boolean(array_member_node(f,b,a)) }
  if op==2 { return load_val(s.vars,s.values,a) }
  if op==3 { return number(if reads(s) then record_number(s) else word_get(s.control,23)) }
  if op==4 { return number(if reads(s) then file_number(s) else word_get(s.control,24)) }
@@ -1106,7 +1554,11 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op==12 { return boolean(test_pattern(f,id,read_field_bytes(f,0))) }
  if op==13 { return subscript(f,a,b) }
  if op==46 { return eval(f,if condition(f,a) then b else node_c(nodes,id)) }
- if op==47 { return call(f,a,b) }
+ if op==47 {
+  let result=invoke(f,a,b)
+  if interrupted(result.flow) { fail_state(s.p_state,"exit requires a statement call") }
+  return result.value
+ }
  if op==48 {
   let line=pull(s)
   if !line.ok { return number(0) }

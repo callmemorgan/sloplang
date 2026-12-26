@@ -547,7 +547,7 @@ class AwkTests(AppTests):
                      ('{print "unterminated}',), ('/unterminated',),
                      ('{a[$1]++} END {for(k in a)print missing[k]}',), ("END {next}",),
                      ("BEGIN { x=1; x[1]=2 }",), ('{print 1.2.3}',), ('{split($1, $2)}',),
-                     ("{print x++ + }",), ("BEGIN { for(;;) print 1 }",),
+                     ("{print x++ + }",), ("BEGIN { for (i=1; i<5) print i }",), ("BEGIN { for (i in) print i }",),
                      ("{delete $1}",), ("{for(NR=1;NR<6;NR++) print NR}",),
                      ('{sub(/x/,"a",42)}',), ("{print " + "(" * 200 + "1" + ")" * 200 + "}",)]:
             with self.subTest(args=args):
@@ -600,7 +600,7 @@ class AwkTests(AppTests):
             {print safe($1), $1 ? $2 : "empty"}
         """
         self.assertEqual(self.invoke(program, data=b"0 nope\n4 ok\n"), b"33 40 20\n0 empty\n3 ok\n")
-        for script in ("function a(x,x) {return 1}", "function b(x){return b(x)}",
+        for script in ("function a(x,x) {return 1}", "function b(x){return b(x)} BEGIN { print b(1) }",
                        "function c(x){return x} BEGIN {print c(1,2)}"):
             with self.subTest(script=script):
                 self.assertEqual(self.invoke(script, status=2), b"")
@@ -1675,6 +1675,222 @@ class AwkTests(AppTests):
             ),
             b"1 start NO\n2 middle\n3 end\n",
         )
+
+    def test_m6_recursion_mutual_local_arrays_and_eval_order(self):
+        # Self-recursion, nested f(f(n-1)), mutual recursion, memoization, and quicksort.
+        self.assertEqual(
+            self.invoke(
+                'function fact(n) { return n <= 1 ? 1 : n * fact(n - 1) } '
+                'function nest(n) { if (n <= 0) return 0; if (n == 1) return 1; return nest(nest(n - 1)) + 1 } '
+                'function is_even(n) { return n == 0 ? 1 : is_odd(n - 1) } '
+                'function is_odd(n) { return n == 0 ? 0 : is_even(n - 1) } '
+                'function gcd(a, b) { return b == 0 ? a : gcd(b, a % b) } '
+                'BEGIN { print fact(6), nest(4), is_even(10), is_odd(9), gcd(1071, 462) }'
+            ),
+            b"720 4 1 1 21\n",
+        )
+        # Recursive omitted local arrays are isolated per activation; explicit array arg is shared.
+        self.assertEqual(
+            self.invoke(
+                'function rec_loc(n,   loc, r) { '
+                '  loc[1] = "d" n; '
+                '  if (n > 0) r = rec_loc(n - 1); '
+                '  return loc[1] (r == "" ? "" : "," r) '
+                '} '
+                'function rec_share(n, acc) { '
+                '  acc[n] = n * 10; '
+                '  if (n > 0) rec_share(n - 1, acc) '
+                '} '
+                'BEGIN { print rec_loc(3); rec_share(3, shared); print length(shared), shared[0], shared[3] }'
+            ),
+            b"d3,d2,d1,d0\n4 0 30\n",
+        )
+        # Deep infinite recursion stops cleanly with status 2 and sawk diagnostic.
+        for script in (
+            "function b(x) { return b(x) } BEGIN { print b(1) }",
+            "function a(x) { return b(x + 1) } function b(x) { return a(x + 1) } BEGIN { print a(0) }",
+            "function f(x) { f(x) } BEGIN { f(1) }",
+            "function f(n,  loc) { loc[1] = n; return f(n + 1) } BEGIN { print f(1) }",
+            "BEGIN { print f(1) } function f(x) { return f(x) }",
+            "function f(x) { return 1 + f(x) } BEGIN { print f(1) }",
+        ):
+            with self.subTest(script=script):
+                p = subprocess.run([self.exe, script], input=b"", capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn(b"function call nesting limit", p.stderr)
+                self.assertEqual(p.stdout, b"")
+
+    def test_m6_forward_calls_and_param_inference(self):
+        # Forward calls including transitive array-param inference and length(x) resolution.
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { fill(data); print length(data), data[1], data[2] } '
+                'function fill(x) { step1(x) } '
+                'function step1(y) { step2(y) } '
+                'function step2(z) { z[1] = "hi"; z[2] = "yo" }'
+            ),
+            b"2 hi yo\n",
+        )
+        # Forward call error cases.
+        for bad in (
+            "BEGIN { print missing(1) }",
+            "BEGIN { print f(1, 2) } function f(x) { return x }",
+            "BEGIN { f = 1; print f() } function f() { return 2 }",
+            "BEGIN { f[1] = 1; print f() } function f() { return 2 }",
+            "BEGIN { a[1] = 1; f(a) } function f(x) { return g(x) } function g(y) { return y + 1 }",
+            "BEGIN { x = 1; f(x) } function f(a) { return g(a) } function g(b) { return b[1] }",
+            "BEGIN { g(f) } function g(x) { return x } function f() { return 1 }",
+            "-v f=1 'function f() { return 1 } BEGIN { print f() }'",
+        ):
+            with self.subTest(bad=bad):
+                if bad.startswith("-v "):
+                    self.assertEqual(self.invoke("-v", "f=1", "function f() { return 1 } BEGIN { print f() }", status=2), b"")
+                else:
+                    self.assertEqual(self.invoke(bad, status=2), b"")
+
+    def test_m6_general_for_loops(self):
+        # for (;;), compound conditions, arbitrary steps, continue runs step, for (i in x) vs for ((i in x); ...).
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { '
+                '  i = 0; for (;;) { i++; if (i == 2) continue; if (i > 4) break; s = s i } '
+                '  for (k = 1; k <= 16 && k != 8; k *= 2) p = p k "," ; '
+                '  for (m = 1; m <= 5; m = m + 1) { if (m == 3) continue; q = q m } '
+                '  arr[1] = 10; arr[2] = 20; '
+                '  for (j = 1; j in arr; j++) tot += arr[j]; '
+                '  j = 2; for ((j in arr); j > 0; j--) r = r j; '
+                '  print s, p, q, tot, r '
+                '}'
+            ),
+            b"134 1,2,4, 1245 30 21\n",
+        )
+        # Same general for loops inside record VM path.
+        self.assertEqual(
+            self.invoke(
+                '{ n = split($0, tok, " "); i = 0; hits = 0; '
+                '  for (;;) { i++; if (i > n) break; if (length(tok[i]) < 2) continue; hits++ } '
+                '  for (j = 1; j in tok; j++) s += length(tok[j]); '
+                '  print hits, s }',
+                data=b"a bb ccc\n1 22\n",
+            ),
+            b"2 6\n1 9\n",
+        )
+        # Parenthesized (k in a) is allowed as general-for init; unparenthesized is rejected.
+        self.assertEqual(
+            self.invoke('BEGIN { a[1] = 10; for ((k in a); k; ) { print k; break } }'),
+            b"",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN { a[1] = 10; for ((1 in a); !d; d = 1) print "ok" }'),
+            b"ok\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN { a[1] = 10; for (k in a; k; ) { print k; break } }', status=2),
+            b"",
+        )
+        # Statement keywords are rejected as expression/variable names in for clauses.
+        for bad in (
+            "BEGIN { a[0]=1; a[1]=1; for (i=0; i<2; delete a[i++]) print i }",
+            "BEGIN { for (print 1; 0; ) x=1 }",
+            "BEGIN { for (exit 0; ; ) x=1 }",
+            "BEGIN { for (in=0; in<3; in++) print in }",
+            "BEGIN { delete = 1 }",
+            "BEGIN { print = 1 }",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.invoke(bad, status=2), b"")
+        # BEGIN counted for-loop still computes accurately (stays on loop.slop fast path).
+        self.assertEqual(
+            self.invoke("BEGIN { for (i = 0; i < 100; i++) s += i % 7; print s }"),
+            b"295\n",
+        )
+
+    def test_m6_vm_for_in_aliasing_fields_sub_dynre_and_revive(self):
+        # VM for (k in a) + nested for-in + break/continue.
+        self.assertEqual(
+            self.invoke(
+                '{ a[$1] = $2; tot += 0 } '
+                'END { n = 0; for (k in a) { if (k == "skip") continue; n++; m = 0; for (j in a) m++; sum += m } print n, sum }',
+                data=b"x 1\nskip 2\ny 3\n",
+            ),
+            b"2 6\n",
+        )
+        # VM array-parameter inlining with aliasing f(a, a) and omitted local array.
+        self.assertEqual(
+            self.invoke(
+                'function copy_sum(dst, src,   tmp, k) { '
+                '  tmp["x"] = 1; '
+                '  dst["k"] = src["k"] + 10; '
+                '  for (k in src) dst[k] += 1; '
+                '  return length(dst) + length(tmp) '
+                '} '
+                '{ a["k"] = $1 + 0; r = copy_sum(a, a); print r, a["k"] }',
+                data=b"5\n7\n",
+            ),
+            b"2 16\n2 18\n",
+        )
+        # VM $0/$k writes, compound field ops, lazy split, and END sync.
+        self.assertEqual(
+            self.invoke(
+                '{ $2 = toupper($2); $4 += 10; print NF, $0 } '
+                'END { print NR, NF, $2, $4 }',
+                data=b"a b c 5\np q r 1\n",
+            ),
+            b"4 a B c 15\n4 p Q r 11\n2 4 Q 11\n",
+        )
+        # VM sub/gsub in expressions and on $0, $k, a[k] (including non-match insert of a[k]).
+        self.assertEqual(
+            self.invoke(
+                '{ by = "[" NR "]"; '
+                '  c1 = gsub(/x/, by, $2); '
+                '  c2 = sub(/a/, "A"); '
+                '  c3 = sub(/z/, "Z", m[$1]); '
+                '  print c1, c2, c3, ("missing" in m), length(m), $0 }',
+                data=b"a x1x\nmissing y\n",
+            ),
+            b"2 1 0 0 1 A [1]1[1]\n0 0 0 1 2 missing y\n",
+        )
+        # VM dynamic regex (~, !~, match, sub, gsub) and invalid dynamic regex exit 2.
+        self.assertEqual(
+            self.invoke(
+                '-v', 'pat=[0-9]+',
+                '{ h = ($1 ~ pat); nh = ($1 !~ pat); pos = match($0, pat); '
+                '  s = $0; sc = gsub(pat, "#", s); print h, nh, pos, RLENGTH, sc, s }',
+                data=b"a12 b34\nnone\n",
+            ),
+            b"1 0 2 2 2 a# b#\n0 1 0 -1 0 none\n",
+        )
+        self.assertEqual(
+            self.invoke('-v', 'pat=[bad', '{ print ($0 ~ pat) }', data=b"x\n", status=2),
+            b"",
+        )
+        # revive_slot + delete a inside for (k in a) + exact length(a) across delete/clear/revive/split.
+        self.assertEqual(
+            self.invoke(
+                '{ a[$1] += 1; a["k" NR] = NR; '
+                '  if (NR == 2) { delete a["k1"]; a["k1"] = 99; l1 = length(a) } '
+                '  if (NR == 3) { delete a; a["fresh"] = 7; l2 = length(a) } } '
+                'END { print l1, l2, length(a), a["fresh"] }',
+                data=b"a\nb\nc\n",
+            ),
+            b"4 1 1 7\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { '
+                '  a[1]=1; a[2]=2; a[3]=3; '
+                '  for (k in a) { delete a; a[1]=9; a[2]=8; a[3]=7; c++ } '
+                '  print length(a), (c > 0) '
+                '}'
+            ),
+            b"3 1\n",
+        )
+        # BEGIN/END VM sync (exit status from BEGIN VM block + scalar handoff).
+        p = subprocess.run(
+            [self.exe, 'BEGIN { for (i = 1; i <= 5; i++) s += i; print s; exit 4 } END { print s + 10 }'],
+            input=b"", capture_output=True, timeout=5,
+        )
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (4, b"15\n25\n", b""))
 
 
 if __name__ == "__main__":

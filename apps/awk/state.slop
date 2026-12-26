@@ -76,11 +76,16 @@ pub fn compare(s:State,a b:Value)->usize =
 // 26: fs_byte (single-byte separator when fs_mode == 2)
 // 27: has_funcs (1 if user functions exist)
 // 28: writes_convfmt (1 if CONVFMT is written)
+// 29: save_s_top (top index of save_strs)
+// 30: arg_s_top (top index of arg_strs)
+// 31: ever_deleted (1 once erase or clear_array removes a live slot)
 pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:WordMap}
 pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_spans:Words,
  control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
- pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor}
+ pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor,
+ arr_len:Words,slot_link:Words,fn_active:Words,save_words:Words,save_strs:Strings,
+ arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
 pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
@@ -122,7 +127,7 @@ pub fn load_val(vars:Words,values:Strings,id:usize)->Value = {
  let i=id*3
  let k=word_get(vars,i)
  let val=word_get(vars,i+1)
- if k==0 || k==5 then blank()
+ if k==0 || k==5 || k==7 then blank()
  else if k==3 then numeric(real_bits(val,word_get(vars,i+2)))
  else Value(k,text_get(values,id),real(0))
 }
@@ -131,7 +136,7 @@ pub fn load_num_fast(vars:Words,values:Strings,id:usize)->f64 = {
  let i=id*3
  let k=word_get(vars,i)
  if k==3 { return real_bits(word_get(vars,i+1),word_get(vars,i+2)) }
- if k==0 || k==5 { return real(0) }
+ if k==0 || k==5 || k==7 { return real(0) }
  read_number(text_get(values,id))
 }
 
@@ -207,7 +212,7 @@ pub fn state(g:Program)->State = {
   let id=intern(p.pool,map_key(p.bindings,i))
  }
  let n=map_len(p.pool)+1
- let ctrl=words(32)
+ let ctrl=words(40)
  word_set(ctrl,8,fs_id)
  word_set(ctrl,9,ofs_id)
  word_set(ctrl,10,ors_id)
@@ -235,7 +240,9 @@ pub fn state(g:Program)->State = {
   buffer(),buffer(),strings(),strings(),words(2),ctrl,p.pool,p.state,
   words(1),words(1),words(word_len(g.nodes)/5+2),words((word_len(g.nodes)/5+2)*2),
   sk,words(n),words(1),
-  Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays))
+  Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays),
+  words(n),words(n),words(word_len(g.nodes)/5+2),words(0),strings(),
+  words(0),strings(),words(0),words(0),words(0))
  store(s,ofmt_id,string("%.6g"))
  store(s,convfmt_id,string("%.6g"))
  // The default subscript separator is ASCII file separator (octal 034).
@@ -265,13 +272,42 @@ pub fn lookup(s:State,owner prev:usize)->usize = {
  0
 }
 
-pub fn present(s:State,id:usize)->Bool = id!=0 && word_get(s.vars,id*3)!=0
+// Kind 0 marks a single-element erase (still on heads[owner]).
+// Kind 7 marks a whole-array clear (unlinked from heads[owner]).
+pub fn present(s:State,id:usize)->Bool !{state} = {
+ if id==0 { return false }
+ let k=word_get(s.vars,id*3)
+ k!=0 && k!=7
+}
 
 pub fn member(s:State,owner:usize,key:Bytes)->Bool = present(s,lookup(s,owner,map_get(s.keys,key)))
 
+pub fn revive_slot(s:State,owner sid:usize)->Unit = {
+ let si=sid*3
+ let k=word_get(s.vars,si)
+ if k==0 {
+  word_set(s.vars,si,5)
+  word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
+ } else if k==7 {
+  word_set(s.vars,si,5)
+  let at=word_get(s.slot_link,sid)
+  word_set(s.links,at+3,word_get(s.heads,owner))
+  word_set(s.heads,owner,at)
+  word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
+ }
+}
+
 pub fn erase(s:State,owner:usize,key:Bytes)->Unit = {
  let id=lookup(s,owner,map_get(s.keys,key))
- if id!=0 { word_set(s.vars,id*3,0) }
+ if id!=0 {
+  let si=id*3
+  let k=word_get(s.vars,si)
+  if k!=0 && k!=7 {
+   word_set(s.vars,si,0)
+   word_set(s.arr_len,owner,word_get(s.arr_len,owner)-1)
+   word_set(s.control,31,1)
+  }
+ }
 }
 
 pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
@@ -279,7 +315,8 @@ pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
  let prev=map_get(s.keys,key)
  let existing=lookup(s,owner,prev)
  if existing!=0 {
-  if !present(s,existing) { word_set(s.vars,existing*3,5) }
+  let ek=word_get(s.vars,existing*3)
+  if ek==0 || ek==7 { revive_slot(s,owner,existing) }
   return existing
  }
  let index=if prev==0 then map_len(s.keys) else word_get(entries,prev+1)
@@ -288,35 +325,57 @@ pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
  word_push(s.vars,5)
  word_push(s.vars,0)
  word_push(s.vars,0)
+ word_push(s.slot_link,at)
  word_push(entries,owner)
  word_push(entries,index)
  word_push(entries,prev)
  word_push(entries,word_get(s.heads,owner))
  word_push(entries,id)
  word_set(s.heads,owner,at)
+ word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
  map_put(s.keys,key,at)
  id
 }
 
-pub fn array_length(s:State,owner:usize)->usize !{state} = {
- let mut link=word_get(s.heads,owner)
- let mut count=0
- while link!=0 decreases link {
-  if present(s,word_get(s.links,link+4)) { count=count+1 }
-  link=word_get(s.links,link+3)
- }
- count
-}
+pub fn array_length(s:State,owner:usize)->usize !{state} = word_get(s.arr_len,owner)
 
 pub fn resolve_array(s:State,id:usize)->usize !{state} =
  if word_get(s.vars,id*3)==6 then word_get(s.vars,id*3+1) else id
 
 pub fn clear_array(s:State,owner:usize)->Unit = {
  let mut link=word_get(s.heads,owner)
- while link!=0 decreases link {
-  word_set(s.vars,word_get(s.links,link+4)*3,0)
-  link=word_get(s.links,link+3)
+ if link!=0 { word_set(s.control,31,1) }
+ let mut rem=word_len(s.links)
+ while link!=0 && rem>0 decreases rem {
+  let sid=word_get(s.links,link+4)
+  let next=word_get(s.links,link+3)
+  word_set(s.vars,sid*3,7)
+  word_set(s.links,link+3,0)
+  link=next
+  rem=rem-1
  }
+ word_set(s.heads,owner,0)
+ word_set(s.arr_len,owner,0)
+}
+
+pub fn alloc_arr_owner(s:State)->usize = {
+ if word_len(s.free_arrs)>0 {
+  let owner=word_pop(s.free_arrs)
+  clear_array(s,owner)
+  return owner
+ }
+ let owner=word_len(s.heads)
+ word_push(s.heads,0)
+ word_push(s.arr_len,0)
+ while word_len(s.split_base)<=owner decreases owner+1-word_len(s.split_base) {
+  word_push(s.split_base,0)
+ }
+ owner
+}
+
+pub fn release_arr_owner(s:State,owner:usize)->Unit = {
+ clear_array(s,owner)
+ word_push(s.free_arrs,owner)
 }
 
 pub fn apply_assignment(s:State,text:Bytes)->Bool = {

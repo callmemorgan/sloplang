@@ -1,6 +1,6 @@
 use apps.awk.reader.{failed,begin_execution}
 use apps.awk.batch.{Batch,Action,compile_batch,no_batch,batch_is_guarded,batch_rows}
-use apps.awk.vm.{Vm,compile_vm,no_vm,vm_rows}
+use apps.awk.vm.{Vm,compile_vm,compile_vm_block,no_vm,vm_rows,vm_exec_block}
 use apps.awk.plan.{Program,first_rule,node,node_op,node_a,node_b,node_c,node_tail}
 use apps.awk.input.{read_chunk,reads,pull,queued,buffered,begin_input,filename,record_number,file_number}
 use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load_val,current_fs,changed_fs,refresh_fs,reset_fields,final_fields,edited,flush,make_frame,failed_state}
@@ -24,9 +24,16 @@ fn blocks(g:Program,s:State,row:Row,phase_op:usize)->Unit = {
      word_set(s.control,7,0)
     }
    }
-   let f=make_frame(s,row.line,row.file,row.nr,row.fnr,current_fs(s))
-   let done=execute(f,node_c(nodes,id))
-   if interrupted(done) { break }
+   let body_id=node_c(nodes,id)
+   let bvm=compile_vm_block(g,s,body_id)
+   if bvm.ok {
+    let ig=vm_exec_block(g,s,bvm,row,current_fs(s))
+    if exiting(s) || failed_state(s.p_state) { break }
+   } else {
+    let f=make_frame(s,row.line,row.file,row.nr,row.fnr,current_fs(s))
+    let done=execute(f,body_id)
+    if interrupted(done) { break }
+   }
   }
   id=node_tail(nodes,id)
   left=left-1
@@ -105,8 +112,11 @@ fn records(g:Program,ranges:Words,s:State,plan:Scan,batch:Batch,prior:Row,src:By
 }
 
 fn dispatch(g:Program,ranges:Words,s:State,plan:Scan,rplan:RangePlan,batch:Batch,vm:Vm,prior:Row,src:Bytes)->Row = {
- if rplan.rule_id!=0 { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else scan_prefilter(g,s,ranges,rplan,prior,src) }
- if vm.ok { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else vm_rows(g,s,vm,ranges,prior,src) }
+ if rplan.rule_id!=0 {
+  if src.len==0 || failed_state(s.p_state) || exiting(s) { return prior }
+  return if vm.ok then vm_rows(g,s,vm,ranges,rplan,prior,src) else scan_prefilter(g,s,ranges,rplan,prior,src)
+ }
+ if vm.ok { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else vm_rows(g,s,vm,ranges,no_range(),prior,src) }
  records(g,ranges,s,plan,batch,prior,src)
 }
 
@@ -115,7 +125,7 @@ fn dispatch(g:Program,ranges:Words,s:State,plan:Scan,rplan:RangePlan,batch:Batch
 fn process(g:Program,ranges:Words,s:State,plan:Scan,initial:Row,input:Bytes,pipe:Bool,keep:Strings)->usize = {
  let rplan=if plan.op==0 then compile_prefilter(g,s,initial.nr) else no_range()
  let batch=if plan.op==0 && rplan.rule_id==0 then compile_batch(g,s,initial.nr) else no_batch()
- let vm=if plan.op==0 && rplan.rule_id==0 && (word_len(batch.code)<=1 || batch_is_guarded(batch)) then compile_vm(g,s,initial.nr) else no_vm()
+ let vm=if plan.op==0 && (rplan.rule_id!=0 || word_len(batch.code)<=1 || batch_is_guarded(batch)) then compile_vm(g,s,initial.nr) else no_vm()
  let mut carry=byte_vec()
  let mut nr=initial.nr
  let mut fnr=initial.fnr

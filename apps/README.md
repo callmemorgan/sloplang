@@ -252,7 +252,7 @@ printf 'east,3\nwest,7\n' | ./slop awk -F, 'function report(x) { if (x > 5) prin
 
 With a one-byte separator such as `-F,`, short programs [find columns](awk/columns.slop) by comparing 64 bytes at once. That covers programs with a single rule, such as summing one column, counting matching lines or printing one or two columns. Other programs look for one separator at a time. The contracts say what a search from one separator to the next would find, and `make verified-data` proves them for every input. The rest of `sawk` is tested, not proved.
 
-- Both commands print `10`. Functions support statements, loops, returns and global updates. Declare each function before calling it, pass scalar or array parameters and avoid recursion.
+- Both commands print `10`. Functions support statements, loops, returns and global updates. They also support scalar and array parameters, forward calls and recursion up to 96 nested calls.
 - Keep a pattern and its opening `{` on the same line, or end the line with a backslash to continue it. A pattern on its own prints each matching record. In `report(total)`, put `(` right after the function name. For scalar variables, `x (y)` concatenates their values.
 - When reading from stdin, `sawk` flushes completed output before reading the next chunk. If a later statement or input file fails, earlier output is preserved.
 - `OFMT` sets how `print` formats fractional numbers, and `CONVFMT` sets how numbers turn into strings, including array keys and `%s`. Both default to `%.6g` and accept one bounded floating-point conversion, like `%.2f`.

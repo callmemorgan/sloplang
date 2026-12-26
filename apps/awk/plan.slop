@@ -89,6 +89,7 @@ pub fn op_end()->usize !{} = 80
 pub fn op_never()->usize !{} = 81
 pub fn op_parameter()->usize !{} = 82
 pub fn op_definition()->usize !{} = 83
+pub fn op_for_gen()->usize !{} = 84
 
 pub fn is_var_op(op:usize)->Bool !{} = op>=1 && op<=6
 pub fn is_assign_var_op(op:usize)->Bool !{} = op==1 || op==2
@@ -220,6 +221,12 @@ fn param_node_at(g:Program,fn_id idx:usize)->usize = {
  cur
 }
 
+fn reserved_keyword(name:Bytes)->Bool !{} =
+ name=="if" || name=="else" || name=="do" || name=="while" || name=="for" ||
+ name=="in" || name=="break" || name=="continue" || name=="next" ||
+ name=="function" || name=="exit" || name=="return" || name=="delete" ||
+ name=="print" || name=="printf"
+
 fn scalar_id(g:Program,name:Bytes)->usize = {
  let pn=formal_node(g,name)
  if pn!=0 {
@@ -227,7 +234,7 @@ fn scalar_id(g:Program,name:Bytes)->usize = {
   return node_b(g.nodes,pn)
  }
  if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
- if !identifier(name) || map_has(g.arrays,name) { fail(g.p,"expected a scalar variable") }
+ if reserved_keyword(name) || !identifier(name) || map_has(g.arrays,name) { fail(g.p,"expected a scalar variable") }
  map_put(g.scalars,name,1)
  intern(g.p.pool,name)
 }
@@ -239,7 +246,7 @@ fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
   return node_b(g.nodes,pn)
  }
  if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
- if var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" {
+ if reserved_keyword(name) || var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" {
   fail(g.p,"expected an array name")
  }
  if !identifier(name) || map_has(g.scalars,name) || map_has(g.p.bindings,name) {
@@ -326,17 +333,21 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
   }
  }
  let is_user=map_has(g.functions,name)
+ let reserved=" if else do while for in break continue next function exit return delete print printf getline BEGIN END "
+ let is_fwd=!is_user && !builtin_name(name) && identifier(name) &&
+  find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))==reserved.len
+ let is_callee=is_user || is_fwd
  let fn_id=if is_user then map_get(g.functions,name) else 0
  if !eat(p,")") {
   while !failed(p) decreases left(p) {
    let mut arg=0
-   if is_user {
-    let pn=param_node_at(g,fn_id,count)
+   if is_callee {
+    let pn=if is_user then param_node_at(g,fn_id,count) else 0
     let expected=if pn!=0 then node_c(g.nodes,pn) else 0
     let saved=word_get(p.state,0)
     let tok=peek(p)
     let mut handled=false
-    if identifier(tok) && !readonly(tok) && var_opcode(tok)==1 && tok!="RS" &&
+    if identifier(tok) && !reserved_keyword(tok) && !readonly(tok) && var_opcode(tok)==1 && tok!="RS" &&
        !map_has(g.functions,tok) && !builtin_name(tok) && tok!="getline" {
      let t=take(p)
      if peek(p)=="," || peek(p)==")" {
@@ -370,8 +381,10 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
        arg=build(g,1,scalar_id(g,t),0,0)
       } else {
        arg=build(g,1,intern(p.pool,t),0,0)
-       word_push(g.pending,1)
-       word_push(g.pending,arg)
+       if is_user {
+        word_push(g.pending,1)
+        word_push(g.pending,arg)
+       }
       }
      } else if !failed(p) {
       word_set(p.state,0,saved)
@@ -395,7 +408,16 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  }
  if is_user {
   if count>node_c(g.nodes,fn_id) { fail(p,"too many function arguments") }
-  return build(g,47,fn_id,first,0)
+  let cnode=build(g,47,fn_id,first,0)
+  word_push(g.pending,3)
+  word_push(g.pending,cnode)
+  return cnode
+ }
+ if is_fwd {
+  let cnode=build(g,47,intern(p.pool,name),first,count)
+  word_push(g.pending,2)
+  word_push(g.pending,cnode)
+  return cnode
  }
  let op=builtin_opcode(name)
  if op==58 || op==59 then {
@@ -474,7 +496,7 @@ fn primary(g:Program,depth:usize)->usize = {
   let op=if t=="!" then 32 else if t=="-" then 33 else if t=="+" then 34 else if t=="++" then 44 else 45
   return build(g,op,x,0,0)
  }
- if t=="return" || t=="function" {
+ if reserved_keyword(t) {
   fail(p,"expected a scalar expression")
   return 0
  }
@@ -633,39 +655,44 @@ fn loop_body(g:Program,records:Bool,depth:usize)->usize = {
 fn loop_stmt(g:Program,records:Bool,depth:usize)->usize = {
  let p=g.p
  expect(p,"(")
- let name=take(p)
- let var=scalar_id(g,name)
- if readonly(name) { fail(p,"read-only record variable") }
- map_put(g.writes,name,1)
- if eat(p,"in") {
+ let saved=word_get(p.state,0)
+ let t1=take(p)
+ if !failed(p) && identifier(t1) && eat(p,"in") {
+  let var=scalar_id(g,t1)
+  if readonly(t1) { fail(p,"read-only record variable") }
+  map_put(g.writes,t1,1)
   let array=array_id(g,take(p),false)
   expect(p,")")
   return build(g,66,var,array,loop_body(g,records,depth))
  }
- expect(p,"=")
- let init=expr(g,0,depth+1)
+ if !failed(p) { word_set(p.state,0,saved) }
+ let init=if peek(p)==";" then 0 else expr(g,0,depth+1)
  expect(p,";")
- let cond=expr(g,0,depth+1)
- let v=g.nodes
- let cmp_op=node_op(v,cond)
- let cmp_a=node_a(v,cond)
- if (cmp_op!=21 && cmp_op!=22 && cmp_op!=23 && cmp_op!=24) ||
-   !is_assign_var_op(node_op(v,cmp_a)) || node_a(v,cmp_a)!=var {
-  fail(p,"expected loop counter comparison")
- }
+ let cond=if peek(p)==";" then 0 else expr(g,0,depth+1)
  expect(p,";")
- let step=expr(g,0,depth+1)
- let upd_op=node_op(g.nodes,step)
- let upd_a=node_a(g.nodes,step)
- if !failed(p) {
-  if !is_inc_op(upd_op) && upd_op!=36 && upd_op!=37 then fail(p,"expected loop counter update")
-  else if !is_assign_var_op(node_op(g.nodes,upd_a)) || node_a(g.nodes,upd_a)!=var {
-   fail(p,"loop must update its counter")
+ let step=if peek(p)==")" then 0 else expr(g,0,depth+1)
+ expect(p,")")
+ let body=loop_body(g,records,depth)
+ if init!=0 && cond!=0 && step!=0 {
+  let v=g.nodes
+  let init_op=node_op(v,init)
+  let init_lhs=node_a(v,init)
+  let cmp_op=node_op(v,cond)
+  let cmp_a=node_a(v,cond)
+  let upd_op=node_op(v,step)
+  let upd_a=node_a(v,step)
+  if init_op==35 && is_assign_var_op(node_op(v,init_lhs)) &&
+     (cmp_op==21 || cmp_op==22 || cmp_op==23 || cmp_op==24) &&
+     is_assign_var_op(node_op(v,cmp_a)) && node_a(v,cmp_a)==node_a(v,init_lhs) &&
+     (is_inc_op(upd_op) || upd_op==36 || upd_op==37) &&
+     is_assign_var_op(node_op(v,upd_a)) && node_a(v,upd_a)==node_a(v,init_lhs) {
+   let var=node_a(v,init_lhs)
+   let control=build(g,77,node_b(v,init),cond,step)
+   return build(g,65,var,control,body)
   }
  }
- expect(p,")")
  let control=build(g,77,init,cond,step)
- build(g,65,var,control,loop_body(g,records,depth))
+ build(g,84,control,body,0)
 }
 
 fn statement(g:Program,records:Bool,depth:usize)->usize = {
@@ -791,9 +818,8 @@ fn rule(g:Program)->usize = {
  build(g,78,begin,end,code)
 }
 
-// Functions are declared before use. Each scalar parameter gets a
-// private slot. Registering a name only after its body also rules out
-// recursion, so a second activation cannot overwrite the first one's slots.
+// Register the function header before parsing its body so self-recursion works.
+// Forward calls and transitive parameter-kind chains are resolved in parse().
 fn definition(g:Program)->Unit = {
  let p=g.p
  let name=take(p)
@@ -830,11 +856,13 @@ fn definition(g:Program)->Unit = {
   }
   expect(p,")")
  }
+ let fn_id=build(g,83,first,0,count)
+ map_put(g.functions,name,fn_id)
  word_set(p.state,5,1)
  let body=block(g,false,0)
  word_set(p.state,5,0)
  word_set(p.state,3,0)
- map_put(g.functions,name,build(g,83,first,body,count))
+ word_set(g.nodes,fn_id+2,body)
 }
 
 pub fn parse(p:Reader)->Program = {
@@ -850,19 +878,172 @@ pub fn parse(p:Reader)->Program = {
   link(g,last,id)
   last=id
  }
+ let v=g.nodes
+ let param_by_sym=word_map()
+ for i in 0..map_len(g.functions) {
+  let fn_name=map_key(g.functions,i)
+  let fn_id=map_get(g.functions,fn_name)
+  let mut pn=node_a(v,fn_id)
+  let mut rem=word_len(v)
+  while pn!=0 && rem>0 decreases rem {
+   map_put(param_by_sym,symbol(g,node_b(v,pn)),pn)
+   pn=node_tail(v,pn)
+   rem=rem-1
+  }
+ }
+ let call_nodes=words(0)
  let mut pi=0
- while pi+1<word_len(g.pending) decreases word_len(g.pending)-pi {
+ while !failed(p) && pi+1<word_len(g.pending) decreases word_len(g.pending)-pi {
   let pkind=word_get(g.pending,pi)
   let pnode=word_get(g.pending,pi+1)
-  let name=symbol(g,if pkind==0 then node_a(g.nodes,node_a(g.nodes,pnode)) else node_a(g.nodes,pnode))
-  if map_has(g.arrays,name) {
-   word_set(g.nodes,pnode,if pkind==0 then 50 else 61)
-   word_set(g.nodes,pnode+1,intern(p.pool,name))
-   word_set(g.nodes,pnode+2,0)
-  } else {
-   map_put(g.scalars,name,1)
+  if pkind==2 {
+   let name=symbol(g,node_a(v,pnode))
+   if !map_has(g.functions,name) {
+    fail(p,"unsupported function")
+    break
+   }
+   let fn_id=map_get(g.functions,name)
+   if node_c(v,pnode)>node_c(v,fn_id) {
+    fail(p,"too many function arguments")
+    break
+   }
+   word_set(v,pnode+1,fn_id)
+   word_set(v,pnode+3,0)
+   word_push(call_nodes,pnode)
+  } else if pkind==3 {
+   word_push(call_nodes,pnode)
   }
   pi=pi+2
+ }
+ let mut changed=true
+ let mut iters=word_len(v)+1
+ while changed && !failed(p) && iters>0 decreases iters {
+  changed=false
+  iters=iters-1
+  for ci in 0..word_len(call_nodes) {
+   if failed(p) { break }
+   let cnode=word_get(call_nodes,ci)
+   let fn_id=node_a(v,cnode)
+   let mut fp=node_a(v,fn_id)
+   let mut arg=node_b(v,cnode)
+   let mut rem=word_len(v)
+   while fp!=0 && arg!=0 && !failed(p) && rem>0 decreases rem {
+    let expected=node_c(v,fp)
+    let aop=node_op(v,arg)
+    if aop==61 {
+     if node_b(v,arg)==0 {
+      if expected==1 {
+       fail(p,"cannot pass array to scalar parameter")
+       break
+      }
+      if expected==2 {
+       let name=symbol(g,node_a(v,arg))
+       if !map_has(param_by_sym,name) && map_get(g.arrays,name)!=2 {
+        map_put(g.arrays,name,2)
+        changed=true
+       }
+      }
+     } else {
+      let cpn=map_get(param_by_sym,symbol(g,node_a(v,arg)))
+      let ck=node_c(v,cpn)
+      if expected==2 {
+       if ck==1 {
+        fail(p,"parameter used as both scalar and array")
+        break
+       }
+       if ck==0 {
+        word_set(v,cpn+3,2)
+        changed=true
+       }
+       word_set(v,arg+2,0)
+      } else if expected==1 {
+       if ck==2 {
+        fail(p,"parameter used as both scalar and array")
+        break
+       }
+       if ck==0 {
+        word_set(v,cpn+3,1)
+        changed=true
+       }
+       word_set(v,arg,1)
+       word_set(v,arg+2,0)
+      }
+     }
+    } else if aop==1 {
+     let name=symbol(g,node_a(v,arg))
+     let cpn=map_get(param_by_sym,name)
+     if cpn!=0 {
+      if expected==2 {
+       fail(p,"expected an array argument")
+       break
+      }
+     } else if expected==2 {
+      if var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" ||
+         name=="RS" || map_has(g.scalars,name) || map_has(p.bindings,name) {
+       fail(p,"expected an array argument")
+       break
+      }
+      map_put(g.arrays,name,2)
+      word_set(v,arg,61)
+      word_set(v,arg+2,0)
+      changed=true
+     } else if map_has(g.arrays,name) {
+      if expected==1 {
+       fail(p,"cannot pass array to scalar parameter")
+       break
+      }
+      word_set(v,arg,61)
+      word_set(v,arg+2,0)
+      changed=true
+     }
+    } else if expected==2 {
+     fail(p,"expected an array argument")
+     break
+    }
+    fp=node_tail(v,fp)
+    arg=node_tail(v,arg)
+    rem=rem-1
+   }
+  }
+ }
+ if !failed(p) {
+  for ci in 0..word_len(call_nodes) {
+   let cnode=word_get(call_nodes,ci)
+   let mut arg=node_b(v,cnode)
+   let mut rem=word_len(v)
+   while arg!=0 && rem>0 decreases rem {
+    if node_op(v,arg)==1 {
+     let name=symbol(g,node_a(v,arg))
+     if !map_has(param_by_sym,name) && !map_has(g.arrays,name) {
+      map_put(g.scalars,name,1)
+     }
+    }
+    arg=node_tail(v,arg)
+    rem=rem-1
+   }
+  }
+ }
+ pi=0
+ while !failed(p) && pi+1<word_len(g.pending) decreases word_len(g.pending)-pi {
+  let pkind=word_get(g.pending,pi)
+  let pnode=word_get(g.pending,pi+1)
+  if pkind==0 || (pkind==1 && node_op(v,pnode)==1) {
+   let name=symbol(g,if pkind==0 then node_a(v,node_a(v,pnode)) else node_a(v,pnode))
+   if map_has(g.arrays,name) {
+    word_set(v,pnode,if pkind==0 then 50 else 61)
+    word_set(v,pnode+1,intern(p.pool,name))
+    word_set(v,pnode+2,0)
+   } else {
+    map_put(g.scalars,name,1)
+   }
+  }
+  pi=pi+2
+ }
+ for i in 0..map_len(g.functions) {
+  let fn_name=map_key(g.functions,i)
+  if map_has(g.scalars,fn_name) || map_has(g.arrays,fn_name) || map_has(p.bindings,fn_name) {
+   fail(p,"function name used as variable")
+  }
  }
  for i in 0..map_len(g.arrays) {
   let name=map_key(g.arrays,i)
