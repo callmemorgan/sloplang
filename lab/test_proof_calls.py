@@ -160,6 +160,18 @@ fn f(n:usize)->usize ensures out==n = {
                 self.check(helper+use, code=code)
         self.check("fn other(x:u8)->u8 ensures x==out ensures out>=x = x"+use)
 
+    def test_imported_operators_in_contracts_and_record_rules(self):
+        (self.root / "helpers.slop").write_text("pub fn contains[T:Copy](s:Bytes,c:T)->Bool ensures out==true = true\n")
+        for use in ("helpers. {contains}", "helpers.// comment\n { contains }"):
+            with self.subTest(use=use):
+                self.check(f'use {use}\nfn f(s:Bytes)->Bool ensures !contains("b",97) && out = contains("b",u8(97))',
+                           code="operator_shadow")
+        (self.root / "helpers.slop").write_text("pub fn contains(s:Bytes,c:u8)->Bool ensures out==true = true\n")
+        self.check("""use helpers. {contains}
+type R = private {n:u8} where !contains("ab",n)
+fn f(n:u8)->u8 requires n==99 ensures out==n = { let r=R(n)
+ r.n }""", code="operator_shadow")
+
     def test_no_declaration_can_look_like_a_contract_operator(self):
         # Rounds up, although the contract of pages means the operator, which rounds down.
         up = "pub fn trunc_div(n d:u8)->u8 ensures out==(if n==0 then 0 else 1) = if n==0 then 0 else 1\n"
@@ -173,6 +185,11 @@ fn f(n:usize)->usize ensures out==n = {
                 error = self.check(source, code="operator_shadow")
                 self.assertIn("trunc_div is a built-in operator", error["message"])
                 self.assertEqual(source[error["start"]:error["end"]], "trunc_div(n,255)")
+        # A number can end right where the next declaration starts, and a word can end in fn.
+        for before in ("fn zero()->u8 = 0", "fn myfn()->u8 = 0\nfn zero(my0fn:u8)->u8 = my0fn\n"):
+            with self.subTest(before=before):
+                self.check(before+up.replace("pub ", "")+pages, code="operator_shadow")
+                self.check(before+"type trunc_div = {n:u8,d:u8}\n"+pages, code="operator_shadow")
         for name, claim in (("trunc_rem", "out==trunc_rem(n,1)"), ("byte", 'n!=65 || byte(n)=="A"'),
                             ("decimal", 'n!=7 || decimal(n)=="7"'), ("concat", 'concat("a","b")=="ab"'),
                             ("all", "all(0,n,|i| i<n)")):
@@ -184,6 +201,25 @@ fn f(n:usize)->usize ensures out==n = {
         for kind in ("trunc_div = {n:u8,d:u8}", "trunc_div = Up | Down", "Pair = trunc_div(u8) | Other"):
             with self.subTest(kind=kind):
                 self.check(f"type {kind}\n"+pages, code="operator_shadow")
+        for call, claim in (("contains", 'contains("ab",97)'), ("starts_with", 'starts_with("ab",0,"a")'), ("widen", "widen(n)==n"),
+                            ("is_ascii", 'is_ascii("a")'), ("ascii_eq", 'ascii_eq("a","A")')):
+            with self.subTest(call=call):
+                source = f"fn f(n:u8)->u8 ensures {claim} = n\n"
+                self.check(source)
+                # A claim cannot follow a generic function, and a case of that name builds a value.
+                own = f"fn {call}[T:Copy](x:T)->T ensures out==x = x\nfn g(n:u8)->u8 ensures out==n = {call}(n)\n"
+                self.check(own+source, code="operator_shadow")
+                self.entry.write_text(f"type Pair = {call}(u8) | Other\n"+source)
+                self.assertIn(self.query("f", expect=1)["code"], ("contract_type", "expected_integer"))
+        self.check("fn trailing_zeros[T:Copy](n:T)->T ensures out==n = n\n"
+                   "fn g(n:u8)->u8 = trailing_zeros(n)\nfn f()->Unit ensures trailing_zeros(u64(1))==0 = ()",
+                   code="operator_shadow")
+        never = "fn contains(a:Bytes,b:u8)->Bool ensures out==false = false\n"
+        self.check(never+'fn f()->Bool ensures !contains("a",97) ensures !out = contains("a",97)\n')
+        self.check(never+'fn f()->Bool ensures contains("a",97) = true\n', code="postcondition")
+        self.check(never+'fn f()->Bool ensures out = contains("a",97)\n', code="postcondition")
+        self.check('fn count_byte(a:Bytes,b:u8)->usize ensures out==3 = 3\nfn f()->Unit ensures count_byte("a",97)==1 = ()\n',
+                   code="operator_shadow")
         self.check("type byte = {n:u8}\nfn f(n:u8)->u8 ensures out==n && byte(n)!=byte(300) = n\n")
         # The name is fine if no contract beside it uses the operator, and so is mentioning it.
         (self.root/"round.slop").write_text("pub fn round(n:u8)->u8 ensures out==trunc_div(n,1) = n\n")

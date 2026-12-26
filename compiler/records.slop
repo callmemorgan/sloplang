@@ -13,7 +13,7 @@ fn layout_end(in self:Compiler,d:usize)->usize =
 // ordinary call checker, including argument order and literal constraints.
 fn record_header(mut self:Compiler,d:usize)->Unit = {
  let record=child_type(d,0)
- need(nominal_name(record),d,"reserved type name")
+ if !nominal_name(record) { taken(d,type_key(record),"type") }
  need(type_id(record)==d,d,"duplicate type")
  let end=record_end(d)
  need(end>1,d,"record needs a field")

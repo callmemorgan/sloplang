@@ -87,7 +87,7 @@ class FocusTests(unittest.TestCase):
 
     def test_reserved_word_error_names_the_problem(self):
         result = subprocess.run([DEFAULT_COMPILER, "--json", "--spans"],
-                                input=b"fn main()->Unit={ let out=1\nprint_num(out) }", capture_output=True)
+                                input=b"fn main()->Unit={ let match=1\nprint_num(match) }", capture_output=True)
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn("reserved keyword", json.loads(result.stderr)["message"])
 

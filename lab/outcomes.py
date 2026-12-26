@@ -11,7 +11,7 @@ much. If a body fails on some input, ask whether any result would do there.
 """
 
 from . import byte_logic, evaluate, static_calls, storage
-from .contracts import WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, values
+from .contracts import OWN_OUT, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, shown, values
 from .focus_proof import Failure
 from .induction import preorder
 
@@ -286,7 +286,7 @@ def examine(program, fn, failing=None):
         found = describe(program, fn, *found)
         if check.counts.used and not program.replaying and not found["confirmed"]:
             raise Failure("unknown", "could not confirm the byte counts in a possible example")
-        return {**row, "status": "open", **found}
+        return {**row, "status": "open", **shown(found)}
 
     # The proof has its own result. Trouble with this question must not replace it.
     trouble = (Rejected, Failure, evaluate.Stopped, ValueError, KeyError, TypeError, IndexError, AttributeError,
@@ -301,7 +301,8 @@ def examine(program, fn, failing=None):
             # each function its own search budget and discard the steps.
             program.evidence = certificates.Evidence(no_z3=True)
             program.evidence.begin(program, "native", False, focus=True)
-        if failing is not None and impossible(program, fn, failing):
+        if failing is not None and impossible(program, fn, {OWN_OUT if name == "out" else name: value
+                                                            for name, value in failing.items()}):
             return {**row, "status": "none", "inputs": failing}
         return program.decide(fn, compare)
     except trouble as exc:

@@ -366,8 +366,11 @@ class RefusalTests(FuzzCase):
             ("can't generate a value of type Test", "type Test = fn(u8)->Bool !{}\nfn f(t:Test)->Bool = t(1)\n"),
             ("only the module that defines Text", "use std.text.{Text,byte_len}\nfn f(t:Text)->usize = byte_len(t)\n"),
             ("nonsense", "fn f(n:u8)->u8\n  ensures nonsense(n)\n= n\n"),
+            ("rename the parameter out", "fn f(mut out:usize)->usize = out\n"),
             ("rename the parameter stdout", "fn f(mut stdout:Vec[u8])->Unit !{alloc,state,io}\n"
              "  ensures stdout.len==old(stdout.len)\n= print_line(\"a\")\n"),
+            ("needs the built-in buffer, but this file has its own buffer", "fn buffer()->usize = 1\n"
+             "fn f(n:u8)->u8\n  ensures out==n\n= n\n"),
             ("trunc_div is a built-in operator, not your own", "fn trunc_div(a b:u8)->u8 = 1\n"
              "fn f(n:u8)->u8\n  ensures out==trunc_div(n,3)\n= 1\n"),
             ("Just(Red) would accept any payload", "type Color = Red | Blue\ntype Box = Just(Color)\n"
@@ -375,7 +378,7 @@ class RefusalTests(FuzzCase):
             ("Just(red) would accept any payload", "use paint.{Box,box}\nfn f(n:u8)->u8\n"
              "  ensures match box() { Just(red) => out==1 }\n= 1\n"),
             (".slop:1:18: unknown function", "fn f(n:u8)->u8 = missing(n)\n"),
-            (".slop:2:1: expected expression", "fn f(n:u8)->u8 = \n"),
+            (".slop:2:1: expected an expression here", "fn f(n:u8)->u8 = \n"),
         )
         self.write("pub type Color = red | blue\npub type Box = Just(Color)\npub fn box()->Box\n  ensures out==Just(blue)\n= Just(blue)\n",
                    "paint.slop")
@@ -897,6 +900,8 @@ class ExampleTests(FuzzCase):
              "fn f(c:Bool)->u8 !{}\n  ensures out==same(~0)\n= 255\n"),
             ("a byte out of range", "fn f(in xs:[u8],c:u8)->Bool !{}\n  ensures out==contains(xs,c+1)\n"
              "= if c==255 then false else contains(xs,c+1)\n"),
+            ("bits of a parameter called out", "fn f(out:u8,mut n:u8)->u32 !{state}\n  requires ~out<=250 && n<5\n"
+             "  ensures n<=250\n= {\n  n=~out\n  7\n}\n"),
             ("a rule of an argument", "type Span = private {lo:usize,hi:usize} where lo<=hi\n"
              "fn f(in xs:[u8],s:Span)->u8 !{}\n  requires s.hi<=xs.len\n  requires xs[s.lo..s.hi].len>0\n"
              "  ensures out==xs[s.lo]\n= xs[s.lo]\n"),

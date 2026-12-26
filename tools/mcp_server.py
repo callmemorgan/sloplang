@@ -399,6 +399,9 @@ class Project:
         program.modules = {next(iter(self.now[True])): None}
         try:
             why = "a built-in name" if name in ("Ok", "Err") else program.reserved(name)
+            # A file can declare its own function or type with a built-in name.
+            if not why and program.builtin(name):
+                why = "a built-in name"
         except (ValueError, KeyError):
             # The compiler itself failed.
             return None

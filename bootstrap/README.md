@@ -197,7 +197,27 @@ The [native support](workers.h) maps a bounded array of rows for each slot. The 
 
 The [compiler](../compiler/host_library.slop) reserves these operations for the selected standard library and keeps process management out of parallel file visitors. The opaque team and batch each own a two-word vector with a cleanup function. A unique ticket protects each slot. Sending a batch invalidates that ticket. Counters stop issuing new IDs before they would wrap. Normal scope exit drops an unsent reservation or closes the whole team. Shutdown kills and reaps remaining children and releases the mappings. A cancelled worker stays retired. The team never starts a replacement or retries a pending job.
 
-Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [language card](../design/card.md#supervised-workers) explains the events and the [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
+Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
+
+Use [`std.workers`](../std/workers.slop) on native Linux. A `Row` carries a `u32` tag and a `usize` value. In [the report](../examples/workers.slop) they stand for status and duration. Each child can have one batch in flight. One dispatcher handles submissions and replies.
+
+- `start(workers,rows,handler)` returns `Result[Team,usize]`. Choose 1 through 32 processes and a positive row limit per slot. A pure `fn(Job)->Answer !{}` receives `number(job)` and can read `item(job,i)` for `i<size(job)`. Return `Value(n)` or `Failed(n)`. A handler error is still an answer.
+- `reserve(team)` returns an owned `Batch` or a reason such as `Full`. Each reservation takes one slot. Use `room(b)` and `push(mut b,Row(503,137),mut ok)`. If the row does not fit, `ok` is false. Dropping an unsent batch returns its slot.
+- `send(mut b,mut status)` sets `Sent(id)` and seals the batch on admission. IDs start at zero. `Empty` leaves the ticket available for filling. `Expired` means the ticket is no longer usable. `SequenceFull` means the team ran out of IDs.
+- `wait(team)` returns the oldest pending receipt as `Next(r)`, or `Idle` when nothing is pending. `wait_for(team,ms)` can also return `Waiting`. Passing `0` for `ms` waits without a deadline. A timeout leaves the job pending.
+- `Confirmed(answer)` means the worker published and acknowledged its answer. `Uncertain(Some(answer))` preserves a publication with a missing acknowledgement. `Uncertain(None)` means no publication reached the dispatcher. The library never resubmits a job.
+- For [ordered selection](../examples/worker_filter.slop), call `start_filter(workers,rows,keep)` with a pure `fn(Row)->Bool !{}`. Use `receive(team,ms,mut hits,mut event)` to append confirmed matches to a `Vec[Hit]`. Each hit contains the batch-local `index` and `row`. A confirmed `Value(n)` gives the number of matches. Sum-only handlers need no selection bitmap.
+- `cancel(team,id)` stops that worker. Drain its receipt because it might already have replied. Surviving workers can take new work. `stop(mut team)` or dropping the owner reaps all children and discards pending replies. Stopped teams return `Stopped` from waits.
+
+### Versions of a sorted map
+
+Use [`std.history`](../std/history.slop) to keep several versions of a sorted map with `usize` keys and plain values. The [example](../examples/history.slop) branches twice from the same baseline. One `History[T]` owns the pages and directories. Its `opaque` declaration lets only the module see its fields and call its constructor.
+
+- Start with `let mut h=history[Sample]()` and `let mut result=StaleVersion`. Call `publish(mut h,entries,mut result)` to copy a sorted `Vec[Entry[usize,Sample]]`. For new input, `stage(mut b,row)` into a `batch[Sample]()` and use `publish_staged(mut h,mut b,mut result)` to move the pages. A rejected batch keeps its rows. Use `staged(b)` to count them or `discard(mut b)` to start over.
+- Match `Saved(v)` to get a version. `OutOfOrder(i)` gives the first duplicate or descending key's zero-based position. `HistoryFull` means the program has used every nonzero version number available at its word width.
+- `revise(mut h,v,key,value,mut result)` changes an existing key or reports `MissingKey`. `refilter(mut h,v,keep,mut result)` calls a pure `keep(key,value)` once per entry. Each success creates a new version and leaves `v` intact. Both reject a stale or foreign handle with `StaleVersion`.
+- `lookup(h,v,key)`, `entry_at(h,v,index)`, `size(h,v)` and `fold(h,v,seed,step)` return an `Option`. A fold visits keys in order and calls `step(total,key,value)`. Check `active(h,v)` to distinguish a retired version from a missing entry.
+- `release(mut h,v)` retires the version, including copies of its handle. Calling it again does nothing. Dropping the history frees everything still live. Use `live_versions(h)` and `live_pages(h)` for counts. See the [memory comparison](../benchmarks/history/README.md) for storage that stays allocated after release.
 
 ### Inspect files and links
 

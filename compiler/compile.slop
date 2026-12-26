@@ -235,9 +235,11 @@ fn param_type(in self:Compiler,g:usize)->Type = {
 
 fn register(mut self:Compiler,id:usize,result:Type,method:Bool)->Unit = {
  let name=text(id)
- need(!parallel_fold(name) && name!="move" && name!="Vec" && (compiler_mode() || !integer_type(parse_type(name))),id,"reserved operation")
+ if parallel_fold(name) || name=="Vec" || (!compiler_mode() && integer_type(parse_type(name))) { taken(id,name,"name") }
  need(callback_id(parse_type(name))==0,id,"duplicate callback type")
- need(return_type(name)==TUnknown && callable_template(name)==0 && template_type(name)==0,id,"duplicate function or primitive")
+ if return_type(name)!=TUnknown || callable_template(name)!=0 || template_type(name)!=0 {
+  error_named(id,"duplicate function or built-in name ",name,". Choose another name")
+ }
  declare_function(name,result,method)
 }
 

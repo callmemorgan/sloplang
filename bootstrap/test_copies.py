@@ -228,7 +228,7 @@ fn main()->Unit = {
         work = 'fn work(c:usize,i:usize)->Bytes = ""\n'
         self.rejected(work + CALL.replace("ends,7,work", "ends,7"), "run_copies expects five arguments")
         self.rejected(work + CALL.replace("main()->Unit", "main()->Unit !{io,alloc,state}"), "missing effect")
-        self.rejected("fn run_copies()->usize = 1\nfn main()->Unit = ()", "reserved operation")
+        self.rejected("fn run_copies()->usize = 1\nfn main()->Unit = ()", "run_copies is a built-in parallel operation")
 
     def test_unsupported_builds(self):
         """Proofs and browsers have no model for a second copy of the program."""

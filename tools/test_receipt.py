@@ -401,7 +401,7 @@ fn main()->Unit = {
     def test_problems(self):
         for source, options, code, message in (
             ("fn main()->Unit = one()\n", {}, "does_not_compile", "unknown function"),
-            ("fn main()->Unit = {\n  let a=\n}\n", {}, "does_not_compile", "expected expression"),
+            ("fn main()->Unit = {\n  let a=\n}\n", {}, "does_not_compile", "expected an expression here, found }. The line above is not finished"),
             ("fn main()->Unit = ()\n", {"file": "/nope"}, "usage", "cannot find /nope"),
             ("fn main()->Unit = ()\n", {"suite": "/nope"}, "usage", "/nope: cannot read suite: No such file or directory"),
         ):

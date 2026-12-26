@@ -142,8 +142,8 @@ fn secret()->usize = 1
     def test_bad_declarations_in_dependency(self):
         self.write("main.slop", "use lib.{ok}\n" + MAIN)
         for bad in [
-            MAIN, "pub " + MAIN, "pub fn print_num(x:usize)->Unit = ()",
-            "pub type usize = Invalid", "pub type T = print_num",
+            MAIN, "pub " + MAIN, "pub fn sum_files(x:usize)->Unit = ()",
+            "pub type usize = Invalid", "pub type T = usize",
             "type Id = {raw:usize}\npub fn make()->Id = Id(0)",
             "type Id = {raw:usize}\npub type Wrap = {id:Id}",
         ]:

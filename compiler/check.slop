@@ -160,7 +160,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  let name=text(site.callee.raw)
  let result=return_type(name)
  if result==TUnknown && module_count()==0 { resolve_library_call(site.callee.raw) }
- need(result!=TUnknown,site.callee.raw,"unknown function")
+ if result==TUnknown { unknown(site.callee.raw,"unknown function") }
  if compiler_mode() {
   need(result!=TF64 && (arg_count(name)==0 || argument_type(name,0)!=TF64),id,"f64 is unavailable in compiler mode")
  }
@@ -285,7 +285,8 @@ fn check_invocation(mut self:Compiler,id:usize,want:Type)->Unit =
  else if !compiler_mode() && integer_type(child_type(id,0)) then check_conversion(id)
  else check_call(call_site(NodeId(id)))
 
-fn bad_expr(mut self:Compiler,id:usize)->Unit = error_at(id,"unsupported expression")
+fn bad_expr(mut self:Compiler,id:usize)->Unit = error_at(id,if is_kind(id,KBlock) then
+ "a block in braces gives no value here. Write if c then a else b, or put the value on the line below the if" else "unsupported expression")
 
 // An empty expected type asks for inference. Each checked expression receives
 // a type annotation for code generation.

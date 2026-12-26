@@ -53,11 +53,11 @@ class TokenizerTests(unittest.TestCase):
                 self.assertFalse([t for t in tokens if t.kind in ERRORS])
 
     def test_names_and_numbers(self):
-        self.assertEqual(self.significant("fn fn2 _tmp X9 a_b u32 0123 if iffy out"),
+        self.assertEqual(self.significant("fn fn2 _tmp X9 a_b u32 0123 if iffy old out"),
                          [("Keyword", "fn"), ("Name", "fn2"), ("Name", "_tmp"),
                           ("Name", "X9"), ("Name", "a_b"), ("Name", "u32"),
                           ("Integer", "0123"), ("Keyword", "if"),
-                          ("Name", "iffy"), ("Keyword", "out")])
+                          ("Name", "iffy"), ("Name", "old"), ("Name", "out")])
         self.assertEqual(self.significant("x" * 20000), [("Name", "x" * 20000)])
 
     def test_real_literals_and_boundaries(self):

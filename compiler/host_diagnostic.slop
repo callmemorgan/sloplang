@@ -206,10 +206,278 @@ fn finish_diagnostic(in self:Compiler,dst:Buffer)->Unit = {
  reject()
 }
 
+fn ends_with(s tail:Bytes)->Bool = s.len>=tail.len && s[s.len-tail.len..s.len]==tail
+
+// Join the parts of a sentence.
+fn sentence(a b c:Bytes)->Bytes = join_bytes(a,join_bytes(b,c))
+
+fn found_text(in self:Compiler,start end:usize,expected:Bytes)->Bytes = {
+ let src=self.input
+ let text=src[start..end]
+ let kind=token_tag(next_token(src,start))
+ if start==end then (if self.boundary_issue=="" then "the end of the file" else "the end of this definition")
+ else if kind=="StringLit" then "a string"
+ else if kind=="Keyword" then join_bytes(if expected=="identifier" then "the reserved keyword " else "the keyword ",text)
+ else if text.len>40 then join_bytes(text[0..40],"...")
+ else text
+}
+
+fn first_byte(s:Bytes)->u8 = if s.len==0 then 0 else s[0]
+
+// The word or number at the end of s.
+fn last_word(s:Bytes)->Bytes = {
+ let mut i=s.len
+ while i>0 && (letter(s[i-1]) || digit(s[i-1])) decreases i { i=i-1 }
+ s[i..s.len]
+}
+
+fn listed(words word:Bytes)->Bool = word!="" && find_bytes(words,0,sentence(" ",word," "))<words.len
+
+// Return the last token that is one of these words. Skip strings and comments.
+fn latest(s words:Bytes)->Bytes = {
+ let mut found=""
+ let mut t=look(s,0)
+ while t.kind!="Eof" decreases s.len-t.start {
+  if t.kind!="StringLit" && listed(words,s[t.start..t.end]) { found=s[t.start..t.end] }
+  t=look(s,t.end)
+ }
+ found
+}
+
+// Explain what habits from other languages lead to. before ends where the
+// last accepted token ends. gap separates it from found, where rest starts.
+// found is empty at the end of the file. A wrong hint is worse than none.
+fn syntax_hint(before gap rest expected found:Bytes)->Bytes = {
+ let word=last_word(before)
+ let fresh=before=="" || contains(gap,10) || contains(gap,13)
+ let left=if listed(" ) ] } else ",expected) then leftover_hint(before,gap,word,found,fresh) else ""
+ if ends_with(before,",") && listed(" ) ] } ",found) then "Leave out the comma after the last item"
+ else if starts_with(rest,0,"/*") || starts_with(rest,0,"--") then "A comment starts with //"
+ else if expected=="." then "Name what you import, as in use std.option.{Option}"
+ else if starts_with(rest,0,"::") then "Write a case without its type, as in Circle(3)"
+ else if found=="<" && expected!="expression" then "Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T"
+ else if left!="" then left
+ else if found==")" && (expected=="newline or }" || expected=="fn or type" || listed(" then else decreases { = .. ",expected)) then
+  "This ) has no open ("
+ else if expected=="expression" then expression_hint(before,word,found,fresh,starts_with(rest,0,"fn") && ends_line(gap))
+ else if expected=="fn or type" then outside_hint(before,gap,word,found,fresh)
+ else if expected=="newline or }" then leftover_hint(before,gap,word,found,fresh)
+ else if expected=="identifier" then name_hint(before,word,found)
+ else if expected=="=" then equals_hint(before,gap,word,found,fresh)
+ else if expected=="{" || expected=="decreases" || expected=="then" || expected==".." then flow_hint(before,gap,word,expected,found,fresh)
+ else if expected=="block or if" then "Write else { ... }, or if c then a else b for a value"
+ else if expected=="else" then "An if with then gives a value, so it needs else. Write if c { ... } for a statement"
+ else if expected=="->" then "Every function names its result type, such as ->Unit"
+ else if expected=="!" then "A function type names its effects, as in type F = fn(usize)->usize !{}"
+ else if expected==":" then (if found=="," then "Put spaces between parameters of one type, as in a b:usize"
+  else "The type follows a colon, as in n:usize")
+ else if expected=="=>" then arm_hint(found)
+ else if expected==")" then (if found=="(" then nested_hint(before,word)
+  else if fresh && listed(" let return while for break continue fn type } = requires ensures decreases invariant ",found) then
+   "The line above may need its closing )"
+  else if found=="=" && in_type(before) then "A parameter has no default value"
+  else if found==":" || found=="=" then "Pass arguments by position, as in f(1,2), and compare with =="
+  else if (letter(first_byte(found)) || digit(first_byte(found))) && !fresh then "Put a comma between two items" else "")
+ else if expected=="|" && found==":" then "A lambda leaves out types, as in |x| x+1"
+ else if expected=="|" && found=="," then "Put spaces between the names, as in |a b| a+b"
+ else if expected=="]" && found==":" then "Write a range as xs[lo..hi]"
+ else if expected=="}" && found=="=" && latest(before," match type use ")=="match" then
+  "Put an assignment in braces, as in { n=1 }"
+ else ""
+}
+
+fn ends_line(gap:Bytes)->Bool = ends_with(gap,"\n") || ends_with(gap,"\r")
+
+// Does a colon follow the last open parenthesis?
+fn in_type(before:Bytes)->Bool = {
+ let mut i=before.len
+ while i>0 && !contains("(:",before[i-1]) decreases i { i=i-1 }
+ i>0 && contains(":",before[i-1])
+}
+
+// A pattern holds only names. A type puts its arguments in brackets.
+fn nested_hint(before word:Bytes)->Bytes = if in_type(before) then "Type arguments stand in brackets, as in Vec[u32]"
+ else if ends_with(before,join_bytes("mut ",word)) then "Bind a new value before you lend it, as in let mut v=f() and then g(mut v)"
+ else if ends_with(before,join_bytes("(",word)) then "Patterns do not nest. Bind the value, as in Err(e), and match e inside the arm"
+ else ""
+
+fn expression_hint(before word found:Bytes,fresh outer:Bool)->Bytes = {
+ let sign=if ends_with(before,"<<") || ends_with(before,">>") then 2 else 1
+ let op=if before.len<sign then "" else before[before.len-sign..before.len]
+ if ends_with(before,"..") && found=="=" then "A range leaves out its end, so write 0..n+1 to include n"
+ else if (ends_with(before,"..") && found=="]") || (ends_with(before,"[") && found=="..") then
+  "A range in brackets needs both ends, as in xs[1..xs.len]"
+ else if ends_with(before,"=") && found=="=" then "Compare with == or !="
+ else if found=="=" && !fresh && listed(" + - * / % & | ^ << >> ",op) then
+  sentence(sentence("Write n=n",op,if sign==1 && contains("+-",op[0]) then "1 instead of n" else "2 instead of n"),op,
+   if sign==1 && contains("+-",op[0]) then "=1" else "=2")
+ else if ends_with(before,"++") || (op=="+" && found=="+") then "Write n=n+1 instead of n++"
+ else if ends_with(before,"--") then "Write n=n-1 instead of n--"
+ else if op=="/" && found=="*" then "A comment starts with //"
+ else if word=="return" && (fresh || found=="" || found=="}") then "return needs a value, such as return ()"
+ else if (word=="if" || word=="while") && found=="let" then "Use match and name every case, as in match o { Some(x) => f(x), None => () }"
+ else if word=="then" && listed(" return break continue let ",found) then
+  sentence("Leave out then, as in if c { ",found," ... }")
+ else if found=="&" && !fresh then "Pass x itself, or mut x to an argument that the function changes"
+ else if found=="[" then "Start with let mut xs=Vec[u32]() and push each element"
+ else if fresh && listed(" fn type pub let return break continue while for } ",found) && open_end(before) then
+  (if latest(before," let ghost type fn { ")=="fn" && ends_with(before,"=") then "Put a body of several lines in braces"
+   else "The line above is not finished")
+ else if (fresh && (found=="type" || found=="pub")) || (found=="fn" && outer) then "A block above may need its closing }"
+ else if found=="fn" then "Declare each function at the top level. An argument can be a lambda, as in |x| x+1"
+ else if listed(" return break continue let while for ",found) then
+  sentence("This is a statement, so put it in braces, as in { ",found," ... }")
+ else if fresh && operator(found) then line_hint(found)
+ else ""
+}
+
+// An operator, a comma or an open bracket needs something after it.
+fn open_end(before:Bytes)->Bool = before.len>0 && contains("=+-*/%<>!&|^~(,[.:",before[before.len-1])
+
+fn operator(found:Bytes)->Bool = listed(" + * / % & | ^ && || == != < > <= >= << >> - +? *? -? +% *% -% +| *| -| ==> ",found)
+
+fn line_hint(found:Bytes)->Bytes = sentence("To continue a line, end it with ",found,"")
+
+// Say what a word after a whole expression may have meant.
+fn leftover_hint(before gap word found:Bytes,fresh:Bool)->Bytes =
+ if gap=="" && digit(first_byte(word)) && letter(first_byte(found)) then
+  "Write a number in decimal digits, such as 65 or 1000, and its type as in let n:u32=1"
+ else if fresh then ""
+ else if found=="as" then "Convert with the name of the type, as in u32(x)"
+ else if found=="{" && word=="loop" then "Write while true decreases m {"
+ else if found=="{" && contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ",first_byte(word)) then "Build a record with its values in order, as in P(1,2)"
+ else if word=="not" then "Write !x for not x"
+ else if found=="and" || word=="and" then "Write && for and"
+ else if found=="or" || word=="or" then "Write || for or"
+ else if listed(" elif elsif elseif ",word) then "Write else if after the closing }"
+ else if found=="if" then "Write if c then a else b"
+ else if found==".." then "A range stands in a for loop or in brackets"
+ else if found=="!" && listed(" print println ",word) then "Write print_line(s)"
+ else if ends_with(before,"?") && (letter(first_byte(found)) || digit(first_byte(found)) || first_byte(found)==34) then
+  "Write if c then a else b"
+ else ""
+
+fn outside_hint(before gap word found:Bytes,fresh:Bool)->Bytes = {
+ let left=leftover_hint(before,gap,word,found,fresh)
+ let closed=ends_with(before,"}")
+ if left!="" then left
+ else if word=="pub" && found=="use" then "Leave out pub, because an import counts only in its own file"
+ else if found=="}" || (closed && fresh && !ends_line(gap)) then "A } above may have closed the function too early"
+ else if listed(" requires ensures decreases where ",found) then "Contract clauses stand before the = of a function"
+ else if listed(" let const static var val ",found) then "Write a constant as a function, as in fn limit()->usize = 64"
+ else if listed(" struct class interface ",found) then "Write a record as type P = {x:usize,y:usize}"
+ else if found=="enum" then "Write a union as type E = A | B(usize)"
+ else if found=="impl" || found=="trait" then "Slop has no methods. Write fn f(p:P)->usize"
+ else if listed(" def func function ",found) then "Write fn"
+ else if listed(" import from include ",found) then "Write use std.option.{Option}"
+ else if before!="" && fresh && operator(found) then line_hint(found)
+ else "Only use, type and fn stand outside a function"
+}
+
+fn name_hint(before word found:Bytes)->Bytes = {
+ let ty=ends_with(before,":") || ends_with(before,"->") || ends_with(before,"[")
+ if found=="mut" then "mut stands before the name of a parameter, as in mut xs:Vec[u8]"
+ else if found=="&" then "Slop has no reference types. Write in xs:[T] to read and mut xs:Vec[T] to change"
+ else if found=="fn" && ty then "Declare the type of a function first, as in type F = fn(usize)->usize !{}"
+ else if (found=="(" && (ty || listed(" let mut for ",word))) || (digit(first_byte(found)) && ends_with(before,".")) then
+  "Slop has no tuples, so use a record"
+ else if found=="[" && ends_with(before,":") && latest(before," fn let ")=="fn" then "Write in xs:[T] to read elements or mut xs:[T] to write them"
+ else if found=="[" && ends_with(before,"->") then "A result owns its elements, as in ->Vec[T]"
+ else if found==")" && ends_with(before,"(") && latest(before," type fn ")=="type" then "Leave out () after a case without a value"
+ else if (digit(first_byte(found)) || listed(" - true false ",found) || first_byte(found)==34) &&
+  before.len>0 && contains("{,|(",before[before.len-1]) && latest(before," match type fn use ")=="match" then "A match takes a union, Option or Result. Use if for numbers, Bool and Bytes"
+ else ""
+}
+
+fn equals_hint(before gap word found:Bytes,fresh:Bool)->Bytes = {
+ let kind=latest(before," let ghost type fn ")
+ let clause=kind=="fn" && latest(before," -> requires ensures decreases ")!="->"
+ let left=if clause then leftover_hint(before,gap,word,found,fresh) else ""
+ if kind=="let" || kind=="ghost" then (if found=="," then "Bind one name on each line" else "Give each name its value at once, as in let n=0")
+ else if left!="" then left
+ else if clause && found=="=>" then "In a contract, write ==> for implies"
+ else if clause && found=="," then "Join conditions with &&, or repeat the word"
+ else if found=="{" then (if kind=="type" then "Put = before the {, as in type P = {x:usize}"
+  else "Put = before the body, as in fn f()->Unit = {")
+ else if found=="=>" || found==":" then "Put = before the body, as in fn f()->Unit = {"
+ else if found=="!" then "Effects such as !{io} go right after the result type"
+ else if found=="where" then "Write requires for a condition on the arguments"
+ else ""
+}
+
+fn flow_hint(before gap word expected found:Bytes,fresh:Bool)->Bytes = {
+ let kind=latest(before," while for match if use fn ")
+ let left=if found=="{" then "" else leftover_hint(before,gap,word,found,fresh)
+ if found=="=" then "Compare with =="
+ else if left!="" then left
+ else if expected==".." then (if found=="]" then "After mut comes a variable, one of its fields or a range, as in mut xs[0..n]"
+  else "A for loop counts, as in for i in 0..xs.len {")
+ else if expected=="decreases" then "A while loop needs a measure that gets smaller, as in while i<n decreases n-i {"
+ else if expected=="then" then (if listed(" return break continue ",found) then sentence("Write if c { ",found," ... }")
+  else "Write if c { ... }, or if c then a else b for a value")
+ else if found=="invariant" then "Write invariant before decreases, as in while c invariant p decreases m {"
+ else if found=="decreases" && kind=="for" then "A for loop takes no decreases"
+ else if found=="decreases" && kind=="while" then "A while loop takes one decreases"
+ else if kind=="for" || kind=="while" then "Put the body of a loop in braces"
+ else if ends_with(before,"!") then "Write effects in braces, as in !{io}"
+ else ""
+}
+
+fn arm_hint(found:Bytes)->Bytes =
+ if found=="->" || found==":" then "Write => after the pattern"
+ else if found=="." then "Write a case without its type, as in Circle(3)"
+ else if found=="if" then "An arm has no condition. Write the if inside the arm"
+ else if found=="|" || found=="(" then "Only cases without a value can share an arm"
+ else ""
+
+// expected stays the exact token in JSON. This is the wording around it.
+fn syntax_text(in self:Compiler,start end:usize,expected:Bytes)->Bytes = {
+ let src=self.input
+ let found=found_text(start,end,expected)
+ let hint=syntax_hint(src[0..self.last_end],src[self.last_end..start],src[start..src.len],expected,src[start..end])
+ let tail=if hint=="" then "" else join_bytes(if ends_with(found,".") then " " else ". ",hint)
+ let what=if expected=="identifier" then "a name"
+  else if expected=="expression" then "an expression"
+  else if expected=="declaration" then "use, type or fn"
+  else if expected=="block or if" then "{ or if"
+  else if expected=="newline or }" then "a new line or }"
+  else if expected=="}" && start!=end then ", or }"
+  else expected
+ if expected=="writable place" then "only a variable can stand before ="
+ else if expected=="unknown syntax node kind" then expected
+ else if expected=="parentheses around a pipeline before another operator" then
+  sentence("put parentheses around the pipeline before ",found,"")
+ else sentence(sentence("expected ",what," here, found "),found,tail)
+}
+
+fn lexical_text(in self:Compiler,start end:usize,kind:Bytes)->Bytes = {
+ let src=self.input
+ let text=src[start..end]
+ if kind=="UnclosedString" then "this string has no closing quote on its line"
+ else if kind=="BadEscape" then "unknown escape in this string. Use \\n, \\r, \\t, \\\" or \\\\"
+ else if kind!="Invalid" then kind
+ else if text.len==1 && (text[0]<32 || text[0]==127) then join_bytes("unexpected byte ",number_text(widen(text[0])))
+ else sentence("unexpected character ",text,if text==";" then ". A line break ends a statement"
+  else if text=="'" then ". Write a byte as a number, such as 65 for A"
+  else if text=="#" then ". A comment starts with //" else if text=="`" then ". Leave out Markdown" else "")
+}
+
+// Standard input has no file name, so put the place in the message.
+fn place_text(in self:Compiler,start:usize,message:Bytes)->Bytes = {
+ let mut place=""
+ if !self.config.json && self.diag_path=="" && self.parts.len==0 {
+  let pos=line_column(self.diag_source,ByteOffset(0),ByteOffset(start))
+  place=sentence(sentence("line ",number_text(pos.line),", column "),number_text(pos.column),": ")
+ }
+ join_bytes(place,message)
+}
+
 fn syntax_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)->Unit = {
- if self.boundary_issue!="" then focus_boundary_issue(category,start,end,message)
+ let text=if category=="syntax" then syntax_text(start,end,message)
+  else if category=="lexical" then lexical_text(start,end,message) else message
+ if self.boundary_issue!="" then focus_boundary_issue(category,start,end,message,text)
  else {
-  let dst=begin_diagnostic(category,start,end,"",message)
+  let dst=begin_diagnostic(category,start,end,"",place_text(start,text))
   if self.config.json && category=="syntax" { json_detail(dst,"expected",message) }
   let edge=self.replacement_end.raw
   if self.editing && category=="syntax" && start>=edge && end>edge {
@@ -237,6 +505,49 @@ fn module_issue(mut self:Compiler,at:usize,code message:Bytes)->Unit = {
 fn error_at(mut self:Compiler,n:usize,message:Bytes)->Unit = {
  select_source(module_of(n))
  finish_diagnostic(begin_diagnostic("compile",source_start(n),source_end(n),"",message))
+}
+
+fn error_named(mut self:Compiler,n:usize,before name after:Bytes)->Unit =
+ error_at(n,join_bytes(before,join_bytes(name,after)))
+
+// The library file of a name that programs often use without importing it.
+fn library_home(name:Bytes)->Bytes = if listed(" Option Some None is_some is_none unwrap_or map flatten ",name) then "option"
+ else if listed(" map_error map_ok and_then ",name) then "result"
+ else if name=="Overflow" then "arithmetic"
+ else if listed(" get first last extend copy ",name) then "vec"
+ else if listed(" Map put lookup put_by lookup_by entry_at by_usize by_bytes ",name) then "map"
+ else if listed(" try_fold try_fold_at collect ",name) then "stream"
+ else if listed(" parse_nums try_parse_num try_parse_nums NumError ",name) then "parse"
+ else if name=="next_line" then "lines"
+ else if name=="FileError" then "io"
+ else ""
+
+// Only a program in a file can import.
+fn unknown(mut self:Compiler,node:usize,what:Bytes)->Unit = {
+ let name=original(node)
+ let home=if module_count()==0 then "" else library_home(name)
+ let item=if name=="Some" || name=="None" then "Option" else name
+ error_at(node,if home=="" then what else sentence(sentence(what," ",name),
+  sentence(". Add use std.",home,".{"),join_bytes(item,"} at the top of the file")))
+}
+
+// Say what to write instead of a method that a value does not have.
+fn method_text(in self:Compiler,id:usize,t:Type,otherwise:Bytes)->Bytes = {
+ let name=original(child(id,1))
+ let src=node_source(module_of(id))
+ let place=src[source_start(id)..source_start(child(id,1))]
+ let short=place.len<=40 && !contains(place,10) && !contains(place,13)
+ let root=if short then place else "xs."
+ let counts=vector(t) || vector_view(t) || slice_loan(t) || t==TBytes || t==TByteVec
+ if counts && name=="len" then sentence("write ",root,"len without parentheses")
+ else if counts && name=="is_empty" then sentence("write ",root,"len==0")
+ else if listed(" push pop set clear view ",name) then otherwise
+ else "only a Vec has methods, and they are push, pop, set, clear and view. Write f(x) to call a function"
+}
+
+fn taken(mut self:Compiler,site:usize,name what:Bytes)->Unit = {
+ let own=join_bytes(if name.len>0 && name[0]<97 then "My" else "my_",name)
+ error_named(site,"",name,join_bytes(join_bytes(" is a built-in ",what),join_bytes(". Choose another name, for example ",own)))
 }
 
 fn via(mut self:Compiler,name:Bytes)->Unit = if self.via_path.len<16 then {
@@ -278,7 +589,7 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
   if argument>0 { driver_number(dst,",\"argument\":",argument) }
   if code=="missing_case" { json_detail(dst,"missing",want) }
   if code=="receiver_type" { json_detail(dst,"receiver","self") }
- } else if self.config.query.name!="" && want!="" {
+ } else if want!="" && (self.config.query.name!="" || code=="missing_case") {
   buf_append(dst,if code=="missing_case" then " (missing " else " (expected ")
   buf_append(dst,want)
   if got!="" {

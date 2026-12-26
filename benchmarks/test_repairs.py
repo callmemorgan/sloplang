@@ -112,11 +112,11 @@ class BehaviorTests(RepairFixture):
         self.assertFalse(passed)
         reasons = {
             "symbol": "wrong token kinds or byte ends",
-            "power": "candidate parser exited 1: syntax 23 25 fn or type",
+            "power": "candidate parser exited 1: syntax 23 25 line 2, column 2: expected fn or type here, found |>",
             "check_call": "receiver type mismatch",
             "quoted_text": r"got b'#\nA>=?7!?\n'",
             "provide": "translate program exited 2: bootstrap failure: loop measure did not decrease",
-            "check_match": "non-exhaustive match' with exit 1, got exit 0",
+            "check_match": "non-exhaustive match (missing Pending)' with exit 1, got exit 0",
         }
         for i, (name, *_) in enumerate(repairs.SUITES["v2"]):
             with self.subTest(name=name):

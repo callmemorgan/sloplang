@@ -77,8 +77,10 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
  let k=node_kind(d)
  let params=child(d,1)
  need(k==KTags || k==KRecord || k==KFunction || (k==KCallback && !compiler_mode()),d,"unsupported generic declaration")
- need(nominal_name(parse_type(name)) && !parallel_fold(name) && name!="move" && name!="main" &&
-      (k==KFunction || original(child(d,0))!="Result"),d,"reserved generic name")
+ need(name!="main",d,"main takes no type parameters")
+ if !nominal_name(parse_type(name)) || parallel_fold(name) || (k!=KFunction && original(child(d,0))=="Result") {
+  taken(d,original(child(d,0)),"name")
+ }
  need(return_type(name)==TUnknown && type_id(parse_type(name))==0,d,"duplicate generic name")
  if compiler_mode() {
   need(name!="compile" && name!="parse" && name!="next_token",d,"generic entry point")
@@ -94,7 +96,9 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
   let key=spelling(p,0)
   need(arity(p)==1 || (!compiler_mode() && arity(p)==2 && is_kind(child(p,1),KName) && spelling(p,1)=="Copy"),
    p,"only the Copy constraint is supported")
-  need(nominal_name(parse_type(key)) && key!="Result",p,"reserved type parameter")
+  if !nominal_name(parse_type(key)) || key=="Result" {
+   error_named(p,"",key," is a built-in type. Choose another name for this type parameter, for example T")
+  }
   need(formal(d,key)==i+1,p,"duplicate type parameter")
  }
  if k==KFunction then {
@@ -133,7 +137,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    let key=spelling(item,0)
    if k==KTags then {
     need(is_kind(item,KVariant) && arity(item)<=2,item,"expected a variant with at most one payload")
-    need(nominal_name(parse_type(key)) && !parallel_fold(key) && key!="move" && key!="main",item,"reserved constructor")
+    if !nominal_name(parse_type(key)) || parallel_fold(key) || key=="main" { taken(item,key,"name") }
     need(callable_template(key)==d && return_type(key)==TUnknown && type_id(parse_type(key))==0,item,"duplicate constructor")
    } else need(is_kind(item,KFieldDecl) && arity(item)==2,item,"expected a plain record field")
    for j in 2..i { need(spelling(child(d,j),0)!=key,item,"duplicate generic member") }

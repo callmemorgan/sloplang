@@ -130,6 +130,12 @@ fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,movi
  report(here,"live_view",if moving then "cannot move an owner with a live view"
   else "cannot mutate an owner with a live view","",place_root(loan),"",0)
 
+// The bridge cannot join text, so its message leaves out the name.
+fn error_named(mut self:Compiler,n:usize,before name after:Bytes)->Unit = error_at(n,if before=="" then after else before)
+fn taken(mut self:Compiler,site:usize,name what:Bytes)->Unit = error_at(site,"built-in name")
+fn unknown(mut self:Compiler,node:usize,what:Bytes)->Unit = error_at(node,what)
+fn method_text(in self:Compiler,id:usize,t:Type,otherwise:Bytes)->Bytes = otherwise
+
 // Compiler mode returns Unit from every function with a writable context.
 fn slot_result(in self:Compiler)->Bool = false
 fn set_slot_result(mut self:Compiler,on:Bool)->Unit = ()

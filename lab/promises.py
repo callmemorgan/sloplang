@@ -7,7 +7,7 @@ takes constant time. A clause with a loop or a call has none.
 
 import operator
 
-from .contracts import preorder
+from .contracts import OWN_OUT, preorder
 
 
 # Each operation uses the first type with room for its values.
@@ -50,7 +50,7 @@ class Clauses:
         self.types = TYPES if program.bounds["usize"][1] >= 2**32 else TYPES[:2]
         # The tree gives a slice parameter the type of its elements. Only its length has a quick test.
         # A clause about a writable parameter has none yet.
-        self.places = {name: (f"v_{name}", "Bytes" if mode == "borrowed" else ty)
+        self.places = {name: (f"v_{'out' if name == OWN_OUT else name}", "Bytes" if mode == "borrowed" else ty)
                        for name, ty, mode in fn.params if not mode.startswith("exclusive")}
         self.names = {name for name, *_ in fn.params}
 

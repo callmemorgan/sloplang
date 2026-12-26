@@ -87,6 +87,18 @@ class RenameTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.check(source, "renamed")
 
+    def test_names_that_a_contract_also_uses(self):
+        body = "fn f(mut x:usize)->usize requires x<9 ensures out==old(x) = {\n  let @y=x\n  prove @y==old(x)\n  @y\n}\n"
+        for name in ("out", "old"):
+            self.check(body, name)
+            self.check("fn f(@n:usize)->usize requires @n<9 = @n\n", name)
+            self.check(f"fn f(@{name} n:usize)->usize requires @{name}<9 = @{name}+n\n", "x")
+        # The result keeps its name when a local that has the same name changes.
+        self.check("fn f(x:usize)->usize ensures out==x = {\n  let @out=x\n  @out\n}\n", "y")
+        self.refuse("fn f(@n:usize)->usize ensures out==1 = 1\n", "out", "name_conflict", "out")
+        self.refuse("fn @g()->usize = 1\nfn f()->usize ensures out==1 = 1\n", "out", "name_conflict", "out")
+        self.refuse("fn @g(n:usize)->usize = n\nfn f(n:usize)->usize ensures out==old(n) = n\n", "old", "invalid_name", "in a contract")
+
     def test_sibling_scopes_are_separate(self):
         source = """fn f(p:Bool,n:usize)->usize = {
   if p { let x=1
@@ -202,7 +214,7 @@ fn f(p:@Pair,in ps:[@Pair],mut out1:Vec[@Pair],m:Make)->Result[@Pair,usize] = {
         for new, message in (("Two", "record"), ("Left", "variant"), ("f", "function"), ("Option", "union")):
             with self.subTest(new=new):
                 self.refuse(source, new, "name_conflict", f"{new} already means the {message} at")
-        self.refuse(source, "Vec", "invalid_name", "reserved type name")
+        self.refuse(source, "Vec", "invalid_name", "Vec is a built-in type")
 
     def test_variants(self):
         source = """type Color = @Red | Tint(usize) | Blue
@@ -249,7 +261,7 @@ fn both[T](T:T)->T = T
         unused = "type Item = {n:usize}\nfn size[@T](x:@T,y:Item)->usize = Vec[@T]().len+y.n\n"
         self.refuse(unused, "Item", "name_conflict")
         self.refuse("type @Item = {n:usize}\nfn size[T](x:T,y:@Item)->usize = y.n\n", "T", "name_conflict", "T would mean the type parameter at")
-        self.refuse(unused, "usize", "invalid_name", "reserved type parameter")
+        self.refuse(unused, "usize", "invalid_name", "usize is a built-in type")
 
     def test_fields_follow_the_type_of_the_receiver(self):
         source = """type Pair = {@left:usize,right:usize}
@@ -396,7 +408,7 @@ fn f(b:Pair,c:Code)->Pair requires b.@low==1 && c.low>1 ensures out.@low==old(b.
         self.check(lib, "run")
         pick = "type Kept = static fn(usize)->usize !{}\nfn half(n:usize)->usize !{} = n/2\nfn pick[T:Copy](p:Bool,@a b:T)->T = if p then @a else b\n"
         self.refuse(pick, "half", "name_conflict", "half already means the function at")
-        self.refuse(pick, "rem", "invalid_name", "cannot redefine a primitive")
+        self.refuse(pick, "rem", "invalid_name", "rem is built in")
         self.refuse(pick.replace("@", "").replace("fn half", "fn @half"), "a", "name_conflict")
         op = "type Op = static fn(usize)->usize !{}\n"
         self.refuse(op + "type R = {run:Op}\nfn later[T](x:T)->usize = {\n  let @g=x.run\n  @g(3)\n}\n", "widen", "invalid_name",
@@ -553,7 +565,7 @@ fn f(b:Pair,c:Code)->Pair requires b.@low==1 && c.low>1 ensures out.@low==old(b.
         broken = {"lib.slop": lib, "main.slop": use, "sub/lib.slop": "pub fn total(n:usize)->usize = n*\n", "sub/tool.slop": plain(use)}
         result = self.check(broken, "sum")
         self.assertEqual({Path(row["file"]).parent.name for row in result["skipped"]}, {"sub"})
-        self.refuse(broken, "sum", "does_not_compile", "expected expression", first="sub/tool.slop", name="total")
+        self.refuse(broken, "sum", "does_not_compile", "expected an expression here", first="sub/tool.slop", name="total")
         self.refuse({"lib.slop": plain(lib).replace("pub ", ""), "main.slop": plain(use), "sub/tool.slop": "", "sub/lib.slop": ""}, "sum",
                     "does_not_compile", "total is private in lib.slop", first="main.slop", name="main")
 
@@ -610,7 +622,7 @@ fn f(b:Pair,c:Code)->Pair requires b.@low==1 && c.low>1 ensures out.@low==old(b.
     def test_an_importer_that_is_not_finished(self):
         lib, main = "pub fn @go()->usize = 1\n", "use lib.{@go}\nfn main()->Unit = print_num(@go())\n"
         for name, text, message in (
-            ("draft.slop", "use lib.{go}\nfn main()->Unit = print_num(go(\n", "fix this first: expected expression"),
+            ("draft.slop", "use lib.{go}\nfn main()->Unit = print_num(go(\n", "fix this first: expected an expression here"),
             ("draft.slop", "use lib.{go}\nuse later.{half}\nfn main()->Unit = print_num(go()+half())\n", "fix this first: cannot find later"),
             ("draft.slop", "use lib.{go}\nuse lib.{gone}\nfn main()->Unit = print_num(go())\n", "gone is not declared in lib.slop"),
             ("draft.slop", "use lib.{go}\nfn main()->Unit = print_num(go()+nope)\n", "fix this first: unknown local"),
@@ -686,10 +698,12 @@ fn main()->Unit = print_num(area1(unit(2))+(unit(3) |> @area))
         source = "fn @helper(n:usize)->usize = n\nfn main()->Unit = print_num(@helper(1))\n"
         for new, message in (("1x", "not a Slop name"), ("a-b", "not a Slop name"), ("", "not a Slop name"), ("é", "not a Slop name"),
                              ("x\n", "not a Slop name"), ("helper", "already called helper"), ("match", "reserved keyword"),
-                             ("contains", "cannot redefine a primitive"), ("sum_files", "reserved operation"), ("u8", "reserved type name"),
+                             ("contains", "contains is built in"), ("sum_files", "built-in parallel operation"), ("u8", "u8 is a built-in type"),
+                             ("Buffer", "Buffer is built in"),
                              ("main", "a program starts at main")):
             with self.subTest(new=new):
                 self.refuse(source, new, "invalid_name", message)
+        self.check(source, "probe")
         self.refuse("fn @main()->Unit = ()\n", "start", "invalid_name", "a program starts at main")
         self.refuse("fn f(@n:usize)->usize = @n\n", "while", "invalid_name", "reserved keyword")
         self.check("fn f(@n:usize)->usize = @n\n", "usize")
@@ -929,9 +943,9 @@ class CommandTests(unittest.TestCase):
         below = self.work / "below"
         below.mkdir()
         args = ("total", "sum", "--file", str(self.work / "main.slop"))
-        self.assertEqual(self.run_rename(*args, status=1).stderr, "lib.slop:2:1: expected expression\n")
+        self.assertEqual(self.run_rename(*args, status=1).stderr, "lib.slop:2:1: expected an expression here, found the end of the file\n")
         row = json.loads(self.run_rename(*args, "--json", status=1).stderr)
-        self.assertEqual(row, {"category": "rename", "code": "does_not_compile", "message": "expected expression",
+        self.assertEqual(row, {"category": "rename", "code": "does_not_compile", "message": "expected an expression here, found the end of the file",
                                "file": str(self.work / "lib.slop"), "line": 2, "column": 1, "start": 35, "end": 35})
 
     def test_against_covers_files_that_are_left_out(self):

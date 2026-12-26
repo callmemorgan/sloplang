@@ -138,7 +138,7 @@ fn main()->Unit = match Wrap(R(7)) { Wrap(r) => print_num(r.x) }
             "type R = {x:usize}\nfn R()->Unit = ()",
             "type print_num = {x:usize}",
             "type usize = {x:Bool}",
-            "type Mark = {x:usize}",
+            "type Buffer = {x:usize}",
         ])
 
     def test_invalid_construction_and_nominal_types(self):

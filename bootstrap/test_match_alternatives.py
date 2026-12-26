@@ -44,6 +44,28 @@ class MatchAlternativesTests(unittest.TestCase):
         self.assertEqual([n.kind for n in single.children], ["NAME", "number"])
         self.assertEqual([n.kind for n in payload.children], ["NAME", "NAME", "variable"])
 
+    def test_empty_parentheses_change_nothing(self):
+        def tree(source):
+            return [row.split()[0:1]+row.split()[3:] for row in native(SLOPC, source, "--tree").splitlines()]
+
+        source = b"""type T = A | B | C | Value(usize)
+fn f(x:T)->usize = match x { A() | B => 1, C() => 2, Value(n) => n }
+fn g(x:Result[Unit,T])->usize = match x { Ok() => 3, Err(e) => match e { C ( ) | B | A() => 4, Value(n) => n } }
+fn main()->Unit = {
+ let mut n=f(A())
+ match C() { C() => { n=n+10 }, A | B() => (), Value(v) => { n=v } }
+ match A { B() => (), C() => (), A() => print_num(n+g(Ok())*100), Value(v) => () }
+}
+"""
+        plain = source.replace(b"( )", b"").replace(b"() |", b" |").replace(b"() =>", b" =>").replace(b"A() }", b"A }")
+        self.assertNotIn(b"() =>", plain)
+        self.assertEqual(tree(source), tree(plain))
+        self.assertEqual(native(SLOPC, source), native(SLOPC, plain))
+        self.check(source.decode(), b"311\n")
+        # Inside the parentheses a line can end anywhere, as in a call.
+        spread = source.replace(b"()", b"(\n // none\n )").replace(b"Value(n)", b"Value(\n n\n )").replace(b"f(\n // none\n )", b"f()")
+        self.assertEqual(native(SLOPC, spread), native(SLOPC, plain))
+
     def test_one_subject_and_one_body_for_nonconsecutive_labels(self):
         source = """
 type Choice = First | Value(usize) | Second | Third
@@ -118,6 +140,7 @@ fn main()->Unit = {
                 issue = self.error(header + arms + b" }", "compile", site)
                 self.assertIn(message, issue["message"])
         for pattern, site in ((b"Value(n)|A", b"|"), (b"A|Value(n)", b"("),
+                              (b"A()(n)", b"("), (b"A|B(n)", b"("), (b"A(,)", b","),
                               (b"A|", b"=>"), (b"|A", b"|"), (b"A||B", b"||")):
             with self.subTest(pattern=pattern):
                 self.error(header + pattern + b" => 1 }", "syntax", site)

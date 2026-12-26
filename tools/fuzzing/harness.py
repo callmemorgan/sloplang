@@ -382,6 +382,12 @@ class Reply:
         return UNIT
 
 
+# Built-in names that the code above uses. A file with its own meaning for one can't hold a test program.
+NEEDED = {"Buffer", "buf_append", "buf_push", "buf_size", "buf_take_bytes", "buf_write", "buffer", "byte_vec", "flush_stdout",
+          "number_text", "parse_num", "print_bytes", "real_bits", "real_hi", "real_lo", "skip_range", "starts_with", "stdin_chunk",
+          "usize_max", "vec_bytes", "vec_extend", "write_byte", "write_num"}
+
+
 class Harness:
     """A compiled program that calls the function under test and any helpers its contract needs."""
 
@@ -419,6 +425,9 @@ class Harness:
 
     def source(self):
         entry = self.program.entry
+        taken = sorted(NEEDED & (entry.functions.keys() | entry.types.keys() | entry.labels.keys()))
+        if taken:
+            raise Unsupported(f"the test program needs the built-in {taken[0]}, but this file has its own {taken[0]}. Rename yours")
         prefix = "fz_"
         while prefix.encode() in entry.source:
             prefix = "fz" + secrets.token_hex(3) + "_"
@@ -458,6 +467,8 @@ class Harness:
         for name in ("stdout", "stderr"):
             if self.writes and any(name in fn.params for fn in self.functions):
                 raise Unsupported(f"rename the parameter {name}, because a contract uses that name for what a function prints")
+        if any(fn.modes.get("out") == "mut" for fn in self.functions):
+            raise Unsupported("rename the parameter out, because a test uses that name for the result")
         self.alone = self.writes
         self.binary = Path(self.work.name) / "program"
         cc = os.path.abspath(self.cc) if os.sep in self.cc else self.cc

@@ -6,11 +6,11 @@ import re
 
 if __package__:
     from . import linked_memory, replay_terms
-    from .contracts import Check, Function, Products, Program, Rejected, Slice, values
+    from .contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
     from .focus_proof import Failure
     from .induction import loops
 else:
-    from contracts import Check, Function, Products, Program, Rejected, Slice, values
+    from contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
     from focus_proof import Failure
     from induction import loops
 
@@ -536,8 +536,8 @@ class Obligation:
         if self.loops:
             # The state at the top of a loop may be one that never occurs.
             doubt = message.replace("returns ", "can return ", 1).replace("can ", "might ", 1)
-            fail("code_loop", f"cannot prove every iteration of {self.name}. It {doubt}", witness="induction", **found)
-        fail("code_mismatch", f"{self.name} {message}", witness="executable", **found)
+            fail("code_loop", f"cannot prove every iteration of {self.name}. It {doubt}", witness="induction", **shown(found))
+        fail("code_mismatch", f"{self.name} {message}", witness="executable", **shown(found))
 
     def contents(self, model, part):
         """The bytes of a writable slice at some point, given one input."""

@@ -20,7 +20,7 @@ fn supplies_callback(in self:Compiler,id:usize,want:Type)->Bool =
 fn callback_header(mut self:Compiler,d:usize)->Unit = {
  let name=spelling(d,0)
  need(!compiler_mode() && arity(d)==4,d,"expected a plain callback declaration")
- need(nominal_name(parse_type(name)) && !parallel_fold(name) && return_type(name)==TUnknown,d,"reserved callback name")
+ if !nominal_name(parse_type(name)) || parallel_fold(name) || return_type(name)!=TUnknown { taken(d,name,"name") }
  need(type_id(parse_type(name))==d,d,"duplicate type")
  let args=child(d,1)
  for i in 0..arity(args) {
@@ -37,6 +37,8 @@ fn callback_header(mut self:Compiler,d:usize)->Unit = {
 fn callback_binding(mut self:Compiler,site:usize)->Unit = {
  let n=text(site)
  let conflict=module_count()>0 && lookup(module_of(site),n,false)!=0
+ // In a contract old(x) must never look like a call to a stored function.
+ need(n!="old",site,"a function value cannot be called old, because old(...) is the value at entry in a contract")
  need(!conflict && !integer_type(parse_type(n)) && return_type(n)==TUnknown && callable_template(n)==0 && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
 }
 

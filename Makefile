@@ -486,7 +486,7 @@ tests-language:
 	    bootstrap.test_static_functions bootstrap.test_typed_bindings bootstrap.test_value_equality \
 	    bootstrap.test_match_alternatives bootstrap.test_match_expressions bootstrap.test_match_values \
 	    bootstrap.test_guards bootstrap.test_guarded bootstrap.test_flow bootstrap.test_iter \
-	    bootstrap.test_chunks bootstrap.test_row_error bootstrap.test_recursion
+	    bootstrap.test_chunks bootstrap.test_row_error bootstrap.test_recursion bootstrap.test_own_names
 
 tests-runtime:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -507,7 +507,7 @@ tests-tools: build/slop-fmt
 	    tools.test_wasm tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
-	    tools.test_view_diagnostics tools.test_replay_32_bit
+	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card
 
 tests-apps:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

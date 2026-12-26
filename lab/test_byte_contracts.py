@@ -128,7 +128,7 @@ int main(void) {
         test("all(0,s.len+1,|j| s[j]==0)", "contract_bounds")
         test("all(0,s.len,|j| s[j-1]==0)", "contract_bounds")
         test("all(0,s.len,|s| s>0)", "duplicate_binder")
-        test("all(0,s.len,|out| out>0)", "syntax")
+        test("all(0,s.len,|out| out>0)", "unclear_name")
         test("all(0,s.len,|j| j)", "expected_bool")
         test("all(0,s.len,|i j| true)", "contract_type")
         test("all(0,s.len,|| true)", "contract_type")

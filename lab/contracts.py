@@ -43,6 +43,7 @@ OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 MEMORY = 4096  # megabytes for Z3
 FACTORS = 8  # unknowns multiplied in one product
 LOGIC = "QF_LIA"
+PARAMETERS = {"values", "borrowed", "shared", "exclusive", "exclusive_slice"}
 SLICE_ELEMENTS = {"u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
 COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
            "==": operator.eq, "!=": operator.ne}
@@ -51,10 +52,45 @@ ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
 EXPLICIT = {op + suffix for op in "+-*" for suffix in "?%|"}
 # A call to one of these in a contract is an operator, even beside a function of
 # the same name. The compiler reserves the names of the other operators.
-OPERATORS = {"all", "byte", "concat", "decimal", "trunc_div", "trunc_rem"}
+OPERATORS = {"all", "byte", "concat", "count_byte", "decimal", "old", "trailing_zeros", "trunc_div", "trunc_rem",
+             "widen", *byte_logic.PREDICATES}
+OWN_OUT = "out (parameter)"
 # A call can change what these parameters name. The second kind is a view of
 # elements that the caller owns, so only their contents can change.
 WRITABLE = ("exclusive", "exclusive_slice")
+
+
+def own_out(node):
+    """Give a parameter called out a key of its own, because out is the key of every result."""
+    if node.kind != "function" or not any(name.text == "out" for group in node.args[1].args for name in group.args[:-1]):
+        return node
+    # The compiler rejects this function if an ensures clause mentions out.
+    if any(clause.kind == "ensures" and proof_calls.uses_result(clause) for clause in node.args[3:-1]):
+        raise ValueError("a parameter hides the result in proof input")
+
+    def rename(node):
+        # Leave out a field, a method, a type, a union case and another function.
+        others = {"field": (1,), "length": (1,), "project": (1,), "method": (1,), "arm": (0,), "proof_call": (0,),
+                  "typed_bind": (1,), "typed_mutable": (1,), "function": (0, 2)}.get(node.kind, ())
+        if node.kind in ("type_apply", "alternatives", "effects"):
+            return node
+        if node.kind in PARAMETERS:
+            others = (len(node.args)-1,)
+        elif node.kind == "borrow_mut":
+            others = range(1, len(node.args))
+        return replace(node, args=tuple(
+            item if item.kind == "NAME" and (i in others or item.text != "out") else
+            replace(item, text=OWN_OUT) if item.kind == "NAME" else rename(item) for i, item in enumerate(node.args)))
+
+    return rename(node)
+
+
+def shown(value):
+    """Call a parameter out again in a report. Keep its key where the result stands beside it."""
+    if isinstance(value, dict):
+        own = OWN_OUT if "out" in value else "out"
+        return {own if key == OWN_OUT else key: shown(item) for key, item in value.items()}
+    return [shown(item) for item in value] if isinstance(value, list) else value
 
 
 def literal(node):
@@ -64,8 +100,10 @@ def literal(node):
 @lru_cache(maxsize=16)
 def declared_names(source):
     text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", source)
-    # The parser allows spaces and line breaks around every part of an import.
-    found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\b[^{]*\{([^}]*)\}", text)
+    # The parser allows spaces and line breaks around every part of an import. A declaration
+    # can follow a number without a space, as in 0fn f. So look at every fn and type, even at
+    # the end of a longer word. A name too many only refuses more.
+    found = re.findall(rb"(?:fn|type)(?=\s+(\w+))|\buse\b[^{]*\{([^}]*)\}", text)
     return {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
 
 
@@ -335,7 +373,7 @@ class Program:
         self.dispatchers = set()
         self.supervisors = set()
         for item in data["definitions"]:
-            node = Node.read(item["node"])
+            node = own_out(Node.read(item["node"]))
             name = node.args[0].text
             if (name in self.functions or name in self.records or name in self.markers or name in self.unions
                     or name in self.options or name in self.results or name in function_types):
@@ -445,7 +483,7 @@ class Program:
         base, end = self.data["body"]
         if any(fn is target for target in self.targets) and base <= lo <= hi <= end:
             info["body"] = [lo - base, hi - base]
-        raise Rejected(info)
+        raise Rejected(shown(info))
 
     def check_invariants(self):
         # An inconsistent refinement must never supply a false assumption,

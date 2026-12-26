@@ -580,7 +580,7 @@ class HoleTests(unittest.TestCase):
         # An error on another line is not about a hole that the line does not use.
         self.refuse("fn f()->usize = {\n  let k=_\n  1\n}\nfn bad()->usize = missing(3)\n", "fix this first: unknown function", 5)
         self.refuse("fn f()->usize = {\n  let n=_\n  n(1)\n}\n", "cannot tell what fits here because of line 3: unknown function", 2)
-        self.refuse("fn f()->usize = _ +\n", "expected expression", 2)
+        self.refuse("fn f()->usize = _ +\n", "expected an expression here, found the end of the file", 2)
 
     def test_places_that_cannot_be_a_hole(self):
         whole, contract = "put _ in place of the whole expression", "a hole in a contract cannot be checked"

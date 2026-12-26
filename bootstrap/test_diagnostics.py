@@ -3,6 +3,7 @@
 from itertools import permutations
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ import unittest
 from bootstrap.sources import compiler_source
 
 
-SLOPC = Path(__file__).resolve().parent.parent / "build/slopc"
+ROOT = Path(__file__).resolve().parent.parent
+SLOPC = ROOT / "build/slopc"
 PREFIX = "// 🐉\r\n".encode()
 
 
@@ -32,7 +34,15 @@ class DiagnosticTests(unittest.TestCase):
         end = start + len(span)
         plain = compile_source(source, *flags)
         self.assertEqual(plain.returncode, 1, plain.stderr)
-        self.assertEqual(plain.stderr, f"{category} {start} {end} {message}\n".encode())
+        place = ""
+        if category in ("syntax", "lexical", "limit"):
+            # A parse error on standard input has no file to name, so the message says where it is.
+            line = source.count(b"\n", 0, start) + 1
+            column = start - source.rfind(b"\n", 0, start)
+            place = f"line {line}, column {column}: "
+        # The text form names a missing case, which has a field of its own in JSON.
+        missing = f" (missing {details['missing']})" if "missing" in details else ""
+        self.assertEqual(plain.stderr, f"{category} {start} {end} {place}{message}{missing}\n".encode())
         # The tree driver may already have streamed records before a parse error.
         if "--tree" not in flags:
             self.assertEqual(plain.stdout, b"")
@@ -88,8 +98,8 @@ class DiagnosticTests(unittest.TestCase):
         self.check_error(PREFIX + b"// \xe2\x82!", b"\xe2\x82", "invalid UTF-8",
                          "--compiler", category="lexical")
         self.check_error(PREFIX + "fn main()->usize = é".encode(), "é".encode(),
-                         "Invalid", category="lexical")
-        self.check_error(PREFIX + b'fn main()->Unit = print_line("x"\r\n', b"", ")",
+                         "unexpected character é", category="lexical")
+        self.check_error(PREFIX + b'fn main()->Unit = print_line("x"\r\n', b"", "expected ) here, found the end of the file",
                          "--tree", category="syntax", expected=")")
         self.check_error(b"fn main()->usize = missing", b"missing", "unknown local")
 
@@ -129,10 +139,302 @@ class DiagnosticTests(unittest.TestCase):
         note = "parentheses around a comparison, && or || before |>"
         for condition in (b"1==2 |> no", b"true && false |> no", b"true || false |> no", b"1+1<2 |> no"):
             with self.subTest(condition=condition):
-                self.check_error(source.replace(b"@", condition), b"|>", note, category="syntax", expected=note)
+                self.check_error(source.replace(b"@", condition), b"|>", f"expected {note} here, found |>", category="syntax", expected=note)
         for condition in (b"(1==2) |> no", b"1==1 && (true |> no)", b"true |> no |> no", b"(1==2 && true) |> no"):
             with self.subTest(condition=condition):
                 self.assertTrue(accepts(source.replace(b"@", condition)))
+
+    def test_syntax_errors_say_what_was_expected_and_found(self):
+        # The marks surround the token that the message points to. JSON keeps the bare expected token.
+        for marked, expected, message in (
+                ("fn f()->Unit «{» }", "=", "expected = here, found {. Put = before the body, as in fn f()->Unit = {"),
+                ("fn f(n:usize) «=» n", "->", "expected -> here, found =. Every function names its result type, such as ->Unit"),
+                ("fn f(n usize«)»->Unit = ()", ":", "expected : here, found ). The type follows a colon, as in n:usize"),
+                ("fn f(n:«mut» usize)->Unit = ()", "identifier", "expected a name here, found the reserved keyword mut. "
+                 "mut stands before the name of a parameter, as in mut xs:Vec[u8]"),
+                ("fn «match»()->Unit = ()", "identifier", "expected a name here, found the reserved keyword match"),
+                ("fn f()->Unit requires true «!»{io} = ()", "=", "expected = here, found !. "
+                 "Effects such as !{io} go right after the result type"),
+                ("fn f()->Unit = { while a «{» } }", "decreases", "expected decreases here, found {. "
+                 "A while loop needs a measure that gets smaller, as in while i<n decreases n-i {"),
+                ("fn f()->Unit = { while a decreases n «invariant» b { } }", "{", "expected { here, found the keyword invariant. "
+                 "Write invariant before decreases, as in while c invariant p decreases m {"),
+                ("fn f()->Unit = { for i in 0..9 «decreases» 9-i { } }", "{", "expected { here, found the keyword decreases. "
+                 "A for loop takes no decreases"),
+                ("fn f()->Unit = { for x in xs «{» } }", "..", "expected .. here, found {. "
+                 "A for loop counts, as in for i in 0..xs.len {"),
+                ("fn f()->Unit = g(mut xs[0«]»)", "..", "expected .. here, found ]. "
+                 "After mut comes a variable, one of its fields or a range, as in mut xs[0..n]"),
+                ("fn f()->usize = if a «=» 1 then 2 else 3", "then", "expected then here, found =. Compare with =="),
+                ("fn f()->Unit = { while a «=» 1 { } }", "decreases", "expected decreases here, found =. Compare with =="),
+                ("fn f()->Unit = {\n if a then b\n «c»\n}", "else", "expected else here, found c. "
+                 "An if with then gives a value, so it needs else. Write if c { ... } for a statement"),
+                ("fn f()->Unit = { n+«=»1 }", "expression", "expected an expression here, found =. "
+                 "Write n=n+1 instead of n+=1"),
+                ("fn f()->Unit = { n+«+» }", "expression", "expected an expression here, found +. "
+                 "Write n=n+1 instead of n++"),
+                ("fn f()->Unit = {\n return\n«}»", "expression", "expected an expression here, found }. "
+                 "return needs a value, such as return ()"),
+                ("fn f()->usize = match x { A => «return» 1, B => 2 }", "expression", "expected an expression here, found the "
+                 "keyword return. This is a statement, so put it in braces, as in { return ... }"),
+                ("fn f()->Unit = g(«&»x)", "expression", "expected an expression here, found &. "
+                 "Pass x itself, or mut x to an argument that the function changes"),
+                ("fn f()->Unit = g(a,«)»", "expression", "expected an expression here, found ). Leave out the comma after the last item"),
+                ("type P = {x:usize,«}»", "identifier", "expected a name here, found }. Leave out the comma after the last item"),
+                ("type P = {x:usize «y»:usize}", "}", "expected , or } here, found y"),
+                ("fn f()->usize = match x { A => 1 «B» => 2 }", "}", "expected , or } here, found B"),
+                ("fn f()->Unit = { a «b» }", "newline or }", "expected a new line or } here, found b"),
+                ('fn f()->Unit = { a «"b c"» }', "newline or }", "expected a new line or } here, found a string"),
+                ("fn f()->Unit = { a\n«»", "}", "expected } here, found the end of the file"),
+                ("fn f()->Unit = {\n if a {\n b\n}\n«fn» g()->Unit = ()", "expression", "expected an expression here, found the "
+                 "keyword fn. A block above may need its closing }"),
+                ("fn f()->Unit = ()\n«}»", "fn or type", "expected fn or type here, found }. "
+                 "A } above may have closed the function too early"),
+                ("«»", "declaration", "expected use, type or fn here, found the end of the file"),
+                ("fn f()->Unit = { g() «=» 1 }", "writable place", "only a variable can stand before ="),
+                ("fn f()->usize = if a { 1 } else «2»", "block or if", "expected { or if here, found 2. "
+                 "Write else { ... }, or if c then a else b for a value"),
+                ("fn f()->usize = x |> g «+» 1", "parentheses around a pipeline before another operator",
+                 "put parentheses around the pipeline before +"),
+                ("fn f()->Unit = g(a «" + "b" * 60 + "»)", ")", "expected ) here, found " + "b" * 40 + "... "
+                 "Put a comma between two items")):
+            with self.subTest(marked=marked):
+                before, rest = (PREFIX.decode() + marked).split("«")
+                token, after = rest.split("»")
+                self.check_place((before + token + after).encode(), len(before.encode()), token.encode(), message, "syntax",
+                                 expected=expected)
+
+    # Each row marks the token that the message points to and gives the sentence about the habit.
+    HINTS = (
+        ("fn f()->Unit = { for i in 0..«=»n { } }", "A range leaves out its end, so write 0..n+1 to include n"),
+        ("fn f()->usize = xs[1..«]».len", "A range in brackets needs both ends, as in xs[1..xs.len]"),
+        ("fn f()->Bytes = s[«..»1]", "A range in brackets needs both ends, as in xs[1..xs.len]"),
+        ("fn f()->Bytes = s[0«:»1]", "Write a range as xs[lo..hi]"),
+        ("fn f()->Unit = {\n let r=0«..»n\n}", "A range stands in a for loop or in brackets"),
+        ("fn f()->Bool = a==«=»b", "Compare with == or !="),
+        ("fn f()->Bool = a!=«=»b", "Compare with == or !="),
+        ("fn f()->Unit = {\n n*«=»2\n}", "Write n=n*2 instead of n*=2"),
+        ("fn f()->Unit = {\n n<<«=»1\n}", "Write n=n<<2 instead of n<<=2"),
+        ("fn f()->Unit = {\n n--«}»", "Write n=n-1 instead of n--"),
+        ("fn f()->Unit = { if «let» Some(x)=o { } }",
+         "Use match and name every case, as in match o { Some(x) => f(x), None => () }"),
+        ("fn f()->Unit = { while «let» Some(x)=o { } }",
+         "Use match and name every case, as in match o { Some(x) => f(x), None => () }"),
+        ("fn f()->Unit = {\n if a then «return» 1\n}", "Leave out then, as in if c { return ... }"),
+        ("fn f()->Unit = {\n if a «return» 1\n}", "Write if c { return ... }"),
+        ("fn f()->Unit = {\n if a>1«:» b()\n}", "Write if c { ... }, or if c then a else b for a value"),
+        ("fn f()->Unit = {\n if a «and» b { }\n}", "Write && for and"),
+        ("fn f()->Unit = {\n if not «a» { }\n}", "Write !x for not x"),
+        ("fn f()->Unit = { while a «or» b decreases n { } }", "Write || for or"),
+        ("fn f()->Bool = not «x»", "Write !x for not x"),
+        ("fn f()->Bool = x «and» y", "Write && for and"),
+        ("fn f()->usize = 0«x41»", "Write a number in decimal digits, such as 65 or 1000, and its type as in let n:u32=1"),
+        ("fn f()->usize = {\n 1«_000»\n}", "Write a number in decimal digits, such as 65 or 1000, and its type as in let n:u32=1"),
+        ("fn f()->f64 = {\n 1.5«f»\n}", "Write a number in decimal digits, such as 65 or 1000, and its type as in let n:u32=1"),
+        ("fn f()->u32 = x «as» u32", "Convert with the name of the type, as in u32(x)"),
+        ("fn f()->Unit = g(x «as» u32)", "Convert with the name of the type, as in u32(x)"),
+        ("fn f()->u8 = s[i «as» usize]", "Convert with the name of the type, as in u32(x)"),
+        ("fn f()->u8 = if c then x «as» u8 else 0", "Convert with the name of the type, as in u32(x)"),
+        ("fn f()->u8 = match s { A => x «as» u8, B => 0 }", "Convert with the name of the type, as in u32(x)"),
+        ("fn f()->Unit = g(0«x41»)", "Write a number in decimal digits, such as 65 or 1000, and its type as in let n:u32=1"),
+        ("fn f()->Unit = g(P«{»x:1})", "Build a record with its values in order, as in P(1,2)"),
+        ("fn f()->Unit = g(a «and» b)", "Write && for and"),
+        ("fn f()->Unit = {\n loop «{» }\n}", "Write while true decreases m {"),
+        ("fn f()->P = {\n P«{»x:1}\n}", "Build a record with its values in order, as in P(1,2)"),
+        ("fn f()->usize = a «if» c else b", "Write if c then a else b"),
+        ("fn f()->usize = c ? «1» : 2", "Write if c then a else b"),
+        ("fn f()->Unit = {\n if a { }\n elif «b» { }\n}", "Write else if after the closing }"),
+        ('fn f()->Unit = {\n println«!»("a")\n}', "Write print_line(s)"),
+        ("fn f()->Unit = {\n let x=\n «let» y=2\n}", "The line above is not finished"),
+        ("fn f()->Unit = {\n let x=n+\n «let» y=2\n}", "The line above is not finished"),
+        ("fn f()->Unit = {\n let x=n+\n«}»", "The line above is not finished"),
+        ("fn f()->Unit = {\n g(a\n «let» y=2\n}", "The line above may need its closing )"),
+        ("fn f()->Unit\n requires (a && b\n«=» ()", "The line above may need its closing )"),
+        ("fn f()->Unit = {\n if g(a)«)» { }\n}", "This ) has no open ("),
+        ("fn f()->Unit = {\n g(a)«)»\n}", "This ) has no open ("),
+        ("fn f()->Unit = {\n if g(a «{» }\n}", ""),
+        ("fn f()->Unit =\n «let» x=1\n x", "Put a body of several lines in braces"),
+        ("fn f()->Unit = {\n «fn» g()->Unit = ()\n}",
+         "Declare each function at the top level. An argument can be a lambda, as in |x| x+1"),
+        ("fn f()->Unit = {\n let g=«fn»(x:usize)->usize = x\n}",
+         "Declare each function at the top level. An argument can be a lambda, as in |x| x+1"),
+        ("fn f()->Unit = {\n if a {\n}\n«type» P = {x:u8}", "A block above may need its closing }"),
+        ("fn f()->usize = {\n let c=a\n  «+»b\n}", "To continue a line, end it with +"),
+        ("fn f()->Bool = {\n a\n «&&» b\n}", "To continue a line, end it with &&"),
+        ("fn f()->Bool = a\n «&&» b", "To continue a line, end it with &&"),
+        ("fn f()->usize = {\n let xs=«[»1,2]\n}", "Start with let mut xs=Vec[u32]() and push each element"),
+        ("fn f()->S = S«:»:A", "Write a case without its type, as in Circle(3)"),
+        ("fn f()->usize = match s { S«.»A => 1 }", "Write a case without its type, as in Circle(3)"),
+        ("fn f()->usize = match s { A «->» 1 }", "Write => after the pattern"),
+        ("fn f()->usize = match s { A(x) «if» x>1 => 1 }", "An arm has no condition. Write the if inside the arm"),
+        ("fn f()->usize = match s { A(x) «|» B => 1 }", "Only cases without a value can share an arm"),
+        ("fn f()->usize = match s { A | B«(»x) => 1 }", "Only cases without a value can share an arm"),
+        ("fn f()->usize = match s { Err(A«(»x)) => 1 }",
+         "Patterns do not nest. Bind the value, as in Err(e), and match e inside the arm"),
+        ("fn f()->Unit = match s { A => n«=»1 }", "Put an assignment in braces, as in { n=1 }"),
+        ("fn f()->usize = match n { «0» => 1 }", "A match takes a union, Option or Result. Use if for numbers, Bool and Bytes"),
+        ("fn f()->usize = match n { A => 1, «true» => 1 }", "A match takes a union, Option or Result. Use if for numbers, Bool and Bytes"),
+        ('fn f()->usize = match n { «"a"» => 1 }', "A match takes a union, Option or Result. Use if for numbers, Bool and Bytes"),
+        ("type S = Ok(«)» | Bad(u8)", "Leave out () after a case without a value"),
+        ("type P «{»x:u8}", "Put = before the {, as in type P = {x:usize}"),
+        ("type P«<»T> = {x:T}", "Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T"),
+        ("fn f«<»T>(x:T)->T = x", "Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T"),
+        ("fn f(in xs:Vec«<»u8>)->Unit = ()", "Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T"),
+        ("fn f(in xs:Vec«(»u8))->Unit = ()", "Type arguments stand in brackets, as in Vec[u32]"),
+        ("fn f(a:u8 «b»:u8)->Unit = ()", "Put a comma between two items"),
+        ("fn f()->Unit = g(1 «2»)", "Put a comma between two items"),
+        ("fn f(a«,»b:u8)->Unit = ()", "Put spaces between parameters of one type, as in a b:usize"),
+        ("fn f(a:u8«=»1)->Unit = ()", "A parameter has no default value"),
+        ("fn f()->Unit = g(a«:»1)", "Pass arguments by position, as in f(1,2), and compare with =="),
+        ("fn f(g:«fn»(u8)->u8)->Unit = ()", "Declare the type of a function first, as in type F = fn(usize)->usize !{}"),
+        ("type F = fn(u8)->u8\n«fn» f()->Unit = ()", "A function type names its effects, as in type F = fn(usize)->usize !{}"),
+        ("fn f(xs:«[»u8])->Unit = ()", "Write in xs:[T] to read elements or mut xs:[T] to write them"),
+        ("fn f(«&»xs:u8)->Unit = ()", "Slop has no reference types. Write in xs:[T] to read and mut xs:Vec[T] to change"),
+        ("fn f()->«[»u8] = a", "A result owns its elements, as in ->Vec[T]"),
+        ("fn f()->«(»u8,u8) = a", "Slop has no tuples, so use a record"),
+        ("fn f()->Unit = {\n let «(»a,b)=g()\n}", "Slop has no tuples, so use a record"),
+        ("fn f()->Unit = { for «(»i,x) in xs { } }", "Slop has no tuples, so use a record"),
+        ("fn f()->u8 = match s { A => p.«0» }", "Slop has no tuples, so use a record"),
+        ("fn f()->Unit = g(mut h«(»))", "Bind a new value before you lend it, as in let mut v=f() and then g(mut v)"),
+        ("fn f()->Unit = {\n let a«,»b=1\n}", "Bind one name on each line"),
+        ("fn f()->Unit = {\n let a:u8\n «a»=1\n}", "Give each name its value at once, as in let n=0"),
+        ("fn f()->Unit = g(|x«:»u8| x)", "A lambda leaves out types, as in |x| x+1"),
+        ("fn f()->Unit = g(|a«,»b| a)", "Put spaces between the names, as in |a b| a+b"),
+        ("fn f(n:u8)->u8 ensures n>0 «=>» out==n = n", "In a contract, write ==> for implies"),
+        ("fn f(n:u8)->u8 requires n>0«,» n<9 = n", "Join conditions with &&, or repeat the word"),
+        ("fn f(n:u8)->u8 requires n>0 «and» n<9 = n", "Write && for and"),
+        ("fn f(n:u8)->u8 «=>» n", "Put = before the body, as in fn f()->Unit = {"),
+        ("fn f(n:u8)->u8 «where» n>0 = n", "Write requires for a condition on the arguments"),
+        ("fn f(n:u8)->u8 = n «where» n>0", "Contract clauses stand before the = of a function"),
+        ("fn f(n:u8)->u8 = n\n «requires» n>0", "Contract clauses stand before the = of a function"),
+        ("fn f()->Unit !«io» = ()", "Write effects in braces, as in !{io}"),
+        ("fn g()->Unit = { for i in 0..9 { } }\nfn f()->Unit !«io» = ()", "Write effects in braces, as in !{io}"),
+        ("fn f()->Unit = {\n for i in 0..9\n  «g»()\n}", "Put the body of a loop in braces"),
+        ("fn f()->Unit = {\n while a decreases n «decreases» m { }\n}", "A while loop takes one decreases"),
+        ("«const» N = 4", "Write a constant as a function, as in fn limit()->usize = 64"),
+        ("fn f()->Unit = {\n}\n«let» n = 4", "Write a constant as a function, as in fn limit()->usize = 64"),
+        ("fn f()->Unit = {\n }\n «let» n = 4\n}", "A } above may have closed the function too early"),
+        ("«struct» P { x:u8 }", "Write a record as type P = {x:usize,y:usize}"),
+        ("«enum» E { A }", "Write a union as type E = A | B(usize)"),
+        ("«impl» P { }", "Slop has no methods. Write fn f(p:P)->usize"),
+        ("«def» f():", "Write fn"),
+        ("«import» std.option", "Write use std.option.{Option}"),
+        ("use std.option\n«fn» f()->Unit = ()", "Name what you import, as in use std.option.{Option}"),
+        ("use std«:»:option::Option", "Name what you import, as in use std.option.{Option}"),
+        ("pub «use» std.option.{Option}", "Leave out pub, because an import counts only in its own file"),
+        ("«/»* hi */\nfn f()->Unit = ()", "A comment starts with //"),
+        ("«-»- hi\nfn f()->Unit = ()", "A comment starts with //"),
+        ("fn f()->Unit = {\n a /«*» hi */\n}", "A comment starts with //"),
+        ("fn f()->Unit = ()\n«hello»", "Only use, type and fn stand outside a function"),
+        # Nothing points to one cause here, so the message has no advice.
+        ("fn f()->Unit = {\n g()\n  «.»len\n}", ""),
+        ("type P = {x:u8«=»1}", ""),
+        ("fn f()->u8 = match x { A => 1\n «B» => 2 }", ""),
+    )
+
+    def test_hints_about_habits_from_other_languages(self):
+        for marked, hint in self.HINTS:
+            with self.subTest(marked=marked):
+                before, rest = marked.split("«")
+                token, after = rest.split("»")
+                start = len(before.encode())
+                issue = json.loads(compile_source((before + token + after).encode(), "--json").stderr)
+                self.assertEqual((issue["category"], issue["start"], issue["end"]), ("syntax", start, start + len(token)))
+                self.assertRegex(issue["message"], r"^expected .* here, found ")
+                self.assertTrue(issue["message"].endswith(". " + hint) if hint else ". " not in issue["message"], issue["message"])
+
+    def test_checks_answer_habits_too(self):
+        value = "a block in braces gives no value here. Write if c then a else b, or put the value on the line below the if"
+        methods = "only a Vec has methods, and they are push, pop, set, clear and view. Write f(x) to call a function"
+        bag = "type Bag = {items:Vec[u8],name:Bytes}\n"
+        option = "use std.option.{Option}\n"
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work).resolve() / "main.slop"
+            for marked, message in (
+                    ("fn f(c:Bool)->u8 = {\n let x = if c «{ 1 }» else { 2 }\n x\n}", value),
+                    ("fn f(c:Bool)->u8 = {\n if c «{ return 1 }» else { return 2 }\n}", value),
+                    ("fn f(in xs:[u32])->usize = «xs.»len()", "write xs.len without parentheses"),
+                    ("fn f(in xs:Vec[u32])->usize = xs.«len»()", "write xs.len without parentheses"),
+                    ("fn f(s:Bytes)->Bool = «s.»is_empty()", "write s.len==0"),
+                    (bag + "fn f(in b:Bag)->usize = b.items.«len»()", "write b.items.len without parentheses"),
+                    (bag + "fn f(in b:Bag)->usize = «b.name».len()", "write b.name.len without parentheses"),
+                    ("fn f(in g:Vec[Vec[u8]])->usize = g[0].«len»()", "write g[0].len without parentheses"),
+                    ("fn f(x:i64)->i64 = «x.»abs()", methods),
+                    ("type P = {x:u8}\nfn f(p:P)->usize = «p.»len()", methods),
+                    ("fn f(mut xs:Vec[u8])->Unit = xs.«sort»()", methods),
+                    # These methods exist, so the receiver is the mistake.
+                    ("fn f(in xs:[u32])->Unit = «xs.»clear()", "a read-only slice cannot change"),
+                    ("fn f(s:Bytes)->Unit = «s.»push(1)", "expected a named Vec owner"),
+                    (bag + "fn f(b:Bytes,in g:Bag)->u8 = «g.name»[0]",
+                     "name these bytes before you index them, as in let s=p.name and then s[0]"),
+                    (option + "fn f(o:Option[u8])->u8 = match o { Some(x) => x, «_» => 0 }", "a match has no _ case. Name every case"),
+                    ("fn f(n:u8)->«Option»[u8] = g(n)", "unknown type Option. Add use std.option.{Option} at the top of the file"),
+                    ("fn f(n:u8)->u8 = match n { «Some»(x) => x, None => 0 }",
+                     "unknown constructor Some. Add use std.option.{Option} at the top of the file"),
+                    ("fn f(n:u8)->u8 = «unwrap_or»(n,0)",
+                     "unknown function unwrap_or. Add use std.option.{unwrap_or} at the top of the file"),
+                    ("fn f(n:u8)->«Thing» = n", "unknown type"), ("fn f(n:u8)->u8 = «thing»(n)", "unknown function"),
+                    ("fn f(r:Result[u8,u8])->u8 = match r { Ok(n) => n, «Thing»(n) => n }", "unknown constructor")):
+                with self.subTest(marked=marked):
+                    before, rest = marked.split("«")
+                    token, after = rest.split("»")
+                    path.write_text(before + token + after + "\nfn main()->Unit = ()\n")
+                    issue = json.loads(compile_source(b"", "--json", "--file", path, "--std-root", ROOT / "std").stderr)
+                    self.assertEqual((issue["category"], issue["message"]), ("compile", message))
+                    self.assertEqual(issue["start"], len(before))
+                    self.assertEqual(issue["end"], len(before + token))
+
+    def test_every_import_in_a_hint_works(self):
+        source = compiler_source()
+        rule = source[source.index("fn library_home("):source.index("fn unknown(")]
+        rows = [(names, home) for names, home in re.findall(r'(?:listed\("|name==")([^"]+)"[^"]*then "(\w+)"', rule)]
+        self.assertGreater(len(rows), 6)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work).resolve() / "main.slop"
+            for names, home in rows:
+                for name in names.split():
+                    name = "Option" if name in ("Some", "None") else name
+                    with self.subTest(name=name):
+                        path.write_text(f"use std.{home}.{{{name}}}\nfn main()->Unit = ()\n")
+                        result = compile_source(b"", "--no-verify", "--file", path, "--std-root", ROOT / "std")
+                        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_every_declaration_in_a_hint_compiles(self):
+        texts = re.findall(r'"((?:[^"\\]|\\.)*)"', (ROOT / "compiler/host_diagnostic.slop").read_text())
+        found = {part for text in texts for part in re.findall(r"\b((?:type \w+|fn \w+\(\)->\w+) = .*[^{])$", text)}
+        self.assertGreater(len(found), 4)
+        for declaration in found:
+            with self.subTest(declaration=declaration):
+                result = compile_source(f"{declaration}\nfn main()->Unit = ()\n".encode())
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_lexical_errors_say_what_is_wrong(self):
+        for marked, message in (
+                ("fn f()->Unit = { a«;» }", "unexpected character ;. A line break ends a statement"),
+                ("fn f()->u8 = «'»a'", "unexpected character '. Write a byte as a number, such as 65 for A"),
+                ("«#» hi", "unexpected character #. A comment starts with //"), ("«`»``slop", "unexpected character `. Leave out Markdown"),
+                ("fn f()->u8 = «@»", "unexpected character @"), ("fn f()->u8 = «\x01»", "unexpected byte 1"),
+                ('fn f()->Bytes = «"a»\n', "this string has no closing quote on its line"),
+                ('fn f()->Bytes = «"\\q"»', 'unknown escape in this string. Use \\n, \\r, \\t, \\" or \\\\')):
+            with self.subTest(marked=marked):
+                before, rest = marked.split("«")
+                token, after = rest.split("»")
+                self.check_place((before + token + after).encode(), len(before.encode()), token.encode(), message, "lexical")
+
+    def check_place(self, source, start, token, message, category, **details):
+        """Compare the text and JSON forms at a place that can also be empty or repeated."""
+        end = start + len(token)
+        line = source.count(b"\n", 0, start) + 1
+        column = start - source.rfind(b"\n", 0, start)
+        self.assertEqual(compile_source(source).stderr.decode(),
+                         f"{category} {start} {end} line {line}, column {column}: {message}\n")
+        self.assertEqual(json.loads(compile_source(source, "--json").stderr),
+                         {"category": category, "code": category, "message": message, "start": start, "end": end, **details})
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work).resolve() / "main.slop"
+            path.write_bytes(source)
+            self.assertEqual(compile_source(b"", "--file", path).stderr.decode(),
+                             f"{path}:{line}:{column}: {category} {start} {end} {message}\n")
 
     def test_tree_depth_limit(self):
         # With 510 terms the file node exceeds the 512-level limit.

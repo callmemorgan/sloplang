@@ -854,7 +854,7 @@ int main(int argc, char **argv) {
         build_native(changed_c, changed)
         failure = self.compile(program, compiler=changed)
         self.assertEqual(failure.returncode, 1)
-        self.assertIn(b"identifier", failure.stderr)
+        self.assertIn(b"expected a name here, found the reserved keyword newkeyword", failure.stderr)
         self.assertEqual(failure.stdout, b"")
 
 

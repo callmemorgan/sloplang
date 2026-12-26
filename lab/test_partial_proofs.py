@@ -231,6 +231,17 @@ The proof of both may not cover every call because main calls it without a proof
         self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "kept", "total": 1})
         self.assertNotIn("total keeps", partial.describe(report))
 
+    def test_a_promise_about_a_parameter_called_out(self):
+        text = """fn total(in out:[u8],b:usize)->usize requires out.len<=b && b<99 ensures b<99 = {
+  let mut n=b
+  for i in 0..out.len invariant n==b+i { n=n+1 }
+  n
+}
+""" + SHOW.format('total("abc",9)')
+        self.assertEqual(self.states(text), dict(total="tested"))
+        self.assertIn(b"(uint64_t)v_out.len<=(uint64_t)v_b", self.prepare()[0])
+        self.assertEqual(self.compare(text), (0, b"12\n", b""))
+
     def test_a_loop_without_overflow_checks_also_tests_its_promise(self):
         # The clause lets the C compiler drop an index check from the loop, even if the loop reads
         # a field through a local or calls a small function that reads the slices.

@@ -115,7 +115,9 @@ fn check_slot(mut self:Compiler,id:usize)->Unit = {
  else if is_kind(field,KSlice) then check_slice(field)
  else {
   check_named_path(field)
-  need(vector(inferred_type(field)) || inferred_type(field)==TByteVec,field,"non-vector fields are read-only")
+  let t=inferred_type(field)
+  need(t!=TBytes,field,"name these bytes before you index them, as in let s=p.name and then s[0]")
+  need(vector(t) || t==TByteVec,field,"non-vector fields are read-only")
  }
  check(child(id,1),TUsize)
  if compiler_mode() { check_table_index(field,child(id,1)) }

@@ -85,6 +85,81 @@ class GhostTests(unittest.TestCase):
         self.check(source.replace("STMT", "if n==0 { ghost z=a }\n ghost z=n\n prove z==a"))
         self.check(source.replace("STMT", "if n==0 { return n }\n ghost past=a-1\n prove past>=0"))
 
+    def test_a_claim_about_a_local_called_out_or_old(self):
+        source = """fn f(x:u8)->u32 ensures out==u32(old(x)) = {
+ let old=x
+ let out=old
+ prove CLAIM
+ u32(out)
+}"""
+        for claim in ("out==x", "out==old", "old==old(x)", "out<=~0", "old<=~0", "~out==255-old(x)"):
+            with self.subTest(claim=claim):
+                self.check(source.replace("CLAIM", claim))
+        # The local has 8 bits. The result has 32.
+        for claim in ("out<~0", "out==0", "old<~0"):
+            with self.subTest(claim=claim):
+                self.assertEqual(self.check(source.replace("CLAIM", claim), code="assertion")["outcome"].keys(),
+                                 {"out"} if "out" in claim else {"old"})
+        self.check(source.replace("CLAIM", "old(old)==x"), code="unknown_name")
+        self.check(source.replace("CLAIM", "out==x").replace("out==u32(old(x))", "out<~0"))
+
+    def test_a_parameter_called_out_never_becomes_the_result(self):
+        source = """type R = {out:usize}
+fn put(mut out:R,by:usize)->usize requires out.out<9 && by<9 = {
+ prove out.out<9
+ out=R(out.out+by)
+ prove out.out==old(out.out)+by
+ by
+}
+fn f(x:usize)->usize requires x<9 ensures out<=CAP = {
+ let mut r=R(x)
+ let by=put(mut r,x)
+ prove CLAIM
+ x
+}"""
+        for claim, code in (("x<9", None), ("r.out==by", "assertion"), ("by==x", "assertion"), ("r.out==x+x", "assertion")):
+            with self.subTest(claim=claim):
+                self.check(source.replace("CLAIM", claim).replace("CAP", "8"), code=code)
+        self.check(source.replace("CLAIM", "x<9").replace("CAP", "7"), code="postcondition")
+        self.check(source.replace("CLAIM", "x<9").replace("CAP", "8").replace("==old(out.out)+by", "==old(out.out)"),
+                   code="assertion")
+        issue = self.check("fn g(mut out:u8)->u8 = { out=out+1\n 0 }\nfn f()->u8 ensures out==0 = 0\n"
+                           "fn h()->u8 = { let mut n:u8=0\n g(mut n) }", code="out_of_range")
+        self.assertEqual(issue["inputs"], {"out": 255})
+        # A proof helper can return a field called out.
+        self.check("type R = {out:u8}\nfn pick(n:u8)->u8 ensures out==R(n).out = n\n"
+                   "fn f(n:u8)->u8 ensures out==pick(n) = n")
+        # A field called out never hides the result, not even in ensures.
+        source = "type R = {out:usize,k:usize}\nfn f(mut r:R,out:usize)->Unit requires r.out<9 ensures r.out==old(r.out)+k = { r=R(r.out,out) }\n"
+        self.check(source.replace("+k", ""))
+        self.check(source.replace("+k", "+1"), code="postcondition")
+
+    def test_a_report_calls_a_parameter_by_its_name(self):
+        put = "fn put(mut out:u8,by:u8)->RESULT requires by<10 && out<9 ensures by<9 = { out=out+by\nEND }\n"
+        call = "fn f(out z:u8)->Unit requires out<30 ensures z>=0 = { let mut k=out\n put(mut k,out) }\n"
+        for local in ((), ("--no-z3",)):
+            with self.subTest(local=local):
+                self.entry.write_text(put.replace("RESULT", "Unit").replace("END", ""))
+                issue = self.query("put", *local, expect=1)
+                self.assertEqual(issue["outcome"], {"out": issue["inputs"]["out"]+9})
+                self.assertIn(b"put(out=", self.query("put", *local, expect=1, as_json=False))
+                # Only the result can also be called out. Then the parameter keeps its longer name.
+                self.entry.write_text(put.replace("RESULT", "u8").replace("END", " by"))
+                issue = self.query("put", *local, expect=1)
+                self.assertEqual(issue["outcome"], {"out (parameter)": issue["inputs"]["out"]+9, "out": 9})
+                self.entry.write_text(put.replace("RESULT", "Unit").replace("END", "").replace("by<9", "by<10")+call)
+                issue = self.query("f", *local, expect=1)
+                self.assertEqual((issue["code"], issue["arguments"]["out"]), ("precondition", issue["inputs"]["out"]))
+                self.entry.write_text(put.replace("RESULT", "u8").replace("END", " by").replace("by<9", "by<10"))
+                row, = self.query("put", "--outcomes", *local)["outcomes"]
+                self.assertEqual(row["inputs"].keys(), {"out", "by"})
+                self.assertEqual(row["computed"].keys(), {"out (parameter)", "out"})
+                self.assertIn(row["computed"], row["allowed"])
+                # Slop asks whether any result would do for the failing input.
+                self.entry.write_text("fn never(mut out:u8,k:u8)->Unit requires out==7 ensures k<k = { out=out+1 }\n")
+                issue = self.query("never", "--outcomes", *local, expect=1)
+                self.assertEqual((issue["outcomes"][0]["status"], issue["outcomes"][0]["inputs"]["out"]), ("none", 7))
+
     def test_entry_snapshot_is_distinct_from_a_later_snapshot(self):
         source = """type Pair = {left:u8,right:u8}
 fn bump(mut n:u8)->Unit requires n<255 ensures n==old(n)+1 = { n=n+1 }

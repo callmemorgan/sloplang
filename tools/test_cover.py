@@ -563,7 +563,7 @@ fn main()->Unit = { print_num(a(Late))
         tests = [("t", "main.slop", "1\\n")]
         for files, options, message in (
             ({"main.slop": "fn main()->Unit = print_num(one())\n"}, {}, "unknown function"),
-            ({"main.slop": "fn main()->Unit = {\n  let a=\n}\n"}, {}, "expected expression"),
+            ({"main.slop": "fn main()->Unit = {\n  let a=\n}\n"}, {}, "expected an expression here, found }. The line above is not finished"),
             ({"main.slop": good}, {"variant": ""}, "no match in these programs handles "),
             ({"main.slop": good}, {"function": ["nope"]}, "no program in this suite has a function nope"),
             ({"main.slop": good}, {"file": ["nope.slop"]}, "no program in this suite uses nope.slop"),

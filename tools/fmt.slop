@@ -602,13 +602,15 @@ fn arm(self:Layout,outer:usize)->Unit = {
   let line=settle()
   set(Level,line+1)
   identifier()
-  if on("(") then bracket("(",")",Names)
+  if on("(") && !empty_pattern() then bracket("(",")",Names)
   else {
+    empty_payload()
     while on("|") decreases left() {
       space()
       advance()
       space()
       identifier()
+      empty_payload()
     }
   }
   space()
@@ -616,6 +618,12 @@ fn arm(self:Layout,outer:usize)->Unit = {
   space()
   let mix=body(line)
 }
+
+// Line breaks inside the parentheses are fine, even when the arm starts a new line.
+fn empty_pattern(self:Layout)->Bool =
+  on("(") && spelling(self.src,self.rows,after(self.rows,get(At)))==")"
+
+fn empty_payload(self:Layout)->Unit = if empty_pattern() { bracket("(",")",Names) }
 
 // These match power() in compiler/parser.slop. Larger numbers bind tighter.
 fn power(self:Layout)->usize = {
@@ -747,7 +755,7 @@ fn atom(self:Layout)->Unit = {
     let line=settle()
     block(line)
   } else if on("true") || on("false") || is(Digits) || is(Text) then advance()
-  else if is(Word) || on("old") || on("out") || (on("move") && next_is("(")) then {
+  else if is(Word) || (on("move") && next_is("(")) then {
     advance()
     if broken() { return () }
     if on("[") && applied() { bracket("[","]",Types) }
@@ -829,7 +837,11 @@ fn format(self:Layout)->usize = {
   program()
   let stop=get(Trouble)
   if stop!=unset() {
-    complain(self.src,row(self.rows,stop,0),join_bytes("expected ",text_get(self.why,0)))
+    let kind=row(self.rows,stop,2)
+    let found=if kind==code(End) then "the end of the file"
+      else if kind==code(Text) then "a string" else spelling(self.src,self.rows,stop)
+    let expected=join_bytes("expected ",text_get(self.why,0))
+    complain(self.src,row(self.rows,stop,0),join_bytes(expected,join_bytes(" here, found ",found)))
     return 1
   }
   let laid=buffer()

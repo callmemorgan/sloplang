@@ -8,8 +8,8 @@ fn resource(t:Type)->Bool =
  t==TWords || t==TWordHeap || t==TStrings || t==TBuffer || t==TWordMap || t==TPattern || host_type(t)
 
 fn nominal_name(in self:Compiler,t:Type)->Bool =
- t!=TUnknown && !scalar(t) && !resource(t) && t!=TUnit && t!=TMark && (t!=TToken || !compiler_mode()) &&
- t!=TNamed("Parser") && t!=TNamed("Compiler") && t!=TF64 && t!=TNamed("Vec") && !storage_type(t)
+ t!=TUnknown && !scalar(t) && !resource(t) && t!=TUnit && t!=TF64 && t!=TNamed("Vec") && !storage_type(t) &&
+ (!compiler_mode() || (t!=TToken && t!=TMark && t!=TNamed("Parser") && t!=TNamed("Compiler")))
 
 fn type_id(in self:Compiler,t:Type)->usize =
  if nominal_name(t) then declaration_id(type_key(t),true) else 0
@@ -47,7 +47,7 @@ fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
 
 fn sum_header(mut self:Compiler,d:usize)->Unit = {
  let t=child_type(d,0)
- need(nominal_name(t) && !parallel_fold(type_key(t)),d,"reserved type name")
+ if !nominal_name(t) || parallel_fold(type_key(t)) { taken(d,type_key(t),"name") }
  need(type_id(t)==d,d,"duplicate type")
  for i in 1..arity(d) {
   let v=child(d,i)
@@ -140,7 +140,9 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
    let payload=member_type(d,index)
    if count>1 then need(payload==TUnit,label,"shared match arm requires variants without payloads")
    else {
-    need(arity(arm)==(if payload==TUnit then 2 else 3),arm,"wrong number of pattern bindings")
+    if arity(arm)!=(if payload==TUnit then 2 else 3) {
+     error_named(arm,"wrong number of pattern bindings, write ",original(label),if payload==TUnit then "" else "(x)")
+    }
     if payload!=TUnit {
      check_payload(arm,payload)
      bind(child(arm,1),payload,false,false)

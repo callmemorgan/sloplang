@@ -68,8 +68,8 @@ def explain(problem, where=True):
     """Turn a diagnostic of the compiler into one line."""
     place = f"{problem.get('file')}:{problem.get('line')}:{problem.get('column')}: " if where else ""
     text = problem.get("message") or "the compiler rejected the program"
-    if text == problem.get("expected"):
-        return f"{place}expected {text}"
+    if problem.get("category") == "syntax":
+        return place + text
     for key in ("expected", "actual"):
         if problem.get(key):
             text += f", {key} {problem[key]}"

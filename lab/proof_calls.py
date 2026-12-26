@@ -13,6 +13,14 @@ else:
 MAX_EXPANSIONS = 4096
 
 
+def uses_result(node):
+    """Does this part of an ensures clause mention out? A field can have that name too."""
+    if node.kind == "NAME":
+        return node.text == "out"
+    member = node.kind in ("field", "length", "project")
+    return any(uses_result(part) for i, part in enumerate(node.args) if not (member and i))
+
+
 def equation(fn):
     """Return a defining equation's other side, independent of out."""
     for clause in fn.post:
@@ -20,8 +28,7 @@ def equation(fn):
         if term.kind == "compare" and len(term.args) == 3 and term.args[1].text == "==":
             a, _, b = term.args
             for result, value in ((a, b), (b, a)):
-                if (result.kind == "variable" and result.args[0].text == "out" and
-                        not any(n.kind == "NAME" and n.text == "out" for n in preorder(value))):
+                if result.kind == "variable" and result.args[0].text == "out" and not uses_result(value):
                     return value
     return None
 

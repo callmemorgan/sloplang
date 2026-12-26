@@ -34,8 +34,7 @@ STORED = re.compile(rb"\bstatic\s+fn\b")
 CONFINED = os.environ.get("SLOP_CONFINED")
 # It also leaves out files over this size in bytes, because it reads every file again for each question.
 LARGEST = 4 << 20
-MESSAGES = {"nesting": "this is nested too deeply", "tree depth": "this is nested too deeply", "Invalid": "unknown character",
-            "UnclosedString": "unclosed string", "BadEscape": "unknown escape"}
+MESSAGES = {"nesting": "this is nested too deeply", "tree depth": "this is nested too deeply"}
 
 # The tree is as deep as the longest chain of operators.
 sys.setrecursionlimit(1_000_000)
@@ -154,16 +153,15 @@ class Program:
     def tree(self, source, path):
         if source in self.trees:
             return self.trees[source]
-        result = subprocess.run([self.compiler, "--tree"], input=source, capture_output=True, check=False)
+        result = subprocess.run([self.compiler, "--tree", "--json"], input=source, capture_output=True, check=False)
         if result.returncode or not result.stdout:
             text = result.stderr.decode(errors="replace").strip()
-            found = re.match(r"(\w+) (\d+) (\d+) (.*)", text, re.S)
-            if not found:
-                raise Died("does_not_compile", text or f"the compiler exited with {result.returncode}")
-            message = MESSAGES.get(found[4], found[4])
-            if found[1] == "syntax" and not message.startswith("expected"):
-                message = "expected " + message
-            raise Problem("does_not_compile", message, File(path, source), int(found[2]), int(found[3]))
+            try:
+                issue = json.loads(text)
+                message, start, end = issue["message"], issue["start"], issue["end"]
+            except (ValueError, KeyError, TypeError):
+                raise Died("does_not_compile", text or f"the compiler exited with {result.returncode}") from None
+            raise Problem("does_not_compile", MESSAGES.get(message, message), File(path, source), start, end)
         # Each line has a depth, where the node starts and ends, how many kids it has and its kind.
         words = result.stdout.decode().split()
         counts, kinds = list(map(int, words[3::5])), words[4::5]
@@ -371,6 +369,12 @@ class Program:
             result = subprocess.run(command, input=source, capture_output=True, check=False)
             self.words[name, probe] = json.loads(result.stderr)["message"] if result.returncode else ""
         return self.words[name, probe]
+
+    def builtin(self, name):
+        """Whether a name means something in a file that never declares it. A program may still declare its own."""
+        calls = self.reserved(name, "fn probe_{0}()->Unit = {{ {0}() }}")
+        named = self.reserved(name, "fn probe_{0}(x:{0})->Unit = ()")
+        return not calls.startswith(("unknown function", "private operation", "filter must")) or not named.startswith("unknown type")
 
     @property
     def stores(self):
@@ -778,7 +782,7 @@ class Scope:
         if found:
             return local if local and logic and found.kind != "function" else found
         if local and (local.type is None or is_formal(local.type)) and name not in ("Ok", "Err", "filter") \
-                and not self.program.reserved(name):
+                and not self.program.builtin(name):
             return local
         return name
 
@@ -813,7 +817,7 @@ class Scope:
             if name in ("move", "old") or name in NUMBERS:
                 return first if name not in NUMBERS else (name, ())
             # A built-in call can only return a function or a record that it was given.
-            return ("plain", ()) if self.owner.formals and all(map(is_plain, types)) and self.program.reserved(name) else None
+            return ("plain", ()) if self.owner.formals and all(map(is_plain, types)) and self.program.builtin(name) else None
         if found.kind == "variant":
             owner, wanted, result = found.owner, [found.type], None
         elif found.kind in ("record", "function"):

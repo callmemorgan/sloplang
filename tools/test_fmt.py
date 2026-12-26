@@ -175,6 +175,9 @@ class FormatTests(unittest.TestCase):
             ("let x=xs|>keep(|x|x>0)|>sum[u8]?", "let x=xs |> keep(|x| x>0) |> sum[u8]?"),
             ("let x=f(||1,|a  b|a)", "let x=f(|| 1,|a b| a)"),
             ("match x{A=>1,B|C=>2,D(n)=>{n}}", "match x { A => 1, B | C => 2, D(n) => { n } }"),
+            ("match x{A( )=>1,B|C ()=>2,D( )|E=>{f()}}", "match x { A() => 1, B | C() => 2, D() | E => { f() } }"),
+            ("match x{A(\n)=>1,B|C(\n\n)=>2,D(n)=>0}", "match x { A(\n  ) => 1, B | C(\n  ) => 2, D(n) => 0 }"),
+            ("match x{A( // a\n)=>1,B|C( // c\n)=>2}", "match x { A( // a\n  ) => 1, B | C( // c\n  ) => 2 }"),
             ("if a{b()}else if c then{d()}else{}", "if a { b() } else if c then { d() } else {}"),
             ("scratch{f()}", "scratch { f() }"),
             ("ghost g=old( x )", "ghost g=old(x)"),
@@ -365,13 +368,14 @@ fn f(a:T)->Unit = {
 
     def test_errors_name_the_place_and_print_nothing(self):
         for source, error in [
-            (b"fn f()->Unit = {\n  g(\n}\n", b"3:1: expected an expression\n"),
-            (b"fn f()->Unit = a b\n", b"1:18: expected fn or type\n"),
-            (b"fn f()->Unit = {\n a b\n}\n", b"2:4: expected a new line or }\n"),
-            (b"fn f()", b"1:7: expected ->\n"),
-            (b"fn f()->Unit = {\r\n\r\n", b"3:1: expected }\n"),
-            (b"fn if()->Unit = ()", b"1:4: expected a name\n"),
-            (b"fn f()->Unit = {\n while a { }\n}", b"2:10: expected decreases\n"),
+            (b"fn f()->Unit = {\n  g(\n}\n", b"3:1: expected an expression here, found }\n"),
+            (b"fn f()->Unit = a b\n", b"1:18: expected fn or type here, found b\n"),
+            (b"fn f()->Unit = {\n a b\n}\n", b"2:4: expected a new line or } here, found b\n"),
+            (b"fn f()", b"1:7: expected -> here, found the end of the file\n"),
+            (b"fn f()->Unit = {\r\n\r\n", b"3:1: expected } here, found the end of the file\n"),
+            (b'fn f()->Unit = g("a" "b")', b"1:22: expected ) here, found a string\n"),
+            (b"fn if()->Unit = ()", b"1:4: expected a name here, found if\n"),
+            (b"fn f()->Unit = {\n while a { }\n}", b"2:10: expected decreases here, found {\n"),
             (b'// \xc3\xa9\nfn f()->Bytes = "a\\q"', b"2:17: invalid escape\n"),
             (b'fn f()->Bytes = "a\n"', b"1:17: unclosed string\n"),
             ("fn f()->Bytes = é".encode(), b"1:17: invalid character\n"),
@@ -469,7 +473,7 @@ fn f(a:T)->Unit = {
         bad = self.write("bad.slop", "fn f(\n")
         good = self.write("good.slop", self.UGLY)
         result = self.slop("bad.slop", "missing.slop", "good.slop", status=2)
-        self.assertEqual(result.stderr, b"bad.slop:2:1: expected a name\nmissing.slop: No such file or directory\n")
+        self.assertEqual(result.stderr, b"bad.slop:2:1: expected a name here, found the end of the file\nmissing.slop: No such file or directory\n")
         self.assertEqual(result.stdout, b"formatted good.slop\n")
         self.assertEqual((bad.read_text(), good.read_text()), ("fn f(\n", self.NEAT))
 

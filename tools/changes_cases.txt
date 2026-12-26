@@ -832,7 +832,7 @@ pub fn apply(f:Step,n:usize)->usize !{}
 
 ## a broken file that may use a changed one
 only
-> late.slop after: line 3: expected }. It may use a changed file
+> late.slop after: line 3: expected } here, found the end of the file. It may use a changed file
 --- m.slop
 pub fn one()->usize !{} = 1
 --- late.slop
@@ -846,7 +846,7 @@ pub fn one()->usize !{} = 2
 
 ## a broken file that uses a changed one through another
 only
-> late.slop after: line 4: expected }. It may use a changed file
+> late.slop after: line 4: expected } here, found the end of the file. It may use a changed file
 --- m.slop
 pub fn one()->usize !{} = 1
 --- mid.slop

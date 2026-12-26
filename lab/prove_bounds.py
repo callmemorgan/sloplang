@@ -363,11 +363,12 @@ def check_state_writes(functions):
 def check_bindings(functions):
     # These checks tie the frame assumptions to the active binding rules.
     # They do not model all scopes or the implementation of the local table.
-    # A stored function's name gets one more check, which only reports.
+    # A stored function's name gets two more checks, which only report.
     name, ty, target = map(scan.var, ("name", "ty", "target"))
     stored = ("branch", ("call", "function_value", ty), ("block", ("call", "callback_binding", ID)))
     match functions["callback_binding"][-1]:
-        case ("block", ("bind", "n", _), ("bind", "conflict", _), ("call", "need", _, ("variable", "site"), _)):
+        case ("block", ("bind", "n", _), ("bind", "conflict", _), ("call", "need", entry, ("variable", "site"), _),
+              ("call", "need", _, ("variable", "site"), _)) if entry == ("compare", scan.var("n"), "!=", string("old")):
             pass
         case _:
             raise ValueError("review stored function names")

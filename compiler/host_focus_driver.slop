@@ -193,11 +193,11 @@ fn focus_diagnostic(in self:Compiler,dst:Buffer,category:Bytes,part:SourcePart,s
 
 // Reparse a single definition only to locate a missing delimiter. The
 // original whole-program failure remains authoritative and accessible.
-fn focus_boundary_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)->Unit = {
+fn focus_boundary_issue(mut self:Compiler,category:Bytes,start end:usize,message text:Bytes)->Unit = {
  let saved=self.boundary_issue
  if category=="syntax" && start==self.input.len && end==start then {
   let at=self.replacement_end.raw
-  let dst=begin_diagnostic("syntax",at,at,"",message)
+  let dst=begin_diagnostic("syntax",at,at,"",text)
   if self.config.json {
    json_detail(dst,"expected",message)
    buf_append(dst,",\"original\":")

@@ -376,6 +376,8 @@ class RangeProof(unittest.TestCase):
             ("bind", 'binding_type(name)==TUnknown', "true", "review shadowing"),
             ("bind", "callback_binding(id)", "write(name)", "review shadowing"),
             ("callback_binding", "let n=text(site)", "let n=text(site)\n write(n)", "review stored function names"),
+            ("callback_binding", 'n!="old"', 'n!="out"', "review stored function names"),
+            ("callback_binding", ' need(n!="old"', ' write(n)\n need(n!="old"', "review stored function names"),
             ("supplies_callback", "callback_id(want)!=0", "callback_id(want)==0", "review callback values"),
             ("initializer", "arity(id)-1", "arity(id)-2", "typed binding or initializer"),
             ("typed_binding", "KTypedMutable", "KMutable", "typed binding or initializer"),

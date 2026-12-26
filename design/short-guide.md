@@ -32,7 +32,6 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `if let Some(x)=o {` | `match o { Some(x) => ..., None => () }` |
 | `f(x);`, `xs.pop();` when a value comes back | `let ignored=xs.pop()` |
 | a second `let x` | A new name. No name may repeat one that is still visible, not even `_`, a payload in a nested `match` or a lambda parameter |
-| `let old=x`, `let mut out=...` | `let before=x`, `let mut text=...`. Both words are reserved |
 | tuples, constants, methods, overloads, nested functions | Records, `fn limit()->usize = 64`, `f(p)`, one top-level function per name |
 | `min(a,b)`, `x.abs()` | `if a<b then a else b`, `if x<0 then -x else x` |
 
@@ -139,7 +138,7 @@ fn half(n:u32)->Option[u32] = if n%2==0 then Some(n/2) else None
 
 - `Result` is built in. Declare `Option` once, as above, and import it in your other files. `+?` needs `Overflow` imported.
 - `f(x)?` works only on a `Result`, in a function that returns a `Result` with the same error type, so never in `main`. Otherwise use `match`, as `cost` does.
-- `Result[Unit,E]` succeeds with `Ok()`, matches as `Ok => ...` and is called as the bare statement `f(x)?`.
+- `Result[Unit,E]` succeeds with `Ok()`, matches as `Ok => ...` or `Ok() => ...` and is called as the bare statement `f(x)?`.
 - Annotate a `let` that starts from a bare case: `let mut best:Option[u32]=None`.
 
 ## Vec
@@ -211,9 +210,9 @@ fn main(in src:[u8])->Unit
 
 ## Names already taken
 
-- Never usable: `out old use where move in then prove ghost requires ensures invariant decreases`.
-- Not for your functions: imported names, the built-ins above and others such as `mul`, `div`, `words` or `buffer`. `cannot redefine a primitive` means that a name is taken.
-- Not for types or variants: `Input Buffer Words WordMap WordHeap Strings Pattern Mark Parser Compiler`.
+- Other keywords are `use where move in then prove ghost requires ensures invariant decreases`.
+- Reserved types and parallel functions include `Bytes Unit Vec ByteVec ByteView sum_files walk_files probe_files run_copies`. A message such as `Bytes is a built-in type` suggests another name.
+- You can reuse the names of other built-ins, such as `contains`. Your definition applies across the whole file.
 
 ## Contracts
 
@@ -239,7 +238,7 @@ pub fn first_above(in xs:[u32],limit:u32)->usize !{}
 `requires` states what a caller has to make true, `ensures` what the function promises. The clauses go before `=`, one per line, and both can repeat. `slop check` proves each body for every permitted input and each call against the callee's `requires`. The running program doesn't check contracts, so a caller without a proof has to check a `requires` itself.
 
 - Numbers in a contract are mathematical integers. `a+b` never overflows there, and `u32` mixes with `usize`. Operators such as `+%` and `-|` work only in a body, so write `(a+b)%256` for a `u8` that wraps. In a body, Slop proves that no `+ - *`, conversion, index, division or `pop` can stop the program and that every loop's measure falls.
-- `out` is the result. Write `out.len`, `out[i]` or `out.field` for its parts. `old(x)` is the value of a `mut` parameter before the call. Write `old(xs[i])`, not `old(xs)[i]`, and `old(a)+old(b)`, not `old(a+b)`. `old` can't read a local, so for a loop's `i` write `all(i,i+1,|k| xs[k]==old(xs[k]))`.
+- In `ensures`, `out` is the result. Write `out.len`, `out[i]` or `out.field` for its parts. `old(x)` is the value of a `mut` parameter before the call. Write `old(xs[i])`, not `old(xs)[i]`, and `old(a)+old(b)`, not `old(a+b)`. `old` can't read a local, so for a loop's `i` write `all(i,i+1,|k| xs[k]==old(xs[k]))`.
 - A caller knows only what `ensures` says. A private helper can leave it out, but then its callers learn nothing except the result's type.
 - `main` and every `pub` function have to promise something about the result and each `mut` parameter. A promise that every result would keep is refused there. In a private function it passes with the note `Safety only`. `main` can't have a `requires`, so test the input in its body. A type in a `pub` signature has to be `pub` as well.
 - A clause has to be defined for every result and every new value of a `mut` parameter, even one that the body never produces. So check a length first, in the same clause: `ensures out<xs.len && xs[out]==key`. An earlier `requires` can guard a later one.
@@ -453,7 +452,7 @@ The invariant allows this state. An actual run might never reach it.
 
 Here the loop counts in `n` without an invariant, so `n` could be anything. `invariant n<=i` rules that out.
 
-- A bare sign or word, as in `app.slop:7:5 {` or `app.slop:2:16 expression`, is what the parser expected there. For a `;` it says `Invalid`.
+- `expected { here, found the keyword invariant`: the syntax is wrong. Often a second sentence says what to write instead.
 - `the result can violate the postcondition`: the body is wrong for the input shown, or the invariants say too little about the state after the loop.
 - `an iteration may break the loop invariant`: the body is wrong, or another invariant is missing.
 - `operation can leave the u32 range`: convert to a wider type before calculating, reorder the steps or prove a bound first.

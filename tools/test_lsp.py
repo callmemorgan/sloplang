@@ -232,7 +232,7 @@ class LspTests(unittest.TestCase):
         client.change("main.slop", MAIN.replace("double(n)", 'double("x")'), 2)
         self.assertEqual(client.problems("main.slop", 2), [(3, 19, 1, "type mismatch (argument 1 of double: expected usize, got Bytes)")])
         client.change("main.slop", MAIN.replace("double(n)", "double(n"), 3)
-        self.assertEqual(client.problems("main.slop", 3), [(4, 5, 1, "expected )")])
+        self.assertEqual(client.problems("main.slop", 3), [(4, 5, 1, "expected ) here, found =>")])
         client.change("main.slop", MAIN, 4)
         self.assertEqual(client.problems("main.slop", 4), [])
         # What's wrong in one open file can show in another one.
@@ -598,7 +598,7 @@ class LspTests(unittest.TestCase):
                     {"range": {"start": {"line": 8, "character": start}, "end": {"line": 8, "character": start + width}}, "text": ""},
                     {"range": {"start": {"line": 8, "character": start}, "end": {"line": 8, "character": start + 1}}, "text": 'x",'},
                     {"range": {"start": {"line": 99, "character": 0}, "end": {"line": 99, "character": 0}}, "text": "fn late()->usize = p\n"}]})
-                self.assertEqual(client.problems("main.slop", 2), [(8, start + 3, 1, "expected expression")])
+                self.assertEqual(client.problems("main.slop", 2), [(8, start + 3, 1, "expected an expression here, found ). Leave out the comma after the last item")])
                 client.close()
 
     def test_an_edit_that_makes_no_sense(self):
@@ -809,7 +809,7 @@ class LspTests(unittest.TestCase):
             self.assertIn(why, error["message"])
             self.assertNotIn(str(self.outside), error["message"])
         client.change("main.slop", MAIN + "fn (", 2)
-        self.assertEqual(client.ask("textDocument/prepareRename", client.at("main.slop", "double(n)"))["message"], "main.slop:12:4: expected identifier")
+        self.assertEqual(client.ask("textDocument/prepareRename", client.at("main.slop", "double(n)"))["message"], "main.slop:12:4: expected a name here, found (")
         client.change("main.slop", MAIN, 3)
         self.assertIn("cannot rename main: a program starts at main", client.ask("textDocument/prepareRename", client.at("main.slop", "main()"))["message"])
         self.assertIsNone(client.ask("textDocument/prepareRename", client.at("main.slop", "  Yes")))
@@ -1178,7 +1178,7 @@ class LspTests(unittest.TestCase):
         self.write({"cr.slop": "pub fn a()->usize = 1\rpub fn b()->usize = (\r"})
         client = self.client()
         error = client.ask("textDocument/rename", client.at("cr.slop", "a()", newName="z"))
-        self.assertTrue(error["message"].startswith("cr.slop:3:1: expected expression"), error)
+        self.assertTrue(error["message"].startswith("cr.slop:3:1: expected an expression here, found the end of the file"), error)
 
     def test_opened_again(self):
         client, text = self.client(), MAIN.replace("double(n)", '"x"')

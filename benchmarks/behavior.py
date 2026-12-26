@@ -90,10 +90,12 @@ class Probes:
         self.tree(b"fn f()->Bool = (a||b)\n |> c(d) ==> e || h\n"
                   b"fn g()->Bool = a+b |> c(d) ==> e || h")
         source = b"fn f()->Bool = a || b |> c(d)"
-        _reject(self.translate(source, "--tree"), "syntax", source, b"|>", "parentheses around a comparison, && or || before |>")
+        _reject(self.translate(source, "--tree"), "syntax", source, b"|>",
+                "line 1, column 23: expected parentheses around a comparison, && or || before |> here, found |>")
         # Only a pipe may continue a complete expression across a newline.
         source = b"fn f(x:usize)->usize = a\n + b"
-        _reject(self.translate(source, "--tree"), "syntax", source, b"+", "fn or type")
+        _reject(self.translate(source, "--tree"), "syntax", source, b"+",
+                "line 2, column 2: expected fn or type here, found +. To continue a line, end it with +")
 
     def check_call(self):
         # Compiling the real compiler uses both mutable and read-only receivers.
@@ -130,7 +132,7 @@ class Probes:
         bad = replace_once(source, [",\n  " + arm, ""]).encode()
         start = bad.index(b"match reply")
         span = bad[start:bad.index(b"}", start)+1]
-        _reject(self.translate(bad), "compile", bad, span, "non-exhaustive match")
+        _reject(self.translate(bad), "compile", bad, span, "non-exhaustive match (missing Pending)")
         duplicate = "Ok(x) => print_num(x)"
         bad = replace_once(source, [arm, duplicate]).encode()
         _reject(self.translate(bad), "compile", bad, duplicate.encode(), "duplicate match arm")
@@ -140,7 +142,7 @@ class Probes:
         self.execute(prefix + b"match B { B | A | D | C => print_num(1) }", b"1\n")
         partial = b"match B { B | A | D => () }"
         _reject(self.translate(prefix + partial), "compile", prefix + partial, partial,
-                "non-exhaustive match")
+                "non-exhaustive match (missing C)")
 
 
 def check_behavior(program, c, cases):

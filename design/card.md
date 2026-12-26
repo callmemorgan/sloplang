@@ -6,42 +6,88 @@ For a body-only edit, use ASCII and return just the expression after `=`. Keep t
 
 ## Native compiler
 
-[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Slices](#typed-slices) · [Writable slices](#writable-slices) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
+[Loops](#control-flow-and-calls) · [Names](#names-that-are-taken) · [Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Slices](#typed-slices) · [Writable slices](#writable-slices) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
 
-Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
+Slop looks like Rust but has far fewer forms. Use only those on this card or in the program you edit.
 
-Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks). In a native program, [proved functions](verification.md#dropping-overflow-checks) drop theirs on `+`, `-` and `*`.
+### Habits that fail
 
-Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the type. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. With `use std.option.{Option}`, you can write `let v:Option[Bytes] = None`.
+| Habit | Slop |
+| --- | --- |
+| `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
+| `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
+| `xs.set(i,xs[i]+1)`, `f(mut xs,xs.len)` | Read into a variable first, as in `let v=xs[i]` then `xs.set(i,v+1)` |
+| `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
+| `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
+| `'a'`, `0x41`, `1_000`, `1u32` | `97`, `65`, `1000`, `let n:u32=1` |
+| `for x in xs`, `0..=n`, `xs[1..]` | `for i in 0..xs.len`, `0..n+1`, `xs[1..xs.len]` |
+| `while c {`, `loop {` | `while c decreases m {`, `while true decreases m {` |
+| `_ => 0`, `if let Some(x)=o {` | Name every variant in a `match` |
+| A case with two values, `Box(u32,u32)` | One payload, such as a record in `Box(Size)` |
+| `xs.pop();` when a value comes back | `let ignored=xs.pop()` |
+| A second `let x` | A new name. No name may repeat one that is still visible, not even in a nested arm or a lambda |
+| Tuples, constants, methods, nested functions | Records, `fn limit()->usize = 64`, `f(p)`, top-level functions |
+| `min(a,b)`, `x.abs()` | `if a<b then a else b`, `if x<0 then -x else x` |
 
-Ordinary integer arithmetic and conversions are checked. Convert explicitly with `i32(x)`. Use `print_num` for an integer followed by a newline or `write_num` for the digits alone. Runtime errors exit with status 2. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
+### Layout and signatures
 
-Decimal literals like `1.25` and `5e-3` have type `f64`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
+- Write one statement per line, without semicolons. Bind with `let n=0`, or `let mut n=0` to change it later. The last expression of a function body or match arm is its value.
+- Leave out the comma after the last item of a list, record, call or `match`.
+- To continue a line, end it with the operator, as in `a &&`. A line can also start with `=`, `|>`, `then`, `else` or a `|` between variants. Inside `( )` lines break freely.
+- Give every function a result type (`->Unit` for none) and put `=` before the body, even before `{`. Parameters that share a type are separated by spaces, as in `fn add(x y:usize)->usize = x+y`.
 
-Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. To read [numbers and lines](../GUIDE.md#read-numbers-and-lines) from the whole input, import `parse_nums` from `std.parse` or `next_line` from `std.lines`. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
+| Parameter | Use for | Call |
+| --- | --- | --- |
+| `x:T` | A plain value, such as a number, `Bool`, `Bytes`, a union or a record without a `Vec` | `f(x)` |
+| `in xs:[T]` | Reading all or part of a `Vec` of plain elements | `f(xs)`, `f(xs[lo..hi])` |
+| `in v:Vec[T]`, `in r:R` | Reading a `Vec[u8]`, a nested `Vec` or a record that owns a `Vec` | `f(v)` |
+| `mut n:T`, `mut xs:Vec[T]` | Changing the caller's `let mut` variable, `mut` parameter or a field of one | `f(mut n)`, `f(mut p.x)` |
+
+Name a new `Vec` before you lend it, as in `let v=make()` and then `f(v)`.
+
+### Types and entry points
+
+Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes, `s[i]` yields `u8` and `s[lo..hi]` is `Bytes` again. Put a field or call's `Bytes` in a variable before indexing it. Use `contains(s,c)` for membership, `starts_with(s,at,prefix)` for a prefix at a byte offset, `find_byte(s,from,c)` for the next `c` or `s.len` and `widen(c)` to turn a `u8` into `usize`. `==` compares two `Bytes`, while `compare_bytes(a,b)` orders them and returns 0, 1 or 2 for less, equal or greater.
+
+Integer types are `u8` to `u64`, `i8` to `i64`, `usize` and `isize`. The last two use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one to `i64`. Context can set the type, as in `let x:i8 = -128` or `let v:Option[Bytes] = None`. Types never mix, so convert with `i32(x)`. Native indexing, arithmetic and conversions stop the program with status 2 on an error, except in [selected ranges and guards](../bootstrap/README.md#runtime-checks). [Proved functions](verification.md#dropping-overflow-checks) drop the checks on `+`, `-` and `*`. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
+
+Decimal literals like `1.25` and `5e-3` have type `f64`. Write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
+
+Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. To read [numbers and lines](../GUIDE.md#read-numbers-and-lines), import `parse_nums` from `std.parse` or `next_line` from `std.lines`. `print_line(s)` and `print_num(n)` add a newline. `print_bytes(s)`, `write_num(n)` and `write_byte(c)` add none. `parse_num(s)` reads digits as `usize` and `number_text(n)` writes them as `Bytes`. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
 
 `argc()` counts user arguments, `arg(0)` returns the first one, and `stdin_chunk(65536)` reads up to 64 KiB, returning empty at EOF. For files see [std.io](../std/io.slop) and [stream cursors](../bootstrap/README.md#streams-files-and-workers).
 
 ### Control flow and calls
 
-Write `if p then a else b` for a value. For a conditional statement use `if p { ... }`, optionally followed by `else { ... }` or `else if ...`. The condition runs once and names stay inside the block. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both caller and callee declare `self` first, omitting `self` at the call site inserts it first. `contains` and `starts_with` opt in too.
-
 ```slop
-fn square(n:usize)->usize = {
-  n*n
+fn grade(n:u32)->u32 = {
+  let mut bonus:u32=0
+  if n>90 { return 9 }
+  else if n>80 { bonus=2 }
+  bonus+(if n%2==0 then 1 else 0)
 }
-fn main()->Unit = print_num(square(7))
 ```
 
-Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
+- `if c then a else b` is a value. Put it in parentheses inside arithmetic. `if c { ... }` with an optional `else` is a statement and never a value. `return x`, `break`, `continue` and assignments need braces around them. Leave a `Unit` function early with `return ()`.
+- `for i in lo..hi { ... }` stops before `hi` and skips reversed bounds. The bounds are `usize`.
+- `while c decreases m { ... }` needs a `usize` measure that is smaller after every pass, including the last one and any that ends in `continue`. Only `break` and `return` skip the check. If a cursor can jump past the end, write `decreases s.len-|at`, which stops at 0.
+- Each pass reads the measure after the condition. A condition that moves the cursor itself makes no progress, so call it [in the body](#return-a-value-from-a-mut-function).
+- If nothing clearly shrinks, count passes. Put `let mut fuel=usize_max()` before `while work.len>0 decreases fuel {` and start the body with `fuel=fuel-1`.
+- `&&` and `||` short-circuit. Only the first parameter can be called `self`. If both caller and callee declare `self` first, a call without it inserts it. `contains` and `starts_with` opt in too.
 
-Use [`prove condition`](verification.md#local-proof-statements) inside a block to check a fact at that point. Slop checks every path that reaches it and emits no runtime instructions for the statement. Use [`assert(ok,message)`](verification.md#runtime-assertions) to keep a check in executable code even with `--no-verify`. Both arguments are evaluated even when the check passes. Use `ensures` for facts callers need.
+Use [`prove condition`](verification.md#local-proof-statements) inside a block to check a fact on every path that reaches it. It costs nothing at run time. Use [`assert(ok,message)`](verification.md#runtime-assertions) to keep a check in executable code even with `--no-verify`. Both arguments are evaluated even when the check passes. Use `ensures` for facts callers need.
 
 Write [`ghost saved = x`](verification.md#proof-snapshots) to remember the value of `x` at that line. Later proof statements and loop invariants can use `saved` until the block ends. `old(x)` always refers to function entry.
 
-Write `while p invariant rule decreases n { ... }` or `for i in lo..hi invariant rule { ... }`. You can repeat `invariant` for independent facts. In a recursive function, add `decreases n` before `=`. See [how Slop checks termination](verification.md#induction-and-termination).
+Write `while p invariant rule decreases n { ... }` or `for i in lo..hi invariant rule { ... }`. You can repeat `invariant` for independent facts, always before `decreases`. In a recursive function, add `decreases n` before `=`. See [how Slop checks termination](verification.md#induction-and-termination).
 
-Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. A chain can continue on a new line starting with `|>`. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.
+Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.
+
+### Names that are taken
+
+- Reserved keywords are `fn type let mut in if then else match while for true false return break continue use pub move where requires ensures invariant decreases prove ghost`.
+- A file can reuse built-in names such as `contains` or `Buffer`. Your definition applies across that file. The names that stay reserved are number types, `Bool`, `Bytes`, `Unit`, `Vec`, `ByteVec`, `ByteView`, a generic `Result`, `sum_chunks`, `try_sum_chunks`, `sum_files`, `sum_files_limited`, `sum_files_joined`, `walk_files`, `probe_files`, `scan_tree_if` and `run_copies`. A case can be called `Bool`, `Bytes` or `Unit`.
+- In `ensures`, `out` is the result. In a postcondition, invariant or proof statement, `old(x)` is the value at entry. You can use `out` and `old` as ordinary names elsewhere. Slop refuses a clause that could mean your own `out` or `old` and tells you what to rename.
 
 ### Choose an overflow policy
 
@@ -60,9 +106,9 @@ fn charge(price count fee:u32)->Result[u32,Overflow] !{} =
   (price *? count)? +? fee
 ```
 
-A fallible operator returns `Ok(value)` when the answer fits. Postfix `?` propagates the first error. In `charge`, an overflowing multiplication skips the addition. Use [the standard marker](../std/arithmetic.slop) to share the same error type across files. A standalone program may declare `type Overflow = Overflow`. Like other sum types, `Overflow` types declared in separate files are distinct.
+A fallible operator returns `Ok(value)` when the answer fits. Postfix `?` propagates the first error. In `charge`, an overflowing multiplication skips the addition. Use [the standard marker](../std/arithmetic.slop) to share the same error type across files. A standalone program may declare `type Overflow = Overflow`.
 
-To replace the error with a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. The operators also work on signed integers. For example, `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
+To replace the error with a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. They also work on signed integers, so `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
 
 ### Work with bits
 
@@ -84,11 +130,11 @@ The operands of `&`, `|` and `^` must have the same integer type. A shift count 
 
 From tightest to loosest, the order is `~`, then `*`, `+`, the shifts, `&`, `^`, `|` and comparisons. Python and Rust use the same order. In `flags & mask == 0`, the mask applies before the comparison. Go and C group some of these differently, so add parentheses when you copy code from them.
 
-[The permissions example](../examples/permissions.slop) tests and clears the bits in a file mode. [Prove a change to flags](../GUIDE.md#prove-a-change-to-flags) shows how to check the bit pattern and prove that a shift count is in range.
+See [the permissions example](../examples/permissions.slop) and [how to prove a change to flags](../GUIDE.md#prove-a-change-to-flags).
 
 ### Tagged unions and records
 
-Each variant holds one copyable value, such as a record or another finite union, or no payload. Construct an empty case with `Pending` or `Pending()`.
+Each variant holds one copyable value, such as a record or another finite union, or no payload. Write a case without a payload as `Pending` or `Pending()`, both to build it and in a pattern.
 
 ```slop
 type Reply = Ok(usize) | Failed(Bytes) | Pending
@@ -102,9 +148,9 @@ fn score(r:Reply)->usize = match r {
 
 Use `match` as a statement, as the final result of a function or arm, to set a local or [inside an expression](../GUIDE.md#use-a-match-in-an-expression). Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. A payload name is immutable and stays in scope until the end of its arm. Start it with a lowercase letter or an underscore. A pattern cannot test the payload itself, so `Just(Red)` is an error. To test the value inside, match on it again within the arm, as in `Just(c) => match c { Red => 1, Blue => 0 }`.
 
-In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The subject runs once. One arm supplies the value. All arms that produce a value must agree on its type. Add an annotation such as `let value:i16 = …` when inference needs help. A match inside an expression or binding cannot produce an owner, view or callback. Write `(match reading { None => 0, Some(n) => n }) +? bias` to use it as an operand.
+In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The arms must agree on a type. Write it out, as in `let value:i16 = …`, when inference needs help. Such a match cannot produce an owner, view or callback. Put it in parentheses to use it as an operand.
 
-Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. Recursive layouts are unsupported.
+Declare a record with `type Size = {w:u32,h:u32}`, giving every field its own type. Build it with every field in order, as in `Size(2,3)`, and read `s.w`. Each declaration creates a distinct type. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. A record or union cannot contain itself.
 
 Use `==` and `!=` for plain values of the same concrete type. Records compare field by field, tagged unions by case and active payload, and bytes by content. Plain generic instances and `Result` work too. Owners, views, callbacks and shared resource handles rule out comparison.
 
@@ -122,7 +168,18 @@ fn accept(src:Bytes,mut at:usize,c:u8)->Bool = {
 }
 ```
 
-You can call it anywhere an expression fits, such as `while accept(src,mut at,43) decreases src.len-at { … }`. Operands run from left to right. In `at + number(src,mut at)`, the first `at` keeps its value from before the call.
+```slop
+fn signs(src:Bytes,mut at:usize)->usize = {
+  let mut n=0
+  while at<src.len decreases src.len-at {
+    if !accept(src,mut at,43) { return n }
+    n=n+1
+  }
+  n
+}
+```
+
+Keep the call in the body. `while accept(src,mut at,43) decreases src.len-at { … }` compiles but stops with `loop measure did not decrease`, because the condition has moved `at` before the measure is read. Operands run from left to right. In `at + number(src,mut at)`, the first `at` keeps its value from before the call.
 
 Every exit from the function updates the caller's variable, including an early `return` and an error passed on by `?`. If you don't need the result, bind it with `let ignored = accept(src,mut at,43)`.
 
@@ -132,7 +189,7 @@ An index or slice bound cannot write to the value being read, so `s[take(mut s)]
 
 For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its public constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
 
-Modules can import each other, directly or through other files. In [the nested list example](../examples/nested.slop), [items](../examples/nested/item.slop) can be lists and [lists](../examples/nested/list.slop) hold items. [The tree reader](../GUIDE.md#prove-recursion-across-files) shows how to prove that calls between two modules terminate. A module cannot import itself. Types can refer to each other across files, but two records still cannot contain each other.
+Modules can import each other, as in [the nested list example](../examples/nested.slop), but not themselves. [The tree reader](../GUIDE.md#prove-recursion-across-files) shows how to prove that calls between two modules terminate.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}
@@ -144,7 +201,7 @@ fn main()->Unit = {
 
 Use `pub type Status = private {code:u32}` to keep construction in one module. Callers can read `s.code` and replace a whole value. Fields are read-only everywhere, even inside the module. Use plain values for these fields. See [the status example](../examples/status.slop).
 
-Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
+Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the error from a function with the same error type. Convert others first with `map_error` from `std.result`. `Result[Unit,E]` succeeds with `Ok()`. `Result` is built in, but `Option` always needs `use std.option.{Option}`.
 
 ### Validated UTF-8
 
@@ -188,7 +245,7 @@ type Transform[A,B] = fn(A)->B !{}
 fn identity[T](x:T)->T = x
 ```
 
-Slop infers type arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument can be a concrete named function, a forwarded callback or a [scoped lambda](#scoped-lambdas) with compatible effects.
+Slop infers most type arguments. If a type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument can be a concrete named function, a forwarded callback or a [scoped lambda](#scoped-lambdas) with compatible effects.
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
@@ -236,7 +293,7 @@ Without `static`, a callback can [capture local values](#scoped-lambdas) but onl
 
 ### Growable vectors
 
-Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a named vector. [The compiler](../compiler/templates.slop) uses this to track generic declarations.
+Create an owned vector with `let mut ids = Vec[NodeId]()`. The table has all its methods. There is no literal, `insert` or `sort`.
 
 | Operation | Meaning | Required effects |
 | --- | --- | --- |
@@ -248,24 +305,22 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 | `ids.clear()` | Empty the vector and keep its capacity | `state` |
 | `let w = ids.view()` | Borrow the contents for `w.len` and `w[i]` | None |
 
-A view prevents writes and moves until its last use. Reading a view of that view counts as a use, and so does a contract or `prove` that mentions it. If a loop uses a view created outside it, nothing in the loop can write to the owner. A `return` or `break` after the write makes no difference. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper can take `mut xs:Vec[T]`, and its caller writes `mut` explicitly.
+A vector, or a record that holds one, has one owner. Hand it over with `move` in the block that declared it, as in `let saved = move(ids)` or `rows.push(move(row))`. Return it with `move(ids)` or `Ok(move(ids))`. A freshly created value needs no `move`. You cannot reassign an owner, so reuse it with `ids.clear()` or declare it inside the loop. Take a returned owner with `let mut ids=read(s)?` or in a `match` arm.
 
-For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), look for the blocked operation, the view binding and the place that uses the view again. Move the write below that place, or read what you need into a local first.
-
-These helpers take copyable elements. `head` requires at least one element. Use [`first` from `std.vec`](../std/vec.slop) to handle an empty vector.
+A view blocks writes and moves until its last use. Using a view derived from it counts, as does mentioning it in a contract or `prove`. A loop that uses a view created outside the loop cannot write to the owner. For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), move the write below the last use or read the value you need into a local first.
 
 ```slop
 fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
 fn head[T](in xs:Vec[T])->T !{} = xs[0]
 ```
 
-A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the last use of the view because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
+A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, read `rows[i][j]`, write with `rows[i].push(65)` or `rows[i].set(j,65)` and take a row with `let last=rows.pop()`. Each index runs once before the method arguments. A view of one row keeps the whole outer vector borrowed until the view's last use. Try [the transpose example](../examples/transpose.slop).
 
 Shared resource handles, views, scoped callbacks and `Unit` cannot be elements. [Stored functions](#stored-functions) can. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
 
 For copyable element types, import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 
-`let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
+`let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item of another vector in order. Both require `alloc` and `state`.
 
 ### Typed slices
 
@@ -286,7 +341,7 @@ Use `in xs:[T]` in a generic helper for copyable vector elements, including `u8`
 
 ### Writable slices
 
-Use `mut xs:[T]` to write into storage that the caller already has. The function can read `xs.len` and `xs[i]` and replace an element with `xs.set(i,x)`. Every index is checked. Writing needs the `state` effect.
+Use `mut xs:[T]` to write into storage that the caller already has. The function can read `xs.len` and `xs[i]` and replace an element with `xs.set(i,x)`. Writing needs the `state` effect.
 
 ```slop
 fn first_line(in src:[u8],mut dst:[u8])->usize !{state} = {
@@ -299,15 +354,13 @@ fn first_line(in src:[u8],mut dst:[u8])->usize !{state} = {
 }
 ```
 
-Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(line,mut row[4..12])`. The bounds follow the same rules as a read. The callee can't change anything outside the range, and index 0 is the first element it receives. A `mut xs:[T]` parameter takes a `Vec[T]`, a vector in a record field or another writable slice. A `ByteVec` works as a `mut dst:[u8]`. Elements need the `Copy` property. Try [the runnable example](../examples/columns.slop).
+Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(line,mut row[4..12])`. The callee can change nothing outside the range, and index 0 is the first element it received. A `mut xs:[T]` parameter takes a `Vec[T]`, a vector in a record field or another writable slice. A `ByteVec` works as a `mut dst:[u8]`. Elements need the `Copy` property. Try [the runnable example](../examples/columns.slop).
 
-Each write goes straight to the caller's storage, so nothing is copied back. An early return keeps any writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
+Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
 
-- Two loans from the same owner in one call are an error, even if their ranges don't overlap. A call like `swap(mut xs,i,j)` with two indices is the usual way around this.
-- Read a value first if a later argument needs it. Write `let x=xs[j]` and then `xs.set(i,x)`.
-- A view such as `let w=xs[0..4]` blocks writes until its last use.
+Two loans of one owner in the same call are an error, even if their ranges do not overlap. Pass the slice once with two indices, as in `swap(mut xs,i,j)`. Read a value first if a later argument needs it, as in `let x=xs[j]` followed by `xs.set(i,x)`.
 
-You can pass a writable slice to `in xs:[T]`, or lend a range of it. You can also pass a `mut dst:[u8]` to a `Bytes` or `in src:[u8]` parameter, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
+You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
 
 A contract can say what every element holds after the call. In `ensures`, `dst[i]` is the final element and `old(dst[i])` is the one before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other elements, use `--no-verify`.
 
@@ -322,13 +375,13 @@ fn sum_even(in xs:Vec[u32])->Result[u32,Overflow] !{} =
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-In [this example](../examples/stream.slop), `filter` supplies the vector and predicate to [`std.stream`](../std/stream.slop). Import the consumer. The compiler recognizes `filter` at the call site unless your own function or callback supplies that name. Use one filter per consumer. A filter cannot be saved, returned or passed to an arbitrary function.
+In [this example](../examples/stream.slop), `filter` supplies the vector and predicate to [`std.stream`](../std/stream.slop). Import the consumer. Use one filter per consumer. A filter cannot be saved, returned or passed to another function.
 
 - `xs |> filter(keep) |> try_fold(seed,step)` calls `step(total,x)` on each hit.
 - `xs |> filter(keep) |> try_fold_at(seed,step)` also passes the zero-based position in the supplied vector or slice as the third argument. Import `try_fold_at` to use it.
 - `xs |> filter(keep) |> collect` returns a fresh vector in input order.
 
-The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(xs,keep,seed,step)`. The input stays borrowed while the seed runs. An error in the seed skips every callback. An error in a step stops the loop. Neither fold needs an intermediate vector. If you need type arguments, put them on the consumer, as in `try_fold[u32,u32,Overflow]`.
+The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(xs,keep,seed,step)`. The input stays borrowed while the seed runs. An error in the seed skips every callback. An error in a step stops the loop. If you need type arguments, put them on the consumer, as in `try_fold[u32,u32,Overflow]`.
 
 To keep the error and its row, add `use std.stream.{try_fold_at,RowError,at_row}`. In [the step](../examples/row_error.slop), `at_row(sum +? x,i)` leaves `Ok(n)` alone and turns `Err(e)` into `Err(RowError(i,e))`. Both payload types must satisfy `Copy`. The index argument is evaluated even on success. Only the error path builds the record. Use [`map_error`](../std/result.slop) for a custom conversion.
 
@@ -364,29 +417,19 @@ fn main()->Unit = {
 }
 ```
 
-`try_send` moves the last pending item into the queue and sets `status` to `Sent`. If the queue is `Full` or `Closed`, the sender keeps the item. With an open queue and no pending item, `try_send` reports `Empty`. A capacity of zero always leaves a pending item with its sender.
+Neither call blocks. `try_send` moves the last pending item into the queue and sets `status` to `Sent`. On `Full` or `Closed`, the sender keeps the item. `try_receive` appends the oldest item to the destination and reports `Received`. With nothing to move, both report `Empty` while the queue is open. A drained queue reports `Closed` after it closes.
 
-`try_receive` appends the oldest item to the destination and reports `Received`. If there is nothing to receive, it reports `Empty` while the queue is open and `Closed` after it closes. Neither call blocks. Use `queued(q)` to count the waiting items. `close(mut q)` stops new sends and lets the receiver drain the queue. `stop(mut q)` closes the queue and drops any waiting items.
-
-The queue uses two vectors. Each item moves between the vectors at most once, and moving a `ByteVec` leaves its bytes in place. Use the helpers to preserve the queue's capacity and order. Only the dispatcher touches the queue. [Child processes](../bootstrap/README.md#refill-a-process-pool) get their own input snapshots.
+`queued(q)` counts the waiting items. `close(mut q)` stops new sends and lets the receiver drain the queue. `stop(mut q)` also drops the waiting items. Only the dispatcher touches the queue, and only through these helpers. [Child processes](../bootstrap/README.md#refill-a-process-pool) get their own input snapshots.
 
 ### Supervised workers
 
-Use [`std.workers`](../std/workers.slop) on native Linux. A `Row` carries a `u32` tag and a `usize` value. In [the report](../examples/workers.slop) they stand for status and duration. Each child can have one batch in flight. One dispatcher handles submissions and replies.
-
-- `start(workers,rows,handler)` returns `Result[Team,usize]`. Choose 1 through 32 processes and a positive row limit per slot. A pure `fn(Job)->Answer !{}` receives `number(job)` and can read `item(job,i)` for `i<size(job)`. Return `Value(n)` or `Failed(n)`. A handler error is still an answer.
-- `reserve(team)` returns an owned `Batch` or a reason such as `Full`. Each reservation takes one slot. Use `room(b)` and `push(mut b,Row(503,137),mut ok)`. If the row does not fit, `ok` is false. Dropping an unsent batch returns its slot.
-- `send(mut b,mut status)` sets `Sent(id)` and seals the batch on admission. IDs start at zero. `Empty` leaves the ticket available for filling. `Expired` means the ticket is no longer usable. `SequenceFull` means the team ran out of IDs.
-- `wait(team)` returns the oldest pending receipt as `Next(r)`, or `Idle` when nothing is pending. `wait_for(team,ms)` can also return `Waiting`. Passing `0` for `ms` waits without a deadline. A timeout leaves the job pending.
-- `Confirmed(answer)` means the worker published and acknowledged its answer. `Uncertain(Some(answer))` preserves a publication with a missing acknowledgement. `Uncertain(None)` means no publication reached the dispatcher. The library never resubmits a job.
-- For [ordered selection](../examples/worker_filter.slop), call `start_filter(workers,rows,keep)` with a pure `fn(Row)->Bool !{}`. Use `receive(team,ms,mut hits,mut event)` to append confirmed matches to a `Vec[Hit]`. Each hit contains the batch-local `index` and `row`. A confirmed `Value(n)` gives the number of matches. Sum-only handlers need no selection bitmap.
-- `cancel(team,id)` stops that worker. Drain its receipt because it might already have replied. Surviving workers can take new work. `stop(mut team)` or dropping the owner reaps all children and discards pending replies. Stopped teams return `Stopped` from waits. See [runtime limits](../bootstrap/README.md#supervised-slop-workers).
+Use [`std.workers`](../std/workers.slop) on native Linux to run a pure handler over batches of rows in long-lived child processes. In [the report](../examples/workers.slop), each `Row` holds a status and a duration. Get a `Team` from `start(workers,rows,handler)`, fill a batch from `reserve(team)` with `push`, hand it over with `send` and read each receipt with `wait(team)`. See [every call and event](../bootstrap/README.md#supervised-slop-workers).
 
 ### Ordered maps
 
 [`std.map`](../std/map.slop) implements `Map[K,V]` in Slop using two owned vectors. Use copyable keys and values. Start with [the short example](../GUIDE.md#count-items-by-name) or [count inventory from stdin](../examples/README.md#count-inventory).
 
-One vector holds entries. The other holds a balanced search tree with a count for each subtree. Looking up a key or inserting it takes a logarithmic number of comparisons. Reading by rank also takes logarithmic time. As with other vectors, growing the storage may copy the entire array. [Measure the costs](building-slop.md#measure-a-map-on-compiler-bindings) with `make check-map`.
+Looking up, inserting and reading by rank take logarithmic time. Growing the storage may copy it. [Measure the costs](building-slop.md#measure-a-map-on-compiler-bindings) with `make check-map`.
 
 | Operation | Meaning | Required effects |
 | --- | --- | --- |
@@ -410,37 +453,31 @@ fn main()->Unit = {
 }
 ```
 
-For your own key type, import `Order` and write a function with signature `fn(K,K)->Order !{}` that returns `Less`, `Equal` or `Greater`. Use the same ordering for every operation on one map. Slop checks the signature and effects. The caller must ensure the order is consistent. Keys that compare equal share one slot, and the latest write supplies both the key and the value.
+For your own key type, import `Order` and write a `fn(K,K)->Order !{}` that returns `Less`, `Equal` or `Greater`. Use the same consistent ordering for every operation on one map. Keys that compare equal share one slot, and the latest write supplies both the key and the value.
 
-Read through `in m:Map[K,V]`, write through `mut m:Map[K,V]` and transfer the owner with `move(m)`. Use the helpers to maintain the tree. Its record fields are visible and editing them directly can invalidate the index. A new key can change the rank of an existing entry. A `Bytes` value keeps its original backing storage, so [scratch lifetime checks](../bootstrap/README.md#storage-and-borrowing) apply.
+Read through `in m:Map[K,V]`, write through `mut m:Map[K,V]` and transfer the owner with `move(m)`. Change the map only with the helpers, since editing its fields can invalidate the index. A `Bytes` value keeps its original backing storage, so [scratch lifetime checks](../bootstrap/README.md#storage-and-borrowing) apply.
 
 ### Immutable versions
 
-Use [`std.history`](../std/history.slop) to keep several versions of a sorted map with `usize` keys and plain values. The [example](../examples/history.slop) branches twice from the same baseline. One `History[T]` owns the pages and directories. Its `opaque` declaration lets only the module see its fields and call its constructor.
-
-- Start with `let mut h=history[Sample]()` and `let mut result=StaleVersion`. Call `publish(mut h,entries,mut result)` to copy a sorted `Vec[Entry[usize,Sample]]`. For new input, `stage(mut b,row)` into a `batch[Sample]()` and use `publish_staged(mut h,mut b,mut result)` to move the pages. A rejected batch keeps its rows. Use `staged(b)` to count them or `discard(mut b)` to start over.
-- Match `Saved(v)` to get a version. `OutOfOrder(i)` gives the first duplicate or descending key's zero-based position. `HistoryFull` means the program has used every nonzero version number available at its word width.
-- `revise(mut h,v,key,value,mut result)` changes an existing key or reports `MissingKey`. `refilter(mut h,v,keep,mut result)` calls a pure `keep(key,value)` once per entry. Each success creates a new version and leaves `v` intact. Both reject a stale or foreign handle with `StaleVersion`.
-- `lookup(h,v,key)`, `entry_at(h,v,index)`, `size(h,v)` and `fold(h,v,seed,step)` return an `Option`. A fold visits keys in order and calls `step(total,key,value)`. Check `active(h,v)` to distinguish a retired version from a missing entry.
-- `release(mut h,v)` retires the version, including copies of its handle. Calling it again does nothing. Dropping the history frees everything still live. Use `live_versions(h)` and `live_pages(h)` for counts. See the [memory comparison](../benchmarks/history/README.md) for storage that stays allocated after release.
+Use [`std.history`](../std/history.slop) to keep several versions of a sorted map with `usize` keys and plain values. In [the example](../examples/history.slop), two versions branch from the same baseline. `publish` copies sorted entries into a first version. `revise` and `refilter` each make a new version and leave the old one intact. Read with `lookup(h,v,key)` and free a version with `release(mut h,v)`. See [every call and event](../bootstrap/README.md#versions-of-a-sorted-map).
 
 ### Records with owned fields
 
-A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until its last use, and a disjoint field such as `rows.data` can still change.
+A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the view's last use, and a disjoint field such as `rows.data` can still change.
 
 Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
 ### Effects and storage
 
-Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function or scoped lambda whose signature and effects fit.
+Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. If an edit prints, changes a `Vec` or builds text, update or remove the effect list there and in every caller that has one. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function or scoped lambda whose signature and effects fit.
 
-The callback type sets a ceiling. When a helper infers its effects, each call counts the effects of the functions the helper might invoke, including through another helper. A function's explicit list always counts in full. An unused callback must still fit its type. See [one helper that sums or collects](../examples/accumulate.slop).
+The callback type sets a ceiling. When a helper infers its effects, each call counts the effects of the functions the helper might invoke. A function's explicit list always counts in full. See [one helper that sums or collects](../examples/accumulate.slop).
 
 [Capturing a native command](../tools/testing.md#choose-a-working-directory) requires the `process` effect. To set the child's directory, use `capture_in(dir,argv,input,ms)` with an absolute executable path. [Saving a record](../bootstrap/README.md#durable-file-replacement) with `replace_durable(path,data)` requires `io`, `fs` and `alloc`. Both operations are unavailable on WASI and inside parallel file visitors.
 
 `env_value("NAME")` needs `env` and `alloc` and returns raw bytes. Use `input_chunk` for short reads from a pipe and `flush_stdout()` to make buffered output available before EOF.
 
-`skip_range(src,i,lo,hi)` skips contiguous bytes within an inclusive unsigned byte interval and returns the first outside index, or `src.len` if it reaches the end. A reversed interval consumes nothing.
+`skip_range(src,i,lo,hi)` skips bytes from `lo` through `hi` and returns the index of the first other one, or `src.len`.
 
 `mark_byte(src,i,c)` and `mark_any(src,i,set)` compare 64 bytes at once and return a `u64`. Bit `k` is on if `src[i+k]` is the byte `c` or one of the bytes in `set`. Bits past the end stay off. An offset past the end stops the program. `trailing_zeros(m)` takes a `u64` and gives the position of its lowest bit that is on, or 64 if none are on. `m&(m-%1)` turns that bit off, so a loop can visit one mark after another.
 
@@ -448,13 +485,13 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 [`try_sum_chunks(src,10,jobs,10,count)`](../examples/contracts/supervised_count.slop) runs a pure visitor in worker processes. Match `Ok(total)` for a complete sum and `Err(at)` for the first unconfirmed byte offset. Allow `io`, `alloc`, `clock`, `state`, `parallel` and `process`. Both chunk operations require a native target.
 
-`run_copies(n,replies,ends,ctx,work)` calls `fn work(ctx:T,i:usize)->Bytes` for each `i<n` in its own copy of the program. A copy starts with everything in memory, including maps and buffers, and its changes never reach the caller unless [`heap_share`](../bootstrap/README.md#build-one-result-together) is in effect. On `true`, the replies are appended to the buffer `replies` in order and each reply's end position is pushed to the `Words` value `ends`. On `false`, neither changes. Allow `alloc`, `parallel`, `process` and the visitor's effects. It needs a native target and `--no-verify`. See [what a copy can do](../bootstrap/README.md#copies-of-a-program).
+`run_copies(n,replies,ends,ctx,work)` calls `fn work(ctx:T,i:usize)->Bytes` for each `i<n` in its own copy of the program. The caller gets the replies in order. On failure, the call returns `false` and leaves both output buffers unchanged. Other changes stay in each copy unless you use [`heap_share`](../bootstrap/README.md#build-one-result-together). Allow `alloc`, `parallel`, `process` and the visitor's effects. It needs a native target and `--no-verify`. See [what a copy can do](../bootstrap/README.md#copies-of-a-program).
 
 `let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until its last use. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 
 Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 
-See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --no-verify --root . examples/unhex.slop` prints `A`.
+See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop).
 
 ## Contracts over byte sequences
 
@@ -478,7 +515,7 @@ Use exhaustive matches in contracts for [custom tagged unions](verification.md#u
 
 ## Scalar lab
 
-The [lab](lab.md) checks **one function per file**. Keep [`mid.slop`](../examples/mid.slop) and [`transfer.slop`](../examples/transfer.slop) separate. The ordinary compiler rejects `requires` and `ensures`.
+The [lab](lab.md) checks **one function per file**. Keep [`mid.slop`](../examples/mid.slop) and [`transfer.slop`](../examples/transfer.slop) separate. For a native program with contracts, use [`slop check`](verification.md#verified-builds).
 
 ```slop
 fn mid(lo hi:u32)->u32

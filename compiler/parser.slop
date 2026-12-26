@@ -1,9 +1,9 @@
 // Mark a token and the current node stack. finish groups children since that mark.
 fn expect(mut self:Parser,text:Bytes)->Unit = if at(text) then advance() else fail(text)
 
-fn identifier(mut self:Parser)->Unit = if kind("Name") then leaf("NAME")
- else if kind("Keyword") then fail("expected an identifier, found a reserved keyword")
- else fail("identifier")
+// fail names the exact token or one of a few phrases. syntax_text words the
+// message for people.
+fn identifier(mut self:Parser)->Unit = if kind("Name") then leaf("NAME") else fail("identifier")
 
 fn parse(mut self:Parser)->Unit = {
  let m=mark()
@@ -111,7 +111,10 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
   } else if item=="param" then group()
   else if item=="name" then identifier()
   else if item=="type" then type_ref()
-  else {
+  else if item=="label" then {
+   identifier()
+   skip_empty()
+  } else {
    let m=mark()
    identifier()
    if item=="field_decl" then {
@@ -123,11 +126,13 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
      list("type","+")
     } else ()
    } else {
+    let rest=remaining()
+    if item=="arm" then skip_empty() else ()
     if item=="arm" && at("|") then {
      advance()
-     list("name","|")
+     list("label","|")
      finish(m,"alternatives")
-    } else if at("(") then delimited(if item=="arm" then "name" else "type",")") else ()
+    } else if at("(") && remaining()==rest then delimited(if item=="arm" then "name" else "type",")") else ()
     if item=="arm" then {
      expect("=>")
      expression()
@@ -136,6 +141,18 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
    finish(m,item)
   }
  }
+}
+
+// A case without a payload matches with its parentheses or without them, as in
+// Ok() and Ok. Both give the same tree. A line can end inside the parentheses.
+fn skip_empty(mut self:Parser)->Unit = {
+ let outer=wrapped()
+ set_wrap(true)
+ if at("(") && ahead(")") then {
+  advance()
+  advance()
+ } else ()
+ set_wrap(outer)
 }
 
 fn delimited(mut self:Parser,item end:Bytes)->Unit = {
@@ -452,7 +469,7 @@ fn atom(mut self:Parser,m:Mark)->Unit = {
  } else if at("{") then {
   statements()
   finish(m,"block")
- } else if kind("Name") || at("old") || at("out") || (at("move") && ahead("(")) then named(m)
+ } else if kind("Name") || (at("move") && ahead("(")) then named(m)
  else if kind("Integer") then {
   leaf("NUMBER")
   finish(m,"number")

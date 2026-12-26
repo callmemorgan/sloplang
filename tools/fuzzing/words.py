@@ -68,8 +68,8 @@ def callee(node):
 class Words:
     """The types inside one function or the rule of one record."""
 
-    def __init__(self, program, module, names, roots, generics):
-        self.program, self.module, self.names, self.roots, self.generics = program, module, names, roots, generics
+    def __init__(self, program, module, scopes, generics):
+        self.program, self.module, self.scopes, self.generics = program, module, scopes, generics
         self.known, self.chosen = {}, None
 
     def type(self, node):
@@ -86,8 +86,9 @@ class Words:
         # Most contracts have no bit operations, so wait until something asks.
         if self.chosen is None:
             self.known, chosen = {}, {}
-            for root in self.roots:
-                self.settle(root, self.names, chosen)
+            for names, roots in self.scopes:
+                for root in roots:
+                    self.settle(root, names, chosen)
             self.chosen = chosen
 
     def read(self, node, names):
@@ -210,12 +211,13 @@ class Words:
 
 
 def of_function(fn):
-    # The search also works out conditions from the body.
+    # Only an ensures clause can mention the result. The search also works out conditions from the body.
+    streams = {"stdout": BYTES, "stderr": BYTES}
     return fn.program.remember("words", fn, lambda fn: Words(
-        fn.program, fn.module, {"stdout": BYTES, "stderr": BYTES, **fn.params, "out": fn.result},
-        (*fn.pre, *fn.post, fn.body), fn.types))
+        fn.program, fn.module, ((streams | fn.params, (*fn.pre, fn.body)), (streams | fn.params | {"out": fn.result}, fn.post)),
+        fn.types))
 
 
 def of_record(program, ty):
     return program.remember("words", ty, lambda ty: Words(
-        program, ty.decl.module, program.fields(ty), (program.invariant(ty),), dict(zip(ty.decl.generics, ty.args))))
+        program, ty.decl.module, ((program.fields(ty), (program.invariant(ty),)),), dict(zip(ty.decl.generics, ty.args))))

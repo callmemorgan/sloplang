@@ -196,7 +196,9 @@ fn main()->Unit = {
         for arms, message in [
                 ("Empty=>1", "non-exhaustive"),
                 ("Empty=>0,Empty=>1,Count(n)=>n", "duplicate match arm"),
-                ("Count=>1,Empty=>2", "pattern bindings"),
+                ("Count=>1,Empty=>2", "pattern bindings, write Count(x)"),
+                ("Count()=>1,Empty=>2", "pattern bindings, write Count(x)"),
+                ("Count(n)=>1,Empty(n)=>2", "pattern bindings, write Empty"),
                 ("Count(n)=>n,Empty=>n", "unknown local"),
                 ("Count(n)=>n,Empty=>true", "type mismatch"),
                 ("Count(n)=>n,Empty=>{}", "missing match value"),

@@ -269,7 +269,7 @@ class McpTests(unittest.TestCase):
         client = self.start()
         self.assertEqual(client.text("outline").splitlines(), [
             "Only declared effects are shown. Pass effects to infer the others.", "",
-            f"broken.slop (revision {revision('fn main( = 3' + chr(10))}): line 1: expected identifier", "  > 1 | fn main( = 3", f"lib/math.slop (revision {revision(MATH)})", "  2: pub fn double(x:usize)->usize",
+            f"broken.slop (revision {revision('fn main( = 3' + chr(10))}): line 1: expected a name here, found =", "  > 1 | fn main( = 3", f"lib/math.slop (revision {revision(MATH)})", "  2: pub fn double(x:usize)->usize",
             "      requires x<100", "      ensures out==x+x", "  6: pub fn first[T](a b:T)->T", f"main.slop (revision {revision(MAIN)})", "  2: type Reply = Yes(usize) | No",
             "  3: fn pick(r:Reply)->usize", "  7: fn main()->Unit"])
         # One file also gets the effects that nobody wrote down.
@@ -513,7 +513,7 @@ class McpTests(unittest.TestCase):
         self.assertIn("Would rename function double to twice", client.text("rename", symbol="app.math.double", new_name="twice", file="app/math.slop", dry_run=True))
         # A function can have the name of a file, and a file can have a dot in its name.
         self.write({"run.slop": "pub fn split(x:usize)->usize = x\nfn broken( = 1\n", "tool2.slop": "fn run()->usize = 1\nfn main()->Unit = print_num(run())\n", "x.y.slop": "fn odd()->usize = 1\nfn main()->Unit = print_num(odd())\n"})
-        self.assertIn("run.slop may declare it, but it can't be read: line 2: expected identifier", client.problem("focus", symbols=["run.split"]))
+        self.assertIn("run.slop may declare it, but it can't be read: line 2: expected a name here, found =", client.problem("focus", symbols=["run.split"]))
         self.assertIn("x.y.slop:1-1", client.text("focus", symbols=["x.y.slop:odd"]))
         self.assertEqual(client.problem("focus", symbols=["one", "app.math.two"]).splitlines(), ["nothing in this project or the standard library declares one", "nothing in app/math.slop declares two"])
         self.assertIn("Did you mean app/deep/tool.slop?", client.problem("edit", edits=[{"file": "tool.slop", "code": "fn other()->usize = 1"}]))
@@ -876,7 +876,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         # A syntax error comes with the lines around it, any other mistake only with its own.
         text = client.text("edit", edits=[self.whole("main.slop", "fn main()->Unit = {\n  let x=\n  print_num(1)\n  let\n}\n")])
-        self.assertIn("\nmain.slop:5:1: expected identifier\n    3 |   print_num(1)\n    4 |   let\n  > 5 | }", text)
+        self.assertIn("\nmain.slop:5:1: expected a name here, found }\n    3 |   print_num(1)\n    4 |   let\n  > 5 | }", text)
         self.assertEqual(self.snapshot(), before)
         # The draft is a version that wasn't saved.
         self.assertIn("main.slop (changed main; removed Reply and pick)", client.text("edit", edits=[{"file": "main.slop", "old_text": "let\n}", "new_text": "()\n}"}, {"file": "main.slop", "old_text": "let x=\n", "new_text": "print_num(2)\n"}], draft=2))
@@ -1328,7 +1328,7 @@ print(open("x.slop").read())
         self.write({"old.slop": "fn a()->usize = 1\nfn b()->usize = (1\nfn main()->Unit = ()\n"})
         answer = client.text("edit", edits=[{"file": "old.slop", "old_text": "fn a()->usize = 1", "new_text": "fn a()->usize = 2"}])
         self.assertTrue(answer.startswith("Saved old.slop."), answer)
-        self.assertIn("old.slop:3:1: expected ) (also on disk)", answer)
+        self.assertIn("old.slop:3:1: expected ) here, found the keyword fn. The line above may need its closing ) (also on disk)", answer)
         self.assertNotIn("Not checked", answer)
         # What was there before isn't new, although nobody could read it.
         answer = client.text("edit", edits=[{"file": "old.slop", "old_text": "(1\n", "new_text": "1 // One.\n"}])
@@ -1357,14 +1357,14 @@ print(open("x.slop").read())
                               ({"file": "lib/math.slop", "old_text": "x"}, "each edit needs either"),
                               ({"file": "lib/math.slop", "code": "fn a()->usize = 1", "old_text": "x", "new_text": "y"}, "each edit needs either"),
                               ({"file": "lib/math.slop", "code": " "}, "code is empty. To delete a declaration, pass its symbol"),
-                              ({"file": "lib/math.slop", "code": "x*2"}, "code can't be read. line 1: expected fn or type\n  > 1 | x*2\nIt has to be whole declarations, such as fn one()->usize = 1"),
+                              ({"file": "lib/math.slop", "code": "x*2"}, "code can't be read. line 1: expected fn or type here, found x. Only use, type and fn stand outside a function\n  > 1 | x*2\nIt has to be whole declarations, such as fn one()->usize = 1"),
                               ({"file": "lib/math.slop", "old_text": "usize", "new_text": ""}, "old_text appears 2 times in lib/math.slop, on line 2. Make it longer, or pass symbol"),
                               ({"file": "lib/math.slop", "old_text": "", "new_text": ""}, "old_text is empty"),
                               ({"file": "lib/math.slop", "old_text": "requires  x < 100", "new_text": ""}, "old_text doesn't appear in lib/math.slop"),
                               ({"file": "lib/math.slop", "old_text": "requires x<100\n\tensures", "new_text": ""}, "Only the spaces differ here:\nrequires x<100\n  ensures"),
                               ({"file": "nested.slop", "old_text": "}}", "new_text": "}\n}"}, "old_text appears 2 times"),
                               ({"symbol": "double", "old_text": "first", "new_text": ""}, "old_text doesn't appear in double in lib/math.slop"),
-                              ({"file": "cut.slop", "code": "fn cut()->usize = 1"}, "cut.slop can't be read. line 1: expected identifier"),
+                              ({"file": "cut.slop", "code": "fn cut()->usize = 1"}, "cut.slop can't be read. line 1: expected a name here, found ="),
                               ({"file": "lib/math.slop", "symbol": "double", "code": "pub fn first[T](a b:T)->T = b"}, "code has no new declaration that could replace double"),
                               ({"file": "lib/math.slop", "symbol": "main", "code": ""}, "lib/math.slop doesn't declare main"),
                               ({"symbol": "gone", "code": ""}, "nothing in this project or the standard library declares gone"), ({"symbol": "Option", "code": ""}, "Option is in the standard library (std/option.slop), which slop_edit doesn't change"),

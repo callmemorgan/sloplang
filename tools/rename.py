@@ -67,7 +67,7 @@ def undeclared(program, module, leaf, explain=True):
     if any(leaf in use.kids[0].kids for use, _, _ in module.uses):
         refuse("unknown_name", f"{name} is part of a file's name. Rename the file and change its use lines", module, leaf)
     known = {"Ok", "Err", "Result", "Copy", "filter", "len", "out", "stdout", "stderr", *CONTRACT_CALLS}
-    if name in known or program.reserved(name) or any(leaf in node.kids[node.kind == "method":] and (
+    if name in known or program.builtin(name) or any(leaf in node.kids[node.kind == "method":] and (
             node.kind in ("method", "effects") or node.kind == "field" and name in ("min", "max")) for node in walk(module.root)):
         refuse("unknown_name", f"{name} is built in, so it cannot be renamed", module, leaf)
     refuse("unknown_name", f"nothing in this program declares {name}", module, leaf)
@@ -158,6 +158,9 @@ def permit(program, target, new):
     probe = CALLABLE if called else PAYLOAD if target.kind == "payload" \
         else PROBES.get(target.kind, "fn probe({0}:usize)->usize = {0}")
     reason = program.reserved(new, probe)
+    if not reason and called and program.builtin(new):
+        # The compiler would accept it, but other code in the file may use the built-in one.
+        reason = f"{new} is built in"
     if reason:
         role = " that can hold a function" if local and called and not is_callback(target.type) else ""
         raise Problem("invalid_name", f"{new} cannot name a {target.kind}{role}: {reason}")

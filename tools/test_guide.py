@@ -122,6 +122,7 @@ fn results(s x:Bytes)->Result[Unit,E] = {
     if c==10 || c>=48 && c<=57 { xs.push(1) }
   }
   checked(x)?
+  match checked(s) { Ok() => (), Err(e) => () }
   match checked(s) { Ok => (), Err(e) => () }
   Ok()
 }
@@ -371,46 +372,44 @@ fn read(s:Bytes)->Result[Vec[u32],E] = Ok(Vec[u32]())
 NAMES = ("c:Bool,i:usize,r:usize,a:u32,b:u32,v:u32,x:i64,s:Bytes,o:Option[u32],mut n:usize,mut p:P,mut xs:Vec[u32],mut ys:Vec[u32],"
          "mut g:Vec[Vec[u32]],mut bag:Bag").split(",")
 WRONG = r"""
-let x = if c { 1 } else { 2 };           Invalid
-let x=if c { 1 } else { 2 }              unsupported expression
+let x = if c { 1 } else { 2 };           unexpected character ;
+let x=if c { 1 } else { 2 }              Write if c then a else b
 xs[i] = v                                write an element with xs.set
 p.x = v                                  read-only
 xs[i].x = v                              write an element with xs.set
 xs.set(i,xs[i]+1)                        overlapping access
 xs.set(xs.len-1,v)                       overlapping access
 let y=put(mut xs,xs.len)                 overlapping access
-n += 1                                   expression$
-let y=x as u32                           newline or }$
-let y=xs.len()                           unknown Vec method
-let y=xs.is_empty()                      unknown Vec method
-xs.insert(0,v)                           unknown Vec method
-let y=size(&xs)                          expression$
-let y=put(&mut xs,1)                     expression$
-let y='a'                                Invalid
-let y=0x41                               newline or }$
-let y=1_000                              newline or }$
-let y=1u32                               newline or }$
-for x in xs { }                          \.\.$
-for y in 0..=n { }                       expression$
-for y in 0..n.rev() { }                  expected a named Vec
-while c { n=n-1 }                        decreases$
-loop { n=n-1 }                           newline or }$
-let y=match o { Some(z) => 1, _ => 0 }   unknown constructor
-let y=match o { Some(z) => 1, None => 0 }+n   newline or }$
-if let Some(x)=o { }                     expression$
-f(x);                                    Invalid
+n += 1                                   Write n=n\+1
+let y=x as u32                           as in u32\(x\)$
+let y=xs.len()                           write xs.len without parentheses$
+let y=xs.is_empty()                      write xs.len==0$
+xs.insert(0,v)                           only a Vec has methods
+let y=size(&xs)                          Pass x itself, or mut x
+let y=put(&mut xs,1)                     Pass x itself, or mut x
+let y='a'                                Write a byte as a number
+let y=0x41                               Write a number in decimal digits
+let y=1_000                              Write a number in decimal digits
+let y=1u32                               as in let n:u32=1$
+for x in xs { }                          as in for i in 0..xs.len {$
+for y in 0..=n { }                       write 0..n\+1 to include n$
+for y in 0..n.rev() { }                  only a Vec has methods
+while c { n=n-1 }                        as in while i<n decreases n-i {$
+loop { n=n-1 }                           Write while true decreases m {$
+let y=match o { Some(z) => 1, _ => 0 }   Name every case$
+let y=match o { Some(z) => 1, None => 0 }+n  here, found \+$
+if let Some(x)=o { }                     Use match and name every case
+f(x);                                    unexpected character ;
 f(v)                                     type mismatch
-xs.pop();                                Invalid
+xs.pop();                                unexpected character ;
 xs.pop()                                 type mismatch
 let y=1\nlet y=2                         duplicate local
 let _=1\nlet _=2                         duplicate local
-let old=x                                reserved keyword
-let mut out=byte_vec()                   reserved keyword
 let y=min(a,b)                           unknown function
-let y=x.abs()                            expected a named Vec
+let y=x.abs()                            only a Vec has methods
 let y=size(make())                       expected a named owner
-if c { return }                          expression$
-let y=Shape::Circle(3)                   newline or }$
+if c { return }                          such as return \(\)$
+let y=Shape::Circle(3)                   as in Circle\(3\)$
 match o { Some(Dot) => (), None => () }  would accept any payload
 let y=a<b<c                              chained comparisons
 let y=u32.max                            unknown local
@@ -419,14 +418,14 @@ xs=ys                                    cannot reassign
 bag=Bag(move(xs),1)                      cannot reassign
 let xs=match read(s) { Ok(y) => y, Err(e) => { return () } }  scoped storage
 let row=g[r]                             scoped storage
-clear(mut g[r])                          \.\.$
+clear(mut g[r])                          After mut comes a variable
 type Shape = Size(Size)                  duplicate declaration
 fn f(in n:usize)->Unit = ()              unsupported parameter
 fn f[T](xs:Vec[T])->Unit = ()            owner result or a loan$
 pub fn f(n:f64)->Unit\n  ensures n==n\n= ()  type f64 in this profile
 pub fn f(in xs:[Bool])->usize\n  ensures out==xs.len\n= xs.len  element Bool in this profile
 pub fn f(mut a b:u32)->Unit\n  ensures a==old(a+b)\n= ()  expected a variable
-pub fn f(mut xs:Vec[u32],i:usize)->Unit\n  ensures old(xs)[i]==1\n= ()  :3:18 =$
+pub fn f(mut xs:Vec[u32],i:usize)->Unit\n  ensures old(xs)[i]==1\n= ()  :3:18 expected = here, found \[$
 pub fn f(mut xs:Vec[u32])->Unit\n  ensures xs.len==old(xs.len)\n= {\n  for i in 0..xs.len { prove xs[i]==old(xs[i]) }\n}  unknown name i$
 pub fn f(s:Bytes)->usize\n  requires count_byte(s,10)==0\n  ensures out==0\n= 0  count_byte in a precondition
 pub fn f(s:Bytes)->usize\n  ensures out==count_byte(s,10)\n= count_byte(s,10)  call to count_byte
@@ -447,12 +446,10 @@ BYTE = "pub fn f(n:u8)->u8 !{}\n"
 SLICE = "pub fn f(in xs:[u32])->u32 !{}\n"
 CUBES = "pub fn f(a b c:u32)->Unit !{}\n  requires a>0 && b>0\n  ensures a*a*a+b*b*b!=c*c*c\n= ()\n"
 MESSAGES = {
-    "Invalid": BYTE + "  ensures out==n;\n= n\n",
     "missing effect": "pub fn f(n:u8)->Vec[u8] !{}\n  ensures out.len==0\n= Vec[u8]()\n",
     "this effect has no proof model": "pub fn f(n:u8)->u8 !{io}\n  ensures out==n\n= n\n",
     "cannot prove ... in this profile": "pub fn f(s:Bytes)->usize\n  ensures out==0\n= parse_num(s)\n",
-    "app.slop:7:5 {": BYTE + "  ensures out==0\n= {\n  let mut left=n\n  while left>0\n    decreases left\n    invariant left<9 { }\n  0\n}\n",
-    "app.slop:2:16 expression": BYTE + "  ensures out==if n>5 then 1 else 0\n= 0\n",
+    "expected { here, found the keyword invariant": BYTE + "  ensures out==0\n= {\n  let mut left=n\n  while left>0\n    decreases left\n    invariant left<9 { }\n  0\n}\n",
     "the result can violate the postcondition": BYTE + "  ensures out==n+1\n= n\n",
     "an iteration may break the loop invariant": BYTE + "  ensures out==0\n= {\n  for i in 0..9\n    invariant i<1 { }\n  0\n}\n",
     "operation can leave the u32 range": "pub fn f(n:u32)->u32 !{}\n  ensures out==n+1\n= n+1\n",
@@ -656,12 +653,13 @@ class GuideTests(unittest.TestCase):
                 self.assertRegex(values(text), ".+".join(map(re.escape, values(message).split("..."))))
 
     def test_reserved_names(self):
-        never, functions, types = re.search(r"^- Never usable: `(.+)`\.\n- Not for your functions: (.+)\n- Not for types or variants: `(.+)`\.$", GUIDE, re.M).groups()
-        builtins = GUIDE.partition("| Built in | ")[2].partition("\n\n")[0]
-        cases = [*((f"fn f(n:u8)->Unit = {{\n  let {name}=n\n}}\n", "reserved keyword") for name in never.split()),
-                 *((f"fn {name}(n:u8)->Unit = ()\n", "cannot redefine a primitive") for name in re.findall(r"`(\w+)`", functions) + re.findall(r"`(\w+)\(", builtins)),
-                 *((text % name, "reserved type name") for name in types.split() for text in ("type %s = {x:u8}\n", "type T = %s | Other\n"))]
-        self.assertGreater(len(cases), 40)
+        words, kept, free = re.search(r"^- Other keywords are `(.+)`\.\n- Reserved types and parallel functions include `(.+?)`\. .*\n- .* such as `(\w+)`\..*$", GUIDE, re.M).groups()
+        builtins = re.findall(r"`(\w+)\(", GUIDE.partition("| Built in | ")[2].partition("\n\n")[0])
+        self.assertIn(free, builtins)
+        cases = [*((f"fn f(n:u8)->Unit = {{\n  let {name}=n\n}}\n", f"keyword {name}") for name in words.split()),
+                 *((f"type {name} = {{x:u8}}\n" if name[0].isupper() else f"fn {name}(n:u8)->Unit = ()\n", f"{name} is a built-in") for name in kept.split()),
+                 *((f"fn {name}(n:u8)->Unit = ()\n", "verification disabled") for name in builtins)]
+        self.assertGreater(len(cases), 30)
         for (program, message), (status, text) in zip(cases, self.answers([(["--no-verify"], program + MAIN) for program, _ in cases])):
             with self.subTest(program):
                 self.assertIn(message, text)

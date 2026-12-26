@@ -1,3 +1,11 @@
+// Every declaration in a file gets a C name of its own, so a program can reuse
+// the name of a built-in function or handle. Its own meaning comes first in
+// that file. Only the names below keep one meaning everywhere.
+fn core_type(t:Type)->Bool = t==TUnit || t==TBool || t==TBytes || t==TByteVec || t==TByteView || core_callable(t)
+
+// Vec[T]() and u8(n) have a meaning in front of parentheses as well.
+fn core_callable(t:Type)->Bool = t==TF64 || t==TNamed("Vec") || integer_type(t)
+
 // Bind both local declarations and imports by their original spelling.
 // Keep a private constructor in scope for diagnostics. Its defining module
 // is checked at each call, including calls in unspecialized templates.
@@ -7,10 +15,10 @@ fn bind_symbol(mut self:Compiler,file d site parent:usize)->Unit = {
  let k=node_kind(d)
  let local=module_of(d)==file
  if local {
-  need(!parallel_fold(name) && name!="move",node,"reserved operation")
   need(name!="main" || (file==0 && k==KFunction),node,"main must be a function in the entry file")
-  need(nominal_name(parse_type(name)),node,"reserved type name")
-  need(return_type(name)==TUnknown,node,"cannot redefine a primitive")
+  let known=parse_type(name)
+  if core_callable(known) || (k!=KVariant && core_type(known)) { taken(node,name,"type") }
+  if parallel_fold(name) { taken(node,name,"parallel operation") }
  }
  let t=lookup(file,name,true)
  need((t==0 || t==parent) && lookup(file,name,false)==0,if local then node else site,
@@ -48,11 +56,13 @@ fn resolve_type(mut self:Compiler,d node:usize,published:Bool)->Unit = {
    resolve_type(d,child(node,0),published)
   }
   for i in 1..arity(node) { resolve_type(d,child(node,i),published) }
- } else if is_kind(node,KName) && nominal_name(parse_type(name)) && formal(d,name)==0 {
+ } else if is_kind(node,KName) && formal(d,name)==0 {
   let owner=lookup(module_of(node),name,true)
-  need(owner!=0,node,"unknown type")
-  need(!published || is_public(owner),node,"private type in public declaration")
-  qualify(node,module_of(owner))
+  if owner==0 && nominal_name(parse_type(name)) { unknown(node,"unknown type") }
+  if owner!=0 {
+   need(!published || is_public(owner),node,"private type in public declaration")
+   qualify(node,module_of(owner))
+  }
  }
 }
 
@@ -68,7 +78,8 @@ fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
      !parallel_fold(name) && name!="move" && !result_case(name) { resolve_library_call(node) }
  }
  else if k==KArm {
-  need((d!=0 && is_kind(d,KVariant)) || result_case(name),node,"unknown constructor")
+  need(name!="_" || d!=0,node,"a match has no _ case. Name every case")
+  if !(d!=0 && is_kind(d,KVariant)) && !result_case(name) { unknown(node,"unknown constructor") }
  }
  if d!=0 && name!="main" && (k!=KVariable || is_kind(d,KVariant)) { qualify(node,module_of(d)) }
 }
@@ -103,9 +114,69 @@ fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = if proof_only(node
  for i in 0..arity(id) { resolve_calls(d,child(id,i),params) }
 }
 
+// In ensures, out is the result. In any contract or proof statement, a call
+// to old gives the value at entry. Return the first use of a word, or zero.
+fn claimed(in self:Compiler,n:usize,word:Bytes,inside:Bool)->usize = {
+ let k=node_kind(n)
+ let entry=word=="old"
+ let claim=inside || k==KEnsures || (entry && (k==KRequires || k==KDecreases || proof_only(k)))
+ let site=if entry && k==KCall then child(n,0) else n
+ let mut found=if claim && is_kind(site,KName) && (site!=n || !entry) && original(site)==word then site else 0
+ // The name after a dot belongs to a record.
+ let member=k==KField || k==KLength || k==KProject || k==KMethod
+ for i in 0..arity(n) {
+  if found==0 && !(member && i==1) { found=claimed(child(n,i),word,claim) }
+ }
+ found
+}
+
+// Find a parameter, a payload or another name that n introduces.
+fn introduced(in self:Compiler,n:usize,word:Bytes)->usize = {
+ let k=node_kind(n)
+ let count=arity(n)
+ let group=k==KValues || k==KBorrowed || k==KShared || k==KExclusive || k==KExclusiveSlice || k==KLambda
+ let mut found=0
+ for i in 0..count {
+  let c=child(n,i)
+  if found==0 {
+   if !is_kind(c,KName) then { found=introduced(c,word) }
+   else if original(c)==word && ((k==KGeneric && i==0) || (i+1<count && (group || (k==KArm && i>0)))) { found=c }
+  }
+ }
+ found
+}
+
+fn visible(in self:Compiler,file:usize,name:Bytes)->Bool = lookup(file,name,true)!=0 || lookup(file,name,false)!=0
+
+// Refuse a contract that could mean one of the program's own names instead.
+// A local can be called out, because it is never in scope in ensures. A plain
+// value can be called old, because nobody can call it.
+fn check_claims(mut self:Compiler,d:usize)->Unit = {
+ let file=module_of(d)
+ let mut own=0
+ for i in 1..arity(d)-1 {
+  if own==0 { own=introduced(child(d,i),"out") }
+ }
+ if own!=0 && claimed(d,"out",false)!=0 {
+  unclear(own,"out is the result in ensures. Rename this out, for example to dst")
+ }
+ if visible(file,"out") {
+  let site=claimed(d,"out",false)
+  if site!=0 { unclear(site,"out is the result in ensures. Rename your own function or type called out") }
+ }
+ if visible(file,"old") {
+  let site=claimed(d,"old",false)
+  if site!=0 { unclear(site,"old(...) is the value at entry in a contract. Rename your own function or type called old") }
+ }
+}
+
+fn unclear(mut self:Compiler,site:usize,message:Bytes)->Unit =
+ report(source_span(NodeId(site)),"unclear_name",message,"","","",0)
+
 fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  let published=is_public(d)
  if is_kind(d,KFunction) then {
+  if contracts_allowed() { check_claims(d) }
   let pos=if generic(d) then 2 else 1
   let params=child(d,pos)
   if is_kind(params,KParams) && (contracts_allowed() || arity(d)==pos+3 || (arity(d)==pos+4 && is_kind(child(d,pos+2),KEffects))) {

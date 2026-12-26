@@ -122,14 +122,21 @@ def room():
         sys.setrecursionlimit(before)
 
 
+def uses_result(node):
+    """Does this part of an ensures clause mention out? A field can have that name too."""
+    if node.kind == "NAME":
+        return node.text == "out"
+    member = node.kind in ("field", "length", "project")
+    return any(uses_result(part) for i, part in enumerate(node.args) if not (member and i))
+
+
 def equation(fn):
     """The value that a helper's contract gives to out, if one clause spells it out."""
     for clause in fn.post:
         term = clause.args[0]
         if term.kind == "compare" and len(term.args) == 3 and term.args[1].text == "==":
             for result, value in ((term.args[0], term.args[2]), (term.args[2], term.args[0])):
-                if (result.kind == "variable" and result.args[0].text == "out"
-                        and not any(n.kind == "NAME" and n.text == "out" for n in walk(value))):
+                if result.kind == "variable" and result.args[0].text == "out" and not uses_result(value):
                     return value
     return None
 

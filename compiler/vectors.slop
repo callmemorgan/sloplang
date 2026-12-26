@@ -60,18 +60,22 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,1)
  let field=is_kind(receiver,KField) || is_kind(receiver,KProject) || is_kind(receiver,KLength) ||
    (!compiler_mode() && indexed_path(receiver))
- need(field || is_kind(receiver,KBorrowMut) || is_kind(receiver,KVariable),receiver,"expected a named Vec owner")
+ if !field && !is_kind(receiver,KBorrowMut) && !is_kind(receiver,KVariable) {
+  error_at(receiver,method_text(id,TUnknown,"expected a named Vec owner"))
+ }
  let slice=!field && slice_loan(binding_type(spelling(receiver,0)))
  if field && compiler_mode() then check_table(receiver,true)
  else if field { check_named_path(receiver) }
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
  let bytes=field && t==TByteVec
  need(!function_field(t,name),id,"bind the stored function to a local before calling it")
- need(vector(t) || bytes || slice,receiver,
-  if field then "non-vector fields are read-only" else if vector_view(t) then "a read-only slice cannot change" else "expected a named Vec owner")
+ if !vector(t) && !bytes && !slice {
+  error_at(receiver,method_text(id,t,if field then "non-vector fields are read-only"
+   else if vector_view(t) then "a read-only slice cannot change" else "expected a named Vec owner"))
+ }
  let item=if bytes then TU8 else element(t)
  let view=name=="view"
- need(view || name=="push" || name=="pop" || name=="set" || name=="clear",child(id,1),"unknown Vec method")
+ if !view && name!="push" && name!="pop" && name!="set" && name!="clear" { error_at(child(id,1),method_text(id,t,"unknown Vec method")) }
  need(!slice || name=="set",child(id,1),if view then "pass a writable slice by name or take a range" else "a writable slice has a fixed length")
  let count=if name=="push" then 3 else if name=="set" then 4 else 2
  need(arity(id)==count,id,"wrong number of Vec arguments")

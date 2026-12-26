@@ -22,7 +22,7 @@ class Diagnostic(ValueError):
         d = self.fields
         prefix = f"{d['file']}:{d['line']}:{d['column']} " if "file" in d else ""
         if d["category"] == "syntax" and "expected" in d:
-            text = f"{prefix}expected {d['expected']!r}"
+            text = prefix + d["message"]
             if "body" in d:
                 text += f" at body byte {d['body'][0]}"
             return text
