@@ -400,8 +400,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         return empty;
     }
     struct stat s;
-    size_t limit = limited && limited->depth ? w->pool->max_size : (size_t)PTRDIFF_MAX;
-    if (limit > (size_t)PTRDIFF_MAX) limit = (size_t)PTRDIFF_MAX;
+    size_t limit = limited && limited->depth ? w->pool->max_size : SIZE_MAX;
     if (fstat(fd, &s) < 0) *error = errno;
     else if (!S_ISREG(s.st_mode)) *error = EINVAL;
     else if (limited) {
@@ -410,7 +409,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         if ((uintmax_t)s.st_dev != limited->stat->dev || s.st_ino != limited->stat->inode) *error = EAGAIN;
         else pt_metadata(limited, &s);
     }
-    if (!*error && (uintmax_t)s.st_size >= (size_t)PTRDIFF_MAX) *error = EOVERFLOW;
+    if (!*error && limit == SIZE_MAX && (uintmax_t)s.st_size >= SIZE_MAX) *error = EOVERFLOW;
     if (*error || (uintmax_t)s.st_size > limit) {
         close(fd);
         return empty;
@@ -457,7 +456,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
             size_t bigger = cap < 4096 ? 4096 : (cap > (size_t)PTRDIFF_MAX / 2 ? (size_t)PTRDIFF_MAX : cap * 2);
             if (limit < (size_t)PTRDIFF_MAX && bigger > limit) bigger = limit + 1;
             if (bigger <= cap) {
-                *error = EOVERFLOW;
+                *error = ENOMEM;
                 break;
             }
             uint8_t *next = pt_buffer(w, bigger, transient);

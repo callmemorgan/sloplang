@@ -381,6 +381,12 @@ class NarrowTreeTests(TreeChecks, unittest.TestCase):
         self.assertEqual(self.invoke("fold"), [b"error"])
         self.assertEqual(self.invoke("target")[1:], [b"tree/big\t0\t1\t%d\t0\t" % errno.EOVERFLOW])
 
+    def test_a_size_beyond_ptrdiff_max_fails_with_enomem_without_address_limit(self):
+        # 3 GiB fits in 32-bit size_t but exceeds 32-bit PTRDIFF_MAX.
+        sparse(self.work / "tree/big", 3 << 30)
+        self.assertEqual(self.invoke("fold"), [b"error"])
+        self.assertEqual(self.invoke("target")[1:], [b"tree/big\t0\t1\t%d\t0\t" % errno.ENOMEM])
+
 
 class PythonTreeTests(TreeChecks, unittest.TestCase):
     compiler = PYTHON
