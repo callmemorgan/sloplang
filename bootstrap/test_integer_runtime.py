@@ -133,6 +133,29 @@ class IntegerRuntimeTests(unittest.TestCase):
                     for (a, b), line in zip(product(points, repeat=2), lines, strict=True):
                         self.assertEqual(line, reference(a, b, low, high), (name, a, b))
 
+    def test_fallible_builtins_stay_out_of_checked_machine_code_and_wasm(self):
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        macros = subprocess.check_output([*cc, "-dM", "-E", "-x", "c", "-"], input=b"", timeout=60)
+        # Inspect just the two macro expansions, before the optimizer can
+        # turn a comparison into a flag check or vice versa.
+        source = b"""
+#include "integers.h"
+SLOP_FALLIBLE_INTS(Signed, int16_t, i16)
+SLOP_FALLIBLE_INTS(Unsigned, uint64_t, u64)
+"""
+        for name in ("", "__wasm__", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_LIBRARY", "SLOP_VERIFIED_COMMAND"):
+            with self.subTest(define=name):
+                define = f"#define {name} 1\n".encode() if name else b""
+                code = subprocess.check_output([*cc, "-std=c11", "-Ibootstrap", "-E", "-P", "-x", "c", "-"],
+                                               cwd=ROOT, input=define + source, timeout=60)
+                body = code[code.index(b"slop_try_Signed_add"):]
+                for op in (b"add", b"sub", b"mul"):
+                    if not name and b"__SIZEOF_INT128__" in macros:
+                        self.assertEqual(body.count(b"__builtin_" + op + b"_overflow"), 2)
+                    else:
+                        self.assertNotIn(b"__builtin_" + op + b"_overflow", body)
+                        self.assertEqual(body.count(b"_fits_" + op), 2)
+
     @unittest.skipUnless(platform.machine() in ("x86_64", "aarch64"), "knows only two instruction sets")
     def test_signed_products_need_no_division(self):
         cc = shlex.split(os.environ.get("CC", "cc"))

@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "e04cda7de24b47b7282859b4e418db744bf1d6c518d0f9ec7eac3436fb77eed7"
+HELPERS = "e95d8ed32a68364495d9f778fee8eae74c82c38ca2571f67659f527db1b5e4c1"
 
 
 def source_digest():
@@ -167,6 +167,26 @@ def check_modes():
     return p.goals
 
 
+def fallible(exact, stored):
+    # The builtin reports overflow when conversion changes the exact result.
+    overflow = stored != exact
+    return z3.Not(overflow), stored
+
+
+def check_fallible():
+    # An arbitrary mathematical result covers sums, differences and products.
+    # Conversion keeps the low bits, decoded in the destination's range.
+    p = Proof("QF_LIA")
+    exact = z3.Int("exact")
+    for width in (8, 16, 32, 64):
+        size = 1 << width
+        for sign, lo in (("signed", -size // 2), ("unsigned", 0)):
+            ok, payload = fallible(exact, lo + (exact - lo) % size)
+            p.prove(f"{width}-bit {sign} fallible result", True,
+                    z3.And(ok == fits(exact, lo, lo + size - 1), z3.Implies(ok, payload == exact)))
+    return p.goals
+
+
 def check_wrap():
     # Interpret each operand as its 64-bit C conversion. This covers every
     # conversion result including sign extensions of negative narrow values.
@@ -214,13 +234,13 @@ def verify():
     return {
         "proved": "integer arithmetic guards, explicit overflow modes and bitwise operators", "runtime_helpers_sha256": HELPERS,
         "checks": {"signed": check_signed(), "unsigned": check_unsigned(),
-                   "modes": check_modes(), "wrap": check_wrap(), "bits": check_bits()},
-        "solver": {"z3": z3.get_version_string(), "logics": ["QF_NIA", "QF_BV"], **OPTIONS},
+                   "modes": check_modes(), "fallible": check_fallible(), "wrap": check_wrap(), "bits": check_bits()},
+        "solver": {"z3": z3.get_version_string(), "logics": ["QF_NIA", "QF_LIA", "QF_BV"], **OPTIONS},
         "requires": "Operands in [-H-1,H] for signed or [0,H] for unsigned, for any integer H >= 1",
-        "ensures": "Guards are exact, saturation selects the correct bound, "
+        "ensures": "Guards and successful fallible results are exact, saturation selects the correct bound, "
                    "wrapping keeps the low bits and bitwise results match the machine operation",
-        "assumes": ["the hand translation and Z3", "failed checks stop before the operation",
-                    "GCC and Clang report signed overflow exactly when the guard fails, as they document",
+        "assumes": ["the hand translation and Z3", "failed comparisons skip the ordinary C operation",
+                    "GCC and Clang overflow builtins store the low bits and flag a change of value",
                     "C11 integer promotions preserve inputs and conditional evaluation short-circuits",
                     "for d != 0, n = q*d + r with |r| < |d| and r zero or the same sign as n"],
         "unproved": ["conversions, Result layouts, tag construction and formatting", "callers, preprocessing, compilers and machine code"],

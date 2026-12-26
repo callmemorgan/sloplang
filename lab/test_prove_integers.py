@@ -31,6 +31,7 @@ class IntegerProof(unittest.TestCase):
         self.assertIn("multiplication guard exact", report["checks"]["unsigned"])
         self.assertIn("standalone u64 multiplication guard exact", report["checks"]["unsigned"])
         self.assertEqual(len(report["checks"]["modes"]), 7)
+        self.assertEqual(len(report["checks"]["fallible"]), 8)
         self.assertEqual(len(report["checks"]["wrap"]), 12)
         self.assertEqual(len(report["checks"]["bits"]), 48)
         for checks in (signed, report["checks"]["unsigned"]):
@@ -50,6 +51,13 @@ class IntegerProof(unittest.TestCase):
             with (self.subTest(name=name), patch.object(proof, name, change),
                   self.assertRaisesRegex(ValueError, goal + ".*counterexample")):
                 proof.check_modes()
+
+    def test_fallible_results_require_both_the_flag_and_the_value(self):
+        for change in (lambda exact, stored: (stored != exact, stored),
+                       lambda exact, stored: (stored == exact, stored + 1)):
+            with (patch.object(proof, "fallible", change),
+                  self.assertRaisesRegex(ValueError, "fallible result counterexample")):
+                proof.check_fallible()
 
     def test_a_right_shift_that_drops_the_sign_is_caught(self):
         with (patch.object(proof, "signed_shr", lambda bits, a, n: z3.LShR(bits, n)),
@@ -109,6 +117,7 @@ class IntegerProof(unittest.TestCase):
             (b"mask - bits", b"mask + bits"), (b"bits &= mask", b"bits |= mask"),
             (b"(uint64_t)a op", b"a op"), (b"b > 0 ? hi : lo", b"b > 0 ? lo : hi"),
             (b".tag=2", b".tag=1"), (b"name, mul, *", b"name, mul, +"),
+            (b".data.p_Ok=n", b".data.p_Ok=a"), (b"if (__builtin_##kind", b"if (!__builtin_##kind"),
         ):
             with (self.subTest(before=before),
                   patch.object(Path, "read_bytes", return_value=source.replace(before, after)),

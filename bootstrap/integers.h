@@ -15,13 +15,23 @@ static inline int64_t slop_int_signed_bits(uint64_t bits, int64_t hi) {
     return bits <= (uint64_t)hi ? (int64_t)bits : -1 - (int64_t)(mask - bits);
 }
 
-// Does the result of a signed operation fit? GCC and Clang can read the
+// Does the result fit? On native targets GCC and Clang can read the
 // processor's overflow flag, which needs no division for a product. Otherwise
 // compare the operands with the limits. WebAssembly has no such flag, and
 // neither has the model that checks the code of a linked command. The model for
 // a linked library has one, but some products then take too much work to prove.
 #if defined(__SIZEOF_INT128__) && !defined(__wasm__) && !defined(SLOP_WASM_STANDALONE) && \
     !defined(SLOP_VERIFIED_LIBRARY) && !defined(SLOP_VERIFIED_COMMAND)
+// Fallible operators keep the value returned with the flag. Recomputing
+// it after a separate check can make Clang emit extra range comparisons.
+#define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
+SL_LOCAL R slop_try_##R##_##kind(T a, T b) { \
+    T n; \
+    if (__builtin_##kind##_overflow(a, b, &n)) \
+        return (R){.tag=2, .data.p_Err={.tag=1}}; \
+    return (R){.tag=1, .data.p_Ok=n}; \
+}
+
 #define SLOP_INT_FITS(T, kind, a, b, compare) (!__builtin_##kind##_overflow(a, b, &(T){0}))
 // A compiler that knows the sign of an operand can drop half of the comparison
 // for a sum or difference. A loop over bytes can then use SIMD instructions,
@@ -40,6 +50,13 @@ static inline int64_t slop_int_signed_bits(uint64_t bits, int64_t hi) {
     }
 #endif
 #else
+#define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
+SL_LOCAL R slop_try_##R##_##kind(T a, T b) { \
+    if (!slop_int_##name##_fits_##kind(a, b)) \
+        return (R){.tag=2, .data.p_Err={.tag=1}}; \
+    return (R){.tag=1, .data.p_Ok=(T)(a op b)}; \
+}
+
 #define SLOP_INT_FITS(T, kind, a, b, compare) (compare)
 #define SLOP_INT_SUM_FITS SLOP_INT_FITS
 #endif
@@ -54,7 +71,7 @@ static inline bool slop_int_can_mul(int64_t a, int64_t b, int64_t lo, int64_t hi
     return true;
 }
 
-// Evaluate operands once. `fits` guards the operations that stop or fail.
+// Evaluate operands once. `fits` guards the operations that stop on overflow.
 // For wrapping, widen before arithmetic so even u16 products avoid signed
 // integer promotion. Keeping the low bits commutes with reduction mod 2^64.
 #define SLOP_INT_OP(name, T, kind, op, fits, saturate, limit, message) \
@@ -95,12 +112,6 @@ static inline T slop_int_##name##_shl(T a, uint64_t n) { \
 
 // The compiler instantiates these only for Result[T,Overflow]. Its error
 // payload is an ordinary, single-variant sum with no data.
-#define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
-SL_LOCAL R slop_try_##R##_##kind(T a, T b) { \
-    if (!slop_int_##name##_fits_##kind(a, b)) \
-        return (R){.tag=2, .data.p_Err={.tag=1}}; \
-    return (R){.tag=1, .data.p_Ok=(T)(a op b)}; \
-}
 #define SLOP_FALLIBLE_INTS(R, T, name) \
 SLOP_FALLIBLE_OP(R, T, name, add, +) \
 SLOP_FALLIBLE_OP(R, T, name, sub, -) \
