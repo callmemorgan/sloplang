@@ -308,11 +308,29 @@ fn nonempty_match(p:Pattern,s:Bytes)->Bool = {
  false
 }
 
+// Outside a bracket expression, jq tests the original case of a letter
+// even with the i flag. Newer PCRE2 folds these properties by default.
+fn case_property(name:Bytes)->Bool = {
+ let key=if starts_with(name,0,"^") then name[1..name.len] else name
+ ascii_eq(key,"Lu") || ascii_eq(key,"Ll") || ascii_eq(key,"Lt")
+}
+
+// A Roman numeral can have case without being a letter. Use Unicode
+// properties for these sets. When case is ignored, also include characters
+// that change when converted to the requested case. This approximates jq
+// for conversions to several characters, such as a ligature.
+fn named_class(name:Bytes,fold:Bool)->Bytes = {
+ if name=="[:alpha:]" { return "\\p{Alphabetic}" }
+ if name=="[:upper:]" { return if fold then "\\p{Uppercase}\\p{Changes_When_Uppercased}" else "\\p{Uppercase}" }
+ if name=="[:lower:]" { return if fold then "\\p{Lowercase}\\p{Changes_When_Lowercased}" else "\\p{Lowercase}" }
+ ""
+}
+
 // PCRE2 gives some patterns another meaning. In jq \h, \v, a{,2} and a{1, 2}
 // are plain text, and with the i flag [[:upper:]] takes letters of either case.
 // PCRE2 10.42 doesn't fold \p{Lu} either, so follow i through each group.
 fn perl_spelling(s:Bytes,fold verbose:Bool)->Bytes = {
- let classes=find_bytes(s,0,"[:upper:]")<s.len || find_bytes(s,0,"[:lower:]")<s.len
+ let classes=find_bytes(s,0,"[:")<s.len || find_bytes(s,0,"\\p{")<s.len || find_bytes(s,0,"\\P{")<s.len
  let special=if classes then "\\{[]()#" else "\\{"
  let outer=words(0)
  let mut flags=(if fold then 8 else 0)+(if verbose then 1 else 0)
@@ -328,7 +346,13 @@ fn perl_spelling(s:Bytes,fold verbose:Bool)->Bytes = {
   if c==92 && i<s.len then {
    let e=s[i]
    if contains("hHvV",e) { text=s[i..i+1] }
-   i=if e==81 then find_bytes(s,i,"\\E") else i+1
+   if (e==112 || e==80) && starts_with(s,i+1,"{") then {
+    let end=find_byte(s,i+2,125)
+    if !set && flags & 8 != 0 && end<s.len && case_property(s[i+2..end]) {
+     text=join_bytes("(?-i:",join_bytes(s[start..end+1],")"))
+    }
+    i=if end<s.len then end+1 else end
+   } else { i=if e==81 then find_bytes(s,i,"\\E") else i+1 }
   } else if c==123 then {
    if interval(s,start)==0 && starts_with(s,skip_any(s,i,"\t 0123456789,"),"}") { text="\\{" }
   } else if !set && c==35 && flags & 1 != 0 then { i=find_byte(s,i,10) }
@@ -343,7 +367,7 @@ fn perl_spelling(s:Bytes,fold verbose:Bool)->Bytes = {
    if starts_with(s,i,"]") { i=i+1 }
   } else if set && c==91 && starts_with(s,i,":") && find_bytes(s,i,":]")<s.len then {
    i=find_bytes(s,i,":]")+2
-   if flags & 8 != 0 && (s[start..i]=="[:upper:]" || s[start..i]=="[:lower:]") { text="\\p{L&}" }
+   text=named_class(s[start..i],flags & 8 != 0)
   } else if c==93 { set=false }
   if text.len>0 {
    vec_extend(mut dst,s[copied..start])

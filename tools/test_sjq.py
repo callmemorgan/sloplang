@@ -969,6 +969,18 @@ group_by(.team) | map({
             ("xA", "(?-i:x)[[:lower:]]", "i", True), ("a", "(?ix) # (?-i) [\n[[:upper:]]", "", True),
             ("a", "# (?i)\n[[:upper:]]", "x", False), ("a", "(?i)[][:upper:]]", "", True),
             ("a", "(?i:(?#[)[[:upper:]])", "", True), ("a", "[(?i)[:upper:]]", "", False)))
+        # A standalone Unicode property tests the original letter, even
+        # with i. The bracketed POSIX class next to it still ignores case.
+        self.check_matches((
+            ("a", r"\p{Lu}", "i", False), ("A", r"(?i)\p{Ll}", "", False), ("a", r"(?i:\P{Lu})", "", True),
+            ("a", r"\p{Lt}", "i", False), ("ǅ", r"(?i)\p{Lt}", "", True), ("A", r"\p{^Lu}", "i", False),
+            ("aA", r"(?i)^[[:upper:]]\p{Lu}$", "", True), ("aa", r"(?i)^[[:upper:]]\p{Lu}$", "", False),
+            ("Ax", r"(?i)\p{Lu}+X", "", True), ("aX", r"(?i)\p{Lu}+X", "", False),
+            ("a", r"(?i)[a\p{Lu}]", "", True), (r"\p{Lu}", r"(?i)\Q\p{Lu}\E", "", True)))
+        self.check_matches((
+            ("Ⅰ", "[[:alpha:]]", "", True), ("Ⅰ", "[[:upper:]]", "", True), ("ⅰ", "[[:upper:]]", "", False),
+            ("ⅰ", "(?i)[[:upper:]]", "", True), ("Ⓐ", "[[:lower:]]", "i", True), ("ⓐ", "^[^[:upper:]]$", "i", False),
+            ("ᵃ", "[[:lower:]]", "", True), ("ᵃ", "[[:upper:]]", "i", False), ("ǅ", "(?i)[[:lower:]]", "", True)))
 
     def test_reduce_preserves_source_and_computed_number_spellings(self):
         self.check(["-c", "reduce .[] as $x (0; $x)"], b"[1e3] [1e-8]", b"1E+3\n1E-8\n")
