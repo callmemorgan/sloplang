@@ -47,6 +47,8 @@ func runShared(n int, saved uint) bool
 // If any copy fails, or this system can't share memory, the result is false and
 // everything that was allocated since is gone. So nothing older may point to what
 // prepare makes, apart from variables that the caller sets again.
+//
+// Only the program itself can share. A copy that calls this ends at once.
 func Share(n int, prepare func(), f func(int)) bool {
 	saved := openHeap()
 	if saved == 0 {

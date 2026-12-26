@@ -15,15 +15,26 @@ import (
 // out, which is several times as large. So every checker lives in a copy of the
 // program, and only its results come back.
 
-// Found is what checking some files gives.
-type Found struct {
-	Errors  map[*ast.SourceFile][]*ast.Diagnostic
-	Keys    map[tspath.PathKey][]int // the errors in each file, even if a comment hides them
-	Globals []*ast.Diagnostic        // that a new checker reports about no file
+// Noted is what some copies noticed about the files that they checked.
+type Noted struct {
+	Lost
+	Work map[tspath.PathKey]int // what each file took, counted in types that the checker instantiated
 	// Settled is false if the files that were checked together could have changed
 	// the errors. See checker.WatchErrors.
-	Settled bool
-	Claims  []claim // about declarations that these files need
+	Settled   bool
+	Claims    []claim                  // about declarations that these files need
+	elsewhere map[tspath.PathKey][]int // errors that a copy found in a file that wasn't its turn
+}
+
+func NewNoted() *Noted {
+	return &Noted{Lost: NewLost(), Work: map[tspath.PathKey]int{}, Settled: true, elsewhere: map[tspath.PathKey][]int{}}
+}
+
+// Found is what checking some files gives.
+type Found struct {
+	*Noted
+	Errors  map[*ast.SourceFile][]*ast.Diagnostic
+	Globals []*ast.Diagnostic // that a new checker reports about no file
 }
 
 // A Watch looks after the files that one copy checks.
@@ -32,12 +43,17 @@ type Watch struct {
 	numbers map[*ast.SourceFile]int
 	checked map[*ast.SourceFile]int
 	keys    map[int][]int // by the number of the file
+	work    map[int]int
 	doubts  map[*ast.SourceFile]string
+	told    map[int]bool // files that the copy behind this one writes about
+	AnyWay  bool         // the files aren't checked in the order of the program
+	Others  *Noted       // from copies of this copy
 }
 
 // Watch starts to watch everything that this copy's checker does.
 func (p *Program) Watch(numbers map[*ast.SourceFile]int) *Watch {
-	w := &Watch{p, numbers, make(map[*ast.SourceFile]int, len(p.files)), map[int][]int{}, map[*ast.SourceFile]string{}}
+	w := &Watch{program: p, numbers: numbers, checked: make(map[*ast.SourceFile]int, len(p.files)), keys: map[int][]int{}, work: map[int]int{},
+		doubts: map[*ast.SourceFile]string{}, told: map[int]bool{}, Others: NewNoted()}
 	checker.NobodyImports = p.nobodyImports
 	for _, file := range p.files {
 		if !p.SkipTypeChecking(file, false) {
@@ -54,6 +70,18 @@ func (p *Program) ownChecker() *checker.Checker {
 	return p.compilerCheckerPool.checkers[0]
 }
 
+// Work is how much this copy's checker has done, counted as in Noted.
+func (w *Watch) Work() int { return int(w.program.ownChecker().TotalInstantiationCount) }
+
+// Split starts a copy of this copy, which has all types that this one has met. It
+// writes only about the files that it checks itself.
+func (w *Watch) Split() {
+	for file := range w.keys {
+		w.told[file] = true
+	}
+	w.doubts, w.Others = map[*ast.SourceFile]string{}, NewNoted()
+}
+
 // Pause runs f without watching, for a checker of another program.
 func (w *Watch) Pause(f func()) {
 	c := w.program.ownChecker()
@@ -65,7 +93,9 @@ func (w *Watch) Pause(f func()) {
 // Check checks one file with this copy's own checker.
 func (w *Watch) Check(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
 	c := w.program.ownChecker()
+	before := c.TotalInstantiationCount
 	list, keys := w.check(ctx, c, file)
+	w.work[w.numbers[file]] = int(c.TotalInstantiationCount - before)
 	if c.FileInDoubt() && len(w.keys) > 0 {
 		w.doubts[file] = describe(w.numbers, list, keys)
 	}
@@ -85,7 +115,7 @@ func (w *Watch) check(ctx context.Context, c *checker.Checker, file *ast.SourceF
 
 // settle looks closer at what could depend on the order, like Program.settle.
 func (w *Watch) settle(ctx context.Context) bool {
-	if len(w.doubts) > mostDoubts || !w.program.ownChecker().VariancesHold() {
+	if c := w.program.ownChecker(); len(w.doubts) > mostDoubts || !c.VariancesHold() {
 		return false
 	}
 	for file, was := range w.doubts {
@@ -98,21 +128,48 @@ func (w *Watch) settle(ctx context.Context) bool {
 	return w.program.ownChecker().ConstraintsHold() && !checker.OrderMatters()
 }
 
-// Write adds what the copy noticed to its reply, for Settled.
+// Write adds what the copy and its own copies noticed to its reply, for Read.
 func (w *Watch) Write(ctx context.Context, to *ast.ReplyWriter) {
-	// The other checkers that settle makes don't belong in this list.
+	for _, one := range w.Others.Claims {
+		writeClaim(to, one.about, one.yes, one.list)
+	}
+	// This comes before settle, which makes more checkers whose claims don't count.
 	writeClaims(to, w.program.ownChecker())
-	settled := w.settle(ctx)
-	for file := 1; file <= len(w.numbers); file++ {
-		if keys, ok := w.keys[file]; ok {
-			to.Int(file)
+	settled := w.settle(ctx) && w.Others.Settled
+	for i, file := range w.program.files {
+		keys, ok := w.keys[i+1]
+		work := w.work[i+1]
+		if !ok || w.told[i+1] {
+			keys, ok = w.Others.Keys[file.PathKey()]
+			work = w.Others.Work[file.PathKey()]
+		}
+		if ok {
+			to.Int(i + 1)
+			to.Int(work)
 			to.Ints(keys)
 		}
 	}
 	to.Int(0)
+	for in, file := range checker.FoundEarly() {
+		if w.AnyWay || w.numbers[file] < w.numbers[in] {
+			to.Int(w.numbers[in])
+		}
+	}
+	for path := range w.Others.Early {
+		to.Int(w.numbers[w.program.filesByPath[path]])
+	}
+	to.Int(0)
+	addWrites(w.Others.Writes, checker.FoundWrites())
+	writeWrites(to, w.Others.Writes)
 	for _, d := range checker.FoundElsewhere() {
 		to.Int(w.numbers[d.File()])
 		to.Int(errorKey(d, 0))
+	}
+	for path, keys := range w.Others.elsewhere {
+		for _, key := range keys {
+			to.Int(w.numbers[w.program.filesByPath[path]])
+			to.Int(key)
+		}
 	}
 	to.Int(0)
 	if settled {
@@ -122,31 +179,33 @@ func (w *Watch) Write(ctx context.Context, to *ast.ReplyWriter) {
 	}
 }
 
-// Settled reads what Write wrote. It adds the keys of the errors in each file to
-// keys. The result gives the keys of errors that this copy found in other files.
-func (p *Program) Settled(r *ast.ReplyReader, keys map[tspath.PathKey][]int) (elsewhere map[tspath.PathKey][]int, claims []claim, settled bool) {
-	claims = readClaims(r)
-	for i := r.Int(); i > 0; i = r.Int() {
-		keys[p.files[i-1].PathKey()] = r.Ints()
-	}
-	elsewhere = map[tspath.PathKey][]int{}
+// Read adds what Write wrote.
+func (n *Noted) Read(p *Program, r *ast.ReplyReader) {
+	n.Claims = append(n.Claims, readClaims(r)...)
 	for i := r.Int(); i > 0; i = r.Int() {
 		path := p.files[i-1].PathKey()
-		elsewhere[path] = append(elsewhere[path], r.Int())
+		n.Work[path] = r.Int()
+		n.Keys[path] = r.Ints()
 	}
-	return elsewhere, claims, r.Int() == 1
+	for i := r.Int(); i > 0; i = r.Int() {
+		n.Early[p.files[i-1].PathKey()] = true
+	}
+	addWrites(n.Writes, readWrites(r))
+	for i := r.Int(); i > 0; i = r.Int() {
+		path := p.files[i-1].PathKey()
+		n.elsewhere[path] = append(n.elsewhere[path], r.Int())
+	}
+	n.Settled = r.Int() == 1 && n.Settled
 }
 
 // Agree says whether every error that a copy found in another file is one that
-// the file has by itself. For each file, the first map that has it counts.
-func Agree(elsewhere map[tspath.PathKey][]int, keys ...map[tspath.PathKey][]int) bool {
-	for path, list := range elsewhere {
-		var own []int
-		for _, m := range keys {
-			if found, ok := m[path]; ok {
-				own = found
-				break
-			}
+// the file has by itself, and whether the copies say the same about everything.
+// known has the errors of files that weren't checked now.
+func (n *Noted) Agree(known map[tspath.PathKey][]int, claims Claims) bool {
+	for path, list := range n.elsewhere {
+		own, ok := n.Keys[path]
+		if !ok {
+			own = known[path]
 		}
 		for _, key := range list {
 			if !slices.Contains(own, key) {
@@ -154,16 +213,16 @@ func Agree(elsewhere map[tspath.PathKey][]int, keys ...map[tspath.PathKey][]int)
 			}
 		}
 	}
-	return true
+	return claims.Add(n.Claims)
 }
 
 // CheckInCopies checks files as --checkers asks for, or in more copies if that
 // can't change the errors. In each copy, more can add to the reply about that
 // copy's files, and read takes it out again. known has the keys of errors in the
-// files that aren't checked again, the latest first.
-func (p *Program) CheckInCopies(ctx context.Context, files []*ast.SourceFile, known []map[tspath.PathKey][]int, more func(*ast.ReplyWriter, []*ast.SourceFile), read func(*ast.ReplyReader)) (*Found, bool) {
+// files that aren't checked again. The caller asks CouldLose then.
+func (p *Program) CheckInCopies(ctx context.Context, files []*ast.SourceFile, known map[tspath.PathKey][]int, more func(*ast.ReplyWriter, []*ast.SourceFile), read func(*ast.ReplyReader)) (*Found, bool) {
 	if len(files) == 0 {
-		return &Found{Settled: true}, true
+		return &Found{Noted: NewNoted()}, true
 	}
 	s := sharesOf[p.compilerCheckerPool]
 	var checked, others []*ast.SourceFile
@@ -176,7 +235,7 @@ func (p *Program) CheckInCopies(ctx context.Context, files []*ast.SourceFile, kn
 	}
 	if s.wide {
 		if owners := p.wideShares(checked); owners != nil {
-			if out, ok := p.checkShares(ctx, checked, others, owners, manyCopies, known, more, read); !ok || out.Settled {
+			if out, ok := p.checkShares(ctx, checked, others, owners, manyCopies, known, more, read); !ok || out.Settled && (known != nil || p.CouldLose(out.Lost, nil, nil) == "") {
 				return out, ok
 			}
 		}
@@ -185,10 +244,14 @@ func (p *Program) CheckInCopies(ctx context.Context, files []*ast.SourceFile, kn
 	if s.copies > 1 {
 		owners = p.goShares(checked, s.copies)
 	}
-	return p.checkShares(ctx, checked, others, owners, s.copies, known, more, read)
+	out, ok := p.checkShares(ctx, checked, others, owners, s.copies, known, more, read)
+	if ok && out.Settled && known == nil && p.CouldLose(out.Lost, nil, nil) != "" {
+		out.Settled = false
+	}
+	return out, ok
 }
 
-func (p *Program) checkShares(ctx context.Context, checked, others []*ast.SourceFile, owners map[*ast.SourceFile]int, copies int, known []map[tspath.PathKey][]int, more func(*ast.ReplyWriter, []*ast.SourceFile), read func(*ast.ReplyReader)) (*Found, bool) {
+func (p *Program) checkShares(ctx context.Context, checked, others []*ast.SourceFile, owners map[*ast.SourceFile]int, copies int, known map[tspath.PathKey][]int, more func(*ast.ReplyWriter, []*ast.SourceFile), read func(*ast.ReplyReader)) (*Found, bool) {
 	numbers := p.FileNumbers()
 	shares := make([][]*ast.SourceFile, copies)
 	for _, file := range checked {
@@ -204,6 +267,7 @@ func (p *Program) checkShares(ctx context.Context, checked, others []*ast.Source
 		w := &ast.ReplyWriter{Files: numbers}
 		w.Diagnostics(p.NewGlobalDiagnostics())
 		watch := p.Watch(numbers)
+		watch.AnyWay = known != nil // The rest was checked before.
 		for _, file := range shares[k] {
 			if list := watch.Check(ctx, file); len(list) > 0 {
 				w.Int(numbers[file])
@@ -221,27 +285,20 @@ func (p *Program) checkShares(ctx context.Context, checked, others []*ast.Source
 	if !ok {
 		return nil, false
 	}
-	out := &Found{Errors: make(map[*ast.SourceFile][]*ast.Diagnostic, len(checked)), Keys: map[tspath.PathKey][]int{}, Settled: true}
-	var elsewhere []map[tspath.PathKey][]int
-	agreed := Claims{}
+	out := &Found{Noted: NewNoted(), Errors: make(map[*ast.SourceFile][]*ast.Diagnostic, len(checked))}
 	for _, reply := range replies {
 		r := &ast.ReplyReader{Reply: reply, Files: p.files}
 		out.Globals = r.Diagnostics()
 		for i := r.Int(); i > 0; i = r.Int() {
 			out.Errors[p.files[i-1]] = r.Diagnostics()
 		}
-		found, list, settled := p.Settled(r, out.Keys)
-		elsewhere = append(elsewhere, found)
-		out.Claims = append(out.Claims, list...)
-		out.Settled = out.Settled && settled && agreed.Add(list)
+		out.Read(p, r)
 		if read != nil {
 			read(r)
 		}
 		slop.Asked = append(slop.Asked, r.Text()...)
 	}
-	for _, found := range elsewhere {
-		out.Settled = out.Settled && Agree(found, append([]map[tspath.PathKey][]int{out.Keys}, known...)...)
-	}
+	out.Settled = out.Settled && out.Agree(known, Claims{})
 	return out, true
 }
 
@@ -260,6 +317,37 @@ func (p *Program) WrongFromTheStart() (files []*ast.SourceFile) {
 		}
 	}
 	return files
+}
+
+// Copies is how many copies can check files at the same time.
+func (p *Program) Copies() int {
+	s := sharesOf[p.compilerCheckerPool]
+	if s.wide {
+		return manyCopies
+	}
+	return s.copies
+}
+
+// LeadsElsewhere says whether a name that a file has in both programs, such as
+// "./a", stands for another file now, or for one in only one of them.
+func (p *Program) LeadsElsewhere(old *Program, path tspath.PathKey) bool {
+	for name, to := range p.resolvedModules[path] {
+		was, ok := old.resolvedModules[path][name]
+		if !ok || was == to {
+			continue
+		} else if was == nil || to == nil {
+			return true
+		} else if was.ResolvedFileName != to.ResolvedFileName || was.AlternateResult != to.AlternateResult || was.Extension != to.Extension {
+			return true
+		}
+	}
+	for name, to := range p.typeResolutionsInFile[path] {
+		was, ok := old.typeResolutionsInFile[path][name]
+		if ok && was != to && (was == nil || to == nil || was.ResolvedFileName != to.ResolvedFileName) {
+			return true
+		}
+	}
+	return false
 }
 
 // Alone makes this copy do all of the work until the result is called.

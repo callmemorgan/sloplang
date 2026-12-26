@@ -2,10 +2,10 @@ package checker
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/evaluator"
 	"github.com/microsoft/TypeScript/tsc/internal/scanner"
 	"github.com/zeebo/xxh3"
 )
@@ -21,24 +21,35 @@ import (
 // declaration it comes from.
 //
 // The text doesn't depend on the order in which the checker made the types. So
-// a type inside itself is a number of steps outwards, and any other type is
-// written out again, or a hash of it. But the order of two declarations counts,
+// a type inside itself is a number of steps outwards. If the text already has a
+// type from the same circle, the second time is a number of types back in the text.
+// Any other type is a hash of its text. But the order of two declarations counts,
 // because the members of a union have the same order.
 type shape struct {
 	c      *Checker
 	file   *ast.SourceFile
 	text   []byte
-	names  map[string]bool // of statements in the file that the text relies on
-	within map[*Type]int   // the types around this place, and how deep each one is
-	depth  int             // how deep the next one is
-	low    int             // the outermost of them that the text mentions
+	names  map[string]bool    // of statements in the file that the text relies on
+	far    map[*ast.Node]bool // what the text needs outside of the statements in names, if the caller wants that
+	within map[*Type]int      // the types around this place, and how deep each one is
+	depth  int                // how deep the next one is
+	low    int                // the outermost of them that the text mentions
 	done   map[*Type]string
-	spots  []int // where the declarations in the file are that the text met so far
+	parts  map[*Type]part // those in the text that mention a type around them
+	open   []*Type        // the same ones, in the order in which they ended
+	count  int            // of the types that the text began since the outermost one
+	spots  []int          // where the declarations in the file are that the text met so far
 	keyed  map[*Type]keyed
 	keys   int
 	inside map[*ast.Symbol]int // how many types around this place come from the same declaration
 	left   int                 // how many more types to look at, or 0 to give up
+	start  uint32              // what the checker had instantiated before
+	read   map[*ast.Node]bool  // nodes whose names are in names
 }
+
+// A part has the number of a type in the text, and how deep the outermost type
+// is that it mentions. It is there until that one ends.
+type part struct{ index, low int }
 
 // A keyed type has gone through key: as which one, and with what depth.
 type keyed struct{ index, depth int }
@@ -46,24 +57,35 @@ type keyed struct{ index, depth int }
 // LargestShape limits the types to look at in one file. Giving up is safe, but
 // then every edit there counts for all files that use it. deepestShape finds a
 // type that leads to another one from the same declaration, and so on forever.
+// Objects in objects can also come from one declaration, such as a mapped type.
 const (
-	LargestShape = 60000
-	deepestShape = 5
+	LargestShape = 600000
+	deepestShape = 30
+)
+
+// mostShapeWork limits the types that the checker instantiates for the shapes in
+// one file. They can be parts that nothing else needs. The text of a type that is
+// inside mostShapeDepth others would be copied that often.
+const (
+	mostShapeWork  = 200_000
+	mostShapeDepth = 300
 )
 
 // DescribeTypes gives the shapes of what the checker found for some nodes in a
 // file, which are declarations, the class that a class extends, or the type
 // behind `typeof x` or `[x]`. It also lists the names in the file that they
-// rely on, and where the declarations are that have no name for this. It returns
-// false if there is no good description. left says how many more types it may
-// look at.
-func (c *Checker) DescribeTypes(nodes []*ast.Node, names map[string]bool, left *int) (text string, spots []int, ok bool) {
+// rely on, and where the declarations are that have no name for this. If far
+// isn't nil, it lists the statements in other files that the shapes name, and any
+// file that they name as a whole. It returns false if there is no good
+// description. left says how many more types it may look at.
+func (c *Checker) DescribeTypes(nodes []*ast.Node, names map[string]bool, far map[*ast.Node]bool, left *int, start uint32) (text string, spots []int, ok bool) {
 	if len(nodes) == 0 {
 		return "", nil, true
 	}
-	s := &shape{c: c, file: ast.GetSourceFileOfNode(nodes[0]), names: names, within: map[*Type]int{}, done: map[*Type]string{}, keyed: map[*Type]keyed{},
-		inside: map[*ast.Symbol]int{}, left: *left}
+	s := &shape{c: c, file: ast.GetSourceFileOfNode(nodes[0]), names: names, far: far, within: map[*Type]int{}, done: map[*Type]string{}, parts: map[*Type]part{}, keyed: map[*Type]keyed{},
+		inside: map[*ast.Symbol]int{}, left: *left, start: start, read: map[*ast.Node]bool{}}
 	defer func() { *left = s.left }()
+	limits := watched.limits
 	for _, node := range nodes {
 		symbol := node.Symbol()
 		switch {
@@ -73,7 +95,7 @@ func (c *Checker) DescribeTypes(nodes []*ast.Node, names map[string]bool, left *
 			s.add(c.checkComputedPropertyName(node))
 		case symbol == nil:
 			return "", nil, false
-		case ast.IsVariableDeclaration(node) && node.Type() != nil:
+		case ast.IsVariableDeclaration(node) && node.Type() != nil || ast.IsEnumMember(node):
 			// The checker takes the name in `x[key]` from the value of key.
 			value := c.getTypeOfExpression(node.Initializer())
 			if _, ok := tryGetNameFromType(value); ok {
@@ -87,10 +109,14 @@ func (c *Checker) DescribeTypes(nodes []*ast.Node, names map[string]bool, left *
 			if symbol.Flags()&ast.SymbolFlagsSetAccessor != 0 {
 				s.add(c.getWriteTypeOfSymbol(symbol))
 			}
+			if ast.IsVariableDeclaration(node) && node.Initializer() != nil && c.getTypeOfSymbol(symbol).flags&TypeFlagsESSymbol != 0 {
+				// The value can still be a unique symbol, and so a name.
+				s.add(c.getTypeOfExpression(node.Initializer()))
+			}
 		}
 		s.print("\n")
-		if s.left == 0 {
-			return "", nil, false
+		if s.left == 0 || watched.limits > limits {
+			return "", nil, false // or something in the text went too deep
 		}
 	}
 	order := slices.Clone(s.spots)
@@ -103,13 +129,20 @@ func (c *Checker) DescribeTypes(nodes []*ast.Node, names map[string]bool, left *
 
 func (s *shape) print(text string) { s.text = append(s.text, text...) }
 
-func (s *shape) number(n int) { s.text = append(strconv.AppendInt(s.text, int64(n), 10), ' ') }
+// number writes seven bits in each byte. All but the last one have the eighth.
+func (s *shape) number(n int) {
+	left := uint(n)
+	for ; left > 127; left >>= 7 {
+		s.text = append(s.text, byte(left)|128)
+	}
+	s.text = append(s.text, byte(left))
+}
 
 func (s *shape) yes(is bool) {
 	if is {
-		s.print("+")
+		s.text = append(s.text, '+')
 	} else {
-		s.print("-")
+		s.text = append(s.text, '-')
 	}
 }
 
@@ -148,11 +181,26 @@ func (s *shape) name(symbol *ast.Symbol) {
 	s.number(len(symbol.Declarations()))
 	if len(symbol.Declarations()) > 0 {
 		s.place(symbol.Declarations()[0])
+		for _, node := range symbol.Declarations()[1:] {
+			s.away(node)
+		}
 	}
 }
 
+// away notes the statement around a declaration in another file, or a file.
+func (s *shape) away(node *ast.Node) {
+	if file := ast.GetSourceFileOfNode(node); s.far == nil || file == nil || file == s.file && !ast.IsSourceFile(node) {
+		return
+	}
+	for node.Parent != nil && node.Parent.Kind != ast.KindSourceFile {
+		node = node.Parent
+	}
+	s.far[node] = true
+}
+
 func inFunction(symbol *ast.Symbol) bool {
-	return len(symbol.Declarations()) > 0 && ast.FindAncestor(symbol.Declarations()[0], ast.IsFunctionLike) != nil
+	return len(symbol.Declarations()) > 0 &&
+		ast.FindAncestor(symbol.Declarations()[0], func(node *ast.Node) bool { return ast.IsFunctionLike(node) || ast.IsClassStaticBlockDeclaration(node) }) != nil
 }
 
 // spot tells the first declaration of a symbol from others that the text has
@@ -179,13 +227,15 @@ func (s *shape) at(node *ast.Node) {
 
 // place writes where a declaration is: the file, the names that the statement
 // around it declares, and the way from there. It gives up on one in the same
-// file that is inside a function, because the caller doesn't compare that text.
+// file that is inside a function or a static block, because the caller doesn't
+// compare that text.
 func (s *shape) place(node *ast.Node) {
 	file := ast.GetSourceFileOfNode(node)
 	if file == nil {
 		s.left = 0
 		return
 	}
+	s.away(node)
 	if text, ok := placesOf[node]; ok && file != s.file {
 		s.print(text)
 		return
@@ -216,7 +266,7 @@ func (s *shape) way(file *ast.SourceFile, node *ast.Node) {
 		})
 		s.number(index)
 		s.yes(found)
-		if file == s.file && ast.IsFunctionLike(node.Parent) && node.Parent.Body() == node {
+		if file == s.file && (ast.IsFunctionLike(node.Parent) && node.Parent.Body() == node || ast.IsClassStaticBlockDeclaration(node.Parent)) {
 			s.left = 0
 		}
 	}
@@ -322,6 +372,11 @@ func (s *shape) add(t *Type) {
 		s.number(s.depth - depth)
 		s.low = min(s.low, depth)
 		return
+	} else if part, ok := s.parts[t]; ok {
+		s.print("~")
+		s.number(s.count - part.index)
+		s.low = min(s.low, part.low)
+		return
 	}
 	switch {
 	case c.isErrorType(t) || t == c.unresolvedType:
@@ -342,7 +397,7 @@ func (s *shape) add(t *Type) {
 	case t.flags&TypeFlagsLiteral != 0:
 		s.print("L")
 		s.number(int(t.flags & TypeFlagsLiteral))
-		s.quote(c.TypeToStringEx(t, nil, TypeFormatFlagsNoTruncation, nil))
+		s.quote(evaluator.AnyToString(t.AsLiteralType().value))
 		s.fresh(t)
 	case t.flags&TypeFlagsUniqueESSymbol != 0:
 		s.print("Q")
@@ -355,10 +410,14 @@ func (s *shape) add(t *Type) {
 // whole writes a hash of a type that has other types in it, or its text if that
 // mentions a type around it.
 func (s *shape) whole(t *Type) {
-	text, low, depth := s.text, s.low, s.depth
+	if s.c.instantiationCount = 0; s.c.TotalInstantiationCount-s.start > mostShapeWork || s.depth > mostShapeDepth {
+		s.left = 0
+	}
+	text, low, depth, index, open := s.text, s.low, s.depth, s.count, len(s.open)
 	s.text, s.low = nil, depth
 	s.within[t] = depth
 	s.depth++
+	s.count++
 	switch {
 	case t.flags&TypeFlagsUnion != 0:
 		s.print("U")
@@ -415,24 +474,59 @@ func (s *shape) whole(t *Type) {
 	delete(s.within, t)
 	s.depth--
 	if s.low < depth {
+		// Something inside can mention this type, and so all that it mentions.
+		for _, inside := range s.open[open:] {
+			s.parts[inside] = part{s.parts[inside].index, s.low}
+		}
+		s.parts[t] = part{index, s.low}
+		s.open = append(s.open, t)
 		s.text = append(text, s.text...)
 		s.low = min(s.low, low)
 		return
 	}
-	sum := xxh3.Hash128(s.text)
-	one := "{" + strconv.FormatUint(sum.Hi, 16) + " " + strconv.FormatUint(sum.Lo, 16) + "}"
+	// The hash stands for all of the parts in it.
+	s.end(open, 0)
+	s.count = index
+	sum := xxh3.Hash128(s.text).Bytes()
+	one := "{" + string(sum[:])
 	s.done[t] = one
 	s.text, s.low = append(text, one...), low
+}
+
+// end forgets the last parts, from one on, that mention nothing further out than
+// some depth.
+func (s *shape) end(from, depth int) {
+	kept := s.open[:from]
+	for _, t := range s.open[from:] {
+		if s.parts[t].low < depth {
+			kept = append(kept, t)
+		} else {
+			delete(s.parts, t)
+		}
+	}
+	s.open = kept
 }
 
 // source writes the text of a node, which could be anywhere.
 func (s *shape) source(node *ast.Node) {
 	s.place(node)
-	s.quote(scanner.GetTextOfNode(node))
-	if ast.GetSourceFileOfNode(node) == s.file {
+	text, ok := sourcesOf[node]
+	if !ok {
+		if text = scanner.GetTextOfNode(node); len(text) > 32 {
+			sum := xxh3.HashString128(text).Bytes()
+			text = "{" + string(sum[:])
+		}
+		sourcesOf[node] = text
+	}
+	s.quote(text)
+	if ast.GetSourceFileOfNode(node) == s.file && !s.read[node] {
+		s.read[node] = true
 		s.mentions(node)
 	}
 }
+
+// sourcesOf remembers what source writes for a node.
+var sourcesOf = map[*ast.Node]string{}
 
 func (s *shape) mentions(node *ast.Node) bool {
 	if ast.IsIdentifier(node) {
@@ -488,12 +582,14 @@ const namedKinds = ast.SymbolFlagsClass | ast.SymbolFlagsInterface | ast.SymbolF
 
 // named says whether a type is all that its symbol stands for, such as a class
 // or `typeof x` for a namespace x. An import can make another type from a
-// namespace.
+// namespace. The declarations of a function don't show its result.
 func (s *shape) named(t *Type) bool {
 	if t.symbol == nil || t.symbol.Flags()&namedKinds == 0 || t.objectFlags&(ObjectFlagsInstantiated|ObjectFlagsIsClassInstanceClone) != 0 {
 		return false
 	} else if t.objectFlags&ObjectFlagsClassOrInterface != 0 {
 		return true
+	} else if t.symbol.Flags()&ast.SymbolFlagsFunction != 0 {
+		return false
 	} else if len(t.symbol.Declarations()) == 0 {
 		return t == s.c.getTypeOfSymbol(t.symbol)
 	}
@@ -542,7 +638,7 @@ func (s *shape) key(t *Type, depth int) {
 	case t.flags&(TypeFlagsEnumLike|TypeFlagsUniqueESSymbol|TypeFlagsTypeParameter) != 0:
 		s.spot(t.symbol)
 	case t.flags&TypeFlagsLiteral != 0:
-		s.quote(s.c.TypeToStringEx(t, nil, TypeFormatFlagsNoTruncation, nil))
+		s.quote(evaluator.AnyToString(t.AsLiteralType().value))
 	case t.flags&TypeFlagsIndex != 0:
 		s.key(t.AsIndexType().target, depth-1)
 	case t.flags&TypeFlagsIndexedAccess != 0:
@@ -731,12 +827,23 @@ func (s *shape) member(p *ast.Symbol) {
 // treats a field in a class differently from one in an interface, for example,
 // and a call ends the flow only through names with a type of their own.
 func (s *shape) origin(p *ast.Symbol) {
+	if p.Flags()&ast.SymbolFlagsAlias != 0 {
+		// The spread of a namespace has the exports themselves.
+		if to := s.c.resolveSymbol(p); to != p {
+			s.print(">")
+			for _, node := range slices.Concat(p.Declarations(), to.Declarations()) {
+				s.away(node)
+			}
+			s.origin(to)
+		}
+	}
 	s.yes(p.ValueDeclaration() != nil)
 	s.number(len(p.Declarations()))
 	for _, node := range p.Declarations() {
 		s.number(int(node.Kind))
 		s.number(int(node.ModifierFlags()))
 		s.yes(node.Type() != nil)
+		s.yes(s.c.isDeclarationWithExplicitTypeAnnotation(node))
 		s.yes(ast.HasQuestionToken(node))
 		if name := ast.GetNameOfDeclaration(node); name != nil {
 			s.number(int(name.Kind)) // 0 and "0" are different keys
@@ -767,6 +874,7 @@ func (s *shape) signature(signature *Signature) {
 		}
 	}
 	var inside []*Type
+	depth, open := s.depth, len(s.open)
 	if extra := signature.extra; extra != nil {
 		// These can mention each other, so all of them come first.
 		for _, t := range extra.typeParameters {
@@ -802,5 +910,7 @@ func (s *shape) signature(signature *Signature) {
 	for _, t := range inside {
 		delete(s.within, t)
 	}
-	s.depth -= len(inside)
+	if s.depth = depth; len(inside) > 0 {
+		s.end(open, depth)
+	}
 }

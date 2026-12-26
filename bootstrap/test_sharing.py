@@ -131,7 +131,7 @@ fn again(g:G,me:usize)->Bytes = {{
     def test_a_failed_copy_leaves_nothing_behind(self):
         # One copy stops in the middle, while others wait for it or still work.
         faults = ("let x=heap_get(g.h,heap_len(g.h))", "let x=map_len(g.names)", 'let x=map_get(g.names,"x")', "let x=heap_part(g.h,heap_len(g.h))",
-                  'map_put(g.names,"x",1)', 'print_line("loud")')
+                  'map_put(g.names,"x",1)', 'print_line("loud")', "let ok=run_copies(0,buffer(),words(0),g,fill)")
         cases = "".join(f"    if at=={i} {{ {fault} }}\n" for i, fault in enumerate(faults))
         exe = self.native(FILL + f"""
 fn part(g:G,me:usize)->Bytes = {{

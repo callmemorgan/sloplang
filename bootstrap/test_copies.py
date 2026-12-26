@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +24,14 @@ fn main()->Unit = {
   print_num(word_len(ends))
 }
 """
+BUSY = """
+fn busy(ms:usize)->Unit = {
+  let from=monotonic_ms()
+  let mut n=usize_max()
+  while n>0 && monotonic_ms()-from<ms decreases n { n=n-1 }
+}
+"""
+NESTED = unittest.skipUnless(sys.platform == "linux", "a copy has no copies here")
 
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "needs fork")
@@ -30,14 +39,14 @@ class CopyTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def build(self, source, name="copies", flags=()):
+    def build(self, source, name="copies", flags=(), runtime=ROOT / "bootstrap"):
         path = self.root / f"{name}.slop"
         path.write_text(source)
         made = subprocess.run([COMPILER, "--no-verify", "--file", path], cwd=ROOT, capture_output=True)
         self.assertEqual(made.returncode, 0, made.stderr.decode())
         tool = self.root / name
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        *flags, f"-I{ROOT / 'bootstrap'}", "-pthread", "-x", "c", "-", "-lm", "-o", tool],
+                        *flags, f"-I{runtime}", "-pthread", "-x", "c", "-", "-lm", "-o", tool],
                        input=made.stdout, check=True)
         return tool
 
@@ -147,7 +156,6 @@ fn main()->Unit = {
             "index": 'let text="abc"\n  let x=text[i+5]',
             "write": 'let r=replace_durable("made","x")',
             "child": "",
-            "nested": "let ok=run_copies(1,buffer(),words(0),0,plain)",
             "threads": 'let n=sum_chunks("abc",10,1,0,visit)',
         }.items():
             for indirect in (False, True):
@@ -158,7 +166,6 @@ fn main()->Unit = {
                     source = uses + """
 type Act=static fn(usize)->Unit !{io,fs,alloc,args,clock,state,parallel,env,process}
 type Job={go:Act}
-fn plain(c:usize,i:usize)->Bytes = ""
 fn visit(c:usize,part:Bytes,at:usize)->usize = part.len
 fn act(i:usize)->Unit = {
   if i==1 {
@@ -174,6 +181,158 @@ fn work(c:usize,i:usize)->Bytes = {
                     want = [b"1", b"6", b"3"] if name == "nothing" else [b"0"] * 3
                     self.assertEqual((done.returncode, done.stdout.split(), done.stderr), (0, want, b""))
                     self.assertFalse((self.root / "made").exists())
+
+    @NESTED
+    def test_copies_of_a_copy(self):
+        """A copy is the caller for its own copies, which start from what it has changed."""
+        source = """
+type State={memo:Words,depth:usize}
+fn work(s:State,i:usize)->Bytes = {
+  word_set(s.memo,0,word_get(s.memo,0)*10+i+1)
+  if s.depth==3 { assert(i<2,"too many") }
+  if s.depth>=3 { return number_text(word_get(s.memo,0)) }
+  let dst=buffer()
+  let ends=words(0)
+  let ok=run_copies(if word_get(s.memo,0)==22 then 3 else 2,dst,ends,State(s.memo,s.depth+1),work)
+  assert(word_len(ends)==(if ok then 2 else 0),"replies")
+  buf_append(dst,if ok then ";" else "failed;")
+  buf_bytes(dst)
+}
+fn main()->Unit = {
+  let dst=buffer()
+  let s=State(words(1),1)
+  print_num(if run_copies(2,dst,words(0),s,work) then 1 else 0)
+  buf_write(dst)
+  print_bytes("\\n")
+  print_num(word_get(s.memo,0))
+}
+"""
+        self.assertEqual(self.outcome(source), ["1", "111112;121122;;211212;failed;;", "0"])
+
+    @NESTED
+    def test_nothing_leaves_a_copy_of_a_copy(self):
+        """No copy touches a file that the program is writing, however deep it is."""
+        source = """use std.fs.{NewFile,create_new,write_chunk,finish_new,cancel_new,replace_durable}
+use std.process.{capture}
+type State={file:NewFile,depth:usize}
+fn visit(c:usize,part:Bytes,at:usize)->usize = part.len
+fn act(file:NewFile)->Unit = {
+  let which=parse_num(arg(0))
+  if which==1 { let r=finish_new(file) }
+  if which==2 { let r=cancel_new(file) }
+  if which==3 { let r=write_chunk(file,"leak") }
+  if which==4 { let r=replace_durable("other","leak") }
+  if which==5 { print_line("leak") }
+  if which==6 { err_line("leak") }
+  if which==7 { let n=sum_chunks("abc",10,1,0,visit) }
+  if which==8 {
+    let mut args=Vec[Bytes]()
+    args.push("/bin/true")
+    let r=capture(args,"")
+  }
+}
+fn work(s:State,i:usize)->Bytes = {
+  if s.depth==0 {
+    if i==1 && arg(2)=="inside" { act(s.file) }
+    return "done"
+  }
+  let ok=run_copies(2,buffer(),words(0),State(s.file,s.depth-1),work)
+  if arg(2)=="after" { act(s.file) }
+  if ok then "whole" else "failed"
+}
+fn main()->Unit = match create_new("result") {
+  Err(e)=>print_num(e.code),
+  Ok(file)=>{
+    let first=write_chunk(file,"one ")
+    let dst=buffer()
+    let ok=run_copies(1,dst,words(0),State(file,parse_num(arg(1))),work)
+    print_line(buf_bytes(dst))
+    print_line(if read_into(buffer(),"result")==0 || read_into(buffer(),"other")==0 then "leak" else "clean")
+    let second=write_chunk(file,"two")
+    match finish_new(file) { Ok=>print_line("new"), Err(e)=>print_line("lost") }
+  }
+}
+"""
+        tool = self.build(source)
+        for which in range(9):
+            for depth, where in ((1, "inside"), (2, "inside"), (1, "after")):
+                with self.subTest(which=which, depth=depth, where=where):
+                    done = self.run_tool(tool, str(which), str(depth), where)
+                    # Only the copy around the one that failed learns about it.
+                    reply = ["whole"] if depth == 2 or not which else ["failed"] if where == "inside" else []
+                    self.assertEqual((done.returncode, done.stdout.decode().split(), done.stderr), (0, [*reply, "clean", "new"], b""))
+                    self.assertEqual((self.root / "result").read_text(), "one two")
+                    self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["copies", "copies.slop", "result"])
+                    (self.root / "result").unlink()
+
+    def test_a_copy_without_copies(self):
+        """Where the copies of a copy could outlive it, it can't start any."""
+        source = """
+fn inner(c:usize,i:usize)->Bytes = "inner"
+fn work(c:usize,i:usize)->Bytes = {
+  let dst=buffer()
+  let ok=run_copies(i,dst,words(0),0,inner)
+  join_bytes(if ok then "yes" else "no",buf_bytes(dst))
+}
+""" + CALL.replace("print_num(buf_size(dst))", 'buf_write(dst)\n  print_bytes("\\n")')
+        elsewhere = self.root / "elsewhere"
+        shutil.copytree(ROOT / "bootstrap", elsewhere, ignore=lambda at, names: [n for n in names if not n.endswith(".h")])
+        path = elsewhere / "copies.h"
+        path.write_text(path.read_text().replace("#ifdef __linux__", "#if 0"))
+        for linux in (True, False) if sys.platform == "linux" else (False,):
+            with self.subTest(linux=linux):
+                done = self.run_tool(self.build(source, runtime=ROOT / "bootstrap" if linux else elsewhere))
+                want = "yesyesinneryesinnerinner" if linux else "yesnono"
+                self.assertEqual((done.stdout.decode().split(), done.stderr), (["1", want, "3"], b""))
+
+    @unittest.skipUnless(sys.platform == "linux" and sys.maxsize >> 32, "a saved state needs 64-bit Linux")
+    def test_no_saved_state_in_a_copy(self):
+        """A copy would take the place of the state that the whole program saves."""
+        source = """
+type G={heap:WordHeap,map:WordMap,state:usize}
+fn work(g:G,i:usize)->Bytes = if g.state==1 then number_text(state_open(g.heap,g.map)) else "x"
+fn main()->Unit = {
+  let dst=buffer()
+  print_num(if run_copies(2,dst,words(0),G(word_heap(4096),word_map(),parse_num(arg(0))),work) then 1 else 0)
+  print_num(buf_size(dst))
+}
+"""
+        tool = self.build(source, flags=("-DSLOP_HEAP_WORDS=4096", "-DSLOP_NUMBERED_KEYS", "-DSLOP_KEY_BASE=((uintptr_t)1<<42)",
+                                         '-DSLOP_SAVED_STATE="KEEP"', "-fPIE", "-pie"))
+        for state, want in (("0", ["1", "2"]), ("1", ["0", "0"])):
+            with self.subTest(state=state):
+                done = self.run_tool(tool, state)
+                self.assertEqual((done.returncode, done.stdout.decode().split(), done.stderr), (0, want, b""))
+
+    @NESTED
+    def test_a_copy_with_copies_can_fail(self):
+        """Nothing goes on after a copy that waits for its own copies has failed or was stopped."""
+        source = """
+fn deeper(depth:usize,i:usize)->Bytes = {
+  if depth==0 { busy(20000) } else { let ok=run_copies(2,buffer(),words(0),depth-1,deeper) }
+  "late"
+}
+fn work(depth:usize,i:usize)->Bytes = {
+  if i==1 {
+    busy(300)
+    assert(false,"leak")
+  }
+  deeper(depth,0)
+}
+fn main()->Unit = {
+  let dst=buffer()
+  print_num(if run_copies(3,dst,words(0),parse_num(arg(0)),work) then 1 else 0)
+  print_num(buf_size(dst))
+}
+""" + BUSY
+        tool = self.build(source)
+        for depth in "012":
+            with self.subTest(depth=depth):
+                start = time.monotonic()
+                # The pipes only end when no process is left that has them.
+                done = self.run_tool(tool, depth)
+                self.assertEqual((done.returncode, done.stdout.decode().split(), done.stderr), (0, ["0", "0"], b""))
+                self.assertLess(time.monotonic() - start, 15)
 
     def test_ordinary_files(self):
         """A copy can read files by name, look at them and see clocks and the environment."""
@@ -193,11 +352,10 @@ fn work(c:usize,i:usize)->Bytes = {
     def test_failure_is_quick_and_complete(self):
         """One failed copy stops the others, leaves no child and allows another call."""
         source = """
-use std.process.{sleep_ms}
+
 fn slow(c:usize,i:usize)->Bytes = {
+  busy(if i==1 then 300 else 20000)
   if i==1 { assert(false,"leak") }
-  let mut n=0
-  while n>=0 decreases n { n=n+1-1 }
   "late"
 }
 fn good(c:usize,i:usize)->Bytes = "good"
@@ -209,10 +367,12 @@ fn main()->Unit = {
   print_num(if run_copies(2,dst,ends,0,good) then 1 else 0)
   buf_write(dst)
 }
-""".replace("use std.process.{sleep_ms}\n", "")
+""" + BUSY
+        tool = self.build(source)
         start = time.monotonic()
-        self.assertEqual(self.outcome(source), ["0", "0", "1", "goodgood"])
-        self.assertLess(time.monotonic() - start, 30)
+        done = self.run_tool(tool)
+        self.assertEqual((done.returncode, done.stdout.decode().split(), done.stderr), (0, ["0", "0", "1", "goodgood"], b""))
+        self.assertLess(time.monotonic() - start, 15)
 
     def test_a_caller_that_ignores_children(self):
         """With SIGCHLD ignored, the system would drop the results of the copies."""

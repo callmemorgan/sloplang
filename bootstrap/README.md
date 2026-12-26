@@ -143,7 +143,9 @@ The caller waits for all the copies. Then it either gets every reply or none:
 
 Asking for zero copies returns `true` and more than 256 returns `false`. If memory runs out while the finished replies are being appended, the program stops.
 
-A copy can use its own memory, read regular files by name, look at file metadata and read the clock and the environment. Those results can change between runs. Everything else that reaches outside the copy ends it at once and makes the call return `false`: output, standard input, error messages, writing files, opening pipes or devices, starting other programs and nested parallel work. That includes a failed check, which prints nothing. The runtime tests this when the operation happens, so it also covers calls through stored functions.
+A copy can use its own memory, read whole regular files by name, look at file metadata and read the clock and the environment. Those results can change between runs. A copy ends at once if it tries to print, read standard input, write files, open pipes or devices, read a file in parts with `open_input`, start another program or launch workers. The call then returns `false`. A failed check does the same and prints nothing. The runtime checks each operation when it happens, including calls through stored functions.
+
+On Linux, a copy can call `run_copies` too. Its copies start with everything it has changed so far, send their replies only to it and end when it ends. If one fails, the caller gets `false` and can go on. On other systems, asking for one or more copies inside a copy returns `false`. While the [heap is shared](#build-one-result-together), any nested call ends the calling copy, even if it asks for zero copies.
 
 The program stops if it calls `run_copies` while its own workers are active. The proof tools have no rule for it yet, so verified builds reject it. [The tests](test_copies.py) cover these cases.
 
@@ -151,7 +153,7 @@ The program stops if it calls `run_copies` while its own workers are active. The
 
 By default, a copy can only send back bytes. If the copies build something large, such as a project's syntax trees, they can put it straight into the caller's [`WordHeap`](#storage-and-borrowing) instead. This needs 64-bit Linux and a program built with both `-DSLOP_HEAP_WORDS=N` and `-DSLOP_NUMBERED_KEYS`.
 
-`heap_share(h,m,at)` shares the heap from word `at` on, along with the map `m`, with the copies that the next `run_copies` starts. `at` must be a multiple of 262,144, and the program must not have used any words from there on. The map must last until the program ends and have fewer than 1,572,864 keys. It returns `false` if the map doesn't, if no words are left or if this system can't share memory. When that happens, nothing changes.
+`heap_share(h,m,at)` shares the heap from word `at` on, along with the map `m`, with the copies that the next `run_copies` starts. `at` must be a multiple of 262,144, and the program must not have used any words from there on. The map must last until the program ends and have fewer than 1,572,864 keys. It returns `false` if the map breaks either rule, if no words are left or if this system can't share memory. When that happens, nothing changes. Only the program itself can share its heap, so a copy that calls `heap_share` ends at once.
 
 While the heap is shared, the caller and the copies use these operations:
 

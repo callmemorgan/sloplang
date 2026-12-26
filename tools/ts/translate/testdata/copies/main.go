@@ -44,9 +44,16 @@ func main() {
 	show("write", 1, func(i int) string { return fmt.Sprint(os.WriteFile("copies-test.tmp", nil, 0o644)) })
 	_, err := os.Stat("copies-test.tmp")
 	fmt.Println(err != nil)
-	show("nested", 1, func(i int) string {
-		_, ok := slop.Copies(1, func(int) string { return "x" })
-		return fmt.Sprint(ok)
+	show("nested", 2, func(i int) string {
+		into := i * 10
+		inner, ok := slop.Copies(3, func(k int) string {
+			into += k
+			if i == 1 && k == 2 {
+				panic("no")
+			}
+			return fmt.Sprint(into)
+		})
+		return fmt.Sprint(inner, ok, into)
 	})
 	show("again", 2, func(i int) string { return strings.Repeat("ab", i+1) })
 	big, ok := slop.Copies(4, func(i int) string { return strings.Repeat(fmt.Sprint(i), 100000) })

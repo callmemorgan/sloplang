@@ -485,6 +485,7 @@ static void slop_state_renew(SlopSeal *s);
 // 0 for an ordinary run, 1 for a program that goes on from a saved heap, and 2
 // plus the exit status when the saved answer still holds and is on stdout.
 static size_t sl_state_open(WordHeap h, WordMap m) {
+    slop_parent_only();
     (void)h;
     const char *folder = getenv(SLOP_SAVED_STATE);
     if (!folder || !*folder) return 0;

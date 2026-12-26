@@ -6,8 +6,15 @@
 // sends one reply through a pipe: the length, then the bytes. The caller adds
 // the replies only when every child sent a whole one and exited normally.
 // After heap_share, new heap words and new keys in one map belong to all of
-// them, and the caller keeps those under the same condition.
+// them, and the caller keeps those under the same condition. Otherwise a copy
+// can call run_copies too, and is the caller for its own copies. Those end with
+// it on Linux. Elsewhere they could go on alone, so it gets false instead.
 enum { SLOP_COPY_LIMIT = 256 };
+#ifdef __linux__
+enum { SLOP_COPIES_NEST = 1 };
+#else
+enum { SLOP_COPIES_NEST = 0 };
+#endif
 typedef Bytes (*SlopCopyVisit)(const void *, size_t);
 
 typedef struct {
@@ -16,6 +23,8 @@ typedef struct {
     uint8_t *data;
     size_t len, cap;
 } SlopCopy;
+
+static int slop_copy_reply = -1; // where this copy sends its reply
 
 static _Noreturn void slop_copy_child(SlopCopy *copies, size_t i, int fd, pid_t parent,
                                       const void *context, SlopCopyVisit visit) {
@@ -27,6 +36,9 @@ static _Noreturn void slop_copy_child(SlopCopy *copies, size_t i, int fd, pid_t 
     (void)parent;
 #endif
     for (size_t j = 0; j <= i; ++j) close(copies[j].fd);
+    // A copy of a copy has no use for the pipe of the copy it came from.
+    if (slop_copy_reply >= 0) close(slop_copy_reply);
+    slop_copy_reply = fd;
 #ifdef SLOP_SHARING
     slop_share_enter();
 #endif
@@ -87,10 +99,12 @@ static inline bool slop_copy_reap(SlopCopy *copies, size_t started, bool ok) {
 
 static inline bool slop_run_copies(size_t count, Buffer out, Words ends,
                                    const void *context, SlopCopyVisit visit) {
-    slop_parent_only();
-    require(!slop_workers_active && !slop_out.active && !slop_crew && !slop_pool,
+#ifdef SLOP_SHARING
+    if (slop_in_copy && slop_sharing()) _Exit(2);
+#endif
+    require((slop_in_copy || !slop_workers_active) && !slop_out.active && !slop_crew && !slop_pool,
             "run_copies needs a program with no active workers");
-    if (count > SLOP_COPY_LIMIT || !count) {
+    if (count > SLOP_COPY_LIMIT || !count || (slop_in_copy && !SLOP_COPIES_NEST)) {
 #ifdef SLOP_SHARING
         slop_share_close(!count);
 #endif

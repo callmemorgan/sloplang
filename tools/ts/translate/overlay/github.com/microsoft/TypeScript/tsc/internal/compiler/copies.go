@@ -11,6 +11,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/tracing"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"slop"
 )
 
@@ -246,8 +247,10 @@ type reply struct {
 	enums       []*ast.Node // see checker.EnumOrder
 	share       int
 	added       counts
-	own         []int // keys of the errors in its files, even if a comment hides them
-	elsewhere   []int // keys of errors that it found in other files
+	own         map[tspath.PathKey][]int // keys of the errors in its files, even if a comment hides them
+	elsewhere   []int                    // keys of errors that it found in other files
+	early       []int                    // files with one that it found while it checked an earlier file
+	writes      checker.Writes
 	claims      []claim
 	matters     bool // whether other files in this copy could change the errors
 }
@@ -271,7 +274,7 @@ func (p *Program) collectInCopies(c *checker.Checker, s *shares, sourceFiles []*
 	if s.wide {
 		if owners := p.wideShares(files); owners != nil {
 			replies, ok = p.checkInCopies(c, s, owners, true, sourceFiles, collect)
-			if ok = ok && !orderMatters(replies); ok {
+			if ok = ok && !p.orderMatters(replies); ok {
 				s.used = manyCopies
 			}
 		}
@@ -313,12 +316,19 @@ func (p *Program) collectInCopies(c *checker.Checker, s *shares, sourceFiles []*
 
 // orderMatters says whether Go could print something else, because it shares out
 // the files in another way. See checker.WatchErrors.
-func orderMatters(replies []reply) bool {
-	own := map[int]bool{}
+func (p *Program) orderMatters(replies []reply) bool {
+	own, lost := map[int]bool{}, NewLost()
 	for _, r := range replies {
-		for _, key := range r.own {
-			own[key] = true
+		for path, list := range r.own {
+			lost.Keys[path] = list
+			for _, key := range list {
+				own[key] = true
+			}
 		}
+		for _, i := range r.early {
+			lost.Early[p.files[i-1].PathKey()] = true
+		}
+		addWrites(lost.Writes, r.writes)
 	}
 	for _, r := range replies {
 		if r.matters || slices.ContainsFunc(r.elsewhere, func(key int) bool { return !own[key] }) {
@@ -326,7 +336,7 @@ func orderMatters(replies []reply) bool {
 		}
 	}
 	all := Claims{}
-	return slices.ContainsFunc(replies, func(r reply) bool { return !all.Add(r.claims) })
+	return slices.ContainsFunc(replies, func(r reply) bool { return !all.Add(r.claims) }) || p.CouldLose(lost, nil, nil) != ""
 }
 
 type Claims map[*ast.Node]claim
@@ -343,17 +353,80 @@ func (all Claims) Add(list []claim) bool {
 	return true
 }
 
-func writeClaims(w *ast.ReplyWriter, c *checker.Checker) {
-	c.Claims(func(about *ast.Node, yes bool, list []int) {
-		w.Node(about)
-		if yes {
-			w.Int(1)
-		} else {
-			w.Int(0)
+// ReadBefore is for the claims about a new version of a file. It says whether a
+// private member that its class doesn't use now is one that another file read
+// before. If so, the old version of the file has the declaration in that claim.
+func (all Claims) ReadBefore(list []claim) bool {
+	unused := map[string]bool{}
+	for _, c := range list {
+		if !c.yes && len(c.list) == 0 && privateMember(c.about) != "" {
+			unused[privateMember(c.about)] = true
 		}
-		w.Ints(list)
-	})
+	}
+	if len(unused) == 0 {
+		return false
+	}
+	for _, c := range all {
+		if c.yes && len(c.list) == 0 && unused[privateMember(c.about)] {
+			return true
+		}
+	}
+	return false
+}
+
+// Trim leaves out what is only about old versions of files, apart from what
+// ReadBefore needs.
+func (all Claims) Trim(p *Program) {
+	kept := map[string]bool{}
+	for node, c := range all {
+		if file := ast.GetSourceFileOfNode(node); p.GetSourceFileByPath(file.PathKey()) == file {
+			continue
+		}
+		name := ""
+		if c.yes && len(c.list) == 0 {
+			name = privateMember(node)
+		}
+		if name == "" || kept[name] {
+			delete(all, node)
+		}
+		kept[name] = true
+	}
+}
+
+// privateMember names a member of a class with what is around it, or gives "" for
+// any other declaration.
+func privateMember(node *ast.Node) string {
+	of := node.Parent
+	if ast.IsParameterDeclaration(node) && of != nil {
+		of = of.Parent // a property that the constructor declares
+	}
+	if of == nil || !ast.IsClassLike(of) || node.Name() == nil {
+		return ""
+	}
+	text := ast.GetTextOfPropertyName(node.Name())
+	for ; of.Parent != nil; of = of.Parent {
+		// Two classes with one name can be in different namespaces or functions.
+		if name := ast.GetNameOfDeclaration(of); name != nil {
+			around, _ := ast.TryGetTextOfPropertyName(name)
+			text += "\x00" + around
+		}
+	}
+	return text + "\x00" + string(ast.GetSourceFileOfNode(node).PathKey())
+}
+
+func writeClaims(w *ast.ReplyWriter, c *checker.Checker) {
+	c.Claims(func(about *ast.Node, yes bool, list []int) { writeClaim(w, about, yes, list) })
 	w.Int(0)
+}
+
+func writeClaim(w *ast.ReplyWriter, about *ast.Node, yes bool, list []int) {
+	w.Node(about)
+	if yes {
+		w.Int(1)
+	} else {
+		w.Int(0)
+	}
+	w.Ints(list)
 }
 
 func readClaims(r *ast.ReplyReader) (list []claim) {
@@ -361,6 +434,28 @@ func readClaims(r *ast.ReplyReader) (list []claim) {
 		list = append(list, claim{node, r.Int() > 0, r.Ints()})
 	}
 	return list
+}
+
+func addWrites(to, from checker.Writes) {
+	for at, when := range from {
+		to[at] |= when
+	}
+}
+
+func writeWrites(w *ast.ReplyWriter, writes checker.Writes) {
+	for at, when := range writes {
+		w.Node(at)
+		w.Int(when)
+	}
+	w.Int(0)
+}
+
+func readWrites(r *ast.ReplyReader) checker.Writes {
+	writes := checker.Writes{}
+	for node := r.Node(); node != nil; node = r.Node() {
+		writes[node] = r.Int()
+	}
+	return writes
 }
 
 // describe puts all that is known about the errors of a file in one text.
@@ -415,7 +510,8 @@ func (s *shares) keysIn(c *checker.Checker, file *ast.SourceFile) (keys []int) {
 }
 
 // errorKey is a number that stands for an error. It must be the same in all
-// copies.
+// copies. CouldLose needs the highest bits, which have its position, and the lowest
+// one.
 func (s *shares) errorKey(d *ast.Diagnostic) int { return errorKey(d, s.numbers[d.File()]) }
 
 func errorKey(d *ast.Diagnostic, file int) int {
@@ -428,7 +524,7 @@ func errorKey(d *ast.Diagnostic, file int) int {
 		number(int(b))
 	}
 	number(int(h >> 32))
-	return int(h >> 1)
+	return d.Pos()<<33 | int(h>>32)<<1 | keptForLast(d)
 }
 
 // checkInCopies gives up as soon as the order matters, if fussy is set. Otherwise
@@ -444,7 +540,7 @@ func (p *Program) checkInCopies(c *checker.Checker, s *shares, owners map[*ast.S
 		before := countsOf(c)
 		checker.StartAliasMarks()
 		w := &ast.ReplyWriter{Files: s.numbers}
-		var own []int
+		own := map[*ast.SourceFile][]int{}
 		doubts := map[*ast.SourceFile]string{}
 		checker.NobodyImports = p.nobodyImports
 		for i, file := range sourceFiles {
@@ -456,7 +552,9 @@ func (p *Program) checkInCopies(c *checker.Checker, s *shares, owners map[*ast.S
 					w.Diagnostics(list)
 				}
 				keys := s.keysIn(c, file)
-				own = append(own, keys...)
+				if len(keys) > 0 {
+					own[file] = keys
+				}
 				if fussy && c.FileInDoubt() {
 					doubts[file] = describe(s.numbers, list, keys)
 				}
@@ -466,7 +564,7 @@ func (p *Program) checkInCopies(c *checker.Checker, s *shares, owners map[*ast.S
 			}
 		}
 		w.Int(0)
-		// The other checkers that settle makes don't belong in this list.
+		// This comes before settle, which makes more checkers whose claims don't count.
 		writeClaims(w, c)
 		if fussy {
 			p.settle(c, s, owners, doubts, collect)
@@ -492,12 +590,24 @@ func (p *Program) checkInCopies(c *checker.Checker, s *shares, owners map[*ast.S
 		w.Int(after.symbols - before.symbols)
 		w.Int(after.types - before.types)
 		w.Int(after.instantiations - before.instantiations)
-		w.Ints(own)
+		for file, keys := range own {
+			w.Int(s.numbers[file])
+			w.Ints(keys)
+		}
+		w.Int(0)
 		var elsewhere []int
 		for _, d := range checker.FoundElsewhere() {
 			elsewhere = append(elsewhere, s.errorKey(d))
 		}
 		w.Ints(elsewhere)
+		var early []int
+		for in, file := range checker.FoundEarly() {
+			if s.numbers[file] < s.numbers[in] {
+				early = append(early, s.numbers[in])
+			}
+		}
+		w.Ints(early)
+		writeWrites(w, checker.FoundWrites())
 		if checker.OrderMatters() {
 			w.Int(1)
 		} else {
@@ -525,7 +635,11 @@ func (p *Program) checkInCopies(c *checker.Checker, s *shares, owners map[*ast.S
 		}
 		to.share = busy[k]
 		to.added = counts{r.Int(), r.Int(), r.Int()}
-		to.own, to.elsewhere = r.Ints(), r.Ints()
+		to.own = map[tspath.PathKey][]int{}
+		for i := r.Int(); i > 0; i = r.Int() {
+			to.own[p.files[i-1].PathKey()] = r.Ints()
+		}
+		to.elsewhere, to.early, to.writes = r.Ints(), r.Ints(), readWrites(r)
 		to.matters = r.Int() > 0
 	}
 	return out, true

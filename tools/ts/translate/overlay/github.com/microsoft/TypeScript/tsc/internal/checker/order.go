@@ -1,12 +1,17 @@
 package checker
 
 import (
+	"context"
 	"slices"
+	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/evaluator"
 	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
+	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
+	"github.com/microsoft/TypeScript/tsc/internal/printer"
 )
 
 // What a checker prints about a file almost never depends on the files that it
@@ -24,9 +29,22 @@ var watched struct {
 	matters   bool
 	elsewhere []*ast.Diagnostic
 
-	done  map[*ast.SourceFile]bool // files that this copy has checked
-	early map[*ast.SourceFile]bool // files with an error that was found before that
-	doubt bool                     // about the file that is being checked
+	done    map[*ast.SourceFile]bool            // files that this copy has checked
+	early   map[*ast.SourceFile]*ast.SourceFile // files with an error that was found before that, and while which file was checked
+	dropped map[*ast.SourceFile]bool            // files with an error that Go drops
+	late    bool                                // the errors that the checker keeps for last are being written
+	anew    bool                                // the next one could have needed a type that nobody needed before
+	wrote   bool                                // a type was written since the last error, in more than a name
+	keeps   *ast.Node                           // the place of the one that is being written
+	never   []func()                            // writes those that Go drops because it is writing others
+	peeks   bool                                // an error is only written to see which file it is in
+	peeked  *ast.SourceFile
+	trial   bool                     // this checker only tries whether an error gets lost
+	raised  map[*ast.SourceFile]bool // files with an error that came up, if that is all that matters
+	place   *ast.Node                // the errors here don't count for that
+	writes  Writes
+	hints   []*ast.Diagnostic // what the checker writes then that nobody sees
+	doubt   bool              // about the file that is being checked
 
 	enums     []*ast.Node    // whose values are being worked out, and so on
 	inOrder   []*ast.Node    // the first enum of each such stack
@@ -42,6 +60,8 @@ var watched struct {
 	before    map[*Type]*Type
 	starts    []*ast.Symbol // the first type of each such stack
 	asked     []*ast.Symbol // all types whose variance was needed outside of a stack
+
+	limits int // how often an error came up that noteOrder counts too
 
 	reads  []*ast.Node          // private members that other files read
 	unused []*ast.Node          // private members that their own file does not use
@@ -60,11 +80,276 @@ const manyTypes = 2_500_000
 func (c *Checker) WatchErrors(file *ast.SourceFile, checked map[*ast.SourceFile]int) {
 	watched.file, watched.checked = file, checked
 	if watched.done == nil {
-		watched.done, watched.early, watched.away = map[*ast.SourceFile]bool{}, map[*ast.SourceFile]bool{}, map[*ast.Symbol]bool{}
+		forgetErrors()
+	}
+	if watched.dropped[file] {
+		noteOrder() // The file seems to have fewer errors now.
 	}
 	watched.done[file], watched.doubt = true, false
 	c.instantiationStack = make([]*Type, 0, deepTypes)
 	c.freeRelater = nil
+}
+
+func forgetErrors() {
+	watched.done, watched.early, watched.dropped = map[*ast.SourceFile]bool{}, map[*ast.SourceFile]*ast.SourceFile{}, map[*ast.SourceFile]bool{}
+	watched.writes, watched.away = Writes{}, map[*ast.Symbol]bool{}
+	watched.trial, watched.raised, watched.place, watched.never, watched.keeps = false, nil, nil, nil, nil
+	watched.late, watched.peeks, watched.wrote = false, false, false
+}
+
+// Writes has the places where the checker wrote a type, almost always into an
+// error, and could have needed something for that which nobody needed before. If an
+// error comes up then, Go may drop it.
+type Writes map[*ast.Node]int
+
+const (
+	AtOnce   = 1 << iota // It wrote the type while it checked something.
+	AtTheEnd             // It wrote an error that it keeps for last.
+)
+
+// FoundWrites has those that this checker came by, in any file.
+func FoundWrites() Writes { return watched.writes }
+
+func noteWrite(at *ast.Node, when int) {
+	if at == nil {
+		at = watched.keeps
+	}
+	if at != nil && watched.checked != nil {
+		watched.writes[at] |= when
+	}
+}
+
+// Alone checks one file with this new checker. It lists the files with an error
+// that Go drops.
+func (c *Checker) Alone(ctx context.Context, file *ast.SourceFile, checked map[*ast.SourceFile]int) map[*ast.SourceFile]bool {
+	forgetErrors()
+	watched.trial = true
+	c.WatchErrors(file, checked)
+	c.GetDiagnostics(ctx, file)
+	return watched.dropped
+}
+
+// Starts gives the ways in which another file could get to places in one
+// declaration or expression. Each is a list for BringUp. Another file can start at
+// any declaration around the places, or have one of the places itself worked out
+// first, if the type of a variable depends on that.
+//
+// Other files don't always need all of this. Then BringUp can find an error that Go
+// never drops, which only costs time.
+func Starts(places []*ast.Node) (starts [][]*ast.Node) {
+	inner := Innermost(places[0])
+	nodes := Around(inner)
+	if len(nodes) == 0 || nodes[0] != inner {
+		nodes = slices.Insert(nodes, 0, inner)
+	}
+	slices.Reverse(nodes)
+	var hides *ast.Node // a function whose result doesn't depend on its body
+	for i, node := range nodes {
+		if hides != nil && isInBody(node, hides) {
+			nodes = nodes[:i]
+			break
+		}
+		if ast.IsFunctionLike(node) {
+			hides = nil
+			// A constructor and any function in JavaScript can give a class its members.
+			if (node.Type() != nil || ast.IsSetAccessorDeclaration(node)) && !ast.IsInJSFile(node) {
+				hides = node
+			}
+		}
+	}
+	for i := range nodes {
+		starts = append(starts, nodes[i:])
+	}
+	if nodes[len(nodes)-1] == inner && ast.IsExpressionNode(inner) {
+		if loop := inner.Parent; loop != nil && ast.IsForInOrOfStatement(loop) && loop.Expression() == inner && ast.IsVariableDeclarationList(loop.Initializer()) {
+			// The variable can be what needs this.
+			starts = append(starts, loop.Initializer().AsVariableDeclarationList().Declarations.Nodes)
+		}
+		for _, at := range places {
+			if at != inner && ast.IsExpressionNode(at) {
+				starts = append(starts, []*ast.Node{at})
+			}
+		}
+	}
+	return starts
+}
+
+// BringUp works out declarations, types and expressions as if this was for the text
+// of an error. The checker is new, so it knows as little as possible. It lists the
+// files with an error that Go drops.
+func (c *Checker) BringUp(nodes []*ast.Node, checked map[*ast.SourceFile]int) map[*ast.SourceFile]bool {
+	forgetErrors()
+	watched.trial = true
+	c.WatchErrors(nil, checked)
+	c.serializationLevel = maxSerializationLevel - 1
+	for _, node := range nodes {
+		c.currentNode = node
+		c.workOut(node)
+	}
+	c.currentNode = nil
+	c.serializationLevel = 0
+	c.produceDeferredDiagnostics()
+	return watched.dropped
+}
+
+// ComesUp is the quick way to find out that BringUp can't find anything. It lists
+// the files with an error that comes up at all while this new checker works out all
+// nodes of all starts. It writes every type, even deep inside the texts of other
+// errors. So an error that doesn't come up here doesn't come up with one start.
+//
+// If there is only one place, the error at that place doesn't count. It can't get
+// lost because of itself.
+func (c *Checker) ComesUp(starts [][]*ast.Node, places []*ast.Node, checked map[*ast.SourceFile]int) map[*ast.SourceFile]bool {
+	forgetErrors()
+	watched.raised = map[*ast.SourceFile]bool{}
+	if len(places) == 1 {
+		watched.place = places[0]
+	}
+	c.WatchErrors(nil, checked)
+	seen := map[*ast.Node]bool{}
+	for _, start := range starts {
+		for _, node := range start {
+			if !seen[node] {
+				seen[node] = true
+				c.currentNode = node
+				c.workOut(node)
+			}
+		}
+	}
+	c.currentNode = nil
+	c.produceDeferredDiagnostics()
+	return watched.raised
+}
+
+func raise(diagnostic *ast.Diagnostic) {
+	in, at := diagnostic.File(), watched.place
+	if at == nil || ast.GetSourceFileOfNode(at) != in || diagnostic.Pos() < at.Pos() || diagnostic.End() > at.End() {
+		watched.raised[in] = true
+	}
+}
+
+// mostTexts is how many texts ComesUp writes inside each other. An error only comes
+// up once, so there is an end to that anyway.
+const mostTexts = 20
+
+func isInBody(node, of *ast.Node) bool {
+	for ; node != nil; node = node.Parent {
+		if node.Parent == of {
+			return node == of.Body()
+		}
+	}
+	return false
+}
+
+// Innermost gives the declaration, type or whole expression that a node is in,
+// whichever is the smallest. The checker doesn't work out less than that at once. An
+// expression counts because the type of a variable can depend on code before it.
+func Innermost(at *ast.Node) *ast.Node {
+	inner := at
+	for ; at != nil; at = at.Parent {
+		if isDeclarationOrType(at) {
+			if ast.IsExpressionNode(inner) {
+				return inner
+			}
+			return at
+		}
+		if ast.IsExpressionNode(at) {
+			inner = at
+		}
+	}
+	return inner
+}
+
+// Around lists the declarations and types around a node, and the node itself if it
+// is one. It leaves out those that the checker can only get to with what is around
+// them.
+func Around(at *ast.Node) (nodes []*ast.Node) {
+	for ; at != nil; at = at.Parent {
+		if isDeclarationOrType(at) {
+			nodes = append(nodes, at)
+		}
+	}
+	return nodes
+}
+
+func isDeclarationOrType(node *ast.Node) bool {
+	return ast.IsTypeNode(node) || ast.IsFunctionLike(node) && node.Body() != nil || ast.IsClassLike(node) || ast.IsInterfaceDeclaration(node) || ast.IsTypeOrJSTypeAliasDeclaration(node) ||
+		ast.IsTypeParameterDeclaration(node) || ast.IsEnumMember(node) || ast.IsVariableDeclaration(node) || ast.IsParameterDeclaration(node) || ast.IsPropertyDeclaration(node) ||
+		ast.IsAnyExportAssignment(node) || assignsMember(node)
+}
+
+// assignsMember is for JavaScript, where this.x = 1 declares a member of a class.
+func assignsMember(node *ast.Node) bool { return ast.IsBinaryExpression(node) && node.Symbol() != nil }
+
+// declared lists a declaration, or those in its pattern.
+func declared(node *ast.Node) (list []*ast.Node) {
+	if name := node.Name(); name != nil && ast.IsBindingPattern(name) {
+		for _, element := range name.Elements() {
+			if element.Name() != nil {
+				list = append(list, declared(element)...)
+			}
+		}
+		return list
+	}
+	if node.Symbol() == nil {
+		return nil
+	}
+	return []*ast.Node{node}
+}
+
+func (c *Checker) workOut(node *ast.Node) {
+	switch {
+	case ast.IsTypeNode(node):
+		t := c.getTypeFromTypeNode(node)
+		c.getPropertiesOfType(t)
+	case ast.IsTypeParameterDeclaration(node):
+		t := c.getDeclaredTypeOfTypeParameter(c.getSymbolOfDeclaration(node))
+		c.getConstraintOfTypeParameter(t)
+		c.getDefaultFromTypeParameter(t)
+	case ast.IsEnumMember(node):
+		c.getEnumMemberValue(node)
+	case ast.IsFunctionLike(node):
+		sig := c.getSignatureFromDeclaration(node)
+		c.getReturnTypeOfSignature(sig)
+		c.getTypePredicateOfSignature(sig)
+	case ast.IsClassLike(node), ast.IsInterfaceDeclaration(node), ast.IsTypeOrJSTypeAliasDeclaration(node):
+		t := c.getDeclaredTypeOfSymbol(c.getSymbolOfDeclaration(node))
+		c.getPropertiesOfType(t)
+		if ast.IsClassLike(node) {
+			c.getPropertiesOfType(c.getTypeOfSymbol(c.getSymbolOfDeclaration(node)))
+		}
+	case !isDeclarationOrType(node):
+		if ast.IsExpressionNode(node) {
+			c.checkExpressionCached(node)
+		}
+	default:
+		for _, name := range declared(node) {
+			c.getTypeOfSymbol(c.getSymbolOfDeclaration(name))
+		}
+	}
+}
+
+// FoundEarly lists the files with an error that came up before the checker got to
+// them, or that Go drops then. It says which file was being checked.
+func FoundEarly() map[*ast.SourceFile]*ast.SourceFile { return watched.early }
+
+func foundEarly(in *ast.SourceFile) {
+	if _, ok := watched.early[in]; !ok {
+		watched.early[in] = watched.file
+	}
+}
+
+// drop is for an error that comes up in a file, and that Go doesn't add. The
+// checker finds each error only once, so this one is lost, unless the file was
+// checked before or by another checker. See compiler.CouldLose.
+func drop(in *ast.SourceFile) {
+	if in == nil || watched.done[in] {
+		noteOrder()
+	}
+	if _, checked := watched.checked[in]; checked {
+		foundEarly(in)
+		watched.dropped[in] = true
+	}
 }
 
 // getRelater makes room for half of the depth at which a comparison gives up.
@@ -91,7 +376,7 @@ func OrderMatters() bool { return watched.matters }
 // FileInDoubt says whether the errors of the file that was just checked could be
 // different if this checker had checked no other file. It is worth finding out.
 func (c *Checker) FileInDoubt() bool {
-	if watched.doubt || watched.early[watched.file] {
+	if _, early := watched.early[watched.file]; early || watched.doubt {
 		return true
 	}
 	// A stack was moved if it got deeper than the room that it had.
@@ -109,29 +394,139 @@ func (c *Checker) FileInDoubt() bool {
 func FoundElsewhere() []*ast.Diagnostic { return watched.elsewhere }
 
 // FoundIn has the errors that this checker knows in a file so far, including
-// those that a comment in the file hides.
+// those that a comment in the file hides or that are only hints in JavaScript.
 func (c *Checker) FoundIn(file *ast.SourceFile) []*ast.Diagnostic {
-	return c.diagnostics.GetDiagnosticsForFile(file)
+	list := c.diagnostics.GetDiagnosticsForFile(file)
+	for _, hint := range watched.hints {
+		if hint.File() == file {
+			list = append(slices.Clip(list), hint)
+		}
+	}
+	return list
+}
+
+func (c *Checker) addSuggestionDiagnostic(diagnostic *ast.Diagnostic) *ast.Diagnostic {
+	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
+	if watched.raised != nil {
+		raise(diagnostic)
+	}
+	if c.serializationLevel < maxSerializationLevel {
+		if watched.late && watched.checked != nil {
+			watched.hints = append(watched.hints, diagnostic)
+			if in := diagnostic.File(); in != watched.file && !watched.done[in] {
+				foundEarly(in)
+			}
+		}
+		return c.suggestionDiagnostics.Add(diagnostic)
+	}
+	return diagnostic
 }
 
 func (c *Checker) addDiagnostic(diagnostic *ast.Diagnostic) *ast.Diagnostic {
-	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
-	if c.serializationLevel < maxSerializationLevel {
-		if in := diagnostic.File(); watched.checked != nil {
-			if in == nil || circularOrTooDeep(diagnostic.Code()) {
-				noteOrder()
-			} else if in != watched.file {
-				if _, ok := watched.checked[in]; ok {
-					watched.elsewhere = append(watched.elsewhere, diagnostic)
-					if !watched.done[in] {
-						watched.early[in] = true
-					}
-				}
-			}
-		}
-		return c.diagnostics.Add(diagnostic)
+	in := diagnostic.File()
+	if watched.raised != nil {
+		raise(diagnostic)
+		return diagnostic
 	}
-	return diagnostic
+	if watched.peeks {
+		watched.peeked = in
+		return diagnostic
+	}
+	_, checked := watched.checked[in]
+	limit := in == nil || circularOrTooDeep(diagnostic.Code())
+	if limit {
+		watched.limits++
+	}
+	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
+	if c.serializationLevel >= maxSerializationLevel {
+		if limit {
+			noteOrder()
+		}
+		noteWritten(diagnostic)
+		drop(in)
+		return diagnostic
+	}
+	noteWritten(diagnostic)
+	if limit {
+		noteOrder()
+	} else if checked && in != watched.file {
+		watched.elsewhere = append(watched.elsewhere, diagnostic)
+		if !watched.done[in] {
+			foundEarly(in)
+		}
+	}
+	return c.diagnostics.Add(diagnostic)
+}
+
+// noteWritten is for an error with a type in its text. Its own place can be in
+// another file than what the checker was looking at.
+func noteWritten(diagnostic *ast.Diagnostic) {
+	if watched.wrote && watched.checked != nil && diagnostic.File() != nil {
+		noteWrite(nodeAt(diagnostic.File(), diagnostic.Pos()), AtOnce)
+	}
+	watched.wrote = false
+}
+
+// nodeAt finds the innermost node at a position.
+func nodeAt(file *ast.SourceFile, pos int) *ast.Node {
+	node := file.AsNode()
+	for inner := node; inner != nil; {
+		node, inner = inner, nil
+		node.ForEachChild(func(child *ast.Node) bool {
+			if child.Pos() <= pos && pos < child.End() {
+				inner = child
+			}
+			return inner != nil
+		})
+	}
+	return node
+}
+
+func (c *Checker) addDeferredDiagnostic(callback func()) {
+	at := c.currentNode
+	if watched.late && watched.raised == nil {
+		noteWrite(at, AtTheEnd)
+		if watched.trial {
+			c.peek(callback)
+			return
+		}
+		watched.never = append(watched.never, callback)
+		if at != nil {
+			drop(ast.GetSourceFileOfNode(at))
+		}
+		return
+	}
+	c.deferredDiagnosticCallbacks = append(c.deferredDiagnosticCallbacks, func() {
+		watched.anew, watched.keeps = true, at
+		if callback(); watched.anew {
+			noteWrite(at, AtTheEnd)
+		}
+		watched.keeps = nil
+	})
+}
+
+// peek finds out which file loses an error that Go doesn't write.
+func (c *Checker) peek(callback func()) {
+	if watched.peeks {
+		return
+	}
+	watched.peeks, watched.peeked = true, nil
+	callback()
+	watched.peeks = false
+	if watched.peeked != nil {
+		drop(watched.peeked)
+	}
+}
+
+// produceDeferredDiagnostics drops the errors that would be deferred while it
+// writes others, as Go does.
+func (c *Checker) produceDeferredDiagnostics() {
+	watched.late = true
+	for i := 0; i < len(c.deferredDiagnosticCallbacks); i++ {
+		c.deferredDiagnosticCallbacks[i]() // ComesUp can add more of them now.
+	}
+	watched.late = false
+	c.deferredDiagnosticCallbacks = nil
 }
 
 func circularOrTooDeep(code int32) bool {
@@ -142,13 +537,193 @@ func circularOrTooDeep(code int32) bool {
 	return false
 }
 
+// WrittenLast says whether the checker keeps such errors for the end of a file. If
+// another one comes up while it writes them, Go drops that.
+func WrittenLast(code int32) bool {
+	switch code {
+	case 2339, 2488, 2504, 2550, 2551, 2568, 2576, 2812:
+		return true
+	}
+	return false
+}
+
+// noteReturn is for a function whose return type is needed while it is being
+// worked out, which Go does without. In a circle of several functions, the results
+// then depend on which one came first. If two types are compared, that can be so
+// for one function as well, because Go remembers which types were equal.
+func (c *Checker) noteReturn(sig *Signature, alone bool) {
+	if of := sig.getComposite(); of != nil {
+		for _, one := range of.signatures {
+			c.noteReturn(one, alone)
+		}
+		return
+	}
+	if sig.resolvedReturnType != nil {
+		return
+	}
+	if start := c.findResolutionCycleStartIndex(sig, TypeSystemPropertyNameResolvedReturnType); start >= 0 && (alone || start < len(c.typeResolutions)-1) && !onlyHere(c.typeResolutions[start:]) {
+		noteOrder()
+	}
+}
+
+// inside says whether a declaration is in the body of a function with a written
+// return type. No other file can need its type.
+func inside(at *ast.Node) bool {
+	if ast.IsBinaryExpression(at) || ast.IsAccessExpression(at) {
+		return false // In JavaScript, this.x = 1 declares a member of the class.
+	}
+	for ; at.Parent != nil; at = at.Parent {
+		if of := at.Parent; ast.IsFunctionLike(of) && of.Type() != nil && of.Body() == at {
+			return true
+		}
+	}
+	return false
+}
+
 // The functions below are Go's own, apart from watching.
 
-// A circle of one is always entered at the same place.
+// Only the error about a missing property calls this. For most types it needs
+// nothing new, unless the text shows more of the type than a name.
+func (c *Checker) typeHasStaticProperty(propName string, containingType *Type) bool {
+	of := containingType.symbol
+	anew := containingType.flags&TypeFlagsUnionOrIntersection != 0 || of != nil && of.Flags()&(ast.SymbolFlagsVariable|ast.SymbolFlagsProperty|ast.SymbolFlagsAccessor|ast.SymbolFlagsAlias) != 0
+	watched.anew = anew
+	if of != nil {
+		prop := c.getPropertyOfType(c.getTypeOfSymbol(of), propName)
+		watched.anew = anew // Another error can have come up in between.
+		return prop != nil && prop.ValueDeclaration() != nil && ast.IsStatic(prop.ValueDeclaration())
+	}
+	return false
+}
+
+func (c *Checker) getTypeOfPropertyOfType(t *Type, name string) *Type {
+	if prop := c.getPropertyOfType(t, name); prop != nil {
+		t := c.getTypeOfSymbol(prop)
+		watched.anew = true
+		return t
+	}
+	return nil
+}
+
+func (c *Checker) typeToStringEx(t *Type, enclosingDeclaration *ast.Node, flags TypeFormatFlags, vc *VerbosityContext) string {
+	// Serialization of types can lead to (lazy) resolution of members, which can cause diagnostics that again require
+	// serialization of types. This can potentially result in infinite recursion and stack overflows. To prevent that,
+	// after a certain number of recursive invocations the function simply returns "?".
+	if c.serializationLevel >= maxSerializationLevel && (watched.raised == nil || c.serializationLevel >= mostTexts) {
+		watched.wrote = true
+		noteWrite(c.currentNode, AtOnce)
+		return "?"
+	}
+	newLine := ""
+	if flags&TypeFormatFlagsMultilineObjectLiterals != 0 {
+		newLine = "\n"
+	}
+	writer := printer.NewTextWriter(newLine, 0)
+	noTruncation := ((vc == nil || vc.MaxTruncationLength == 0) && c.compilerOptions.NoErrorTruncation == core.TSTrue) || (flags&TypeFormatFlagsNoTruncation != 0)
+	combinedFlags := toNodeBuilderFlags(flags) | nodebuilder.FlagsIgnoreErrors
+	if noTruncation {
+		combinedFlags = combinedFlags | nodebuilder.FlagsNoTruncation
+	}
+	nodeBuilder, release := c.getNodeBuilder()
+	defer release()
+	oldVerbosity := nodeBuilder.verbosity
+	nodeBuilder.verbosity = vc
+	defer func() {
+		nodeBuilder.verbosity = oldVerbosity
+	}()
+	at := c.currentNode
+	c.serializationLevel++
+	typeNode := nodeBuilder.TypeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder.InternalFlagsNone, nil)
+	c.serializationLevel--
+	if typeNode == nil {
+		panic("should always get typenode")
+	}
+	// The unresolved type gets a synthesized comment on `any` to hint to users that it's not a plain `any`.
+	// Otherwise, we always strip comments out.
+	var p *printer.Printer
+	if t == c.unresolvedType {
+		p = createPrinterWithDefaults(nodeBuilder.EmitContext())
+	} else {
+		p = createPrinterWithRemoveComments(nodeBuilder.EmitContext())
+	}
+	var sourceFile *ast.SourceFile
+	if enclosingDeclaration != nil {
+		sourceFile = ast.GetSourceFileOfNode(enclosingDeclaration)
+	}
+	p.Write(typeNode, sourceFile, writer, nil)
+	result := writer.String()
+	if strings.ContainsAny(result, "{([<") {
+		// It has more of a type than its name.
+		watched.anew, watched.wrote = true, true
+		noteWrite(at, AtOnce)
+	}
+
+	maxLength := defaultMaximumTruncationLength * 2
+	if vc != nil && vc.MaxTruncationLength > 0 {
+		maxLength = vc.MaxTruncationLength * 10 // hard cutoff matching Strada's absoluteMaximumLength
+	}
+	if noTruncation {
+		maxLength = noTruncationMaximumTruncationLength * 2
+	}
+	if maxLength > 0 && result != "" && len(result) >= maxLength {
+		if vc != nil {
+			vc.Truncated = true
+		}
+		return result[0:maxLength-len("...")] + "..."
+	}
+	return result
+}
+
+func (c *Checker) getContextualReturnType(functionDecl *ast.Node, contextFlags ContextFlags) *Type {
+	// If the containing function has a return type annotation, is a constructor, or is a get accessor whose
+	// corresponding set accessor has a type annotation, return statements in the function are contextually typed
+	returnType := c.getReturnTypeFromAnnotation(functionDecl)
+	if returnType != nil {
+		return returnType
+	}
+	// Otherwise, if the containing function is contextually typed by a function type with exactly one call signature
+	// and that call signature is non-generic, return statements are contextually typed by the return type of the signature
+	signature := c.getContextualSignatureForFunctionLikeDeclaration(functionDecl)
+	resolving := signature != nil && c.isResolvingReturnTypeOfSignature(signature)
+	if resolving {
+		c.noteReturn(signature, false)
+	}
+	if signature != nil && !resolving {
+		returnType := c.getReturnTypeOfSignature(signature)
+		functionFlags := ast.GetFunctionFlags(functionDecl)
+		if functionFlags&ast.FunctionFlagsGenerator != 0 {
+			return c.filterType(returnType, func(t *Type) bool {
+				return t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsVoid|TypeFlagsInstantiableNonPrimitive) != 0 || c.checkGeneratorInstantiationAssignabilityToReturnType(t, functionFlags, nil /*errorNode*/)
+			})
+		}
+		if functionFlags&ast.FunctionFlagsAsync != 0 {
+			return c.filterType(returnType, func(t *Type) bool {
+				return t.flags&(TypeFlagsAnyOrUnknown|TypeFlagsVoid|TypeFlagsInstantiableNonPrimitive) != 0 || c.getAwaitedTypeOfPromise(t) != nil
+			})
+		}
+		return returnType
+	}
+	iife := ast.GetImmediatelyInvokedFunctionExpression(functionDecl)
+	if iife != nil {
+		return c.getContextualType(iife, contextFlags)
+	}
+	return nil
+}
+
+func (c *Checker) getNonCircularReturnTypeOfSignature(sig *Signature) *Type {
+	if c.isResolvingReturnTypeOfSignature(sig) {
+		c.noteReturn(sig, true)
+		return c.anyType
+	}
+	return c.getReturnTypeOfSignature(sig)
+}
+
+// A circle of one is always entered at the same place, except in a loop. There, a
+// variable that is assigned can be a part of the circle that isn't in this list.
 func (c *Checker) pushTypeResolution(target TypeSystemEntity, propertyName TypeSystemPropertyName) bool {
 	resolutionCycleStartIndex := c.findResolutionCycleStartIndex(target, propertyName)
 	if resolutionCycleStartIndex >= 0 {
-		if len(c.typeResolutions)-resolutionCycleStartIndex > 1 {
+		if len(c.typeResolutions)-resolutionCycleStartIndex > 1 || len(c.flowLoopStack) > 0 {
 			noteOrder()
 		}
 		// A cycle was found
@@ -180,6 +755,7 @@ func (c *Checker) pushTypeResolution(target TypeSystemEntity, propertyName TypeS
 // onlyHere says whether nothing but the file that is being checked can lead to a
 // circle, so that no other file can enter it at another place.
 func onlyHere(circle []TypeResolution) bool {
+	hidden := true
 	for _, resolution := range circle {
 		var at *ast.Node
 		switch target := resolution.target.(type) {
@@ -193,8 +769,9 @@ func onlyHere(circle []TypeResolution) bool {
 		if at == nil || ast.GetSourceFileOfNode(at) != watched.file {
 			return false
 		}
+		hidden = hidden && inside(at)
 	}
-	return NobodyImports(watched.file)
+	return hidden || watched.checked != nil && NobodyImports(watched.file)
 }
 
 // NobodyImports says whether no file of the program can see this one.
@@ -327,7 +904,14 @@ const mostDeep = 500
 // It only does this for types that name a type parameter of a checked file. In
 // the declarations of some libraries, constraints do depend on the start, and
 // that hardly ever changes an error.
+//
+// It also finds out which files lost an error that Go never wrote.
 func (c *Checker) ConstraintsHold() bool {
+	never := watched.never
+	watched.never = nil
+	for _, callback := range never {
+		c.peek(callback)
+	}
 	watched.before = map[*Type]*Type{}
 	defer func() { watched.now = nil }()
 	tried := 0
@@ -386,6 +970,34 @@ func (c *Checker) namesChecked(t *Type, depth int) bool {
 		return named(c.getTypeArguments(t)...)
 	}
 	return false
+}
+
+func (c *Checker) checkExportSpecifier(node *ast.ExportSpecifierNode) {
+	c.checkAliasSymbol(node)
+	hasModuleSpecifier := node.Parent.Parent.ModuleSpecifier() != nil
+	c.checkModuleExportName(node.PropertyName(), hasModuleSpecifier)
+	c.checkModuleExportName(node.Name(), true /*allowStringLiteral*/)
+
+	if !hasModuleSpecifier {
+		exportedName := node.PropertyNameOrName()
+		if exportedName.Kind == ast.KindStringLiteral {
+			return // Skip for invalid syntax like this: export { "x" }
+		}
+		// find immediate value referenced by exported name (SymbolFlags.Alias is set so we don't chase down aliases)
+		symbol := c.resolveName(exportedName, exportedName.Text(), ast.SymbolFlagsValue|ast.SymbolFlagsType|ast.SymbolFlagsNamespace|ast.SymbolFlagsAlias, nil /*nameNotFoundMessage*/, true /*isUse*/, false)
+		if symbol == nil {
+			// The search for a similar name can go round in a circle of modules.
+			noteOrder()
+		}
+		if symbol != nil && (symbol == c.undefinedSymbol || symbol == c.globalThisSymbol || symbol.Declarations() != nil && ast.IsGlobalSourceFile(ast.GetDeclarationContainer(symbol.Declarations()[0]))) {
+			c.error(exportedName, diagnostics.Cannot_export_0_Only_local_declarations_can_be_exported_from_a_module, exportedName.Text())
+		} else {
+			c.markLinkedReferences(node, ReferenceHintExportSpecifier, nil /*propSymbol*/, nil /*parentType*/)
+		}
+	} else if c.program.GetEmitModuleFormatOfFile(ast.GetSourceFileOfNode(node)) == core.ModuleKindCommonJS &&
+		ast.ModuleExportNameIsDefault(node.PropertyNameOrName()) {
+		c.checkExternalEmitHelpers(node, ExternalEmitHelpersImportDefault)
+	}
 }
 
 func (c *Checker) getEnumMemberValue(node *ast.Node) evaluator.Result {

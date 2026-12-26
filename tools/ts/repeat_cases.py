@@ -5,14 +5,17 @@
 testdata/repeat_cases.json has small projects with one or more edits each. An
 edit is an object with the new text of some files in src, or null for a file to
 delete. "/lib/x.ts" is beside src instead, "tsconfig" has compiler options to
-add and "args" has more arguments for every run from there on. After every step TOOL runs with TS_STATE
-set and must give the same text and exit status as GO, which starts from
-scratch. In most cases the declarations of the changed file stay the same, or no
-import leads from that file to the one with the error.
+add and "args" has more arguments for every run from there on. After every step
+TOOL runs with TS_STATE set and must give the same text and exit status as GO,
+which starts from scratch. In most cases the declarations of the changed file
+stay the same, or no import leads from that file to the one with the error.
+
+The first run has to save a state, except where "saved" is false. There an error
+depends on the order in which files are checked, and TOOL must notice that.
 
 Every case that doesn't set its own kind of modules runs a second time with ES
 modules as Node has them. Then a file can take fewer things from another one
-without naming them.
+without naming them. "savedWithNode" overrides "saved" for that run.
 """
 import argparse
 import concurrent.futures
@@ -48,7 +51,7 @@ EDITS = [("[1, 2, 3]", "[4, 5]", 1), ("s += n", "s += n * 2", 1), ("let s = 0", 
          ("const names", "const more = 1;\nconst names", 1), ('{ v } from "./v";', '{ v, w } from "./v";\nvoid w;', 1),
          # The file itself and index.ts always count if a name differs.
          ("export const K", "export const added = 1;\nexport const K", 2), ("return l.a + v", 'return l.a > 0 ? 1 : 2', 4), ("add(n: number)", "add(n: number, m = 1)", 4),
-         ("w: number", "w: number; h?: number", 4), ('K = "k"', 'K = "l"', 2)]
+         ("w: number", "w: number; h?: number", 3), ('K = "k"', 'K = "l"', 2)]
 
 
 def as_modules(steps):
@@ -69,6 +72,8 @@ def as_modules(steps):
         if "tsconfig" in files:
             files["tsconfig"] = {**modules, **files["tsconfig"]}
         out.append(files)
+    if "savedWithNode" in out[0]:
+        out[0]["saved"] = out[0].pop("savedWithNode")
     return [{"/package.json": '{"type": "module"}', "tsconfig": modules, **out[0]}, *out[1:]]
 
 
@@ -96,25 +101,31 @@ def main():
             wrong, results, extra = [], set(), []
             for number, files in enumerate(steps):
                 for file, text in files.items():
+                    if file in ("saved", "savedWithNode"):
+                        continue
                     if file == "args":
                         extra = text
                         continue
                     if file == "tsconfig":
                         file, text = "/tsconfig.json", json.dumps({"compilerOptions": {**OPTIONS, **text}, "include": ["src"]})
                     path = root / (file[1:] if file.startswith("/") else "src/" + file)
-                    if text is None:
+                    if text is None or path.is_symlink():
                         path.unlink()
+                    if text is None:
                         continue
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(text)
+                    if isinstance(text, dict):
+                        path.symlink_to(text["link"])
+                    else:
+                        path.write_text(text)
                 want, _ = run(args.go, root, *extra)
                 got, notes = run(args.tool, root, *extra, TS_STATE=str(state), SLOP_STATE_WHY="1")
                 results.add(want)
                 if want != got:
                     wrong.append(f"after step {number} Go says\n{want[1]}and the saved state gives\n{got[1]}{got[2]}")
                 sources = any(re.search(r"\.[cm]?[jt]sx?$", path.name) for path in (root / "src").rglob("*"))
-                if number == 0 and any(state.glob("*.seal")) != sources:
-                    wrong.append(("the first run saved nothing: " if sources else "there was nothing to save: ") + " ".join(notes))
+                if number == 0 and any(state.glob("*.seal")) != (should := files.get("saved", sources)):
+                    wrong.append(("the first run saved nothing: " if should else "the first run shouldn't save: ") + " ".join(notes))
                 if counts and number and not any(note.startswith(f"state: checked {counts[number - 1]} of") for note in notes):
                     wrong.append(f"edit {number} should check {counts[number - 1]} files: " + " ".join(notes))
             # A case can depend on the first kind of modules.

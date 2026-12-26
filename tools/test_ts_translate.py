@@ -223,9 +223,10 @@ class TranslateTests(unittest.TestCase):
             translate.translate(SOURCE / "testdata/copies", ".", built, heap=1 << 22, cflags=["-O1"])
             got = subprocess.run([built], cwd=temp, capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
+        inner = "[0 1 2] true" if sys.platform == "linux" else "[  ] false"
         self.assertEqual(got.stdout.splitlines(), [
             "order true 3 40 2 0a|41 2 1ab|42 2 2abb", "40 1 true", "none true 0 ", "empty true 2 |", "panic false 3 ||",
-            "print false 1 ", "write false 1 ", "true", "nested false 1 ", "again true 2 ab|abab", "true 400000 3"])
+            "print false 1 ", "write false 1 ", "true", f"nested true 2 {inner} 0|[  ] false 10", "again true 2 ab|abab", "true 400000 3"])
 
     @unittest.skipUnless(sys.platform == "linux", "copies can only share memory on Linux")
     def test_shared(self):

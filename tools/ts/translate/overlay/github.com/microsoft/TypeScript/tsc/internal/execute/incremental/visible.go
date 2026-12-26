@@ -9,8 +9,9 @@ import (
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
-	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/scanner"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // An edit can only change errors in other files if those files can see it. They
@@ -26,13 +27,19 @@ import (
 // `f = () => c ? 1 : 2` and `f = (): 1 | 2 => c ? 1 : 2`, for example. But
 // `let x = f()` in another file is any number only for the first one.
 type visible struct {
+	r     *Repeat
 	file  *ast.SourceFile
 	at    int // where the next piece of text starts
 	text  []byte
 	names map[string]bool // that the text and the types so far mention
 	types []*ast.Node     // see checker.DescribeTypes
 	parts []part
+	far   map[string]bool // see part
 	fails bool
+	// What `import * as x` calls the modules that the file only uses as in x.name.
+	spaces map[string][]tspath.PathKey
+	// The modules that the statement adds to. It can use their names.
+	inside []tspath.PathKey
 }
 
 // A part is a statement or an imported name.
@@ -41,6 +48,33 @@ type part struct {
 	names map[string]bool // that it mentions
 	gives []string        // that it declares
 	spots []int           // see checker.DescribeTypes
+	far   map[string]bool // what it needs from other files, see needs
+	taken bool            // the name is from an import
+}
+
+// needs is how a part names something in another file: the path and an export, a
+// statement there after inner, or everything.
+func needs(path tspath.PathKey, name string) string { return string(path) + "\x00" + name }
+
+// A name after perhaps doesn't have to be one of that file.
+const (
+	whole   = "*"
+	perhaps = "\x04"
+)
+
+// taken gives what a file needs that imports a name from another one. The default
+// export of some modules can be all of the module.
+func (r *Repeat) taken(path tspath.PathKey, name string) string {
+	if to := r.program.GetSourceFileByPath(path); name == ast.InternalSymbolNameDefault && to != nil && r.allIsDefault(to) {
+		return whole
+	}
+	return name
+}
+
+// allIsDefault says whether the default export of a module can be all of it. That
+// goes for CommonJS modules and declaration files.
+func (r *Repeat) allIsDefault(file *ast.SourceFile) bool {
+	return file.IsDeclarationFile || ast.IsSourceFileJS(file) || r.program.GetImpliedNodeFormatForEmit(file) == core.ModuleKindCommonJS
 }
 
 // mostExports limits the work of comparing the exports of a file one by one.
@@ -48,16 +82,21 @@ const mostExports = 500
 
 // declared stands for everything that a file adds to other modules or to the
 // global scope. A name after placed is that of a statement that other files can
-// see something of. Those have the same order as in the file.
+// see something of. Those have the same order as in the file. A name after inner
+// is one that a statement declares, whether or not the file exports it.
 const (
 	declared = "\x01"
 	placed   = "\x02"
+	inner    = "\x03"
 )
 
-// writeVisible has a line for each name that a file exports: the name, a hash of
-// all that other files could find out through it, and where the declarations are
-// that this includes. The result is empty if there is no telling.
-func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile) string {
+// writeVisible has a line for each name that a file exports or that something
+// visible in it declares: the name, a hash of all that other files could find out
+// through it, and where the declarations are that this includes. The result is
+// empty if there is no telling. If far isn't nil, it gets what each name needs
+// from other files.
+func (r *Repeat) writeVisible(ctx context.Context, file *ast.SourceFile, far map[string]map[string]bool) string {
+	p := r.program
 	if ast.IsSourceFileJS(file) || file.IsDeclarationFile || !ast.IsExternalModule(file) || file.Symbol == nil {
 		return ""
 	}
@@ -68,7 +107,12 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 	c, done := p.GetTypeCheckerForFile(ctx, file)
 	defer done()
 	s := &snapshot{options: p.Options()}
-	v := &visible{file: file, names: map[string]bool{}}
+	v := &visible{r: r, file: file, names: map[string]bool{}, spaces: map[string][]tspath.PathKey{}}
+	for _, statement := range file.Statements.Nodes {
+		if name := namespace(statement); name != "" && far != nil && r.onlyNames(file, name) {
+			r.modules(file, statement.AsImportDeclaration().ModuleSpecifier, func(path tspath.PathKey) { v.spaces[name] = append(v.spaces[name], path) })
+		}
+	}
 	statements := file.Statements.Nodes
 	parts := map[*ast.Node]*part{}
 	// The text of an error can depend on whether a type is exported, and so can
@@ -83,7 +127,7 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 			also[statement.Expression().Text()] += " as default"
 		}
 	}
-	all, left := map[string]bool{}, checker.LargestShape
+	all, left, before := map[string]bool{}, checker.LargestShape, c.TotalInstantiationCount
 	for again := true; again; {
 		again = false
 		v.names = all
@@ -92,19 +136,49 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 				continue
 			}
 			again = true
-			v.names, v.text, v.types = map[string]bool{}, nil, nil
-			v.at = scanner.GetTokenPosOfNode(statement, file, false)
+			v.names, v.text, v.types, v.far = map[string]bool{}, nil, nil, nil
+			var nodes map[*ast.Node]bool
+			if far != nil {
+				v.far, nodes = map[string]bool{}, map[*ast.Node]bool{}
+			}
+			v.at, v.inside = scanner.GetTokenPosOfNode(statement, file, false), nil
+			if far != nil && adds(statement) && ast.IsStringLiteral(statement.Name()) {
+				r.modules(file, statement.Name(), func(path tspath.PathKey) { v.inside = append(v.inside, path) })
+			}
 			v.visit(statement)
 			v.text = append(v.text, file.Text()[v.at:statement.End()]...)
-			text, spots, ok := c.DescribeTypes(v.types, v.names, &left)
+			named := map[string]bool{}
+			text, spots, ok := c.DescribeTypes(v.types, named, nodes, &left, before)
 			if !ok {
 				return ""
+			}
+			for name := range named {
+				v.names[name] = true
+				for _, path := range v.spaces[name] {
+					v.far[needs(path, whole)] = true
+				}
 			}
 			v.text = append(append(v.text, '\n'), text...)
 			for _, name := range checker.DeclaredNames(statement) {
 				v.text = append(v.text, also[name]...)
 			}
-			parts[statement] = &part{hash: s.computeHash(string(v.text)), names: v.names, spots: spots}
+			for node := range nodes {
+				path := r.key(ast.GetSourceFileOfNode(node).PathKey())
+				names := []string{whole}
+				if declared := checker.DeclaredNames(node); len(declared) > 0 {
+					names = declared
+				}
+				for _, name := range names {
+					if name != whole {
+						name = inner + name
+					}
+					v.far[needs(path, name)] = true
+				}
+			}
+			if clause := exportClause(statement); far != nil && clause != nil && ast.IsNamespaceExport(clause) {
+				r.modules(file, statement.AsExportDeclaration().ModuleSpecifier, func(path tspath.PathKey) { v.far[needs(path, whole)] = true })
+			}
+			parts[statement] = &part{hash: s.computeHash(string(v.text)), names: v.names, spots: spots, far: v.far}
 			maps.Copy(all, v.names)
 			v.names = all
 		}
@@ -133,10 +207,10 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 	}
 	var lines []string
 	for name, symbol := range exports {
-		if strings.ContainsAny(name, "\x00\x01\x02\n") {
+		if strings.ContainsAny(name, "\x00\x01\x02\x03\x04\n") {
 			return ""
 		}
-		text, start, spots := "", map[string]bool{}, []int(nil)
+		text, start, spots, own := "", map[string]bool{}, []int(nil), map[string]bool{}
 		for _, declaration := range symbol.Declarations() {
 			if ast.IsExportSpecifier(declaration) {
 				from := declaration.Parent.Parent.AsExportDeclaration()
@@ -146,6 +220,11 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 				}
 				if from.ModuleSpecifier != nil {
 					text += file.Text()[from.ModuleSpecifier.Pos():from.AsNode().End()]
+					if far != nil {
+						r.modules(file, from.ModuleSpecifier, func(path tspath.PathKey) {
+							own[needs(path, r.taken(path, declaration.PropertyNameOrName().Text()))] = true
+						})
+					}
 				} else {
 					start[declaration.PropertyNameOrName().Text()] = true
 				}
@@ -160,23 +239,30 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 			}
 			text += one.hash
 			spots = append(spots, one.spots...)
+			maps.Copy(own, one.far)
 			maps.Copy(start, one.names)
 			for _, name := range one.gives {
 				start[name] = true
 			}
 		}
-		lines = append(lines, v.line(s, name, text, spots, start, given))
+		lines = append(lines, v.line(s, name, text, spots, start, given, own, far))
 	}
-	text, start, spots := "", map[string]bool{}, []int(nil)
+	for name, parts := range given {
+		if !imported(v.parts, parts) {
+			lines = append(lines, v.line(s, inner+name, "", nil, map[string]bool{name: true}, given, map[string]bool{}, far))
+		}
+	}
+	text, start, spots, own := "", map[string]bool{}, []int(nil), map[string]bool{}
 	for _, statement := range statements {
 		if adds(statement) {
 			text += parts[statement].hash
 			spots = append(spots, parts[statement].spots...)
+			maps.Copy(own, parts[statement].far)
 			maps.Copy(start, parts[statement].names)
 		}
 	}
 	if text != "" {
-		lines = append(lines, v.line(s, declared, text, spots, start, given))
+		lines = append(lines, v.line(s, declared, text, spots, start, given, own, far))
 	}
 	slices.Sort(lines)
 	seen := map[string]int{}
@@ -190,9 +276,23 @@ func writeVisible(ctx context.Context, p *compiler.Program, file *ast.SourceFile
 	return "\n" + strings.Join(lines, "")
 }
 
-// line writes what other files can find out through a name.
-func (v *visible) line(s *snapshot, name, text string, spots []int, start map[string]bool, given map[string][]int) string {
-	behind, more := v.behind(start, given)
+// imported says whether some parts are all names that the file imports.
+func imported(all []part, parts []int) bool {
+	for _, i := range parts {
+		if !all[i].taken {
+			return false
+		}
+	}
+	return true
+}
+
+// line writes what other files can find out through a name. own is what its own
+// text needs from other files.
+func (v *visible) line(s *snapshot, name, text string, spots []int, start map[string]bool, given map[string][]int, own map[string]bool, far map[string]map[string]bool) string {
+	behind, more := v.behind(start, given, own)
+	if far != nil {
+		far[name] = own
+	}
 	line := name + "\x00" + s.computeHash(text+behind) + "\x00"
 	for _, spot := range append(spots, more...) {
 		line += strconv.Itoa(spot) + " "
@@ -270,8 +370,9 @@ func sameOrder(from, to []int) bool {
 	return true
 }
 
-// behind joins the hashes and the places of all parts that some names lead to.
-func (v *visible) behind(names map[string]bool, given map[string][]int) (hashes string, spots []int) {
+// behind joins the hashes and the places of all parts that some names lead to. It
+// adds what they need from other files to far.
+func (v *visible) behind(names map[string]bool, given map[string][]int, far map[string]bool) (hashes string, spots []int) {
 	found := make([]bool, len(v.parts))
 	var queue []int
 	add := func(names map[string]bool) {
@@ -295,6 +396,7 @@ func (v *visible) behind(names map[string]bool, given map[string][]int) (hashes 
 		if found[i] {
 			text.WriteString(one.hash)
 			spots = append(spots, one.spots...)
+			maps.Copy(far, one.far)
 		}
 	}
 	return text.String(), spots
@@ -312,21 +414,31 @@ func (v *visible) imports(s *snapshot, statement *ast.Node) {
 	if declaration.ImportClause.IsTypeOnly() {
 		from += " type"
 	}
-	add := func(name *ast.Node, text string) {
-		v.parts = append(v.parts, part{hash: s.computeHash("import " + text + " from" + from), gives: []string{name.Text()}})
+	var paths []tspath.PathKey
+	if v.far != nil {
+		v.r.modules(v.file, declaration.ModuleSpecifier, func(path tspath.PathKey) { paths = append(paths, path) })
+	}
+	add := func(name *ast.Node, text, takes string) {
+		one := part{hash: s.computeHash("import " + text + " from" + from), gives: []string{name.Text()}, taken: true, far: map[string]bool{}}
+		if v.spaces[name.Text()] == nil {
+			for _, path := range paths {
+				one.far[needs(path, v.r.taken(path, takes))] = true
+			}
+		}
+		v.parts = append(v.parts, one)
 	}
 	if name := declaration.ImportClause.Name(); name != nil {
-		add(name, "default "+name.Text())
+		add(name, "default "+name.Text(), "default")
 	}
 	if bindings := clause.NamedBindings; bindings != nil && ast.IsNamespaceImport(bindings) {
-		add(bindings.Name(), "* "+bindings.Name().Text())
+		add(bindings.Name(), "* "+bindings.Name().Text(), whole)
 	} else if bindings != nil {
 		for _, element := range bindings.Elements() {
 			text := element.PropertyNameOrName().Text() + " " + element.Name().Text()
 			if element.IsTypeOnly() {
 				text += " type"
 			}
-			add(element.Name(), text)
+			add(element.Name(), text, element.PropertyNameOrName().Text())
 		}
 	}
 }
@@ -392,7 +504,13 @@ func (v *visible) visit(node *ast.Node) bool {
 	case ast.IsIdentifier(node):
 		if !ofMember(node) {
 			v.names[node.Text()] = true
+			if v.far != nil {
+				v.member(node)
+			}
 		}
+	case v.far != nil && (ast.IsImportTypeNode(node) || ast.IsExternalModuleReference(node) || ast.IsCallExpression(node)):
+		// `import("./a").A`, `import a = require("./a")` and the like.
+		v.modules(node)
 	case ast.IsTypeQueryNode(node) || ast.IsComputedPropertyName(node):
 		// Its type depends on the assignments before it.
 		v.types = append(v.types, node)
@@ -424,11 +542,13 @@ func (v *visible) visit(node *ast.Node) bool {
 		}
 		if node.Type() == nil || ast.IsBindingPattern(node.Name()) {
 			v.open(node)
-		} else if ast.IsVariableDeclaration(node) && hidden != nil {
+		} else if ast.IsVariableDeclaration(node) && couldName(node.Initializer()) {
 			v.types = append(v.types, node)
 		}
 		v.members(node)
 		v.members(node.Initializer())
+	case ast.IsEnumMember(node) && couldName(node.Initializer()):
+		v.types = append(v.types, node)
 	case ast.IsExportAssignment(node):
 		if value := node.Expression(); !constant(value) && !hasClass(value) {
 			hidden = value
@@ -446,6 +566,56 @@ func (v *visible) visit(node *ast.Node) bool {
 		return false
 	})
 	return false
+}
+
+// member notes which name in a module the text uses, as in `space.name`.
+func (v *visible) member(name *ast.Node) {
+	for _, path := range v.inside {
+		v.far[needs(path, perhaps+name.Text())] = true
+	}
+	paths := v.spaces[name.Text()]
+	if paths == nil {
+		return
+	}
+	takes := whole
+	switch of := name.Parent; of.Kind {
+	case ast.KindPropertyAccessExpression:
+		takes = of.Name().Text()
+	case ast.KindQualifiedName:
+		takes = of.AsQualifiedName().Right.Text()
+	}
+	for _, path := range paths {
+		v.far[needs(path, v.r.taken(path, takes))] = true
+	}
+}
+
+// modules notes that the text needs all of the modules that a node names.
+func (v *visible) modules(node *ast.Node) {
+	for _, specifier := range v.file.Imports() {
+		if specifier.Pos() >= node.Pos() && specifier.End() <= node.End() {
+			v.r.modules(v.file, specifier, func(path tspath.PathKey) { v.far[needs(path, whole)] = true })
+		}
+	}
+}
+
+// exportClause is the part of an export declaration in front of from.
+func exportClause(statement *ast.Node) *ast.Node {
+	if !ast.IsExportDeclaration(statement) || statement.AsExportDeclaration().ModuleSpecifier == nil {
+		return nil
+	}
+	return statement.AsExportDeclaration().ExportClause
+}
+
+// namespace gives the name of `import * as name`.
+func namespace(statement *ast.Node) string {
+	if !ast.IsImportDeclaration(statement) || statement.AsImportDeclaration().ImportClause == nil {
+		return ""
+	}
+	bindings := statement.AsImportDeclaration().ImportClause.AsImportClause().NamedBindings
+	if bindings == nil || !ast.IsNamespaceImport(bindings) {
+		return ""
+	}
+	return bindings.Name().Text()
 }
 
 // ofMember says whether a name can only be that of a member, as x is in `a.x`
@@ -498,6 +668,20 @@ func (v *visible) members(node *ast.Node) {
 	}
 }
 
+// couldName says whether a variable or an enum member with this value can stand
+// for a name in `x[key]` that the text of the value doesn't tell.
+func couldName(value *ast.Node) bool {
+	if value == nil {
+		return false
+	}
+	switch value.Kind {
+	case ast.KindStringLiteral, ast.KindNoSubstitutionTemplateLiteral, ast.KindNumericLiteral, ast.KindBigIntLiteral, ast.KindTrueKeyword, ast.KindFalseKeyword,
+		ast.KindNullKeyword, ast.KindObjectLiteralExpression, ast.KindArrayLiteralExpression, ast.KindArrowFunction, ast.KindFunctionExpression, ast.KindClassExpression:
+		return false
+	}
+	return true
+}
+
 // constant says whether Go could work out a value, which enums and types use
 // even if it comes from another file.
 func constant(node *ast.Node) bool {
@@ -524,7 +708,10 @@ func constant(node *ast.Node) bool {
 	return false
 }
 
-// hasClass looks for class expressions outside of functions.
+// hasClass looks for class expressions, but not in the bodies of functions.
 func hasClass(node *ast.Node) bool {
-	return node.Kind == ast.KindClassExpression || !ast.IsFunctionLike(node) && node.ForEachChild(hasClass)
+	return node.Kind == ast.KindClassExpression ||
+		node.ForEachChild(func(child *ast.Node) bool {
+			return (!ast.IsFunctionLike(node) || child != node.Body()) && hasClass(child)
+		})
 }
