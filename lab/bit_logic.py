@@ -238,6 +238,7 @@ class Words:
         self.ops = ops
         self.known = {}
         self.tables = {}
+        self.shared = {}
         self.used = False
         self.depth = 0  # The number of all(...) around the current expression.
 
@@ -364,8 +365,12 @@ class Words:
         inputs = {id(v):v for v in (*left[0], *right[0])}
         if len(inputs) > 6:
             return self.expand(op, x, y, lo, hi)
-        positions = {key:i for i,key in enumerate(inputs)}
-        count = 1 << len(inputs)
+        # Give each live input the same column on either side of an
+        # identity. Only the truth table uses this order. Expand the first
+        # expression in source order, so saved proofs keep the same terms.
+        names = tuple(sorted(inputs))
+        positions = {key: i for i, key in enumerate(names)}
+        count = 1 << len(names)
 
         def extend(form):
             names, values = form
@@ -389,12 +394,16 @@ class Words:
             return x
         if rows == b:
             return y
-        for j, value in enumerate(inputs.values()):
+        for j, name in enumerate(names):
             if all(row == (mask if i & (1<<j) else 0) for i,row in enumerate(rows)):
-                return value
-        result = self.expand(op, x, y, lo, hi)
-        self.tables[id(result), lo, hi] = result, tuple(inputs.values()), rows
-        return result
+                return inputs[name]
+        key = lo, hi, names, rows
+        if key not in self.shared:
+            result = self.expand(op, x, y, lo, hi)
+            # Keep the inputs alive for as long as their identities are keys.
+            self.tables[id(result), lo, hi] = result, tuple(inputs[name] for name in names), rows
+            self.shared[key] = result
+        return self.shared[key]
 
     def combine(self, op, x, y, lo, hi):
         self.used = True

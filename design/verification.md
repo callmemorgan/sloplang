@@ -1094,6 +1094,8 @@ Both operands of `&`, `|` and `^` must agree on a word type. A shift takes its w
 
 The model represents each bit with a Boolean. The top bit of a signed word has negative weight. For a constant mask, division and remainder can extract a whole run of adjacent bits. For expressions involving up to six source words, the verifier can check an identity one bit at a time with a truth table. Every position sees every combination of input bits. A shift starts a new word because it moves bits between positions.
 
+When two tables use the same input words, word width and signedness, and match in every row, Slop reuses the first expression. For example, `a & ~b` and `~b & a` always give the same result, while `~a & b` can give a different one.
+
 If the solver cannot decide a scalar question, the verifier can test small concrete values against every known fact and the question itself. A working example can show that a contract constrains its output or give a counterexample. These checks cannot prove that a violation is impossible, so an inconclusive proof still stops the build.
 
 The [source tests](../lab/test_bit_contracts.py) check both expression builders, compare small words with direct calculations and try failing edits. The [runtime proof](../lab/prove_integers.py) checks the C helpers against fixed-width bit operations. The separate checks on [linked code](#linked-integer-checks) still depend on the instructions the compiler chooses.

@@ -79,6 +79,26 @@ class BitRules(unittest.TestCase):
                         n = lo+((~n if sign == "~" else OPS[sign](n,vals[part]))-lo)%256
                     self.assertEqual(evaluate(nodes, **vals), n, (vals,steps))
 
+    def test_equal_tables_share_only_the_same_inputs_and_word_type(self):
+        for ops in (rt, z3):
+            a, b, c = map(ops.Int, "abc")
+            words = bit_logic.Words(ops)
+
+            def combine(op, x, y=None, bounds=(0, 255)):
+                return words.combine(op, x, y, *bounds)
+
+            for op in "&|^":
+                term = combine(op, a, b)
+                self.assertIs(combine(op, b, a), term)
+                self.assertIsNot(combine(op, b, c), term)
+                self.assertIsNot(combine(op, b, a, (-128, 127)), term)
+                self.assertIsNot(combine(op, b, a, (0, 65535)), term)
+                self.assertIs(combine(op, term, c), combine(op, combine(op, c, b), a))
+            cleared = combine("&", a, combine("~", b))
+            self.assertIs(cleared, combine("&", combine("~", b), a))
+            self.assertIsNot(cleared, combine("&", combine("~", a), b))
+            self.assertIsNot(combine("&", a, ops.IntVal(7)), combine("&", a, ops.IntVal(3)))
+
     def test_both_expression_builders_agree(self):
         def values(ops, lo, hi):
             a, b, n = map(ops.Int, ("a","b","n"))
@@ -175,6 +195,15 @@ class BitContracts(unittest.TestCase):
         except verified.Failure as failure:
             return failure.fields["code"]
         return None
+
+    def test_swapping_words_needs_no_search_for_counterexamples(self):
+        for no_z3 in (False, True):
+            for op in "&|^":
+                source = f"fn f(a b:u64)->u64 !{{}} ensures out==a {op} ~b = ~b {op} a"
+                with self.subTest(no_z3=no_z3, op=op):
+                    self.assertIsNone(self.verdict(source, "native", no_z3))
+            bad = "fn f(a b:u8)->u8 !{} ensures out==a & ~b = ~a & b"
+            self.assertEqual(self.verdict(bad, "native", no_z3), "postcondition")
 
     def test_a_word_keeps_its_type_through_every_binding_and_read(self):
         # $n$ stands for ~n and then for n<<4. A contract that reads a u8 as a usize gives 272 for
