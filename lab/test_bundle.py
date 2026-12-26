@@ -993,8 +993,8 @@ exec "$REAL" "$@"
     def test_a_reader_who_has_z3_does_not_use_it(self):
         self.output.write_bytes(honest())
         sources(self.work / "trap", {"z3.py": "raise SystemExit('Z3 was imported')\n"})
-        self.stranger.update(PYTHON=sys.executable, PYTHONPATH=str(self.work / "trap"))
-        trap = subprocess.run([sys.executable, "-c", "import z3"], env=self.stranger, capture_output=True)
+        self.stranger.update(PYTHON=builds.open_python(self.work), PYTHONPATH=str(self.work / "trap"))
+        trap = subprocess.run([self.stranger["PYTHON"], "-c", "import z3"], env=self.stranger, capture_output=True)
         self.assertEqual(trap.stderr, b"Z3 was imported\n")
         self.verify(self.output)
 

@@ -57,7 +57,8 @@ class Limits(BundleCase):
         super().setUp()
         # A busy computer could reach the clock first. This leaves only the other limits.
         code = (f"import runpy, sys; sys.path.insert(0, {str(builds.ROOT)!r}); from tools import limits; "
-                "limits.CLOCK = 1000; del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')")
+                f"limits.CLOCK = 1000; sys.argv = sys.argv[sys.argv.index({str(VERIFY)!r}):]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
         self.patient = self.script("patient python", f"exec {shlex.quote(self.bare['PYTHON'])} -c {shlex.quote(code)} \"$@\"")
 
     def gives_up(self, raw, limit, *args):

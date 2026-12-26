@@ -1691,6 +1691,29 @@ class Check:
             return self.path(node.args[0]) + [node.args[1].text]
         self.reject(node, "expected_place", "expected a variable or record field")
 
+    def looks_known(self, name, payload, logical):
+        """Tell whether a pattern seems to test its payload for a case, function or constant, but names the payload instead.
+
+        A body can use the name of a function for another kind of value. A promise about Some(limit) must not be about any Some.
+        """
+        file = self.scope.file
+        return (name in ("Ok", "Err") or name in self.program.constructors[file]
+                or isinstance(payload, Union) and name in payload.slots
+                or isinstance(payload, Option) and name in ("Some", "None")
+                or logical and name == "usize_max"
+                or (logical or isinstance(payload, static_calls.Reference)) and self.program.declares(file, name))
+
+    def empty_range(self, lo, hi, start, end, env):
+        """Recognize bounds that leave no index for any input, even before solving."""
+        if not literal(hi):
+            return self.program.source(self.scope, lo) == self.program.source(self.scope, hi)
+        if literal(lo):
+            return end.as_long() <= start.as_long()
+        # The parser also calls a signed record field named len a length.
+        size = (lo.kind == "length" and isinstance(env.get(lo.args[0].text), Slice)
+                or lo.kind == "project" and lo.args[0].kind == "slice" and lo.args[1].text == "len")
+        return size and end.as_long() <= 0
+
     def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
         subject, *arms = node.args
         value = self.expr(subject, env, path, old, logic)
@@ -1736,6 +1759,9 @@ class Check:
                 binding = arm.args[1]
                 if binding.text in env or path is not None and binding.text in self.ghosts:
                     self.reject(binding, issue, "payload binding hides an existing name")
+                if self.looks_known(binding.text, payload, path is None):
+                    self.reject(binding, "payload_name", f"{binding.text} would accept any payload here. "
+                                "Choose a new name and test it in the arm")
                 local[binding.text] = payload
             choices.append((tests[0] if len(tests) == 1 else self.ops.Or(*tests), arm.args[-1], local))
         if pending:
@@ -2215,6 +2241,9 @@ class Check:
                     self.reject(node, "contract_type", "expected all(lo,hi,|i| condition)")
                 start = self.integer(evaluate(a[1]), a[1])
                 end = self.integer(evaluate(a[2]), a[2])
+                if self.empty_range(a[1], a[2], start, end, env):
+                    self.reject(node, "empty_range", "this range is empty for every input, so the claim is always true. "
+                                "Write the smaller bound first")
                 binding, body = a[3].args
                 if binding.text in env or binding.text == "out":
                     self.reject(binding, "duplicate_binder", "a quantified index needs its own name")

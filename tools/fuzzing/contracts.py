@@ -370,6 +370,9 @@ class Contracts:
             if names:
                 if subject.payload is None or len(names) != 1:
                     raise Unsupported(f"the case {subject.label} has no value to name")
+                inner = subject.payload.type if isinstance(subject.payload, Case) else None
+                if inner is not None and names[0].text in self.program.variants(inner):
+                    raise Unsupported(f"{subject.label}({names[0].text}) would accept any payload, because a pattern cannot look inside one")
                 return body, scope.bind(names[0].text, subject.payload)
             if subject.payload is not None and subject.payload != UNIT:
                 raise Unsupported(f"the case {subject.label} needs a name for its value")

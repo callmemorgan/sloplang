@@ -907,6 +907,9 @@ class Scope:
         inner = [*frames, {}]
         for leaf in node.kids[1:-1]:
             self.new("payload", leaf, inner, payload)
+            case = self.module.values.get(leaf.text)
+            if case and case.kind == "variant":
+                clash(self.module, leaf, case)
         return self.read(node.kids[-1], inner, logic)
 
     def sequence(self, nodes, frames, logic):

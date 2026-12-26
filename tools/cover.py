@@ -21,6 +21,8 @@ from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Progr
 from rename import ROOT, complain, say, shown
 
 BUILDERS = 4
+# Start another tool without code from the project. See find_python in the launcher. No tool here needs a package.
+PYTHON = [sys.executable, "-E", "-s", *(["-B"] if sys.dont_write_bytecode else [])]
 STATUS = {"PASS": "passed", "FAIL": "failed", "CRASH": "crashed", "TIMEOUT": "timed out"}
 ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|.)")
 VERDICT = re.compile(r"(PASS|FAIL|CRASH|TIMEOUT|OUTPUT LIMIT|ERROR) ([\w.-]+)")

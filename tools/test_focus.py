@@ -125,7 +125,7 @@ fn parameter(Idle:usize)->usize = Idle
 fn local()->Unit = { let mut Idle = 0
   print_num(Idle) }
 fn index()->Unit = { for Idle in 0..2 { print_num(Idle) } }
-fn pattern(x:Item)->usize = match x { Count(Idle) => Idle }
+fn pattern(x:Item)->usize = match x { Count(idle) => idle }
 fn before()->Unit = { let Idle = Idle }
 fn after()->Unit = { for Idle in 0..2 { print_num(Idle) }
   let x = Idle }

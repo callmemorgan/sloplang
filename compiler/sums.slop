@@ -141,7 +141,10 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
    if count>1 then need(payload==TUnit,label,"shared match arm requires variants without payloads")
    else {
     need(arity(arm)==(if payload==TUnit then 2 else 3),arm,"wrong number of pattern bindings")
-    if payload!=TUnit { bind(child(arm,1),payload,false,false) }
+    if payload!=TUnit {
+     check_payload(arm,payload)
+     bind(child(arm,1),payload,false,false)
+    }
    }
   }
   if local then {

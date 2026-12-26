@@ -140,7 +140,7 @@ fn shadow(Ready:usize)->usize = Ready
 fn local()->Unit = { let Ready = Ready }
 fn explicit()->Job = Job(Busy(1))
 fn bare()->State = Ready
-fn count(s:State)->usize = match s { Ready => 0, Busy(Ready) => Ready }
+fn count(s:State)->usize = match s { Ready => 0, Busy(ready) => ready }
 fn main()->usize = count(make().state)
 """))
         program.check("main", program.body("main"))

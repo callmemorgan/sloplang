@@ -23,6 +23,7 @@ from names import CONTRACT_CALLS, MAIN, MESSAGES, QUOTED, Binding, Problem, Prog
 ROOT = Path(__file__).resolve().parents[1]
 TOP = {"function", "record", "union", "callback type", "variant"}
 CALLABLE = "fn {}()->Unit = ()"
+PAYLOAD = "fn probe(r:Result[usize,usize])->usize = match r {{ Ok({0}) => {0}, Err(other) => 0 }}"
 PROBES = {"type parameter": "fn probe[{0}](x:{0})->Unit = ()", "field": "type Probe = {{{}:usize}}"}
 STAGED = ".slop-rename-"
 SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
@@ -154,7 +155,8 @@ def permit(program, target, new):
             raise Problem("invalid_name", f"cannot rename {old} to {new}: {fixed[name]}")
     if called and new in CONTRACT_CALLS or (top or local) and new in ("stdout", "stderr"):
         raise Problem("invalid_name", f"cannot rename {old} to {new}: {new} already has a meaning in a contract")
-    probe = CALLABLE if called else PROBES.get(target.kind, "fn probe({0}:usize)->usize = {0}")
+    probe = CALLABLE if called else PAYLOAD if target.kind == "payload" \
+        else PROBES.get(target.kind, "fn probe({0}:usize)->usize = {0}")
     reason = program.reserved(new, probe)
     if reason:
         role = " that can hold a function" if local and called and not is_callback(target.type) else ""

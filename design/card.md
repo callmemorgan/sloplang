@@ -100,7 +100,7 @@ fn score(r:Reply)->usize = match r {
 }
 ```
 
-Use `match` as a statement, as the final result of a function or arm, to set a local or [inside an expression](../GUIDE.md#use-a-match-in-an-expression). Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. Payload names are immutable and scoped to their arm.
+Use `match` as a statement, as the final result of a function or arm, to set a local or [inside an expression](../GUIDE.md#use-a-match-in-an-expression). Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. A payload name is immutable and stays in scope until the end of its arm. Start it with a lowercase letter or an underscore. A pattern cannot test the payload itself, so `Just(Red)` is an error. To test the value inside, match on it again within the arm, as in `Just(c) => match c { Red => 1, Blue => 0 }`.
 
 In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The subject runs once. One arm supplies the value. All arms that produce a value must agree on its type. Add an annotation such as `let value:i16 = …` when inference needs help. A match inside an expression or binding cannot produce an owner, view or callback. Write `(match reading { None => 0, Some(n) => n }) +? bias` to use it as an operand.
 
@@ -466,7 +466,7 @@ Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma.
 
 ## Focus proofs
 
-Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
+Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. Join conditions with `&&`, since `x>=1 & x<=9` is an error. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
 
 Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on signed and unsigned integers. [Both factors can vary](verification.md#variable-operands). Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
 

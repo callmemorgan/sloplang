@@ -127,6 +127,16 @@ fn g(x:Twig)->usize = match x { One(x1) => x1, Two(x2) => x2, Bare => 0 }
         self.check(inner, "n1")
         self.refuse(inner, "z", "name_conflict", "z already means the payload at")
 
+    def test_a_payload_never_takes_the_name_of_a_case(self):
+        source = "type K = @stop | Go(usize)\nfn f(k:K)->usize = match k { @stop => 0, Go(n) => n }\n"
+        self.check(source, "halt")
+        self.refuse(source, "n", "name_conflict", "n already means the payload at")
+        source = plain(source).replace("Go(n) => n", "Go(@n) => @n")
+        self.check(source, "m")
+        self.refuse(source, "stop", "name_conflict", "stop already means the variant at")
+        for new in ("Rde", "Ok"):
+            self.refuse(source, new, "invalid_name", f"{new} cannot name a payload: Ok({new}) would accept any payload")
+
     def test_lambdas_and_captures(self):
         source = """type Op = fn(usize)->usize !{}
 fn ap(o:Op,n:usize)->usize = o(n)

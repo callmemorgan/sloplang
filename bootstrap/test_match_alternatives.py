@@ -2,6 +2,7 @@
 
 import io
 import json
+import resource
 import subprocess
 import unittest
 
@@ -121,6 +122,50 @@ fn main()->Unit = {
             with self.subTest(pattern=pattern):
                 self.error(header + pattern + b" => 1 }", "syntax", site)
         self.error(header + b"A|B => false }", "type_mismatch", b"false")
+
+    def test_a_payload_name_never_looks_like_a_case(self):
+        def refuse(marked):
+            source = marked.replace("@", "").encode()
+            with self.assertRaises(Diagnostic) as caught:
+                native(SLOPC, source)
+            issue = caught.exception.fields
+            self.assertEqual((issue["code"], issue["start"]), ("payload_name", marked.index("@")), issue)
+            return source[issue["start"]:issue["end"]].decode(), issue["message"]
+
+        code = ("type Color = Red | Blue | Mixed(u8)\ntype Box = Just(Color) | Empty\ntype Reply = Ok(Color) | Later\n"
+                "fn main()->usize = match Just(Blue) { Just(@NAME) => 1, Empty => 0 }")
+        self.assertIn(b"v_red", native(SLOPC, code.replace("@NAME", "red").encode()))
+        self.assertIn(b"v__red", native(SLOPC, code.replace("@NAME", "_red").encode()))
+        for name, owner, arm in (("Red", "Color", "Red"), ("Mixed", "Color", "Mixed(y)"), ("Empty", "Box", "Empty"),
+                                 ("Just", "Box", "Just(y)"), ("Later", "Reply", "Later"), ("Ok", "Reply", "Ok(y)"),
+                                 ("Err", "Result", "Err(y)")):
+            with self.subTest(name=name):
+                self.assertEqual(refuse(code.replace("NAME", name)), (name, f"Just({name}) would accept any payload. {name} is a case of "
+                                 f"{owner}. To test what is inside, write Just(x) => match x {{ {arm} => ... }}. "
+                                 "Otherwise choose another name"))
+        # A misspelled case has no type to name.
+        for name in ("Rde", "R"):
+            self.assertEqual(refuse(code.replace("NAME", name)), (name, f"Just({name}) would accept any payload. A payload name "
+                             "cannot start with a capital letter. To test what is inside, write Just(x) => match x { ... }"))
+        # The payload can have any type, and nothing has to call the function.
+        lower = "type Color = red | blue\ntype Option[T] = None | Some(T)\n"
+        for source in (lower + "fn main()->usize = match Some(blue) { Some(@red) => 1, None => 0 }",
+                       lower + "fn main()->usize = {\n let n=match Some(1) { None => 0, Some(@red) => red }\n n\n}",
+                       lower + "fn unused[T](x:Option[T])->usize = match x { Some(@red) => 1, None => 0 }\nfn main()->Unit = ()",
+                       "fn f(x:Result[u8,u8])->u8 = match x { Ok(@Err) => 1, Err(e) => e }\nfn main()->Unit = ()"):
+            with self.subTest(source=source):
+                refuse(source)
+
+    def test_many_payload_names_take_linear_time(self):
+        def cost(count):
+            source = "type Option[T] = None | Some(T)\n" + "".join(
+                f"fn f{i}(t:Option[usize])->usize = match t {{ Some(x) => x, None => {i} }}\n" for i in range(count)) + "fn main()->Unit = ()"
+            before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+            native(SLOPC, source.encode())
+            return resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
+
+        # Four times as many functions took 14 times as long while each name was compared with every declaration.
+        self.assertLess(cost(40000), 9*cost(10000))
 
     def test_missing_variant_in_declaration_order_and_no_label_limit(self):
         match = b"match A { C | A => 1 }"

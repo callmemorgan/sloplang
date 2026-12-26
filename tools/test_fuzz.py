@@ -370,9 +370,16 @@ class RefusalTests(FuzzCase):
              "  ensures stdout.len==old(stdout.len)\n= print_line(\"a\")\n"),
             ("trunc_div is a built-in operator, not your own", "fn trunc_div(a b:u8)->u8 = 1\n"
              "fn f(n:u8)->u8\n  ensures out==trunc_div(n,3)\n= 1\n"),
+            ("Just(Red) would accept any payload", "type Color = Red | Blue\ntype Box = Just(Color)\n"
+             "fn f(b:Box)->u8\n  ensures match b { Just(Red) => out==1 }\n= 1\n"),
+            ("Just(red) would accept any payload", "use paint.{Box,box}\nfn f(n:u8)->u8\n"
+             "  ensures match box() { Just(red) => out==1 }\n= 1\n"),
             (".slop:1:18: unknown function", "fn f(n:u8)->u8 = missing(n)\n"),
             (".slop:2:1: expected expression", "fn f(n:u8)->u8 = \n"),
         )
+        self.write("pub type Color = red | blue\npub type Box = Just(Color)\npub fn box()->Box\n  ensures out==Just(blue)\n= Just(blue)\n",
+                   "paint.slop")
+
         def check(message, source):
             self.assertIn(message, self.one(source, "main" if "fn main" in source else "f", status=2,
                                             name=f"{abs(hash(message))}.slop")["message"])

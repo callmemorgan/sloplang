@@ -336,6 +336,7 @@ fn compile(mut self:Compiler)->Unit = {
 fn check_unit(mut self:Compiler)->Unit = {
  if module_count()>0 { resolve_modules() }
  let program=root()
+ check_readings(program)
  separate_templates(program)
  need(arity(program)>0,program,"missing entry point")
  let tokens=compiler_mode() && is_kind(child(program,0),KTags)

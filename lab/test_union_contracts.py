@@ -1,6 +1,7 @@
 """Contracts for finite user-defined tagged unions and active payloads."""
 
 from itertools import permutations
+import json
 import subprocess
 import unittest
 
@@ -155,6 +156,102 @@ fn f(x:Signal,mut n:i16)->Unit !{state}
                    code="contract_type")
         self.check("type Pick = Fast | Slow(f64)\nfn f(x:Pick)->Bool ensures out = true",
                    code="unsupported_proof")
+
+    def test_a_pattern_cannot_test_its_payload_for_a_case(self):
+        # Just(Red) once stood for any Just, so a function that returns 1 for Just(Blue) had a proof.
+        types = "type Color = Red | Blue\ntype Box = Just(Color) | Empty | Lost\ntype Option[T] = None | Some(T)\n"
+        head = types + "fn f(b:Box)->usize"
+        body = " = match b { Just(c)=>1, Empty | Lost=>0 }"
+        for place, source in {
+            "ensures": head + " ensures out==(match b { Just(@)=>1, Empty | Lost=>0 })" + body,
+            "requires": head + " requires match b { Empty | Lost=>false, Just(@)=>true } ensures out==1" + body,
+            "ghost": head + " ensures out==0 = {\n ghost g=match b { Just(@)=>1, Empty | Lost=>0 }\n prove g<=1\n 0\n}",
+            "prove": head + " ensures out==0 = {\n prove match b { Just(@)=>true, Empty | Lost=>true }\n 0\n}",
+            "invariant": head + """ ensures out==3 = {
+ let mut n=0
+ while n<3 invariant match b { Just(@)=>n<=3, Empty | Lost=>n<=3 } decreases 3-n { n=n+1 }
+ n
+}""",
+            "all": head + " ensures all(0,1,|i| match b { Just(@)=>i==0, Empty | Lost=>i==0 }) = 0",
+            "where": types + "type Kept = private {b:Box,n:u8} where match b { Just(@)=>n>0, Empty | Lost=>n==0 }\n"
+                             "fn f(k:Kept)->usize ensures out==0 = 0",
+            "Option": types + "fn f(b:Option[Color])->usize ensures match b { Some(@)=>out==1, None=>out==0 }"
+                              " = match b { Some(c)=>1, None=>0 }",
+            "Result": types + "fn f(b:Result[Color,Box])->usize ensures match b { Ok(@)=>out==1, Err(e)=>out==0 }"
+                              " = match b { Ok(c)=>1, Err(e)=>0 }",
+            "body": head + " ensures out<=1 = match b { Just(@)=>1, Empty | Lost=>0 }",
+        }.items():
+            for route in ((), ("--no-z3",)):
+                with self.subTest(place=place, route=route):
+                    self.entry.write_text(source.replace("@", "c"))
+                    self.query("f", *route)
+                    for name in ("Red", "Rde", "None", "Err"):
+                        self.entry.write_text(source.replace("@", name))
+                        issue = self.query("f", *route, expect=1)
+                        self.assertEqual((issue["code"], *issue["file_span"]),
+                                         ("payload_name", source.index("@"), source.index("@")+len(name)), issue)
+
+    def test_check_and_sessions_refuse_a_case_in_a_payload(self):
+        source = """type Color = Red | Blue
+type Box = Just(Color) | Empty
+fn f(b:Box)->usize ensures out==(match b { Just(Red)=>1, Empty=>0 }) = match b { Just(c)=>1, Empty=>0 }
+fn main()->Unit = ()
+"""
+        meant = source.replace("Just(Red)=>1", "Just(x)=>match x { Red=>1, Blue=>0 }")
+        right = meant.replace("Just(c)=>1", "Just(c)=>if c==Red then 1 else 0")
+        for route in ((), ("--no-z3",)):
+            for text, code in ((source, "payload_name"), (meant, "postcondition"), (right, None)):
+                self.entry.write_text(text)
+                run = subprocess.run([focus.LAUNCHER, "check", "--json", *route, self.entry], env=self.env,
+                                     capture_output=True, timeout=60)
+                with self.subTest(route=route, code=code):
+                    self.assertEqual(run.returncode, 1 if code else 0, run.stderr)
+                    if code:
+                        self.assertEqual(json.loads(run.stderr)["code"], code)
+            edits = [{"body": f"match b {{ Just({name})=>match c {{ Red=>1, Blue=>0 }}, Empty=>0 }}"} for name in ("Red", "c")]
+            out = subprocess.check_output([focus.LAUNCHER, "focus", "f", "--file", self.entry, "--prove", "--session", *route],
+                                          input="\n".join(map(json.dumps, edits)).encode(), env=self.env, timeout=60)
+            _, bad, good = map(json.loads, out.splitlines())
+            self.assertEqual(bad["error"]["code"], "payload_name", bad)
+            self.assertNotIn("error", good)
+
+    def test_a_case_counts_without_an_import_of_its_type(self):
+        (self.root / "paint.slop").write_text("pub type Color = red | blue\npub type Box = Just(Color) | Empty\n")
+        source = """use paint.{Box}
+fn f(b:Box)->usize ensures match b { Just(CLAIM)=>out==1, Empty=>out==0 } = match b { Just(BODY)=>1, Empty=>0 }
+"""
+        for route in ((), ("--no-z3",)):
+            for claim, body in (("c", "c"), ("red", "c"), ("c", "red")):
+                with self.subTest(route=route, claim=claim, body=body):
+                    self.entry.write_text(source.replace("CLAIM", claim).replace("BODY", body))
+                    issue = self.query("f", *route, expect=0 if claim == body else 1)
+                    if claim != body:
+                        self.assertEqual(issue["code"], "payload_name")
+        # A case in scope counts for a payload of any type.
+        source = """use paint.{NAME}
+type Option[T] = None | Some(T)
+fn f(o:Option[usize])->Bool ensures out==(match o { Some(red)=>true, None=>false }) = match o { Some(n)=>true, None=>false }
+"""
+        self.entry.write_text(source.replace("NAME", "Color"))
+        self.assertEqual(self.query("f", expect=1)["code"], "payload_name")
+        self.entry.write_text(source.replace("NAME", "Box"))
+        self.query("f")
+
+    def test_a_payload_cannot_be_named_after_a_function_or_constant(self):
+        # Some(limit) reads like a test for one value, but it stood for any Some.
+        (self.root / "bounds.slop").write_text("pub fn most()->usize ensures out==9 = 9\n")
+        source = """use bounds.{most}
+type Option[T] = None | Some(T)
+fn limit()->usize ensures out==10 = 10
+fn f(o:Option[usize])->Bool ensures out==(match o { Some(CLAIM)=>true, None=>false }) = match o { Some(BODY)=>true, None=>false }
+"""
+        for route in ((), ("--no-z3",)):
+            for claim, body in (("n", "limit"), ("limit", "n"), ("most", "n"), ("usize_max", "n")):
+                with self.subTest(route=route, claim=claim, body=body):
+                    self.entry.write_text(source.replace("CLAIM", claim).replace("BODY", body))
+                    issue = self.query("f", *route, expect=0 if claim == "n" else 1)
+                    if claim != "n":
+                        self.assertEqual(issue["code"], "payload_name")
 
     def test_identical_labels_need_the_defining_module_in_scope(self):
         for mod in ("left", "right"):

@@ -577,7 +577,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             with self.subTest(name=name):
                 run = subprocess.run([sys.executable, "-c", code, ROOT / "lab" / name], capture_output=True, text=True,
                                      timeout=30, check=True)
-                self.assertEqual(run.stdout.split(), ["lab.focus_proof"])
+                self.assertEqual(run.stdout.split(), ["lab.solver", "lab.focus_proof"])
 
     def test_old_bytecode_bypasses_the_cache(self):
         # Two edits in one second can leave the bytecode of the first.

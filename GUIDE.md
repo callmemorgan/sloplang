@@ -592,6 +592,8 @@ python3 -m venv .venv
 ./build/service
 ```
 
+Slop uses the Python in its own `.venv` when one exists and falls back to `python3` otherwise. To use a different interpreter, set `PYTHON`. Z3 can come from a virtual environment, your system or `pip install --user`. Slop [ignores Python's own search settings](design/verification.md#checking-a-project-you-dont-trust), including `PYTHONPATH`.
+
 The first check proves four obligations. Both programs exit successfully without printing anything. The [service](examples/contracts/service.slop) checks the boundaries of a server error across three files. The JSON report lists the files, functions, solver, native word size and hashes of the generated C and executable. `run` keeps the program's output and exit status.
 
 Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the precondition. In a fresh copy, change the body of `add_one` to `n` and the function fails its own postcondition. By default, neither broken build can overwrite a working executable.

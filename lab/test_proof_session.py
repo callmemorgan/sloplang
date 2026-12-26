@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from lab import focus_proof, test_focus_proof as focus
+from lab import focus_proof, test_focus_proof as focus, test_verified as builds
 
 
 HERE = focus.EXAMPLES / "contracts"
@@ -140,7 +140,7 @@ class ProofSession(unittest.TestCase):
         self.assertEqual(good, self.query("first", "--body", edit, entry=entry))
 
     def test_session_framing_is_independent_of_the_terminal_encoding(self):
-        self.env["PYTHONIOENCODING"] = "utf-16"
+        self.env.update(PYTHON=builds.open_python(self.root), PYTHONIOENCODING="utf-16")
         self.entry = self.root / "café.slop"
         self.entry.write_bytes(self.report)
         opening, repair = self.batch(json.dumps(BODY).encode() + b"\n", *IMPORT)

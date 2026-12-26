@@ -379,3 +379,58 @@ fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,movi
  }
  finish_diagnostic(dst)
 }
+
+// Say what the pattern would accept and how to test the payload instead. The
+// owner is a union, zero for Result or the arm itself for an unknown name.
+fn payload_issue(mut self:Compiler,name label owner:usize)->Unit = {
+ let word=original(name)
+ let known=owner==0 || !is_kind(owner,KArm)
+ let dst=buffer()
+ buf_append(dst,original(label))
+ buf_append(dst,"(")
+ buf_append(dst,word)
+ buf_append(dst,") would accept any payload. ")
+ if known then {
+  buf_append(dst,word)
+  buf_append(dst," is a case of ")
+  buf_append(dst,if owner==0 then "Result" else original(child(owner,0)))
+ } else buf_append(dst,"A payload name cannot start with a capital letter")
+ buf_append(dst,". To test what is inside, write ")
+ buf_append(dst,original(label))
+ buf_append(dst,"(x) => match x { ")
+ if known {
+  buf_append(dst,word)
+  if owner==0 || arity(child(owner,case_index(owner,word)))==2 { buf_append(dst,"(y)") }
+  buf_append(dst," => ")
+ }
+ buf_append(dst,"... }")
+ if known { buf_append(dst,". Otherwise choose another name") }
+ select_source(module_of(name))
+ finish_diagnostic(begin_diagnostic("compile",source_start(name),source_end(name),"payload_name",buf_take_bytes(dst)))
+}
+
+fn chain_issue(mut self:Compiler,operand:usize,op:Bytes)->Unit = {
+ let dst=buffer()
+ buf_append(dst,op)
+ buf_append(dst," works on bits and binds tighter than a comparison, so this compares ")
+ buf_append(dst,original(operand))
+ buf_append(dst,". ")
+ buf_append(dst,"Write ")
+ if op!="^" {
+  buf_append(dst,op)
+  buf_append(dst,op)
+  buf_append(dst," to join two conditions or ")
+ }
+ buf_append(dst,"(")
+ buf_append(dst,original(operand))
+ buf_append(dst,") to keep this meaning")
+ grouping_issue(operand,buf_take_bytes(dst))
+}
+
+fn implication_issue(mut self:Compiler,id:usize,op:Bytes)->Unit =
+ grouping_issue(id,join_bytes(op," binds tighter than ==>, so the second ==> depends on both sides of it. Put each rule in parentheses or in a clause of its own"))
+
+fn grouping_issue(mut self:Compiler,n:usize,message:Bytes)->Unit = {
+ select_source(module_of(n))
+ finish_diagnostic(begin_diagnostic("compile",source_start(n),source_end(n),"grouping",message))
+}

@@ -899,6 +899,10 @@ static Bytes sl_protected_place(const Compiler * v_self, size_t v_loan);
 static void sl_note_position(Buffer v_dst, Bytes v_path, ty_SourcePosition v_pos);
 static void sl_borrow_note(const Compiler * v_self, Buffer v_dst, ty_Span v_span, Bytes v_role, Bytes v_message);
 static void sl_live_view_issue(Compiler * v_self, ty_Span v_here, size_t v_loan, ty_ViewOrigin v_origin, bool v_moving);
+static void sl_payload_issue(Compiler * v_self, size_t v_name, size_t v_label, size_t v_owner);
+static void sl_chain_issue(Compiler * v_self, size_t v_operand, Bytes v_op);
+static void sl_implication_issue(Compiler * v_self, size_t v_id, Bytes v_op);
+static void sl_grouping_issue(Compiler * v_self, size_t v_n, Bytes v_message);
 static size_t sl_digest_add(size_t v_a, size_t v_b);
 static Words sl_digest_table(void);
 static size_t sl_digest_xor(Words v_table, size_t v_a, size_t v_b);
@@ -1212,6 +1216,15 @@ static void sl_add_binding(Compiler * v_self, size_t v_file, Bytes v_name, bool 
 static void sl_qualify(Compiler * v_self, size_t v_n, size_t v_owner);
 static WordMap sl_match_cases(const Compiler * v_self, size_t v_id, size_t v_d);
 static size_t sl_claim_case(WordMap v_cases, Bytes v_name);
+static size_t sl_case_index(const Compiler * v_self, size_t v_d, Bytes v_name);
+static size_t sl_case_owner(const Compiler * v_self, size_t v_n);
+static void sl_check_readings(Compiler * v_self, size_t v_program);
+static void sl_check_reading(Compiler * v_self, size_t v_id, WordMap v_cases);
+static void sl_check_payload_name(Compiler * v_self, size_t v_arm, WordMap v_cases);
+static void sl_check_chain(Compiler * v_self, size_t v_id);
+static void sl_check_implication(Compiler * v_self, size_t v_id);
+static bool sl_parenthesized(const Compiler * v_self, size_t v_id, size_t v_index);
+static void sl_check_payload(Compiler * v_self, size_t v_arm, ty_Type v_payload);
 static void sl_store_node(Compiler * v_self, Bytes v_name, size_t v_start, size_t v_end, size_t v_count);
 static void sl_pipe_arguments(Compiler * v_self, size_t v_count);
 static void sl_append_node(Compiler * v_self, ty_NodeKind v_kind, size_t v_start, size_t v_end, size_t v_count);
@@ -2380,10 +2393,16 @@ require(sl_remaining(v_self) < before, "loop measure did not decrease");
 }
 size_t v_level = sl_power(v_self);
 (void)v_level;
+size_t v_last = ((size_t)0);
+(void)v_last;
 while (v_level>v_limit) {
 size_t before = sl_remaining(v_self);
 if (v_level==((size_t)2)) {
 {
+if (((v_last>=((size_t)3)) && (v_last<=((size_t)5)))) {
+sl_fail(v_self, SL_BYTES("parentheses around a comparison, && or || before |>"));
+} else {
+}
 sl_pipe_step(v_self, v_m);
 v_level = sl_power(v_self);
 if (v_level>((size_t)2)) {
@@ -2407,6 +2426,7 @@ sl_advance(v_self);
 }
 }
 sl_infix(v_self, ((v_level==((size_t)1)) ? ((size_t)0) : v_level));
+v_last = v_level;
 v_level = sl_power(v_self);
 if (((!v_compare) || (v_level!=((size_t)5)))) {
 sl_finish(v_self, v_m, v_tag);
@@ -4596,12 +4616,12 @@ sl_dispatch_request(v_self);
 static void sl_check_unit(Compiler * v_self) {
 (void)v_self;
 size_t t_7;
-bool t_32;
-size_t t_28;
-size_t t_47;
-bool t_125;
-bool t_169;
-Bytes t_210;
+bool t_36;
+size_t t_32;
+size_t t_51;
+bool t_129;
+bool t_173;
+Bytes t_214;
 {
 if (t_7 = sl_module_count(v_self), (t_7>((size_t)0))) {
 {
@@ -4610,9 +4630,10 @@ sl_resolve_modules(v_self);
 }
 size_t v_program = sl_root(v_self);
 (void)v_program;
+sl_check_readings(v_self, v_program);
 sl_separate_templates(v_self, v_program);
-(t_32 = (t_28 = sl_arity(v_self, v_program), (t_28>((size_t)0))), sl_need(v_self, t_32, v_program, SL_BYTES("missing entry point")));
-bool v_tokens = (sl_compiler_mode(v_self) && (t_47 = sl_child(v_self, v_program, ((size_t)0)), sl_is_kind(v_self, t_47, sl_KTags())));
+(t_36 = (t_32 = sl_arity(v_self, v_program), (t_32>((size_t)0))), sl_need(v_self, t_36, v_program, SL_BYTES("missing entry point")));
+bool v_tokens = (sl_compiler_mode(v_self) && (t_51 = sl_child(v_self, v_program, ((size_t)0)), sl_is_kind(v_self, t_51, sl_KTags())));
 (void)v_tokens;
 if (v_tokens) {
 {
@@ -4636,7 +4657,7 @@ if (sl_is_kind(v_self, v_id, sl_KCallback())) {
 sl_callback_header(v_self, v_id);
 } else {
 {
-(t_125 = sl_is_kind(v_self, v_id, sl_KFunction()), sl_need(v_self, t_125, v_id, SL_BYTES("unsupported declaration")));
+(t_129 = sl_is_kind(v_self, v_id, sl_KFunction()), sl_need(v_self, t_129, v_id, SL_BYTES("unsupported declaration")));
 sl_inspect(v_self, v_id, true);
 }
 }
@@ -4650,7 +4671,7 @@ size_t v_fuel = ((size_t)66);
 (void)v_fuel;
 while (v_first<sl_arity(v_self, v_program)) {
 size_t before = v_fuel;
-(t_169 = (v_fuel>((size_t)0)), sl_need(v_self, t_169, v_program, SL_BYTES("generic specialization depth exceeded")));
+(t_173 = (v_fuel>((size_t)0)), sl_need(v_self, t_173, v_program, SL_BYTES("generic specialization depth exceeded")));
 v_fuel = sub(v_fuel, ((size_t)1));
 size_t v_end = sl_arity(v_self, v_program);
 (void)v_end;
@@ -4660,7 +4681,7 @@ size_t stop = v_end;
 for (; v_i < stop; ++v_i) {
 size_t v_d = sl_child(v_self, v_program, v_i);
 (void)v_d;
-if ((sl_is_kind(v_self, v_d, sl_KFunction()) && (t_210 = sl_cached(v_self, v_d), equal(t_210, SL_BYTES(""))))) {
+if ((sl_is_kind(v_self, v_d, sl_KFunction()) && (t_214 = sl_cached(v_self, v_d), equal(t_214, SL_BYTES(""))))) {
 {
 sl_inspect_body(v_self, v_d);
 }
@@ -9241,6 +9262,100 @@ sl_buf_append(v_dst, v_hint);
 }
 }
 sl_finish_diagnostic(v_self, v_dst);
+}
+}
+static void sl_payload_issue(Compiler * v_self, size_t v_name, size_t v_label, size_t v_owner) {
+(void)v_self;
+(void)v_name;
+(void)v_label;
+(void)v_owner;
+size_t t_151;
+size_t t_202;
+size_t t_206;
+{
+Bytes v_word = sl_original(v_self, v_name);
+(void)v_word;
+bool v_known = ((v_owner==((size_t)0)) || (!sl_is_kind(v_self, v_owner, sl_KArm())));
+(void)v_known;
+Buffer v_dst = sl_buffer();
+(void)v_dst;
+sl_buf_append(v_dst, sl_original(v_self, v_label));
+sl_buf_append(v_dst, SL_BYTES("("));
+sl_buf_append(v_dst, v_word);
+sl_buf_append(v_dst, SL_BYTES(") would accept any payload. "));
+if (v_known) {
+{
+sl_buf_append(v_dst, v_word);
+sl_buf_append(v_dst, SL_BYTES(" is a case of "));
+sl_buf_append(v_dst, ((v_owner==((size_t)0)) ? SL_BYTES("Result") : sl_original(v_self, sl_child(v_self, v_owner, ((size_t)0)))));
+}
+} else {
+sl_buf_append(v_dst, SL_BYTES("A payload name cannot start with a capital letter"));
+}
+sl_buf_append(v_dst, SL_BYTES(". To test what is inside, write "));
+sl_buf_append(v_dst, sl_original(v_self, v_label));
+sl_buf_append(v_dst, SL_BYTES("(x) => match x { "));
+if (v_known) {
+{
+sl_buf_append(v_dst, v_word);
+if (((v_owner==((size_t)0)) || (t_151 = sl_arity(v_self, sl_child(v_self, v_owner, sl_case_index(v_self, v_owner, v_word))), (t_151==((size_t)2))))) {
+{
+sl_buf_append(v_dst, SL_BYTES("(y)"));
+}
+}
+sl_buf_append(v_dst, SL_BYTES(" => "));
+}
+}
+sl_buf_append(v_dst, SL_BYTES("... }"));
+if (v_known) {
+{
+sl_buf_append(v_dst, SL_BYTES(". Otherwise choose another name"));
+}
+}
+sl_select_source(v_self, sl_module_of(v_self, v_name));
+sl_finish_diagnostic(v_self, (t_202 = sl_source_start(v_self, v_name), t_206 = sl_source_end(v_self, v_name), sl_begin_diagnostic(v_self, SL_BYTES("compile"), t_202, t_206, SL_BYTES("payload_name"), sl_buf_take_bytes(v_dst))));
+}
+}
+static void sl_chain_issue(Compiler * v_self, size_t v_operand, Bytes v_op) {
+(void)v_self;
+(void)v_operand;
+(void)v_op;
+{
+Buffer v_dst = sl_buffer();
+(void)v_dst;
+sl_buf_append(v_dst, v_op);
+sl_buf_append(v_dst, SL_BYTES(" works on bits and binds tighter than a comparison, so this compares "));
+sl_buf_append(v_dst, sl_original(v_self, v_operand));
+sl_buf_append(v_dst, SL_BYTES(". "));
+sl_buf_append(v_dst, SL_BYTES("Write "));
+if (!equal(v_op, SL_BYTES("^"))) {
+{
+sl_buf_append(v_dst, v_op);
+sl_buf_append(v_dst, v_op);
+sl_buf_append(v_dst, SL_BYTES(" to join two conditions or "));
+}
+}
+sl_buf_append(v_dst, SL_BYTES("("));
+sl_buf_append(v_dst, sl_original(v_self, v_operand));
+sl_buf_append(v_dst, SL_BYTES(") to keep this meaning"));
+sl_grouping_issue(v_self, v_operand, sl_buf_take_bytes(v_dst));
+}
+}
+static void sl_implication_issue(Compiler * v_self, size_t v_id, Bytes v_op) {
+(void)v_self;
+(void)v_id;
+(void)v_op;
+sl_grouping_issue(v_self, v_id, sl_join_bytes(v_op, SL_BYTES(" binds tighter than ==>, so the second ==> depends on both sides of it. Put each rule in parentheses or in a clause of its own")));
+}
+static void sl_grouping_issue(Compiler * v_self, size_t v_n, Bytes v_message) {
+(void)v_self;
+(void)v_n;
+(void)v_message;
+size_t t_25;
+size_t t_29;
+{
+sl_select_source(v_self, sl_module_of(v_self, v_n));
+sl_finish_diagnostic(v_self, (t_25 = sl_source_start(v_self, v_n), t_29 = sl_source_end(v_self, v_n), sl_begin_diagnostic(v_self, SL_BYTES("compile"), t_25, t_29, SL_BYTES("grouping"), v_message)));
 }
 }
 static size_t sl_digest_add(size_t v_a, size_t v_b) {
@@ -20270,6 +20385,276 @@ size_t v_index = sl_map_get(v_cases, v_name);
 sl_map_put(v_cases, v_name, ((size_t)0));
 return v_index;
 }
+static size_t sl_case_index(const Compiler * v_self, size_t v_d, Bytes v_name) {
+(void)v_self;
+(void)v_d;
+(void)v_name;
+Bytes t_44;
+size_t v_index = ((size_t)0);
+(void)v_index;
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_d);
+for (; v_i < stop; ++v_i) {
+size_t v_v = sl_child(v_self, v_d, v_i);
+(void)v_v;
+if ((sl_is_kind(v_self, v_v, sl_KVariant()) && (t_44 = sl_original(v_self, sl_child(v_self, v_v, ((size_t)0))), equal(t_44, v_name)))) {
+{
+v_index = v_i;
+}
+}
+}}
+return v_index;
+}
+static size_t sl_case_owner(const Compiler * v_self, size_t v_n) {
+(void)v_self;
+(void)v_n;
+size_t t_20;
+size_t t_30;
+size_t t_64;
+size_t t_109;
+Bytes v_name = sl_original(v_self, v_n);
+(void)v_name;
+size_t v_d = ((size_t)0);
+(void)v_d;
+if (t_20 = sl_module_count(v_self), (t_20>((size_t)0))) {
+{
+size_t v_found = (t_30 = sl_module_of(v_self, v_n), sl_lookup(v_self, t_30, v_name, false));
+(void)v_found;
+if (((v_found!=((size_t)0)) && sl_is_kind(v_self, v_found, sl_KVariant()))) {
+{
+v_d = v_found;
+while ((!sl_is_kind(v_self, v_d, sl_KTags()))) {
+size_t before = (t_64 = (v_self->f_nodes).len, sub(t_64, v_d));
+v_d = add(v_d, ((size_t)1));
+require((t_64 = (v_self->f_nodes).len, sub(t_64, v_d)) < before, "loop measure did not decrease");
+}
+}
+}
+}
+} else {
+{
+size_t v_program = sl_root(v_self);
+(void)v_program;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_item = sl_child(v_self, v_program, v_i);
+(void)v_item;
+if ((sl_is_kind(v_self, v_item, sl_KTags()) && (t_109 = sl_case_index(v_self, v_item, v_name), (t_109!=((size_t)0))))) {
+{
+v_d = v_item;
+}
+}
+}}
+}
+}
+return v_d;
+}
+static void sl_check_readings(Compiler * v_self, size_t v_program) {
+(void)v_self;
+(void)v_program;
+size_t t_47;
+Bytes t_65;
+size_t t_61;
+{
+WordMap v_cases = sl_word_map();
+(void)v_cases;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_item = sl_child(v_self, v_program, v_i);
+(void)v_item;
+if (sl_is_kind(v_self, v_item, sl_KTags())) {
+{
+{
+size_t v_j = ((size_t)1);
+size_t stop = sl_arity(v_self, v_item);
+for (; v_j < stop; ++v_j) {
+if ((t_47 = sl_child(v_self, v_item, v_j), sl_is_kind(v_self, t_47, sl_KVariant()))) {
+{
+(t_65 = sl_original(v_self, (t_61 = sl_child(v_self, v_item, v_j), sl_child(v_self, t_61, ((size_t)0)))), sl_map_put(v_cases, t_65, ((size_t)1)));
+}
+}
+}}
+}
+}
+}}
+sl_check_reading(v_self, v_program, v_cases);
+}
+}
+static void sl_check_reading(Compiler * v_self, size_t v_id, WordMap v_cases) {
+(void)v_self;
+(void)v_id;
+(void)v_cases;
+size_t t_35;
+size_t t_72;
+{
+if (sl_is_kind(v_self, v_id, sl_KArm())) {
+{
+sl_check_payload_name(v_self, v_id, v_cases);
+}
+}
+if ((sl_is_kind(v_self, v_id, sl_KCompare()) && (t_35 = sl_arity(v_self, v_id), (t_35>((size_t)3))))) {
+{
+sl_check_chain(v_self, v_id);
+}
+}
+if (sl_is_kind(v_self, v_id, sl_KBinary())) {
+{
+sl_check_implication(v_self, v_id);
+}
+}
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+(t_72 = sl_child(v_self, v_id, v_i), sl_check_reading(v_self, t_72, v_cases));
+}}
+}
+}
+static void sl_check_payload_name(Compiler * v_self, size_t v_arm, WordMap v_cases) {
+(void)v_self;
+(void)v_arm;
+(void)v_cases;
+size_t t_18;
+size_t t_42;
+size_t t_74;
+uint8_t t_83;
+uint8_t t_91;
+size_t t_105;
+{
+{
+size_t v_i = ((size_t)1);
+size_t stop = (t_18 = sl_arity(v_self, v_arm), sub(t_18, ((size_t)1)));
+for (; v_i < stop; ++v_i) {
+size_t v_name = sl_child(v_self, v_arm, v_i);
+(void)v_name;
+Bytes v_word = sl_original(v_self, v_name);
+(void)v_word;
+size_t v_d = ((t_42 = sl_map_get(v_cases, v_word), (t_42!=((size_t)0))) ? sl_case_owner(v_self, v_name) : ((size_t)0));
+(void)v_d;
+if (((v_d!=((size_t)0)) || sl_result_case(v_word))) {
+{
+(t_74 = sl_child(v_self, v_arm, ((size_t)0)), sl_payload_issue(v_self, v_name, t_74, v_d));
+}
+}
+if (((t_83 = at(v_word, ((size_t)0)), (t_83>=((size_t)65))) && (t_91 = at(v_word, ((size_t)0)), (t_91<=((size_t)90))))) {
+{
+(t_105 = sl_child(v_self, v_arm, ((size_t)0)), sl_payload_issue(v_self, v_name, t_105, v_arm));
+}
+}
+}}
+}
+}
+static void sl_check_chain(Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+size_t t_18;
+size_t t_15;
+{
+{
+size_t v_i = ((size_t)0);
+size_t stop = (t_18 = (t_15 = sl_arity(v_self, v_id), add(t_15, ((size_t)1))), sl_div(t_18, ((size_t)2)));
+for (; v_i < stop; ++v_i) {
+size_t v_operand = sl_child(v_self, v_id, sl_mul(((size_t)2), v_i));
+(void)v_operand;
+if ((sl_is_kind(v_self, v_operand, sl_KBinary()) && (!sl_parenthesized(v_self, v_id, sl_mul(((size_t)2), v_i))))) {
+{
+Bytes v_op = sl_spelling(v_self, v_operand, ((size_t)1));
+(void)v_op;
+if (((equal(v_op, SL_BYTES("&")) || equal(v_op, SL_BYTES("|"))) || equal(v_op, SL_BYTES("^")))) {
+{
+sl_chain_issue(v_self, v_operand, v_op);
+}
+}
+}
+}
+}}
+}
+}
+static void sl_check_implication(Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+Bytes t_14;
+Bytes t_38;
+if ((t_14 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_14, SL_BYTES("==>")))) {
+{
+size_t v_last = sl_child(v_self, v_id, ((size_t)2));
+(void)v_last;
+if ((((sl_is_kind(v_self, v_last, sl_KBinary()) && (t_38 = sl_spelling(v_self, v_last, ((size_t)1)), equal(t_38, SL_BYTES("==>")))) && (!sl_parenthesized(v_self, v_id, ((size_t)2)))) && (!sl_parenthesized(v_self, v_last, ((size_t)0))))) {
+{
+ty_NodeKind v_k = sl_node_kind(v_self, sl_child(v_self, v_last, ((size_t)0)));
+(void)v_k;
+if (((eq_NodeKind(v_k, sl_KBoth())) || (eq_NodeKind(v_k, sl_KEither())))) {
+{
+sl_implication_issue(v_self, v_id, ((eq_NodeKind(v_k, sl_KBoth())) ? SL_BYTES("&&") : SL_BYTES("||")));
+}
+}
+}
+}
+}
+}
+}
+static bool sl_parenthesized(const Compiler * v_self, size_t v_id, size_t v_index) {
+(void)v_self;
+(void)v_id;
+(void)v_index;
+uint8_t t_69;
+uint8_t t_82;
+uint8_t t_96;
+size_t v_start = sl_source_start(v_self, sl_child(v_self, v_id, v_index));
+(void)v_start;
+Bytes v_src = sl_node_source(v_self, sl_module_of(v_self, v_id));
+(void)v_src;
+size_t v_at = ((v_index==((size_t)0)) ? sl_source_start(v_self, v_id) : sl_source_end(v_self, sl_child(v_self, v_id, sub(v_index, ((size_t)1)))));
+(void)v_at;
+bool v_found = false;
+(void)v_found;
+while (v_at<v_start) {
+size_t before = sub(v_start, v_at);
+if (t_69 = at(v_src, v_at), (t_69==((size_t)40))) {
+{
+v_found = true;
+}
+}
+if (t_82 = at(v_src, v_at), (t_82==((size_t)47))) {
+{
+while (((v_at<v_start) && (t_96 = at(v_src, v_at), (t_96!=((size_t)10))))) {
+size_t before = sub(v_start, v_at);
+v_at = add(v_at, ((size_t)1));
+progress(v_start, before, v_at);
+}
+}
+} else {
+{
+v_at = add(v_at, ((size_t)1));
+}
+}
+progress(v_start, before, v_at);
+}
+return v_found;
+}
+static void sl_check_payload(Compiler * v_self, size_t v_arm, ty_Type v_payload) {
+(void)v_self;
+(void)v_arm;
+(void)v_payload;
+size_t t_39;
+size_t t_53;
+{
+size_t v_d = sl_sum_id(v_self, v_payload);
+(void)v_d;
+size_t v_name = sl_child(v_self, v_arm, ((size_t)1));
+(void)v_name;
+if (((v_d!=((size_t)0)) && (t_39 = sl_case_index(v_self, v_d, sl_original(v_self, v_name)), (t_39!=((size_t)0))))) {
+{
+(t_53 = sl_child(v_self, v_arm, ((size_t)0)), sl_payload_issue(v_self, v_name, t_53, v_d));
+}
+}
+}
+}
 static void sl_store_node(Compiler * v_self, Bytes v_name, size_t v_start, size_t v_end, size_t v_count) {
 (void)v_self;
 (void)v_name;
@@ -26288,12 +26673,12 @@ size_t t_222;
 bool t_261;
 bool t_284;
 size_t t_271;
-size_t t_302;
-ty_Type t_324;
-size_t t_345;
-size_t t_383;
-ty_NodeId t_392;
-ty_NodeId t_396;
+size_t t_308;
+ty_Type t_330;
+size_t t_351;
+size_t t_389;
+ty_NodeId t_398;
+ty_NodeId t_402;
 {
 if ((v_local && (!eq_Type(v_result, sl_TUnknown())))) {
 {
@@ -26354,7 +26739,8 @@ if (v_count>((size_t)1)) {
 (t_284 = (t_271 = sl_arity(v_self, v_arm), (t_271==((eq_Type(v_payload, sl_TUnit())) ? ((size_t)2) : ((size_t)3)))), sl_need(v_self, t_284, v_arm, SL_BYTES("wrong number of pattern bindings")));
 if (!eq_Type(v_payload, sl_TUnit())) {
 {
-(t_302 = sl_child(v_self, v_arm, ((size_t)1)), sl_bind(v_self, t_302, v_payload, false, false));
+sl_check_payload(v_self, v_arm, v_payload);
+(t_308 = sl_child(v_self, v_arm, ((size_t)1)), sl_bind(v_self, t_308, v_payload, false, false));
 }
 }
 }
@@ -26363,7 +26749,7 @@ if (!eq_Type(v_payload, sl_TUnit())) {
 if (v_local) {
 {
 sl_check_local_arm(v_self, v_arm, v_output);
-if (t_324 = sl_inferred_type(v_self, v_arm), (!eq_Type(t_324, sl_TUnknown()))) {
+if (t_330 = sl_inferred_type(v_self, v_arm), (!eq_Type(t_330, sl_TUnknown()))) {
 {
 v_output = sl_inferred_type(v_self, v_arm);
 v_yields = true;
@@ -26371,7 +26757,7 @@ v_yields = true;
 }
 }
 } else {
-(t_345 = sl_arm_body(v_self, v_arm), sl_check_body(v_self, t_345, v_result));
+(t_351 = sl_arm_body(v_self, v_arm), sl_check_body(v_self, t_351, v_result));
 }
 sl_rewind_locals(v_self, v_base);
 }}
@@ -26383,9 +26769,9 @@ size_t stop = sl_arity(v_self, v_d);
 for (; v_i < stop; ++v_i) {
 Bytes v_name = sl_variant_name(v_self, v_d, v_i);
 (void)v_name;
-if (t_383 = sl_claim_case(v_cases, v_name), (t_383!=((size_t)0))) {
+if (t_389 = sl_claim_case(v_cases, v_name), (t_389!=((size_t)0))) {
 {
-(t_392 = sl_NodeId(v_id), t_396 = sl_NodeId(v_d), sl_missing_case(v_self, t_392, t_396, sl_ChildIndex(v_i)));
+(t_398 = sl_NodeId(v_id), t_402 = sl_NodeId(v_d), sl_missing_case(v_self, t_398, t_402, sl_ChildIndex(v_i)));
 }
 }
 }}

@@ -104,7 +104,7 @@ fn weight(s:Shape)->u64 = match s {
 - A variant holds nothing or one plain value, so use a record for two. No type can contain itself, not even in a `Vec`.
 - Write `Circle(3)`, never `Shape::Circle(3)`. No other variant, type or function may share its name, imported ones included, so `type Shape = Size(Size)` fails.
 - `match` takes a union, `Option` or `Result`. Use `if` for numbers, `Bool` and `Bytes`.
-- Patterns are `Dot` or `Circle(r)`. No literals, guards or nested patterns: `Some(Dot)` would just bind a new name `Dot`. Match again inside the arm.
+- Patterns are `Dot` or `Circle(r)`. Slop rejects literals, guards and nested patterns like `Some(Dot)`. Give the payload a fresh name and match on it again inside the arm.
 - Cover each variant once. Only variants without a payload can share an arm. A payload is read-only.
 - Commas separate arms, even after `}`. An arm that assigns, returns or breaks needs braces: `Dot => { n=n+1 },`. An empty arm is `Line => ()`. All arms have the same type.
 - `let n=match f(x) { Some(v) => v, None => { return 0 } }` works. Next to an operator, put the match in parentheses.

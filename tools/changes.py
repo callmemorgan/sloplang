@@ -944,7 +944,7 @@ class Changes:
         commands = cover.Commands(side.folder + ".tmp")
         os.makedirs(side.folder + ".tmp", exist_ok=True)
         self.receipts.append(SimpleNamespace(commands=commands))
-        done = commands.run([sys.executable, *command], side.folder)
+        done = commands.run([*cover.PYTHON, *command], side.folder)
         try:
             return json.loads(done.stdout)
         except ValueError:

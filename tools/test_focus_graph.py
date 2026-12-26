@@ -170,7 +170,7 @@ pub fn inc(n:usize)->usize = n+1
         self.write("entry.slop", "use lib.{run}\nfn main()->Unit = print_num(run())")
         self.write("lib.slop", """use data.{Item}
 fn make()->Item = Empty
-fn pattern(x:Item)->usize = match x { Empty => 0, Full(Empty) => Empty }
+fn pattern(x:Item)->usize = match x { Empty => 0, Full(empty) => empty }
 fn shadow(Empty:usize)->usize = Empty
 pub fn run()->usize = pattern(make())+pattern(Full(shadow(4)))
 """)

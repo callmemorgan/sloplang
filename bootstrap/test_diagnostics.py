@@ -4,6 +4,7 @@ from itertools import permutations
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from bootstrap.sources import compiler_source
@@ -15,6 +16,14 @@ PREFIX = "// 🐉\r\n".encode()
 
 def compile_source(source, *flags):
     return subprocess.run([SLOPC, *flags], input=source, capture_output=True, timeout=10)
+
+
+def accepts(source):
+    """Compile a program with contracts, which only a file can have."""
+    with tempfile.NamedTemporaryFile(suffix=".slop") as file:
+        file.write(source)
+        file.flush()
+        return not compile_source(b"", "--file", file.name, "--no-verify").returncode
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -83,6 +92,47 @@ class DiagnosticTests(unittest.TestCase):
         self.check_error(PREFIX + b'fn main()->Unit = print_line("x"\r\n', b"", ")",
                          "--tree", category="syntax", expected=")")
         self.check_error(b"fn main()->usize = missing", b"missing", "unknown local")
+
+    def test_operators_that_read_like_two_conditions(self):
+        def bits(op, operand, joined=""):
+            return (f"{op} works on bits and binds tighter than a comparison, so this compares {operand}. "
+                    f"Write {joined}({operand}) to keep this meaning")
+
+        both, either = "&& to join two conditions or ", "|| to join two conditions or "
+        rules = ("{} binds tighter than ==>, so the second ==> depends on both sides of it. "
+                 "Put each rule in parentheses or in a clause of its own")
+        head = "fn main()->usize "
+        for clause, span, message in (
+            ("ensures out>=1 & out<=31", "1 & out", bits("&", "1 & out", both)),
+            ("requires 0==0 | 1==1 ensures out==0", "0 | 1", bits("|", "0 | 1", either)),
+            ("ensures (0<=out) && 0<=out^1<=7", "out^1", bits("^", "out^1")),
+            ("ensures out&1<=1<=2", "out&1", bits("&", "out&1", both)),
+            ("ensures (out&1<=1<=2)", "out&1", bits("&", "out&1", both)),
+            ("ensures 0<=1<=(out)|2", "(out)|2", bits("|", "(out)|2", either)),
+            ("ensures (0<= // (\n out|2<=3)", "out|2", bits("|", "out|2", either)),
+            ("ensures out==1 ==> 1==1 && out==2 ==> 2==2", None, rules.format("&&")),
+            ("ensures out==1 ==> 1==1 || out==2 ==> 2==2", None, rules.format("||")),
+        ):
+            with self.subTest(clause=clause):
+                self.check_error(f"{head}{clause} = 0".encode(), (span or clause.partition(" ")[2]).encode(), message, code="grouping")
+        # A body has no chains, but a & there means the same mistake.
+        self.check_error(b"fn main()->usize = if 1<=2 & 3<=4 then 1 else 0", b"2 & 3", bits("&", "2 & 3", both), code="grouping")
+        for clause in ("ensures 0<=(out&1)<=1", "ensures 0<= // note\n ( out|2 )<=3", "ensures (out&1)<=(1)<=((2|1))", "ensures out&1==0",
+                       "ensures out==0 && 1<=2+3<=9", "ensures 0<=out*2<=9", "ensures out==1 ==> out==2 ==> out==3",
+                       "ensures out==1 && out==2 ==> out==3", "ensures (out==1 ==> 1==1) && (out==2 ==> 2==2)",
+                       "ensures out==1 ==> (1==1 && out==2) ==> 2==2", "ensures out==1 ==> (1==1 && out==2 ==> 2==2)"):
+            with self.subTest(clause=clause):
+                self.assertTrue(accepts(f"{head}{clause} = 0".encode()))
+
+    def test_a_pipeline_takes_no_bare_condition(self):
+        source = b"fn no(b:Bool)->Bool = !b\nfn main()->usize = if @ then 1 else 0"
+        note = "parentheses around a comparison, && or || before |>"
+        for condition in (b"1==2 |> no", b"true && false |> no", b"true || false |> no", b"1+1<2 |> no"):
+            with self.subTest(condition=condition):
+                self.check_error(source.replace(b"@", condition), b"|>", note, category="syntax", expected=note)
+        for condition in (b"(1==2) |> no", b"1==1 && (true |> no)", b"true |> no |> no", b"(1==2 && true) |> no"):
+            with self.subTest(condition=condition):
+                self.assertTrue(accepts(source.replace(b"@", condition)))
 
     def test_tree_depth_limit(self):
         # With 510 terms the file node exceeds the 512-level limit.

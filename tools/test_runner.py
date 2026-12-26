@@ -480,7 +480,7 @@ class UnchangedTests(unittest.TestCase):
         """Build a program that runs a script, because the launcher doesn't trust a tool that is one."""
         path = path or self.work / name
         body = self.work / f"{name}.sh"
-        body.write_text(f'#!/bin/sh\ncase $1 in --version|-print-*|-c) ;; *) echo {name} >> "{self.log}" ;; esac\n{script}\n')
+        body.write_text(f'#!/bin/sh\ncase $* in --version|-print-*|*/lab/solver.py) ;; *) echo {name} >> "{self.log}" ;; esac\n{script}\n')
         body.chmod(0o755)
         if not path.exists():
             subprocess.run([REAL_CC, "-x", "c", "-", "-o", path], input=textwrap.dedent(f"""
@@ -1231,8 +1231,8 @@ if [ "$(wc -l < "{self.work}/made")" = {number} ]; then kill -TERM "$(cat "{self
         self.run_suite("--jobs", "2", ran="increment echo", policy=None)
         # Another version of Python or Z3 can come to another result.
         python = self.tool("python", f"""case "$OTHER $*" in
-    yes*z3-solver*) echo other; exit ;;
-    no*z3-solver*) exit 1 ;;
+    yes*/lab/solver.py) echo other; exit ;;
+    no*/lab/solver.py) exit 1 ;;
 esac
 exec "{sys.executable}" "$@" """)
         for other, ran in (("", "increment"), ("", ""), ("yes", "increment"), ("yes", ""), ("no", "increment"), ("no", "increment")):
@@ -1254,7 +1254,7 @@ exec "{sys.executable}" "$@" """)
                 if name == "open" and isinstance(args[0], str):
                     log.write(args[0] + chr(10)), log.flush()
             sys.addaudithook(note)
-            sys.argv = sys.argv[1:]
+            sys.argv = sys.argv[next(n for n, arg in enumerate(sys.argv) if arg.endswith("/lab/verified.py")):]
             sys.path[0] = {str(ROOT / "lab")!r}
             runpy.run_path(sys.argv[0], run_name="__main__")
         """))

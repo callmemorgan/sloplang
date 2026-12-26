@@ -332,12 +332,16 @@ fn main()->Unit = {
                                  ("u8", "u8(x)", "x"), ("widen", "widen(x)", "x"), ("held", "held(x,y)", "x-y")):
             source = payload.replace("CALL", call).replace("BODY", body)
             with self.subTest(name=name):
-                self.verify(source.replace("NAME", name), "unsupported_proof")
+                # Without a call, Some(plus) looks like a test for that one function.
+                for claim in (source, source.replace(f"out=={call}", "out==0")):
+                    self.verify(claim.replace("NAME", name), "payload_name" if name == "plus" else
+                                "unsupported_proof" if claim is source else "postcondition")
                 if name != "held":
                     self.verify(source.replace("NAME", "held"))
-        # A binding that holds no function cannot be called, so the declared one is meant. A body agrees.
-        number = payload.replace("Option[F],x", "Option[usize],x").replace("Some(m)", "Some(1)")
-        self.verify(number.replace("NAME", "plus").replace("CALL", "plus(x,y)").replace("BODY", "x+y"))
+        # A payload that holds no function cannot be called. Its name still reads like a test for one value.
+        number = payload.replace("Option[F],x", "Option[usize],x").replace("Some(m)", "Some(1)").replace("CALL", "plus(x,y)").replace("BODY", "x+y")
+        self.verify(number.replace("NAME", "plus"), "payload_name")
+        self.verify(number.replace("NAME", "n").replace("Some(f)", "Some(plus)"))
         ghost = """type F = static fn(usize)->usize !{}
 type G = static fn(usize)->Unit !{}
 fn next(x:usize)->usize requires x<100 ensures out==x+1 = x+1

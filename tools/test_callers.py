@@ -47,7 +47,7 @@ fn param(Idle:usize)->usize = Idle
 fn local()->Unit = { let mut Idle = 0
   print_num(Idle) }
 fn index()->Unit = { for Idle in 0..2 { print_num(Idle) } }
-fn payload(x:Item)->usize = match x { Count(Idle) => Idle }
+fn payload(x:Item)->usize = match x { Count(idle) => idle }
 fn value(x:State)->usize = match x { Idle => 1, Busy => 2 }
 fn init()->Unit = { let Idle = Idle }
 fn after()->Unit = { for Idle in 0..2 { print_num(Idle) }

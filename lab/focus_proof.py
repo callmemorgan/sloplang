@@ -18,8 +18,10 @@ if __name__ == "__main__":
 
 if __package__:
     from .proof_cache import ProofCache, unchanged
+    from .solver import ignored
 else:
     from proof_cache import ProofCache, unchanged
+    from solver import ignored
 
 
 class Failure(Exception):
@@ -120,7 +122,7 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
             import z3
         except ImportError as exc:
             raise Failure("proof_dependencies", "install Z3 as described in GUIDE.md or try --no-z3 "
-                          "for supported edits", 2) from exc
+                          "for supported edits" + ignored(), 2) from exc
         solver_errors = (z3.Z3Exception,)
     if __package__:
         from .contracts import Program, Rejected, solver_problem

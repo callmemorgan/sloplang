@@ -256,7 +256,7 @@ fn emit(n:usize)->Unit = print_num(n)
 fn relay(self:usize,f:Sink)->Unit = f(self)
 fn use_callback(self:usize)->Unit = relay(emit)
 fn local(emit:Sink,A:usize)->Unit = relay(A,emit)
-fn choose(v:Choice)->Choice = match v { A | B => B, Value(A) => Value(A) }
+fn choose(v:Choice)->Choice = match v { A | B => B, Value(a) => Value(a) }
 fn before()->Choice = { let A=A
  A }
 fn after()->Choice = { for A in 0..2 { print_num(A) }

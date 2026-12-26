@@ -348,10 +348,10 @@ exit 23
                 name = "parallel" if mode == "xargs" else mode
                 app = self.write("build/s" + name, '#!/bin/sh\nprintf "%s\\n" "$@"\n', executable=True)
                 args = ["--help", "two words"]
-                self.env["PYTHON"] = str(app)
+                self.env.update(PYTHON=str(app), PYTHONUSERBASE="", PYTHONDONTWRITEBYTECODE="")
                 output = subprocess.check_output([script, mode, *args], env=self.env, timeout=5)
                 if mode == "wasm":
-                    args.insert(0, str(self.work / "tools/wasm.py"))
+                    args[:0] = "-E", str(self.work / "tools/wasm.py")
                 if mode == "xargs":
                     args.insert(0, "--xargs")
                 self.assertEqual(output.decode().splitlines(), args)

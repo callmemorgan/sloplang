@@ -133,3 +133,7 @@ fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,movi
 // Compiler mode returns Unit from every function with a writable context.
 fn slot_result(in self:Compiler)->Bool = false
 fn set_slot_result(mut self:Compiler,on:Bool)->Unit = ()
+
+// The live compiler has already checked how its own sources read.
+fn check_readings(mut self:Compiler,program:usize)->Unit = ()
+fn check_payload(mut self:Compiler,arm:usize,payload:Type)->Unit = ()

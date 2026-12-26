@@ -219,8 +219,8 @@ class Writer:
             for i, (label, payload) in enumerate(self.program.variants(ty).items()):
                 body = f"{number}(dst,{i})"
                 if payload is not None:
-                    body = f"{{\n    {body}\n    {self.writer(payload)}(dst,x)\n  }}"
-                arms.append(f"  {label}{'' if payload is None else '(x)'} => {body}")
+                    body = f"{{\n    {body}\n    {self.writer(payload)}(dst,{self.prefix}x)\n  }}"
+                arms.append(f"  {label}{'' if payload is None else f'({self.prefix}x)'} => {body}")
             code = "match v {\n" + ",\n".join(arms) + "\n}"
         elif kind == "result" and not self.owns(ty):
             code = f"match v {{\n{self.outcomes(ty)}\n}}"
@@ -237,8 +237,8 @@ class Writer:
         arms = []
         for i, (label, payload) in enumerate(self.program.variants(ty).items()):
             unit = payload.kind == "unit"
-            save = "" if unit else f"\n    {self.writer(payload)}(dst,x)"
-            arms.append(f"  {label}{'' if unit else '(x)'} => {{\n    {self.prefix}put(dst,{i}){save}\n  }}")
+            save = "" if unit else f"\n    {self.writer(payload)}(dst,{self.prefix}x)"
+            arms.append(f"  {label}{'' if unit else f'({self.prefix}x)'} => {{\n    {self.prefix}put(dst,{i}){save}\n  }}")
         return ",\n".join(arms)
 
     def function(self, fn, index):
@@ -460,10 +460,12 @@ class Harness:
                 raise Unsupported(f"rename the parameter {name}, because a contract uses that name for what a function prints")
         self.alone = self.writes
         self.binary = Path(self.work.name) / "program"
+        cc = os.path.abspath(self.cc) if os.sep in self.cc else self.cc
         try:
-            run = subprocess.run([self.cc, "-std=c11", "-O1", "-pthread", "-I", self.program.project / "bootstrap",
+            # A compiler that reads standard input prefers a runtime.h in the current folder to Slop's own.
+            run = subprocess.run([cc, "-std=c11", "-O1", "-pthread", "-I", self.program.project / "bootstrap",
                                   "-x", "c", "-", "-lm", "-o", self.binary], input=code, capture_output=True,
-                                 check=False, env=dict(os.environ, TMPDIR=self.work.name))
+                                 check=False, cwd=self.work.name, env=dict(os.environ, TMPDIR=self.work.name))
         except OSError as exc:
             raise Unsupported(f"cannot run the C compiler {self.cc}: {exc.strerror}") from exc
         if run.returncode:

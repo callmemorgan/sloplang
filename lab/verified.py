@@ -16,6 +16,7 @@ if not __package__:
 from lab.focus_proof import (Failure, ProofCache, assumptions, count, explain, human, native, permitted,
                              proof_counts, question_count)
 from lab import certificates
+from lab.solver import ignored
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
@@ -89,7 +90,7 @@ def solver_errors(no_z3):
         import z3
     except ImportError as exc:
         raise Failure("proof_dependencies", "this proof needs Z3. See GUIDE.md for setup, "
-                      "or try --no-z3 without a cache", 2) from exc
+                      "or try --no-z3 without a cache" + ignored(), 2) from exc
     # Otherwise Ctrl+C only ends the current question, which then looks like a failed proof.
     z3.set_param("ctrl_c", False)
     return (z3.Z3Exception,)

@@ -385,8 +385,11 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   }
  }
  let mut level=power()
+ let mut last=0
  while level>limit decreases remaining() {
   if level==2 then {
+   // a==b |> f passes the result of the comparison to f, not b.
+   if last>=3 && last<=5 then fail("parentheses around a comparison, && or || before |>") else ()
    pipe_step(m)
    level=power()
    if level>2 then fail("parentheses around a pipeline before another operator") else ()
@@ -398,6 +401,7 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
    else if tag=="binary" then leaf("OP")
    else advance()
    infix(if level==1 then 0 else level)
+   last=level
    level=power()
    // Keep the middle operands of comparison chains in a single node.
    if !compare || level!=5 then finish(m,tag) else ()

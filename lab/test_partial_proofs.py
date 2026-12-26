@@ -914,6 +914,7 @@ fn sum(a:Left,b:Right)->u8 ensures out<=9 = 4+5
         self.assertEqual(rows["tens"]["reason"]["message"], "digit[Bool] builds a Digit without a proof of its rule")
         # Python starts with a different seed each time. The report stays the same anyway.
         reports = set()
+        self.env["PYTHON"] = builds.open_python(self.work)
         for seed in range(4):
             self.env["PYTHONHASHSEED"] = str(seed)
             reports.add(self.call("check", "--partial", "--json", self.source).stdout)
@@ -1082,9 +1083,8 @@ sys.exit(verified.main())
         self.assertIn(b"1 overflow check kept\n", self.call("check", "--partial", "--keep-checks", self.source).stdout)
         self.assertIn(b"1 of 1 overflow check removed\n", self.call("check", "--partial", "--no-z3", self.source).stdout)
         self.assertNotIn("solver", json.loads(self.call("check", "--partial", "--no-z3", "--json", self.source).stdout))
-        self.env["PYTHONIOENCODING"] = "ascii"
-        self.assertIn(b"functions proved | 1 of 1 ", self.call("check", "--partial", self.source).stdout)
-        del self.env["PYTHONIOENCODING"]
+        with patch.dict(self.env, PYTHON=builds.open_python(self.work), PYTHONIOENCODING="ascii"):
+            self.assertIn(b"functions proved | 1 of 1 ", self.call("check", "--partial", self.source).stdout)
         listing = self.work / "list.json"
         listing.write_text("[]")
         for mode, *options in (

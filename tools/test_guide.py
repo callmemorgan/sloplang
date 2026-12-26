@@ -13,6 +13,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SLOP = ROOT / "slop"
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
+# The launcher needs an executable path for Python, even when the shell has a builtin of the same name.
+FALSE = shutil.which("false")
 # A Git setup on this computer must not change what the tests see.
 GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -409,7 +411,7 @@ let y=x.abs()                            expected a named Vec
 let y=size(make())                       expected a named owner
 if c { return }                          expression$
 let y=Shape::Circle(3)                   newline or }$
-match o { Some(Dot) => (), Some(v) => () }  duplicate match arm
+match o { Some(Dot) => (), None => () }  would accept any payload
 let y=a<b<c                              chained comparisons
 let y=u32.max                            unknown local
 let y=if c then move(xs) else move(ys)   unknown function
@@ -561,7 +563,7 @@ class GuideTests(unittest.TestCase):
         # These options go with all others.
         commands = sorted(set().union(*(ways(re.sub(r"\[(--root DIR|--std-root DIR|--json)\] ", "", line)) for line in lines)))
         self.assertGreater(len(commands), 200)
-        found = self.at_once(lambda command: run(*command.split(), folder=self.work, SLOPC="false", PYTHON="false")[0], commands)
+        found = self.at_once(lambda command: run(*command.split(), folder=self.work, SLOPC=FALSE, PYTHON=FALSE)[0], commands)
         self.assertEqual([command for command, status in zip(commands, found) if status != 1], [])
 
     def test_focus_knows_the_options_in_its_usage(self):
@@ -569,7 +571,7 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(run("focus", "area", "--help"), (0, text))
         options = sorted(set(re.findall(r"--[a-z0-9-]+", "".join(re.findall(r"^       slop focus .+\n(?: {20,}.+\n)*", text, re.M)))))
         self.assertGreater(len(options), 30)
-        found = self.at_once(lambda option: run("focus", "area", option, folder=self.work, SLOPC="false", PYTHON="false")[1], options)
+        found = self.at_once(lambda option: run("focus", "area", option, folder=self.work, SLOPC=FALSE, PYTHON=FALSE)[1], options)
         self.assertEqual([option for option, text in zip(options, found) if "unknown" in text], [])
 
     @unittest.skipUnless(tiktoken, "needs tiktoken")

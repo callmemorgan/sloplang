@@ -425,7 +425,7 @@ class Tools:
     def answer(self, tool, *arguments):
         """The object that a tool prints with --json. The tool can't read the client's messages or write into the answers."""
         library = ["--std-root", self.project.std_root] if self.project.std_root else []
-        done = self.commands.run([sys.executable, str(cover.ROOT / "tools" / f"{tool}.py"), "--json", *library, *arguments], self.project.root)
+        done = self.commands.run([*cover.PYTHON, str(cover.ROOT / "tools" / f"{tool}.py"), "--json", *library, *arguments], self.project.root)
         if done.returncode < 0 or self.stopped:
             raise Problem("stopped", f"slop {tool} was stopped")
         try:

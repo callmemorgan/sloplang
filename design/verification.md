@@ -20,6 +20,21 @@ The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no 
 
 A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler options `--proof-unit` and `--proof-library` export inputs for these checks. They carry no proof verdict.
 
+### Checking a project you don't trust
+
+Use a trusted copy of Slop to run `slop check` on a downloaded project. Slop takes these steps to keep the project separate from the tools that check it.
+
+- Python ignores search settings such as `PYTHONPATH` and `PYTHONHOME`. Packages installed with `pip install --user` still work if your interpreter normally loads them and you haven't set `PYTHONUSERBASE` to another folder.
+- While [loading Z3](../lab/solver.py), Slop switches to its own folder and hides `PATH` and `PYTHONPATH`. If Slop can't find Z3, install it in Slop's `.venv` or set `PYTHON` to an interpreter that can import it.
+- Slop skips empty and relative entries in `PATH`, `CPATH`, `C_INCLUDE_PATH`, `LIBRARY_PATH` and `COMPILER_PATH`. It also ignores `OPENSSL_CONF`, `GCC_EXEC_PREFIX` and [similar settings](../slop) unless they hold an absolute path. Programs that `run` and `test` start still get your values.
+- Zig gets a fresh local cache for each build unless you set `ZIG_LOCAL_CACHE_DIR` to an absolute path.
+
+Use absolute paths or command names like `clang` for `PYTHON`, `SLOPC`, `CC` and `ZIG`. A relative path like `.venv/bin/python` runs a file from the current folder. Slop trusts the tools you pick, your home folder, absolute paths in the settings above and `Z3_LIBRARY_PATH`. Check your system's library search path too. Empty or relative entries in `LD_LIBRARY_PATH` affect the shell before Slop even starts.
+
+The commands `run`, `test`, `fuzz`, `cover`, `receipt`, `changes` and `mcp` can run a project's own code, so only use them once you trust the project.
+
+See the [isolation tests](../tools/test_isolation.py) for the settings and commands covered.
+
 ## Dropping overflow checks
 
 A verified native program has a range proof for every `+`, `-` and `*` that would otherwise stop on overflow. The [build driver](../lab/proven_arithmetic.py) uses the runtime's wrapping operations instead. If any such operation in a function has no range proof, the verifier rejects it. That way, a gap in the verifier's walk stops the build.
@@ -849,7 +864,7 @@ The [tests](../lab/test_function_vectors.py) exercise every replacement position
 
 Use the same `Bytes` or `in src:[u8]` spelling in verified and ordinary code. A byte string is an immutable array view with a starting offset and a length that fits in `usize`. The [input driver](../bootstrap/program_input.h) owns stdin storage through the return from `main`. The proof assumes a successful read, valid backing storage and enough memory. The normal 16 MiB input limit and I/O failures remain runtime concerns. A verified report for a program that accepts stdin includes `input.requires_successful_read`.
 
-[The search example](../GUIDE.md#prove-a-search-over-binary-input) uses `all(lo,hi,|i| condition)` in an invariant and a postcondition. It quantifies over mathematical integers with `lo <= i < hi`. An empty or reversed interval makes the expression true. The binder must be a fresh name. Every access in the condition must be safe throughout the interval. These rules apply to typed integer slices too.
+[The search example](../GUIDE.md#prove-a-search-over-binary-input) uses `all(lo,hi,|i| condition)` in an invariant and a postcondition. It quantifies over mathematical integers with `lo <= i < hi`. An empty or reversed interval makes the expression true. Slop reports `empty_range` for some bounds that always produce an empty interval, such as `all(xs.len,0,|i| condition)` when `xs` is a slice. The binder must be a fresh name. Every access in the condition must be safe throughout the interval. These rules apply to typed integer slices too.
 
 Byte strings compare by length and contents. Slices share their parent's array, including at nonzero offsets. [Literal decoding](../lab/byte_logic.py) follows the Slop tokenizer's five escapes and counts UTF-8 bytes. The native proof input includes the literal spelling, so changing even one byte can invalidate a cached proof.
 
@@ -898,7 +913,7 @@ A [match inside another expression](../GUIDE.md#use-a-match-in-an-expression) ca
 
 The [native exporter](../compiler/host_focus_proof.slop) lists the unions visible in each module. Each declaration has its own identity, including when two modules use the same case names. Import the type to bring its constructors into scope. At a call, a contract uses the names from its defining module.
 
-The [verifier](../lab/contracts.py) gives a symbolic input one tag in the declared range and a slot for each payload. A match must cover every tag exactly once. Labels without payloads may share an arm. Focus checks that shared arm once, assuming one of those labels matched. Equality compares tags and only the active payload. A witness and its replay also use only that payload.
+The [verifier](../lab/contracts.py) gives a symbolic input one tag in the declared range and a slot for each payload. A match must cover every tag exactly once. Labels without payloads may share an arm. Focus checks that shared arm once, assuming one of those labels matched. Equality compares tags and only the active payload. A witness and its replay also use only that payload. The name of a case cannot stand for a payload, because `Just(Red)` would then accept every `Just`. The compiler refuses this [in every pattern](language.md#native-guards-shared-arms-and-equality) and the verifier checks it again. In a contract, the verifier also refuses `usize_max` and the name of a declared function, because `Some(limit)` reads like a test for one value. A body can use such a name unless the payload holds a function.
 
 Use comparisons such as `out == High` or `r == Sample(100)` in contracts. A constructor in a contract can take an integer, a Boolean, bytes, a plain record or a supported tagged or optional value. Match a `Result` payload to inspect it. The verifier requires a finite layout.
 

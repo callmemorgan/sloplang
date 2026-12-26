@@ -155,3 +155,110 @@ fn claim_case(cases:WordMap,name:Bytes)->usize = {
  map_put(cases,name,0)
  index
 }
+
+fn case_index(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let mut index=0
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  if is_kind(v,KVariant) && original(child(v,0))==name { index=i }
+ }
+ index
+}
+
+// Find the union that gives a name in the source its meaning as a case.
+fn case_owner(in self:Compiler,n:usize)->usize = {
+ let name=original(n)
+ let mut d=0
+ if module_count()>0 then {
+  let found=lookup(module_of(n),name,false)
+  if found!=0 && is_kind(found,KVariant) {
+   d=found
+   // A union follows its own cases in the tree.
+   while !is_kind(d,KTags) decreases self.nodes.len-d { d=d+1 }
+  }
+ } else {
+  let program=root()
+  for i in 0..arity(program) {
+   let item=child(program,i)
+   if is_kind(item,KTags) && case_index(item,name)!=0 { d=item }
+  }
+ }
+ d
+}
+
+// Refuse code and contracts that say something else than most readers expect.
+// This comes before any pass gives them a meaning.
+fn check_readings(mut self:Compiler,program:usize)->Unit = {
+ let cases=word_map()
+ for i in 0..arity(program) {
+  let item=child(program,i)
+  if is_kind(item,KTags) {
+   for j in 1..arity(item) { if is_kind(child(item,j),KVariant) { map_put(cases,original(child(child(item,j),0)),1) } }
+  }
+ }
+ check_reading(program,cases)
+}
+
+fn check_reading(mut self:Compiler,id:usize,cases:WordMap)->Unit = {
+ if is_kind(id,KArm) { check_payload_name(id,cases) }
+ if is_kind(id,KCompare) && arity(id)>3 { check_chain(id) }
+ if is_kind(id,KBinary) { check_implication(id) }
+ for i in 0..arity(id) { check_reading(child(id,i),cases) }
+}
+
+// The name in a pattern stands for the whole payload. If it looks like a case,
+// the author meant to accept only that case, but it would accept all of them.
+// Most names are no case anywhere, so ask for the scope only after that.
+fn check_payload_name(mut self:Compiler,arm:usize,cases:WordMap)->Unit = {
+ for i in 1..arity(arm)-1 {
+  let name=child(arm,i)
+  let word=original(name)
+  let d=if map_get(cases,word)!=0 then case_owner(name) else 0
+  if d!=0 || result_case(word) { payload_issue(name,child(arm,0),d) }
+  // This is a misspelled case or one that isn't imported.
+  if word[0]>=65 && word[0]<=90 { payload_issue(name,child(arm,0),arm) }
+ }
+}
+
+// x>=1 & x<=9 is one chain that compares 1&x with both ends, so it can be true
+// for every x. Only contracts have chains, but code deserves the same answer.
+fn check_chain(mut self:Compiler,id:usize)->Unit = {
+ for i in 0..(arity(id)+1)/2 {
+  let operand=child(id,2*i)
+  if is_kind(operand,KBinary) && !parenthesized(id,2*i) {
+   let op=spelling(operand,1)
+   if op=="&" || op=="|" || op=="^" { chain_issue(operand,op) }
+  }
+ }
+}
+
+// p ==> a && q ==> b means p ==> ((a && q) ==> b), which is true whenever q is
+// false. Two promises in one clause are the likely meaning.
+fn check_implication(mut self:Compiler,id:usize)->Unit = if spelling(id,1)=="==>" {
+ let last=child(id,2)
+ if is_kind(last,KBinary) && spelling(last,1)=="==>" && !parenthesized(id,2) && !parenthesized(last,0) {
+  let k=node_kind(child(last,0))
+  if k==KBoth || k==KEither { implication_issue(id,if k==KBoth then "&&" else "||") }
+ }
+}
+
+// The tree has no node for parentheses. They only leave a gap before the operand.
+fn parenthesized(in self:Compiler,id index:usize)->Bool = {
+ let start=source_start(child(id,index))
+ let src=node_source(module_of(id))
+ let mut at=if index==0 then source_start(id) else source_end(child(id,index-1))
+ let mut found=false
+ while at<start decreases start-at {
+  if src[at]==40 { found=true }
+  if src[at]==47 { while at<start && src[at]!=10 decreases start-at { at=at+1 } } else { at=at+1 }
+ }
+ found
+}
+
+// Values can have a type that the file never imports. Its cases are not in
+// scope, so only the type of the payload shows that the name is one of them.
+fn check_payload(mut self:Compiler,arm:usize,payload:Type)->Unit = {
+ let d=sum_id(payload)
+ let name=child(arm,1)
+ if d!=0 && case_index(d,original(name))!=0 { payload_issue(name,child(arm,0),d) }
+}

@@ -89,21 +89,23 @@ def find_zig():
 
 def compile_module(zig, code, candidate, standalone_code):
     flags = [zig, "cc", "-target", TARGET]
+    # Next to a build.zig, Zig would link objects from a .zig-cache that a downloaded project can bring along.
+    env = {"ZIG_LOCAL_CACHE_DIR": str(candidate.with_suffix(".cache")), **os.environ}
     cc = [*flags, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", "-"]
     if standalone_code:
         # Use the ordinary C headers at compile time. A separate link
         # discards the hosted main and all unused runtime services.
         obj = candidate.with_suffix(".o")
-        subprocess.run([*cc, *PLAIN, "-c", "-o", obj], input=code, check=True)
+        subprocess.run([*cc, *PLAIN, "-c", "-o", obj], input=code, check=True, env=env)
         link = subprocess.run([*flags, "-nostdlib", "-Wl,--no-entry,-z,stack-size=65536",
-                               "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                               "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         if missing := sorted(set(re.findall(rb"undefined symbol: (\w+)", link.stderr))):
             raise verified.Failure("code_link", f"the linked code needs {b', '.join(missing).decode()} from the C library, "
                                    "which this checker cannot follow. Compare or search the bytes in a loop")
         sys.stderr.buffer.write(link.stderr)
         link.check_returncode()
     else:
-        subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True)
+        subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True, env=env)
 
 
 def confirm(command, report, path, spec, *, saved=False):

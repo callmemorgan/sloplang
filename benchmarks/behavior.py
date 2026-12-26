@@ -86,9 +86,11 @@ class Probes:
         self.tree(b"fn f(x:usize)->usize ensures x==0 ==> out==0 = x")
 
     def power(self):
-        # A pipe takes all of a || b as its input and ends before ==>.
-        self.tree(b"fn f()->Bool = a || b\n |> c(d) ==> e || h\n"
-                  b"fn g()->Bool = a || b |> c(d) ==> e || h")
+        # A pipe takes all of a+b as its input and ends before ==>. It would take all of a || b too, so that needs parentheses.
+        self.tree(b"fn f()->Bool = (a||b)\n |> c(d) ==> e || h\n"
+                  b"fn g()->Bool = a+b |> c(d) ==> e || h")
+        source = b"fn f()->Bool = a || b |> c(d)"
+        _reject(self.translate(source, "--tree"), "syntax", source, b"|>", "parentheses around a comparison, && or || before |>")
         # Only a pipe may continue a complete expression across a newline.
         source = b"fn f(x:usize)->usize = a\n + b"
         _reject(self.translate(source, "--tree"), "syntax", source, b"+", "fn or type")

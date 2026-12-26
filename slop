@@ -124,6 +124,48 @@ hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a
 program() {
     file=$(command -v "$1") && [ -f "$file" ] && [ "$(dd bs=2 count=1 < "$file" 2>/dev/null)" != '#!' ] && printf '%s\n' "$file"
 }
+# Keep the current folder out of the programs that check and build. It can hold a
+# downloaded project, whose code must not run there. These variables lead them to
+# more files. An empty entry in a list means the current folder. A list such as
+# CPATH=$CPATH:more starts with one if the variable wasn't set. So keep only
+# absolute paths. The program that slop run starts gets the old values back.
+own_paths() {
+    changed=''
+    for name in PATH CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX ZIG_LIB_DIR ZIG_LOCAL_CACHE_DIR ZIG_GLOBAL_CACHE_DIR \
+        OPENSSL_CONF OPENSSL_CONF_INCLUDE OPENSSL_ENGINES OPENSSL_MODULES; do
+        eval "value=\${$name-} known=\${$name+yes}"
+        [ -n "$known" ] || continue
+        kept='' rest=$value:
+        case $name in
+            *PATH)
+                while [ -n "$rest" ]; do
+                    case $rest in /*) kept=$kept${kept:+:}${rest%%:*} ;; esac
+                    rest=${rest#*:}
+                done ;;
+            *) case $value in /*) kept=$value ;; esac ;;
+        esac
+        # GCC reads an empty COMPILER_PATH as the current folder. Without PATH some systems search it too.
+        if [ -z "$kept" ] && [ "$name" = PATH ]; then kept=/; fi
+        if [ -n "$kept" ] && [ "$kept" = "$value" ]; then continue; fi
+        eval "old_$name=\$value"
+        changed="$changed $name"
+        if [ -n "$kept" ]; then export "$name=$kept"; else unset "$name"; fi
+    done
+}
+their_paths() { for name in $changed; do eval "export $name=\"\$old_$name\""; done; }
+# Choose a Python, and the flags that keep the current folder out of it. With -E
+# Python ignores its environment variables, such as PYTHONPATH. It still reads
+# PYTHONUSERBASE, so -s leaves out the packages in that folder. A file adds its
+# own folder to the import path, but -c and -m add the current one. So always run
+# a file: "$python" $alone "$root/FILE.py". -B keeps a choice that is safe. An
+# edit that is undone within a second can leave stale bytecode behind.
+find_python() {
+    python=${PYTHON:-"$root/.venv/bin/python"}
+    if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+    # A function from the environment has no path, and a later exec would not run it.
+    case $python in */*) ;; *) python=$(command -v "$python") || :; case $python in /*) ;; *) python=/missing/python3 ;; esac ;; esac
+    alone="-E${PYTHONUSERBASE:+ -s}${PYTHONDONTWRITEBYTECODE:+ -B}"
+}
 # Print how the tests are built, or nothing if this run doesn't build them.
 test_policy() {
     policy=--verify
@@ -175,8 +217,7 @@ test_tools() {
     set -- "$@" "$root/slop" "$root/build/slop-test" "$compiler" "$root/tools/command.ld" "$root"/bootstrap/*.h
     python=''
     if [ "$policy" = --verify ]; then
-        python=${PYTHON:-"$root/.venv/bin/python"}
-        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        find_python
         file=$(program "$python") || return 1
         set -- "$@" "$file" "$root"/compiler/*.slop
         for source in "$root"/lab/*.py; do
@@ -197,16 +238,14 @@ test_tools() {
         # Shells use either -u or -p for processes.
         for limit in s v d t u p; do (ulimit "-$limit") 2>/dev/null || :; done
         if [ -n "$python" ]; then
-            "$python" -c 'import sys, importlib.metadata as m, importlib.util as u
-print(sys.version)
-try: print(m.version("z3-solver"))
-except m.PackageNotFoundError:
-    if u.find_spec("z3"): import z3; print(z3.get_full_version())'
+            "$python" $alone "$root/lab/solver.py"
         fi
     } 2>&1 </dev/null) || return 1
     printf '%s\n' "$cc" "$libraries" "$about" | hash
 }
 
+# These neither check nor build anything, and xargs starts other programs.
+case ${1-} in outline|grep|fd|du|jq|awk|csv|diff|parallel|xargs) ;; *) own_paths ;; esac
 asked=${1-}
 case $asked in
     -h|--help|help) print_help; exit 0 ;;
@@ -253,8 +292,7 @@ case $asked in
                 *) [ "$names" -gt 0 ] || name=$opt; names=$((names + 1)) ;;
             esac
         done
-        python=${PYTHON:-"$root/.venv/bin/python"}
-        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        find_python
         if [ "$names" -gt 1 ]; then project=yes; fi
         if [ -z "$file" ]; then
             project=$project$folder
@@ -267,8 +305,7 @@ case $asked in
         fi
         if [ -n "$plain" ] && [ -n "$project" ]; then
             command -v "$python" >/dev/null || fail 'Looking up names in a project needs Python. Pass one name and --file to do without.'
-            unset PYTHONPATH PYTHONHOME
-            exec "$python" "$root/tools/focus_names.py" "$@"
+            exec "$python" $alone "$root/tools/focus_names.py" "$@"
         fi
         case $1 in -*)
             # The compiler wants the name first.
@@ -324,7 +361,7 @@ case $asked in
                 --range) skip=3 ;;
                 --prove)
                     command -v "$python" >/dev/null || fail 'Focus proofs need Python. See GUIDE.md.'
-                    exec "$python" "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
+                    exec "$python" $alone "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
                 --json|--compact|--callers|--with-callers|--checked|--all-files|--transitive|--matches) ;;
                 --preview|--emit-c|--no-verify|--patch|--proof-input|--overlay-stdin|--compiler|--core) ;;
                 # These need --prove or go only with the options of a search in a project.
@@ -366,7 +403,8 @@ case $asked in
             fi
         fi
         export SLOP_TEST_COMPILER SLOP_TEST_FIND SLOP_TEST_STORE SLOP_TEST_NEW SLOP_TEST_TOOLS
-        SLOP_TEST_WORK=$work SLOP_TEST_DRIVER=$root/slop "$runner" "$@" </dev/null &
+        # Each build starts this script again.
+        (their_paths; export SLOP_TEST_WORK="$work" SLOP_TEST_DRIVER="$root/slop"; exec "$runner" "$@") </dev/null &
         child=$!
         status=0
         wait "$child" || status=$?
@@ -384,52 +422,22 @@ case $asked in
         shift
         # Only the options and paths of fmt need Python.
         if [ "$mode$#" = fmt0 ] && [ -x "$root/build/slop-fmt" ]; then exec "$root/build/slop-fmt"; fi
-        python=${PYTHON:-"$root/.venv/bin/python"}
-        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
-        if [ "$mode" = certify ]; then exec "$python" "$root/tools/certify.py" "$@"; fi
-        if [ "$mode" = lib ]; then exec "$python" "$root/tools/library.py" "$@"; fi
-        if [ "$mode" = verify ]; then exec "$python" "$root/tools/verify.py" "$@"; fi
-        if [ "$mode" = fmt ]; then
-            command -v "$python" >/dev/null || fail 'Formatting a path needs Python. slop fmt < FILE does not.'
-            exec "$python" "$root/tools/fmt.py" "$@"
-        fi
-        if [ "$mode" = rename ]; then
-            command -v "$python" >/dev/null || fail 'Renaming needs Python.'
-            exec "$python" "$root/tools/rename.py" "$@"
-        fi
-        if [ "$mode" = holes ]; then
-            command -v "$python" >/dev/null || fail 'Finding what fits needs Python.'
-            exec "$python" "$root/tools/holes.py" "$@"
-        fi
-        if [ "$mode" = cover ]; then
-            command -v "$python" >/dev/null || fail 'Measuring tests needs Python.'
-            exec "$python" "$root/tools/cover.py" "$@"
-        fi
-        if [ "$mode" = receipt ]; then
-            command -v "$python" >/dev/null || fail 'A receipt needs Python.'
-            exec "$python" "$root/tools/receipt.py" "$@"
-        fi
-        if [ "$mode" = refs ]; then
-            command -v "$python" >/dev/null || fail 'Finding uses needs Python.'
-            exec "$python" "$root/tools/refs.py" "$@"
-        fi
-        if [ "$mode" = mcp ]; then
-            command -v "$python" >/dev/null || fail 'The MCP server needs Python.'
-            # The project must not choose what Python loads.
-            unset PYTHONPATH PYTHONHOME
-            exec "$python" "$root/tools/mcp_server.py" "$@"
-        fi
-        if [ "$mode" = lsp ]; then
-            command -v "$python" >/dev/null || fail 'The language server needs Python.'
-            unset PYTHONPATH PYTHONHOME
-            exec "$python" "$root/tools/lsp_server.py" "$@"
-        fi
-        if [ "$mode" = changes ]; then
-            command -v "$python" >/dev/null || fail 'Comparing versions needs Python.'
-            exec "$python" "$root/tools/changes.py" "$@"
-        fi
-        if [ "$mode" = fuzz ]; then exec "$python" "$root/tools/fuzz.py" "$@"; fi
-        exec "$python" "$root/tools/wasm.py" "$@" ;;
+        find_python
+        script=$mode need='This command needs Python. See GUIDE.md.'
+        case $mode in
+            lib) script=library ;;
+            fmt) need='Formatting a path needs Python. slop fmt < FILE does not.' ;;
+            rename) need='Renaming needs Python.' ;;
+            holes) need='Finding what fits needs Python.' ;;
+            cover) need='Measuring tests needs Python.' ;;
+            receipt) need='A receipt needs Python.' ;;
+            refs) need='Finding uses needs Python.' ;;
+            changes) need='Comparing versions needs Python.' ;;
+            mcp) script=mcp_server need='The MCP server needs Python.' ;;
+            lsp) script=lsp_server need='The language server needs Python.' ;;
+        esac
+        command -v "$python" >/dev/null || fail "$need"
+        exec "$python" $alone "$root/tools/$script.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then
             printf '%s\n' 'usage: slop outline < FILE' 'Read Slop source from standard input.'
@@ -562,8 +570,7 @@ fi
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
 if [ "$proof_driver" = yes ]; then
-    python=${PYTHON:-"$root/.venv/bin/python"}
-    if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+    find_python
     if ! command -v "$python" >/dev/null; then
         if [ -n "$proof$module_proofs$no_z3" ]; then
             if [ -n "$json" ]; then
@@ -601,10 +608,10 @@ compile_source() {
             if [ -n "$outcomes" ]; then set -- "$@" "$outcomes"; fi
             if [ -n "$baseline" ]; then set -- "$@" --baseline "$baseline"; fi
             if [ -n "$baseline_root" ]; then set -- "$@" --baseline-root "$baseline_root"; fi
-            exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
+            exec "$python" $alone "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
         fi
         if [ -n "$output" ]; then set -- "$@" --output "$output"; fi
-        run_child "$python" "$root/lab/verified.py" "$compiler" "$root" "$phase" --work "$work" "$@" </dev/null
+        run_child "$python" $alone "$root/lab/verified.py" "$compiler" "$root" "$phase" --work "$work" "$@" </dev/null
         return
     fi
     if [ "$mode" = check ]; then "$compiler" "$@" --no-verify </dev/null; return; fi
@@ -659,7 +666,8 @@ trap 'exit 143' TERM
 # Some shells hard-code ignored INT and QUIT for asynchronous commands,
 # even after trap resets. Where GNU env is available, restore just the
 # signals the caller left at their defaults. Probe in the foreground.
-restore=''
+restore='' theirs=''
+env_path=$(command -v env) || :
 if signals=$(LC_ALL=C env --list-signal-handling /bin/sh -c : 2>&1); then
     case $signals in *'INT '*) ;; *) restore=INT ;; esac
     case $signals in *'QUIT '*) ;; *) restore=${restore:+$restore,}QUIT ;; esac
@@ -672,9 +680,10 @@ fi
 start_child() {
     (
         trap - INT QUIT
+        if [ -n "$theirs" ]; then their_paths; fi
         if [ -n "$restore" ]; then
             # Keep executable paths containing '=' out of env's assignments.
-            exec env "--default-signal=$restore" /bin/sh -c 'exec "$@"' slop-child "$@"
+            exec "$env_path" "--default-signal=$restore" /bin/sh -c 'exec "$@"' slop-child "$@"
         fi
         exec "$@"
     ) <&3 3<&- 8<&- 9>&- &
@@ -691,6 +700,8 @@ run_child() {
 case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")
 program=$work/program
+# CC can run zig cc. Next to a build.zig that would use a cache from the project.
+zig_cache=${ZIG_LOCAL_CACHE_DIR:-$work/cache}
 link=hosted
 if [ "$proof_driver" = yes ]; then
     compile_source prepare > "$work/prepared"
@@ -702,7 +713,7 @@ else
     compile_source prepare > "$program.c"
 fi
 if [ "$link" = standalone ]; then
-    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O3 -pthread -I "$root/bootstrap" \
+    TMPDIR=$work ZIG_LOCAL_CACHE_DIR=$zig_cache run_child "${CC:-cc}" -std=c11 -O3 -pthread -I "$root/bootstrap" \
         -ffunction-sections -fdata-sections -nostdlib -static -s -Wl,--gc-sections,--build-id=none \
         -Xlinker -T -Xlinker "$root/tools/command.ld" "$program.c" -o "$program" </dev/null
 else
@@ -713,7 +724,7 @@ else
     # another thread. Clang has none for some targets, such as 32-bit ARM,
     # and would warn about the unused flag on every build.
     compile() {
-        TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
+        TMPDIR=$work ZIG_LOCAL_CACHE_DIR=$zig_cache run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
             -fstack-clash-protection -Wno-unused-command-line-argument "$@" "$program.c" -lm -o "$program" </dev/null
     }
     if ! grep -q '^#include "versions.h"' "$program.c"; then
@@ -749,5 +760,6 @@ else
         # Some shells start it with Ctrl-C ignored. It answers once that is over.
         canary_lives || :
     fi
+    theirs=yes
     run_child "$program" "$@"
 fi

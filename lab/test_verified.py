@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,15 @@ SLOP = ROOT / "slop"
 COMPILER = compiler_path()
 EXAMPLES = ROOT / "examples/contracts"
 INCREMENT = (EXAMPLES / "increment.slop").read_text()
+
+
+def open_python(folder):
+    """Write a script for Python with its environment variables, which the launcher tells it to ignore."""
+    path = folder / "open python"
+    path.write_text("#!/bin/sh\nwhile case $1 in -[EsB]) ;; *) false ;; esac; do shift; done\n"
+                    f'exec {shlex.quote(sys.executable)} "$@"\n')
+    path.chmod(0o755)
+    return str(path)
 
 
 class VerifiedBuild(unittest.TestCase):
@@ -81,6 +91,43 @@ class VerifiedBuild(unittest.TestCase):
         run = self.invoke("run", status=17)
         self.assertEqual((run.stdout, run.stderr), (b"", b""))
         self.assertIn(b"verified source", self.invoke(as_json=False).stdout)
+
+    def test_conditions_joined_with_a_bitwise_operator_are_refused(self):
+        # n>=1 & n<=100 compares 1&n with both ends. That is true for every n, so pct(255) and day(0) once had a proof.
+        source = """type Pct = private {n:u8} where n>=1 & n<=100
+fn pct(x:u8)->Pct ensures out.n==x = Pct(x)
+fn day(d:u8)->u8 requires d>=1 & d<=31 ensures out==d = d
+fn main()->usize ensures out==0 = {
+ let a=pct(255)
+ let b=day(0)
+ 0
+}
+"""
+        for route in ((), ("--no-z3",)):
+            with self.subTest(route=route):
+                error = self.issue(source, "grouping", "check", *route)
+                self.assertEqual(source[error["start"]:error["end"]], "1 & n")
+                self.issue(source.replace("1 & n", "1 && n"), "grouping", "check", *route)
+                self.issue(source.replace(" & ", " && "), "record_invariant", "check", *route)
+
+    def test_a_range_that_is_always_empty_is_refused(self):
+        source = """fn sevens(in xs:[u8])->Bool requires xs.len<5 ensures out==all(BOUNDS,|i| xs[i]==7) = true
+fn main()->usize ensures out==0 = 0
+"""
+        for route in ((), ("--no-z3",)):
+            for bounds, code in (("xs.len,0", "empty_range"), ("3,0", "empty_range"), ("2,2", "empty_range"), ("xs.len,xs.len", "empty_range"),
+                                 ("5,-1", "empty_range"), ("0,xs.len", "postcondition")):
+                with self.subTest(route=route, bounds=bounds):
+                    self.issue(source.replace("BOUNDS", bounds), code, "check", *route)
+        # A range can be empty for some inputs, or because of the numbers that a caller passes.
+        self.source.write_text("""fn zero(in xs:[u8],n:usize)->Unit requires n<=xs.len && all(0,n,|i| xs[i]==0) = ()
+fn low(n:i8)->Bool ensures out==all(-2,0,|i| i<n) = n>=0
+fn main()->usize ensures out==0 = {
+ zero("",0)
+ 0
+}
+""")
+        self.invoke()
 
     def test_emitted_function_on_its_entire_input_domain(self):
         code, report = verified.prove(self.proof_command())

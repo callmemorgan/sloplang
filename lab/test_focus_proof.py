@@ -13,7 +13,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import contracts, focus_proof
+from lab import contracts, focus_proof, test_verified as builds
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -75,6 +75,7 @@ class FocusProofTests(unittest.TestCase):
     def test_non_utf8_output_keeps_the_proof_status(self):
         self.entry = self.root / "café.slop"
         self.entry.write_text("fn f(x:u8)->u8 ensures out >= 0 = x")
+        self.env["PYTHON"] = builds.open_python(self.root)
         for encoding in ("ascii", "latin-1"):
             self.env["PYTHONIOENCODING"] = encoding
             with self.subTest(encoding=encoding):

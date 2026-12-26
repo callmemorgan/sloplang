@@ -121,7 +121,10 @@ int main(void) {
         def test(goal, code=None):
             return self.check(f"fn f(s:Bytes)->Bool ensures out==({goal}) = true", code=code)
         test("all(0,s.len,|i| s[i]<=255)")
-        test("all(s.len,0,|j| s[j]==0)")
+        test("all(s.len+1,s.len,|j| s[j]==0)")
+        test("all(s.len,0,|j| s[j]==0)", "empty_range")
+        # A record field named len can be negative.
+        self.check("type Range = {len:i32}\nfn f(r:Range)->Bool ensures out==all(r.len,0,|i| i<0) = true")
         test("all(0,s.len+1,|j| s[j]==0)", "contract_bounds")
         test("all(0,s.len,|j| s[j-1]==0)", "contract_bounds")
         test("all(0,s.len,|s| s>0)", "duplicate_binder")
