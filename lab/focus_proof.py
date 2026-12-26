@@ -19,9 +19,11 @@ if __name__ == "__main__":
 if __package__:
     from .proof_cache import ProofCache, unchanged
     from .solver import ignored
+    from .diagnostic_details import details
 else:
     from proof_cache import ProofCache, unchanged
     from solver import ignored
+    from diagnostic_details import details
 
 
 class Failure(Exception):
@@ -372,7 +374,6 @@ def explain(info):
     head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
     if info.get("category") == "compile":
-        from tools.diagnostics import details
         lines[0] += details(info)
     if info.get("goal"):
         contract = info.get("contract_file")
