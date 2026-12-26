@@ -147,10 +147,10 @@ G Slice Any R Status Report Exited Signalled LaunchError CaptureError TimedOut O
 const primitives = `
 mapped ReplaceError NotReplaced DurabilityUnknown
 count_byte div err_bytes err_line error_text find_any find_ascii_fold input_close input_error input_reopen mapping_bytes
-mapping_error monotonic_ms mul open_input pcre_available pcre_bytes_compile pcre_bytes_error pcre_compile pcre_error
+mapping_error mark_any mark_byte monotonic_ms mul open_input pcre_available pcre_bytes_compile pcre_bytes_error pcre_compile pcre_error
 print_view read_into read_prefix real_path rem scan_tree_limited scan_tree_rules skip_any stat_path tree_blocks tree_bytes
 tree_depth tree_dev tree_empty tree_error tree_inode tree_kind tree_len tree_links tree_mode tree_mtime tree_mtime_ns
-tree_name tree_parent tree_path tree_size try_mapping unix_seconds unpack vec_clear vec_len vec_view view_bytes write_byte`
+tree_name tree_parent tree_path tree_size trailing_zeros try_mapping unix_seconds unpack vec_clear vec_len vec_view view_bytes write_byte`
 
 func slopName(s string) string {
 	if s == "_" {
