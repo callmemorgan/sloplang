@@ -8,6 +8,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Blind trials:** two models made the same 14 changes without seeing our edits. They got 222 of 224 right on the first try, including 54 of 56 in Slop, which they only knew from a reference card. With thinking included, a change took about 1.5 times as many tokens in Slop as in Rust.
 - **Harder blind trials:** on 12 larger changes and bug fixes, the models got 48 of 48 right on the first try in Go, 46 in Rust, 46 in C++ and 42 in Slop. One repair was enough for every Slop change. With thinking included, Haiku used 1.8 times as many tokens in Slop as in Rust, and Opus used 1.6 times as many.
 - **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
+- **Syntax and messages** — On 12 new changes without a reference card, Haiku used 26.5% fewer output tokens, including thinking. Opus showed no clear saving. Neither model had a clear gain in right answers.
 - **Whole projects:** in nine changes across small multi-file projects, all 180 agents got their change right in the end, and 172 got it right on the first submission. A change cost about 1.6 times as many tokens in Slop as in Rust, partly because agents have to read a card about Slop first.
 - **Tools for large programs:** in eight changes to two Slop programs with 40,000 and 49,000 tokens, `slop focus`, `slop rename` and `slop holes` saved no tokens at first. Agents that could use them mostly didn't. When Focus was the only way to print a whole function, it even cost more tokens because it printed the same types and signatures again and again.
 - **A Focus without repeats:** the new `slop focus` prints each type and signature only once. With it, Opus used 19% fewer tokens in the same eight changes and got just as many right. For Haiku, it made no clear difference.
@@ -175,6 +176,145 @@ The shorter card did at least as well. Its only failed first try was an edit tha
 It saves 6,567 tokens of reading per agent. For Opus, it also cut thinking and writing tokens by 15%. That brings Slop from 1.6 times Rust's tokens down to 1.3 times. Haiku showed no clear change and stayed at 1.8 times. So a better card explains part of Slop's extra thinking for one model, but not for the other.
 
 Without a card, the models got 23 of 48 right on the first try and 44 of 48 after repairs. They also used 1.5 to 1.9 times as many tokens as with the full card. The short card is a draft for this experiment. Its table of habits and loop rules have since been added to the [official card](../../design/card.md). We haven't repeated the trials with that version.
+
+### Friendlier syntax and compiler messages
+
+Slop now accepts `old` and `out` as names and `Ok()` as a pattern. It also lets programs define functions with names like `print_line`, and the compiler now explains some common mistakes. In [384 trials](large/PLAN.md#3-friendlier-syntax-and-messages) we compared [the last version before the syntax change](https://github.com/callmemorgan/sloplang/commit/514ad453c1bb61b1ae7f53b36c90d4828508c4ff) against [the version with both changes](https://github.com/callmemorgan/sloplang/commit/775224431a27290ef93ec8ebd42688e392997222). We checked the programs and sent back feedback using the compiler and library from each version.
+
+#### Twelve new changes
+
+Our main question was how well the models could edit Slop without a reference card on [12 changes](held_out/) that the people working on the syntax and messages hadn't seen. Each model tried each change three times per version, with up to three repairs per trial. A compiler message can only help after a failed attempt. When a reply didn't compile, we counted what the next agent did. A failure on the last try had no next agent.
+
+<!-- versions -->
+| Model and version | Right on the first try | Right in the end | Replies that don't compile | The next reply compiles | The next reply is right | Edit tokens | Output with thinking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, before | 8 of 36 | 26 of 36 | 46 | 14 of 40 | 6 of 40 | 753 | 11,503 |
+| Haiku 5.5, after | 13 of 36 | 29 of 36 | 33 | 14 of 30 | 11 of 30 | 549 | 8,458 |
+| Opus 5.6, before | 27 of 36 | 33 of 36 | 13 | 3 of 10 | 3 of 10 | 397 | 2,615 |
+| Opus 5.6, after | 29 of 36 | 35 of 36 | 6 | 2 of 5 | 2 of 5 | 406 | 2,583 |
+<!-- end versions -->
+
+The last two columns are averages per trial, including repairs. We counted the edit text in `o200k_base`. For the last column we used the service's output token count for each final reply, including thinking. This leaves out the commands to read the files.
+
+Haiku used **26.5% fewer output tokens** with the new compiler. It needed 45 repairs instead of 65. After a compile error, the next reply passed the tests 11 times out of 30, up from 6 out of 40. The two versions reject different programs, so the repairs aren't directly comparable. Opus used about as many tokens as before.
+
+Both models got more answers right on the first try and in the end. Even so, the 95% ranges for both models still include no change. Two requests were especially hard. Without a card, neither model got [nearest_key](held_out/nearest_key.py) or [overflow_report](held_out/overflow_report.py) right on the first try with either compiler.
+
+#### The original twelve changes
+
+We repeated the same comparison on the [earlier changes](hard/). The new messages address mistakes agents had made on those very changes, so these results tell us less about other programs.
+
+<!-- versions first -->
+| Model and version | Right on the first try | Right in the end | Replies that don't compile | The next reply compiles | The next reply is right | Edit tokens | Output with thinking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, before | 13 of 36 | 25 of 36 | 53 | 14 of 45 | 8 of 45 | 1,090 | 15,007 |
+| Haiku 5.5, after | 14 of 36 | 28 of 36 | 43 | 16 of 38 | 12 of 38 | 860 | 10,739 |
+| Opus 5.6, before | 20 of 36 | 35 of 36 | 14 | 13 of 14 | 10 of 14 | 689 | 4,048 |
+| Opus 5.6, after | 25 of 36 | 35 of 36 | 9 | 7 of 9 | 5 of 9 | 645 | 3,773 |
+<!-- end versions first -->
+
+Haiku used 28% fewer output tokens and Opus used 7% fewer. Opus also got 25 out of 36 right on the first try, up from 20. This was the only gain in right answers that cleared the threshold in the plan. Opus finished with 35 right in both versions.
+
+#### With a short card
+
+Each model also tried each change once per version with a short card. We only checked for a setback here. The [earlier card](cards/short_v2.md) has 3,658 tokens and the [updated card](cards/short_v3.md) has 3,691 in `o200k_base`. Only the rules for the new syntax changed.
+
+Both models finished all 12 changes in each set with either compiler. On the original set, Haiku got one fewer right on the first try. With only one trial per model on each change, we can't rule out a setback. A dash means there was no compiler error followed by another attempt.
+
+**New changes with the short card**
+
+<!-- versions short -->
+| Model and version | Right on the first try | Right in the end | Replies that don't compile | The next reply compiles | The next reply is right | Edit tokens | Output with thinking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, before | 10 of 12 | 12 of 12 | 0 | — | — | 458 | 7,652 |
+| Haiku 5.5, after | 10 of 12 | 12 of 12 | 0 | — | — | 458 | 8,074 |
+| Opus 5.6, before | 12 of 12 | 12 of 12 | 0 | — | — | 334 | 1,563 |
+| Opus 5.6, after | 12 of 12 | 12 of 12 | 0 | — | — | 324 | 1,487 |
+<!-- end versions short -->
+
+**Original changes with the short card**
+
+<!-- versions first short -->
+| Model and version | Right on the first try | Right in the end | Replies that don't compile | The next reply compiles | The next reply is right | Edit tokens | Output with thinking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haiku 5.5, before | 9 of 12 | 12 of 12 | 2 | 2 of 2 | 2 of 2 | 694 | 10,293 |
+| Haiku 5.5, after | 8 of 12 | 12 of 12 | 1 | 1 of 1 | 1 of 1 | 811 | 10,446 |
+| Opus 5.6, before | 12 of 12 | 12 of 12 | 0 | — | — | 545 | 2,191 |
+| Opus 5.6, after | 12 of 12 | 12 of 12 | 0 | — | — | 556 | 2,204 |
+<!-- end versions first short -->
+
+#### How much changed?
+
+We resampled whole changes 4,000 times within each set. The ranges cover the middle 95% of those comparisons. The token column divides the new count by the old one. The other columns give the change in right answers per 100 trials. We count a saving only if the entire range is below 1 and the model got at least as many right both on the first try and in the end. We count an accuracy gain only if its entire range is above zero.
+
+<!-- versions steps -->
+| After, compared with before | Written tokens, with thinking | Right on the first try, out of 100 | Right in the end, out of 100 |
+| --- | ---: | ---: | ---: |
+| New changes, no card, Haiku 5.5 | 0.735 (0.617–0.850) | +14 (+0 to +28) | +8 (+0 to +22) |
+| New changes, no card, Opus 5.6 | 0.988 (0.872–1.087) | +6 (-6 to +19) | +6 (+0 to +17) |
+| Original changes, no card, Haiku 5.5 | 0.716 (0.567–0.846) | +3 (-8 to +14) | +8 (-6 to +25) |
+| Original changes, no card, Opus 5.6 | 0.932 (0.871–0.990) | +14 (+3 to +25) | +0 (+0 to +0) |
+| New changes, short card, Haiku 5.5 | 1.055 (0.951–1.130) | +0 (-25 to +25) | +0 (+0 to +0) |
+| New changes, short card, Opus 5.6 | 0.952 (0.883–1.017) | +0 (+0 to +0) | +0 (+0 to +0) |
+| Original changes, short card, Haiku 5.5 | 1.015 (0.933–1.108) | -8 (-42 to +25) | +0 (+0 to +0) |
+| Original changes, short card, Opus 5.6 | 1.006 (0.946–1.071) | +0 (+0 to +0) | +0 (+0 to +0) |
+<!-- end versions steps -->
+
+#### What stopped the compiler?
+
+Each cell shows replies before → after, including repairs. We grouped each reply by its first diagnostic. Since the messages changed, the same mistake can land in two different groups. Every column except the last is without a card. The other groups that used a card had no compile errors.
+
+<!-- versions causes -->
+| First diagnostic | New, Haiku 5.5 | New, Opus 5.6 | Original, Haiku 5.5 | Original, Opus 5.6 | Original, Haiku 5.5, short card |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Expression or unused result | 19 → 14 | 2 → 0 | 3 → 12 | 0 → 0 | 0 → 0 |
+| Missing effect | 4 → 2 | 0 → 0 | 1 → 3 | 0 → 0 | 0 → 0 |
+| Other name or call | 0 → 1 | 0 → 0 | 2 → 5 | 0 → 0 | 1 → 0 |
+| Other syntax | 7 → 4 | 1 → 0 | 1 → 4 | 0 → 0 | 0 → 0 |
+| Ownership or mutation | 3 → 0 | 0 → 0 | 21 → 11 | 4 → 4 | 0 → 0 |
+| Reserved name | 0 → 0 | 4 → 0 | 2 → 0 | 3 → 0 | 1 → 0 |
+| Type mismatch | 6 → 6 | 6 → 6 | 14 → 3 | 2 → 0 | 0 → 1 |
+| Unknown type | 7 → 6 | 0 → 0 | 5 → 3 | 3 → 2 | 0 → 0 |
+| Variant or record | 0 → 0 | 0 → 0 | 4 → 2 | 2 → 3 | 0 → 0 |
+<!-- end versions causes -->
+
+As a separate check, we ran the old replies that had failed to compile through the new compiler. On the new changes, just one of them passed. Opus had defined a function named `print_line` in `nearest_key` without a card. On the original changes, four replies without a card and one with a card passed. All five used `old` as a name. We kept the original scores. Because the trials compare two versions of Slop, they can't tell us how much of the saving came from the syntax changes and how much came from the messages.
+
+<details>
+<summary>First tries by change, counting both models</summary>
+
+<!-- versions tasks -->
+| Right on the first try | No card, before | No card, after | Short card, before | Short card, after |
+| --- | ---: | ---: | ---: | ---: |
+| [all_rejections](held_out/all_rejections.py) | 1 of 6 | 3 of 6 | 2 of 2 | 2 of 2 |
+| [cut_ending](held_out/cut_ending.py) | 3 of 6 | 2 of 6 | 1 of 2 | 2 of 2 |
+| [grid_bug](held_out/grid_bug.py) | 4 of 6 | 6 of 6 | 2 of 2 | 2 of 2 |
+| [hand_edited](held_out/hand_edited.py) | 3 of 6 | 3 of 6 | 2 of 2 | 2 of 2 |
+| [last_bits](held_out/last_bits.py) | 3 of 6 | 3 of 6 | 2 of 2 | 2 of 2 |
+| [named_column](held_out/named_column.py) | 4 of 6 | 5 of 6 | 2 of 2 | 2 of 2 |
+| [nearest_key](held_out/nearest_key.py) | 0 of 6 | 0 of 6 | 2 of 2 | 1 of 2 |
+| [overflow_report](held_out/overflow_report.py) | 0 of 6 | 0 of 6 | 2 of 2 | 2 of 2 |
+| [overlooked_matches](held_out/overlooked_matches.py) | 5 of 6 | 6 of 6 | 1 of 2 | 1 of 2 |
+| [skip_comments](held_out/skip_comments.py) | 3 of 6 | 5 of 6 | 2 of 2 | 2 of 2 |
+| [strict_numbers](held_out/strict_numbers.py) | 6 of 6 | 5 of 6 | 2 of 2 | 2 of 2 |
+| [total_line](held_out/total_line.py) | 3 of 6 | 4 of 6 | 2 of 2 | 2 of 2 |
+| [csv_money](hard/csv_money.py) | 0 of 6 | 0 of 6 | 1 of 2 | 2 of 2 |
+| [deep_brackets](hard/deep_brackets.py) | 1 of 6 | 1 of 6 | 1 of 2 | 1 of 2 |
+| [escape_unicode](hard/escape_unicode.py) | 1 of 6 | 3 of 6 | 2 of 2 | 2 of 2 |
+| [grid_route](hard/grid_route.py) | 0 of 6 | 2 of 6 | 2 of 2 | 1 of 2 |
+| [growing_table](hard/growing_table.py) | 2 of 6 | 4 of 6 | 1 of 2 | 2 of 2 |
+| [late_samples](hard/late_samples.py) | 3 of 6 | 3 of 6 | 2 of 2 | 1 of 2 |
+| [lexer_literals](hard/lexer_literals.py) | 6 of 6 | 5 of 6 | 2 of 2 | 2 of 2 |
+| [merge_bug](hard/merge_bug.py) | 6 of 6 | 6 of 6 | 2 of 2 | 2 of 2 |
+| [slowest_path](hard/slowest_path.py) | 2 of 6 | 3 of 6 | 2 of 2 | 2 of 2 |
+| [stack_jumps](hard/stack_jumps.py) | 6 of 6 | 6 of 6 | 2 of 2 | 2 of 2 |
+| [tree_ranges](hard/tree_ranges.py) | 0 of 6 | 0 of 6 | 2 of 2 | 1 of 2 |
+| [utf8_bug](hard/utf8_bug.py) | 6 of 6 | 6 of 6 | 2 of 2 | 2 of 2 |
+<!-- end versions tasks -->
+
+</details>
+
+We checked the commands and file contents before scoring each reply. The 384 trials took 684 replies, including repairs. We repeated 45 attempts. In 32 of them the agent skipped the card, in five it used another command, and in eight it was interrupted before returning a result. One Haiku repair accounted for 30 of the missing card reads. Its 31st attempt read both files. We kept the instructions the same and scored only the first reply that passed the audit. Replaying the 192 trials on each compiler reproduced every verdict and feedback message.
 
 ### Whole projects
 
@@ -800,6 +940,8 @@ You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environm
 ```
 
 Add kernel names to run only those. The first run builds everything and takes a few minutes. Later runs reuse `build/kernels`. Set `KERNEL_BUILD` to keep those files elsewhere. The `hard` command checks that every harder change can be done in all four languages. The trials commands re-test the saved replies to the [easy](trials.json) and [harder](hard/trials.json) changes without calling a model. The `projects` and `large` commands check that the changes to whole projects and large programs can be done, and `projects.trials` runs the agents' saved commands again, for [projects](projects/trials.json), [large programs](large/trials.json), [reading with Focus](large/reading.json), [tests and tools](large/tools.json), [the new Focus](large/focus.json) and [`slop mcp`](large/mcp.json). Slop's tools and compiler messages have changed since these trials, so running them again with today's version can give slightly different token counts. The large programs come from an earlier commit, so you need the repository's history. To run new trials, pass `--start MODEL --prepare DIR` to write one folder per agent. Then pass `--collect FILE` with their replies. For projects and large programs, `--serve DIR` answers the agents while they work. The `build_cost` command needs GCC, Clang, Rust, Go and Z3. It takes about 20 minutes of CPU time. Add `--save` to update [build_cost.json](build_cost.json) and its two tables on this page. The `footprint` command works the same way with [footprint.json](footprint.json) and takes a few minutes. It needs GCC, Clang, Rust, Go and the static version of the C library. The report command saves [results.json](results.json) and redraws the graphic. It needs `rsvg-convert` and the [optional tokenizers](../README.md#how-to-reproduce).
+
+The syntax study saves each reply and its exact feedback [before](held_out/before.json) and [after](held_out/after.json) the change. The report reads these files directly. To recheck the feedback, build the two [pinned versions](large/PLAN.md#3-friendlier-syntax-and-messages) separately with `make check`. Copy this revision's `benchmarks/kernels/` directory into each checkout, keeping that checkout's own compiler and library. Run `python -m benchmarks.kernels.trials --suite before --check` in the earlier checkout and `--suite after --check` in the later checkout. Use separate build directories so each compiler checks its own replies.
 
 ## Limits
 

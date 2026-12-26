@@ -298,6 +298,15 @@ class TrialTests(unittest.TestCase):
             with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 trials.main()
 
+    def test_compile_errors_count_the_first_diagnostic_and_only_available_repairs(self):
+        message = "kernel.slop:1:2: compile 1 3 unknown type bool. Write Bool\nmissing effect alloc\n"
+        row = {"model": "M", "trial": 1, "scenario": "merge_bug", "language": "slop", "card": "none",
+               "replies": ["one", "two", "three", "four"], "output_tokens": [1, 2, 3, 4],
+               "turns": [["compiler", message], ["test", "wrong answer"], ["compiler", message], ["compiler", message]]}
+        group = report.collect_versions([row], [row], len)["hard, none"]["trials"]["M"]["after"]
+        self.assertEqual(group["causes"], {"Unknown type": 3})
+        self.assertEqual([group[name] for name in ("compiler", "stuck", "freed", "fixed")], [3, 2, 1, 0])
+
     def test_another_card_changes_nothing_else(self):
         full, short, none = (trials.prompt("merge_bug", "slop", kind=kind) for kind in trials.CARDS)
         self.assertEqual(full, short)
@@ -574,6 +583,16 @@ class FootprintTests(unittest.TestCase):
 
 
 class GraphicTests(unittest.TestCase):
+    def test_version_tables_match_each_saved_reply(self):
+        before, after = trials.load("before"), trials.load("after")
+        self.assertEqual(trials.unfinished(before + after), [])
+        expected = report.collect_versions(before, after, tokens.counters()[report.ENCODING])
+        self.assertEqual(json.loads(report.RESULTS.read_text())["versions"], expected)
+        for group in expected.values():
+            for versions in group["trials"].values():
+                for row in versions.values():
+                    self.assertEqual(sum(row["causes"].values()), row["compiler"])
+
     def test_saved_results_match_the_sources(self):
         saved = json.loads(report.RESULTS.read_text())
         self.assertEqual(sorted(saved["native"]), suite.names())

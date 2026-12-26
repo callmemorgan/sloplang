@@ -75,6 +75,25 @@ def collect_hard(encoder):
             "card_tokens": trials.CARD_TOKENS}
 
 
+def compile_cause(message):
+    """Classify only the first diagnostic. The same mistake can have two different messages."""
+    line = message.partition("\n")[0]
+    for cause, phrases in (
+        ("Reserved name", ("reserved keyword", "cannot redefine a primitive")),
+        ("Other syntax", (" syntax ", " lexical ")),
+        ("Unknown type", ("unknown type",)),
+        ("Type mismatch", ("type mismatch", "vector of u8", "place needs ByteVec")),
+        ("Expression or unused result", ("unsupported expression", "a block gives no value", "a value comes from", "nothing uses it")),
+        ("Ownership or mutation", ("owns its storage", "scoped storage", "owner", "explicit mut", "mutable argument", "write an element", "parameter type or mode")),
+        ("Variant or record", ("expected a variant", "a case holds", "expected a record")),
+        ("Missing effect", ("missing effect",)),
+        ("Other name or call", ("unknown function", "unknown local", "duplicate local", "wrong number of arguments")),
+    ):
+        if any(phrase in line for phrase in phrases):
+            return cause
+    return "Other"
+
+
 def collect_versions(before, after, encoder):
     """Compare two versions of Slop. The two sets of changes and the two cards each keep their own numbers."""
     if sorted(map(trials.key, before)) != sorted(map(trials.key, after)):
@@ -92,6 +111,11 @@ def collect_versions(before, after, encoder):
             summary, measured = trials.summarize(chosen, encoder, lambda trial: trial["version"]), []
             for trial, turns in zip(chosen, trials.played(chosen)):
                 row, outcomes = summary[trial["model"]][trial["version"]], [outcome for outcome, _ in turns]
+                causes = row.setdefault("causes", {})
+                for outcome, message in turns:
+                    if outcome == "compiler":
+                        cause = compile_cause(message)
+                        causes[cause] = causes.get(cause, 0) + 1
                 follow = [then for outcome, then in zip(outcomes, outcomes[1:]) if outcome == "compiler"]
                 for part, count in (("stuck", len(follow)), ("freed", sum(then in ("test", "passed") for then in follow)), ("fixed", follow.count("passed"))):
                     row[part] = row.get(part, 0) + count
@@ -276,26 +300,41 @@ def task_table(results):
 
 
 def version_table(results, group):
-    """Show how often each model got a change right with two versions of Slop, and what happened after a reply that didn't compile."""
+    """Count what happened after a compile error only when there was a next reply."""
     rows = []
     for model, summary in results["versions"][group]["trials"].items():
         for version, label in trials.VERSIONS.items():
             row = summary[version]
             count = row["trials"]
-            rows.append([f"{model}, {label.lower()}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["compiler"]), f"{row['freed']} of {row['stuck']}",
-                         f"{row['fixed']} of {row['stuck']}", f"{row['written'] / count:,.0f}", f"{row['output'] / count:,.0f}"])
+            follow = [f"{row[key]} of {row['stuck']}" if row["stuck"] else "—" for key in ("freed", "fixed")]
+            rows.append([f"{model}, {label.lower()}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["compiler"]),
+                         *follow, f"{row['written'] / count:,.0f}", f"{row['output'] / count:,.0f}"])
     return table(["Model and version", "Right on the first try", "Right in the end", "Replies that don't compile", "The next reply compiles", "The next reply is right",
-                  "Written tokens", "Written, with thinking"], rows)
+                  "Edit tokens", "Output with thinking"], rows)
+
+
+def version_cause_table(results):
+    """Omit columns in which neither version had a compile error."""
+    columns = {}
+    for name, label in (("held_out", "New"), ("hard", "Original")):
+        for card in ("none", "short"):
+            for model, rows in results["versions"][f"{name}, {card}"]["trials"].items():
+                if any(row["compiler"] for row in rows.values()):
+                    title = f"{label}, {model}" + (", short card" if card == "short" else "")
+                    columns[title] = [rows[version]["causes"] for version in trials.VERSIONS]
+    causes = sorted({cause for pair in columns.values() for counts in pair for cause in counts})
+    return table(["First diagnostic", *columns],
+                 [[cause, *(f"{a.get(cause, 0)} → {b.get(cause, 0)}" for a, b in columns.values())] for cause in causes])
 
 
 def version_step_table(results):
     """Compare the two versions: tokens, and answers that are right. Every set of changes and every card has its own rows."""
-    names = {"held_out": "New changes", "hard": "First changes", "none": "no card", "short": "short card"}
+    names = {"held_out": "New changes", "hard": "Original changes", "none": "no card", "short": "short card"}
     rows = []
     for group in (f"{name}, {card}" for card in ("none", "short") for name in ("held_out", "hard")):
         found = results["versions"][group]
         for model, versions in found["output"].items():
-            rows.append([f"{', '.join(names[part] for part in group.split(', '))}, {model}", "{:.2f} ({:.2f}–{:.2f})".format(*versions["after"]),
+            rows.append([f"{', '.join(names[part] for part in group.split(', '))}, {model}", "{:.3f} ({:.3f}–{:.3f})".format(*versions["after"]),
                          *("{:+.0f} ({:+.0f} to {:+.0f})".format(*found[part][model]) for part in ("first_try", "solved"))])
     return table(["After, compared with before", "Written tokens, with thinking", "Right on the first try, out of 100", "Right in the end, out of 100"], rows)
 
@@ -385,7 +424,9 @@ TABLES = {"projects": project_table, "project tokens": project_token_table, "pro
 
 VERSION_TABLES = {"versions": lambda results: version_table(results, "held_out, none"),
                   "versions first": lambda results: version_table(results, "hard, none"),
-                  "versions steps": version_step_table, "versions tasks": version_task_table}
+                  "versions short": lambda results: version_table(results, "held_out, short"),
+                  "versions first short": lambda results: version_table(results, "hard, short"),
+                  "versions causes": version_cause_table, "versions steps": version_step_table, "versions tasks": version_task_table}
 
 
 def update_page(page, results, tables=None):
@@ -572,7 +613,7 @@ def draw(results):
     height = HEIGHT
     if results.get("versions"):
         height += 192
-        shapes += trial_panels(60, height - 222, results["versions"]["held_out, none"]["trials"], "Syntax and messages", "12 new changes with no card",
+        shapes += trial_panels(60, height - 222, results["versions"]["held_out, none"]["trials"], "Slop versions", "New syntax and messages on 12 new changes without a card",
                                trials.VERSIONS, dict.fromkeys(trials.VERSIONS, COLORS["slop"]))
     shapes += [text(60, height - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
                text(60, height - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]

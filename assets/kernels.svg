@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 3316" width="1600" height="3316" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
-<rect width="1600" height="3316" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 3508" width="1600" height="3508" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Token and instruction counts for 20 kernels, three projects and two large programs">
+<rect width="1600" height="3508" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="38" fill="#191919" text-anchor="start" font-weight="700">What code costs to read, change and run in Slop, Rust, C++ and Go</text>
 <text x="60.0" y="106.0" font-size="21" fill="#666666" text-anchor="start" font-weight="400">20 small kernels, three projects and two large programs. Each panel answers its own question. Fewer is better, except for right answers.</text>
 <text x="60.0" y="176.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Whole source</text>
@@ -566,6 +566,34 @@
 <path d="M1246.0 3178.0h19.2q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-19.2z" fill="#257de0"/>
 <g opacity="0.35"><path d="M1271.2 3178.0h96.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-96.8z" fill="#257de0"/></g>
 <text x="1382.0" y="3196.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,595 + 37,401</text>
-<text x="60.0" y="3254.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
-<text x="60.0" y="3280.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
+<path d="M60 3238H1540" stroke="#e4e4e4"/>
+<text x="60.0" y="3286.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Slop versions: right on the first try</text>
+<text x="60.0" y="3314.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">New syntax and messages on 12 new changes without a card</text>
+<path d="M125.5 3328v76" stroke="#e4e4e4"/>
+<text x="114.0" y="3349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Before</text>
+<path d="M126.0 3332.0h205.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-205.0z" fill="#257de0"/>
+<text x="345.0" y="3350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">35 of 72</text>
+<text x="114.0" y="3387.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">After</text>
+<path d="M126.0 3370.0h246.8q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-246.8z" fill="#257de0"/>
+<text x="386.8" y="3388.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">42 of 72</text>
+<text x="800.0" y="3286.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Slop versions: Haiku 5.5</text>
+<text x="800.0" y="3314.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: the reply and its thinking</text>
+<path d="M865.5 3328v76" stroke="#e4e4e4"/>
+<text x="854.0" y="3349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Before</text>
+<path d="M866.0 3332.0h200.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-200.0z" fill="#257de0"/>
+<text x="1080.0" y="3350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">11,503</text>
+<text x="854.0" y="3387.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">After</text>
+<path d="M866.0 3370.0h146.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-146.0z" fill="#257de0"/>
+<text x="1026.0" y="3388.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">8,458</text>
+<text x="1180.0" y="3286.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Slop versions: Opus 5.6</text>
+<text x="1180.0" y="3314.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Tokens per change: the reply and its thinking</text>
+<path d="M1245.5 3328v76" stroke="#e4e4e4"/>
+<text x="1234.0" y="3349.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">Before</text>
+<path d="M1246.0 3332.0h200.0q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-200.0z" fill="#257de0"/>
+<text x="1460.0" y="3350.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">2,615</text>
+<text x="1234.0" y="3387.0" font-size="19" fill="#191919" text-anchor="end" font-weight="400">After</text>
+<path d="M1246.0 3370.0h197.5q4.0 0 4.0 4.0v14.0q0 4.0 -4.0 4.0h-197.5z" fill="#257de0"/>
+<text x="1457.5" y="3388.0" font-size="19" fill="#191919" text-anchor="start" font-weight="400">2,583</text>
+<text x="60.0" y="3446.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Token counts use o200k_base, except in the trials, where thinking is counted by the model's own tokenizer. The editing count leaves out the request and the file being edited.</text>
+<text x="60.0" y="3472.0" font-size="17" fill="#666666" text-anchor="start" font-weight="400">Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.</text>
 </svg>

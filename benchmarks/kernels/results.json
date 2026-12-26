@@ -12571,5 +12571,790 @@
     "written": 4293
    }
   }
+ },
+ "versions": {
+  "hard, none": {
+   "first_try": {
+    "Haiku 5.5": [
+     2.8,
+     -8.3,
+     13.9
+    ],
+    "Opus 5.6": [
+     13.9,
+     2.8,
+     25.0
+    ],
+    "both": [
+     8.3,
+     0.0,
+     18.1
+    ]
+   },
+   "output": {
+    "Haiku 5.5": {
+     "after": [
+      0.716,
+      0.567,
+      0.846
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Opus 5.6": {
+     "after": [
+      0.932,
+      0.871,
+      0.99
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "solved": {
+    "Haiku 5.5": [
+     8.3,
+     -5.6,
+     25.0
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     4.2,
+     -2.8,
+     12.5
+    ]
+   },
+   "tasks": {
+    "csv_money": {
+     "after": 0,
+     "before": 0
+    },
+    "deep_brackets": {
+     "after": 1,
+     "before": 1
+    },
+    "escape_unicode": {
+     "after": 3,
+     "before": 1
+    },
+    "grid_route": {
+     "after": 2,
+     "before": 0
+    },
+    "growing_table": {
+     "after": 4,
+     "before": 2
+    },
+    "late_samples": {
+     "after": 3,
+     "before": 3
+    },
+    "lexer_literals": {
+     "after": 5,
+     "before": 6
+    },
+    "merge_bug": {
+     "after": 6,
+     "before": 6
+    },
+    "slowest_path": {
+     "after": 3,
+     "before": 2
+    },
+    "stack_jumps": {
+     "after": 6,
+     "before": 6
+    },
+    "tree_ranges": {
+     "after": 0,
+     "before": 0
+    },
+    "utf8_bug": {
+     "after": 6,
+     "before": 6
+    }
+   },
+   "trials": {
+    "Haiku 5.5": {
+     "after": {
+      "causes": {
+       "Expression or unused result": 12,
+       "Missing effect": 3,
+       "Other name or call": 5,
+       "Other syntax": 4,
+       "Ownership or mutation": 11,
+       "Type mismatch": 3,
+       "Unknown type": 3,
+       "Variant or record": 2
+      },
+      "compiler": 43,
+      "first_try": 14,
+      "fixed": 12,
+      "freed": 16,
+      "output": 386610,
+      "read": 1609,
+      "refused": 7,
+      "repairs": 48,
+      "solved": 28,
+      "stuck": 38,
+      "test": 6,
+      "trials": 36,
+      "written": 30950
+     },
+     "before": {
+      "causes": {
+       "Expression or unused result": 3,
+       "Missing effect": 1,
+       "Other name or call": 2,
+       "Other syntax": 1,
+       "Ownership or mutation": 21,
+       "Reserved name": 2,
+       "Type mismatch": 14,
+       "Unknown type": 5,
+       "Variant or record": 4
+      },
+      "compiler": 53,
+      "first_try": 13,
+      "fixed": 8,
+      "freed": 14,
+      "output": 540264,
+      "read": 2341,
+      "refused": 12,
+      "repairs": 62,
+      "solved": 25,
+      "stuck": 45,
+      "test": 8,
+      "trials": 36,
+      "written": 39240
+     }
+    },
+    "Opus 5.6": {
+     "after": {
+      "causes": {
+       "Ownership or mutation": 4,
+       "Unknown type": 2,
+       "Variant or record": 3
+      },
+      "compiler": 9,
+      "first_try": 25,
+      "fixed": 5,
+      "freed": 7,
+      "output": 135822,
+      "read": 785,
+      "refused": 0,
+      "repairs": 16,
+      "solved": 35,
+      "stuck": 9,
+      "test": 8,
+      "trials": 36,
+      "written": 23210
+     },
+     "before": {
+      "causes": {
+       "Ownership or mutation": 4,
+       "Reserved name": 3,
+       "Type mismatch": 2,
+       "Unknown type": 3,
+       "Variant or record": 2
+      },
+      "compiler": 14,
+      "first_try": 20,
+      "fixed": 10,
+      "freed": 13,
+      "output": 145723,
+      "read": 816,
+      "refused": 0,
+      "repairs": 22,
+      "solved": 35,
+      "stuck": 14,
+      "test": 9,
+      "trials": 36,
+      "written": 24807
+     }
+    }
+   }
+  },
+  "hard, short": {
+   "first_try": {
+    "Haiku 5.5": [
+     -8.3,
+     -41.7,
+     25.0
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     -4.2,
+     -20.8,
+     12.5
+    ]
+   },
+   "output": {
+    "Haiku 5.5": {
+     "after": [
+      1.015,
+      0.933,
+      1.108
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Opus 5.6": {
+     "after": [
+      1.006,
+      0.946,
+      1.071
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "solved": {
+    "Haiku 5.5": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "tasks": {
+    "csv_money": {
+     "after": 2,
+     "before": 1
+    },
+    "deep_brackets": {
+     "after": 1,
+     "before": 1
+    },
+    "escape_unicode": {
+     "after": 2,
+     "before": 2
+    },
+    "grid_route": {
+     "after": 1,
+     "before": 2
+    },
+    "growing_table": {
+     "after": 2,
+     "before": 1
+    },
+    "late_samples": {
+     "after": 1,
+     "before": 2
+    },
+    "lexer_literals": {
+     "after": 2,
+     "before": 2
+    },
+    "merge_bug": {
+     "after": 2,
+     "before": 2
+    },
+    "slowest_path": {
+     "after": 2,
+     "before": 2
+    },
+    "stack_jumps": {
+     "after": 2,
+     "before": 2
+    },
+    "tree_ranges": {
+     "after": 1,
+     "before": 2
+    },
+    "utf8_bug": {
+     "after": 2,
+     "before": 2
+    }
+   },
+   "trials": {
+    "Haiku 5.5": {
+     "after": {
+      "causes": {
+       "Type mismatch": 1
+      },
+      "compiler": 1,
+      "first_try": 8,
+      "fixed": 1,
+      "freed": 1,
+      "output": 125358,
+      "read": 121,
+      "refused": 3,
+      "repairs": 5,
+      "solved": 12,
+      "stuck": 1,
+      "test": 1,
+      "trials": 12,
+      "written": 9733
+     },
+     "before": {
+      "causes": {
+       "Other name or call": 1,
+       "Reserved name": 1
+      },
+      "compiler": 2,
+      "first_try": 9,
+      "fixed": 2,
+      "freed": 2,
+      "output": 123516,
+      "read": 95,
+      "refused": 0,
+      "repairs": 3,
+      "solved": 12,
+      "stuck": 2,
+      "test": 1,
+      "trials": 12,
+      "written": 8330
+     }
+    },
+    "Opus 5.6": {
+     "after": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 12,
+      "fixed": 0,
+      "freed": 0,
+      "output": 26443,
+      "read": 0,
+      "refused": 0,
+      "repairs": 0,
+      "solved": 12,
+      "stuck": 0,
+      "test": 0,
+      "trials": 12,
+      "written": 6667
+     },
+     "before": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 12,
+      "fixed": 0,
+      "freed": 0,
+      "output": 26287,
+      "read": 0,
+      "refused": 0,
+      "repairs": 0,
+      "solved": 12,
+      "stuck": 0,
+      "test": 0,
+      "trials": 12,
+      "written": 6540
+     }
+    }
+   }
+  },
+  "held_out, none": {
+   "first_try": {
+    "Haiku 5.5": [
+     13.9,
+     0.0,
+     27.8
+    ],
+    "Opus 5.6": [
+     5.6,
+     -5.6,
+     19.4
+    ],
+    "both": [
+     9.7,
+     0.0,
+     19.4
+    ]
+   },
+   "output": {
+    "Haiku 5.5": {
+     "after": [
+      0.735,
+      0.617,
+      0.85
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Opus 5.6": {
+     "after": [
+      0.988,
+      0.872,
+      1.087
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "solved": {
+    "Haiku 5.5": [
+     8.3,
+     0.0,
+     22.2
+    ],
+    "Opus 5.6": [
+     5.6,
+     0.0,
+     16.7
+    ],
+    "both": [
+     6.9,
+     0.0,
+     15.3
+    ]
+   },
+   "tasks": {
+    "all_rejections": {
+     "after": 3,
+     "before": 1
+    },
+    "cut_ending": {
+     "after": 2,
+     "before": 3
+    },
+    "grid_bug": {
+     "after": 6,
+     "before": 4
+    },
+    "hand_edited": {
+     "after": 3,
+     "before": 3
+    },
+    "last_bits": {
+     "after": 3,
+     "before": 3
+    },
+    "named_column": {
+     "after": 5,
+     "before": 4
+    },
+    "nearest_key": {
+     "after": 0,
+     "before": 0
+    },
+    "overflow_report": {
+     "after": 0,
+     "before": 0
+    },
+    "overlooked_matches": {
+     "after": 6,
+     "before": 5
+    },
+    "skip_comments": {
+     "after": 5,
+     "before": 3
+    },
+    "strict_numbers": {
+     "after": 5,
+     "before": 6
+    },
+    "total_line": {
+     "after": 4,
+     "before": 3
+    }
+   },
+   "trials": {
+    "Haiku 5.5": {
+     "after": {
+      "causes": {
+       "Expression or unused result": 14,
+       "Missing effect": 2,
+       "Other name or call": 1,
+       "Other syntax": 4,
+       "Type mismatch": 6,
+       "Unknown type": 6
+      },
+      "compiler": 33,
+      "first_try": 13,
+      "fixed": 11,
+      "freed": 14,
+      "output": 304500,
+      "read": 1484,
+      "refused": 7,
+      "repairs": 45,
+      "solved": 29,
+      "stuck": 30,
+      "test": 12,
+      "trials": 36,
+      "written": 19781
+     },
+     "before": {
+      "causes": {
+       "Expression or unused result": 19,
+       "Missing effect": 4,
+       "Other syntax": 7,
+       "Ownership or mutation": 3,
+       "Type mismatch": 6,
+       "Unknown type": 7
+      },
+      "compiler": 46,
+      "first_try": 8,
+      "fixed": 6,
+      "freed": 14,
+      "output": 414098,
+      "read": 1313,
+      "refused": 15,
+      "repairs": 65,
+      "solved": 26,
+      "stuck": 40,
+      "test": 14,
+      "trials": 36,
+      "written": 27107
+     }
+    },
+    "Opus 5.6": {
+     "after": {
+      "causes": {
+       "Type mismatch": 6
+      },
+      "compiler": 6,
+      "first_try": 29,
+      "fixed": 2,
+      "freed": 2,
+      "output": 92978,
+      "read": 556,
+      "refused": 0,
+      "repairs": 12,
+      "solved": 35,
+      "stuck": 5,
+      "test": 7,
+      "trials": 36,
+      "written": 14605
+     },
+     "before": {
+      "causes": {
+       "Expression or unused result": 2,
+       "Other syntax": 1,
+       "Reserved name": 4,
+       "Type mismatch": 6
+      },
+      "compiler": 13,
+      "first_try": 27,
+      "fixed": 3,
+      "freed": 3,
+      "output": 94133,
+      "read": 485,
+      "refused": 1,
+      "repairs": 17,
+      "solved": 33,
+      "stuck": 10,
+      "test": 6,
+      "trials": 36,
+      "written": 14294
+     }
+    }
+   }
+  },
+  "held_out, short": {
+   "first_try": {
+    "Haiku 5.5": [
+     0.0,
+     -25.0,
+     25.0
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     0.0,
+     -12.5,
+     12.5
+    ]
+   },
+   "output": {
+    "Haiku 5.5": {
+     "after": [
+      1.055,
+      0.951,
+      1.13
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    "Opus 5.6": {
+     "after": [
+      0.952,
+      0.883,
+      1.017
+     ],
+     "before": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "solved": {
+    "Haiku 5.5": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Opus 5.6": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "both": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "tasks": {
+    "all_rejections": {
+     "after": 2,
+     "before": 2
+    },
+    "cut_ending": {
+     "after": 2,
+     "before": 1
+    },
+    "grid_bug": {
+     "after": 2,
+     "before": 2
+    },
+    "hand_edited": {
+     "after": 2,
+     "before": 2
+    },
+    "last_bits": {
+     "after": 2,
+     "before": 2
+    },
+    "named_column": {
+     "after": 2,
+     "before": 2
+    },
+    "nearest_key": {
+     "after": 1,
+     "before": 2
+    },
+    "overflow_report": {
+     "after": 2,
+     "before": 2
+    },
+    "overlooked_matches": {
+     "after": 1,
+     "before": 1
+    },
+    "skip_comments": {
+     "after": 2,
+     "before": 2
+    },
+    "strict_numbers": {
+     "after": 2,
+     "before": 2
+    },
+    "total_line": {
+     "after": 2,
+     "before": 2
+    }
+   },
+   "trials": {
+    "Haiku 5.5": {
+     "after": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 10,
+      "fixed": 0,
+      "freed": 0,
+      "output": 96890,
+      "read": 54,
+      "refused": 2,
+      "repairs": 3,
+      "solved": 12,
+      "stuck": 0,
+      "test": 1,
+      "trials": 12,
+      "written": 5502
+     },
+     "before": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 10,
+      "fixed": 0,
+      "freed": 0,
+      "output": 91824,
+      "read": 52,
+      "refused": 1,
+      "repairs": 2,
+      "solved": 12,
+      "stuck": 0,
+      "test": 1,
+      "trials": 12,
+      "written": 5495
+     }
+    },
+    "Opus 5.6": {
+     "after": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 12,
+      "fixed": 0,
+      "freed": 0,
+      "output": 17849,
+      "read": 0,
+      "refused": 0,
+      "repairs": 0,
+      "solved": 12,
+      "stuck": 0,
+      "test": 0,
+      "trials": 12,
+      "written": 3883
+     },
+     "before": {
+      "causes": {},
+      "compiler": 0,
+      "first_try": 12,
+      "fixed": 0,
+      "freed": 0,
+      "output": 18757,
+      "read": 0,
+      "refused": 0,
+      "repairs": 0,
+      "solved": 12,
+      "stuck": 0,
+      "test": 0,
+      "trials": 12,
+      "written": 4006
+     }
+    }
+   }
+  }
  }
 }
