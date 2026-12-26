@@ -194,8 +194,10 @@ fn main()->usize !{alloc,state} ensures out==0 = {
 
     def test_update_each_slot_at_each_growth_boundary(self):
         code, _ = self.verify(SOURCE)
-        # Exercise the verified Slop function, including its write-back,
-        # through the emitted C interface. Only the harness uses addresses.
+        # Replace updates the borrowed vector directly. The alias must end
+        # before the harness calls the verified function from C.
+        self.assertIn(b"#define v_table (*slot_table)\n", code)
+        self.assertIn(b"#undef v_table\n", code)
         program = b"#define main slop_entry\n" + code + b"""
 #undef main
 int main(void) {

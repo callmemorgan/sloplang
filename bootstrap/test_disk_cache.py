@@ -400,6 +400,25 @@ fn main()->usize = start(5)
                 code = self.invoke(source=source).stdout
                 self.assertEqual(b"recursion limit exceeded in invoke" in code, source == cycle)
 
+    def test_loop_edits_keep_vector_aliases_within_the_cached_body(self):
+        plain = b"""fn add(mut xs:Vec[usize])->Unit = { xs.push(1) }
+fn value(xs:usize)->usize = xs
+fn main()->Unit = {
+ let mut xs=Vec[usize]()
+ add(mut xs)
+ print_num(value(xs[0]))
+}
+"""
+        loop = plain.replace(b"xs.push(1)", b"for i in 1..2 { xs.push(i) }")
+        for i, source in enumerate((plain, loop, plain)):
+            meta = self.paired(source=source)
+            if i:
+                self.assertGreaterEqual(meta["reused"], 1)
+            code = self.invoke(source=source).stdout
+            self.assertEqual(b"#define v_xs " in code, source == plain)
+            self.assertEqual(b"#undef v_xs\n" in code, source == plain)
+            self.assertEqual(b"*slot_xs = v_xs;" in code, source == loop)
+
     def test_compare_helpers_and_discovered_generic_instances(self):
         src = b"""type Pair = {n:usize}
 fn eq(a b:Pair)->Bool = a==b

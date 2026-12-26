@@ -167,6 +167,56 @@ fn main()->Unit = {
 }
 """), b"250 250 1\n0 255 2\n2 1 3\n250 250 4\nE 251 5\nE 0 6\n")
 
+    def test_loop_free_vector_loans_and_copied_slots_share_early_exits(self):
+        source = """type Overflow = Overflow
+fn record(mut xs spare:Vec[u8],mut log:ByteVec,mut seen:usize,x:u8)->Result[u8,Overflow] = {
+  xs.push(x)
+  seen=seen+1
+  vec_push(mut log,x)
+  if x==0 { return Ok(0) }
+  let y=(x+?1)?
+  let last=xs.len-1
+  xs.set(last,y)
+  Ok(y)
+}
+fn batch(mut xs:Vec[u8],n:usize)->Unit = {
+  if n>0 { for i in 0..n { xs.push(8) } }
+}
+fn drain(mut xs:Vec[u8])->Unit = {
+  while xs.len>0 decreases xs.len { let x=xs.pop() }
+}
+fn main()->Unit = {
+  let mut xs=Vec[u8]()
+  let mut spare=Vec[u8]()
+  let mut log=byte_vec()
+  let mut seen=0
+  for i in 0..256 {
+    match record(mut xs,mut spare,mut log,mut seen,u8(i)) {
+      Ok(y)=>print_num(y),
+      Err(e)=>print_line("overflow")
+    }
+  }
+  print_num(xs[0])
+  print_num(xs[254])
+  print_num(xs[255])
+  print_num(seen)
+  print_num(vec_len(log))
+  batch(mut xs,2)
+  print_num(xs.len)
+  drain(mut xs)
+  print_num(xs.len)
+}
+"""
+        code = self.generated(source)
+        for name in (b"xs", b"spare", b"log"):
+            self.assertEqual(code.count(b"#define v_" + name + b" (*slot_" + name + b")\n"), 1)
+            self.assertEqual(code.count(b"#undef v_" + name + b"\n"), 1)
+        self.assertIn(b"*slot_seen = v_seen;", code)
+        self.assertEqual(code.count(b"SlopVec v_xs = *slot_xs;"), 2)
+        self.assertEqual(code.count(b"*slot_xs = v_xs;"), 2)
+        expected = b"0\n" + b"".join(f"{i}\n".encode() for i in range(2, 256))
+        self.assertEqual(self.run_program(source), expected + b"overflow\n0\n255\n255\n256\n256\n258\n0\n")
+
     def test_owned_arguments_and_results(self):
         source = """type Queue = {items:Vec[usize],limit:usize}
 fn queue()->Queue = {

@@ -1543,7 +1543,7 @@ static void sl_emit_visitors(Compiler * v_self, size_t v_program);
 static void sl_emit_fold(Compiler * v_self, size_t v_id);
 static bool sl_writable_group(const Compiler * v_self, size_t v_g);
 static bool sl_writes_slots(const Compiler * v_self, size_t v_d);
-static bool sl_copies_back(const Compiler * v_self, size_t v_params);
+static bool sl_has_slots(const Compiler * v_self, size_t v_params);
 static bool sl_mutable_arg(const Compiler * v_self, ty_0G1 v_d, size_t v_index);
 static void sl_check_place(Compiler * v_self, size_t v_id, ty_Type v_want, Bytes v_callee, size_t v_position);
 static size_t sl_path_parts(const Compiler * v_self, size_t v_id);
@@ -1557,7 +1557,9 @@ static void sl_check_disjoint(Compiler * v_self, size_t v_loan, size_t v_id);
 static void sl_write_place(Compiler * v_self, size_t v_id);
 static void sl_write_path(Compiler * v_self, size_t v_id);
 static bool sl_has_return(const Compiler * v_self, size_t v_id);
-static void sl_write_back(Compiler * v_self, size_t v_params);
+static bool sl_has_loop(const Compiler * v_self, size_t v_id);
+static bool sl_direct_vector(ty_Type v_t);
+static void sl_finish_slots(Compiler * v_self, size_t v_params, bool v_direct);
 static bool sl_unit_success(const Compiler * v_self, size_t v_id);
 static bool sl_needs_steps(const Compiler * v_self, size_t v_id);
 static void sl_prepared(Compiler * v_self, size_t v_id);
@@ -6118,8 +6120,8 @@ static void sl_emit_function(Compiler * v_self, size_t v_id, bool v_prototype) {
 (void)v_id;
 (void)v_prototype;
 size_t t_46;
-bool t_194;
-size_t t_208;
+bool t_218;
+size_t t_232;
 {
 if ((!v_prototype)) {
 {
@@ -6150,6 +6152,10 @@ bool v_host = sl_hosted(v_self);
 (void)v_host;
 bool v_uses = (((!v_compiler) || v_host) && (!v_prototype));
 (void)v_uses;
+bool v_slots = (((!v_prototype) && (!v_compiler)) && sl_has_slots(v_self, v_params));
+(void)v_slots;
+bool v_direct = (v_slots && (!sl_has_loop(v_self, v_body)));
+(void)v_direct;
 {
 size_t v_pass = ((size_t)0);
 size_t stop = (v_uses ? ((size_t)2) : ((size_t)1));
@@ -6170,12 +6176,12 @@ bool v_lent = sl_slice_loan(v_t);
 (void)v_lent;
 if (v_slot) {
 {
-(t_194 = (sl_owner(v_self, v_t) || sl_shareable(v_self, v_t, sl_type_id(v_self, v_t))), sl_need(v_self, t_194, v_g, SL_BYTES("mutable slot contains a shared resource")));
+(t_218 = (sl_owner(v_self, v_t) || sl_shareable(v_self, v_t, sl_type_id(v_self, v_t))), sl_need(v_self, t_218, v_g, SL_BYTES("mutable slot contains a shared resource")));
 }
 }
 {
 size_t v_j = ((size_t)0);
-size_t stop = (t_208 = sl_arity(v_self, v_g), sub(t_208, ((size_t)1)));
+size_t stop = (t_232 = sl_arity(v_self, v_g), sub(t_232, ((size_t)1)));
 for (; v_j < stop; ++v_j) {
 Bytes v_arg = sl_text(v_self, sl_child(v_self, v_g, v_j));
 (void)v_arg;
@@ -6184,6 +6190,15 @@ if (((eq_Type(v_t, sl_TParserMut())) && ((!v_host) || (!sl_cursor_helper(sl_spel
 v_cursor = v_arg;
 }
 }
+if ((((v_discard && v_slot) && v_direct) && sl_direct_vector(v_t))) {
+{
+sl_write(v_self, SL_BYTES("#define v_"));
+sl_write(v_self, v_arg);
+sl_write(v_self, SL_BYTES(" (*slot_"));
+sl_write(v_self, v_arg);
+sl_write(v_self, SL_BYTES(")\n(void)slot_"));
+}
+} else {
 if ((v_discard && v_slot)) {
 {
 sl_write_type(v_self, v_t);
@@ -6216,6 +6231,7 @@ sl_write(v_self, (v_slot ? SL_BYTES(" *slot_") : (v_lent ? SL_BYTES(" slot_") : 
 }
 }
 }
+}
 sl_write(v_self, v_arg);
 if (v_discard) {
 {
@@ -6240,7 +6256,7 @@ sl_write_type(v_self, v_result);
 sl_write(v_self, SL_BYTES(" slop_return_type;\n(void)sizeof(slop_return_type);\n"));
 }
 }
-sl_set_slot_result(v_self, (((!v_compiler) && (!eq_Type(v_result, sl_TUnit()))) && sl_copies_back(v_self, v_params)));
+sl_set_slot_result(v_self, (v_slots && (!eq_Type(v_result, sl_TUnit()))));
 if (sl_slot_result(v_self)) {
 {
 sl_write_type(v_self, v_result);
@@ -6263,7 +6279,7 @@ if ((sl_slot_result(v_self) || sl_has_return(v_self, v_body))) {
 sl_write(v_self, SL_BYTES("slop_exit: ;\n"));
 }
 }
-sl_write_back(v_self, v_params);
+sl_finish_slots(v_self, v_params, v_direct);
 }
 }
 if (sl_slot_result(v_self)) {
@@ -27166,7 +27182,7 @@ v_found = (v_found || sl_writable_group(v_self, sl_child(v_self, v_params, v_i))
 }
 return v_found;
 }
-static bool sl_copies_back(const Compiler * v_self, size_t v_params) {
+static bool sl_has_slots(const Compiler * v_self, size_t v_params) {
 (void)v_self;
 (void)v_params;
 size_t t_28;
@@ -27443,10 +27459,28 @@ v_found = (v_found || sl_has_return(v_self, sl_child(v_self, v_id, v_i)));
 }}
 return v_found;
 }
-static void sl_write_back(Compiler * v_self, size_t v_params) {
+static bool sl_has_loop(const Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+bool v_found = (sl_is_kind(v_self, v_id, sl_KLoop()) || sl_is_kind(v_self, v_id, sl_KRangeLoop()));
+(void)v_found;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+v_found = (v_found || sl_has_loop(v_self, sl_child(v_self, v_id, v_i)));
+}}
+return v_found;
+}
+static bool sl_direct_vector(ty_Type v_t) {
+(void)v_t;
+return (sl_vector(v_t) || (eq_Type(v_t, sl_TByteVec())));
+}
+static void sl_finish_slots(Compiler * v_self, size_t v_params, bool v_direct) {
 (void)v_self;
 (void)v_params;
-size_t t_36;
+(void)v_direct;
+size_t t_50;
 {
 {
 size_t v_i = ((size_t)0);
@@ -27456,17 +27490,25 @@ size_t v_g = sl_child(v_self, v_params, v_i);
 (void)v_g;
 if (sl_is_kind(v_self, v_g, sl_KExclusive())) {
 {
+bool v_alias = (v_direct && sl_direct_vector(sl_param_type(v_self, v_g)));
+(void)v_alias;
 {
 size_t v_j = ((size_t)0);
-size_t stop = (t_36 = sl_arity(v_self, v_g), sub(t_36, ((size_t)1)));
+size_t stop = (t_50 = sl_arity(v_self, v_g), sub(t_50, ((size_t)1)));
 for (; v_j < stop; ++v_j) {
 Bytes v_name = sl_spelling(v_self, v_g, v_j);
 (void)v_name;
+if (v_alias) {
+sl_write(v_self, SL_BYTES("#undef v_"));
+} else {
+{
 sl_write(v_self, SL_BYTES("*slot_"));
 sl_write(v_self, v_name);
 sl_write(v_self, SL_BYTES(" = v_"));
+}
+}
 sl_write(v_self, v_name);
-sl_write(v_self, SL_BYTES(";\n"));
+sl_write(v_self, (v_alias ? SL_BYTES("\n") : SL_BYTES(";\n")));
 }}
 }
 }

@@ -11,8 +11,8 @@ fn writes_slots(in self:Compiler,d:usize)->Bool = {
  found
 }
 
-// A slice shares its elements with the caller, so only a slot needs a copy.
-fn copies_back(in self:Compiler,params:usize)->Bool = {
+// A slice shares its elements with the caller and needs no exit handling.
+fn has_slots(in self:Compiler,params:usize)->Bool = {
  let mut found=false
  for i in 0..arity(params) { found=found || is_kind(child(params,i),KExclusive) }
  found
@@ -147,19 +147,33 @@ fn has_return(in self:Compiler,id:usize)->Bool = {
  found
 }
 
-// Passing by copy-in/copy-out is sound for statically disjoint slots.
-// Every return reaches this one write-back point after drops.
-fn write_back(mut self:Compiler,params:usize)->Unit = {
+fn has_loop(in self:Compiler,id:usize)->Bool = {
+ let mut found=is_kind(id,KLoop) || is_kind(id,KRangeLoop)
+ for i in 0..arity(id) { found=found || has_loop(child(id,i)) }
+ found
+}
+
+// A writable vector is an exclusive loan. Its descriptor cannot move or
+// be observed through another argument. A short helper can update the slot
+// directly. In loops a local copy can keep length and capacity in registers.
+fn direct_vector(t:Type)->Bool = vector(t) || t==TByteVec
+
+// The slot names are unique in this function. Limit each C alias to the
+// same definition so a cached body has no effect on its neighbours.
+fn finish_slots(mut self:Compiler,params:usize,direct:Bool)->Unit = {
  for i in 0..arity(params) {
   let g=child(params,i)
   if is_kind(g,KExclusive) {
+   let alias=direct && direct_vector(param_type(g))
    for j in 0..arity(g)-1 {
     let name=spelling(g,j)
-    write("*slot_")
+    if alias then write("#undef v_") else {
+     write("*slot_")
+     write(name)
+     write(" = v_")
+    }
     write(name)
-    write(" = v_")
-    write(name)
-    write(";\n")
+    write(if alias then "\n" else ";\n")
    }
   }
  }

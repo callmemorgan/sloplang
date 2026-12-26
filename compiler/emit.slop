@@ -291,8 +291,7 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  } else if k==KUnit || k==KProve || k==KGhost then () else error_at(id,"cannot emit statement")
 }
 
-// A result is ready before cleanup, and the caller's slots are written
-// after it. Every exit shares the one write-back point.
+// Compute the result before cleanup. Every exit writes back any copied slots.
 fn leave_slots(mut self:Compiler)->Unit = {
  drop_to(0,false)
  write("goto slop_exit;\n")
@@ -353,6 +352,8 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
  if count==0 { write("void") }
  let host=hosted()
  let uses=(!compiler || host) && !prototype
+ let slots=!prototype && !compiler && has_slots(params)
+ let direct=slots && !has_loop(body)
  for pass in 0..(if uses then 2 else 1) {
   let discard=pass==1
   for i in 0..count {
@@ -366,7 +367,13 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
     if t==TParserMut && (!host || !cursor_helper(spelling(id,0))) { cursor=arg }
-    if discard && slot then {
+    if discard && slot && direct && direct_vector(t) then {
+     write("#define v_")
+     write(arg)
+     write(" (*slot_")
+     write(arg)
+     write(")\n(void)slot_")
+    } else if discard && slot then {
      write_type(t)
      write(" v_")
      write(arg)
@@ -395,7 +402,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write_type(result)
    write(" slop_return_type;\n(void)sizeof(slop_return_type);\n")
   }
-  set_slot_result(!compiler && result!=TUnit && copies_back(params))
+  set_slot_result(slots && result!=TUnit)
   if slot_result() {
    write_type(result)
    write(" slop_result;\n")
@@ -409,7 +416,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   function_body(body,result)
   if !compiler && (result==TUnit || slot_result()) {
    if slot_result() || has_return(body) { write("slop_exit: ;\n") }
-   write_back(params)
+   finish_slots(params,direct)
   }
   if slot_result() { write("return slop_result;\n") }
   if cursor!="" {
