@@ -1,7 +1,7 @@
 """Recognize both complete sum_even call chains in ordinary C output.
 
 An exact context digest covers the type definitions, callback signatures,
-stack wrapper, constructors, other functions and the rest of each file.
+function aliases, constructors, other functions and the rest of each file.
 Accept a few variations inside the checked functions so the obligations,
 rather than a byte comparison, have to catch semantic mistakes.
 """
@@ -17,10 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 STREAM = ROOT / "std/stream.slop"
 PROGRAMS = {"pipeline": "try_fold", "row_error": "try_fold_at"}
 CONTEXT = {
-    ("pipeline", "native"): "3d3cb3f15149d4da18b2f6ab218654ce2a0335eb34b699d275737e46f50add57",
-    ("pipeline", "wasm32-wasi"): "2b4a581ef47aa06979ba1a4504f61affd37dfaf5dca5b0dfbc5e5b7b5a4fcaa1",
-    ("row_error", "native"): "c5be9d1197eef4c5a8315f88352e595307eed36909356658b77c2c2869009bcc",
-    ("row_error", "wasm32-wasi"): "a59c9c675d273a9e6cb8612f5a8ba1d1a42eed7026f69f60d831dcb834069e7a",
+    ("pipeline", "native"): "236da1ba291d00e4c50f7b89a5a860cbd9e10b052c6497bab9c8bf162b5b2e03",
+    ("pipeline", "wasm32-wasi"): "420be2a0ffdfc69d55409d137e6c1ce6a33741e3509c6166d9276377eee3e2de",
+    ("row_error", "native"): "86bb14ba2e501dc35bebd81fc699f48450ca292256ca98d96205cd107587baec",
+    ("row_error", "wasm32-wasi"): "c9e1ecab294748518616628240f348c4ba573db633156d5a575a110c4cd6b501",
 }
 
 

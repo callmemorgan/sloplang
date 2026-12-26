@@ -112,7 +112,7 @@ def verify(compiler=None):
         "requires": ["valid, immutable borrowed u32 storage with four bytes per element",
                      "matching widths for size_t and ptrdiff_t and backing bytes at most PTRDIFF_MAX"],
         "assumes": ["the reader, hand translation, runtime helper models and Z3",
-                    "C11 arithmetic, macro expansion, Result tags and payloads, and stack guards that return normally"],
+                    "C11 arithmetic, macro expansion, and Result tag and payload handling"],
         "unproved": ["arbitrary filters or folds, the Slop and C compilers, machine code and process termination"],
     }
 

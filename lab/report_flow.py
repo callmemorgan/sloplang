@@ -23,10 +23,10 @@ CONSUMERS = {
     "try_collect": ("ty_0R1", "0G6"),
 }
 # All remaining generated C, including the callback bodies and signatures,
-# tagged layouts, stack guards, destructor, wrappers and report entry calls.
+# tagged layouts, function aliases, destructor and report entry calls.
 CONTEXT = {
-    "native": "3288610a1f538b360b0cda53631634aebf8ebb5809ce3993a9ed06156bab8d47",
-    "wasm32-wasi": "3632d7b88660ae25250f83df8ee81dae86295e826893b0739bde5301bd7b89e3",
+    "native": "79913a05641e4aa97d5baeeaf2240ad9101a14fa8ffbf814473817f21f68b09e",
+    "wasm32-wasi": "4fe096ef698308a7ed5f1e2ab59fa7ef664bddbcdd3fd1a2cd5bdb64c4843bd7",
 }
 SCALARS = "60b7ec0c82dd8814e5b66905bfdcd45744d082f881acf87747f05b1812e11d32"
 

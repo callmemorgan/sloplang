@@ -44,7 +44,7 @@ def expected(indexed):
 
 def harness(source, indexed):
     # Replace only main. Feed views into the exact, uninstrumented sum_even,
-    # including all callbacks, stack guards and the checked C primitives.
+    # including all callbacks and the checked C primitives.
     assert source.count(b"\nint main(") == 1
     error = ("if (r.data.p_Err.f_error.tag != 1) return 3;\n"
              '                    printf("E%zu\\n",r.data.p_Err.f_row);' if indexed else

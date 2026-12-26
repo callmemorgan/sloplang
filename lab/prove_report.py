@@ -216,7 +216,7 @@ def verify(compiler=None):
         "assumes": ["the recognizer, hand translation, vector arithmetic model and Z3",
                     "allocation succeeds, preserves live slots and cannot alias live input",
                     "take clears the source, drop frees a live vector and clears it",
-                    "stack guards and printing complete normally without changing vector ownership"],
+                    "printing completes normally without changing vector ownership"],
         "unproved": ["arbitrary programs, allocator implementation, exhaustion, traps and process termination",
                      "C language semantics, correctness of either compiler and machine code"],
     }
