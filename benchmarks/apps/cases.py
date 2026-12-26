@@ -1,7 +1,9 @@
-"""The 79 commands. Each one runs a Slop tool and one or more other programs on the same input.
+"""The 109 commands. Each one runs a Slop tool and one or more other programs on the same input.
 
 Part A holds the 25 timed commands of benchmarks/blood/cases.py. Five of the tools were tuned on them. Part B holds 54
-commands that were chosen for this comparison and fixed before any instruction was counted. Keep the two apart.
+commands that were chosen for this comparison and fixed before any instruction was counted. Five tools were
+tuned since, most of them with these commands in view. So part C has 30 more for those five, by an author who saw only the help texts and the inputs. They were
+fixed before the first count as well. Keep the three parts apart.
 """
 
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from benchmarks.blood.cases import CASES as BLOOD
 
 
 APPS = ("sgrep", "sfd", "sdu", "sjq", "sawk", "scsv", "sdiff", "sparallel", "sts")
+# These were tuned after part B was published, so only part C counts as new to them.
+CHANGED = ("sgrep", "sawk", "scsv", "sdiff", "sparallel")
 # The other programs, by the name in the tables. The rest of a command follows it.
 PROGRAMS = {"rg": ["rg"], "grep": ["grep"], "fd": ["fd"], "find": ["find"], "du": ["du"], "jq": ["jq"], "gawk": ["gawk"],
             "gawk, LC_ALL=C": ["env", "LC_ALL=C", "gawk"], "gawk --csv": ["gawk", "--csv"], "python csv": ["python3", "-I", "-c"],
@@ -138,8 +142,96 @@ def chosen(work):
     yield Case("sts", "print one graph", ["graph", library], {go: [str(Path(work) / "graph"), "graph", str(Path(work) / library)]})
 
 
+def fresh(work):
+    """Return part C. The author's own input files are made by pairs.py."""
+    def same(app, name, words, other, **more):
+        return Case(app, name, words, {other: words}, "C", **more)
+
+    loose = {"compare": "lines"}
+    yield same("sgrep", "count lines that are not blank or comments", ["-v", "-c", r"^\s*(//|$)", "compiler-new.slop"], "rg")
+    yield same("sgrep", "list files in the tree that call subprocess.run", ["-l", "-F", "subprocess.run", "repo"], "rg", **loose)
+    yield same("sgrep", "show panic with two lines of context", ["-n", "-C", "2", "panic", "all.txt"], "rg")
+    yield same("sgrep", "extract item URLs from a large access log", ["-o", "/api/item/[0-9]+", "blood/access.log"], "rg")
+    yield same("sgrep", "count the word return in each .slop file", ["--count-matches", "-w", "-g", "*.slop", "return", "repo"], "rg", **loose)
+    yield same("sgrep", "find todo or fixme in the tree, any case", ["-n", "-i", "-e", "todo", "-e", "fixme", "repo"], "rg", **loose)
+
+    gawk = "gawk, LC_ALL=C"
+    yield same("sawk", "average size of long Python lines", [
+        "-F", "\t", '$4 == "py" && $3 > 60 { n++; s += $3 } END { if (n) printf "%d lines, mean %.2f\\n", n, s / n }', "lines.tsv"], gawk)
+    yield same("sawk", "list big files as tab-separated columns", [
+        "-v", "min=20000", 'BEGIN { FS = ","; OFS = "\\t" } NR > 1 && $3 + 0 > min { print $3, $1 }', "files.csv"], gawk)
+    yield same("sawk", "min, mean and max latency per HTTP status", [
+        "{ s = $3; v = $5 + 0; if (!(s in n)) { lo[s] = v; hi[s] = v } n[s]++; t[s] += v; if (v < lo[s]) lo[s] = v; if (v > hi[s]) hi[s] = v } "
+        'END { for (s in n) printf "%s n=%d min=%d mean=%.1f max=%d\\n", s, n[s], lo[s], t[s] / n[s], hi[s] }', "blood/access.log"], gawk, **loose)
+    yield same("sawk", "print shell code blocks from the docs", [
+        '/^```(sh|bash)$/, /^```$/ { if ($0 !~ /^```/) { n++; print NR ": " $0 } } END { print n + 0, "lines of shell" }', "all.txt"], gawk)
+    yield same("sawk", "split file names into stem and extension", [
+        '{ n = split($0, p, "."); ext = n > 1 ? toupper(p[n]) : "NONE"; stem = $0; sub(/\\.[^.]*$/, "", stem); '
+        'printf "%d %s %s %d %s\\n", NR, ext, stem, length(stem), substr(stem, 1, 3) }', "items.txt"], gawk)
+    yield same("sawk", "count failed requests with a script file", ["-f", "blood/stats.awk", "blood/access.log"], gawk)
+
+    def table(name, words, code, *arguments, **more):
+        return Case("scsv", name, words, {"python csv": [code, *arguments]}, "C", **more)
+
+    select = 'import csv, sys\nw = csv.writer(sys.stdout, lineterminator="\\n")\nfor r in csv.reader(open(sys.argv[1], newline="", encoding="utf-8")%s):\n    w.writerow(%s)\n'
+    count = """import collections, csv, sys
+path, column, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+r = csv.reader(open(path, newline="", encoding="utf-8"))
+i = next(r).index(column)
+w = csv.writer(sys.stdout, lineterminator="\\n")
+w.writerow(["field", "value", "count"])
+for value, n in collections.Counter(row[i] for row in r).most_common(limit or None):
+    w.writerow([column, value, n])
+"""
+    join = """import csv, sys
+def rows(path):
+    return list(csv.reader(open(path, newline="", encoding="utf-8")))
+left, right = rows(sys.argv[1]), rows(sys.argv[2])
+index = {}
+for r in right[1:]:
+    index.setdefault(r[0], []).append(r)
+w = csv.writer(sys.stdout, lineterminator="\\n")
+w.writerow(left[0] + right[0])
+for r in left[1:]:
+    for m in index.get(r[0]) or [[""] * len(right[0])]:
+        w.writerow(r + m)
+"""
+    stdin = """import csv, sys
+sys.stdin.reconfigure(newline="", encoding="utf-8")
+w = csv.writer(sys.stdout, lineterminator="\\n")
+for r in csv.reader(sys.stdin):
+    w.writerow([r[0], r[4], r[3]])
+"""
+    yield table("drop the text column", ["select", "!4", "lines.csv"], select % ("", "r[:3]"), "lines.csv")
+    yield table("turn a headerless TSV into reordered CSV", ["select", "-n", "-d", "\\t", "4,1,2", "lines.tsv"], select % (', delimiter="\\t"', "[r[3], r[0], r[1]]"), "lines.tsv")
+    yield table("reorder columns of CSV from stdin", ["select", "-n", "1,5,4", "-"], stdin, stdin="blood/data.csv")
+    yield table("count files of each kind", ["frequency", "-s", "kind", "files.csv"], count, "files.csv", "kind", "0", **loose)
+    yield table("most common line lengths", ["frequency", "-s", "bytes", "-l", "12", "lines.csv"], count, "lines.csv", "bytes", "12", **loose)
+    yield table("left join two versions of a file list", ["join", "--left", "path", "files.csv", "path", "made/files-new.csv"], join, "files.csv", "made/files-new.csv")
+
+    for name, options, old, new in (
+            ("patch with one line of context for two source versions", ["-U", "1"], "compiler-old.slop", "compiler-new.slop"),
+            ("patch with no context for a large edited text", ["-U", "0"], "all.txt", "all-edited.txt"),
+            ("minimal patch for an edited list of names", ["-u", "-d"], "items.txt", "made/items-new.txt"),
+            ("patch with wide context for an edited CSV", ["-U", "8"], "files.csv", "made/files-new.csv"),
+            ("patch for prose with no final newline", ["-u"], "made/notes-old.md", "made/notes-new.md")):
+        yield same("sdiff", name, [*options, "-L", "old", "-L", "new", old, new], "diff", compare="patch")
+    yield same("sdiff", "report identical inputs, one from stdin", ["-s", "compiler-new.slop", "-"], "diff", stdin="compiler-new.slop")
+
+    say, show, items = str(Path(work) / "say"), "/usr/bin/printf", {"stdin": "items.txt"}
+    parts = ["parser", "lexer", "checker", "emitter", "runtime", "stdlib", "docs", "tests", "bench", "lsp", "fmt", "repl"]
+    words = ["-k", "-j", "8", say, "job {#}: build {}", ":::", *parts]
+    yield Case("sparallel", "numbered job messages in input order", words, {"parallel": ["-q", *words]}, "C")
+    yield Case("sparallel", "batch names into groups across eight workers", ["-j", "8", "-n", "25", show, "%s\\n"], {"xargs": ["-P", "8", "-n", "25", show, "%s\\n"]}, "C", **loose, **items)
+    yield Case("sparallel", "pair up input lines in order", ["-k", "-n", "2", show, "%s -> %s\\n"], {"xargs": ["-n", "2", show, "%s -> %s\\n"]}, "C", **items)
+    yield Case("sparallel", "pipe blocks of records to wc", ["-k", "--pipe", "-n", "200", "/usr/bin/wc", "-c"], {"parallel": ["-k", "--pipe", "-N", "200", "/usr/bin/wc", "-c"]}, "C", **items)
+    yield Case("sparallel", "large batches of words from a big input", ["--xargs", "-k", show, "%s\\n"], {"xargs": [show, "%s\\n"]}, "C", stdin="lines.tsv")
+    words = ["-j", "4", show, "<%s>\\n", ":::", "two words", "it's", "$HOME", "*.c", "a;b", "--flag", 'say "hi"']
+    yield Case("sparallel", "pass awkward arguments through literally", words, {"parallel": ["-q", *words]}, "C", **loose)
+
+
 def cases(work):
-    return [*blood(), *chosen(work)]
+    return [*blood(), *chosen(work), *fresh(work)]
 
 
 def smallest(work):

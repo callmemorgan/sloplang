@@ -33,7 +33,7 @@ The [kernel suite](kernels/README.md) compares twenty small programs in Slop, Ru
 
 ## Command-line tools next to other programs
 
-The [tool comparison](apps/README.md) counts what nine Slop tools and programs like `rg`, `fd`, `jq` and `gawk` need for the same 79 commands. It keeps the commands the tools were tuned on separate from new ones. Separate tables show size, startup cost, and what it takes to check and build each tool.
+The [tool comparison](apps/README.md) counts what nine Slop tools and programs like `rg`, `fd`, `jq` and `gawk` need for the same 109 commands. It keeps the commands the tools were tuned on separate from new ones. Separate tables show size, startup cost, and what it takes to check and build each tool.
 
 ## Copying binary files
 

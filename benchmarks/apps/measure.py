@@ -4,7 +4,7 @@
 
 prints the new counts next to the saved ones. Build the tools first with `make apps` (and `make build/sts`). The first run
 makes the inputs, about 500 MB, from one commit of this repository, so it needs the Git history. It measures one thing at
-a time: `--study work` runs the 79 commands, `start` the smallest jobs, and `build` checks and builds each tool.
+a time: `--study work` runs the 109 commands, `start` the smallest jobs, and `build` checks and builds each tool.
 
 Instruction counts cover user space in every process and thread. They need Linux on x86-64 with hardware counters.
 """
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 from random import Random
+import re
 import shutil
 from statistics import median
 import subprocess
@@ -55,6 +56,8 @@ def prepare(work, typescript):
         generate(work / "blood", large=True, seed=SEED)
     if not (work / "items.txt").exists():
         repository(work)
+    if not (work / "made").exists():
+        subprocess.run([sys.executable, HERE / "pairs.py", work, work / "made"], check=True)
     if typescript and not (work / "ts").exists():
         libraries(work, typescript)
 
@@ -129,7 +132,7 @@ def libraries(work, typescript):
 
 def patched(old, patch):
     """Apply a unified diff strictly. Each line it keeps or removes has to be at its stated place."""
-    result, at, lines, i = [], 0, patch.split(b"\n"), 2
+    result, at, lines, i, bare = [], 0, patch.split(b"\n"), 2, set()
     while i < len(lines) - 1:
         start, _, count = lines[i].split()[1][1:].partition(b",")
         start = int(start) - (count != b"0")
@@ -143,14 +146,31 @@ def patched(old, patch):
                 at += 1
             if kind in b" +":
                 result.append(line)
+            if kind == b"\\":  # The line before it ends its file without a newline.
+                bare |= {b" ": {"old", "new"}, b"-": {"old"}, b"+": {"new"}}[lines[i - 1][:1]]
             i += 1
-    return result + old[at:]
+    result += old[at:]
+    # Splitting leaves an empty piece after a final newline.
+    return result[:-1] if bare == {"new"} else [*result, b""] if bare == {"old"} else result
+
+
+def sources(app, root=ROOT):
+    """Return every file that a tool is made of, from the lines that import modules."""
+    found, todo = set(), [root / f"apps/{app}.slop"]
+    while todo:
+        path = todo.pop()
+        if path not in found:
+            found.add(path)
+            todo += [root / f"{name.replace('.', '/')}.slop" for name in re.findall(r"(?m)^(?:pub )?use ([\w.]+)\.\{", path.read_text())]
+    return found
 
 
 class Bench:
     def __init__(self, work, tools, runs, scratch):
         self.work, self.tools, self.runs, self.scratch = work, tools, runs, scratch
-        self.environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work / "home"), "SHELL": "/bin/sh"}
+        self.environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(work / "home"), "SHELL": "/bin/sh",
+                            # With more threads, the work of Go's garbage collector depends on how busy the computer is. sts has one thread too.
+                            "GOMAXPROCS": "1"}
         self.output = scratch / "output"
 
     def program(self, name, arguments):
@@ -228,14 +248,13 @@ class Bench:
         return rows
 
     def build(self, app):
-        """Count what the compiler, a check and a build need. The Python that runs ./slop needs Z3 for the proofs."""
-        source, slopc = f"apps/{app}.slop", str(ROOT / "build/slopc")
-        environment = {**self.environment, "SLOPC": slopc, "PYTHON": sys.executable, "PYTHONHASHSEED": "0", "CC": "/usr/bin/gcc"}
+        """Count what a check and a build need. The Python that runs ./slop needs Z3 for the proofs."""
+        source = f"apps/{app}.slop"
+        environment = {**self.environment, "SLOPC": str(ROOT / "build/slopc"), "PYTHON": sys.executable, "PYTHONHASHSEED": "0", "CC": "/usr/bin/gcc"}
         check, make = ["./slop", "check", "--root", "."], ["./slop", "build", "--no-verify", "--root", ".", source, "-o", str(self.scratch / "built")]
         commands = {"check": (3, [*check, "--no-verify", source]), "build": (2, make), "clang": (2, make), "partial": (1, [*check, "--partial", "--json", source])}
-        if app != "sts":  # Its C code comes from a script of its own.
-            commands["slopc"] = 3, [slopc, "--root", ".", "--file", source]
-        row = {}
+        files = sources(app)
+        row = {"lines": sum(len(path.read_text().splitlines()) for path in files), "files": len(files)}
         for name, (runs, command) in commands.items():
             costs = [self.once(command, ROOT, environment={**environment, "CC": "/usr/bin/clang"} if name == "clang" else environment) for _ in range(runs)]
             if any(cost["status"] for cost in costs):
@@ -244,17 +263,18 @@ class Bench:
         return row
 
 
-def study(bench, kind, app, before):
+def study(bench, kind, app, before, parts):
     """Measure one tool. Return its rows and, for each count, its name, the program, the count and the saved count."""
     if kind == "build":
         rows = bench.build(app)
-        return rows, [(app, name, count, before.get(name)) for name, count in rows.items()]
+        print(f"{app}: {rows['lines']:,} lines in {rows['files']} files")
+        return rows, [(app, name, count, before.get(name)) for name, count in rows.items() if name not in ("lines", "files")]
     if kind == "start":
         rows = bench.start(next(case for case in smallest(bench.work) if case.app == app))
         return rows, [("start", who, row["instructions"], before.get(who, {}).get("instructions")) for who, row in rows.items()]
     rows, show = {}, []
     for case in cases(bench.work):
-        if case.app == app:
+        if case.app == app and case.part in parts:
             name = f"{case.part} {case.name}"
             rows[name] = bench.job(case)
             for who, row in rows[name].items():
@@ -270,6 +290,7 @@ def main():
     parser.add_argument("--tools", type=Path, default=ROOT / "build", help="where the built Slop tools are (default: build)")
     parser.add_argument("--typescript", type=Path, help="the tsc folder of a TypeScript checkout, for sts. Needs Go 1.27")
     parser.add_argument("--study", choices=STUDIES, default="work")
+    parser.add_argument("--parts", default="ABC", help="which sets of commands to run, such as C (default: ABC)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--save", action="store_true", help="replace the saved rows of these tools. Run benchmarks.apps.report next")
     options = parser.parse_args()
@@ -286,13 +307,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=work) as scratch:
         bench = Bench(work, options.tools.resolve(), options.runs, Path(scratch))
         for app in apps:
-            rows, show = study(bench, options.study, app, before[app])
-            fresh[app] = {**before[app], **rows} if options.study == "build" else rows
+            rows, show = study(bench, options.study, app, before[app], options.parts)
+            fresh[app] = rows
             for name, who, new, old in show:
                 print(f"{name:34} {who:36} {new / 1e6:12,.2f} M" + (f"  {new / old:7.3f} of the saved count" if old else ""), flush=True)
     if options.save:
         saved = json.loads(SAVED.read_text())  # Another run may have saved other tools in the meantime.
-        saved[options.study].update(fresh)
+        for app, rows in fresh.items():
+            saved[options.study][app] = {**saved["work"][app], **rows} if options.study == "work" else rows
         write(saved)
 
 
