@@ -375,6 +375,8 @@ cc -std=c11 -O2 -fstack-clash-protection -Ibootstrap -pthread build/hello.c -lm 
 ./build/hello
 ```
 
+On Linux, the launcher and Makefile pass `-Wl,--as-needed` just before `-lm` for hosted programs. The linker keeps `libm` only when a math call needs it. Other hosts still use the portable link flags above. Standalone builds continue to link without system libraries.
+
 The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`, and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Proof contracts remain outside the native backend.
 
 [Records](../compiler/records.slop) are distinct by declaration. The compiler emits them as C value structs, placing each definition after the types of its fields. It rejects recursive layouts and uses a conservative host-size limit to catch oversized layouts. Target layout and available stack space still matter when using large records.

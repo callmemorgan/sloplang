@@ -723,8 +723,11 @@ else
     # another thread. Clang has none for some targets, such as 32-bit ARM,
     # and would warn about the unused flag on every build.
     compile() {
+        set -- "$@" "$program.c"
+        # Let the Linux linker decide whether any math calls remain.
+        if [ "$(uname -s 2>/dev/null)" = Linux ]; then set -- "$@" -Wl,--as-needed; fi
         TMPDIR=$work ZIG_LOCAL_CACHE_DIR=$zig_cache run_child "${CC:-cc}" -std=c11 -O2 -ftree-vectorize -pthread -I "$root/bootstrap" \
-            -fstack-clash-protection -Wno-unused-command-line-argument "$@" "$program.c" -lm -o "$program" </dev/null
+            -fstack-clash-protection -Wno-unused-command-line-argument "$@" -lm -o "$program" </dev/null
     }
     if ! grep -q '^#include "versions.h"' "$program.c"; then
         compile

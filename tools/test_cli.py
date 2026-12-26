@@ -103,6 +103,21 @@ exec "$REAL_{key}" "$@"
         flags = (self.work / "CC.args").read_text().splitlines()
         self.assertTrue({"-std=c11", "-O2", "-pthread", "-fstack-clash-protection",
                          "-Wno-unused-command-line-argument"}.issubset(flags))
+        self.assertIn("-lm", flags)
+        self.assertEqual("-Wl,--as-needed" in flags, sys.platform == "linux")
+
+    def test_link_only_the_math_functions_the_program_needs(self):
+        self.write("empty.slop", "fn main()->Unit = ()\n")
+        self.invoke("build", "empty.slop", "-o", "empty")
+        if sys.platform == "linux" and shutil.which("readelf"):
+            dynamic = subprocess.check_output(["readelf", "-d", self.work / "empty"], timeout=10)
+            self.assertNotIn(b"libm.so", dynamic)
+        self.write("math.slop", """fn main()->Unit = {
+  let n=real(parse_num(arg(0)))
+  print_num(real_uint(real_pow(n,2.0)+real_rem(n,2.0)+real_trunc(n/2.0)))
+}
+""")
+        self.assertEqual(self.invoke("run", "math.slop", "--", "3").stdout, b"11\n")
 
     def test_check_imports_and_json_without_cc(self):
         self.env.update(CC="/no-cc", PATH="")
