@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **Run `sawk` programs on a single virtual machine.** Counted loops now read and update the caller’s array even when the program uses `getline`. A function called inside an expression can now use `exit`, and `print` evaluates all its arguments before writing any of them.
 - **[Update record fields and lend vector elements](design/card.md#growable-vectors).** On a mutable record, write `p.x=v` to update a copyable field. On a `Vec` of plain records, use `xs[i].x=v`. To lend one element, call `vec_extend(mut rows[i],text)`. Slop checks `i` once before evaluating later arguments, and the whole vector stays borrowed until the call returns. The verifier supports named field updates. Indexed writes and loans still need runtime checks.
 - For helpers with no writable parameters, Slop can pass a large record by address. The caller still gets value semantics, even if a later argument changes the original.
 - **[Keep output when a chunk fails](bootstrap/README.md#streams-files-and-workers).** `sum_chunks` now keeps output from earlier chunks and any bytes the first failing chunk printed before the error. After a failure, the runtime limits how long it waits for earlier workers and readers, so a stalled pipe can still cut the output short.

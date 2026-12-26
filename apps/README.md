@@ -250,13 +250,13 @@ printf 'east,3\nwest,7\n' | ./slop awk -F, '{total += $2} END {print total}'
 printf 'east,3\nwest,7\n' | ./slop awk -F, 'function report(x) { if (x > 5) print x } { total += $2 } END { report(total) }'
 ```
 
-With a one-byte separator such as `-F,`, short programs [find columns](awk/columns.slop) by comparing 64 bytes at once. That covers programs with a single rule, such as summing one column, counting matching lines or printing one or two columns. Other programs look for one separator at a time. The contracts say what a search from one separator to the next would find, and `make verified-data` proves them for every input. The rest of `sawk` is tested, not proved.
+With a one-byte separator like `-F,`, short programs [find columns](awk/columns.slop) by comparing 64 bytes at once. That covers single rules that sum a column, count matching lines, or print one or two columns. Other programs can search one separator at a time. When fields are separated by spaces or tabs, `sawk` can also find field boundaries in 64-byte blocks. For one-byte separators, `make verified-data` proves that the column search finds the same fields as a search from one separator to the next, for every input. Tests cover the rest of `sawk`.
 
-- Both commands print `10`. Functions support statements, loops, returns and global updates. They also support scalar and array parameters, forward calls and recursion up to 4,096 nested calls in the bytecode VM (96 in the interpreter fallback).
+- Both commands print `10`. Functions support statements, loops, returns, and updates to global variables. They also handle scalar and array parameters, forward calls, and recursion up to 4,096 nested calls.
 - Keep a pattern and its opening `{` on the same line, or end the line with a backslash to continue it. A pattern on its own prints each matching record. In `report(total)`, put `(` right after the function name. For scalar variables, `x (y)` concatenates their values.
 - When reading from stdin, `sawk` flushes completed output before reading the next chunk. If a later statement or input file fails, earlier output is preserved.
 - `OFMT` sets how `print` formats fractional numbers, and `CONVFMT` sets how numbers turn into strings, including array keys and `%s`. Both default to `%.6g` and accept one bounded floating-point conversion, like `%.2f`.
 - `a[i,j]` joins its parts with `SUBSEP` (ASCII 28 by default). Use `(i,j) in a` to check membership. A `for (k in a)` loop reads each key as a string.
 - `NR`, `FNR`, `NF`, and `FILENAME` are read-only in this subset, including through `-v` and assignments between input files.
-- Functions that call `exit` must be called in statement position. The tool rejects `next` inside a function and supports read-only `getline` on the current input.
+- A function can use `exit` even when called inside an expression. `sawk` rejects `next` inside a function and supports read-only `getline` on the current input.
 - Limits reads to specified input files and stdin. Shell commands, output redirection, `ARGV`, `ARGC`, `ENVIRON`, `RS` and GNU awk extensions such as `IGNORECASE`, `FPAT`, `FIELDWIDTHS` and `BEGINFILE` aren't supported.

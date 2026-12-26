@@ -215,7 +215,7 @@ class AwkTests(AppTests):
                                  b"".join(row*2+b"\n" for row in expected))
 
     def test_posix_literal_and_argument_escapes(self):
-        # A literal replacement in a record action also exercises the batch path.
+        # Exercise a literal replacement in a record action as well as a variable replacement.
         literal = r'{label=$0; gsub(/x/,"\\\\_",label); print label}'
         variable = 'BEGIN {x="Q"; sub(/Q/,by,x); print x}'
         for flags, slash in [((), b"\\\\"), (("--posix",), b"\\")]:
@@ -385,6 +385,13 @@ class AwkTests(AppTests):
         """
         data = b"a 0\nb 3.9\nc 8\nd 11\ne 9"
         self.assertEqual(self.invoke(program, data=data), b"0 2\n4 0\n8 3\n4\n2\n")
+        # A constant step still runs on continue and uses the updated bound.
+        self.assertEqual(
+            self.invoke('BEGIN { limit=13; for (i=1; i<limit; i+=3) { '
+                        'if (i==4) continue; limit--; n+=i } print i,n,limit }'),
+            b"13 18 10\n",
+        )
+        self.assertEqual(self.invoke('BEGIN { for (i=0; i<10; i+=0) n++ }', status=2), b"")
 
     def test_arithmetic_and_formatted_output(self):
         self.assertEqual(self.invoke(r'''BEGIN { x=23; x/=2
@@ -910,6 +917,9 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke(script, data=b"007 x\n7\n007\n7 x"), b"2 2 7 5 5 4 3\n")
 
     def test_filename_keys_and_ordered_index_updates(self):
+        # Compute the field before incrementing its index in the subscript.
+        self.assertEqual(self.invoke('{ a[++n]=$n } END { for (i=1; i<=n; i++) print a[i] }',
+                                     data=b"a b c\nd e f\ng h i\n"), b"a b c\nd\nh\n")
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "a"
             second = Path(directory) / "b"
@@ -1052,7 +1062,7 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke('BEGIN { s = "01"; for (i = s; i <= 1; i++) x = "a" i; print x }'), b"a01\n")
         self.assertEqual(self.invoke('{ for (i = $1; i <= 1; i++) x = length(i); print x }', data=b"01\n"), b"2\n")
 
-    def test_group_fields_counter_collision_and_batch_printf_extra_args(self):
+    def test_group_fields_counter_collision_and_printf_extra_args(self):
         # Bug 7: counter variable also incremented in extra.counts must not use scan_group_fields.
         self.assertEqual(self.invoke('{ i++; for (i = 1; i <= NF; i++) a[$i]++ } END { print i }',
                                      data=b"x y z\nx y z\n"), b"4\n")
@@ -1243,7 +1253,7 @@ class AwkTests(AppTests):
         )
 
     def test_vm_semantics_nan_strings_in_and_guards(self):
-        # `in` must never insert (runs in vm.slop); `a[k]` read must insert kind 5 (runs in vm.slop).
+        # Only the read of a[k] inserts an element. Testing k in a leaves the array alone.
         self.assertEqual(
             self.invoke(r'BEGIN { a["z"] = 1; delete a["z"] } { s = $1; v = $2 + 0; if (!(s in a)) z++ } END { print z+0, length(a), ("x" in a) }',
                         data=b"x 1\ny 2\nx 3\n"),
@@ -1293,7 +1303,7 @@ class AwkTests(AppTests):
                 self.assertEqual(proc.returncode, 2)
                 self.assertEqual(proc.stdout, b"")
                 self.assertTrue(proc.stderr.startswith(b"sawk: "), proc.stderr)
-        # CONVFMT positional change between files must bypass VM safely.
+        # A positional assignment to CONVFMT affects keys in the next file.
         with tempfile.TemporaryDirectory() as directory:
             f1 = Path(directory) / "f1"
             f2 = Path(directory) / "f2"
@@ -1314,7 +1324,7 @@ class AwkTests(AppTests):
             ),
             b"1 PY foo.bar 7 foo\n2 NONE Makefile 8 Mak\n3 ENV  0 \n4 NONE  0 \n5  a 1 a\n",
         )
-        # Streaming printf in eval.slop still evaluates extra args (Bug 8) and rolls back errors.
+        # A failing extra argument must leave no partial printf output.
         self.assertEqual(
             self.invoke(r'{ s += $1; printf "%d\n", $1, $1/$2 }', data=b"1e40 0\n", status=2),
             b"",
@@ -1514,7 +1524,72 @@ class AwkTests(AppTests):
             with self.subTest(bad=bad):
                 self.assertEqual(self.invoke(bad, status=2), b"")
 
-    def test_vm_general_features_and_inlining(self):
+    def test_getline_reaches_empty_files(self):
+        # An unsuccessful read can still change FILENAME and reset FNR.
+        self.assertEqual(self.invoke('BEGIN { getline; print FILENAME,FNR,NR }'), b"- 0 0\n")
+        with tempfile.TemporaryDirectory() as directory:
+            first, empty = Path(directory) / "first", Path(directory) / "empty"
+            first.write_bytes(b"last\n")
+            empty.touch()
+            for read in ("getline", "getline x"):
+                with self.subTest(read=read):
+                    script = '{ r = %s; print r,FILENAME,FNR,NR,$0 }' % read
+                    self.assertEqual(self.invoke(script, first, empty), f"0 {empty} 0 1 last\n".encode())
+
+    def test_recursive_calls_restore_text_used_as_an_array_key(self):
+        # Both a computed string and text copied from an array can cache a key.
+        script = '''function f(x,n) { seen[x]++; if (n) f(a[n], n-1); print x, seen[x] }
+            BEGIN { a[1]="one"; a[2]="two"; f("three" 3,2) }'''
+        self.assertEqual(self.invoke(script), b"one 1\ntwo 1\nthree3 1\n")
+
+    def test_prefilter_with_repeated_quantifiers(self):
+        # Some regex libraries reject stacked quantifiers. Where accepted,
+        # the constant pattern must agree with a runtime pattern even on "x".
+        for pattern in ("a+{0,0}", "a+{2,}*"):
+            script = 'BEGIN { re="%s"; print match("x",%s),RLENGTH }'
+
+            def result(expr):
+                p = subprocess.run([self.exe, script % (pattern, expr)], capture_output=True, timeout=5)
+                self.assertIn(p.returncode, (0, 2))
+                return p.returncode, p.stdout
+
+            with self.subTest(pattern=pattern):
+                self.assertEqual(result('"' + pattern + '"'), result("re"))
+
+    def test_counted_loops_reach_arrays_through_parameters(self):
+        # The caller owns the array, even when getline advances the input before the call.
+        cases = (
+            ('function inc(v, n,   i) { for (i = 0; i < n; i++) v[i]++ } '
+             'BEGIN { %s inc(q, 3); inc(q, 2); print q[0], q[1], q[2], length(q) }', b"2 2 1 3\n"),
+            ('function tot(v, n,   i, t) { for (i = 0; i < n; i++) t += v[i]; return t } '
+             'BEGIN { %s q[0] = 5; q[1] = 7; print tot(q, 2) }', b"12\n"),
+            ('function outer(v) { inner(v); inner(v) } '
+             'function inner(w,   i) { for (i = 0; i < 3; i++) w[i]++ } '
+             'BEGIN { %s outer(q); print q[0], q[2], length(q) }', b"2 2 3\n"),
+            # A local array starts empty in every call, including a recursive one.
+            ('function rec(n, v,   tmp, i) { if (n == 0) return 0; '
+             'for (i = 0; i < n; i++) { tmp[i]++; v[i]++ } return length(tmp) + rec(n - 1, v) } '
+             'BEGIN { %s print rec(4, q), q[0], q[3], length(q) }', b"10 4 1 4\n"),
+            ('function mix(v,   i) { for (i = 1; i <= 3; i++) { v[i]++; g[i] += 2 } } '
+             'BEGIN { %s mix(q); mix(g); print q[1], g[1], g[3], length(q), length(g) }', b"1 5 5 3 3\n"),
+            # Two names for one array, so the bound falls while the loop runs.
+            ('function shrink(v, w,   i) { for (i = 0; i < v[0]; i++) w[0]--; return i } '
+             'BEGIN { %s q[0] = 10; print shrink(q, q), q[0] }', b"5 5\n"),
+            ('function glob(v,   i) { for (i = 0; i < q[0]; i++) v[0]--; return i } '
+             'BEGIN { %s q[0] = 10; print glob(q), q[0] }', b"5 5\n"),
+        )
+        for program, expected in cases:
+            for read in ("", "getline;"):
+                with self.subTest(program=program, read=read):
+                    self.assertEqual(self.invoke(program % read, data=b"x\n"), expected)
+        # Fields as keys. The read replaces each record with the next line.
+        program = ('function count(v,   i) { for (i = 1; i <= NF; i++) v[$i]++ } '
+                   '{ %s count(seen) } END { print seen["a"], seen["c"], length(seen) }')
+        data = b"a b\na c\nb b\na a\n"
+        self.assertEqual(self.invoke(program % "", data=data), b"4 1 3\n")
+        self.assertEqual(self.invoke(program % "getline;", data=data), b"3 1 2\n")
+
+    def test_vm_general_features_and_function_calls(self):
         # BEGIN { FS=","; OFS="\t" }, 2D composite keys, `in` non-insertion, and regex/empty FS.
         self.assertEqual(
             self.invoke(
@@ -1602,7 +1677,7 @@ class AwkTests(AppTests):
             ),
             b"2\n",
         )
-        # User-function inlining: local param isolation, omitted args, fallthrough blank, nested calls, loop return, sub on param.
+        # User functions with local param isolation, omitted args, fallthrough blank, nested calls, loop return, sub on param.
         self.assertEqual(
             self.invoke(
                 'function bucket(v) { return v < 10 ? "s" : (v < 20 ? "m" : "l") } '
@@ -1814,7 +1889,7 @@ class AwkTests(AppTests):
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(self.invoke(bad, status=2), b"")
-        # BEGIN counted for-loop still computes accurately (stays on loop.slop fast path).
+        # A counted loop can also run in BEGIN.
         self.assertEqual(
             self.invoke("BEGIN { for (i = 0; i < 100; i++) s += i % 7; print s }"),
             b"295\n",
@@ -1830,7 +1905,7 @@ class AwkTests(AppTests):
             ),
             b"2 6\n",
         )
-        # VM array-parameter inlining with aliasing f(a, a) and omitted local array.
+        # Two parameters refer to the same array, and the omitted array is local.
         self.assertEqual(
             self.invoke(
                 'function copy_sum(dst, src,   tmp, k) { '
@@ -2000,6 +2075,10 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke('BEGIN { printf "%*d", 2000000, 1 }', status=2), b"")
 
     def test_m7_deep_recursion_vm(self):
+        # Reading input used to select an interpreter with a smaller call limit.
+        script = 'function f(n) { if (n == 0) return 7; return f(n - 1) } BEGIN { getline; print f(%d) }'
+        self.assertEqual(self.invoke(script % 4095, data=b"x\n"), b"7\n")
+        self.assertEqual(self.invoke(script % 4096, data=b"x\n", status=2), b"")
         # Depth 2000 self-recursion + expression sibling save/restore.
         self.assertEqual(
             self.invoke('function sum(n) { return n <= 0 ? 0 : n + sum(n - 1) } BEGIN { print sum(2000) }'),
@@ -2061,13 +2140,124 @@ class AwkTests(AppTests):
             input=b"", capture_output=True, timeout=5,
         )
         self.assertEqual((p.returncode, p.stdout, p.stderr), (5, b"end\n", b""))
+        # An exit during argument evaluation leaves no partial output and still runs END.
+        p = subprocess.run(
+            [self.exe, 'function f(n) { if (n == 0) exit 5; return f(n - 1) } '
+                       'BEGIN { print "before", f(5) } END { print "done" }'],
+            input=b"", capture_output=True, timeout=5,
+        )
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (5, b"done\n", b""))
+
+    def test_filters_before_the_machine(self):
+        # Filters test the first parts of a pattern on the plain input. The
+        # results must be those of testing the whole pattern for each record.
+        self.assertEqual(self.invoke('!(length($0) > 2) { print NR, length($0) }', data=b"\nab\nabc\na"),
+                         b"1 0\n2 2\n4 1\n")
+        rows = [(i, "k%d" % (i % 7), "ERROR" if i % 5 == 0 else "info", i * 37 % 101) for i in range(1, 401)]
+        data = "".join("%d %s  %s\t%d\n" % row for row in rows).encode()
+
+        def lines(found):
+            return "".join("%d\n" % row[0] for row in found).encode()
+
+        both = [r for r in rows if r[2] == "ERROR" and r[3] > 50]
+        self.assertEqual(self.invoke('$3 == "ERROR" && $4 > 50 { print $1 }', data=data), lines(both))
+        self.assertEqual(self.invoke('$3 == "ERROR" && $4 > 50 { n++; s += $4 } END { print n, s }', data=data),
+                         b"%d %d\n" % (len(both), sum(r[3] for r in both)))
+        # The machine tests whatever is left after two filters.
+        self.assertEqual(self.invoke('/ERROR/ && $4 > 50 && NR % 2 == 0 { print $1 }', data=data),
+                         lines(r for r in both if r[0] % 2 == 0))
+        self.assertEqual(self.invoke('!/info/ && length($2) == 2 && ($1 < 40 || $1 > 390) { print $1 }', data=data),
+                         lines(r for r in rows if r[2] == "ERROR" and not 40 <= r[0] <= 390))
+        # A record counts as seen only if it gets as far as that part.
+        first = {}
+        for r in rows:
+            first.setdefault(r[1], r)
+        self.assertEqual(self.invoke('!seen[$2]++ { print $1 }', data=data), lines(first.values()))
+        late = {}
+        for r in rows:
+            if r[0] > 9:
+                late.setdefault(r[1], r)
+        self.assertEqual(self.invoke('$1 > 9 && !seen[$2]++ { print $1 }', data=data), lines(late.values()))
+        self.assertEqual(self.invoke('!seen[$2]++ && $1 > 4 { print $1 } END { print seen["k3"] }', data=data),
+                         lines(r for r in first.values() if r[0] > 4) + b"57\n")
+        # The action can use the array that the filter counts in.
+        self.assertEqual(self.invoke('!seen[$2]++ { if ($1 == 3) delete seen[$2]; print $1 }', data=data),
+                         lines(sorted(list(first.values()) + [rows[9]])))
+
+    def test_ranges_and_separators_with_filters(self):
+        # A search for the text that starts a range skips whole lines, but not
+        # while the range is open or in the next part of a long input.
+        body = b"".join(b"line %d of text without a mark\n" % i for i in range(9000))
+        data = (body + b"begin here\nin 1\nbegin again\nend here\n") * 3 + b"end\nbegin last\nin 2"
+        self.assertEqual(self.invoke("/^begin/, /^end/ { print NR \": \" $0 }", data=data),
+                         b"".join(b"%d: begin here\n%d: in 1\n%d: begin again\n%d: end here\n" %
+                                  tuple(9004 * k + 9000 + j for j in range(1, 5)) for k in range(3)) +
+                         b"27014: begin last\n27015: in 2\n")
+        self.assertEqual(self.invoke("/begin/ && $2 == \"here\", NR % 9004 == 0 { n++ } END { print n, NR }", data=data),
+                         b"12 27015\n")
+        # An action can change FS for the filter that reads the next record.
+        mixed = b"a b\nx:y z\nq:r s\nk,l:m n\nw,v:u t\n"
+        self.assertEqual(self.invoke('$1 != "" { print $1; if (NR == 1) FS = ":"; if (NR == 3) FS = "," }', data=mixed),
+                         b"a\nx\nq\nk\nw\n")
+        self.assertEqual(self.invoke('$2 == "y z" || NR == 1 { FS = ":"; print NF, $1 }', data=mixed), b"2 a\n2 x\n")
+
+    def test_blank_fields_across_blocks(self):
+        # Fields are found by comparing 64 bytes at once. Try records whose
+        # fields begin, end and continue at every place around a block's edge.
+        rng = random.Random(64)
+        lines = ["", " ", "\t \t", "x", " x", "x ", "y" * 64, "y" * 128, " " * 64 + "z", "z" + " " * 63 + "w", "z" * 63 + " w"]
+        for size in range(56, 73):
+            lines += ["a" * size + " b", " " * size + "b c", "a " * (size // 2) + "b", "a" * size + "\t" + "b" * size + " c "]
+        for _ in range(300):
+            words = ["".join(rng.choices("abc,", k=rng.choice([1, 2, 5, 30, 70]))) for _ in range(rng.randrange(12))]
+            lines.append(rng.choice(["", " ", "\t "]) + "".join(w + rng.choice([" ", "\t", "  ", " " * 40]) for w in words))
+        # The last record has no line end, so nothing may be read after it.
+        for data in ("\n".join(lines) + "\n", "\n".join(lines + ["p  q r"])):
+            fields = [re.findall(r"[^ \t]+", line) for line in data.removesuffix("\n").split("\n")]
+
+            def at(found, n):
+                return found[n - 1] if n <= len(found) else ""
+
+            for program, show in (
+                ("{ print $2 }", lambda f: at(f, 2)),
+                ("{ print $1, $4 }", lambda f: at(f, 1) + " " + at(f, 4)),
+                ("{ print $4, $1 }", lambda f: at(f, 4) + " " + at(f, 1)),
+                ('BEGIN { OFS=":" } { print $2, $2 }', lambda f: at(f, 2) + ":" + at(f, 2)),
+                ('{ print NF ":" $3 }', lambda f: "%d:%s" % (len(f), at(f, 3))),
+                ("{ x = $1; y = $5; print NF, y, x, $2 }",
+                 lambda f: "%d %s %s %s" % (len(f), at(f, 5), at(f, 1), at(f, 2))),
+                ("{ for (i = 1; i <= NF + 1; i++) printf \"%s;\", $i; print \"\" }",
+                 lambda f: "".join(w + ";" for w in f + [""])),
+                ("NR % 2 { for (i = 3; i > 0; i--) printf \"%s;\", $i; print NF; next } { print $6 }", None),
+            ):
+                with self.subTest(program=program):
+                    if show:
+                        want = [show(f) for f in fields]
+                    else:
+                        want = [at(f, 6) if i % 2 else "".join(at(f, n) + ";" for n in (3, 2, 1)) + str(len(f))
+                                for i, f in enumerate(fields)]
+                    self.assertEqual(self.invoke(program, data=data.encode()).decode().split("\n"), want + [""])
+
+    def test_arrays_that_share_keys(self):
+        # Entries for one key are linked, so that the arrays need one search.
+        program = (
+            '{ a[$1] += $2; b[$1]++; if (!($1 in low) || $2 < low[$1]) low[$1] = $2 } '
+            '$2 == 3 { delete b[$1]; delete a["none"] } '
+            'END { for (k in a) { n++; if (!(k in b)) gone++; b[k] += 100 }; print n, gone; '
+            'print a["p"], b["p"], low["p"], a["q"], b["q"], low["q"], length(a), length(b), length(low); '
+            'delete a; print length(a), ("p" in a), ("p" in b), a["p"] + 0, length(a) }'
+        )
+        self.assertEqual(self.invoke(program, data=b"p 5\nq 9\np 2\nq 3\np 7\nr 3\n"),
+                         b"3 2\n14 103 2 12 100 3 3 3 3\n0 0 1 0 1\n")
+        # The same number or text reaches one element, however it is made.
         self.assertEqual(
-            self.invoke('function f(n) { if (n == 0) exit 5; return f(n - 1) } BEGIN { print f(5) }', status=2),
-            b"",
+            self.invoke('BEGIN { a[1] = "x"; a["1"] = a["1"] "y"; k = 0.5 + 0.5; a[k] = a[k] "z"; '
+                        'a[01] = a[01] "!"; print a[1], length(a); s = "1"; print a[s], (1.0 in a), ("01" in a) }'),
+            b"xyz! 1\nxyz! 1 0\n",
         )
 
     def test_m7_review_regressions(self):
-        # B1: pk==0 (ambiguous/unused) params packed pdst across all argument kinds.
+        # B1: Pass both arrays and scalars to parameters whose use permits either.
         self.assertEqual(
             self.invoke(
                 'function f(n, a, b) { if (n <= 0) return 0; return 1 + f(n - 1, a, b) } '
@@ -2089,7 +2279,7 @@ class AwkTests(AppTests):
             ),
             b"2 2\n",
         )
-        # B2: inlined leaf temps inside callable subroutine included in sub_max_reg.
+        # B2: A nested recursive call preserves the earlier arguments to sprintf.
         self.assertEqual(
             self.invoke(
                 'function r2(n) { if (n <= 0) return 0; return 1 + r2(n - 1) } '
@@ -2099,16 +2289,15 @@ class AwkTests(AppTests):
             ),
             b"101|102|AAA|BBB|CCC|5\n",
         )
-        # B3: exit inside an inlined leaf called in expression context inside a VM subroutine.
-        self.assertEqual(
-            self.invoke(
-                'function leaf_exit() { exit 7 } '
-                'function r(n) { if (n <= 0) { y = leaf_exit(); return y } return r(n - 1) } '
-                'BEGIN { r(2) }',
-                status=2,
-            ),
-            b"",
+        # B3: exit inside a function that another function calls in an expression.
+        p = subprocess.run(
+            [self.exe,
+             'function leaf_exit() { exit 7 } '
+             'function r(n) { if (n <= 0) { y = leaf_exit(); return y } return r(n - 1) } '
+             'BEGIN { r(2) } END { print "end" }'],
+            input=b"", capture_output=True, timeout=5,
         )
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (7, b"end\n", b""))
         # A1 & A3: reject digits after * width and trailing %* / %.* specs.
         for bad_fmt in ('"%*5d"', '"%*5s"', '"%*5%"', '"%*"', '"%.*"', '"%*\\n"', '"%*\\t"'):
             with self.subTest(bad_fmt=bad_fmt):
@@ -2142,7 +2331,7 @@ class AwkTests(AppTests):
                         data=b"a\nb\nc\n"),
             b"a\n1 1 - [a]\n",
         )
-        # Multi-file nextfile across VM, getline/run_cursor, prefilter, and guarded batch.
+        # Multi-file nextfile with record filters and the queue shared by getline.
         with tempfile.TemporaryDirectory() as d:
             f1 = Path(d) / "f1.txt"
             f2 = Path(d) / "f2.txt"
@@ -2203,7 +2392,7 @@ class AwkTests(AppTests):
                 self.assertEqual((p.returncode, p.stdout), (2, b""))
 
     def test_m8_typed_fields_and_sub_past_nf(self):
-        # Full 53-bit numeric precision on $k in both VM and eval paths.
+        # Keep 53-bit numeric precision on $k with or without getline.
         self.assertEqual(
             self.invoke('{$2=$2*1.1; s+=$2} END{printf "%.2f\\n", s}', data=b"a 1234567\n"),
             b"1358023.70\n",
@@ -2292,9 +2481,12 @@ class AwkTests(AppTests):
             self.invoke(r'BEGIN{printf "%ld %lu %hd %lx %lX %lo %lf %lg\n", 5, 6, 7, 255, 255, 9, 1.5, 2.5}'),
             b"5 6 7 ff FF 11 1.500000 2.5\n",
         )
+        # %x converts -1 to usize_max(). A 64-bit Python can run a 32-bit sawk.
+        with self.exe.open("rb") as exe:
+            hex_digits = 8 if exe.read(5) == b"\x7fELF\x01" else 16
         self.assertEqual(
             self.invoke(r'BEGIN{printf "%d %i %d %u %x %X %o %x\n", 2^63, 1e19, -1e19, 1e20, 1e20, 1e20, 1e20, -1}'),
-            b"9223372036854775808 10000000000000000000 -10000000000000000000 1e+20 1e+20 1e+20 1e+20 ffffffffffffffff\n",
+            b"9223372036854775808 10000000000000000000 -10000000000000000000 1e+20 1e+20 1e+20 1e+20 " + b"f" * hex_digits + b"\n",
         )
         self.assertEqual(
             self.invoke(r'BEGIN{printf "%#g|%#.0f|%#.3g|%#f|%#.0e|%#G|%#g\n", 1, 2, 1.5, 3, 100000, 1e6, 0}'),
@@ -2327,7 +2519,7 @@ class AwkTests(AppTests):
         )
 
     def test_m8_review_regressions(self):
-        # 1. fast.slop integer_match NaN ordering (==, !=, <=, >=, <, >).
+        # 1. Numeric filters and NaN ordering (==, !=, <=, >=, <, >).
         self.assertEqual(self.invoke("$1 == 5", data=b"+nan\n-nan\n5\n"), b"5\n")
         self.assertEqual(self.invoke("$1 != 5", data=b"+nan\n-nan\n5\n"), b"+nan\n-nan\n")
         self.assertEqual(self.invoke("$1 <= 5", data=b"+nan\n-nan\n5\n"), b"5\n")
@@ -2390,7 +2582,7 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke("{getline g; x=1; print $-x}", data=b"a b\nign\n", status=2), b"")
 
     def test_m8_sub_no_match_preserves_later_fields_and_nf(self):
-        # Zero-match sub/gsub on an early field must sync fcount and scan_done in VM.
+        # After sub/gsub finds no match, later fields and NF must still be available.
         self.assertEqual(self.invoke('{ sub(/z/, "", $1); print $2 }', data=b"a b\n"), b"b\n")
         self.assertEqual(
             self.invoke('{ gsub(/,/, "", $1); s += $2 } END { print s }',
@@ -2405,7 +2597,7 @@ class AwkTests(AppTests):
                                      data=b"a:,b:c\n"), b"3 b c\n")
         self.assertEqual(self.invoke("-F", "", '{ sub(/z/, "", $1); print NF, $2, $3 }',
                                      data=b"abc\n"), b"3 b c\n")
-        # Reading $0 after NF / partial split must not clobber scan_done.
+        # Reading $0 preserves the results of a partial or complete field split.
         self.assertEqual(self.invoke('{ n = NF; r = $0; print n, $2, $3, r }',
                                      data=b"a b c\n"), b"3 b c a b c\n")
 
@@ -2485,7 +2677,7 @@ class AwkTests(AppTests):
             self.invoke('BEGIN{a["x"]=1;a["y"]=2;n=0;for(k in a){n++;if(n==1)break}print n}'),
             b"1\n",
         )
-        # Nested and recursive for-in snapshot isolation (eval and VM paths).
+        # Nested and recursive for-in loops each keep a snapshot of their keys.
         self.assertEqual(
             self.invoke('function f(d,a,  k,c){c=0;for(k in a){c++;if(d>0)c+=f(d-1,a);delete a[k]}return c} '
                         'BEGIN{a["x"]=1;a["y"]=2;print f(1,a),length(a)}'),
@@ -2496,7 +2688,7 @@ class AwkTests(AppTests):
                         'for(k in a){for(j in b){t++;delete b[j]}delete a[k]}print t,length(a),length(b)}'),
             b"2 0 0\n",
         )
-        # substr NaN/inf handling in both eval and VM.
+        # substr handles NaN and infinity in BEGIN and record actions.
         self.assertEqual(
             self.invoke('BEGIN{print "["substr("abc",1,"+nan"+0)"]["substr("abc","+nan"+0,2)"]["substr("abc",1,"+inf"+0)"]["substr("abc","+inf"+0)"]"}'),
             b"[][ab][abc][]\n",

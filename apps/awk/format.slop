@@ -1,6 +1,5 @@
-use apps.awk.directive.{Spec,mode_code,mode_bytes,spec_flags,append_padded_buf_raw,apply_alt_float}
-use apps.awk.state.{State,Value,as_num,as_text}
-use apps.awk.values.{numeric_text,byte_code,append_num,scalar_text}
+use apps.awk.directive.{mode_bytes,append_padded_buf_raw,apply_alt_float}
+use apps.awk.values.{Value,append_num,as_num,as_text,byte_code,numeric_text,scalar_text}
 
 fn upper_ascii(s:Bytes)->Bytes !{alloc,state} = {
  let mut out=byte_vec()
@@ -32,20 +31,6 @@ fn character(v:Value)->Bytes = {
  let mut result=byte_vec()
  vec_push(mut result,narrow(byte))
  vec_bytes(result)
-}
-
-fn signed_digits(scratch:Buffer,n:f64)->Bytes = {
- if !real_finite(n) { return scalar_text(n) }
- if n==real(0) { return "0" }
- let neg=n<real(0)
- let mag=if neg then -n else n
- if real_fits(mag) {
-  buf_clear(scratch)
-  if neg { buf_push(scratch,45) }
-  append_num(scratch,real_uint(mag))
-  return buf_bytes(scratch)
- }
- real_format(n,"f",0)
 }
 
 fn num_digits(n:usize)->usize !{} = {
@@ -102,10 +87,10 @@ pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Uni
  }
 }
 
-pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:usize,v:Value)->Result[usize,Bytes] = {
+pub fn append_converted_raw(formats:Strings,output:Buffer,code width_req digits flags:usize,v:Value)->Result[usize,Bytes] = {
  let precise=(flags%2)!=0
  if code==2 {
-  let raw=as_text(s,v)
+  let raw=as_text(formats,v)
   let text=if precise && digits<raw.len then raw[0..digits] else raw
   let left=((flags/2)%2)!=0
   if !left {
@@ -155,41 +140,4 @@ pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:us
   else if code==6 then number_text(unsigned) else radix(unsigned,if code==7 then 8 else 16,code==9)
  append_padded_buf_raw(output,code,width_req,digits,flags,txt)
  Ok(0)
-}
-
-pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
- let mode=spec.mode
- if mode=="s" {
-  let text=as_text(s,v)
-  if spec.precise && spec.digits<text.len { return Ok(text[0..spec.digits]) }
-  return Ok(text)
- }
- if mode=="c" { return Ok(character(v)) }
- let x=as_num(v)
- if contains("fFeEgG",mode[0]) {
-  if !real_finite(x) {
-   return Ok(if contains("EFG",mode[0]) then upper_ascii(scalar_text(x)) else scalar_text(x))
-  }
-  let raw=real_format(x,mode,if spec.precise then spec.digits else 6)
-  return Ok(if spec.alternate then apply_alt_float(raw,mode_code(mode[0]),spec.digits,spec.precise) else raw)
- }
- let n=real_trunc(x)
- if mode=="d" || mode=="i" {
-  if spec.precise && spec.digits==0 && x==real(0) { return Ok("") }
-  return Ok(signed_digits(s.scratch,n))
- }
- if !real_finite(n) {
-  return Ok(if mode=="X" then upper_ascii(scalar_text(x)) else scalar_text(x))
- }
- let magnitude=if n<real(0) then -n else n
- if !real_fits(magnitude) {
-  return Ok(real_format(x,"g",6))
- }
- let word=real_uint(magnitude)
- let unsigned=if n<real(0) then usize_max()-(word-1) else word
- if spec.precise && spec.digits==0 && x==real(0) {
-  return Ok(if mode=="o" && spec.alternate then "0" else "")
- }
- if mode=="u" then Ok(number_text(unsigned))
- else Ok(radix(unsigned,if mode=="o" then 8 else 16,mode=="X"))
 }

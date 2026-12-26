@@ -1,0 +1,933 @@
+use apps.awk.directive.{try_format}
+use apps.awk.scan.{conjuncts,normalized,phase}
+use apps.awk.pattern.{Literal,Prefilter,analyze,extent,extract_prefilter,normalize_regex}
+use apps.awk.plan.{Program,first_rule,is_assign_op,is_cmp_op,is_inc_op,is_special_var,node,node_a,node_b,node_c,node_op,node_tail,symbol_of}
+use apps.awk.state.{State,opt_rlength,opt_rstart}
+
+// Turn a parsed program into instructions for the virtual machine in
+// vm.slop. Operands a to d are registers unless the comments below say
+// otherwise, a is the one to set, and none() leaves an operand out.
+pub type Op =
+ // Control. JumpIf tests a. The tests further down also jump to `to`.
+ Next | NextFile | Exit | Jump | JumpIf | Call | Return
+ // Rule c is a range. JumpRange jumps while it is open. SetRange sets it to d.
+ | JumpRange | SetRange
+ // The current record. Field reads column b, and all named columns if d is 1.
+ | Field | FieldAt | SetField | Extend | Nf | Nr | Fnr | Filename | Getline
+ // FS, OFS and the like stay in the shared state, as symbol b.
+ | GetVar | SetVar
+ | Move | Number | Negate | Not | Int
+ | Add | Subtract | Multiply | Divide | Modulo | Power
+ | Sqrt | Exp | Log | Sin | Cos | Atan2 | Rand | Srand | Flush
+ // Tests jump if the answer is d, and set a to 1 or 0 for that. Compare holds
+ // a relation in d too. Regex readies pattern a for the instructions after it.
+ | Compare | Match | Contains | Regex
+ // Join and Print read d registers from args[c]. Join puts SUBSEP between
+ // them if b is 1. Format takes a compiled format b, or 0 if it varies.
+ | Join | Append | Upper | Lower | Substr | Length | Index | Locate | Sub | Gsub | Format | Print
+ // Element c of array b. Adjust adds d and sets a to the sum, Bump to the old value.
+ | Get | Put | Adjust | Bump | Delete | Empty | Split
+ // Loops keep state in register b and the temporary after it. Loop and
+ // LoopNext have b as none() if nothing in the loop can upset its count.
+ | Each | EachNext | EachEnd | Loop | LoopNext
+
+pub type Ins = {op:Op,a:usize,b:usize,c:usize,d:usize,to:usize}
+// What a constant register starts with: its kind, and either the two halves
+// of a number or a symbol.
+pub type Const = {kind:usize,x:usize,y:usize}
+pub type Test = {source:Bytes,direct:Literal,pre:Prefilter}
+pub type Function = {node:usize,entry:usize,base:usize,size:usize}
+// The instructions, followed by the state of the lowering itself: the next
+// free temporary, the function being lowered, the jumps out of the innermost
+// loop and whether the current expression may stop early.
+pub type Code = {ops:Vec[Ins],args:Vec[usize],vars:Vec[usize],consts:Vec[Const],tests:Vec[Test],
+ functions:Vec[Function],temps:usize,columns:usize,rstart:usize,rlength:usize,
+ next:usize,current:usize,breaks:usize,continues:usize,partial:Bool}
+type Ctx = {nodes:Words,pool:WordMap,specs:Words,place:Words,rstart:usize,rlength:usize}
+// An assignable place other than a plain variable: special variable x, field
+// x or element y of array x.
+type Kind = Special | Column | Element
+type Place = {kind:Kind,x:usize,y:usize}
+
+pub fn none()->usize !{} = usize_max()
+// An omitted argument that the function uses as an array.
+pub fn fresh()->usize !{} = usize_max()-1
+// Kinds of registers that hold neither text nor a number.
+pub fn array_kind(owner:usize)->usize !{} = owner*16+4
+fn regex_kind(test:usize)->usize !{} = test*16+8
+
+// Variables, constants and temporaries turn up in any order, so the three
+// take turns in the register file.
+pub fn variable_at(i:usize)->usize !{} = 3*i
+pub fn constant_at(i:usize)->usize !{} = 3*i+1
+pub fn temporary_at(i:usize)->usize !{} = 3*i+2
+pub fn after(temporary:usize)->usize !{} = temporary+3
+
+pub fn registers(in l:Code)->usize = {
+ let most=if l.vars.len>l.consts.len then l.vars.len else l.consts.len
+ 3*(if most>l.temps then most else l.temps)
+}
+
+fn put[T](mut field:T,x:T)->Unit = { field=x }
+
+fn variable(c:Ctx,mut l:Code,sym:usize)->usize = {
+ let known=word_get(c.place,sym)
+ if known!=0 { return known-1 }
+ let r=variable_at(l.vars.len)
+ l.vars.push(sym)
+ word_set(c.place,sym,r+1)
+ r
+}
+
+fn constant(mut l:Code,kind x y:usize)->usize = {
+ for i in 0..l.consts.len {
+  if l.consts[i]==Const(kind,x,y) { return constant_at(i) }
+ }
+ l.consts.push(Const(kind,x,y))
+ constant_at(l.consts.len-1)
+}
+
+fn number(mut l:Code,x:f64)->usize = constant(mut l,3,real_lo(x),real_hi(x))
+
+fn regex(mut l:Code,source:Bytes)->usize = {
+ for i in 0..l.tests.len {
+  let known=l.tests[i]
+  if known.source==source { return constant(mut l,regex_kind(i),0,0) }
+ }
+ l.tests.push(Test(source,analyze(source),extract_prefilter(source)))
+ let last=l.tests.len-1
+ constant(mut l,regex_kind(last),0,0)
+}
+
+fn array(c:Ctx,mut l:Code,sym:usize)->usize = {
+ let known=word_get(c.place,sym)
+ if known!=0 then known-1 else constant(mut l,array_kind(sym),0,0)
+}
+
+fn temp(mut l:Code)->usize = {
+ let k=l.next
+ put(mut l.next,k+1)
+ if l.next>l.temps { put(mut l.temps,l.next) }
+ temporary_at(k)
+}
+
+fn emit(mut l:Code,op:Op,a b c d:usize)->usize = {
+ l.ops.push(Ins(op,a,b,c,d,0))
+ l.ops.len-1
+}
+
+fn move_to(mut l:Code,to from:usize)->Unit =
+ if to!=none() && to!=from { let at=emit(mut l,Move,to,from,0,0) }
+
+// Jumps to the same unknown target form a list through `to`, latest first.
+// The first instruction never jumps, so 0 ends a list.
+fn patch(mut l:Code,pending target:usize)->Unit = {
+ let mut at=pending
+ while at!=0 decreases at {
+  let i=l.ops[at]
+  l.ops.set(at,Ins(i.op,i.a,i.b,i.c,i.d,target))
+  at=i.to
+ }
+}
+
+fn land(mut l:Code,pending:usize)->Unit = {
+ let here=l.ops.len
+ patch(mut l,pending,here)
+}
+
+fn chain(mut l:Code,earlier later:usize)->usize = {
+ if later==0 { return earlier }
+ let mut at=later
+ while l.ops[at].to!=0 decreases at { at=l.ops[at].to }
+ patch(mut l,at,earlier)
+ later
+}
+
+fn save_args(mut l:Code,in regs:[usize])->usize = {
+ let at=l.args.len
+ for i in 0..regs.len { l.args.push(regs[i]) }
+ at
+}
+
+// Which of a, b and c in a node are nodes themselves, as 1, 2 and 4.
+fn children(op:usize)->usize !{} =
+ if op==46 || op==64 || op==77 then 7
+ else if op==65 then 6
+ else if op==66 then 4
+ else if (op>=14 && op<=28) || op==30 || op==31 || is_assign_op(op) || op==67 || op==68 || op==84 then 3
+ else if op==8 then 2
+ else if op==7 || op==13 || (op>=29 && op<=60 && op!=50) || op==62 || op==63 || (op>=71 && op<=76 && op!=74) || op>=85 then 1
+ else 0
+
+// Can the rest of this list change variable sym? Zero stands for any state.
+fn changes(nodes:Words,first sym:usize)->Bool = {
+ let mut id=first
+ let mut fuel=word_len(nodes)
+ while id!=0 decreases fuel {
+  fuel=fuel-1
+  let op=node_op(nodes,id)
+  let a=node_a(nodes,id)
+  let b=node_b(nodes,id)
+  if op==47 || op==48 || op==57 || op==58 || op==59 || (sym==0 && op>=91 && op<=94) { return true }
+  if is_inc_op(op) || is_assign_op(op) || op==65 || op==66 {
+   if sym==0 || (if op>=65 then a else if node_op(nodes,a)==1 then node_a(nodes,a) else 0)==sym { return true }
+  }
+  let deeper=if op==73 && b!=0 then 0 else children(op)
+  if deeper%2!=0 && changes(nodes,a,sym) { return true }
+  if deeper/2%2!=0 && changes(nodes,b,sym) { return true }
+  if deeper>=4 && changes(nodes,node_c(nodes,id),sym) { return true }
+  id=node_tail(nodes,id)
+ }
+ false
+}
+
+// The plain variable that holds the value of an expression afterwards.
+fn holder(nodes:Words,id:usize)->usize = {
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ if op==1 { return a }
+ if (is_assign_op(op) || op==44 || op==45) && node_op(nodes,a)==1 then node_a(nodes,a) else 0
+}
+
+// Evaluate an expression and return the register that holds its value.
+fn value(c:Ctx,mut l:Code,id:usize)->usize = {
+ let op=node_op(c.nodes,id)
+ let b=node_b(c.nodes,id)
+ if op==9 { return number(mut l,real(b)) }
+ if op==10 { return number(mut l,real_bits(b,node_c(c.nodes,id))) }
+ if op==11 { return constant(mut l,1,node_a(c.nodes,id),0) }
+ let sym=holder(c.nodes,id)
+ if sym!=0 {
+  if op!=1 { into(c,mut l,id,none()) }
+  return variable(c,mut l,sym)
+ }
+ let r=temp(mut l)
+ into(c,mut l,id,r)
+ r
+}
+
+// The same for an operand with others still to come. Copy a variable
+// that one of them may change.
+fn settled(c:Ctx,mut l:Code,id later:usize)->usize = {
+ let r=value(c,mut l,id)
+ let sym=holder(c.nodes,id)
+ if sym==0 || !changes(c.nodes,later,sym) { return r }
+ let t=temp(mut l)
+ move_to(mut l,t,r)
+ t
+}
+
+// Evaluate operands in order. Copy a variable if a later one can change it.
+fn operands(c:Ctx,mut l:Code,in ids:[usize])->Vec[usize] = {
+ let mut last=ids.len
+ while last>0 && !changes(c.nodes,ids[last-1],0) decreases last { last=last-1 }
+ let mut regs=Vec[usize]()
+ for i in 0..ids.len {
+  let mut r=value(c,mut l,ids[i])
+  if i+1<last && holder(c.nodes,ids[i])!=0 {
+   let t=temp(mut l)
+   move_to(mut l,t,r)
+   r=t
+  }
+  regs.push(r)
+ }
+ move(regs)
+}
+
+fn list(c:Ctx,mut l:Code,first:usize)->Vec[usize] = {
+ let mut ids=Vec[usize]()
+ let mut id=first
+ let mut fuel=word_len(c.nodes)
+ while id!=0 decreases fuel {
+  fuel=fuel-1
+  ids.push(id)
+  id=node_tail(c.nodes,id)
+ }
+ operands(c,mut l,ids)
+}
+
+// A pattern operand. A constant string that is a valid regex becomes one.
+fn matcher(c:Ctx,mut l:Code,id later:usize)->usize = {
+ let op=node_op(c.nodes,id)
+ if op==12 || op==11 {
+  let text=symbol_of(c.pool,node_a(c.nodes,id))
+  let source=if op==12 then text else normalize_regex(text)
+  if op==12 || regex_error(source,false).len==0 { return regex(mut l,source) }
+ }
+ settled(c,mut l,id,later)
+}
+
+// Compile a pattern before use, unless a plain search finds it.
+fn ready(mut l:Code,pattern:usize)->Unit = {
+ if pattern%3==1 {
+  let known=l.consts[pattern/3]
+  if known.kind%16==8 {
+   let test=l.tests[known.kind/16]
+   if test.direct.mode!=0 && extent(test.direct)!=0 { return () }
+  }
+ }
+ let at=emit(mut l,Regex,pattern,0,0,0)
+}
+
+fn place(c:Ctx,mut l:Code,target later:usize)->Place = {
+ let op=node_op(c.nodes,target)
+ let a=node_a(c.nodes,target)
+ let b=node_b(c.nodes,target)
+ if op==7 { return Place(Column,if b!=0 then number(mut l,real(b-1)) else settled(c,mut l,a,later),0) }
+ if op==8 {
+  let key=settled(c,mut l,b,later)
+  return Place(Element,array(c,mut l,a),key)
+ }
+ Place(Special,a,0)
+}
+
+fn load(mut l:Code,p:Place,r:usize)->Unit = {
+ let at=match p.kind {
+  Special => emit(mut l,GetVar,r,p.x,0,0),
+  Column => emit(mut l,FieldAt,r,p.x,0,0),
+  Element => emit(mut l,Get,r,p.x,p.y,0)
+ }
+}
+
+fn store(mut l:Code,p:Place,r:usize)->Unit = {
+ let at=match p.kind {
+  Special => emit(mut l,SetVar,r,p.x,0,0),
+  Column => emit(mut l,SetField,r,p.x,0,0),
+  Element => emit(mut l,Put,r,p.x,p.y,0)
+ }
+}
+
+fn arithmetic(op:usize)->Op !{} =
+ if op==14 then Add else if op==15 then Subtract else if op==16 then Multiply
+ else if op==17 then Divide else if op==18 then Modulo else Power
+
+// `target op= source`, where op is 35 for a plain assignment.
+fn assign(c:Ctx,mut l:Code,op target source to:usize)->Unit = {
+ if node_op(c.nodes,target)==1 {
+  let r=variable(c,mut l,node_a(c.nodes,target))
+  if op==35 { into(c,mut l,source,r) } else {
+   let v=value(c,mut l,source)
+   let at=emit(mut l,arithmetic(op-22),r,r,v,0)
+  }
+  move_to(mut l,to,r)
+  return ()
+ }
+ // Compute a side-effect-free right side before an array subscript can
+ // change it, as in a[++n]=$n. A plain variable still names its register.
+ let first=op==35 && node_op(c.nodes,target)==8 && !changes(c.nodes,source,0)
+ let rhs=if first then value(c,mut l,source) else none()
+ let p=place(c,mut l,target,if first then 0 else source)
+ let v=if first then rhs else value(c,mut l,source)
+ if op==35 {
+  store(mut l,p,v)
+  move_to(mut l,to,v)
+ } else if p.kind==Element && (op==36 || op==37) {
+  let by=if op==36 then v else temp(mut l)
+  if op==37 { let at=emit(mut l,Negate,by,v,0,0) }
+  let at=emit(mut l,Adjust,to,p.x,p.y,by)
+ } else {
+  let t=temp(mut l)
+  load(mut l,p,t)
+  let at=emit(mut l,arithmetic(op-22),t,t,v,0)
+  store(mut l,p,t)
+  move_to(mut l,to,t)
+ }
+}
+
+// x++, x--, ++x and --x are 42 to 45.
+fn step(c:Ctx,mut l:Code,op target to:usize)->Unit = {
+ let by=number(mut l,if op==43 || op==45 then -real(1) else real(1))
+ let old_wanted=op<44 && to!=none()
+ if node_op(c.nodes,target)==1 {
+  let r=variable(c,mut l,node_a(c.nodes,target))
+  let old=if old_wanted then temp(mut l) else r
+  if old_wanted { let at=emit(mut l,Number,old,r,0,0) }
+  let at=emit(mut l,Add,r,r,by,0)
+  move_to(mut l,to,old)
+  return ()
+ }
+ let p=place(c,mut l,target,0)
+ if p.kind==Element {
+  let at=emit(mut l,if op<44 then Bump else Adjust,to,p.x,p.y,by)
+  return ()
+ }
+ let old=temp(mut l)
+ let new=temp(mut l)
+ load(mut l,p,old)
+ let at=emit(mut l,Number,old,old,0,0)
+ let sum=emit(mut l,Add,new,old,by,0)
+ store(mut l,p,new)
+ move_to(mut l,to,if old_wanted then old else new)
+}
+
+fn substitute(c:Ctx,mut l:Code,op pattern to:usize)->Unit = {
+ let by=node_tail(c.nodes,pattern)
+ let target=node_tail(c.nodes,by)
+ let m=matcher(c,mut l,pattern,by)
+ let with=settled(c,mut l,by,target)
+ let plain=node_op(c.nodes,target)==1
+ let p=if plain then Place(Special,0,0) else place(c,mut l,target,0)
+ let text=if plain then variable(c,mut l,node_a(c.nodes,target)) else temp(mut l)
+ let count=if plain && to!=text then to else temp(mut l)
+ if !plain { load(mut l,p,text) }
+ ready(mut l,m)
+ let at=emit(mut l,if op==59 then Gsub else Sub,count,text,m,with)
+ if !plain {
+  let same=emit(mut l,JumpIf,count,0,0,0)
+  store(mut l,p,text)
+  if p.kind==Column {
+   // sub(/x/,"y",$9) creates $9 even when nothing matches.
+   let done=emit(mut l,Jump,0,0,0,0)
+   land(mut l,same)
+   let grown=emit(mut l,Extend,p.x,0,0,0)
+   land(mut l,done)
+  } else { land(mut l,same) }
+ }
+ move_to(mut l,to,count)
+}
+
+fn function(mut l:Code,id:usize)->usize = {
+ for i in 0..l.functions.len {
+  if l.functions[i].node==id { return i }
+ }
+ l.functions.push(Function(id,0,0,0))
+ l.functions.len-1
+}
+
+fn call(c:Ctx,mut l:Code,id args to:usize)->Unit = {
+ let nodes=c.nodes
+ let callee=function(mut l,id)
+ let mut regs=Vec[usize]()
+ let mut formal=node_a(nodes,id)
+ let mut arg=args
+ let mut left=word_len(nodes)
+ while formal!=0 decreases left {
+  left=left-1
+  let mut r=if node_c(nodes,formal)==2 then fresh() else none()
+  if arg!=0 {
+   r=if node_op(nodes,arg)==61 then array(c,mut l,node_a(nodes,arg)) else settled(c,mut l,arg,node_tail(nodes,arg))
+   // A function calling itself must not overwrite one argument with another.
+   if callee==l.current && r%3==2 && r<temporary_at(l.functions[callee].base+node_c(nodes,id)) {
+    let t=temp(mut l)
+    move_to(mut l,t,r)
+    r=t
+   }
+   arg=node_tail(nodes,arg)
+  }
+  regs.push(r)
+  formal=node_tail(nodes,formal)
+ }
+ let from=save_args(mut l,regs)
+ let at=emit(mut l,Call,to,callee,from,regs.len)
+}
+
+// Emit a test that jumps if its answer is `want`. To set `to` instead, land
+// that jump on the next instruction.
+fn relation(c:Ctx,mut l:Code,id to:usize,want:Bool)->usize = {
+ let op=node_op(c.nodes,id)
+ let a=node_a(c.nodes,id)
+ let b=node_b(c.nodes,id)
+ let yes=if want then 1 else 0
+ let mut at=0
+ if op==29 {
+  let key=value(c,mut l,a)
+  let from=array(c,mut l,b)
+  at=emit(mut l,Contains,to,from,key,yes)
+ } else if is_cmp_op(op) {
+  let x=settled(c,mut l,a,b)
+  let y=value(c,mut l,b)
+  at=emit(mut l,Compare,to,x,y,(op-21)*2+yes)
+ } else {
+  let bare=op==12
+  let text=if bare then temp(mut l) else settled(c,mut l,a,b)
+  if bare { let line=emit(mut l,Field,text,0,0,0) }
+  let m=matcher(c,mut l,if bare then id else b,0)
+  ready(mut l,m)
+  at=emit(mut l,Match,to,text,m,if op==28 then 1-yes else yes)
+ }
+ if to!=none() { land(mut l,at) }
+ at
+}
+
+fn is_test(op:usize)->Bool !{} = is_cmp_op(op) || op==12 || op==27 || op==28 || op==29
+
+// Jump if the truth of an expression is `want`. Returns the pending jumps.
+fn test(c:Ctx,mut l:Code,id:usize,want:Bool)->usize = {
+ let op=node_op(c.nodes,id)
+ let a=node_a(c.nodes,id)
+ let b=node_b(c.nodes,id)
+ if op==32 { return test(c,mut l,a,!want) }
+ let mark=l.next
+ let outer=l.partial
+ put(mut l.partial,true)
+ let mut jumps=0
+ if op==9 {
+  if (b!=0)==want { jumps=emit(mut l,Jump,0,0,0,0) }
+ } else if op==30 || op==31 {
+  let decides=(op==31)==want
+  let first=test(c,mut l,a,if decides then want else !want)
+  let second=test(c,mut l,b,want)
+  if decides { jumps=chain(mut l,first,second) } else {
+   land(mut l,first)
+   jumps=second
+  }
+ } else if is_test(op) { jumps=relation(c,mut l,id,none(),want) }
+ else {
+  let r=value(c,mut l,id)
+  jumps=emit(mut l,JumpIf,r,0,0,if want then 1 else 0)
+ }
+ put(mut l.partial,outer)
+ put(mut l.next,mark)
+ jumps
+}
+
+// The operators of a chain such as a+b-c or a b c, first to last. The parser
+// nests them to the left without a limit, so a loop has to walk them.
+fn spine(nodes:Words,id:usize)->Vec[usize] = {
+ let text=node_op(nodes,id)==20
+ let mut found=Vec[usize]()
+ let mut at=id
+ let mut fuel=word_len(nodes)
+ while node_op(nodes,at)>=14 && (node_op(nodes,at)==20)==text && node_op(nodes,at)<=20 decreases fuel {
+  fuel=fuel-1
+  found.push(at)
+  at=node_a(nodes,at)
+ }
+ let mut ordered=Vec[usize]()
+ let mut left=found.len
+ while left>0 decreases left {
+  left=left-1
+  ordered.push(found[left])
+ }
+ move(ordered)
+}
+
+fn sum(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let nodes=c.nodes
+ let steps=spine(nodes,id)
+ let partial=if steps.len>1 then temp(mut l) else to
+ let mut x=settled(c,mut l,node_a(nodes,steps[0]),node_b(nodes,steps[0]))
+ for i in 0..steps.len {
+  let mark=l.next
+  let y=value(c,mut l,node_b(nodes,steps[i]))
+  put(mut l.next,mark)
+  let r=if i+1==steps.len then to else partial
+  let at=emit(mut l,arithmetic(node_op(nodes,steps[i])),r,x,y,0)
+  x=r
+ }
+}
+
+fn concat(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let nodes=c.nodes
+ let steps=spine(nodes,id)
+ let first=node_a(nodes,steps[0])
+ // s=s x y appends to s in place if neither x nor y changes it.
+ let mut grows=node_op(nodes,first)==1 && variable(c,mut l,node_a(nodes,first))==to
+ let mut ids=Vec[usize]()
+ for i in 0..steps.len { if changes(nodes,node_b(nodes,steps[i]),node_a(nodes,first)) { grows=false } }
+ if !grows { ids.push(first) }
+ for i in 0..steps.len { ids.push(node_b(nodes,steps[i])) }
+ let regs=operands(c,mut l,ids)
+ if grows {
+  let mut again=to
+  for i in 0..regs.len {
+   if regs[i]==to && again==to {
+    again=temp(mut l)
+    move_to(mut l,again,to)
+   }
+  }
+  for i in 0..regs.len { let at=emit(mut l,Append,to,if regs[i]==to then again else regs[i],0,0) }
+ } else {
+  let from=save_args(mut l,regs)
+  let at=emit(mut l,Join,to,0,from,regs.len)
+ }
+}
+
+// Evaluate an expression into register `to`, or only for its effects if
+// `to` is none. `to` can be a variable that the expression reads, so set it last.
+fn into(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let nodes=c.nodes
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ let mark=l.next
+ if is_assign_op(op) { assign(c,mut l,op,a,b,to) }
+ else if is_inc_op(op) { step(c,mut l,op,a,to) }
+ else if op==47 { call(c,mut l,a,b,to) }
+ else if op==58 || op==59 { substitute(c,mut l,op,a,to) }
+ else if to==none() && op!=56 { let ignored=value(c,mut l,id) }
+ else { compute(c,mut l,id,to) }
+ put(mut l.next,mark)
+}
+
+fn compute(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let nodes=c.nodes
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ if op==1 || (op>=9 && op<=11) {
+  let r=value(c,mut l,id)
+  move_to(mut l,to,r)
+ } else if op==2 { let at=emit(mut l,GetVar,to,a,0,0) }
+ else if op>=3 && op<=6 {
+  let at=emit(mut l,if op==3 then Nr else if op==4 then Fnr else if op==5 then Filename else Nf,to,0,0,0)
+ } else if op==7 && b!=0 {
+  if b-1>l.columns { put(mut l.columns,b-1) }
+  let wide=if l.partial then 0 else 1
+  let at=emit(mut l,Field,to,b-1,0,wide)
+ } else if op==8 {
+  let key=value(c,mut l,b)
+  let from=array(c,mut l,a)
+  let at=emit(mut l,Get,to,from,key,0)
+ } else if op==13 {
+  let regs=list(c,mut l,a)
+  let from=save_args(mut l,regs)
+  let at=emit(mut l,Join,to,1,from,regs.len)
+ } else if op==20 { concat(c,mut l,id,to) }
+ else if op>=14 && op<=19 { sum(c,mut l,id,to) }
+ else if is_test(op) { let at=relation(c,mut l,id,to,true) }
+ else if op==30 || op==31 || op==46 { choose(c,mut l,id,to) }
+ else if op==48 {
+  let plain=node_op(nodes,a)==1
+  let count=temp(mut l)
+  let line=if plain then variable(c,mut l,node_a(nodes,a)) else temp(mut l)
+  let ended=emit(mut l,Getline,count,line,0,0)
+  if !plain {
+   let p=place(c,mut l,a,0)
+   store(mut l,p,line)
+  }
+  land(mut l,ended)
+  move_to(mut l,to,count)
+ } else if op==50 {
+  let from=array(c,mut l,a)
+  let at=emit(mut l,Length,to,from,0,0)
+ } else if op==51 || op==52 || op==56 || op==57 || op==90 { search(c,mut l,id,to) }
+ else if op==60 { format(c,mut l,a,to) }
+ else if op==91 { let at=emit(mut l,Rand,to,0,0,0) }
+ else if op==94 {
+  if a!=0 { into(c,mut l,a,none()) }
+  let at=emit(mut l,Flush,to,0,0,0)
+ } else {
+  let x=if a==0 then none() else value(c,mut l,a)
+  let kind=if op==7 then FieldAt else if op==32 then Not else if op==33 then Negate else if op==34 then Number
+   else if op==49 then Length else if op==53 then Upper else if op==54 then Lower else if op==55 then Int
+   else if op==85 then Sqrt else if op==86 then Exp else if op==87 then Log else if op==88 then Sin
+   else if op==89 then Cos else Srand
+  let at=emit(mut l,kind,to,x,0,0)
+ }
+}
+
+// a ? b : c, or 1 and 0 for the answer of && and ||.
+fn choose(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let either=node_op(c.nodes,id)==46
+ let one=number(mut l,real(1))
+ let zero=number(mut l,real(0))
+ let otherwise=test(c,mut l,if either then node_a(c.nodes,id) else id,false)
+ if either { into(c,mut l,node_b(c.nodes,id),to) } else { move_to(mut l,to,one) }
+ let done=emit(mut l,Jump,0,0,0,0)
+ land(mut l,otherwise)
+ if either { into(c,mut l,node_c(c.nodes,id),to) } else { move_to(mut l,to,zero) }
+ land(mut l,done)
+}
+
+// substr, index, split, match and atan2 take their operands from a list.
+fn search(c:Ctx,mut l:Code,id to:usize)->Unit = {
+ let nodes=c.nodes
+ let op=node_op(nodes,id)
+ let first=node_a(nodes,id)
+ let second=node_tail(nodes,first)
+ let third=node_tail(nodes,second)
+ let x=settled(c,mut l,first,second)
+ if op==57 {
+  let m=matcher(c,mut l,second,0)
+  ready(mut l,m)
+  let start=variable(c,mut l,c.rstart)
+  let length=variable(c,mut l,c.rlength)
+  put(mut l.rstart,start)
+  put(mut l.rlength,length)
+  let at=emit(mut l,Locate,to,x,m,0)
+ } else if op==56 {
+  let from=array(c,mut l,node_a(nodes,second))
+  // One character stands for itself, and a blank for any white space.
+  let short=node_op(nodes,third)==11 && symbol_of(c.pool,node_a(nodes,third)).len<2
+  let by=if third==0 then none() else if short then value(c,mut l,third) else matcher(c,mut l,third,0)
+  let at=emit(mut l,Split,to,x,from,by)
+ } else {
+  let y=settled(c,mut l,second,third)
+  let z=if third==0 then none() else value(c,mut l,third)
+  let at=emit(mut l,if op==51 then Substr else if op==52 then Index else Atan2,to,x,y,z)
+ }
+}
+
+// The format comes first in the list. One that is invalid fails when it runs.
+fn format(c:Ctx,mut l:Code,first to:usize)->Unit = {
+ let regs=list(c,mut l,first)
+ let mut spec=0
+ if node_op(c.nodes,first)==11 {
+  match try_format(c.specs,symbol_of(c.pool,node_a(c.nodes,first))) {
+   Ok(found) => { spec=found },
+   Err(reason) => ()
+  }
+ }
+ let from=save_args(mut l,regs)
+ let at=emit(mut l,Format,to,spec,from,regs.len)
+}
+
+fn statement(c:Ctx,mut l:Code,id:usize)->Unit = {
+ let nodes=c.nodes
+ let op=node_op(nodes,id)
+ if op==0 { return () }
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ let other=node_c(nodes,id)
+ let mark=l.next
+ if op==62 { into(c,mut l,a,none()) }
+ else if op==63 {
+  let mut at=a
+  let mut fuel=word_len(nodes)
+  while at!=0 decreases fuel {
+   fuel=fuel-1
+   statement(c,mut l,at)
+   at=node_tail(nodes,at)
+  }
+ } else if op==64 {
+  let no=test(c,mut l,a,false)
+  statement(c,mut l,b)
+  if other==0 { land(mut l,no) } else {
+   let done=emit(mut l,Jump,0,0,0,0)
+   land(mut l,no)
+   statement(c,mut l,other)
+   land(mut l,done)
+  }
+ } else if op==65 { counted(c,mut l,id) }
+ else if op==66 { each(c,mut l,id) }
+ else if op==67 || op==68 { loop(c,mut l,a,b,0,op==67) }
+ else if op==69 {
+  l.ops.push(Ins(Jump,0,0,0,0,l.breaks))
+  put(mut l.breaks,l.ops.len-1)
+ } else if op==70 {
+  l.ops.push(Ins(Jump,0,0,0,0,l.continues))
+  put(mut l.continues,l.ops.len-1)
+ } else if op==71 || op==72 {
+  let r=if a==0 then none() else value(c,mut l,a)
+  let at=emit(mut l,if op==71 then Return else Exit,r,0,0,0)
+ } else if op==73 {
+  let whole=b!=0
+  let key=if whole then 0 else value(c,mut l,node_b(nodes,a))
+  let from=array(c,mut l,if whole then a else node_a(nodes,a))
+  let at=emit(mut l,if whole then Empty else Delete,0,from,key,0)
+ } else if op==74 || op==93 { let at=emit(mut l,if op==74 then Next else NextFile,0,0,0,0) }
+ else if op==75 {
+  let regs=list(c,mut l,a)
+  let from=save_args(mut l,regs)
+  let at=emit(mut l,Print,0,0,from,regs.len)
+ } else if op==76 { format(c,mut l,a,none()) }
+ else if op==84 {
+  let first=node_a(nodes,a)
+  if first!=0 { into(c,mut l,first,none()) }
+  loop(c,mut l,node_b(nodes,a),b,node_c(nodes,a),true)
+ }
+ put(mut l.next,mark)
+}
+
+// The test sits below the body, so a round takes a single jump.
+fn loop(c:Ctx,mut l:Code,cond body last:usize,tested:Bool)->Unit = {
+ let breaks=l.breaks
+ let continues=l.continues
+ put(mut l.breaks,0)
+ put(mut l.continues,0)
+ let enter=if tested && cond!=0 then emit(mut l,Jump,0,0,0,0) else 0
+ let top=l.ops.len
+ statement(c,mut l,body)
+ let resumed=l.continues
+ land(mut l,resumed)
+ if last!=0 { into(c,mut l,last,none()) }
+ land(mut l,enter)
+ let back=if cond==0 then emit(mut l,Jump,0,0,0,0) else test(c,mut l,cond,true)
+ patch(mut l,back,top)
+ let left=l.breaks
+ land(mut l,left)
+ put(mut l.breaks,breaks)
+ put(mut l.continues,continues)
+}
+
+// Fold ++, -- and constant steps into the loop's comparison. Constant
+// registers start at 1, so zero leaves the step to its own instructions.
+fn constant_step(nodes:Words,mut l:Code,last:usize)->usize = {
+ let op=node_op(nodes,last)
+ if is_inc_op(op) { return number(mut l,if op==42 || op==44 then real(1) else -real(1)) }
+ let by=node_b(nodes,last)
+ if node_op(nodes,by)!=9 { return 0 }
+ let delta=real(node_b(nodes,by))
+ number(mut l,if op==36 then delta else -delta)
+}
+
+// for(i=x;i<y;i++) and its relatives. LoopNext's low two bits give the
+// relation (< <= > >=), and the other bits name the step register.
+fn counted(c:Ctx,mut l:Code,id:usize)->Unit = {
+ let nodes=c.nodes
+ let sym=node_a(nodes,id)
+ let parts=node_b(nodes,id)
+ let body=node_c(nodes,id)
+ let cond=node_b(nodes,parts)
+ let last=node_c(nodes,parts)
+ if node_op(nodes,node_a(nodes,cond))!=1 {
+  let first=value(c,mut l,node_a(nodes,parts))
+  store(mut l,Place(Special,sym,0),first)
+  loop(c,mut l,cond,body,last,true)
+  return ()
+ }
+ let counter=variable(c,mut l,sym)
+ into(c,mut l,node_a(nodes,parts),counter)
+ let kind=node_op(nodes,cond)-21
+ let limit=node_b(nodes,cond)
+ let limit_op=node_op(nodes,limit)
+ let moving=if limit_op==1 then node_a(nodes,limit) else 0
+ let apart=limit_op==9 || limit_op==10 || (limit_op==1 && moving!=sym)
+ let turn=if apart then constant_step(nodes,mut l,last) else 0
+ let steady=turn!=0 && !changes(nodes,body,sym) && (moving==0 || !changes(nodes,body,moving))
+ let state=if steady then none() else temp(mut l)
+ let before=if steady then none() else temp(mut l)
+ let mark=l.next
+ let bound=value(c,mut l,limit)
+ put(mut l.next,mark)
+ let skip=emit(mut l,Loop,counter,state,bound,kind)
+ let breaks=l.breaks
+ let continues=l.continues
+ put(mut l.breaks,0)
+ put(mut l.continues,0)
+ let top=l.ops.len
+ statement(c,mut l,body)
+ let resumed=l.continues
+ land(mut l,resumed)
+ if turn==0 { into(c,mut l,last,none()) }
+ let again=value(c,mut l,limit)
+ put(mut l.next,mark)
+ let back=emit(mut l,LoopNext,counter,state,again,kind+4*turn)
+ patch(mut l,back,top)
+ land(mut l,skip)
+ let left=l.breaks
+ land(mut l,left)
+ put(mut l.breaks,breaks)
+ put(mut l.continues,continues)
+}
+
+fn each(c:Ctx,mut l:Code,id:usize)->Unit = {
+ let nodes=c.nodes
+ let sym=node_a(nodes,id)
+ let special=is_special_var(symbol_of(c.pool,sym))
+ let state=temp(mut l)
+ let end=temp(mut l)
+ let key=if special then temp(mut l) else variable(c,mut l,sym)
+ let from=array(c,mut l,node_b(nodes,id))
+ let enter=emit(mut l,Each,0,state,from,0)
+ let breaks=l.breaks
+ let continues=l.continues
+ put(mut l.breaks,0)
+ put(mut l.continues,0)
+ let top=l.ops.len
+ if special { store(mut l,Place(Special,sym,0),key) }
+ statement(c,mut l,node_c(nodes,id))
+ let resumed=l.continues
+ land(mut l,resumed)
+ land(mut l,enter)
+ let back=emit(mut l,EachNext,key,state,0,0)
+ patch(mut l,back,top)
+ let left=l.breaks
+ land(mut l,left)
+ let at=emit(mut l,EachEnd,0,state,0,0)
+ put(mut l.breaks,breaks)
+ put(mut l.continues,continues)
+}
+
+// Lower each function once, when the code above it has called it. Its
+// parameters and temporaries are registers of its own.
+fn bodies(c:Ctx,mut l:Code)->Unit = {
+ let mut k=0
+ let mut fuel=usize_max()
+ while k<l.functions.len decreases fuel {
+  fuel=fuel-1
+  let id=l.functions[k].node
+  let base=l.temps
+  let entry=l.ops.len
+  put(mut l.next,base)
+  put(mut l.current,k)
+  l.functions.set(k,Function(id,entry,base,0))
+  let mut formal=node_a(c.nodes,id)
+  let mut left=word_len(c.nodes)
+  while formal!=0 decreases left {
+   left=left-1
+   let r=temp(mut l)
+   word_set(c.place,node_b(c.nodes,formal),r+1)
+   formal=node_tail(c.nodes,formal)
+  }
+  statement(c,mut l,node_b(c.nodes,id))
+  let at=emit(mut l,Return,none(),0,0,0)
+  l.functions.set(k,Function(id,entry,base,l.temps-base))
+  k=k+1
+ }
+}
+
+fn context(g:Program,s:State)->Ctx =
+ Ctx(g.nodes,g.p.pool,s.specs,words(map_len(g.p.pool)+1),opt_rstart(s),opt_rlength(s))
+
+fn code()->Code = {
+ let mut l=Code(Vec[Ins](),Vec[usize](),Vec[usize](),Vec[Const](),Vec[Test](),Vec[Function](),
+  0,0,none(),none(),0,none(),0,0,false)
+ let at=emit(mut l,Next,0,0,0,0)
+ move(l)
+}
+
+// The actions of all BEGIN or all END rules, 79 or 80.
+pub fn lower_actions(g:Program,s:State,phase_op:usize)->Code = {
+ let c=context(g,s)
+ let mut l=code()
+ let mut id=first_rule(g)
+ let mut fuel=word_len(g.nodes)
+ while id!=0 decreases fuel {
+  fuel=fuel-1
+  if node_op(g.nodes,id)==phase_op { statement(c,mut l,node_c(g.nodes,id)) }
+  id=node_tail(g.nodes,id)
+ }
+ let at=emit(mut l,Next,0,0,0,0)
+ bodies(c,mut l)
+ move(l)
+}
+
+// All rules for records. `base` is NR-FNR if that is known. Filters have
+// already tested the first `tested` parts of the only pattern.
+pub fn lower_rules(g:Program,s:State,base tested:usize)->Code = {
+ let c=context(g,s)
+ let mut l=code()
+ let mut id=first_rule(g)
+ let mut fuel=word_len(g.nodes)
+ while id!=0 decreases fuel {
+  fuel=fuel-1
+  let rule=node(g,id)
+  let r=if rule.op!=78 then rule else if base==none() then normalized(g,rule) else phase(g,rule,base)
+  if r.op==78 {
+   let open=if r.b==0 then 0 else emit(mut l,JumpRange,0,0,id,0)
+   let parts=conjuncts(g.nodes,r.a)
+   let mut skip=0
+   for i in tested..parts.len {
+    let no=test(c,mut l,parts[i],false)
+    skip=chain(mut l,skip,no)
+   }
+   land(mut l,open)
+   if r.b!=0 {
+    let closed=test(c,mut l,r.b,true)
+    let more=emit(mut l,SetRange,0,0,id,1)
+    let go=emit(mut l,Jump,0,0,0,0)
+    land(mut l,closed)
+    let ends=emit(mut l,SetRange,0,0,id,0)
+    land(mut l,go)
+   }
+   statement(c,mut l,r.c)
+   land(mut l,skip)
+  }
+  id=rule.tail
+ }
+ let at=emit(mut l,Next,0,0,0,0)
+ bodies(c,mut l)
+ move(l)
+}

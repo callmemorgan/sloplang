@@ -129,14 +129,12 @@ pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
    contains(flags,43),contains(flags,32),alternate,width_star,prec_star))
 }
 
-// Compile a constant printf/sprintf format string into `specs` (4 words per
-// segment: [mode, a, b, c]). For mode==0 (literal), a=start, b=end in `fmt`.
-// For mode>=1, a=width, b=digits, c=flags. Returns 0 on error, or (start_word+1).
-// Stores segment count at `specs[start_word]`, followed by the 4-word entries.
-pub fn compile_format(specs:Words,fmt:Bytes)->usize = {
+// Compile a printf format into `specs` and return its number. A format has a
+// count of parts followed by four words for each: mode, a, b and c. Mode 0
+// is the text fmt[a..b]. For others a is the width, b the digits and c the flags.
+pub fn try_format(specs:Words,fmt:Bytes)->Result[usize,Bytes] = {
  let header=word_len(specs)
  let mut pos=0
- let mut segs=0
  word_push(specs,0)
  while pos<fmt.len decreases fmt.len-pos {
   let end=find_byte(fmt,pos,37)
@@ -145,41 +143,20 @@ pub fn compile_format(specs:Words,fmt:Bytes)->usize = {
    word_push(specs,pos)
    word_push(specs,end)
    word_push(specs,0)
-   segs=segs+1
   }
-  if end==fmt.len { break }
-  pos=end+1
-  match directive(fmt,pos) {
-   Err(reason) => { return 0 },
-   Ok(spec) => {
-    pos=spec.end
-    let m=spec.mode
-    word_push(specs,mode_code(m[0]))
-    word_push(specs,spec.width)
-    word_push(specs,spec.digits)
-    word_push(specs,spec_flags(spec))
-    segs=segs+1
-   }
+  pos=end
+  if end<fmt.len {
+   let spec=directive(fmt,end+1)?
+   let mode=spec.mode
+   word_push(specs,mode_code(mode[0]))
+   word_push(specs,spec.width)
+   word_push(specs,spec.digits)
+   word_push(specs,spec_flags(spec))
+   pos=spec.end
   }
  }
- word_set(specs,header,segs)
- header+1
-}
-
-pub fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
- let start=spec_id-1
- let segs=word_get(specs,start)
- let mut needed=0
- let mut off=start+1
- for i in 0..segs {
-  let code=word_get(specs,off)
-  let fl=word_get(specs,off+3)
-  if code>=2 { needed=needed+1 }
-  if ((fl/64)%2)!=0 { needed=needed+1 }
-  if ((fl/128)%2)!=0 { needed=needed+1 }
-  off=off+4
- }
- needed
+ word_set(specs,header,(word_len(specs)-header-1)/4)
+ Ok(header+1)
 }
 
 pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
@@ -229,43 +206,6 @@ pub fn append_padded_buf_raw(output:Buffer,code width_req digits flags:usize,tex
  }
 }
 
-pub fn append_padded_buf(output:Buffer,spec:Spec,text:Bytes)->Unit = {
- let m=spec.mode
- append_padded_buf_raw(output,mode_code(m[0]),spec.width,spec.digits,spec_flags(spec),text)
-}
-
-pub fn append_padded(mut output:ByteVec,spec:Spec,text:Bytes)->Unit = {
- let mode=spec.mode
- let nonfin=contains("diuoxXeEfFgG",mode[0]) && text.len>=3 &&
-  (starts_with(text,0,"+i") || starts_with(text,0,"-i") || starts_with(text,0,"+n") ||
-   starts_with(text,0,"-n") || starts_with(text,0,"+I") || starts_with(text,0,"-I") ||
-   starts_with(text,0,"+N") || starts_with(text,0,"-N"))
- let bytes=nonfin || mode=="s" || mode=="c"
- let whole=!nonfin && contains("diuoxX",mode[0])
- let signed=!nonfin && contains("difFeEgG",mode[0])
- let neg=signed && starts_with(text,0,"-")
- let prefix=if neg then "-" else if signed && spec.plus then "+" else if signed && spec.space then " "
-  else if spec.alternate && whole && text!="0" && text.len!=0 then
-   (if mode=="o" then (if spec.precise && spec.digits>text.len then "" else "0") else if mode=="X" then "0X" else "0x")
-  else ""
- let body=if neg then text[1..text.len] else text
- let count=if whole && spec.precise && spec.digits>body.len then spec.digits else body.len
- let width=prefix.len+count
- let zero=spec.zero && !spec.left && !bytes && !(whole && spec.precise)
- if !spec.left && !zero {
-  for i in width..spec.width { vec_push(mut output,32) }
- }
- vec_extend(mut output,prefix)
- if zero {
-  for i in width..spec.width { vec_push(mut output,48) }
- }
- for i in body.len..count { vec_push(mut output,48) }
- vec_extend(mut output,body)
- if spec.left {
-  for i in width..spec.width { vec_push(mut output,32) }
- }
-}
-
 pub fn apply_alt_float(text:Bytes,code digits:usize,precise:Bool)->Bytes = {
  if text.len==0 { return text }
  let first=if text[0]==45 then 1 else 0
@@ -307,7 +247,7 @@ pub fn decimal_text(spec:Spec,x:f64)->Bytes = {
  let m=spec.mode
  let text=if spec.alternate then apply_alt_float(raw,mode_code(m[0]),spec.digits,spec.precise) else raw
  if spec.width==0 && !spec.plus && !spec.space { return text }
- let mut result=byte_vec()
- append_padded(mut result,spec,text)
- vec_bytes(result)
+ let result=buffer()
+ append_padded_buf_raw(result,mode_code(m[0]),spec.width,spec.digits,spec_flags(spec),text)
+ buf_bytes(result)
 }

@@ -1,5 +1,5 @@
 use apps.awk.plan.{Program,node_op,node_a,node_b,node_tail,symbol_of}
-use apps.awk.fields.{Separator,field,field_count,last_field,skip_space,space_end}
+use apps.awk.fields.{Separator,field_count,last_field,record_field}
 use apps.awk.values.{append_num}
 
 // Lower an arbitrary print list to a sequence of 4-word output instructions:
@@ -11,7 +11,7 @@ use apps.awk.values.{append_num}
 //  3: length($col)
 //  4: NR
 //  5: FNR
-//  6: NF (reuses scanner pos when fs is spaces or single-byte)
+//  6: NF
 //  7: $NF
 //  8: tolower($col)
 //  9: toupper($col)
@@ -128,118 +128,28 @@ fn letters(buf:Buffer,text:Bytes,lower:Bool)->Unit = {
  }
 }
 
-// Reuse the scanner cursor for columns in increasing order and for NF.
-// Reset only when the requested column precedes the current position.
-pub fn render(g:Program,steps:Words,buf:Buffer,line:Bytes,fs:Separator,ofs:Bytes,nr fnr:usize)->Unit = {
- let pool=g.p.pool
- let mut pos=0
- let mut previous=0
- let mut actual=0
- let mut exhausted=false
- let mut last_start=0
- let mut last_stop=0
- let mut nf_done=false
- let mut nf_val=0
- let count=word_len(steps)/4
- let len=line.len
- for i in 0..count {
-  let base=i*4
-  let kind=word_get(steps,base)
-  let value=word_get(steps,base+1)
-  if kind==1 then buf_append(buf,symbol_of(pool,value))
+// Print the record src[from..end] in this way.
+pub fn render(g:Program,steps:Words,buf:Buffer,src:Bytes,from end:usize,fs:Separator,ofs:Bytes,nr fnr:usize)->Unit = {
+ for i in 0..word_len(steps)/4 {
+  let kind=word_get(steps,i*4)
+  let value=word_get(steps,i*4+1)
+  if kind==1 then buf_append(buf,symbol_of(g.p.pool,value))
   else if kind==2 then buf_append(buf,ofs)
   else if kind==4 then append_num(buf,nr)
   else if kind==5 then append_num(buf,fnr)
-  else if kind==6 then {
-   if !nf_done {
-    if exhausted {
-     nf_val=actual
-    } else if fs.spaces {
-     let mut p=pos
-     let mut n=actual
-     while p<len decreases len-p {
-      let s=skip_space(line,p)
-      if s==len { break }
-      p=space_end(line,s)
-      n=n+1
-     }
-     nf_val=n
-    } else if fs.one && previous>0 {
-     let mut p=pos
-     let mut n=actual
-     while p<=len decreases len+1-p {
-      let stop=find_byte(line,p,fs.c)
-      n=n+1
-      p=stop+1
-     }
-     nf_val=n
-    } else {
-     nf_val=field_count(line,fs)
-    }
-    nf_done=true
-   }
-   append_num(buf,nf_val)
-  } else if kind==7 then buf_append(buf,last_field(line,fs))
+  else if kind==6 then append_num(buf,field_count(src,from,end,fs))
+  else if kind==7 then buf_append(buf,last_field(src[from..end],fs))
   else {
-   let mut text=line
-   if value!=0 && fs.spaces then {
-    if value<previous {
-     pos=0
-     previous=0
-     actual=0
-     exhausted=false
-    }
-    while previous<value && !exhausted decreases value-previous {
-     let s=skip_space(line,pos)
-     if s==len {
-      exhausted=true
-      pos=len
-      break
-     }
-     let e=space_end(line,s)
-     previous=previous+1
-     actual=actual+1
-     last_start=s
-     last_stop=e
-     pos=e
-    }
-    text=if previous==value then line[last_start..last_stop] else ""
-   } else if value!=0 && fs.one then {
-    if value<previous {
-     pos=0
-     previous=0
-     actual=0
-     exhausted=false
-    }
-    if len==0 {
-     exhausted=true
-     pos=1
-    }
-    while previous<value && !exhausted decreases value-previous {
-     if pos>len {
-      exhausted=true
-      break
-     }
-     let e=find_byte(line,pos,fs.c)
-     previous=previous+1
-     actual=actual+1
-     last_start=pos
-     last_stop=e
-     pos=e+1
-    }
-    text=if previous==value then line[last_start..last_stop] else ""
-   } else if value!=0 { text=field(line,fs,value) }
+   let text=record_field(src,from,end,fs,value)
    if kind==0 then buf_append(buf,text)
    else if kind==3 then append_num(buf,text.len)
    else if kind==8 || kind==9 then letters(buf,text,kind==8)
    else {
-    let a1=word_get(steps,base+2)
-    let a2=word_get(steps,base+3)
-    let s0=if a1>=text.len then text.len else a1
-    let rem=text.len-s0
-    let e0=if a2<rem then s0+a2 else text.len
-    let slice=text[s0..e0]
-    if kind==10 then buf_append(buf,slice) else letters(buf,slice,kind==11)
+    let start=word_get(steps,i*4+2)
+    let most=word_get(steps,i*4+3)
+    let rest=if start<text.len then text[start..text.len] else ""
+    let part=if most<rest.len then rest[0..most] else rest
+    if kind==10 then buf_append(buf,part) else letters(buf,part,kind==11)
    }
   }
  }

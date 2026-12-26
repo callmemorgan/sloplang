@@ -1,0 +1,192 @@
+use apps.awk.values.{Value,blank,numeric,read_number}
+
+// A slot holds one value. It has three words in `vars`, a kind and the two
+// halves of a number, and its text in `values`. The kinds are those of Value,
+// but 5 also stands for a value that is not set.
+pub type Slots = {vars:Words,values:Strings}
+
+// Variables and array elements share one set of slots. There, kind 0 is a
+// variable never set or a deleted element, and 7 is an element of an array
+// that was cleared.
+//
+// An entry ties an element to its array in five words of `links`: the array,
+// the number of the key in `keys`, another entry for the same key, the next
+// entry of the array and the slot. Entries are never removed, and those for
+// one key form a ring. One hash table can therefore serve all arrays, and
+// any entry for a key can stand for it.
+//
+// Each array has its latest entry in `heads` and its length in `sizes`.
+// `whole` has an entry for small whole numbers and `free` the arrays that
+// finished calls gave back.
+pub type Store = {slots:Slots,keys:WordMap,links:Words,heads:Words,
+ sizes:Words,whole:Words,free:Words}
+
+pub fn new_store(variables:usize)->Store =
+ Store(Slots(words(variables*3),strings()),word_map(),words(5),words(variables),
+  words(variables),words(0),words(0))
+
+pub fn load(v:Slots,id:usize)->Value = {
+ let kind=word_get(v.vars,id*3)
+ if kind==3 { return numeric(real_bits(word_get(v.vars,id*3+1),word_get(v.vars,id*3+2))) }
+ if kind==1 || kind==2 then Value(kind,text_get(v.values,id),real(0)) else blank()
+}
+
+pub fn load_number(v:Slots,id:usize)->f64 = {
+ let kind=word_get(v.vars,id*3)
+ if kind==3 { return real_bits(word_get(v.vars,id*3+1),word_get(v.vars,id*3+2)) }
+ let mut x=real(0)
+ if kind==1 || kind==2 { scratch { x=read_number(text_get(v.values,id)) } }
+ x
+}
+
+pub fn store_number(v:Slots,id:usize,x:f64)->Unit = {
+ word_set(v.vars,id*3,3)
+ word_set(v.vars,id*3+1,real_lo(x))
+ word_set(v.vars,id*3+2,real_hi(x))
+}
+
+pub fn store(v:Slots,id:usize,x:Value)->Unit = {
+ if x.kind==3 { store_number(v,id,x.num) }
+ else {
+  word_set(v.vars,id*3,if x.kind==0 then 5 else x.kind)
+  text_set(v.values,id,x.text)
+ }
+}
+
+// Add to a slot and return what it held before.
+pub fn add_to(v:Slots,id:usize,by:f64)->f64 = {
+ let old=load_number(v,id)
+ store_number(v,id,old+by)
+ old
+}
+
+pub fn present(v:Slots,id:usize)->Bool !{state} = {
+ let kind=word_get(v.vars,id*3)
+ id!=0 && kind!=0 && kind!=7
+}
+
+// The entry of an array for a key, given any entry for the key. It is 0 if
+// there is none, but the slot of the entry need not be present.
+pub fn find(links:Words,array entry:usize)->usize = {
+ let mut at=entry
+ let mut left=word_len(links)
+ while at!=0 decreases left {
+  left=left-1
+  if word_get(links,at)==array { return at }
+  at=word_get(links,at+2)
+  if at==entry { return 0 }
+ }
+ 0
+}
+
+pub fn slot_of(links:Words,entry:usize)->usize !{state} = if entry==0 then 0 else word_get(links,entry+4)
+
+fn revive(v:Store,array at:usize)->Unit = {
+ let id=slot_of(v.links,at)
+ if word_get(v.slots.vars,id*3)==7 {
+  word_set(v.links,at+3,word_get(v.heads,array))
+  word_set(v.heads,array,at)
+ }
+ word_set(v.slots.vars,id*3,5)
+ word_set(v.sizes,array,word_get(v.sizes,array)+1)
+}
+
+// Add an element with a key that has another entry, or 0 if it has none. The
+// new entry follows it, so that programs which use a key in several arrays
+// mostly find the next entry at once.
+fn add_entry(v:Store,array key other:usize)->usize = {
+ let at=word_len(v.links)
+ let id=word_len(v.slots.vars)/3
+ word_push(v.slots.vars,5)
+ word_push(v.slots.vars,0)
+ word_push(v.slots.vars,0)
+ word_push(v.links,array)
+ word_push(v.links,key)
+ word_push(v.links,if other==0 then at else word_get(v.links,other+2))
+ word_push(v.links,word_get(v.heads,array))
+ word_push(v.links,id)
+ if other!=0 { word_set(v.links,other+2,at) }
+ word_set(v.heads,array,at)
+ word_set(v.sizes,array,word_get(v.sizes,array)+1)
+ at
+}
+
+// The entry of an array for a key, given another one. Creates the element if
+// needed.
+pub fn enter(v:Store,array entry:usize)->usize = {
+ let at=find(v.links,array,entry)
+ if at==0 { return add_entry(v,array,word_get(v.links,entry+1),entry) }
+ if !present(v.slots,slot_of(v.links,at)) { revive(v,array,at) }
+ at
+}
+
+// The same for a key without an entry.
+pub fn add_key(v:Store,array:usize,key:Bytes)->usize = {
+ let at=add_entry(v,array,map_len(v.keys),0)
+ map_put(v.keys,key,at)
+ at
+}
+
+pub fn slot(v:Store,array:usize,key:Bytes)->usize = {
+ let entry=map_get(v.keys,key)
+ slot_of(v.links,if entry!=0 then enter(v,array,entry) else add_key(v,array,key))
+}
+
+// An entry for a whole number, or 0. Numbers up to 65535 remember theirs,
+// so that a loop over a[1] to a[n] need not spell out each key.
+pub fn whole_entry(v:Store,n:usize)->usize = {
+ let known=v.whole
+ if n<word_len(known) && word_get(known,n)!=0 { return word_get(known,n) }
+ let mut entry=0
+ scratch { entry=map_get(v.keys,number_text(n)) }
+ if entry!=0 && n<65536 && n<=2*word_len(known)+64 {
+  while word_len(known)<=n decreases n+1-word_len(known) { word_push(known,0) }
+  word_set(known,n,entry)
+ }
+ entry
+}
+
+pub fn whole_slot(v:Store,array n:usize)->usize = {
+ let entry=whole_entry(v,n)
+ if entry!=0 { return slot_of(v.links,enter(v,array,entry)) }
+ let mut id=0
+ scratch { id=slot(v,array,number_text(n)) }
+ id
+}
+
+pub fn erase(v:Store,array id:usize)->Unit = {
+ if present(v.slots,id) {
+  word_set(v.slots.vars,id*3,0)
+  text_set(v.slots.values,id,"")
+  word_set(v.sizes,array,word_get(v.sizes,array)-1)
+ }
+}
+
+pub fn clear(v:Store,array:usize)->Unit = {
+ let mut at=word_get(v.heads,array)
+ let mut left=word_len(v.links)
+ while at!=0 decreases left {
+  left=left-1
+  let id=word_get(v.links,at+4)
+  let next=word_get(v.links,at+3)
+  word_set(v.slots.vars,id*3,7)
+  text_set(v.slots.values,id,"")
+  word_set(v.links,at+3,0)
+  at=next
+ }
+ word_set(v.heads,array,0)
+ word_set(v.sizes,array,0)
+}
+
+// Arrays that a function gets as omitted arguments live as long as the call.
+pub fn take_array(v:Store)->usize = {
+ if word_len(v.free)>0 { return word_pop(v.free) }
+ word_push(v.heads,0)
+ word_push(v.sizes,0)
+ word_len(v.heads)-1
+}
+
+pub fn give_back(v:Store,array:usize)->Unit = {
+ clear(v,array)
+ word_push(v.free,array)
+}

@@ -1,100 +1,33 @@
-use apps.awk.directive.{number_spec,decimal_text}
-use apps.awk.reader.{intern,argument,assignment,fail}
-use apps.awk.plan.{Program,symbol,symbol_of}
-use apps.awk.fields.{Separator,separator,fs_mode_of,field,field_count,first_cell,cell,scan_fields_to}
+use apps.awk.directive.{number_spec}
+use apps.awk.reader.{intern,argument,assignment}
+use apps.awk.plan.{Program,symbol}
+use apps.awk.fields.{Separator,separator,first_cell,cell,split_blanks,split_line}
 use apps.awk.pattern.{normalize_regex}
-use apps.awk.values.{read_number,numeric_text,compare_num,scalar_text,append_number}
+use apps.awk.store.{Slots,Store,load,new_store,store,store_number}
+use apps.awk.values.{Value,as_text,source,string}
 
-// Undefined, string, field and numeric values have distinct AWK truth and
-// comparison rules. Fields preserve their source spelling when printed.
-pub type Value = {kind:usize,text:Bytes,num:f64}
-pub fn blank()->Value = Value(0,"",real(0))
-pub fn string(s:Bytes)->Value = Value(1,s,real(0))
-pub fn source(s:Bytes)->Value = Value(2,s,real(0))
-pub fn numeric(n:f64)->Value = Value(3,"",n)
-pub fn number(n:usize)->Value = numeric(real(n))
-
-pub fn truth(v:Value)->Bool !{} = {
- if v.kind==3 { return v.num!=real(0) }
- if v.kind==2 && numeric_text(v.text) { return read_number(v.text)!=real(0) }
- v.text.len!=0
-}
-
-pub fn as_num(v:Value)->f64 !{} = if v.kind==3 then v.num else read_number(v.text)
-
-// AWK leaves fields and integral values alone. Print uses OFMT for
-// fractions, while concatenation, array keys and %s use CONVFMT.
-fn spelling(s:State,v:Value,fmt_slot default_slot:usize)->Bytes = {
- if v.kind!=3 { return v.text }
- let n=v.num
- if !real_finite(n) || n==real_trunc(n) || word_get(s.control,default_slot)!=0 {
-  return scalar_text(n)
- }
- let format=text_get(s.values,word_get(s.control,fmt_slot))
- match number_spec(format) {
-  Ok(spec) => decimal_text(spec,n),
-  Err(reason) => {
-   fail_state(s.p_state,reason)
-   ""
-  }
- }
-}
-
-pub fn as_text(s:State,v:Value)->Bytes = spelling(s,v,12,20)
-fn printed(s:State,v:Value)->Bytes = spelling(s,v,11,19)
-
-pub fn append_value(s:State,v:Value)->Unit =
- if v.kind==3 && real_fits(v.num) && real_trunc(v.num)==v.num then append_number(s.buf,v.num)
- else buf_append(s.buf,printed(s,v))
-
-fn numeric_value(v:Value)->Bool !{} =
- v.kind==3 || v.kind==0 || (v.kind==2 && numeric_text(v.text))
-
-pub fn compare(s:State,a b:Value)->usize =
- if numeric_value(a) && numeric_value(b) then compare_num(as_num(a),as_num(b))
- else compare_bytes(as_text(s,a),as_text(s,b))
-
-// control layout:
-//  0: exit status + 1 (0 = running)
-//  1: edited (0 = unedited, else NF + 1)
-//  2: function call depth
-//  3: trailing FS= saved flag (s.values[0])
-//  4: FS changed flag (refresh separator before next row)
-//  5: cached_count (fields scanned into field_spans, 1-based)
-//  6: scan_pos (byte offset for next field scan)
-//  7: scan_done (1 when whole record has been scanned)
-//  8..15: opt_fs, opt_ofs, opt_ors, opt_ofmt, opt_convfmt, opt_rstart, opt_rlength, opt_result
-// 16: can_mutate_print (has_funcs || reads || writes(OFMT) || writes(OFS))
-// 17: ofs_is_default (1 while OFS == " ")
-// 18: ors_is_default (1 while ORS == "\n")
-// 19: ofmt_is_default (1 while OFMT == "%.6g")
-// 20: convfmt_is_default (1 while CONVFMT == "%.6g")
-// 21: reads_input (1 if getline used)
-// 22: posix (1 if --posix)
-// 23: nr (current record number when !reads_input)
-// 24: fnr (current file record number when !reads_input)
-// 25: fs_mode (0=empty, 1=spaces, 2=one, 3=many)
-// 26: fs_byte (single-byte separator when fs_mode == 2)
-// 27: has_funcs (1 if user functions exist)
-// 28: writes_convfmt (1 if CONVFMT is written)
-// 29: save_s_top (top index of save_strs)
-// 30: arg_s_top (top index of arg_strs)
-// 31: ever_deleted (1 once erase or clear_array removes a live slot)
-// 32: skip_file (1 when nextfile requested for the current input file)
-// 33: convfmt_gen (bumped whenever CONVFMT is written)
-// 34: rec0_gen (convfmt_gen snapshot when $0 was last rebuilt from fields)
-// 35: rec0_dirty (1 when a field $k, k > 0, was written and $0 is not yet rebuilt)
-// 36: opt_subsep (symbol id for SUBSEP)
+// Slots of `control`. Flags are 1 when they hold.
+//  0: exit status + 1 (0 while running)
+//  1: NF + 1 once a field was written (0 while all fields are in the input)
+//  3: slot 0 of the store holds the FS that the current record was read with
+//  4: FS was written, so the next record needs a new separator
+//  5..7: fields found so far, where the next one starts, whether that was all
+//  8..14: symbols of FS, OFS, ORS, OFMT, CONVFMT, RSTART and RLENGTH
+// 17, 18: OFS and ORS have their first value
+// 21: the program uses getline
+// 22: --posix
+// 32: nextfile was called in the current file
+// 35: a field was written since $0 was last put together
+// 36: symbol of SUBSEP
 pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:WordMap}
-pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
- buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_vals:Words,field_spans:Words,
- control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
- pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor,
- arr_len:Words,slot_link:Words,fn_active:Words,save_words:Words,save_strs:Strings,
- arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words,rng:Words,
- for_keys:Words}
+// `formats` has CONVFMT and OFMT as as_text wants them. `spans` has the start
+// and the end of each field that was found in the input, `fields` the values of
+// all fields after a write. `owned` has the arrays of the calls in progress and
+// `for_keys` the keys that for-in loops still need.
+pub type State = {store:Store,formats:Strings,spans:Words,fields:Slots,
+ control:Words,buf:Buffer,scratch:Buffer,owned:Words,for_keys:Words,
+ pool:WordMap,p_state:Words,specs:Words,rng:Words,cursor:Cursor}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
-pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
 pub fn fail_state(p_state:Words,reason:Bytes)->Unit = {
  if word_get(p_state,1)==0 {
@@ -105,140 +38,47 @@ pub fn fail_state(p_state:Words,reason:Bytes)->Unit = {
 }
 
 pub fn failed_state(p_state:Words)->Bool !{state} = word_get(p_state,1)!=0
-pub fn opt_fs(s:State)->usize !{state} = word_get(s.control,8)
+fn opt_fs(s:State)->usize !{state} = word_get(s.control,8)
 pub fn opt_ofs(s:State)->usize !{state} = word_get(s.control,9)
 pub fn opt_ors(s:State)->usize !{state} = word_get(s.control,10)
-pub fn opt_ofmt(s:State)->usize !{state} = word_get(s.control,11)
-pub fn opt_convfmt(s:State)->usize !{state} = word_get(s.control,12)
 pub fn opt_rstart(s:State)->usize !{state} = word_get(s.control,13)
 pub fn opt_rlength(s:State)->usize !{state} = word_get(s.control,14)
-pub fn opt_result(s:State)->usize !{state} = word_get(s.control,15)
+pub fn exiting(s:State)->Bool !{state} = word_get(s.control,0)!=0
 pub fn skip_file(s:State)->Bool !{state} = word_get(s.control,32)!=0
 pub fn clear_skip_file(s:State)->Unit !{state} = word_set(s.control,32,0)
 
-pub fn set_field_meta(fv:Words,idx k lo hi:usize)->Unit = {
- let at=idx*3
- if at+2>=word_len(fv) {
-  let need=at+3
-  while word_len(fv)<need decreases need-word_len(fv) { word_push(fv,0) }
- }
- word_set(fv,at,k)
- word_set(fv,at+1,lo)
- word_set(fv,at+2,hi)
-}
-
-pub fn get_field_val(s:State,idx:usize)->Value = {
- let at=idx*3
- let fv=s.field_vals
- if at+2>=word_len(fv) { return source(text_get(s.fields,idx)) }
- let k=word_get(fv,at)
- if k==3 { return numeric(real_bits(word_get(fv,at+1),word_get(fv,at+2))) }
- if k==0 { return blank() }
- Value(k,text_get(s.fields,idx),real(0))
-}
-
 pub fn posix_mode(s:State)->Bool !{state} = word_get(s.control,22)!=0
 
-pub fn make_frame(s:State,line file:Bytes,nr fnr:usize,fs:Separator)->Frame = {
+// Set a variable that may be one of those the interpreter reads itself.
+pub fn assign(s:State,id:usize,v:Value)->Unit = {
  let c=s.control
- word_set(c,23,nr)
- word_set(c,24,fnr)
- word_set(c,25,fs_mode_of(fs))
- word_set(c,26,widen(fs.c))
- Frame(s,line,file,fs.re)
-}
-
-pub fn frame_fs(f:Frame)->Separator = {
- let mode=word_get(f.s.control,25)
- Separator(mode==1,mode==1 || mode==2,narrow(word_get(f.s.control,26)),mode==3,f.fs_re)
-}
-
-// Fast register-only variable accessors (take bare Words/Strings handles).
-pub fn load_val(vars:Words,values:Strings,id:usize)->Value = {
- let i=id*3
- let k=word_get(vars,i)
- let val=word_get(vars,i+1)
- if k==0 || k==5 || k==7 then blank()
- else if k==3 then numeric(real_bits(val,word_get(vars,i+2)))
- else Value(k,text_get(values,id),real(0))
-}
-
-pub fn load_num_fast(vars:Words,values:Strings,id:usize)->f64 = {
- let i=id*3
- let k=word_get(vars,i)
- if k==3 { return real_bits(word_get(vars,i+1),word_get(vars,i+2)) }
- if k==0 || k==5 || k==7 { return real(0) }
- read_number(text_get(values,id))
-}
-
-pub fn store_num(vars:Words,id:usize,n:f64)->Unit = {
- let i=id*3
- word_set(vars,i,3)
- word_set(vars,i+1,real_lo(n))
- word_set(vars,i+2,real_hi(n))
-}
-
-pub fn store_plain(vars:Words,values:Strings,id:usize,v:Value)->Unit = {
- let i=id*3
- if v.kind==3 then {
-  word_set(vars,i,3)
-  word_set(vars,i+1,real_lo(v.num))
-  word_set(vars,i+2,real_hi(v.num))
- } else {
-  word_set(vars,i,if v.kind==0 then 5 else v.kind)
-  text_set(values,id,v.text)
- }
-}
-
-// Scalars and array elements share checked slots. Numeric slots store the
-// low and high halves of the IEEE bits, even on 32-bit hosts. Kind 5 marks
-// a read of an uninitialized array entry, distinguishing that case from
-// a deleted key. Both give the empty value, only the former is present.
-pub fn load(s:State,id:usize)->Value = load_val(s.vars,s.values,id)
-
-pub fn store(s:State,id:usize,v:Value)->Unit = {
- let c=s.control
- let ofmt=word_get(c,11)
- let convfmt=word_get(c,12)
- if id==ofmt || id==convfmt {
+ if id==word_get(c,11) || id==word_get(c,12) {
+  let print=id==word_get(c,11)
   match number_spec(v.text) {
-   Ok(spec) => (),
+   Ok(spec) => { text_set(s.formats,if print then 1 else 0,if v.text=="%.6g" then "" else v.text) },
    Err(reason) => {
-    fail_state(s.p_state,join_bytes(if id==ofmt then "invalid OFMT: " else "invalid CONVFMT: ",reason))
+    fail_state(s.p_state,join_bytes(if print then "invalid OFMT: " else "invalid CONVFMT: ",reason))
     return ()
    }
   }
-  let is_def=if v.kind!=3 && v.text=="%.6g" then 1 else 0
-  word_set(c,if id==ofmt then 19 else 20,is_def)
-  if id==convfmt { word_set(c,33,word_get(c,33)+1) }
- } else if id==word_get(c,8) {
-  let fs=as_text(s,v)
-  if fs.len>1 {
-   let issue=regex_error(normalize_regex(fs),false)
+ } else if id==opt_fs(s) || id==opt_ofs(s) || id==opt_ors(s) || id==word_get(c,36) {
+  let text=as_text(s.formats,v)
+  if id==opt_fs(s) {
+   let issue=if text.len>1 then regex_error(normalize_regex(text),false) else ""
    if issue.len!=0 {
     fail_state(s.p_state,issue)
     return ()
    }
-  }
-  word_set(c,4,1)
-  store_plain(s.vars,s.values,id,if v.kind==3 then string(fs) else v)
-  return ()
- } else if id==word_get(c,9) {
-  sync_rec0(s)
-  let out=if v.kind==3 then string(as_text(s,v)) else v
-  word_set(c,17,if out.text==" " then 1 else 0)
-  store_plain(s.vars,s.values,id,out)
-  return ()
- } else if id==word_get(c,10) {
-  let out=if v.kind==3 then string(as_text(s,v)) else v
-  word_set(c,18,if out.text=="\n" then 1 else 0)
-  store_plain(s.vars,s.values,id,out)
-  return ()
- } else if id==word_get(c,36) {
-  store_plain(s.vars,s.values,id,if v.kind==3 then string(as_text(s,v)) else v)
+   word_set(c,4,1)
+  } else if id==opt_ofs(s) {
+   // What was written so far goes into $0 with the old separator.
+   sync_rec0(s)
+   word_set(c,17,if text==" " then 1 else 0)
+  } else if id==opt_ors(s) { word_set(c,18,if text=="\n" then 1 else 0) }
+  store(s.store.slots,id,if v.kind==3 then string(text) else v)
   return ()
  }
- store_plain(s.vars,s.values,id,v)
+ store(s.store.slots,id,v)
 }
 
 pub fn state(g:Program)->State = {
@@ -251,7 +91,6 @@ pub fn state(g:Program)->State = {
  let convfmt_id=intern(p.pool,"CONVFMT")
  let rstart_id=intern(p.pool,"RSTART")
  let rlength_id=intern(p.pool,"RLENGTH")
- let result_id=intern(p.pool,"@return")
  for i in 0..map_len(p.bindings) {
   let id=intern(p.pool,map_key(p.bindings,i))
  }
@@ -264,165 +103,29 @@ pub fn state(g:Program)->State = {
  word_set(ctrl,12,convfmt_id)
  word_set(ctrl,13,rstart_id)
  word_set(ctrl,14,rlength_id)
- word_set(ctrl,15,result_id)
  word_set(ctrl,36,subsep)
- let has_funcs=if map_len(g.functions)!=0 then 1 else 0
- let reads_flag=word_get(p.state,4)
- let mut_print=if has_funcs!=0 || reads_flag!=0 || map_has(g.writes,"OFMT") || map_has(g.writes,"OFS") then 1 else 0
- word_set(ctrl,16,mut_print)
  word_set(ctrl,17,1)
  word_set(ctrl,18,1)
- word_set(ctrl,19,1)
- word_set(ctrl,20,1)
- word_set(ctrl,21,reads_flag)
+ word_set(ctrl,21,word_get(p.state,4))
  word_set(ctrl,22,if p.posix then 1 else 0)
- word_set(ctrl,25,1)
- word_set(ctrl,27,has_funcs)
- word_set(ctrl,28,if map_has(g.writes,"CONVFMT") then 1 else 0)
- let sk=strings()
- for i in 0..64 { text_set(sk,i,number_text(i+1)) }
- let s=State(g.nodes,words(n*3),word_map(),words(5),words(n),
-  buffer(),buffer(),strings(),strings(),words(3),words(2),ctrl,p.pool,p.state,
-  words(1),words(1),words(word_len(g.nodes)/5+2),words((word_len(g.nodes)/5+2)*2),
-  sk,words(n),words(1),
-  Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays),
-  words(n),words(n),words(word_len(g.nodes)/5+2),words(0),strings(),
-  words(0),strings(),words(0),words(0),words(0),words(6),words(0))
- store(s,ofmt_id,string("%.6g"))
- store(s,convfmt_id,string("%.6g"))
+ let s=State(new_store(n),strings(),words(2),Slots(words(3),strings()),ctrl,buffer(),buffer(),
+  words(0),words(0),p.pool,p.state,words(1),words(6),
+  Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays))
+ assign(s,ofmt_id,string("%.6g"))
+ assign(s,convfmt_id,string("%.6g"))
  // The default subscript separator is ASCII file separator (octal 034).
- store(s,subsep,string(argument("\\034")))
- store_num(s.vars,rstart_id,real(0))
- store_num(s.vars,rlength_id,real(0))
- store(s,fs_id,string(" "))
- store(s,ofs_id,string(" "))
- store(s,ors_id,string("\n"))
+ assign(s,subsep,string(argument("\\034")))
+ store_number(s.store.slots,rstart_id,real(0))
+ store_number(s.store.slots,rlength_id,real(0))
+ assign(s,fs_id,string(" "))
+ assign(s,ofs_id,string(" "))
+ assign(s,ors_id,string("\n"))
  for i in 0..map_len(p.bindings) {
   let name=map_key(p.bindings,i)
   let text=symbol(g,map_get(p.bindings,name))
-  store(s,intern(p.pool,name),source(text))
+  assign(s,intern(p.pool,name),source(text))
  }
  s
-}
-
-// An entry has five words: owner, string key index, previous entry with the
-// same key, next in this array and value slot. One hash table can therefore
-// serve independent arrays without constructing a prefixed key per lookup.
-pub fn lookup(s:State,owner prev:usize)->usize = {
- let mut link=prev
- while link!=0 decreases link {
-  if word_get(s.links,link)==owner { return word_get(s.links,link+4) }
-  link=word_get(s.links,link+2)
- }
- 0
-}
-
-// Kind 0 marks a single-element erase (still on heads[owner]).
-// Kind 7 marks a whole-array clear (unlinked from heads[owner]).
-pub fn present(s:State,id:usize)->Bool !{state} = {
- if id==0 { return false }
- let k=word_get(s.vars,id*3)
- k!=0 && k!=7
-}
-
-pub fn member(s:State,owner:usize,key:Bytes)->Bool = present(s,lookup(s,owner,map_get(s.keys,key)))
-
-pub fn revive_slot(s:State,owner sid:usize)->Unit = {
- let si=sid*3
- let k=word_get(s.vars,si)
- if k==0 {
-  word_set(s.vars,si,5)
-  word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
- } else if k==7 {
-  word_set(s.vars,si,5)
-  let at=word_get(s.slot_link,sid)
-  word_set(s.links,at+3,word_get(s.heads,owner))
-  word_set(s.heads,owner,at)
-  word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
- }
-}
-
-pub fn erase(s:State,owner:usize,key:Bytes)->Unit = {
- let id=lookup(s,owner,map_get(s.keys,key))
- if id!=0 {
-  let si=id*3
-  let k=word_get(s.vars,si)
-  if k!=0 && k!=7 {
-   word_set(s.vars,si,0)
-   text_set(s.values,id,"")
-   word_set(s.arr_len,owner,word_get(s.arr_len,owner)-1)
-   word_set(s.control,31,1)
-  }
- }
-}
-
-pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
- let entries=s.links
- let prev=map_get(s.keys,key)
- let existing=lookup(s,owner,prev)
- if existing!=0 {
-  let ek=word_get(s.vars,existing*3)
-  if ek==0 || ek==7 { revive_slot(s,owner,existing) }
-  return existing
- }
- let index=if prev==0 then map_len(s.keys) else word_get(entries,prev+1)
- let at=word_len(entries)
- let id=word_len(s.vars)/3
- word_push(s.vars,5)
- word_push(s.vars,0)
- word_push(s.vars,0)
- word_push(s.slot_link,at)
- word_push(entries,owner)
- word_push(entries,index)
- word_push(entries,prev)
- word_push(entries,word_get(s.heads,owner))
- word_push(entries,id)
- word_set(s.heads,owner,at)
- word_set(s.arr_len,owner,word_get(s.arr_len,owner)+1)
- map_put(s.keys,key,at)
- id
-}
-
-pub fn array_length(s:State,owner:usize)->usize !{state} = word_get(s.arr_len,owner)
-
-pub fn resolve_array(s:State,id:usize)->usize !{state} =
- if word_get(s.vars,id*3)==6 then word_get(s.vars,id*3+1) else id
-
-pub fn clear_array(s:State,owner:usize)->Unit = {
- let mut link=word_get(s.heads,owner)
- if link!=0 { word_set(s.control,31,1) }
- let mut rem=word_len(s.links)
- while link!=0 && rem>0 decreases rem {
-  let sid=word_get(s.links,link+4)
-  let next=word_get(s.links,link+3)
-  word_set(s.vars,sid*3,7)
-  text_set(s.values,sid,"")
-  word_set(s.links,link+3,0)
-  link=next
-  rem=rem-1
- }
- word_set(s.heads,owner,0)
- word_set(s.arr_len,owner,0)
-}
-
-pub fn alloc_arr_owner(s:State)->usize = {
- if word_len(s.free_arrs)>0 {
-  let owner=word_pop(s.free_arrs)
-  clear_array(s,owner)
-  return owner
- }
- let owner=word_len(s.heads)
- word_push(s.heads,0)
- word_push(s.arr_len,0)
- while word_len(s.split_base)<=owner decreases owner+1-word_len(s.split_base) {
-  word_push(s.split_base,0)
- }
- owner
-}
-
-pub fn release_arr_owner(s:State,owner:usize)->Unit = {
- clear_array(s,owner)
- word_push(s.free_arrs,owner)
 }
 
 pub fn apply_assignment(s:State,text:Bytes)->Bool = {
@@ -436,31 +139,28 @@ pub fn apply_assignment(s:State,text:Bytes)->Bool = {
  // A trailing FS assignment changes future input only. Slot zero is
  // reserved for the separator of the last still-unmaterialized row.
  if name=="FS" && word_get(s.control,3)==0 {
-  text_set(s.values,0,as_text(s,load(s,opt_fs(s))))
+  text_set(s.store.slots.values,0,option(s,opt_fs(s)))
   word_set(s.control,3,1)
  }
- store(s,map_get(s.pool,name),source(argument(text[n+1..text.len])))
+ assign(s,map_get(s.pool,name),source(argument(text[n+1..text.len])))
  true
 }
 
-pub fn current_fs(s:State)->Separator = separator(as_text(s,load(s,opt_fs(s))))
+fn option(s:State,id:usize)->Bytes = as_text(s.formats,load(s.store.slots,id))
+pub fn current_fs(s:State)->Separator = separator(option(s,opt_fs(s)))
 // A record uses the separator in effect when it was read. Only an
 // actual FS write invalidates the cached separator for the next row.
 pub fn changed_fs(s:State)->Bool !{state} = word_get(s.control,4)!=0
 
 pub fn refresh_fs(s:State)->Separator = {
- let c=s.control
- word_set(c,4,0)
- let fs=current_fs(s)
- word_set(c,25,fs_mode_of(fs))
- word_set(c,26,widen(fs.c))
- fs
+ word_set(s.control,4,0)
+ current_fs(s)
 }
 
 pub fn ofs(s:State)->Bytes =
- if word_get(s.control,17)!=0 then " " else as_text(s,load(s,opt_ofs(s)))
+ if word_get(s.control,17)!=0 then " " else option(s,opt_ofs(s))
 pub fn ors(s:State)->Bytes =
- if word_get(s.control,18)!=0 then "\n" else as_text(s,load(s,opt_ors(s)))
+ if word_get(s.control,18)!=0 then "\n" else option(s,opt_ors(s))
 
 // A zero in control[1] means all fields still refer to the input. After a
 // write, it holds NF + 1 and slots 0..NF retain the materialized fields.
@@ -477,166 +177,99 @@ pub fn reset_fields(s:State)->Unit !{state} = {
 
 pub fn final_fields(s:State,row:Row)->Unit = {
  if word_get(s.control,3)!=0 && edited(s)==0 && row.nr!=0 {
-  materialize(s,row.line,separator(text_get(s.values,0)))
+  materialize(s,row.line,separator(text_get(s.store.slots.values,0)))
  }
 }
 
-pub fn nf(f:Frame)->usize = {
- let s=f.s
+// Split the record `line`, which lies at src[from], up to field n. Returns how
+// many fields can be read from `spans`, which is none of them once the record
+// has been edited.
+pub fn split_fields(s:State,src:Bytes,from:usize,line:Bytes,fs:Separator,n:usize)->usize = {
+ if edited(s)!=0 { return 0 }
  let c=s.control
- let count=word_get(c,1)
- if count!=0 { return count-1 }
- let mode=word_get(c,25)
- if mode==0 { return f.line.len }
- if word_get(c,7)==0 {
-  scan_fields_to(f.line,mode,word_get(c,26),f.fs_re,s.field_spans,c,usize_max())
+ if word_get(c,5)<n && word_get(c,7)==0 {
+  if fs.spaces then split_blanks(src,from,line.len,s.spans,c,n) else split_line(line,fs,s.spans,c,n)
  }
  word_get(c,5)
 }
 
+pub fn nf(s:State,src:Bytes,from:usize,line:Bytes,fs:Separator)->usize = {
+ let count=edited(s)
+ if count!=0 then count-1 else split_fields(s,src,from,line,fs,usize_max())
+}
+
+fn put_field(s:State,n:usize,v:Value)->Unit = {
+ let vars=s.fields.vars
+ while word_len(vars)<n*3+3 decreases n*3+3-word_len(vars) { word_push(vars,0) }
+ store(s.fields,n,v)
+}
+
+// Put $0 together again if a field was written.
 fn sync_rec0(s:State)->Unit = {
- let c=s.control
- let count=word_get(c,1)
- if count<=1 || word_get(c,35)==0 { return () }
- let fv=s.field_vals
+ let count=edited(s)
+ if count<=1 || word_get(s.control,35)==0 { return () }
+ let buf=s.scratch
+ buf_clear(buf)
  scratch {
   let sep=ofs(s)
-  let buf=s.scratch
-  buf_clear(buf)
   for i in 1..count {
    if i>1 { buf_append(buf,sep) }
-   if i*3+2<word_len(fv) && word_get(fv,i*3)==3 then buf_append(buf,as_text(s,get_field_val(s,i)))
-   else text_append(buf,s.fields,i)
+   if word_get(s.fields.vars,i*3)==3 then buf_append(buf,as_text(s.formats,load(s.fields,i)))
+   else text_append(buf,s.fields.values,i)
   }
-  text_set(s.fields,0,buf_bytes(buf))
+  put_field(s,0,string(buf_bytes(buf)))
  }
- set_field_meta(fv,0,1,0,0)
- word_set(c,35,0)
-}
-
-pub fn read_field_bytes(f:Frame,n:usize)->Bytes = {
- let s=f.s
- let c=s.control
- let count=word_get(c,1)
- if count!=0 {
-  if n>=count { return "" }
-  if n==0 { sync_rec0(s) }
-  return text_get(s.fields,n)
- }
- if n==0 { return f.line }
- let mode=word_get(c,25)
- if mode==0 { return if n<=f.line.len then f.line[n-1..n] else "" }
- if n>word_get(c,5) && word_get(c,7)==0 {
-  scan_fields_to(f.line,mode,word_get(c,26),f.fs_re,s.field_spans,c,n)
- }
- if n>word_get(c,5) { return "" }
- let at=n*2
- let spans=s.field_spans
- f.line[word_get(spans,at)..word_get(spans,at+1)]
-}
-
-pub fn read_field(f:Frame,n:usize)->Value = {
- let s=f.s
- let count=edited(s)
- if count!=0 {
-  if n>=count { return source("") }
-  if n==0 { sync_rec0(s) }
-  return get_field_val(s,n)
- }
- source(read_field_bytes(f,n))
-}
-
-pub fn last_field_cached(f:Frame)->Bytes = {
- let c=f.s.control
- if word_get(c,1)!=0 {
-  let count=word_get(c,1)
-  if count<=1 {
-   sync_rec0(f.s)
-   return text_get(f.s.fields,0)
-  }
-  return text_get(f.s.fields,count-1)
- }
- let n=nf(f)
- if n==0 then f.line else read_field_bytes(f,n)
-}
-
-fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
- text_set(s.fields,0,line)
- set_field_meta(s.field_vals,0,2,0,0)
- let mut count=1
- let mut i=first_cell(line,fs)
- while i<=line.len decreases line.len+1-i {
-  let part=cell(line,fs,i)
-  text_set(s.fields,count,part.text)
-  set_field_meta(s.field_vals,count,2,0,0)
-  count=count+1
-  i=part.next
- }
- word_set(s.control,1,count)
- word_set(s.control,34,word_get(s.control,33))
  word_set(s.control,35,0)
 }
 
-// Extend NF for a 0-match sub/gsub on $n (n > NF). Leave rec0_dirty untouched
-// so $0 rebuilds only if a field write was already pending (matching gawk).
-pub fn extend_fields(f:Frame,n:usize)->Unit = {
- let s=f.s
- if n==0 { return () }
- let mut count=edited(s)
- if count==0 {
-  materialize(s,f.line,frame_fs(f))
-  count=edited(s)
+// Field n of a record with written fields.
+pub fn read_field(s:State,n:usize)->Value = {
+ if n>=edited(s) { return source("") }
+ if n==0 { sync_rec0(s) }
+ load(s.fields,n)
+}
+
+fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
+ put_field(s,0,source(line))
+ let mut count=1
+ let mut at=first_cell(line,fs)
+ while at<=line.len decreases line.len+1-at {
+  let part=cell(line,fs,at)
+  put_field(s,count,source(part.text))
+  count=count+1
+  at=part.next
  }
- if n>=count {
-  for i in count..n+1 {
-   text_set(s.fields,i,"")
-   set_field_meta(s.field_vals,i,2,0,0)
-  }
+ word_set(s.control,1,count)
+ word_set(s.control,35,0)
+}
+
+// Make field n exist. This alone does not change $0, as in gawk.
+pub fn extend_fields(s:State,line:Bytes,fs:Separator,n:usize)->Unit = {
+ if n==0 { return () }
+ if edited(s)==0 { materialize(s,line,fs) }
+ if n>=edited(s) {
+  for i in edited(s)..n+1 { put_field(s,i,source("")) }
   word_set(s.control,1,n+1)
  }
 }
 
 // Changing FS applies to subsequent input. Retain the current fields for
 // later actions, including END, until a new record replaces them.
-// Changing OFS flushes any pending $0 rebuild using the previous OFS.
-pub fn set_variable(f:Frame,id:usize,v:Value)->Unit = {
- if id==opt_fs(f.s) && edited(f.s)==0 { materialize(f.s,f.line,frame_fs(f)) }
- store(f.s,id,v)
+pub fn set_variable(s:State,line:Bytes,fs:Separator,id:usize,v:Value)->Unit = {
+ if id==opt_fs(s) && edited(s)==0 { materialize(s,line,fs) }
+ assign(s,id,v)
 }
 
-// Assignment to $0 resplits the record with the current FS while preserving
-// $0's own type. Field writes mark $0 dirty for lazy rebuild on next read.
-pub fn write_field_val(f:Frame,n:usize,val:Value)->Unit = {
- let s=f.s
- let vk=val.kind
- let vlo=if vk==3 then real_lo(val.num) else 0
- let vhi=if vk==3 then real_hi(val.num) else 0
- if n==0 then {
-  scratch { materialize(s,as_text(s,val),current_fs(s)) }
-  set_field_meta(s.field_vals,0,vk,vlo,vhi)
-  word_set(s.control,35,0)
- } else {
-  let v=s.fields
-  let fv=s.field_vals
-  let mut count=edited(s)
-  if count==0 {
-   materialize(s,f.line,frame_fs(f))
-   count=edited(s)
-  }
-  scratch { text_set(v,n,as_text(s,val)) }
-  set_field_meta(fv,n,vk,vlo,vhi)
-  if n>=count {
-   for i in count..n {
-    text_set(v,i,"")
-    set_field_meta(fv,i,2,0,0)
-   }
-   word_set(s.control,1,n+1)
-  }
+// Assignment to $0 splits the record again with the current FS while $0
+// keeps the type of the value. $0 follows other fields when it is next read.
+pub fn write_field(s:State,line:Bytes,fs:Separator,n:usize,v:Value)->Unit = {
+ if n==0 { scratch { materialize(s,as_text(s.formats,v),current_fs(s)) } }
+ else {
+  extend_fields(s,line,fs,n)
   word_set(s.control,35,1)
  }
+ put_field(s,n,v)
 }
-
-pub fn write_field(f:Frame,n:usize,text:Bytes)->Unit = write_field_val(f,n,source(text))
 
 // Publish all completed statements before a blocking read or a file
 // open that can terminate the process.

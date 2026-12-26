@@ -500,6 +500,9 @@ pub fn extract_prefilter(pat:Bytes)->Prefilter = {
    continue
   }
   if depth>0 { continue }
+  // A further repetition can make the preceding + optional. For example,
+  // a+{2,}* matches the empty string, so it cannot require an a.
+  if i>=2 && pat[i-2]==43 && (c==43 || c==63 || c==42 || c==123) { return Prefilter(0,"") }
   if c==46 || c==94 || c==36 || c==43 || c==63 || c==42 || c==123 {
    flush_run(mut run,run_is_prefix,out)
    run_is_prefix=false
@@ -560,3 +563,80 @@ pub fn locate_literal(pattern:Literal,text:Bytes,from:usize)->usize !{} = {
 }
 
 pub fn extent(pattern:Literal)->usize !{} = if pattern.mode==5 then 1 else pattern.text.len
+
+fn replacement(buf:Buffer,by matched:Bytes,posix:Bool)->Unit = {
+ let mut pos=0
+ while pos<by.len decreases by.len-pos {
+  if by[pos]==38 then buf_append(buf,matched)
+  else if by[pos]==92 && pos+1<by.len && contains("&\\",by[pos+1]) then {
+   // Traditional mode preserves a pair of backslashes except for the
+   // last pair immediately before & or \&. POSIX always folds the pair.
+   if !posix && by[pos+1]==92 && !starts_with(by,pos+2,"&") && !starts_with(by,pos+2,"\\&") {
+    buf_push(buf,92)
+   }
+   pos=pos+1
+   buf_push(buf,by[pos])
+  } else buf_push(buf,by[pos])
+  pos=pos+1
+ }
+}
+
+// Ignore an empty match immediately following a nonempty one. Consume one
+// byte after any other empty match to guarantee progress.
+pub fn replace(buf:Buffer,s:Bytes,re:Pattern,by:Bytes,all posix:Bool)->usize = {
+ let mut pos=0
+ let mut count=0
+ let mut allow_empty=true
+ while pos<=s.len decreases s.len+1-pos {
+  let start=regex_start(re,s,pos)
+  if start==s.len && !regex_found(re,s,pos) {
+   buf_append(buf,s[pos..s.len])
+   break
+  }
+  let end=regex_end(re,s,pos)
+  buf_append(buf,s[pos..start])
+  if start!=end || start!=pos || allow_empty {
+   replacement(buf,by,s[start..end],posix)
+   count=count+1
+  }
+  if !all || start==s.len {
+   buf_append(buf,s[end..s.len])
+   break
+  }
+  allow_empty=start==end
+  if allow_empty then {
+   buf_push(buf,s[end])
+   pos=end+1
+  } else { pos=end }
+ }
+ count
+}
+
+pub fn replace_literal(buf:Buffer,s:Bytes,pattern:Literal,by:Bytes,all posix:Bool)->usize = {
+ if pattern.mode==6 {
+  let pt=pattern.text
+  let start=rfind_byte(s,s.len,pt[0])
+  if start==s.len { return 0 }
+  buf_append(buf,s[0..start])
+  if by.len!=0 {
+   if find_any(by,0,"&\\")==by.len then buf_append(buf,by)
+   else replacement(buf,by,s[start..s.len],posix)
+  }
+  return 1
+ }
+ let mut pos=0
+ let mut count=0
+ let plain=find_any(by,0,"&\\")==by.len
+ while pos<s.len decreases s.len-pos {
+  let start=locate_literal(pattern,s,pos)
+  if start==usize_max() { break }
+  let end=start+extent(pattern)
+  buf_append(buf,s[pos..start])
+  if plain then buf_append(buf,by) else replacement(buf,by,s[start..end],posix)
+  pos=end
+  count=count+1
+  if !all { break }
+ }
+ if count!=0 { buf_append(buf,s[pos..s.len]) }
+ count
+}

@@ -1,0 +1,598 @@
+use apps.awk.columns.{Span,column_span,line_end}
+use apps.awk.fields.{Separator,first_marks,marked_field,record_field}
+use apps.awk.pattern.{Literal,analyze,extract_prefilter,locate_literal}
+use apps.awk.plan.{Node,Program,first_rule,is_cmp_op,node,node_a,node_b,node_c,node_op,node_tail,symbol_of}
+use apps.awk.project.{compile_output,render}
+use apps.awk.reader.{digits}
+use apps.awk.state.{Row,State,assign,current_fs,ofs,ors,reset_fields,sync}
+use apps.awk.store.{Store,add_to,load,load_number,slot,store_number}
+use apps.awk.values.{compare_num,numeric_text,read_number,relates_op,small_uint,source}
+
+// Many programs have a single rule that looks at a column or two of each
+// record. Filters test its pattern on the plain input, and a scan also does the
+// usual kinds of work without the virtual machine.
+pub type Check =
+ // Nothing to check, or nothing that a filter can.
+ Any | Unsure
+ // The text of column `index` against `text`, `terms`, `re` or `number`.
+ // Fixed is a literal at a place that `number` gives as in Literal.
+ | Same | OneOf | Includes | IncludesOne | Fixed | Matches | Amount | Size
+ // The number of the record, modulo `index` if that is not 0.
+ | Total | InFile
+ // The first record with this column, according to the counts in array `number`.
+ | Unseen
+// Which outcomes of a comparison satisfy a relation. Text that is no number
+// has no order to one, only its spelling has.
+pub type Relation = {less:Bool,equal:Bool,greater:Bool,unordered:Bool}
+pub type Filter = {check:Check,index:usize,text:Bytes,number:usize,rule:Relation,negate:Bool,re:Pattern,terms:WordMap}
+
+pub type Work =
+ // Run the action on the virtual machine.
+ Run
+ // Read all records, count them, print one or two columns, or any others.
+ | Read | Count | Columns | Output
+ // s+=$a, n[$a]++ and s[$b]+=$a.
+ | Sum | Tally | Totals
+// `counts` are variables that go up by one for each record. `alias` is one
+// set to column `rhs`. A sum can combine the column with a constant.
+pub type Extras = {counts:Words,steps:Words,alias:usize,rhs:usize,math:usize,factor:f64}
+// `filters` counts the parts of the pattern, connected by &&, that `test` and
+// `also` stand for. For a range they only look for its start, so leave them out
+// while rule `range` is open. They only pass records with the text `need`.
+// Searching for it takes some of the `credit` that each line adds to.
+pub type Scan = {work:Work,filters:usize,test:Filter,also:Filter,range:usize,need:Bytes,credit:Words,
+ target:usize,a:usize,b:usize,extra:Extras}
+
+fn relation(op:usize)->Relation !{} = Relation(relates_op(0,op),relates_op(1,op),relates_op(2,op),relates_op(3,op))
+fn filter(check:Check)->Filter = Filter(check,0,"",0,relation(25),false,regex_compile("",false),word_map())
+fn extras()->Extras = Extras(words(0),words(0),0,0,0,real(0))
+// Keep all records for the virtual machine.
+pub fn everything()->Scan = Scan(Run,0,filter(Any),filter(Any),0,"",words(1),0,0,0,extras())
+
+fn column(g:Program,id:usize)->usize = {
+ let nodes=g.nodes
+ if node_op(nodes,id)==7 && node_b(nodes,id)!=0 then node_b(nodes,id)-1 else usize_max()
+}
+
+// Lower a literal disjunction with an optional shared prefix and suffix.
+// Bare A|B and grouped X(A|B)Y are safe. ^A|B$ is not a whole-string
+// disjunction and goes through the regex engine with all other EREs.
+fn choices(s:Bytes,anchored:Bool)->WordMap = {
+ let terms=word_map()
+ if find_any(s,0,"[]$^.*+?{}\\")!=s.len { return terms }
+ let bar=find_byte(s,0,124)
+ if bar==s.len { return terms }
+ let start=find_byte(s,0,40)
+ let end=find_byte(s,0,41)
+ let bare=start==s.len && end==s.len
+ if bare && anchored { return terms }
+ if !bare && (start>=bar || bar>=end || end==s.len ||
+   find_byte(s,start+1,40)!=s.len || find_any(s,end+1,")|")!=s.len) {
+  return terms
+ }
+ let prefix=if bare then "" else s[0..start]
+ let suffix=if bare then "" else s[end+1..s.len]
+ let mut i=if bare then 0 else start+1
+ while i<=end decreases end+1-i {
+  let at=find_byte(s,i,124)
+  let stop=if at>end then end else at
+  let option=s[i..stop]
+  let text=if bare then option else join_bytes(prefix,join_bytes(option,suffix))
+  map_put(terms,text,1)
+  i=stop+1
+ }
+ terms
+}
+
+fn regex(index:usize,source:Bytes,negate:Bool)->Filter = {
+ let none=relation(25)
+ let re=regex_compile(source,false)
+ let known=analyze(source)
+ let anchored=source.len>=2 && source[0]==94 && source[source.len-1]==36
+ let text=if anchored then source[1..source.len-1] else source
+ let terms=choices(text,anchored)
+ if known.mode==1 || known.mode==6 { return Filter(Includes,index,known.text,0,none,negate,re,terms) }
+ if known.mode==4 { return Filter(Same,index,known.text,0,none,negate,re,terms) }
+ if known.mode!=0 { return Filter(Fixed,index,known.text,known.mode,none,negate,re,terms) }
+ if find_any(text,0,"[]$^.*+?(){}|\\")==text.len { return Filter(if anchored then Same else Includes,index,text,0,none,negate,re,terms) }
+ if map_len(terms)!=0 { return Filter(if anchored then OneOf else IncludesOne,index,"",0,none,negate,re,terms) }
+ Filter(Matches,index,"",0,none,negate,re,terms)
+}
+
+// The filter for a pattern, or Unsure if there is none.
+fn compile_test(g:Program,s:State,id:usize)->Filter = {
+ if id==0 { return filter(Any) }
+ let nodes=g.nodes
+ let negate=node_op(nodes,id)==32
+ let x=if negate then node_a(nodes,id) else id
+ let op=node_op(nodes,x)
+ let a=node_a(nodes,x)
+ let b=node_b(nodes,x)
+ let nothing=regex_compile("",false)
+ if op==12 { return regex(0,symbol_of(g.p.pool,a),negate) }
+ if op==42 && node_op(nodes,a)==8 {
+  let key=column(g,node_b(nodes,a))
+  if key==usize_max() { return filter(Unsure) }
+  return Filter(Unseen,key,"",node_a(nodes,a),relation(25),!negate,nothing,word_map())
+ }
+ if op!=27 && op!=28 && !is_cmp_op(op) { return filter(Unsure) }
+ let n=column(g,a)
+ let right=node_op(nodes,b)
+ if op==27 || op==28 {
+  if right!=12 || n==usize_max() { return filter(Unsure) }
+  return regex(n,symbol_of(g.p.pool,node_a(nodes,b)),negate!=(op==28))
+ }
+ if n!=usize_max() && right==11 && (op==25 || op==26) {
+  return Filter(Same,n,symbol_of(g.p.pool,node_a(nodes,b)),0,relation(25),negate!=(op==26),nothing,word_map())
+ }
+ let mut value=0
+ if right==9 && node_c(nodes,b)==1 { value=node_b(nodes,b) }
+ else if right==1 {
+  // An option such as -v min=20 counts as a constant if nothing changes it.
+  let name=node_a(nodes,b)
+  let v=load(s.store.slots,name)
+  let text=v.text
+  if map_has(g.writes,symbol_of(g.p.pool,name)) || v.kind!=2 || !digits(text) ||
+    text.len>9 || (text.len>1 && text[0]==48) { return filter(Unsure) }
+  value=parse_num(text)
+ } else { return filter(Unsure) }
+ let rule=relation(op)
+ if n!=usize_max() { return Filter(Amount,n,number_text(value),value,rule,negate,nothing,word_map()) }
+ let mut left=a
+ let mut divisor=0
+ if node_op(nodes,left)==49 {
+  let of=column(g,node_a(nodes,left))
+  return if of==usize_max() then filter(Unsure) else Filter(Size,of,"",value,rule,negate,nothing,word_map())
+ }
+ if node_op(nodes,left)==18 {
+  let by=node_b(nodes,left)
+  if node_op(nodes,by)!=9 || node_c(nodes,by)!=1 || node_b(nodes,by)==0 { return filter(Unsure) }
+  divisor=node_b(nodes,by)
+  left=node_a(nodes,left)
+ }
+ let which=node_op(nodes,left)
+ if which!=3 && which!=4 { return filter(Unsure) }
+ Filter(if which==3 then Total else InFile,divisor,"",value,rule,negate,nothing,word_map())
+}
+
+fn weigh(rule:Relation,x y:usize)->Bool !{} = if x<y then rule.less else if x>y then rule.greater else rule.equal
+
+fn equals_one(terms:WordMap,text:Bytes)->Bool = {
+ for i in 0..map_len(terms) { if text==map_key(terms,i) { return true } }
+ false
+}
+
+fn includes_one(terms:WordMap,text:Bytes)->Bool = {
+ for i in 0..map_len(terms) {
+  let term=map_key(terms,i)
+  if term.len==0 || find_bytes(text,0,term)<text.len { return true }
+ }
+ false
+}
+
+// Compare a column with the number n, or with its digits if it is no number.
+fn compares(rule:Relation,text:Bytes,n:usize,digits:Bytes)->Bool = {
+ let x=small_uint(text)
+ if x!=usize_max() { return weigh(rule,x,n) }
+ let order=if numeric_text(text) then compare_num(read_number(text),real(n)) else compare_bytes(text,digits)
+ if order==3 then rule.unordered else weigh(rule,order,1)
+}
+
+// Has no record had this column before? Count it for the next time.
+fn unseen(a:Store,array:usize,text:Bytes)->Bool = add_to(a.slots,slot(a,array,text),real(1))==real(0)
+
+// The record src[start..end], after reading `lines` records from where a
+// search began. Without `found`, it is only the last one and does not count.
+pub type Line = {start:usize,end:usize,lines:usize,found:Bool}
+
+// Test one part of the pattern. A second test, if any, sees the same
+// record and runs only when the first one succeeds.
+fn accepts(a:Store,test:Filter,src:Bytes,start end:usize,fs:Separator,nr fnr:usize)->Bool = {
+ let index=if test.check==Total || test.check==InFile then 0 else test.index
+ let text=if index==0 then src[start..end] else record_field(src,start,end,fs,index)
+ let yes=match test.check {
+  Any | Unsure => true,
+  Same => text==test.text,
+  OneOf => if map_len(test.terms)>4 then map_has(test.terms,text) else equals_one(test.terms,text),
+  Includes => test.text.len==0 || find_bytes(text,0,test.text)<text.len,
+  IncludesOne => includes_one(test.terms,text),
+  Fixed => locate_literal(Literal(test.number,test.text),text,0)!=usize_max(),
+  Matches => regex_test(test.re,text),
+  Size => weigh(test.rule,text.len,test.number),
+  Amount => compares(test.rule,text,test.number,test.text),
+  Total => weigh(test.rule,if test.index==0 then nr else nr%test.index,test.number),
+  InFile => weigh(test.rule,if test.index==0 then fnr else fnr%test.index,test.number),
+  Unseen => unseen(a,test.number,text)
+ }
+ yes!=test.negate
+}
+
+// Read on from pos to the next record that the filters let through.
+pub fn seek(a:Store,q:Scan,src:Bytes,pos:usize,fs:Separator,nr fnr:usize)->Line = {
+ let need=q.need
+ let last=if src[src.len-1]==10 then src.len-1 else src.len
+ let mut credit=word_get(q.credit,0)
+ let mut at=pos
+ let mut start=pos
+ let mut end=pos
+ let mut lines=0
+ let mut found=false
+ while at<src.len && !found decreases src.len-at {
+  start=at
+  if need.len!=0 && credit>=8 {
+   // Go to the next line with the text, or the last line if there is none.
+   let hit=find_bytes(src,at,need)
+   let stop=if hit<src.len then hit else last
+   let back=rfind_byte(src[at..stop],stop-at,10)
+   if back<stop-at { start=at+back+1 }
+   let passed=count_byte(src[at..start],10)
+   lines=lines+passed
+   credit=if passed>56 then 64 else credit-8+passed
+  }
+  credit=if credit<64 then credit+1 else 64
+  end=find_byte(src,start,10)
+  at=if end==src.len then end else end+1
+  lines=lines+1
+  found=accepts(a,q.test,src,start,end,fs,nr+lines,fnr+lines) &&
+   (q.filters!=2 || accepts(a,q.also,src,start,end,fs,nr+lines,fnr+lines))
+ }
+ word_set(q.credit,0,credit)
+ Line(start,end,lines,found)
+}
+
+pub fn body(g:Program,id:usize)->usize = {
+ let nodes=g.nodes
+ if node_op(nodes,id)==63 then node_a(nodes,id) else id
+}
+
+// A single unguarded if without an else has the same control flow as
+// a pattern on its rule. Preserve the original tree for the evaluator.
+pub fn normalized(g:Program,r:Node)->Node = {
+ let nodes=g.nodes
+ let stmt_id=body(g,r.c)
+ if r.a==0 && r.b==0 && node_op(nodes,stmt_id)==64 && node_tail(nodes,stmt_id)==0 && node_c(nodes,stmt_id)==0 then
+  Node(78,node_a(nodes,stmt_id),0,node_b(nodes,stmt_id),r.tail) else r
+}
+
+// NR - FNR is the number of records read from earlier files. Both
+// counters advance together, so comparisons between them are constant
+// for a whole file. Never discard a range or a side-effecting expression.
+pub fn phase(g:Program,r:Node,base:usize)->Node = {
+ let rule=normalized(g,r)
+ if rule.b!=0 || rule.a==0 { return rule }
+ let nodes=g.nodes
+ let p_op=node_op(nodes,rule.a)
+ if !is_cmp_op(p_op) { return rule }
+ let lop=node_op(nodes,node_a(nodes,rule.a))
+ let rop=node_op(nodes,node_b(nodes,rule.a))
+ if (lop!=3 && lop!=4) || (rop!=3 && rop!=4) { return rule }
+ let order=if base==0 || lop==rop then 1 else if lop==3 then 2 else 0
+ Node(if relates_op(order,p_op) then 78 else 81,0,0,rule.c,rule.tail)
+}
+
+fn first_active(g:Program,id base:usize)->usize = {
+ let nodes=g.nodes
+ let mut current=id
+ let mut left=word_len(nodes)
+ while current!=0 decreases left {
+  let r=node(g,current)
+  if r.op==78 && phase(g,r,base).op!=81 { break }
+  current=r.tail
+  left=left-1
+ }
+ current
+}
+
+fn ends_record(g:Program,r:Node)->Bool = {
+ if r.a!=0 || r.b!=0 { return false }
+ let nodes=g.nodes
+ let mut id=body(g,r.c)
+ let mut left=word_len(nodes)
+ while id!=0 decreases left {
+  if node_op(nodes,id)==74 { return true }
+  id=node_tail(nodes,id)
+  left=left-1
+ }
+ false
+}
+
+// Do the filters of a scan count records in this array?
+fn counts_in(q:Scan,array:usize)->Bool =
+ (q.test.check==Unseen && q.test.number==array) || (q.also.check==Unseen && q.also.number==array)
+
+fn counted(counts:Words,id:usize)->Bool = {
+ for i in 0..word_len(counts) {
+  if word_get(counts,i)==id { return true }
+ }
+ false
+}
+
+fn do_work(q:Scan,work:Work,target a b:usize,extra:Extras)->Scan =
+ Scan(work,q.filters,q.test,q.also,q.range,q.need,q.credit,target,a,b,extra)
+
+// Recognise the work of a rule whose pattern the filters test completely.
+fn recognise(g:Program,s:State,rule:Node,run:Scan)->Scan = {
+ let nodes=g.nodes
+ let counts=words(0)
+ let steps=words(0)
+ let mut id=body(g,rule.c)
+ let mut left=word_len(nodes)
+ let mut action=0
+ let mut alias=0
+ let mut rhs=0
+ // Besides one action, there may be variables that count the records and
+ // one that is set to a column. They get their last value after the scan.
+ while id!=0 decreases left {
+  left=left-1
+  let op=node_op(nodes,id)
+  let x=node_a(nodes,id)
+  let current=id
+  id=node_tail(nodes,id)
+  if op==74 { break }
+  if op!=62 && op!=75 { return run }
+  if op==62 && node_op(nodes,node_a(nodes,x))==1 {
+   let change=node_op(nodes,x)
+   let name=node_a(nodes,node_a(nodes,x))
+   if change==42 || change==44 {
+    if name==alias || load(s.store.slots,name).kind!=0 { return run }
+    word_push(counts,name)
+    continue
+   }
+   if change==35 && action==0 && alias==0 && !counted(counts,name) && column(g,node_b(nodes,x))!=usize_max() {
+    alias=name
+    rhs=node_b(nodes,x)
+    continue
+   }
+  }
+  if action!=0 { return run }
+  action=current
+ }
+ let extra=Extras(counts,steps,alias,if alias==0 then 0 else column(g,rhs),0,real(0))
+ if action==0 { return if alias!=0 || word_len(counts)==0 then run else do_work(run,Count,0,0,0,extra) }
+ let x=node_a(nodes,action)
+ if node_op(nodes,action)==75 {
+  if !compile_output(g,steps,x,alias,rhs) { return run }
+  // Steps have four words each. Keep one or two columns out of them.
+  let size=word_len(steps)
+  let one=size==4 && word_get(steps,0)==0
+  let two=size==12 && word_get(steps,0)==0 && word_get(steps,4)==2 && word_get(steps,8)==0
+  if !one && !two { return do_work(run,Output,0,0,0,extra) }
+  return do_work(run,Columns,0,word_get(steps,1),if two then word_get(steps,9) else usize_max(),extra)
+ }
+ let change=node_op(nodes,x)
+ let target=node_a(nodes,x)
+ let name=node_a(nodes,target)
+ let grouped=node_op(nodes,target)==8
+ if change!=36 && (!grouped || (change!=42 && change!=44)) { return run }
+ let mut key=0
+ if grouped {
+  // The filter must not see an array that the scan changes.
+  if counts_in(run,name) { return run }
+  let k=node_b(nodes,target)
+  key=column(g,if alias!=0 && node_op(nodes,k)==1 && node_a(nodes,k)==alias then rhs else k)
+  if key==usize_max() { return run }
+  if change!=36 { return do_work(run,Tally,name,key,0,extra) }
+ } else if node_op(nodes,target)!=1 || alias!=0 || counted(counts,name) { return run }
+ let value=node_b(nodes,x)
+ let work=if grouped then Totals else Sum
+ let index=column(g,value)
+ if index!=usize_max() { return do_work(run,work,name,index,key,extra) }
+ let math=node_op(nodes,value)
+ if math<14 || math>17 { return run }
+ let swap=(math==14 || math==16) && column(g,node_a(nodes,value))==usize_max()
+ let of=column(g,if swap then node_b(nodes,value) else node_a(nodes,value))
+ let known=if swap then node_a(nodes,value) else node_b(nodes,value)
+ let kind=node_op(nodes,known)
+ if of==usize_max() || (kind!=9 && kind!=10) { return run }
+ let factor=if kind==9 then real(node_b(nodes,known)) else real_bits(node_b(nodes,known),node_c(nodes,known))
+ if math==17 && factor==real(0) { return run }
+ do_work(run,work,name,of,key,Extras(counts,steps,0,0,math,factor))
+}
+
+// The parts of a pattern that && connects, from left to right.
+pub fn conjuncts(nodes:Words,id:usize)->Vec[usize] = {
+ let mut found=Vec[usize]()
+ let mut at=id
+ let mut left=word_len(nodes)
+ while node_op(nodes,at)==30 decreases left {
+  left=left-1
+  found.push(node_b(nodes,at))
+  at=node_a(nodes,at)
+ }
+ if at!=0 { found.push(at) }
+ let mut parts=Vec[usize]()
+ for i in 0..found.len { parts.push(found[found.len-1-i]) }
+ move(parts)
+}
+
+// The filters and the work for a file. `base` is NR-FNR.
+pub fn compile_scan(g:Program,s:State,base:usize)->Scan = {
+ let all=everything()
+ let id=first_active(g,first_rule(g),base)
+ if id==0 { return do_work(all,Read,0,0,0,all.extra) }
+ let r=phase(g,node(g,id),base)
+ if !ends_record(g,r) && first_active(g,r.tail,base)!=0 { return all }
+ let parts=conjuncts(g.nodes,r.a)
+ let test=if parts.len>0 then compile_test(g,s,parts[0]) else all.test
+ let also=if parts.len>1 then compile_test(g,s,parts[1]) else all.also
+ if test.check==Unsure { return all }
+ let sure=also.check!=Unsure
+ let ranged=r.b!=0
+ let filters=if parts.len==0 then 0 else if sure && parts.len>1 then 2 else 1
+ let first=if parts.len==0 then 0 else parts[0]
+ let regex=if node_op(g.nodes,first)==27 then node_b(g.nodes,first) else first
+ let need=if node_op(g.nodes,regex)==12 then extract_prefilter(symbol_of(g.p.pool,node_a(g.nodes,regex))).lit else ""
+ let q=Scan(Run,filters,test,if sure then also else all.also,if ranged then id else 0,if need.len<2 then "" else need,all.credit,0,0,0,all.extra)
+ // The machine tests the start of a range again, which must not count twice.
+ if ranged && (q.test.check==Unseen || q.also.check==Unseen) { return all }
+ if ranged || filters<parts.len then q else recognise(g,s,r,q)
+}
+
+// What a pass over all records found: how many there are, the last one, the last
+// one that the filters let through and how many of those there are.
+type Pass = {lines:usize,last:Span,kept:Span,sum:f64,hits:usize}
+
+// Add up column n of every record.
+fn sum_column(src:Bytes,c:u8,n:usize,first:f64)->Pass !{} = {
+ let mut lines=0
+ let mut start=0
+ let mut end=0
+ let mut sum=first
+ let mut pos=0
+ while pos<src.len decreases src.len-pos {
+  start=pos
+  end=line_end(src,pos)
+  let at=column_span(src,pos,end,c,n)
+  sum=sum+read_number(src[at.start..at.stop])
+  lines=lines+1
+  pos=if end==src.len then end else end+1
+ }
+ let last=Span(start,end)
+ Pass(lines,last,last,sum,lines)
+}
+
+// Add what a scan has counted for each key to an array.
+fn merge(s:State,array:usize,counts:WordMap)->Unit = {
+ for i in 0..map_len(counts) {
+  let key=map_key(counts,i)
+  let before=add_to(s.store.slots,slot(s.store,array,key),real(map_get(counts,key)))
+ }
+}
+
+// Count records or add up a column, for each key if there is one.
+fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Pass = {
+ let slots=s.store.slots
+ let math=q.extra.math
+ let factor=q.extra.factor
+ let tally=word_map()
+ // The total in slot `id`, for `key` if there are several.
+ let mut id=if q.work==Sum then q.target else 0
+ let mut key=""
+ let mut sum=load_number(slots,id)
+ let mut start=0
+ let mut end=0
+ let mut kept=Span(0,0)
+ let mut lines=0
+ let mut hits=0
+ let mut pos=0
+ while pos<src.len decreases src.len-pos {
+  start=pos
+  if q.filters==0 {
+   end=find_byte(src,pos,10)
+   lines=lines+1
+  } else {
+   let at=seek(s.store,q,src,pos,fs,prior.nr+lines,prior.fnr+lines)
+   start=at.start
+   end=at.end
+   lines=lines+at.lines
+   if !at.found { break }
+   kept=Span(start,end)
+  }
+  pos=if end==src.len then end else end+1
+  hits=hits+1
+  if q.work==Count { continue }
+  let cell=record_field(src,start,end,fs,q.a)
+  if q.work==Tally {
+   map_add(tally,cell,1)
+   continue
+  }
+  if q.work==Totals {
+   let now=record_field(src,start,end,fs,q.b)
+   if id==0 || now!=key {
+    if id!=0 { store_number(slots,id,sum) }
+    key=now
+    id=slot(s.store,q.target,key)
+    sum=load_number(slots,id)
+   }
+  }
+  let n=read_number(cell)
+  sum=sum+(if math==0 then n else if math==14 then n+factor else if math==15 then n-factor else if math==16 then n*factor else n/factor)
+ }
+ merge(s,q.target,tally)
+ if id!=0 && hits!=0 { store_number(slots,id,sum) }
+ let last=Span(start,end)
+ Pass(lines,last,if q.filters==0 then last else kept,sum,hits)
+}
+
+// Print something from each record.
+fn write_all(g:Program,s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Pass = {
+ let columns=q.work==Columns
+ let direct=q.need.len==0 && q.filters<=1
+ let length_only=q.test.check==Size && q.test.index==0
+ let plain=columns && fs.spaces && q.a!=0 && q.b!=0
+ let sep=ofs(s)
+ let mark=ors(s)
+ let newline=mark=="\n"
+ let buf=s.buf
+ let mut start=0
+ let mut end=0
+ let mut kept=Span(0,0)
+ let mut lines=0
+ let mut hits=0
+ let mut pos=0
+ while pos<src.len decreases src.len-pos {
+  start=pos
+  if direct {
+   end=find_byte(src,pos,10)
+   lines=lines+1
+  } else {
+   let at=seek(s.store,q,src,pos,fs,prior.nr+lines,prior.fnr+lines)
+   start=at.start
+   end=at.end
+   lines=lines+at.lines
+   if !at.found { break }
+  }
+  pos=if end==src.len then end else end+1
+  if direct && q.filters!=0 {
+   if length_only {
+    if weigh(q.test.rule,end-start,q.test.number)==q.test.negate { continue }
+   } else if !accepts(s.store,q.test,src,start,end,fs,prior.nr+lines,prior.fnr+lines) { continue }
+  }
+  kept=Span(start,end)
+  hits=hits+1
+  if plain then {
+   let marks=first_marks(src,start,end)
+   buf_append(buf,marked_field(src,start,end,q.a,marks))
+   if q.b!=usize_max() {
+    buf_append(buf,sep)
+    buf_append(buf,marked_field(src,start,end,q.b,marks))
+   }
+  } else if columns then {
+   buf_append(buf,record_field(src,start,end,fs,q.a))
+   if q.b!=usize_max() {
+    buf_append(buf,sep)
+    buf_append(buf,record_field(src,start,end,fs,q.b))
+   }
+  } else render(g,q.extra.steps,buf,src,start,end,fs,sep,prior.nr+lines,prior.fnr+lines)
+  if newline then buf_push(buf,10) else buf_append(buf,mark)
+  sync(s)
+ }
+ let last=Span(start,end)
+ Pass(lines,last,kept,real(0),hits)
+}
+
+// Do the work of a scan for the records of src and return the last one.
+pub fn scan(g:Program,s:State,q:Scan,prior:Row,src:Bytes)->Row = {
+ if src.len==0 { return prior }
+ reset_fields(s)
+ let slots=s.store.slots
+ let x=q.extra
+ if q.work==Read {
+  // END may refer to the last record even when there are no rule bodies.
+  let end=if src[src.len-1]==10 then src.len-1 else src.len
+  let lines=count_byte(src,10)+(if end==src.len then 1 else 0)
+  let last=rfind_byte(src,end,10)
+  let start=if last==src.len then 0 else last+1
+  return Row(src[start..end],prior.file,prior.nr+lines,prior.fnr+lines)
+ }
+ let fs=current_fs(s)
+ let whole=q.work==Sum && q.filters==0 && fs.one && !fs.spaces && q.a>0 && x.math==0
+ let pass=if whole then sum_column(src,fs.c,q.a,load_number(slots,q.target))
+  else if q.work==Columns || q.work==Output then write_all(g,s,q,prior,src,fs) else reduce(s,q,prior,src,fs)
+ if whole { store_number(slots,q.target,pass.sum) }
+ if pass.hits!=0 {
+  if x.alias!=0 { assign(s,x.alias,source(record_field(src,pass.kept.start,pass.kept.stop,fs,x.rhs))) }
+  for i in 0..word_len(x.counts) { let before=add_to(slots,word_get(x.counts,i),real(pass.hits)) }
+ }
+ Row(src[pass.last.start..pass.last.stop],prior.file,prior.nr+pass.lines,prior.fnr+pass.lines)
+}

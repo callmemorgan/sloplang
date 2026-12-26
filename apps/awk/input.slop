@@ -4,7 +4,6 @@ use apps.awk.state.{State,Cursor,apply_assignment,flush,fail_state,failed_state}
 // top-level loop and getline consume this queue, so a record is never
 // processed twice. Meta slots hold the next argument, input phase, files
 // opened, current argument + 1, queue cursor and size, NR and FNR.
-pub type InputLine = {ok:Bool,text:Bytes}
 
 pub fn reads(s:State)->Bool !{state} = word_get(s.control,21)!=0
 pub fn record_number(s:State)->usize !{state} = word_get(s.cursor.meta,6)
@@ -111,26 +110,24 @@ fn fill(s:State)->Unit = {
  word_set(c.meta,5,count)
 }
 
-pub fn pull(s:State)->InputLine = {
- let c=s.cursor
- let m=c.meta
+// Read on until the queue holds a record or the input ends.
+pub fn refill(s:State)->Unit = {
  let mut remaining=usize_max()
- while word_get(m,4)==word_get(m,5) decreases remaining {
+ while !queued(s.cursor) decreases remaining {
   flush(s)
-  if failed_state(s.p_state) || !advance(s) { return InputLine(false,"") }
+  if failed_state(s.p_state) || !advance(s) { return () }
   scratch { fill(s) }
   remaining=remaining-1
  }
- buffered(c)
 }
 
 pub fn queued(c:Cursor)->Bool !{state} = word_get(c.meta,4)<word_get(c.meta,5)
 
-pub fn buffered(c:Cursor)->InputLine !{state,alloc} = {
+pub fn buffered(c:Cursor)->Bytes !{state,alloc} = {
  let m=c.meta
  let index=word_get(m,4)
  word_set(m,4,index+1)
  word_set(m,6,word_get(m,6)+1)
  word_set(m,7,word_get(m,7)+1)
- InputLine(true,text_get(c.lines,index))
+ text_get(c.lines,index)
 }

@@ -1,4 +1,4 @@
-use apps.awk.columns.{column_span}
+use apps.awk.columns.{Span,column_span}
 use apps.awk.pattern.{normalize_regex}
 
 // Slice the original record. A plain separator preserves empty fields, while
@@ -9,57 +9,79 @@ pub fn separator(s:Bytes)->Separator =
  Separator(s==" ",s.len==1,if s.len==1 then s[0] else narrow(0),
   s.len>1,regex_compile(if s.len>1 then normalize_regex(s) else "",false))
 
-pub fn fs_mode_of(fs:Separator)->usize !{} =
- if fs.spaces then 1 else if fs.one then 2 else if fs.many then 3 else 0
-
-pub fn skip_space(s:Bytes,start:usize)->usize = {
- let mut pos=start
- while pos<s.len && (s[pos]==32 || s[pos]==9) decreases s.len-pos { pos=pos+1 }
- pos
-}
-
-pub fn space_end(s:Bytes,start:usize)->usize = find_any(s,start," \t")
-
 pub fn skip_ws(s:Bytes,start:usize)->usize = {
  let mut pos=start
  while pos<s.len && (s[pos]==32 || s[pos]==9 || s[pos]==10) decreases s.len-pos { pos=pos+1 }
  pos
 }
 
-pub fn ws_end(s:Bytes,start:usize)->usize = find_any(s,start," \t\n")
+fn ws_end(s:Bytes,start:usize)->usize = find_any(s,start," \t\n")
 
-pub fn plain_field(s:Bytes,spaces:Bool,c:u8,n:usize)->Bytes = {
- if n==0 { return s }
- let mut pos=0
- for i in 1..n {
-  pos=if spaces then space_end(s,skip_space(s,pos)) else find_byte(s,pos,c)
-  if pos==s.len { return "" }
-  pos=pos+1
- }
- if spaces { pos=skip_space(s,pos) }
- let stop=if spaces then space_end(s,pos) else find_byte(s,pos,c)
- s[pos..stop]
+// Fields between blanks begin and end where blanks turn into other bytes or
+// back. Mark these turns in up to 64 bytes, given the marks of the blanks.
+// `before` is 1 at the start of a record and after a blank.
+fn turns(blank before:u64,left:usize)->u64 !{} = {
+ let all=blank^(blank<<1 | before)
+ if left<64 then all&((1<<left) -% 1) else all
 }
 
-// Field n between blanks.
-fn blank_field(s:Bytes,n:usize)->Bytes = {
- if n==0 { return s }
- let mut pos=0
- for i in 1..n {
-  pos=space_end(s,skip_space(s,pos))
-  if pos==s.len { return "" }
-  pos=pos+1
- }
- pos=skip_space(s,pos)
- s[pos..space_end(s,pos)]
-}
+// The first block of a record often covers all the fields we print.
+// Share its field boundaries between columns.
+pub fn first_marks(s:Bytes,pos end:usize)->u64 = turns(mark_any(s,pos," \t"),1,end-pos)
 
-// Field n of the record s[pos..end].
-pub fn record_field(s:Bytes,pos end:usize,fs:Separator,n:usize)->Bytes = {
- if fs.spaces { return blank_field(s[pos..end],n) }
- if n==0 || !fs.one { return field(s[pos..end],fs,n) }
- let at=column_span(s,pos,end,fs.c,n)
+pub fn marked_field(s:Bytes,pos end n:usize,first:u64)->Bytes = {
+ let mut marks=first
+ for i in 1..n {
+  if marks==0 { break }
+  marks=marks&(marks -% 1)
+  marks=marks&(marks -% 1)
+ }
+ let more=marks&(marks -% 1)
+ if more!=0 { return s[pos+trailing_zeros(marks)..pos+trailing_zeros(more)] }
+ if end-pos<=64 { return if marks==0 then "" else s[pos+trailing_zeros(marks)..end] }
+ let at=blank_span(s,pos,end,n)
  s[at.start..at.stop]
+}
+
+// Field n between blanks in s[pos..end], or its end if there are not as many.
+fn blank_span(s:Bytes,pos end:usize,n:usize)->Span = {
+ let mut at=pos
+ let mut before:u64=1
+ let mut start=end
+ let mut left=2*n
+ while at<end decreases end-at {
+  let blank=mark_any(s,at," \t")
+  let mut marks=turns(blank,before,end-at)
+  while marks!=0 decreases left {
+   left=left-1
+   let turn=at+trailing_zeros(marks)
+   if left==1 { start=turn }
+   if left==0 { return Span(start,turn) }
+   marks=marks&(marks -% 1)
+  }
+  before=blank>>63
+  at=if end-at>64 then at+64 else end
+ }
+ Span(start,end)
+}
+
+// Field n of the record s[pos..end], or the whole record for 0. Give the
+// buffer that the record is in, as comparisons can then go on past its end.
+pub fn record_field(s:Bytes,pos end:usize,fs:Separator,n:usize)->Bytes = {
+ let line=s[pos..end]
+ if n==0 { return line }
+ if fs.one {
+  let at=if fs.spaces then blank_span(s,pos,end,n) else column_span(s,pos,end,fs.c,n)
+  return s[at.start..at.stop]
+ }
+ if !fs.many { return if n<=line.len then line[n-1..n] else "" }
+ let mut start=0
+ for i in 1..n {
+  let next=next_separator(line,fs.re,start).end
+  if next==line.len { return "" }
+  start=next
+ }
+ line[start..next_separator(line,fs.re,start).start]
 }
 
 type Delimiter = {start:usize,end:usize}
@@ -76,19 +98,6 @@ fn next_separator(s:Bytes,re:Pattern,start:usize)->Delimiter = {
   i=begin+1
  }
  Delimiter(s.len,s.len)
-}
-
-pub fn field(s:Bytes,fs:Separator,n:usize)->Bytes = {
- if fs.one { return plain_field(s,fs.spaces,fs.c,n) }
- if n==0 { return s }
- if !fs.many { return if n<=s.len then s[n-1..n] else "" }
- let mut pos=0
- for i in 1..n {
-  let end=next_separator(s,fs.re,pos).end
-  if end==s.len { return "" }
-  pos=end
- }
- s[pos..next_separator(s,fs.re,pos).start]
 }
 
 // A cursor visits an entire record once for split and field mutation.
@@ -117,73 +126,101 @@ pub fn cell(s:Bytes,fs:Separator,start:usize)->Cell = {
  Cell(s[start..start+1],if start+1==s.len then s.len+1 else start+1)
 }
 
-fn push_span(spans:Words,idx start end:usize)->Unit = {
- let at=idx*2
- if at+1>=word_len(spans) {
-  while word_len(spans)<=at decreases at+1-word_len(spans) { word_push(spans,0) }
-  word_push(spans,0)
+// Record where the fields of the record `line` are, until there are `target` or
+// the record ends. Field k goes to spans[2*k..2*k+2] as its start and end.
+// State's control words 5 to 7 keep the place: the number of fields found,
+// where to go on and whether that was all.
+pub fn split_line(line:Bytes,fs:Separator,spans control:Words,target:usize)->Unit = {
+ let full=begin_split(spans,line.len,target)
+ let mut to=2*word_get(control,5)+2
+ let mut at=word_get(control,6)
+ if at==0 { at=first_cell(line,fs) }
+ while at<=line.len && to<full decreases line.len+1-at {
+  let part=cell(line,fs,at)
+  word_set(spans,to,at)
+  word_set(spans,to+1,at+part.text.len)
+  to=to+2
+  at=part.next
  }
- word_set(spans,at,start)
- word_set(spans,at+1,end)
+ end_split(control,to,at,at>line.len)
 }
 
-// Incrementally populate half-open [start, end) field spans into `spans`
-// (1-based: field k is at 2*k, 2*k+1) using control[5]=cached_count,
-// control[6]=scan_pos, control[7]=scan_done. Stops once cached_count >= target
-// or the entire record has been scanned. Passing target == usize_max() scans
-// the entire record (for NF).
-pub fn scan_fields_to(line:Bytes,fs_mode fs_byte:usize,re:Pattern,spans control:Words,target:usize)->Unit = {
- let mut cached=word_get(control,5)
- if cached>=target || word_get(control,7)!=0 { return () }
- let mut pos=word_get(control,6)
- if cached==0 {
-  pos=if fs_mode==1 then skip_space(line,0) else 0
-  if pos==line.len {
-   word_set(control,6,line.len+1)
-   word_set(control,7,1)
-   return ()
+// The same for fields between blanks in the record src[from..from+size].
+pub fn split_blanks(src:Bytes,from size:usize,spans control:Words,target:usize)->Unit = {
+ let full=begin_split(spans,size,target)
+ let mut to=2*word_get(control,5)+2
+ let mut at=word_get(control,6)
+ let mut before:u64=1
+ while at<size && to<full decreases size-at {
+  let blank=mark_any(src,from+at," \t")
+  let mut marks=turns(blank,before,size-at)
+  while marks!=0 && to<full decreases full-to {
+   word_set(spans,to,at+trailing_zeros(marks))
+   to=to+1
+   marks=marks&(marks -% 1)
   }
+  before=blank>>63
+  at=if size-at>64 then at+64 else size
  }
- let len=line.len
- let mut remaining=len+2
- while cached<target && pos<=len && remaining>0 decreases remaining {
-  remaining=remaining-1
-  let mut stop=pos
-  let mut next=len+1
-  if fs_mode==1 {
-   stop=space_end(line,pos)
-   let after=skip_space(line,stop)
-   next=if after==len then len+1 else after
-  } else if fs_mode==2 {
-   stop=find_byte(line,pos,narrow(fs_byte))
-   next=stop+1
-  } else {
-   let d=next_separator(line,re,pos)
-   stop=d.start
-   next=if d.start==len then len+1 else d.end
-  }
-  cached=cached+1
-  push_span(spans,cached,pos,stop)
-  pos=next
+ // The last field can go up to the end of the record.
+ if to%2!=0 {
+  word_set(spans,to,size)
+  to=to+1
  }
- word_set(control,5,cached)
- word_set(control,6,pos)
- if pos>len { word_set(control,7,1) }
+ end_split(control,to,if to==full then word_get(spans,to-1) else size,to<full)
 }
 
-pub fn field_count(s:Bytes,fs:Separator)->usize = {
- if !fs.one && !fs.many { return s.len }
+// Make room for `target` fields, or for all that a record of `size` bytes can
+// have. Returns the end of that room.
+fn begin_split(spans:Words,size target:usize)->usize = {
+ let full=2*(if target<size+1 then target else size+1)+2
+ while word_len(spans)<full decreases full-word_len(spans) { word_push(spans,0) }
+ full
+}
+
+fn end_split(control:Words,to at:usize,all:Bool)->Unit = {
+ word_set(control,5,to/2-1)
+ word_set(control,6,at)
+ if all { word_set(control,7,1) }
+}
+
+fn count_marks(m:u64)->usize !{} = {
  let mut n=0
- let mut i=first_cell(s,fs)
- while i<=s.len decreases s.len+1-i {
-  i=cell(s,fs,i).next
+ let mut rest=m
+ while rest!=0 decreases 64-n {
+  rest=rest&(rest -% 1)
+  n=n+1
+ }
+ n
+}
+
+// How many fields the record s[pos..end] has.
+pub fn field_count(s:Bytes,pos end:usize,fs:Separator)->usize = {
+ let line=s[pos..end]
+ let mut n=0
+ if fs.spaces {
+  let mut at=pos
+  let mut before:u64=1
+  while at<end decreases end-at {
+   let blank=mark_any(s,at," \t")
+   n=n+count_marks(turns(blank,before,end-at)&~blank)
+   before=blank>>63
+   at=if end-at>64 then at+64 else end
+  }
+  return n
+ }
+ if fs.one { return if line.len==0 then 0 else count_byte(line,fs.c)+1 }
+ if !fs.many { return line.len }
+ let mut at=first_cell(line,fs)
+ while at<=line.len decreases line.len+1-at {
+  at=cell(line,fs,at).next
   n=n+1
  }
  n
 }
 
 pub fn last_field(s:Bytes,fs:Separator)->Bytes = {
- if fs.many { return field(s,fs,field_count(s,fs)) }
+ if fs.many { return record_field(s,0,s.len,fs,field_count(s,0,s.len,fs)) }
  if !fs.one { return if s.len==0 then "" else s[s.len-1..s.len] }
  if !fs.spaces {
   let i=rfind_byte(s,s.len,fs.c)
@@ -196,40 +233,4 @@ pub fn last_field(s:Bytes,fs:Separator)->Bytes = {
  let mut start=end
  while start>0 && s[start-1]!=32 && s[start-1]!=9 decreases start { start=start-1 }
  s[start..end]
-}
-
-// For a simple delimiter and two ascending field numbers, the prefix
-// needed to locate the first field also starts the search for the next.
-pub type Pair = {first:Bytes,second:Bytes}
-
-pub fn pair(s:Bytes,spaces:Bool,c:u8,low high:usize)->Pair = {
- let mut start=0
- if !spaces {
-  for i in 1..low {
-   let stop=find_byte(s,start,c)
-   if stop==s.len { return Pair("","") }
-   start=stop+1
-  }
-  let mut end=find_byte(s,start,c)
-  let first=s[start..end]
-  for i in low..high {
-   if end==s.len { return Pair(first,"") }
-   start=end+1
-   end=find_byte(s,start,c)
-  }
-  return Pair(first,s[start..end])
- }
- for i in 1..low {
-  start=space_end(s,skip_space(s,start))
-  if start==s.len { return Pair("","") }
- }
- start=skip_space(s,start)
- let mut end=space_end(s,start)
- let first=s[start..end]
- for i in low..high {
-  if end==s.len { return Pair(first,"") }
-  start=skip_space(s,end)
-  end=space_end(s,start)
- }
- Pair(first,s[start..end])
 }
