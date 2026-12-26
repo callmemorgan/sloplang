@@ -147,8 +147,10 @@ def ask(check, condition, node, shown, confirm, clause=None):
 
 def prop_predicates(program, ty, limit=16):
     """Return predicate builders for each concrete value of a small Boolean/tag type, or None."""
+    if limit < 1:
+        return None
     if ty == "Bool":
-        return [lambda ops, v, b=b: v if b else ops.Not(v) for b in (True, False)]
+        return None if limit < 2 else [lambda ops, v, b=b: v if b else ops.Not(v) for b in (True, False)]
     if ty == "Unit" or ty in program.markers:
         return [lambda ops, v: ops.BoolVal(True)]
     if ty in program.records:
@@ -160,7 +162,7 @@ def prop_predicates(program, ty, limit=16):
             parts = [lambda ops, v, a=a, b=b, n=name: ops.And(a(ops, v), b(ops, v[n])) for a in parts for b in sub]
         return parts
     if ty in program.options:
-        sub = prop_predicates(program, program.options[ty], limit - 1)
+        sub = prop_predicates(program, program.options[ty][1], limit - 1)
         if sub is None:
             return None
         return [lambda ops, v: ops.Not(v.present),

@@ -661,6 +661,13 @@ Types and signatures
         before = "pub type Pos = private {v:u8} where v>0\npub fn f(x:u8)->Pos !{}\n  ensures out.v>0\n= Pos(1)\nfn main()->Unit = print_num(usize(f(1).v))\n"
         rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures out.v>0", "ensures out.v==1")})
         self.assertTrue(rows and all(not row.startswith("! ") for row in rows), rows)
+        # Rewording an Option contract passes; gutting an Option[Bool] law is refused.
+        before = "use std.option.{Option}\nfn f(n:usize)->Option[usize] !{}\n  ensures match out { Some(x) => x==n && n>5, None => n<=5 }\n= if n<=5 then None else Some(n)\nfn main()->usize !{}\n  ensures out==0\n= 0\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("n<=5", "n<6", 1)})
+        self.assertTrue(rows and all(not row.startswith("! ") for row in rows), rows)
+        before_opt_law = "use std.option.{Option}\npub fn law(n:u32)->Option[Bool] !{}\n  ensures out==Some(true)\n= Some(n+0==n)\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before_opt_law}, {"app.slop": before_opt_law.replace("Some(n+0==n)", "Some(true)")})
+        self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
 
     def test_generics_mut_stream_collision_and_contradictions(self):
         # Generic arity change with differing first type argument reports signature changed, not missing use.
