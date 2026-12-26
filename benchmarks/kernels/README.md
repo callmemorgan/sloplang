@@ -16,7 +16,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
 - **Native code** — With overflow and index checks, Slop runs 2.7% more instructions than Rust and 1.2% more than C++ on average. The latest change cut the instruction count for tree lookup by 9% with Clang, while the GCC count stayed the same.
 - **Checking and building** — With proofs off, Slop uses fewer instructions than Rust, Go or C++ to check these programs. The C compiler does most of the build work. In an earlier comparison on 42 small programs, faster compiler hashing cut the instructions for a full check by 39%.
-- **Binary size, startup and memory:** a Slop kernel is a 19 KiB file, and a Rust kernel is 345 KiB. C++ files are just as small as Slop's, but they load a large shared library. With that library inside, they are 1,358 KiB. Slop starts with about half as many instructions as Rust. When the files include everything, even the C library, Slop is 839 KiB and Rust is 1,245 KiB. Which one starts faster depends on how we link Slop.
+- **Binary size, startup and memory** — A stripped Slop kernel built with GCC is 19 KiB, while the Rust build is 345 KiB. C++ is 16 KiB with a shared C++ library, or 1,358 KiB with the library built into the file. On Linux, leaving out an unused math library cut Slop's startup instruction count by 25% across the 20 kernels.
 
 These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. [results.json](results.json) lists the exact versions and counts. We keep the [cost of checking and building](build_cost.json) and the [size, startup and memory of the finished programs](footprint.json) in separate files.
 
@@ -822,27 +822,31 @@ These tables describe the finished programs: how big the files are, what startup
 | 20 programs, KiB | Stripped file | File as built | Start, thousands of instructions | Memory at exit | Not shared | Peak with a large input |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Usual builds** | | | | | | |
-| Slop with GCC | 19 | 22 | 150 | 2,197 | 154 | 3,077 |
-| Slop with Clang | 16 | 19 | 151 | 2,194 | 155 | 3,078 |
-| Rust | 345 | 4,266 | 280 | 2,617 | 446 | 3,545 |
-| Rust, made for size | 292 | 1,966 | 269 | 2,561 | 382 | 3,437 |
-| C++ with GCC | 16 | 20 | 2,586 | 4,231 | 332 | 4,926 |
-| C++ with Clang | 16 | 19 | 2,585 | 4,224 | 320 | 4,919 |
-| Go | 1,541 | 2,381 | 462 | 4,746 | 4,527 | 8,599 |
+| Slop with GCC | 19 | 22 | 110 | 1,981 | 126 | 2,875 |
+| Slop with Clang | 16 | 19 | 110 | 1,979 | 123 | 2,847 |
+| Rust | 345 | 4,266 | 281 | 2,603 | 448 | 3,508 |
+| Rust, made for size | 292 | 1,966 | 270 | 2,541 | 379 | 3,385 |
+| C++ with GCC | 16 | 20 | 2,586 | 4,218 | 704 | 4,879 |
+| C++ with Clang | 16 | 19 | 2,586 | 4,220 | 652 | 4,895 |
+| Go | 1,541 | 2,381 | 466 | 5,065 | 5,053 | 8,923 |
 | **With the language's own library in the file** | | | | | | |
-| C++ with GCC | 1,358 | 1,741 | 286 | 3,421 | 1,385 | 4,161 |
+| C++ with GCC | 1,358 | 1,741 | 286 | 3,409 | 1,377 | 4,064 |
 | **With everything in the file, even the C library** | | | | | | |
-| Slop with GCC, `-static-pie` | 839 | 918 | 30 | 732 | 724 | 1,630 |
-| Rust, `-static-pie` | 1,245 | 5,239 | 65 | 1,237 | 1,233 | 2,179 |
-| C++ with GCC, `-static-pie` | 2,393 | 2,856 | 98 | 2,116 | 2,112 | 2,997 |
-| Slop with GCC, `-static` | 800 | 879 | 115 | 821 | 813 | 1,699 |
-| C++ with GCC, `-static` | 2,254 | 2,717 | 535 | 2,175 | 2,171 | 3,092 |
+| Slop with GCC, `-static-pie` | 827 | 906 | 29 | 713 | 705 | 1,602 |
+| Rust, `-static-pie` | 1,245 | 5,239 | 65 | 1,232 | 1,228 | 2,142 |
+| C++ with GCC, `-static-pie` | 2,393 | 2,856 | 98 | 2,117 | 2,113 | 2,966 |
+| Slop with GCC, `-static` | 788 | 866 | 113 | 814 | 805 | 1,700 |
+| C++ with GCC, `-static` | 2,254 | 2,717 | 535 | 2,175 | 2,171 | 3,065 |
 <!-- end footprint -->
 
-- **Size:** built with GCC, a Slop kernel is a 19 KiB file. Rust takes 345 KiB, or 292 KiB when we build it for size. C++ takes 16 KiB, but 1,358 KiB with its library inside. With everything in the file, Slop takes 839 KiB, Rust 1,245 KiB, Go 1,541 KiB and C++ 2,393 KiB.
-- **Start:** Slop needs 150,000 instructions, about half as many as Rust. The usual C++ build needs 2.6 million, mostly to load its shared library. With the library inside, C++ needs about as many as Rust.
-- **Start with everything in the file:** here, how you link matters more than the language. With plain `-static`, Slop needs 115,000 instructions, and Rust starts faster with 65,000. But Rust links with `-static-pie`. With the same option, Slop needs only 30,000. The difference comes from GCC. With `-static`, it adds code that reads the program's exception tables on every start, even if the program never uses them.
-- **Memory:** in the usual builds of Slop, Rust and C++, most of the memory holds shared libraries. A Slop kernel ends with 2,197 KiB in memory, and only 154 KiB of that isn't shared. Rust has 446 KiB that isn't shared, and C++ has 332 KiB. With everything in the file, Slop needs 732 KiB in total and Rust 1,237 KiB. Go needs the most, because its runtime sets up its own heap before the program starts.
+- **Size.** With GCC, a stripped Slop kernel is 19 KiB. Rust is 345 KiB, or 292 KiB when built for size. C++ is 16 KiB, or 1,358 KiB with its library bundled inside. With everything in the file, Slop takes 827 KiB, Rust 1,245 KiB, Go 1,541 KiB and C++ 2,393 KiB.
+- **Start.** A Slop kernel built with GCC runs 110,000 instructions on the smallest valid test input, about 39% of Rust's count. The usual C++ build runs 2.6 million, mostly to load its shared library. With the library bundled inside, C++ runs about as many instructions as Rust.
+- **Start with everything in the file.** With plain `-static`, Slop runs 113,000 instructions. Rust uses `-static-pie` and runs 65,000. With the same option, Slop runs 29,000. That's because `-static` makes GCC add code that reads the program's exception tables on every start, even if the program never uses them.
+- **Memory.** In the usual builds of Slop, Rust and C++, shared libraries account for most of the memory. A Slop kernel built with GCC finishes with 1,981 KiB in memory, of which 126 KiB is private. Rust has 448 KiB of private memory and C++ has 704 KiB. What counts as private depends on which other programs are running. With everything in the file, Slop needs 713 KiB in total and Rust 1,232 KiB. Go needs the most because its runtime sets up its own heap before the program starts.
+
+**What changed on Linux.** We compared [`7b935389`](https://github.com/callmemorgan/sloplang/commit/7b935389104c5c7bfe022e0129c49c07945a2e16) with [`6855013b`](https://github.com/callmemorgan/sloplang/commit/6855013bbeba08e3a08251c3a4f94b5fdfdf08c7). On Linux, Slop now passes `-Wl,--as-needed` before `-lm` to the C compiler, so programs only load the math library when they need it. We checked the dependencies of all 48 ordinary Slop builds, covering the 20 kernels, three projects and an empty program with both GCC and Clang. All 48 dropped the math library, and their stripped file sizes stayed the same.
+
+We used the same inputs for both versions and took the median of five starts per program. With both GCC and Clang, the geometric mean instruction count fell by 25% across the kernels and 23% across the projects. For the GCC kernel builds, that was a drop from 147,000 to 110,000 instructions. These counts cover both the dynamic loader and the program's work on a small input. They don't measure elapsed time.
 
 The three projects are larger programs and show the same pattern. We have no large input for them, so this table has no peak.
 
@@ -850,21 +854,21 @@ The three projects are larger programs and show the same pattern. We have no lar
 | 3 programs, KiB | Stripped file | File as built | Start, thousands of instructions | Memory at exit | Not shared |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Usual builds** | | | | | |
-| Slop with GCC | 41 | 45 | 185 | 2,323 | 191 |
-| Slop with Clang | 26 | 30 | 183 | 2,288 | 176 |
-| Rust | 354 | 4,277 | 292 | 2,639 | 464 |
-| Rust, made for size | 299 | 1,973 | 286 | 2,588 | 413 |
-| C++ with GCC | 91 | 103 | 2,616 | 4,378 | 442 |
-| C++ with Clang | 71 | 83 | 2,616 | 4,339 | 410 |
-| Go | 1,536 | 2,372 | 501 | 5,119 | 5,107 |
+| Slop with GCC | 40 | 44 | 143 | 2,098 | 159 |
+| Slop with Clang | 26 | 29 | 140 | 2,082 | 144 |
+| Rust | 354 | 4,277 | 293 | 2,617 | 465 |
+| Rust, made for size | 299 | 1,973 | 286 | 2,580 | 418 |
+| C++ with GCC | 91 | 103 | 2,616 | 4,354 | 760 |
+| C++ with Clang | 71 | 83 | 2,616 | 4,333 | 1,065 |
+| Go | 1,536 | 2,372 | 504 | 5,895 | 5,883 |
 | **With the language's own library in the file** | | | | | |
-| C++ with GCC | 1,627 | 2,029 | 311 | 3,697 | 1,627 |
+| C++ with GCC | 1,627 | 2,029 | 311 | 3,742 | 1,679 |
 | **With everything in the file, even the C library** | | | | | |
-| Slop with GCC, `-static-pie` | 935 | 1,016 | 47 | 866 | 858 |
-| Rust, `-static-pie` | 1,254 | 5,250 | 76 | 1,248 | 1,244 |
+| Slop with GCC, `-static-pie` | 890 | 970 | 46 | 820 | 812 |
+| Rust, `-static-pie` | 1,254 | 5,250 | 76 | 1,258 | 1,254 |
 | C++ with GCC, `-static-pie` | 2,664 | 3,146 | 113 | 2,335 | 2,331 |
-| Slop with GCC, `-static` | 894 | 976 | 141 | 938 | 930 |
-| C++ with GCC, `-static` | 2,527 | 3,009 | 570 | 2,477 | 2,473 |
+| Slop with GCC, `-static` | 851 | 931 | 139 | 896 | 888 |
+| C++ with GCC, `-static` | 2,527 | 3,009 | 570 | 2,478 | 2,474 |
 <!-- end project footprint -->
 
 ## What each number means

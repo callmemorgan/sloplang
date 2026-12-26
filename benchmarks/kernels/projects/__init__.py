@@ -25,7 +25,7 @@ import tempfile
 
 from bootstrap.sources import compiler_path
 from ..edits import LIMIT, THREAD
-from ..suite import BUILD, CC, CXX, JOBS, LANGUAGES, ROOT, RUSTC, check_layout, library, version
+from ..suite import BUILD, CC, CXX, JOBS, LANGUAGES, ROOT, RUSTC, MATH_LIB, check_layout, library, version
 
 
 HERE = Path(__file__).parent
@@ -129,7 +129,7 @@ def build(files, language, entry=""):
     """
     options = ["--no-verify", *(["--file", entry, "--root", "."] if entry else ["--file", "main.slop"])]
     units = sorted(name for name in files if name.endswith(".cpp"))
-    command = {"slop": [*CC, "-std=c11", "-O1", "-w", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", "program"],
+    command = {"slop": [*CC, "-std=c11", "-O1", "-w", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", *MATH_LIB, "-o", "program"],
                "rs": [*RUSTC, "--edition=2024", "-o", "program", "main.rs"],
                "cpp": [*CXX, "-std=c++23", "-O0", "-Wall", "-Wextra", "-Werror", "-o", "program", *units],
                "go": ["go", "build", "-o", "program", "."]}[language]

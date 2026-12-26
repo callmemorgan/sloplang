@@ -23,7 +23,7 @@ import tomllib
 
 from benchmarks.encodings import counters, tokenizer_options
 from bootstrap.sources import compiler_path
-from .suite import BUILD, CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, cases, check_layout, library, version
+from .suite import BUILD, CC, CXX, HERE, JOBS, LANGUAGES, ROOT, RUSTC, MATH_LIB, cases, check_layout, library, version
 
 
 SCENARIOS = HERE / "edits"
@@ -96,7 +96,7 @@ def apply(source, reply):
 
 def build(language, source):
     """Build one version. Return the compiler's messages and the program. Reuse earlier results."""
-    commands = {"slop": [*CC, "-std=c11", "-O1", "-w", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", "program"],
+    commands = {"slop": [*CC, "-std=c11", "-O1", "-w", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", *MATH_LIB, "-o", "program"],
                 "rs": [*RUSTC, "--edition=2024", "-o", "program", "kernel.rs"],
                 "cpp": [*CXX, "-std=c++23", "-O1", "-Wall", "-Wextra", "-Werror", "-o", "program", "kernel.cpp"],
                 "go": ["go", "build", "-o", "program", "kernel.go"]}

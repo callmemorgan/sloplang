@@ -10,6 +10,7 @@ from random import Random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -159,6 +160,17 @@ class BuildTests(unittest.TestCase):
 
     def test_programs_agree(self):
         self.assertGreater(suite.check("decimal_parse", 10), 20)
+
+    def test_slop_links_math_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "translated.c"
+            with mock.patch.object(suite, "translate", return_value=source):
+                source.write_text("int main(void) { return 0; }\n")
+                empty = suite.program("empty", "slop")
+                if sys.platform == "linux" and shutil.which("readelf"):
+                    self.assertNotIn(b"libm.so", suite.run(["readelf", "-d", empty]))
+                source.write_text("#include <math.h>\nint main(int n, char **args) { return sin(n) < 0; }\n")
+                suite.run([suite.program("sine", "slop")])
 
     def test_a_wrong_answer_fails(self):
         spec = suite.cases("decimal_parse")

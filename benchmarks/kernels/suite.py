@@ -16,6 +16,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from bootstrap.sources import compiler_path
@@ -30,6 +31,8 @@ JOBS = int(os.environ.get("KERNEL_JOBS", 2))
 CC = shlex.split(os.environ.get("CC", "clang"))
 CXX = shlex.split(os.environ.get("CXX", "clang++"))
 RUSTC = shlex.split(os.environ.get("RUSTC", "rustc"))
+# Match slop build when linking a whole Slop program directly.
+MATH_LIB = ["-Wl,--as-needed", "-lm"] if sys.platform == "linux" else ["-lm"]
 # Slop stops when ordinary arithmetic overflows. These flags give Rust and C++
 # the same policy without changing their source. C++ also checks its indices.
 RUST_CHECKS = ["-C", "overflow-checks=on"]
@@ -95,7 +98,7 @@ def program(name, kind, folder=None):
     folder = folder or HERE / name
     if kind == "slop":
         source = translate(folder / "kernel.slop")
-        flags = ["-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", source, "-lm"]
+        flags = ["-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", source, *MATH_LIB]
         command, tool = [*CC, *flags], CC
         # The runtime headers belong to the key as well.
         extra = sorted((ROOT / "bootstrap").glob("*.h"))
