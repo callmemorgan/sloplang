@@ -385,7 +385,11 @@ class ProjectTests(unittest.TestCase):
         project.run(["edit"], "=== main.slop\n<<<<<<<\nfn deep(b:Bed)->usize = b.depth\n=======\nfn deep(b:Bed)->usize = b.depth+0\n>>>>>>>\n")
         self.assertIn("b.depth+0", ask("slop_focus", symbols=["deep"]))
         self.assertIn("1 Slop file changed", ask("slop_changes"))
-        revision = re.search(r"Revision: (\w+)", ask("slop_rename", symbol="deep", new_name="depth_of"))[1]
+        preview = {"symbol": "deep", "new_name": "depth_of", "dry_run": True, "format": "json"}
+        plan = json.loads(ask("slop_rename", **preview))
+        self.assertFalse(plan["applied"])
+        self.assertIn("fn main()->usize = deep(Bed(0))", project.files["main.slop"])
+        revision = plan["revision"]
         ask("slop_rename", symbol="deep", new_name="depth_of", dry_run=False, revision=revision)
         self.assertIn("fn main()->usize = depth_of(Bed(0))", project.files["main.slop"])
         if desk.SANDBOX:
@@ -394,7 +398,8 @@ class ProjectTests(unittest.TestCase):
             self.addCleanup(again.close)
             again.files = again.start = project.start
             again.run(["edit"], "=== main.slop\n<<<<<<<\nfn deep(b:Bed)->usize = b.depth\n=======\nfn deep(b:Bed)->usize = b.depth+0\n>>>>>>>\n")
-            self.assertIn(revision, again.run(["mcp", "slop_rename", '{"symbol":"deep","new_name":"depth_of"}']))
+            replay = json.loads(again.run(["mcp", "slop_rename", json.dumps(preview)]))
+            self.assertEqual(replay["revision"], revision)
         # The arguments can also come from stdin. A mistake gets an answer, not a crash.
         self.assertIn("Bed", project.run(["mcp", "slop_focus"], '{"symbols": ["Bed"]}'))
         self.assertIn("isn't valid JSON", project.run(["mcp", "slop_focus", "{deep}"]))
