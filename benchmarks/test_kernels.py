@@ -2,6 +2,7 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -255,6 +256,48 @@ class TrialTests(unittest.TestCase):
                 for part in ("SOLUTION", "PLANTED"):
                     self.assertNotIn(getattr(task, part, {language: "\0"})[language].strip(), text)
 
+    def test_new_changes_ask_for_slop_only(self):
+        names = hard.names(hard.HELD_OUT)
+        self.assertEqual(len(names), 12)
+        digest = sha256(b"".join((hard.HELD_OUT / f"{name}.py").read_bytes() for name in names))
+        self.assertIn(digest.hexdigest(), (suite.HERE / "large/PLAN.md").read_text())
+        for name in names:
+            task, text = hard.load(name), trials.prompt(name, "slop", kind="none")
+            self.assertNotIn(name, hard.names() + edits.scenarios())
+            self.assertEqual(set(task.SOLUTION), {"slop"}, name)
+            self.assertIn(hard.source(name, "slop"), text)
+            for part in ("SOLUTION", "PLANTED"):
+                self.assertNotIn(getattr(task, part, {"slop": "\0"})["slop"].strip(), text)
+
+    def test_a_trial_of_another_version_needs_no_compiler(self):
+        trial = {"model": "M", "trial": 1, "scenario": "merge_bug", "language": "slop", "card": "none", "replies": ["not an edit"], "output_tokens": [5],
+                 "turns": [["compiler", "from another version\n"]]}
+        self.assertEqual(trials.played([trial]), [[("compiler", "from another version\n")]])
+        self.assertEqual(trials.unfinished([trial]), [trial])
+        self.assertIn("from another version", trials.prompt("merge_bug", "slop", trial["replies"], "none", trial["turns"]))
+        solved = {**trial, "replies": [*trial["replies"], "an edit"], "output_tokens": [5, 7], "turns": [*trial["turns"], ["passed", ""]]}
+        found = report.collect_versions([solved], [solved], len)["hard, none"]
+        self.assertEqual([found["trials"]["M"]["after"][part] for part in ("trials", "first_try", "solved", "compiler", "stuck", "freed", "fixed", "output")], [1, 0, 1, 1, 1, 1, 1, 12])
+        self.assertEqual(found["output"]["M"]["after"], [1, 1, 1])
+        with self.assertRaisesRegex(ValueError, "same trials"):
+            report.collect_versions([solved], [], len)
+        with self.assertRaisesRegex(ValueError, "own version"):
+            report.collect_versions([solved], [{**solved, "turns": []}], len)
+
+    def test_check_replays_saved_verdicts_and_messages(self):
+        row = {"model": "M", "trial": 1, "scenario": "merge_bug", "language": "slop", "card": "none", "replies": ["not an edit"],
+               "turns": [["refused", "malformed edit\n"]]}
+        with mock.patch("sys.argv", ["trials", "--suite", "before", "--check"]), mock.patch.object(trials, "load", return_value=[row]), \
+                mock.patch("builtins.print") as output:
+            trials.main()
+            output.assert_called_once_with("1 of 1 trials give the same verdicts and messages")
+            row["turns"][0][1] = "a different message\n"
+            with self.assertRaisesRegex(SystemExit, "differs"):
+                trials.main()
+            row["turns"] = []
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                trials.main()
+
     def test_another_card_changes_nothing_else(self):
         full, short, none = (trials.prompt("merge_bug", "slop", kind=kind) for kind in trials.CARDS)
         self.assertEqual(full, short)
@@ -276,6 +319,20 @@ class TrialTests(unittest.TestCase):
             for trial in saved:
                 self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
                 self.assertEqual(len(trial["replies"]), len(trial["output_tokens"]))
+
+    def test_both_versions_have_the_same_trials(self):
+        before, after = trials.load("before"), trials.load("after")
+        plan = trials.version_plan()
+        self.assertEqual(len(plan), 384)
+        self.assertEqual(len({(arm, trials.key(row)) for arm, row in plan}), len(plan))
+        self.assertEqual(Counter(row["card"] for _, row in plan), {"none": 288, "short": 96})
+        if before or after:
+            for version, saved in (("before", before), ("after", after)):
+                self.assertEqual([trials.key(row) for row in saved], [trials.key(row) for arm, row in plan if arm == version])
+        for trial in before + after:
+            self.assertIn(trial["scenario"], trials.scenarios("after"))
+            self.assertIn(len(trial["replies"]), range(1, trials.REPAIRS + 2), trials.key(trial))
+            self.assertEqual({len(trial[part]) for part in ("replies", "output_tokens", "turns")}, {len(trial["replies"])})
 
 
 class ProjectTests(unittest.TestCase):

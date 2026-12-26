@@ -4,7 +4,7 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 
 - **Whole programs:** Slop needs the fewest tokens. Rust needs 4% more, Go 6% more and C++ 19% more. Before Slop's library could read lines and lists of numbers, Rust and Go needed 3% fewer tokens than Slop. Those functions exist because of this benchmark.
 - **Language only:** without imports, input and output, Rust and Go need 8% more tokens than Slop, and C++ needs 28% more. That lead comes from Slop's compact formatting. Without indentation and optional spaces, Slop, Rust and Go are within 1% of each other.
-- **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages are the shortest, partly because they say less.
+- **Editing:** in 14 scripted changes, the edits and repairs take 7% more tokens in Slop than in Rust and 12% more than in Go, but 5% fewer than in C++. Slop's compiler messages were the shortest in that run, partly because they said less.
 - **Blind trials:** two models made the same 14 changes without seeing our edits. They got 222 of 224 right on the first try, including 54 of 56 in Slop, which they only knew from a reference card. With thinking included, a change took about 1.5 times as many tokens in Slop as in Rust.
 - **Harder blind trials:** on 12 larger changes and bug fixes, the models got 48 of 48 right on the first try in Go, 46 in Rust, 46 in C++ and 42 in Slop. One repair was enough for every Slop change. With thinking included, Haiku used 1.8 times as many tokens in Slop as in Rust, and Opus used 1.6 times as many.
 - **A shorter card:** we also tried a Slop reference card about a third as long. With it, 47 of 48 first tries were right. Opus used 15% fewer tokens to think and write, while Haiku used about as many as before.
@@ -85,7 +85,7 @@ Each change starts with the same request in all four languages. Four of the 14 e
 
 Slop takes fewer written tokens than Rust in seven changes and more in the other seven. Two thirds of the total gap comes from `space_runs`. Slop has no short form like Rust's `if let`, so the change turns an `if` into a `match` and indents the whole branch again. That repair takes 110 tokens. With an `if let` it would take 48, the same as in Rust. In `checked_total`, Slop adds a `match` where Rust chains two calls. In `empty_as_zero`, a `match` has to be indented again.
 
-Five of the slips are meant for a compiler to catch. For those five, Rust's messages add up to 967 tokens and Slop's to 93. Rust shows the code, explains the mistake and sometimes suggests a fix. Slop names the kind of error and its position, but for a type mismatch it doesn't say which types. This study can't tell whether a longer message leads to a better repair.
+Five of the slips are meant for a compiler to catch. For those five, Rust's messages add up to 967 tokens and Slop's to 93. Rust shows the code, explains the mistake and sometimes suggests a fix. Slop named the kind of error and its position, but for a type mismatch it didn't say which types were involved. Slop's messages have changed since then, so that 93-token total is out of date. This study can't tell whether a longer message leads to a better repair.
 
 ### Blind trials
 

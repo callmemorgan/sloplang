@@ -68,6 +68,14 @@ Before the first trial, we settled the rest:
 - With the short card, we only check whether anything gets worse. In 48 saved trials with that card, no reply failed to compile, so there is little left to gain.
 - We count the tries that fail to compile, grouped by cause. In the saved trials with the first set, 46 replies didn't compile. The new syntax alone would fix 10 of them.
 
+Before the first trial, we settled the remaining details.
+
+- We compare [`514ad453`](https://github.com/callmemorgan/sloplang/commit/514ad453c1bb61b1ae7f53b36c90d4828508c4ff) with [`77522443`](https://github.com/callmemorgan/sloplang/commit/775224431a27290ef93ec8ebd42688e392997222), running each compiler with its own library and runtime. The new messages first landed in [`e094c6f8`](https://github.com/callmemorgan/sloplang/commit/e094c6f89e45eea7c9a658b41ee9d858b7908c63). We use the follow-up that keeps the diagnostic helper inside the verifier’s cache key. Both builds produce identical compiler binaries. The [new changes](../held_out/) match the checksum above. The [old card](../cards/short_v2.md) and [new card](../cards/short_v3.md) differ only where the syntax changed.
+- Haiku 5.5 and Opus 5.6 both run at medium effort. We shuffle all 384 trials together once with Python's `Random(8174)`. Each round follows that order and skips completed trials, with up to eight agents running at a time.
+- Each agent starts in a fresh sandbox with one task. It can run `cat task.md` and, when there is a card, `cat card.md`, then submit whole-line edits. Before judging a reply, we check its commands and their output to make sure the agent saw the entire task and any card. If there is a service failure or the wrong model runs, that slot stays open.
+- When a reply fails, a fresh agent gets the original task, the replies so far and the compiler message, failed edit or first failed test for each one. A malformed edit leaves the source unchanged. Each trial stops at the first success or after three repairs.
+- We count the output tokens of each final reply, including thinking, as reported by the service. That count leaves out the commands that opened the files. We also count the edit text in `o200k_base`. For replies that fail to compile, we count how often the next reply compiles and how often it passes the tests. These two counts include only failures followed by another attempt.
+
 ## 4. `slop mcp` by choice
 
 **Question:** do agents use [`slop mcp`](../../../tools/mcp.md) when nobody makes them, and what does it change? In study 2, Focus was the only way to see a whole function. Here, nothing is forbidden.

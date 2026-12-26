@@ -15,7 +15,7 @@ import subprocess
 from xml.sax.saxutils import escape
 
 from benchmarks.encodings import counters
-from . import edits, native, tokens, trials
+from . import edits, hard, native, tokens, trials
 from .projects import desk, trials as projects
 from .suite import CC, CXX, HERE, LANGUAGES, ROOT, RUSTC, names, version
 
@@ -59,7 +59,7 @@ def collect(chosen, extended):
                       "rustc": version(RUSTC), "go": version(["go"], "version")},
             "tokens": tokens.measure(chosen, encoders), "tokens_before": tokens.measure(chosen, encoders, edits.original)["whole"],
             "edits": edits.measure(edits.scenarios(), encoders), "trials": trials.summarize(trials.load(), encoders[ENCODING]),
-            **collect_hard(encoders[ENCODING]), "native": costs,
+            **collect_hard(encoders[ENCODING]), "versions": collect_versions(trials.load("before"), trials.load("after"), encoders[ENCODING]), "native": costs,
             **{key: part for suite in projects.SUITES for key, part in collect_projects(suite, encoders[ENCODING]).items()}}
 
 
@@ -73,6 +73,34 @@ def collect_hard(encoder):
             "card_trials": trials.summarize(slop, encoder, trials.carried),
             "card_ratios": trials.compare(slop, trials.carried, "full"),
             "card_tokens": trials.CARD_TOKENS}
+
+
+def collect_versions(before, after, encoder):
+    """Compare two versions of Slop. The two sets of changes and the two cards each keep their own numbers."""
+    if sorted(map(trials.key, before)) != sorted(map(trials.key, after)):
+        raise ValueError("both versions need the same trials")
+    saved = [{**trial, "version": version} for version, rows in (("before", before), ("after", after)) for trial in rows]
+    if any(not trial.get("turns") or len(trial["turns"]) != len(trial["replies"]) for trial in saved):
+        raise ValueError("each reply needs the verdict from its own version")
+    found = {}
+    for name, folder in (("held_out", hard.HELD_OUT), ("hard", hard.HARD)):
+        tasks = set(hard.names(folder))
+        for card in ("none", "short"):
+            chosen = [trial for trial in saved if trial["scenario"] in tasks and trial["card"] == card]
+            if not chosen:
+                continue
+            summary, measured = trials.summarize(chosen, encoder, lambda trial: trial["version"]), []
+            for trial, turns in zip(chosen, trials.played(chosen)):
+                row, outcomes = summary[trial["model"]][trial["version"]], [outcome for outcome, _ in turns]
+                follow = [then for outcome, then in zip(outcomes, outcomes[1:]) if outcome == "compiler"]
+                for part, count in (("stuck", len(follow)), ("freed", sum(then in ("test", "passed") for then in follow)), ("fixed", follow.count("passed"))):
+                    row[part] = row.get(part, 0) + count
+                measured.append(({"model": trial["model"], "arm": trial["version"], "task": trial["scenario"]}, {"first_try": outcomes[0] == "passed", "solved": outcomes[-1] == "passed"}))
+            found[f"{name}, {card}"] = {"trials": summary, "tasks": {task: {version: sum(row["first_try"] for trial, row in measured if (trial["task"], trial["arm"]) == (task, version)) for version in trials.VERSIONS}
+                                                                    for task in sorted({trial["task"] for trial, _ in measured})},
+                                        "output": trials.compare(chosen, lambda trial: trial["version"], "before"),
+                                        **{part: gains(measured, "after", "before", part) for part in ("first_try", "solved")}}
+    return found
 
 
 def collect_projects(suite, encoder):
@@ -99,14 +127,14 @@ def collect_projects(suite, encoder):
     return found
 
 
-def gains(measured, arm, base):
-    """Return how many more first submissions out of 100 are right than in the base group, per model and in all. Add the middle 95% over resampled changes."""
+def gains(measured, arm, base, part="first_try"):
+    """Return how many more trials out of 100 start (or end) right than in the base group, per model and in all. Add the middle 95% over resampled changes."""
     result = {}
     for label in (*dict.fromkeys(trial["model"] for trial, _ in measured), "both"):
         differences = {}
         for trial, row in measured:
             if trial["arm"] in (arm, base) and label in (trial["model"], "both"):
-                differences.setdefault(trial["task"], []).append(row["first_try"] if trial["arm"] == arm else -row["first_try"])
+                differences.setdefault(trial["task"], []).append(row[part] if trial["arm"] == arm else -row[part])
         tasks, rng = sorted(differences), Random(1)
         count = len(differences[tasks[0]]) / 2
         means = sorted(sum(sum(differences[task]) for task in rng.choices(tasks, k=len(tasks))) / len(tasks) / count * 100 for _ in range(4000))
@@ -247,6 +275,42 @@ def task_table(results):
     return table(["Right on the first try", *columns.values()], rows)
 
 
+def version_table(results, group):
+    """Show how often each model got a change right with two versions of Slop, and what happened after a reply that didn't compile."""
+    rows = []
+    for model, summary in results["versions"][group]["trials"].items():
+        for version, label in trials.VERSIONS.items():
+            row = summary[version]
+            count = row["trials"]
+            rows.append([f"{model}, {label.lower()}", f"{row['first_try']} of {count}", f"{row['solved']} of {count}", str(row["compiler"]), f"{row['freed']} of {row['stuck']}",
+                         f"{row['fixed']} of {row['stuck']}", f"{row['written'] / count:,.0f}", f"{row['output'] / count:,.0f}"])
+    return table(["Model and version", "Right on the first try", "Right in the end", "Replies that don't compile", "The next reply compiles", "The next reply is right",
+                  "Written tokens", "Written, with thinking"], rows)
+
+
+def version_step_table(results):
+    """Compare the two versions: tokens, and answers that are right. Every set of changes and every card has its own rows."""
+    names = {"held_out": "New changes", "hard": "First changes", "none": "no card", "short": "short card"}
+    rows = []
+    for group in (f"{name}, {card}" for card in ("none", "short") for name in ("held_out", "hard")):
+        found = results["versions"][group]
+        for model, versions in found["output"].items():
+            rows.append([f"{', '.join(names[part] for part in group.split(', '))}, {model}", "{:.2f} ({:.2f}–{:.2f})".format(*versions["after"]),
+                         *("{:+.0f} ({:+.0f} to {:+.0f})".format(*found[part][model]) for part in ("first_try", "solved"))])
+    return table(["After, compared with before", "Written tokens, with thinking", "Right on the first try, out of 100", "Right in the end, out of 100"], rows)
+
+
+def version_task_table(results):
+    folders = {"held_out": "held_out", "hard": "hard"}
+    rows = []
+    for name, folder in folders.items():
+        found = [results["versions"].get(f"{name}, {card}") for card in ("none", "short")]
+        for task in found[0]["tasks"] if found[0] else ():
+            rows.append([f"[{task}]({folder}/{task}.py)", *(f"{part['tasks'][task][version]} of {sum(arms[version]['trials'] for arms in part['trials'].values()) // len(part['tasks'])}" if part else ""
+                                                       for part in found for version in trials.VERSIONS)])
+    return table(["Right on the first try", *(f"{card}, {version.lower()}" for card in ("No card", "Short card") for version in trials.VERSIONS.values())], rows)
+
+
 def project_table(results, suite="projects"):
     """Show how often each group got a change right, and what a change took in all."""
     rows = []
@@ -319,8 +383,15 @@ TABLES = {"projects": project_table, "project tokens": project_token_table, "pro
           "hard tasks": task_table, "cards": card_table, "native": native_table, "code": code_table, "memory": memory_table}
 
 
-def update_page(page, results, tables=TABLES):
+VERSION_TABLES = {"versions": lambda results: version_table(results, "held_out, none"),
+                  "versions first": lambda results: version_table(results, "hard, none"),
+                  "versions steps": version_step_table, "versions tasks": version_task_table}
+
+
+def update_page(page, results, tables=None):
     """Replace the text between a pair of markers for each table."""
+    if tables is None:
+        tables = TABLES | VERSION_TABLES if results.get("versions") else TABLES
     for name, make in tables.items():
         start, end = f"<!-- {name} -->\n", f"<!-- end {name} -->\n"
         if page.count(start) != 1 or page.count(end) != 1:
@@ -423,11 +494,11 @@ def rule(x, y):
     return f'<path d="M{x} {y - 48}H{WIDTH - x}" stroke="{GRID}"/>'
 
 
-def trial_panels(x, y, models, title, subtitle):
+def trial_panels(x, y, models, title, subtitle, labels=LANGUAGES, colors=COLORS):
     """Show one suite of blind trials in a band of its own."""
-    right, whole = first_tries(models, LANGUAGES)
-    return [rule(x, y), *bars(x, y, 640, 38, f"{title}: right on the first try", subtitle, right, whole=whole),
-            *spending(800, y, models, title, "Tokens per change: the reply and its thinking")]
+    right, whole = first_tries(models, labels)
+    return [rule(x, y), *bars(x, y, 640, 38, f"{title}: right on the first try", subtitle, right, whole=whole, labels=labels, colors=colors),
+            *spending(800, y, models, title, "Tokens per change: the reply and its thinking", labels, colors)]
 
 
 def card_panels(x, y, results):
@@ -498,11 +569,16 @@ def draw(results):
         rows = [arms["slop-mcp"] for arms in results["mcp_trials"].values()]
         shapes += project_panels(60, 3094, results, "mcp", "Offered slop mcp",
                                  f"{sum(row['used_mcp'] for row in rows) or 'None'} of {sum(row['trials'] for row in rows)} agents with slop mcp used its tools. Nothing is forbidden")
-    shapes += [text(60, HEIGHT - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
-               text(60, HEIGHT - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" width="{WIDTH}" height="{HEIGHT}" '
+    height = HEIGHT
+    if results.get("versions"):
+        height += 192
+        shapes += trial_panels(60, height - 222, results["versions"]["held_out, none"]["trials"], "Syntax and messages", "12 new changes with no card",
+                               trials.VERSIONS, dict.fromkeys(trials.VERSIONS, COLORS["slop"]))
+    shapes += [text(60, height - 62, f"Token counts use {ENCODING}, except in the trials, where thinking is counted by the model's own tokenizer.{note}", 17, SOFT),
+               text(60, height - 36, "Instruction counts cover the kernel only, with Clang and Rust at their highest optimization level. They are not times.", 17, SOFT)]
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" '
             f'font-family="{FONT}" role="img" aria-label="Token and instruction counts for {count} kernels, three projects and two large programs">\n'
-            f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")
+            f'<rect width="{WIDTH}" height="{height}" fill="{SURFACE}"/>\n' + "\n".join(shapes) + "\n</svg>\n")
 
 
 def main():

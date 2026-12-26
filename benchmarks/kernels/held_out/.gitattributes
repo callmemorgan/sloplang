@@ -1,0 +1,2 @@
+# Preserve the frozen task bytes. Seven equal signs separate the two sides of an edit.
+*.py text eol=lf conflict-marker-size=9
