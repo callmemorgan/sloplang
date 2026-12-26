@@ -1146,7 +1146,11 @@ fn main()->Unit = {{
             run = subprocess.run([SLOPC, "--no-verify", "--root", folder, "--std-root", ROOT / "std", "--file", folder / "bad.slop"],
                                  capture_output=True, text=True)
             path = " -> ".join(["bad.slop.play", *["helper.slop.helper"] * helper, call])
-            return run.returncode, run.stderr, f"{'missing effect' if bound else 'callback exceeds effect bound'} {effect} ({path})\n"
+            message = f"callback exceeds effect bound {effect}"
+            if bound:
+                extra = {"std/files.slop.load": ",fs", "std/process.slop.capture": ",clock,process"}.get(call, "")
+                message = f"missing effect {effect}. Write !{{alloc,state,{effect}{extra}}} after the result type of play instead of !{{alloc,state}}"
+            return run.returncode, run.stderr, f"{message} ({path})\n"
 
         items = [(item, helper, bound) for item in outside.items() for helper in (False, True) for bound in (False, True)]
         with ThreadPoolExecutor(4) as pool:
