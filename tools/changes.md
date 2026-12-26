@@ -46,7 +46,11 @@ When a contract changes, whether in its own clauses or through a helper or type 
 
 A `Bool` or small tag function whose `ensures` only pins down `out` to one value (such as `ensures out` or `ensures out==true`) counts as a law, so editing its body or a helper it calls is a regression. If a program stops calling a proved function that still exists, Slop notes it so you can see that its contract no longer covers that program. To compare two standalone files without Git, use [`check --baseline`](../design/verification.md#comparing-two-versions).
 
-Comments, layout and new names for parameters don't matter. Neither does a new name for a function or type, as long as it's the only change. If you rename or move a function, Slop compares it with the old one. It matches the old function by its text, its name or similar code. If it can't find a match, you see one function removed and another added.
+Apart from `// slop allow-choice`, comments, layout and new names for parameters don't matter. Neither does a new name for a function or type, as long as it's the only change. If you rename or move a function, Slop compares it with the old one. It matches the old function by its text, its name or similar code. If it can't find a match, you see one function removed and another added.
+
+## Allowed results
+
+For each new or changed contract, Slop asks whether one input can have two results. If it finds a choice, you see the input and both results. A choice can be useful. For example, a search might be allowed to return any matching position. Put `// slop allow-choice` on its own line immediately above the function to mark that choice as intentional. The example stays visible. Adding the mark counts as a regression under `--strict`, even if the contract stays the same.
 
 ## What wasn't checked
 
@@ -69,7 +73,8 @@ A regression can be what you want. The report is there so you decide on purpose 
 `--markdown` prints the report as a comment for a pull request. `--json` prints one object:
 
 - `base` and `head` are the commits. `head` is `null` for the files in your folder. `files` lists the changed files.
-- `changes` has a row for each line of the report. `kind` is `effects`, `contract`, `proof`, `api`, `tests` or `coverage`, and `regression` is `true` or `false`. Each row also has `file`, `line`, `name` and `message`. Many have `before` and `after`. Compared contract rows also carry `answer` (`"kept"`, `"weaker"` or `"unknown"`), along with `more` (`true`, `false` or `null`), `example` or `reason`.
+- `outcomes` lists the [allowed results](../design/verification.md#what-a-contract-leaves-open) and whether the author marked a choice as `intended`.
+- `changes` has a row for each change. `kind` is `effects`, `contract`, `proof`, `api`, `tests` or `coverage`, and `regression` is `true` or `false`. Each row also has `file`, `line`, `name` and `message`. Many have `before` and `after`. Compared contract rows also carry `answer` (`"kept"`, `"weaker"` or `"unknown"`), along with `more` (`true`, `false` or `null`), `example` or `reason`.
 - `unchecked` has a row for everything under Not checked, with `file`, `version` and `message`. `blocks` is `true` if it makes `--strict` fail.
 - `regressions` counts the regressions. `tested` says whether there was a suite. `passed` is `false` if `--strict` would exit with 1.
 

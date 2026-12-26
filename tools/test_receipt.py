@@ -60,6 +60,24 @@ class ReceiptTests(unittest.TestCase):
                          [("next", 1, "proved", 0, 0), ("main", 5, "proved", 1, 2)])
         self.assertEqual([row["code"] for row in result["assumed"]], ["trusted"])
 
+    def test_choices_in_imported_and_private_functions(self):
+        (self.work / "lib.slop").write_text("""// slop allow-choice
+pub fn sort(mut xs:Vec[u32])->Unit !{state} ensures xs.len==old(xs.len) = ()
+fn pick(n:u8)->u8 ensures out<=n = n
+""")
+        for body in ("()", 'print_line("no proof of this output")'):
+            source = "use lib.{sort}\nfn main()->Unit = "+body+"\n"
+            result = self.receipt(source, skip=["inputs"])
+            reports = {row["function"]: row["outcomes"][0] for row in result["functions"] if "outcomes" in row}
+            for name in ("pick", "sort"):
+                report = reports[name]
+                self.assertEqual((report["status"], report["confirmed"]), ("open", True))
+                self.assertNotEqual(*report["allowed"])
+                self.assertEqual(report.get("intended", False), name == "sort")
+            self.assertIn("sort allows more than one result for the same input (intentional)",
+                          receipt.outcome_lines(reports["sort"])[0])
+        self.assertTrue(all("outcomes" not in row for row in self.receipt(source, skip=["inputs", "proof"])["functions"]))
+
     def test_a_contract_that_fails(self):
         source = self.NEXT.replace("= n+1", "= n+2") + "fn main()->Unit = print_num(next(3))\n"
         result = self.receipt(source, [("t", "main.slop", "5\\n", 0)])

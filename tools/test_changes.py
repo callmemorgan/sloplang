@@ -458,12 +458,37 @@ class ChangesTests(unittest.TestCase):
         self.assertIn("t isn't the same test any more. Its program, input or expected result is different", rows)
         self.assertIn(" changed, and no test in the suite runs a program that uses it", rows)
 
+    def test_choices_only_for_changed_contracts_and_a_new_mark(self):
+        self.commit({"app.slop": self.MAIN, "lib/m.slop": self.NEXT})
+        sort = "pub fn sort(mut xs:Vec[u32])->Unit !{state} ensures xs.len==old(xs.len) = ()\n"
+        self.write({"lib/m.slop": self.NEXT+sort})
+        done = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        choice, = json.loads(done.stdout)["outcomes"]
+        self.assertEqual((choice["status"], choice["name"], choice["file"]), ("open", "sort", "lib/m.slop"))
+        self.assertTrue(choice["confirmed"])
+        self.assertEqual(len(choice["allowed"]), 2)
+        self.assertNotEqual(*choice["allowed"])
+        self.commit({"lib/m.slop": self.NEXT+sort})
+        self.write({"lib/m.slop": self.NEXT+sort.replace("= ()", "= {}")})
+        self.assertEqual(json.loads(self.run_tool("HEAD", "--json").stdout)["outcomes"], [])
+        self.write({"lib/m.slop": self.NEXT+"// slop allow-choice\n"+sort})
+        marked = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(marked.returncode, 1, marked.stdout)
+        result = json.loads(marked.stdout)
+        self.assertTrue(result["outcomes"][0]["intended"])
+        self.assertEqual([r["name"] for r in result["changes"] if r["regression"]], ["sort"])
+        self.assertIn("(intentional)", self.run_tool("HEAD").stdout)
+
     def test_reports(self):
         self.module(self.NEXT, self.NEXT.replace("out==n+1", "out>n") + "fn more()->Unit = print_num(1)\n")
         head = self.git("rev-parse", "HEAD")[:12]
         plain = self.run_tool().stdout
         line = next(row for row in plain.splitlines() if row.startswith("! lib/m.slop:1 next "))
         self.assertRegex(line, r"^! lib/m\.slop:1 next has another clause: ensures out>n\. It was ensures out==n\+1\. Its contract now allows more: next\(n=\d+\) can give out=\d+$")
+        witness = plain.split("Allowed results\n")[1].split("\n\n")[0]
+        self.assertRegex(witness, r"^  lib/m.slop:1 next allows more than one result for the same input\n"
+                                  r"    next\(n=\d+\)\n    → out=\d+\n    → out=\d+$")
         self.assertEqual(plain, f"""\
 {head} to the working tree: 1 Slop file changed, 1 regression
 
@@ -472,6 +497,9 @@ Contracts
 
 Types and signatures
   lib/m.slop:5 more is new and can use io
+
+Allowed results
+{witness}
 
 {self.UNTESTED}
 """)
@@ -487,6 +515,10 @@ Types and signatures
 **Types and signatures**
 
 - `lib/m.slop:5 more is new and can use io`
+
+**Allowed results**
+
+- `{" ".join(line[2:] for line in witness.splitlines())}`
 
 {self.UNTESTED}
 """)

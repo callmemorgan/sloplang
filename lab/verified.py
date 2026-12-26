@@ -359,7 +359,11 @@ def whole_program(args, command):
                 stats = cache.stats(report["functions"])
     if args.outcomes:
         from lab import outcomes
-        report["outcomes"] = outcomes.review(program)
+        if args.outcomes == "all":
+            report["outcomes"] = [outcomes.summary(program, fn) for fn in program.functions.values()
+                                  if fn.post or fn.symbol in program.definitions]
+        else:
+            report["outcomes"] = outcomes.review(program)
     if args.baseline:
         from lab import baseline
         report["baseline"] = baseline.review(program, args.compiler, args.project, args.baseline,
@@ -495,7 +499,7 @@ def main():
     parser.add_argument("--module-proofs", type=Path)
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--library", metavar="NAME")
-    parser.add_argument("--outcomes", action="store_true")
+    parser.add_argument("--outcomes", nargs="?", const="public", choices=("all", "public"))
     parser.add_argument("--baseline", metavar="FILE")
     parser.add_argument("--baseline-root", metavar="DIR")
     parser.add_argument("--cache-dir")

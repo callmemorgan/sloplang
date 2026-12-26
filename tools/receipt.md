@@ -43,6 +43,12 @@ The table has a row for each function. If no check has anything to report for a 
 
 Under Tests, you see how many branches of the function ran. Use [`slop cover`](cover.md) to list the ones that didn't. Under Generated inputs, you see how many inputs gave a result. If some took too long, Not checked says how many. A generic function only gets inputs of one type, and the receipt says which.
 
+## Allowed results
+
+A proved function can still have a weak contract. Suppose a sort promises only to keep the length of the vector. The receipt can show that for `xs=[1]` the contract allows both `xs=[0]` and `xs=[1]`. It never promised to sort the values, or even to keep them.
+
+The proof check looks for choices in private functions and imported modules too. Look under Allowed results, or in each function's `outcomes` list with `--json`. A short search may leave a question open. For a longer search on one function, use `slop focus NAME --file FILE --prove --outcomes`. [How Slop checks for a choice](../design/verification.md#what-a-contract-leaves-open) explains the answers.
+
 ## What a receipt assumes
 
 A proof can depend on something Slop didn't check. The receipt lists these cases under Assumed:

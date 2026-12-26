@@ -160,6 +160,22 @@ pub fn same(mut xs:Vec[u8])->Unit !{state}
         for row in self.answers(source, blur="open", trim="open", same="unique"):
             self.assertEqual(row["differs"], ["xs"])
 
+    def test_the_choice_can_be_inside_a_record_of_vectors(self):
+        source = """pub type Bag = {items:Vec[u8]}
+pub fn sort(mut bag:Bag)->Unit !{state}
+  ensures bag.items.len==old(bag.items.len)
+= ()
+"""
+        for program in self.programs(source, "sort"):
+            fn, = program.targets
+            for report in (outcomes.examine(program, fn), outcomes.summary(program, fn)):
+                self.assertEqual(report["status"], "open", report)
+                self.assertEqual(report["differs"], ["bag"])
+                left, right = report["allowed"]
+                self.assertFalse(evaluate.same(program, fn.output_slots["bag"], left["bag"], right["bag"]))
+                for allowed in report["allowed"]:
+                    self.assertTrue(evaluate.permits(program, fn, report["inputs"], allowed))
+
     def test_another_body_could_store_another_function(self):
         source = (builds.EXAMPLES / "routes.slop").read_text()+"""pub type Option[T] = None | Some(T)
 pub fn hold(mut table:Vec[Action])->Unit !{state}

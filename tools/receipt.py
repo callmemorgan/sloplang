@@ -16,7 +16,7 @@ from names import Binding, File, Problem, Program
 from rename import ROOT, complain, say, shown
 
 sys.path.append(str(ROOT))
-from lab.focus_proof import assumptions, show_argument  # noqa: E402
+from lab.focus_proof import assumptions, permitted, show_argument  # noqa: E402
 
 CHECKS = ("proof", "tests", "inputs")
 # How many branches that no test runs to list.
@@ -24,6 +24,20 @@ MISSED = 5
 # A function that does one of these breaks a claim of another declaration, even if it has no contract itself.
 BROKEN = ("precondition", "record_invariant")
 UNUSED = "this program never uses it, so no proof looked at it"
+
+
+def allows_choice(source, start):
+    """Only a comment on its own line immediately above the function marks a choice."""
+    end = source.rfind(b"\n", 0, start)
+    return (end >= 0 and source[end+1:start].strip() in (b"", b"pub")
+            and source[source.rfind(b"\n", 0, end)+1:end].strip() == b"// slop allow-choice")
+
+
+def outcome_lines(row):
+    """Show the scope of a choice, including the two outcomes for one input."""
+    words = list(permitted([row], proved=row.get("proved", True)))
+    words[0] += " (intentional)" if row.get("intended") else ""
+    return words
 
 
 class Receipt:
@@ -47,6 +61,9 @@ class Receipt:
         self.lines, self.calls = {}, {}
         # Functions outside the standard library that have a contract.
         self.claims = set()
+        self.intended = set()
+        # Changes asks only about changed contracts, after it pairs declarations.
+        self.review = getattr(args, "review", True)
         # Functions whose proof only covers a limited number of nested calls.
         self.recursive = set()
         self.proved = set()
@@ -95,6 +112,8 @@ class Receipt:
                     continue
                 key = module.path, item.kids[0].text
                 self.lines[key] = module.position(item.start)[0]
+                if allows_choice(module.source, item.start):
+                    self.intended.add(key)
                 if not module.path.startswith(self.hidden) and any(kid.kind in ("requires", "ensures") for kid in item.kids):
                     self.claims.add(key)
                 if self.calls is None:
@@ -119,16 +138,34 @@ class Receipt:
     def run_proof(self):
         """Prove the whole program. If that doesn't work, prove the functions that can be proved on their own."""
         solver = []
-        code, whole = self.slop("check", "--json")
+        options = ["--outcomes=all"] if self.review else []
+        code, whole = self.slop("check", "--json", *options)
         if whole.get("code") == "proof_dependencies":
             solver = ["--no-z3"]
-            code, whole = self.slop("check", "--json", *solver)
+            code, whole = self.slop("check", "--json", *options, *solver)
         if not code:
             return whole, None
         code, partial = self.slop("check", "--partial", "--json", *solver)
         if code:
             raise Problem("unsupported", partial["message"])
         return partial, whole
+
+    def partial_outcomes(self):
+        """A partial proof has no whole-program model. Use the same headers as changes."""
+        wanted = sorted(self.claims)
+        if not wanted:
+            return []
+        program = {"file": self.file, "root": self.root, "std_root": self.args.std_root,
+                   "proved": sorted(self.proved), "asked": wanted}
+        request = {"compiler": cover.compiler(), "questions": [], "types": [], "old": [],
+                   "new": [program], "choices": wanted}
+        done = self.commands.run([*cover.PYTHON, str(ROOT / "lab/changed_contracts.py")], str(ROOT),
+                                 input=json.dumps(request).encode())
+        try:
+            return [row for reports in json.loads(done.stdout)["outcomes"] for row in reports]
+        except (ValueError, KeyError, TypeError):
+            return [{"file": file, "name": name, "status": "unknown", "detail": "could not read the contract"}
+                    for file, name in wanted]
 
     def proof(self, results):
         result, problem = results
@@ -179,6 +216,13 @@ class Receipt:
             self.returns(proved - unproved)
         # Contracts can also rely on what the standard library promises.
         self.proved = proved - unproved
+        if self.review:
+            for choice in (self.partial_outcomes() if problem else result.get("outcomes", ())):
+                key = choice["file"], choice["name"].partition("[")[0]
+                if key in self.functions:
+                    if key in self.intended:
+                        choice["intended"] = True
+                    self.functions[key].setdefault("outcomes", []).append(choice)
         count = Counter(row["proof"]["status"] for row in self.functions.values())
         claims = count["proved"] + count["refuted"] + count["unproved"]
         z3 = result.get("solver", {}).get("z3")
@@ -473,8 +517,10 @@ def report(result):
     if len(told) < len(rows):
         others = number(len(rows) - len(told), "other function" if told else "function")
         print(f"\n  {others} {'has' if len(rows) - len(told) == 1 else 'have'} no contract.")
+    choices = [f"{shown(row['file'])}:{row['line']} " + "\n  ".join(outcome_lines(choice))
+               for row in result["functions"] for choice in row.get("outcomes", ())]
     assumed = [row["message"] for row in result["assumed"]]
-    for title, rows in (("Failed", [*failures(result)]), ("Not checked", [*gaps(result)]), ("Assumed", assumed)):
+    for title, rows in (("Failed", [*failures(result)]), ("Not checked", [*gaps(result)]), ("Assumed", assumed), ("Allowed results", choices)):
         if rows:
             print(f"\n{title}\n" + "\n".join("  " + row for row in rows))
 

@@ -489,7 +489,7 @@ def permitted(rows, *, proved=True):
                 yield f"  → {show_outcomes(outcome, source)}" + (" (what your code does)" if outcome == computed else "")
             if "not_evaluated" in row:
                 yield f'  Could not run {name} on this input: {row["not_evaluated"]}'
-            elif computed not in row["allowed"]:
+            elif computed is not None and computed not in row["allowed"]:
                 rejected = ", which the contract rejects" if row.get("accepted") is False else ""
                 yield f"  Your code gives {show_outcomes(computed, source)}{rejected}"
                 if "not_checked" in row:

@@ -259,9 +259,14 @@ def silent_contract(work):
     asked, done = check(work, "asked", SORT, "--outcomes"), changes(work, "bank", BANK, BANK + "\n" + SORT)
     more, new = says(asked, "allows more than one result", 0), says(done, "sort is new", 0)
     # `slop changes` may put it in other words, so any other line about the function needs a look.
-    named = says(done, "more than one result", 0) or says(done, "a second result", 0)
+    named = says(done, "sort allows more than one result", 0) or says(done, "sort allows a second result", 0)
     silent = "sort" not in done.output.replace(new, "")
-    return answer([asked, done], more and new and silent and f"{new}. With --outcomes: {more}", more and named)
+    main = work / "main.slop"
+    main.write_text("use asked.{sort}\nfn main()->Unit = ()\n")
+    receipt = ask(work, "receipt", "--skip", "inputs", main)
+    reported = says(receipt, "sort allows more than one result", 0)
+    return answer([asked, done, receipt], more and new and silent and f"{new}. With --outcomes: {more}",
+                  more and reported and named)
 
 
 def empty_clause(work):

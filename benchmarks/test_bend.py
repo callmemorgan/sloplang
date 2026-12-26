@@ -284,7 +284,7 @@ class ProbeTests(unittest.TestCase):
     def test_a_probe_asks_about_words_it_does_not_know(self):
         asked, new = Ran(0, "sort allows more than one result"), "bank.slop:9 sort is new"
         for line, state in (("", "open"), ("bank.slop:9 sort allows a second result", "closed"), ("bank.slop:9 sort leaves a choice", None)):
-            with self.subTest(line), mock.patch.multiple(today, check=lambda *a: asked, changes=lambda *a: Ran(0, f"{new}\n{line}")):
+            with self.subTest(line), mock.patch.multiple(today, check=lambda *a: asked, ask=lambda *a: asked, changes=lambda *a: Ran(0, f"{new}\n{line}")):
                 if state:
                     self.assertEqual(today.probe("B11")[0], state)
                 else:
@@ -295,7 +295,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(today.probe("B14")[0], state)
 
     def test_closed_safety_probes(self):
-        names = ["B3", "B6", "B10", "B12", "B14"]
+        names = ["B3", "B6", "B10", "B11", "B12", "B14"]
         self.assertEqual(self.states(names), dict.fromkeys(names, "closed"))
 
     def test_every_probe_has_an_answer(self):

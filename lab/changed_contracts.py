@@ -24,7 +24,7 @@ if not __package__:
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import baseline, certificates, evaluate, module_proofs, partial_proofs
+from lab import baseline, certificates, evaluate, module_proofs, outcomes, partial_proofs
 from lab.contracts import Option, Outcome, Program, Rejected, Union, solver_problem
 from lab.data_types import Product
 from lab.focus_proof import Failure
@@ -432,6 +432,30 @@ def answer(then, now, places, local, errors):
             **({"law": True} if is_law else {})}
 
 
+def choices(place, rows, local):
+    """Use only the checked declarations that this contract depends on."""
+    if not rows:
+        yield {"file": place[0], "name": place[1], "status": "unknown", "detail": "no checked instance"}
+    for row in rows:
+        try:
+            if row.doubt:
+                raise Doubt(row.doubt)
+            evidence = certificates.Evidence(no_z3=True) if local else None
+            program = Program(row.unit, evidence=evidence)
+            if local:
+                baseline.begin(evidence, program, program)
+            fn = program.functions[row.symbol]
+            program.check_invariants()
+            program.equations.plan(program, program.runtime_calls)
+            baseline.well_defined(program, fn)
+            result = outcomes.summary(program, fn)
+            # Only the header was requested. There was no body to run.
+            result.pop("not_evaluated", None)
+        except Exception as exc:
+            result = {"file": place[0], "name": row.name, "status": "unknown", "detail": str(exc)}
+        yield {**result, "proved": row.proved}
+
+
 def review(request):
     """Answer every question about two versions of a project."""
     try:
@@ -451,10 +475,11 @@ def review(request):
     places = {tuple(old): tuple(new) for old, new in request["types"]}
     answers = [answer([*found["old"].get(old, {}).values()], [*found["new"].get(new, {}).values()], {**places, old: new}, local, errors)
                for old, new in (map(tuple, question) for question in request["questions"])]
-    if "laws" not in request:
+    if "laws" not in request and "choices" not in request:
         return answers
-    laws = [any(check_law(row, local, errors) for row in found["old"].get(tuple(place), {}).values()) for place in request["laws"]]
-    return {"answers": answers, "laws": laws}
+    laws = [any(check_law(row, local, errors) for row in found["old"].get(tuple(place), {}).values()) for place in request.get("laws", ())]
+    reports = [list(choices(place, found["new"].get(tuple(place), {}).values(), local)) for place in request.get("choices", ())]
+    return {"answers": answers, "laws": laws, "outcomes": reports}
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ print_help() {
         'usage: slop build [--verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop build (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify] [--no-z3 | --proof FILE] [--library NAME | --keep-checks | --recheck EXECUTABLE] [--outcomes] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop check [--verify] [--no-z3 | --proof FILE] [--library NAME | --keep-checks | --recheck EXECUTABLE] [--outcomes | --outcomes=all] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop check (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop run [--verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop run (--partial [--no-z3] [--keep-checks] | --no-verify) [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
@@ -519,7 +519,7 @@ while [ "$#" -gt 0 ]; do
             shift ;;
         --no-z3) [ -z "$no_z3$proof" ] || usage; no_z3=--no-z3 ;;
         --keep-checks) [ -z "$keep" ] || usage; keep=--keep-checks ;;
-        --outcomes) [ "$mode" = check ] && [ -z "$outcomes" ] || usage; outcomes=--outcomes ;;
+        --outcomes|--outcomes=all) [ "$mode" = check ] && [ -z "$outcomes" ] || usage; outcomes=$1 ;;
         --library)
             [ "$mode" = check ] && [ -z "$library" ] || usage
             case ${2-} in ''|-*|main) usage ;; esac

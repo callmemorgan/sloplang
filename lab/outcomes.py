@@ -10,7 +10,7 @@ it picks, and never supports the answer. A contract can also ask for too
 much. If a body fails on some input, ask whether any result would do there.
 """
 
-from . import byte_logic, definitions, evaluate, static_calls, storage
+from . import byte_logic, definitions, evaluate, proof_calls, static_calls, storage
 from .contracts import OWN_OUT, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, shown, values
 from .focus_proof import Failure
 from .induction import preorder
@@ -105,6 +105,10 @@ def covered(check):
 
 def equal(check, ty, left, right):
     ops = check.ops
+    # A writable record can itself hold vectors. Compare their contents,
+    # including lengths, just as for a vector passed directly.
+    if ty in check.program.records:
+        return ops.And(*(equal(check, child, left[k], right[k]) for k, child in check.program.records[ty].items()))
     if storage.element(ty):
         if not left.labels and not isinstance(left.data, storage.Columns):
             return byte_logic.equal(ops, left, right)
@@ -337,3 +341,61 @@ def review(program, functions=None, failure=None):
     return [examine(program, fn, failure.get("inputs") if failure.get("function") == fn.name else None)
             for fn in functions if slots(program, fn) and fn.symbol not in program.equations.lemmas
             and fn.symbol not in program.definitions]  # A definition gives one result.
+
+
+def small_value(program, ty, number, length, last):
+    """Try both ends of a tagged union, and short constant slices."""
+    if ty in program.bounds:
+        return number
+    if ty == "Bool":
+        return bool(number)
+    if element := evaluate.element(ty):
+        return {"len": length, "default": small_value(program, element, number, 0, last), "items": []}
+    if ty in program.records:
+        return {key: small_value(program, child, number, length, last)
+                for key, child in program.records[ty].items()}
+    if cases := evaluate.cases(program, ty):
+        tag = next(reversed(cases) if last else iter(cases))
+        return tag if cases[tag] is None else {tag: small_value(program, cases[tag], number, length, last)}
+    raise evaluate.Unsupported("no small value")
+
+
+def short_example(program, fn, parts):
+    """Two concrete outcomes suffice to show a choice, never to establish uniqueness."""
+    for number, length in ((0, 0), (1, 1), (0, 1), (1, 0)):
+        arguments = {name: small_value(program, ty, number, length, False)
+                     for name, ty in evaluate.parameters(fn).items()}
+        if not evaluate.admits(program, fn, arguments, steps=2000):
+            continue
+        first = None
+        for last in (False, True):
+            for value in (0, 1):
+                other = {name: small_value(program, ty, value, length, last) for name, ty in parts.items()}
+                if not evaluate.permits(program, fn, arguments, other, steps=2000):
+                    continue
+                if first is None:
+                    first = other
+                elif differs := [k for k, ty in parts.items() if not evaluate.same(program, ty, first[k], other[k])]:
+                    return shown({"status": "open", "inputs": arguments, "allowed": [first, other],
+                                  "confirmed": True, "differs": differs})
+
+
+def summary(program, fn):
+    """Review a proved contract without spending a second proof budget on it."""
+    row = {"file": program.paths[fn.file], "name": fn.name, "start": fn.node.args[0].start}
+    parts = slots(program, fn)
+    if (not parts or fn.symbol in program.definitions or
+            list(parts) == ["out"] and fn.result in (*program.bounds, "Bool") and proof_calls.equation(fn)):
+        return {**row, "status": "unique"}
+    try:
+        if found := short_example(program, fn, parts):
+            return {**row, **found}
+    except (ValueError, evaluate.Stopped, RecursionError, ArithmeticError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    # Full searches over recursive definitions, byte counts and large
+    # contracts belong in the explicit --outcomes command.
+    clauses = (*fn.pre, *fn.post)
+    if (program.equations.header[fn.symbol] or any("count_byte" in clause.calls() for clause in clauses)
+            or sum(1 for clause in clauses for _ in preorder(clause)) > 64):
+        return {**row, "status": "unknown", "detail": "the contract needs a longer search"}
+    return examine(program, fn)

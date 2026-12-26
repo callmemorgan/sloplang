@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import cover
 from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Problem, Program
-from receipt import UNUSED, Receipt, explained, listed, number
+from receipt import UNUSED, Receipt, allows_choice, explained, listed, number, outcome_lines
 from rename import complain, say
 
 # The receipt has found the verifier.
@@ -82,6 +82,7 @@ class Item:
         self.name, self.line, self.kind = node.kids[0].text, file.position(node.start)[0], "function" if node.kind == "function" else "type"
         self.key = path, self.name
         self.words, self.shape = tokens(source, node.kids[0].end, node.end), shape(node)
+        self.intended = self.kind == "function" and allows_choice(source, node.start)
         self.clauses, self.effects, self.parts, self.fields, self.law, self.has_ensures, self.may_be_law = [], None, {}, set(), False, False, False
 
         def cut(part, names=()):
@@ -307,7 +308,7 @@ class Changes:
         self.items = {} if items is None else items
         self.args, self.trees, self.rows, self.unchecked, self.receipts, self.failed = args, {} if trees is None else trees, [], [], [], []
         # The lines about each changed contract, until somebody knows what it means.
-        self.asked, self.law_checks = {}, []
+        self.asked, self.law_checks, self.outcomes = {}, [], []
         self.compiler, self.lines = cover.compiler(), {}
         self.root = os.path.realpath(args.root or ".")
         if not os.path.isdir(self.root) or args.root == "":
@@ -673,7 +674,7 @@ class Changes:
             path = files.pop()
             std = os.path.join(side.folder, self.library) if self.library is not None else self.args.std_root
             args = SimpleNamespace(file=path, root=os.path.join(side.folder, base), std_root=std, suite=None, jobs=1, timeout=None,
-                                   skip=["tests", "inputs"], library=self.library is not None)
+                                   skip=["tests", "inputs"], library=self.library is not None, review=False)
             receipt = Receipt(args)
             self.receipts.append(receipt)
             try:
@@ -840,7 +841,18 @@ class Changes:
                     self.miss(self.new, item.path, f"no program uses {item.name}, so nothing checked its effects and its proof")
         self.proofs(before, after, altered)
         self.unused(before, after)
-        self.judge(before, after, altered)
+        # Markers never weaken proof obligations or suppress a witness.
+        choices = {b for _, b in self.asked} | set(self.added)
+        for key, item in self.new.items.items():
+            previous = self.old.items.get(self.back.get(key))
+            if item.intended and not (previous and previous.intended):
+                self.tell("contract", item, "now marks a choice as intentional", True)
+                choices.add(key)
+            elif previous and previous.intended and not item.intended:
+                self.tell("contract", item, "no longer marks a choice as intentional")
+                choices.add(key)
+        wanted = sorted(k for k in choices if self.new.items[k].has_ensures)
+        self.judge(before, after, altered, wanted)
 
     def signature(self, old, new):
         if old.public != new.public:
@@ -1082,16 +1094,17 @@ class Changes:
                 if self.pairs[key] not in now and before.proofs.get((old, key), {}).get("status") == "proved":
                     self.tell("contract", self.new.items[self.pairs[key]], f"isn't called by the program {entry} any more, and its contract only covers calls", program=entry)
 
-    def answers(self, before, after, law_checks=()):
+    def answers(self, before, after, law_checks, wanted):
         """Ask the verifier what each changed contract means. It reads the same copies of both versions."""
         def places(side, keys):
             return [[os.path.join(side.folder, path), name] for path, name in keys]
         questions = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.asked]
         laws = [places(self.old, [a])[0] for a, _ in law_checks]
         types = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.pairs.items() if self.old.items[a].kind == "type"]
-        request = {"compiler": self.compiler, "questions": questions, "types": types, **({"laws": laws} if laws else {})}
+        choices = places(self.new, wanted)
+        request = {"compiler": self.compiler, "questions": questions, "types": types, "laws": laws, "choices": choices}
         for index, label, facts in ((0, "old", before), (1, "new", after)):
-            extra = laws if index == 0 else ()
+            extra = laws if index == 0 else choices
             request[label] = [{"file": receipt.file, "root": receipt.root, "std_root": receipt.args.std_root, "proved": sorted(receipt.proved), "asked": asked}
                               for receipts in facts.receipts.values() for receipt in receipts
                               if (asked := [question[index] for question in questions if question[index][0] in receipt.source.modules]
@@ -1101,17 +1114,21 @@ class Changes:
         done = commands.run([*cover.PYTHON, str(cover.ROOT / "lab/changed_contracts.py")], str(cover.ROOT), input=json.dumps(request).encode())
         try:
             data = json.loads(done.stdout)
-            return (data["answers"], data["laws"]) if laws else (data, [])
+            return data["answers"], data["laws"], data["outcomes"]
         except (ValueError, KeyError, TypeError):
             problem = done.stderr.decode(errors="replace").strip().rpartition("\n")[2] or f"the comparison ended with {done.returncode}"
-            return [unsure(problem)] * len(questions), [False] * len(laws)
+            missing = [[{"status": "unknown", "name": name, "detail": problem}] for _, name in wanted]
+            return [unsure(problem)] * len(questions), [False] * len(laws), missing
 
-    def judge(self, before, after, altered):
+    def judge(self, before, after, altered, wanted):
         """Finish the lines about changed contracts. One that keeps every old promise isn't a regression."""
         law_checks = [pair for pair in self.law_checks if pair not in self.asked]
-        if not self.asked and not law_checks:
+        if not self.asked and not law_checks and not wanted:
             return
-        found_answers, law_results = self.answers(before, after, law_checks)
+        found_answers, law_results, choices = self.answers(before, after, law_checks, wanted)
+        for key, reports in zip(wanted, choices, strict=True):
+            item = self.new.items[key]
+            self.outcomes += [{**row, "file": item.path, "line": item.line, "intended": item.intended} for row in reports]
         for (a, b), found in zip(self.asked, found_answers):
             old, new, rows = self.old.items[a], self.new.items[b], self.asked[a, b]
             if found.get("law") and not old.law:
@@ -1267,7 +1284,8 @@ class Changes:
         self.rows.sort(key=lambda row: (order.index(row["kind"]), not row["regression"], row["file"], row["line"], row["name"], row["message"]))
         worse = sum(row["regression"] for row in self.rows)
         return {"files": sorted(changed), "regressions": worse,
-                "passed": not worse and not any(row["blocks"] for row in self.unchecked), "tested": bool(self.args.suite), "changes": self.rows, "unchecked": self.unchecked}
+                "passed": not worse and not any(row["blocks"] for row in self.unchecked), "tested": bool(self.args.suite), "changes": self.rows, "unchecked": self.unchecked,
+                "outcomes": self.outcomes}
 
     def stop(self):
         for receipt in self.receipts:
@@ -1307,6 +1325,12 @@ def lines(result, first=None, untested=UNTESTED):
         rows = [row for row in result["changes"] if row["kind"] == kind]
         if rows:
             out += ["", title, *(("! " if row["regression"] else "  ") + clean(sentence(row)) for row in rows)]
+    if result.get("outcomes"):
+        out += ["", "Allowed results"]
+        for row in result["outcomes"]:
+            first, *rest = outcome_lines(row)
+            out.append(clean(f"  {row['file']}:{row['line']} {first}"))
+            out.extend("  " + clean(line) for line in rest)
     if result["unchecked"]:
         out += ["", "Not checked", *(("! " if blocks else "  ") + clean(line) for blocks, line in folded(result["unchecked"]))]
     if result["files"] and not result["tested"]:
@@ -1334,6 +1358,10 @@ def markdown(result):
             print(f"\n**{title}**\n")
             for row in rows:
                 print(f"- {'❌ ' if row['regression'] else ''}{code(sentence(row))}")
+    if result.get("outcomes"):
+        print("\n**Allowed results**\n")
+        for row in result["outcomes"]:
+            print("- " + code(f"{row['file']}:{row['line']} " + " ".join(outcome_lines(row))))
     if result["unchecked"]:
         print("\n**Not checked**\n")
         for blocks, line in folded(result["unchecked"]):
