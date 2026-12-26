@@ -11,6 +11,7 @@
 // and the sender never learns what became of it.
 use std.fs.{ReplaceError}
 use std.io.{FileError}
+use std.lines.{next_line}
 use std.sim.{Sim,sim,calm,crash_after,crashed,fail_after,fill_after,load_sim,lose_power,restart,save_sim,steps,trace,will_crash,work}
 
 // What can go wrong. A Fault begins at a time in milliseconds and belongs to node. What
@@ -236,6 +237,9 @@ fn find_change(net:Net)->Unit !{state} = {
 
 pub fn nodes(net:Net)->usize !{} = net.nodes
 
+// The time when the faults end, or 0 for a run without trouble.
+pub fn trouble_ms(net:Net)->usize !{} = net.trouble
+
 // The files of one node. A test can look at them. It can also plan a crash of its own
 // while the program is up, which then starts again at once. This replaces a Crash or
 // PowerCut that is still to come, unless both stop the same operation. Then the fault
@@ -266,13 +270,20 @@ pub fn trace_net(net:Net)->Bytes !{alloc,state} = buf_bytes(net.log)
 
 pub fn watching(net:Net)->Bool !{state} = word_get(net.own,watched())==1
 
-// Add a line to the trace, such as "node 1 leads".
+// Add a line to the trace, such as "node 1 leads". A text with line breaks gets several.
 pub fn remark(net:Net,text:Bytes)->Unit !{alloc,state} = {
+  if !watching(net) { return () }
+  let mut rest=text
+  note(net,next_line(mut rest))
+  while rest.len>0 decreases rest.len { note(net,next_line(mut rest)) }
+}
+
+fn note(net:Net,text:Bytes)->Unit !{alloc,state} = {
   if watching(net) {
     let now=number_text(time_net(net))
     for i in now.len..5 { buf_push(net.log,32) }
     buf_append(net.log,now)
-    buf_append(net.log,"  ")
+    if text!="" { buf_append(net.log,"  ") }
     append_line(net.log,text)
   }
 }
@@ -284,7 +295,7 @@ fn append_line(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
 }
 
 fn say(net:Net,node:usize,what:Bytes)->Unit !{alloc,state} =
-  if watching(net) { remark(net,join_bytes("node ",join_bytes(number_text(node),join_bytes(" ",what)))) }
+  if watching(net) { note(net,join_bytes("node ",join_bytes(number_text(node),join_bytes(" ",what)))) }
 
 fn milliseconds(n:usize)->Bytes !{alloc,state} = join_bytes(number_text(n)," ms")
 
@@ -402,7 +413,7 @@ pub fn send_net(node:Node,to:usize,data:Bytes)->Unit !{alloc,state} = {
     }
   }
   if lost {
-    if watching(net) { remark(net,join_bytes(letter_text(from,to,data),"  (lost)")) }
+    if watching(net) { note(net,join_bytes(letter_text(from,to,data),"  (lost)")) }
     return ()
   }
   let first=late+(if net.seed==0 then 1 else 1+draw(net.seed,pair+1000,count,10))
@@ -495,7 +506,7 @@ fn open_letter(net:Net,i:usize)->Event !{alloc,state} = {
     let how=if down then "  (lost, the node is down)" else if missed then "  (lost, it waited for a program that stopped)"
       else if lost then "  (lost, the node is cut off)"
       else if time_net(net)-sent>10 then join_bytes("  (sent at ",join_bytes(number_text(sent),")")) else ""
-    remark(net,join_bytes(letter_text(from,to,data),how))
+    note(net,join_bytes(letter_text(from,to,data),how))
   }
   if lost then Over else Message(Mail(from,to,data))
 }
@@ -560,7 +571,7 @@ fn begin(net:Net,i:usize)->Unit !{alloc,state} = {
     word_set(net.plan,state,3)
     return ()
   }
-  if watching(net) { remark(net,explain(net,i)) }
+  if watching(net) { note(net,explain(net,i)) }
   if what<=1 {
     set(net,node,doom(),what+1)
     set(net,node,away(),fault(net,i,4))
@@ -582,7 +593,7 @@ fn end(net:Net,i:usize)->Unit !{alloc,state} = {
   word_set(net.plan,entry()*i+state(),2)
   if fault(net,i,0)==5 { set_node_clock(net,node,clock(net,node),100) }
   if fault(net,i,0)==8 { set(net,node,alone(),get(net,node,alone())-1) }
-  if watching(net) { remark(net,join_bytes("that ends: ",explain(net,i))) }
+  if watching(net) { note(net,join_bytes("that ends: ",explain(net,i))) }
 }
 
 // Let time pass until something happens on a node. The program of a node that is down
@@ -681,7 +692,7 @@ fn wake(net:Net,node:usize)->Unit !{alloc,state} = {
 // programs finish their work once things go well again.
 fn calm_net(net:Net)->Unit !{alloc,state} = {
   word_set(net.own,calmed(),1)
-  remark(net,"all faults end")
+  note(net,"all faults end")
   for i in 0..word_len(net.plan)/entry() { word_set(net.plan,entry()*i+state(),2) }
   find_change(net)
   let now=time_net(net)
@@ -838,8 +849,12 @@ fn some_faults(setup:Setup,seed:u64,keep:Keep)->Vec[Fault] !{alloc,state} = {
 }
 
 // What a copy of this program should do. A list of faults has six numbers for each. Many
-// runs use random faults instead, but only those that keep allows.
-type Work = {setup:Setup,seed:u64,seeds:usize,faults:Words,fuse:usize,keep:Keep,check:Check}
+// runs look for a certain failure with these faults. If wrong is "", they look for any
+// failure with random faults instead, but only with those that keep allows.
+type Work = {setup:Setup,seed:u64,seeds:usize,faults:Words,fuse:usize,keep:Keep,check:Check,wrong:Bytes}
+
+fn work_for(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Work !{alloc,state} =
+  Work(setup,seed,0,packed(faults),never(),any_fault,check,"")
 
 fn packed(in faults:Vec[Fault])->Words !{alloc,state} = {
   let list=words(0)
@@ -855,6 +870,12 @@ fn unpacked(list:Words)->Vec[Fault] !{alloc,state} = {
     faults.push(f)
   }
   move(faults)
+}
+
+// The faults of one of many runs
+fn faults_for(work:Work,seed:u64)->Vec[Fault] !{alloc,state} = {
+  if work.wrong!="" { return unpacked(work.faults) }
+  some_faults(work.setup,seed,work.keep)
 }
 
 fn new_run(work:Work)->Net !{alloc,state} = {
@@ -874,7 +895,7 @@ fn one_trace(work:Work,copy:usize)->Bytes !{alloc,state} = {
   let net=new_run(work)
   watch(net)
   let wrong=check(net)
-  if wrong!="" && work.fuse==never() { remark(net,wrong) }
+  if wrong!="" && work.fuse==never() { note(net,wrong) }
   trace_net(net)
 }
 
@@ -882,14 +903,14 @@ fn copies()->usize !{} = 4
 
 // Each copy takes a part of the seeds and replies with its first bad one.
 fn many_runs(work:Work,copy:usize)->Bytes !{alloc,state} = {
-  let keep=work.keep
   let check=work.check
   for i in work.seeds*copy/copies()..work.seeds*(copy+1)/copies() {
     let seed=work.seed+u64(i)
     let mut bad=false
     scratch {
-      let faults=some_faults(work.setup,seed,keep)
-      bad=check(network(work.setup,seed,faults))!=""
+      let faults=faults_for(work,seed)
+      let wrong=check(network(work.setup,seed,faults))
+      bad=wrong!="" && (work.wrong=="" || same(wrong,work.wrong))
     }
     if bad { return number_text(i) }
   }
@@ -920,9 +941,9 @@ fn trace_of(work:Work)->Bytes !{alloc,state,parallel,process} = {
 
 // Run a seed with these faults and write down everything.
 pub fn replay(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Found !{alloc,state,parallel,process} =
-  write_down(Work(setup,seed,0,packed(faults),never(),any_fault,check),seed,0)
+  write_down(work_for(setup,seed,faults,check),seed,0)
 
-fn with_fuse(work:Work,fuse:usize)->Work !{} = Work(work.setup,work.seed,0,work.faults,fuse,work.keep,work.check)
+fn with_fuse(work:Work,fuse:usize)->Work !{} = Work(work.setup,work.seed,0,work.faults,fuse,work.keep,work.check,"")
 
 fn write_down(work:Work,first:u64,tries:usize)->Found !{alloc,state,parallel,process} = {
   let wrong=attempt(work)
@@ -956,7 +977,7 @@ fn improves(search:Search,seed:u64,mut best:Vec[Fault],in list:Vec[Fault])->Bool
   map_put(search.tried,buf_bytes(key),1)
   word_set(search.own,0,word_get(search.own,0)+1)
   let mut better=false
-  scratch { better=same(attempt(Work(search.setup,seed,0,packed(list),never(),any_fault,search.check)),search.wrong) }
+  scratch { better=same(attempt(work_for(search.setup,seed,list,search.check)),search.wrong) }
   if better {
     word_set(search.own,1,1)
     best.clear()
@@ -1102,10 +1123,16 @@ pub fn shrink(setup:Setup,seed:u64,in faults:Vec[Fault],check:Check)->Found !{al
   shrink_with(setup,seed,faults,any_fault,check)
 
 fn shrink_with(setup:Setup,seed:u64,in faults:Vec[Fault],keep:Keep,check:Check)->Found !{alloc,state,parallel,process} = {
-  let wrong=attempt(Work(setup,seed,0,packed(faults),never(),any_fault,check))
+  let wrong=attempt(work_for(setup,seed,faults,check))
   if wrong=="" { return replay(setup,seed,faults,check) }
   let search=Search(check,keep,setup,wrong,words(2),word_map())
   let mut best=without(faults,0,0)
+  let now=make_simple(search,seed,mut best)
+  write_down(work_for(setup,now,best,check),seed,word_get(search.own,0)+1)
+}
+
+// Try everything as long as something helps. The result is the seed that fails now.
+fn make_simple(search:Search,seed:u64,mut best:Vec[Fault])->u64 !{alloc,state,parallel,process} = {
   let mut now=seed
   for round in 0..usize_max() {
     word_set(search.own,1,0)
@@ -1117,7 +1144,34 @@ fn shrink_with(setup:Setup,seed:u64,in faults:Vec[Fault],keep:Keep,check:Check)-
     sort(mut best)
     if word_get(search.own,1)==0 { break }
   }
-  write_down(Work(setup,now,0,packed(best),never(),any_fault,check),seed,word_get(search.own,0)+1)
+  now
+}
+
+// Make the faults of a failure even simpler. Some failures need an exact moment, and then
+// shrink keeps faults that only move this moment. This leaves out one fault after another
+// and tries seeds from 1 to this number each time, so it can take a lot longer. Pass the
+// same keep as to hunt_with, or |f| true.
+pub fn shrink_more(in found:Found,seeds:usize,keep:Keep,check:Check)->Found !{alloc,state,parallel,process} = {
+  let mut best=without(found.faults,0,0)
+  if found.wrong=="" { return Found(found.setup,found.first,found.seed,move(best),"","",found.tries) }
+  let search=Search(check,keep,found.setup,found.wrong,words(2),word_map())
+  let mut now=found.seed
+  let mut tries=found.tries
+  let mut i=0
+  for turn in 0..usize_max() {
+    if i>=best.len { break }
+    let list=without(best,i,1)
+    let other=first_bad(Work(found.setup,1,seeds,packed(list),never(),any_fault,check,found.wrong))
+    tries=tries+less(other+1,seeds)
+    i=i+1
+    if other<seeds && improves(search,1+u64(other),mut best,list) {
+      now=1+u64(other)
+      leave_out(search,now,mut best)
+      i=0
+    }
+  }
+  now=make_simple(search,now,mut best)
+  write_down(work_for(found.setup,now,best,check),found.first,tries+word_get(search.own,0))
 }
 
 // Run seeds from first on with random faults. Stop at the first failure and make its
@@ -1133,7 +1187,7 @@ pub fn hunt(setup:Setup,first:u64,seeds:usize,check:Check)->Found !{alloc,state,
 // Any number of a fault can be 0, and a runtime error in keep stops the whole hunt.
 pub fn hunt_with(setup:Setup,first:u64,seeds:usize,keep:Keep,check:Check)->Found !{alloc,state,parallel,process} = {
   assert(seeds==0 || u64(seeds)-1<=18446744073709551615-first,"there are no seeds after 2^64-1")
-  let bad=first_bad(setup,first,seeds,keep,check)
+  let bad=first_bad(Work(setup,first,seeds,words(0),never(),keep,check,""))
   if bad==seeds { return Found(setup,first,first,Vec[Fault](),"","",seeds) }
   let seed=first+u64(bad)
   let faults=some_faults(setup,seed,keep)
@@ -1143,19 +1197,18 @@ pub fn hunt_with(setup:Setup,first:u64,seeds:usize,keep:Keep,check:Check)->Found
   Found(setup,seed,seed,move(faults),"a run that went well the second time","",bad+1)
 }
 
-// The first seed that fails, counted from this one, or seeds if there is none
-fn first_bad(setup:Setup,seed:u64,seeds:usize,keep:Keep,check:Check)->usize !{alloc,state,parallel,process} = {
-  let none=words(0)
+// The first seed that fails, counted from the one of this work, or seeds if there is none
+fn first_bad(work:Work)->usize !{alloc,state,parallel,process} = {
   let mut from=0
   // Not too many at once, because a copy doesn't know if another one found something.
   let mut size=2000
   for round in 0..usize_max() {
-    if from==seeds { break }
-    let count=less(size,seeds-from)
+    if from==work.seeds { break }
+    let count=less(size,work.seeds-from)
+    let seed=work.seed+u64(from)
     let reply=buffer()
     let ends=words(0)
-    let work=Work(setup,seed+u64(from),count,none,never(),keep,check)
-    if run_copies(copies(),reply,ends,work,many_runs) {
+    if run_copies(copies(),reply,ends,Work(work.setup,seed,count,work.faults,never(),work.keep,work.check,work.wrong),many_runs) {
       let text=buf_bytes(reply)
       let mut start=0
       for i in 0..word_len(ends) {
@@ -1163,16 +1216,19 @@ fn first_bad(setup:Setup,seed:u64,seeds:usize,keep:Keep,check:Check)->usize !{al
         start=word_get(ends,i)
       }
       from=from+count
+      // After an unrelated runtime error, go back to checking many seeds at once.
+      size=less(2000,2*size)
     } else if count>1 {
       // One of these runs has a runtime error. Look for it in smaller parts.
       size=(count+1)/2
     } else {
-      let faults=some_faults(setup,seed+u64(from),keep)
-      if attempt(Work(setup,seed+u64(from),0,packed(faults),never(),keep,check))!="" { return from }
+      let faults=faults_for(work,seed)
+      let wrong=attempt(work_for(work.setup,seed,faults,work.check))
+      if wrong!="" && (work.wrong=="" || same(wrong,work.wrong)) { return from }
       from=from+1
     }
   }
-  seeds
+  work.seeds
 }
 
 fn read_number(text:Bytes)->usize !{} = {

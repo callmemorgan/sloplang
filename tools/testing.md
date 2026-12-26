@@ -182,4 +182,19 @@ With seed 0, every message takes 1 ms. With other seeds, it takes up to 10 ms, s
 - `hunt` plays the runs in copies of the test program, so it also finds runtime errors. This needs Linux or macOS. All runtime errors count as the same failure.
 - A run stops with a runtime error if a program calls `load_net`, `save_net`, `send_net` and `now_net` 100,000 times in one event, or if 100,000 messages are on their way at once. A test that never asks for the next event makes `hunt` wait forever.
 - The faults come at any time during the trouble. If the clients finish early, most faults hit an idle group and test nothing.
-- `shrink` looks for simpler faults step by step, so a shorter list can still exist.
+- `shrink` looks for simpler faults step by step, so a shorter list can still exist. `shrink_more` also tries other seeds. A fault list that fails for one seed can pass for most others if it depends on exact timing.
+
+## Check the answers of a service
+
+[`std.linearize`](../std/linearize.slop) decides whether [the answers that several clients got](../GUIDE.md#check-what-several-clients-were-told) can all be right. It tries every order of calls that could matter, so a history with many overlapping calls can take a long time. With 100,000 steps per key, it usually handles a thousand calls from ten clients on one key when every call gets an answer. An unanswered call costs more because it can take effect at any point afterward or never. If one call in ten goes unanswered, a thousand calls from four clients may still fit in that budget while ten clients can exhaust it.
+
+`explain` tries to leave out calls one by one or in groups. It only sets a call aside if the remaining answers still conflict even when that call can take effect at any time or never. If the search runs out of steps, the diagram may include extra calls. It shows at most 30 calls and says when more may matter.
+
+- A violation means the service, the model or the recorded history is wrong. If a test calls `begin` after sending a request or `finish` before the answer arrives, it can report violations that don't exist.
+- The checker looks for the first answer that conflicts with earlier ones. With a tight budget it can prove a conflict and still miss an earlier one. A proven violation on one key takes precedence over `Unknown` on another.
+- A service can make mistakes this doesn't catch, for example if it breaks something no client looks at.
+- Many overlapping calls are hard to check. If 16 clients store different texts at once and someone then reads a value nobody stored, even a million steps may not be enough to prove the answer is wrong.
+
+[The tests](test_linearize.py) compare the results against a simpler search in Python that tries every order, across about 30,000 random histories of a store, a queue and a counter. They also check which calls each diagram needs and which states agree with the other answers.
+
+[The replicated key-value store](../examples/replicated_kv_test.slop) uses this to judge its answers. [Its other tests](test_replicated_kv.py) run three real processes, kill them at any moment, lose and repeat their messages and check several clients' answers in the same way. They also plant bugs that real stores have hit, such as reads from an old leader, a lease that trusts the clock, requests applied twice and a log trimmed before its snapshot is safe.

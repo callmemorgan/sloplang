@@ -1,0 +1,130 @@
+// What the service knows: a text for each key and the last answer for each client. Every
+// node applies the same commands in the same order, so all of them know the same.
+use examples.replicated_kv.raft.{next_field,next_number,put,bad}
+use std.option.{Option}
+
+// put has the new text in a. cas has the text that it expects in a and the new one in b.
+pub type Request = {what:Bytes,client:Bytes,number:usize,key:Bytes,a:Bytes,b:Bytes}
+
+// A key that isn't there has the text "". last has the number of each client's last
+// request that changed something or could have.
+pub type Store = {keys:WordMap,texts:Strings,clients:WordMap,last:Words,answers:Strings}
+
+pub fn new_store()->Store !{alloc,state} = Store(word_map(),strings(),word_map(),words(0),strings())
+
+// Read a request of a client or a command. One more tab at the end is fine.
+pub fn read_request(line:Bytes)->Option[Request] !{alloc,state} = {
+  let mut rest=line
+  let what=next_field(mut rest)
+  let fields=if what=="get" then 3 else if what=="put" then 4 else if what=="cas" then 5 else 0
+  let tabs=count_byte(line,9)
+  let one_more=tabs==fields+1 && line[line.len-1]==9
+  if fields==0 || tabs!=fields && !one_more || contains(line,10) { return None }
+  let client=next_field(mut rest)
+  let number=next_number(mut rest)
+  let key=next_field(mut rest)
+  let a=next_field(mut rest)
+  if client=="" || number==0 || number==bad() || key=="" { return None }
+  Some(Request(what,client,number,key,a,next_field(mut rest)))
+}
+
+fn put_text(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
+  buf_push(b,9)
+  buf_append(b,text)
+}
+
+// The command for a put or a cas. The last tab keeps a text whole that ends like a line.
+pub fn command_for(request:Request)->Bytes !{alloc,state} = {
+  let b=buffer()
+  buf_append(b,request.what)
+  put_text(b,request.client)
+  put(b,request.number)
+  put_text(b,request.key)
+  put_text(b,request.a)
+  if request.what=="cas" { put_text(b,request.b) }
+  buf_push(b,9)
+  buf_bytes(b)
+}
+
+pub fn text_of(store:Store,key:Bytes)->Bytes !{alloc,state} =
+  if map_has(store.keys,key) then text_get(store.texts,map_get(store.keys,key)) else ""
+
+fn set_text(store:Store,key text:Bytes)->Unit !{alloc,state} = {
+  if !map_has(store.keys,key) { map_put(store.keys,key,map_len(store.keys)) }
+  text_set(store.texts,map_get(store.keys,key),text)
+}
+
+// The number of this client's last request, or zero, and the answer to it
+pub fn last_number(store:Store,client:Bytes)->usize !{alloc,state} =
+  if map_has(store.clients,client) then word_get(store.last,map_get(store.clients,client)) else 0
+
+pub fn last_answer(store:Store,client:Bytes)->Bytes !{alloc,state} = text_get(store.answers,map_get(store.clients,client))
+
+fn set_answer(store:Store,client:Bytes,number:usize,answer:Bytes)->Unit !{alloc,state} = {
+  if !map_has(store.clients,client) {
+    map_put(store.clients,client,word_len(store.last))
+    word_push(store.last,0)
+  }
+  let place=map_get(store.clients,client)
+  word_set(store.last,place,number)
+  text_set(store.answers,place,answer)
+}
+
+// Do what a command says. A client asks again if it gets no answer, so the same command
+// can be in the log more than once. Only the first one counts, and so does no command
+// that is older than the last one of this client.
+pub fn apply(store:Store,request:Request)->Unit !{alloc,state} = {
+  if request.number<=last_number(store,request.client) { return () }
+  let mut answer="ok"
+  if request.what=="cas" {
+    let swap=text_of(store,request.key)==request.a
+    if swap { set_text(store,request.key,request.b) }
+    answer=if swap then "yes" else "no"
+  } else { set_text(store,request.key,request.a) }
+  set_answer(store,request.client,request.number,answer)
+}
+
+// Everything in one line, for a snapshot. Without the answers, a request could count
+// twice after it.
+pub fn state_text(store:Store)->Bytes !{alloc,state} = {
+  let b=buffer()
+  for i in 0..map_len(store.keys) {
+    if text_length(store.texts,i)>0 {
+      buf_append(b,"key")
+      put_text(b,map_key(store.keys,i))
+      put_text(b,text_get(store.texts,i))
+      buf_push(b,9)
+    }
+  }
+  for i in 0..map_len(store.clients) {
+    buf_append(b,"client")
+    put_text(b,map_key(store.clients,i))
+    put(b,word_get(store.last,i))
+    put_text(b,text_get(store.answers,i))
+    buf_push(b,9)
+  }
+  buf_bytes(b)
+}
+
+// Know what a later snapshot says, and nothing else. It is false if that makes no sense.
+pub fn load_state(store:Store,state:Bytes)->Bool !{alloc,state} = {
+  if state!="" && state[state.len-1]!=9 { return false }
+  for i in 0..map_len(store.keys) { text_set(store.texts,i,"") }
+  let mut rest=state
+  while rest.len>0 decreases rest.len {
+    let what=next_field(mut rest)
+    let name=next_field(mut rest)
+    if name=="" { return false }
+    if what=="key" {
+      let text=next_field(mut rest)
+      if text=="" { return false }
+      set_text(store,name,text)
+    } else if what=="client" {
+      let number=next_number(mut rest)
+      let answer=next_field(mut rest)
+      if number==0 || number==bad() || answer!="ok" && answer!="yes" && answer!="no" { return false }
+      set_answer(store,name,number,answer)
+    } else { return false }
+  }
+  true
+}

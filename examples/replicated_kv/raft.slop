@@ -1,0 +1,572 @@
+// A log that a group of nodes agrees on. The first entries of a long log turn into a
+// snapshot, which is what the service on top of it knows after them. This is Raft with
+// a fixed group, see https://raft.github.io/raft.pdf, and replicated_log/node.slop is a
+// simpler form without snapshots.
+//
+// These functions only change the memory of a node and collect lines for other nodes and
+// clients. save_and_send saves what is new and sends the lines after that. Once someone else has
+// heard something, this node must never forget it.
+//
+// Commands belong to the service. Each one is a line that ends with a tab, or it's empty
+// if a new leader added it. A snapshot has the same form.
+//
+// Messages between nodes have a tab between two fields. LAST and BEFORE are numbers of
+// entries, and LAST_TERM and BEFORE_TERM are their terms. vote, add and state ask, and the
+// others answer. A node in a later term answers all three with no.
+//   vote TERM LAST LAST_TERM
+//   yes TERM, or no TERM if this node has voted already or has a newer log
+//   add TERM BEFORE BEFORE_TERM COMMITTED ROUND [ENTRY_TERM COMMAND], if there is a new entry
+//   state TERM LAST LAST_TERM ROUND SNAPSHOT, if the next entry is only in the snapshot
+//   has TERM LAST ROUND, if this node has the same entries up to LAST
+//   lacks TERM LAST ROUND, if it doesn't, and the leader should try those after LAST
+//
+// There are two files. The snapshot is in PATH.snapshot, with the line "snapshot LAST
+// LAST_TERM SNAPSHOT". The log is in PATH and has the line "term TERM VOTE BASE BASE_TERM"
+// and then "ENTRY_TERM COMMAND" for each entry after BASE. VOTE is the node plus one that
+// got the vote in this term, or 0.
+use std.files.{Load,Save}
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+use std.lines.{next_line}
+use std.parse.{try_parse_num}
+
+// Send a line to another node or to a client. It may never arrive.
+pub type Send[W] = fn(W,usize,Bytes)->Unit !{io,alloc,state}
+pub type Problem = NotRead(FileError) | NotSaved(ReplaceError) | Damaged
+
+// Entries are numbered from 1. The snapshot has those up to base, and entry n after that
+// is at n-base-1. The nodes of the group have the numbers from 0, and clients have larger
+// ones below bad().
+//
+// next has the entry that each other node gets next, known the last one that it surely
+// has, and heard the last round that it has answered. If a node lacks something, the leader
+// goes back and sends it again. back has the last round before that.
+pub type Raft = {
+  id:usize,nodes:usize,numbers:Words,terms:Words,commands:Strings,state:Strings,
+  next:Words,known:Words,heard:Words,back:Words,receivers:Words,lines:Strings
+}
+
+fn term_at()->usize !{} = 0
+fn vote()->usize !{} = 1
+fn role()->usize !{} = 2
+fn leader()->usize !{} = 3
+fn commit()->usize !{} = 4
+// Ticks since the last sign of a leader, or since this leader's last message
+fn quiet()->usize !{} = 5
+// 1 if the file with the log is out of date
+fn new_log()->usize !{} = 6
+// 1 if the file with the snapshot is
+fn new_state()->usize !{} = 7
+fn base_at()->usize !{} = 8
+fn base_term()->usize !{} = 9
+// A leader starts a round when it sends something to all others or goes back for one. So
+// a later message never has a lower number.
+fn round_at()->usize !{} = 10
+// The first entry of this leader's term
+fn own()->usize !{} = 11
+// A leader waits for answers to this round, and for how many ticks it has done so
+fn asked()->usize !{} = 12
+fn alone()->usize !{} = 13
+
+fn follows()->usize !{} = 0
+fn asks()->usize !{} = 1
+fn leads()->usize !{} = 2
+
+fn get(raft:Raft,what:usize)->usize !{state} = word_get(raft.numbers,what)
+fn set(raft:Raft,what value:usize)->Unit !{state} = word_set(raft.numbers,what,value)
+
+// A node that hasn't read its files yet
+pub fn new_raft(id nodes:usize)->Raft !{alloc,state} =
+  Raft(id,nodes,words(14),words(0),strings(),strings(),words(nodes),words(nodes),words(nodes),words(nodes),words(0),strings())
+
+pub fn term(raft:Raft)->usize !{state} = get(raft,term_at())
+// The node plus one that leads this term, or zero if this node hasn't heard of it
+pub fn known_leader(raft:Raft)->usize !{state} = get(raft,leader())
+pub fn is_leader(raft:Raft)->Bool !{state} = get(raft,role())==leads()
+// Entries up to this one never change again.
+pub fn committed(raft:Raft)->usize !{state} = get(raft,commit())
+// The snapshot has the entries up to this one.
+pub fn base(raft:Raft)->usize !{state} = get(raft,base_at())
+pub fn snapshot(raft:Raft)->Bytes !{alloc,state} = text_get(raft.state,0)
+// The number of the last entry, also if that one is in the snapshot
+pub fn size(raft:Raft)->usize !{state} = base(raft)+word_len(raft.terms)
+// Only for entries after the snapshot and for its last one
+fn entry_term(raft:Raft,n:usize)->usize !{state} = if n==base(raft) then get(raft,base_term()) else word_get(raft.terms,n-base(raft)-1)
+pub fn command(raft:Raft,n:usize)->Bytes !{alloc,state} = text_get(raft.commands,n-base(raft)-1)
+
+// Take the next field off a line. Fields are separated by tabs.
+pub fn next_field(mut rest:Bytes)->Bytes !{state} = {
+  let end=find_byte(rest,0,9)
+  let field=rest[0..end]
+  rest=if end<rest.len then rest[end+1..rest.len] else ""
+  field
+}
+
+// All numbers stay below this one, so it marks a bad one.
+pub fn bad()->usize !{} = usize_max()/4
+
+pub fn next_number(mut rest:Bytes)->usize !{state} = match try_parse_num[usize](next_field(mut rest)) {
+  Ok(n) => if n<bad() then n else bad(),
+  Err(reason) => bad()
+}
+
+pub fn put(b:Buffer,n:usize)->Unit !{alloc,state} = {
+  buf_push(b,9)
+  buf_append(b,number_text(n))
+}
+
+// Keep a line until everything is saved.
+pub fn tell(raft:Raft,to:usize,line:Bytes)->Unit !{alloc,state} = {
+  text_set(raft.lines,word_len(raft.receivers),line)
+  word_push(raft.receivers,to)
+}
+
+fn begin(raft:Raft,what:Bytes)->Buffer !{alloc,state} = {
+  let line=buffer()
+  buf_append(line,what)
+  put(line,term(raft))
+  line
+}
+
+fn say_no(raft:Raft,to:usize)->Unit !{alloc,state} = tell(raft,to,buf_bytes(begin(raft,"no")))
+
+// Answer a leader. The round shows it that this node still followed it then.
+fn say_last(raft:Raft,to:usize,what:Bytes,last round:usize)->Unit !{alloc,state} = {
+  let line=begin(raft,what)
+  put(line,last)
+  put(line,round)
+  tell(raft,to,buf_bytes(line))
+}
+
+fn push_entry(raft:Raft,term:usize,command:Bytes)->Unit !{alloc,state} = {
+  text_set(raft.commands,word_len(raft.terms),command)
+  word_push(raft.terms,term)
+  set(raft,new_log(),1)
+}
+
+// Entries after n are gone.
+fn forget_after(raft:Raft,n:usize)->Unit !{state} = {
+  word_truncate(raft.terms,n-base(raft))
+  set(raft,new_log(),1)
+}
+
+// The entries up to n are in this snapshot now. Those after n stay if they fit, which
+// they do if this node has entry n with the same term.
+fn use_snapshot(raft:Raft,n term:usize,state:Bytes)->Unit !{alloc,state} = {
+  let gone=n-base(raft)
+  let left=if n<=size(raft) && entry_term(raft,n)==term then size(raft)-n else 0
+  for i in 0..left {
+    word_set(raft.terms,i,word_get(raft.terms,gone+i))
+    text_set(raft.commands,i,text_get(raft.commands,gone+i))
+  }
+  word_truncate(raft.terms,left)
+  text_set(raft.state,0,state)
+  set(raft,base_at(),n)
+  set(raft,base_term(),term)
+  if committed(raft)<n { set(raft,commit(),n) }
+  set(raft,new_log(),1)
+  set(raft,new_state(),1)
+}
+
+// Put a snapshot in the place of the committed entries up to n.
+pub fn compact(raft:Raft,n:usize,state:Bytes)->Unit !{alloc,state} = use_snapshot(raft,n,entry_term(raft,n),state)
+
+// What the file with the log should have now
+pub fn log_text(raft:Raft)->Bytes !{alloc,state} = {
+  let b=begin(raft,"term")
+  put(b,get(raft,vote()))
+  put(b,base(raft))
+  put(b,get(raft,base_term()))
+  buf_push(b,10)
+  for n in base(raft)+1..size(raft)+1 {
+    put_entry(b,raft,n)
+    buf_push(b,10)
+  }
+  buf_bytes(b)
+}
+
+fn put_entry(b:Buffer,raft:Raft,n:usize)->Unit !{alloc,state} = {
+  buf_append(b,number_text(entry_term(raft,n)))
+  buf_push(b,9)
+  buf_append(b,command(raft,n))
+}
+
+// The same for the file with the snapshot
+pub fn snapshot_text(raft:Raft)->Bytes !{alloc,state} = {
+  let b=buffer()
+  buf_append(b,"snapshot")
+  put(b,base(raft))
+  put(b,get(raft,base_term()))
+  buf_push(b,9)
+  buf_append(b,snapshot(raft))
+  buf_push(b,10)
+  buf_bytes(b)
+}
+
+fn is_whole(text:Bytes)->Bool !{} = text!="" && text[text.len-1]==10
+
+// Read the file with the log. It is false if a line isn't whole or makes no sense.
+fn read_log(raft:Raft,text:Bytes)->Bool !{alloc,state} = {
+  let mut rest=text
+  let mut line=next_line(mut rest)
+  if !is_whole(text) || next_field(mut line)!="term" { return false }
+  let term=next_number(mut line)
+  let voted=next_number(mut line)
+  let base=next_number(mut line)
+  let from=next_number(mut line)
+  // Terms only rise from one entry to the next.
+  if term==bad() || voted>raft.nodes || base==bad() || from>term || line!="" { return false }
+  set(raft,term_at(),term)
+  set(raft,vote(),voted)
+  set(raft,base_at(),base)
+  set(raft,base_term(),from)
+  while rest.len>0 decreases rest.len {
+    let mut entry=next_line(mut rest)
+    if entry=="" || entry[entry.len-1]!=9 { return false }
+    let its_term=next_number(mut entry)
+    if its_term>term || its_term<entry_term(raft,size(raft)) { return false }
+    push_entry(raft,its_term,entry)
+  }
+  true
+}
+
+// Read the file with the snapshot. It was saved before the log lost the entries in it, so
+// it can have more of them than the log says. The other way round, something is lost.
+fn read_state(raft:Raft,text:Bytes)->Bool !{alloc,state} = {
+  let mut rest=text
+  let mut line=next_line(mut rest)
+  if !is_whole(text) || rest!="" || next_field(mut line)!="snapshot" { return false }
+  let last=next_number(mut line)
+  let from=next_number(mut line)
+  if last==bad() || from==bad() || last<base(raft) { return false }
+  if last==base(raft) && from!=get(raft,base_term()) { return false }
+  // This node had already heard of that term, but it stopped before the log was safe.
+  if from>term(raft) { enter(raft,from) }
+  use_snapshot(raft,last,from,line)
+  true
+}
+
+// The text of a file, or "" if there is no such file. 2 is the error for that.
+fn fetch[W](world:W,path:Bytes,load:Load[W])->Result[Bytes,Problem] = match load(world,path) {
+  Ok(text) => if text=="" then Err(Damaged) else Ok(text),
+  Err(e) => if e.code==2 then Ok("") else Err(NotRead(e))
+}
+
+fn save_one[W](world:W,path text:Bytes,store:Save[W])->Result[Unit,Problem] = match store(world,path,text) {
+  Ok => Ok(),
+  Err(e) => Err(NotSaved(e))
+}
+
+pub fn save_raft[W](world:W,raft:Raft,path:Bytes,store:Save[W])->Result[Unit,Problem] = {
+  // The log may only lose its first entries once the snapshot is safe.
+  if get(raft,new_state())==1 {
+    save_one(world,join_bytes(path,".snapshot"),snapshot_text(raft),store)?
+    set(raft,new_state(),0)
+  }
+  if get(raft,new_log())==1 {
+    save_one(world,path,log_text(raft),store)?
+    set(raft,new_log(),0)
+  }
+  Ok()
+}
+
+// Read what this node knew before it stopped.
+pub fn start_raft[W](world:W,raft:Raft,path:Bytes,load:Load[W])->Result[Unit,Problem] = {
+  let log=fetch(world,path,load)?
+  let state=fetch(world,join_bytes(path,".snapshot"),load)?
+  if log!="" && !read_log(raft,log) { return Err(Damaged) }
+  if state!="" && !read_state(raft,state) || state=="" && base(raft)>0 { return Err(Damaged) }
+  // Every node has a log before its first snapshot.
+  if state!="" && log=="" { return Err(Damaged) }
+  set(raft,commit(),base(raft))
+  // A power failure can still undo what we just read, so save it before relying on it.
+  set(raft,new_log(),1)
+  Ok()
+}
+
+// Save first and send then.
+pub fn save_and_send[W](world:W,raft:Raft,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  save_raft(world,raft,path,store)?
+  for i in 0..word_len(raft.receivers) { send(world,word_get(raft.receivers,i),text_get(raft.lines,i)) }
+  word_truncate(raft.receivers,0)
+  Ok()
+}
+
+// Nodes wait for a leader for different times, so that they rarely ask for votes at
+// the same time. In a group of up to 11 nodes, each waits a different number of ticks.
+// In a larger group, give one node a head start each term. Otherwise nodes 0 and 11
+// can keep splitting the vote even when all messages arrive in a few milliseconds.
+fn patience(raft:Raft)->usize !{state} = {
+  let stagger=7*(raft.id%11)+5*(term(raft)%11)
+  if raft.nodes<=11 { return 6+stagger%11 }
+  if raft.id==term(raft)%raft.nodes then 6 else 7+stagger%10
+}
+
+// About 20 ms have passed.
+pub fn tick_raft(raft:Raft)->Unit !{alloc,state} = {
+  set(raft,quiet(),get(raft,quiet())+1)
+  if is_leader(raft) {
+    set(raft,alone(),get(raft,alone())+1)
+    if is_confirmed(raft,get(raft,asked())) { wait_for(raft,get(raft,round_at())) }
+    // More than half of the nodes don't answer. If they still hear this leader, they never
+    // look for another one, so it has to stop.
+    if get(raft,alone())>=16 {
+      set(raft,role(),follows())
+      set(raft,leader(),0)
+      return ()
+    }
+    if get(raft,quiet())>=3 { let round=lead_all(raft) }
+  } else if get(raft,quiet())>=patience(raft) && term(raft)+1<bad() { ask_for_votes(raft) }
+}
+
+fn wait_for(raft:Raft,round:usize)->Unit !{state} = {
+  set(raft,asked(),round)
+  set(raft,alone(),0)
+}
+
+// Enter a new term. A node has one vote in each term.
+fn enter(raft:Raft,term:usize)->Unit !{state} = {
+  set(raft,term_at(),term)
+  set(raft,vote(),0)
+  set(raft,role(),follows())
+  set(raft,leader(),0)
+  set(raft,new_log(),1)
+}
+
+fn ask_for_votes(raft:Raft)->Unit !{alloc,state} = {
+  enter(raft,term(raft)+1)
+  set(raft,vote(),raft.id+1)
+  set(raft,role(),asks())
+  set(raft,quiet(),0)
+  for i in 0..raft.nodes { word_set(raft.known,i,0) }
+  let line=begin(raft,"vote")
+  put(line,size(raft))
+  put(line,entry_term(raft,size(raft)))
+  for i in 0..raft.nodes { if i!=raft.id { tell(raft,i,buf_bytes(line)) } }
+  count_vote(raft,raft.id)
+}
+
+// While a node asks for votes, known has a 1 for each node that said yes.
+fn count_vote(raft:Raft,from:usize)->Unit !{alloc,state} = {
+  word_set(raft.known,from,1)
+  let mut yes=0
+  for i in 0..raft.nodes { yes=yes+word_get(raft.known,i) }
+  if 2*yes>raft.nodes {
+    set(raft,role(),leads())
+    set(raft,leader(),raft.id+1)
+    set(raft,round_at(),0)
+    wait_for(raft,0)
+    set(raft,own(),size(raft)+1)
+    for i in 0..raft.nodes {
+      word_set(raft.next,i,size(raft)+1)
+      word_set(raft.known,i,0)
+      word_set(raft.heard,i,0)
+      word_set(raft.back,i,0)
+    }
+    // Entries of earlier terms only count as committed together with one of this term.
+    let first=add_command(raft,"")
+  }
+}
+
+// The leader adds an entry with this command. The result is its number.
+pub fn add_command(raft:Raft,command:Bytes)->usize !{alloc,state} = {
+  push_entry(raft,term(raft),command)
+  let round=lead_all(raft)
+  // A group of one has nobody to wait for.
+  find_commit(raft)
+  size(raft)
+}
+
+fn next_round(raft:Raft)->Unit !{state} = set(raft,round_at(),get(raft,round_at())+1)
+
+// Tell every other node the next entry that it needs. A message without one shows that
+// this leader is alive. The result is the number of this round.
+fn lead_all(raft:Raft)->usize !{alloc,state} = {
+  set(raft,quiet(),0)
+  next_round(raft)
+  for i in 0..raft.nodes { if i!=raft.id { lead(raft,i) } }
+  get(raft,round_at())
+}
+
+// Don't wait for the answer before the next message goes on after this one. If something
+// gets lost, the node says that it lacks it. A node that needs an entry in the snapshot
+// gets all of it.
+fn lead(raft:Raft,to:usize)->Unit !{alloc,state} = {
+  let first=word_get(raft.next,to)
+  let whole=first<=base(raft)
+  let before=if whole then base(raft) else first-1
+  let line=begin(raft,if whole then "state" else "add")
+  put(line,before)
+  put(line,entry_term(raft,before))
+  if !whole { put(line,committed(raft)) }
+  put(line,get(raft,round_at()))
+  if whole {
+    buf_push(line,9)
+    buf_append(line,snapshot(raft))
+    word_set(raft.next,to,before+1)
+  } else if first<=size(raft) {
+    buf_push(line,9)
+    put_entry(line,raft,first)
+    word_set(raft.next,to,first+1)
+  }
+  tell(raft,to,buf_bytes(line))
+}
+
+// An entry is committed once more than half of the nodes have saved it. This only holds
+// for an entry of the leader's own term, which also commits those before it. Another
+// leader could still replace an older one, see figure 8 of the paper.
+fn find_commit(raft:Raft)->Unit !{alloc,state} = {
+  let mut n=size(raft)
+  while n>committed(raft) && entry_term(raft,n)==term(raft) decreases n {
+    if most(raft,raft.known,n) {
+      set(raft,commit(),n)
+      break
+    }
+    n=n-1
+  }
+}
+
+// Do more than half of the nodes have at least this number? The leader itself does.
+fn most(raft:Raft,numbers:Words,least:usize)->Bool !{state} = {
+  let mut have=1
+  for i in 0..raft.nodes { if i!=raft.id && word_get(numbers,i)>=least { have=have+1 } }
+  2*have>raft.nodes
+}
+
+// A leader can answer a read without an entry for it. It has to know that no other node
+// led a later term when the read began, or its own entries may be old. So it starts a
+// round and waits until more than half of the nodes have answered. They were all still in
+// its term after the read had begun, and a new leader needs one of them. Clocks don't
+// matter here.
+pub fn start_round(raft:Raft)->usize !{alloc,state} = lead_all(raft)
+pub fn is_confirmed(raft:Raft,round:usize)->Bool !{state} = most(raft,raft.heard,round)
+
+// A read that begins now has to wait for this entry. A new leader has all committed
+// entries, but it only knows which ones those are when the first of its own is one.
+pub fn read_from(raft:Raft)->usize !{state} = {
+  let first=get(raft,own())
+  if committed(raft)<first then first else committed(raft)
+}
+
+// A line has arrived from another node of the group. It can be old, a copy or not a
+// message at all. Nodes trust each other, so a wrong message that looks right can still
+// do harm.
+pub fn hear(raft:Raft,from:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let what=next_field(mut rest)
+  let term=next_number(mut rest)
+  let question=what=="vote" || what=="add" || what=="state"
+  let answer=what=="yes" || what=="no" || what=="has" || what=="lacks"
+  if from==raft.id || term==bad() || !question && !answer { return () }
+  if term>term(raft) { enter(raft,term) }
+  if term<term(raft) {
+    // This only tells the other node that there is a new term.
+    if question { say_no(raft,from) }
+    // A snapshot takes a while to arrive if it's large. It only has committed entries, so
+    // it's right in every term.
+    if what=="state" { hear_snapshot(raft,from,term,rest) }
+    return ()
+  }
+  if what=="vote" { hear_question(raft,from,rest) }
+  if what=="add" || what=="state" {
+    set(raft,role(),follows())
+    set(raft,leader(),from+1)
+    set(raft,quiet(),0)
+    if what=="add" { hear_leader(raft,from,rest) } else { hear_snapshot(raft,from,term,rest) }
+  }
+  if what=="yes" && get(raft,role())==asks() { count_vote(raft,from) }
+  if (what=="has" || what=="lacks") && is_leader(raft) { hear_follower(raft,from,what=="has",rest) }
+}
+
+// Another node asks for a vote. It only gets one if it has every entry that could be
+// committed.
+fn hear_question(raft:Raft,from:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let last=next_number(mut rest)
+  let last_term=next_number(mut rest)
+  if last==bad() || last_term==bad() { return () }
+  let own=entry_term(raft,size(raft))
+  let enough=last_term>own || last_term==own && last>=size(raft)
+  let free=get(raft,vote())==0 || get(raft,vote())==from+1
+  if enough && free {
+    set(raft,vote(),from+1)
+    set(raft,new_log(),1)
+    set(raft,quiet(),0)
+    tell(raft,from,buf_bytes(begin(raft,"yes")))
+  } else { say_no(raft,from) }
+}
+
+// The leader sends an entry, or nothing but a sign of life.
+fn hear_leader(raft:Raft,from:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let before=next_number(mut rest)
+  let before_term=next_number(mut rest)
+  let done=next_number(mut rest)
+  let round=next_number(mut rest)
+  if before==bad() || before_term==bad() || done==bad() || round==bad() { return () }
+  // There is no entry 0, and a command ends with a tab.
+  if before==0 && before_term!=0 || rest!="" && rest[rest.len-1]!=9 { return () }
+  // All that is in the snapshot is committed, so the leader has it too.
+  if before<base(raft) {
+    say_last(raft,from,"has",base(raft),round)
+    return ()
+  }
+  // New entries only fit after the same entry as in the log of the leader.
+  if before>size(raft) || entry_term(raft,before)!=before_term {
+    say_last(raft,from,"lacks",if before>size(raft) then size(raft) else before-1,round)
+    return ()
+  }
+  let mut n=before
+  if rest.len>0 {
+    let entry=next_number(mut rest)
+    if entry>term(raft) { return () }
+    n=n+1
+    // Keep an entry that is there already. This message can be old, and there may be
+    // more entries after it.
+    if n>size(raft) || entry_term(raft,n)!=entry {
+      if n<=size(raft) { forget_after(raft,n-1) }
+      push_entry(raft,entry,rest)
+    }
+  }
+  // Entries after n may still differ from those of the leader.
+  let safe=if done<n then done else n
+  if safe>committed(raft) { set(raft,commit(),safe) }
+  say_last(raft,from,"has",n,round)
+}
+
+// The leader no longer has the entries that this node needs and sends its snapshot.
+fn hear_snapshot(raft:Raft,from term:usize,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let last=next_number(mut rest)
+  let last_term=next_number(mut rest)
+  let round=next_number(mut rest)
+  if last==bad() || last_term>term || round==bad() { return () }
+  if last>committed(raft) { use_snapshot(raft,last,last_term,rest) }
+  if term==term(raft) { say_last(raft,from,"has",last,round) }
+}
+
+// Another node has the same entries as this leader up to last, or it lacks some.
+fn hear_follower(raft:Raft,from:usize,has:Bool,line:Bytes)->Unit !{alloc,state} = {
+  let mut rest=line
+  let last=next_number(mut rest)
+  let round=next_number(mut rest)
+  if last>size(raft) || round>get(raft,round_at()) { return () }
+  if round>word_get(raft.heard,from) { word_set(raft.heard,from,round) }
+  let known=word_get(raft.known,from)
+  if has {
+    // An old answer says nothing new. Don't send an entry again because of it.
+    if last<=known { return () }
+    word_set(raft.known,from,last)
+    if word_get(raft.next,from)<=last { word_set(raft.next,from,last+1) }
+    find_commit(raft)
+    if word_get(raft.next,from)<=size(raft) { lead(raft,from) }
+  } else {
+    // This is an old answer if the node has more by now, or if the leader has already gone
+    // back since that round.
+    if last<known || round<=word_get(raft.back,from) { return () }
+    word_set(raft.back,from,get(raft,round_at()))
+    word_set(raft.next,from,last+1)
+    next_round(raft)
+    lead(raft,from)
+  }
+}

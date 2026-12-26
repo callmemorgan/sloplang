@@ -1,0 +1,347 @@
+// Run the nodes of a replicated key-value store on a simulated network, where they crash,
+// lose power, get cut off and have wrong clocks. Four callers get, put and swap texts all
+// the time, ask again if no answer comes and sometimes give up. They only look at the
+// answers, and std.linearize finds out if these make sense.
+// usage: replicated_kv_test [RUNS]
+//        replicated_kv_test SERVERS SEED
+// It plays 1,000 runs if you don't say. More of them find rarer mistakes. With 1 to 5
+// servers and a seed, show that run. If it fails, show its simplest form.
+use examples.replicated_kv.node.{Server,new_server,start,tick,receive}
+use examples.replicated_kv.raft.{Problem,next_field,is_leader,term,base,log_text,snapshot_text}
+use examples.replicated_kv.store.{Store,text_of,last_number,last_answer}
+use std.linearize.{History,Outcome,begin,describe,explain,finish,linearize,new_history,register}
+use std.parse.{try_parse_num}
+use std.sim.{peek_safe}
+use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,network,next_event,nodes,random_faults,remark,replay,running,save_net,send_net,show,shrink,shrink_more,stop_net,time_net,trouble_ms,watching}
+
+// The last two nodes of the network have a caller each. The other two callers share a node
+// with a server and only read. If that node is cut off, they can still ask this server.
+fn servers(net:Net)->usize !{} = nodes(net)-2
+fn callers()->usize !{} = 4
+fn home(net:Net,caller:usize)->usize !{} = if caller<2 then servers(net)+caller else caller%servers(net)
+
+// Nobody begins a request after this time, so the last ones are over before the run is.
+fn closing()->usize !{} = 1800
+fn setup(servers:usize)->Setup !{} = Setup(servers,2,1500,1500)
+
+// The memory of up to five servers. A Vec can't hold a Server.
+type Group = {a:Server,b:Server,c:Server,d:Server,e:Server}
+
+fn member(group:Group,i:usize)->Server !{} = {
+  if i==0 { return group.a }
+  if i==1 { return group.b }
+  if i==2 { return group.c }
+  if i==3 then group.d else group.e
+}
+
+fn with_member(g:Group,i:usize,server:Server)->Group !{} = Group(
+  if i==0 then server else g.a,
+  if i==1 then server else g.b,
+  if i==2 then server else g.c,
+  if i==3 then server else g.d,
+  if i==4 then server else g.e)
+
+// lines has the request of each caller and own its numbers, see below. seen has the text
+// that each caller last saw for each key. shown has two numbers of each server that the
+// trace has told about. news has the time when a server last applied a command. An answer
+// that takes longer than limit is a failure.
+type Test = {history:History,lines:Strings,own:Words,seen:Strings,shown:Words,news:Words,limit:usize}
+
+// The numbers of a caller. Is it waiting for an answer?
+fn waits()->usize !{} = 0
+fn number()->usize !{} = 1
+// The number of this call in the history
+fn call()->usize !{} = 2
+// The server that it asks, the ticks since it last did so and the time of the first try
+fn target()->usize !{} = 3
+fn patience()->usize !{} = 4
+fn began()->usize !{} = 5
+
+fn get(test:Test,caller what:usize)->usize !{state} = word_get(test.own,6*caller+what)
+fn set(test:Test,caller what value:usize)->Unit !{state} = word_set(test.own,6*caller+what,value)
+
+fn say(what:Bytes,n:usize,more:Bytes)->Bytes !{alloc,state} = join_bytes(what,join_bytes(number_text(n),more))
+
+// Something that changes all the time, but not from one try of this run to the next
+fn dice(net:Net,test:Test,caller:usize)->usize !{state} =
+  usize((u64(time_net(net)) *% 4 +% u64(caller) +% u64(get(test,caller,number()))) *% 6364136223846793005 >> 40)
+
+fn key(n:usize)->Bytes !{} = if n==0 then "x" else "y"
+
+fn ask(net:Net,test:Test,caller:usize)->Unit !{alloc,state} = {
+  set(test,caller,patience(),0)
+  send_net(Node(net,home(net,caller)),get(test,caller,target()),text_get(test.lines,caller))
+}
+
+// A caller begins its next request. Most texts are new, and a swap expects the text that
+// it saw last.
+fn begin_call(net:Net,test:Test,caller:usize)->Unit !{alloc,state} = {
+  let dice=dice(net,test,caller)
+  let place=dice%2
+  let kind=dice/2%10
+  let number=get(test,caller,number())+1
+  // Half of the time, stay with a server that answers. Otherwise try the one on the same
+  // node, or any one if there is none.
+  let near=home(net,caller)
+  if dice/20%2==0 { set(test,caller,target(),if near<servers(net) then near else dice/40%servers(net)) }
+  let what=if kind<4 || near<servers(net) then "get" else if kind<7 then "put" else "cas"
+  let text=if dice/160%8==0 then "" else say("t",caller,say(".",number,""))
+  let more=buffer()
+  if what=="cas" {
+    buf_push(more,9)
+    buf_append(more,text_get(test.seen,2*caller+place))
+  }
+  if what!="get" {
+    buf_push(more,9)
+    buf_append(more,text)
+  }
+  let rest=buf_bytes(more)
+  set(test,caller,waits(),1)
+  set(test,caller,number(),number)
+  set(test,caller,began(),time_net(net))
+  set(test,caller,call(),begin(test.history,caller,key(place),join_bytes(what,rest)))
+  text_set(test.lines,caller,join_bytes(what,join_bytes(say("\tc",caller,say("\t",number,"\t")),join_bytes(key(place),rest))))
+  ask(net,test,caller)
+}
+
+// Without an answer, ask another server after a while. Now and then, give up and go on with something else.
+fn clients_tick(net:Net,test:Test,node:usize)->Unit !{alloc,state} = {
+  for caller in 0..callers() {
+    if home(net,caller)!=node { continue }
+    let dice=dice(net,test,caller)
+    let busy=get(test,caller,waits())==1
+    let waited=time_net(net)-get(test,caller,began())
+    if time_net(net)<closing() && (!busy || waited>150 && dice%10==0) {
+      begin_call(net,test,caller)
+    } else if busy {
+      set(test,caller,patience(),get(test,caller,patience())+1)
+      if get(test,caller,patience())>=3 {
+        set(test,caller,target(),(get(test,caller,target())+1)%servers(net))
+        ask(net,test,caller)
+      }
+    }
+  }
+}
+
+fn number_in(word:Bytes)->usize !{} = match try_parse_num[usize](word) {
+  Ok(n) => n,
+  Err(e) => 0
+}
+
+// Is this line from a client to a server, or from a server to a client?
+fn is_request(line:Bytes)->Bool !{} = starts_with(line,0,"get\t") || starts_with(line,0,"put\t") || starts_with(line,0,"cas\t")
+fn is_answer(line:Bytes)->Bool !{} = starts_with(line,0,"done\t") || starts_with(line,0,"elsewhere\t") || starts_with(line,0,"refused\t")
+
+fn client_hears(net:Net,test:Test,mail:Mail)->Bytes !{alloc,state} = {
+  let mut rest=mail.data
+  let what=next_field(mut rest)
+  if mail.from>=servers(net) { return "a strange answer" }
+  if what=="elsewhere" {
+    let leader=number_in(next_field(mut rest))
+    if leader>servers(net) || count_byte(mail.data,9)!=2 { return "a strange answer" }
+    for caller in 0..callers() {
+      if home(net,caller)==mail.to && leader>0 && leader-1!=get(test,caller,target()) {
+        set(test,caller,target(),leader-1)
+        if get(test,caller,waits())==1 { ask(net,test,caller) }
+      }
+    }
+    return ""
+  }
+  let name=next_field(mut rest)
+  let number=number_in(next_field(mut rest))
+  let caller=if name=="" then callers() else number_in(name[1..name.len])
+  if what!="done" || count_byte(mail.data,9)!=3 || caller>=callers() || name!=say("c",caller,"") { return "a strange answer" }
+  if home(net,caller)!=mail.to || number==0 || number>get(test,caller,number()) { return "a strange answer" }
+  // This can be the second answer to a request, or one that comes too late.
+  if number<get(test,caller,number()) || get(test,caller,waits())==0 { return "" }
+  let answer=next_field(mut rest)
+  finish(test.history,get(test,caller,call()),answer)
+  set(test,caller,waits(),0)
+  // Remember what the key has now, as far as this caller knows.
+  let mut request=text_get(test.lines,caller)
+  let kind=next_field(mut request)
+  for i in 0..2 { let field=next_field(mut request) }
+  let place=2*caller+(if next_field(mut request)=="x" then 0 else 1)
+  if kind=="cas" { let expected=next_field(mut request) }
+  if kind=="get" { text_set(test.seen,place,answer) } else if answer!="no" { text_set(test.seen,place,request) }
+  let began=get(test,caller,began())
+  let took=time_net(net)-began
+  if time_net(net)<closing() { begin_call(net,test,caller) }
+  if took>test.limit && began>1000 then say("a slow answer: it took ",took," ms") else ""
+}
+
+// For a server, a client on the node of a server has the number of this node plus those of
+// all nodes.
+fn send(node:Node,to:usize,line:Bytes)->Unit !{alloc,state} =
+  send_net(node,if to<nodes(node.net) then to else to-nodes(node.net),line)
+
+fn handle(node:Node,server:Server,event:Event)->Result[Unit,Problem] !{alloc,state} = match event {
+  Start(i) => start(node,server,"kv",load_net,save_net),
+  Tick(i) => tick(node,server,"kv",save_net,send),
+  Message(mail) => {
+    let from=if mail.from<servers(node.net) && is_request(mail.data) then mail.from+nodes(node.net) else mail.from
+    receive(node,server,"kv",from,mail.data,save_net,send)
+  },
+  Over => Ok()
+}
+
+// Tell the reader of a trace who leads and who has a new snapshot.
+fn comment(net:Net,test:Test,i:usize,server:Server)->Unit !{alloc,state} = {
+  let leads=if is_leader(server.raft) then term(server.raft) else 0
+  if leads>0 && leads!=word_get(test.shown,2*i) { remark(net,say("node ",i,say(" leads term ",leads,""))) }
+  let base=base(server.raft)
+  if base!=word_get(test.shown,2*i+1) { remark(net,say("node ",i,say(" has a snapshot up to entry ",base,""))) }
+  word_set(test.shown,2*i,leads)
+  word_set(test.shown,2*i+1,base)
+}
+
+// Would this node know the same after a power failure right now? It may already have told
+// others what it knows.
+fn is_safe(net:Net,i:usize,server:Server)->Bool !{alloc,state} = {
+  let raft=server.raft
+  if term(raft)==0 { return true }
+  peek_safe(disk(net,i),"kv")==log_text(raft) && (base(raft)==0 || peek_safe(disk(net,i),"kv.snapshot")==snapshot_text(raft))
+}
+
+fn same_state(a b:Store)->Bool !{alloc,state} = {
+  for i in 0..map_len(a.keys) {
+    let key=map_key(a.keys,i)
+    if text_of(a,key)!=text_of(b,key) { return false }
+  }
+  for i in 0..map_len(a.clients) {
+    let client=map_key(a.clients,i)
+    if last_number(b,client)!=last_number(a,client) || last_answer(a,client)!=last_answer(b,client) { return false }
+  }
+  true
+}
+
+// In the end, every caller has its answer, and all servers know the same. A message that
+// arrives very late can still change something.
+fn judge_end(net:Net,test:Test,group:Group)->Bytes !{alloc,state} = {
+  for caller in 0..callers() {
+    if get(test,caller,waits())==1 { return say("no progress: caller ",caller," has no answer") }
+    if get(test,caller,number())==0 { return say("no progress: caller ",caller," never asked") }
+  }
+  if time_net(net)-word_get(test.news,0)<300 { return "" }
+  for i in 1..servers(net) {
+    if word_get(member(group,i).applied,0)!=word_get(group.a.applied,0) { return say("no progress: node ",i," knows more or less than node 0") }
+    if !same_state(member(group,i).store,group.a.store) || !same_state(group.a.store,member(group,i).store) { return say("the copies differ: node ",i,"") }
+  }
+  ""
+}
+
+// If the answers make no sense, that is what went wrong, whatever else did. The trace
+// gets the calls that show it.
+fn judge(net:Net,test:Test,wrong:Bytes)->Bytes !{alloc,state} = match linearize(test.history,register,"",1000000) {
+  Linearizable => wrong,
+  Violation(n) => {
+    if watching(net) { remark(net,explain(test.history,register,"",1000000,n)) }
+    join_bytes("a wrong answer: ",describe(test.history,n))
+  },
+  Unknown(n) => if wrong=="" then "too hard to check: this needs a larger budget" else wrong
+}
+
+// One run. The effects of this function show that it can't depend on anything else.
+fn play(net:Net)->Bytes !{alloc,state} = {
+  // With no faults, answers must be fast once there is a leader. A replay uses the same limit.
+  let limit=if trouble_ms(net)==0 then 100 else usize_max()
+  let count=servers(net)
+  let test=Test(new_history(),strings(),words(6*callers()),strings(),words(2*count),words(1),limit)
+  for i in 0..2*callers() { text_set(test.seen,i,"") }
+  // Take snapshots much more often than in real life.
+  let none=new_server(0,count,8)
+  let mut group=Group(none,none,none,none,none)
+  for step in 0..usize_max() {
+    let event=next_event(net)
+    let i=match event { Start(node) => node, Tick(node) => node, Message(mail) => mail.to, Over => nodes(net) }
+    if i==nodes(net) { break }
+    let mut wrong=""
+    let mut heard=false
+    match event {
+      Message(mail) => {
+        if is_answer(mail.data) {
+          heard=true
+          wrong=client_hears(net,test,mail)
+          // Stop as soon as an answer is wrong, so that the trace ends there.
+          if watching(net) {
+            wrong=judge(net,test,wrong)
+            if wrong!="" { return wrong }
+          }
+        }
+      },
+      Start(node) => (), Tick(node) => (), Over => ()
+    }
+    if i<count && !heard {
+      // A program that starts knows nothing yet.
+      let server=if event==Start(i) then new_server(i,count,8) else member(group,i)
+      let known=word_get(server.applied,0)
+      match handle(Node(net,i),server,event) {
+        Ok => {
+          if word_get(server.applied,0)>known { word_set(test.news,0,time_net(net)) }
+          if event==Start(i) { group=with_member(group,i,server) }
+          if running(net,i) {
+            if watching(net) { comment(net,test,i,server) }
+            if !is_safe(net,i,server) { wrong=say("a node forgets: node ",i," would lose something without power") }
+          }
+        },
+        Err(problem) => match problem {
+          Damaged => { wrong=say("a file is damaged: node ",i,"") },
+          NotRead(e) => stop_net(net,i),
+          NotSaved(e) => stop_net(net,i)
+        }
+      }
+    }
+    if event==Tick(i) && running(net,i) { clients_tick(net,test,i) }
+    if wrong!="" { return judge(net,test,wrong) }
+  }
+  judge(net,test,judge_end(net,test,group))
+}
+
+// A stale answer needs an exact moment, so it's worth trying other seeds.
+fn show_simple(in found:Found,check:Check)->Unit = {
+  let simple=shrink_more(found,200,|f| true,check)
+  show(simple,check)
+}
+
+fn fine(setup:Setup,seeds:usize,check:Check)->Bool = {
+  let found=hunt(setup,1,seeds,check)
+  if found.wrong!="" { show_simple(found,check) }
+  found.wrong==""
+}
+
+fn show_seed(setup:Setup,seed:u64)->usize = {
+  let faults=random_faults(setup,seed)
+  let found=replay(setup,seed,faults,play)
+  if found.wrong=="" {
+    show(found,play)
+    return 0
+  }
+  let simple=shrink(setup,seed,faults,play)
+  show_simple(simple,play)
+  1
+}
+
+// Count this setup's runs in groups of 20, including the last partial group.
+fn share(runs first count:usize)->usize !{} = {
+  let left=runs%20 -| first
+  runs/20*count+(if left<count then left else count)
+}
+
+fn main()->usize = {
+  if argc()==2 {
+    let servers=number_in(arg(0))
+    match try_parse_num[u64](arg(1)) {
+      Ok(seed) => { if servers>=1 && servers<=5 { return show_seed(setup(servers),seed) } },
+      Err(reason) => ()
+    }
+  }
+  let runs=if argc()==0 then 1000 else number_in(arg(0))
+  if argc()>1 || runs==0 {
+    err_line("usage: replicated_kv_test [RUNS]\n       replicated_kv_test SERVERS SEED, with 1 to 5 servers")
+    return 2
+  }
+  if !fine(Setup(3,2,0,3000),share(runs,12,2),play) || !fine(setup(3),share(runs,0,12),play) || !fine(setup(5),share(runs,14,2),play) { return 1 }
+  if !fine(setup(4),share(runs,16,1),play) || !fine(setup(2),share(runs,17,1),play) || !fine(setup(1),share(runs,18,2),play) { return 1 }
+  print_line("every answer made sense")
+  0
+}

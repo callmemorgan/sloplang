@@ -527,6 +527,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
 | [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
 | [Connect simulated computers in a test](#test-programs-that-talk-to-each-other) | [`std.sim_net`](std/sim_net.slop) | `hunt`, `next_event`, `Node`, `load_net`, `save_net`, `send_net`, `now_net`, `show`, `replay` |
+| [Check what several clients were told](#check-what-several-clients-were-told) | [`std.linearize`](std/linearize.slop) | `begin`, `finish`, `linearize`, `explain`, `register` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
@@ -893,14 +894,130 @@ To see one run, pass the number of servers and a seed. If the run fails, you get
 | `Node(net,i)` | One computer. Pass it to your program with `load_net`, `save_net`, `send_net` and `now_net`, its clock in milliseconds. |
 | `stop_net(net,i)` | The program exited on its own, for example because it couldn't save. It starts again after 50 ms. After a crash this does nothing, so you can call it whenever a save fails. |
 | `running(net,i)`, `time_net(net)`, `disk(net,i)` | Whether the program is running, the time since the start and a node's files. Compare what a node knows with `peek_safe(disk(net,i),path)`, which a power failure can't wipe. |
+| `trouble_ms(net)` | When the faults end, in milliseconds from the start. A run with no time for faults returns 0. |
 | `hunt(setup,first,seeds,play)` | Find the first seed that fails and simplify its faults as far as it can. |
 | `hunt_with(setup,first,seeds,keep,play)` | The same, but only using faults where `keep(fault)` is true, even in the simplified run. To test a lease, which needs clocks that run evenly, return false for `Drift`, `Forward` and `Back`. |
 | `random_faults(setup,seed)`, `shrink(setup,seed,faults,play)` | The two steps of `hunt` for one seed. |
+| `shrink_more(found,seeds,keep,play)` | Try other seeds while removing faults. Pass the same `keep` as for `hunt_with`, or `\|f\| true` for `hunt`. This can take much longer, but it helps when timing matters. |
 | `replay(setup,seed,faults,play)` | One run with these faults. |
 | `show(found,play)`, `report(found)` | Print the report, or get its text. After a runtime error, `show` runs the test again to show the message. |
-| `remark(net,text)`, `watching(net)` | Add a line to the trace, such as `node 1 leads`, and check whether a trace is being recorded. |
+| `remark(net,text)`, `watching(net)` | Add one or more lines to the trace, such as `node 1 leads`, and check whether a trace is being recorded. |
 
 [See all the faults and what the simulation can't show](tools/testing.md#simulate-a-network). A run without a failure is a test, not a proof.
+
+## Check what several clients were told
+
+Client 1 stores `old` under the key `x`. Once that write finishes, client 2 starts writing `new`. Client 3 reads `new` before client 2 hears back. Can a read that starts now still return `old`? With no other writes, that would mean the value went backwards.
+
+[`std.linearize`](std/linearize.slop) checks for contradictions like this. Call `begin` just before a client sends a request and `finish` when it gets the answer. The history is *linearizable* if each call can take effect at a single moment between its start and its answer, in an order that explains all the answers.
+
+```slop
+use std.linearize.{Outcome,begin,explain,finish,linearize,new_history,register}
+
+fn main()->Unit = {
+  let h=new_history()
+  let a=begin(h,1,"x","put\told")
+  finish(h,a,"ok")
+  let b=begin(h,2,"x","put\tnew")
+  let c=begin(h,3,"x","get")
+  finish(h,c,"new")
+  let d=begin(h,1,"x","get")
+  finish(h,d,"old")
+  finish(h,b,"ok")
+  match linearize(h,register,"",100000) {
+    Linearizable => print_line("every answer makes sense"),
+    Violation(n) => print_bytes(explain(h,register,"",100000,n)),
+    Unknown(n) => print_line("this is too hard to check")
+  }
+}
+```
+
+The program prints the following diagram.
+
+```text
+client 1 called get on x and got old, but x could only be new.
+
+client 1  put old  |--|              ok
+client 3  get            |--|        new
+client 1  get                  |--|  old
+
+1 other call on x doesn't explain this answer, no matter when it took effect.
+```
+
+Time runs from left to right. Client 3 saw `new` before client 1 started reading. No matter when client 2's write took effect, it cannot explain both reads.
+
+If a client times out, leave out `finish`. The call may take effect at any time after it starts, or never.
+
+`linearize` spends up to `budget` steps per key. It can make a few more searches of that size to locate the first conflicting answer. With a tight budget, it can find a conflict while missing an earlier one. If it can neither find a conflict nor confirm that the answers make sense, it returns `Unknown(n)` at call `n`. Treat that as a failed test. Try 100,000 steps for a few clients making a few dozen calls per key.
+
+`register` describes a service with `get`, `put` and `cas` (compare and swap), with tabs between the parts. For another service, write a function that takes its state, a call and the answer and returns the next state, or `None` if the answer is wrong. This one adds numbers and answers with the new total.
+
+```slop
+use std.option.{Option}
+
+fn counter(total call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,state} = {
+  let next=number_text(parse_num(total)+parse_num(call[4..call.len]))
+  match reply {
+    Some(answer) => if answer==next then Some(next) else None,
+    None => Some(next)
+  }
+}
+```
+
+Then `linearize(h,counter,"0",100000)` checks calls such as `begin(h,1,"","add 5")`. The reply is `None` if the client got no answer. The state must not depend on the answer in any other way, so this can't describe a service that picks something itself, such as a random number.
+
+### Find a stale read
+
+[This key-value store](examples/replicated_kv/node.slop) keeps its data on several computers. Like the log above, it uses Raft and needs a majority of nodes that can exchange messages promptly. A `get` needs no log entry. Snapshots replace old entries. Each node remembers the request number and answer for each client's last `put` or `cas`, so a retry cannot apply the same change twice. A repeated `get` may see a newer value. Clients use the first answer and ignore later copies.
+
+In [its test](examples/replicated_kv_test.slop), two callers continuously get, put and swap texts. Two more only read, and each of them shares a computer with a server. If no answer comes, they ask another server, and sometimes they give up. The test plays 1,000 runs. At the end of each one, it passes the calls to `linearize`.
+
+```sh
+./slop run --no-verify --root . examples/replicated_kv_test.slop
+```
+
+The test prints `every answer made sense`. Before answering a `get`, a leader checks that a majority of the group, counting itself, still follows it. It also waits until it has committed an entry in its own term. What if the leader skips the majority check? Remove it from a copy to see what happens.
+
+```sh
+mkdir -p build/unsafe
+cp -R examples build/unsafe
+sed 's/ || !is_confirmed(.*) { break }/ { break }/' examples/replicated_kv/node.slop > build/unsafe/examples/replicated_kv/node.slop
+./slop run --no-verify --root build/unsafe build/unsafe/examples/replicated_kv_test.slop
+```
+
+Here are the key lines from the report.
+
+```text
+a wrong answer: client 3 called get on x and got ""
+first seen with seed 45
+
+let mut faults=Vec[Fault]()
+faults.push(Fault(Alone,125,0,0,159,0)) // at 125 ms, node 0 is cut off for 159 ms
+let found=replay(Setup(3,2,1500,1500),0,faults,play)
+
+    ...
+  286  client 3 called get on x and got "", but x could only be t0.2, t1.1 or t1.2.
+  286
+  286  client 0  put t0.2  |--|        ok
+  286  client 3  get             |--|  ""
+```
+
+Node 0 led the group until it was cut off. The other two waited for a while, chose a new leader and stored `t0.2`. Client 3 shares a computer with node 0, so it could still reach it. Node 0 thought it was still the leader and answered with its old data.
+
+Clocks could make reads faster. If the others promise to wait before they choose a new leader, the old one can answer alone for a while. This is called a lease. But a computer that pauses or has a slow clock can break the promise. [Another test](tools/test_replicated_kv.py) gives this store a lease and finds old answers after a pause. So this store checks with the group each time instead of relying on clocks.
+
+| Name | Purpose |
+| --- | --- |
+| `new_history()`, `count_calls(h)` | An empty history, and the number of calls in one. |
+| `begin(h,client,key,call)` | Record that a client is about to send a call and return its number. Each key has its own state, so calls on different keys must not affect one another. |
+| `finish(h,n,reply)` | Call `n` got this answer. |
+| `linearize(h,model,start,budget)` | Check the history. `start` is the state of every key before its first call. |
+| `Linearizable`, `Violation(n)`, `Unknown(n)` | The answers fit, the answers through call `n` conflict, or the budget ran out at that answer. |
+| `explain(h,model,start,budget,n)` | Show the conflict through the answer to call `n`. The diagram shows up to 30 calls. |
+| `describe(h,n)` | One line about a call. |
+| `register` | Model for a key holding a text value. |
+
+In a test with `std.sim_net`, return `describe(h,n)` as the failure. Finding the few calls that matter takes longer, so only do it if `watching(net)` is true and add the text to the trace with `remark(net,explain(h,register,"",100000,n))`.
 
 ## Prove a fact inside a function
 

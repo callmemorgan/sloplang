@@ -393,20 +393,51 @@ fn waiting(net:Net)->Bytes !{alloc,state} = {
   ""
 }
 
+// Node 0 says hello when it starts again. This has to take 7 ms. If it takes 3 ms, something else fails.
+fn exact(net:Net)->Bytes !{alloc,state} = {
+  let starts=words(1)
+  for step in 0..usize_max() {
+    match next_event(net) {
+      Start(i) => {
+        if i==0 && word_get(starts,0)==1 { send_net(Node(net,0),1,number_text(time_net(net))) }
+        if i==0 { word_set(starts,0,word_get(starts,0)+1) }
+      },
+      Tick(i) => send_net(Node(net,i),i,"0"),
+      Message(mail) => {
+        if mail.from!=mail.to {
+          let took=time_net(net)-parse_num(mail.data)
+          if took==3 { return "other: 3 ms" }
+          if took==7 { return join_bytes("exact: at ",number_text(time_net(net))) }
+        }
+      },
+      Over => { break }
+    }
+  }
+  ""
+}
+
+fn lines(net:Net)->Bytes !{alloc,state} = {
+  remark(net,"")
+  remark(net,"one\\n  two\\n\\nthree\\n")
+  remark(net,"four")
+  "five\\nsix"
+}
+
 pub fn check(name:Bytes)->Check = {
 NAMES  assert(false,"no such check")
   fine
 }
 """.replace("NAMES", "".join(f'  if name=="{name}" {{ return {name} }}\n' for name in (
     "both one_or_both two_ways colon dirty message tick start the_end the_sum fine one_link two_links "
-    "twins forgets remembers too_soon soon_enough wrong_clock flood endless stubborn waiting".split())))
+    "twins forgets remembers too_soon soon_enough wrong_clock flood endless stubborn waiting "
+    "exact lines".split())))
 
 # hunt, replay each of many seeds, shrink or show a run, or write down random faults. The arguments are what to do, the
 # check, the seed, a number of seeds, the setup and the faults.
 RUNS = """use checks.{check}
 use given.{given_faults,given_setup}
 use std.parse.{try_parse_num}
-use std.sim_net.{Fault,Found,Keep,What,hunt,hunt_with,random_faults,replay,report,show,shrink}
+use std.sim_net.{Fault,Found,Keep,What,hunt,hunt_with,random_faults,replay,report,show,shrink,shrink_more}
 
 fn seed_number(text:Bytes)->u64 = match try_parse_num[u64](text) {
   Ok(n) => n,
@@ -416,12 +447,15 @@ fn seed_number(text:Bytes)->u64 = match try_parse_num[u64](text) {
 fn no_jumps(f:Fault)->Bool !{} = f.what!=Forward && f.what!=Back
 fn crashes(f:Fault)->Bool !{} = f.what==Crash && f.node==1
 fn power_cuts(f:Fault)->Bool !{} = f.what==PowerCut && f.node==1
+fn late_crashes(f:Fault)->Bool !{} = f.what!=Crash || f.at>=50
 fn small_drifts(f:Fault)->Bool !{} = f.what==Drift && f.more>=90 && f.more<=110
 
 fn keep(name:Bytes)->Keep = {
   if name=="hunt_crashes" { return crashes }
   if name=="hunt_power_cuts" { return power_cuts }
   if name=="hunt_small_drifts" { return small_drifts }
+  if name=="more" { return |f| true }
+  if name=="more_late" { return late_crashes }
   assert(name=="hunt_some","no such faults")
   no_jumps
 }
@@ -478,6 +512,11 @@ fn main()->Unit = {
     print_bytes(report(found))
   } else if what=="shrink" {
     let found=shrink(setup,first,faults,test)
+    print_num(found.tries)
+    print_bytes(report(found))
+  } else if starts_with(what,0,"more") {
+    let run=replay(setup,first,faults,test)
+    let found=shrink_more(run,count,keep(what),test)
     print_num(found.tries)
     print_bytes(report(found))
   } else {
@@ -1200,6 +1239,37 @@ fn main()->Unit = {{
         found = self.read(self.find("shrink", "twins", faults="Crash 100 0 0 0 0; Crash 100 1 0 0 0; Pause 180 0 0 20 0")[1])
         self.assertEqual((found[0], found[2]), ("twins: at 20", ["Fault(Crash,0,0,0,0,0)", "Fault(Crash,0,1,0,0,0)"]))
 
+    def test_shrink_more_finds_a_seed_that_needs_fewer_faults(self):
+        """With seed 0, a message takes 1 ms, so it needs a fault that makes it late."""
+        crash, late, drift = "Crash 100 0 0 30 0", "Late 90 0 0 100 6", "Drift 20 1 0 200 103"
+        faults = "; ".join((late, crash, drift))
+        both = ["Fault(Late,0,0,1,21,6)", "Fault(Crash,0,0,0,0,0)"]
+        self.assertCountEqual(self.read(self.find("shrink", "exact", faults=faults, setup="3 0 300 100")[1])[2], both)
+        # The first seed with which the crash is enough
+        wrong = ["", *(self.run_checks("show", "exact", seed, faults=crash, setup="3 0 300 100").stdout.split("\n")[1]
+                       for seed in range(1, 100))]
+        enough = next(seed for seed, text in enumerate(wrong) if text.startswith("exact"))
+        self.assertIn("other: 3 ms", wrong[:enough])
+        for what, count, simplest in (("more", 200, ["Fault(Crash,0,0,0,0,0)"]), ("more", enough, ["Fault(Crash,0,0,0,0,0)"]),
+                                      ("more_late", 200, ["Fault(Crash,50,0,0,0,0)"]), ("more", 0, both), ("more", enough - 1, both)):
+            with self.subTest(what, count=count):
+                tries, report = self.find(what, "exact", 0, count, faults=faults, setup="3 0 300 100")
+                wrong, first, found, end, trace = self.read(report)
+                self.assertRegex(wrong, r"^exact: at \d+$")
+                self.assertEqual(first, 0)
+                self.assertCountEqual(found, simplest)
+                self.assertEqual(end == "Setup(3,0,300,100),0", len(found) == 2)
+                self.assertTrue(trace.endswith(f"  {wrong}\n"), trace)
+                self.assertLess(tries, 3 * count + 150)
+        # Without the jump of a clock there is only another failure.
+        wrong, first, found, *_ = self.read(self.find("more", "one_or_both", 9, 200, faults=FOUR)[1])
+        self.assertRegex(wrong, r"^both: at \d+$")
+        self.assertEqual((first, found), (9, ["Fault(Crash,0,0,0,0,0)", "Fault(Forward,1,1,0,0,5000)"]))
+        # A run that went well has nothing to make simpler.
+        for faults in ("", crash):
+            tries, report = self.find("more", "fine", 5, 100, faults=faults)
+            self.assertEqual(report, "nothing went wrong in 1 run\n")
+
     def test_one_link_is_simpler_than_a_whole_node(self):
         for fault, check, wrong, simplest in (
                 ("Alone 100 0 0 150 0", "one_link", "silence: at 101", "Fault(Cut,0,0,2,81,0)"),
@@ -1273,7 +1343,15 @@ fn main()->Unit = {{
                 self.assertTrue(trace.endswith("   20  : at 20\n"), trace)
         text = " " * 33 + "seed 5 ü let mut faults=Vec[Fault]() : 1"
         wrong, _, faults, _, trace = self.read(self.find("hunt", "dirty", 1, 1)[1])
-        self.assertEqual((wrong, faults, trace), (text, [], f"    0  {text}\n" * 2))
+        # Only a remark can have several lines.
+        lines = [" " * 10, " " * 22 + "seed 5", "ü", "let mut faults=Vec[Fault]()", ": 1", text]
+        self.assertEqual((wrong, faults, trace), (text, [], "".join(f"    0  {line}\n" for line in lines)))
+
+    def test_a_remark_with_several_lines(self):
+        """Each one gets the time, also an empty one, but the last line break doesn't start another."""
+        wrong, *_, trace = self.read(self.run_checks("show", "lines").stdout.partition("\n")[2])
+        self.assertEqual(wrong, "five six")
+        self.assertEqual(trace.splitlines()[:6], ["    0", "    0  one", "    0    two", "    0", "    0  three", "    0  four"])
 
     def test_hunt_finds_the_lowest_seed(self):
         """Also when some of the seeds stop the program"""

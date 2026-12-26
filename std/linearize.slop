@@ -1,0 +1,872 @@
+// Do the answers of a service make sense if several clients use it at the same time? Each
+// call takes a while, so nobody sees when it really takes effect. A history is a list of
+// calls and answers. It is linearizable if there is one moment for each call, between its
+// start and its answer, so that all answers are right if the calls happen one by one at
+// these moments. A call without an answer can happen at any time after its start or never.
+//
+// Call begin just before a client sends a call and finish just after it gets the answer.
+// Then linearize looks for such moments. A Model tells it what the service does.
+//   let h=new_history()
+//   let a=begin(h,1,"x","put\t5")
+//   finish(h,a,"ok")
+//   let b=begin(h,2,"x","get")
+//   finish(h,b,"5")
+//   match linearize(h,register,"",100000) {
+//     Linearizable => print_line("fine"),
+//     Violation(n) => print_bytes(explain(h,register,"",100000,n)),
+//     Unknown(n) => print_line("too hard to check")
+//   }
+use std.option.{Option}
+
+// The calls and answers of one test, in the order in which they happened. Copies share
+// one history.
+//
+// Inside, names has each key with its number. An event is twice the number of a call that
+// begins, or one more if the call gets its answer. starts and ends have the two events of
+// each call. Without an answer, the second one is never(). first and last have the first
+// and the last event of each key, and later leads from each event to the next one of the
+// same key.
+pub type History = opaque {
+  clients:Words,keys:Words,names:WordMap,calls:Strings,replies:Strings,starts:Words,ends:Words,
+  events:Words,first:Words,last:Words,later:Words
+}
+
+// What a service does, see register below for an example. This gets a state, a call and
+// the answer. It returns the state after the call, or None if the service can't give this
+// answer in this state. States are texts, and equal texts are the same state.
+//
+// If there was no answer, it gets None and returns the state after the call as if it had
+// happened. This must be the same state as with an answer. So a Model can't describe a
+// service that picks something itself, such as a random number or any free ticket. A call
+// that was refused can have an answer that says so and changes nothing.
+pub type Model = static fn(Bytes,Bytes,Option[Bytes])->Option[Bytes] !{alloc,state}
+
+// Violation gives the number of the call whose answer conflicts with the history so far.
+// The search looks for the first such answer. With a tight budget, it can find a conflict
+// while missing an earlier one. Unknown means that the budget ran out at the answer
+// of this call. It may be right or wrong, and so may later ones. A violation of one key
+// counts more than an unknown answer of another key.
+pub type Outcome = Linearizable | Violation(usize) | Unknown(usize)
+
+pub fn new_history()->History !{alloc,state} =
+  History(words(0),words(0),word_map(),strings(),strings(),words(0),words(0),words(0),words(0),words(0),words(0))
+
+fn never()->usize !{} = usize_max()
+
+pub fn count_calls(h:History)->usize !{state} = word_len(h.clients)
+
+fn add_event(h:History,event:usize)->Unit !{alloc,state} = {
+  let key=word_get(h.keys,event/2)
+  let now=word_len(h.events)
+  word_push(h.events,event)
+  word_push(h.later,never())
+  if key==word_len(h.first) {
+    word_push(h.first,now)
+    word_push(h.last,now)
+  } else {
+    word_set(h.later,word_get(h.last,key),now)
+    word_set(h.last,key,now)
+  }
+}
+
+// A client is about to send a call. client is only a name for the reports. One client can
+// have several calls at once, for example if it gave up on one. The result is the number
+// of this call, counted from 0.
+//
+// Each key has a state of its own, and calls with different keys must not have anything to
+// do with each other. This makes checking a lot faster. Use the key "" for a service that
+// has no keys.
+pub fn begin(h:History,client:usize,key call:Bytes)->usize !{alloc,state} = {
+  let n=count_calls(h)
+  if !map_has(h.names,key) { map_put(h.names,key,map_len(h.names)) }
+  word_push(h.clients,client)
+  word_push(h.keys,map_get(h.names,key))
+  word_push(h.starts,word_len(h.events))
+  word_push(h.ends,never())
+  add_event(h,2*n)
+  text_set(h.calls,n,call)
+  text_set(h.replies,n,"")
+  n
+}
+
+// Call n got this answer. If a client gives up, leave this out, because the call can still
+// take effect later.
+pub fn finish(h:History,n:usize,reply:Bytes)->Unit !{alloc,state} = {
+  assert(n<count_calls(h) && word_get(h.ends,n)==never(),"this call doesn't wait for an answer")
+  word_set(h.ends,n,word_len(h.events))
+  add_event(h,2*n+1)
+  text_set(h.replies,n,reply)
+}
+
+// Numbers of each call. A loose call has a 1 in loose. places has its place in the sets
+// below, and turns has the number of its answer.
+type Calls = {loose:Words,places:Words,turns:Words}
+
+fn new_calls(h:History)->Calls !{alloc,state} = {
+  let n=count_calls(h)
+  Calls(words(n),words(n),words(n))
+}
+
+// Look at the calls of one key up to one event. Answers after that don't count yet.
+//
+// answers has the events with an answer. begun has the calls that get one in the order of
+// their starts. Those that wait just before answer i are among those from low to high.
+// same has an earlier answer to the same question that is the same too, plus 1. lost has
+// the calls that never get an answer, and twins the place in lost of an earlier one that
+// does the same, plus 1. steps has the number of steps, and then 1 if the budget ran out.
+//
+// Only explain has loose calls. They can take effect at any time, and also any number of
+// times unless once is true. Then a row stands for all states that they can lead to.
+// texts has the number of each state, and sets has the number of each such set, which is
+// a text with one bit for each state. moves has a loose call of each kind. near and far
+// have the states that one of them can lead to from each state and those that any number
+// of them can lead to. known has the results of after.
+type Search = {
+  h:History,model:Model,key:usize,until:usize,budget:usize,calls:Calls,once:Bool,
+  answers:Words,begun:Words,low:Words,high:Words,same:Words,lost:Words,twins:Words,steps:Words,
+  texts:WordMap,sets:WordMap,moves:Words,near:Strings,far:Strings,known:WordMap
+}
+
+fn is_loose(s:Search,n:usize)->Bool !{state} = word_get(s.calls.loose,n)==1
+
+// Does this call get an answer that counts?
+fn answered(s:Search,n:usize)->Bool !{state} = !is_loose(s,n) && word_get(s.h.ends,n)<=s.until
+
+// The place of a text in a map, plus 1. From now on, it has another one.
+fn replace(map:WordMap,text:Bytes,place:usize)->usize !{alloc,state} = {
+  let before=if map_has(map,text) then map_get(map,text) else 0
+  map_put(map,text,place+1)
+  before
+}
+
+// Leave out one call, unless it is never().
+fn new_search(h:History,model:Model,key until budget:usize,calls:Calls,once:Bool,absent:usize)->Search !{alloc,state} = {
+  let s=Search(h,model,key,until,budget,calls,once,words(0),words(0),words(0),words(0),words(0),words(0),words(0),words(2),word_map(),word_map(),words(0),strings(),strings(),word_map())
+  let kinds=word_map()
+  let known=word_map()
+  // Calls before this place have their answer.
+  let mut done=0
+  let mut event=word_get(h.first,key)
+  while event<=until decreases until+1 -| event {
+    let n=word_get(h.events,event)/2
+    let kind=join_bytes(if is_loose(s,n) then "loose " else "lost ",text_get(h.calls,n))
+    if n!=absent && word_get(h.starts,n)==event {
+      if answered(s,n) {
+        word_push(s.begun,n)
+        word_set(calls.turns,n,never())
+      } else if is_loose(s,n) && !once {
+        if replace(kinds,kind,0)==0 { word_push(s.moves,n) }
+      } else {
+        // A loose call is there from the beginning, so a lost one is no twin of it.
+        word_push(s.twins,replace(kinds,kind,word_len(s.lost)))
+        word_push(s.lost,n)
+      }
+    } else if n!=absent && answered(s,n) {
+      let turn=word_len(s.answers)
+      word_push(s.answers,event)
+      word_push(s.low,done)
+      word_push(s.high,word_len(s.begun))
+      let call=text_get(h.calls,n)
+      word_push(s.same,replace(known,join_bytes(number_text(call.len),join_bytes(" ",join_bytes(call,text_get(h.replies,n)))),turn))
+      word_set(calls.turns,n,turn)
+      while done<word_len(s.begun) && word_get(calls.turns,word_get(s.begun,done))!=never() decreases word_len(s.begun)-done { done=done+1 }
+    }
+    event=word_get(h.later,event)
+  }
+  s
+}
+
+// Give each call a place in the sets. A place is free again after the answer. The calls
+// that never get one come after all others and begin with a new word. The result is the
+// number of words before them.
+fn find_places(s:Search)->usize !{alloc,state} = {
+  let places=s.calls.places
+  let free=words(0)
+  let mut count=0
+  let mut next=0
+  for i in 0..word_len(s.answers) {
+    for j in next..word_get(s.high,i) {
+      if word_len(free)==0 {
+        word_push(free,count)
+        count=count+1
+      }
+      word_set(places,word_get(s.begun,j),word_pop(free))
+    }
+    next=word_get(s.high,i)
+    word_push(free,word_get(places,word_get(s.h.events,word_get(s.answers,i))/2))
+  }
+  let first=(count+31)/32
+  for i in 0..word_len(s.lost) { word_set(places,word_get(s.lost,i),32*first+i) }
+  first
+}
+
+// Each row is one way in which some of the calls can have taken effect. It has the number
+// of answers that it explains, the state, and the set of calls that have taken effect
+// although their answer comes later or never. A place in this set is one bit, and a word
+// has 32 of them. first is the number of words for calls with an answer.
+//
+// tried has the number of ways to go on that the search has tried from each row, and todo
+// the rows that it still goes on from. found has the number of each row plus 1. last and
+// before connect the rows that only differ in the calls that never get an answer. To explain
+// a call, follow every way from the number of answers before it began (since) to the last
+// answer (total). steps has two rows for each way. For a verdict, since is never().
+type Rows = {
+  data:Words,width:usize,first:usize,tried:Words,todo:Words,found:WordMap,last:WordMap,before:Words,
+  since:usize,total:usize,steps:Words
+}
+
+fn count_rows(rows:Rows)->usize !{state} = word_len(rows.before)
+
+fn explains(rows:Rows,r:usize)->usize !{state} = word_get(rows.data,rows.width*r)
+
+fn state_of(rows:Rows,r:usize)->usize !{state} = word_get(rows.data,rows.width*r+1)
+
+fn has(rows:Rows,r place:usize)->Bool !{state} = word_get(rows.data,rows.width*r+2+place/32)>>place%32 & 1 == 1
+
+// If row a has used fewer of the calls without an answer than row b, all that can happen
+// after b can also happen after a.
+fn covers(rows:Rows,a b:usize)->Bool !{state} = {
+  for i in 2+rows.first..rows.width {
+    if word_get(rows.data,rows.width*a+i)&~word_get(rows.data,rows.width*b+i)!=0 { return false }
+  }
+  true
+}
+
+fn put_word(b:Buffer,word:usize)->Unit !{alloc,state} = { for i in 0..4 { buf_push(b,u8(word>>8*i & 255)) } }
+
+// Keep the row at the end of data, unless another one is the same or covers it. The result
+// is the number of the row that is there now. Looking at more than some of the others
+// takes longer than it helps.
+fn keep_row(rows:Rows)->usize !{alloc,state} = {
+  let new=count_rows(rows)
+  let mut row=new
+  scratch {
+    let b=buffer()
+    for i in 0..rows.width { put_word(b,word_get(rows.data,rows.width*new+i)) }
+    let text=buf_bytes(b)
+    if map_has(rows.found,text) { row=map_get(rows.found,text)-1 } else {
+      let part=text[0..4*(2+rows.first)]
+      let last=if map_has(rows.last,part) then map_get(rows.last,part) else 0
+      // Following an edge to a covering row can give back a call we already used.
+      // That's fine before the call we want to explain, or once no answers remain.
+      // Between them we need a single path through the state we show.
+      let done=explains(rows,new)
+      let mut other=if done>=rows.since && done<rows.total then 0 else last
+      for i in 0..50 {
+        if other==0 { break }
+        if covers(rows,other-1,new) {
+          row=other-1
+          break
+        }
+        other=word_get(rows.before,other-1)
+      }
+      if row==new {
+        word_push(rows.before,last)
+        word_push(rows.tried,0)
+        word_push(rows.todo,new)
+        map_put(rows.last,part,new+1)
+        map_put(rows.found,text,new+1)
+      }
+    }
+  }
+  if row!=new { word_truncate(rows.data,rows.width*new) }
+  row
+}
+
+// Go on from row r. The call at this place gets into the set or leaves it, unless the
+// place is never().
+fn add_row(rows:Rows,r explained state place:usize)->Unit !{alloc,state} = {
+  let start=word_len(rows.data)
+  for i in 0..rows.width { word_push(rows.data,word_get(rows.data,rows.width*r+i)) }
+  word_set(rows.data,start,explained)
+  word_set(rows.data,start+1,state)
+  if place!=never() {
+    let at=start+2+place/32
+    word_set(rows.data,at,word_get(rows.data,at) ^ 1<<place%32)
+  }
+  let row=keep_row(rows)
+  if rows.since!=never() {
+    word_push(rows.steps,r)
+    word_push(rows.steps,row)
+  }
+}
+
+fn number_of(states:WordMap,state:Bytes)->usize !{alloc,state} = {
+  if !map_has(states,state) { map_put(states,state,map_len(states)) }
+  map_get(states,state)
+}
+
+// Would the search have needed more steps?
+fn spent(s:Search)->Bool !{state} = word_get(s.steps,1)==1
+
+// The next step, or false if there are none left
+fn may_step(s:Search)->Bool !{state} = {
+  if word_get(s.steps,0)==s.budget {
+    word_set(s.steps,1,1)
+    return false
+  }
+  word_set(s.steps,0,word_get(s.steps,0)+1)
+  true
+}
+
+// The number of the state after this call, or never() if the service can't do that
+fn ask(s:Search,state n:usize)->usize !{alloc,state} = {
+  let model=s.model
+  let mut next=never()
+  scratch {
+    match model(map_key(s.texts,state),text_get(s.h.calls,n),if answered(s,n) then Some(text_get(s.h.replies,n)) else None) {
+      Some(text) => { next=number_of(s.texts,text) },
+      None => ()
+    }
+  }
+  next
+}
+
+// Add states to a set. While it grows, it has one number for each byte.
+fn add_states(set:Words,more:Bytes)->Unit !{alloc,state} = {
+  for i in word_len(set)..more.len { word_push(set,0) }
+  for i in 0..more.len { word_set(set,i,word_get(set,i) | usize(more[i])) }
+}
+
+fn add_state(set:Words,state:usize)->Unit !{alloc,state} = {
+  for i in word_len(set)..state/8+1 { word_push(set,0) }
+  word_set(set,state/8,word_get(set,state/8) | 1<<state%8)
+}
+
+fn is_in(set:Bytes,state:usize)->Bool !{} = state/8<set.len && usize(set[state/8])>>state%8 & 1 == 1
+
+fn pack(set:Words)->Bytes !{alloc,state} = {
+  let b=buffer()
+  for i in 0..word_len(set) { buf_push(b,u8(word_get(set,i))) }
+  buf_bytes(b)
+}
+
+// This state and all that one loose call can lead to. Every pair of them only comes once, so
+// eight count as one step.
+fn near(s:Search,state:usize)->Bytes !{alloc,state} = {
+  if text_length(s.near,state)==0 {
+    scratch {
+      let set=words(0)
+      add_state(set,state)
+      for i in 0..word_len(s.moves) {
+        if i%8==0 && !may_step(s) { break }
+        let next=ask(s,state,word_get(s.moves,i))
+        if next!=never() { add_state(set,next) }
+      }
+      text_set(s.near,state,pack(set))
+    }
+  }
+  text_get(s.near,state)
+}
+
+// This state and all that any number of loose calls can lead to. A counter has no end of
+// states, so give up if there are too many.
+fn far(s:Search,state:usize)->Bytes !{alloc,state} = {
+  if text_length(s.far,state)==0 {
+    scratch {
+      let set=words(0)
+      add_state(set,state)
+      let todo=words(0)
+      word_push(todo,state)
+      for turn in 0..usize_max() {
+        if word_len(todo)==0 || spent(s) { break }
+        if map_len(s.texts)>4000 { word_set(s.steps,1,1) }
+        let more=near(s,word_pop(todo))
+        for i in 0..more.len {
+          let known=if i<word_len(set) then word_get(set,i) else 0
+          if usize(more[i])&~known==0 { continue }
+          for bit in 0..8 {
+            if usize(more[i])&~known & 1<<bit != 0 {
+              add_state(set,8*i+bit)
+              word_push(todo,8*i+bit)
+            }
+          }
+        }
+      }
+      text_set(s.far,state,pack(set))
+    }
+  }
+  text_get(s.far,state)
+}
+
+// The same as ask, but from a set of states to the next one if there are loose calls
+fn after(s:Search,state n:usize)->usize !{alloc,state} = {
+  if word_len(s.moves)==0 { return if may_step(s) then ask(s,state,n) else never() }
+  let mut next=never()
+  scratch {
+    let b=buffer()
+    put_word(b,state)
+    put_word(b,n)
+    let question=buf_bytes(b)
+    if map_has(s.known,question) { return if may_step(s) then map_get(s.known,question) else never() }
+    let before=map_key(s.sets,state)
+    let set=words(0)
+    for i in 0..8*before.len {
+      if is_in(before,i) && may_step(s) {
+        let one=ask(s,i,n)
+        if one!=never() { add_states(set,far(s,one)) }
+      }
+    }
+    if word_len(set)>0 { next=number_of(s.sets,pack(set)) }
+    map_put(s.known,question,next)
+  }
+  next
+}
+
+// Try the next way to go on from row r: the call of the next answer takes effect now, or
+// one of the other calls does so before. Those without an answer come last, because most
+// of them never matter.
+fn go_on(s:Search,rows:Rows,r:usize)->Unit !{alloc,state} = {
+  let i=explains(rows,r)
+  let state=state_of(rows,r)
+  let tried=word_get(rows.tried,r)
+  word_set(rows.tried,r,tried+1)
+  // After the last answer, only calls without one are left.
+  let last=i==word_len(s.answers)
+  let end=if last then s.until else word_get(s.answers,i)
+  let n=if last then never() else word_get(s.h.events,end)/2
+  let open=if last then 0 else word_get(s.high,i)-word_get(s.low,i)
+  if tried==0 {
+    if last { return () }
+    let place=word_get(s.calls.places,n)
+    if has(rows,r,place) {
+      // It has taken effect already, and there is no need to try anything else.
+      word_set(rows.tried,r,open+2)
+      add_row(rows,r,i+1,state,place)
+      return ()
+    }
+    let next=after(s,state,n)
+    if next!=never() { add_row(rows,r,i+1,next,never()) }
+    return ()
+  }
+  if tried<=open {
+    let other=word_get(s.begun,word_get(s.low,i)+tried-1)
+    let turn=word_get(s.calls.turns,other)
+    if turn<=i || has(rows,r,word_get(s.calls.places,other)) { return skip(s,tried) }
+    // If two calls do the same and get the same answer, the one that gets it first can take
+    // effect first.
+    let same=word_get(s.same,turn)
+    if same>i {
+      let twin=word_get(s.h.events,word_get(s.answers,same-1))/2
+      if word_get(s.h.starts,twin)<end && !has(rows,r,word_get(s.calls.places,twin)) { return skip(s,tried) }
+    }
+    let next=after(s,state,other)
+    if next!=never() { add_row(rows,r,i,next,word_get(s.calls.places,other)) }
+    return ()
+  }
+  if tried>open+1 {
+    let done=word_pop(rows.todo)
+    return ()
+  }
+  // Try all calls without an answer at once. A row that uses one of them then covers those
+  // that get to the same state with more of them.
+  for j in 0..word_len(s.lost) {
+    let other=word_get(s.lost,j)
+    if !is_loose(s,other) && word_get(s.h.starts,other)>end {
+      // So do all later ones, unless some are loose.
+      if s.once { continue } else { break }
+    }
+    let twin=word_get(s.twins,j)
+    if has(rows,r,word_get(s.calls.places,other)) || twin>0 && !has(rows,r,word_get(s.calls.places,word_get(s.lost,twin-1))) {
+      skip(s,j)
+      continue
+    }
+    let next=after(s,state,other)
+    // Without an effect, it might as well not happen.
+    if next!=never() && next!=state { add_row(rows,r,i,next,word_get(s.calls.places,other)) }
+  }
+}
+
+// This way leads nowhere. That's easy to see, so it only counts as an eighth of a step.
+fn skip(s:Search,way:usize)->Unit !{state} = { if way%8==0 { let fine=may_step(s) } }
+
+// Look for a row that explains all answers, or for all rows. If the budget runs out, spent
+// is true, and there can be more.
+fn search_all(s:Search,start:Bytes,since:usize)->Rows !{alloc,state} = {
+  let first=find_places(s)
+  let width=2+first+(word_len(s.lost)+31)/32
+  let rows=Rows(words(width),width,first,words(0),words(0),word_map(),word_map(),words(0),since,word_len(s.answers),words(0))
+  assert(number_of(s.texts,start)==0 && number_of(s.sets,far(s,0))==0,"the first state has the number 0")
+  let zero=keep_row(rows)
+  for turn in 0..usize_max() {
+    if word_len(rows.todo)==0 || spent(s) { break }
+    let r=word_get(rows.todo,word_len(rows.todo)-1)
+    if since==never() && explains(rows,r)==word_len(s.answers) { break }
+    go_on(s,rows,r)
+  }
+  rows
+}
+
+// The first call whose answer has no explanation together with all other answers, or
+// never(). If the budget runs out, spent is true, and all answers before it have one.
+fn check(s:Search,start:Bytes)->usize !{alloc,state} = {
+  let rows=search_all(s,start,never())
+  let mut most=0
+  for r in 0..count_rows(rows) { if explains(rows,r)>most { most=explains(rows,r) } }
+  if most==word_len(s.answers) then never() else word_get(s.h.events,word_get(s.answers,most))/2
+}
+
+// Is there surely no explanation for the answers up to this event?
+fn is_wrong(h:History,model:Model,start:Bytes,key until budget:usize,calls:Calls,once:Bool,steps:Words)->Bool !{alloc,state} = {
+  let mut wrong=false
+  scratch {
+    let s=new_search(h,model,key,until,budget,calls,once,never())
+    wrong=check(s,start)!=never() && !spent(s)
+    word_set(steps,0,word_get(steps,0)+word_get(s.steps,0))
+    word_set(steps,1,word_get(s.steps,1))
+  }
+  wrong
+}
+
+// The answers up to bad can't all be right. Find the first one that makes this so. A call
+// can begin before it and get a wrong answer after it, so it isn't always the one that
+// check has found.
+fn find_first(h:History,model:Model,start:Bytes,key found bad budget:usize,calls:Calls)->usize !{alloc,state} = {
+  let steps=words(2)
+  let mut wrong=word_get(h.ends,found)
+  if is_wrong(h,model,start,key,wrong,budget,calls,false,steps) { return found }
+  let mut fine=wrong
+  wrong=bad
+  while wrong-fine>1 decreases wrong-fine {
+    let middle=fine+(wrong-fine)/2
+    if is_wrong(h,model,start,key,middle,budget,calls,false,steps) { wrong=middle } else { fine=middle }
+  }
+  // The last answer up to there
+  let mut n=found
+  let mut event=word_get(h.first,key)
+  while event<=wrong decreases wrong+1 -| event {
+    if word_get(h.events,event)%2==1 { n=word_get(h.events,event)/2 }
+    event=word_get(h.later,event)
+  }
+  n
+}
+
+// Look for moments that make all answers right. start is the state of each key before its
+// first call. Each step of the search tries one call in one state, and there are at most
+// budget steps for each key. If something is wrong, it takes a few more searches of this size
+// to find the first wrong answer. 100,000 steps are enough for a few clients with some dozens
+// of calls for each key, and that takes some milliseconds. This needs more if many calls wait
+// at the same time or never get an answer.
+pub fn linearize(h:History,model:Model,start:Bytes,budget:usize)->Outcome !{alloc,state} = {
+  let mut wrong=never()
+  let mut unknown=never()
+  let mut until=word_len(h.events)
+  let calls=new_calls(h)
+  for key in 0..map_len(h.names) {
+    scratch {
+      let s=new_search(h,model,key,until-1,budget,calls,false,never())
+      let n=check(s,start)
+      if n!=never() {
+        if spent(s) { if unknown==never() || word_get(h.ends,n)<word_get(h.ends,unknown) { unknown=n } } else {
+          wrong=find_first(h,model,start,key,n,until-1,budget,calls)
+          // Only an earlier one is more interesting now.
+          until=word_get(h.ends,wrong)
+        }
+      }
+    }
+  }
+  if wrong!=never() { return Violation(wrong) }
+  if unknown!=never() then Unknown(unknown) else Linearizable
+}
+
+// A line about one call, such as "client 2 called get on x and got 1"
+pub fn describe(h:History,n:usize)->Bytes !{alloc,state} = {
+  let b=buffer()
+  buf_append(b,"client ")
+  buf_append(b,number_text(word_get(h.clients,n)))
+  buf_append(b," called ")
+  put_text(b,text_get(h.calls,n))
+  buf_append(b," on ")
+  name_key(b,h,word_get(h.keys,n))
+  buf_append(b," and got ")
+  if word_get(h.ends,n)==never() { buf_append(b,"no answer") } else { put_text(b,text_get(h.replies,n)) }
+  buf_bytes(b)
+}
+
+// Calls and answers can have any bytes, but these are safe to print in a line. Tabs
+// separate the parts of a call, and an empty part gets quotes.
+fn put_text(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
+  for i in 0..text.len+1 {
+    let end=i==text.len || text[i]==9
+    if end && (i==0 || text[i-1]==9) { buf_append(b,"\"\"") }
+    if i<text.len { buf_push(b,if text[i]<32 || text[i]==127 then 32 else text[i]) }
+  }
+}
+
+fn name_key(b:Buffer,h:History,key:usize)->Unit !{alloc,state} =
+  if map_key(h.names,key)=="" { buf_append(b,"the service") } else { put_text(b,map_key(h.names,key)) }
+
+fn starts_letter(byte:u8)->Bool !{} = byte&192!=128
+
+// The number of columns that a text needs, if it is UTF-8 and has no wide letters
+fn width_of(text:Bytes)->usize !{} = {
+  let mut width=0
+  for i in 0..text.len { if starts_letter(text[i]) { width=width+1 } }
+  width
+}
+
+// The first letters of a long text
+fn short(text:Bytes)->Bytes !{alloc,state} = {
+  let mut width=0
+  for i in 0..text.len {
+    if starts_letter(text[i]) {
+      if width==40 { return join_bytes(text[0..i],"...") }
+      width=width+1
+    }
+  }
+  text
+}
+
+fn repeat(b:Buffer,byte:u8,count:usize)->Unit !{alloc,state} = { for i in 0..count { buf_push(b,byte) } }
+
+fn list_states(b:Buffer,states:WordMap)->Unit !{alloc,state} = {
+  let all=map_len(states)
+  let most=if all>5 then 4 else all
+  for i in 0..most {
+    if i>0 { buf_append(b,if i+1==all then " or " else ", ") }
+    put_text(b,short(map_key(states,i)))
+  }
+  if most<all {
+    buf_append(b," or one of ")
+    buf_append(b,number_text(all-most))
+    buf_append(b," others")
+  }
+}
+
+fn label(h:History,n clients:usize)->Bytes !{alloc,state} = {
+  let b=buffer()
+  let client=number_text(word_get(h.clients,n))
+  buf_append(b,"client ")
+  buf_append(b,client)
+  repeat(b,32,clients-client.len+2)
+  let call=buffer()
+  put_text(call,text_get(h.calls,n))
+  buf_append(b,short(buf_bytes(call)))
+  buf_bytes(b)
+}
+
+// One line for each of these calls. Every start and every answer has a column.
+fn draw(b:Buffer,h:History,key until:usize,shown:Words)->Unit !{alloc,state} = {
+  let events=words(0)
+  let chosen=words(count_calls(h))
+  let mut clients=0
+  for i in 0..word_len(shown) {
+    let n=word_get(shown,i)
+    word_set(chosen,n,1)
+    let client=number_text(word_get(h.clients,n)).len
+    if client>clients { clients=client }
+  }
+  let mut wide=0
+  let mut event=word_get(h.first,key)
+  while event<=until decreases until+1 -| event {
+    let n=word_get(h.events,event)/2
+    if word_get(chosen,n)==1 {
+      word_push(events,event)
+      let width=width_of(label(h,n,clients))
+      if width>wide { wide=width }
+    }
+    event=word_get(h.later,event)
+  }
+  let all=word_len(events)
+  for start in 0..all {
+    let n=word_get(h.events,word_get(events,start))/2
+    if word_get(h.starts,n)!=word_get(events,start) { continue }
+    let mut end=start+1
+    while end<all decreases all -| end {
+      if word_get(events,end)==word_get(h.ends,n) { break }
+      end=end+1
+    }
+    let name=label(h,n,clients)
+    buf_append(b,name)
+    repeat(b,32,wide-width_of(name)+2+3*start)
+    buf_push(b,124)
+    repeat(b,45,3*(end-start)-(if end<all then 1 else 3))
+    if end<all {
+      buf_push(b,124)
+      repeat(b,32,3*(all-end)-1)
+      let answer=buffer()
+      put_text(answer,text_get(h.replies,n))
+      buf_append(b,short(buf_bytes(answer)))
+    } else { buf_append(b,"  no answer yet") }
+    buf_push(b,10)
+  }
+}
+
+// Is there still no explanation if these calls are loose? If there is no end of states when
+// they can take effect many times, let each one do so once.
+fn still_wrong(h:History,model:Model,start:Bytes,budget n:usize,calls:Calls,steps:Words)->Bool !{alloc,state} = {
+  let until=word_get(h.ends,n)
+  let key=word_get(h.keys,n)
+  if is_wrong(h,model,start,key,until,budget,calls,false,steps) { return true }
+  word_get(steps,1)==1 && is_wrong(h,model,start,key,until,budget,calls,true,steps)
+}
+
+// Make as many calls loose as possible while this answer still has no explanation. What
+// can't get loose now can't do so later either, so one look at each call is enough. The
+// result is true if every try had an answer.
+fn shorten(h:History,model:Model,start:Bytes,budget n:usize,calls:Calls)->Bool !{alloc,state} = {
+  let loose=calls.loose
+  let until=word_get(h.ends,n)
+  let others=words(0)
+  let mut event=word_get(h.first,word_get(h.keys,n))
+  while event<until decreases until -| event {
+    let other=word_get(h.events,event)/2
+    if other!=n && word_get(h.starts,other)==event { word_push(others,other) }
+    event=word_get(h.later,event)
+  }
+  let steps=words(2)
+  // Enough is enough.
+  let most=if budget<never()/20 then 20*budget else never()
+  let mut sure=true
+  let all=word_len(others)
+  // Those long before this answer rarely matter. How many of the last ones do?
+  let mut kept=1
+  while kept<all decreases all -| kept {
+    for i in 0..all { word_set(loose,word_get(others,i),if i+kept<all then 1 else 0) }
+    if still_wrong(h,model,start,budget,n,calls,steps) { break }
+    kept=if word_get(steps,0)<most then 2*kept else all
+  }
+  let first=all -| kept
+  for i in first..all { word_set(loose,word_get(others,i),0) }
+  // Now try large groups, then smaller ones and in the end each call.
+  let mut size=kept
+  while size>0 decreases size {
+    let mut from=first
+    while from<all decreases all -| from {
+      let end=if from+size<all then from+size else all
+      if word_get(steps,0)>=most { sure=false } else if word_get(loose,word_get(others,from))==0 {
+        for i in from..end { word_set(loose,word_get(others,i),1) }
+        if !still_wrong(h,model,start,budget,n,calls,steps) {
+          if size==1 && word_get(steps,1)==1 { sure=false }
+          for i in from..end { word_set(loose,word_get(others,i),0) }
+        }
+      }
+      from=end
+    }
+    size=size/2
+  }
+  sure
+}
+
+// The states in which call n could have taken effect. All of them are possible if the budget
+// is large enough, and there are no others. It is empty if the budget is too small.
+fn find_states(h:History,model:Model,start:Bytes,budget n:usize,calls:Calls)->WordMap !{alloc,state} = {
+  let possible=word_map()
+  let s=new_search(h,model,word_get(h.keys,n),word_get(h.ends,n)-1,budget,calls,false,n)
+  // Answers before the start of this call have to come first.
+  let mut before=0
+  while before<word_len(s.answers) && word_get(s.answers,before)<word_get(h.starts,n) decreases word_len(s.answers)-before { before=before+1 }
+  let rows=search_all(s,start,before)
+  if spent(s) { return possible }
+  // Which rows lead to one that explains all answers?
+  let good=words(count_rows(rows))
+  for r in 0..count_rows(rows) { if explains(rows,r)==word_len(s.answers) { word_set(good,r,1) } }
+  for turn in 0..usize_max() {
+    let mut more=false
+    let mut i=word_len(rows.steps)/2
+    while i>0 decreases i {
+      i=i-1
+      let from=word_get(rows.steps,2*i)
+      if word_get(good,from)==0 && word_get(good,word_get(rows.steps,2*i+1))==1 {
+        word_set(good,from,1)
+        more=true
+      }
+    }
+    if !more { break }
+  }
+  for r in 0..count_rows(rows) {
+    if word_get(good,r)==1 && explains(rows,r)>=before { let number=number_of(possible,map_key(s.texts,state_of(rows,r))) }
+  }
+  possible
+}
+
+// Could call n get its answer in this state?
+fn accepts(h:History,model:Model,state:Bytes,n:usize)->Bool !{alloc,state} =
+  match model(state,text_get(h.calls,n),Some(text_get(h.replies,n))) { Some(next) => true, None => false }
+
+// Show why linearize has returned Violation(n) for the same history, model and start. After
+// a line about this call, a diagram shows up to 30 calls. Time runs from left to right.
+// The search sets calls aside only when the remaining answers still conflict even if those
+// calls took effect at any time or never. It can run out of steps before it finishes. The budget
+// counts for each try, and there can be a lot of them. In a Check of std.sim_net, only do
+// this if watching(net) is true, and pass the text to remark.
+pub fn explain(h:History,model:Model,start:Bytes,budget:usize,n:usize)->Bytes !{alloc,state} = {
+  assert(n<count_calls(h) && word_get(h.ends,n)!=never(),"this call has no answer to explain")
+  let key=word_get(h.keys,n)
+  let until=word_get(h.ends,n)
+  let calls=new_calls(h)
+  let steps=words(2)
+  let b=buffer()
+  buf_append(b,describe(h,n))
+  if !is_wrong(h,model,start,key,until,budget,calls,false,steps) {
+    buf_append(b,if word_get(steps,1)==1 then ", and the budget is too small to explain this.\n" else ", and nothing is wrong up to there.\n")
+    return buf_bytes(b)
+  }
+  scratch {
+    let states=find_states(h,model,start,budget,n,calls)
+    let mut possible=false
+    for i in 0..map_len(states) { if accepts(h,model,map_key(states,i),n) { possible=true } }
+    if possible { buf_append(b,", but then another answer would be wrong") } else if map_len(states)>0 {
+      buf_append(b,", but ")
+      name_key(b,h,key)
+      buf_append(b," could only be ")
+      list_states(b,states)
+    }
+  }
+  buf_append(b,".\n\n")
+  let sure=shorten(h,model,start,budget,n,calls)
+  let shown=words(0)
+  let mut others=0
+  let mut event=word_get(h.first,key)
+  while event<=until decreases until+1 -| event {
+    let other=word_get(h.events,event)/2
+    if word_get(h.starts,other)==event { if word_get(calls.loose,other)==1 { others=others+1 } else { word_push(shown,other) } }
+    event=word_get(h.later,event)
+  }
+  // Nobody can read a very long list. The last calls are the most interesting ones.
+  let left=word_len(shown) -| 30
+  for i in left..word_len(shown) { word_set(shown,i-left,word_get(shown,i)) }
+  word_truncate(shown,word_len(shown)-left)
+  // This call matters most, even if it began before all of them.
+  if word_get(h.starts,n)<word_get(h.starts,word_get(shown,0)) { word_set(shown,0,n) }
+  draw(b,h,key,until,shown)
+  if left>0 || others>0 || !sure { buf_push(b,10) }
+  if left>0 {
+    buf_append(b,number_text(left))
+    buf_append(b,if left==1 then " earlier call" else " earlier calls")
+    buf_append(b,if !sure then " may matter too" else if left==1 then " also matters" else " also matter")
+    buf_append(b,if left==1 then ", but there is no room for it.\n" else ", but there is no room for them.\n")
+  }
+  if others>0 {
+    buf_append(b,number_text(others))
+    buf_append(b,if others==1 then " other call on " else " other calls on ")
+    name_key(b,h,key)
+    buf_append(b,if others==1 then " doesn't explain this answer, no matter when it took effect.\n" else " don't explain this answer, no matter when they took effect.\n")
+  }
+  if !sure { buf_append(b,"Some of the calls above may not matter either. The budget was too small to find out.\n") }
+  buf_bytes(b)
+}
+
+// A ready-made model for a service that stores a text for each key. A key without a text
+// has "", so this is the start for an empty store. These are the calls and their answers.
+// TAB is a tab, "\t" in Slop:
+//   get                  the text
+//   put TAB TEXT         ok
+//   cas TAB OLD TAB NEW  compare and swap: yes if the text was OLD and is NEW now, or no
+// Texts can't have a tab in them.
+pub fn register(value call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,state} = {
+  let tabs=count_byte(call,9)
+  let end=find_byte(call,0,9)
+  let what=call[0..end]
+  assert(what=="get" && tabs==0 || what=="put" && tabs==1 || what=="cas" && tabs==2,"a register only has get, put and cas, with tabs between the parts")
+  let rest=if tabs>0 then call[end+1..call.len] else ""
+  let middle=find_byte(rest,0,9)
+  let swap=what=="cas" && value==rest[0..middle]
+  let right=if what=="get" then value else if what=="cas" then (if swap then "yes" else "no") else "ok"
+  match reply {
+    Some(text) => { if text!=right { return None } },
+    None => ()
+  }
+  if what=="put" { return Some(rest) }
+  Some(if swap then rest[middle+1..rest.len] else value)
+}

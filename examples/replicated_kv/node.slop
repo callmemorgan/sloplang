@@ -1,0 +1,185 @@
+// One node of a service that stores a text for each key. It survives crashes and power
+// failures. To make progress it needs a majority of nodes that can exchange messages
+// promptly. Clients can call it at the same time, and the answers are always as if one call
+// had come after another. replicated_kv_test.slop checks this.
+//
+// A node handles one event after another. Call tick about every 20 ms and receive for
+// every message. When one of them returns an error, the memory of this node and its
+// files may differ. Then end the program and start it again.
+//
+// Messages have a tab between two fields. These are for clients:
+//   get NAME NUMBER KEY           Get the text of a key, or "" if there is none.
+//   put NAME NUMBER KEY TEXT      Store a text. "" removes it.
+//   cas NAME NUMBER KEY OLD NEW   Compare and swap: store NEW if the text is OLD.
+//   done NAME NUMBER ANSWER       The answer to a get is the text, that to a put is
+//                                 "ok" and that to a cas is "yes" or "no".
+//   elsewhere NODE TERM           Ask node NODE-1. If NODE is 0, ask any other one.
+//   refused REQUEST               This can't be a request.
+// Every client needs a NAME of its own, and its requests have rising numbers from 1 on. If
+// no answer comes, ask the same or another node again with the same number. The request
+// still only changes the store once. A repeated get reads again and may see a newer
+// value. Take the first answer and ignore later copies. Wait for the answer before the
+// next request, or give up. A request without an answer can still take effect until a
+// later put or cas of this client does.
+//
+// The nodes remember the last put or cas number and answer for each NAME forever. A
+// repeat gets that answer and older writes get no answer. Use few names and keep them.
+// A client that has forgotten its number needs a new name.
+use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,start_round,is_confirmed,read_from,hear,tell,put,bad}
+use examples.replicated_kv.store.{Request,Store,new_store,read_request,command_for,text_of,last_number,last_answer,apply,state_text,load_state}
+use std.files.{Load,Save}
+use std.option.{Option}
+
+// applied has one number, the last entry that the store knows. Once there are limit more
+// than in the snapshot, the node takes a new one.
+//
+// asked has three numbers for each name: the client that asked for its last put or cas,
+// the number of that request and the term of this node then. waiting has three for each
+// read that waits: the client, the entry that it needs and the round.
+pub type Server = {
+  raft:Raft,store:Store,applied:Words,limit:usize,
+  names:WordMap,asked:Words,reads:Strings,waiting:Words
+}
+
+// A node that hasn't read its files yet
+pub fn new_server(id nodes limit:usize)->Server !{alloc,state} =
+  Server(new_raft(id,nodes),new_store(),words(1),limit,word_map(),words(0),strings(),words(0))
+
+pub fn start[W](world:W,server:Server,path:Bytes,load:Load[W],store:Save[W])->Result[Unit,Problem] = {
+  let raft=server.raft
+  start_raft(world,raft,path,load)?
+  // Check the snapshot and the remaining log before replacing either file.
+  if !go_on(server) { return Err(Damaged) }
+  for n in base(raft)+1..size(raft)+1 {
+    let line=command(raft,n)
+    if line=="" { continue }
+    match read_request(line) {
+      Some(request) => { if request.what=="get" { return Err(Damaged) } },
+      None => { return Err(Damaged) }
+    }
+  }
+  save_raft(world,raft,path,store)
+}
+
+// About 20 ms have passed.
+pub fn tick[W](world:W,server:Server,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  tick_raft(server.raft)
+  finish(world,server,path,store,send)
+}
+
+// A line has arrived. It can be old, a copy or not a message at all.
+pub fn receive[W](world:W,server:Server,path:Bytes,from:usize,line:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] = {
+  if from<server.raft.nodes { hear(server.raft,from,line) } else if from<bad() { hear_client(server,from,line) }
+  finish(world,server,path,store,send)
+}
+
+fn finish[W](world:W,server:Server,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] =
+  if go_on(server) then save_and_send(world,server.raft,path,store,send) else Err(Damaged)
+
+fn hear_client(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = match read_request(line) {
+  Some(request) => {
+    if !is_leader(server.raft) {
+      let reply=buffer()
+      buf_append(reply,"elsewhere")
+      put(reply,known_leader(server.raft))
+      put(reply,term(server.raft))
+      tell(server.raft,from,buf_bytes(reply))
+    } else if request.what=="get" { ask_for_read(server,from,line) } else { ask_for_change(server,from,request) }
+  },
+  None => tell(server.raft,from,join_bytes("refused\t",line))
+}
+
+fn ask_for_change(server:Server,from:usize,request:Request)->Unit !{alloc,state} = {
+  if !map_has(server.names,request.client) {
+    map_put(server.names,request.client,word_len(server.asked))
+    for i in 0..3 { word_push(server.asked,0) }
+  }
+  let place=map_get(server.names,request.client)
+  let before=word_get(server.asked,place+1)
+  let last=last_number(server.store,request.client)
+  // This is an old copy, and its client has gone on.
+  if request.number<last || request.number<before { return () }
+  // A leader still has all that it added in this term. An earlier leader can have added
+  // the request too. Then it is in the log twice, and the store sorts that out.
+  let added=request.number==before && word_get(server.asked,place+2)==term(server.raft)
+  word_set(server.asked,place,from)
+  word_set(server.asked,place+1,request.number)
+  word_set(server.asked,place+2,term(server.raft))
+  if request.number==last { answer(server,request) } else if !added {
+    let n=add_command(server.raft,command_for(request))
+  }
+}
+
+// Tell the client the answer to its last put or cas, if it asked this node.
+fn answer(server:Server,request:Request)->Unit !{alloc,state} = {
+  if !map_has(server.names,request.client) { return () }
+  let place=map_get(server.names,request.client)
+  if word_get(server.asked,place+1)==request.number && last_number(server.store,request.client)==request.number {
+    reply(server,word_get(server.asked,place),request,last_answer(server.store,request.client))
+  }
+}
+
+fn reply(server:Server,to:usize,request:Request,text:Bytes)->Unit !{alloc,state} = {
+  let line=buffer()
+  buf_append(line,"done\t")
+  buf_append(line,request.client)
+  put(line,request.number)
+  buf_push(line,9)
+  buf_append(line,text)
+  tell(server.raft,to,buf_bytes(line))
+}
+
+fn ask_for_read(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = {
+  text_set(server.reads,word_len(server.waiting)/3,line)
+  word_push(server.waiting,from)
+  word_push(server.waiting,read_from(server.raft))
+  word_push(server.waiting,start_round(server.raft))
+}
+
+// Answer the reads that have waited long enough. The first ones are always done first.
+// A node that doesn't lead anymore can't answer them, and their clients ask again.
+fn answer_reads(server:Server)->Unit !{alloc,state} = {
+  if !is_leader(server.raft) { word_truncate(server.waiting,0) }
+  let all=word_len(server.waiting)/3
+  let mut count=0
+  for i in 0..all {
+    if word_get(server.waiting,3*i+1)>word_get(server.applied,0) || !is_confirmed(server.raft,word_get(server.waiting,3*i+2)) { break }
+    match read_request(text_get(server.reads,i)) {
+      Some(request) => reply(server,word_get(server.waiting,3*i),request,text_of(server.store,request.key)),
+      None => ()
+    }
+    count=count+1
+  }
+  if count>0 {
+    for i in count..all {
+      text_set(server.reads,i-count,text_get(server.reads,i))
+      for j in 0..3 { word_set(server.waiting,3*(i-count)+j,word_get(server.waiting,3*i+j)) }
+    }
+    word_truncate(server.waiting,3*(all-count))
+  }
+}
+
+// Bring the store up to date, answer clients and take a snapshot if it is time. It is
+// false if a snapshot makes no sense.
+fn go_on(server:Server)->Bool !{alloc,state} = {
+  let raft=server.raft
+  if base(raft)>word_get(server.applied,0) {
+    if !load_state(server.store,snapshot(raft)) { return false }
+    word_set(server.applied,0,base(raft))
+  }
+  for n in word_get(server.applied,0)+1..committed(raft)+1 {
+    match read_request(command(raft,n)) {
+      Some(request) => {
+        if request.what=="get" { return false }
+        apply(server.store,request)
+        answer(server,request)
+      },
+      // Only a new leader's empty entry has no command.
+      None => { if command(raft,n)!="" { return false } }
+    }
+    word_set(server.applied,0,n)
+  }
+  answer_reads(server)
+  if committed(raft)-base(raft)>=server.limit { compact(raft,committed(raft),state_text(server.store)) }
+  true
+}
