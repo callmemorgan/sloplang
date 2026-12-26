@@ -266,6 +266,35 @@ fn f(in xs:[u32])->Result[u32,usize]
         self.assertLess(len(json.dumps(view)), 120)
         self.assertEqual(json.loads(focus_proof.show_argument(view)), view)
 
+    def test_a_huge_slice_witness_gets_one_fresh_try_before_replay(self):
+        source = """fn f(in xs:[u8],at:usize)->u8
+ requires at<xs.len && xs.len>=MINIMUM
+ ensures out==0
+= xs[at]
+"""
+        shrink = contracts.Check.slice_witness
+
+        def oversized(check, model, violation, node):
+            xs = check.initial["xs"]
+            big = check.model(violation, None, xs.length == 100000000, diagnostic=True)
+            self.assertIsNotNone(big)
+            # All incremental attempts at finding a smaller model fail.
+            with patch.object(check, "model", return_value=None):
+                return shrink(check, big, violation, node)
+
+        with patch.object(contracts.Check, "slice_witness", oversized):
+            for minimum in (1, 100000000):
+                data = self.export(source.replace("MINIMUM", str(minimum)))
+                with self.assertRaises(contracts.Rejected) as caught:
+                    contracts.Program(data).verify()
+                error = caught.exception.diagnostic
+                self.assertEqual(error["code"], "postcondition")
+                args = error["inputs"]
+                if minimum == 1:
+                    self.assertNotEqual(unpack(args["xs"])[args["at"]], 0)
+                else:
+                    self.assertEqual(args["xs"]["len"], minimum)
+
     def test_an_inconclusive_solver_never_turns_failure_into_success(self):
         source = """fn f(in xs:[u32])->u32
  requires xs.len>=3

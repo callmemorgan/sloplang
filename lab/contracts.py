@@ -1791,7 +1791,8 @@ class Check:
         # A satisfying assignment can have an enormous length. Prefer a
         # short example without restricting the original proof or losing
         # the first witness when an optional follow-up is inconclusive.
-        for limit in (0, 1, 2, 4, 8):
+        lengths = (0, 1, 2, 4, 8)
+        for limit in lengths:
             if all(values(model, x.length) <= limit for x in inputs):
                 break
             short = self.ops.And(*(x.length <= limit for x in inputs))
@@ -1799,6 +1800,24 @@ class Check:
             if smaller is not None:
                 model = smaller
                 break
+        else:
+            # An incremental solver can leave a short input undecided even
+            # after finding a violation on a slice far too long to replay.
+            # Pin lengths and try zero offsets before solving from scratch.
+            # Only a witness for the original violation can replace it.
+            if (self.program.quantified and isinstance(self.fn, Function) and
+                    any(values(model, x.length) > 128 for x in inputs)):
+                fixed = [x.length == lengths[-1] for x in inputs]
+                fixed.extend(self.initial[k] == 0 for k, ty, mode in self.fn.params
+                             if ty == "usize" and mode == "values")
+                facts = (*self.facts, violation, *self.tables.local, *fixed)
+                probe = self.ops.SolverFor(self.program.logic, ctx=self.context)
+                probe.set(rlimit=10*OPTIONS["rlimit"], random_seed=0)
+                probe.add(*self.terms(facts))
+                if self.check(probe) == self.ops.sat:
+                    found = probe.model().translate(violation.ctx)
+                    if self.products is None or self.products.confirm(found, facts):
+                        model = found
         # Prefer small cell values too, while keeping any short lengths.
         if any(x.reads for x in inputs):
             sizes = [x.length == values(model, x.length) for x in inputs]
