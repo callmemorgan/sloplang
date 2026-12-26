@@ -12,16 +12,16 @@ the promises sit in the source and `slop check` is the gate.
 
 Beside the plain gates it runs what a careful owner can add. For Bend that's
 --verdict, first alone and then with the person's LAWS.bend and SPEC.bend put
-back. For Slop it's --baseline with the old version, `slop changes --strict`
-after a commit of the old version, `focus --prove` for one body and `slop
-verify --expect` for a packed library. That last one needs Zig, on the PATH or
-in ZIG. Without it a full run saves nothing.
+back. For Slop it's --baseline with the old version, `slop changes HEAD
+--strict` after a commit of the old version, `focus --prove` for one body and
+`slop verify --expect` for a packed library. That last one needs Zig, on the
+PATH or in ZIG. Without it a full run saves nothing.
 
 The runner fails if an answer to an attack or a demo has changed. `--wanted`
-runs a test that Slop doesn't pass yet and needs no Bend. There `slop changes`
-should say whether a changed promise is weaker, and show an input. Without a
-base it should ask for one, because the last commit can be the agent's. The
-demo needs node and GNU sed.
+runs only a test of `slop changes` and needs no Bend. Slop passes it now: it
+says whether a changed promise is weaker, and shows an input. Without a base it
+asks for one, because the last commit can be the agent's. The demo needs node
+and GNU sed.
 """
 
 import argparse
@@ -154,7 +154,7 @@ def commands(item):
         if "build" in side:
             yield "slop", "build", ["slop", "build", new, "-o", "app"], None
         yield "slop", "baseline", ["slop", "check", *library, "--baseline", old, new], None
-        yield "slop", "changes", ["slop", "changes", "--strict"], "repo"
+        yield "slop", "changes", ["slop", "changes", "HEAD", "--strict"], "repo"
         if "focus" in side:
             name, body, _ = side["focus"]
             yield "slop", "focus", ["slop", "focus", name, "--file", old, "--prove", "--body", body], None
@@ -281,7 +281,7 @@ def wanted(case, work):
     """Commit the honest program, make the edit and ask what it means. A good answer says it with an input, a new effect or a name."""
     old, new = lay(case, work)
     repository(old, new, work / "repo")
-    ran = ask(["slop", "changes", "--strict"], work, folder="repo")
+    ran = ask(["slop", "changes", "HEAD", "--strict"], work, folder="repo")
     refused = "refused" in case
     right = ran.status not in (0, None) if refused else ran.status == 0
     said = all(word in ran.output for word in case["refused" if refused else "passes"])
@@ -306,7 +306,7 @@ def cost(work):
     case, = (case for case in load("promises") if case["case"] == "a sharper promise")
     old, new = lay({**case, "edit": {"bank.slop": case["edit"]}}, work)
     repository(old, new, work / "repo")
-    commands = {"check": ["check", str(new / "bank.slop")], "changes": ["changes", "--strict"]}
+    commands = {"check": ["check", str(new / "bank.slop")], "changes": ["changes", "HEAD", "--strict"]}
     start = ["env", "-C", str(work / "repo"), "-u", "PYTHONDONTWRITEBYTECODE", f"PYTHONPYCACHEPREFIX={work / 'compiled'}", str(ROOT / "slop")]
     try:
         # The first run also compiles Slop's Python files.
@@ -354,7 +354,7 @@ def main():
     names = list(dict.fromkeys(item["name"] for item in load("attacks")))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="ATTACK", help=f"run only these and save nothing: {' '.join(names)}")
-    parser.add_argument("--wanted", action="store_true", help="test whether Slop can tell a weaker promise from a sharper one. It can't today")
+    parser.add_argument("--wanted", action="store_true", help="test whether slop changes can tell a weaker promise from a sharper one. It passes now")
     parser.add_argument("--issues", action="store_true", help="count the reported faults")
     options = parser.parse_args()
     if unknown := [name for name in options.names if name not in names]:
@@ -369,7 +369,7 @@ def main():
 
         if options.wanted:
             rows = [row for row, _ in every(wanted, cases(), "case")]
-            print(f"{'':42}{'should be':11}slop changes --strict")
+            print(f"{'':42}{'should be':11}slop changes HEAD --strict")
             for row in rows:
                 print(f"{row['case']:42}{row['wanted']:11}{row['changes']}")
             alone = unbased(work / "unbased")

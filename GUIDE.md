@@ -641,7 +641,7 @@ Random inputs should never reach your files. If a function can use files, other 
 
 To see proofs, tests and generated inputs in one report, run `./slop receipt FILE --suite tests.tsv`. The [receipt](tools/receipt.md) also lists what wasn't checked.
 
-Before you commit or merge an edit, run `./slop changes`. It [compares your files with the last commit](tools/changes.md) and shows every function that can do more than before, every contract that changed and every proof that no longer works. In CI, `./slop changes origin/main...HEAD --strict` fails if it finds a regression.
+Before you commit or merge an edit, run `./slop changes`. It [compares your files with the last commit](tools/changes.md) and shows every function that can do more than before, every contract that got weaker (with an example) or changed, and every proof that no longer works. In CI, `./slop changes origin/main...HEAD --strict` fails if it finds a regression. `--strict` always needs a base revision so an agent can't slip a weaker promise past it by committing first.
 
 To see mistakes, types and effects while you type, [connect your editor](tools/lsp.md) with `./slop lsp`.
 

@@ -13,7 +13,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `slop holes app.slop` | Shows the type and the names that fit where you wrote `_` for an unfinished expression |
 | `slop focus area next_line` | Prints functions or types from your files or the standard library, with the types, signatures and contracts that they use |
 | `slop fmt app.slop` | Formats a file |
-| `slop changes --strict` | Compares your work with the last commit. Refuses a changed promise or a new effect |
+| `slop changes HEAD --strict` | Compares your work with a commit. Refuses a weaker promise or a new effect |
 
 ## Habits that fail
 

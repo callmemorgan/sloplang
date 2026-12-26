@@ -65,6 +65,9 @@ class Types:
         return (os.path.relpath(a[new], os.path.dirname(a[0])) ==
                 os.path.relpath(b[old], os.path.dirname(b[0])))
 
+    def paired(self, file, name, prior, label):
+        return name == label and self.module(file, prior)
+
     def same(self, new, old, fn, site):
         """Do both keys name one declaration? Reject the new one if its layout differs."""
         if new in self.pairs:
@@ -81,7 +84,7 @@ class Types:
                 return False
         elif members(a, new) and members(b, old):
             (file, name, args), (prior, label, expected) = declaration(a, new), declaration(b, old)
-            if name != label or not self.module(file, prior) or not match(args, expected):
+            if not self.paired(file, name, prior, label) or not match(args, expected):
                 return False
             self.layout(new, old, name, fn, site)
         else:

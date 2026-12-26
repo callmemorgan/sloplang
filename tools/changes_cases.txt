@@ -1,4 +1,4 @@
-Programs for test_changes.py. Reviewers found most of these on their way past `slop changes --strict`.
+Programs for test_changes.py. Reviewers found most of these on their way past `slop changes HEAD --strict`.
 
 A case starts with ## and lists the start of each row that the report needs. A ! marks a regression, or something that
 wasn't checked. After `only`, the report can't have any other row. `--- FILE` is a file before the change and `+++ FILE` one

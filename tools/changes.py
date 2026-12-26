@@ -21,6 +21,9 @@ from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Pro
 from receipt import UNUSED, Receipt, explained, listed, number
 from rename import complain, say
 
+# The receipt has found the verifier.
+from lab.focus_proof import show_outcomes  # noqa: E402
+
 JOBS = 4
 ENTRY = "slop_changes_entry.slop"
 UNTESTED = "Tests and coverage weren't compared. Add --suite FILE to include them."
@@ -29,6 +32,10 @@ TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|//[^\r\n]*|\w+|[^\s\w]')
 CLAUSES = ("requires", "ensures", "decreases")
 # Built-in names that certainly do nothing but compute.
 PURE = {*NUMBERS, "Ok", "Err", "Bool", "Bytes", "Unit", "Result", "Option", "len", "min", "max", "move", "old", "out"}
+# All that a law promises. What it says is in its body.
+LAW_TOKENS = {b"out", b"true", b"false", b"(", b")", b"=", b"!", b"&", b"|"}
+CLAUSE_WORDS = {b"true", b"false", b"if", b"then", b"else", b"match"}
+NON_PROP_TYPES = {b"Unit", b"u8", b"u16", b"u32", b"u64", b"i8", b"i16", b"i32", b"i64", b"usize", b"isize", b"f32", b"f64", b"Bytes", b"[", b"Vec", b"static", b"fn"}
 # From best to worst. A function without a contract can't lose a proof, but it can lose its contract.
 RANKS = ("proved", "safe", "no contract", "unproved", "refuted")
 STATUS = {"proved": "proved", "safe": "proved to be safe", "no contract": "without a contract", "unproved": "not proved", "refuted": "known to fail"}
@@ -75,7 +82,7 @@ class Item:
         self.name, self.line, self.kind = node.kids[0].text, file.position(node.start)[0], "function" if node.kind == "function" else "type"
         self.key = path, self.name
         self.words, self.shape = tokens(source, node.kids[0].end, node.end), shape(node)
-        self.clauses, self.effects, self.parts, self.fields = [], None, {}, set()
+        self.clauses, self.effects, self.parts, self.fields, self.law, self.has_ensures, self.may_be_law = [], None, {}, set(), False, False, False
 
         def cut(part, names=()):
             # Without the same parameters, only the names tell which one a clause means.
@@ -113,10 +120,74 @@ class Item:
             elif kid.kind == "effects":
                 self.effects = sorted(leaf.text for leaf in kid.kids)
         self.names = tuple(names)
+        # Everything that a call can leave behind. A clause that names none of it is only about the inputs.
+        immut = {name for name, (kind, _) in zip(names, types) if not kind.startswith("exclusive")}
+        self.outputs = ({b"out", b"stdout", b"stderr"} - immut) | {name for name, (kind, _) in zip(names, types) if kind.startswith("exclusive")}
+        promises = [clause[3][1:] for clause in self.clauses if clause[0] == "ensures"]
         self.head = generics and words(generics), tuple(types), words(result)
+        self.has_ensures = bool(promises)
+        self.law = self.head[2] == (b"Bool",) and bool(promises) and all(b"out" in clause and set(clause) <= LAW_TOKENS for clause in promises)
+        self.may_be_law = not self.law and bool(promises) and bool(self.head[2]) and self.head[2][0] not in NON_PROP_TYPES
         self.code = tokens(source, node.kids[-1].start, node.kids[-1].end, names)
         self.body = tokens(source, node.kids[-1].start, node.kids[-1].end, names, places(node.kids[-1]))
         self.signature = text(source, node.kids[0].start, result.end)
+
+    def place(self, clause):
+        """Which one of the clauses with its keyword this is."""
+        return [clause[0], [other for other in self.clauses if other[0] == clause[0]].index(clause)]
+
+
+def unsure(reason):
+    return {"answer": "unknown", "problems": [{"clause": None, "reason": reason}]}
+
+
+def outside_old(words):
+    """The words of a clause that aren't inside old(...)."""
+    found, index, depth = set(), 0, 0
+    while index < len(words):
+        word = words[index]
+        if depth:
+            depth += (word == b"(") - (word == b")")
+        elif word == b"old" and index + 1 < len(words) and words[index + 1] == b"(":
+            depth, index = 1, index + 1
+        else:
+            found.add(word)
+        index += 1
+    return found
+
+
+def input_names(words, outputs):
+    """Identifiers in a clause outside field names (.f), keywords and outputs."""
+    return {word for index, word in enumerate(words)
+            if (index == 0 or words[index - 1] != b".") and (word[:1].isalpha() or word[:1] == b"_")
+            and word not in outputs and word not in CLAUSE_WORDS}
+
+
+def meaning(old, new, found, clause):
+    """What a comparison of two contracts says for a line about one of their clauses, or about none."""
+    problem = min(found["problems"], key=lambda problem: ("example" not in problem, problem["clause"] != clause), default=None)
+    if not problem:
+        some = f" for {listed(found['names'])}" if any("[" in name for name in found["names"]) else ""
+        said = "It still allows the same values" if new.kind == "type" else "Its contract still says the same" if found["more"] is False \
+            else "Its contract keeps every old promise" + " and says more" * bool(found["more"])
+        return said + some, {"regression": False, "answer": "kept", "more": found["more"]}
+    if "reason" in problem:
+        what = "it still allows the same values" if new.kind == "type" else "its contract keeps every old promise"
+        return f"Can't tell if {what}: {problem['reason']}", {"answer": "unknown", "reason": problem["reason"]}
+    example = {"name": problem["name"], **problem["example"]}
+    call = f"{example['name']}({show_outcomes(example.get('value', example.get('inputs')))})"
+    if "value" in example:
+        return f"It {'now' if example['allowed'] else 'no longer'} allows {call}", {"regression": True, "answer": "weaker", "example": example}
+    if "outcome" in example:
+        said = f"Its contract now allows more: {call} can give {show_outcomes(example['outcome'])}"
+    else:
+        said = f"Its contract now covers fewer inputs: {call} isn't allowed any more"
+    if problem["clause"]:
+        kind, index = problem["clause"]
+        example["clause"] = [words for keyword, _, words, _ in (new if kind == "requires" else old).clauses if keyword == kind][index]
+        if problem["clause"] != clause:
+            said += f", because of {example['clause']}" if kind == "requires" else f", which broke {example['clause']} before"
+    return said, {"regression": True, "answer": "weaker", "example": example}
 
 
 class Side:
@@ -235,6 +306,8 @@ class Changes:
     def __init__(self, args, trees=None, items=None):
         self.items = {} if items is None else items
         self.args, self.trees, self.rows, self.unchecked, self.receipts, self.failed = args, {} if trees is None else trees, [], [], [], []
+        # The lines about each changed contract, until somebody knows what it means.
+        self.asked, self.law_checks = {}, []
         self.compiler, self.lines = cover.compiler(), {}
         self.root = os.path.realpath(args.root or ".")
         if not os.path.isdir(self.root) or args.root == "":
@@ -620,7 +693,8 @@ class Changes:
 
     def facts(self, side, results):
         """What the receipts say about each function: its effects, its proof in each program and what its contract refers to."""
-        facts = SimpleNamespace(effects={}, lambdas={}, proofs={}, whole={}, assumed={}, claims={}, calls={}, types={}, words={}, terms={}, doubts={}, broken={})
+        facts = SimpleNamespace(effects={}, lambdas={}, proofs={}, whole={}, assumed={}, claims={}, calls={}, types={}, words={}, terms={}, laws={}, doubts={}, broken={},
+                                receipts={entry: [receipt for receipt, _ in found] for entry, found in results.items()})
 
         def key(file, name):
             return os.path.relpath(file, side.folder), name
@@ -631,6 +705,8 @@ class Changes:
                     if module.path.startswith(side.folder + os.sep):
                         for item, _ in module.declarations():
                             self.names(facts, module, item, key)
+                            if (at := key(module.path, item.kids[0].text)) in side.items and side.items[at].has_ensures:
+                                facts.laws[at] = self.law(module, item, key)
                 proved = set()
                 for row in result["functions"]:
                     at = key(row["file"], row["function"])
@@ -685,13 +761,28 @@ class Changes:
         for found, more in ((facts.claims, claims), (facts.types, types), (facts.calls, calls | claims | types), (facts.words, words), (facts.terms, terms)):
             found.setdefault(at, set()).update(more)
 
-    def reach(self, facts, keys):
+    def law(self, module, item, key):
+        """What a law says. Parameters and locals become numbers, and other names become what they lead to."""
+        numbers, meant = {}, {}
+        parts = [kid for kid in item.kids[1:-1] if kid.kind in ("generics", "params")] + [item.kids[-1]]
+        waiting = parts[::-1]
+        while waiting:
+            node = waiting.pop()
+            waiting += node.kids[::-1]
+            name = module.table[node.index] if node.kind == "NAME" else None
+            if isinstance(name, Binding) and name.kind in ("function", "record", "union", "callback type"):
+                meant[node.start] = key(name.module.path, name.name)
+            elif isinstance(name, Binding) and name.kind not in ("variant", "field"):
+                meant[node.start] = numbers.setdefault(id(name), len(numbers))
+        return [(shape(part), [meant.get(match.start(), match[0]) for match in TOKEN.finditer(module.source, part.start, part.end) if not match[0].startswith(b"//")]) for part in parts]
+
+    def reach(self, links, keys):
         found, waiting = set(), list(keys)
         while waiting:
             key = waiting.pop()
             if key not in found:
                 found.add(key)
-                waiting += facts.calls.get(key, ())
+                waiting += links.get(key, ())
         return found
 
     def later(self, keys):
@@ -704,6 +795,7 @@ class Changes:
         row = {"kind": kind, "regression": bool(worse), "file": item.path, "line": item.line, "name": item.name, "message": message, **details}
         if row not in self.rows:
             self.rows.append(row)
+        return self.rows[self.rows.index(row)]
 
     def compare(self, before, after):
         altered = {b for a, b in self.pairs.items() if not self.same(self.old.items[a], self.old.items[a].words, self.new.items[b].words) or self.old.items[a].shape != self.new.items[b].shape}
@@ -715,6 +807,13 @@ class Changes:
             if b in altered or old.public != new.public:
                 self.signature(old, new)
                 self.clauses(old, new)
+                if (old.kind == "function" and old.clauses and new.clauses
+                        and not self.same(old, old.head[0], new.head[0]) and (old.key, new.key) not in self.asked):
+                    self.ask(old, new, f"has other type parameters: {new.signature}. It was {old.signature}")
+            if old.law:
+                self.promise(old, new, before, after, altered)
+            elif old.may_be_law and self.body_diff(old, new, before, after, altered)[0]:
+                self.law_checks.append((old.key, new.key))
             self.effects(a, b, old, new, before, after, altered)
             self.meaning(a, b, old, new, before, after, altered)
         # Nobody knows what's in a file that can't be read.
@@ -728,6 +827,10 @@ class Changes:
             old = next((self.old.items[a] for a in self.pairs if a[1] == item.name != "main" and self.old.items[a].kind == item.kind and a not in self.new.items), None)
             if old and item.path not in self.old.broken:
                 self.clauses(old, item)
+                if old.law:
+                    self.promise(old, item, before, after, altered)
+                elif old.may_be_law and self.body_diff(old, item, before, after, altered)[0]:
+                    self.law_checks.append((old.key, item.key))
                 if set(after.effects.get(item.key, ())) - set(before.effects.get(old.key, after.effects.get(item.key, ()))):
                     self.gained(item, before.effects[old.key], after.effects[item.key], ("can now use", "can no longer use"))
             if item.path not in self.old.broken:
@@ -736,6 +839,8 @@ class Changes:
                 if item.kind == "function" and effects is None:
                     self.miss(self.new, item.path, f"no program uses {item.name}, so nothing checked its effects and its proof")
         self.proofs(before, after, altered)
+        self.unused(before, after)
+        self.judge(before, after, altered)
 
     def signature(self, old, new):
         if old.public != new.public:
@@ -759,7 +864,7 @@ class Changes:
             self.tell("api", new, f"has its {what}s in another order")
 
     def clauses(self, old, new):
-        """A clause that's gone or different is a regression. Nobody has shown that a new one says as much."""
+        """A clause that's gone or different is a regression, unless the new contract turns out to say as much."""
         numbered = old.kind == "type" or self.same(old, old.head[1], new.head[1])
         # With other parameters, only their names tell which one a clause means. A name that moved tells nothing.
         both = [] if numbered else [name for name in old.names if name in new.names]
@@ -777,18 +882,49 @@ class Changes:
                 left.remove(match)
             else:
                 gone.append(clause)
-        for kind, _, words, _ in gone:
-            other = next((clause for clause in left if clause[0] == kind), None)
+        for clause in gone:
+            words, other = clause[2], next((other for other in left if other[0] == clause[0]), None)
             if other:
                 left.remove(other)
-                self.tell("contract", new, f"has another clause: {other[2]}. It was {words}" + (", but a parameter had another place" if other[2] == words else ""), True,
-                          before=words, after=other[2])
+                message = f"has another clause: {other[2]}. It was {words}" + (", but a parameter had another place" if other[2] == words else "")
             else:
-                self.tell("contract", new, f"no longer has {words}", True, before=words, after=None)
-        for kind, _, words, _ in left:
-            # A new requires clause makes every other promise cover fewer inputs.
-            self.tell("contract", new, f"has a new clause: {words}" + (". Its contract now covers fewer inputs" if kind == "requires" else ""), kind == "requires",
-                      before=None, after=words)
+                message = f"no longer has {words}"
+            self.ask(old, new, message, clause, other)
+        for clause in left:
+            # A new requires or where clause can make every other promise cover fewer inputs or values.
+            self.ask(old, new, f"has a new clause: {clause[2]}", None, clause, clause[0] in ("requires", "where"))
+
+    def ask(self, old, new, message, was=None, now=None, worse=True):
+        """Tell that a contract is different. What that means comes later, for all of them at once."""
+        details = {"before": was and was[2], "after": now and now[2]} if was or now else {}
+        self.asked.setdefault((old.key, new.key), []).append((self.tell("contract", new, message, worse, **details), was, now))
+
+    def body_diff(self, old, new, before, after, altered):
+        """Whether a function's body or a declaration it calls changed."""
+        def meant(words):
+            return [self.pairs.get(word, None if word in self.old.items else word) if isinstance(word, tuple) else word for word in words]
+        was, now = before.laws.get(old.key), after.laws.get(new.key)
+        same_body = [(form, meant(words)) for form, words in was] == now if was and now else (
+            self.same(old, (old.head, old.body), (new.head, new.body)) and shape(old.node.kids[-1]) == shape(new.node.kids[-1]))
+        if not same_body:
+            return "body", ()
+        if old.key in before.calls and new.key in after.calls:
+            was_callees = self.later(self.reach(before.calls, before.calls[old.key]))
+            now_callees = self.reach(after.calls, after.calls[new.key])
+            other = sorted({key[1] for key in now_callees if key in altered or key not in was_callees})
+            if other or was_callees - now_callees:
+                return "callees", other
+        return None, ()
+
+    def promise(self, old, new, before, after, altered):
+        """The body of a law is its promise, so nobody has to ask what another one means."""
+        kind, other = self.body_diff(old, new, before, after, altered)
+        if kind == "body":
+            was_text, now_text = (f"{item.signature} = {text(side.files[item.path], item.node.kids[-1].start, item.node.kids[-1].end)}" for side, item in ((self.old, old), (self.new, new)))
+            told = f". It says {now_text} now. It was {was_text}" if was_text != now_text else ", and a name in it means something else now"
+            self.tell("contract", new, f"is a law, so its body is its promise{told}", True, before=was_text, after=now_text)
+        elif kind == "callees":
+            self.tell("contract", new, f"is a law, and its body depends on {listed(other) if other else 'something that is gone'}, which changed", True)
 
     def allowed(self, side, keys):
         """What the function types among some declarations can do."""
@@ -814,7 +950,7 @@ class Changes:
             return
         was, now = before.effects.get(a, old.effects), after.effects.get(b, new.effects)
         if a not in before.effects or b not in after.effects:
-            reach = self.reach(before, [a]), self.reach(after, [b])
+            reach = self.reach(before.calls, [a]), self.reach(after.calls, [b])
             touched = reach[1] | self.later(reach[0])
             # The compiler doesn't look at a generic function that nothing calls, so what it declares isn't known to be true.
             if b in altered or touched & (altered | set(self.added)) or None in touched or a in before.calls and b in after.calls and self.later(reach[0]) != reach[1]:
@@ -849,17 +985,21 @@ class Changes:
         """A declaration can stay the same while the ones that it names change."""
         was, now = self.later(before.types.get(a, ())), after.types.get(b, set())
         if was != now and self.same(old, old.head, new.head) and b not in altered and a in before.types and b in after.types:
-            self.tell("contract" if new.clauses else "api", new, f"means another {listed(sorted(key[1] for key in now - was)) or 'type'} now", bool(new.clauses))
+            message = f"means another {listed(sorted(key[1] for key in now - was)) or 'type'} now"
+            if new.clauses:
+                self.ask(old, new, message)
+            else:
+                self.tell("api", new, message)
         if new.clauses and a in before.claims and b in after.claims:
-            was, now = self.later(self.reach(before, before.claims[a])), self.reach(after, after.claims[b])
+            was, now = self.later(self.reach(before.calls, before.claims[a])), self.reach(after.calls, after.claims[b])
             # Another file can declare the same name, so a contract with the same words can call something else.
             other = sorted({key[1] for key in now if key in altered or key not in was})
             # Words can look the same and mean another field, variant or built-in function.
             terms = before.terms[a] ^ after.terms[b]
             if terms and len(old.clauses) == len(new.clauses) and not any(row["kind"] == "contract" and (row["file"], row["line"]) == (new.path, new.line) for row in self.rows):
-                self.tell("contract", new, f"has a contract that means something else, because of {listed(sorted(terms))}", True)
+                self.ask(old, new, f"has a contract that means something else, because of {listed(sorted(terms))}")
             if other or was - now:
-                self.tell("contract", new, f"has a contract that depends on {listed(other) if other else 'something that is gone'}, which changed", True)
+                self.ask(old, new, f"has a contract that depends on {listed(other) if other else 'something that is gone'}, which changed")
 
     def proofs(self, before, after, altered):
         entries = {}
@@ -899,7 +1039,7 @@ class Changes:
             if was is None:
                 if now["status"] in ("unproved", "refuted"):
                     self.tell("proof", new, f"is {STATUS[now['status']]}{reason}", now["status"] == "refuted", before=None, after=now["status"])
-            elif (now.get("message") == UNUSED or now.get("message", "").endswith("needs a proof of the whole program")) and not self.reach(after, [key]) & (altered | set(self.added)):
+            elif (now.get("message") == UNUSED or now.get("message", "").endswith("needs a proof of the whole program")) and not self.reach(after.calls, [key]) & (altered | set(self.added)):
                 # Nothing in it changed. It's only checked as a part of something else now.
                 continue
             elif {was["status"], now["status"]} == {"safe", "no contract"}:
@@ -928,6 +1068,79 @@ class Changes:
             # A new function that assumes something is only a new function. Of the old ones, only the first that doesn't prove a clause makes a proof worse.
             first = code != "requires" or key in self.back and not any(row[:2] == (code, key) for row in known)
             self.tell("proof", place, f"adds an assumption: {message}", caller in self.back and first)
+
+    def unused(self, before, after):
+        """Name each proved function that a program no longer calls. Its contract says nothing about other code."""
+        for path, name in self.back:
+            entry, old = path, self.back[path, name][0]
+            both = before.receipts.get(old), after.receipts.get(path)
+            if name != "main" or not all(both) or None in (both[0][0].calls, both[1][0].calls):
+                continue
+            was, now = ({(os.path.relpath(file, side.folder), name) for file, name in self.reach(one.calls, [(one.file, "main")])}
+                        for side, (one, *_) in zip((self.old, self.new), both))
+            for key in was & self.pairs.keys():
+                if self.pairs[key] not in now and before.proofs.get((old, key), {}).get("status") == "proved":
+                    self.tell("contract", self.new.items[self.pairs[key]], f"isn't called by the program {entry} any more, and its contract only covers calls", program=entry)
+
+    def answers(self, before, after, law_checks=()):
+        """Ask the verifier what each changed contract means. It reads the same copies of both versions."""
+        def places(side, keys):
+            return [[os.path.join(side.folder, path), name] for path, name in keys]
+        questions = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.asked]
+        laws = [places(self.old, [a])[0] for a, _ in law_checks]
+        types = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.pairs.items() if self.old.items[a].kind == "type"]
+        request = {"compiler": self.compiler, "questions": questions, "types": types, **({"laws": laws} if laws else {})}
+        for index, label, facts in ((0, "old", before), (1, "new", after)):
+            extra = laws if index == 0 else ()
+            request[label] = [{"file": receipt.file, "root": receipt.root, "std_root": receipt.args.std_root, "proved": sorted(receipt.proved), "asked": asked}
+                              for receipts in facts.receipts.values() for receipt in receipts
+                              if (asked := [question[index] for question in questions if question[index][0] in receipt.source.modules]
+                                  + [place for place in extra if place[0] in receipt.source.modules])]
+        commands = cover.Commands()
+        self.receipts.append(SimpleNamespace(commands=commands))
+        python = [sys.executable, "-E", *(["-s"] if os.environ.get("PYTHONUSERBASE") else []), *(["-B"] if sys.dont_write_bytecode else [])]
+        done = commands.run([*python, str(cover.ROOT / "lab/changed_contracts.py")], str(cover.ROOT), input=json.dumps(request).encode())
+        try:
+            data = json.loads(done.stdout)
+            return (data["answers"], data["laws"]) if laws else (data, [])
+        except (ValueError, KeyError, TypeError):
+            problem = done.stderr.decode(errors="replace").strip().rpartition("\n")[2] or f"the comparison ended with {done.returncode}"
+            return [unsure(problem)] * len(questions), [False] * len(laws)
+
+    def judge(self, before, after, altered):
+        """Finish the lines about changed contracts. One that keeps every old promise isn't a regression."""
+        law_checks = [pair for pair in self.law_checks if pair not in self.asked]
+        if not self.asked and not law_checks:
+            return
+        found_answers, law_results = self.answers(before, after, law_checks)
+        for (a, b), found in zip(self.asked, found_answers):
+            old, new, rows = self.old.items[a], self.new.items[b], self.asked[a, b]
+            if found.get("law") and not old.law:
+                self.promise(old, new, before, after, altered)
+            vacuous = set(found.get("vacuous", ()))
+            if found["answer"] == "kept" and any(
+                    was and was[0] == "ensures" and (
+                        not old.outputs & outside_old(was[3][1:])
+                        or old.place(was)[1] in vacuous and input_names(was[3][1:], old.outputs))
+                    for _, was, _ in rows):
+                # It would follow from any contract, because no result can break it.
+                found = unsure("the old clause only speaks about the inputs, like a law")
+            elif old.law and not new.law and found["answer"] == "kept" and found["more"] is False:
+                found = unsure("it is still a law, even though its ensures clause looks different")
+            if found["answer"] != "kept":
+                # A new ensures clause isn't to blame, unless it's the only line about a weaker contract.
+                rows = [row for row in rows if row[0]["regression"]] or rows * (found["answer"] == "weaker")
+            seen = set()
+            for row, was, now in rows:
+                if id(row) in seen:
+                    continue
+                seen.add(id(row))
+                clause = new.place(now) if now and now[0] == "requires" else old.place(was) if was and was[0] == "ensures" else None
+                message, details = meaning(old, new, found, clause)
+                row.update(details, message=f"{row['message']}. {message}")
+        for (a, b), is_law in zip(law_checks, law_results):
+            if is_law:
+                self.promise(self.old.items[a], self.new.items[b], before, after, altered)
 
     # Tests
 
@@ -999,8 +1212,11 @@ class Changes:
             self.skip(SimpleNamespace(label="after"), os.path.relpath(self.std, self.root), "the standard library changed too. Use a --root that contains it")
 
     def result(self):
-        self.repository()
         first, dots, second = ("HEAD" if self.args.base is None else self.args.base).partition("..")
+        if self.args.strict and (self.args.base is None or dots and not first):
+            raise Problem("usage", "--strict needs the version to compare with, because the last commit can already have the change in it. "
+                          "Write BASE, as in slop changes origin/main --strict")
+        self.repository()
         if dots and self.args.head is not None:
             raise Problem("usage", "write BASE..HEAD or BASE HEAD, not both")
         if second.startswith("."):
@@ -1137,7 +1353,7 @@ def main():
     parser.add_argument("--suite", metavar="FILE", help="also run the tests in this suite, for both versions")
     parser.add_argument("--jobs", metavar="N", type=int, default=1, help="run up to N tests at once")
     parser.add_argument("--timeout", metavar="MS", type=int, help="stop a test after this many milliseconds")
-    parser.add_argument("--strict", action="store_true", help="exit with 1 after a regression, or if part of the change couldn't be checked")
+    parser.add_argument("--strict", action="store_true", help="exit with 1 after a regression, or if part of the change couldn't be checked. Needs BASE")
     form = parser.add_mutually_exclusive_group()
     form.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     form.add_argument("--markdown", action="store_true", help="print a comment for a pull request")

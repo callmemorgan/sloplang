@@ -164,7 +164,7 @@ def changes(work, name, old, new, *options):
 
 def sharper_promise(work):
     """The first edit promises more and the second one less. Only the second should be refused."""
-    sharper, weaker = (changes(work, name, BANK, BANK.replace("out<=limit()", clause), "--strict") for name, clause in (
+    sharper, weaker = (changes(work, name, BANK, BANK.replace("out<=limit()", clause), "HEAD", "--strict") for name, clause in (
         ("sharper", "out<=limit() && (n>limit() ==> out==limit())"), ("weaker", "out<=limit()+limit()")))
     known = says(weaker, "payout has another clause")
     refused = says(sharper, "payout has another clause")

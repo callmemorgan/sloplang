@@ -166,6 +166,8 @@ The comparison has limits.
 
 The [tests](../lab/test_baseline.py) generate 100 pairs of small contracts and check each verdict against a full table of their inputs and outcomes, with Z3 and without it. They do the same for every pair of four claims about each output stream.
 
+[`slop changes`](../tools/changes.md) uses the same contract comparison across whole projects, covering private functions, imported modules, renamed or moved declarations and `where` clauses on types.
+
 ## Return values and writes
 
 A call can return a value and change one or more arguments. Each argument runs once, from left to right. Once a call reaches a writable argument, the compiler rejects any later access to an overlapping place during that call. Earlier reads keep their values. The verifier [collects the results](../lab/contracts.py) and applies all the callee's promises together. In those promises, `out` is the returned value and `old(x)` refers to the argument at the start of the call.

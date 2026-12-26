@@ -383,6 +383,21 @@ fn main()->Unit = {
         self.assertEqual(result["functions"][0]["inputs"]["function"], "tag[usize]")
         self.assertIn("tag only got generated inputs as tag[usize].", receipt.gaps(result))
 
+    def test_proved_set_tracks_proved_functions_and_excludes_unproved_instances(self):
+        (self.work / "main.slop").write_text(
+            "use std.bounds.{fits_range}\n"
+            "pub fn ok(n:usize)->Bool !{}\n  ensures out==fits_range(n,1,9)\n= fits_range(n,1,9)\n"
+            "pub fn bad[T:Copy](x:T,n:u8)->u8 !{}\n  ensures out==n\n= if n==0 then 0 else 1\n"
+            "fn main()->Unit = print_num((if ok(2) then 1 else 0)+usize(bad(u8(0),0))+usize(bad(u16(0),2)))\n")
+        args = SimpleNamespace(file=str(self.work / "main.slop"), suite=None, json=False,
+                               root=str(self.work), std_root=None, jobs=2, timeout=None, skip=["tests", "inputs"])
+        rec = receipt.Receipt(args)
+        rec.result()
+        main = str((self.work / "main.slop").resolve())
+        self.assertIn((main, "ok"), rec.proved)
+        self.assertNotIn((main, "bad"), rec.proved)
+        self.assertTrue(any(name == "fits_range" for _, name in rec.proved), rec.proved)
+
     def test_problems(self):
         for source, options, code, message in (
             ("fn main()->Unit = one()\n", {}, "does_not_compile", "unknown function"),

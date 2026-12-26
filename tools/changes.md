@@ -9,7 +9,7 @@ $ ./slop changes
 57532b029044 to the working tree: 1 Slop file changed, 3 regressions
 
 Contracts
-! examples/contracts/differences.slop:5 in_block no longer has ensures (out==hi-lo)==all(lo,hi,|i| a[i]!=b[i])
+! examples/contracts/differences.slop:5 in_block no longer has ensures (out==hi-lo)==all(lo,hi,|i| a[i]!=b[i]). Its contract now allows more: in_block(a=[], b=[], lo=0, hi=0) can give out=1
 
 Proofs
 ! examples/contracts/differences.slop:24 differences adds an assumption: differences calls in_block, but doesn't prove its requires clause
@@ -36,13 +36,15 @@ Slop reads the old files from Git into a temporary folder. It never changes your
 | Section | Regression | Shown, but not a regression |
 | --- | --- | --- |
 | Effects | An existing function can use an effect it couldn't use before, even if only something it calls has changed. A function type allows a new effect. | An effect is gone. A new function has effects. |
-| Contracts | A clause is gone or different. A function has a new `requires` clause. A clause is the same, but a function or type it names has changed. A function with a contract was removed. | A new `ensures` or `decreases` clause. |
+| Contracts | A changed contract gets weaker (with a confirmed example), or Slop can't tell whether it keeps every old promise. A law's body or a helper it calls changed. A function with a contract was removed. | A changed contract keeps every old promise (and says if it promises more). A new `ensures` or `decreases` clause. A proved function that a program no longer calls. |
 | Proofs | A function or whole program is no longer proved. A function is known to fail. An existing proof [assumes something new](receipt.md#what-a-receipt-assumes). | A proof is new, or a new function isn't proved. Another caller doesn't prove a `requires` clause that other callers already left unproved. |
 | Types and signatures | | New, removed, renamed and moved functions and types. Changed parameters, modes such as `mut`, results, fields and variants. |
 | Tests | A test passed before and doesn't now. A test that passed was removed. A new test fails. | A test that failed before still fails. A test changed its program, input or expected result. |
 | Coverage | | A branch on a changed line that no test runs. A changed file that no tested program uses. |
 
-Slop doesn't judge whether a different clause says as much as the old one, so it reports every difference. To find out if a new contract still keeps the old promises, use [`check --baseline`](../design/verification.md#comparing-two-versions).
+When a contract changes, whether in its own clauses or through a helper or type it names, Slop compares the old and new versions across the project. That covers private functions, imported modules, renamed or moved declarations, generic instances, `mut` arguments, `stdout` and `stderr`, and `where` clauses on records. If the new contract keeps every old promise and is proved, the edit isn't a regression, and the line says whether it promises more or says the same thing in other words. If the new contract is weaker, the line stays a regression and shows a confirmed input (and outcome) that separates the two versions. Whenever anything is in doubt, the line stays a regression and says why. That happens for an unproved function or helper, a changed signature, a solver that can't decide or an old `ensures` clause that only talks about inputs.
+
+A `Bool` or small tag function whose `ensures` only pins down `out` to one value (such as `ensures out` or `ensures out==true`) counts as a law, so editing its body or a helper it calls is a regression. If a program stops calling a proved function that still exists, Slop notes it so you can see that its contract no longer covers that program. To compare two standalone files without Git, use [`check --baseline`](../design/verification.md#comparing-two-versions).
 
 Comments, layout and new names for parameters don't matter. Neither does a new name for a function or type, as long as it's the only change. If you rename or move a function, Slop compares it with the old one. It matches the old function by its text, its name or similar code. If it can't find a match, you see one function removed and another added.
 
@@ -56,7 +58,7 @@ Tests and coverage need a [suite](testing.md#write-a-suite). With `--suite FILE`
 
 ## Use it in CI
 
-Add `--strict` to exit with 1 if there's a regression or if part of the change couldn't be checked:
+Add `--strict` to exit with 1 if there's a regression or if part of the change couldn't be checked. `--strict` requires a `BASE` revision (such as `HEAD` or `origin/main...HEAD`), so an agent can't slip a weaker promise past it by committing first. Without a base, `--strict` exits with 2 and asks for one:
 
 ```sh
 ./slop changes origin/main...HEAD --strict --suite tests.tsv
@@ -67,7 +69,7 @@ A regression can be what you want. The report is there so you decide on purpose 
 `--markdown` prints the report as a comment for a pull request. `--json` prints one object:
 
 - `base` and `head` are the commits. `head` is `null` for the files in your folder. `files` lists the changed files.
-- `changes` has a row for each line of the report. `kind` is `effects`, `contract`, `proof`, `api`, `tests` or `coverage`, and `regression` is `true` or `false`. Each row also has `file`, `line`, `name` and `message`. Many have `before` and `after`.
+- `changes` has a row for each line of the report. `kind` is `effects`, `contract`, `proof`, `api`, `tests` or `coverage`, and `regression` is `true` or `false`. Each row also has `file`, `line`, `name` and `message`. Many have `before` and `after`. Compared contract rows also carry `answer` (`"kept"`, `"weaker"` or `"unknown"`), along with `more` (`true`, `false` or `null`), `example` or `reason`.
 - `unchecked` has a row for everything under Not checked, with `file`, `version` and `message`. `blocks` is `true` if it makes `--strict` fail.
 - `regressions` counts the regressions. `tested` says whether there was a suite. `passed` is `false` if `--strict` would exit with 1.
 

@@ -48,6 +48,7 @@ class Receipt:
         self.claims = set()
         # Functions whose proof only covers a limited number of nested calls.
         self.recursive = set()
+        self.proved = set()
         self.commands = None
 
     def slop(self, *command):
@@ -175,6 +176,8 @@ class Receipt:
             if found and found["proof"]["status"] != "no contract" and problem.get("witness") == "input":
                 found["proof"] = self.failure("refuted", problem)
             self.returns(proved - unproved)
+        # Contracts can also rely on what the standard library promises.
+        self.proved = proved - unproved
         count = Counter(row["proof"]["status"] for row in self.functions.values())
         claims = count["proved"] + count["refuted"] + count["unproved"]
         z3 = result.get("solver", {}).get("z3")

@@ -1,7 +1,10 @@
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import signal
 import subprocess
@@ -55,7 +58,9 @@ class ChangesTests(unittest.TestCase):
 
     def changes(self, *arguments, **options):
         """The rows, with a ! before each regression, then what wasn't checked."""
-        return self.rows(self.run_tool(*arguments, "--json", "--strict", **options))
+        base = () if any(not arg.startswith("-") and arg != "" and (index == 0 or arguments[index - 1] not in ("--entry", "--root", "--std-root", "--suite", "--jobs", "--timeout"))
+                         for index, arg in enumerate(arguments)) else ("HEAD",)
+        return self.rows(self.run_tool(*base, *arguments, "--json", "--strict", **options))
 
     def rows(self, done):
         self.assertIn(done.returncode, (0, 1), done.stderr)
@@ -95,7 +100,7 @@ class ChangesTests(unittest.TestCase):
                     target.write_bytes(source.encode())
             for command in () if index else (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x")):
                 subprocess.run(["git", *command], cwd=folder, env=self.environment, check=True)
-        return name, rows, self.rows(self.run_tool("--strict", "--json", folder=folder))
+        return name, rows, self.rows(self.run_tool("HEAD", "--strict", "--json", folder=folder))
 
     def test_every_case(self):
         cases = (ROOT / "tools/changes_cases.txt").read_text().rstrip().split("\n## ")[1:]
@@ -116,46 +121,58 @@ class ChangesTests(unittest.TestCase):
     def test_nothing_that_matters(self):
         spelled = "// It adds one.\npub fn next(count:usize)->usize !{}\n  requires count<100\n  ensures out == count + 1\n= count+1\n"
         self.assertEqual(self.module(self.NEXT, spelled), [])
-        done = self.run_tool("--strict")
+        done = self.run_tool("HEAD", "--strict")
         self.assertEqual((done.returncode, done.stdout), (0, f"{self.git('rev-parse', 'HEAD')[:12]} to the working tree: 1 Slop file changed, no regressions\n\n{self.UNTESTED}\n"))
         done = subprocess.run([str(ROOT / "slop"), "changes", "HEAD", "--json"], cwd=self.work, capture_output=True, text=True, env=self.environment, check=True)
         self.assertEqual(json.loads(done.stdout)["files"], ["lib/m.slop"])
 
     def test_a_removed_clause(self):
-        self.assertEqual(self.module(self.NEXT, self.NEXT.replace("  ensures out==n+1\n", "")), [
-            "! next no longer has ensures out==n+1", "! next was proved and is now proved to be safe"])
+        rows = self.module(self.NEXT, self.NEXT.replace("  ensures out==n+1\n", ""))
+        self.assertEqual(len(rows), 2, rows)
+        self.assertRegex(rows[0], r"^! next no longer has ensures out==n\+1\. Its contract now allows more: next\(n=\d+\) can give out=\d+$")
+        self.assertEqual(rows[1], "! next was proved and is now proved to be safe")
 
     def test_a_weaker_clause(self):
-        self.assertEqual(self.module(self.NEXT, self.NEXT.replace("out==n+1", "out>=n")), ["! next has another clause: ensures out>=n. It was ensures out==n+1"])
+        rows = self.module(self.NEXT, self.NEXT.replace("out==n+1", "out>=n"))
+        self.assertEqual(len(rows), 1, rows)
+        self.assertRegex(rows[0], r"^! next has another clause: ensures out>=n\. It was ensures out==n\+1\. Its contract now allows more: next\(n=\d+\) can give out=\d+$")
 
     def test_a_new_requires_clause(self):
         before = "pub fn next(n:usize)->usize !{}\n  ensures out<=n\n= n/2\n"
         after = before.replace("  ensures", "  requires n<10\n  ensures")
-        self.assertEqual(self.module(before, after), ["! next has a new clause: requires n<10. Its contract now covers fewer inputs",
-                                                       "! main adds an assumption: main calls next, but doesn't prove its requires clause"])
+        rows = self.module(before, after)
+        self.assertEqual(len(rows), 2, rows)
+        self.assertRegex(rows[0], r"^! next has a new clause: requires n<10\. Its contract now covers fewer inputs: next\(n=\d+\) isn't allowed any more$")
+        self.assertEqual(rows[1], "! main adds an assumption: main calls next, but doesn't prove its requires clause")
 
     def test_a_new_ensures_clause(self):
-        self.assertEqual(self.module(self.NEXT, self.NEXT.replace("= n+1\n", "  ensures out>n\n= n+1\n")), ["next has a new clause: ensures out>n"])
+        self.assertEqual(self.module(self.NEXT, self.NEXT.replace("= n+1\n", "  ensures out>n\n= n+1\n")),
+                         ["next has a new clause: ensures out>n. Its contract still says the same"])
 
     def test_swapped_parameters(self):
         before = "pub fn next(a:usize)->usize = if less(a,3) then 1 else 2\nfn less(a b:usize)->Bool !{}\n  ensures out==(a<b)\n= a<b\n"
         after = before.replace("less(a b:usize)", "less(b a:usize)")
-        self.assertIn("! less has another clause: ensures out==(a<b). It was ensures out==(a<b), but a parameter had another place", self.module(before, after))
+        rows = self.module(before, after)
+        self.assertTrue(any(row.startswith("! less has another clause: ensures out==(a<b). It was ensures out==(a<b), but a parameter had another place. Its contract now allows more: less(") for row in rows), rows)
 
     def test_a_parameter_with_the_name_of_a_field(self):
         before = "pub type P = {n:usize,size:usize}\npub fn get(n:usize,p:P)->usize !{}\n  ensures out==p.n\n= p.n\npub fn next(n:usize)->usize = get(n,P(1,2))\n"
         self.assertEqual(self.module(before, before.replace("get(n:", "get(count:")), [])
         self.write({"lib/m.slop": before.replace("get(n:", "get(size:").replace("==p.n", "==p.size").replace("= p.n", "= p.size")})
-        self.assertEqual(self.changes(), ["! get has another clause: ensures out==p.size. It was ensures out==p.n"])
+        rows = self.changes()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(rows[0].startswith("! get has another clause: ensures out==p.size. It was ensures out==p.n. Its contract now allows more: get("), rows)
 
     def test_a_helper_of_a_contract(self):
         before = "fn limit()->usize !{} = 10\npub fn next(n:usize)->usize !{}\n  ensures out<limit()\n= n%5\n"
-        self.assertEqual(self.module(before, before.replace("= 10", "= 1000")), ["! next has a contract that depends on limit, which changed"])
+        self.assertEqual(self.module(before, before.replace("= 10", "= 1000")), [
+            "! next has a contract that depends on limit, which changed. Can't tell if its contract keeps every old promise: limit has no ensures clause that says what it returns, as in out==0"])
 
     def test_a_contract_calls_another_function_with_the_same_name(self):
         before = {"a.slop": "pub fn limit()->usize !{} = 10\n", "b.slop": "pub fn limit()->usize !{} = 1000\n",
                   "m.slop": "use a.{limit}\npub fn next(n:usize)->usize !{}\n  ensures out<limit()\n= n%5\n"}
-        self.assertEqual(self.edit(before, {"m.slop": before["m.slop"].replace("use a", "use b")}), ["! next has a contract that depends on limit, which changed"])
+        self.assertEqual(self.edit(before, {"m.slop": before["m.slop"].replace("use a", "use b")}), [
+            "! next has a contract that depends on limit, which changed. Can't tell if its contract keeps every old promise: limit has no ensures clause that says what it returns, as in out==0"])
 
     def test_effects_of_a_callee(self):
         before = "fn log(n:usize)->usize = n\npub fn next(n:usize)->usize = log(n)\n"
@@ -186,7 +203,8 @@ class ChangesTests(unittest.TestCase):
         after = {"lib/m.slop": None, "lib/n.slop": self.NEXT, "app.slop": self.MAIN.replace("lib.m", "lib.n")}
         self.assertEqual(self.edit(before, after), ["next moved from lib/m.slop:next"])
         self.write({"lib/n.slop": self.NEXT.replace("  ensures out==n+1\n", "")})
-        self.assertIn("! next no longer has ensures out==n+1", self.changes())
+        rows = self.changes()
+        self.assertTrue(any(row.startswith("! next no longer has ensures out==n+1. Its contract now allows more: next(") for row in rows), rows)
 
     def test_a_removed_function(self):
         extra = self.NEXT.replace("next", "after")
@@ -205,7 +223,7 @@ class ChangesTests(unittest.TestCase):
         before = {"app.slop": self.NEXT.removeprefix("pub ") + "fn main()->usize !{}\n  ensures out==0\n= if next(2)==3 then 0 else 1\n"}
         after = {"app.slop": before["app.slop"].replace("  ensures out==0\n", "") + "fn other(n:usize)->usize !{} = 10/n\n"}
         rows = self.edit(before, after)
-        self.assertIn("! main no longer has ensures out==0", rows)
+        self.assertTrue(any(row.startswith("! main no longer has ensures out==0. Its contract now allows more: main()") for row in rows), rows)
         self.assertTrue(any(row.startswith("! main isn't proved as a whole program any more: ") for row in rows), rows)
 
     def test_a_program_that_no_longer_runs_a_function(self):
@@ -224,9 +242,11 @@ class ChangesTests(unittest.TestCase):
     def test_types(self):
         before = "pub type Reply = Sent(usize) | Lost\npub type Small = private {n:usize} where n<9\npub type Pair = {a:usize,b:usize}\n" + self.NEXT
         after = before.replace("| Lost", "| Late").replace("n<9", "n<99").replace("b:usize}", "b:u8,c:u8}")
-        self.assertEqual(self.module(before, after), [
-            "! Small has another clause: where n<99. It was where n<9", "Reply has a new variant Late", "Reply no longer has the variant Lost",
+        rows = self.module(before, after)
+        self.assertEqual(rows[1:], [
+            "Reply has a new variant Late", "Reply no longer has the variant Lost",
             "Pair has a new field c:u8", "Pair has another field: b:u8. It was b:usize"])
+        self.assertRegex(rows[0], r"^! Small has another clause: where n<99\. It was where n<9\. It now allows Small\(n=\d+\)$")
 
     def test_signatures(self):
         before = self.NEXT + "pub fn fill(in xs:[usize])->usize = xs.len\nfn hidden()->Unit = ()\n"
@@ -247,10 +267,10 @@ class ChangesTests(unittest.TestCase):
         first = self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN})
         second = self.commit({"lib/m.slop": self.NEXT.replace("  ensures out==n+1\n", "")})
         third = self.commit({"lib/m.slop": self.NEXT})
-        lost = "! next no longer has ensures out==n+1"
-        self.assertIn(lost, self.changes(first, second))
-        self.assertIn(lost, self.changes(f"{first}..{second}"))
-        self.assertIn(lost, self.changes(third, second))
+        lost = "! next no longer has ensures out==n+1. Its contract now allows more: next("
+        self.assertTrue(any(row.startswith(lost) for row in self.changes(first, second)))
+        self.assertTrue(any(row.startswith(lost) for row in self.changes(f"{first}..{second}")))
+        self.assertTrue(any(row.startswith(lost) for row in self.changes(third, second)))
         self.assertEqual(self.changes(f"{first}..{third}"), [])
         self.assertEqual(self.changes(first), [])
         # Three dots compare with the commit where the branches split.
@@ -264,7 +284,7 @@ class ChangesTests(unittest.TestCase):
         self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN, ".gitattributes": "*.slop -diff export-ignore binary\n"})
         self.git("update-index", "--assume-unchanged", "lib/m.slop")
         self.write({"lib/m.slop": self.NEXT.replace("  ensures out==n+1\n", "")})
-        self.assertIn("! next no longer has ensures out==n+1", self.changes())
+        self.assertTrue(any(row.startswith("! next no longer has ensures out==n+1. Its contract now allows more: next(") for row in self.changes()))
 
     def test_links(self):
         weak = self.NEXT.replace("  ensures out==n+1\n", "")
@@ -282,7 +302,10 @@ class ChangesTests(unittest.TestCase):
         self.write({"one/m.slop": self.NEXT + "// More.\n"})
         self.assertEqual(self.changes(), [])
         self.write({"one/m.slop": weak})
-        self.assertEqual(self.changes(), ["! next no longer has ensures out==n+1", "! next was proved and is now proved to be safe"])
+        rows = self.changes()
+        self.assertEqual(len(rows), 2, rows)
+        self.assertTrue(rows[0].startswith("! next no longer has ensures out==n+1. Its contract now allows more: next("), rows)
+        self.assertEqual(rows[1], "! next was proved and is now proved to be safe")
 
     def test_submodules(self):
         source = self.temporary / "source"
@@ -414,7 +437,7 @@ class ChangesTests(unittest.TestCase):
         self.commit({"lib/m.slop": self.NEXT, "app.slop": self.MAIN, "two.slop": self.MAIN})
         self.write({"lib/m.slop": self.NEXT.replace("out==n+1", "out>n"), "two.slop": self.MAIN + "fn more()->Unit = ()\n"})
         rows = self.changes("--entry", "app.slop")
-        self.assertIn("! next has another clause: ensures out>n. It was ensures out==n+1", rows)
+        self.assertTrue(any(row.startswith("! next has another clause: ensures out>n. It was ensures out==n+1. Its contract now allows more: next(") for row in rows), rows)
         self.assertIn("! two.slop after: --entry leaves it out", rows)
         self.write({"two.slop": self.MAIN})
         self.assertIn("two.slop after: --entry leaves out this program, which uses a changed file", self.changes("--entry", "app.slop"))
@@ -438,11 +461,14 @@ class ChangesTests(unittest.TestCase):
     def test_reports(self):
         self.module(self.NEXT, self.NEXT.replace("out==n+1", "out>n") + "fn more()->Unit = print_num(1)\n")
         head = self.git("rev-parse", "HEAD")[:12]
-        self.assertEqual(self.run_tool().stdout, f"""\
+        plain = self.run_tool().stdout
+        line = next(row for row in plain.splitlines() if row.startswith("! lib/m.slop:1 next "))
+        self.assertRegex(line, r"^! lib/m\.slop:1 next has another clause: ensures out>n\. It was ensures out==n\+1\. Its contract now allows more: next\(n=\d+\) can give out=\d+$")
+        self.assertEqual(plain, f"""\
 {head} to the working tree: 1 Slop file changed, 1 regression
 
 Contracts
-! lib/m.slop:1 next has another clause: ensures out>n. It was ensures out==n+1
+{line}
 
 Types and signatures
   lib/m.slop:5 more is new and can use io
@@ -456,7 +482,7 @@ Types and signatures
 
 **Contracts**
 
-- ❌ `lib/m.slop:1 next has another clause: ensures out>n. It was ensures out==n+1`
+- ❌ `{line[2:]}`
 
 **Types and signatures**
 
@@ -503,6 +529,270 @@ Types and signatures
         process.terminate()
         self.assertIn(process.wait(60), (0, 128 + signal.SIGTERM))
         self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_strict_requires_base(self):
+        self.commit({"app.slop": "fn main()->Unit = ()\n"})
+        for arguments in (("--strict",), ("--strict", "--json"), ("..HEAD", "--strict"), ("...HEAD", "--strict"), ("...", "--strict")):
+            with self.subTest(arguments):
+                done = self.run_tool(*arguments)
+                self.assertEqual(done.returncode, 2)
+                body = done.stderr if "--json" in arguments else done.stderr
+                self.assertIn("BASE", body)
+                if "--json" in arguments:
+                    self.assertEqual(json.loads(done.stderr)["code"], "usage")
+        self.assertEqual(self.run_tool("HEAD", "--strict").returncode, 0)
+
+    def test_sharper_equivalent_and_json_contract_fields(self):
+        bank = ("pub fn limit()->u32 !{}\n  ensures out==500\n= 500\n"
+                "pub fn payout(n:u32)->u32 !{}\n  requires n<=1000\n  ensures out<=limit()\n  ensures n<=limit() ==> out==n\n"
+                "= if n<=limit() then n else limit()\n"
+                "fn main()->Unit = print_num(payout(10))\n")
+        # Sharper postcondition + dropped precondition both pass without regression.
+        sharper = bank.replace("  requires n<=1000\n", "").replace(
+            "  ensures out<=limit()\n", "  ensures out<=limit() && (n>limit() ==> out==limit())\n")
+        self.commit({"bank.slop": bank})
+        self.write({"bank.slop": sharper})
+        done = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        result = json.loads(done.stdout)
+        self.assertTrue(result["passed"])
+        contract_rows = [row for row in result["changes"] if row["kind"] == "contract"]
+        self.assertTrue(contract_rows)
+        for row in contract_rows:
+            self.assertEqual((row["regression"], row["answer"], row["more"]), (False, "kept", True))
+            self.assertIn("keeps every old promise and says more", row["message"])
+        # Rewritten with the same meaning (inlining helper) passes with more=False.
+        self.write({"bank.slop": bank.replace("<=limit()", "<=500")})
+        done = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        contract_rows = [row for row in json.loads(done.stdout)["changes"] if row["kind"] == "contract"]
+        self.assertTrue(contract_rows)
+        for row in contract_rows:
+            self.assertEqual((row["regression"], row["answer"], row["more"]), (False, "kept", False))
+            self.assertIn("still says the same", row["message"])
+        # Weaker postcondition fails with confirmed example in JSON.
+        self.write({"bank.slop": bank.replace("out<=limit()", "out<=2*limit()").replace("else limit()", "else 2*limit()")})
+        done = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(done.returncode, 1)
+        row = next(row for row in json.loads(done.stdout)["changes"] if row["kind"] == "contract")
+        self.assertEqual((row["regression"], row["answer"]), (True, "weaker"))
+        self.assertIn("example", row)
+        self.assertGreater(row["example"]["outcome"]["out"], 500)
+
+    def test_unused_proved_function_including_renamed_entry(self):
+        bank = "pub fn payout(n:u32)->u32 !{}\n  ensures out<=500\n= if n<=500 then n else 500\n"
+        app = "use bank.{payout}\nfn helper(n:u32)->u32 = n+1\nfn main()->Unit = {\n  print_num(helper(1))\n  print_num(payout(10))\n}\n"
+        dropped = "fn helper(n:u32)->u32 = n+1\nfn main()->Unit = {\n  print_num(helper(1))\n  print_num(10)\n}\n"
+        rows = self.edit({"bank.slop": bank, "old_main.slop": app}, {"old_main.slop": None, "new_main.slop": dropped})
+        self.assertIn("payout isn't called by the program new_main.slop any more, and its contract only covers calls", rows)
+
+    def test_record_where_clauses_and_declaration_changes(self):
+        # Adding private + where to a previously public record must not silently pass --strict.
+        before = "pub type Box = {x:u32}\npub fn wrap(x:u32)->Box !{} = Box(x)\nfn main()->Unit = print_num(wrap(1).x)\n"
+        after = "pub type Box = private {x:u32} where x<10\npub fn wrap(x:u32)->Box !{} = Box(if x<10 then x else 0)\nfn main()->Unit = print_num(wrap(1).x)\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! Box has a new clause: where x<10. Can't tell if it still allows the same values:") for row in rows), rows)
+        # Tightening a where clause is weaker (no longer allows a value).
+        tighter = after.replace("x<10", "x<5")
+        self.commit({"app.slop": after})
+        self.write({"app.slop": tighter})
+        done = self.run_tool("HEAD", "--strict", "--json")
+        self.assertEqual(done.returncode, 1)
+        row = next(row for row in json.loads(done.stdout)["changes"] if row["kind"] == "contract")
+        self.assertEqual((row["answer"], row["example"]["allowed"]), ("weaker", False))
+        # Replacing a record with a where clause by a union stays a regression without crashing.
+        union = "pub type Box = One(u32) | Empty\npub fn wrap(x:u32)->Box !{} = One(x)\nfn main()->Unit = { let b=wrap(1)\n  () }\n"
+        self.write({"app.slop": union})
+        rows = self.changes()
+        self.assertTrue(any(row.startswith("! Box no longer has where x<10. Can't tell") for row in rows), rows)
+        self.assertFalse(any("KeyError" in row for row in rows), rows)
+
+    def test_laws_and_input_only_ensures(self):
+        # Laws with varied Boolean forms, semantic disguises, helper edits, and wrapper records are all refused.
+        for label, clause in (("plain", "out==true"), ("parens", "(out)==(true)"), ("neq", "out!=false"),
+                              ("conj", "(out==true) && true"), ("eq1", "out==(1==1)"), ("implies", "true ==> out"),
+                              ("taut", "out==(n==n)")):
+            with self.subTest(label=label):
+                before = f"pub fn law(n:u32)->Bool !{{}}\n  ensures {clause}\n= n+0==n\nfn main()->Unit = ()\n"
+                after = before.replace("= n+0==n", "= true")
+                rows = self.edit({"app.slop": before}, {"app.slop": after})
+                self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
+        # Rewriting a disguised law's ensures clause while gutting its body is also refused.
+        before = "pub fn law(n:u32)->Bool !{}\n  ensures true ==> out\n= n+0==n\nfn main()->Unit = ()\n"
+        after = "pub fn law(n:u32)->Bool !{}\n  ensures out\n= true\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
+        # A law with an unchanged vacuous sibling clause cannot be gutted either.
+        before = "pub fn law(n:u32)->Bool !{}\n  requires n<10\n  ensures out==true\n  ensures n<10\n= n+0==n\nfn main()->Unit = ()\n"
+        after = before.replace("ensures out==true", "ensures out").replace("= n+0==n", "= true")
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
+        # A law calling a constant-true helper or returning a Bool wrapper record is also refused.
+        before = "fn yes()->Bool !{}\n  ensures out==true\n= true\npub fn law(n:u32)->Bool !{}\n  ensures out==yes()\n= n+0==n\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("= n+0==n", "= true")})
+        self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
+        before = "pub type Prop = {ok:Bool}\npub fn law(n:u32)->Prop !{}\n  ensures out.ok\n= Prop(n+0==n)\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("Prop(n+0==n)", "Prop(true)")})
+        self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
+        # Honest body refactors of a non-law Bool predicate or mut-constraining Bool function still pass.
+        before = "pub fn small(n:u32)->Bool !{}\n  ensures out==(n<10)\n= n<10\nfn main()->Unit = ()\n"
+        self.assertEqual(self.edit({"app.slop": before}, {"app.slop": before.replace("= n<10", "= !(n>=10)")}), [])
+        before = "pub fn bump(mut x:u32)->Bool !{state}\n  requires x<10\n  ensures out && x==old(x)+1\n= { x=x+1\n  true }\nfn main()->Unit = { let mut v:u32=0\n  let _=bump(mut v) }\n"
+        self.assertEqual(self.edit({"app.slop": before}, {"app.slop": before.replace("x=x+1", "x=1+x")}), [])
+        # Editing a helper that a law's body calls is also a regression.
+        before = "fn check_it(n:u32)->Bool !{} = n+0==n\npub fn law(n:u32)->Bool !{}\n  ensures out\n= check_it(n)\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("= n+0==n", "= true")})
+        self.assertTrue(any(row.startswith("! law is a law, and its body depends on check_it, which changed") for row in rows), rows)
+        # Disguising a law with a vacuous input conjunct is refused immediately.
+        before = "pub fn law(n:u32)->Bool !{}\n  ensures out==true\n= n+0==n\nfn main()->Unit = ()\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures out==true", "ensures out==true && (n==n)")})
+        self.assertTrue(any(row.startswith("! law has another clause:") and "still a law" in row for row in rows), rows)
+        # Input-only ensures clauses (even with && out==out or old(mut_param)) cannot be called kept.
+        before = "pub fn f(n:u32)->u32 !{}\n  requires n<10\n  ensures n<10 && out==out\n= 0\nfn main()->Unit = print_num(f(1))\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures n<10 && out==out", "ensures out==0")})
+        self.assertTrue(any("only speaks about the inputs, like a law" in row and row.startswith("! ") for row in rows), rows)
+        before_mut = "fn f(mut x:u32)->u32 !{state}\n  requires x<10\n  ensures old(x)<10\n  ensures out==0 && x==old(x)\n= 0\npub fn main()->usize !{state}\n  ensures out==0\n= { let mut v:u32=1\n  usize(f(mut v)) }\n"
+        rows = self.edit({"app.slop": before_mut}, {"app.slop": before_mut.replace("  ensures old(x)<10\n", "")})
+        self.assertTrue(any("only speaks about the inputs, like a law" in row and row.startswith("! ") for row in rows), rows)
+        # Pure output-type tautologies (u8 >= 0 or a record where invariant) can still be sharpened honestly.
+        before = "pub fn f(x:u8)->u8 !{}\n  requires x<100\n  ensures out>=0\n= x+1\nfn main()->Unit = print_num(usize(f(1)))\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures out>=0", "ensures out==x+1")})
+        self.assertTrue(rows and all(not row.startswith("! ") for row in rows), rows)
+        before = "pub type Pos = private {v:u8} where v>0\npub fn f(x:u8)->Pos !{}\n  ensures out.v>0\n= Pos(1)\nfn main()->Unit = print_num(usize(f(1).v))\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures out.v>0", "ensures out.v==1")})
+        self.assertTrue(rows and all(not row.startswith("! ") for row in rows), rows)
+
+    def test_generics_mut_stream_collision_and_contradictions(self):
+        # Generic arity change with differing first type argument reports signature changed, not missing use.
+        before = "pub fn f[A:Copy](x:A)->u8 !{}\n  ensures out==1\n= 1\nfn main()->Unit = print_num(f(u8(1)))\n"
+        after = "pub fn f[A:Copy,B:Copy](x:A,y:B)->u8 !{}\n  ensures out==2\n= 2\nfn main()->Unit = print_num(f(u16(1),true))\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any("its signature changed" in row and row.startswith("! ") for row in rows), rows)
+        # Narrowing a generic type bound without changing clauses is a regression; widening it passes.
+        wide = "pub fn f[T](x:T)->u8 !{}\n  ensures out==1\n= 1\nfn main()->Unit = print_num(f(u8(1)))\n"
+        narrow = wide.replace("[T]", "[T:Copy]")
+        rows = self.edit({"app.slop": wide}, {"app.slop": narrow})
+        self.assertTrue(any("it takes fewer types now" in row and row.startswith("! ") for row in rows), rows)
+        rows = self.edit({"app.slop": narrow}, {"app.slop": wide})
+        self.assertTrue(rows and all(not row.startswith("! ") for row in rows), rows)
+        # Generic with two instances where one gets weaker reports weaker.
+        before = "pub fn clip[T:Copy](x:T,n:u8)->u8 !{}\n  ensures out<=10\n= if n<=10 then n else 10\nfn main()->Unit = print_num(clip(u8(1),5)+clip(u16(1),5))\n"
+        after = before.replace("10", "20")
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! clip has another clause:") and "Its contract now allows more: clip[" in row for row in rows), rows)
+        # Renaming a mut parameter to stdout while old contract mentions stdout must not raise KeyError.
+        before = "pub fn f(mut s:usize)->usize !{io,state}\n  ensures s==0 && out==s && stdout==\"\"\n= { s=0\n  0 }\nfn main()->Unit = { let mut x:usize=1\n  print_num(f(mut x)) }\n"
+        after = "pub fn f(mut stdout:usize)->usize !{io,state}\n  ensures stdout==1 && out==1\n= { stdout=1\n  1 }\nfn main()->Unit = { let mut x:usize=1\n  print_num(f(mut x)) }\n"
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! f has another clause:") and "allows more" in row for row in rows), rows)
+        self.assertFalse(any("Slop could not read" in row for row in rows), rows)
+        # Unproved contradictory ensures stays a regression.
+        before = "pub fn f(n:u8)->u8 !{}\n  ensures out<=10\n= if n<=10 then n else 10\nfn main()->Unit = print_num(f(1))\n"
+        after = before.replace("ensures out<=10", "ensures out<0")
+        rows = self.edit({"app.slop": before}, {"app.slop": after})
+        self.assertTrue(any(row.startswith("! f has another clause:") and "isn't proved in the new version" in row for row in rows), rows)
+
+    def test_changed_contracts_differential_oracle(self):
+        """Compare lab/changed_contracts.py against brute-force enumeration over a bounded domain, with and without Z3."""
+        sys.path.insert(0, str(ROOT))
+        from lab import changed_contracts  # noqa: E402
+
+        rng = random.Random(20261226)
+        dom = list(range(12))
+        ops = (("<", lambda a, b: a < b), ("<=", lambda a, b: a <= b), ("==", lambda a, b: a == b),
+               ("!=", lambda a, b: a != b), (">=", lambda a, b: a >= b), (">", lambda a, b: a > b))
+        in_preds = [(f"a.v{op}{c}", lambda x, o=None, c=c, fn=fn: fn(x, c)) for c in (0, 1, 3, 6, 10) for op, fn in ops]
+        out_preds = ([(f"out.v{op}{c}", lambda x, o, c=c, fn=fn: fn(o, c)) for c in (0, 1, 3, 6, 10) for op, fn in ops]
+                     + [(f"out.v{op}a.v", lambda x, o, fn=fn: fn(o, x)) for op, fn in ops]
+                     + [("out.v==a.v+1", lambda x, o: o == x + 1), ("out.v<=2*a.v", lambda x, o: o <= 2 * x)])
+
+        def formula(preds, depth=1):
+            if depth == 0 or rng.random() < 0.45:
+                return rng.choice(preds)
+            s1, f1 = formula(preds, depth - 1)
+            s2, f2 = formula(preds, depth - 1)
+            op = rng.choice(("&&", "||", "==>"))
+            if op == "&&":
+                return f"({s1} && {s2})", lambda x, o=None, f1=f1, f2=f2: f1(x, o) and f2(x, o)
+            if op == "||":
+                return f"({s1} || {s2})", lambda x, o=None, f1=f1, f2=f2: f1(x, o) or f2(x, o)
+            return f"({s1} ==> {s2})", lambda x, o=None, f1=f1, f2=f2: (not f1(x, o)) or f2(x, o)
+
+        old_dir, new_dir = self.temporary / "oracle_old", self.temporary / "oracle_new"
+        old_dir.mkdir()
+        new_dir.mkdir()
+        questions, types, old_progs, new_progs, truth = [], [], [], [], []
+        for i in range(60):
+            op_s, op_f = formula(in_preds, 1)
+            oq_s, oq_f = formula(out_preds, 1)
+            if rng.random() < 0.5:
+                if rng.random() < 0.5:
+                    np_s, np_f = op_s, op_f
+                    nq_s, nq_f = formula(out_preds, 1)
+                else:
+                    np_s, np_f = formula(in_preds, 1)
+                    nq_s, nq_f = oq_s, oq_f
+            else:
+                np_s, np_f = formula(in_preds, 1)
+                nq_s, nq_f = formula(out_preds, 1)
+            old_inputs = [x for x in dom if op_f(x)]
+            new_inputs = [x for x in dom if np_f(x)]
+            old_sat = bool(old_inputs) and all(any(oq_f(x, o) for o in dom) for x in old_inputs)
+            new_sat = bool(new_inputs) and all(any(nq_f(x, o) for o in dom) for x in new_inputs)
+            weaker = bool(old_inputs) and (
+                any(not np_f(x) for x in old_inputs)
+                or any(nq_f(x, o) and not oq_f(x, o) for x in old_inputs for o in dom))
+            more = (not weaker) and bool(old_inputs) and (
+                any(not op_f(x) for x in new_inputs)
+                or any(oq_f(x, o) and not nq_f(x, o) for x in new_inputs for o in dom))
+            of, nf = old_dir / f"c{i}.slop", new_dir / f"c{i}.slop"
+            for path, pre_s, post_s in ((of, op_s, oq_s), (nf, np_s, nq_s)):
+                path.write_text(f"pub type D = private {{v:u8}} where v<=11\npub fn f(a:D)->D !{{}}\n  requires {pre_s}\n  ensures {post_s}\n= a\nfn main()->Unit = {{ let d=D(0)\n  () }}\n")
+            questions.append([[str(of), "f"], [str(nf), "f"]])
+            types.append([[str(of), "D"], [str(nf), "D"]])
+            old_progs.append({"file": str(of), "root": str(old_dir), "std_root": None, "proved": [[str(of), "f"]] if old_sat else [], "asked": [[str(of), "f"]]})
+            new_progs.append({"file": str(nf), "root": str(new_dir), "std_root": None, "proved": [[str(nf), "f"]] if new_sat else [], "asked": [[str(nf), "f"]]})
+            truth.append((i, bool(old_inputs), new_sat, weaker, more, op_f, oq_f, np_f, nq_f))
+        request = {"compiler": str(COMPILER), "questions": questions, "types": types, "old": old_progs, "new": new_progs}
+        # Always verify local (no-Z3) mode, plus default (Z3 if installed) mode.
+        modes = [True]
+        try:
+            changed_contracts.verified.solver_errors(False)
+            modes.insert(0, False)
+        except changed_contracts.Failure:
+            pass
+        for local in modes:
+            with self.subTest(local=local):
+                if local:
+                    done = subprocess.run([sys.executable, "-S", str(ROOT / "lab/changed_contracts.py")],
+                                          input=json.dumps(request), capture_output=True, text=True, check=True)
+                    answers = json.loads(done.stdout)
+                else:
+                    answers = changed_contracts.review(request)
+                seen = Counter(row["answer"] for row in answers)
+                self.assertGreater(seen["kept"], 0, seen)
+                self.assertGreater(seen["weaker"], 0, seen)
+                for (i, has_old, new_sat, weaker, more, op_f, oq_f, np_f, nq_f), res in zip(truth, answers, strict=True):
+                    if not has_old:
+                        self.assertEqual(res["answer"], "unknown", (i, res))
+                    elif res["answer"] == "kept":
+                        self.assertFalse(weaker, (i, res))
+                        self.assertTrue(new_sat, (i, res))
+                        if res["more"] is not None:
+                            self.assertEqual(res["more"], more, (i, res))
+                    elif res["answer"] == "weaker":
+                        self.assertTrue(weaker, (i, res))
+                        for problem in res["problems"]:
+                            if "example" not in problem:
+                                continue
+                            ex = problem["example"]
+                            x = ex["inputs"]["a"]["v"]
+                            self.assertTrue(0 <= x <= 11 and op_f(x), (i, ex))
+                            if "outcome" not in ex:
+                                self.assertFalse(np_f(x), (i, ex))
+                            else:
+                                o = ex["outcome"]["out"]["v"]
+                                self.assertTrue(0 <= o <= 11 and nq_f(x, o) and not oq_f(x, o), (i, ex))
 
 
 if __name__ == "__main__":
