@@ -331,6 +331,7 @@ class FinderTests(FinderCase):
         both = ["foo", "FOO"]
         self.check_names(both, [
             ("(?x)foo # Bar", both), (r"(?x)foo # \x41 [ ( ) Z", both), ("(?x: foo # B\n)", both), ("(?x)(foo # B\n) # C", both),
+            ("(?U)foo", both), ("(?Ux:foo # Bar\n)", both), ("(?x-U)foo # Bar", both), ("(?U:foo)|Q", ["foo"]),
             ("(?x)foo # b\n|Q", ["foo"]), (r"(?x)foo|\#Q", ["foo"]), ("(?x:foo)|#Q", ["foo"]), ("(?x)foo|(?-x:#Q)", ["foo"])])
 
     def test_lazy_repeats_and_unicode_classes(self):
