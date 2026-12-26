@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import chain, repeat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -515,7 +516,7 @@ fn f(mut w:Wrap)->Unit
         self.entry.write_bytes((EXAMPLES / "mid.slop").read_bytes())
         for response in (z3.unknown, z3.Z3Exception("interrupted")):
             with self.subTest(response=response), patch.object(
-                    z3.Solver, "check", side_effect=[z3.sat, z3.sat, response]
+                    z3.Solver, "check", side_effect=chain([z3.sat, z3.sat], repeat(response))
             ), patch.object(z3.Solver, "model", return_value=object()):
                 with self.assertRaises(focus_proof.Failure) as exc:
                     focus_proof.verify(SLOPC, ROOT, "mid", ["--file", self.entry], [])

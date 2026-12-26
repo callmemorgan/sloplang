@@ -739,7 +739,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The exception is a [recursive definition](#recursive-functions-in-contracts), whose body is its promise. For functions with outputs, the verifier also checks whether any well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check can't tell whether a stronger specification matches what you meant. A pure [lemma](#lemmas) describes its inputs and has no outputs to constrain.
 
-Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, output, owned vectors and `all` use arrays with quantifiers (`AUFLIA`), and so do functions that use [bits at any position](#bits-at-any-position). For a variable divisor or a product with two nonliteral factors, the verifier uses the corresponding nonlinear logic (`QF_NIA`, `QF_AUFNIA` or `AUFNIA`). All use seed 0, at most 4 GB of memory and a resource limit of 100,000 per query. For a function that uses those bit rules, the last attempt gets 20 times that resource limit. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails. For a loop with arrays the verifier can try a smaller state to explain the failure. Finding no counterexample in that smaller search can never establish the original claim.
+Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, output, owned vectors and `all` use arrays with quantifiers (`AUFLIA`), and so do functions that use [bits at any position](#bits-at-any-position). For a variable divisor or a product with two nonliteral factors, the verifier uses the corresponding nonlinear logic (`QF_NIA`, `QF_AUFNIA` or `AUFNIA`). The [solver limits](#when-the-solver-gives-up) apply to all these logics. The last attempt with the bit rules gets 2 million steps per question. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails. For a loop with arrays the verifier can try a smaller state to explain the failure. Finding no counterexample in that smaller search can never establish the original claim.
 
 Z3 multiplies nested products out. After 25 squares in a row, it works on a polynomial that is too large to finish, and it ignores its own limits while doing so. To avoid this, the verifier gives each product of more than eight unknowns a name before Z3 sees it. This applies to source and to linked code. The name can stand for any integer, so a proof with it also holds for the product. A counterexample counts only if the claim fails with the real product too. If not, the question stays open. A proof that depends on the value of such a product is therefore refused. Products under `all` that use its index get no name, so they can still take a very long time.
 
@@ -1041,6 +1041,28 @@ Every evaluated division and remainder needs a nonzero divisor, including in spe
 The [signed example](../examples/contracts/split.slop) returns a separate error for each kind of invalid input. Its successful result satisfies `q*d+r==n`, with the sign and size of the remainder fixed by the rounding rule. The [tests](../lab/test_variable_arithmetic.py) check that identity independently of the logical truncation functions, verify all four multiplication policies at both word sizes and compare the compiled operations on every pair of signed bytes.
 
 Nonlinear queries can hit the solver budget and block the proof. A narrower precondition or a more explicit case split can help, as long as every caller can meet the new requirement.
+
+## When the solver gives up
+
+Slop measures solver work in Z3 steps, so a busy computer still does the same amount of work even if it takes longer. The first try on each question normally gets 100,000 steps with seed 0. Some checks can also [split a claim across return paths](#proofs-with-many-branches) or look for a small counterexample. If the question stays open, Slop [tries again](../lab/second_tries.py) in a fresh Z3 context.
+
+| Try | Step limit | What changes |
+| --- | ---: | --- |
+| Fresh solvers | 100,000 each | Ask the same question with seeds 1, 2 and 3 in turn, stopping at the first answer. |
+| Bits | 3 million | Represent bounded integers as signed words wide enough for the intermediate results. Reserve a tenth of the steps to check any example. |
+| Indices | 3 million | Apply facts about a range at the indices in the question and where the claim could fail. |
+| Longer search | 3 million | Ask the original question again. |
+| More bits | 10 million | Retry the word calculation if it used up its steps. |
+
+These retries share a budget of 40 million steps per function. Checking [linked code](#verified-builds) starts with a million steps per question and uses the same retry limits. Slop also sets a 2 GiB memory limit for Z3 in the process.
+
+The word calculation leaves out facts it can’t represent, which gives the solver less to work with when trying to prove the claim. If it finds a possible counterexample, Slop checks it against the full question before using it. A search restricted to small values can find a counterexample. An empty search proves nothing.
+
+For a source question that stays open, Slop can also try [local proof search](#local-proof-search). An ordinary function gets one retry like this, with a million units of work, while programs with recursive definitions or writable slices keep their existing allowance. The kernel checks every local proof, and this extra search never overrides a counterexample.
+
+An unresolved source question has code `unknown`. When checking the body, `--json` reports the open `obligation` and suggests a next step in `help`. A `detail` value of `steps`, `memory`, or `function` shows which limit was hit. On a successful check, `retry_routes` lists any retry methods that supplied answers during that run (`z3` or `local_ranges`). The [proof cache](#when-a-proof-can-be-reused) keeps only successful proofs and checks the solver settings before reusing them.
+
+For a worked example, see [how to help Slop prove a claim about multiples](../GUIDE.md#when-the-solver-gives-up). The [tests](../lab/test_second_tries.py) compare random integer expressions with their word forms, check each use of a range fact and exercise the step and memory limits.
 
 ## Bitwise operations
 

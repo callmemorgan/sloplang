@@ -14,7 +14,7 @@ from unittest.mock import patch
 import z3
 
 from lab import codeproof, linked_memory, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import bundle, linked_integer, proof_calls, verified, wasm_binary, wasm_proof
+from lab import bundle, linked_integer, proof_calls, second_tries, verified, wasm_binary, wasm_proof
 from tools import wasm
 
 
@@ -306,6 +306,17 @@ cp fixture "$2"
         # Changing <= to < or flipping signedness is equally observable.
         for op in (0x4d, 0x48):
             self.denied(module(SELECT[:-1]+bytes([op])), "code_mismatch")
+
+    def test_a_sum_without_a_wider_word(self):
+        self.source.write_text(STATUS + "pub fn selected(a b:u32)->u32 ensures out==(a+b)/2 = u32((u64(a)+u64(b))/2)\n")
+        spec = codeproof.profile(source_program(self.source), ["selected"])
+        code = bytes.fromhex("20 00 20 01 71 20 00 20 01 73 41 01 76 6a")  # (a & b)+((a ^ b)>>1)
+        wasm_proof.validate(module(code, inputs=(32, 32)), spec)
+        with patch.object(second_tries, "WAYS", ()):
+            self.denied(module(code, inputs=(32, 32)), "code_unknown", spec)
+        for at, op in ((4, 0x72), (9, 0x72), (12, 0x75), (13, 0x6b)):
+            issue = self.denied(module(code[:at]+bytes([op])+code[at+1:], inputs=(32, 32)), "code_mismatch", spec)
+            self.assertNotEqual(issue["outcome"]["out"], sum(issue["inputs"].values())//2)
 
     def test_nonzero_status_must_reach_only_the_exit_service(self):
         raw = module(start=b"\x41\x49\x10\x00\x00")

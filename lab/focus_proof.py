@@ -125,6 +125,7 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
         except ImportError as exc:
             raise Failure("proof_dependencies", "install Z3 as described in GUIDE.md or try --no-z3 "
                           "for supported edits" + ignored(), 2) from exc
+        z3.set_param("ctrl_c", False)
         solver_errors = (z3.Z3Exception,)
     if __package__:
         from .contracts import Program, Rejected, solver_problem
@@ -380,7 +381,7 @@ def explain(info):
         if contract and contract != info.get("file"):
             lines.append(f'{contract} — {info["callee"]}')
         lines.append(quoted(info["goal"]))
-        if info.get("detail"):
+        if info.get("detail") and info.get("code") != "unknown":
             lines.append(f'No example: {info["detail"]}')
     for key in ("inputs", "arguments"):
         if info.get(key):
@@ -440,7 +441,8 @@ def explain(info):
                          f' but computes {json.dumps(difference["computed"])} for this input.')
     if info.get("code") == "live_view":
         lines += [f'{note["file"]}:{note["line"]}:{note["column"]} {note["message"]}' for note in info.get("related", ()) if "file" in note]
-        lines += [info["help"]] if info.get("help") else []
+    if info.get("help"):
+        lines.append(info["help"])
     lines.extend(permitted(info.get("outcomes", ()), proved=False))
     return "\n".join(lines)
 

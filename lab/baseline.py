@@ -18,8 +18,8 @@ import re
 from .focus_proof import Failure, count, native, show_argument
 from . import evaluate, proof_calls, storage
 from .codeproof import byte_slice
-from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union,
-                        decide, solver_problem, values)
+from .contracts import (LOGIC, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union,
+                        decide, settings, solver_problem, values)
 from .data_types import Product
 from .output_logic import mentions
 
@@ -772,5 +772,5 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
         "file": new.paths[0], "baseline_file": old.paths[0], "functions": rows,
         "added": list(dict.fromkeys(f.base for f in interface(new) if f.base not in known)),
         "obligations": sum(row["obligations"] for row in rows), "usize_bits": new.data["usize_bits"], **sealed,
-        **({} if kernel else {"solver": {"z3": new.ops.get_version_string(), "logic": new.logic, **OPTIONS}}),
+        **({} if kernel else {"solver": settings(new.ops, logic=new.logic)}),
     }

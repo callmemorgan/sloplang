@@ -11,7 +11,7 @@ from unittest.mock import patch
 import z3
 
 from lab import (certificates, contracts, instances, integer_kernel as k, integer_search, integer_terms, local_ranges, range_kernel as rk,
-                 range_search, replay_terms as rt, test_policy as policy, test_verified as builds, verified)
+                 range_search, replay_terms as rt, second_tries, test_policy as policy, test_verified as builds, verified)
 from tools import certify
 
 
@@ -521,7 +521,8 @@ class RangeCertificates(unittest.TestCase):
             # An unknown on a guard or the final complement still blocks.
             for unresolved in (1, 4, 9):
                 unknown.add(unresolved)
-                self.denied("unknown")
+                with patch.object(second_tries, "WAYS", ()):
+                    self.denied("unknown")
                 self.assertEqual(self.output.read_bytes(), prior)
                 unknown.remove(unresolved)
             # Cover an early return, a return past the split limit, and
@@ -546,7 +547,7 @@ class RangeCertificates(unittest.TestCase):
             with patch.object(check.solver, "check", answer), patch.object(instances, "impossible", return_value=False):
                 return prove(check, condition, site, code, *args, **kwargs)
 
-        with patch.object(contracts.Check, "prove", undecided):
+        with patch.object(contracts.Check, "prove", undecided), patch.object(second_tries, "WAYS", ()):
             self.source.write_bytes(MAXIMUM.read_bytes())
             self.denied("unknown", "max_index", TARGET)
             self.source.write_text(self.source.read_text().replace("xs[i]>xs[best]", "xs[i]>=xs[best]"))

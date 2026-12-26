@@ -1525,6 +1525,38 @@ The edit should fail. It leaves out a parcel that fits exactly.
 
 Without the limit in `requires`, the check fails inside `total` with `operation can leave the u64 range` and tells you what limit you need. Leave out `decreases` and it asks for one. Remove the last element at each step so the definition matches a loop that reads from the front. See [what a definition can look like](design/verification.md#recursive-functions-in-contracts).
 
+### When the solver gives up
+
+If Slop runs out of steps, the claim may still be true. For example, Slop can’t prove the postcondition here.
+
+```slop
+pub fn add_sizes(a b block:u32)->u64 !{}
+  requires 0<block && a%block==0 && b%block==0
+  ensures out==a+b && out%block==0
+= u64(a)+u64(b)
+```
+
+Each size is a whole number of blocks, so their sum must be one too. Slop just needs help with the last step. Give it a lemma saying a multiple of the block size leaves no remainder, then apply it to the total number of blocks.
+
+```slop
+fn whole(k block:u64)->Unit !{}
+  requires 0<block
+  ensures (k*block)%block==0
+= ()
+
+pub fn add_sizes(a b block:u32)->u64 !{}
+  requires 0<block && a%block==0 && b%block==0
+  ensures out==a+b && out%block==0
+= {
+  let k=u64(a/block)+u64(b/block)
+  prove a+b==k*block
+  prove whole(k,u64(block))
+  u64(a)+u64(b)
+}
+```
+
+The message points to the open claim and suggests what to try. In a loop, check whether an invariant tells Slop enough about earlier iterations. If a vector might grow too large, use `requires` to limit the input length when callers can meet that limit. If you suspect a mistake, [test the contract on generated inputs](#test-a-contract-on-generated-inputs). Slop [tries several ways to prove a claim](design/verification.md#when-the-solver-gives-up) before it gives up.
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.

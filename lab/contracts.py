@@ -41,7 +41,7 @@ else:
     from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
-MEMORY = 4096  # megabytes for Z3
+MEMORY = 2048  # megabytes for Z3
 FACTORS = 8  # unknowns multiplied in one product
 CORRECTIONS = 8  # tries to find an example where each recursive function has its real value
 LOGIC = "QF_LIA"
@@ -93,6 +93,12 @@ def shown(value):
         own = OWN_OUT if "out" in value else "out"
         return {own if key == OWN_OUT else key: shown(item) for key, item in value.items()}
     return [shown(item) for item in value] if isinstance(value, list) else value
+
+
+def settings(z3, **more):
+    """What decides if a question gets an answer. A cached proof has to match all of it."""
+    from . import second_tries
+    return {"z3": z3.get_version_string(), **OPTIONS, **more, "second_tries": second_tries.settings(MEMORY)}
 
 
 def literal(node):
@@ -341,6 +347,9 @@ class Program:
             # Nested products can use up all memory long before they reach the step limit.
             operations.set_param("memory_max_size", MEMORY)
         self.ops = operations
+        self.retry_routes = set()
+        self.retry_steps = {}
+        self.local_retries = set()
         if data.get("proof_ir") != 1 or data["usize_bits"] not in (32, 64):
             raise ValueError("unsupported native proof input")
         self.data = data
@@ -529,7 +538,8 @@ class Program:
                 def possible(symbol=symbol, record=record, rule=rule):
                     check = Check(self, record)
                     check.fresh(symbol, rule)
-                    return check.model(self.ops.BoolVal(True), rule) is not None
+                    return check.model(self.ops.BoolVal(True), rule, existence_only=True,
+                                       about="find a value that meets the record invariant") is not None
 
                 if not decide(possible, (self, record)):
                     self.reject(record, rule, "empty_invariant", "no value meets the record invariant")
@@ -644,6 +654,9 @@ class Program:
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
+        self.retry_routes.clear()
+        self.retry_steps.clear()
+        self.local_retries.clear()
         self.equations.checked.clear()
         for definition in self.definitions.values():
             definition.growth, definition.framed = None, False
@@ -693,7 +706,7 @@ class Program:
         reports = []
         self.bodies.clear()
         self.cached.clear()
-        solver = None if self.replaying else {"z3": self.ops.get_version_string(), "logic": self.logic, **OPTIONS}
+        solver = None if self.replaying else settings(self.ops, logic=self.logic)
         order, self.recursive, layers = self.equations.plan(self, graph)
         self.unused = self.idle() if self.definitions else set()
         if self.unused:
@@ -754,6 +767,7 @@ class Program:
             **({"recursion_limit": limit} if deployed and (self.frame_budget or self.static.sites) else {}),
             **({"frames_per_group": self.frame_budget} if self.frame_budget else {}),
             **({"solver": solver} if solver else {}),
+            **({"retry_routes": sorted(self.retry_routes)} if self.retry_routes else {}),
             **({"invariants": invariants} if invariants else {}),
         }
 
@@ -1423,9 +1437,8 @@ class Check:
         return facts if self.context is None else [t.translate(self.context) for t in facts]
 
     def add(self, *facts):
-        if (self.program.evidence is not None or "count_byte" in self.program.called_names or
-                self.program.second_look or self.products is not None):
-            self.facts.extend(facts)
+        # A checked local retry needs the original terms, before hiding products.
+        self.facts.extend(facts)
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
 
@@ -1439,7 +1452,17 @@ class Check:
                 exc.fields = {**exc.fields, **self.program.place(self.fn, site or self.fn.node)}
             raise
 
-    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False):
+    def check(self, solver, *terms):
+        """Running out of memory leaves a question open, just like running out of steps."""
+        try:
+            return solver.check(*terms)
+        except self.ops.Z3Exception as exc:
+            if "out of memory" not in str(exc):
+                raise
+            return self.ops.unknown
+
+    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False,
+              about="settle this question", asked=None, existence_only=False):
         # A smaller counterexample after an established failure is only
         # for display. Do not spend proof resources on optional queries.
         evidence = None if diagnostic else self.program.evidence
@@ -1448,8 +1471,8 @@ class Check:
             if evidence.uses_kernel:
                 return self.certify(evidence.decide, site, question)
         terms = self.terms((test, *assumptions))
-        result = self.solver.check(*terms)
         solver = self.solver
+        result = self.check(solver, *terms)
         if result == self.ops.unknown and self.program.quantified and self.program.writable_slices:
             from . import instances
             if evidence is not None:
@@ -1466,7 +1489,7 @@ class Check:
                 probe.add(*self.solver.assertions(), *terms, *self.terms([v.length <= 1 for v in slices]))
                 if evidence is not None:
                     evidence.probe()
-                if probe.check() == self.ops.sat:
+                if self.check(probe) == self.ops.sat:
                     result, solver = self.ops.sat, probe
         expanded = (self.words.used or self.substituted) and self.program.logic in (LOGIC, "QF_NIA")
         dispatch = self.program.storage and self.program.storage.get("function_elements")
@@ -1480,7 +1503,7 @@ class Check:
             solver.add(*self.solver.assertions(), *terms)
             if evidence is not None:
                 evidence.probe()
-            result = solver.check()
+            result = self.check(solver)
         if result == self.ops.unknown and self.program.second_look:
             # The answers to earlier questions can lead this one astray. Ask
             # a new solver, which sees the same facts and nothing else.
@@ -1489,7 +1512,7 @@ class Check:
             solver.add(*self.solver.assertions(), *terms)
             if evidence is not None:
                 evidence.probe()
-            result = solver.check()
+            result = self.check(solver)
         # A merged return can put a large choice inside a quantified
         # read. Retry the full question under each of a few path guards.
         # Their complement covers the fallthrough and any other returns,
@@ -1501,23 +1524,11 @@ class Check:
             for guard in self.terms(guards):
                 if evidence is not None:
                     evidence.case_probe()
-                result = solver.check(*terms, guard)
+                result = self.check(solver, *terms, guard)
                 if result != self.ops.unsat:
                     break
-        if result == self.ops.unknown and self.program.second_look and not diagnostic and not self.counts.used:
-            # Z3 also depends on what this process proved before. The
-            # search without a solver does not.
-            from . import certificates
-            question = (*self.facts, test, *assumptions)
-            kind, found = certificates.answer(question, self.program.second_look)
-            if kind == "refutation":
-                result = self.ops.unsat
-            elif kind == "witness" and not defer_failure:
-                if evidence is not None:
-                    self.certify(evidence.record, site, question, found)
-                return True  # Such a question only asks if a case exists.
         model = solver.model() if result == self.ops.sat else None
-        if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
+        if result == self.ops.unknown and (self.words.used or self.substituted):
             model = bit_logic.small_witness(self.ops, self.solver, terms)
         if result == self.ops.unknown and self.program.quantified and self.heads and defer_failure:
             # Small lengths cannot expose index-sum overflow. Try uniform
@@ -1532,9 +1543,36 @@ class Check:
                 probe.add(*self.solver.assertions(), *terms, *self.terms([a == zeros for a in arrays]))
                 if evidence is not None:
                     evidence.probe()
-                if probe.check() == self.ops.sat:
+                if self.check(probe) == self.ops.sat:
                     model = probe.model()
-        reason = solver.reason_unknown() if result == self.ops.unknown else None
+        reason = None
+        if result == self.ops.unknown and model is None and (site is not None or evidence is not None):
+            if defer_failure or (evidence is None and not self.counts.used):
+                example = self.small_case(test, assumptions)
+                if example is not None:
+                    return example
+            result, model, reason = self.ask_again(terms, evidence)
+            if result != self.ops.unknown:
+                self.program.retry_routes.add("z3")
+            elif not diagnostic and not self.counts.used:
+                from . import certificates, second_tries
+                work = self.program.second_look
+                if not work and self.fn.symbol not in self.program.local_retries and second_tries.WAYS:
+                    self.program.local_retries.add(self.fn.symbol)
+                    work = second_tries.LOCAL_WORK
+                if work:
+                    question = (*self.facts, test, *assumptions)
+                    kind, found = certificates.answer(question, work)
+                    if kind == "refutation":
+                        self.program.retry_routes.add("local_ranges")
+                        result = self.ops.unsat
+                    elif kind == "witness" and existence_only:
+                        # A kernel witness establishes existence. Callers such
+                        # as the exit status checker need the actual Z3 model.
+                        if evidence is not None:
+                            self.certify(evidence.record, site, question, found)
+                        self.program.retry_routes.add("local_ranges")
+                        return True
         if model is not None:
             if self.context is not None:
                 model = model.translate(test.ctx)
@@ -1566,30 +1604,65 @@ class Check:
                 self.certify(evidence.record, site, question, None)
             return None
         if site is not None or evidence is not None:
-            # Finding a counterexample can be expensive with an arbitrary
-            # loop head or several related byte counts. A bounded witness
-            # can refute the full claim. An empty search proves nothing.
-            retry = defer_failure or (evidence is None and not self.counts.used)
-            if self.program.quantified and retry and (self.heads or self.counts.used):
-                states = (self.initial, self.heads[-1][2]) if self.heads else (self.initial,)
-                small = [v.length if isinstance(v, Slice) else v
-                         for state in states
-                         for v in state.values() if isinstance(v, Slice) or self.ops.is_int(v)]
-                if small:
-                    counterexample = self.model(test, None, *assumptions,
-                                                self.ops.And(*(self.ops.And(-4 <= x, x <= 4) for x in small)),
-                                                diagnostic=True)
-                    if counterexample is not None:
-                        return counterexample
-            self.reject(site or self.fn.node, "unknown", "solver could not decide this obligation", detail=reason)
+            self.undecided(site or self.fn.node, reason or "steps", about, asked)
         return None
+
+    def small_case(self, test, assumptions):
+        """Look for a counterexample with small numbers. An empty search proves nothing."""
+        # Finding one can be expensive with an arbitrary loop head or
+        # several related byte counts. A bounded one refutes the full claim.
+        if not self.program.quantified or not (self.heads or self.counts.used):
+            return None
+        states = (self.initial, self.heads[-1][2]) if self.heads else (self.initial,)
+        small = [v.length if isinstance(v, Slice) else v
+                 for state in states
+                 for v in state.values() if isinstance(v, Slice) or self.ops.is_int(v)]
+        if not small:
+            return None
+        bounds = self.ops.And(*(self.ops.And(-4 <= x, x <= 4) for x in small))
+        return self.model(test, None, *assumptions, bounds, diagnostic=True)
+
+    def ask_again(self, terms, evidence):
+        """Spend more steps, in other ways, on a question that the first try left open."""
+        from . import second_tries
+        limit = OPTIONS["rlimit"]
+        used = self.program.retry_steps.get(self.fn.symbol, 0)
+        result, model, steps, reason = second_tries.ask(
+            [*self.solver.assertions(), *terms], self.program.logic, limit,
+            second_tries.FUNCTION*limit-used, evidence.probe if evidence is not None else None)
+        self.program.retry_steps[self.fn.symbol] = used+steps
+        return result, None if model is None else model.translate(self.solver.ctx), reason
+
+    def undecided(self, site, reason, about, asked):
+        """Say that the solver gave up and what to try. Nobody knows yet if the program is right."""
+        if reason not in ("steps", "function", "memory"):
+            self.reject(site, "unknown", f"solver could not decide this obligation because {reason}",
+                        detail=reason, **(asked or {}))
+        limit = {"steps": "ran out of steps", "memory": "ran out of memory",
+                 "function": "used up all its steps for this function"}[reason]
+        advice = {}
+        if about in ("find an input that meets the requires clauses", "find a result that this contract rules out"):
+            advice["help"] = "Slop hasn't checked the body yet. Try a simpler contract or add a lemma."
+        if asked:
+            rule = "put the rule behind this claim in a lemma and apply it here with prove."
+            if reason == "function":
+                tip = "Move part of this function into a helper with its own contract."
+            elif asked["obligation"] == "storage_limit":
+                tip = "Limit the length of the input with requires or the length of the vector with an invariant."
+            elif self.heads:
+                tip = "Add an invariant with what this claim needs from the loop, or " + rule
+            else:
+                tip = rule.capitalize()
+            advice = {**asked, "help": f"Your code may still be right. {tip}"}
+        self.reject(site, "unknown", f"solver could not decide this obligation. It {limit} before it could {about}",
+                    detail=reason, **advice)
 
     def settles(self, kind, test, site, *more):
         """Whether this question surely has a witness or a refutation. An open one leaves no trace."""
         facts = (*self.tables.local, *more)
 
         def ask():
-            return self.model(test, site, *facts) is not None
+            return self.model(test, site, *facts, existence_only=True) is not None
 
         evidence = self.program.evidence
         try:
@@ -1650,7 +1723,9 @@ class Check:
         broad = [fact for fact, _ in self.tables.broad]
         if broad and self.settles("refutation", violation, node, *broad):
             return
-        model = self.model(violation, node, *self.tables.local, defer_failure=True, split_returns=(code == "postcondition"))
+        asked = {"obligation": code, **{k: extra[k] for k in ("goal", "callee", "contract_file", "record") if k in extra}}
+        model = self.model(violation, node, *self.tables.local, defer_failure=True, split_returns=(code == "postcondition"),
+                           about=f"rule out this problem ({message})", asked=asked)
         if model is None:
             return
         if self.program.replaying:
@@ -1912,7 +1987,8 @@ class Check:
     def possible(self, clauses, *, inputs=None):
         """Can any input meet these requires clauses?"""
         if not any(definitions.uses(self.program, clause) for clause in clauses):
-            return self.model(self.ops.BoolVal(True), self.fn.node) is not None
+            return self.model(self.ops.BoolVal(True), self.fn.node, existence_only=True,
+                              about="find an input that meets the requires clauses") is not None
         yes = self.ops.BoolVal(True)
         return definitions.example(self, clauses[0], lambda probe, after: yes, lambda: yes,
                                    "found no short input that meets the precondition", inputs=inputs)
@@ -1921,7 +1997,8 @@ class Check:
         """Does the contract rule out any outcome at all?"""
         f, program = self.fn, self.program
         if not any(definitions.uses(program, clause) for clause in (*f.pre, *f.post)):
-            return self.model(self.ops.Not(contract), f.post[0]) is not None
+            return self.model(self.ops.Not(contract), f.post[0], existence_only=True,
+                              about="find a result that this contract rules out") is not None
         if list(f.output_slots) == ["out"] and f.result in (*program.bounds, "Bool") and proof_calls.equation(f):
             return True  # Any other number breaks out==..
         plain = [clause for clause in f.post if not definitions.uses(program, clause)]
@@ -1971,7 +2048,8 @@ class Check:
                 if self.model(self.ops.And(exits, violates(actual)), None) is not None:
                     return
                 # Another permitted outcome might distinguish this output.
-                if self.model(self.ops.And(contract, violates(possible)), rules[0]) is not None:
+                if self.model(self.ops.And(contract, violates(possible)), rules[0], existence_only=True,
+                              about=f"find a change to {name} that this contract rules out") is not None:
                     return
             # Point to a redundant clause, or the declaration if the
             # contract leaves the parameter or return value out entirely.

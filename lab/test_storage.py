@@ -10,7 +10,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.test_file_input import build_c
-from lab import (contracts, focus_proof, instances, prove_vector,
+from lab import (contracts, focus_proof, instances, prove_vector, second_tries,
                  test_focus_proof as focus, test_induction as induction, verified)
 from lab.test_slice_contracts import unpack
 
@@ -177,7 +177,7 @@ int main(void) {
             with patch.object(check.solver, "check", once), patch.object(instances, "impossible", return_value=False):
                 return original(check, condition, site, code, message, **details)
 
-        with patch.object(contracts.Check, "prove", uncertain):
+        with patch.object(contracts.Check, "prove", uncertain), patch.object(second_tries, "WAYS", ()):
             self.verify(COUNTDOWN, "unknown")
             failure = self.verify(COUNTDOWN.replace("append(mut xs,left)", "append(mut xs,left-1)"),
                                   "invariant_step")

@@ -18,7 +18,7 @@ import re
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
 from lab import certificates, module_proofs, promises, prove_vector, proven_arithmetic, storage, versions
-from lab.contracts import OPTIONS, Program, Rejected, solver_problem
+from lab.contracts import Program, Rejected, settings, solver_problem
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, proof_order
 from lab.versions import walk
@@ -402,7 +402,7 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
                   application_sha256=module_proofs.fingerprint(app), c_sha256=sha256(code).hexdigest())
     if not no_z3:
         import z3
-        report["solver"] = {"z3": z3.get_version_string(), **OPTIONS}
+        report["solver"] = settings(z3)
     if any(proofs[symbol].vectors for symbol in holding):
         report["storage"] = {"runtime_helpers_sha256": prove_vector.HELPERS}
     confirm(compiler, file, root, std_root, report)

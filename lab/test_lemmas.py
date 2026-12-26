@@ -264,7 +264,7 @@ pub fn within(n:u8)->Unit requires gate(n) ensures n<=9 = ()
 
     def test_large_index_witness_after_an_inconclusive_search(self):
         import z3
-        from lab import contracts, instances
+        from lab import contracts, instances, second_tries
 
         shutil.copyfile(HALVES, self.root / HALVES.name)
         src = SEARCH.read_text()
@@ -273,6 +273,7 @@ pub fn within(n:u8)->Unit requires gate(n) ensures n<=9 = ()
         def interrupt_sum(check, condition, node, code, message, **kwargs):
             if check.fn.name == "lower_bound" and node.kind == "add" and code == "out_of_range":
                 with (patch.object(check.solver, "check", return_value=z3.unknown),
+                      patch.object(second_tries, "WAYS", ()),
                       patch.object(instances, "impossible", return_value=False)):
                     return prove(check, condition, node, code, message, **kwargs)
             return prove(check, condition, node, code, message, **kwargs)

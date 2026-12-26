@@ -233,7 +233,8 @@ def undecided(program):
 def engine(spec, integer_refutations=0):
     if spec.program.replaying:
         return {"checker": "integer_kernel"}
-    info = {"solver": {"z3": spec.program.ops.get_version_string(), **OPTIONS}}
+    from . import contracts
+    info = {"solver": contracts.settings(spec.program.ops, **OPTIONS)}
     if integer_refutations:
         info["integer_refutations"] = integer_refutations
     return info
@@ -311,6 +312,7 @@ class Obligation:
         self.simplify_words = split or spec.program.replaying
         self.product_guards = split and fn.node.nonlinear()
         self.split_paths = self.product_guards or any(linked_slice(ty, mode) for _, ty, mode in params)
+        self.retried = 0
         self.integer_refutations = 0
         self.products = None if spec.program.replaying else Products(self.ops)
         self.result_check = None
@@ -509,12 +511,19 @@ class Obligation:
                 break
             extra = [part.translate(context) for part in self.products.hide(*some)]
             outcome, solver = refuted(context, [plain, *extra], limits)
+        shorten = outcome == z3.sat and self.regions
+        model = solver.model() if outcome == z3.sat else None
         if outcome == z3.unknown:
-            fail("code_unknown", f"could not decide the code proof for {self.name}",
-                 function=self.name, detail=solver.reason_unknown())
+            from . import contracts, second_tries
+            # Keep every product abstraction and every range of the final try.
+            limit = contracts.OPTIONS["rlimit"]
+            facts = [plain, *extra] if self.regions else [plain]
+            outcome, model, steps, reason = second_tries.ask(facts, "ALL", limit, second_tries.FUNCTION*limit-self.retried)
+            self.retried += steps
+            if outcome == z3.unknown:
+                fail("code_unknown", f"could not decide the code proof for {self.name}", function=self.name, detail=reason)
         if outcome != z3.unsat:
-            model = solver.model()
-            for limit in (0, 1, 2, 4, 8) if self.regions else ():
+            for limit in (0, 1, 2, 4, 8) if shorten else ():
                 # A short slice is easier to read. The claim has already failed.
                 small = z3.And(*(length <= limit for _, length in self.regions))
                 if solver.check(small.translate(context)) == z3.sat:

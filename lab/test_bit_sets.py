@@ -10,7 +10,7 @@ from unittest.mock import patch
 import z3
 
 from lab import (bit_logic, bit_sets, certificates, codeproof, contracts, evaluate, focus_proof, integer_kernel,
-                 integer_terms, local_witness, replay_terms as rt, test_verified as builds, verified)
+                 integer_terms, local_witness, replay_terms as rt, second_tries, test_verified as builds, verified)
 from tools import certify
 
 RULES = {
@@ -772,11 +772,17 @@ fn main()->usize !{}
         for local in (False, True):
             self.assertIsNone(ask(top, most, local))
             self.assertIsNone(ask("n<64", most+1, local))  # The ordinary rules can still prove what they know.
-        error = ask(top, most+1)
-        self.assertEqual((error["code"], error["line"]), ("unknown", 3))
+        # The bit rules still stop here. A separate solver can now prove
+        # the claim on the ordinary representation of the word.
+        with patch.object(second_tries, "WAYS", ()):
+            error = ask(top, most+1)
+            self.assertEqual((error["code"], error["line"]), ("unknown", 3))
+            with patch.object(bit_sets, "BITS", 10):
+                self.assertIsNone(ask(top, 2))
+                self.assertEqual(ask(top, 20)["code"], "unknown")
+        self.assertIsNone(ask(top, most+1))
         with patch.object(bit_sets, "BITS", 10):
-            self.assertIsNone(ask(top, 2))
-            self.assertEqual(ask(top, 20)["code"], "unknown")
+            self.assertIsNone(ask(top, 20))
 
     def test_marks_of_a_part_of_a_text(self):
         shape = """pub fn f(s set:Bytes,a b:usize)->u64 !{{}}

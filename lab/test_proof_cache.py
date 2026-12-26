@@ -19,7 +19,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import contracts, focus_proof, proof_cache, verified
+from lab import certificates, contracts, focus_proof, proof_cache, verified
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/contracts"
@@ -168,8 +168,11 @@ class ProofCacheTests(unittest.TestCase):
         revision = self.export()["revision"]
         self.assertEqual(self.paired()["reused"], 4)
         # Even on a hit an unknown answer for the type itself fails closed.
-        with patch.object(z3.Solver, "check", return_value=z3.unknown), self.assertRaises(contracts.Rejected) as error:
+        with (patch.object(z3.Solver, "check", return_value=z3.unknown),
+              patch.object(certificates, "answer", return_value=(None, None)) as local,
+              self.assertRaises(contracts.Rejected) as error):
             self.solve(self.export())
+        local.assert_called_once()
         self.assertEqual(error.exception.diagnostic["code"], "unknown")
         self.helper.write_text(status.replace("where 100 <= code", "where 600 <= code"))
         self.paired(code="empty_invariant")
