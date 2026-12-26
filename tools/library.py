@@ -56,7 +56,7 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
     if not names or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", n) or n == "main" for n in names):
         raise verified.Failure("code_export", "expected at least one public Slop function name")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, subject=names[0])
-    code, report, program = verified.build_unit(command, library=True, proof=proof, no_z3=no_z3)
+    code, report, program = verified.build_unit(command, library=True, proof=proof, no_z3=no_z3, reuse=True)
     from lab import codeproof, native_proof
 
     if not native_proof.supported(report["usize_bits"]):

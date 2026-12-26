@@ -202,7 +202,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             code, report, program, certificate = recorded(command)
         else:
             code, report, program = verified.build_unit(command, library=library is not None, proof=proof,
-                                                        no_z3=no_z3)
+                                                        no_z3=no_z3, reuse=True)
             certificate = certificates.packed(program.evidence.document) if certified else None
         if library is not None:
             spec = codeproof.library_profile(program, (library, *exports), wasm=True)
