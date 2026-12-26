@@ -4449,7 +4449,7 @@ size_t t_1434;
 size_t t_1447;
 size_t t_1460;
 size_t t_1473;
-size_t t_1521;
+size_t t_1533;
 {
 size_t v_pure = ((size_t)0);
 (void)v_pure;
@@ -4599,7 +4599,12 @@ sl_native(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("PathTree,usize"), SL_BY
 sl_native(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_empty"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,u8,u8"), SL_BYTES("find_control skip_range"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Pattern,Bytes,usize"), SL_BYTES("regex_found"));
-if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1521 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1521!=((size_t)0))))) {
+if (sl_compiler_mode(v_self)) {
+{
+sl_provide(v_self, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("compiler_image"));
+}
+}
+if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1533 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1533!=((size_t)0))))) {
 sl_host_services(v_self);
 } else {
 if (sl_compiler_mode(v_self)) {
@@ -17148,7 +17153,7 @@ size_t t_183;
 Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_buf_append(v_dst, SL_BYTES("slop-focus-v1\n"));
-FileMapping v_image = sl_try_mapping(SL_BYTES("/proc/self/exe"));
+FileMapping v_image = sl_try_mapping(sl_compiler_image());
 (void)v_image;
 if (t_25 = sl_mapping_error(v_image), (t_25==((size_t)0))) {
 sl_focus_frame(v_dst, sl_mapping_bytes(v_image));
@@ -21540,7 +21545,7 @@ v_dir = sl_real_path(v_chosen);
 }
 } else {
 {
-Bytes v_exe = sl_real_path(SL_BYTES("/proc/self/exe"));
+Bytes v_exe = sl_real_path(sl_compiler_image());
 (void)v_exe;
 if (!equal(v_exe, SL_BYTES(""))) {
 {

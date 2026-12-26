@@ -38,7 +38,7 @@ fn standard_directory(in self:Compiler)->Bytes = {
  let mut dir=""
  if chosen!="" then { dir=real_path(chosen) }
  else {
-  let exe=real_path("/proc/self/exe")
+  let exe=real_path(compiler_image())
   if exe!="" {
    let base=entry_directory(exe)
    if base.len>=6 && base[base.len-6..base.len]=="/build" {

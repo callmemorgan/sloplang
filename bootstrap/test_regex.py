@@ -138,6 +138,8 @@ fn main()->usize = sum_files(".",0,2,0,visit)
 
     def test_posix_groups(self):
         self.cases("posix")
+        for start in (0, 1, 3):
+            self.probe("posix", "", b"abc", {0: (start, start), 1: None}, start=start)
         # POSIX leftmost-longest semantics.
         self.probe("posix", "(a|ab)", b"ab", {0: (0, 2), 1: (0, 2)})
 

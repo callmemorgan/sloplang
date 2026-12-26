@@ -118,12 +118,16 @@ static inline int slop_watch_signals(void) {
 // programs that consult the environment instead of calling getcwd().
 static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
                                        Bytes dir, char ***env) {
-#if defined(__linux__) && defined(_GNU_SOURCE) && SLOP_HAVE_SPAWN_CHDIR
+#if ((defined(__linux__) && defined(_GNU_SOURCE)) || defined(__APPLE__)) && SLOP_HAVE_SPAWN_CHDIR
     if (!dir.len) return EINVAL;
     char *name = slop_path_name(dir);
     if (!name) return errno;
     char *absolute = realpath(name, NULL);
+#if defined(__APPLE__) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
+    int rc = absolute ? posix_spawn_file_actions_addchdir(actions, absolute) : errno;
+#else
     int rc = absolute ? posix_spawn_file_actions_addchdir_np(actions, absolute) : errno;
+#endif
     free(name);
     if (rc) { free(absolute); return rc; }
 

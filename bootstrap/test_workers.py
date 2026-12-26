@@ -249,11 +249,13 @@ void slop_crew_trace(const char *event, size_t id, size_t worker, const void *da
     int n=snprintf(log,sizeof log,"trace %s %zu %zu %d %p %zu\n",event,id,worker,getpid(),data,count);
     if (n<0 || n>=(int)sizeof log || write(2,log,n)!=n) abort();
     if (!strcmp(event,"send")) {
+        if (!(fcntl(slop_crew->slots[worker].fd, F_GETFD) & FD_CLOEXEC)) abort();
         // Workers end with their dispatcher, so SIGQUIT may still kill it.
         struct sigaction now;
         if (sigaction(SIGQUIT,NULL,&now) || now.sa_handler==slop_cancel_signal) abort();
     }
     if (!strcmp(event,"receive") && !id) {
+        if (!(fcntl(slop_crew_child->fd, F_GETFD) & FD_CLOEXEC)) abort();
         if (test("before")) _Exit(9);
         if (test("order")) {
             char go;
@@ -312,13 +314,26 @@ class WorkerTests(unittest.TestCase):
         return subprocess.run(cmd, input=source.encode(), capture_output=True, timeout=20)
 
     @classmethod
-    def build(cls, name, source):
+    def build(cls, name, source, *, fragmented=False):
         result = cls.translate(source)
         if result.returncode:
             raise AssertionError(result.stderr[:500])
         exe = cls.work / name
         code = b"#define SLOP_VEC_TRACE\n#define SLOP_CREW_TRACE\n#define main fixture_main\n"
-        build_c(exe, code + result.stdout + b"\n#undef main\n" + HOOKS.encode())
+        c = result.stdout
+        if fragmented:
+            # Exercise Darwin's stream path on Linux too. Force short reads
+            # and writes in both directions, including the publication.
+            c = c.replace(b'#include "system.h"', b'''
+#include <sys/socket.h>
+#define SLOP_CREW_STREAM
+#define send(fd,p,n,f) send(fd,p,(n)>3 ? 3 : (n),f)
+#define recv(fd,p,n,f) recv(fd,p,(n)>2 ? 2 : (n),f)
+#include "system.h"
+#undef send
+#undef recv
+''')
+        build_c(exe, code + c + b"\n#undef main\n" + HOOKS.encode())
         return exe
 
     def invoke(self, exe, mode="", count=2, status=0, workers=2, rows=2):
@@ -354,6 +369,11 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(output, ["137", "5", "142"])
         self.assertEqual([e[1] for e in trace if e[0]=="published"], ["1", "0"])
         self.assertEqual([e[1] for e in trace if e[0]=="retire"], ["0", "1"])
+
+    def test_fragmented_stream_keeps_publication_and_ack_separate(self):
+        exe = self.build("stream", PROGRAM, fragmented=True)
+        self.assertEqual(self.invoke(exe, "order")[0], ["137", "5", "142"])
+        self.assertEqual(self.invoke(exe, "lost", status=1)[0], ["uncertain 137", "5"])
 
     def test_queue_bound_moves_and_long_lived_processes(self):
         output, trace = self.invoke(self.driver, "normal", count=257)

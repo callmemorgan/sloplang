@@ -167,6 +167,7 @@ fn prelude(mut self:Compiler)->Unit = {
  native(shared,"Bool","PathTree,usize","tree_empty")
  service(pure,"usize","Bytes,usize,u8,u8","find_control skip_range")
  service(pure,"Bool","Pattern,Bytes,usize","regex_found")
+ if compiler_mode() { provide("Bytes","","compiler_image") }
  if compiler_mode() && has_request() && type_id(TNamed("CompilerState"))!=0 then host_services()
  else if compiler_mode() {
   provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")

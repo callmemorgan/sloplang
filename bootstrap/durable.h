@@ -3,7 +3,7 @@
 
 // Replace a small record in an existing, trusted local directory. Anchor
 // creation, publication, cleanup and the final sync to one directory fd.
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include "staging.h"
 
 static inline int slop_sync_record(int fd) {
@@ -51,7 +51,7 @@ static inline int slop_replace_record(int dir, const char *leaf, Bytes data, boo
 // the remaining bits carry errno. Never retry a possibly published write.
 static inline size_t sl_0N_file_replace_sync(Bytes path, Bytes data) {
     slop_parent_only();
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     if (!path.len) return 2u * EINVAL;
     char *name = slop_path_name(path);
     if (!name) return 2u * (size_t)errno;

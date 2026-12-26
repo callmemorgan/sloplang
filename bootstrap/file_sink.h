@@ -23,6 +23,8 @@ static inline int slop_publish_new(int dir, const char *tmp, const char *leaf) {
     // Linux RENAME_NOREPLACE. A normal rename could overwrite a file
     // created between the preliminary check and this operation.
     return (int)syscall(SYS_renameat2, dir, tmp, dir, leaf, 1u);
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    return renameatx_np(dir, tmp, dir, leaf, RENAME_EXCL);
 #else
     (void)dir;
     (void)tmp;
@@ -75,7 +77,8 @@ static void slop_release_sink(uint8_t *storage, size_t size) {
 }
 
 static inline int slop_stage_open(FileSink sink, Bytes path) {
-#if defined(__linux__) && defined(SYS_renameat2) && defined(_GNU_SOURCE)
+#if (defined(__linux__) && defined(SYS_renameat2) && defined(_GNU_SOURCE)) || \
+    (defined(__APPLE__) && defined(RENAME_EXCL))
     if (!path.len) return EINVAL;
     sink->name = slop_path_name(path);
     if (!sink->name) return errno;

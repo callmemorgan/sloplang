@@ -9,6 +9,11 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#if defined(__APPLE__) || !defined(SOCK_SEQPACKET) || !defined(SOCK_CLOEXEC) || !defined(MSG_NOSIGNAL)
+// Darwin declares SOCK_SEQPACKET but rejects it for Unix sockets.
+// A stream carries one fixed-size task, one result and a one-byte ack.
+#define SLOP_CREW_STREAM
+#endif
 
 typedef struct { uint32_t tag; size_t value; } SlopCrewRow;
 typedef struct { size_t number, count; } SlopCrewTask;
@@ -22,6 +27,9 @@ typedef struct {
     size_t ticket;
     SlopCrewTask task;
     SlopPublication result;
+#ifdef SLOP_CREW_STREAM
+    size_t received; // A timed wait may end partway through a publication.
+#endif
     bool pending, published;
 } SlopCrewSlot;
 
@@ -126,9 +134,25 @@ static inline SlopVec sl_0N_crew_owner(void) {
 
 static bool slop_crew_write(int fd, const void *message, size_t len) {
     ssize_t n;
+#ifdef SLOP_CREW_STREAM
+    const char *next = message;
+    while (len) {
+#ifdef MSG_NOSIGNAL
+        n = send(fd, next, len, MSG_NOSIGNAL);
+#else
+        n = send(fd, next, len, 0);
+#endif
+        if (n < 0 && errno == EINTR && !slop_interrupt) continue;
+        if (n <= 0) return false;
+        next += n;
+        len -= (size_t)n;
+    }
+    return true;
+#else
     do { n = send(fd, message, len, MSG_NOSIGNAL); }
     while (n < 0 && errno == EINTR && !slop_interrupt);
     return n == (ssize_t)len;
+#endif
 }
 
 static inline size_t sl_0N_crew_start(size_t workers, size_t rows, bool filter) {
@@ -167,7 +191,19 @@ static inline size_t sl_0N_crew_start(size_t workers, size_t rows, bool filter) 
             s->marks = marks;
         }
         int sockets[2];
+#ifndef SLOP_CREW_STREAM
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) { error = errno; break; }
+#else
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets)) { error = errno; break; }
+        for (int j = 0; j < 2; ++j) {
+            if (fcntl(sockets[j], F_SETFD, FD_CLOEXEC)) { error = errno; break; }
+#ifndef MSG_NOSIGNAL
+            int on = 1;
+            if (setsockopt(sockets[j], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on)) { error = errno; break; }
+#endif
+        }
+        if (error) { close(sockets[0]); close(sockets[1]); break; }
+#endif
         s->fd = slop_above_stdio(sockets[0]);
         sockets[1] = slop_above_stdio(sockets[1]);
         pid_t pid = s->fd < 0 || sockets[1] < 0 ? -1 : fork();
@@ -279,7 +315,18 @@ static inline size_t sl_0N_crew_send(size_t i, size_t stamp) {
 static inline Bytes sl_0N_crew_receive(void) {
     SlopCrewSlot *s = slop_crew_child;
     ssize_t n;
+#ifdef SLOP_CREW_STREAM
+    size_t used = 0;
+    while (used < sizeof s->task) {
+        n = recv(s->fd, (char *)&s->task + used, sizeof s->task - used, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) _Exit(!n && !used ? 0 : 2);
+        used += (size_t)n;
+    }
+    n = (ssize_t)used;
+#else
     do { n = recv(s->fd, &s->task, sizeof s->task, 0); } while (n < 0 && errno == EINTR);
+#endif
     if (!n) _Exit(0);
     if (n != sizeof s->task || !s->task.count || s->task.count > slop_crew->rows) _Exit(2);
     SL_CREW_EVENT("receive", s);
@@ -345,7 +392,23 @@ static inline size_t sl_0N_crew_wait(size_t key, size_t timeout) {
     for (;;) {
         if (slop_interrupt) slop_crew_close();
         SlopPublication packet;
+#ifdef SLOP_CREW_STREAM
+        // Do not consume the ack with the result, even if both are ready.
+        ssize_t n;
+        if (s->published) n = recv(s->fd, &packet, 1, MSG_DONTWAIT);
+        else {
+            n = recv(s->fd, (char *)&s->result + s->received, sizeof packet - s->received, MSG_DONTWAIT);
+            if (n > 0) {
+                s->received += (size_t)n;
+                if (s->received < sizeof packet) continue;
+                packet = s->result;
+                s->received = 0;
+                n = sizeof packet;
+            }
+        }
+#else
         ssize_t n = recv(s->fd, &packet, sizeof packet, MSG_DONTWAIT);
+#endif
         if (n > 0) {
             if (!s->published && n == sizeof packet && packet.number == p->next && packet.success <= 1) {
                 s->result = packet;
@@ -399,4 +462,5 @@ static inline bool sl_0N_crew_hit(size_t i) {
 }
 
 #undef SL_CREW_EVENT
+#undef SLOP_CREW_STREAM
 #endif

@@ -18,7 +18,7 @@
 #include <dirent.h>
 #include <signal.h>
 #include <sys/file.h>
-#include <sys/random.h>
+#include "staging.h"
 #include <sys/vfs.h>
 
 // Other variables that the program reads, each ending in a zero byte.
@@ -745,7 +745,11 @@ static int slop_state_create(const char *kind, uint64_t number) {
 }
 static uint64_t slop_state_number(void) {
     uint64_t n = 0;
+#ifdef SLOP_OLD_GLIBC
+    if (slop_urandom(&n)) n = slop_state_now() ^ (uint64_t)getpid() << 40;
+#else
     if (getrandom(&n, sizeof n, 0) != sizeof n) n = slop_state_now() ^ (uint64_t)getpid() << 40;
+#endif
     return n | 1;
 }
 static void slop_state_unlink(const char *kind, uint64_t number) {

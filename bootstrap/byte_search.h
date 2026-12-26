@@ -652,7 +652,13 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
         require(text != NULL, "out of memory");
         memcpy(text, source.data, source.len);
         text[source.len] = 0;
+#ifdef __APPLE__
+        // Darwin rejects an empty ERE. Zero repetitions match at every
+        // offset without introducing a capture or anchoring the match.
+        int rc = regcomp(&p->regex, source.len ? text : "x{0}", REG_EXTENDED | (fold ? REG_ICASE : 0));
+#else
         int rc = regcomp(&p->regex, text, REG_EXTENDED | (fold ? REG_ICASE : 0));
+#endif
         free(text);
         if (rc) {
             char reason[160];

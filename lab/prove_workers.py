@@ -23,8 +23,8 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "8c4d485f2c5ff58bd664685bfa32c721271ce37b19f71b54ed168bf84ed19840"
-RUNTIME = "cf8ab9912d808e3160039e2a048376e9259da257c54c3c8745e7b31ffb9c3af5"
+MODEL = "24d93d579ef5f63b59e33e7398dab769e0af609bb16c417d42240f35e098d3ac"
+RUNTIME = "b43f3f8e6edb0c50d55a32ce13075992632d779bd97635a22b1ff62b71249208"
 CMP = r"(==|!=|<=|>=|<|>)"
 LIMIT = 32
 

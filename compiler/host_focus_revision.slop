@@ -9,9 +9,9 @@ fn focus_frame(dst:Buffer,data:Bytes)->Unit = {
 fn focus_revision(in self:Compiler)->Bytes = {
  let dst=buffer()
  buf_append(dst,"slop-focus-v1\n")
- // Read the image actually executing, including when its path was replaced.
- // On hosts without procfs the launcher supplies the compiler path.
- let image=try_mapping("/proc/self/exe")
+ // Linux can still read the executing image after its path is replaced.
+ // The launcher supplies a fallback if the host cannot locate the image.
+ let image=try_mapping(compiler_image())
  if mapping_error(image)==0 then focus_frame(dst,mapping_bytes(image))
  else {
   let path=real_path(env_value("SLOP_FOCUS_EXE"))

@@ -3,7 +3,7 @@
 // functions are reusable. A private cache still requires a trusted owner.
 #include <dlfcn.h>
 #include <sys/stat.h>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <dirent.h>
 #include <sys/file.h>
 #include <time.h>
@@ -75,7 +75,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
     disk->dir = dir;
     struct stat st;
     if (fstat(dir, &st) || !slop_private(&st)) return;
-    FileMapping exe = sl_try_mapping(SL_BYTES("/proc/self/exe"));
+    FileMapping exe = sl_try_mapping(sl_compiler_image());
     if (exe.error || !exe.data.len) return;
     disk->image = slop_cache_digest(exe.data);
     // This hash only chooses the slot. Full paths, inputs, mode and
@@ -123,7 +123,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
     unit->f_disk_prior = payload;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 static bool slop_cache_put(int fd, Bytes data) {
     size_t pos = 0;
     while (pos < data.len) {

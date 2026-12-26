@@ -2,6 +2,7 @@
 // The parser and compiler have different permissions on one request.
 #include <float.h>
 #include <setjmp.h>
+#include "compiler_image.h"
 typedef ty_CompilerState Compiler;
 typedef ty_CompilerState Parser;
 typedef struct { size_t start, count; } Mark;

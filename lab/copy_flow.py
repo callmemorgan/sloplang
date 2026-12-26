@@ -18,7 +18,7 @@ CONTEXT = "8a8095e497fbae14c890e82304403fd735414e4b6f34b1fa9825803160442c68"
 EMITTED = "c76b1d9c69500a090bdd3c1a99651037c199fede44071d24e5e5a0af546daac3"
 # The copy never calls slice, never makes a word heap and never numbers the
 # keys of a map.
-RUNTIME = "acc627740097740e41dc5e681c0a78fd049e247447a23a76dca3ce908d1e3026"
+RUNTIME = "6a314fe179bfcd445580f706860d41f9cef77d74ec0e9ed1c0d6107b383554c0"
 
 
 def extract(compiler):

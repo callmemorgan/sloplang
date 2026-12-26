@@ -162,6 +162,7 @@ selfhost: build/compiler.slop
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
 	    'fn parse(mut p:Parser)->Unit = ()' "$$@"; }; \
 	if slop_compiler_probe 'type Flag = On | Off' \
+	    'fn image()->Bytes = compiler_image()' \
 	    'fn set_bit(a b:usize)->usize = (a+%b)|1' \
 	    'fn compile(mut self:Compiler)->Unit = if On!=Off { match On { On | Off => () } }' \
 	    | "$$compiler" --compiler > build/probe.c 2> build/probe.err; then \
@@ -670,16 +671,18 @@ blood-memory: apps
 
 # ROOT is also a common environment variable outside Slop. Treat it as
 # an import boundary only when the caller explicitly passes it to make.
-ifneq ($(origin ROOT),command line)
-run: private override ROOT :=
+ifeq ($(origin ROOT),command line)
+RUN_ROOT = $(if $(ROOT),--root "$(ROOT)")
+else
+RUN_ROOT =
 endif
 run: ready
 ifeq ($(origin VERIFY):$(VERIFY),command line:0)
-	@"$(SLOPC)" --no-verify --file "$(FILE)" $(if $(ROOT),--root "$(ROOT)") > build/program.c
+	@"$(SLOPC)" --no-verify --file "$(FILE)" $(RUN_ROOT) > build/program.c
 	@$(NATIVE) build/program < build/program.c
 	@build/program
 else
-	@SLOPC="$(SLOPC)" PYTHON="$(PYTHON)" ./slop run --verify "$(FILE)" $(if $(ROOT),--root "$(ROOT)")
+	@SLOPC="$(SLOPC)" PYTHON="$(PYTHON)" ./slop run --verify "$(FILE)" $(RUN_ROOT)
 endif
 
 clean:
