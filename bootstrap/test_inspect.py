@@ -325,6 +325,29 @@ static int broken_close(int fd) {
         for mode, code in [("read", errno.EIO), ("close", errno.EBADF)]:
             self.assertEqual(self.invoke(exe=exe, mode=mode), f"{code}\n".encode())
 
+    def test_an_open_file_never_stands_in_for_closed_stdin(self):
+        exe = self.work / "closed"
+        build_c(exe, compile_program(b"""use std.inspect.{open_regular}
+fn main()->Unit = match open_regular(arg(0)) {
+ Ok(input)=>{
+  let from=open_input("-")
+  print_line(input_chunk(from,9))
+  print_num(input_error(from))
+  print_bytes(input_chunk(input,9))
+ },
+ Err(e)=>print_line("error")
+}
+"""))
+        (self.work / "a/b").mkdir(parents=True)
+        # The path is followed one name at a time, so the number that is free at the end depends on its depth.
+        for path in ("file", "a/file", "a/b/file", str(self.work / "file")):
+            with self.subTest(path=path):
+                (self.work / path).write_bytes(b"text")
+                run = subprocess.run([exe, path], cwd=self.work, capture_output=True, timeout=10,
+                                     preexec_fn=lambda: os.close(0))
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (0, f"\n{errno.EBADF}\ntext".encode(), b""))
+
     def test_no_descriptor_leak_under_repeated_open_and_failure(self):
         source = b"""use std.inspect.{InspectError,open_regular,read_link}
 fn main()->usize = {

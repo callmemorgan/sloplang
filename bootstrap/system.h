@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "descriptors.h"
 #include "unpack.h"
 #include "path_tree.h"
 #include "chunks.h"
@@ -223,6 +224,8 @@ static inline int slop_open_read(Bytes name, int flags) {
     int fd;
     do { fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | flags); }
     while (fd < 0 && errno == EINTR);
+    // Reading from a closed stdin must fail, not return the text of this file.
+    if (fd >= 0) fd = slop_above_stdio(fd);
     int saved = errno;
     free(path);
     errno = saved;

@@ -66,7 +66,7 @@ static inline int slop_inspect_reader(int pin, const struct stat *entry) {
     if (fstat(fd, &actual) < 0) error = errno;
     else if (!S_ISREG(actual.st_mode) || entry->st_dev != actual.st_dev ||
              entry->st_ino != actual.st_ino) error = ESTALE;
-    if (!error) return fd;
+    if (!error) return slop_above_stdio(fd);
     close(fd);
     errno = error;
     return -1;

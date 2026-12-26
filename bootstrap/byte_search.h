@@ -406,6 +406,7 @@ static inline void *slop_pattern_failure(Bytes *error, const char *message) {
     return NULL;
 }
 
+#include <errno.h>
 #include "pcre.h"
 
 typedef enum { SLOP_ERE, SLOP_PCRE_UTF, SLOP_PCRE_BYTES, SLOP_PATTERN_MODES } SlopPatternMode;
@@ -443,6 +444,7 @@ static inline size_t slop_ere_copy_span(Bytes source) {
 
 typedef struct SlopPattern {
     regex_t regex;
+    bool refers;  // Has something like \1. An escaped backslash before a digit counts too.
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
     size_t copy_span;
 #endif
@@ -660,6 +662,8 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
         }
         p->groups = p->regex.re_nsub;
         p->references = references;
+        for (size_t i = 1; i < source.len && !p->refers; ++i)
+            p->refers = source.data[i-1] == '\\' && source.data[i] >= '1' && source.data[i] <= '9';
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
         p->copy_span = slop_ere_copy_span(source);
 #endif
@@ -711,12 +715,14 @@ typedef struct {
     const char *text;
     regmatch_t *matches;
     size_t count;
-    int flags, result;
+    int flags, result, error;
 } SlopRegexSearch;
 
 static inline void *slop_regex_search(void *data) {
     SlopRegexSearch *search = data;
+    errno = 0;
     search->result = regexec(search->regex, search->text, search->count, search->matches, search->flags);
+    search->error = errno;
     return NULL;
 }
 
@@ -740,12 +746,25 @@ static inline bool slop_regex_apart(SlopRegexSearch *search, size_t stack) {
 // matches. The caller's stack has room for 8,192 of them.
 static inline int slop_regexec(Pattern p, const char *text, size_t len, size_t count,
                                regmatch_t *matches, int flags) {
-    SlopRegexSearch search = {&p->regex, text, matches, count, flags, 0};
+    SlopRegexSearch search = {&p->regex, text, matches, count, flags, 0, 0};
+    regmatch_t again = {0};
+#ifdef REG_STARTEND
+    again.rm_so = matches[0].rm_so;
+    again.rm_eo = matches[0].rm_eo;
+#endif
     if (!p->references || len <= 8192 / p->references) slop_regex_search(&search);
     else require(len <= ((size_t)1 << 20) / p->references &&
                  slop_regex_apart(&search, len * p->references * 1024),
                  "text too long for a pattern that repeats a back reference");
-    return search.result;
+    // glibc reports allocation failure as a miss. A successful allocation can
+    // also leave ENOMEM behind, so accept a miss only if a second search
+    // confirms it cleanly. With back references even a match can be wrong.
+    if (search.error != ENOMEM || (search.result != REG_NOMATCH && !p->refers)) return search.result;
+    if (p->refers) return REG_ESPACE;
+    search.matches = &again;
+    search.count = 1;
+    slop_regex_search(&search);
+    return search.result == REG_NOMATCH && search.error != ENOMEM ? REG_NOMATCH : REG_ESPACE;
 }
 
 // ^ and $ refer to the entire slice. Searching from a later byte does not

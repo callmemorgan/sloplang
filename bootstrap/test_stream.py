@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import resource
 import shlex
 import subprocess
 import sys
@@ -281,6 +282,38 @@ fn main()->Unit = {
         with os.fdopen(reader, "rb") as stdin, os.fdopen(writer, "wb"):
             os.set_blocking(reader, False)
             self.assertEqual(self.invoke(stdin=stdin), f"0\n0\n{errno.EAGAIN}\n".encode()*2)
+
+    def test_an_open_file_never_stands_in_for_closed_stdin(self):
+        self.build("""
+fn main()->Unit = {
+  let f = open_input("file")
+  let g = open_input("file")
+  input_reopen(f,"file")
+  print_num(input_error(f))
+  print_num(input_error(g))
+  let from = open_input("-")
+  print_line(input_chunk(from,2))
+  print_num(input_error(from))
+  print_line(if stdin_is_pipe() then "pipe" else "closed")
+  print_line(input_chunk(f,4))
+  print_line(input_chunk(g,4))
+  flush_stdout()
+  print_bytes(stdin_chunk(2))
+}
+""")
+        (self.work / "file").write_bytes(b"text")
+        self.assertEqual(self.invoke(data=b"abcd"), b"0\n0\nab\n0\npipe\ntext\ntext\ncd")
+        # With a limit of 3, no descriptor above the standard ones is left.
+        for limit, code, text in ((None, 0, "text"), (3, errno.EINVAL, "")):
+            def prepare():
+                os.close(0)
+                if limit:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+            with self.subTest(limit=limit):
+                run = subprocess.run([self.exe], cwd=self.work, capture_output=True, timeout=10, preexec_fn=prepare)
+                expected = f"{code}\n{code}\n\n{errno.EBADF}\nclosed\n{text}\n{text}\n"
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, expected.encode(), b"Slop runtime error: input error\n"))
 
     def test_zero_request_does_not_masquerade_as_eof(self):
         self.build('fn main()->Unit = print_bytes(input_chunk(open_input("-"),0))')

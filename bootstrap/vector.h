@@ -71,7 +71,12 @@ static inline SlopView slop_slice_view(SlopSlice slice) {
 }
 
 static inline Bytes slop_view_bytes(SlopView view) {
+#ifdef SLOP_WASM_STANDALONE
+    // An empty slice keeps its address here too, as in slice().
+    return (Bytes){view.data, view.len};
+#else
     return (Bytes){view.len ? view.data : (const void *)"", view.len};
+#endif
 }
 
 // The pointer of an empty slice can be null, and C does not define adding

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import random
+import resource
 import shlex
 import struct
 import subprocess
@@ -19,6 +20,7 @@ HARNESS = rb"""
 #ifdef SEARCH_GNU
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <regex.h>
 #if defined(__linux__) && defined(SEARCH_GNU)
 #include <sys/mman.h>
@@ -43,8 +45,22 @@ static inline size_t counted_utf8(Bytes s) {
     validated += s.len;
     return sl_utf8_error(s);
 }
+// Answer like glibc when malloc fails, for this many calls. A negative number
+// leaves the error of a failed malloc behind after a normal search.
+static int starved;
+static inline int starved_regexec(const regex_t *re, const char *text, size_t n, regmatch_t *m,
+                                  int flags) {
+    int rc = REG_NOMATCH;
+    if (starved > 0) m[0].rm_so = m[0].rm_eo = -1;
+    else rc = regexec(re, text, n, m, flags);
+    if (!starved) return rc;
+    starved += starved < 0 ? 1 : -1;
+    errno = ENOMEM;
+    return rc;
+}
 // Count the manual long-needle loop too. Its first byte was found by memchr.
 #define SLOP_SEARCH_TRACE(n) (compared += (n))
+#define regexec starved_regexec
 #define malloc counted_alloc
 #define memcmp counted_compare
 #define sl_utf8_error counted_utf8
@@ -52,6 +68,7 @@ static inline size_t counted_utf8(Bytes s) {
 #undef sl_utf8_error
 #undef memcmp
 #undef malloc
+#undef regexec
 #undef SLOP_SEARCH_TRACE
 
 static uint8_t *take(FILE *in, size_t n) {
@@ -233,6 +250,31 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
+    if (argc == 5 && !strcmp(argv[1], "starved")) {
+        Pattern re = sl_regex_compile((Bytes){(const uint8_t *)argv[3], strlen(argv[3])}, false);
+        starved = atoi(argv[2]);
+        errno = ENOMEM;  // Left over from something else.
+        Bytes s = {(const uint8_t *)argv[4], strlen(argv[4])};
+        puts(sl_regex_capture_start(re, s, 0, 1) == SIZE_MAX ? "none" : "match");
+        return 0;
+    }
+    // glibc keeps every matcher state it builds, and random text leads to a
+    // large new one at nearly every byte. One byte gives the right answer.
+    if (argc == 2 && !strcmp(argv[1], "states")) {
+        Pattern re = sl_regex_compile((Bytes){(const uint8_t *)"^[ab]*a[ab]{200}$", 17}, false);
+        uint8_t text[400];
+        uint32_t bits = 1;
+        for (int i = 0; i < 100; ++i) {
+            for (size_t j = 0; j < sizeof text; ++j) {
+                bits = bits * 1103515245 + 12345;
+                text[j] = bits >> 16 & 1 ? 'a' : 'b';
+            }
+            bool found = sl_regex_found(re, (Bytes){text, sizeof text}, 0);
+            if (found != (text[sizeof text - 201] == 'a')) { puts("wrong"); return 0; }
+        }
+        puts("right");
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "fail")) {
         size_t n = (size_t)strtoul(argv[2], NULL, 10);
         uint8_t *message = take(stdin, n);
@@ -394,6 +436,44 @@ class SearchRuntimeTests(unittest.TestCase):
                                     capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 2)
             self.assertIn(b"binary regex subjects require REG_STARTEND", result.stderr)
+
+    def test_regex_that_runs_out_of_memory_is_not_a_miss(self):
+        exe = self.build("plain", "-DSEARCH_GNU")
+        stop = (2, b"", b"bootstrap failure: regex match failed\n")
+        found, none = (0, b"match\n", b""), (0, b"none\n", b"")
+        # malloc can also leave ENOMEM behind and succeed. Then the first no was
+        # right, and the second one has no error. A back-reference gets no second
+        # try, since even a match can be wrong. If it repeats, a long text is
+        # searched in another thread, which has its own errno.
+        repeated, long = r"a(b|a)(\1)*c", "x" * 9000
+        for calls, pattern, text, expected in (
+                (0, "(b)", "ab", found), (0, "(b)", "aa", none), (1, "(b)", "ab", stop),
+                (1, "(b)", "aa", none), (2, "(b)", "aa", stop),
+                (0, r"(b)\1", "ab", none), (1, r"(b)\1", "ab", stop),
+                (-1, "(b)", "ab", found), (-1, "(b)", "aa", none), (-1, r"(b)\1", "abb", stop),
+                (0, repeated, long + "aaac", found), (0, repeated, long, none),
+                (1, repeated, long + "aaac", stop), (-1, repeated, long, stop)):
+            with self.subTest(calls=calls, pattern=pattern, text=text[-9:]):
+                run = subprocess.run([exe, "starved", str(calls), pattern, text],
+                                     capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/maps"), "Linux address-space limit")
+    def test_regex_under_a_memory_limit(self):
+        exe = self.build("plain", "-DSEARCH_GNU")
+        ran_out = False
+        for limit in (64, 128):
+            with self.subTest(megabytes=limit):
+                run = subprocess.run([exe, "states"], capture_output=True, timeout=60,
+                                     preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS,
+                                                                           (limit << 20,) * 2))
+                if run.stdout == b"right\n":
+                    continue
+                ran_out = True
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, b"", b"bootstrap failure: regex match failed\n"))
+        if not ran_out:
+            self.skipTest("this regex engine needs little memory")
 
     def test_regex_takes_a_bounded_slice_or_copies_only_the_required_suffix(self):
         size = 512 * 1024

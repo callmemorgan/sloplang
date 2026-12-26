@@ -119,6 +119,13 @@ LINE = """pub fn f(in src:[u8],mut dst:[u8])->usize !{{state}}
 }}
 """
 REST = "all(0,dst.len,|i| dst[i]==(if i<out then src[i] else old(dst[i])))"
+COPY = """fn copy(in src:[u8],mut dst:[u8])->Unit !{state} requires src.len<=dst.len
+  ensures all(0,dst.len,|i| dst[i]==(if i<src.len then src[i] else old(dst[i])))
+= {
+  for i in 0..src.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then src[j] else old(dst[j]))) { dst.set(i,src[i]) }
+}
+"""
 PROGRAMS = (
     ("copies_a_line", None, "", LINE.format(tail=REST, done="")),
     # Loop free, so it is quick to check. The result and the bytes are both fixed.
@@ -159,6 +166,25 @@ pub fn f(mut dst:[u8],a b:usize)->Unit !{state}
 pub fn f(mut dst:[u8])->u8 !{state}
   ensures out==(if dst.len>0 then dst[0] else 7) && all(0,dst.len,|j| dst[j]==old(dst[j]))
 = first_or(dst,7)
+"""),
+    # Lent bytes keep the address of their slice, even if it is empty. An empty literal is stored data.
+    ("reads_one_slice_and_writes_another", None, "", COPY+"""pub fn f(mut a b:[u8])->Unit !{state} requires a.len==b.len
+  ensures all(0,b.len,|i| b[i]==old(a[i])) && all(0,a.len,|i| a[i]==old(a[i]))
+= copy(a,mut b)
+"""),
+    ("lends_and_then_writes", None, "", COPY+"""pub fn f(mut a b:[u8],at:usize)->u8 !{state} requires at<a.len && a.len==b.len
+  ensures all(0,b.len,|i| b[i]==old(a[i]))
+  ensures out==old(a[at]) && all(0,a.len,|i| a[i]==(if i==at then 1 else old(a[i])))
+= {
+  copy(a,mut b)
+  let v=a[at..a.len]
+  let x=v[0]
+  a.set(at,1)
+  let u=b[0..b.len]
+  let y=u[at]
+  let w=a[at..a.len]
+  if w[0]==1 then y else x
+}
 """),
     # The wrapper has to compare all three pairs.
     ("two_of_three_change", None, "", """pub fn f(in src:[u8],mut a b:[u8])->Unit !{state}
