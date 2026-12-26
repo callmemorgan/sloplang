@@ -1,7 +1,5 @@
 """Check the native compiler's end_of loop and the arithmetic at its two call sites."""
 
-import argparse
-import json
 import operator
 import sys
 from hashlib import sha256
@@ -9,6 +7,7 @@ from hashlib import sha256
 import z3
 
 from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_path, compiler_source
+from lab.proof_cli import run_compiler
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 WIDTHS = (32, 64)
@@ -473,16 +472,8 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler",
-                        help="native slopc executable (default: build/slopc)")
-    args = parser.parse_args()
-    try:
-        print(json.dumps(verify(compiler=args.compiler), indent=2))
-    except (ValueError, OSError, RecursionError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        return 1
-    return 0
+    return run_compiler(verify, __doc__, errors=(RecursionError,),
+                        compiler_help="native slopc executable (default: build/slopc)")
 
 
 if __name__ == "__main__":

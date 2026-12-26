@@ -1,8 +1,6 @@
 """Check UTF-8 recognition, scalar counts and byte ranges on validated Text."""
 
-import argparse
 from hashlib import sha256
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +10,7 @@ import z3
 from bootstrap.sources import compiler_path
 from lab import utf8_flow
 from lab.emitted import Captures
+from lab.proof_cli import run_compiler
 from lab.prove_range import OPTIONS, Proof
 from lab.prove_scan import RELATIONS
 
@@ -198,10 +197,4 @@ def verify(compiler=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler")
-    try:
-        print(json.dumps(verify(parser.parse_args().compiler), indent=2))
-    except (OSError, ValueError, subprocess.SubprocessError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run_compiler(verify, __doc__, errors=(subprocess.SubprocessError,)))

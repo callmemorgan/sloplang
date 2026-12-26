@@ -350,7 +350,7 @@ verified-contracts:
 # that source. After an edit to it, the proof fails until someone reviews it.
 verified-models:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_prove_bounds lab.test_prove_scan lab.test_prove_tokenizer lab.test_prove_decimal \
+	    lab.test_proof_cli lab.test_prove_bounds lab.test_prove_scan lab.test_prove_tokenizer lab.test_prove_decimal \
 	    lab.test_prove_successor lab.test_prove_progress lab.test_prove_report lab.test_prove_stream lab.test_prove_copy lab.test_prove_text \
 	    lab.test_prove_history lab.test_prove_format lab.test_prove_vector lab.test_prove_range lab.test_prove_workers
 
@@ -518,7 +518,7 @@ tests-runtime:
 tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    tools.test_cli tools.test_isolation tools.test_fmt tools.test_rename tools.test_refs tools.test_guide tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
-	    tools.test_wasm tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
+	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
 	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card

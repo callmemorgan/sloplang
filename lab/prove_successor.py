@@ -1,6 +1,5 @@
 """Check when the compiler can leave out the check of i+1 for a range index or a simple counter."""
 
-import argparse
 import json
 import sys
 from collections import Counter
@@ -10,6 +9,7 @@ import z3
 
 from bootstrap.sources import compiler_path, compiler_source
 from lab import prove_scan as scan
+from lab.proof_cli import run_compiler
 from lab.proof_kinds import kind_is, node_is, type_is
 from lab.prove_bounds import (
     check_bindings,
@@ -351,16 +351,8 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler")
-    args = parser.parse_args()
-    try:
-        print(json.dumps(verify(compiler=args.compiler), indent=2))
-    except (KeyError, IndexError, TypeError, AttributeError, ValueError, OSError,
-            RecursionError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        return 1
-    return 0
+    return run_compiler(verify, __doc__,
+                        errors=(KeyError, IndexError, TypeError, AttributeError, RecursionError))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,15 @@
 """Check a source-pinned model of sl_skip_range, independent of the Slop build."""
 
 from hashlib import sha256
-import json
 from pathlib import Path
 import sys
 
 import z3
+
+if __package__:
+    from .proof_cli import run
+else:
+    from proof_cli import run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,8 +171,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (ValueError, OSError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

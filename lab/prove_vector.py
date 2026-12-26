@@ -1,13 +1,14 @@
 """Check vector growth and byte offsets in a source-pinned model of the C helpers."""
 
 from hashlib import sha256
-import json
 from pathlib import Path
 import sys
 
 if __package__:
+    from .proof_cli import run
     from .runtime_proof import model
 else:
+    from proof_cli import run
     from runtime_proof import model
 
 
@@ -206,9 +207,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    import z3
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (OSError, ValueError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

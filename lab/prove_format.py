@@ -1,6 +1,5 @@
 """Check the arithmetic of number_text in std/core.slop at both usize widths."""
 
-import json
 import re
 import sys
 from hashlib import sha256
@@ -9,8 +8,10 @@ from pathlib import Path
 import z3
 
 if __spec__ is None:
+    from proof_cli import run
     from prove_range import OPTIONS, Proof
 else:
+    from lab.proof_cli import run
     from lab.prove_range import OPTIONS, Proof
 
 SOURCE = Path(__file__).resolve().parents[1] / "std/core.slop"
@@ -96,8 +97,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (OSError, ValueError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

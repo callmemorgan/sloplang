@@ -1,12 +1,12 @@
 """Check the arithmetic behind the native compiler's while-loop shortcuts."""
 
 from hashlib import sha256
-import json
 from pathlib import Path
 import sys
 
 import z3
 
+from lab.proof_cli import run
 from lab.prove_range import OPTIONS, Proof
 
 
@@ -77,8 +77,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (OSError, ValueError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

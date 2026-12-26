@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prove the arithmetic guards and overflow modes in a hand model of bootstrap/integers.h."""
 
-import json
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -9,8 +8,10 @@ from pathlib import Path
 import z3
 
 if __spec__ is None:  # Direct script invocation from outside the checkout.
+    from proof_cli import run
     from prove_range import OPTIONS, Proof
 else:
+    from lab.proof_cli import run
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -248,8 +249,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (OSError, ValueError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

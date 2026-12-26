@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from tools.tree_reader import TreeError, read_tree
+
 
 WORD = 64
 INTEGERS = {}
@@ -81,18 +83,15 @@ def parse(compiler, source):
     run = native([compiler, "--tree"], source)
     if run.returncode:
         raise Rejected(run.stderr.decode(errors="replace").strip() or "syntax error")
-    stack = []
-    for line in run.stdout.decode().splitlines():
-        event, start, end, count, kind = line.split()
-        start, end, count = int(start), int(end), int(count)
-        args = tuple(stack[len(stack)-count:]) if event == "N" and count else ()
-        if count:
-            del stack[len(stack)-count:]
+
+    def make_node(kind, start, end, children):
         # The span of a name is the name itself. A longer node keeps its text for messages.
-        stack.append(Node(kind, start, end, args, source[start:end].decode(errors="replace")))
-    if len(stack) != 1 or stack[0].kind != "start":
-        raise Unsupported("the compiler printed an unexpected syntax tree")
-    return stack[0]
+        return Node(kind, start, end, tuple(children), source[start:end].decode(errors="replace"))
+
+    try:
+        return read_tree(run.stdout, len(source), make_node)
+    except TreeError:
+        raise Unsupported("the compiler printed an unexpected syntax tree") from None
 
 
 @dataclass(eq=False, repr=False, slots=True)

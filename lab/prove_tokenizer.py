@@ -1,6 +1,5 @@
 """Check next_token against the Slop parser's scan_one progress contract."""
 
-import argparse
 from hashlib import sha256
 import json
 import re
@@ -10,6 +9,7 @@ import z3
 
 from bootstrap.sources import BUILTINS, HOST_RECEIVERS, compiler_path, compiler_source
 from lab import prove_scan as scan
+from lab.proof_cli import run_compiler
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
@@ -340,15 +340,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler")
-    args = parser.parse_args()
-    try:
-        print(json.dumps(verify(compiler=args.compiler), indent=2))
-    except (ValueError, OSError, RecursionError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        return 1
-    return 0
+    return run_compiler(verify, __doc__, errors=(RecursionError,))
 
 
 if __name__ == "__main__":

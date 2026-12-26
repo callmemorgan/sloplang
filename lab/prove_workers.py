@@ -6,15 +6,16 @@ a submission. This is a safety argument, with no scheduling assumption.
 """
 
 from hashlib import sha256
-import json
 import operator
 from pathlib import Path
 import re
 import sys
 
 if __package__:
+    from .proof_cli import run
     from .runtime_proof import model
 else:
+    from proof_cli import run
     from runtime_proof import model
 
 # Verified builds use this protocol without importing the compiler lab.
@@ -168,9 +169,4 @@ def verify(source=None):
 
 
 if __name__ == "__main__":
-    import z3
-    try:
-        print(json.dumps(verify(), indent=2))
-    except (OSError, ValueError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run(verify))

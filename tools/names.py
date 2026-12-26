@@ -15,6 +15,11 @@ import re
 import subprocess
 import sys
 
+if __package__:
+    from .tree_reader import read_tree
+else:
+    from tree_reader import read_tree
+
 RECORDS = {"record", "private_record", "opaque_record"}
 CALLBACKS = {"callback", "static_callback"}
 BINDS = {"bind", "mutable", "typed_bind", "typed_mutable", "ghost"}
@@ -159,25 +164,22 @@ class Program:
             except (ValueError, KeyError, TypeError):
                 raise Died("does_not_compile", text or f"the compiler exited with {result.returncode}") from None
             raise Problem("does_not_compile", MESSAGES.get(message, message), File(path, source), start, end)
-        # Each line has a depth, where the node starts and ends, how many kids it has and its kind.
-        words = result.stdout.decode().split()
-        counts, kinds = list(map(int, words[3::5])), words[4::5]
-        stack, names, shape = [], [], list(zip(kinds, counts))
-        for start, end, count, kind in zip(map(int, words[1::5]), map(int, words[2::5]), counts, kinds):
-            if count:
-                node = Node(kind, start, end, stack[-count:])
-                del stack[-count:]
-            else:
-                node = Node(kind, start, end, [])
-                if kind == "NAME":
-                    node.text = source[start:end].decode()
-                    names.append(node)
-            stack.append(node)
-        # A pipe lists its input before its callee, as the source does.
+
+        names, shape = [], []
+
+        def make_node(kind, start, end, kids):
+            shape.append((kind, len(kids)))
+            node = Node(kind, start, end, kids)
+            if not kids and kind == "NAME":
+                node.text = source[start:end].decode()
+                names.append(node)
+            return node
+
+        root = read_tree(result.stdout, len(source), make_node)
         names.sort(key=lambda name: name.start)
         for index, name in enumerate(names):
             name.index = index
-        self.trees[source] = stack[0], names, shape
+        self.trees[source] = root, names, shape
         return self.trees[source]
 
     def label(self, path):

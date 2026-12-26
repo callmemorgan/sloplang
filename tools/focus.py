@@ -10,6 +10,7 @@ import sys
 
 from bootstrap.sources import BUILTINS, COMPILER_SERVICES, CORE, HOST, HOST_RECEIVERS, compiler_path, compiler_source
 from tools.diagnostics import Diagnostic, edit_error, locate, native
+from tools.tree_reader import read_tree
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,37 +70,29 @@ def module_path(root, path):
     return target
 
 
+def focus_node(kind, start, end, children):
+    opaque = kind == "opaque_record"
+    if kind == "private_record" or opaque:
+        kind = "record"
+    elif kind == "static_callback":
+        kind = "callback"
+    elif kind == "pipe":
+        if len(children) < 2:
+            raise ValueError("missing pipe arguments")
+        children[0], children[1] = children[1], children[0]
+        kind = "call"
+    elif kind == "public":
+        # Keep fn/type offsets for tree consumers and preserve the full
+        # declaration for context and edit boundaries.
+        if len(children) != 1 or children[0].kind not in ("function", "tags", "record", "callback"):
+            raise ValueError("malformed public declaration")
+        item = children[0]
+        return Node(item.kind, item.start, item.end, item.children, start, item.opaque)
+    return Node(kind, start, end, tuple(children), opaque=opaque)
+
+
 def declarations(compiler, data):
-    # The native parser emits children before parents, with byte offsets.
-    stack = []
-    for record in native(compiler, data, "--tree").splitlines():
-        event, lo, hi, count, kind = record.decode("ascii").split()
-        opaque = kind == "opaque_record"
-        if kind == "private_record" or opaque:
-            # Context keeps the source declaration, including the modifier.
-            kind = "record"
-        elif kind == "static_callback":
-            kind = "callback"
-        base = len(stack) - int(count)
-        if event not in ("L", "N") or not 0 <= base <= len(stack) or not 0 <= int(lo) <= int(hi) <= len(data):
-            raise ValueError("malformed syntax tree")
-        if kind == "pipe":
-            if int(count) < 2:
-                raise ValueError("missing pipe arguments")
-            stack[base], stack[base + 1] = stack[base + 1], stack[base]
-            kind = "call"
-        if kind == "public":
-            # Keep fn/type offsets for tree consumers and preserve the full
-            # declaration for context and edit boundaries.
-            if int(count) != 1 or stack[base].kind not in ("function", "tags", "record", "callback"):
-                raise ValueError("malformed public declaration")
-            item = stack[base]
-            stack[base] = Node(item.kind, item.start, item.end, item.children, int(lo), item.opaque)
-        else:
-            stack[base:] = [Node(kind, int(lo), int(hi), tuple(stack[base:]), opaque=opaque)]
-    if len(stack) != 1 or stack[0].kind != "start":
-        raise ValueError("missing syntax tree")
-    return stack[0].children
+    return read_tree(native(compiler, data, "--tree"), len(data), focus_node).children
 
 
 def declaration_spans(compiler, data):

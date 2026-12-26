@@ -1,6 +1,5 @@
 """Check the translated TypeScript runtime's bytes and maps on a 64-bit heap."""
 
-import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,6 +8,7 @@ import subprocess
 import z3
 
 from lab.focus_proof import Failure
+from lab.proof_cli import compiler_parser
 from lab.ts_bytes import check_bytes
 from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts, trap_guard
 from lab.ts_iteration import check_iteration
@@ -480,8 +480,7 @@ def verify(compiler=None, *, translated=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--compiler")
+    parser = compiler_parser(__doc__, allow_abbrev=False)
     parser.add_argument("--translated", type=Path, help="also match the runtime prefix in generated Slop")
     args = parser.parse_args()
     try:

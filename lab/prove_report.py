@@ -5,15 +5,14 @@ allocation here is one logical vector backing store. Successful realloc
 changes its capacity or address and preserves exactly one owner.
 """
 
-import argparse
 from dataclasses import asdict, dataclass, replace
-import json
 import subprocess
 import sys
 
 import z3
 
 from lab import prove_vector, report_flow
+from lab.proof_cli import run_compiler
 from lab.prove_range import OPTIONS, Proof
 
 
@@ -223,10 +222,4 @@ def verify(compiler=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=str)
-    try:
-        print(json.dumps(verify(parser.parse_args().compiler), indent=2))
-    except (OSError, ValueError, subprocess.SubprocessError, z3.Z3Exception) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(run_compiler(verify, __doc__, errors=(subprocess.SubprocessError,)))
