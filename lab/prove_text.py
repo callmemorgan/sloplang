@@ -21,7 +21,7 @@ ENTRY = ROOT / "examples/text.slop"
 RUNTIME = ROOT / "bootstrap/runtime.h"
 # The two branches of slice differ only in the address of an empty slice, and
 # this model has no addresses.
-MODEL = "8ce10e4f347870cd26445c96231730c4b513ac868a38264edb67f481052693e4"
+MODEL = "9aac85275f2fed0b809cf7c52cf18060febd9414e3e7bce91c942db7c44c0d65"
 
 
 def generate(compiler, target):
