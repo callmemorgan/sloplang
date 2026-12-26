@@ -105,7 +105,15 @@ fn main()->usize = {
     }
     if !open || !fine { break }
   }
-  if fine then 0 else 1
+  input_close(input)
+  if !fine { return 1 }
+  let code=input_error(input)
+  if code!=0 {
+    err_bytes("cannot read standard input: ")
+    err_line(error_text(code))
+    return 1
+  }
+  0
 }
 
 // Too large for a node or a client if this is no number

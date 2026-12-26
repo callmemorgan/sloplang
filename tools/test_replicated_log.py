@@ -295,6 +295,21 @@ def compile_program(source, root, binary, hook=None):
     return binary
 
 
+def check_stdin_error(case):
+    """Reading a directory fails immediately. An empty pipe ends normally."""
+    folder = case.folder()
+    command = [case.program("real"), folder / "state", "0", "1"]
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        run = subprocess.run(command, stdin=fd, capture_output=True, timeout=10)
+    finally:
+        os.close(fd)
+    error = b"cannot read standard input: " + os.strerror(errno.EISDIR).encode() + b"\n"
+    case.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", error))
+    run = subprocess.run(command, input=b"", capture_output=True, timeout=10)
+    case.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+
+
 def edited(folder, edits=()):
     """Copy the example and its test and change them."""
     for file in (NODE, TEST):
@@ -833,6 +848,9 @@ class ReplicatedLogTests(unittest.TestCase):
             except AssertionError:
                 taken.append(cut)
         self.assertEqual(taken, [])
+
+    def test_stdin_error(self):
+        check_stdin_error(self)
 
     def test_a_state_file_that_does_not_work(self):
         folder = self.folder()

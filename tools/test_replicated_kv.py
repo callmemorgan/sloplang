@@ -1296,6 +1296,9 @@ class ReplicatedKvTests(unittest.TestCase):
                 taken.append(line[:end])
         self.assertEqual(taken, [])
 
+    def test_stdin_error(self):
+        test_replicated_log.check_stdin_error(self)
+
     def test_files_that_do_not_work(self):
         folder = self.folder()
         self.check_failure(self.run_real(folder, b"tick\n" * 9), folder, b"cannot read the state of this node", errno.EISDIR)
