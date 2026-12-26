@@ -567,7 +567,7 @@ To find out why, we removed one cost at a time from a copy of the runtime or the
 - **Loop checks** test at run time that every `while` loop makes progress. Without them, `lower_bound` runs 30% fewer instructions, `brackets` 27% fewer, `varint_sum` 17% fewer and `lexer` 14% fewer.
 - **Mutable vectors** are copied into a function and back out on every call. Passing a pointer instead saves `grid_path` 30%, but costs `hash_count` 19% and `stack_machine` 5%.
 
-Together, the last two changes would save 6% on average. We haven't explained the gaps in `byte_search`, `hash_count` and `tree_lookup`.
+Together, the last two changes would save 6% on average. The gaps in three other kernels come mostly from single checks in their busiest loops. `byte_search` reads `text[at+i]`, which checks both the sum and the index. Without those two checks, it runs 32% fewer instructions. `hash_count` runs 16% fewer without the overflow check in `start+step`, and `tree_lookup` runs 15% fewer without the checks on its loop and its counter of visited nodes.
 
 ### Code size
 
@@ -644,7 +644,7 @@ For the projects, the one-line edit rewords a message in a file that no other fi
 - **Building** in Slop is nearly all done by the C compiler. Slop's own part is about 1% of the work. With GCC, a kernel takes 1.3 times as many instructions as in Go and 6 times as many as a debug build in Rust. After a one-line edit to a project, it takes 3.5 times as many as in Go and 14 times as many as Rust's debug build, because Slop builds everything again. Clang does the same job with 1.6 times fewer instructions for the kernels and 2.3 times fewer for the projects. On average, C++ costs more than Slop with the same compiler, mostly because it reads large standard headers.
 - **Proving** costs much more than finding mistakes. `slop check --partial` takes about 80 times as many instructions as a check without proofs for a kernel, and 60 times as many for a project. On average, that is still less than a C++ check.
 
-Slop can't prove any of these programs as a whole yet. With `--partial`, it proves the functions it can. The next table shows what full proofs cost for the programs in [examples/contracts](../../examples/contracts). They are much smaller than the kernels, so don't compare the two tables.
+Slop can't prove any of these programs as a whole yet. `--partial` proves single functions, but it doesn't get far here either. It proves none of the functions in the kernels and 1 of the 116 in the projects. The next table shows what full proofs cost for the programs in [examples/contracts](../../examples/contracts). They are much smaller than the kernels, so don't compare the two tables.
 
 <!-- proof cost -->
 | Millions of instructions (CPU time) | 42 proved programs |
