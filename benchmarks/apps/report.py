@@ -77,7 +77,7 @@ def changes(saved):
             cells = []
             for i, version in enumerate(versions):
                 text = mean(ratios(saved, app, other, part, version), spread=False)
-                cells.append(f"**{text}**" if part >= NEW[app] or part > PARTS[i] else text)
+                cells.append(f"**{text}**" if part >= NEW[app] or i < PARTS.index(part) else text)
             lines.append(f"| `{app}` | {code(other)} | {SETS[part]} set | {' | '.join(cells)} |")
     return "\n".join(lines) + "\n"
 
