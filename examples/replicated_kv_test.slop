@@ -17,8 +17,8 @@ use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,networ
 // The last two nodes of the network have a caller each. The other two callers share a node
 // with a server and only read. If that node is cut off, they can still ask this server.
 fn servers(net:Net)->usize !{} = nodes(net)-2
-// With five servers, each write changes two keys and each read takes a snapshot of
-// both. Give the whole map one history. Other runs can check each key independently.
+// With five servers, compare and swap one key while others read or write a pair.
+// Give the whole map one history. Other runs can check each key independently.
 fn pairs(net:Net)->Bool !{} = servers(net)==5
 fn service(net:Net)->Model !{} = if pairs(net) then key_values else register
 
@@ -90,7 +90,7 @@ fn begin_call(net:Net,test:Test,caller:usize)->Unit !{alloc,state} = {
   let near=home(net,caller)
   if dice/20%2==0 { set(test,caller,target(),if near<servers(net) then near else dice/40%servers(net)) }
   let read=kind<4 || near<servers(net)
-  let what=if pairs(net) then (if read then "get2" else "put2") else if read then "get" else if kind<7 then "put" else "cas"
+  let what=if read then (if pairs(net) then "get2" else "get") else if kind>=7 then "cas" else if pairs(net) then "put2" else "put"
   let text=if dice/160%8==0 then "" else say("t",caller,say(".",number,""))
   let more=buffer()
   if what=="cas" {
@@ -101,7 +101,7 @@ fn begin_call(net:Net,test:Test,caller:usize)->Unit !{alloc,state} = {
     buf_push(more,9)
     buf_append(more,text)
   }
-  if pairs(net) {
+  if what=="get2" || what=="put2" {
     buf_push(more,9)
     buf_append(more,key(1-place))
     if !read {
@@ -178,9 +178,14 @@ fn client_hears(net:Net,test:Test,mail:Mail)->Bytes !{alloc,state} = {
   finish(test.history,get(test,caller,call()),rest)
   set(test,caller,waits(),0)
   // A later compare and swap usually expects the last value this caller saw.
-  if !pairs(net) {
-    for i in 0..2 { let field=next_field(mut request) }
-    let place=2*caller+(if next_field(mut request)=="x" then 0 else 1)
+  for i in 0..2 { let field=next_field(mut request) }
+  let place=2*caller+(if next_field(mut request)=="x" then 0 else 1)
+  if kind=="get2" || kind=="put2" {
+    let mut values=if kind=="get2" then rest else request
+    text_set(test.seen,place,next_field(mut values))
+    if kind=="put2" { let key=next_field(mut values) }
+    text_set(test.seen,place^1,values)
+  } else {
     if kind=="cas" { let expected=next_field(mut request) }
     if kind=="get" { text_set(test.seen,place,rest) } else if rest!="no" { text_set(test.seen,place,request) }
   }

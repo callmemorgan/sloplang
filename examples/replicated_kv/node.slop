@@ -29,7 +29,7 @@
 // The nodes remember the last write number and answer for each NAME forever. A
 // repeat gets that answer and older writes get no answer. Use few names and keep them.
 // A client that has forgotten its number needs a new name.
-use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,start_round,is_confirmed,read_from,hear,tell,put,bad}
+use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,ReadIndex,read_index,can_read,hear,tell,put,bad}
 use examples.replicated_kv.store.{Request,Store,new_store,read_request,is_read,command_for,text_of,last_number,last_answer,apply,state_text,load_state}
 use std.files.{Load,Save}
 use std.option.{Option}
@@ -38,8 +38,8 @@ use std.option.{Option}
 // than in the snapshot, the node takes a new one.
 //
 // asked has three numbers for each name: the client that asked for its last write,
-// the number of that request and the term of this node then. waiting has three for each
-// read that waits: the client, the entry that it needs and the round.
+// the number of that request and the term of this node then. waiting has the client and
+// the three fields of its ReadIndex for each pending read.
 pub type Server = {
   raft:Raft,store:Store,applied:Words,limit:usize,
   names:WordMap,asked:Words,reads:Strings,waiting:Words
@@ -134,26 +134,29 @@ fn reply(server:Server,to:usize,request:Request,text:Bytes)->Unit !{alloc,state}
 }
 
 fn ask_for_read(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = {
-  text_set(server.reads,word_len(server.waiting)/3,line)
+  let read=read_index(server.raft)
+  text_set(server.reads,word_len(server.waiting)/4,line)
   word_push(server.waiting,from)
-  word_push(server.waiting,read_from(server.raft))
-  word_push(server.waiting,start_round(server.raft))
+  word_push(server.waiting,read.term)
+  word_push(server.waiting,read.index)
+  word_push(server.waiting,read.round)
 }
 
 // Answer the reads that have waited long enough. The first ones are always done first.
 // A node that doesn't lead anymore can't answer them, and their clients ask again.
 fn answer_reads(server:Server)->Unit !{alloc,state} = {
   if !is_leader(server.raft) { word_truncate(server.waiting,0) }
-  let all=word_len(server.waiting)/3
+  let all=word_len(server.waiting)/4
   let mut count=0
   for i in 0..all {
-    if word_get(server.waiting,3*i+1)>word_get(server.applied,0) || !is_confirmed(server.raft,word_get(server.waiting,3*i+2)) { break }
+    let read=ReadIndex(word_get(server.waiting,4*i+1),word_get(server.waiting,4*i+2),word_get(server.waiting,4*i+3))
+    if !can_read(server.raft,read,word_get(server.applied,0)) { break }
     match read_request(text_get(server.reads,i)) {
       Some(request) => {
         // Read both keys after the same round, with no other event between them.
         let value=text_of(server.store,request.key)
         let answer=if request.what=="get2" then join_bytes(value,join_bytes("\t",text_of(server.store,request.other))) else value
-        reply(server,word_get(server.waiting,3*i),request,answer)
+        reply(server,word_get(server.waiting,4*i),request,answer)
       },
       None => ()
     }
@@ -162,9 +165,9 @@ fn answer_reads(server:Server)->Unit !{alloc,state} = {
   if count>0 {
     for i in count..all {
       text_set(server.reads,i-count,text_get(server.reads,i))
-      for j in 0..3 { word_set(server.waiting,3*(i-count)+j,word_get(server.waiting,3*i+j)) }
+      for j in 0..4 { word_set(server.waiting,4*(i-count)+j,word_get(server.waiting,4*i+j)) }
     }
-    word_truncate(server.waiting,3*(all-count))
+    word_truncate(server.waiting,4*(all-count))
   }
 }
 

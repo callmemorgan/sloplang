@@ -1011,22 +1011,28 @@ Separate fields with tabs. Keys must be nonempty, and the two keys in a pair mus
 
 Start with `""` for an empty map. For a nonempty starting map, list each key once in byte order, followed by its nonempty value, with tabs between all fields. If calls on different keys are independent, stick with `register` and give each key its own history key so the checker can search them separately.
 
+### Compare and swap
+
+Two clients read `red` and each tries to replace it. One sends `cas x red blue`, the other `cas x red green`. With no other writes, only one can get `yes`. The store records each comparison and its proposed change together in one log entry. Every node compares the value when it applies that entry, after all earlier entries. The loser gets `no`. If a client misses the reply, it can retry with the same client name and request number. As long as this is still that client's latest write, it gets the original answer even if the value is `red` again.
+
 ### Find a stale read
 
 [This key-value store](examples/replicated_kv/node.slop) keeps its data on several computers. Like the log above, it uses Raft and needs a majority of nodes that can exchange messages promptly. A `get` or `get2` needs no log entry. A `put2` stores both changes in one entry. Snapshots replace old entries. Each node remembers the request number and answer for each client's last write, so a retry cannot apply the same change twice. A repeated read may see a newer value. Clients use the first answer and ignore later copies.
 
-In [its test](examples/replicated_kv_test.slop), two callers continuously get, put and swap texts. Two more only read, and each of them shares a computer with a server. If no answer comes, they ask another server, and sometimes they give up. The test plays 1,000 runs. In the 100 runs with five servers, clients use `get2` and `put2`, and the test checks the whole map. The other runs check each key separately. At the end of each run, the test passes the calls to `linearize`.
+In [its test](examples/replicated_kv_test.slop), two callers continuously get, put and swap texts. Two more only read, and each of them shares a computer with a server. If no answer comes, they ask another server, and sometimes they give up. The test plays 1,000 runs. In the 100 runs with five servers, clients mix `cas` with `get2` and `put2`, and the test checks the whole map. The other runs check each key separately. At the end of each run, the test passes the calls to `linearize`.
 
 ```sh
 ./slop run --no-verify --root . examples/replicated_kv_test.slop
 ```
 
-The test prints `every answer made sense`. Before answering a `get`, a leader checks that a majority of the group, counting itself, still follows it. It also waits until it has committed an entry in its own term. What if the leader skips the majority check? Remove it from a copy to see what happens.
+The test prints `every answer made sense`. For `get` and `get2`, the store uses **ReadIndex**. When a read arrives, the leader records its current term and commit index and starts a fresh round of messages. Before replying, it must still lead in that term, hear back from a majority (including itself), and apply every entry through the recorded index. A new leader also waits for its first entry in the current term to commit and take effect. Neither `get` nor `get2` adds a log entry or relies on a clock.
+
+What if the leader skips the majority check? Remove it from a copy to see what happens.
 
 ```sh
 mkdir -p build/unsafe
 cp -R examples build/unsafe
-sed 's/ || !is_confirmed(.*) { break }/ { break }/' examples/replicated_kv/node.slop > build/unsafe/examples/replicated_kv/node.slop
+sed 's/ && is_confirmed(raft,read.round)//' examples/replicated_kv/raft.slop > build/unsafe/examples/replicated_kv/raft.slop
 ./slop run --no-verify --root build/unsafe build/unsafe/examples/replicated_kv_test.slop
 ```
 

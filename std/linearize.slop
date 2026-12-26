@@ -878,7 +878,7 @@ pub fn register(value call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,sta
 // "" removes that key.
 //   get KEY                    the text
 //   put KEY TEXT               ok
-//   cas KEY OLD NEW            yes or no
+//   cas KEY OLD NEW            yes (storing NEW) if the value is OLD, otherwise no
 //   get2 KEY OTHER             both texts, in that order, separated by a tab
 //   put2 KEY TEXT OTHER TEXT   ok
 // Both parts of get2 or put2 take effect at the same moment. Start with "" for an empty

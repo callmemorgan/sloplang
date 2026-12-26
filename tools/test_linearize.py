@@ -780,6 +780,18 @@ class LinearizeTests(unittest.TestCase):
         calls = history(crowd + "; 1c@y get; 1c = 1; 2d@z get; 2d = 1")
         self.assertEqual([self.outcome(calls, budget) for budget in (0, 10, PLENTY)], ["unknown 8", "violation 9", "violation 8"])
 
+    def test_atomic_swaps_in_a_map(self):
+        """Two swaps compete on x. The snapshot still has to see the unrelated y."""
+        for a, b, value, want in (("yes", "yes", "B", "violation 2"), ("no", "no", "A", "violation 2"),
+                                  ("no", "yes", "C", "fine"), ("yes", "no", "B", "fine"),
+                                  ("yes", "no", "C", "violation 3"), (None, "no", "B", "fine")):
+            calls = [Call(0, 0, "map", "put2\tx\tA\ty\tY", 0, 1, "ok"),
+                     Call(1, 1, "map", "cas\tx\tA\tB", 2, 4 if a else math.inf, a),
+                     Call(2, 2, "map", "cas\tx\tA\tC", 3, 5, b),
+                     Call(3, 3, "map", "get2\ty\tx", 6, 7, f"Y\t{value}")]
+            self.assertEqual(truth(calls, key_values, ""), want)
+            self.assertEqual(self.outcome(calls, service="map"), want)
+
     def test_a_pair_has_one_order(self):
         # Either complete state is possible. A mixture would put the read both before and after the write.
         for result in ("a\tb", "c\td", "a\td", "c\tb", "a", "a\tb\t"):

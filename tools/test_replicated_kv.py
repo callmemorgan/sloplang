@@ -248,7 +248,7 @@ def seeds(first, count=600):
 BUGS = {
     # Another leader can have changed the text in the meantime.
     "answers a read right away": ("a wrong answer", 2, [
-        (NODE, " || !is_confirmed(server.raft,word_get(server.waiting,3*i+2))", "")]),
+        (RAFT, " && is_confirmed(raft,read.round)", "")]),
     "reads before an entry of its own is committed": ("a wrong answer", 3, [
         (RAFT, "  if committed(raft)<first then first else committed(raft)\n", "  committed(raft)\n")]),
     "answers another client": ("a strange answer", 0, [
@@ -285,9 +285,9 @@ BUGS = {
 TORN = [
     (NODE, "reads:Strings,waiting:Words", "reads:Strings,waiting:Words,early:Strings"),
     (NODE, "word_map(),words(0),strings(),words(0))", "word_map(),words(0),strings(),words(0),strings())"),
-    (NODE, "  text_set(server.reads,word_len(server.waiting)/3,line)", """  text_set(server.reads,word_len(server.waiting)/3,line)
+    (NODE, "  text_set(server.reads,word_len(server.waiting)/4,line)", """  text_set(server.reads,word_len(server.waiting)/4,line)
   match read_request(line) {
-    Some(request) => text_set(server.early,word_len(server.waiting)/3,text_of(server.store,request.key)),
+    Some(request) => text_set(server.early,word_len(server.waiting)/4,text_of(server.store,request.key)),
     None => ()
   }"""),
     (NODE, "        let value=text_of(server.store,request.key)",
@@ -324,9 +324,7 @@ pub fn is_confirmed(raft:Raft,round:usize)->Bool !{state} = has_lease(raft) || m
     (RAFT, "    set(raft,leader(),from+1)\n", "    set(raft,leader(),from+1)\n    set(raft,sign(),get(raft,ticks()))\n"),
     (RAFT, "  if enough && free {", "  if enough && free && get(raft,ticks())-get(raft,sign())>=6 {"),
     # Without a lease, a read still waits for a round.
-    (NODE, "word_push(server.waiting,start_round(server.raft))",
-     "word_push(server.waiting,if has_lease(server.raft) then coming_round(server.raft) else start_round(server.raft))"),
-    (NODE, "start_round,is_confirmed,", "start_round,has_lease,coming_round,is_confirmed,"),
+    (RAFT, "  let round=start_round(raft)", "  let round=if has_lease(raft) then coming_round(raft) else start_round(raft)"),
 ]
 
 
@@ -862,6 +860,43 @@ class ReplicatedKvTests(unittest.TestCase):
             else:
                 self.check_talk(servers, ("2 add 3 0 0 0 1 3 put d 1 x b ", "2 has 3 1 1"))
                 self.check_files(servers.state(0), "term 3 0 0 0; 3 put d 1 x b ")
+
+    def test_read_index_after_competing_swaps(self):
+        """Both clients saw a. Only one can replace it, even across compaction and re-election."""
+        servers = self.quiet(limit=2)
+        servers.start(0, 1, 2)
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "put2 w 1 x a y b"), "done w 1 ok")
+        swaps = "cas c 1 x a first; cas d 1 x a second"
+        self.assertEqual(servers.ask(0, swaps), "done c 1 yes; done d 1 no")
+        servers.tick(0, 6)
+        servers.stop(0, 1, 2)
+        servers.start(0, 1, 2)
+        servers.elect(1)
+        self.assertEqual(servers.ask(1, swaps), "done c 1 yes; done d 1 no")
+        servers.tick(1, 6)
+
+        def files():
+            # Replacing a file with identical contents still counts as a write.
+            paths = [path for i in range(3) for path in (servers.state(i), snapshot_of(servers.state(i)))]
+            return [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths]
+
+        before = files()
+        for i in range(1, 21):
+            self.assertEqual(servers.ask(1, f"get r {i} x; get2 s {i} y x"), f"done r {i} first; done s {i} b first")
+        self.assertEqual(files(), before)
+        # A successful retry must not repeat the swap, and a failed one stays failed.
+        self.assertEqual(servers.ask(1, "put w 2 x a"), "done w 2 ok")
+        self.assertEqual(servers.ask(1, swaps + "; get r 21 x"), "done c 1 yes; done d 1 no; done r 21 a")
+
+    def test_read_index_needs_distinct_current_voters(self):
+        servers = self.quiet(5)
+        servers.start(0)
+        servers.wait_for_votes(0)
+        servers.talk(0, "1 yes 1; 2 yes 1; 1 has 1 1 1; 2 has 1 1 1")
+        self.assertEqual(len(lines_of(servers.talk(0, "7 get2 c 1 x y"))), 4)
+        self.check_talk(servers, ("1 has 1 1 2; 1 has 1 1 2; 2 has 1 1 1; 0 has 1 1 2", ""),
+                        ("2 has 1 1 2", "7 done c 1  "))
 
     def test_a_read_waits_for_its_own_round(self):
         servers = self.quiet()
@@ -1530,12 +1565,30 @@ class ReplicatedKvTests(unittest.TestCase):
             self.assertLessEqual(len(history), 5, history)
         return [re.search(r"Fault\((\w+)", fault)[1] for fault in faults]
 
+    def check_stale_replay(self, report):
+        """Run the exact code printed by the shrinker against both versions."""
+        self.assertIn("first seen with seed 45\n", report)
+        replay = report.split("\n\n")[1]
+        self.assertEqual(replay.count("faults.push("), 1)
+        self.assertIn("Fault(Alone,125,0,0,159,0)", replay)
+        for name, edits in (("fixed", []), ("stale", BUGS["answers a read right away"][2])):
+            folder = edited(self.work / f"replay-{name}", edits)
+            source = folder / TEST
+            text = source.read_text().split("fn main()->usize = {")[0]
+            text = text.replace("Check,Event,", "Check,Event,Fault,What,")
+            source.write_text(text + "fn main()->Unit = {\n" + replay + "\n  print_line(found.wrong)\n}\n")
+            binary = compile_program(source, folder, folder / "test")
+            result = subprocess.check_output([binary], text=True)
+            self.assertEqual(result, (report.splitlines()[0] if edits else "") + "\n")
+
     def test_the_simulation_finds_planted_bugs(self):
         with ThreadPoolExecutor(2) as pool:
             runs = pool.map(lambda item: self.hunt(item[0], item[1][2]), BUGS.items())
             for (name, (kind, most, _)), run in zip(BUGS.items(), runs):
                 with self.subTest(name):
                     self.check_report(run, kind, most)
+                    if name == "answers a read right away":
+                        self.check_stale_replay(run[0])
 
     def test_a_lease_needs_clocks_that_agree(self):
         """A leader with a lease can give an old answer. Then leave out just the faults that make the length of a tick differ.

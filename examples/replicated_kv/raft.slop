@@ -448,6 +448,23 @@ pub fn read_from(raft:Raft)->usize !{state} = {
   if committed(raft)<first then first else committed(raft)
 }
 
+// ReadIndex ties one read to its leader's term, the entry the store must have
+// applied and a fresh round of acknowledgments. Keep it only for this request.
+// The round carries the usual heartbeats or catch-up traffic. No read is logged.
+pub type ReadIndex = {term:usize,index:usize,round:usize}
+
+pub fn read_index(raft:Raft)->ReadIndex !{alloc,state} = {
+  assert(is_leader(raft),"only a leader can start a read")
+  let index=read_from(raft)
+  let round=start_round(raft)
+  ReadIndex(term(raft),index,round)
+}
+
+// The leader may have stepped down and even been elected again while a read
+// waited. Round numbers start again in each term.
+pub fn can_read(raft:Raft,read:ReadIndex,applied:usize)->Bool !{state} =
+  is_leader(raft) && term(raft)==read.term && applied>=read.index && is_confirmed(raft,read.round)
+
 // A line has arrived from another node of the group. It can be old, a copy or not a
 // message at all. Nodes trust each other, so a wrong message that looks right can still
 // do harm.
