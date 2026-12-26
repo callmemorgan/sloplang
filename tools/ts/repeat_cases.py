@@ -150,6 +150,18 @@ def main():
                      [{"a.ts": narrow, "b.ts": 'const value = "x";\n' + user}, {"a.ts": wide},
                       {"a.ts": narrow}, {"a.ts": wide}, {"b.ts": "const value = null;\n" + user},
                       {"a.ts": narrow}, {"a.ts": wide}], [1, 1, 1, 1, 2, 2]))
+    if args.only in "undo a widely used type":
+        number = "export interface Box { x: number }\n"
+        string = number.replace("number", "string")
+        user = 'import { Box } from "./a";\nexport const b: Box = { x: 1 };\n'
+        initial = {"a.ts": number, **{f"b{i}.ts": user for i in range(20)}}
+        # Undo and redo must restore the diagnostics as well as the declarations.
+        # Changing one user makes the previous project a different one.
+        todo.append(("undo a widely used type",
+                     [initial, {"a.ts": string}, {"a.ts": number}, {"a.ts": string},
+                      {"b0.ts": user.replace("x: 1", 'x: "ok"')}, {"a.ts": number},
+                      {"a.ts": string}, {"a.ts": number, "b0.ts": user}],
+                     [21, 0, 0, 1, 21, 0, 21]))
     if args.only in "trailing comments on a file with errors":
         source = "export const n: string = 1;\n"
         fixed = 'export const n: string = "a";\n'

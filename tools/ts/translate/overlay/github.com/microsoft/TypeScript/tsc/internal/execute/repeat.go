@@ -220,6 +220,12 @@ func Resume() int {
 		old.Checked, old.Signatures = 0, 0
 		return int(s.finish(false, changed))
 	}
+	if !globs && !made && len(changed) == 1 {
+		if prior := old.Undo(program); prior != nil {
+			s.program = prior
+			return int(s.finish(false, changed))
+		}
+	}
 	s.program = incremental.NewRepeat(program, old, made)
 	status := s.finish(made, changed)
 	if !Last.Saved && !s.program.Ran() {

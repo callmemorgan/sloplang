@@ -1,12 +1,13 @@
 """Time type checks after edits, with a saved state.
 
-    time_edits.py TOOL LIBS PROJECT FILE --body TEXT --shared TEXT [--runs N] [--other NAME=COMMAND]...
+    time_edits.py TOOL LIBS PROJECT FILE --body TEXT --shared TEXT [--runs N] [--redo] [--other NAME=COMMAND]...
 
 The script makes three kinds of change to FILE in PROJECT and puts the old text
 back after each one: another statement in the function whose body starts with
 --body, a new export, and another member in the exported type that starts with
 --shared. Each run of TOOL then has a saved state
-from before the edit. The table has the middle time of all runs in seconds, next
+from before the edit. With --redo, it also times the same change a second
+time just after undoing it. The table has the middle time of all runs in seconds, next
 to a run without TS_STATE and any other commands, which start from scratch.
 """
 import argparse
@@ -26,6 +27,7 @@ def main():
     parser.add_argument("tool"); parser.add_argument("libs", type=pathlib.Path); parser.add_argument("project", type=pathlib.Path)
     parser.add_argument("file", type=pathlib.Path); parser.add_argument("--body", required=True); parser.add_argument("--shared", required=True)
     parser.add_argument("--runs", type=int, default=5); parser.add_argument("--other", action="append", default=[])
+    parser.add_argument("--redo", action="store_true", help="time reapplying each edit after undoing it")
     args = parser.parse_args()
     file, limit = args.project / args.file, resource.getrlimit(resource.RLIMIT_STACK)[1]
     old = file.read_text()
@@ -54,10 +56,13 @@ def main():
                 run("saving the state", tool, TS_STATE=f"{state}/{n}")
                 run("no change", tool, TS_STATE=f"{state}/{n}")
                 for name, edit in edits.items():
-                    file.write_text(edit(n))
-                    notes[name] = run(name, tool, TS_STATE=f"{state}/{n}")
-                    file.write_text(old)
-                    run("undone: " + name, tool, TS_STATE=f"{state}/{n}")
+                    new = edit(n)
+                    steps = [(name, new), ("undone: " + name, old)]
+                    if args.redo:
+                        steps.extend([("redone: " + name, new), ("undone again: " + name, old)])
+                    for label, text in steps:
+                        file.write_text(text)
+                        notes[label] = run(label, tool, TS_STATE=f"{state}/{n}")
                 for path in pathlib.Path(state, str(n)).iterdir():
                     path.unlink()
     finally:

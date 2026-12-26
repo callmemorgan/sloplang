@@ -43,7 +43,8 @@ type Repeat struct {
 	noting  bool                                                // SLOP_STATE_WHY is 2
 	notes   string                                              // for that
 
-	accepted string // a narrower parameter that these same callers passed
+	accepted string  // a narrower parameter that these same callers passed
+	previous *Repeat // one earlier result, for undoing a large check
 
 	// What the last run did, for tests.
 	Checked, Signatures int
@@ -245,6 +246,54 @@ func (r *Repeat) readReferences(reply *ast.ReplyReader, file *ast.SourceFile, jo
 	}
 }
 
+// Undo reuses the last result only if all the source files match. The
+// caller has already checked the other inputs and ruled out a reload.
+// Keep the result we just left, so a redo costs the same as an undo.
+func (r *Repeat) Undo(p *compiler.Program) *Repeat {
+	before := r.previous
+	if before == nil {
+		return nil
+	}
+	a, b := before.GetSourceFiles(), p.GetSourceFiles()
+	if len(a) != len(b) {
+		return nil
+	}
+	for i, file := range a {
+		if file != b[i] && (file.PathKey() != b[i].PathKey() || file.Text() != b[i].Text()) {
+			return nil
+		}
+	}
+	r.previous, before.previous = nil, r
+	before.Checked, before.Signatures = 0, 0
+	return before
+}
+
+// forUpdate keeps the old results intact. Only the indexes that next
+// changes need their own storage. Their entries, including the error
+// lists and descriptions, are replaced as a unit.
+func (r *Repeat) forUpdate() *Repeat {
+	next := *r
+	next.snap = &snapshot{options: r.snap.options}
+	r.snap.fileInfos.Range(func(path tspath.PathKey, info *FileInfo) bool {
+		next.snap.fileInfos.Store(path, info)
+		return true
+	})
+	r.snap.referencedMap.references.Range(func(path tspath.PathKey, refs *collections.Set[tspath.PathKey]) bool {
+		next.snap.referencedMap.storeReferences(path, refs)
+		return true
+	})
+	r.snap.semanticDiagnosticsPerFile.Range(func(path tspath.PathKey, list *DiagnosticsOrBuildInfoDiagnosticsWithFileName) bool {
+		next.snap.semanticDiagnosticsPerFile.Store(path, list)
+		return true
+	})
+	next.joins, next.work, next.claims = maps.Clone(r.joins), maps.Clone(r.work), maps.Clone(r.claims)
+	next.lost = compiler.Lost{
+		Keys: maps.Clone(r.lost.Keys), Early: maps.Clone(r.lost.Early), Writes: maps.Clone(r.lost.Writes),
+		Unknown: maps.Clone(r.lost.Unknown), Tried: maps.Clone(r.lost.Tried),
+	}
+	return &next
+}
+
 func (r *Repeat) next(ctx context.Context) {
 	files := r.program.GetSourceFiles()
 	replies, ok := slop.Copies(1, func(int) string { return r.plan(ctx) })
@@ -259,12 +308,17 @@ func (r *Repeat) next(ctx context.Context) {
 		if os.Getenv("SLOP_STATE_WHY") == "2" {
 			os.Stderr.WriteString("state: many users of a removed export\n")
 		}
+		old.previous, r.previous = nil, old
 		r.first(ctx)
 		return
 	}
 	reply := &ast.ReplyReader{Reply: replies[0], Files: files}
 	if r.globals = reply.Diagnostics(); len(r.globals) > 0 {
 		return
+	}
+	if reply.Int() != 0 {
+		old.previous, r.previous = nil, old
+		old = old.forUpdate()
 	}
 	r.whole, r.joins = true, old.joins
 	if r.made {
@@ -417,6 +471,7 @@ func (r *Repeat) plan(ctx context.Context) string {
 	watch := p.Watch(numbers)
 	watch.AnyWay = true
 
+	refsOut := &ast.ReplyWriter{Files: numbers}
 	// First find the files that differ, and in what.
 	s := &snapshot{options: p.Options()}
 	everything := false
@@ -457,9 +512,9 @@ func (r *Repeat) plan(ctx context.Context) string {
 				}
 			}
 			if differs {
-				w.Int(numbers[file])
-				r.writeReferences(w, numbers, next)
-				r.writeReferences(w, numbers, r.joined()[path])
+				refsOut.Int(numbers[file])
+				r.writeReferences(refsOut, numbers, next)
+				r.writeReferences(refsOut, numbers, r.joined()[path])
 				refs = next
 			}
 			if known && !same {
@@ -483,7 +538,7 @@ func (r *Repeat) plan(ctx context.Context) string {
 			global[path] = true
 		}
 	}
-	w.Int(0)
+	refsOut.Int(0)
 	if r.made {
 		// The first of several files decides what the type of a global variable
 		// is, and the members of a union have the order of their files.
@@ -528,6 +583,14 @@ func (r *Repeat) plan(ctx context.Context) string {
 			x.leave(todo)
 		}
 	}
+	// Copying the indexes costs more than repeating a small check.
+	// Keep one previous version only after a change with many users.
+	if !r.made && len(edited) == 1 && (x.everything || len(x.looks)+len(x.left) >= 16) {
+		w.Int(1)
+	} else {
+		w.Int(0)
+	}
+	w.Bytes = append(w.Bytes, refsOut.Bytes...)
 	for file, one := range x.looks {
 		w.Int(numbers[file])
 		w.Text(one.signature)

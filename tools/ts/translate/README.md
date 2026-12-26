@@ -80,6 +80,20 @@ The folder holds up to 64 projects or 8 GB, at up to about 1.5 GB each. The ones
 
 To see how many files a run checked, set `SLOP_STATE_WHY` to 1. With 2, it also says why.
 
+### Undo a change to a widely used type
+
+When a single edit makes `tsc` check many files, it can keep both the previous results and the new ones. If you undo the edit, `tsc` verifies that every source file matches the earlier version and that all other inputs still match. When everything matches, it reports the earlier errors without checking types again. The version you just left stays saved for redo. Only one previous version is kept. Any new edit in a caller still needs its own check.
+
+On T3 Code's server, we added three different optional fields to `ServerConfig`, one at a time. Each new field still required checking 1,012 of 4,474 files. Both undo and redo checked zero files. The machine was busy during testing. All times are medians from the same runs.
+
+| Change | Slop with `TS_STATE` | Fresh ts-rattle |
+| --- | ---: | ---: |
+| Add a new field | 6.49 s | 3.05 s |
+| Undo | 0.10 s | 3.14 s |
+| Redo | 0.11 s | 3.20 s |
+
+To measure the first edit, undo, and redo separately, pass `--redo` to [time_edits.py](../time_edits.py). Each round uses a different name for the new field.
+
 ## Compare it with Go
 
 Build the same command with Go, then run both on projects, files or a list of paths.
