@@ -1662,6 +1662,7 @@ static void sl_choose_value(Compiler * v_self, size_t v_id, size_t v_index);
 static void sl_prepare_choice(Compiler * v_self, size_t v_id, ty_NodeKind v_k);
 static void sl_prepare_try(Compiler * v_self, size_t v_id);
 static void sl_prepare(Compiler * v_self, size_t v_id);
+static size_t sl_ownership_mark(const Compiler * v_self, size_t v_d);
 static bool sl_owns_fields(const Compiler * v_self, size_t v_d);
 static bool sl_record_owner(const Compiler * v_self, ty_Type v_t);
 static bool sl_owner_pattern(const Compiler * v_self, size_t v_d, size_t v_ref);
@@ -29425,7 +29426,7 @@ if ((!v_valid)) {
 {
 size_t v_d = sl_type_id(v_self, v_t);
 (void)v_d;
-if (((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KRecord()))) {
+if ((((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KRecord())) && (!sl_owns_fields(v_self, v_d)))) {
 {
 v_valid = true;
 {
@@ -30597,14 +30598,20 @@ sl_rewind_locals(v_self, v_base);
 }
 }
 }
+static size_t sl_ownership_mark(const Compiler * v_self, size_t v_d) {
+(void)v_self;
+(void)v_d;
+size_t t_22;
+return (t_22 = sl_child(v_self, v_d, (sl_generic(v_self, v_d) ? ((size_t)2) : ((size_t)1))), sl_child(v_self, t_22, ((size_t)0)));
+}
 static bool sl_owns_fields(const Compiler * v_self, size_t v_d) {
 (void)v_self;
 (void)v_d;
-size_t t_21;
-size_t t_37;
+size_t t_19;
+size_t t_33;
 size_t v_base = sl_template_of(v_self, v_d);
 (void)v_base;
-return ((t_21 = sl_child(v_self, v_d, ((size_t)0)), sl_is_fact(v_self, t_21, sl_OwningRecord())) || ((v_base!=((size_t)0)) && (t_37 = sl_child(v_self, v_base, ((size_t)0)), sl_is_fact(v_self, t_37, sl_OwningRecord()))));
+return ((t_19 = sl_ownership_mark(v_self, v_d), sl_is_fact(v_self, t_19, sl_OwningRecord())) || ((v_base!=((size_t)0)) && (t_33 = sl_ownership_mark(v_self, v_base), sl_is_fact(v_self, t_33, sl_OwningRecord()))));
 }
 static bool sl_record_owner(const Compiler * v_self, ty_Type v_t) {
 (void)v_self;
@@ -30646,7 +30653,7 @@ return v_owned;
 static void sl_mark_owning_records(Compiler * v_self, size_t v_file) {
 (void)v_self;
 (void)v_file;
-size_t t_134;
+size_t t_132;
 {
 size_t v_plain = sl_arity(v_self, v_file);
 (void)v_plain;
@@ -30685,7 +30692,7 @@ size_t v_f = sl_child(v_self, v_d, v_j);
 (void)v_f;
 if ((sl_is_kind(v_self, v_f, sl_KFieldDecl()) && sl_owner_pattern(v_self, v_d, sl_child(v_self, v_f, ((size_t)1))))) {
 {
-(t_134 = sl_child(v_self, v_d, ((size_t)0)), sl_set_fact(v_self, t_134, sl_OwningRecord()));
+(t_132 = sl_ownership_mark(v_self, v_d), sl_set_fact(v_self, t_132, sl_OwningRecord()));
 v_changed = true;
 }
 }
@@ -30748,14 +30755,15 @@ sl_render(v_self, v_id, SL_BYTES("(&$1)"));
 static void sl_emit_record_owner(Compiler * v_self, size_t v_d) {
 (void)v_self;
 (void)v_d;
-size_t t_29;
 {
 sl_render(v_self, v_d, SL_BYTES("SL_LOCAL void drop_$0(ty_$0 *v) {\n"));
+size_t v_end = sl_record_end(v_self, v_d);
+(void)v_end;
 {
 size_t v_i = ((size_t)1);
-size_t stop = sl_arity(v_self, v_d);
+size_t stop = v_end;
 for (; v_i < stop; ++v_i) {
-size_t v_f = sl_child(v_self, v_d, (t_29 = sl_arity(v_self, v_d), sub(t_29, v_i)));
+size_t v_f = sl_child(v_self, v_d, sub(v_end, v_i));
 (void)v_f;
 ty_Type v_t = sl_child_type(v_self, v_f, ((size_t)1));
 (void)v_t;
@@ -30801,9 +30809,9 @@ bool t_202;
 bool t_289;
 size_t t_295;
 size_t t_310;
-size_t t_322;
-bool t_341;
-size_t t_347;
+size_t t_320;
+bool t_339;
+size_t t_345;
 {
 ty_Type v_record = sl_child_type(v_self, v_d, ((size_t)0));
 (void)v_record;
@@ -30852,10 +30860,10 @@ size_t v_dep = sl_type_id(v_self, v_t);
 (t_289 = ((((sl_scalar(v_self, v_t) || sl_resource(v_t)) || (v_state && sl_vector(v_t))) || ((!sl_compiler_mode(v_self)) && sl_owner(v_self, v_t))) || ((((v_dep!=((size_t)0)) && (!sl_state_type(v_self, v_t))) && ((!sl_is_kind(v_self, v_dep, sl_KCallback())) || sl_static_callback(v_self, v_dep))) && (!sl_owner_result(v_self, v_t)))), t_295 = sl_child(v_self, v_f, ((size_t)1)), sl_need(v_self, t_289, t_295, SL_BYTES("unsupported field type")));
 if ((((!v_state) && sl_owner(v_self, v_t)) && (t_310 = sl_template_of(v_self, v_d), (t_310!=((size_t)0))))) {
 {
-(t_322 = sl_child(v_self, v_d, ((size_t)0)), sl_set_fact(v_self, t_322, sl_OwningRecord()));
+(t_320 = sl_ownership_mark(v_self, v_d), sl_set_fact(v_self, t_320, sl_OwningRecord()));
 }
 }
-(t_341 = (((!sl_owner(v_self, v_t)) || v_state) || sl_owns_fields(v_self, v_d)), t_347 = sl_child(v_self, v_f, ((size_t)1)), sl_need(v_self, t_341, t_347, SL_BYTES("unsupported owned field")));
+(t_339 = (((!sl_owner(v_self, v_t)) || v_state) || sl_owns_fields(v_self, v_d)), t_345 = sl_child(v_self, v_f, ((size_t)1)), sl_need(v_self, t_339, t_345, SL_BYTES("unsupported owned field")));
 sl_note_number(v_self, v_f, v_dep);
 if ((!v_state)) {
 {
@@ -31189,8 +31197,7 @@ size_t t_222;
 bool t_257;
 bool t_301;
 bool t_318;
-bool t_336;
-size_t t_348;
+size_t t_345;
 {
 bool v_record = sl_is_kind(v_self, v_d, sl_KRecord());
 (void)v_record;
@@ -31259,11 +31266,9 @@ if (v_usage!=((size_t)0)) {
 (t_318 = (!v_handles), sl_need(v_self, t_318, v_usage, SL_BYTES("a vector element cannot contain a resource handle")));
 }
 }
-if ((v_record && sl_owns_fields(v_self, v_d))) {
-(t_336 = (!v_handles), sl_need(v_self, t_336, v_d, SL_BYTES("an owning record cannot contain a resource handle")));
-} else {
-(t_348 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_348, ((!v_shared) ? ((size_t)1) : (v_handles ? ((size_t)2) : ((size_t)0)))));
-}
+bool v_plain_owner = ((v_record && sl_owns_fields(v_self, v_d)) && (!v_handles));
+(void)v_plain_owner;
+(t_345 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_345, (v_plain_owner ? ((size_t)0) : ((!v_shared) ? ((size_t)1) : (v_handles ? ((size_t)2) : ((size_t)0))))));
 }
 }
 static void sl_emit_layouts(Compiler * v_self, size_t v_file) {
@@ -33209,15 +33214,15 @@ static void sl_note_vector_element(Compiler * v_self, ty_Type v_t, size_t v_item
 (void)v_self;
 (void)v_t;
 (void)v_item;
-size_t t_33;
-size_t t_46;
-size_t t_58;
+size_t t_27;
+size_t t_40;
+size_t t_52;
 {
 size_t v_d = sl_type_id(v_self, v_t);
 (void)v_d;
-if (((((v_d!=((size_t)0)) && (!sl_record_owner(v_self, v_t))) && (t_33 = sl_callback_id(v_self, v_t), (t_33==((size_t)0)))) && (t_46 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_46==((size_t)0))))) {
+if ((((v_d!=((size_t)0)) && (t_27 = sl_callback_id(v_self, v_t), (t_27==((size_t)0)))) && (t_40 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_40==((size_t)0))))) {
 {
-(t_58 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_58, v_item));
+(t_52 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_52, v_item));
 }
 }
 }

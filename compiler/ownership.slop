@@ -329,13 +329,14 @@ fn independent(t:Type)->Bool =
  ((vector(t) || slice_loan(t)) && independent(element(t)))
 
 // A flat record of numbers and booleans cannot retain a pointer into
-// scratch. Inspect the concrete field types, including hidden fields.
+// scratch. An owning record can also carry an arena handle. Keep it inside
+// the block and check individual field writes against their concrete types.
 // Copy alone is insufficient because a Bytes descriptor is copyable.
 fn scratch_value(in self:Compiler,t:Type)->Bool = {
  let mut valid=independent(t)
  if !valid {
   let d=type_id(t)
-  if d!=0 && is_kind(d,KRecord) {
+  if d!=0 && is_kind(d,KRecord) && !owns_fields(d) {
    valid=true
    for i in 1..record_end(d) {
     let field=member_type(d,i)

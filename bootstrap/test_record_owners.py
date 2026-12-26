@@ -36,6 +36,16 @@ fn first[T](in xs:Vec[T])->T !{} = xs[0]
 fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
 """
 PAIR = "type Pair = {id:Vec[usize],ids:Vec[usize],data:ByteVec}\n"
+INDEX = """
+type Index = {ids:Vec[usize],entries:WordMap,label:ByteVec}
+type Box[T] = {value:T}
+fn index(m:WordMap)->Index = Index(Vec[usize](),m,byte_vec())
+fn add(mut t:Index,key:Bytes,n:usize)->Unit = {
+  t.ids.push(n)
+  vec_extend(mut t.label,key)
+  map_put(t.entries,key,n)
+}
+"""
 
 
 class NativeRecordOwnerTests(unittest.TestCase):
@@ -565,14 +575,141 @@ fn set_name(mut name:Bytes)->Unit = { name = number_text(1) }
                 issue = self.reject(prefix, "scratch " + block, tail)
                 self.assertIn("scratch", issue["message"])
 
+    def test_shared_handle_survives_move_and_reverse_drop_of_owned_fields(self):
+        source = INDEX + """
+fn show(in t:Index)->Unit = {
+  print_num(t.ids[0])
+  print_num(map_get(t.entries,vec_bytes(t.label)))
+}
+fn main()->Unit = {
+  let kept = word_map()
+  scratch {
+    let mut t = index(word_map())
+    t.entries = kept
+    add(mut t,number_text(7),42)
+    let wrapped = Box(move(t))
+    let saved = move(wrapped)
+    show(saved.value)
+  }
+  print_num(map_get(kept,"7"))
+}
+"""
+        self.check(source, b"42\n42\n42\n", ENTER + ALLOC * 2 + FREE * 2 + LEAVE)
+        body = self.generate(source).split(b"void drop_Index(", 1)[1].split(b"}", 1)[0]
+        self.assertLess(body.index(b"f_label"), body.index(b"f_ids"))
+        self.assertNotIn(b"f_entries", body)
+
+    def test_scratch_drops_local_mixed_owner_before_try_and_return(self):
+        self.check(INDEX + """
+fn step(ok:Bool)->Result[usize,usize] = if ok then Ok(1) else Err(2)
+fn run(ok:Bool)->Result[usize,usize] = {
+  let mut result = 0
+  scratch {
+    let mut t = index(word_map())
+    add(mut t,"x",3)
+    let n = step(ok)?
+    result = n+map_get(t.entries,"x")
+  }
+  Ok(result)
+}
+fn early()->usize = {
+  scratch {
+    let mut t = index(word_map())
+    add(mut t,"x",7)
+    return t.ids[0]
+  }
+  0
+}
+fn main()->Unit = {
+  match run(true) { Ok(n) => print_num(n), Err(e) => print_num(e) }
+  match run(false) { Ok(n) => print_num(n), Err(e) => print_num(e) }
+  print_num(early())
+}
+""", b"4\n2\n7\n", (ENTER + ALLOC * 2 + FREE * 2 + LEAVE) * 3)
+
+    def test_mixed_owner_and_handle_cannot_leave_scratch(self):
+        defs = INDEX + MAIN + """
+fn replace(mut t:Index)->Unit = { t.entries = word_map() }
+fn local()->Result[usize,WordMap] = Err(word_map())
+"""
+        for head, statement, tail in (
+            ("fn f()->Index", "return index(word_map())", "index(word_map())"),
+            ("fn f()->Box[Index]", "let t=index(word_map())\nreturn Box(move(t))",
+             "Box(index(word_map()))"),
+            ("fn f()->WordMap", "let t=index(word_map())\nreturn t.entries", "word_map()"),
+            ("fn f()->Result[Index,usize]", "return Ok(index(word_map()))", "Err(0)"),
+            ("fn f()->Result[Index,WordMap]", "let n=local()?", "Ok(index(word_map()))"),
+            ("fn f(mut b:Box[Index])->Unit", "b.value.entries=word_map()", ""),
+            ("fn f(mut b:Box[Index])->Unit", "replace(mut b.value)", ""),
+            ("fn f(mut b:Box[Index])->Unit", "let t=index(word_map())\nb.value.entries=t.entries", ""),
+        ):
+            with self.subTest(statement=statement):
+                prefix = defs + head + " = {\n"
+                block = "{ " + statement + " }\n"
+                self.generate(prefix + block + tail + " }")
+                issue = self.reject(prefix, "scratch " + block, tail + " }")
+                self.assertIn("scratch", issue["message"])
+
+    def test_mixed_records_keep_owner_and_loan_rules(self):
+        defs = INDEX + MAIN
+        self.reject_cases(defs + "fn f(in t:Index)->Unit = {\n",
+                          ("let copy=t", "let copy=move(t)", "t.entries=word_map()"))
+        self.reject(defs + "fn f(mut t:Index)->Unit = {\n", "t.label=byte_vec()", "\n}")
+        self.reject(defs + "fn f(mut t:Index)->Unit = {\nlet w=t.ids.view()\n",
+                    'add(mut t,"x",1)', "\nprint_num(w.len)\n}", code="live_view")
+        self.reject(defs + "fn f()->Unit = {\nlet t=index(word_map())\nlet u=move(t)\n",
+                    'print_num(map_get(t.entries,"x"))', "\n}", code="use_after_move")
+        self.reject(defs + "type C[T:Copy]={value:T}\nfn f(in x:C[", "Index", "])->Unit=()",
+                    code="copy_bound")
+
+    def test_opaque_owner_cannot_hide_temporary_handles(self):
+        (self.work / "api.slop").write_text("""
+pub type Store[T] = opaque {map:WordMap,items:Vec[T]}
+pub fn open()->Store[usize] = Store(word_map(),Vec[usize]())
+pub fn reset(mut s:Store[usize])->Unit = { s.map=word_map() }
+""")
+        entry = self.work / "main.slop"
+        for body, message in (("let mut s=open()\nscratch { reset(mut s) }", "scratch"),
+                              ("let rows=Vec[Store[usize]]()", "resource handle")):
+            with self.subTest(body=body):
+                entry.write_text("use api.{Store,open,reset}\nfn main()->Unit = {\n" + body + "\n}")
+                result = self.compile("", "--file", entry)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                issue = json.loads(result.stderr)
+                self.assertEqual(Path(issue["file"]), entry)
+                self.assertIn(message, issue["message"])
+
+    def test_vector_and_slice_elements_cannot_hide_handles_in_owners(self):
+        defs = INDEX + """
+type Nested = {box:Box[Index]}
+type Held[T] = {items:Vec[usize],extra:T}
+type Choice = Here(WordMap) | Away
+type Wrapped = {h:Buffer}
+"""
+        self.generate(defs + MAIN + """
+type Good = {xs:Vec[Box[Held[usize]]]}
+type WithMap = {item:Held[WordMap]}
+type WithBuffer = {v:Vec[Table],h:Buffer}
+type WithBox = {v:Box[Table],h:Buffer}
+""" + TABLE)
+        for item in ("Index", "Nested", "Box[Index]", "Held[Buffer]", "Held[Pattern]",
+                     "Held[Wrapped]", "Held[Choice]", "Held[Result[WordMap,usize]]"):
+            for before, after in (("in xs:Vec[", "]"), ("in xs:Vec[Vec[", "]]")):
+                with self.subTest(item=item, mode=before):
+                    issue = self.reject("fn f(" + before, item, after + ")->Unit = ()\n" + defs + MAIN)
+                    self.assertIn("resource handle", issue["message"])
+            for mode in ("in", "mut"):
+                with self.subTest(item=item, mode=mode):
+                    issue = self.reject("fn f(", f"{mode} xs:[{item}]", ")->Unit = ()\n" + defs + MAIN)
+                    self.assertIn("a slice cannot hold owners", issue["message"])
+
     def test_unavailable_value_storage_and_parameter_modes(self):
         for declaration in (
             "fn bad(t:Table)->Unit = ()", "fn bad(mut t:Table)->Table = move(t)",
             "fn bad(in ts:Vec[Table])->Unit = ts[0].ids.clear()", "fn bad()->Result[usize,Table] = Ok(1)",
             "fn bad(x:Result[Table,Bytes])->Unit = ()", "type Action = fn(Table)->Unit !{}",
             "type Held = Hold(Table)", "type Held = {v:ByteView}",
-            "type Held = {v:Result[Table,Bytes]}", "type Held = {v:Vec[Table],h:Buffer}",
-            "type Held = {v:Box[Table],h:Buffer}", "type Outer = {t:Table}\ntype Held = Hold(Outer)",
+            "type Held = {v:Result[Table,Bytes]}", "type Outer = {t:Table}\ntype Held = Hold(Outer)",
         ):
             with self.subTest(declaration=declaration):
                 self.reject(MAIN + TABLE + "type Box[T] = {value:T}\n", declaration)

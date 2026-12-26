@@ -31,7 +31,7 @@ fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
 // first use until layout checking has seen the complete dependency graph.
 fn note_vector_element(mut self:Compiler,t:Type,item:usize)->Unit = {
  let d=type_id(t)
- if d!=0 && !record_owner(t) && callback_id(t)==0 && number_of(child(d,0))==0 { note_number(child(d,0),item) }
+ if d!=0 && callback_id(t)==0 && number_of(child(d,0))==0 { note_number(child(d,0),item) }
 }
 
 fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
