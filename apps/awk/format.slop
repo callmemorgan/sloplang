@@ -1,6 +1,6 @@
-use apps.awk.directive.{Spec}
+use apps.awk.directive.{Spec,mode_code,mode_bytes,spec_flags,append_padded_buf_raw}
 use apps.awk.state.{State,Value,as_num,as_text}
-use apps.awk.values.{numeric_text,byte_code}
+use apps.awk.values.{numeric_text,byte_code,append_num}
 
 fn radix(n base:usize,upper:Bool)->Bytes !{alloc,state} = {
  let digits=if upper then "0123456789ABCDEF" else "0123456789abcdef"
@@ -25,10 +25,109 @@ fn character(v:Value)->Bytes = {
  vec_bytes(result)
 }
 
-fn signed_digits(n:f64)->Bytes = {
+fn signed_digits(scratch:Buffer,n:f64)->Bytes = {
  if n>=parse_real("9223372036854775808") { return "9223372036854775807" }
  if n<=parse_real("-9223372036854775808") { return "-9223372036854775808" }
- if n==real(0) || !real_finite(n) then "0" else real_format(n,"f",0)
+ if n==real(0) || !real_finite(n) { return "0" }
+ let neg=n<real(0)
+ let mag=if neg then -n else n
+ if real_fits(mag) {
+  buf_clear(scratch)
+  if neg { buf_push(scratch,45) }
+  append_num(scratch,real_uint(mag))
+  return buf_bytes(scratch)
+ }
+ real_format(n,"f",0)
+}
+
+fn num_digits(n:usize)->usize !{} = {
+ let mut count=1
+ let mut v=n
+ while v>=10 decreases v {
+  v=v/10
+  count=count+1
+ }
+ count
+}
+
+// Fast zero-allocation integer formatting straight into `output` for %d/%i.
+pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Unit = {
+ let n=real_trunc(x)
+ let precise=(flags%2)!=0
+ let left=((flags/2)%2)!=0
+ let zero_flag=((flags/4)%2)!=0
+ let plus=((flags/8)%2)!=0
+ let space=((flags/16)%2)!=0
+ let capped_pos=n>=parse_real("9223372036854775808")
+ let capped_neg=n<=parse_real("-9223372036854775808")
+ if capped_pos || capped_neg {
+  let txt=if capped_pos then "9223372036854775807" else "-9223372036854775808"
+  append_padded_buf_raw(output,4,width_req,digits,flags,txt)
+  return ()
+ }
+ let neg=n<real(0) && n!=real(0) && real_finite(n)
+ let mag=if n==real(0) || !real_finite(n) then real(0) else if neg then -n else n
+ if !real_fits(mag) {
+  append_padded_buf_raw(output,4,width_req,digits,flags,real_format(n,"f",0))
+  return ()
+ }
+ let u=real_uint(mag)
+ let body_len=if precise && digits==0 && u==0 then 0 else num_digits(u)
+ let count=if precise && digits>body_len then digits else body_len
+ let sign_byte=if neg then 45 else if plus then 43 else if space then 32 else 0
+ let prefix_len=if sign_byte!=0 then 1 else 0
+ let width=prefix_len+count
+ let zero=zero_flag && !left && !precise
+ if !left && !zero {
+  for i in width..width_req { buf_push(output,32) }
+ }
+ if sign_byte!=0 { buf_push(output,narrow(sign_byte)) }
+ if zero {
+  for i in width..width_req { buf_push(output,48) }
+ }
+ for i in body_len..count { buf_push(output,48) }
+ if body_len!=0 { append_num(output,u) }
+ if left {
+  for i in width..width_req { buf_push(output,32) }
+ }
+}
+
+pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:usize,v:Value)->Result[usize,Bytes] = {
+ let precise=(flags%2)!=0
+ if code==2 {
+  let raw=as_text(s,v)
+  let text=if precise && digits<raw.len then raw[0..digits] else raw
+  let left=((flags/2)%2)!=0
+  if !left {
+   for i in text.len..width_req { buf_push(output,32) }
+  }
+  buf_append(output,text)
+  if left {
+   for i in text.len..width_req { buf_push(output,32) }
+  }
+  return Ok(0)
+ }
+ if code==4 || code==5 {
+  append_signed_fast(output,as_num(v),width_req,digits,flags)
+  return Ok(0)
+ }
+ if code==3 {
+  append_padded_buf_raw(output,code,width_req,digits,flags,character(v))
+  return Ok(0)
+ }
+ let x=as_num(v)
+ if code>=10 {
+  append_padded_buf_raw(output,code,width_req,digits,flags,real_format(x,mode_bytes(code),if precise then digits else 6))
+  return Ok(0)
+ }
+ let n=real_trunc(x)
+ let magnitude=if n<real(0) then -n else n
+ if !real_fits(magnitude) { return Err("unsigned printf argument out of range") }
+ let word=real_uint(magnitude)
+ let unsigned=if n<real(0) then usize_max()-(word-1) else word
+ let txt=if code==6 then number_text(unsigned) else radix(unsigned,if code==7 then 8 else 16,code==9)
+ append_padded_buf_raw(output,code,width_req,digits,flags,txt)
+ Ok(0)
 }
 
 pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
@@ -44,7 +143,7 @@ pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
   return Ok(real_format(x,mode,if spec.precise then spec.digits else 6))
  }
  let n=real_trunc(x)
- if mode=="d" || mode=="i" { return Ok(signed_digits(n)) }
+ if mode=="d" || mode=="i" { return Ok(signed_digits(s.scratch,n)) }
  let magnitude=if n<real(0) then -n else n
  if !real_fits(magnitude) { return Err("unsigned printf argument out of range") }
  let word=real_uint(magnitude)

@@ -1,48 +1,119 @@
-use apps.awk.plan.{Program,node,symbol}
+use apps.awk.plan.{Program,node_op,node_a,node_b,node_tail,symbol_of}
 use apps.awk.fields.{Separator,field,field_count,last_field,skip_space,space_end}
 use apps.awk.values.{append_num}
 
-// Lower an arbitrary print list to a sequence of output instructions.
-// Literal concatenation and OFS are independent of column selection.
-fn put(steps:Words,kind data:usize)->Bool !{state,alloc} = {
+// Lower an arbitrary print list to a sequence of 4-word output instructions:
+// [kind, col_or_sym, arg1, arg2].
+// kinds:
+//  0: field col (0=$0)
+//  1: string literal (sym)
+//  2: OFS
+//  3: length($col)
+//  4: NR
+//  5: FNR
+//  6: NF (reuses scanner pos when fs is spaces or single-byte)
+//  7: $NF
+//  8: tolower($col)
+//  9: toupper($col)
+// 10: substr($col, start0, take_len)
+// 11: tolower(substr($col, start0, take_len))
+// 12: toupper(substr($col, start0, take_len))
+fn put4(steps:Words,kind data a1 a2:usize)->Bool !{state,alloc} = {
  word_push(steps,kind)
  word_push(steps,data)
+ word_push(steps,a1)
+ word_push(steps,a2)
  true
 }
 
+fn const_int_real(nodes:Words,id:usize)->Result[f64,Bytes] !{state} = {
+ let op=node_op(nodes,id)
+ if op==9 && word_get(nodes,id+3)==1 { return Ok(real(node_b(nodes,id))) }
+ if op==10 { return Ok(real_bits(node_b(nodes,id),word_get(nodes,id+3))) }
+ if op==33 {
+  let inner=node_a(nodes,id)
+  let iop=node_op(nodes,inner)
+  if iop==9 && word_get(nodes,inner+3)==1 { return Ok(-real(node_b(nodes,inner))) }
+  if iop==10 { return Ok(-real_bits(node_b(nodes,inner),word_get(nodes,inner+3))) }
+ }
+ Err("")
+}
+
+fn substr_spec(nodes:Words,arg_id:usize)->Result[Words,Bytes] = {
+ let aop=node_op(nodes,arg_id)
+ if aop!=7 || node_b(nodes,arg_id)==0 { return Err("") }
+ let col=node_b(nodes,arg_id)-1
+ let arg2=node_tail(nodes,arg_id)
+ if arg2==0 { return Err("") }
+ let start_r=match const_int_real(nodes,arg2) { Ok(v) => v, Err(e) => { return Err("") } }
+ let sp=real_trunc(start_r)
+ let start0=if sp<=real(1) then 0 else if real_fits(sp) then real_uint(sp)-1 else usize_max()
+ let arg3=node_tail(nodes,arg2)
+ let mut take_len=usize_max()
+ if arg3!=0 {
+  let len_r=match const_int_real(nodes,arg3) { Ok(v) => v, Err(e) => { return Err("") } }
+  let n=real_trunc(len_r)
+  take_len=if n<real(0) then 0 else if real_fits(n) then real_uint(n) else usize_max()
+ }
+ let spec=words(3)
+ word_set(spec,0,col)
+ word_set(spec,1,start0)
+ word_set(spec,2,take_len)
+ Ok(spec)
+}
+
 fn term(g:Program,steps:Words,id alias rhs:usize)->Bool = {
- let x=node(g,id)
- if x.op=="concat" {
-  return term(g,steps,x.a,alias,rhs) && term(g,steps,x.b,alias,rhs)
+ let nodes=g.nodes
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ if op==20 { // concat
+  return term(g,steps,a,alias,rhs) && term(g,steps,b,alias,rhs)
  }
- if x.op=="field" {
-  if x.b!=0 { return put(steps,0,x.b-1) }
-  let index=node(g,x.a)
-  return index.op=="var" && symbol(g,index.a)=="NF" && put(steps,7,0)
+ if op==7 { // field
+  if b!=0 { return put4(steps,0,b-1,0,0) }
+  return node_op(nodes,a)==6 && put4(steps,7,0,0,0)
  }
- if x.op=="string" { return put(steps,1,x.a) }
- if x.op=="var" {
-  if x.a==alias { return term(g,steps,rhs,0,0) }
-  let name=symbol(g,x.a)
-  if name=="NR" { return put(steps,4,0) }
-  if name=="FNR" { return put(steps,5,0) }
-  return name=="NF" && put(steps,6,0)
+ if op==11 { return put4(steps,1,a,0,0) }
+ if op==1 {
+  return a==alias && term(g,steps,rhs,0,0)
  }
- if x.op=="length" || x.op=="tolower" || x.op=="toupper" {
-  let a=node(g,x.a)
-  if a.op!="field" || a.b==0 { return false }
-  return put(steps,if x.op=="length" then 3 else if x.op=="tolower" then 8 else 9,a.b-1)
+ if op==3 { return put4(steps,4,0,0,0) }
+ if op==4 { return put4(steps,5,0,0,0) }
+ if op==6 { return put4(steps,6,0,0,0) }
+ if op==49 || op==53 || op==54 { // length, toupper, tolower
+  let aop=node_op(nodes,a)
+  if aop==7 && node_b(nodes,a)!=0 {
+   return put4(steps,if op==49 then 3 else if op==54 then 8 else 9,node_b(nodes,a)-1,0,0)
+  }
+  if (op==53 || op==54) && aop==51 {
+   match substr_spec(nodes,node_a(nodes,a)) {
+    Ok(sp) => {
+     return put4(steps,if op==54 then 11 else 12,word_get(sp,0),word_get(sp,1),word_get(sp,2))
+    },
+    Err(e) => { return false }
+   }
+  }
+ }
+ if op==51 { // substr
+  match substr_spec(nodes,a) {
+   Ok(sp) => {
+    return put4(steps,10,word_get(sp,0),word_get(sp,1),word_get(sp,2))
+   },
+   Err(e) => { return false }
+  }
  }
  false
 }
 
 pub fn compile_output(g:Program,steps:Words,first alias rhs:usize)->Bool = {
+ let nodes=g.nodes
  let mut id=first
- let mut left=word_len(g.nodes)
+ let mut left=word_len(nodes)
  while id!=0 decreases left {
-  if id!=first { let separator=put(steps,2,0) }
+  if id!=first { let separator=put4(steps,2,0,0,0) }
   if !term(g,steps,id,alias,rhs) { return false }
-  id=node(g,id).tail
+  id=node_tail(nodes,id)
   left=left-1
  }
  first!=0
@@ -57,39 +128,119 @@ fn letters(buf:Buffer,text:Bytes,lower:Bool)->Unit = {
  }
 }
 
-// Reuse the scanner cursor for columns in increasing order. Reset only
-// when the requested column precedes the current position.
+// Reuse the scanner cursor for columns in increasing order and for NF.
+// Reset only when the requested column precedes the current position.
 pub fn render(g:Program,steps:Words,buf:Buffer,line:Bytes,fs:Separator,ofs:Bytes,nr fnr:usize)->Unit = {
+ let pool=g.p.pool
  let mut pos=0
  let mut previous=0
- for i in 0..word_len(steps)/2 {
-  let kind=word_get(steps,i*2)
-  let value=word_get(steps,i*2+1)
-  if kind==1 then buf_append(buf,symbol(g,value))
+ let mut actual=0
+ let mut exhausted=false
+ let mut last_start=0
+ let mut last_stop=0
+ let mut nf_done=false
+ let mut nf_val=0
+ let count=word_len(steps)/4
+ let len=line.len
+ for i in 0..count {
+  let base=i*4
+  let kind=word_get(steps,base)
+  let value=word_get(steps,base+1)
+  if kind==1 then buf_append(buf,symbol_of(pool,value))
   else if kind==2 then buf_append(buf,ofs)
   else if kind==4 then append_num(buf,nr)
   else if kind==5 then append_num(buf,fnr)
-  else if kind==6 then append_num(buf,field_count(line,fs))
-  else if kind==7 then buf_append(buf,last_field(line,fs))
+  else if kind==6 then {
+   if !nf_done {
+    if exhausted {
+     nf_val=actual
+    } else if fs.spaces {
+     let mut p=pos
+     let mut n=actual
+     while p<len decreases len-p {
+      let s=skip_space(line,p)
+      if s==len { break }
+      p=space_end(line,s)
+      n=n+1
+     }
+     nf_val=n
+    } else if fs.one && previous>0 {
+     let mut p=pos
+     let mut n=actual
+     while p<=len decreases len+1-p {
+      let stop=find_byte(line,p,fs.c)
+      n=n+1
+      p=stop+1
+     }
+     nf_val=n
+    } else {
+     nf_val=field_count(line,fs)
+    }
+    nf_done=true
+   }
+   append_num(buf,nf_val)
+  } else if kind==7 then buf_append(buf,last_field(line,fs))
   else {
    let mut text=line
    if value!=0 && fs.spaces then {
-    if value<=previous {
+    if value<previous {
      pos=0
      previous=0
+     actual=0
+     exhausted=false
     }
-    for j in previous+1..value {
-     pos=space_end(line,skip_space(line,pos))
-     if pos==line.len { break }
+    while previous<value && !exhausted decreases value-previous {
+     let s=skip_space(line,pos)
+     if s==len {
+      exhausted=true
+      pos=len
+      break
+     }
+     let e=space_end(line,s)
+     previous=previous+1
+     actual=actual+1
+     last_start=s
+     last_stop=e
+     pos=e
     }
-    let begin=skip_space(line,pos)
-    pos=space_end(line,begin)
-    previous=value
-    text=line[begin..pos]
+    text=if previous==value then line[last_start..last_stop] else ""
+   } else if value!=0 && fs.one then {
+    if value<previous {
+     pos=0
+     previous=0
+     actual=0
+     exhausted=false
+    }
+    if len==0 {
+     exhausted=true
+     pos=1
+    }
+    while previous<value && !exhausted decreases value-previous {
+     if pos>len {
+      exhausted=true
+      break
+     }
+     let e=find_byte(line,pos,fs.c)
+     previous=previous+1
+     actual=actual+1
+     last_start=pos
+     last_stop=e
+     pos=e+1
+    }
+    text=if previous==value then line[last_start..last_stop] else ""
    } else if value!=0 { text=field(line,fs,value) }
    if kind==0 then buf_append(buf,text)
    else if kind==3 then append_num(buf,text.len)
-   else letters(buf,text,kind==8)
+   else if kind==8 || kind==9 then letters(buf,text,kind==8)
+   else {
+    let a1=word_get(steps,base+2)
+    let a2=word_get(steps,base+3)
+    let s0=if a1>=text.len then text.len else a1
+    let rem=text.len-s0
+    let e0=if a2<rem then s0+a2 else text.len
+    let slice=text[s0..e0]
+    if kind==10 then buf_append(buf,slice) else letters(buf,slice,kind==11)
+   }
   }
  }
 }

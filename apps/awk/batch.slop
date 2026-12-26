@@ -1,10 +1,12 @@
 use apps.awk.reader.{intern}
-use apps.awk.plan.{Program,Node,node,symbol,first_rule}
+use apps.awk.directive.{compile_format}
+use apps.awk.format.{append_converted_raw}
+use apps.awk.plan.{Program,Node,node,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_cmp_op,is_inc_op}
 use apps.awk.fast.{phase,column,first_active}
 use apps.awk.fields.{Separator,space_end,skip_space,field_count}
-use apps.awk.state.{State,Frame,Row,Value,source,string,append_value,load,store,slot,member,numeric,number,as_num,as_text,compare,current_fs,refresh_fs,changed_fs,ofs,ors,reset_fields,sync}
+use apps.awk.state.{State,Frame,Row,Value,source,string,append_value,load_val,store,store_num,slot,member,numeric,number,as_num,as_text,compare,current_fs,refresh_fs,changed_fs,ofs,ors,reset_fields,sync,make_frame,opt_fs,opt_ofs,opt_ors,posix_mode,fail_state,failed_state}
 use apps.awk.values.{read_number,numeric_text,compare_num,append_number}
-use apps.awk.eval.{relates,replace_literal,condition}
+use apps.awk.eval.{relates_op,replace_literal,condition}
 use apps.awk.pattern.{Literal}
 
 // Compile straight-line actions, branches and rule guards into one scan.
@@ -13,11 +15,8 @@ use apps.awk.pattern.{Literal}
 pub type Batch = {code:Words,meta:Words,targets:Words,reads:Words}
 
 // A compiled condition can hand a selected row to the ordinary evaluator.
-pub type Action = fn(Frame,usize)->Bool !{args,io,fs,state,alloc}
+pub type Action = fn(Program,Frame,usize)->Bool !{args,io,fs,state,alloc}
 
-// Metadata holds invalid, largest column, key column plus one (or zero
-// for scalars), whether a target was seen and the optional condition
-// and body IDs for a partially compiled rule.
 fn reject(p:Batch)->usize = {
  word_set(p.meta,0,1)
  0
@@ -29,18 +28,18 @@ fn track(p:Batch,index:usize)->usize = {
  index
 }
 
-// Map keys and assignment sources may vary within the same record. Keep
-// a field index or symbol ID in the upper bits and a source kind in the
-// low three bits. Read variables when the operation runs, never at plan time.
 fn operand(g:Program,p:Batch,id:usize)->usize = {
- let x=node(g,id)
- if x.op=="field" { return 8*track(p,column(g,id)) }
- if x.op=="string" { return 8*x.a+2 }
- if x.op=="number" || x.op=="float" { return 8*id+3 }
- if x.op!="var" { return reject(p) }
- let name=symbol(g,x.a)
- if name=="NF" then 4 else if name=="NR" then 5 else if name=="FNR" then 6
- else if name=="FILENAME" then 7 else 8*x.a+1
+ let nodes=g.nodes
+ let op=node_op(nodes,id)
+ if op==7 { return 8*track(p,column(g,id)) }
+ if op==11 { return 8*node_a(nodes,id)+2 }
+ if op==9 || op==10 { return 8*id+3 }
+ if op==6 { return 4 }
+ if op==3 { return 5 }
+ if op==4 { return 6 }
+ if op==5 { return 7 }
+ if op!=1 && op!=2 { return reject(p) }
+ 8*node_a(nodes,id)+1
 }
 
 // Instructions have an opcode, two jump/argument pairs, one more
@@ -49,8 +48,10 @@ fn operand(g:Program,p:Batch,id:usize)->usize = {
 // numbers, 8/9 branch on increments or membership, 10/11 accumulate,
 // 12..14 write fields, numbers or literals, 15 assigns a column,
 // 16/17 substitute, 18..20 print variables, 21 compares against a map
-// entry, 22/23 assign indexed entries, 24 runs an interpreted body and
-// 25/26 accumulate by a key that can change on each operation.
+// entry, 22/23 assign indexed entries, 24 runs an interpreted body,
+// 25/26 accumulate by a key that can change on each operation,
+// 27 executes a compiled constant printf directly into s.buf,
+// 28 holds one printf argument descriptor, 29 compares length($k).
 fn emit(p:Batch,op jump a b c d:usize,x:f64)->usize = {
  let id=word_len(p.code)
  word_push(p.code,op)
@@ -83,41 +84,41 @@ fn target_id(p:Batch,name:usize)->usize = {
  word_len(p.targets)-1
 }
 
-fn update(op:Bytes)->Bool !{} = op=="++" || op=="pre++" || op=="--" || op=="pre--"
-fn postfix(op:Bytes)->usize !{} = if op=="++" || op=="--" then 1 else 0
-fn step(op:Bytes)->f64 !{} = if op=="--" || op=="pre--" then -real(1) else real(1)
+fn postfix(op:usize)->usize !{} = if op==42 || op==43 then 1 else 0
+fn step_delta(op:usize)->f64 !{} = if op==43 || op==45 then -real(1) else real(1)
 
-fn binding(s:State,p:Batch,lhs:Node)->usize = {
- if lhs.op!="var" && lhs.op!="entry" { return reject(p) }
- let name=lhs.a
- if name==s.options.fs || name==s.options.ofs || name==s.options.ors { return reject(p) }
- let key=if lhs.op=="entry" then track(p,column(s.g,lhs.b))+1 else 0
+fn binding(g:Program,s:State,p:Batch,lhs_id:usize)->usize = {
+ let nodes=g.nodes
+ let op=node_op(nodes,lhs_id)
+ if op!=1 && op!=8 { return reject(p) }
+ let name=node_a(nodes,lhs_id)
+ if name==opt_fs(s) || name==opt_ofs(s) || name==opt_ors(s) { return reject(p) }
+ let key=if op==8 then track(p,column(g,node_b(nodes,lhs_id)))+1 else 0
  if word_get(p.meta,3)!=0 && word_get(p.meta,2)!=key { return reject(p) }
  word_set(p.meta,2,key)
  word_set(p.meta,3,1)
  target_id(p,name)
 }
 
-// A read of a fixed key may be hoisted if the key already exists and
-// this file's active rules never write the array. Missing keys need the
-// evaluator, as an ordinary read can change membership.
-fn constant(s:State,p:Batch,x:Node)->f64 = {
- let g=s.g
- if x.op=="number" { return real(x.b) }
- if x.op=="float" { return real_bits(x.b,x.c) }
- if x.op=="var" then {
-  let name=symbol(g,x.a)
-  if !map_has(g.writes,name) {
-   let v=load(s,x.a)
+fn constant(g:Program,s:State,p:Batch,id:usize)->f64 = {
+ let nodes=g.nodes
+ let op=node_op(nodes,id)
+ if op==9 { return real(node_b(nodes,id)) }
+ if op==10 { return real_bits(node_b(nodes,id),node_c(nodes,id)) }
+ if op==1 || op==2 then {
+  let a=node_a(nodes,id)
+  if !map_has(g.writes,symbol_of(g.p.pool,a)) {
+   let v=load_val(s.vars,s.values,a)
    if v.kind==3 || (v.kind==2 && numeric_text(v.text)) { return as_num(v) }
   }
- } else if x.op=="entry" {
-  let key=node(g,x.b)
-  if key.op=="string" {
-   let text=symbol(g,key.a)
-   if member(s,x.a,text) {
-    word_push(p.reads,x.a)
-    return as_num(load(s,slot(s,x.a,text)))
+ } else if op==8 {
+  let key=node_b(nodes,id)
+  if node_op(nodes,key)==11 {
+   let text=symbol_of(g.p.pool,node_a(nodes,key))
+   let arr=node_a(nodes,id)
+   if member(s,arr,text) {
+    word_push(p.reads,arr)
+    return as_num(load_val(s.vars,s.values,slot(s,arr,text)))
    }
   }
  }
@@ -125,149 +126,259 @@ fn constant(s:State,p:Batch,x:Node)->f64 = {
  real(0)
 }
 
-fn op_code(op:Bytes)->usize !{} =
- if op=="+" then 5 else if op=="-" then 6 else if op=="*" then 7 else 0
+fn op_code(op:usize)->usize !{} =
+ if op==14 then 5 else if op==15 then 6 else if op==16 then 7 else 0
 
-// Bits correspond to less than, equal, greater than and unordered.
-fn mask(op:Bytes,want:Bool)->usize !{} = {
- let a=if relates(0,op)==want then 1 else 0
- let b=if relates(1,op)==want then 2 else 0
- let c=if relates(2,op)==want then 4 else 0
- let d=if relates(3,op)==want then 8 else 0
+fn mask(op:usize,want:Bool)->usize !{} = {
+ let a=if relates_op(0,op)==want then 1 else 0
+ let b=if relates_op(1,op)==want then 2 else 0
+ let c=if relates_op(2,op)==want then 4 else 0
+ let d=if relates_op(3,op)==want then 8 else 0
  a+b+c+d
 }
 
-// Return the list of exits that must branch when the condition is 'want'.
-// Opposite outcomes fall through. Joining exit lists keeps && and || lazy.
-fn branch(s:State,p:Batch,id:usize,want:Bool,tail:usize)->usize = {
- let g=s.g
- let x=node(g,id)
- if x.op=="pre!" { return branch(s,p,x.a,!want,tail) }
- if x.op=="&&" || x.op=="||" {
-  let early=x.op=="||"
+fn branch(g:Program,s:State,p:Batch,id:usize,want:Bool,tail:usize)->usize = {
+ let nodes=g.nodes
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ if op==32 { return branch(g,s,p,a,!want,tail) }
+ if op==30 || op==31 {
+  let early=op==31
   if early==want {
-   let a=branch(s,p,x.a,want,tail)
-   return branch(s,p,x.b,want,a)
+   let left_exit=branch(g,s,p,a,want,tail)
+   return branch(g,s,p,b,want,left_exit)
   }
-  let a=branch(s,p,x.a,early,0)
-  let b=branch(s,p,x.b,want,tail)
-  patch(p,a,word_len(p.code))
-  return b
+  let skip=branch(g,s,p,a,early,0)
+  let rest=branch(g,s,p,b,want,tail)
+  patch(p,skip,word_len(p.code))
+  return rest
  }
- if x.op=="in" {
-  let key=operand(g,p,x.a)
-  return emit(p,9,tail,x.b,if want then 1 else 0,key,0,real(0))
+ if op==29 {
+  let key=operand(g,p,a)
+  return emit(p,9,tail,b,if want then 1 else 0,key,0,real(0))
  }
- if update(x.op) {
-  let entry=node(g,x.a)
-  if entry.op!="entry" { return reject(p) }
-  let key=operand(g,p,entry.b)
-  let target=target_id(p,entry.a)
-  return emit(p,8,tail,entry.a,if want then 1 else 0,key,postfix(x.op),step(x.op))
+ if is_inc_op(op) {
+  if node_op(nodes,a)!=8 { return reject(p) }
+  let key=operand(g,p,node_b(nodes,a))
+  let target=target_id(p,node_a(nodes,a))
+  return emit(p,8,tail,node_a(nodes,a),if want then 1 else 0,key,postfix(op),step_delta(op))
  }
- if x.op!="==" && x.op!="!=" && x.op!=">" && x.op!="<" && x.op!=">=" && x.op!="<=" {
-  return reject(p)
+ if !is_cmp_op(op) { return reject(p) }
+ let lop=node_op(nodes,a)
+ let rop=node_op(nodes,b)
+ let test=mask(op,want)
+ if rop==8 {
+  let value=operand(g,p,a)
+  let key=operand(g,p,node_b(nodes,b))
+  return emit(p,21,tail,node_a(nodes,b),test,value,key,real(0))
  }
- let lhs=node(g,x.a)
- let rhs=node(g,x.b)
- let test=mask(x.op,want)
- if rhs.op=="entry" {
-  let value=operand(g,p,x.a)
-  let key=operand(g,p,rhs.b)
-  return emit(p,21,tail,rhs.a,test,value,key,real(0))
- }
- if rhs.op=="var" && !map_has(g.writes,symbol(g,rhs.a)) {
-  let v=load(s,rhs.a)
+ if (rop==1 || rop==2) && !map_has(g.writes,symbol_of(g.p.pool,node_a(nodes,b))) {
+  let v=load_val(s.vars,s.values,node_a(nodes,b))
   if v.kind==1 || (v.kind==2 && !numeric_text(v.text)) {
-   let index=track(p,column(g,x.a))
+   let index=track(p,column(g,a))
    return emit(p,3,tail,index,test,intern(g.p.pool,v.text),0,real(0))
   }
  }
- if rhs.op=="string" {
-  let index=track(p,column(g,x.a))
-  return emit(p,3,tail,index,test,rhs.a,0,real(0))
+ if rop==11 {
+  let index=track(p,column(g,a))
+  return emit(p,3,tail,index,test,node_a(nodes,b),0,real(0))
  }
- let value=constant(s,p,rhs)
- if lhs.op=="var" {
-  let name=symbol(g,lhs.a)
-  if name!="NR" && name!="FNR" { return reject(p) }
-  return emit(p,2,tail,if name=="NR" then 1 else 0,test,0,0,value)
+ let value=constant(g,s,p,b)
+ if lop==3 || lop==4 {
+  return emit(p,2,tail,if lop==3 then 1 else 0,test,0,0,value)
  }
- if lhs.op=="field" {
-  let index=track(p,column(g,x.a))
-  let text=as_text(s,if rhs.op=="var" then load(s,rhs.a) else numeric(value))
+ if lop==49 {
+  let index=track(p,column(g,node_a(nodes,a)))
+  return emit(p,29,tail,index,test,0,0,value)
+ }
+ if lop==7 {
+  let index=track(p,column(g,a))
+  let text=as_text(s,if rop==1 || rop==2 then load_val(s.vars,s.values,node_a(nodes,b)) else numeric(value))
   return emit(p,4,tail,index,test,intern(g.p.pool,text),0,value)
  }
- let op=op_code(lhs.op)
- if op==0 { return reject(p) }
- let a=track(p,column(g,lhs.a))
- let b=track(p,column(g,lhs.b))
- emit(p,op,tail,a,test,0,b,value)
+ let math=op_code(lop)
+ if math==0 { return reject(p) }
+ let ca=track(p,column(g,node_a(nodes,a)))
+ let cb=track(p,column(g,node_b(nodes,a)))
+ emit(p,math,tail,ca,test,0,cb,value)
 }
 
-// Concatenation emits no delimiter between its children. The outer
-// expression retains its argument or record separator.
-fn output(s:State,p:Batch,id last:usize)->Unit = {
- let g=s.g
- let x=node(g,id)
- if x.op=="concat" {
-  output(s,p,x.a,2)
-  output(s,p,x.b,last)
+fn output(g:Program,s:State,p:Batch,id last:usize)->Unit = {
+ let nodes=g.nodes
+ let op=node_op(nodes,id)
+ let a=node_a(nodes,id)
+ let b=node_b(nodes,id)
+ if op==20 {
+  output(g,s,p,a,2)
+  output(g,s,p,b,last)
   return ()
  }
- if x.op=="field" then {
+ if op==7 then {
   let at=emit(p,12,0,track(p,column(g,id)),last,0,0,real(0))
- } else if x.op=="string" then {
-  let at=emit(p,14,0,x.a,last,0,0,real(0))
- } else if x.op=="var" then {
-  let name=symbol(g,x.a)
-  let op=if name=="NR" then 19 else if name=="FNR" then 20 else 18
-  if name=="NF" || name=="FILENAME" { let invalid=reject(p) }
-  let at=emit(p,op,0,x.a,last,0,0,real(0))
- } else if op_code(x.op)!=0 then {
-  let a=track(p,column(g,x.a))
-  let b=track(p,column(g,x.b))
-  let at=emit(p,13,0,a,last,op_code(x.op),b,real(0))
+ } else if op==11 then {
+  let at=emit(p,14,0,a,last,0,0,real(0))
+ } else if op==1 || op==2 || op==3 || op==4 then {
+  let code=if op==3 then 19 else if op==4 then 20 else 18
+  let at=emit(p,code,0,a,last,0,0,real(0))
+ } else if op_code(op)!=0 then {
+  let ca=track(p,column(g,a))
+  let cb=track(p,column(g,b))
+  let at=emit(p,13,0,ca,last,op_code(op),cb,real(0))
  } else {
   let invalid=reject(p)
  }
 }
 
-fn save_entry(s:State,p:Batch,target:Node,rhs:usize)->Unit = {
- let g=s.g
- let variable=target_id(p,target.a)
- let key=node(g,target.b)
- let value=operand(g,p,rhs)
- if update(key.op) then {
-  let counter=node(g,key.a)
-  if counter.op!="var" || counter.a==s.options.fs || counter.a==s.options.ofs || counter.a==s.options.ors then {
-   let invalid=reject(p)
-  } else {
-   let at=emit(p,23,0,target.a,counter.a,value,postfix(key.op),step(key.op))
+fn emit_printf_arg(g:Program,p:Batch,arg_id:usize)->Unit = {
+ let nodes=g.nodes
+ let op=node_op(nodes,arg_id)
+ let a=node_a(nodes,arg_id)
+ let b=node_b(nodes,arg_id)
+ if op==7 {
+  let col=track(p,column(g,arg_id))
+  let at=emit(p,28,0,0,col,0,0,real(0))
+  return ()
+ }
+ if op==1 || op==2 {
+  let at=emit(p,28,0,1,a,0,0,real(0))
+  return ()
+ }
+ if op==11 {
+  let at=emit(p,28,0,2,a,0,0,real(0))
+  return ()
+ }
+ if (op==9 && node_c(nodes,arg_id)==1) || op==10 {
+  let val=if op==9 then real(b) else real_bits(b,node_c(nodes,arg_id))
+  let at=emit(p,28,0,3,0,0,0,val)
+  return ()
+ }
+ if op==3 {
+  let at=emit(p,28,0,7,0,0,0,real(0))
+  return ()
+ }
+ if op==4 {
+  let at=emit(p,28,0,8,0,0,0,real(0))
+  return ()
+ }
+ if op==5 {
+  let at=emit(p,28,0,9,0,0,0,real(0))
+  return ()
+ }
+ if op==6 {
+  let at=emit(p,28,0,10,0,0,0,real(0))
+  return ()
+ }
+ if op>=14 && op<=18 {
+  let aop=node_op(nodes,a)
+  let bop=node_op(nodes,b)
+  if aop==7 && ((bop==9 && node_c(nodes,b)==1) || bop==10) {
+   let col=track(p,column(g,a))
+   let val=if bop==9 then real(node_b(nodes,b)) else real_bits(node_b(nodes,b),node_c(nodes,b))
+   let at=emit(p,28,0,4,col,0,op,val)
+   return ()
   }
- } else {
-  let at=emit(p,22,0,target.a,operand(g,p,target.b),value,0,real(0))
+  if bop==7 && ((aop==9 && node_c(nodes,a)==1) || aop==10) {
+   let col=track(p,column(g,b))
+   let val=if aop==9 then real(node_b(nodes,a)) else real_bits(node_b(nodes,a),node_c(nodes,a))
+   let at=emit(p,28,0,5,col,0,op,val)
+   return ()
+  }
+  if aop==7 && bop==7 {
+   let ca=track(p,column(g,a))
+   let cb=track(p,column(g,b))
+   let at=emit(p,28,0,6,ca,cb,op,real(0))
+   return ()
+  }
+ }
+ let invalid=reject(p)
+}
+
+fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
+ let start=spec_id-1
+ let segs=word_get(specs,start)
+ let mut needed=0
+ let mut off=start+1
+ for i in 0..segs {
+  if word_get(specs,off)>=2 { needed=needed+1 }
+  off=off+4
+ }
+ needed
+}
+
+fn emit_printf(g:Program,s:State,p:Batch,first:usize)->Unit = {
+ let nodes=g.nodes
+ if node_op(nodes,first)!=11 {
+  let invalid=reject(p)
+  return ()
+ }
+ let fmt_sym=node_a(nodes,first)
+ let fmt=symbol_of(g.p.pool,fmt_sym)
+ let spec_id=compile_format(s.specs,fmt)
+ if spec_id==0 {
+  let invalid=reject(p)
+  return ()
+ }
+ let mut count=0
+ let mut cur=node_tail(nodes,first)
+ let mut left=word_len(nodes)
+ while cur!=0 && left>0 decreases left {
+  count=count+1
+  cur=node_tail(nodes,cur)
+  left=left-1
+ }
+ if count>spec_arg_count(s.specs,spec_id) {
+  let invalid=reject(p)
+  return ()
+ }
+ let hdr=emit(p,27,0,fmt_sym,spec_id,count,0,real(0))
+ cur=node_tail(nodes,first)
+ left=word_len(nodes)
+ while cur!=0 && word_get(p.meta,0)==0 && left>0 decreases left {
+  emit_printf_arg(g,p,cur)
+  cur=node_tail(nodes,cur)
+  left=left-1
  }
 }
 
-fn accumulate(s:State,p:Batch,x:Node)->Unit = {
- let g=s.g
- let lhs=node(g,x.a)
- let sign=if x.op=="--" || x.op=="pre--" || x.op=="-=" then -real(1) else real(1)
- let explicit=x.op=="+=" || x.op=="-="
- // Only a fixed input column can reuse the per-record group cache.
- if lhs.op=="entry" && column(g,lhs.b)==usize_max() {
-  let dst=target_id(p,lhs.a)
-  let key=operand(g,p,lhs.b)
-  let delta=if explicit then operand(g,p,x.b) else 0
-  let at=emit(p,if explicit then 26 else 25,0,lhs.a,key,delta,0,sign)
+fn save_entry(g:Program,s:State,p:Batch,target_id_node rhs:usize)->Unit = {
+ let nodes=g.nodes
+ let arr=node_a(nodes,target_id_node)
+ let key=node_b(nodes,target_id_node)
+ let variable=target_id(p,arr)
+ let value=operand(g,p,rhs)
+ let kop=node_op(nodes,key)
+ if is_inc_op(kop) then {
+  let counter=node_a(nodes,key)
+  if node_op(nodes,counter)!=1 {
+   let invalid=reject(p)
+  } else {
+   let at=emit(p,23,0,arr,node_a(nodes,counter),value,postfix(kop),step_delta(kop))
+  }
+ } else {
+  let at=emit(p,22,0,arr,operand(g,p,key),value,0,real(0))
+ }
+}
+
+fn accumulate(g:Program,s:State,p:Batch,x_id:usize)->Unit = {
+ let nodes=g.nodes
+ let op=node_op(nodes,x_id)
+ let lhs=node_a(nodes,x_id)
+ let rhs=node_b(nodes,x_id)
+ let sign=if op==43 || op==45 || op==37 then -real(1) else real(1)
+ let explicit=op==36 || op==37
+ if node_op(nodes,lhs)==8 && column(g,node_b(nodes,lhs))==usize_max() {
+  let dst=target_id(p,node_a(nodes,lhs))
+  let key=operand(g,p,node_b(nodes,lhs))
+  let delta=if explicit then operand(g,p,rhs) else 0
+  let at=emit(p,if explicit then 26 else 25,0,node_a(nodes,lhs),key,delta,0,sign)
   return ()
  }
- let target=binding(s,p,lhs)
+ let target=binding(g,s,p,lhs)
  if explicit then {
-  let n=column(g,x.b)
+  let n=column(g,rhs)
   if n==usize_max() then {
-   let value=constant(s,p,node(g,x.b))
+   let value=constant(g,s,p,rhs)
    let at=emit(p,10,0,target,0,0,0,sign*value)
   } else {
    let at=emit(p,11,0,target,track(p,n),0,0,sign)
@@ -277,57 +388,63 @@ fn accumulate(s:State,p:Batch,x:Node)->Unit = {
  }
 }
 
-fn action(s:State,p:Batch,stmt:Node)->Unit = {
- let g=s.g
- if stmt.op=="block" then {
-  let mut id=stmt.a
-  let mut left=word_len(g.nodes)
+fn action(g:Program,s:State,p:Batch,stmt_id:usize)->Unit = {
+ let nodes=g.nodes
+ let op=node_op(nodes,stmt_id)
+ let sa=node_a(nodes,stmt_id)
+ let sb=node_b(nodes,stmt_id)
+ let sc=node_c(nodes,stmt_id)
+ if op==63 then {
+  let mut id=sa
+  let mut left=word_len(nodes)
   while id!=0 && word_get(p.meta,0)==0 decreases left {
-   let x=node(g,id)
-   action(s,p,x)
-   id=x.tail
+   action(g,s,p,id)
+   id=node_tail(nodes,id)
    left=left-1
   }
- } else if stmt.op=="next" then {
+ } else if op==74 then {
   let done=emit(p,1,usize_max(),0,0,0,0,real(0))
- } else if stmt.op=="if" then {
-  let no=branch(s,p,stmt.a,false,0)
-  action(s,p,node(g,stmt.b))
-  if stmt.c==0 then patch(p,no,word_len(p.code))
+ } else if op==64 then {
+  let no=branch(g,s,p,sa,false,0)
+  action(g,s,p,sb)
+  if sc==0 then patch(p,no,word_len(p.code))
   else {
    let skip=emit(p,1,0,0,0,0,0,real(0))
    patch(p,no,word_len(p.code))
-   action(s,p,node(g,stmt.c))
+   action(g,s,p,sc)
    patch(p,skip,word_len(p.code))
   }
- } else if stmt.op=="eval" then {
-  let x=node(g,stmt.a)
-  if x.op=="=" || x.op=="sub" || x.op=="gsub" then {
-   let pattern=node(g,x.a)
-   let by=node(g,pattern.tail)
-   let target=if x.op=="=" then pattern else node(g,by.tail)
-   if x.op=="=" && target.op=="entry" then save_entry(s,p,target,x.b)
-   else if target.op!="var" || target.a==s.options.fs || target.a==s.options.ofs || target.a==s.options.ors then {
+ } else if op==62 then {
+  let xop=node_op(nodes,sa)
+  if xop==35 || xop==58 || xop==59 then {
+   let pat=node_a(nodes,sa)
+   let by=node_tail(nodes,pat)
+   let tgt=if xop==35 then pat else node_tail(nodes,by)
+   let top=node_op(nodes,tgt)
+   if xop==35 && top==8 then save_entry(g,s,p,tgt,node_b(nodes,sa))
+   else if top!=1 then {
     let invalid=reject(p)
-   } else if x.op=="=" then {
-    let at=emit(p,15,0,target.a,operand(g,p,x.b),0,0,real(0))
-   } else if pattern.op=="regex" && pattern.b!=0 && symbol(g,pattern.c).len!=0 && by.op=="string" then {
-    let at=emit(p,if x.op=="sub" then 16 else 17,0,target.a,by.a,pattern.c,pattern.b,real(0))
+   } else if xop==35 then {
+    let at=emit(p,15,0,node_a(nodes,tgt),operand(g,p,node_b(nodes,sa)),0,0,real(0))
+   } else if node_op(nodes,pat)==12 && node_b(nodes,pat)!=0 &&
+             symbol_of(g.p.pool,node_c(nodes,pat)).len!=0 && node_op(nodes,by)==11 then {
+    let at=emit(p,if xop==58 then 16 else 17,0,node_a(nodes,tgt),node_a(nodes,by),node_c(nodes,pat),node_b(nodes,pat),real(0))
    } else { let invalid=reject(p) }
-  } else if x.op!="++" && x.op!="pre++" && x.op!="--" && x.op!="pre--" && x.op!="+=" && x.op!="-=" then {
+  } else if !is_inc_op(xop) && xop!=36 && xop!=37 then {
    let invalid=reject(p)
   } else {
-   accumulate(s,p,x)
+   accumulate(g,s,p,sa)
   }
- } else if stmt.op=="print" then {
-  let mut id=stmt.a
-  let mut left=word_len(g.nodes)
+ } else if op==75 then {
+  let mut id=sa
+  let mut left=word_len(nodes)
   while id!=0 && word_get(p.meta,0)==0 decreases left {
-   let x=node(g,id)
-   output(s,p,id,if x.tail==0 then 1 else 0)
-   id=x.tail
+   output(g,s,p,id,if node_tail(nodes,id)==0 then 1 else 0)
+   id=node_tail(nodes,id)
    left=left-1
   }
+ } else if op==76 then {
+  emit_printf(g,s,p,sa)
  } else {
   let invalid=reject(p)
  }
@@ -335,40 +452,35 @@ fn action(s:State,p:Batch,stmt:Node)->Unit = {
 
 fn new_batch()->Batch = Batch(words(1),words(6),words(0),words(0))
 
-// Even if a body needs the evaluator (for example to rewrite a field),
-// a single rule can still compile its test. No later rule observes stale
-// cached columns and the body always runs with the original record.
-fn guarded(s:State,base:usize)->Batch = {
- let g=s.g
+fn guarded(g:Program,s:State,base:usize)->Batch = {
  let id=first_active(g,first_rule(g),base)
  if id==0 { return no_batch() }
  let r=phase(g,node(g,id),base)
  if r.a==0 || r.b!=0 || first_active(g,r.tail,base)!=0 { return no_batch() }
  let p=new_batch()
- let skip=branch(s,p,r.a,false,0)
+ let skip=branch(g,s,p,r.a,false,0)
  if word_get(p.meta,0)!=0 { return no_batch() }
  word_set(p.meta,4,r.a)
  word_set(p.meta,5,r.c)
- let invoke=emit(p,24,0,r.c,0,0,0,real(0))
+ let inv=emit(p,24,0,r.c,0,0,0,real(0))
  patch(p,skip,word_len(p.code))
  p
 }
 
-pub fn compile_batch(s:State,base:usize)->Batch = {
- // A program can change the spelling of precomputed comparison strings.
- if map_has(s.g.writes,"CONVFMT") || map_has(s.g.writes,"OFMT") { return no_batch() }
+pub fn compile_batch(g:Program,s:State,base:usize)->Batch = {
+ if map_has(g.writes,"CONVFMT") || map_has(g.writes,"OFMT") { return no_batch() }
  let p=new_batch()
- let g=s.g
+ let nodes=g.nodes
  let mut id=first_rule(g)
- let mut left=word_len(g.nodes)
+ let mut left=word_len(nodes)
  while id!=0 && word_get(p.meta,0)==0 decreases left {
   let x=node(g,id)
-  if x.op=="rule" {
+  if x.op==78 {
    let r=phase(g,x,base)
-   if r.op!="never" {
+   if r.op!=81 {
     if r.b!=0 { let invalid=reject(p) }
-    let skip=if r.a==0 then 0 else branch(s,p,r.a,false,0)
-    action(s,p,node(g,r.c))
+    let skip=if r.a==0 then 0 else branch(g,s,p,r.a,false,0)
+    action(g,s,p,r.c)
     patch(p,skip,word_len(p.code))
    }
   }
@@ -381,12 +493,11 @@ pub fn compile_batch(s:State,base:usize)->Batch = {
   }
  }
  if !current_fs(s).one { return no_batch() }
- if word_get(p.meta,0)!=0 then guarded(s,base) else p
+ if word_get(p.meta,0)!=0 then guarded(g,s,base) else p
 }
 
 pub fn no_batch()->Batch = Batch(words(0),words(0),words(0),words(0))
 
-// The cache stores half-open byte ranges in the source, never field copies.
 type Record = {text:Bytes,spans:Words,count:usize}
 
 fn split(line:Bytes,fs:Separator,v:Words,limit:usize)->Record = {
@@ -423,16 +534,16 @@ fn resolve(s:State,row:Record,prior:Row,count spec:usize)->Value = {
  let kind=spec%8
  let index=spec/8
  if kind==0 { return source(cell(row,index)) }
- if kind==1 { return load(s,index) }
- if kind==2 { return string(symbol(s.g,index)) }
+ if kind==1 { return load_val(s.vars,s.values,index) }
+ if kind==2 { return string(symbol_of(s.pool,index)) }
  if kind==3 {
-  let x=node(s.g,index)
-  return if x.op=="number" then number(x.b) else numeric(real_bits(x.b,x.c))
+  let op=node_op(s.nodes,index)
+  return if op==9 then number(node_b(s.nodes,index)) else numeric(real_bits(node_b(s.nodes,index),node_c(s.nodes,index)))
  }
  if kind==4 { return number(field_count(row.text,current_fs(s))) }
- if kind==5 then number(prior.nr+count)
- else if kind==6 then number(prior.fnr+count)
- else string(prior.file)
+ if kind==5 { return number(prior.nr+count) }
+ if kind==6 { return number(prior.fnr+count) }
+ string(prior.file)
 }
 
 fn label_of(s:State,row:Record,prior:Row,count spec:usize)->Bytes =
@@ -444,7 +555,29 @@ fn accepts(mask order:usize)->Bool !{} =
 
 fn calc(op:usize,x y:f64)->f64 !{} = if op==5 then x+y else if op==6 then x-y else x*y
 
-// Return the previous value so both prefix and postfix forms update exactly once.
+fn eval_printf_arg(s:State,row:Record,prior:Row,count:usize,code:Words,pc:usize,fs:Separator)->Result[Value,Bytes] = {
+ let akind=word_get(code,pc+2)
+ let a=word_get(code,pc+3)
+ let b=word_get(code,pc+4)
+ let op=word_get(code,pc+5)
+ let k=real_bits(word_get(code,pc+6),word_get(code,pc+7))
+ if akind==0 { return Ok(source(cell(row,a))) }
+ if akind==1 { return Ok(load_val(s.vars,s.values,a)) }
+ if akind==2 { return Ok(string(symbol_of(s.pool,a))) }
+ if akind==3 { return Ok(numeric(k)) }
+ if akind==7 { return Ok(number(prior.nr+count)) }
+ if akind==8 { return Ok(number(prior.fnr+count)) }
+ if akind==9 { return Ok(string(prior.file)) }
+ if akind==10 { return Ok(number(field_count(row.text,fs))) }
+ let x=if akind==5 then k else read_number(cell(row,a))
+ let y=if akind==4 then k else if akind==5 then read_number(cell(row,a)) else read_number(cell(row,b))
+ if op==14 { return Ok(numeric(x+y)) }
+ if op==15 { return Ok(numeric(x-y)) }
+ if op==16 { return Ok(numeric(x*y)) }
+ if y==real(0) { return Err("division by zero") }
+ Ok(numeric(if op==17 then x/y else real_rem(x,y)))
+}
+
 fn increment(s:State,target:usize,delta:f64)->f64 = {
  let i=target*3
  let v=s.vars
@@ -463,7 +596,7 @@ fn updated(s:State,id postfix:usize,delta:f64)->f64 = {
  if postfix==1 then previous else previous+delta
 }
 
-pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
+pub fn batch_rows(g:Program,s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
  let code=p.code
  let finish=word_len(code)
  let width=word_get(p.meta,1)
@@ -476,6 +609,9 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
  let outputs=word_len(p.targets)
  let between=ofs(s)
  let after=ors(s)
+ let pool=s.pool
+ let specs=s.specs
+ let buf=s.buf
  let mut pos=0
  let mut count=0
  let mut last=prior.line
@@ -489,11 +625,10 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
    reset_fields(s)
    if changed_fs(s) { fs=refresh_fs(s) }
    if !fs.one {
-    // A previous body selected a regex separator. Bypass the column
-    // cache until a single-byte separator is selected again.
-    let current=Row(last,prior.file,prior.nr+count,prior.fnr+count)
-    let frame=Frame(s,current,fs)
-    if condition(frame,predicate) && invoke(frame,word_get(p.meta,5)) { return current }
+    let f=make_frame(s,last,prior.file,prior.nr+count,prior.fnr+count,fs)
+    if condition(f,predicate) && invoke(g,f,word_get(p.meta,5)) {
+     return Row(last,prior.file,prior.nr+count,prior.fnr+count)
+    }
     continue
    }
   }
@@ -512,16 +647,67 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     pc=word_get(code,pc+1)
     if pc==usize_max() { break }
    } else if op==24 then {
-    let current=Row(last,prior.file,prior.nr+count,prior.fnr+count)
-    if invoke(Frame(s,current,fs),a) { return current }
+    let f=make_frame(s,last,prior.file,prior.nr+count,prior.fnr+count,fs)
+    if invoke(g,f,a) { return Row(last,prior.file,prior.nr+count,prior.fnr+count) }
     pc=next
+   } else if op==27 then {
+    let fmt=symbol_of(pool,a)
+    let start=b-1
+    let segs=word_get(specs,start)
+    let mut off=start+1
+    let mut arg_pc=next
+    let mut arg_i=0
+    let mark=buf_size(buf)
+    for si in 0..segs {
+     let scode=word_get(specs,off)
+     let sa=word_get(specs,off+1)
+     let sb=word_get(specs,off+2)
+     let sc=word_get(specs,off+3)
+     off=off+4
+     if scode==0 {
+      buf_append(buf,fmt[sa..sb])
+     } else if scode==1 {
+      buf_push(buf,37)
+     } else {
+      if arg_i==c {
+       buf_truncate(buf,mark)
+       fail_state(s.p_state,"missing printf argument")
+       return Row(last,prior.file,prior.nr+count,prior.fnr+count)
+      }
+      match eval_printf_arg(s,row,prior,count,code,arg_pc,fs) {
+       Err(reason) => {
+        buf_truncate(buf,mark)
+        fail_state(s.p_state,reason)
+        return Row(last,prior.file,prior.nr+count,prior.fnr+count)
+       },
+       Ok(val) => {
+        match append_converted_raw(s,buf,scode,sa,sb,sc,val) {
+         Err(reason) => {
+          buf_truncate(buf,mark)
+          fail_state(s.p_state,reason)
+          return Row(last,prior.file,prior.nr+count,prior.fnr+count)
+         },
+         Ok(ok) => ()
+        }
+       }
+      }
+      arg_pc=arg_pc+8
+      arg_i=arg_i+1
+     }
+    }
+    if failed_state(s.p_state) {
+     buf_truncate(buf,mark)
+     return Row(last,prior.file,prior.nr+count,prior.fnr+count)
+    }
+    sync(s)
+    pc=next+c*8
    } else if op==8 || op==9 then {
     let label=label_of(s,row,prior,count,c)
     let hit=if op==9 then member(s,a,label) else updated(s,slot(s,a,label),d,k)!=real(0)
     pc=if hit==(b==1) then word_get(code,pc+1) else next
    } else if op==21 then {
     let actual=resolve(s,row,prior,count,c)
-    let entry=load(s,slot(s,a,label_of(s,row,prior,count,d)))
+    let entry=load_val(s.vars,s.values,slot(s,a,label_of(s,row,prior,count,d)))
     pc=if accepts(b,compare(s,actual,entry)) then word_get(code,pc+1) else next
    } else if op==22 || op==23 then {
     let label=if op==22 then label_of(s,row,prior,count,b) else as_text(s,numeric(updated(s,b,d,k)))
@@ -532,13 +718,17 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     let delta=if op==25 then k else k*as_num(resolve(s,row,prior,count,c))
     let previous=increment(s,target,delta)
     pc=next
+   } else if op==29 then {
+    let xlen=cell(row,a).len
+    let order=compare_num(real(xlen),k)
+    pc=if accepts(b,order) then word_get(code,pc+1) else next
    } else if op<10 then {
     let mut order=0
     if op==2 then {
      order=compare_num(real((if a==1 then prior.nr else prior.fnr)+count),k)
     } else {
      let x=cell(row,a)
-     if op==3 || (op==4 && !numeric_text(x)) then { order=compare_bytes(x,symbol(s.g,c)) }
+     if op==3 || (op==4 && !numeric_text(x)) then { order=compare_bytes(x,symbol_of(pool,c)) }
      else if op==4 then { order=compare_num(read_number(x),k) }
      else { order=compare_num(calc(op,read_number(x),read_number(cell(row,d))),k) }
     }
@@ -565,18 +755,18 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     store(s,a,resolve(s,row,prior,count,b))
     pc=next
    } else if op==16 || op==17 then {
-    let v=as_text(s,load(s,a))
+    let v=as_text(s,load_val(s.vars,s.values,a))
     buf_clear(s.scratch)
-    let changes=replace_literal(s.scratch,v,Literal(d,symbol(s.g,c)),symbol(s.g,b),op==17,s.g.p.posix)
+    let changes=replace_literal(s.scratch,v,Literal(d,symbol_of(pool,c)),symbol_of(pool,b),op==17,posix_mode(s))
     if changes!=0 { store(s,a,string(buf_bytes(s.scratch))) }
     pc=next
    } else {
-    if op==12 then buf_append(s.buf,cell(row,a))
+    if op==12 then buf_append(buf,cell(row,a))
     else if op==13 then append_value(s,numeric(calc(c,read_number(cell(row,a)),read_number(cell(row,d)))))
-    else if op==18 then append_value(s,load(s,a))
-    else if op==19 || op==20 then append_number(s.buf,real((if op==19 then prior.nr else prior.fnr)+count))
-    else buf_append(s.buf,symbol(s.g,a))
-    if b!=2 { buf_append(s.buf,if b==0 then between else after) }
+    else if op==18 then append_value(s,load_val(s.vars,s.values,a))
+    else if op==19 || op==20 then append_number(buf,real((if op==19 then prior.nr else prior.fnr)+count))
+    else buf_append(buf,symbol_of(pool,a))
+    if b!=2 { buf_append(buf,if b==0 then between else after) }
     if b==1 { sync(s) }
     pc=next
    }

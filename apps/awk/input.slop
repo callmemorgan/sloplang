@@ -1,5 +1,4 @@
-use apps.awk.state.{State,Cursor,apply_assignment,flush}
-use apps.awk.reader.{failed,fail}
+use apps.awk.state.{State,Cursor,apply_assignment,flush,fail_state,failed_state}
 
 // Only positional command-line arguments may open a new input. Both the
 // top-level loop and getline consume this queue, so a record is never
@@ -7,7 +6,7 @@ use apps.awk.reader.{failed,fail}
 // opened, current argument + 1, queue cursor and size, NR and FNR.
 pub type InputLine = {ok:Bool,text:Bytes}
 
-pub fn reads(s:State)->Bool !{state} = word_get(s.g.p.state,4)!=0
+pub fn reads(s:State)->Bool !{state} = word_get(s.control,21)!=0
 pub fn record_number(s:State)->usize !{state} = word_get(s.cursor.meta,6)
 pub fn file_number(s:State)->usize !{state} = word_get(s.cursor.meta,7)
 
@@ -25,7 +24,7 @@ fn io_failure(s:State)->Unit = {
   err_bytes(": ")
  }
  err_line(error_text(input_error(s.cursor.handle)))
- fail(s.g.p,"input failed")
+ fail_state(s.p_state,"input failed")
 }
 
 fn advance(s:State)->Bool = {
@@ -106,7 +105,7 @@ pub fn pull(s:State)->InputLine = {
  let mut remaining=usize_max()
  while word_get(m,4)==word_get(m,5) decreases remaining {
   flush(s)
-  if failed(s.g.p) || !advance(s) { return InputLine(false,"") }
+  if failed_state(s.p_state) || !advance(s) { return InputLine(false,"") }
   scratch { fill(s) }
   remaining=remaining-1
  }

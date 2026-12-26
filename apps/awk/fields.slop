@@ -8,6 +8,9 @@ pub fn separator(s:Bytes)->Separator =
  Separator(s==" ",s.len==1,if s.len==1 then s[0] else narrow(0),
   s.len>1,regex_compile(if s.len>1 then s else "",false))
 
+pub fn fs_mode_of(fs:Separator)->usize !{} =
+ if fs.spaces then 1 else if fs.one then 2 else if fs.many then 3 else 0
+
 pub fn skip_space(s:Bytes,start:usize)->usize = {
  let mut pos=start
  while pos<s.len && (s[pos]==32 || s[pos]==9) decreases s.len-pos { pos=pos+1 }
@@ -103,6 +106,60 @@ pub fn cell(s:Bytes,fs:Separator,start:usize)->Cell = {
   return Cell(s[start..d.start],if d.start==s.len then s.len+1 else d.end)
  }
  Cell(s[start..start+1],if start+1==s.len then s.len+1 else start+1)
+}
+
+fn push_span(spans:Words,idx start end:usize)->Unit = {
+ let at=idx*2
+ if at+1>=word_len(spans) {
+  while word_len(spans)<=at decreases at+1-word_len(spans) { word_push(spans,0) }
+  word_push(spans,0)
+ }
+ word_set(spans,at,start)
+ word_set(spans,at+1,end)
+}
+
+// Incrementally populate half-open [start, end) field spans into `spans`
+// (1-based: field k is at 2*k, 2*k+1) using control[5]=cached_count,
+// control[6]=scan_pos, control[7]=scan_done. Stops once cached_count >= target
+// or the entire record has been scanned. Passing target == usize_max() scans
+// the entire record (for NF).
+pub fn scan_fields_to(line:Bytes,fs_mode fs_byte:usize,re:Pattern,spans control:Words,target:usize)->Unit = {
+ let mut cached=word_get(control,5)
+ if cached>=target || word_get(control,7)!=0 { return () }
+ let mut pos=word_get(control,6)
+ if cached==0 {
+  pos=if fs_mode==1 then skip_space(line,0) else 0
+  if pos==line.len {
+   word_set(control,6,line.len+1)
+   word_set(control,7,1)
+   return ()
+  }
+ }
+ let len=line.len
+ let mut remaining=len+2
+ while cached<target && pos<=len && remaining>0 decreases remaining {
+  remaining=remaining-1
+  let mut stop=pos
+  let mut next=len+1
+  if fs_mode==1 {
+   stop=space_end(line,pos)
+   let after=skip_space(line,stop)
+   next=if after==len then len+1 else after
+  } else if fs_mode==2 {
+   stop=find_byte(line,pos,narrow(fs_byte))
+   next=stop+1
+  } else {
+   let d=next_separator(line,re,pos)
+   stop=d.start
+   next=if d.start==len then len+1 else d.end
+  }
+  cached=cached+1
+  push_span(spans,cached,pos,stop)
+  pos=next
+ }
+ word_set(control,5,cached)
+ word_set(control,6,pos)
+ if pos>len { word_set(control,7,1) }
 }
 
 pub fn field_count(s:Bytes,fs:Separator)->usize = {

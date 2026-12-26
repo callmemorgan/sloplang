@@ -3,6 +3,53 @@
 pub type Spec = {mode:Bytes,end:usize,width:usize,precise:Bool,digits:usize,
  left:Bool,zero:Bool,plus:Bool,space:Bool,alternate:Bool}
 
+// Compiled directive mode codes:
+// 0=literal, 1=%, 2=s, 3=c, 4=d, 5=i, 6=u, 7=o, 8=x, 9=X, 10=e, 11=E, 12=f, 13=F, 14=g, 15=G
+pub fn mode_code(c:u8)->usize !{} = {
+ if c==37 { return 1 }
+ if c==115 { return 2 }
+ if c==99 { return 3 }
+ if c==100 { return 4 }
+ if c==105 { return 5 }
+ if c==117 { return 6 }
+ if c==111 { return 7 }
+ if c==120 { return 8 }
+ if c==88 { return 9 }
+ if c==101 { return 10 }
+ if c==69 { return 11 }
+ if c==102 { return 12 }
+ if c==70 { return 13 }
+ if c==103 { return 14 }
+ if c==71 { return 15 }
+ 0
+}
+
+pub fn mode_bytes(code:usize)->Bytes !{} = {
+ if code==2 { return "s" }
+ if code==3 { return "c" }
+ if code==4 { return "d" }
+ if code==5 { return "i" }
+ if code==6 { return "u" }
+ if code==7 { return "o" }
+ if code==8 { return "x" }
+ if code==9 { return "X" }
+ if code==10 { return "e" }
+ if code==11 { return "E" }
+ if code==12 { return "f" }
+ if code==13 { return "F" }
+ if code==14 { return "g" }
+ if code==15 { return "G" }
+ "%"
+}
+
+pub fn spec_flags(spec:Spec)->usize !{} =
+ (if spec.precise then 1 else 0) +
+ (if spec.left then 2 else 0) +
+ (if spec.zero then 4 else 0) +
+ (if spec.plus then 8 else 0) +
+ (if spec.space then 16 else 0) +
+ (if spec.alternate then 32 else 0)
+
 fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
  let mut n=0
  for i in 0..text.len {
@@ -34,12 +81,86 @@ pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
    contains(flags,43),contains(flags,32),alternate))
 }
 
+// Compile a constant printf/sprintf format string into `specs` (4 words per
+// segment: [mode, a, b, c]). For mode==0 (literal), a=start, b=end in `fmt`.
+// For mode>=1, a=width, b=digits, c=flags. Returns 0 on error, or (start_word+1).
+// Stores segment count at `specs[start_word]`, followed by the 4-word entries.
+pub fn compile_format(specs:Words,fmt:Bytes)->usize = {
+ let header=word_len(specs)
+ let mut pos=0
+ let mut segs=0
+ word_push(specs,0)
+ while pos<fmt.len decreases fmt.len-pos {
+  let end=find_byte(fmt,pos,37)
+  if end>pos {
+   word_push(specs,0)
+   word_push(specs,pos)
+   word_push(specs,end)
+   word_push(specs,0)
+   segs=segs+1
+  }
+  if end==fmt.len { break }
+  pos=end+1
+  match directive(fmt,pos) {
+   Err(reason) => { return 0 },
+   Ok(spec) => {
+    pos=spec.end
+    let m=spec.mode
+    word_push(specs,mode_code(m[0]))
+    word_push(specs,spec.width)
+    word_push(specs,spec.digits)
+    word_push(specs,spec_flags(spec))
+    segs=segs+1
+   }
+  }
+ }
+ word_set(specs,header,segs)
+ header+1
+}
+
 pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
  if !starts_with(fmt,0,"%") { return Err("expected a numeric format") }
  let spec=directive(fmt,1)?
  let mode=spec.mode
  if spec.end!=fmt.len || !contains("eEfFgG",mode[0]) { return Err("expected one floating-point conversion") }
  Ok(spec)
+}
+
+pub fn append_padded_buf_raw(output:Buffer,code width_req digits flags:usize,text:Bytes)->Unit = {
+ let bytes=code==2 || code==3
+ let whole=code>=4 && code<=9
+ let signed=code==4 || code==5 || code>=10
+ let precise=(flags%2)!=0
+ let left=((flags/2)%2)!=0
+ let zero_flag=((flags/4)%2)!=0
+ let plus=((flags/8)%2)!=0
+ let space=((flags/16)%2)!=0
+ let alternate=((flags/32)%2)!=0
+ let neg=signed && starts_with(text,0,"-")
+ let prefix=if neg then "-" else if signed && plus then "+" else if signed && space then " "
+  else if alternate && text!="0" then (if code==7 then "0" else if code==9 then "0X" else "0x") else ""
+ let body=if neg then text[1..text.len]
+  else if whole && precise && digits==0 && text=="0" && !alternate then "" else text
+ let count=if whole && precise && digits>body.len then digits else body.len
+ let width=prefix.len+count
+ let zero=zero_flag && !left && !bytes && !(whole && precise)
+ if !left && !zero {
+  for i in width..width_req { buf_push(output,32) }
+ }
+ if prefix.len!=0 { buf_append(output,prefix) }
+ if zero {
+  for i in width..width_req { buf_push(output,48) }
+ }
+ for i in body.len..count { buf_push(output,48) }
+ buf_append(output,body)
+ if left {
+  for i in width..width_req { buf_push(output,32) }
+ }
+}
+
+pub fn append_padded_buf(output:Buffer,spec:Spec,text:Bytes)->Unit = {
+ let m=spec.mode
+ append_padded_buf_raw(output,mode_code(m[0]),spec.width,spec.digits,spec_flags(spec),text)
 }
 
 pub fn append_padded(mut output:ByteVec,spec:Spec,text:Bytes)->Unit = {

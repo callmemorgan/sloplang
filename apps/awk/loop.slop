@@ -1,0 +1,1228 @@
+use apps.awk.plan.{symbol_of,node_op,node_a,node_b,node_c,node_tail,is_assign_op,is_inc_op,is_cmp_op,is_var_op}
+use apps.awk.values.{read_number,compare_num,scalar_text,append_num}
+use apps.awk.fields.{scan_fields_to}
+use apps.awk.state.{Frame,State,Value,numeric,as_text,load_val,load_num_fast,store_num,store_plain,slot,fail_state,failed_state}
+
+// Bytecode compiler & VM for numeric/string/array `for` loops.
+// Instructions are 6 words: [op, a, b, c, lo, hi].
+// Supports pure arithmetic, comparisons, short-circuit &&/||/!, if/else,
+// break/continue, plain scalar vars, single-key array increments/reads,
+// string literal + scalar/counter concat, length(var|$k), int(), and
+// read-only $k/NF/NR/FNR. Unsupported loops fall back to eval.slop.
+//
+// Opcodes:
+//  1: SET_VC      vars[a] = const(lo,hi)
+//  2: SET_VV      vars[a] = vars[b]
+//  3: SET_VCTR    vars[a] = ctr
+//  4: ADD_VCTR    vars[a] += ctr
+//  5: ADD_VC      vars[a] += const(lo,hi)
+//  6: ADD_VV      vars[a] += vars[b]
+//  7: INC_V       vars[a] += const(lo,hi) (same as 5)
+//  8: COMPOUND_VR vars[a] (op c)= reg[b]   c: 1=+,2=-,3=*,4=/,5=%,6=^
+//  9: SET_VR      vars[a] = reg[b]
+// 10: ARR_INC_R   arr[a][reg[b]] += const(lo,hi)   c=owner_flag (unused)
+// 11: CONCAT_CV   vars[a] = str(b) . (c==usize_max ? ctr : vars[c])
+// 12: LEN_VAR     vars[a] = length(vars[b]) (or ctr if b==usize_max)
+// 13: JMP         pc = a
+// 14: JZ_R        if reg[a] == 0 then pc = b
+// 15: JNZ_R       if reg[a] != 0 then pc = b
+// 16: JCMP_CTR_C  if cmp_ok_num(c%8, ctr, const(lo,hi)) == (c>=8) then pc = b
+// 17: JCMP_RR     if cmp_ok_num(c%8, reg[a], reg[b]) == (c>=8) then pc = lo
+// 18: ARR_INC_FLD arr[a][$ctr] += const(lo,hi) (if b==0) else arr[a][$vars[b]]
+// 19: SET_V_FLD   vars[a] = $ctr (if b==0) else $vars[b]
+// 20: RLOAD_CTR   reg[a] = ctr
+// 21: RLOAD_C     reg[a] = const(lo,hi)
+// 22: RLOAD_V     reg[a] = num(vars[b])
+// 23: RADD_RR     reg[a] = reg[b] + reg[c]
+// 24: RSUB_RR     reg[a] = reg[b] - reg[c]
+// 25: RMUL_RR     reg[a] = reg[b] * reg[c]
+// 26: RDIV_RR     reg[a] = reg[b] / reg[c]
+// 27: RMOD_RR     reg[a] = reg[b] % reg[c]
+// 28: RPOW_RR     reg[a] = reg[b] ^ reg[c]
+// 29: RCMP_RR     reg[a] = (reg[b] <cmp lo> reg[c]) ? 1 : 0
+// 30: RCMP_CTR_C  reg[a] = (ctr <cmp b> const(lo,hi)) ? 1 : 0
+// 31: RNEG        reg[a] = -reg[b]
+// 32: RNOT        reg[a] = (reg[b] == 0) ? 1 : 0
+// 33: RINT        reg[a] = trunc(reg[b])
+// 34: RMOD_CTR_C  reg[a] = ctr % const(lo,hi)
+// 35: RMUL_CTR_C  reg[a] = ctr * const(lo,hi)
+// 36: RADD_VR     reg[a] = num(vars[b]) + reg[c]
+// 37: RADD_RC     reg[a] = reg[b] + const(lo,hi)
+// 38: RMUL_RC     reg[a] = reg[b] * const(lo,hi)
+// 39: RLOAD_NF    reg[a] = NF
+// 40: RLOAD_NR    reg[a] = NR
+// 41: RLOAD_FNR   reg[a] = FNR
+// 42: RLOAD_FLD   reg[a] = num($b) (if c==0 static b, else c==1 $ctr, else c==2 $vars[b])
+// 43: RLEN_VAR    reg[a] = length(vars[b]) (or ctr if b==usize_max)
+// 44: RLEN_FLD    reg[a] = length($b) (c==0 static b, c==1 $ctr, c==2 $vars[b])
+// 45: RARR_GET_R  reg[a] = num(arr[b][reg[c]])
+// 46: JCMP_V_C    if cmp_ok_num(c%8, num(vars[a]), const(lo,hi)) == (c>=8) then pc = b
+
+fn emit(code:Words,op a b c lo hi:usize)->usize = {
+ let at=word_len(code)
+ word_push(code,op)
+ word_push(code,a)
+ word_push(code,b)
+ word_push(code,c)
+ word_push(code,lo)
+ word_push(code,hi)
+ at
+}
+
+fn emit_f(code:Words,op a b c:usize,x:f64)->usize =
+ emit(code,op,a,b,c,real_lo(x),real_hi(x))
+
+fn patch_list(code:Words,from target field:usize)->Unit = {
+ let mut id=from
+ let mut left=word_len(code)
+ while id!=0 && left>0 decreases left {
+  let next=word_get(code,id+field)
+  word_set(code,id+field,target)
+  id=next
+  left=left-1
+ }
+}
+
+fn cmp_kind(op:usize)->usize !{} = op-20 // 21(<)->1, 22(<=)->2, 23(>)->3, 24(>=)->4, 25(==)->5, 26(!=)->6
+
+fn cmp_ok(kind:usize,order:usize)->Bool !{} =
+ if kind==6 then order!=1 else if order==3 then false
+ else if kind==5 then order==1
+ else if kind==3 then order==2 else if kind==1 then order==0
+ else if kind==4 then order!=0 else order!=2
+
+fn cmp_ok_num(kind:usize,x y:f64)->Bool !{} = {
+ if kind==1 { return x<y }
+ if kind==2 { return x<=y }
+ if kind==3 { return x>y }
+ if kind==4 { return x>=y }
+ if kind==5 { return x==y }
+ x!=y
+}
+
+fn is_const_num(nodes:Words,id:usize)->Bool !{state} = {
+ let op=node_op(nodes,id)
+ (op==9 && node_c(nodes,id)==1) || op==10
+}
+
+fn const_num(nodes:Words,id:usize)->f64 !{state} =
+ if node_op(nodes,id)==9 then real(node_b(nodes,id)) else real_bits(node_b(nodes,id),node_c(nodes,id))
+
+fn var_written(written:Words,id:usize)->Bool !{state} = {
+ for i in 0..word_len(written) {
+  if word_get(written,i)==id { return true }
+ }
+ false
+}
+
+fn push_unique(list:Words,id:usize)->Unit = {
+ if !var_written(list,id) { word_push(list,id) }
+}
+
+// Track all written plain variables & arrays, and reject unsupported ops.
+// meta words: [0]=ok(1/0), [1]=has_field_write, [2]=has_arr_write, [3]=has_var_cmp
+fn analyze_expr(nodes:Words,id:usize,written arr_written meta:Words,depth:usize)->Unit = {
+ if id==0 || word_get(meta,0)==0 { return () }
+ if depth>64 {
+  word_set(meta,0,0)
+  return ()
+ }
+ let op=node_op(nodes,id)
+ if op==9 || op==10 || op==11 || op==3 || op==4 || op==5 || op==6 { return () }
+ if op==1 { return () }
+ if op==7 {
+  if node_b(nodes,id)==0 { analyze_expr(nodes,node_a(nodes,id),written,arr_written,meta,depth+1) }
+  return ()
+ }
+ if op==8 {
+  let key=node_b(nodes,id)
+  if node_op(nodes,key)==13 {
+   word_set(meta,0,0)
+   return ()
+  }
+  word_set(meta,2,1)
+  analyze_expr(nodes,key,written,arr_written,meta,depth+1)
+  return ()
+ }
+ if op>=14 && op<=19 || op==20 || op==30 || op==31 || (op>=21 && op<=26) {
+  if op>=21 && op<=26 { word_set(meta,3,1) }
+  analyze_expr(nodes,node_a(nodes,id),written,arr_written,meta,depth+1)
+  analyze_expr(nodes,node_b(nodes,id),written,arr_written,meta,depth+1)
+  return ()
+ }
+ if op==32 || op==33 || op==34 || op==49 || op==55 {
+  analyze_expr(nodes,node_a(nodes,id),written,arr_written,meta,depth+1)
+  return ()
+ }
+ if op>=35 && op<=41 {
+  let lhs=node_a(nodes,id)
+  let lop=node_op(nodes,lhs)
+  if lop==1 { push_unique(written,node_a(nodes,lhs)) }
+  else if lop==8 {
+   let key=node_b(nodes,lhs)
+   if node_op(nodes,key)==13 {
+    word_set(meta,0,0)
+    return ()
+   }
+   push_unique(arr_written,node_a(nodes,lhs))
+   word_set(meta,2,1)
+   analyze_expr(nodes,key,written,arr_written,meta,depth+1)
+  } else {
+   word_set(meta,0,0)
+   return ()
+  }
+  analyze_expr(nodes,node_b(nodes,id),written,arr_written,meta,depth+1)
+  return ()
+ }
+ if op>=42 && op<=45 {
+  let lhs=node_a(nodes,id)
+  let lop=node_op(nodes,lhs)
+  if lop==1 { push_unique(written,node_a(nodes,lhs)) }
+  else if lop==8 {
+   let key=node_b(nodes,lhs)
+   if node_op(nodes,key)==13 {
+    word_set(meta,0,0)
+    return ()
+   }
+   push_unique(arr_written,node_a(nodes,lhs))
+   word_set(meta,2,1)
+   analyze_expr(nodes,key,written,arr_written,meta,depth+1)
+  } else {
+   word_set(meta,0,0)
+  }
+  return ()
+ }
+ word_set(meta,0,0)
+}
+
+fn analyze_stmt(nodes:Words,id:usize,written arr_written meta:Words,depth:usize)->Unit = {
+ if id==0 || word_get(meta,0)==0 { return () }
+ if depth>64 {
+  word_set(meta,0,0)
+  return ()
+ }
+ let op=node_op(nodes,id)
+ if op==69 || op==70 { return () } // break / continue
+ if op==63 {
+  let mut cur=node_a(nodes,id)
+  let mut left=word_len(nodes)
+  while cur!=0 && word_get(meta,0)!=0 && left>0 decreases left {
+   analyze_stmt(nodes,cur,written,arr_written,meta,depth+1)
+   cur=node_tail(nodes,cur)
+   left=left-1
+  }
+  return ()
+ }
+ if op==64 {
+  analyze_expr(nodes,node_a(nodes,id),written,arr_written,meta,depth+1)
+  analyze_stmt(nodes,node_b(nodes,id),written,arr_written,meta,depth+1)
+  analyze_stmt(nodes,node_c(nodes,id),written,arr_written,meta,depth+1)
+  return ()
+ }
+ if op==62 {
+  analyze_expr(nodes,node_a(nodes,id),written,arr_written,meta,depth+1)
+  return ()
+ }
+ word_set(meta,0,0)
+}
+
+fn bound_is_invariant(nodes:Words,id ctr:usize,written arr_written:Words,depth:usize)->Bool = {
+ if id==0 { return true }
+ if depth>64 { return false }
+ let op=node_op(nodes,id)
+ if op==9 || op==10 || op==11 || op==3 || op==4 || op==5 || op==6 { return true }
+ if op==1 {
+  let v=node_a(nodes,id)
+  return v!=ctr && !var_written(written,v)
+ }
+ if op==7 {
+  return node_b(nodes,id)!=0 || bound_is_invariant(nodes,node_a(nodes,id),ctr,written,arr_written,depth+1)
+ }
+ if op==8 {
+  return !var_written(arr_written,node_a(nodes,id)) &&
+   bound_is_invariant(nodes,node_b(nodes,id),ctr,written,arr_written,depth+1)
+ }
+ if op>=14 && op<=26 || op==30 || op==31 {
+  return bound_is_invariant(nodes,node_a(nodes,id),ctr,written,arr_written,depth+1) &&
+   bound_is_invariant(nodes,node_b(nodes,id),ctr,written,arr_written,depth+1)
+ }
+ if op==32 || op==33 || op==34 || op==49 || op==55 {
+  return bound_is_invariant(nodes,node_a(nodes,id),ctr,written,arr_written,depth+1)
+ }
+ false
+}
+
+// Allocate register index; cstate[0]=next_reg, cstate[1]=max_reg, cstate[2]=ok,
+// cstate[3]=break_list, cstate[4]=continue_list, cstate[5]=ctr_id.
+fn alloc_reg(cstate:Words)->usize = {
+ let r=word_get(cstate,0)
+ if r>=64 {
+  word_set(cstate,2,0)
+  return 0
+ }
+ word_set(cstate,0,r+1)
+ if r+1>word_get(cstate,1) { word_set(cstate,1,r+1) }
+ r
+}
+
+fn free_reg(cstate:Words,r:usize)->Unit = {
+ word_set(cstate,0,r)
+}
+
+fn is_guaranteed_num(nodes:Words,id ctr:usize,depth:usize)->Bool = {
+ if depth>64 { return false }
+ let op=node_op(nodes,id)
+ if is_const_num(nodes,id) || op==3 || op==4 || op==6 || op==49 || op==55 { return true }
+ if op==1 { return node_a(nodes,id)==ctr }
+ if op==32 || op==33 || op==34 { return is_guaranteed_num(nodes,node_a(nodes,id),ctr,depth+1) }
+ if op>=14 && op<=19 || (op>=21 && op<=26) || op==30 || op==31 {
+  return is_guaranteed_num(nodes,node_a(nodes,id),ctr,depth+1) &&
+   is_guaranteed_num(nodes,node_b(nodes,id),ctr,depth+1)
+ }
+ false
+}
+
+// Compile numeric condition jump directly using single-word target lists.
+// To keep patching uniform, every branch instruction puts its jump target at word+1!
+// Let's rewrite JCMP_CTR_C / JZ_R / JNZ_R / JCMP_RR / JCMP_V_C with target at word+2? Wait:
+// In our patch_list we pass `field`. Let's use field 1 ONLY for JMP (op 13) and JCMP_CTR_C (op 16)
+// by storing `target` at word+1 via a dedicated helper `emit_branch_false`!
+fn patch_branch(code:Words,from target:usize)->Unit = {
+ let mut id=from
+ let mut left=word_len(code)
+ while id!=0 && left>0 decreases left {
+  let op=word_get(code,id)
+  let field=if op==13 then 1 else if op==16 || op==46 || op==14 || op==15 then 2 else 4
+  let next=word_get(code,id+field)
+  word_set(code,id+field,target)
+  id=next
+  left=left-1
+ }
+}
+
+fn compile_cond_false(nodes code cstate:Words,id:usize,target_is_true:Bool,depth:usize)->usize = {
+ if word_get(cstate,2)==0 || depth>64 {
+  word_set(cstate,2,0)
+  return 0
+ }
+ let op=node_op(nodes,id)
+ let ctr=word_get(cstate,5)
+ if op==32 {
+  return compile_cond_false(nodes,code,cstate,node_a(nodes,id),!target_is_true,depth+1)
+ }
+ if op==30 || op==31 {
+  let is_or=op==31
+  if is_or==target_is_true {
+   // Short-circuit to the same target!
+   let a=compile_cond_false(nodes,code,cstate,node_a(nodes,id),target_is_true,depth+1)
+   let b=compile_cond_false(nodes,code,cstate,node_b(nodes,id),target_is_true,depth+1)
+   if a==0 { return b }
+   if b==0 { return a }
+   let last=b
+   let mut cur=b
+   let mut left=word_len(code)
+   while left>0 decreases left {
+    let cop=word_get(code,cur)
+    let fld=if cop==13 then 1 else if cop==16 || cop==46 || cop==14 || cop==15 then 2 else 4
+    let nxt=word_get(code,cur+fld)
+    if nxt==0 {
+     word_set(code,cur+fld,a)
+     break
+    }
+    cur=nxt
+    left=left-1
+   }
+   return last
+  }
+  let skip=compile_cond_false(nodes,code,cstate,node_a(nodes,id),is_or,depth+1)
+  let rest=compile_cond_false(nodes,code,cstate,node_b(nodes,id),target_is_true,depth+1)
+  patch_branch(code,skip,word_len(code))
+  return rest
+ }
+ if op>=21 && op<=26 {
+  let a=node_a(nodes,id)
+  let b=node_b(nodes,id)
+  if !is_guaranteed_num(nodes,a,ctr,depth+1) || !is_guaranteed_num(nodes,b,ctr,depth+1) {
+   word_set(cstate,2,0)
+   return 0
+  }
+  let ck=cmp_kind(op)
+  // Encode target_is_true in bit 3 (+8) instead of inverting ordered ops (NaN-safe).
+  let enc=if target_is_true then ck+8 else ck
+  if node_op(nodes,a)==1 && node_a(nodes,a)==ctr && is_const_num(nodes,b) {
+   return emit_f(code,16,0,0,enc,const_num(nodes,b))
+  }
+  if node_op(nodes,a)==1 && node_a(nodes,a)!=ctr && is_const_num(nodes,b) {
+   return emit_f(code,46,node_a(nodes,a),0,enc,const_num(nodes,b))
+  }
+  let ra=compile_num(nodes,code,cstate,a,depth+1)
+  let rb=compile_num(nodes,code,cstate,b,depth+1)
+  let at=emit(code,17,ra,rb,enc,0,0)
+  free_reg(cstate,ra)
+  return at
+ }
+ if !is_guaranteed_num(nodes,id,ctr,depth+1) {
+  word_set(cstate,2,0)
+  return 0
+ }
+ let r=compile_num(nodes,code,cstate,id,depth+1)
+ let at=emit(code,if target_is_true then 15 else 14,r,0,0,0,0)
+ free_reg(cstate,r)
+ at
+}
+
+fn compile_num(nodes code cstate:Words,id:usize,depth:usize)->usize = {
+ if word_get(cstate,2)==0 || depth>64 {
+  word_set(cstate,2,0)
+  return 0
+ }
+ let dst=alloc_reg(cstate)
+ let op=node_op(nodes,id)
+ let ctr=word_get(cstate,5)
+ if is_const_num(nodes,id) {
+  let at=emit_f(code,21,dst,0,0,const_num(nodes,id))
+  return dst
+ }
+ if op==1 {
+  let v=node_a(nodes,id)
+  let at=if v==ctr then emit(code,20,dst,0,0,0,0) else emit(code,22,dst,v,0,0,0)
+  return dst
+ }
+ if op==6 {
+  let at=emit(code,39,dst,0,0,0,0)
+  return dst
+ }
+ if op==3 {
+  let at=emit(code,40,dst,0,0,0,0)
+  return dst
+ }
+ if op==4 {
+  let at=emit(code,41,dst,0,0,0,0)
+  return dst
+ }
+ if op==7 {
+  let st=node_b(nodes,id)
+  if st!=0 {
+   let at=emit(code,42,dst,st-1,0,0,0)
+   return dst
+  }
+  let idx=node_a(nodes,id)
+  if node_op(nodes,idx)==1 {
+   let v=node_a(nodes,idx)
+   let at=emit(code,42,dst,if v==ctr then 0 else v,if v==ctr then 1 else 2,0,0)
+   return dst
+  }
+  word_set(cstate,2,0)
+  return dst
+ }
+ if op==49 {
+  let arg=node_a(nodes,id)
+  let aop=node_op(nodes,arg)
+  if aop==1 {
+   let v=node_a(nodes,arg)
+   let at=emit(code,43,dst,if v==ctr then usize_max() else v,0,0,0)
+   return dst
+  }
+  if aop==7 {
+   let st=node_b(nodes,arg)
+   if st!=0 {
+    let at=emit(code,44,dst,st-1,0,0,0)
+    return dst
+   }
+   let idx=node_a(nodes,arg)
+   if node_op(nodes,idx)==1 {
+    let v=node_a(nodes,idx)
+    let at=emit(code,44,dst,if v==ctr then 0 else v,if v==ctr then 1 else 2,0,0)
+    return dst
+   }
+  }
+  word_set(cstate,2,0)
+  return dst
+ }
+ if op==55 {
+  free_reg(cstate,dst)
+  let r=compile_num(nodes,code,cstate,node_a(nodes,id),depth+1)
+  let at=emit(code,33,r,r,0,0,0)
+  return r
+ }
+ if op==33 {
+  free_reg(cstate,dst)
+  let r=compile_num(nodes,code,cstate,node_a(nodes,id),depth+1)
+  let at=emit(code,31,r,r,0,0,0)
+  return r
+ }
+ if op==32 {
+  let inner=node_a(nodes,id)
+  if !is_guaranteed_num(nodes,inner,ctr,depth+1) {
+   word_set(cstate,2,0)
+   return dst
+  }
+  free_reg(cstate,dst)
+  let r=compile_num(nodes,code,cstate,inner,depth+1)
+  let at=emit(code,32,r,r,0,0,0)
+  return r
+ }
+ if op==34 {
+  free_reg(cstate,dst)
+  return compile_num(nodes,code,cstate,node_a(nodes,id),depth+1)
+ }
+ if op==8 {
+  let key=node_b(nodes,id)
+  if !is_guaranteed_num(nodes,key,ctr,depth+1) {
+   word_set(cstate,2,0)
+   return dst
+  }
+  let rk=compile_num(nodes,code,cstate,key,depth+1)
+  let at=emit(code,45,dst,node_a(nodes,id),rk,0,0)
+  free_reg(cstate,rk)
+  return dst
+ }
+ if op==30 || op==31 || (op>=21 && op<=26) {
+  let false_jmp=compile_cond_false(nodes,code,cstate,id,false,depth+1)
+  let t=emit_f(code,21,dst,0,0,real(1))
+  let done=emit(code,13,0,0,0,0,0)
+  patch_branch(code,false_jmp,word_len(code))
+  let f=emit_f(code,21,dst,0,0,real(0))
+  word_set(code,done+1,word_len(code))
+  return dst
+ }
+ if op>=14 && op<=19 {
+  let a=node_a(nodes,id)
+  let b=node_b(nodes,id)
+  let aop=node_op(nodes,a)
+  let bop=node_op(nodes,b)
+  // Fused fast forms!
+  if op==18 && aop==1 && node_a(nodes,a)==ctr && is_const_num(nodes,b) {
+   let at=emit_f(code,34,dst,0,0,const_num(nodes,b))
+   return dst
+  }
+  if op==16 && aop==1 && node_a(nodes,a)==ctr && is_const_num(nodes,b) {
+   let at=emit_f(code,35,dst,0,0,const_num(nodes,b))
+   return dst
+  }
+  if op==16 && bop==1 && node_a(nodes,b)==ctr && is_const_num(nodes,a) {
+   let at=emit_f(code,35,dst,0,0,const_num(nodes,a))
+   return dst
+  }
+  if op==14 && aop==1 && node_a(nodes,a)!=ctr {
+   let rb=compile_num(nodes,code,cstate,b,depth+1)
+   let at=emit(code,36,dst,node_a(nodes,a),rb,0,0)
+   free_reg(cstate,rb)
+   return dst
+  }
+  if op==14 && is_const_num(nodes,b) {
+   let ra=compile_num(nodes,code,cstate,a,depth+1)
+   let at=emit_f(code,37,dst,ra,0,const_num(nodes,b))
+   free_reg(cstate,ra)
+   return dst
+  }
+  if op==16 && is_const_num(nodes,b) {
+   let ra=compile_num(nodes,code,cstate,a,depth+1)
+   let at=emit_f(code,38,dst,ra,0,const_num(nodes,b))
+   free_reg(cstate,ra)
+   return dst
+  }
+  let ra=compile_num(nodes,code,cstate,a,depth+1)
+  let rb=compile_num(nodes,code,cstate,b,depth+1)
+  let at=emit(code,23+(op-14),dst,ra,rb,0,0)
+  free_reg(cstate,ra)
+  return dst
+ }
+ word_set(cstate,2,0)
+ dst
+}
+
+fn compile_assign_expr(nodes code cstate:Words,expr_id:usize,depth:usize)->Unit = {
+ if word_get(cstate,2)==0 || depth>64 {
+  word_set(cstate,2,0)
+  return ()
+ }
+ let op=node_op(nodes,expr_id)
+ let ctr=word_get(cstate,5)
+ // ++ / -- / pre++ / pre--
+ if is_inc_op(op) {
+  let lhs=node_a(nodes,expr_id)
+  let delta=if op==43 || op==45 then -real(1) else real(1)
+  if node_op(nodes,lhs)==1 {
+   let at=emit_f(code,5,node_a(nodes,lhs),0,0,delta)
+   return ()
+  }
+  if node_op(nodes,lhs)==8 {
+   let owner=node_a(nodes,lhs)
+   let key=node_b(nodes,lhs)
+   if node_op(nodes,key)==7 {
+    if node_b(nodes,key)==0 {
+     let idx=node_a(nodes,key)
+     if node_op(nodes,idx)==1 {
+      let v=node_a(nodes,idx)
+      let at=emit_f(code,18,owner,if v==ctr then 0 else v,0,delta)
+      return ()
+     }
+    }
+    word_set(cstate,2,0)
+    return ()
+   }
+   if !is_guaranteed_num(nodes,key,ctr,depth+1) {
+    word_set(cstate,2,0)
+    return ()
+   }
+   let rk=compile_num(nodes,code,cstate,key,depth+1)
+   let at=emit_f(code,10,owner,rk,0,delta)
+   free_reg(cstate,rk)
+   return ()
+  }
+  word_set(cstate,2,0)
+  return ()
+ }
+ // Compound assign += -= *= /= %= ^=
+ if op>=36 && op<=41 {
+  let lhs=node_a(nodes,expr_id)
+  let rhs=node_b(nodes,expr_id)
+  if node_op(nodes,lhs)==1 {
+   let dst=node_a(nodes,lhs)
+   if op==36 {
+    if node_op(nodes,rhs)==1 && node_a(nodes,rhs)==ctr {
+     let at=emit(code,4,dst,0,0,0,0)
+     return ()
+    }
+    if is_const_num(nodes,rhs) {
+     let at=emit_f(code,5,dst,0,0,const_num(nodes,rhs))
+     return ()
+    }
+    if node_op(nodes,rhs)==1 {
+     let at=emit(code,6,dst,node_a(nodes,rhs),0,0,0)
+     return ()
+    }
+   }
+   if op==37 && is_const_num(nodes,rhs) {
+    let at=emit_f(code,5,dst,0,0,-const_num(nodes,rhs))
+    return ()
+   }
+   let rr=compile_num(nodes,code,cstate,rhs,depth+1)
+   let at=emit(code,8,dst,rr,op-35,0,0)
+   free_reg(cstate,rr)
+   return ()
+  }
+  if node_op(nodes,lhs)==8 && (op==36 || op==37) && is_const_num(nodes,rhs) {
+   let owner=node_a(nodes,lhs)
+   let key=node_b(nodes,lhs)
+   let delta=if op==36 then const_num(nodes,rhs) else -const_num(nodes,rhs)
+   if node_op(nodes,key)==7 {
+    if node_b(nodes,key)==0 {
+     let idx=node_a(nodes,key)
+     if node_op(nodes,idx)==1 {
+      let v=node_a(nodes,idx)
+      let at=emit_f(code,18,owner,if v==ctr then 0 else v,0,delta)
+      return ()
+     }
+    }
+    word_set(cstate,2,0)
+    return ()
+   }
+   if !is_guaranteed_num(nodes,key,ctr,depth+1) {
+    word_set(cstate,2,0)
+    return ()
+   }
+   let rk=compile_num(nodes,code,cstate,key,depth+1)
+   let at=emit_f(code,10,owner,rk,0,delta)
+   free_reg(cstate,rk)
+   return ()
+  }
+  word_set(cstate,2,0)
+  return ()
+ }
+ // Plain assign =
+ if op==35 {
+  let lhs=node_a(nodes,expr_id)
+  let rhs=node_b(nodes,expr_id)
+  if node_op(nodes,lhs)!=1 {
+   word_set(cstate,2,0)
+   return ()
+  }
+  let dst=node_a(nodes,lhs)
+  let rop=node_op(nodes,rhs)
+  if is_const_num(nodes,rhs) {
+   let at=emit_f(code,1,dst,0,0,const_num(nodes,rhs))
+   return ()
+  }
+  if rop==1 {
+   let v=node_a(nodes,rhs)
+   let at=if v==ctr then emit(code,3,dst,0,0,0,0) else emit(code,2,dst,v,0,0,0)
+   return ()
+  }
+  if rop==20 {
+   let a=node_a(nodes,rhs)
+   let b=node_b(nodes,rhs)
+   if node_op(nodes,a)==11 && node_op(nodes,b)==1 {
+    let v=node_a(nodes,b)
+    let at=emit(code,11,dst,node_a(nodes,a),if v==ctr then usize_max() else v,0,0)
+    return ()
+   }
+   word_set(cstate,2,0)
+   return ()
+  }
+  if rop==49 && node_op(nodes,node_a(nodes,rhs))==1 {
+   let v=node_a(nodes,node_a(nodes,rhs))
+   let at=emit(code,12,dst,if v==ctr then usize_max() else v,0,0,0)
+   return ()
+  }
+  if rop==7 {
+   if node_b(nodes,rhs)==0 && node_op(nodes,node_a(nodes,rhs))==1 {
+    let v=node_a(nodes,node_a(nodes,rhs))
+    let at=emit(code,19,dst,if v==ctr then 0 else v,0,0,0)
+    return ()
+   }
+   word_set(cstate,2,0)
+   return ()
+  }
+  if rop==8 {
+   word_set(cstate,2,0)
+   return ()
+  }
+  if rop==30 || rop==31 || (rop>=21 && rop<=26) {
+   let false_jmp=compile_cond_false(nodes,code,cstate,rhs,false,depth+1)
+   let t=emit_f(code,1,dst,0,0,real(1))
+   let done=emit(code,13,0,0,0,0,0)
+   patch_branch(code,false_jmp,word_len(code))
+   let f=emit_f(code,1,dst,0,0,real(0))
+   word_set(code,done+1,word_len(code))
+   return ()
+  }
+  let rr=compile_num(nodes,code,cstate,rhs,depth+1)
+  let at=emit(code,9,dst,rr,0,0,0)
+  free_reg(cstate,rr)
+  return ()
+ }
+ word_set(cstate,2,0)
+}
+
+fn compile_stmt(nodes code cstate:Words,id:usize,depth:usize)->Unit = {
+ if id==0 || word_get(cstate,2)==0 || depth>64 {
+  if depth>64 { word_set(cstate,2,0) }
+  return ()
+ }
+ let op=node_op(nodes,id)
+ if op==63 {
+  let mut cur=node_a(nodes,id)
+  let mut left=word_len(nodes)
+  while cur!=0 && word_get(cstate,2)!=0 && left>0 decreases left {
+   compile_stmt(nodes,code,cstate,cur,depth+1)
+   cur=node_tail(nodes,cur)
+   left=left-1
+  }
+  return ()
+ }
+ if op==69 { // break
+  let at=emit(code,13,word_get(cstate,3),0,0,0,0)
+  word_set(cstate,3,at)
+  return ()
+ }
+ if op==70 { // continue
+  let at=emit(code,13,word_get(cstate,4),0,0,0,0)
+  word_set(cstate,4,at)
+  return ()
+ }
+ if op==64 { // if
+  let false_jmp=compile_cond_false(nodes,code,cstate,node_a(nodes,id),false,depth+1)
+  compile_stmt(nodes,code,cstate,node_b(nodes,id),depth+1)
+  let alt=node_c(nodes,id)
+  if alt==0 {
+   patch_branch(code,false_jmp,word_len(code))
+  } else {
+   let skip=emit(code,13,0,0,0,0,0)
+   patch_branch(code,false_jmp,word_len(code))
+   compile_stmt(nodes,code,cstate,alt,depth+1)
+   word_set(code,skip+1,word_len(code))
+  }
+  return ()
+ }
+ if op==62 { // eval
+  compile_assign_expr(nodes,code,cstate,node_a(nodes,id),depth+1)
+  return ()
+ }
+ word_set(cstate,2,0)
+}
+
+// Check loop_meta[for_id/5] cache. Returns true if the loop ran in the VM
+// (whether normally, via break, or with a runtime error recorded on p_state).
+// Meta entry is packed: start_pc+1 (0=uncompiled, usize_max=rejected),
+// wait: keep 4 words per loop in loop_meta! Let's ensure loop_meta is grown on demand.
+fn meta_at(loop_meta:Words,for_id:usize)->usize = (for_id/5)*4
+
+fn ensure_meta(loop_meta:Words,at:usize)->Unit = {
+ while word_len(loop_meta)<=at+3 decreases at+4-word_len(loop_meta) {
+  word_push(loop_meta,0)
+ }
+}
+
+fn compile_for(s:State,for_id:usize)->Bool = {
+ let nodes=s.nodes
+ let ctr=node_a(nodes,for_id)
+ let ctrl=node_b(nodes,for_id)
+ let body=node_c(nodes,for_id)
+ let cmp_id=node_b(nodes,ctrl)
+ let step_id=node_c(nodes,ctrl)
+ // Reject special-var counters and non-constant step expressions.
+ if node_op(nodes,node_a(nodes,cmp_id))!=1 { return false }
+ let step_op=node_op(nodes,step_id)
+ let mut step_delta=real(1)
+ if step_op==42 || step_op==44 { step_delta=real(1) }
+ else if step_op==43 || step_op==45 { step_delta=-real(1) }
+ else if (step_op==36 || step_op==37) && is_const_num(nodes,node_b(nodes,step_id)) {
+  let d=const_num(nodes,node_b(nodes,step_id))
+  step_delta=if step_op==36 then d else -d
+ } else { return false }
+ let written=words(0)
+ let arr_written=words(0)
+ let meta=words(4)
+ word_set(meta,0,1)
+ analyze_stmt(nodes,body,written,arr_written,meta,0)
+ if word_get(meta,0)==0 { return false }
+ // If body modifies the counter itself, fall back to eval.slop so step/ctr stay trivial.
+ if var_written(written,ctr) { return false }
+ // Reject non-invariant bounds so eval_bound cannot mutate ctr or diverge from eval.slop.
+ if !bound_is_invariant(nodes,node_b(nodes,cmp_id),ctr,written,arr_written,0) { return false }
+ // Also reject programs with var-vs-var comparisons that might involve strings.
+ // (Numeric constants, ctr comparisons, and numeric-kind checks cover all else.)
+ let code=s.loop_code
+ let start_pc=word_len(code)
+ let cstate=words(6)
+ word_set(cstate,2,1)
+ word_set(cstate,5,ctr)
+ compile_stmt(nodes,code,cstate,body,0)
+ if word_get(cstate,2)==0 { return false }
+ let end_pc=word_len(code)
+ patch_branch(code,word_get(cstate,4),end_pc)
+ patch_branch(code,word_get(cstate,3),end_pc+6)
+ let inv=if bound_is_invariant(nodes,node_b(nodes,cmp_id),ctr,written,arr_written,0) then 1 else 0
+ let flags=inv + (if step_delta>=real(0) then 2 else 0) + (if word_get(meta,2)!=0 then 4 else 0)
+ // Save metadata at loop_meta[(for_id/5)*4]:
+ // [0]=start_pc+1, [1]=end_pc, [2]=max_regs, [3]=flags
+ // Plus append step_delta as a fake trailing word at code[end_pc]..code[end_pc+1]!
+ let dummy=emit_f(code,0,0,0,0,step_delta)
+ let m=meta_at(s.loop_meta,for_id)
+ ensure_meta(s.loop_meta,m)
+ word_set(s.loop_meta,m,start_pc+1)
+ word_set(s.loop_meta,m+1,end_pc)
+ word_set(s.loop_meta,m+2,word_get(cstate,1))
+ word_set(s.loop_meta,m+3,flags)
+ true
+}
+
+fn read_field_inline(line:Bytes,control spans:Words,fields:Strings,fs_re:Pattern,n:usize)->Bytes = {
+ let edited=word_get(control,1)
+ if edited!=0 { return if n>=edited then "" else text_get(fields,n) }
+ if n==0 { return line }
+ let mode=word_get(control,25)
+ if mode==0 { return if n<=line.len then line[n-1..n] else "" }
+ if n>word_get(control,5) && word_get(control,7)==0 {
+  scan_fields_to(line,mode,word_get(control,26),fs_re,spans,control,n)
+ }
+ if n>word_get(control,5) { return "" }
+ let at=n*2
+ line[word_get(spans,at)..word_get(spans,at+1)]
+}
+
+fn nf_inline(line:Bytes,control spans:Words,fs_re:Pattern)->usize = {
+ let edited=word_get(control,1)
+ if edited!=0 { return edited-1 }
+ let mode=word_get(control,25)
+ if mode==0 { return line.len }
+ if word_get(control,7)==0 {
+  scan_fields_to(line,mode,word_get(control,26),fs_re,spans,control,usize_max())
+ }
+ word_get(control,5)
+}
+
+fn arr_slot_cached(s:State,cache:Words,owner:usize,k:f64)->usize = {
+ if word_get(s.control,20)!=0 && k>=real(0) && real_fits(k) && real_trunc(k)==k {
+  let u=real_uint(k)
+  if u<usize_max() {
+   let ci=(u%128)*3
+   if word_get(cache,ci)==owner && word_get(cache,ci+1)==u+1 {
+    return word_get(cache,ci+2)
+   }
+   let idx=slot(s,owner,number_text(u))
+   word_set(cache,ci,owner)
+   word_set(cache,ci+1,u+1)
+   word_set(cache,ci+2,idx)
+   return idx
+  }
+ }
+ slot(s,owner,as_text(s,numeric(k)))
+}
+
+pub type EvalBound = fn(Frame,usize)->f64 !{args,io,fs,state,alloc}
+
+pub fn run_for_loop(f:Frame,for_id:usize,init_val bound_init:f64,
+                    eval_bound:EvalBound)->Bool = {
+ let s=f.s
+ let nodes=s.nodes
+ let m=meta_at(s.loop_meta,for_id)
+ ensure_meta(s.loop_meta,m)
+ let tag=word_get(s.loop_meta,m)
+ if tag==usize_max() { return false }
+ if tag==0 {
+  if !compile_for(s,for_id) {
+   word_set(s.loop_meta,m,usize_max())
+   return false
+  }
+ }
+ let start_pc=word_get(s.loop_meta,m)-1
+ let end_pc=word_get(s.loop_meta,m+1)
+ let nregs=word_get(s.loop_meta,m+2)
+ let flags=word_get(s.loop_meta,m+3)
+ let bound_inv=(flags%2)!=0
+ let has_arr=((flags/4)%2)!=0
+ let code=s.loop_code
+ let step_delta=real_bits(word_get(code,end_pc+4),word_get(code,end_pc+5))
+ let var_id=node_a(nodes,for_id)
+ let ctrl=node_b(nodes,for_id)
+ let cmp_id=node_b(nodes,ctrl)
+ let cmp_op=node_op(nodes,cmp_id)
+ let cmp_k=cmp_kind(cmp_op)
+ let bound_id=node_b(nodes,cmp_id)
+ let ascending=cmp_op==21 || cmp_op==22
+ let vars=s.vars
+ let values=s.values
+ let control=s.control
+ let spans=s.field_spans
+ let fields=s.fields
+ let scratch=s.scratch
+ let pool=s.pool
+ let p_state=s.p_state
+ let line=f.line
+ let fs_re=f.fs_re
+ let regs=words((if nregs==0 then 1 else nregs)*2)
+ let cache=if has_arr then words(384) else words(0)
+ let mut ctr=init_val
+ let mut bound=bound_init
+ store_num(vars,var_id,ctr)
+ let mut limit=usize_max()
+ let exit_pc=end_pc+6
+ while !failed_state(p_state) && cmp_ok_num(cmp_k,ctr,bound) && limit>0 decreases limit {
+  let mut pc=start_pc
+  let mut broke=false
+  let mut steps=usize_max()
+  while pc<end_pc && steps>0 decreases steps {
+   steps=steps-1
+   let op=word_get(code,pc)
+   let a=word_get(code,pc+1)
+   let b=word_get(code,pc+2)
+   let c=word_get(code,pc+3)
+   let lo=word_get(code,pc+4)
+   let hi=word_get(code,pc+5)
+   pc=pc+6
+   if op==1 { // SET_VC
+    let i=a*3
+    word_set(vars,i,3)
+    word_set(vars,i+1,lo)
+    word_set(vars,i+2,hi)
+   } else if op==4 { // ADD_VCTR
+    let i=a*3
+    let k=word_get(vars,i)
+    let cur=if k==3 then real_bits(word_get(vars,i+1),word_get(vars,i+2))
+     else if k==0 || k==5 then real(0) else read_number(text_get(values,a))
+    let nxt=cur+ctr
+    word_set(vars,i,3)
+    word_set(vars,i+1,real_lo(nxt))
+    word_set(vars,i+2,real_hi(nxt))
+   } else if op==3 { // SET_VCTR
+    let i=a*3
+    word_set(vars,i,3)
+    word_set(vars,i+1,real_lo(ctr))
+    word_set(vars,i+2,real_hi(ctr))
+   } else if op==5 { // ADD_VC
+    let i=a*3
+    let k=word_get(vars,i)
+    let cur=if k==3 then real_bits(word_get(vars,i+1),word_get(vars,i+2))
+     else if k==0 || k==5 then real(0) else read_number(text_get(values,a))
+    let nxt=cur+real_bits(lo,hi)
+    word_set(vars,i,3)
+    word_set(vars,i+1,real_lo(nxt))
+    word_set(vars,i+2,real_hi(nxt))
+   } else if op==16 { // JCMP_CTR_C
+    let want=c>=8
+    let ck=if want then c-8 else c
+    if cmp_ok_num(ck,ctr,real_bits(lo,hi))==want { pc=b }
+   } else if op==13 { // JMP
+    if a==exit_pc {
+     broke=true
+     break
+    }
+    pc=a
+   } else if op==9 { // SET_VR
+    let i=a*3
+    word_set(vars,i,3)
+    word_set(vars,i+1,word_get(regs,b*2))
+    word_set(vars,i+2,word_get(regs,b*2+1))
+   } else if op==35 { // RMUL_CTR_C
+    let r=ctr*real_bits(lo,hi)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==36 { // RADD_VR
+    let i=b*3
+    let k=word_get(vars,i)
+    let cur=if k==3 then real_bits(word_get(vars,i+1),word_get(vars,i+2))
+     else if k==0 || k==5 then real(0) else read_number(text_get(values,b))
+    let r=cur+real_bits(word_get(regs,c*2),word_get(regs,c*2+1))
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==34 { // RMOD_CTR_C
+    let d=real_bits(lo,hi)
+    if d==real(0) {
+     store_num(vars,var_id,ctr)
+     fail_state(p_state,"division by zero")
+     return true
+    }
+    let r=if ctr>=real(0) && d>real(0) && real_fits(ctr) && real_fits(d) && real_trunc(ctr)==ctr && real_trunc(d)==d
+     then real(real_uint(ctr)%real_uint(d)) else real_rem(ctr,d)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==10 { // ARR_INC_R
+    let key_num=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    let target=arr_slot_cached(s,cache,a,key_num)
+    let ti=target*3
+    let tk=word_get(vars,ti)
+    let cur=if tk==3 then real_bits(word_get(vars,ti+1),word_get(vars,ti+2))
+     else if tk==0 || tk==5 then real(0) else read_number(text_get(values,target))
+    let nxt=cur+real_bits(lo,hi)
+    word_set(vars,ti,3)
+    word_set(vars,ti+1,real_lo(nxt))
+    word_set(vars,ti+2,real_hi(nxt))
+   } else if op==11 { // CONCAT_CV
+    buf_clear(scratch)
+    buf_append(scratch,symbol_of(pool,b))
+    if c==usize_max() then {
+     if ctr>=real(0) && real_fits(ctr) && real_trunc(ctr)==ctr then append_num(scratch,real_uint(ctr))
+     else buf_append(scratch,as_text(s,numeric(ctr)))
+    } else {
+     let ci=c*3
+     let ck=word_get(vars,ci)
+     if ck==3 then {
+      let cv=real_bits(word_get(vars,ci+1),word_get(vars,ci+2))
+      if cv>=real(0) && real_fits(cv) && real_trunc(cv)==cv then append_num(scratch,real_uint(cv))
+      else buf_append(scratch,as_text(s,numeric(cv)))
+     } else if ck!=0 && ck!=5 {
+      text_append(scratch,values,c)
+     }
+    }
+    word_set(vars,a*3,1)
+    text_set(values,a,buf_bytes(scratch))
+   } else if op==12 { // LEN_VAR
+    let mut vlen=0
+    if b==usize_max() then {
+     vlen=as_text(s,numeric(ctr)).len
+    } else {
+     let bi=b*3
+     let bk=word_get(vars,bi)
+     if bk==3 then { vlen=as_text(s,numeric(real_bits(word_get(vars,bi+1),word_get(vars,bi+2)))).len }
+     else if bk!=0 && bk!=5 { vlen=text_length(values,b) }
+    }
+    store_num(vars,a,real(vlen))
+   } else if op==2 { // SET_VV
+    let bi=b*3
+    let bk=word_get(vars,bi)
+    if bk==3 then {
+     let ai=a*3
+     word_set(vars,ai,3)
+     word_set(vars,ai+1,word_get(vars,bi+1))
+     word_set(vars,ai+2,word_get(vars,bi+2))
+    } else store_plain(vars,values,a,load_val(vars,values,b))
+   } else if op==6 { // ADD_VV
+    let x=load_num_fast(vars,values,a)+load_num_fast(vars,values,b)
+    store_num(vars,a,x)
+   } else if op==8 { // COMPOUND_VR
+    let x=load_num_fast(vars,values,a)
+    let y=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    if (c==4 || c==5) && y==real(0) {
+     store_num(vars,var_id,ctr)
+     fail_state(p_state,"division by zero")
+     return true
+    }
+    let r=if c==1 then x+y else if c==2 then x-y else if c==3 then x*y
+     else if c==4 then x/y else if c==5 then real_rem(x,y) else real_pow(x,y)
+    store_num(vars,a,r)
+   } else if op==14 { // JZ_R
+    if real_bits(word_get(regs,a*2),word_get(regs,a*2+1))==real(0) { pc=b }
+   } else if op==15 { // JNZ_R
+    if real_bits(word_get(regs,a*2),word_get(regs,a*2+1))!=real(0) { pc=b }
+   } else if op==17 { // JCMP_RR
+    let x=real_bits(word_get(regs,a*2),word_get(regs,a*2+1))
+    let y=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    let want=c>=8
+    let ck=if want then c-8 else c
+    if cmp_ok_num(ck,x,y)==want { pc=lo }
+   } else if op==46 { // JCMP_V_C
+    let want=c>=8
+    let ck=if want then c-8 else c
+    if cmp_ok_num(ck,load_num_fast(vars,values,a),real_bits(lo,hi))==want { pc=b }
+   } else if op==18 { // ARR_INC_FLD
+    let idx_f=if b==0 then ctr else load_num_fast(vars,values,b)
+    let n_tr=real_trunc(idx_f)
+    if !real_fits(n_tr) || n_tr>real(1048576) {
+     store_num(vars,var_id,ctr)
+     fail_state(p_state,"field index out of range")
+     return true
+    }
+    let key=read_field_inline(line,control,spans,fields,fs_re,real_uint(n_tr))
+    let target=slot(s,a,key)
+    let ti=target*3
+    let tk=word_get(vars,ti)
+    let cur=if tk==3 then real_bits(word_get(vars,ti+1),word_get(vars,ti+2))
+     else if tk==0 || tk==5 then real(0) else read_number(text_get(values,target))
+    let nxt=cur+real_bits(lo,hi)
+    word_set(vars,ti,3)
+    word_set(vars,ti+1,real_lo(nxt))
+    word_set(vars,ti+2,real_hi(nxt))
+   } else if op==19 { // SET_V_FLD
+    let idx_f=if b==0 then ctr else load_num_fast(vars,values,b)
+    let n_tr=real_trunc(idx_f)
+    if !real_fits(n_tr) || n_tr>real(1048576) {
+     store_num(vars,var_id,ctr)
+     fail_state(p_state,"field index out of range")
+     return true
+    }
+    let txt=read_field_inline(line,control,spans,fields,fs_re,real_uint(n_tr))
+    word_set(vars,a*3,2)
+    text_set(values,a,txt)
+   } else if op==20 { // RLOAD_CTR
+    word_set(regs,a*2,real_lo(ctr))
+    word_set(regs,a*2+1,real_hi(ctr))
+   } else if op==21 { // RLOAD_C
+    word_set(regs,a*2,lo)
+    word_set(regs,a*2+1,hi)
+   } else if op==22 { // RLOAD_V
+    let r=load_num_fast(vars,values,b)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op>=23 && op<=28 {
+    let x=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    let y=real_bits(word_get(regs,c*2),word_get(regs,c*2+1))
+    if (op==26 || op==27) && y==real(0) {
+     store_num(vars,var_id,ctr)
+     fail_state(p_state,"division by zero")
+     return true
+    }
+    let r=if op==23 then x+y else if op==24 then x-y else if op==25 then x*y
+     else if op==26 then x/y else if op==27 then real_rem(x,y) else real_pow(x,y)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==29 { // RCMP_RR
+    let x=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    let y=real_bits(word_get(regs,c*2),word_get(regs,c*2+1))
+    let r=if cmp_ok_num(lo,x,y) then real(1) else real(0)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==30 { // RCMP_CTR_C
+    let r=if cmp_ok_num(b,ctr,real_bits(lo,hi)) then real(1) else real(0)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==31 { // RNEG
+    let r=-real_bits(word_get(regs,b*2),word_get(regs,b*2+1))
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==32 { // RNOT
+    let r=if real_bits(word_get(regs,b*2),word_get(regs,b*2+1))==real(0) then real(1) else real(0)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==33 { // RINT
+    let r=real_trunc(real_bits(word_get(regs,b*2),word_get(regs,b*2+1)))
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==37 { // RADD_RC
+    let r=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))+real_bits(lo,hi)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==38 { // RMUL_RC
+    let r=real_bits(word_get(regs,b*2),word_get(regs,b*2+1))*real_bits(lo,hi)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==39 { // RLOAD_NF
+    let r=real(nf_inline(line,control,spans,fs_re))
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==40 { // RLOAD_NR
+    let n=if word_get(control,21)!=0 then word_get(s.cursor.meta,6) else word_get(control,23)
+    let r=real(n)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==41 { // RLOAD_FNR
+    let n=if word_get(control,21)!=0 then word_get(s.cursor.meta,7) else word_get(control,24)
+    let r=real(n)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==42 { // RLOAD_FLD
+    let mut fi=b
+    if c!=0 {
+     let idx_f=if c==1 then ctr else load_num_fast(vars,values,b)
+     let n_tr=real_trunc(idx_f)
+     if !real_fits(n_tr) || n_tr>real(1048576) {
+      store_num(vars,var_id,ctr)
+      fail_state(p_state,"field index out of range")
+      return true
+     }
+     fi=real_uint(n_tr)
+    }
+    let r=read_number(read_field_inline(line,control,spans,fields,fs_re,fi))
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==43 { // RLEN_VAR
+    let mut vlen=0
+    if b==usize_max() then {
+     vlen=as_text(s,numeric(ctr)).len
+    } else {
+     let bi=b*3
+     let bk=word_get(vars,bi)
+     if bk==3 then { vlen=as_text(s,numeric(real_bits(word_get(vars,bi+1),word_get(vars,bi+2)))).len }
+     else if bk!=0 && bk!=5 { vlen=text_length(values,b) }
+    }
+    let r=real(vlen)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==44 { // RLEN_FLD
+    let mut fi=b
+    if c!=0 {
+     let idx_f=if c==1 then ctr else load_num_fast(vars,values,b)
+     let n_tr=real_trunc(idx_f)
+     if !real_fits(n_tr) || n_tr>real(1048576) {
+      store_num(vars,var_id,ctr)
+      fail_state(p_state,"field index out of range")
+      return true
+     }
+     fi=real_uint(n_tr)
+    }
+    let r=real(read_field_inline(line,control,spans,fields,fs_re,fi).len)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   } else if op==45 { // RARR_GET_R
+    let key_num=real_bits(word_get(regs,c*2),word_get(regs,c*2+1))
+    let target=arr_slot_cached(s,cache,b,key_num)
+    let r=load_num_fast(vars,values,target)
+    word_set(regs,a*2,real_lo(r))
+    word_set(regs,a*2+1,real_hi(r))
+   }
+  }
+  if broke { break }
+  let before=ctr
+  ctr=ctr+step_delta
+  let order=compare_num(before,ctr)
+  if order!=(if ascending then 0 else 2) {
+   store_num(vars,var_id,ctr)
+   fail_state(p_state,"loop counter did not advance")
+   return true
+  }
+  if !bound_inv {
+   store_num(vars,var_id,ctr)
+   let after=eval_bound(f,bound_id)
+   if compare_num(bound,after)==(if ascending then 0 else 2) {
+    fail_state(p_state,"loop bound moved away from the counter")
+    return true
+   }
+   bound=after
+  }
+  limit=limit-1
+ }
+ store_num(vars,var_id,ctr)
+ true
+}

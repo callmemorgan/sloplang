@@ -963,6 +963,115 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke(r'{print match($0,/end$/),RSTART,RLENGTH}', data=b"the end\nno"),
                          b"5 5 3\n0 0 -1\n")
 
+    def test_computed_reduce_resets_field_cache_for_end(self):
+        # Bug 1: computed reduce skipped trailing non-matching rows with stale field_spans.
+        for flags, prog, data, expected in (
+            (("-F,",), '/keep/ { c[tolower($1)]++ } END { print "[" $1 "]", "[" $2 "]" }',
+             b"keep_very_long,alpha\nx,b\n", b"[x] [b]\n"),
+            (("-F,",), '/keep/ { c[tolower($1)]++ } END { print "[" $1 "]", "[" $2 "]" }',
+             b"keep_very_long,alpha\n\n", b"[] []\n"),
+            (("-F,",), '/keep/ { c[tolower($1)]++ } END { print NF, "[" $1 "]" }',
+             b"keep_very_long,a,b,c\nx\n", b"1 [x]\n"),
+            ((), '/keep/ { c[tolower($1)]++ } END { print "[" $1 "]", "[" $2 "]" }',
+             b"keep_long_word  second\na\n", b"[a] []\n"),
+            ((), '/keep/ { c[tolower($1)]++ } END { print "[" $1 "]", "[" $2 "]" }',
+             b"   keep_long_word  second\n012345678901234567890123456789\n",
+             b"[012345678901234567890123456789] []\n"),
+            (("-F,",), '/keep/ { c[tolower($1)]++ } END { print "[" $1 "]", "[" $2 "]" }',
+             b"keep_long,b\nx_not_long_enough,c\n", b"[x_not_long_enough] [c]\n"),
+        ):
+            with self.subTest(flags=flags, data=data):
+                self.assertEqual(self.invoke(*flags, prog, data=data), expected)
+
+    def test_loop_preserves_string_keys_truth_and_field_values(self):
+        # Bug 2 & bonus: non-numeric array keys, static $1 keys, string array/field reads.
+        for prog, data, expected in (
+            ('BEGIN { s = "alice"; for (i = 1; i <= 3; i++) a[s]++; for (k in a) print k, a[k] }',
+             b"", b"alice 3\n"),
+            ('BEGIN { s = "01"; for (i = 1; i <= 2; i++) a[s]++; for (k in a) print k, a[k] }',
+             b"", b"01 2\n"),
+            ('{ for (i = 1; i <= 3; i++) a[$1]++ } END { for (k in a) print k, a[k] }',
+             b"alice\n", b"alice 3\n"),
+            ('BEGIN { s = "foo"; for (i = 1; i <= 2; i++) a[s] -= 3; for (k in a) print k, a[k] }',
+             b"", b"foo -6\n"),
+            ('BEGIN { a["alice"] = 7; a["0"] = 99; s = "alice"; for (i = 1; i <= 2; i++) sum += a[s]; print sum }',
+             b"", b"14\n"),
+            ('BEGIN { a["foo"] = 7; a["0"] = 99 } { for (i = 1; i <= 1; i++) x += a[$1] } END { print x }',
+             b"foo\n", b"7\n"),
+            ('BEGIN { for (i = 1; i <= 3; i++) { s = "k" i; if (i == 2) a[s] += 10 } for (k in a) print k, a[k] }',
+             b"", b"k2 10\n"),
+            ('BEGIN { s = "foo"; a[s] = 2; for (i = 1; i <= 3; i++) a[s]++; print a["foo"], a["0"] }',
+             b"", b"5 \n"),
+            ('{ for (i = 1; i <= 1; i++) x = $1 } END { print x }',
+             b"alice\n", b"alice\n"),
+            ('BEGIN { a[1] = "alice"; for (i = 1; i <= 1; i++) x = a[i]; print x }',
+             b"", b"alice\n"),
+        ):
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=data), expected)
+
+        # Bug 3: string/field AWK truthiness in if, !, &&, ||.
+        for prog, data, expected in (
+            ('BEGIN { for (i = 1; i <= 3; i++) { s = "a" i; if (s) c++ } print c+0 }', b"", b"3\n"),
+            ('BEGIN { s = "0"; for (i = 1; i <= 2; i++) { if (s) c++ } print c+0 }', b"", b"2\n"),
+            ('BEGIN { s = "0.0"; for (i = 1; i <= 1; i++) { if (s) c++ } print c+0 }', b"", b"1\n"),
+            ('BEGIN { s = "abc"; for (i = 1; i <= 2; i++) { if (!s) c++ } print c+0 }', b"", b"0\n"),
+            ('BEGIN { s = "abc"; for (i = 1; i <= 2; i++) { x = (s && 1); c += x } print c+0 }', b"", b"2\n"),
+            ('BEGIN { s = "abc"; for (i = 1; i <= 1; i++) { x = (0 || s) } print x }', b"", b"1\n"),
+            ('BEGIN { s = "abc"; for (i = 1; i <= 1; i++) { x = !!s } print x }', b"", b"1\n"),
+            ('{ for (i = 1; i <= NF; i++) { if ($i) c++ } } END { print c+0 }', b"hello world 0\n", b"2\n"),
+            ('{ for (i = 1; i <= 1; i++) { if ($1) c++ } } END { print c+0 }', b"abc\n", b"1\n"),
+        ):
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=data), expected)
+
+    def test_loop_nan_bounds_and_string_initializers(self):
+        # Bug 4: De Morgan inversion breaks ordered comparisons on NaN.
+        for op in ("<", "<=", ">", ">="):
+            with self.subTest(op=op):
+                prog = f'BEGIN {{ x = 1e309 - 1e309; for (i = 1; i <= 1; i++) {{ if (!(int(x) {op} 1)) c++ }} print c+0 }}'
+                self.assertEqual(self.invoke(prog), b"1\n")
+        self.assertEqual(self.invoke('BEGIN { x = 1e309 - 1e309; for (i = 1; i <= 1; i++) { if (int(x) < 1 || 0) c++ } print c+0 }'), b"0\n")
+        self.assertEqual(self.invoke('BEGIN { x = 1e309 - 1e309; for (i = 1; i <= 1; i++) { r = (int(x) < 1 || 0) } print r }'), b"0\n")
+
+        # Bug 5: mutating bound expressions must not use a stale cached counter.
+        self.assertEqual(self.invoke('function f() { i = 99; return 3 } BEGIN { for (i = 1; i <= f(); i++) { c++ } print c, i }'), b" 99\n")
+        self.assertEqual(self.invoke('BEGIN { for (i = 1; i <= sub(/1/, "9", i) + 2; i++) c++; print c, i }'), b" 9\n")
+
+        # Bug 6: string loop initializers keep their string form before step.
+        self.assertEqual(self.invoke('BEGIN { s = "01"; for (i = s; i < 0; i++) x = 1; print i }'), b"01\n")
+        self.assertEqual(self.invoke('BEGIN { s = "007"; for (i = s; i < 0; i++) n = 1; print length(i), i }'), b"3 007\n")
+        self.assertEqual(self.invoke('BEGIN { for (i = "01"; i <= 1; i++) x = length(i); print x }'), b"2\n")
+        self.assertEqual(self.invoke('BEGIN { s = "01"; for (i = s; i <= 1; i++) x = "a" i; print x }'), b"a01\n")
+        self.assertEqual(self.invoke('{ for (i = $1; i <= 1; i++) x = length(i); print x }', data=b"01\n"), b"2\n")
+
+    def test_group_fields_counter_collision_and_batch_printf_extra_args(self):
+        # Bug 7: counter variable also incremented in extra.counts must not use scan_group_fields.
+        self.assertEqual(self.invoke('{ i++; for (i = 1; i <= NF; i++) a[$i]++ } END { print i }',
+                                     data=b"x y z\nx y z\n"), b"4\n")
+        self.assertEqual(self.invoke('{ ++i; for (i = 1; i <= NF; i++) a[$i]++ } END { print i }',
+                                     data=b"x y\nx\n"), b"2\n")
+        self.assertEqual(self.invoke('{ n++; i++; for (i = 1; i <= NF; i++) a[$i]++ } END { print n, i }',
+                                     data=b"a b\na b c\n"), b"2 4\n")
+
+        # Bug 8: unused extra printf arguments still evaluate (and report runtime errors).
+        for prog in ('{ printf "%d\\n", $1, $1/$2 }', '{ printf "ok\\n", $1/$2 }'):
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=b"10 0\n", status=2), b"")
+
+    def test_begin_printf_flushes_before_blocking_pipe_read(self):
+        with subprocess.Popen(
+                [self.exe, 'BEGIN { printf "prompt> " } { print }'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                self.assertEqual(os.read(proc.stdout.fileno(), 64), b"prompt> ")
+                out, err = proc.communicate(b"hello\n", timeout=5)
+                self.assertEqual((proc.returncode, out, err), (0, b"hello\n", b""))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
 
 if __name__ == "__main__":
     unittest.main()

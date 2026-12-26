@@ -2,25 +2,127 @@ use apps.awk.reader.{Reader,intern,failed,fail,digits,identifier,unescape,left,t
 use apps.awk.values.{small_uint}
 use apps.awk.pattern.{analyze}
 
-// A node occupies five words. Expressions use a/b for operands. Statements
-// use tail to link siblings, leaving c for a third branch or a loop body.
-// Node zero is the empty list. All commands share the same syntax tree.
+// Dense integer opcodes stored directly in word 0 of every AST node.
+// Splitting plain variables (OP_VAR) from special format/separator vars
+// (OP_VAR_SPECIAL) and read-only record vars lets the evaluator jump via
+// a switch table and skip special-variable checks on ordinary writes.
+pub fn op_var()->usize !{} = 1
+pub fn op_var_special()->usize !{} = 2
+pub fn op_var_nr()->usize !{} = 3
+pub fn op_var_fnr()->usize !{} = 4
+pub fn op_var_filename()->usize !{} = 5
+pub fn op_var_nf()->usize !{} = 6
+pub fn op_field()->usize !{} = 7
+pub fn op_entry()->usize !{} = 8
+pub fn op_number()->usize !{} = 9
+pub fn op_float()->usize !{} = 10
+pub fn op_string()->usize !{} = 11
+pub fn op_regex()->usize !{} = 12
+pub fn op_subscript()->usize !{} = 13
+pub fn op_add()->usize !{} = 14
+pub fn op_sub()->usize !{} = 15
+pub fn op_mul()->usize !{} = 16
+pub fn op_div()->usize !{} = 17
+pub fn op_mod()->usize !{} = 18
+pub fn op_pow()->usize !{} = 19
+pub fn op_concat()->usize !{} = 20
+pub fn op_lt()->usize !{} = 21
+pub fn op_le()->usize !{} = 22
+pub fn op_gt()->usize !{} = 23
+pub fn op_ge()->usize !{} = 24
+pub fn op_eq()->usize !{} = 25
+pub fn op_ne()->usize !{} = 26
+pub fn op_match_op()->usize !{} = 27
+pub fn op_not_match()->usize !{} = 28
+pub fn op_in()->usize !{} = 29
+pub fn op_and()->usize !{} = 30
+pub fn op_or()->usize !{} = 31
+pub fn op_pre_not()->usize !{} = 32
+pub fn op_pre_neg()->usize !{} = 33
+pub fn op_pre_pos()->usize !{} = 34
+pub fn op_assign()->usize !{} = 35
+pub fn op_add_assign()->usize !{} = 36
+pub fn op_sub_assign()->usize !{} = 37
+pub fn op_mul_assign()->usize !{} = 38
+pub fn op_div_assign()->usize !{} = 39
+pub fn op_mod_assign()->usize !{} = 40
+pub fn op_pow_assign()->usize !{} = 41
+pub fn op_post_inc()->usize !{} = 42
+pub fn op_post_dec()->usize !{} = 43
+pub fn op_pre_inc()->usize !{} = 44
+pub fn op_pre_dec()->usize !{} = 45
+pub fn op_choose()->usize !{} = 46
+pub fn op_call()->usize !{} = 47
+pub fn op_getline()->usize !{} = 48
+pub fn op_length()->usize !{} = 49
+pub fn op_size()->usize !{} = 50
+pub fn op_substr()->usize !{} = 51
+pub fn op_index()->usize !{} = 52
+pub fn op_toupper()->usize !{} = 53
+pub fn op_tolower()->usize !{} = 54
+pub fn op_int()->usize !{} = 55
+pub fn op_split()->usize !{} = 56
+pub fn op_match_fn()->usize !{} = 57
+pub fn op_sub_fn()->usize !{} = 58
+pub fn op_gsub_fn()->usize !{} = 59
+pub fn op_sprintf()->usize !{} = 60
+pub fn op_array()->usize !{} = 61
+pub fn op_eval()->usize !{} = 62
+pub fn op_block()->usize !{} = 63
+pub fn op_if()->usize !{} = 64
+pub fn op_for()->usize !{} = 65
+pub fn op_for_in()->usize !{} = 66
+pub fn op_while()->usize !{} = 67
+pub fn op_do()->usize !{} = 68
+pub fn op_break()->usize !{} = 69
+pub fn op_continue()->usize !{} = 70
+pub fn op_return()->usize !{} = 71
+pub fn op_exit()->usize !{} = 72
+pub fn op_delete()->usize !{} = 73
+pub fn op_next()->usize !{} = 74
+pub fn op_print()->usize !{} = 75
+pub fn op_printf()->usize !{} = 76
+pub fn op_loop()->usize !{} = 77
+pub fn op_rule()->usize !{} = 78
+pub fn op_begin()->usize !{} = 79
+pub fn op_end()->usize !{} = 80
+pub fn op_never()->usize !{} = 81
+pub fn op_parameter()->usize !{} = 82
+pub fn op_definition()->usize !{} = 83
+
+pub fn is_var_op(op:usize)->Bool !{} = op>=1 && op<=6
+pub fn is_assign_var_op(op:usize)->Bool !{} = op==1 || op==2
+pub fn is_readonly_op(op:usize)->Bool !{} = op>=3 && op<=6
+pub fn is_inc_op(op:usize)->Bool !{} = op>=42 && op<=45
+pub fn is_assign_op(op:usize)->Bool !{} = op>=35 && op<=41
+pub fn is_cmp_op(op:usize)->Bool !{} = op>=21 && op<=26
+
+// A node occupies five words: [opcode, a, b, c, tail]. Expressions use a/b
+// for operands. Statements use tail to link siblings, leaving c for a third
+// branch or a loop body. Node zero is the empty list.
 pub type Program = {p:Reader,nodes:Words,arrays:WordMap,scalars:WordMap,writes:WordMap,functions:WordMap}
-pub type Node = {op:Bytes,a:usize,b:usize,c:usize,tail:usize}
+pub type Node = {op:usize,a:usize,b:usize,c:usize,tail:usize}
 
 pub fn first_rule(g:Program)->usize = word_get(g.nodes,4)
 
-pub fn symbol(g:Program,id:usize)->Bytes = if id==0 then "" else map_key(g.p.pool,id-1)
+pub fn symbol_of(pool:WordMap,id:usize)->Bytes = if id==0 then "" else map_key(pool,id-1)
+pub fn symbol(g:Program,id:usize)->Bytes = symbol_of(g.p.pool,id)
+
+pub fn node_op(v:Words,id:usize)->usize !{state} = if id==0 then 0 else word_get(v,id)
+pub fn node_a(v:Words,id:usize)->usize !{state} = word_get(v,id+1)
+pub fn node_b(v:Words,id:usize)->usize !{state} = word_get(v,id+2)
+pub fn node_c(v:Words,id:usize)->usize !{state} = word_get(v,id+3)
+pub fn node_tail(v:Words,id:usize)->usize !{state} = word_get(v,id+4)
 
 pub fn node(g:Program,id:usize)->Node = {
- if id==0 { return Node("",0,0,0,0) }
+ if id==0 { return Node(0,0,0,0,0) }
  let v=g.nodes
- Node(symbol(g,word_get(v,id)),word_get(v,id+1),word_get(v,id+2),word_get(v,id+3),word_get(v,id+4))
+ Node(word_get(v,id),word_get(v,id+1),word_get(v,id+2),word_get(v,id+3),word_get(v,id+4))
 }
 
-fn build(g:Program,op:Bytes,a b c:usize)->usize = {
+fn build(g:Program,op a b c:usize)->usize = {
  let id=word_len(g.nodes)
- word_push(g.nodes,intern(g.p.pool,op))
+ word_push(g.nodes,op)
  word_push(g.nodes,a)
  word_push(g.nodes,b)
  word_push(g.nodes,c)
@@ -29,6 +131,61 @@ fn build(g:Program,op:Bytes,a b c:usize)->usize = {
 }
 
 fn link(g:Program,prev id:usize)->Unit = word_set(g.nodes,prev+4,id)
+
+fn var_opcode(name:Bytes)->usize !{} = {
+ if name=="NR" { return 3 }
+ if name=="FNR" { return 4 }
+ if name=="FILENAME" { return 5 }
+ if name=="NF" { return 6 }
+ if name=="FS" || name=="OFS" || name=="ORS" || name=="OFMT" || name=="CONVFMT" { return 2 }
+ 1
+}
+
+fn builtin_opcode(name:Bytes)->usize !{} = {
+ if name=="length" { return 49 }
+ if name=="substr" { return 51 }
+ if name=="index" { return 52 }
+ if name=="toupper" { return 53 }
+ if name=="tolower" { return 54 }
+ if name=="int" { return 55 }
+ if name=="split" { return 56 }
+ if name=="match" { return 57 }
+ if name=="sub" { return 58 }
+ if name=="gsub" { return 59 }
+ if name=="sprintf" { return 60 }
+ 0
+}
+
+fn bin_opcode(t:Bytes)->usize !{} = {
+ if t=="+" { return 14 }
+ if t=="-" { return 15 }
+ if t=="*" { return 16 }
+ if t=="/" { return 17 }
+ if t=="%" { return 18 }
+ if t=="^" { return 19 }
+ if t=="concat" { return 20 }
+ if t=="<" { return 21 }
+ if t=="<=" { return 22 }
+ if t==">" { return 23 }
+ if t==">=" { return 24 }
+ if t=="==" { return 25 }
+ if t=="!=" { return 26 }
+ if t=="~" { return 27 }
+ if t=="!~" { return 28 }
+ if t=="in" { return 29 }
+ if t=="&&" { return 30 }
+ if t=="||" { return 31 }
+ if t=="=" { return 35 }
+ if t=="+=" { return 36 }
+ if t=="-=" { return 37 }
+ if t=="*=" { return 38 }
+ if t=="/=" { return 39 }
+ if t=="%=" { return 40 }
+ if t=="^=" { return 41 }
+ if t=="++" { return 42 }
+ if t=="--" { return 43 }
+ 0
+}
 
 fn formal(g:Program,name:Bytes)->usize = {
  let mut id=word_get(g.p.state,3)
@@ -64,12 +221,13 @@ fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
 pub fn readonly(name:Bytes)->Bool = name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME"
 
 fn writable(g:Program,id:usize)->Unit = {
- let x=node(g,id)
- if x.op=="entry" then map_put(g.arrays,symbol(g,x.a),2)
- else if x.op!="var" && x.op!="field" then fail(g.p,"expected writable argument")
- else if x.op=="var" {
-  let name=symbol(g,x.a)
-  if readonly(name) then fail(g.p,"read-only record variable") else map_put(g.writes,name,1)
+ let v=g.nodes
+ let op=node_op(v,id)
+ if op==8 then map_put(g.arrays,symbol(g,node_a(v,id)),2)
+ else if !is_var_op(op) && op!=7 then fail(g.p,"expected writable argument")
+ else if is_var_op(op) {
+  if is_readonly_op(op) then fail(g.p,"read-only record variable")
+  else map_put(g.writes,symbol(g,node_a(v,id)),1)
  }
 }
 
@@ -78,22 +236,23 @@ fn numeric_token(t:Bytes)->Bool = t.len>0 && contains("0123456789.",t[0])
 // Parse integer constants and static field indexes just once. The index
 // slot uses zero for a dynamic index and n+1 for a literal $n.
 fn field_node(g:Program,number:usize)->usize = {
- let x=node(g,number)
- let index=if x.op=="number" && x.c==1 && x.b<=1048576 then x.b+1 else 0
- build(g,"field",number,index,0)
+ let v=g.nodes
+ let op=node_op(v,number)
+ let b=node_b(v,number)
+ let c=node_c(v,number)
+ let index=if op==9 && c==1 && b<=1048576 then b+1 else 0
+ build(g,7,number,index,0)
 }
 
 fn number_node(g:Program,s:Bytes)->usize = {
  let id=intern(g.p.pool,s)
  let n=small_uint(s)
- if n!=usize_max() { return build(g,"number",id,n,1) }
+ if n!=usize_max() { return build(g,9,id,n,1) }
  let x=parse_real(s)
- build(g,"float",id,real_lo(x),real_hi(x))
+ build(g,10,id,real_lo(x),real_hi(x))
 }
 
-fn builtin_name(name:Bytes)->Bool =
- name=="length" || name=="split" || name=="substr" || name=="index" || name=="sub" ||
- name=="gsub" || name=="match" || name=="sprintf" || name=="toupper" || name=="tolower" || name=="int"
+fn builtin_name(name:Bytes)->Bool = builtin_opcode(name)!=0
 
 fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  let p=g.p
@@ -103,13 +262,13 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  if name=="length" && formal(g,peek(p))==0 && map_has(g.arrays,peek(p)) {
   let saved=word_get(p.state,0)
   let key=take(p)
-  if eat(p,")") { return build(g,"size",array_id(g,key,false),0,0) }
+  if eat(p,")") { return build(g,50,array_id(g,key,false),0,0) }
   if !failed(p) { word_set(p.state,0,saved) }
  }
  if !eat(p,")") {
   while !failed(p) decreases left(p) {
    let second=name=="split" && count==1
-   let arg=if second then build(g,"array",array_id(g,take(p),true),0,0)
+   let arg=if second then build(g,61,array_id(g,take(p),true),0,0)
     else expr(g,0,depth+1)
    if first==0 then { first=arg } else link(g,last,arg)
    last=arg
@@ -120,28 +279,29 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  }
  if map_has(g.functions,name) {
   let fn_id=map_get(g.functions,name)
-  if count>node(g,fn_id).c { fail(p,"too many function arguments") }
-  return build(g,"call",fn_id,first,0)
+  if count>node_c(g.nodes,fn_id) { fail(p,"too many function arguments") }
+  return build(g,47,fn_id,first,0)
  }
- if name=="sub" || name=="gsub" then {
+ let op=builtin_opcode(name)
+ if op==58 || op==59 then {
   if count==2 then link(g,last,field_node(g,number_node(g,"0")))
   else if count==3 then writable(g,last)
   else fail(p,"expected pattern, replacement and optional target")
- } else if name=="split" || name=="substr" then {
+ } else if op==56 || op==51 then {
   if count!=2 && count!=3 { fail(p,"expected two or three arguments") }
- } else if name=="sprintf" then {
+ } else if op==60 then {
   if count==0 { fail(p,"sprintf needs a format string") }
- } else if name=="match" then {
+ } else if op==57 then {
   if count!=2 { fail(p,"match needs a string and pattern") }
   map_put(g.writes,"RSTART",1)
   map_put(g.writes,"RLENGTH",1)
- } else if name=="index" then {
+ } else if op==52 then {
   if count!=2 { fail(p,"index needs two arguments") }
- } else if name=="length" && count==0 then { first=field_node(g,number_node(g,"0")) }
- else if name=="length" || name=="int" || name=="toupper" || name=="tolower" then {
+ } else if op==49 && count==0 then { first=field_node(g,number_node(g,"0")) }
+ else if op==49 || op==55 || op==53 || op==54 then {
   if count!=1 { fail(p,"expected one argument") }
  } else fail(p,"unsupported function")
- build(g,name,first,0,0)
+ build(g,op,first,0,0)
 }
 
 // A comma-separated subscript is one string key. Reuse the argument
@@ -154,7 +314,7 @@ fn subscript(g:Program,first depth:usize)->usize = {
   link(g,last,part)
   last=part
  }
- if first==last then first else build(g,"subscript",first,scalar_id(g,"SUBSEP"),0)
+ if first==last then first else build(g,13,first,scalar_id(g,"SUBSEP"),0)
 }
 
 fn primary(g:Program,depth:usize)->usize = {
@@ -167,15 +327,15 @@ fn primary(g:Program,depth:usize)->usize = {
  if t=="(" {
   let x=subscript(g,expr(g,0,depth+1),depth)
   expect(p,")")
-  if node(g,x).op=="subscript" && peek(p)!="in" { fail(p,"expected in after composite subscript") }
+  if node_op(g.nodes,x)==13 && peek(p)!="in" { fail(p,"expected in after composite subscript") }
   return x
  }
  if t=="$" {
   if eat(p,"-") { fail(p,"negative field index") }
   let index=if failed(p) then 0 else primary(g,depth+1)
-  let child=node(g,index)
-  if child.op=="number" || child.op=="float" {
-   let text=symbol(g,child.a)
+  let child_op=node_op(g.nodes,index)
+  if child_op==9 || child_op==10 {
+   let text=symbol(g,node_a(g.nodes,index))
    if !digits(text) || text.len>7 || parse_num(text)>1048576 { fail(p,"invalid field number") }
   }
   return field_node(g,index)
@@ -183,11 +343,11 @@ fn primary(g:Program,depth:usize)->usize = {
  if t=="/" {
   let text=pattern_body(p)
   let literal=analyze(text)
-  return build(g,"regex",intern(p.pool,text),literal.mode,intern(p.pool,literal.text))
+  return build(g,12,intern(p.pool,text),literal.mode,intern(p.pool,literal.text))
  }
  if starts_with(t,0,"\"") {
   if failed(p) { return 0 }
-  return build(g,"string",intern(p.pool,unescape(t[1..t.len-1],false)),0,0)
+  return build(g,11,intern(p.pool,unescape(t[1..t.len-1],false)),0,0)
  }
  if numeric_token(t) {
   if real_end(t)!=t.len { fail(p,"invalid number") }
@@ -196,7 +356,8 @@ fn primary(g:Program,depth:usize)->usize = {
  if t=="!" || t=="+" || t=="-" || t=="++" || t=="--" {
   let x=expr(g,9,depth+1)
   if t=="++" || t=="--" { writable(g,x) }
-  return build(g,join_bytes("pre",t),x,0,0)
+  let op=if t=="!" then 32 else if t=="-" then 33 else if t=="+" then 34 else if t=="++" then 44 else 45
+  return build(g,op,x,0,0)
  }
  if t=="return" || t=="function" {
   fail(p,"expected a scalar expression")
@@ -209,7 +370,7 @@ fn primary(g:Program,depth:usize)->usize = {
   writable(g,target)
   if peek(p)=="<" { fail(p,"getline redirection is unsupported") }
   word_set(p.state,4,1)
-  return build(g,"getline",target,0,0)
+  return build(g,48,target,0,0)
  }
  if identifier(t) {
   // User functions require an adjacent "(". With a space, x (y)
@@ -220,13 +381,16 @@ fn primary(g:Program,depth:usize)->usize = {
    fail(p,"expected ( immediately after function name")
    return 0
   }
-  if t=="length" { return build(g,"length",field_node(g,number_node(g,"0")),0,0) }
+  if t=="length" { return build(g,49,field_node(g,number_node(g,"0")),0,0) }
   if eat(p,"[") {
    let key=subscript(g,expr(g,0,depth+1),depth)
    expect(p,"]")
-   return build(g,"entry",array_id(g,t,false),key,0)
+   return build(g,8,array_id(g,t,false),key,0)
   }
-  return build(g,"var",scalar_id(g,t),0,0)
+  let local=formal(g,t)
+  let id=scalar_id(g,t)
+  let op=if local!=0 then 1 else var_opcode(t)
+  return build(g,op,id,0,0)
  }
  fail(p,"expected expression")
  0
@@ -276,11 +440,12 @@ fn rest(g:Program,start limit depth:usize,printing:Bool)->usize = {
    let yes=expression(g,0,depth+chain+1,printing)
    expect(p,":")
    let no=expression(g,0,depth+chain+1,printing)
-   return build(g,"choose",id,yes,no)
+   return build(g,46,id,yes,no)
   }
   let power=precedence(t)
   if power<=limit { break }
-  if numeric_token(t) && (node(g,id).op=="number" || node(g,id).op=="float") && src[word_get(p.state,0)]==46 {
+  let id_op=node_op(g.nodes,id)
+  if numeric_token(t) && (id_op==9 || id_op==10) && src[word_get(p.state,0)]==46 {
    fail(p,"invalid number")
    break
   }
@@ -289,12 +454,12 @@ fn rest(g:Program,start limit depth:usize,printing:Bool)->usize = {
    fail(p,"expression nesting limit")
    break
   }
-  let op=if power==6 then "concat" else t
+  let op=if power==6 then 20 else bin_opcode(t)
   if power!=6 { expect(p,token) }
-  if op=="/=" { expect(p,"=") }
+  if op==39 { expect(p,"=") }
   if power==1 || power==11 { writable(g,id) }
-  let rhs=if power==11 then 0 else if op=="in" then array_id(g,take(p),false)
-   else expression(g,if power==1 then 0 else if t=="^" then 9 else power,depth+chain,printing)
+  let rhs=if power==11 then 0 else if op==29 then array_id(g,take(p),false)
+   else expression(g,if power==1 then 0 else if op==19 then 9 else power,depth+chain,printing)
   id=build(g,op,id,rhs,0)
  }
  id
@@ -324,7 +489,7 @@ fn print_stmt(g:Program,format:Bool,depth:usize)->usize = {
  if paren {
   expect(p,")")
   if first!=last && peek(p)=="in" {
-   first=build(g,"subscript",first,scalar_id(g,"SUBSEP"),0)
+   first=build(g,13,first,scalar_id(g,"SUBSEP"),0)
    last=first
   }
   // The first pair of parentheses can enclose a single subexpression.
@@ -339,7 +504,7 @@ fn print_stmt(g:Program,format:Bool,depth:usize)->usize = {
   }
  }
  if !line_break(p) && (peek(p)==">" || peek(p)=="|") { fail(p,"output redirection is unsupported") }
- build(g,if format then "printf" else "print",first,0,0)
+ build(g,if format then 76 else 75,first,0,0)
 }
 
 fn loop_body(g:Program,records:Bool,depth:usize)->usize = {
@@ -360,30 +525,32 @@ fn loop_stmt(g:Program,records:Bool,depth:usize)->usize = {
  if eat(p,"in") {
   let array=array_id(g,take(p),false)
   expect(p,")")
-  return build(g,"for_in",var,array,loop_body(g,records,depth))
+  return build(g,66,var,array,loop_body(g,records,depth))
  }
  expect(p,"=")
  let init=expr(g,0,depth+1)
  expect(p,";")
  let cond=expr(g,0,depth+1)
- let cmp=node(g,cond)
- if (cmp.op!="<" && cmp.op!="<=" && cmp.op!=">" && cmp.op!=">=") ||
-   node(g,cmp.a).op!="var" || node(g,cmp.a).a!=var {
+ let v=g.nodes
+ let cmp_op=node_op(v,cond)
+ let cmp_a=node_a(v,cond)
+ if (cmp_op!=21 && cmp_op!=22 && cmp_op!=23 && cmp_op!=24) ||
+   !is_assign_var_op(node_op(v,cmp_a)) || node_a(v,cmp_a)!=var {
   fail(p,"expected loop counter comparison")
  }
  expect(p,";")
  let step=expr(g,0,depth+1)
- let update=node(g,step)
+ let upd_op=node_op(g.nodes,step)
+ let upd_a=node_a(g.nodes,step)
  if !failed(p) {
-  if update.op!="++" && update.op!="--" && update.op!="pre++" && update.op!="pre--" &&
-    update.op!="+=" && update.op!="-=" then fail(p,"expected loop counter update")
-  else if node(g,update.a).op!="var" || node(g,update.a).a!=var {
+  if !is_inc_op(upd_op) && upd_op!=36 && upd_op!=37 then fail(p,"expected loop counter update")
+  else if !is_assign_var_op(node_op(g.nodes,upd_a)) || node_a(g.nodes,upd_a)!=var {
    fail(p,"loop must update its counter")
   }
  }
  expect(p,")")
- let control=build(g,"loop",init,cond,step)
- build(g,"for",var,control,loop_body(g,records,depth))
+ let control=build(g,77,init,cond,step)
+ build(g,65,var,control,loop_body(g,records,depth))
 }
 
 fn statement(g:Program,records:Bool,depth:usize)->usize = {
@@ -403,7 +570,7 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
   let mut no=0
   if eat(p,"else") then { no=statement(g,records,depth+1) }
   else if !failed(p) { word_set(p.state,0,pos) }
-  return build(g,"if",test,yes,no)
+  return build(g,64,test,yes,no)
  }
  if eat(p,"for") { return loop_stmt(g,records,depth) }
  if eat(p,"do") {
@@ -413,45 +580,45 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
   expect(p,"(")
   let test=expr(g,0,depth+1)
   expect(p,")")
-  return build(g,"do",test,body,0)
+  return build(g,68,test,body,0)
  }
  if eat(p,"while") {
   expect(p,"(")
   let test=expr(g,0,depth+1)
   expect(p,")")
-  return build(g,"while",test,loop_body(g,records,depth),0)
+  return build(g,67,test,loop_body(g,records,depth),0)
  }
  if peek(p)=="break" || peek(p)=="continue" {
   let op=take(p)
   if word_get(p.state,2)==0 { fail(p,"loop jump outside loop") }
-  return build(g,op,0,0,0)
+  return build(g,if op=="break" then 69 else 70,0,0,0)
  }
  if eat(p,"return") {
   if word_get(p.state,5)==0 { fail(p,"return outside function") }
   let value=if boundary(p) then 0 else expr(g,0,depth+1)
-  return build(g,"return",value,0,0)
+  return build(g,71,value,0,0)
  }
  if eat(p,"exit") {
   let code=if boundary(p) then 0 else expr(g,0,depth+1)
-  return build(g,"exit",code,0,0)
+  return build(g,72,code,0,0)
  }
  if eat(p,"delete") {
   let entry=primary(g,depth+1)
-  if node(g,entry).op!="entry" then fail(p,"expected array element") else writable(g,entry)
-  return build(g,"delete",entry,0,0)
+  if node_op(g.nodes,entry)!=8 then fail(p,"expected array element") else writable(g,entry)
+  return build(g,73,entry,0,0)
  }
  if eat(p,"next") {
   if word_get(p.state,5)!=0 then fail(p,"next inside function")
   else if !records { fail(p,"next outside record rule") }
-  return build(g,"next",0,0,0)
+  return build(g,74,0,0,0)
  }
  if eat(p,"print") { return print_stmt(g,false,depth) }
  if eat(p,"printf") { return print_stmt(g,true,depth) }
  let id=expr(g,0,depth+1)
- let op=node(g,id).op
- if precedence(op)!=1 && precedence(op)!=11 && op!="pre++" && op!="pre--" &&
-   op!="split" && op!="sub" && op!="gsub" && op!="match" && op!="call" && op!="getline" { fail(p,"unsupported statement") }
- build(g,"eval",id,0,0)
+ let op=node_op(g.nodes,id)
+ if !is_assign_op(op) && !is_inc_op(op) &&
+   op!=56 && op!=58 && op!=59 && op!=57 && op!=47 && op!=48 { fail(p,"unsupported statement") }
+ build(g,62,id,0,0)
 }
 
 fn block(g:Program,records:Bool,depth:usize)->usize = {
@@ -472,7 +639,7 @@ fn block(g:Program,records:Bool,depth:usize)->usize = {
   let pos=word_get(p.state,0)
   if !boundary(p) && (pos==0 || src[pos-1]!=125) { fail(p,"expected a separator or closing brace") }
  }
- build(g,"block",first,0,0)
+ build(g,63,first,0,0)
 }
 
 fn rule(g:Program)->usize = {
@@ -481,7 +648,7 @@ fn rule(g:Program)->usize = {
  if t=="BEGIN" || t=="END" {
   let op=take(p)
   if line_break(p) { fail(p,"expected an action on the same line") }
-  return build(g,op,0,0,block(g,false,0))
+  return build(g,if op=="BEGIN" then 79 else 80,0,0,block(g,false,0))
  }
  let begin=if t=="{" then 0 else expr(g,0,0)
  let end=if !line_break(p) && eat(p,",") then expr(g,0,0) else 0
@@ -489,10 +656,10 @@ fn rule(g:Program)->usize = {
  if t=="{" || (!line_break(p) && peek(p)=="{") then { code=block(g,true,0) }
  else {
   if !boundary(p) && peek(p)!="END" { fail(p,"expected an action") }
-  let print=build(g,"print",field_node(g,number_node(g,"0")),0,0)
-  code=build(g,"block",print,0,0)
+  let print=build(g,75,field_node(g,number_node(g,"0")),0,0)
+  code=build(g,63,print,0,0)
  }
- build(g,"rule",begin,end,code)
+ build(g,78,begin,end,code)
 }
 
 // Functions are declared before use. Each scalar parameter gets a
@@ -523,7 +690,7 @@ fn definition(g:Program)->Unit = {
     break
    }
    let storage=intern(p.pool,join_bytes("@",number_text(word_len(g.nodes))))
-   let id=build(g,"parameter",intern(p.pool,param),storage,0)
+   let id=build(g,82,intern(p.pool,param),storage,0)
    if first==0 then {
     first=id
     word_set(p.state,3,first)
@@ -538,7 +705,7 @@ fn definition(g:Program)->Unit = {
  let body=block(g,false,0)
  word_set(p.state,5,0)
  word_set(p.state,3,0)
- map_put(g.functions,name,build(g,"definition",first,body,count))
+ map_put(g.functions,name,build(g,83,first,body,count))
 }
 
 pub fn parse(p:Reader)->Program = {
