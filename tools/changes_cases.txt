@@ -792,6 +792,7 @@ fn main()->Unit = print_num(f(1,2,true))
 
 ## a new program with effects
 only
+> main adds an assumption: main calls bump, but doesn't prove its requires clause
 > main is new and can use alloc, io, state
 --- a.slop
 pub fn bump(mut n:usize)->usize !{state}
