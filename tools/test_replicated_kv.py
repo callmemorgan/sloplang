@@ -77,7 +77,8 @@ fn add_field(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
 // of a real line.
 fn begin_call(client:Client,caller:usize)->Unit !{alloc,state} = {
   let n=word_get(client.own,2+2*caller)+1
-  let what=if (n+caller)%3==0 then "get" else if (n+caller)%3==1 then "put" else "cas"
+  let kind=(n+caller)%5
+  let what=if kind==0 then "get" else if kind==1 then "put" else if kind==2 then "cas" else if kind==3 then "get2" else "put2"
   let names="abc"
   let line=buffer()
   let place=n/3%2
@@ -86,7 +87,9 @@ fn begin_call(client:Client,caller:usize)->Unit !{alloc,state} = {
   add_field(line,number_text(n))
   add_field(line,if place==0 then "x" else "y\r")
   if what=="cas" { add_field(line,text_get(client.seen,place)) }
-  if what!="get" { add_field(line,if n%8==0 then "" else join_bytes("text ",join_bytes(number_text(10*n+caller),if n%4==0 then "\r" else ""))) }
+  if what!="get" && what!="get2" { add_field(line,if n%8==0 then "" else join_bytes("text ",join_bytes(number_text(10*n+caller),if n%4==0 then "\r" else ""))) }
+  if what=="get2" || what=="put2" { add_field(line,if place==0 then "y\r" else "x") }
+  if what=="put2" { add_field(line,if n%4==0 then "" else number_text(n)) }
   text_set(client.lines,caller,buf_bytes(line))
   word_set(client.own,2+2*caller,n)
   word_set(client.own,3+2*caller,1)
@@ -257,7 +260,7 @@ BUGS = {
         (NODE, """ else { ask_for_change(server,from,request) }
   },""", """ else {
       let swap=request.what=="cas" && text_of(server.store,request.key)==request.a
-      ask_for_change(server,from,if swap then Request("put",request.client,request.number,request.key,request.b,"") else request)
+      ask_for_change(server,from,if swap then Request("put",request.client,request.number,request.key,request.b,"","") else request)
     }
   },""")]),
     "does a repeated request again": ("a wrong answer", 2, [
@@ -276,6 +279,23 @@ BUGS = {
     "votes without a look at the log": ("a wrong answer", 1, [(RAFT, "  if enough && free {", "  if free {")]),
     "sends before it saves": ("no progress", 3, [(RAFT, "".join(SEND), "".join(reversed(SEND)))]),
 }
+
+# Read the first key when the request arrives and the second after the majority
+# answers. A write can commit in between, even if no messages are lost.
+TORN = [
+    (NODE, "reads:Strings,waiting:Words", "reads:Strings,waiting:Words,early:Strings"),
+    (NODE, "word_map(),words(0),strings(),words(0))", "word_map(),words(0),strings(),words(0),strings())"),
+    (NODE, "  text_set(server.reads,word_len(server.waiting)/3,line)", """  text_set(server.reads,word_len(server.waiting)/3,line)
+  match read_request(line) {
+    Some(request) => text_set(server.early,word_len(server.waiting)/3,text_of(server.store,request.key)),
+    None => ()
+  }"""),
+    (NODE, "        let value=text_of(server.store,request.key)",
+     '        let value=if request.what=="get2" then text_get(server.early,i) else text_of(server.store,request.key)'),
+    (NODE, "      text_set(server.reads,i-count,text_get(server.reads,i))",
+     "      text_set(server.reads,i-count,text_get(server.reads,i))\n      text_set(server.early,i-count,text_get(server.early,i))"),
+]
+
 
 # Many real systems read like this. A leader answers at once while most nodes have answered a message that it sent
 # during its last five ticks. For six ticks after such a message or a start, a node votes for nobody. This is right as
@@ -374,6 +394,11 @@ def read_files(state):
         if what:
             client, number, key, *change = fields
             if int(number) > answers.get(client, (0, b""))[0]:
+                if what == b"put2":
+                    texts[key], other, value = change
+                    texts[other] = value
+                    answers[client] = int(number), b"ok"
+                    continue
                 swap = what == b"put" or texts.get(key, b"") == change[0]
                 if swap:
                     texts[key] = change[-1]
@@ -719,6 +744,8 @@ class ReplicatedKvTests(unittest.TestCase):
                     if what == b"out" and kind[0] == b"add":
                         leaders.add((kind[1], i))
                     seen[b"state"] += what == b"in" and kind[:1] == [b"state"]
+                    if what == b"in" and kind and kind[0] in (b"put2", b"get2"):
+                        seen[kind[0]] += 1
                 elif what == b"end":
                     state, life = folder / i.decode(), {name: b"".join(lines) for name, lines in lives[i].items()}
                     real = self.run_real(state, life[b"in"], int(i), 3, 8)
@@ -728,6 +755,7 @@ class ReplicatedKvTests(unittest.TestCase):
                     self.assertEqual([text or b"" for text in files_of(state)], [life[b"log"], life[b"snapshot"]], where)
             self.assertEqual(seen[b"end"], seen[b"start"])
             self.assertEqual(seen[b"problem"], 0)
+            self.assertTrue(seen[b"put2"] and seen[b"get2"], seed)
             # In one term, all messages with entries come from the same server.
             self.assertEqual(len({term for term, _ in leaders}), len(leaders))
             return seen[b"power"] > 0, seen[b"early"] > 0, len(leaders) > 1, seen[b"replaced"] > 0, seen[b"known"] > 0, seen[b"state"] > 0
@@ -972,6 +1000,71 @@ class ReplicatedKvTests(unittest.TestCase):
                     servers.tick(1 + restart, 3)
                     self.assertEqual([now[1:] for now in servers.logs()], [known[1:]] * 3)
 
+    def test_atomic_pairs_through_snapshots_and_retries(self):
+        servers = self.quiet(limit=2)
+        servers.start(0, 1)
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "get2 r 1 x y"), "done r 1  ")
+        self.assertEqual(servers.ask(0, "put2 c 1 y b x a"), "done c 1 ok")
+        self.assertEqual(servers.ask(0, "get2 r 2 x y"), "done r 2 a b")
+        self.check_files(servers.state(0), "term 1 1 2 1", "snapshot 2 1 key y b key x a client c 1 ok ")
+        # One log entry contains both writes. A duplicate must not undo the intervening swap.
+        self.assertEqual(servers.ask(0, "put2 c 2 x  y two"), "done c 2 ok")
+        self.check_files(servers.state(0), "term 1 1 2 1; 1 put2 c 2 x  y two ", "snapshot 2 1 key y b key x a client c 1 ok ")
+        self.assertEqual(servers.logs()[0].texts, {b"y": b"two"})
+        self.assertEqual(servers.ask(0, "cas d 1 y two three; put2 c 2 x  y two"), "done c 2 ok; done d 1 yes")
+        servers.start(2)
+        servers.tick(0, 10)
+        self.assertTrue(snapshot_of(servers.state(2)).exists())
+        self.assertEqual(servers.logs(), [Known(4, {b"y": b"three"}, {b"c": (2, b"ok"), b"d": (1, b"yes")})] * 3)
+        servers.stop(0, 1, 2)
+        servers.start(1, 2)
+        servers.elect(2)
+        self.assertEqual(servers.ask(2, "put2 c 2 x  y two; put2 c 1 y b x a; get2 r 3 y x"), "done c 2 ok; done r 3 three ")
+        self.assertEqual(servers.ask(2, "put2 c 3 y  x end\r ; get2 r 4 x y"), "done c 3 ok; done r 4 end\r ")
+
+    def test_a_torn_read_that_each_key_allows(self):
+        """Ask for both keys while the write is still waiting for its majority."""
+        folder = edited(self.work / "torn", TORN)
+        source = "examples/replicated_kv.slop"
+        shutil.copy(ROOT / source, folder / source)
+        broken = compile_program(folder / source, folder, folder / "real")
+
+        def run(program):
+            servers = Quiet(program, self.folder(), limit=2)
+            self.addCleanup(servers.clean)
+            servers.start(0, 1, 2)
+            servers.elect(0)
+            self.assertEqual(servers.ask(0, "put2 w 1 x a y b"), "done w 1 ok")
+            self.assertEqual(servers.ask(0, "put2 w 2 x c y d; get2 r 1 x y").split("; ")[0], "done w 2 ok")
+            self.assertEqual(len(servers.heard), 2)
+            return servers.heard[1].removeprefix("done r 1 ").split(" ")
+
+        def check(calls, model):
+            run = subprocess.run([self.program("player")], input=commands(calls, "check 10000", service=model),
+                                 capture_output=True, text=True, check=True)
+            return run.stdout.strip()
+
+        for program, want in ((self.program("real"), ["c", "d"]), (broken, ["a", "d"])):
+            answer = run(program)
+            self.assertEqual(answer, want)
+            # Each independent read can land on either side of the second write.
+            for key, first, second, value in zip("xy", "ab", "cd", answer, strict=True):
+                calls = [Call(0, 1, key, f"put\t{first}", 0, 1, "ok"), Call(1, 1, key, f"put\t{second}", 2, 4, "ok"),
+                         Call(2, 2, key, "get", 3, 5, value)]
+                self.assertEqual(check(calls, "register"), "fine")
+            calls = [Call(0, 1, "map", "put2\tx\ta\ty\tb", 0, 1, "ok"), Call(1, 1, "map", "put2\tx\tc\ty\td", 2, 4, "ok"),
+                     Call(2, 2, "map", "get2\tx\ty", 3, 5, "\t".join(answer))]
+            self.assertEqual(check(calls, "map"), "violation 2" if program == broken else "fine")
+
+        # The simulated workload finds the same bug and explains it with a reproducible run.
+        sim = compile_program(folder / TEST, folder, folder / "torn")
+        failed = subprocess.run([sim, "5", "5"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((failed.returncode, failed.stderr), (1, ""), failed.stdout)
+        self.assertRegex(failed.stdout, r"^a wrong answer: client \d called get2 [xy] [xy] on map and got ")
+        self.assertIn("replay(Setup(5,2,1500,1500)", failed.stdout)
+        self.assertIn("but map could only be", failed.stdout)
+
     def test_empty_texts(self):
         """A key with the text "" is the same as none, and it needs no room in a snapshot."""
         state = self.folder() / "state"
@@ -1001,7 +1094,8 @@ class ReplicatedKvTests(unittest.TestCase):
 
     def test_requests_that_make_no_sense(self):
         """The answer has the whole request."""
-        bad = ["get", "get ", "get c", "get c 1", "get c 1 ", "get  1 x", "get c 0 x", "get c -1 x", "get c x x", "get c 1.0 x", f"get c {2**62 - 1} x", f"get c {9**99} x",
+        bad = ["get2 c 1 x", "get2 c 1 x x", "get2 c 1 x ", "get2 c 1 x y z", "put2 c 1 x a x b", "put2 c 1 x a y", "put2 c 1 x a  b",
+               "put2 c 1 x a y b z", "get", "get ", "get c", "get c 1", "get c 1 ", "get  1 x", "get c 0 x", "get c -1 x", "get c x x", "get c 1.0 x", f"get c {2**62 - 1} x", f"get c {9**99} x",
                "get c 1 x y", "get c 1 x  ", "put c 1 x", "put c 1  a", "put c 1 x a b", "put c 1 x a  ", "put c 0 x a", "cas c 1 x a", "cas c 1 x a b c", "cas c 1 x a b  ",
                "cas c 1  a b", "cas  1 x a b", "Get c 1 x", "done c 1 ok", "vote 1 0 0", "hello", " ", "key x a "]
         lines, refused = ("; ".join(f"7 {start}{request}" for request in bad) for start in ("", "refused "))
@@ -1207,9 +1301,10 @@ class ReplicatedKvTests(unittest.TestCase):
 
     def test_a_crash_between_the_two_files(self):
         """Stop a node before each step of its saves. Then it gets the same lines once more and ends up with the same files."""
-        lines = ("1 add 2 0 0 0 1 1 put c 1 x a ; 1 add 2 1 1 0 2 2 put c 2 x b ; 1 add 2 2 2 0 3 2 put c 3 x c ; 2 add 3 0 0 0 1; "
+        lines = ("1 add 2 0 0 0 1 1 put c 1 x a ; 1 add 2 1 1 0 2 2 put2 c 2 x b y together ; 1 add 2 2 2 2 3 2 put c 3 x c ; 2 add 3 0 0 0 1; "
                  "2 state 3 3 3 2 key x d client c 2 ok ; 2 add 3 3 3 4 3 3 put c 4 x e ; 2 add 3 4 3 5 4 3 put c 5 x f ; 2 state 4 8 4 1 key x g client c 8 ok ")
         want, newer = self.folder() / "state", Counter()
+        recovered_pairs = 0
         self.run_well(want, lines, nodes=3, limit=2)
         for stop in itertools.count(1):
             state = self.folder() / "state"
@@ -1220,8 +1315,13 @@ class ReplicatedKvTests(unittest.TestCase):
             log, snapshot = [int(text.split(b"\t")[at]) if text else 0 for text, at in zip(files_of(state), (3, 1))]
             newer[snapshot > log] += 1
             self.run_well(state, nodes=3, limit=2)
+            if snapshot == 2:
+                # Check before replaying anything. A later snapshot replaces both values.
+                self.assertEqual(snapshot_of(state).read_bytes(), tabs("snapshot 2 2 key x b key y together client c 2 ok \n"))
+                recovered_pairs += 1
             self.assertEqual(self.run_well(state, lines, nodes=3, limit=2).split("; ")[-1], "2 has 4 8 1")
             self.assertEqual(files_of(state), files_of(want), f"after a stop before step {stop}")
+        self.assertGreater(recovered_pairs, 0)
         self.assertGreater(min(newer[True], newer[False]), 15, newer)
 
     def check_failure(self, run, state, problem, code=0):
@@ -1265,7 +1365,7 @@ class ReplicatedKvTests(unittest.TestCase):
                                                                 # The terms of the entries never fall.
                                                                 "1 put c 1 x a \n", "3 \n2 put c 1 x a \n",
                                                                 # Only puts, swaps and empty entries belong in the log.
-                                                                "2 get d 1 x \n", "2 junk \n"))):
+                                                                "2 get d 1 x \n", "2 get2 d 1 x y \n", "2 junk \n"))):
             with self.subTest(log=text):
                 self.assertTrue(self.refuses(state, tabs(text), tabs(snapshot)))
         for text in ("hello\n", "snapshot\n", "snapshot 3\n", "snapshot x 2 \n", "snapshot 3 x \n", f"snapshot {2**62 - 1} 2 \n", "\0" * 9, "term 3 0 3 2\n",
@@ -1424,7 +1524,7 @@ class ReplicatedKvTests(unittest.TestCase):
         history = [line[7:] for line in lines if re.match(r" *\d+  client \d  ", line)]
         if kind == "a wrong answer":
             # The answer that is wrong comes last, and the calls before it show why.
-            _, client, call, key, answer = re.fullmatch(r"(.*)client (\d) called (.*) on (\w) and got (.*)", wrong).groups()
+            _, client, call, key, answer = re.fullmatch(r"(.*)client (\d) called (.*) on (\w+) and got (.*)", wrong).groups()
             self.assertRegex(history[-1], rf"\Aclient {client}  {re.escape(call)} +\|-+\|  {re.escape(answer)}\Z")
             self.assertRegex(report, rf"\n +\d+  client {client} called {re.escape(call)} on {key} and got {re.escape(answer)}, but {key} could only be ")
             self.assertLessEqual(len(history), 5, history)

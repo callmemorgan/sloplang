@@ -870,3 +870,84 @@ pub fn register(value call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,sta
   if what=="put" { return Some(rest) }
   Some(if swap then rest[middle+1..rest.len] else value)
 }
+
+// Model a whole key-value store as one object. Give every call on it the same history
+// key, including calls that touch just one key. Put the actual keys in the call. As in
+// register, separate fields with tabs. Keys and texts cannot contain tabs. Keys are
+// nonempty and a pair must have two distinct keys. A missing key reads as "". Writing
+// "" removes that key.
+//   get KEY                    the text
+//   put KEY TEXT               ok
+//   cas KEY OLD NEW            yes or no
+//   get2 KEY OTHER             both texts, in that order, separated by a tab
+//   put2 KEY TEXT OTHER TEXT   ok
+// Both parts of get2 or put2 take effect at the same moment. Start with "" for an empty
+// store. A nonempty start must list alternating keys and nonempty texts, with each
+// key appearing once, in byte order. Separate these fields with tabs too.
+// When all calls are independent, use register with a separate history key for each.
+pub fn key_values(state call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,state} = {
+  let mut rest=call
+  let what=take_field(mut rest)
+  let key=take_field(mut rest)
+  let tabs=count_byte(call,9)
+  assert(key!="" && (what=="get" && tabs==1 || what=="put" && tabs==2 || what=="cas" && tabs==3 ||
+    what=="get2" && tabs==2 || what=="put2" && tabs==4),"invalid key-value call")
+  let first=take_field(mut rest)
+  let other=if what=="get2" then first else if what=="put2" then take_field(mut rest) else ""
+  if what=="get2" || what=="put2" { assert(other!="" && other!=key,"expected two different keys") }
+  let read=what=="get" || what=="get2"
+  let value=if read || what=="cas" then value_of(state,key) else ""
+  let swap=what=="cas" && value==first
+  let right=if what=="get2" then join_bytes(value,join_bytes("\t",value_of(state,other)))
+    else if read then value else if what=="cas" then (if swap then "yes" else "no") else "ok"
+  match reply {
+    Some(text) => { if text!=right { return None } },
+    None => ()
+  }
+  if read || what=="cas" && !swap { return Some(state) }
+  let next=with_value(state,key,if swap then rest else first)
+  Some(if what=="put2" then with_value(next,other,rest) else next)
+}
+
+fn take_field(mut rest:Bytes)->Bytes !{state} = {
+  let end=find_byte(rest,0,9)
+  let value=rest[0..end]
+  rest=if end<rest.len then rest[end+1..rest.len] else ""
+  value
+}
+
+fn value_of(state key:Bytes)->Bytes !{state} = {
+  let mut rest=state
+  while rest.len>0 decreases rest.len {
+    let name=take_field(mut rest)
+    let value=take_field(mut rest)
+    if name==key { return value }
+  }
+  ""
+}
+
+fn add_pair(b:Buffer,key value:Bytes)->Unit !{alloc,state} = {
+  if value=="" { return () }
+  if buf_size(b)>0 { buf_push(b,9) }
+  buf_append(b,key)
+  buf_push(b,9)
+  buf_append(b,value)
+}
+
+// Equal maps must have equal state texts even when the writes arrived in another order.
+fn with_value(state key value:Bytes)->Bytes !{alloc,state} = {
+  let b=buffer()
+  let mut rest=state
+  let mut added=false
+  while rest.len>0 decreases rest.len {
+    let name=take_field(mut rest)
+    let prior=take_field(mut rest)
+    if !added && compare_bytes(key,name)!=2 {
+      add_pair(b,key,value)
+      added=true
+    }
+    if name!=key { add_pair(b,name,prior) }
+  }
+  if !added { add_pair(b,key,value) }
+  buf_bytes(b)
+}

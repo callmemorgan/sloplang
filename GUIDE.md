@@ -527,7 +527,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
 | [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
 | [Connect simulated computers in a test](#test-programs-that-talk-to-each-other) | [`std.sim_net`](std/sim_net.slop) | `hunt`, `next_event`, `Node`, `load_net`, `save_net`, `send_net`, `now_net`, `show`, `replay` |
-| [Check what several clients were told](#check-what-several-clients-were-told) | [`std.linearize`](std/linearize.slop) | `begin`, `finish`, `linearize`, `explain`, `register` |
+| [Check what several clients were told](#check-what-several-clients-were-told) | [`std.linearize`](std/linearize.slop) | `begin`, `finish`, `linearize`, `explain`, `register`, `key_values` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
@@ -968,11 +968,54 @@ fn counter(total call:Bytes,reply:Option[Bytes])->Option[Bytes] !{alloc,state} =
 
 Then `linearize(h,counter,"0",100000)` checks calls such as `begin(h,1,"","add 5")`. The reply is `None` if the client got no answer. The state must not depend on the answer in any other way, so this can't describe a service that picks something itself, such as a random number.
 
+### Read two keys at once
+
+Suppose a single write changes `x` and `y` from `(10, 20)` to `(13, 17)`. A read overlaps the write and gets `(10, 17)`. Checked separately, each value looks fine. The read of `x` could have come first and the read of `y` last. But that pair never existed. This is a *torn read*.
+
+Use `key_values` to check the whole map. Give every call the same history key, such as `"map"`, and put the actual keys inside the call text, even when a call touches only one key. Record one `begin` and one `finish` for the pair.
+
+```slop
+use std.linearize.{Outcome,begin,explain,finish,key_values,linearize,new_history}
+
+fn main()->Unit = {
+  let h=new_history()
+  let first=begin(h,1,"map","put2\tx\t10\ty\t20")
+  finish(h,first,"ok")
+  let write=begin(h,1,"map","put2\tx\t13\ty\t17")
+  let read=begin(h,2,"map","get2\tx\ty")
+  finish(h,write,"ok")
+  finish(h,read,"10\t17")
+  match linearize(h,key_values,"",100000) {
+    Linearizable => print_line("every answer makes sense"),
+    Violation(n) => print_bytes(explain(h,key_values,"",100000,n)),
+    Unknown(n) => print_line("this is too hard to check")
+  }
+}
+```
+
+The first line of the report shows both possible states.
+
+```text
+client 2 called get2 x y on map and got 10 17, but map could only be x 10 y 20 or x 13 y 17.
+```
+
+Separate fields with tabs. Keys must be nonempty, and the two keys in a pair must be different. A missing key reads as `""`, and writing `""` removes it.
+
+| Call | Answer |
+| --- | --- |
+| `get KEY` | The value of `KEY` |
+| `put KEY VALUE` | `ok` |
+| `cas KEY OLD NEW` | `yes` if the value was `OLD` and is now `NEW`, otherwise `no` |
+| `get2 K L` | Both values from the same moment, in the order requested, separated by a tab |
+| `put2 K A L B` | `ok` after setting `K` to `A` and `L` to `B` together |
+
+Start with `""` for an empty map. For a nonempty starting map, list each key once in byte order, followed by its nonempty value, with tabs between all fields. If calls on different keys are independent, stick with `register` and give each key its own history key so the checker can search them separately.
+
 ### Find a stale read
 
-[This key-value store](examples/replicated_kv/node.slop) keeps its data on several computers. Like the log above, it uses Raft and needs a majority of nodes that can exchange messages promptly. A `get` needs no log entry. Snapshots replace old entries. Each node remembers the request number and answer for each client's last `put` or `cas`, so a retry cannot apply the same change twice. A repeated `get` may see a newer value. Clients use the first answer and ignore later copies.
+[This key-value store](examples/replicated_kv/node.slop) keeps its data on several computers. Like the log above, it uses Raft and needs a majority of nodes that can exchange messages promptly. A `get` or `get2` needs no log entry. A `put2` stores both changes in one entry. Snapshots replace old entries. Each node remembers the request number and answer for each client's last write, so a retry cannot apply the same change twice. A repeated read may see a newer value. Clients use the first answer and ignore later copies.
 
-In [its test](examples/replicated_kv_test.slop), two callers continuously get, put and swap texts. Two more only read, and each of them shares a computer with a server. If no answer comes, they ask another server, and sometimes they give up. The test plays 1,000 runs. At the end of each one, it passes the calls to `linearize`.
+In [its test](examples/replicated_kv_test.slop), two callers continuously get, put and swap texts. Two more only read, and each of them shares a computer with a server. If no answer comes, they ask another server, and sometimes they give up. The test plays 1,000 runs. In the 100 runs with five servers, clients use `get2` and `put2`, and the test checks the whole map. The other runs check each key separately. At the end of each run, the test passes the calls to `linearize`.
 
 ```sh
 ./slop run --no-verify --root . examples/replicated_kv_test.slop
@@ -1018,6 +1061,7 @@ Clocks could make reads faster. If the others promise to wait before they choose
 | `explain(h,model,start,budget,n)` | Show the conflict through the answer to call `n`. The diagram shows up to 30 calls. |
 | `describe(h,n)` | One line about a call. |
 | `register` | Model for a key holding a text value. |
+| `key_values` | Model for a whole map, including [two-key operations](#read-two-keys-at-once). |
 
 In a test with `std.sim_net`, return `describe(h,n)` as the failure. Finding the few calls that matter takes longer, so only do it if `watching(net)` is true and add the text to the trace with `remark(net,explain(h,register,"",100000,n))`.
 

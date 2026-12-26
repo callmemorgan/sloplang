@@ -4,7 +4,10 @@ use examples.replicated_kv.raft.{next_field,next_number,put,bad}
 use std.option.{Option}
 
 // put has the new text in a. cas has the text that it expects in a and the new one in b.
-pub type Request = {what:Bytes,client:Bytes,number:usize,key:Bytes,a:Bytes,b:Bytes}
+// For a pair, other is the second key and put2 stores a and b in order.
+pub type Request = {what:Bytes,client:Bytes,number:usize,key:Bytes,a:Bytes,b:Bytes,other:Bytes}
+
+pub fn is_read(request:Request)->Bool !{} = request.what=="get" || request.what=="get2"
 
 // A key that isn't there has the text "". last has the number of each client's last
 // request that changed something or could have.
@@ -16,16 +19,19 @@ pub fn new_store()->Store !{alloc,state} = Store(word_map(),strings(),word_map()
 pub fn read_request(line:Bytes)->Option[Request] !{alloc,state} = {
   let mut rest=line
   let what=next_field(mut rest)
-  let fields=if what=="get" then 3 else if what=="put" then 4 else if what=="cas" then 5 else 0
+  let fields=if what=="get" then 3 else if what=="put" || what=="get2" then 4 else if what=="cas" then 5 else if what=="put2" then 6 else 0
   let tabs=count_byte(line,9)
   let one_more=tabs==fields+1 && line[line.len-1]==9
   if fields==0 || tabs!=fields && !one_more || contains(line,10) { return None }
   let client=next_field(mut rest)
   let number=next_number(mut rest)
   let key=next_field(mut rest)
-  let a=next_field(mut rest)
   if client=="" || number==0 || number==bad() || key=="" { return None }
-  Some(Request(what,client,number,key,a,next_field(mut rest)))
+  let a=if what=="get2" then "" else next_field(mut rest)
+  let pair=what=="get2" || what=="put2"
+  let other=if pair then next_field(mut rest) else ""
+  if pair && (other=="" || other==key) { return None }
+  Some(Request(what,client,number,key,a,next_field(mut rest),other))
 }
 
 fn put_text(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
@@ -33,7 +39,7 @@ fn put_text(b:Buffer,text:Bytes)->Unit !{alloc,state} = {
   buf_append(b,text)
 }
 
-// The command for a put or a cas. The last tab keeps a text whole that ends like a line.
+// The command for a put, put2 or cas. The last tab keeps a text whole that ends like a line.
 pub fn command_for(request:Request)->Bytes !{alloc,state} = {
   let b=buffer()
   buf_append(b,request.what)
@@ -41,7 +47,8 @@ pub fn command_for(request:Request)->Bytes !{alloc,state} = {
   put(b,request.number)
   put_text(b,request.key)
   put_text(b,request.a)
-  if request.what=="cas" { put_text(b,request.b) }
+  if request.what=="put2" { put_text(b,request.other) }
+  if request.what=="cas" || request.what=="put2" { put_text(b,request.b) }
   buf_push(b,9)
   buf_bytes(b)
 }
@@ -80,7 +87,10 @@ pub fn apply(store:Store,request:Request)->Unit !{alloc,state} = {
     let swap=text_of(store,request.key)==request.a
     if swap { set_text(store,request.key,request.b) }
     answer=if swap then "yes" else "no"
-  } else { set_text(store,request.key,request.a) }
+  } else {
+    set_text(store,request.key,request.a)
+    if request.what=="put2" { set_text(store,request.other,request.b) }
+  }
   set_answer(store,request.client,request.number,answer)
 }
 

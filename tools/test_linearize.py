@@ -20,7 +20,7 @@ SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).absolute()
 
 # Read many histories from stdin, one command per line. "new SERVICE START" begins a history.
 PLAYER = """use std.lines.{next_line}
-use std.linearize.{History,Model,Outcome,begin,count_calls,describe,explain,finish,linearize,new_history,register}
+use std.linearize.{History,Model,Outcome,begin,count_calls,describe,explain,finish,key_values,linearize,new_history,register}
 use std.option.{Option}
 
 fn word(mut rest:Bytes)->Bytes !{state} = {
@@ -96,7 +96,7 @@ fn main(in src:[u8])->Unit = {
     if what=="new" {
       h=new_history()
       let name=word(mut line)
-      model=if name=="queue" then queue else if name=="counter" then counter else register
+      model=if name=="queue" then queue else if name=="counter" then counter else if name=="map" then key_values else register
       start=plain(line)
     } else if what=="begin" {
       let client=parse_num(word(mut line))
@@ -149,6 +149,31 @@ def counter(state, call, reply):
     return (str(int(state) + 1) if call.startswith("next") else state) if reply in (None, state) else None
 
 
+def map_step(state, call):
+    """Independent sequential spec. Each operation sees and returns one complete map."""
+    fields = iter(state.split("\t") if state else ())
+    values = dict(zip(fields, fields, strict=True))
+    what, key, *args = call.split("\t")
+    if what == "get2":
+        return state, values.get(key, "") + "\t" + values.get(args[0], "")
+    if what == "get":
+        return state, values.get(key, "")
+    if what == "cas" and values.get(key, "") != args[0]:
+        return state, "no"
+    if what == "put2":
+        values[key], values[args[1]] = args[0], args[2]
+    else:
+        values[key] = args[-1]
+    result = "\t".join(field for k, v in sorted(values.items()) if v for field in (k, v))
+    return result, "yes" if what == "cas" else "ok"
+
+
+@lru_cache(None)
+def key_values(state, call, reply):
+    result, right = map_step(state, call)
+    return result if reply in (None, right) else None
+
+
 class Service(NamedTuple):
     model: object
     start: str
@@ -163,6 +188,11 @@ SERVICES = {
                         ["get"] * 5 + [f"put\t{value}" for value in "123"] + [f"cas\t{old}\t{new}" for old in VALUES for new in VALUES if old != new],
                         {"get": ["", "1", "2", "3"], "put": ["ok", "ok", "ok", "no"], "cas": ["yes", "no"]}),
     "queue": Service(queue, "", [""], ["add a", "add a2", "add b", "add c", "take", "take", "take", "take"], {"add": ["ok", "ok", "full"], "take": ["a", "b", "c", "empty"]}),
+    "map": Service(key_values, "", ["map"],
+                   ["get\tx", "put\ty\t", "put\tx\ta", "cas\tx\ta\tb", "cas\ty\t\ta", "get2\tx\ty", "get2\ty\tx",
+                    "put2\tx\ta\ty\tb", "put2\ty\ta\tx\t", "put2\ty\tb\tz\tc", "get2\tz\tx"],
+                   {"get": ["", "a", "b"], "put": ["ok", "no"], "cas": ["yes", "no"], "put2": ["ok", "no"],
+                    "get2": ["\t", "\ta", "a\t", "a\tb", "b\tb"]}),
     "counter": Service(counter, "0", [""], ["next", "next 2", "look"], {"next": list("01234"), "look": list("01234")}),
 }
 
@@ -310,13 +340,15 @@ def possible(calls, model, start, wrong):
 
 
 def right_answer(service, state, call):
+    if service.model is key_values:
+        return map_step(state, call)[1]
     return next(reply for reply in [state, state[:1], "ok", "no", "yes", "full", "empty"] if service.model(state, call, reply) is not None)
 
 
 def change_answers(rng, name, calls, count):
     done = answered(calls)
     for call in rng.sample(done, min(count, len(done))):
-        calls[call.n] = call._replace(reply=rng.choice(SERVICES[name].replies[re.match("[a-z]+", call.call)[0]]))
+        calls[call.n] = call._replace(reply=rng.choice(SERVICES[name].replies[re.match("[a-z]+[0-9]*", call.call)[0]]))
 
 
 def random_history(rng, name="register", most=9, clients=4, keys=3, changes=(0, 0, 1, 1, 2, 99)):
@@ -610,9 +642,9 @@ class LinearizeTests(unittest.TestCase):
         if run.returncode:
             raise AssertionError(run.stderr)
         # A model can't count its questions, so do this in the C code.
-        code, models = re.subn(r"(\nSL_LOCAL \w+ slop_body_\d+_(?:register|queue|counter)\(.*\) \{\n)", r"\1asked++;\n", run.stdout)
+        code, models = re.subn(r"(\nSL_LOCAL \w+ slop_body_\d+_(?:register|queue|counter|key_values)\(.*\) \{\n)", r"\1asked++;\n", run.stdout)
         code, answers = re.subn(r"(\nSL_LOCAL \w+ slop_body_\d+_questions\(.*\) \{\n)", r"\1size_t before = asked;\nasked = 0;\nreturn before;\n", code)
-        if (models, answers) != (3, 1):
+        if (models, answers) != (len(SERVICES), 1):
             raise AssertionError("the C code of a function looks different now")
         source.with_suffix(".c").write_text(code.replace("\nSL_LOCAL", "\nstatic size_t asked;\nSL_LOCAL", 1))
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-O2", "-pthread", "-I", ROOT / "bootstrap", source.with_suffix(".c"), "-lm", "-o", cls.player], check=True)
@@ -748,6 +780,27 @@ class LinearizeTests(unittest.TestCase):
         calls = history(crowd + "; 1c@y get; 1c = 1; 2d@z get; 2d = 1")
         self.assertEqual([self.outcome(calls, budget) for budget in (0, 10, PLENTY)], ["unknown 8", "violation 9", "violation 8"])
 
+    def test_a_pair_has_one_order(self):
+        # Either complete state is possible. A mixture would put the read both before and after the write.
+        for result in ("a\tb", "c\td", "a\td", "c\tb", "a", "a\tb\t"):
+            calls = [Call(0, 1, "map", "put2\ty\tb\tx\ta", 0, 1, "ok"), Call(1, 1, "map", "put2\tx\tc\ty\td", 2, 4, "ok"),
+                     Call(2, 2, "map", "get2\tx\ty", 3, 5, result)]
+            want = "fine" if result in ("a\tb", "c\td") else "violation 2"
+            self.assertEqual(self.outcome(calls, service="map"), want)
+            self.assertEqual(self.outcome(calls, budget=0, service="map"), "unknown 0")
+            if want != "fine":
+                report, = texts(play(self.player, commands(calls, "explain 10000 2", service="map")))
+                self.assertIn("but map could only be x a y b or x c y d.", report)
+        # An unanswered write can take effect once. A successful swap may then delete just one key.
+        commands_in_order = ["begin 0 map put2\tz\t3\tx\t1", "begin 1 map get2\tx\tz", "finish 1 1\t3",
+                             "begin 2 map cas\tx\t1\t", "finish 2 yes", "begin 1 map get2\tz\tx", "finish 3 3\t",
+                             "check 1000", "begin 1 map get\tx", "finish 4 1", "check 1000"]
+        self.assertEqual(play(self.player, "new map\n" + "\n".join(commands_in_order) + "\n"), b"fine\nviolation 4\n")
+        for op in ("put2\tx\ta\tx\tb", "get2\tx\tx", "get2\tx\t"):
+            self.stops("expected two different keys", "new map", f"begin 1 map {op}", "finish 0 ok", "check 10")
+        for op in ("put2\tx\ta\ty", "get2\tx", "get\t", "put\tx\ta\tb", "cas\tx\tb"):
+            self.stops("invalid key-value call", "new map", f"begin 1 map {op}", "finish 0 ok", "check 10")
+
     def compare_all(self, jobs):
         """Run these jobs side by side and add up what they counted."""
         cases = violations = wrong = 0
@@ -769,7 +822,7 @@ class LinearizeTests(unittest.TestCase):
 
     def test_other_services(self):
         """Any function from a state to the next one will do."""
-        for name in ("queue", "counter"):
+        for name in ("queue", "counter", "map"):
             cases, violations = self.compare_all([(self.player, name, seed, 750, 8, False) for seed in range(4)])
             self.assertTrue(cases * 0.25 < violations < cases * 0.75, violations)
         self.expect("1a add a; 1a = ok; 1b add b; 2c take; 1b = ok; 2c = a; 2d take; 2d = b; 2e take; 2e = empty", None, "queue")
@@ -803,7 +856,7 @@ class LinearizeTests(unittest.TestCase):
         """Each question to the model is a step, so there are never more than the budget allows. The search for the first wrong answer looks at the history up to 7 times."""
         rng, cases, budgets = random.Random("questions"), [], (0, 1, 2, 3, 5, 10, 20, 50, 100, 1000)
         for i in range(1000):
-            name = list(SERVICES)[i % 3]
+            name = list(SERVICES)[i % len(SERVICES)]
             cases.append(commands(random_history(rng, name, keys=1)[0], *(f"check {budget}\nquestions" for budget in budgets), service=name))
         found = play(self.player, "".join(cases)).decode().splitlines()
         many = {"fine": [], "unknown": [], "violation": []}
@@ -819,7 +872,7 @@ class LinearizeTests(unittest.TestCase):
 
     def test_explanations(self):
         """The calls in the diagram are enough for a violation, all of them matter and the text around it is true."""
-        jobs = [("register", 300, 8, 0)] * 5 + [("queue", 150, 6, 0)] * 4 + [("counter", 50, 7, 0)] * 2
+        jobs = [("register", 300, 8, 0)] * 5 + [("queue", 150, 6, 0)] * 4 + [("map", 100, 6, 0)] * 2 + [("counter", 50, 7, 0)] * 2
         jobs += [("register", 100, 28, 0), ("queue", 100, 28, 0), ("counter", 10, 16, 0)]
         # With a small budget, it can have more calls than it needs.
         jobs += [("register", 200, 8, 30 << i) for i in range(4)] + [("queue", 100, 7, 50 << i) for i in range(3)] + [("counter", 50, 7, 50 << 3 * i) for i in range(3)]

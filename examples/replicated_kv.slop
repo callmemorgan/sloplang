@@ -9,7 +9,7 @@
 // have larger numbers. The messages are described in replicated_kv/node.slop.
 //
 // The node takes a snapshot after every LIMIT entries, or 1000 if you don't say. Then FILE
-// gets short again. An entry is a put, a cas or the first one of a new leader.
+// gets short again. A put, put2 or cas takes one entry. A new leader adds an empty one.
 //
 // If a text in the input ends with a carriage return, put a tab after it. Otherwise it
 // counts as part of the line end. The answers have no such tab, so there it belongs to

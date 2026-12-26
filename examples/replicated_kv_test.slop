@@ -9,7 +9,7 @@
 use examples.replicated_kv.node.{Server,new_server,start,tick,receive}
 use examples.replicated_kv.raft.{Problem,next_field,is_leader,term,base,log_text,snapshot_text}
 use examples.replicated_kv.store.{Store,text_of,last_number,last_answer}
-use std.linearize.{History,Outcome,begin,describe,explain,finish,linearize,new_history,register}
+use std.linearize.{History,Model,Outcome,begin,describe,explain,finish,key_values,linearize,new_history,register}
 use std.parse.{try_parse_num}
 use std.sim.{peek_safe}
 use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,network,next_event,nodes,random_faults,remark,replay,running,save_net,send_net,show,shrink,shrink_more,stop_net,time_net,trouble_ms,watching}
@@ -17,6 +17,11 @@ use std.sim_net.{Check,Event,Found,Mail,Net,Node,Setup,disk,hunt,load_net,networ
 // The last two nodes of the network have a caller each. The other two callers share a node
 // with a server and only read. If that node is cut off, they can still ask this server.
 fn servers(net:Net)->usize !{} = nodes(net)-2
+// With five servers, each write changes two keys and each read takes a snapshot of
+// both. Give the whole map one history. Other runs can check each key independently.
+fn pairs(net:Net)->Bool !{} = servers(net)==5
+fn service(net:Net)->Model !{} = if pairs(net) then key_values else register
+
 fn callers()->usize !{} = 4
 fn home(net:Net,caller:usize)->usize !{} = if caller<2 then servers(net)+caller else caller%servers(net)
 
@@ -84,23 +89,34 @@ fn begin_call(net:Net,test:Test,caller:usize)->Unit !{alloc,state} = {
   // node, or any one if there is none.
   let near=home(net,caller)
   if dice/20%2==0 { set(test,caller,target(),if near<servers(net) then near else dice/40%servers(net)) }
-  let what=if kind<4 || near<servers(net) then "get" else if kind<7 then "put" else "cas"
+  let read=kind<4 || near<servers(net)
+  let what=if pairs(net) then (if read then "get2" else "put2") else if read then "get" else if kind<7 then "put" else "cas"
   let text=if dice/160%8==0 then "" else say("t",caller,say(".",number,""))
   let more=buffer()
   if what=="cas" {
     buf_push(more,9)
     buf_append(more,text_get(test.seen,2*caller+place))
   }
-  if what!="get" {
+  if !read {
     buf_push(more,9)
     buf_append(more,text)
+  }
+  if pairs(net) {
+    buf_push(more,9)
+    buf_append(more,key(1-place))
+    if !read {
+      buf_push(more,9)
+      buf_append(more,say("s",caller,say(".",number,"")))
+    }
   }
   let rest=buf_bytes(more)
   set(test,caller,waits(),1)
   set(test,caller,number(),number)
   set(test,caller,began(),time_net(net))
-  set(test,caller,call(),begin(test.history,caller,key(place),join_bytes(what,rest)))
-  text_set(test.lines,caller,join_bytes(what,join_bytes(say("\tc",caller,say("\t",number,"\t")),join_bytes(key(place),rest))))
+  let fields=join_bytes(key(place),rest)
+  let operation=if pairs(net) then join_bytes(what,join_bytes("\t",fields)) else join_bytes(what,rest)
+  set(test,caller,call(),begin(test.history,caller,if pairs(net) then "map" else key(place),operation))
+  text_set(test.lines,caller,join_bytes(what,join_bytes(say("\tc",caller,say("\t",number,"\t")),fields)))
   ask(net,test,caller)
 }
 
@@ -129,7 +145,9 @@ fn number_in(word:Bytes)->usize !{} = match try_parse_num[usize](word) {
 }
 
 // Is this line from a client to a server, or from a server to a client?
-fn is_request(line:Bytes)->Bool !{} = starts_with(line,0,"get\t") || starts_with(line,0,"put\t") || starts_with(line,0,"cas\t")
+fn is_request(line:Bytes)->Bool !{} =
+  starts_with(line,0,"get\t") || starts_with(line,0,"put\t") || starts_with(line,0,"cas\t") ||
+    starts_with(line,0,"get2\t") || starts_with(line,0,"put2\t")
 fn is_answer(line:Bytes)->Bool !{} = starts_with(line,0,"done\t") || starts_with(line,0,"elsewhere\t") || starts_with(line,0,"refused\t")
 
 fn client_hears(net:Net,test:Test,mail:Mail)->Bytes !{alloc,state} = {
@@ -150,20 +168,22 @@ fn client_hears(net:Net,test:Test,mail:Mail)->Bytes !{alloc,state} = {
   let name=next_field(mut rest)
   let number=number_in(next_field(mut rest))
   let caller=if name=="" then callers() else number_in(name[1..name.len])
-  if what!="done" || count_byte(mail.data,9)!=3 || caller>=callers() || name!=say("c",caller,"") { return "a strange answer" }
+  if what!="done" || count_byte(mail.data,9)<3 || caller>=callers() || name!=say("c",caller,"") { return "a strange answer" }
   if home(net,caller)!=mail.to || number==0 || number>get(test,caller,number()) { return "a strange answer" }
   // This can be the second answer to a request, or one that comes too late.
   if number<get(test,caller,number()) || get(test,caller,waits())==0 { return "" }
-  let answer=next_field(mut rest)
-  finish(test.history,get(test,caller,call()),answer)
-  set(test,caller,waits(),0)
-  // Remember what the key has now, as far as this caller knows.
   let mut request=text_get(test.lines,caller)
   let kind=next_field(mut request)
-  for i in 0..2 { let field=next_field(mut request) }
-  let place=2*caller+(if next_field(mut request)=="x" then 0 else 1)
-  if kind=="cas" { let expected=next_field(mut request) }
-  if kind=="get" { text_set(test.seen,place,answer) } else if answer!="no" { text_set(test.seen,place,request) }
+  if count_byte(rest,9)!=(if kind=="get2" then 1 else 0) { return "a strange answer" }
+  finish(test.history,get(test,caller,call()),rest)
+  set(test,caller,waits(),0)
+  // A later compare and swap usually expects the last value this caller saw.
+  if !pairs(net) {
+    for i in 0..2 { let field=next_field(mut request) }
+    let place=2*caller+(if next_field(mut request)=="x" then 0 else 1)
+    if kind=="cas" { let expected=next_field(mut request) }
+    if kind=="get" { text_set(test.seen,place,rest) } else if rest!="no" { text_set(test.seen,place,request) }
+  }
   let began=get(test,caller,began())
   let took=time_net(net)-began
   if time_net(net)<closing() { begin_call(net,test,caller) }
@@ -232,10 +252,10 @@ fn judge_end(net:Net,test:Test,group:Group)->Bytes !{alloc,state} = {
 
 // If the answers make no sense, that is what went wrong, whatever else did. The trace
 // gets the calls that show it.
-fn judge(net:Net,test:Test,wrong:Bytes)->Bytes !{alloc,state} = match linearize(test.history,register,"",1000000) {
+fn judge(net:Net,test:Test,wrong:Bytes)->Bytes !{alloc,state} = match linearize(test.history,service(net),"",1000000) {
   Linearizable => wrong,
   Violation(n) => {
-    if watching(net) { remark(net,explain(test.history,register,"",1000000,n)) }
+    if watching(net) { remark(net,explain(test.history,service(net),"",1000000,n)) }
     join_bytes("a wrong answer: ",describe(test.history,n))
   },
   Unknown(n) => if wrong=="" then "too hard to check: this needs a larger budget" else wrong

@@ -11,29 +11,33 @@
 //   get NAME NUMBER KEY           Get the text of a key, or "" if there is none.
 //   put NAME NUMBER KEY TEXT      Store a text. "" removes it.
 //   cas NAME NUMBER KEY OLD NEW   Compare and swap: store NEW if the text is OLD.
+//   get2 NAME NUMBER K L          Read two different keys at once.
+//   put2 NAME NUMBER K A L B      Set K to A and L to B in one log entry.
 //   done NAME NUMBER ANSWER       The answer to a get is the text, that to a put is
-//                                 "ok" and that to a cas is "yes" or "no".
+//                                 "ok" and that to a cas is "yes" or "no". A get2
+//                                 returns both texts in order with a tab between
+//                                 them. A put2 returns "ok".
 //   elsewhere NODE TERM           Ask node NODE-1. If NODE is 0, ask any other one.
 //   refused REQUEST               This can't be a request.
 // Every client needs a NAME of its own, and its requests have rising numbers from 1 on. If
 // no answer comes, ask the same or another node again with the same number. The request
-// still only changes the store once. A repeated get reads again and may see a newer
+// still only changes the store once. A repeated read runs again and may see a newer
 // value. Take the first answer and ignore later copies. Wait for the answer before the
 // next request, or give up. A request without an answer can still take effect until a
-// later put or cas of this client does.
+// later write by this client does.
 //
-// The nodes remember the last put or cas number and answer for each NAME forever. A
+// The nodes remember the last write number and answer for each NAME forever. A
 // repeat gets that answer and older writes get no answer. Use few names and keep them.
 // A client that has forgotten its number needs a new name.
 use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,start_round,is_confirmed,read_from,hear,tell,put,bad}
-use examples.replicated_kv.store.{Request,Store,new_store,read_request,command_for,text_of,last_number,last_answer,apply,state_text,load_state}
+use examples.replicated_kv.store.{Request,Store,new_store,read_request,is_read,command_for,text_of,last_number,last_answer,apply,state_text,load_state}
 use std.files.{Load,Save}
 use std.option.{Option}
 
 // applied has one number, the last entry that the store knows. Once there are limit more
 // than in the snapshot, the node takes a new one.
 //
-// asked has three numbers for each name: the client that asked for its last put or cas,
+// asked has three numbers for each name: the client that asked for its last write,
 // the number of that request and the term of this node then. waiting has three for each
 // read that waits: the client, the entry that it needs and the round.
 pub type Server = {
@@ -54,7 +58,7 @@ pub fn start[W](world:W,server:Server,path:Bytes,load:Load[W],store:Save[W])->Re
     let line=command(raft,n)
     if line=="" { continue }
     match read_request(line) {
-      Some(request) => { if request.what=="get" { return Err(Damaged) } },
+      Some(request) => { if is_read(request) { return Err(Damaged) } },
       None => { return Err(Damaged) }
     }
   }
@@ -84,7 +88,7 @@ fn hear_client(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = match
       put(reply,known_leader(server.raft))
       put(reply,term(server.raft))
       tell(server.raft,from,buf_bytes(reply))
-    } else if request.what=="get" { ask_for_read(server,from,line) } else { ask_for_change(server,from,request) }
+    } else if is_read(request) { ask_for_read(server,from,line) } else { ask_for_change(server,from,request) }
   },
   None => tell(server.raft,from,join_bytes("refused\t",line))
 }
@@ -110,7 +114,7 @@ fn ask_for_change(server:Server,from:usize,request:Request)->Unit !{alloc,state}
   }
 }
 
-// Tell the client the answer to its last put or cas, if it asked this node.
+// Tell the client the answer to its last write, if it asked this node.
 fn answer(server:Server,request:Request)->Unit !{alloc,state} = {
   if !map_has(server.names,request.client) { return () }
   let place=map_get(server.names,request.client)
@@ -145,7 +149,12 @@ fn answer_reads(server:Server)->Unit !{alloc,state} = {
   for i in 0..all {
     if word_get(server.waiting,3*i+1)>word_get(server.applied,0) || !is_confirmed(server.raft,word_get(server.waiting,3*i+2)) { break }
     match read_request(text_get(server.reads,i)) {
-      Some(request) => reply(server,word_get(server.waiting,3*i),request,text_of(server.store,request.key)),
+      Some(request) => {
+        // Read both keys after the same round, with no other event between them.
+        let value=text_of(server.store,request.key)
+        let answer=if request.what=="get2" then join_bytes(value,join_bytes("\t",text_of(server.store,request.other))) else value
+        reply(server,word_get(server.waiting,3*i),request,answer)
+      },
       None => ()
     }
     count=count+1
@@ -170,7 +179,7 @@ fn go_on(server:Server)->Bool !{alloc,state} = {
   for n in word_get(server.applied,0)+1..committed(raft)+1 {
     match read_request(command(raft,n)) {
       Some(request) => {
-        if request.what=="get" { return false }
+        if is_read(request) { return false }
         apply(server.store,request)
         answer(server,request)
       },
