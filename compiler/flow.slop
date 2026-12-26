@@ -96,6 +96,10 @@ fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
   prepare(child(id,after_invariants(id,1)))
   render(id,"require($m < before, \"loop measure did not decrease\");\n}\n}\n")
  }
+ else if proven_progress(id,child(id,after_invariants(id,1))) then
+  render(id,"SL_PROGRESS_PROVEN(before, $m);\n}\n")
+ else if strict_progress(id,child(id,after_invariants(id,1))) then
+  render(id,"SL_RISE_PROVEN(before, $m);\n}\n")
  else if nears_limit(id,child(id,after_invariants(id,1))) then
   render(child(id,after_invariants(id,1)),"progress($0, before, $1);\n}\n")
  else render(id,"require($m < before, \"loop measure did not decrease\");\n}\n")

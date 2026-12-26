@@ -43,6 +43,8 @@ fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit =
  report(source_span(site),"missing_case","non-exhaustive match",variant_name(decl.raw,index.raw),"","",0)
 fn core_mode(in self:Compiler)->Bool = false
 fn contracts_allowed(in self:Compiler)->Bool = false
+fn proven_progress(in self:Compiler,id measure:usize)->Bool = false
+fn strict_progress(in self:Compiler,id measure:usize)->Bool = false
 fn inspect_body(mut self:Compiler,d:usize)->Unit = inspect(d,false)
 fn private_constructor(in self:Compiler,n:usize)->Bool = false
 fn hidden_fields(in self:Compiler,n:usize)->Bool = false

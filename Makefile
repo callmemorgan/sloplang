@@ -31,7 +31,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) -Ibootstrap -pthrea
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-ts-maps prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
+.PHONY: prove-ts-maps prove-bounds prove-successor prove-progress prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
 # when their aggregate is the sole requested goal.
 ifneq ($(words $(MAKECMDGOALS))$(filter-out check-verified check-tests,$(MAKECMDGOALS)),1)
@@ -340,7 +340,7 @@ verified-contracts:
 verified-models:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_prove_bounds lab.test_prove_scan lab.test_prove_tokenizer lab.test_prove_decimal \
-	    lab.test_prove_successor lab.test_prove_report lab.test_prove_stream lab.test_prove_copy lab.test_prove_text \
+	    lab.test_prove_successor lab.test_prove_progress lab.test_prove_report lab.test_prove_stream lab.test_prove_copy lab.test_prove_text \
 	    lab.test_prove_history lab.test_prove_format lab.test_prove_vector lab.test_prove_range lab.test_prove_workers
 
 # Prove and run all contract examples with site packages disabled.
@@ -410,6 +410,9 @@ prove-bounds: ready
 
 prove-successor: ready
 	@$(PYTHON) -m lab.prove_successor --compiler "$(SLOPC)"
+
+prove-progress:
+	@$(PYTHON) -m lab.prove_progress
 
 prove-range:
 	@$(PYTHON) -m lab.prove_range

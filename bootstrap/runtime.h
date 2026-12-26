@@ -388,6 +388,16 @@ static inline int finish_program(size_t status) {
 #define SL_NEXT_PROVEN(a, b) ((a) + (b))
 #endif
 
+// A bounded step proves the measure is defined and smaller. When only
+// the direction is known, keep computing the measure to catch underflow.
+#ifdef SLOP_KEEP_CHECKS
+#define SL_PROGRESS_PROVEN(before, after) require((after) < (before), "loop measure did not decrease")
+#define SL_RISE_PROVEN(before, after) SL_PROGRESS_PROVEN(before, after)
+#else
+#define SL_PROGRESS_PROVEN(before, after) ((void)(before))
+#define SL_RISE_PROVEN(before, after) ((void)(before), (void)(after))
+#endif
+
 // A module can export several constructors and functions even when its
 // importer only needs one of them. Keep warnings enabled for the bodies.
 #if defined(__GNUC__) || defined(__clang__)

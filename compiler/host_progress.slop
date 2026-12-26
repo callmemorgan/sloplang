@@ -1,0 +1,309 @@
+// The checked tree has no shadowing. The two reads must be of the same
+// scalar variable or the length of the same local.
+fn cursor_name(in self:Compiler,n:usize,name:Bytes)->Bool =
+ is_kind(n,KVariable) && spelling(n,0)==name
+
+fn same_bound(in self:Compiler,x y:usize)->Bool =
+ (is_kind(x,KVariable) && is_kind(y,KVariable) && spelling(x,0)==spelling(y,0)) ||
+ (is_kind(x,KLength) && is_kind(y,KLength) && spelling(x,0)==spelling(y,0) &&
+  spelling(x,1)==spelling(y,1))
+
+fn count_literal(in self:Compiler,n:usize,value:Bytes)->Bool = is_kind(n,KNumber) && spelling(n,0)==value
+
+// A zero cap asks only whether the step is positive. The two bounded
+// patterns below need a literal step of one, or sometimes two.
+fn nonzero_digit(s:Bytes)->Bool = s.len>0 && contains("123456789",s[0])
+
+fn step_amount(in self:Compiler,n cap:usize)->Bool =
+ if is_kind(n,KBranch) then arity(n)==3 && step_amount(child(n,1),cap) && step_amount(child(n,2),cap)
+ else if cap==0 then is_kind(n,KNumber) && nonzero_digit(spelling(n,0))
+ else count_literal(n,"1") || (cap==2 && count_literal(n,"2"))
+
+// Only ordinary checked addition qualifies. A conditional can choose
+// between increments, but every arm must move forward.
+fn advances(in self:Compiler,n:usize,name:Bytes,cap:usize)->Bool =
+ if is_kind(n,KBranch) then arity(n)==3 && advances(child(n,1),name,cap) && advances(child(n,2),name,cap)
+ else is_kind(n,KAdd) && cursor_name(child(n,0),name) && step_amount(child(n,1),cap)
+
+fn first_test(in self:Compiler,n:usize)->usize =
+ if is_kind(n,KBoth) then first_test(child(n,0)) else n
+
+fn strict_test(in self:Compiler,test:usize,name:Bytes)->Bool =
+ is_kind(test,KCompare) && spelling(test,1)=="<" && cursor_name(child(test,0),name)
+
+// Each back edge crosses the only write to the index. With i < end,
+// i+1 is at most end, and i+2 is at most end+1. Keep evaluating the
+// original measure on entry: even end+1 could overflow there.
+fn rising_loop(in self:Compiler,id limit:usize,name:Bytes)->Bool = {
+ let test=first_test(child(id,0))
+ let two=is_kind(limit,KAdd) && count_literal(child(limit,1),"1")
+ let end=if two then child(limit,0) else limit
+ let mut moved=false
+ if strict_test(test,name) && same_bound(child(test,2),end) && fixed(end,id) &&
+    number_of(id)<2 && writes_of(id,name)==1 {
+  for i in statement_start(id)..arity(id) {
+   let n=child(id,i)
+   if is_kind(n,KAssign) && spelling(n,0)==name { moved=advances(child(n,1),name,if two then 2 else 1) }
+  }
+ }
+ moved
+}
+
+// A bisection loop changes just one endpoint on each pass. The
+// midpoint is in [lo,hi), so both replacement intervals are shorter.
+fn midpoint(in self:Compiler,n:usize,lo hi:Bytes)->Bool = {
+ let mut ok=false
+ if is_kind(n,KAdd) && cursor_name(child(n,0),lo) {
+  let half=child(n,1)
+  if is_kind(half,KBinary) && spelling(half,1)=="/" && count_literal(child(half,2),"2") {
+   let gap=child(half,0)
+   ok=is_kind(gap,KSub) && cursor_name(child(gap,0),hi) && cursor_name(child(gap,1),lo)
+  }
+ }
+ ok
+}
+
+fn cut_edge(in self:Compiler,block:usize,edge mid:Bytes,left:Bool)->Bool = {
+ let mut ok=false
+ if is_kind(block,KBlock) && arity(block)==1 {
+  let stmt=child(block,0)
+  if is_kind(stmt,KAssign) && spelling(stmt,0)==edge {
+   let value=child(stmt,1)
+   ok=if left then is_kind(value,KAdd) && cursor_name(child(value,0),mid) && count_literal(child(value,1),"1")
+       else cursor_name(value,mid)
+  }
+ }
+ ok
+}
+
+fn bisects(in self:Compiler,id:usize,lo hi:Bytes)->Bool = {
+ let test=child(id,0)
+ let start=statement_start(id)
+ let mut ok=false
+ if arity(id)==start+2 && number_of(id)<2 && strict_test(test,lo) && cursor_name(child(test,2),hi) &&
+    writes_of(id,lo)==1 && writes_of(id,hi)==1 {
+  let init=child(id,start)
+  let branch=child(id,start+1)
+  if is_kind(init,KBind) && midpoint(child(init,1),lo,hi) && is_kind(branch,KBranch) && arity(branch)==3 {
+   let mid=spelling(init,0)
+   let a=child(branch,1)
+   let b=child(branch,2)
+   ok=(cut_edge(a,lo,mid,true) && cut_edge(b,hi,mid,false)) ||
+      (cut_edge(b,lo,mid,true) && cut_edge(a,hi,mid,false))
+  }
+ }
+ ok
+}
+
+// A verified translation keeps checking progress independently, even
+// when the verifier has removed other checks in the loop body.
+fn cursor_measure(in self:Compiler,measure:usize)->Bool =
+ !compiler_mode() && !core_mode() && !wasm_mode() && !self.config.keep_progress &&
+ is_kind(measure,KSub) && is_kind(child(measure,1),KVariable)
+
+fn proven_progress(in self:Compiler,id measure:usize)->Bool =
+ cursor_measure(measure) &&
+ (rising_loop(id,child(measure,0),spelling(child(measure,1),0)) ||
+  (is_kind(child(measure,0),KVariable) && bisects(id,spelling(child(measure,1),0),spelling(child(measure,0),0))))
+
+// A caller may use facts from other bodies only when it is already
+// rechecked on every edit. A cached definition must remain independent
+// of the contents of other functions, including changes to their exits.
+fn fresh_caller(in self:Compiler)->Bool = {
+ let first=self.local_base.raw
+ let d=declaration_id(text(first),false)
+ d!=0 && child(d,0)==first && needs_binding_pass(d)
+}
+
+// Look through one direct call. The size limit bounds work per site.
+// Do not follow a callback or guess which argument is an implicit self.
+fn progress_callee(in self:Compiler,call:usize)->usize = {
+ let d=number_of(child(call,0))
+ if d!=0 && is_kind(d,KFunction) && !uses_receiver(call) &&
+    d-signature_end(d)<=512 && spelling(d,0)==spelling(call,0) then d else 0
+}
+
+// Argument and parameter ordinals start at one. Only a plain usize
+// parameter or a loan of that exact slot can carry the cursor.
+fn progress_parameter(in self:Compiler,d position:usize,writable:Bool)->Bytes = {
+ let params=child(d,1)
+ let mut name=""
+ let mut first=1
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  let after=first+(arity(g)-1)
+  if first<=position && position<after && param_type(g)==TUsize &&
+     is_kind(g,if writable then KExclusive else KValues) {
+   name=spelling(g,position-first)
+  }
+  first=after
+ }
+ name
+}
+
+// The helper may leave the cursor alone, including on an early exit.
+// Reject reborrows, resets and any second write inside an assignment.
+fn never_lowers(in self:Compiler,n:usize,name:Bytes)->Bool = {
+ let k=node_kind(n)
+ let mut safe=true
+ if k==KAssign && spelling(n,0)==name then {
+  safe=advances(child(n,1),name,0) && !writes_name(child(n,1),name)
+ } else if k==KBorrowMut && spelling(n,0)==name then { safe=false }
+ else {
+  for i in 0..arity(n) { safe=safe && never_lowers(child(n,i),name) }
+ }
+ safe
+}
+
+fn result_form(in self:Compiler,n:usize,form:Bytes)->Bool =
+ is_kind(n,KCall) && arity(n)==2 && is_fact(child(n,0),ResultCall) && original(child(n,0))==form
+
+// An index returned by a search is at least the starting position if
+// the search initializes it there or later, never lowers it and returns
+// that index on every successful exit. A propagated error leaves the caller.
+fn returns_index(in self:Compiler,n:usize,name:Bytes)->Bool = {
+ let mut safe=true
+ if is_kind(n,KReturn) {
+  let value=child(n,0)
+  safe=result_form(value,"Err") || (result_form(value,"Ok") && cursor_name(child(value,1),name))
+ }
+ for i in 0..arity(n) { safe=safe && returns_index(child(n,i),name) }
+ safe
+}
+
+fn search_result(in self:Compiler,call:usize,name:Bytes)->Bool = {
+ let d=progress_callee(call)
+ let mut safe=false
+ if d!=0 && cached(d)=="" && needs_binding_pass(d) {
+  let body=child(d,arity(d)-1)
+  if is_kind(body,KBlock) && arity(body)>1 && result_form(child(body,arity(body)-1),"Err") {
+   let init=child(body,0)
+   if is_kind(init,KMutable) {
+    let index=spelling(init,0)
+    for i in 1..arity(call) {
+     if cursor_name(child(call,i),name) {
+      let start=progress_parameter(d,i,false)
+      safe=safe || (start!="" && advances(child(init,1),start,0) && !has_return(init) &&
+        !writes_name(call,name) && never_lowers(body,index) && returns_index(body,index))
+     }
+    }
+   }
+  }
+ }
+ safe
+}
+
+// A successful return without a step is allowed only for an empty
+// variant whose matching arm immediately breaks out of this loop.
+fn exits_on(in self:Compiler,subject value loop:usize)->Bool = {
+ let mut exits=false
+ if subject!=0 && is_kind(value,KVariable) && is_fact(child(value,0),EmptyConstructor) {
+  for i in 1..arity(subject) {
+   let arm=child(subject,i)
+   let body=arm_body(arm)
+   if arity(arm)==2 && is_kind(child(arm,0),KName) && spelling(arm,0)==spelling(value,0) &&
+      is_kind(body,KBlock) && arity(body)==1 && is_kind(child(body,0),KBreak) &&
+      number_of(child(body,0))==loop { exits=true }
+  }
+ }
+ exits
+}
+
+// A decoder finishes with Err (or a terminating sentinel). Every other
+// successful exit is inside a loop, after an unconditional increment.
+// never_lowers has already ruled out subsequent decreases.
+fn steps_on_success(in self:Compiler,d subject loop:usize,name:Bytes)->Bool = {
+ let body=child(d,arity(d)-1)
+ let mut stepped=false
+ if is_kind(body,KBlock) && arity(body)>=2 && cached(d)=="" && needs_binding_pass(d) {
+  let last=arity(body)-1
+  let scan=child(body,last-1)
+  let tail=child(body,last)
+  let mut ready=is_kind(scan,KLoop) && !has_return(tail) &&
+    (result_form(tail,"Err") || (result_form(tail,"Ok") && exits_on(subject,child(tail,1),loop)))
+  for i in 0..last-1 { ready=ready && !has_return(child(body,i)) }
+  if ready {
+   for i in 0..arity(scan) {
+    let item=child(scan,i)
+    ready=ready && !has_return(item)
+    if ready && i>=statement_start(scan) && is_kind(item,KAssign) && spelling(item,0)==name { stepped=true }
+   }
+  }
+ }
+ stepped
+}
+
+// Only a call evaluated unconditionally and followed by ? guarantees
+// progress on the ordinary path. Both operands of a binary sum are eager.
+fn tried_call(in self:Compiler,n:usize)->usize =
+ if is_kind(n,KTry) && is_kind(child(n,0),KCall) then child(n,0) else 0
+
+fn required_call(in self:Compiler,n:usize)->usize = {
+ let rhs=if is_kind(n,KAssign) then child(n,1) else n
+ if is_kind(n,KMatch) then tried_call(child(n,0))
+ else tried_call(if is_kind(rhs,KBinary) then child(rhs,2) else rhs)
+}
+
+// Check each direct write or loan, including those in nested expressions.
+// A continue is safe only after the required step has completed.
+fn rising_part(in self:Compiler,n:usize,name:Bytes,required subject loop:usize)->Bool = {
+ let k=node_kind(n)
+ let mut safe=true
+ if k==KAssign && spelling(n,0)==name then {
+  let rhs=child(n,1)
+  safe=(advances(rhs,name,0) && !writes_name(rhs,name)) ||
+    (is_kind(rhs,KTry) && is_kind(child(rhs,0),KCall) && fresh_caller() && search_result(child(rhs,0),name))
+ } else if k==KBorrowMut && spelling(n,0)==name then { safe=false }
+ else {
+  for i in 0..arity(n) {
+   let arg=child(n,i)
+   if k==KCall && i>0 && is_kind(arg,KBorrowMut) && spelling(arg,0)==name then {
+    let d=progress_callee(n)
+    let param=if d==0 then "" else progress_parameter(d,i,true)
+    safe=safe && arity(arg)==1 && param!="" && fresh_caller() && never_lowers(child(d,arity(d)-1),param) &&
+      (n!=required || steps_on_success(d,subject,loop,param))
+   } else { safe=safe && rising_part(arg,name,required,subject,loop) }
+  }
+ }
+ safe
+}
+
+fn passes_cursor(in self:Compiler,call:usize,name:Bytes)->Bool = {
+ let mut found=false
+ for i in 1..arity(call) {
+  let arg=child(call,i)
+  found=found || (is_kind(arg,KBorrowMut) && spelling(arg,0)==name)
+ }
+ found
+}
+
+fn continues_loop(in self:Compiler,n id:usize)->Bool = {
+ let mut found=is_kind(n,KContinue) && number_of(n)==id
+ for i in 0..arity(n) { found=found || continues_loop(child(n,i),id) }
+ found
+}
+
+// For a loop with more than one step or a helper call the final bound
+// may be unknown. In that case only the ordering test can be omitted.
+fn strict_progress(in self:Compiler,id measure:usize)->Bool = {
+ let mut safe=cursor_measure(measure) && fixed(child(measure,0),id)
+ let mut moved=false
+ if safe {
+  let name=spelling(child(measure,1),0)
+  let test=first_test(child(id,0))
+  let limit=child(measure,0)
+  let end=if is_kind(limit,KAdd) && count_literal(child(limit,1),"1") then child(limit,0) else limit
+  safe=is_kind(test,KYes) || (strict_test(test,name) && same_bound(child(test,2),end))
+  for i in statement_start(id)..arity(id) {
+   if safe {
+    let stmt=child(id,i)
+    let required=if moved then 0 else required_call(stmt)
+    let subject=if is_kind(stmt,KMatch) then stmt else 0
+    safe=(moved || !continues_loop(stmt,id)) && rising_part(stmt,name,required,subject,id)
+    moved=moved || (is_kind(stmt,KAssign) && spelling(stmt,0)==name && advances(child(stmt,1),name,0)) ||
+          (required!=0 && passes_cursor(required,name))
+   }
+  }
+ }
+ safe && moved
+}

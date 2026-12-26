@@ -316,7 +316,9 @@ fn main()->Unit = {{
 }}
 """)
             self.assertEqual((result.returncode, result.stderr), (0, b""))
-            forms = result.stdout.count(b"progress("), result.stdout.count(b" < before, ")
+            # A proved step toward a fixed limit needs no runtime comparison.
+            forms = (result.stdout.count(b"progress(") + result.stdout.count(b"SL_PROGRESS_PROVEN(")
+                     + result.stdout.count(b"SL_RISE_PROVEN("), result.stdout.count(b" < before, "))
             self.assertIn(forms, ((1, 0), (0, 1)))
             return forms == (1, 0)
         for limit in ("9", "n", "m", "s.len", "self.len", "xs.len", "v.len", "r.end", "r.src.len", "t.name", "t.rows.len",

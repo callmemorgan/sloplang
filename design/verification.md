@@ -62,11 +62,15 @@ Every build relies on these rules, so they have a proof of their own. `make prov
 
 ### Progress in `while` loops
 
-Every build tests that a `while` loop's measure gets smaller on each pass. If it doesn't, the program stops with `loop measure did not decrease`. Normally, the C code computes the measure before and after each pass and compares the two.
+A `while` loop's measure must get smaller on every pass that reaches the next test, including a pass that ends in `continue`. If it doesn't, the program stops with `loop measure did not decrease`. Normally, the C code computes the measure before and after each pass and compares the two.
 
 Often the measure is a limit minus an index, such as `a.len-i`. If the loop never changes that limit, the measure gets smaller exactly when the index goes up without passing the limit. So the [C code](../bootstrap/runtime.h) tests that instead. The program stops in the same cases with the same messages. The limit can be a number, a local, a field such as `t.src.len` or a sum or difference of these. C compilers can often tell in advance that `i=i+1` passes the test. They then drop it and can use SIMD, even in a program without proofs. GCC rarely managed that when computing the difference twice.
 
-The test stays in a verified program. If a proof is wrong, each pass still has to bring the index closer to the limit. The loop always ends, though that could take a very long time.
+In ordinary native builds, the [compiler](../compiler/host_progress.slop) can sometimes show progress directly from the checked code. For example, when `i<end` holds, `i=i+1` can't go past `end`. A loop with `decreases end-i` needs no second subtraction when every continuing path makes that one step and the limit stays fixed. The compiler also recognizes a [binary search](../benchmarks/kernels/lower_bound/kernel.slop) that computes `mid=lo+(hi-lo)/2` and sets either `lo=mid+1` or `hi=mid`. It always evaluates the measure on entry to a pass. A limit like `end+1` can still overflow there.
+
+When a helper advances the index, the compiler may know only that the index goes up. It still evaluates the subtraction to catch an overshoot. The analysis looks through one direct call, and only when edits always recheck the caller. [Tests](../lab/test_prove_progress.py) cover changes to the helper, early exits and overshoots. Compile the C with `-DSLOP_KEEP_CHECKS` to restore the comparison.
+
+WebAssembly, verified builds and partially verified builds keep the runtime check. The [module proof driver](../lab/module_proofs.py) requests it with `--keep-progress` before it decides which functions can use wrapping arithmetic. Even if a proof is wrong, each pass still has to decrease its measure.
 
 ### Versions for newer processors
 

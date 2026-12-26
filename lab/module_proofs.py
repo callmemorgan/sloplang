@@ -143,7 +143,9 @@ def check_boundary(program):
 
 
 def application(compiler, file, root, std_root, *, tree=False):
-    command = [compiler, "--no-verify", "--module-map", "--json", "--file", file]
+    # This application may later use wrapping arithmetic in proved
+    # functions. Keep progress checks independent of those proofs.
+    command = [compiler, "--no-verify", "--module-map", "--keep-progress", "--json", "--file", file]
     if tree:
         command.append("--proof-tree")
     if root:
