@@ -1,6 +1,6 @@
 use apps.awk.plan.{Program,Node,node,symbol,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_cmp_op}
 use apps.awk.reader.{digits,failed}
-use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,changed_fs,refresh_fs,reset_fields,make_frame,opt_fs,opt_ofs,opt_ors,failed_state}
+use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,changed_fs,refresh_fs,reset_fields,edited,read_field_bytes,make_frame,opt_fs,opt_ofs,opt_ors,failed_state}
 use apps.awk.columns.{line_end,column_span}
 use apps.awk.fields.{Separator,plain_field,field,pair,space_end,skip_space,first_cell,cell,record_field}
 use apps.awk.eval.{eval,execute,condition,exiting,relates_op}
@@ -17,12 +17,12 @@ use apps.awk.values.{numeric_text,read_number,small_uint,compare_num}
 pub type Filter = {kind:usize,index:usize,op:usize,rhs:Bytes,rhs2:Bytes,number:usize,binding:usize,re:Pattern,negate:Bool,terms:WordMap}
 pub type Extras = {counts:Words,steps:Words,alias:usize,rhs:usize,math:usize,factor:f64}
 pub type RangePlan = {rule_id:usize,col:usize,pref_mode:usize,pref_lit:Bytes,
- re_a:Pattern,has_end:Bool,end_is_re:Bool,end_node:usize,end_lit:Literal,re_b:Pattern,body_id:usize}
+ re_a:Pattern,rhs_cond:usize,has_end:Bool,end_is_re:Bool,end_node:usize,end_lit:Literal,re_b:Pattern,body_id:usize}
 pub type Scan = {op:usize,test:Filter,target:usize,a:usize,b:usize,pair:Bool,extra:Extras}
 
 fn filter(kind:usize)->Filter = Filter(kind,0,0,"","",0,0,regex_compile("",false),false,word_map())
 fn empty()->Extras = Extras(words(0),words(0),0,0,0,real(0))
-pub fn no_range()->RangePlan = RangePlan(0,0,0,"",regex_compile("",false),false,false,0,Literal(0,""),regex_compile("",false),0)
+pub fn no_range()->RangePlan = RangePlan(0,0,0,"",regex_compile("",false),0,false,false,0,Literal(0,""),regex_compile("",false),0)
 fn fallback()->Scan = Scan(0,filter(0),0,0,0,false,empty())
 
 pub fn column(g:Program,id:usize)->usize = {
@@ -432,12 +432,25 @@ pub fn compile_prefilter(g:Program,s:State,base:usize)->RangePlan = {
  let a_op=node_op(nodes,r.a)
  let mut col=0
  let mut pat=""
+ let mut rhs_cond=0
  if a_op==12 {
   pat=symbol_of(g.p.pool,node_a(nodes,r.a))
  } else if a_op==27 && node_op(nodes,node_b(nodes,r.a))==12 {
   col=column(g,node_a(nodes,r.a))
   if col==usize_max() { return no_range() }
   pat=symbol_of(g.p.pool,node_a(nodes,node_b(nodes,r.a)))
+ } else if a_op==30 {
+  let lhs=node_a(nodes,r.a)
+  let lop=node_op(nodes,lhs)
+  if lop==12 {
+   pat=symbol_of(g.p.pool,node_a(nodes,lhs))
+   rhs_cond=node_b(nodes,r.a)
+  } else if lop==27 && node_op(nodes,node_b(nodes,lhs))==12 {
+   col=column(g,node_a(nodes,lhs))
+   if col==usize_max() { return no_range() }
+   pat=symbol_of(g.p.pool,node_a(nodes,node_b(nodes,lhs)))
+   rhs_cond=node_b(nodes,r.a)
+  } else { return no_range() }
  } else { return no_range() }
  let pref=extract_prefilter(pat)
  if pref.mode==0 || pref.lit.len<2 { return no_range() }
@@ -452,7 +465,7 @@ pub fn compile_prefilter(g:Program,s:State,base:usize)->RangePlan = {
   end_lit=Literal(node_b(nodes,r.b),symbol_of(g.p.pool,node_c(nodes,r.b)))
   re_b=regex_compile(symbol_of(g.p.pool,node_a(nodes,r.b)),false)
  }
- RangePlan(rule_id,col,pref.mode,pref.lit,re_a,has_end,end_is_re,r.b,end_lit,re_b,r.c)
+ RangePlan(rule_id,col,pref.mode,pref.lit,re_a,rhs_cond,has_end,end_is_re,r.b,end_lit,re_b,r.c)
 }
 
 pub fn compile_scan(g:Program,s:State,base:usize)->Scan = {
@@ -753,6 +766,7 @@ pub fn scan_prefilter(g:Program,s:State,ranges:Words,rp:RangePlan,prior:Row,src:
  let pref_mode=rp.pref_mode
  let lit=rp.pref_lit
  let re_a=rp.re_a
+ let rhs_cond=rp.rhs_cond
  let has_end=rp.has_end
  let end_is_re=rp.end_is_re
  let end_node=rp.end_node
@@ -831,10 +845,15 @@ pub fn scan_prefilter(g:Program,s:State,ranges:Words,rp:RangePlan,prior:Row,src:
   reset_fields(s)
   dirty_fields=true
   let f=make_frame(s,last,prior.file,nr,fnr,fs)
+  if !in_range && rhs_cond!=0 && !condition(f,rhs_cond) {
+   if changed_fs(s) { fs=refresh_fs(s) }
+   continue
+  }
   if has_end {
-   let closed=if end_lit.mode==6 then find_byte(last,0,end_ch)<last.len
-    else if end_lit.mode!=0 then locate_literal(end_lit,last,0)!=usize_max()
-    else if end_is_re then regex_test(re_b,last)
+   let end_line=if edited(s)==0 then last else read_field_bytes(f,0)
+   let closed=if end_lit.mode==6 then find_byte(end_line,0,end_ch)<end_line.len
+    else if end_lit.mode!=0 then locate_literal(end_lit,end_line,0)!=usize_max()
+    else if end_is_re then regex_test(re_b,end_line)
     else condition(f,end_node)
    in_range=!closed
    word_set(ranges,rule_id,if in_range then 1 else 0)

@@ -660,7 +660,7 @@ class AwkTests(AppTests):
 
     def test_invalid_function_statements_fail_before_input(self):
         for program in ("{return 4}", "function no() { next } {no()}",
-                        "function no() { break }", "function no(a) { a[1]=3 }",
+                        "function no() { break }", "function no(a) { a[1]=3; a=1 }",
                         'function no() { print 1 > "unsupported" }',
                         'function no() { getline x < "unsupported" }'):
             with self.subTest(program=program):
@@ -1406,6 +1406,274 @@ class AwkTests(AppTests):
                 data=b"a\nb\n",
             ),
             b"1 z 1 10\n0 b 1 10\n",
+        )
+
+
+    def test_whole_array_delete_and_forward_refs(self):
+        # Global whole-array delete, never-previously-written delete, and reuse.
+        self.assertEqual(
+            self.invoke(
+                '{ seen[$1] = 1 } END { delete seen; for (c in seen) n++; print n + 0, length(seen) }',
+                data=b"a\nb\na\n",
+            ),
+            b"0 0\n",
+        )
+        self.assertEqual(self.invoke("BEGIN { delete a; print length(a) }"), b"0\n")
+        self.assertEqual(
+            self.invoke(
+                '{ seen[$1] = 1; if (NR % 2 == 0) { tot += length(seen); delete seen } } END { print tot + length(seen) }',
+                data=b"a\nb\nb\nc\nc\n",
+            ),
+            b"5\n",
+        )
+        # Forward-referenced global arrays before first indexed use.
+        self.assertEqual(
+            self.invoke(
+                'function f() { return length(seen) } '
+                'function g() { delete seen } '
+                'function h() { return ("a" in seen) } '
+                'function id(x) { return length(x) } '
+                'function r() { return id(seen) } '
+                '{ seen[$1] = 1 } '
+                'END { print f(), h(), r(); g(); print f(), h(), r() }',
+                data=b"a\nb\n",
+            ),
+            b"2 1 2\n0 0 0\n",
+        )
+        # Invalid deletes and undefined forward array references still fail with status 2.
+        for bad in (
+            "{ delete $1 }",
+            "{ delete 123 }",
+            "BEGIN { x = 1; delete x }",
+            "BEGIN { delete a; a = 1 }",
+            "function f() { return length(a) } END { for (k in a) print k }",
+            "function f() {} BEGIN { delete f }",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.invoke(bad, data=b"x\n", status=2), b"")
+
+    def test_array_parameters_and_local_arrays(self):
+        # Pass global array by reference: mutate, measure length, iterate, check in, split, delete.
+        self.assertEqual(
+            self.invoke(
+                'function bump(a, k) { a[k] += 2 } '
+                'function fwd(a, k) { bump(a, k) } '
+                'function has_k(a, k) { return (k in a) } '
+                'function total(a,   k, s) { for (k in a) s += a[k]; return s } '
+                'function wipe(a) { delete a } '
+                'function del1(a, k) { delete a[k] } '
+                'function sp(text, out) { return split(text, out, ",") } '
+                '{ fwd(cnt, $1) } '
+                'END { print length(cnt), has_k(cnt, "a"), has_k(cnt, "z"), total(cnt); '
+                '  del1(cnt, "a"); print length(cnt), total(cnt); '
+                '  wipe(cnt); print length(cnt), sp("p,q,r", parts), parts[2] }',
+                data=b"a\nb\na\n",
+            ),
+            b"2 1 0 6\n1 2\n0 3 q\n",
+        )
+        # Omitted local array parameter is cleared fresh on every call.
+        self.assertEqual(
+            self.invoke(
+                'function second(s,   tmp) { split(s, tmp, ","); return length(tmp) ":" tmp[2] } '
+                'BEGIN { print second("a,b,c"), second("x,y"), second("z") }',
+            ),
+            b"3:b 2:y 1:\n",
+        )
+        # Polymorphic length(x) works with arrays, strings, forwarding, and omitted args.
+        self.assertEqual(
+            self.invoke(
+                'function lenp(x) { return length(x) } '
+                'function fw(x) { return lenp(x) } '
+                'BEGIN { arr[1] = 1; arr[2] = 2; print lenp(arr), lenp("hello"), lenp(), fw(arr), fw("hi") }',
+            ),
+            b"2 5 0 2 2\n",
+        )
+        # Scalar/array mismatches and mixed parameter use fail with status 2.
+        for bad in (
+            "function f(a) { a[1] = 1 } BEGIN { f(5) }",
+            "function f(a) { a[1] = 1 } BEGIN { x = 5; f(x) }",
+            "function f(x) { return x + 1 } BEGIN { a[1] = 1; f(a) }",
+            "function f(a) { a[1] = 1; a = 2 }",
+            "function f(a) { delete a; a = 1 }",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.invoke(bad, status=2), b"")
+
+    def test_vm_general_features_and_inlining(self):
+        # BEGIN { FS=","; OFS="\t" }, 2D composite keys, `in` non-insertion, and regex/empty FS.
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { FS=","; OFS="\\t" } '
+                '{ c[$1, $2]++; if (($1, "missing") in c) bad++ } '
+                'END { print bad + 0, length(c), c["a", "b"] }',
+                data=b"a,b\na,b\nc,d\n",
+            ),
+            b"0\t2\t2\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { SUBSEP = ":" } { c[$1, $2]++ } END { print (("x:y") in c), c["x", "y"] }',
+                data=b"x y\n",
+            ),
+            b"1 1\n",
+        )
+        # Regex FS and empty FS with NF and dynamic $(expr).
+        self.assertEqual(
+            self.invoke(
+                '-F', '[:/ ]+',
+                '{ c[$2]++; tot += NF; idx = NF; last = $(idx) } END { print tot, length(c), last }',
+                data=b"a:b/c d\ne::f\n",
+            ),
+            b"6 2 f\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                '-F', '',
+                '{ tot += NF; s = s $2 } END { print tot, s }',
+                data=b"ab\ncde\n",
+            ),
+            b"5 bd\n",
+        )
+        # Regex match/not-match, standalone /re/, index, match + RSTART/RLENGTH, sprintf, concat.
+        self.assertEqual(
+            self.invoke(
+                '$1 ~ /^a/ && length($0) > 3 { n++ } '
+                '$0 !~ /bad/ { ok++ } '
+                'match($0, /[0-9]+/) { m = sprintf("%s:%d:%d:%d", substr($0, RSTART, RLENGTH), RSTART, RLENGTH, index($0, "b")) } '
+                'END { print n+0, ok+0, m }',
+                data=b"ax\nabc 42\nbad\n",
+            ),
+            b"1 2 42:5:2:2\n",
+        )
+        # Loops (for/while/do/break/continue), compound ops (*=/ /= %= ^=), ++/-- in expressions, delete.
+        self.assertEqual(
+            self.invoke(
+                '{ for (i = 1; i <= NF; i++) { if (i == 2) continue; if (i > 4) break; n++ } '
+                '  j = 0; while (j < 3) { j++; if (j == 2) continue; w += j } '
+                '  d = 0; do { d++ } while (d < 2); '
+                '  if (seen[$1]++ == 0) u++; '
+                '  x[$1] = 2; x[$1] *= 5; x[$1] /= 2; x[$1] %= 4; x[$1] ^= 2; '
+                '  if (NR == 1) delete x[$1] } '
+                'END { print n+0, w+0, d+0, u+0, length(x), x["b"]+0 }',
+                data=b"a b c d e\nb c\n",
+            ),
+            b"4 8 2 2 1 1\n",
+        )
+        # split with 2 args (FS), " " (whitespace), / / (literal single space regex), and /re/.
+        self.assertEqual(
+            self.invoke(
+                '{ n1 = split($0, a, " "); n2 = split($0, b, / /); n3 = split("p:q:r", c, ":"); n4 = split("x11y2z", d, /[0-9]+/) } '
+                'END { print n1, a[2], n2, b[2], n3, c[3], n4, d[2] }',
+                data=b"u  v\n",
+            ),
+            b"2 v 3  3 r 3 y\n",
+        )
+        # Multi-rule ranges in VM + next + exit + FILENAME + custom OFMT.
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { OFMT = "%.2f" } '
+                '/^start$/, /^end$/ { r++; if ($0 == "skip") next; print 1/3, FILENAME } '
+                '/^stop$/ { exit 0 } '
+                'END { print r + 0, NR }',
+                data=b"x\nstart\nskip\nend\nstop\nafter\n",
+            ),
+            b"0.33 \n0.33 \n3 5\n",
+        )
+        # Conjunction prefilter (/^pub fn / && length($0) > 10).
+        self.assertEqual(
+            self.invoke(
+                '/^pub fn / && length($0) > 10 { n++ } END { print n + 0 }',
+                data=b"pub fn a\npub fn long_name()\nfn other_long_name()\npub fn x() {}\n",
+            ),
+            b"2\n",
+        )
+        # User-function inlining: local param isolation, omitted args, fallthrough blank, nested calls, loop return, sub on param.
+        self.assertEqual(
+            self.invoke(
+                'function bucket(v) { return v < 10 ? "s" : (v < 20 ? "m" : "l") } '
+                'function tweak(x, y) { x = x + 100; return x ":" (y == "" ? "none" : y) } '
+                'function fall(x) { if (x > 5) return x } '
+                'function find(n) { for (i = 1; i <= n; i++) if (i == 2) return i * 10; return -1 } '
+                'function inner(x) { x += 1; return x } '
+                'function outer(x) { return inner(x) + inner(x + 10) } '
+                'function norm(s) { sub(/a/, "Z", s); return s } '
+                '{ a = $1 + 0; b = tweak(a); c = norm($2); '
+                '  print bucket(a), a, b, "[" fall(a) "]", find(a), outer(a), c, $2 }',
+                data=b"1 cat\n15 bat\n25 dog\n",
+            ),
+            b"s 1 101:none [] -1 14 cZt cat\nm 15 115:none [15] 20 42 bZt bat\nl 25 125:none [25] 20 62 dog dog\n",
+        )
+        # Loop safety checks inside VM (non-advancing counter & moving bound still fail with status 2).
+        for bad in (
+            "{ x = 1; for (i = 1; i < 5; i--) x++ }",
+            "{ x = 1; for (i = 1; i < i + 1; i++) x++ }",
+            "{ x = 1; for (i = 1e20; i < 1e21; i++) x++ }",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.invoke(bad, data=b"a\n", status=2), b"")
+
+    def test_review_bug_fixes(self):
+        # Bug 1: nested sprintf, composite subscripts, and printf do not interleave c.args.
+        self.assertEqual(
+            self.invoke(
+                '{ a[$1, $2] = $3; printf "%s|%s|%s|%d\\n", $1, sprintf("%s:%s", $2, a[$1, $2]), sprintf("[%s]", $3), length(a) }',
+                data=b"x y 7\n",
+            ),
+            b"x|y:7|[7]|1\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                '{ a[sprintf("%s-%d", $1, 1), sprintf("%s-%d", $2, 2)] = 9; printf "%s=%d\\n", sprintf("%s,%s", $1, $2), a["x-1", "y-2"] }',
+                data=b"x y\n",
+            ),
+            b"x,y=9\n",
+        )
+        # Bug 2: live scalar register snapshotting when a later sibling mutates the scalar.
+        self.assertEqual(
+            self.invoke(
+                'function bump() { g += 10; return g } '
+                'function chg() { s = "Zbc"; return 2 } '
+                '{ i = 1; x = i + i++; '
+                '  g = 5; y = g + bump(); '
+                '  g = 2; printf "%d %d %d\\n", g, bump(), g; '
+                '  r1 = match("a", /a/); z = RSTART + match("zzb", /b/); '
+                '  k = 1; a[k] = k++; b[k] += k++; '
+                '  s = "abc"; w = substr(s, 1, chg()); '
+                '  print x, y, r1, z, a[1], b[2], w, s }',
+                data=b"go\n",
+            ),
+            b"2 12 12\n2 20 1 4 1 2 ab Zbc\n",
+        )
+        # Bug 3: RLENGTH = match(...) keeps the return value instead of overwriting it with match length.
+        self.assertEqual(
+            self.invoke(
+                '{ RLENGTH = match("xxabcdefyy", /abcdef/); print RSTART, RLENGTH }',
+                data=b"1\n",
+            ),
+            b"3 3\n",
+        )
+        # Bug 4: whole-array delete and split reject special scalar built-in variables.
+        for bad in (
+            "BEGIN { delete FS }",
+            "BEGIN { delete OFS }",
+            "BEGIN { delete ORS }",
+            "BEGIN { delete OFMT }",
+            "BEGIN { delete CONVFMT }",
+            "BEGIN { delete SUBSEP }",
+            "BEGIN { delete RSTART }",
+            "BEGIN { delete RLENGTH }",
+            'BEGIN { split("a,b", FS, ",") }',
+            'BEGIN { split("a,b", SUBSEP, ",") }',
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.invoke(bad, status=2), b"")
+        # Bug 5: scan_prefilter tests range end against the edited $0 after rhs_cond runs.
+        self.assertEqual(
+            self.invoke(
+                '/^start/ && sub(/end/, "NO"), /end/ { print NR, $0 }',
+                data=b"start end\nmiddle\nend\nafter\n",
+            ),
+            b"1 start NO\n2 middle\n3 end\n",
         )
 
 

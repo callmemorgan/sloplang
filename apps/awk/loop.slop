@@ -755,7 +755,7 @@ fn ensure_meta(loop_meta:Words,at:usize)->Unit = {
  }
 }
 
-fn compile_for(s:State,for_id:usize)->Bool = {
+pub fn compile_for(s:State,for_id:usize)->Bool = {
  let nodes=s.nodes
  let ctr=node_a(nodes,for_id)
  let ctrl=node_b(nodes,for_id)

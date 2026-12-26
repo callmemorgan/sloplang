@@ -2,11 +2,12 @@ use std.regex.{pattern}
 use apps.awk.directive.{directive,compile_format,append_padded_buf,mode_code,spec_arg_count}
 use apps.awk.format.{converted,append_converted_raw}
 use apps.awk.input.{reads,pull,filename,record_number,file_number}
-use apps.awk.pattern.{Literal,locate_literal,extent}
+use apps.awk.pattern.{Literal,extract_prefilter,locate_literal,extent}
 use apps.awk.plan.{symbol_of,node_op,node_a,node_b,node_c,node_tail,is_inc_op,is_assign_op,is_cmp_op,is_assign_var_op}
+use apps.awk.reader.{intern}
 use apps.awk.fields.{Separator,separator,first_cell,cell}
 use apps.awk.values.{byte_code,compare_num,read_number}
-use apps.awk.state.{State,Frame,Value,append_value,erase,present,ofs,ors,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
+use apps.awk.state.{State,Frame,Value,append_value,erase,present,ofs,ors,sync,blank,number,numeric,string,source,as_text,as_num,truth,compare,load,load_val,load_num_fast,store,store_num,store_plain,set_variable,resolve_array,slot,member,array_length,clear_array,current_fs,frame_fs,edited,nf,read_field,read_field_bytes,last_field_cached,write_field,fail_state,failed_state,opt_rstart,opt_rlength,opt_result,posix_mode}
 use apps.awk.loop.{run_for_loop}
 
 // kind: 0=plain var or array slot, 1=special var (FS/OFS/ORS/OFMT/CONVFMT), 2=field
@@ -44,7 +45,7 @@ fn address(f:Frame,id:usize)->Address = {
  let op=node_op(nodes,id)
  if op==8 {
   let key=as_text(f.s,operand(f,node_b(nodes,id)))
-  return Address(0,slot(f.s,node_a(nodes,id),key))
+  return Address(0,slot(f.s,resolve_array(f.s,node_a(nodes,id)),key))
  }
  if op==7 {
   let st=node_b(nodes,id)
@@ -90,21 +91,39 @@ fn literal(f:Frame,id:usize)->Literal = {
  if node_op(nodes,id)==12 then Literal(node_b(nodes,id),symbol_of(f.s.pool,node_c(nodes,id))) else Literal(0,"")
 }
 
+fn ensure_prefilter(s:State,id:usize,pat:Bytes)->usize = {
+ let at=(id/5)*2
+ let cached=word_get(s.pat_pref,at)
+ if cached!=0 { return cached-1 }
+ let pref=extract_prefilter(pat)
+ word_set(s.pat_pref,at,pref.mode+1)
+ word_set(s.pat_pref,at+1,if pref.mode!=0 then intern(s.pool,pref.lit) else 0)
+ pref.mode
+}
+
 fn test_pattern(f:Frame,id:usize,text:Bytes)->Bool = {
- let nodes=f.s.nodes
+ let s=f.s
+ let nodes=s.nodes
  if node_op(nodes,id)==12 {
   let b=node_b(nodes,id)
   if b==6 {
-   let pat=symbol_of(f.s.pool,node_c(nodes,id))
+   let pat=symbol_of(s.pool,node_c(nodes,id))
    return find_byte(text,0,pat[0])<text.len
   }
-  if b!=0 { return locate_literal(Literal(b,symbol_of(f.s.pool,node_c(nodes,id))),text,0)!=usize_max() }
-  return regex_test(regex_compile(symbol_of(f.s.pool,node_a(nodes,id)),false),text)
+  if b!=0 { return locate_literal(Literal(b,symbol_of(s.pool,node_c(nodes,id))),text,0)!=usize_max() }
+  let pat=symbol_of(s.pool,node_a(nodes,id))
+  let pm=ensure_prefilter(s,id,pat)
+  if pm!=0 {
+   let pl=symbol_of(s.pool,word_get(s.pat_pref,(id/5)*2+1))
+   if pm==2 then { if !starts_with(text,0,pl) { return false } }
+   else if find_bytes(text,0,pl)==text.len { return false }
+  }
+  return regex_test(regex_compile(pat,false),text)
  }
  match pattern(regex_text(f,id),false) {
   Ok(re) => regex_test(re,text),
   Err(reason) => {
-   fail_state(f.s.p_state,reason)
+   fail_state(s.p_state,reason)
    false
   }
  }
@@ -128,9 +147,18 @@ fn locate(f:Frame,id:usize)->Value = {
   }
  } else if direct.mode==0 then {
   if node_op(nodes,arg)==12 then {
-   let re=regex_compile(symbol_of(s.pool,node_a(nodes,arg)),false)
-   start=regex_capture_start(re,text,0,0)
-   if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+   let pat=symbol_of(s.pool,node_a(nodes,arg))
+   let pm=ensure_prefilter(s,arg,pat)
+   let mut possible=true
+   if pm!=0 {
+    let pl=symbol_of(s.pool,word_get(s.pat_pref,(arg/5)*2+1))
+    possible=if pm==2 then starts_with(text,0,pl) else find_bytes(text,0,pl)<text.len
+   }
+   if possible {
+    let re=regex_compile(pat,false)
+    start=regex_capture_start(re,text,0,0)
+    if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+   }
   } else {
    match pattern(regex_text(f,arg),false) {
     Err(reason) => {
@@ -182,7 +210,7 @@ fn split(f:Frame,id:usize)->Value = {
  let nodes=s.nodes
  let text=as_text(s,operand(f,id))
  let arr_node=node_tail(nodes,id)
- let arr_id=node_a(nodes,arr_node)
+ let arr_id=resolve_array(s,node_a(nodes,arr_node))
  let arg3_id=node_tail(nodes,arr_node)
  let mut one_byte=false
  let mut sep_c=narrow(0)
@@ -615,10 +643,12 @@ pub fn condition(f:Frame,id:usize)->Bool = {
  let b=node_b(nodes,source_id)
  if op==30 { return (condition(f,a) && condition(f,b))!=invert }
  if op==31 { return (condition(f,a) || condition(f,b))!=invert }
- if op==12 && b!=0 {
+ if op==12 {
   let line=if edited(s)==0 then f.line else read_field_bytes(f,0)
   let pat=symbol_of(s.pool,node_c(nodes,source_id))
-  let hit=if b==6 then find_byte(line,0,pat[0])<line.len else locate_literal(Literal(b,pat),line,0)!=usize_max()
+  let hit=if b==6 then find_byte(line,0,pat[0])<line.len
+   else if b!=0 then locate_literal(Literal(b,pat),line,0)!=usize_max()
+   else test_pattern(f,source_id,line)
   return hit!=invert
  }
  if op==27 || op==28 {
@@ -815,7 +845,8 @@ pub fn execute(f:Frame,id:usize)->Flow = {
   return Normal
  }
  if op==66 { // for_in
-  let mut link=word_get(s.heads,cb)
+  let owner=resolve_array(s,cb)
+  let mut link=word_get(s.heads,owner)
   while link!=0 && !failed_state(s.p_state) decreases link {
    let index=word_get(s.links,link+4)
    if present(s,index) {
@@ -853,7 +884,8 @@ pub fn execute(f:Frame,id:usize)->Flow = {
   return ExitProgram
  }
  if op==73 { // delete
-  erase(s,node_a(nodes,ca),as_text(s,eval(f,node_b(nodes,ca))))
+  if cb!=0 then clear_array(s,resolve_array(s,ca))
+  else erase(s,resolve_array(s,node_a(nodes,ca)),as_text(s,eval(f,node_b(nodes,ca))))
   return Normal
  }
  Normal
@@ -863,10 +895,61 @@ pub fn execute(f:Frame,id:usize)->Flow = {
 // callee's slots. This also handles nested calls to the same function.
 fn bind(f:Frame,formal actual:usize)->Unit = {
  if formal!=0 {
-  let nodes=f.s.nodes
-  let v=if actual==0 then blank() else eval(f,actual)
+  let s=f.s
+  let nodes=s.nodes
+  let storage=node_b(nodes,formal)
+  let pkind=node_c(nodes,formal)
+  let mut is_arr=false
+  let mut owner=0
+  let mut v=blank()
+  if actual==0 {
+   if pkind==2 {
+    is_arr=true
+    owner=storage
+   }
+  } else {
+   let aop=node_op(nodes,actual)
+   if aop==61 {
+    let target=node_a(nodes,actual)
+    if node_b(nodes,actual)==0 {
+     if pkind==1 {
+      fail_state(s.p_state,"cannot pass array to scalar parameter")
+      return ()
+     }
+     is_arr=true
+     owner=resolve_array(s,target)
+    } else if word_get(s.vars,target*3)==6 {
+     if pkind==1 {
+      fail_state(s.p_state,"cannot pass array to scalar parameter")
+      return ()
+     }
+     is_arr=true
+     owner=word_get(s.vars,target*3+1)
+    } else {
+     if pkind==2 {
+      fail_state(s.p_state,"cannot pass scalar to array parameter")
+      return ()
+     }
+     v=load_val(s.vars,s.values,target)
+    }
+   } else {
+    if pkind==2 {
+     fail_state(s.p_state,"cannot pass scalar to array parameter")
+     return ()
+    }
+    v=eval(f,actual)
+   }
+  }
   bind(f,node_tail(nodes,formal),node_tail(nodes,actual))
-  store_plain(f.s.vars,f.s.values,node_b(nodes,formal),v)
+  if is_arr {
+   if actual==0 { clear_array(s,storage) }
+   let si=storage*3
+   word_set(s.vars,si,6)
+   word_set(s.vars,si+1,owner)
+   word_set(s.vars,si+2,0)
+  } else {
+   store_plain(s.vars,s.values,storage,v)
+  }
  }
 }
 
@@ -946,7 +1029,11 @@ pub fn eval_num(f:Frame,id:usize)->f64 = {
  }
  if op==49 {
   let aop=node_op(nodes,a)
-  if aop==1 { return real(var_text_length(s,node_a(nodes,a))) }
+  if aop==1 {
+   let vid=node_a(nodes,a)
+   if b!=0 && word_get(s.vars,vid*3)==6 { return real(array_length(s,word_get(s.vars,vid*3+1))) }
+   return real(var_text_length(s,vid))
+  }
   if aop==7 && node_b(nodes,a)!=0 { return real(read_field_bytes(f,node_b(nodes,a)-1).len) }
   return real(as_text(s,operand(f,a)).len)
  }
@@ -971,7 +1058,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
  }
  if op==8 {
   let key=as_text(s,operand(f,b))
-  return load_val(s.vars,s.values,slot(s,a,key))
+  return load_val(s.vars,s.values,slot(s,resolve_array(s,a),key))
  }
  if op==35 { // =
   let addr=address(f,a)
@@ -1010,7 +1097,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op==27 || op==28 {
   return boolean(test_pattern(f,b,as_text(s,operand(f,a)))!=(op==28))
  }
- if op==29 { return boolean(member(s,b,as_text(s,operand(f,a)))) }
+ if op==29 { return boolean(member(s,resolve_array(s,b),as_text(s,operand(f,a)))) }
  if op==2 { return load_val(s.vars,s.values,a) }
  if op==3 { return number(if reads(s) then record_number(s) else word_get(s.control,23)) }
  if op==4 { return number(if reads(s) then file_number(s) else word_get(s.control,24)) }
@@ -1026,10 +1113,15 @@ pub fn eval(f:Frame,id:usize)->Value = {
   write_at(f,address(f,a),source(line.text))
   return number(1)
  }
+ if op==49 && b!=0 {
+  let vid=node_a(nodes,a)
+  if word_get(s.vars,vid*3)==6 { return number(array_length(s,word_get(s.vars,vid*3+1))) }
+  return number(var_text_length(s,vid))
+ }
  if op==49 || op==51 || op==52 || op==53 || op==54 || op==55 {
   return transform(f,op,a)
  }
- if op==50 { return number(array_length(s,a)) }
+ if op==50 { return number(array_length(s,resolve_array(s,a))) }
  if op==56 { return split(f,a) }
  if op==57 { return locate(f,a) }
  if op==58 || op==59 { return substitute(f,a,op==59) }

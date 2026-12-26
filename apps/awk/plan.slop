@@ -100,7 +100,7 @@ pub fn is_cmp_op(op:usize)->Bool !{} = op>=21 && op<=26
 // A node occupies five words: [opcode, a, b, c, tail]. Expressions use a/b
 // for operands. Statements use tail to link siblings, leaving c for a third
 // branch or a loop body. Node zero is the empty list.
-pub type Program = {p:Reader,nodes:Words,arrays:WordMap,scalars:WordMap,writes:WordMap,functions:WordMap}
+pub type Program = {p:Reader,nodes:Words,arrays:WordMap,scalars:WordMap,writes:WordMap,functions:WordMap,pending:Words}
 pub type Node = {op:usize,a:usize,b:usize,c:usize,tail:usize}
 
 pub fn first_rule(g:Program)->usize = word_get(g.nodes,4)
@@ -187,21 +187,45 @@ fn bin_opcode(t:Bytes)->usize !{} = {
  0
 }
 
-fn formal(g:Program,name:Bytes)->usize = {
+fn formal_node(g:Program,name:Bytes)->usize = {
  let mut id=word_get(g.p.state,3)
  let mut left=word_len(g.nodes)
  while id!=0 decreases left {
   let param=node(g,id)
-  if symbol(g,param.a)==name { return param.b }
+  if symbol(g,param.a)==name { return id }
   id=param.tail
   left=left-1
  }
  0
 }
 
+fn formal(g:Program,name:Bytes)->usize = {
+ let id=formal_node(g,name)
+ if id==0 then 0 else node_b(g.nodes,id)
+}
+
+fn mark_param(g:Program,param_node kind:usize)->Unit = {
+ let cur=node_c(g.nodes,param_node)
+ if cur==0 then word_set(g.nodes,param_node+3,kind)
+ else if cur!=kind { fail(g.p,"parameter used as both scalar and array") }
+}
+
+fn param_node_at(g:Program,fn_id idx:usize)->usize = {
+ let mut cur=node_a(g.nodes,fn_id)
+ let mut left=idx
+ while cur!=0 && left>0 decreases left {
+  cur=node_tail(g.nodes,cur)
+  left=left-1
+ }
+ cur
+}
+
 fn scalar_id(g:Program,name:Bytes)->usize = {
- let local=formal(g,name)
- if local!=0 { return local }
+ let pn=formal_node(g,name)
+ if pn!=0 {
+  mark_param(g,pn,1)
+  return node_b(g.nodes,pn)
+ }
  if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
  if !identifier(name) || map_has(g.arrays,name) { fail(g.p,"expected a scalar variable") }
  map_put(g.scalars,name,1)
@@ -209,8 +233,15 @@ fn scalar_id(g:Program,name:Bytes)->usize = {
 }
 
 fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
- if formal(g,name)!=0 { fail(g.p,"array parameters are unsupported") }
+ let pn=formal_node(g,name)
+ if pn!=0 {
+  mark_param(g,pn,2)
+  return node_b(g.nodes,pn)
+ }
  if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
+ if var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" {
+  fail(g.p,"expected an array name")
+ }
  if !identifier(name) || map_has(g.scalars,name) || map_has(g.p.bindings,name) {
   fail(g.p,"expected an array name")
  }
@@ -223,8 +254,10 @@ pub fn readonly(name:Bytes)->Bool = name=="NR" || name=="FNR" || name=="NF" || n
 fn writable(g:Program,id:usize)->Unit = {
  let v=g.nodes
  let op=node_op(v,id)
- if op==8 then map_put(g.arrays,symbol(g,node_a(v,id)),2)
- else if !is_var_op(op) && op!=7 then fail(g.p,"expected writable argument")
+ if op==8 then {
+  let name=symbol(g,node_a(v,id))
+  if name.len>0 && name[0]!=64 { map_put(g.arrays,name,2) }
+ } else if !is_var_op(op) && op!=7 then fail(g.p,"expected writable argument")
  else if is_var_op(op) {
   if is_readonly_op(op) then fail(g.p,"read-only record variable")
   else map_put(g.writes,symbol(g,node_a(v,id)),1)
@@ -259,17 +292,100 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  let mut first=0
  let mut last=0
  let mut count=0
- if name=="length" && formal(g,peek(p))==0 && map_has(g.arrays,peek(p)) {
-  let saved=word_get(p.state,0)
-  let key=take(p)
-  if eat(p,")") { return build(g,50,array_id(g,key,false),0,0) }
-  if !failed(p) { word_set(p.state,0,saved) }
+ if name=="length" {
+  let next=peek(p)
+  let pn=formal_node(g,next)
+  if pn!=0 {
+   let saved=word_get(p.state,0)
+   let key=take(p)
+   if eat(p,")") {
+    let pk=node_c(g.nodes,pn)
+    let st=node_b(g.nodes,pn)
+    if pk==2 { return build(g,50,st,0,0) }
+    return build(g,49,build(g,1,st,0,0),if pk==1 then 0 else 1,0)
+   }
+   if !failed(p) { word_set(p.state,0,saved) }
+  } else if map_has(g.arrays,next) {
+   let saved=word_get(p.state,0)
+   let key=take(p)
+   if eat(p,")") { return build(g,50,array_id(g,key,false),0,0) }
+   if !failed(p) { word_set(p.state,0,saved) }
+  } else if identifier(next) && !readonly(next) && var_opcode(next)==1 && next!="RS" &&
+            !map_has(p.bindings,next) && !map_has(g.scalars,next) &&
+            !map_has(g.functions,next) && !builtin_name(next) && next!="getline" {
+   let saved=word_get(p.state,0)
+   let key=take(p)
+   if eat(p,")") {
+    let vnode=build(g,1,intern(p.pool,key),0,0)
+    let lnode=build(g,49,vnode,0,0)
+    word_push(g.pending,0)
+    word_push(g.pending,lnode)
+    return lnode
+   }
+   if !failed(p) { word_set(p.state,0,saved) }
+  }
  }
+ let is_user=map_has(g.functions,name)
+ let fn_id=if is_user then map_get(g.functions,name) else 0
  if !eat(p,")") {
   while !failed(p) decreases left(p) {
-   let second=name=="split" && count==1
-   let arg=if second then build(g,61,array_id(g,take(p),true),0,0)
-    else expr(g,0,depth+1)
+   let mut arg=0
+   if is_user {
+    let pn=param_node_at(g,fn_id,count)
+    let expected=if pn!=0 then node_c(g.nodes,pn) else 0
+    let saved=word_get(p.state,0)
+    let tok=peek(p)
+    let mut handled=false
+    if identifier(tok) && !readonly(tok) && var_opcode(tok)==1 && tok!="RS" &&
+       !map_has(g.functions,tok) && !builtin_name(tok) && tok!="getline" {
+     let t=take(p)
+     if peek(p)=="," || peek(p)==")" {
+      handled=true
+      let cpn=formal_node(g,t)
+      if cpn!=0 {
+       let cst=node_b(g.nodes,cpn)
+       let ck=node_c(g.nodes,cpn)
+       if expected==2 {
+        mark_param(g,cpn,2)
+        arg=build(g,61,cst,0,0)
+       } else if expected==1 {
+        mark_param(g,cpn,1)
+        arg=build(g,1,cst,0,0)
+       } else if ck==2 {
+        arg=build(g,61,cst,0,0)
+       } else if ck==1 {
+        arg=build(g,1,cst,0,0)
+       } else {
+        arg=build(g,61,cst,1,0)
+       }
+      } else if map_has(g.arrays,t) {
+       if expected==1 { fail(p,"cannot pass array to scalar parameter") }
+       arg=build(g,61,array_id(g,t,expected==2),0,0)
+      } else if map_has(g.scalars,t) || map_has(p.bindings,t) {
+       if expected==2 { fail(p,"expected an array argument") }
+       arg=build(g,1,scalar_id(g,t),0,0)
+      } else if expected==2 {
+       arg=build(g,61,array_id(g,t,true),0,0)
+      } else if expected==1 {
+       arg=build(g,1,scalar_id(g,t),0,0)
+      } else {
+       arg=build(g,1,intern(p.pool,t),0,0)
+       word_push(g.pending,1)
+       word_push(g.pending,arg)
+      }
+     } else if !failed(p) {
+      word_set(p.state,0,saved)
+     }
+    }
+    if !handled {
+     arg=expr(g,0,depth+1)
+     if expected==2 { fail(p,"expected an array argument") }
+    }
+   } else {
+    let second=name=="split" && count==1
+    arg=if second then build(g,61,array_id(g,take(p),true),0,0)
+     else expr(g,0,depth+1)
+   }
    if first==0 then { first=arg } else link(g,last,arg)
    last=arg
    count=count+1
@@ -277,8 +393,7 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
   }
   expect(p,")")
  }
- if map_has(g.functions,name) {
-  let fn_id=map_get(g.functions,name)
+ if is_user {
   if count>node_c(g.nodes,fn_id) { fail(p,"too many function arguments") }
   return build(g,47,fn_id,first,0)
  }
@@ -603,9 +718,23 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
   return build(g,72,code,0,0)
  }
  if eat(p,"delete") {
-  let entry=primary(g,depth+1)
-  if node_op(g.nodes,entry)!=8 then fail(p,"expected array element") else writable(g,entry)
-  return build(g,73,entry,0,0)
+  let t=take(p)
+  if !identifier(t) || readonly(t) || t=="RS" || builtin_name(t) || map_has(g.functions,t) {
+   fail(p,"expected array or array element")
+   return 0
+  }
+  if eat(p,"[") {
+   let key=subscript(g,expr(g,0,depth+1),depth)
+   expect(p,"]")
+   let entry=build(g,8,array_id(g,t,true),key,0)
+   writable(g,entry)
+   return build(g,73,entry,0,0)
+  }
+  if !boundary(p) {
+   fail(p,"expected array or array element")
+   return 0
+  }
+  return build(g,73,array_id(g,t,true),1,0)
  }
  if eat(p,"next") {
   if word_get(p.state,5)!=0 then fail(p,"next inside function")
@@ -682,7 +811,7 @@ fn definition(g:Program)->Unit = {
   while !failed(p) decreases left(p) {
    let param=take(p)
    if !identifier(param) || readonly(param) || param=="RS" || formal(g,param)!=0 {
-    fail(p,"invalid or duplicate scalar parameter")
+    fail(p,"invalid or duplicate parameter")
     break
    }
    if count==96 {
@@ -709,7 +838,7 @@ fn definition(g:Program)->Unit = {
 }
 
 pub fn parse(p:Reader)->Program = {
- let g=Program(p,words(5),word_map(),word_map(),word_map(),word_map())
+ let g=Program(p,words(5),word_map(),word_map(),word_map(),word_map(),words(0))
  let mut last=0
  while !failed(p) && peek(p)!="" decreases left(p) {
   if eat(p,";") { continue }
@@ -720,6 +849,20 @@ pub fn parse(p:Reader)->Program = {
   let id=rule(g)
   link(g,last,id)
   last=id
+ }
+ let mut pi=0
+ while pi+1<word_len(g.pending) decreases word_len(g.pending)-pi {
+  let pkind=word_get(g.pending,pi)
+  let pnode=word_get(g.pending,pi+1)
+  let name=symbol(g,if pkind==0 then node_a(g.nodes,node_a(g.nodes,pnode)) else node_a(g.nodes,pnode))
+  if map_has(g.arrays,name) {
+   word_set(g.nodes,pnode,if pkind==0 then 50 else 61)
+   word_set(g.nodes,pnode+1,intern(p.pool,name))
+   word_set(g.nodes,pnode+2,0)
+  } else {
+   map_put(g.scalars,name,1)
+  }
+  pi=pi+2
  }
  for i in 0..map_len(g.arrays) {
   let name=map_key(g.arrays,i)

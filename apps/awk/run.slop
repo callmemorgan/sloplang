@@ -106,7 +106,7 @@ fn records(g:Program,ranges:Words,s:State,plan:Scan,batch:Batch,prior:Row,src:By
 
 fn dispatch(g:Program,ranges:Words,s:State,plan:Scan,rplan:RangePlan,batch:Batch,vm:Vm,prior:Row,src:Bytes)->Row = {
  if rplan.rule_id!=0 { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else scan_prefilter(g,s,ranges,rplan,prior,src) }
- if vm.ok { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else vm_rows(g,s,vm,prior,src) }
+ if vm.ok { return if src.len==0 || failed_state(s.p_state) || exiting(s) then prior else vm_rows(g,s,vm,ranges,prior,src) }
  records(g,ranges,s,plan,batch,prior,src)
 }
 

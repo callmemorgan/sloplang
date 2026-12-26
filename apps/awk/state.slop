@@ -80,7 +80,7 @@ pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words,arrays:Wor
 pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,field_spans:Words,
  control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
- split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor}
+ pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
 pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
@@ -233,7 +233,7 @@ pub fn state(g:Program)->State = {
  for i in 0..64 { text_set(sk,i,number_text(i+1)) }
  let s=State(g.nodes,words(n*3),word_map(),words(5),words(n),
   buffer(),buffer(),strings(),strings(),words(2),ctrl,p.pool,p.state,
-  words(1),words(1),words(word_len(g.nodes)/5+2),
+  words(1),words(1),words(word_len(g.nodes)/5+2),words((word_len(g.nodes)/5+2)*2),
   sk,words(n),words(1),
   Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays))
  store(s,ofmt_id,string("%.6g"))
@@ -307,6 +307,9 @@ pub fn array_length(s:State,owner:usize)->usize !{state} = {
  }
  count
 }
+
+pub fn resolve_array(s:State,id:usize)->usize !{state} =
+ if word_get(s.vars,id*3)==6 then word_get(s.vars,id*3+1) else id
 
 pub fn clear_array(s:State,owner:usize)->Unit = {
  let mut link=word_get(s.heads,owner)
