@@ -293,10 +293,14 @@ fn main()->Unit = {
  let report=capture_for(cmd,view,40)
 }
 """
-        p = subprocess.run([ROOT / "build/slopc", "--json", "--file", ROOT / "examples/hello.slop",
-                            "--overlay-stdin"], input=data, capture_output=True)
+        command = [ROOT / "build/slopc", "--json", "--file", ROOT / "examples/hello.slop", "--overlay-stdin"]
+        p = subprocess.run(command, input=data, capture_output=True)
         self.assertEqual((p.returncode, p.stdout), (1, b""))
-        self.assertIn(b"view is ByteView, but this place needs Bytes", p.stderr)
+        issue = json.loads(p.stderr)
+        self.assertEqual((issue["code"], issue["actual"], issue["argument"]), ("byte_loan", "ByteView", 2))
+        self.assertIn("vec_bytes(view)", issue["message"])
+        fixed = subprocess.run(command, input=data.replace(b",view,", b",vec_bytes(view),"), capture_output=True)
+        self.assertEqual((fixed.returncode, fixed.stderr), (0, b""))
 
     def test_worker_loss_does_not_implicitly_replay_side_effects(self):
         self.suite.write_text("charge\tx\t\t\t\t0\nsibling\tx\t\tgood\\n\t\t0\n")
