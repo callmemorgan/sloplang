@@ -221,6 +221,30 @@ class ParallelTests(AppTests):
         # Without -r a blank item still gets a job.
         self.assertEqual(self.invoke("-k", "echo", "x/{}", data=b"a\n\nb\n").stdout, b"x/a\nx/\nx/b\n")
 
+    def test_skipped_blank_records_can_exceed_the_job_limit(self):
+        blank = b" \t" * 70000
+        for flags, delim in [((), b"\n"), (("-d,",), b","), (("-0",), b"\0")]:
+            with self.subTest(flags=flags):
+                data = delim.join([blank, b"a", b"    ", b"b", blank])
+                self.assertEqual(self.docs("-rs9", "--dry-run", *flags, "-n2", "echo", data=data),
+                                 [["echo", "a", "b"]])
+                self.assertEqual(self.invoke("-rs9", *flags, "echo", data=blank + b"x", status=2, errors=True).stdout, b"")
+                self.assertEqual(self.invoke("-rs9", *flags, "echo", data=b"x" + blank, status=2, errors=True).stdout, b"")
+        self.assertEqual(self.invoke("-r", "--pipe", "cat", data=blank * 8 + b"\nok\n").stdout, b"ok\n")
+        self.invoke("-s9", "echo", data=blank, status=2, errors=True)
+
+    def test_tight_limits_allow_a_short_job_number(self):
+        # echo, 1, 12345 and their three terminators take exactly 13 bytes.
+        self.assertEqual(self.docs("-s13", "--dry-run", "echo", "{#}", data=b"12345\n"),
+                         [["echo", "1", "12345"]])
+        self.assertEqual(self.docs("-s10", "--dry-run", "echo", "{#}{#}", ":::", "x"),
+                         [["echo", "11", "x"]])
+        # Don't regroup jobs that already fit. The last item needs the spare byte at job 10.
+        rows = self.docs("-s13", "-n2", "--dry-run", "echo", "{#}", data=b"aa\n" * 9 + b"abcd")
+        self.assertEqual(rows, [["echo", str(i), "aa"] for i in range(1, 10)] + [["echo", "10", "abcd"]])
+        self.invoke("-s13", "--dry-run", "echo", "{#}", data=b"123456", status=2, errors=True)
+        self.invoke("-s13", "--xargs", "--dry-run", "echo", "{#}", data=b"12345", status=2, errors=True)
+
     def test_groups_leave_room_for_long_job_numbers(self):
         # The limits fit ten items in the first 999 jobs.
         items = [str(n % 10) for n in range(10300)]

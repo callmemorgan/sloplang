@@ -2,7 +2,8 @@ use apps.parallel.options.{Options}
 
 // One partial item and one partial batch survive across reads. The state
 // words hold the batch count, an unfinished quote, the item-started bit and
-// the number of finished batches.
+// the number of finished batches. The last bit remembers a long blank
+// record whose remaining bytes have yet to arrive.
 pub type Reader = {item:Buffer,group:Buffer,state:Words,space:usize,items:usize,numbers:usize}
 pub type Group = {next:usize,data:Bytes}
 type Piece = {next:usize,data:Bytes,present:Bool}
@@ -21,20 +22,25 @@ pub fn reader(o:Options)->Reader = {
       at=find_bytes(a,at+3,"{#}")
     }
   }
+  // A one-digit job number leaves the most room for a single item.
   // Dynamic templates are checked again after substitution.
+  if o.xargs || o.pipe || templated { numbers=0 }
+  size=size-2*numbers
   let space=if o.pipe then 1048576 else if templated then o.limit
             else if size<o.limit then o.limit-size else 0
   let slots=4095-(o.end-o.first)
   let batch=if o.pipe || templated || o.batch<slots then o.batch else slots
-  Reader(buffer(),buffer(),words(4),space,batch,if o.xargs || o.pipe || templated then 0 else numbers)
+  Reader(buffer(),buffer(),words(5),space,batch,numbers)
 }
 
-// The space for items counts {#} as three bytes, which holds a job number up
-// to 999. Later numbers leave less room.
-fn room(r:Reader)->usize = {
+// Keep the old grouping, which reserves at least three bytes for {#}.
+// Before rejecting an item, check whether it fits by itself with the
+// actual number of digits.
+fn room(r:Reader,alone:Bool)->usize = {
   if r.numbers==0 { return r.space }
   let digits=number_text(word_get(r.state,3)+1).len
-  let extra=if digits>3 then r.numbers*(digits-3) else 0
+  let width=if alone || digits>3 then digits else 3
+  let extra=r.numbers*(width-1)
   if extra<r.space then r.space-extra else 0
 }
 
@@ -43,7 +49,12 @@ fn line(r:Reader,o:Options,data:Bytes,start:usize)->Result[Piece,Bytes] = {
   let next=if end==data.len then end else end+1
   let part=data[start..if o.pipe then next else end]
   if !o.pipe && contains(part,0) { return Err("NUL in an argument, use -0 for NUL-delimited input") }
-  if part.len>r.space-buf_size(r.item) { return Err("input item is too large") }
+  if part.len>r.space-buf_size(r.item) || word_get(r.state,4)!=0 {
+    if !o.skip || !blank(o,buf_bytes(r.item)) || !blank(o,part) { return Err("input item is too large") }
+    buf_clear(r.item)
+    word_set(r.state,4,if end==data.len then 1 else 0)
+    return Ok(Piece(next,"",false))
+  }
   if end==data.len {
     buf_append(r.item,part)
     return Ok(Piece(next,"",false))
@@ -105,9 +116,10 @@ fn blank(o:Options,item:Bytes)->Bool = {
 fn add_item(r:Reader,o:Options,item:Bytes)->Result[Bytes,Bytes] = {
   if o.skip && blank(o,item) { return Ok("") }
   let size=if o.pipe then item.len else item.len+1
-  let space=room(r)
-  if size>space || r.items==0 { return Err("input item exceeds the job size limit") }
-  let prior=if buf_size(r.group)>space-size then finish(r) else ""
+  let space=room(r,false)
+  if (size>space && size>room(r,true)) || r.items==0 { return Err("input item exceeds the job size limit") }
+  let used=buf_size(r.group)
+  let prior=if used>0 && (size>space || used>space-size) then finish(r) else ""
   buf_append(r.group,item)
   if !o.pipe { buf_push(r.group,0) }
   word_set(r.state,0,word_get(r.state,0)+1)
