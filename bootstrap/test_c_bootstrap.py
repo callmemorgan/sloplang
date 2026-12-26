@@ -100,6 +100,21 @@ class NativeBootstrapTests(unittest.TestCase):
                 finally:
                     path.write_bytes(content)
 
+    def test_upgrade_from_a_compiler_without_bitwise_operations(self):
+        # The previous compiler accepted the probe with a union and a shared
+        # arm, but rejected the operators in the new revision code.
+        old = self.work / "old-compiler"
+        old.write_text("""#!/bin/sh
+case $(cat) in
+    *'+%'*|*')|1'*) echo 'compile 0 1 unsupported operator' >&2; exit 1 ;;
+esac
+cat bootstrap/snapshot/slopc.c
+""")
+        old.chmod(0o755)
+        self.make("selfhost", f"SLOPC={old}")
+        self.assertTrue((self.build / "seed").is_file())
+        self.assertEqual((self.build / "stage3.c").read_bytes(), (self.work / SNAPSHOT).read_bytes())
+
     def test_failed_control_or_partial_probe_is_not_an_upgrade(self):
         # Never turn a broken compiler into a successful seed rebuild.
         for message, status, partial in (("syntax 0 1 old syntax", 1, ""),

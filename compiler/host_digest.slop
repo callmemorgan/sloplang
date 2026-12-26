@@ -1,43 +1,24 @@
 // Unkeyed BLAKE2s-256 for edit revisions (RFC 7693, sections 2 and 3).
-// Compiler arithmetic is checked usize. Keep every intermediate within a
-// 32-bit word, even on a 64-bit host. This is a change detector.
-fn digest_add(a b:usize)->usize =
- if a<=4294967295-b then a+b else a-(4294967295-b)-1
+// This is a change detector. Its words have 32 bits and a usize can have
+// 64, so sums and rotations drop the upper half.
+type DigestColumn = {a:usize,b:usize,c:usize,d:usize}
 
-// Compiler mode has no bitwise operators. Build a byte XOR table
-// once per query by peeling one low bit off each operand.
-fn digest_table()->Words = {
- let table=words(65536)
- for a in 0..256 {
-  for b in 0..256 {
-   let high=word_get(table,a/2*256+b/2)
-   word_set(table,a*256+b,2*high+(a+b)%2)
-  }
- }
- table
-}
+fn digest_add(a b:usize)->usize = (a+%b)&4294967295
+fn digest_rotate(x bits:usize)->usize = (x>>bits | x<<(32-bits))&4294967295
 
-fn digest_xor(table:Words,a b:usize)->usize =
- word_get(table,a%256*256+b%256) +
- word_get(table,a/256%256*256+b/256%256)*256 +
- word_get(table,a/65536%256*256+b/65536%256)*65536 +
- word_get(table,a/16777216*256+b/16777216)*16777216
-
-fn digest_rotate(x divisor:usize)->usize =
- x/divisor+x%divisor*(4294967295/divisor+1)
-
-fn digest_mix(tab v:Words,a b c d x y:usize)->Unit = {
- let first=digest_add(digest_add(word_get(v,a),word_get(v,b)),x)
- let lower=digest_rotate(digest_xor(tab,word_get(v,d),first),65536)
- let third=digest_add(word_get(v,c),lower)
- let upper=digest_rotate(digest_xor(tab,word_get(v,b),third),4096)
- let left=digest_add(digest_add(first,upper),y)
- let bottom=digest_rotate(digest_xor(tab,lower,left),256)
+// The low four bits of each letter choose a message word: p is 0, a is 1
+// and o is 15.
+fn digest_mix(v:DigestColumn,block:Words,row:Bytes,i:usize)->DigestColumn = {
+ let x=word_get(block,widen(row[i])&15)
+ let y=word_get(block,widen(row[i+1])&15)
+ let first=digest_add(v.a+%v.b,x)
+ let lower=digest_rotate(v.d^first,16)
+ let third=digest_add(v.c,lower)
+ let upper=digest_rotate(v.b^third,12)
+ let left=digest_add(first+%upper,y)
+ let bottom=digest_rotate(lower^left,8)
  let right=digest_add(third,bottom)
- word_set(v,a,left)
- word_set(v,b,digest_rotate(digest_xor(tab,upper,right),128))
- word_set(v,c,right)
- word_set(v,d,bottom)
+ DigestColumn(left,digest_rotate(upper^right,7),right,bottom)
 }
 
 fn digest_iv()->Words = {
@@ -53,27 +34,48 @@ fn digest_iv()->Words = {
  v
 }
 
-// Each letter encodes a message word, a through p.
-fn digest_rounds(tab v block:Words)->Unit = {
- let schedule="abcdefghijklmnopokeijpngbmaclhfdlimafcpnkodghbjehjdbnmlocgfkeapijafhcekpoblmgidncmgkalidenhfpobjmfbponekahgdjcilnlhombdjfapeigckgpojldaimcnhbekfkciehgbfpljodmna"
- for i in 0..10 {
-  let row=schedule[i*16..i*16+16]
-  for j in 0..8 {
-   let x=word_get(block,widen(row[j*2])-97)
-   let y=word_get(block,widen(row[j*2+1])-97)
-   let offset=j/4
-   digest_mix(tab,v,j%4,4+(j+offset)%4,8+(j+offset*2)%4,12+(j+offset*3)%4,x,y)
-  }
- }
+fn digest_column(h iv:Words,i flag:usize)->DigestColumn =
+ DigestColumn(word_get(h,i),word_get(h,i+4),word_get(iv,i),word_get(iv,i+4)^flag)
+
+fn digest_store(h:Words,i:usize,v:DigestColumn)->Unit = {
+ word_set(h,i,word_get(h,i)^v.a^v.c)
+ word_set(h,i+4,word_get(h,i+4)^v.b^v.d)
 }
 
-fn digest_word(src:Bytes,start:usize)->usize = {
- let mut value=0
- for i in 0..4 {
-  let pos=start+(3-i)
-  value=value*256+(if pos<src.len then widen(src[pos]) else 0)
+// Each round mixes the four columns, then the four diagonals. The state is
+// in local records, because every read from Words checks its index.
+fn digest_block(h iv block:Words,low high last:usize)->Unit = {
+ let schedule="pabcdefghijklmnonjdhiomfalpbkgeckhlpebomjncfgaidgicamlknbfejdpohipegbdjonaklfhcmblfjpkhcdmgeonaileaonmdjpgfcibhkmkgnlaciepodhfbjfonikcphlbmgadjejbhdgfaeokinclmp"
+ let mut p=digest_column(h,iv,0,low)
+ let mut q=digest_column(h,iv,1,high)
+ let mut r=digest_column(h,iv,2,last)
+ let mut s=digest_column(h,iv,3,0)
+ for i in 0..10 {
+  let row=schedule[i*16..i*16+16]
+  p=digest_mix(p,block,row,0)
+  q=digest_mix(q,block,row,2)
+  r=digest_mix(r,block,row,4)
+  s=digest_mix(s,block,row,6)
+  let e=digest_mix(DigestColumn(p.a,q.b,r.c,s.d),block,row,8)
+  let f=digest_mix(DigestColumn(q.a,r.b,s.c,p.d),block,row,10)
+  let g=digest_mix(DigestColumn(r.a,s.b,p.c,q.d),block,row,12)
+  let t=digest_mix(DigestColumn(s.a,p.b,q.c,r.d),block,row,14)
+  p=DigestColumn(e.a,t.b,g.c,f.d)
+  q=DigestColumn(f.a,e.b,t.c,g.d)
+  r=DigestColumn(g.a,f.b,e.c,t.d)
+  s=DigestColumn(t.a,g.b,f.c,e.d)
  }
- value
+ digest_store(h,0,p)
+ digest_store(h,1,q)
+ digest_store(h,2,r)
+ digest_store(h,3,s)
+}
+
+fn digest_load(block:Words,src:Bytes)->Unit = {
+ for i in 0..16 {
+  let j=4*i
+  word_set(block,i,widen(src[j]) | widen(src[j+1])<<8 | widen(src[j+2])<<16 | widen(src[j+3])<<24)
+ }
 }
 
 fn digest_hex(state:Words)->Bytes = {
@@ -91,28 +93,21 @@ fn digest_hex(state:Words)->Bytes = {
 }
 
 fn focus_digest(src:Bytes)->Bytes = {
- let tab=digest_table()
  let iv=digest_iv()
  let h=digest_iv()
- word_set(h,0,digest_xor(tab,word_get(h,0),16842784))
- let v=words(16)
+ word_set(h,0,word_get(h,0)^16842784)
  let block=words(16)
- let last=if src.len==0 then 0 else (src.len-1)/64
- for k in 0..last+1 {
-  for i in 0..8 {
-   word_set(v,i,word_get(h,i))
-   word_set(v,i+8,word_get(iv,i))
-  }
-  let end=if k==last then src.len else (k+1)*64
-  let high=end/65536/65536
-  word_set(v,12,digest_xor(tab,word_get(v,12),end-high*65536*65536))
-  word_set(v,13,digest_xor(tab,word_get(v,13),high))
-  if k==last { word_set(v,14,4294967295-word_get(v,14)) }
-  for i in 0..16 { word_set(block,i,digest_word(src,k*64+i*4)) }
-  digest_rounds(tab,v,block)
-  for i in 0..8 {
-   word_set(h,i,digest_xor(tab,word_get(h,i),digest_xor(tab,word_get(v,i),word_get(v,i+8))))
-  }
+ // The last block can be full. It alone is padded and carries a mark.
+ let full=if src.len==0 then 0 else (src.len-1)/64
+ for k in 0..full {
+  let end=k*64+64
+  digest_load(block,src[k*64..end])
+  digest_block(h,iv,block,end&4294967295,end/65536/65536,0)
  }
+ let tail=buffer()
+ buf_append(tail,src[full*64..src.len])
+ while buf_size(tail)<64 decreases 64-buf_size(tail) { buf_push(tail,0) }
+ digest_load(block,buf_take_bytes(tail))
+ digest_block(h,iv,block,src.len&4294967295,src.len/65536/65536,4294967295)
  digest_hex(h)
 }

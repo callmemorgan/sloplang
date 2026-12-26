@@ -814,9 +814,11 @@ fn main()->Unit = {
         self.assertNotIn("matches", error)
 
     def test_stdin_revisions_have_independent_digest_vectors(self):
-        # Frame the raw bytes independently, including the compiler image.
+        # Frame the raw bytes independently, including the compiler image. The
+        # last block of a digest gets every possible length.
+        self.env["SLOP_FOCUS_EXE"] = str(SLOPC)
         compiler = SLOPC.read_bytes()
-        for n in (0, 1, 63, 64, 65, 4096):
+        for n in (*range(66), 4096):
             code = b"fn main()->Unit = () //" + b"x"*n
             digest = hashlib.blake2s(b"slop-focus-v1\n")
             for item in (compiler, b"program", b"native", b"main", b"", b"0", code):

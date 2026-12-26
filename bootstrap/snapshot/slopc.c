@@ -5,6 +5,7 @@
 #define _FILE_OFFSET_BITS 64
 #endif
 #include "runtime.h"
+#include "integers.h"
 #include "system.h"
 static Token sl_next_token(Bytes, size_t);
 #define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})
@@ -18,6 +19,13 @@ size_t f_line;
 size_t f_column;
 } ty_SourcePosition;
 SL_LOCAL ty_SourcePosition sl_SourcePosition(size_t v_line, size_t v_column) { return (ty_SourcePosition){v_line, v_column}; }
+typedef struct {
+size_t f_a;
+size_t f_b;
+size_t f_c;
+size_t f_d;
+} ty_DigestColumn;
+SL_LOCAL ty_DigestColumn sl_DigestColumn(size_t v_a, size_t v_b, size_t v_c, size_t v_d) { return (ty_DigestColumn){v_a, v_b, v_c, v_d}; }
 typedef struct {
 size_t f_site;
 size_t f_target;
@@ -904,13 +912,13 @@ static void sl_chain_issue(Compiler * v_self, size_t v_operand, Bytes v_op);
 static void sl_implication_issue(Compiler * v_self, size_t v_id, Bytes v_op);
 static void sl_grouping_issue(Compiler * v_self, size_t v_n, Bytes v_message);
 static size_t sl_digest_add(size_t v_a, size_t v_b);
-static Words sl_digest_table(void);
-static size_t sl_digest_xor(Words v_table, size_t v_a, size_t v_b);
-static size_t sl_digest_rotate(size_t v_x, size_t v_divisor);
-static void sl_digest_mix(Words v_tab, Words v_v, size_t v_a, size_t v_b, size_t v_c, size_t v_d, size_t v_x, size_t v_y);
+static size_t sl_digest_rotate(size_t v_x, size_t v_bits);
+static ty_DigestColumn sl_digest_mix(ty_DigestColumn v_v, Words v_block, Bytes v_row, size_t v_i);
 static Words sl_digest_iv(void);
-static void sl_digest_rounds(Words v_tab, Words v_v, Words v_block);
-static size_t sl_digest_word(Bytes v_src, size_t v_start);
+static ty_DigestColumn sl_digest_column(Words v_h, Words v_iv, size_t v_i, size_t v_flag);
+static void sl_digest_store(Words v_h, size_t v_i, ty_DigestColumn v_v);
+static void sl_digest_block(Words v_h, Words v_iv, Words v_block, size_t v_low, size_t v_high, size_t v_last);
+static void sl_digest_load(Words v_block, Bytes v_src);
 static Bytes sl_digest_hex(Words v_state);
 static Bytes sl_focus_digest(Bytes v_src);
 static void sl_usage(void);
@@ -1295,6 +1303,7 @@ static bool sl_signed_integer(ty_Type v_t);
 static bool sl_integer_output(Bytes v_name);
 static bool sl_integer_primitive(Bytes v_name);
 static bool sl_arithmetic_type(const Compiler * v_self, ty_Type v_t);
+static bool sl_whole_number(const Compiler * v_self, ty_Type v_t);
 static void sl_check_literal(Compiler * v_self, size_t v_id, ty_Type v_t, bool v_negative);
 static void sl_check_minus(Compiler * v_self, size_t v_id, ty_Type v_want);
 static void sl_check_integer_argument(Compiler * v_self, size_t v_arg, Bytes v_name);
@@ -6092,9 +6101,9 @@ static void sl_emit_translation(Compiler * v_self, bool v_driver) {
 (void)v_self;
 (void)v_driver;
 size_t t_21;
-ty_Type t_65;
-size_t t_182;
-ty_Type t_192;
+ty_Type t_52;
+size_t t_169;
+ty_Type t_179;
 {
 bool v_compiler = sl_compiler_mode(v_self);
 (void)v_compiler;
@@ -6109,19 +6118,13 @@ sl_write(v_self, SL_BYTES("#define SLOP_USE_CLOCK 1\n"));
 }
 }
 sl_write(v_self, SL_BYTES("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n"));
-sl_write(v_self, SL_BYTES("#include \"runtime.h\"\n"));
-if ((!v_compiler)) {
-{
-sl_write(v_self, SL_BYTES("#include \"integers.h\"\n"));
-}
-}
-sl_write(v_self, SL_BYTES("#include \"system.h\"\n"));
+sl_write(v_self, SL_BYTES("#include \"runtime.h\"\n#include \"integers.h\"\n#include \"system.h\"\n"));
 if (sl_hosted(v_self)) {
 sl_write(v_self, SL_BYTES("static Token sl_next_token(Bytes, size_t);\n"));
 } else {
 if (v_compiler) {
 {
-if (t_65 = sl_return_type(v_self, SL_BYTES("collect_templates")), (!eq_Type(t_65, sl_TUnknown()))) {
+if (t_52 = sl_return_type(v_self, SL_BYTES("collect_templates")), (!eq_Type(t_52, sl_TUnknown()))) {
 {
 sl_write(v_self, SL_BYTES("#define SLOP_TEMPLATE_TABLE 1\n"));
 }
@@ -6170,9 +6173,9 @@ sl_write(v_self, SL_BYTES("#include \"compile_driver.c\"\n"));
 } else {
 if (v_driver) {
 {
-bool v_input = (t_182 = sl_arg_count(v_self, SL_BYTES("main")), (t_182==((size_t)1)));
+bool v_input = (t_169 = sl_arg_count(v_self, SL_BYTES("main")), (t_169==((size_t)1)));
 (void)v_input;
-bool v_unit = (t_192 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_192, sl_TUnit())));
+bool v_unit = (t_179 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_179, sl_TUnit())));
 (void)v_unit;
 if (v_input) {
 {
@@ -9364,104 +9367,53 @@ sl_finish_diagnostic(v_self, (t_25 = sl_source_start(v_self, v_n), t_29 = sl_sou
 static size_t sl_digest_add(size_t v_a, size_t v_b) {
 (void)v_a;
 (void)v_b;
-size_t t_28;
-return ((v_a<=sub(((size_t)4294967295), v_b)) ? add(v_a, v_b) : (t_28 = sub(v_a, sub(((size_t)4294967295), v_b)), sub(t_28, ((size_t)1))));
-}
-static Words sl_digest_table(void) {
-size_t t_32;
-size_t t_28;
-size_t t_53;
-size_t t_50;
-size_t t_59;
-size_t t_64;
-Words v_table = sl_words(((size_t)65536));
-(void)v_table;
-{
-size_t v_a = ((size_t)0);
-size_t stop = ((size_t)256);
-for (; v_a < stop; ++v_a) {
-{
-size_t v_b = ((size_t)0);
-size_t stop = ((size_t)256);
-for (; v_b < stop; ++v_b) {
-size_t v_high = sl_word_get(v_table, (t_32 = (t_28 = sl_div(v_a, ((size_t)2)), sl_mul(t_28, ((size_t)256))), add(t_32, sl_div(v_b, ((size_t)2)))));
-(void)v_high;
-(t_53 = (t_50 = sl_mul(v_a, ((size_t)256)), add(t_50, v_b)), sl_word_set(v_table, t_53, (t_59 = sl_mul(((size_t)2), v_high), add(t_59, (t_64 = add(v_a, v_b), sl_rem(t_64, ((size_t)2)))))));
-}}
-}}
-return v_table;
-}
-static size_t sl_digest_xor(Words v_table, size_t v_a, size_t v_b) {
-(void)v_table;
-(void)v_a;
-(void)v_b;
-size_t t_98;
-size_t t_64;
-size_t t_30;
-size_t t_22;
-size_t t_18;
-size_t t_59;
-size_t t_47;
-size_t t_43;
-size_t t_39;
-size_t t_53;
-size_t t_93;
-size_t t_81;
-size_t t_77;
-size_t t_73;
-size_t t_87;
-size_t t_119;
-size_t t_111;
-size_t t_107;
-return (t_98 = (t_64 = (t_30 = sl_word_get(v_table, (t_22 = (t_18 = sl_rem(v_a, ((size_t)256)), sl_mul(t_18, ((size_t)256))), add(t_22, sl_rem(v_b, ((size_t)256))))), add(t_30, (t_59 = sl_word_get(v_table, (t_47 = (t_43 = (t_39 = sl_div(v_a, ((size_t)256)), sl_rem(t_39, ((size_t)256))), sl_mul(t_43, ((size_t)256))), add(t_47, (t_53 = sl_div(v_b, ((size_t)256)), sl_rem(t_53, ((size_t)256)))))), sl_mul(t_59, ((size_t)256))))), add(t_64, (t_93 = sl_word_get(v_table, (t_81 = (t_77 = (t_73 = sl_div(v_a, ((size_t)65536)), sl_rem(t_73, ((size_t)256))), sl_mul(t_77, ((size_t)256))), add(t_81, (t_87 = sl_div(v_b, ((size_t)65536)), sl_rem(t_87, ((size_t)256)))))), sl_mul(t_93, ((size_t)65536))))), add(t_98, (t_119 = sl_word_get(v_table, (t_111 = (t_107 = sl_div(v_a, ((size_t)16777216)), sl_mul(t_107, ((size_t)256))), add(t_111, sl_div(v_b, ((size_t)16777216))))), sl_mul(t_119, ((size_t)16777216)))));
-}
-static size_t sl_digest_rotate(size_t v_x, size_t v_divisor) {
-(void)v_x;
-(void)v_divisor;
 size_t t_12;
-size_t t_18;
-size_t t_25;
-return (t_12 = sl_div(v_x, v_divisor), add(t_12, (t_18 = sl_rem(v_x, v_divisor), sl_mul(t_18, (t_25 = sl_div(((size_t)4294967295), v_divisor), add(t_25, ((size_t)1)))))));
+return (t_12 = slop_int_usize_wrap_add(v_a, v_b), slop_int_usize_and(t_12, ((size_t)4294967295)));
 }
-static void sl_digest_mix(Words v_tab, Words v_v, size_t v_a, size_t v_b, size_t v_c, size_t v_d, size_t v_x, size_t v_y) {
-(void)v_tab;
-(void)v_v;
-(void)v_a;
-(void)v_b;
-(void)v_c;
-(void)v_d;
+static size_t sl_digest_rotate(size_t v_x, size_t v_bits) {
 (void)v_x;
-(void)v_y;
-size_t t_30;
+(void)v_bits;
 size_t t_23;
-size_t t_48;
-size_t t_45;
-size_t t_60;
-size_t t_78;
-size_t t_75;
+size_t t_12;
+return (t_23 = (t_12 = slop_int_usize_shr(v_x, (uint64_t)v_bits), slop_int_usize_or(t_12, slop_int_usize_shl(v_x, (uint64_t)sub(((size_t)32), v_bits)))), slop_int_usize_and(t_23, ((size_t)4294967295)));
+}
+static ty_DigestColumn sl_digest_mix(ty_DigestColumn v_v, Words v_block, Bytes v_row, size_t v_i) {
+(void)v_v;
+(void)v_block;
+(void)v_row;
+(void)v_i;
+size_t t_24;
+size_t t_43;
+size_t t_59;
+size_t t_54;
+size_t t_72;
+size_t t_68;
+size_t t_81;
+size_t t_94;
 size_t t_90;
-size_t t_104;
-size_t t_138;
-{
-size_t v_first = (t_30 = (t_23 = sl_word_get(v_v, v_a), sl_digest_add(t_23, sl_word_get(v_v, v_b))), sl_digest_add(t_30, v_x));
+size_t t_106;
+size_t t_118;
+size_t t_143;
+size_t t_140;
+size_t v_x = sl_word_get(v_block, (t_24 = sl_widen(at(v_row, v_i)), slop_int_usize_and(t_24, ((size_t)15))));
+(void)v_x;
+size_t v_y = sl_word_get(v_block, (t_43 = sl_widen(at(v_row, add(v_i, ((size_t)1)))), slop_int_usize_and(t_43, ((size_t)15))));
+(void)v_y;
+size_t v_first = (t_59 = (t_54 = v_v.f_a, slop_int_usize_wrap_add(t_54, v_v.f_b)), sl_digest_add(t_59, v_x));
 (void)v_first;
-size_t v_lower = (t_48 = (t_45 = sl_word_get(v_v, v_d), sl_digest_xor(v_tab, t_45, v_first)), sl_digest_rotate(t_48, ((size_t)65536)));
+size_t v_lower = (t_72 = (t_68 = v_v.f_d, slop_int_usize_xor(t_68, v_first)), sl_digest_rotate(t_72, ((size_t)16)));
 (void)v_lower;
-size_t v_third = (t_60 = sl_word_get(v_v, v_c), sl_digest_add(t_60, v_lower));
+size_t v_third = (t_81 = v_v.f_c, sl_digest_add(t_81, v_lower));
 (void)v_third;
-size_t v_upper = (t_78 = (t_75 = sl_word_get(v_v, v_b), sl_digest_xor(v_tab, t_75, v_third)), sl_digest_rotate(t_78, ((size_t)4096)));
+size_t v_upper = (t_94 = (t_90 = v_v.f_b, slop_int_usize_xor(t_90, v_third)), sl_digest_rotate(t_94, ((size_t)12)));
 (void)v_upper;
-size_t v_left = (t_90 = sl_digest_add(v_first, v_upper), sl_digest_add(t_90, v_y));
+size_t v_left = (t_106 = slop_int_usize_wrap_add(v_first, v_upper), sl_digest_add(t_106, v_y));
 (void)v_left;
-size_t v_bottom = (t_104 = sl_digest_xor(v_tab, v_lower, v_left), sl_digest_rotate(t_104, ((size_t)256)));
+size_t v_bottom = (t_118 = slop_int_usize_xor(v_lower, v_left), sl_digest_rotate(t_118, ((size_t)8)));
 (void)v_bottom;
 size_t v_right = sl_digest_add(v_third, v_bottom);
 (void)v_right;
-sl_word_set(v_v, v_a, v_left);
-sl_word_set(v_v, v_b, (t_138 = sl_digest_xor(v_tab, v_upper, v_right), sl_digest_rotate(t_138, ((size_t)128))));
-sl_word_set(v_v, v_c, v_right);
-sl_word_set(v_v, v_d, v_bottom);
-}
+return (t_143 = (t_140 = slop_int_usize_xor(v_upper, v_right), sl_digest_rotate(t_140, ((size_t)7))), sl_DigestColumn(v_left, t_143, v_right, v_bottom));
 }
 static Words sl_digest_iv(void) {
 Words v_v = sl_words(((size_t)0));
@@ -9476,61 +9428,127 @@ sl_word_push(v_v, ((size_t)528734635));
 sl_word_push(v_v, ((size_t)1541459225));
 return v_v;
 }
-static void sl_digest_rounds(Words v_tab, Words v_v, Words v_block) {
-(void)v_tab;
+static ty_DigestColumn sl_digest_column(Words v_h, Words v_iv, size_t v_i, size_t v_flag) {
+(void)v_h;
+(void)v_iv;
+(void)v_i;
+(void)v_flag;
+size_t t_17;
+size_t t_26;
+size_t t_32;
+size_t t_41;
+return (t_17 = sl_word_get(v_h, v_i), t_26 = sl_word_get(v_h, add(v_i, ((size_t)4))), t_32 = sl_word_get(v_iv, v_i), sl_DigestColumn(t_17, t_26, t_32, (t_41 = sl_word_get(v_iv, add(v_i, ((size_t)4))), slop_int_usize_xor(t_41, v_flag))));
+}
+static void sl_digest_store(Words v_h, size_t v_i, ty_DigestColumn v_v) {
+(void)v_h;
+(void)v_i;
 (void)v_v;
-(void)v_block;
-size_t t_24;
-size_t t_30;
-size_t t_54;
-size_t t_76;
-size_t t_71;
-size_t t_100;
-size_t t_112;
-size_t t_107;
-size_t t_128;
-size_t t_123;
-size_t t_144;
-size_t t_139;
+size_t t_27;
+size_t t_22;
+size_t t_41;
+size_t t_55;
+size_t t_50;
 {
-Bytes v_schedule = SL_BYTES("abcdefghijklmnopokeijpngbmaclhfdlimafcpnkodghbjehjdbnmlocgfkeapijafhcekpoblmgidncmgkalidenhfpobjmfbponekahgdjcilnlhombdjfapeigckgpojldaimcnhbekfkciehgbfpljodmna");
+sl_word_set(v_h, v_i, (t_27 = (t_22 = sl_word_get(v_h, v_i), slop_int_usize_xor(t_22, v_v.f_a)), slop_int_usize_xor(t_27, v_v.f_c)));
+(t_41 = add(v_i, ((size_t)4)), sl_word_set(v_h, t_41, (t_55 = (t_50 = sl_word_get(v_h, add(v_i, ((size_t)4))), slop_int_usize_xor(t_50, v_v.f_b)), slop_int_usize_xor(t_55, v_v.f_d))));
+}
+}
+static void sl_digest_block(Words v_h, Words v_iv, Words v_block, size_t v_low, size_t v_high, size_t v_last) {
+(void)v_h;
+(void)v_iv;
+(void)v_block;
+(void)v_low;
+(void)v_high;
+(void)v_last;
+size_t t_77;
+size_t t_83;
+ty_DigestColumn t_152;
+size_t t_142;
+size_t t_145;
+size_t t_148;
+ty_DigestColumn t_176;
+size_t t_166;
+size_t t_169;
+size_t t_172;
+ty_DigestColumn t_200;
+size_t t_190;
+size_t t_193;
+size_t t_196;
+ty_DigestColumn t_224;
+size_t t_214;
+size_t t_217;
+size_t t_220;
+size_t t_237;
+size_t t_240;
+size_t t_243;
+size_t t_253;
+size_t t_256;
+size_t t_259;
+size_t t_269;
+size_t t_272;
+size_t t_275;
+size_t t_285;
+size_t t_288;
+size_t t_291;
+{
+Bytes v_schedule = SL_BYTES("pabcdefghijklmnonjdhiomfalpbkgeckhlpebomjncfgaidgicamlknbfejdpohipegbdjonaklfhcmblfjpkhcdmgeonaileaonmdjpgfcibhkmkgnlaciepodhfbjfonikcphlbmgadjejbhdgfaeokinclmp");
 (void)v_schedule;
+ty_DigestColumn v_p = sl_digest_column(v_h, v_iv, ((size_t)0), v_low);
+(void)v_p;
+ty_DigestColumn v_q = sl_digest_column(v_h, v_iv, ((size_t)1), v_high);
+(void)v_q;
+ty_DigestColumn v_r = sl_digest_column(v_h, v_iv, ((size_t)2), v_last);
+(void)v_r;
+ty_DigestColumn v_s = sl_digest_column(v_h, v_iv, ((size_t)3), ((size_t)0));
+(void)v_s;
 {
 size_t v_i = ((size_t)0);
 size_t stop = ((size_t)10);
 for (; v_i < stop; ++v_i) {
-Bytes v_row = (t_24 = sl_mul(v_i, ((size_t)16)), slice(v_schedule, t_24, (t_30 = sl_mul(v_i, ((size_t)16)), add(t_30, ((size_t)16)))));
+Bytes v_row = (t_77 = sl_mul(v_i, ((size_t)16)), slice(v_schedule, t_77, (t_83 = sl_mul(v_i, ((size_t)16)), add(t_83, ((size_t)16)))));
 (void)v_row;
-{
-size_t v_j = ((size_t)0);
-size_t stop = ((size_t)8);
-for (; v_j < stop; ++v_j) {
-size_t v_x = sl_word_get(v_block, (t_54 = sl_widen(at(v_row, sl_mul(v_j, ((size_t)2)))), sub(t_54, ((size_t)97))));
-(void)v_x;
-size_t v_y = sl_word_get(v_block, (t_76 = sl_widen(at(v_row, (t_71 = sl_mul(v_j, ((size_t)2)), add(t_71, ((size_t)1))))), sub(t_76, ((size_t)97))));
-(void)v_y;
-size_t v_offset = sl_div(v_j, ((size_t)4));
-(void)v_offset;
-(t_100 = sl_rem(v_j, ((size_t)4)), t_112 = add(((size_t)4), (t_107 = add(v_j, v_offset), sl_rem(t_107, ((size_t)4)))), t_128 = add(((size_t)8), (t_123 = add(v_j, sl_mul(v_offset, ((size_t)2))), sl_rem(t_123, ((size_t)4)))), t_144 = add(((size_t)12), (t_139 = add(v_j, sl_mul(v_offset, ((size_t)3))), sl_rem(t_139, ((size_t)4)))), sl_digest_mix(v_tab, v_v, t_100, t_112, t_128, t_144, v_x, v_y));
+v_p = sl_digest_mix(v_p, v_block, v_row, ((size_t)0));
+v_q = sl_digest_mix(v_q, v_block, v_row, ((size_t)2));
+v_r = sl_digest_mix(v_r, v_block, v_row, ((size_t)4));
+v_s = sl_digest_mix(v_s, v_block, v_row, ((size_t)6));
+ty_DigestColumn v_e = (t_152 = (t_142 = v_p.f_a, t_145 = v_q.f_b, t_148 = v_r.f_c, sl_DigestColumn(t_142, t_145, t_148, v_s.f_d)), sl_digest_mix(t_152, v_block, v_row, ((size_t)8)));
+(void)v_e;
+ty_DigestColumn v_f = (t_176 = (t_166 = v_q.f_a, t_169 = v_r.f_b, t_172 = v_s.f_c, sl_DigestColumn(t_166, t_169, t_172, v_p.f_d)), sl_digest_mix(t_176, v_block, v_row, ((size_t)10)));
+(void)v_f;
+ty_DigestColumn v_g = (t_200 = (t_190 = v_r.f_a, t_193 = v_s.f_b, t_196 = v_p.f_c, sl_DigestColumn(t_190, t_193, t_196, v_q.f_d)), sl_digest_mix(t_200, v_block, v_row, ((size_t)12)));
+(void)v_g;
+ty_DigestColumn v_t = (t_224 = (t_214 = v_s.f_a, t_217 = v_p.f_b, t_220 = v_q.f_c, sl_DigestColumn(t_214, t_217, t_220, v_r.f_d)), sl_digest_mix(t_224, v_block, v_row, ((size_t)14)));
+(void)v_t;
+v_p = (t_237 = v_e.f_a, t_240 = v_t.f_b, t_243 = v_g.f_c, sl_DigestColumn(t_237, t_240, t_243, v_f.f_d));
+v_q = (t_253 = v_f.f_a, t_256 = v_e.f_b, t_259 = v_t.f_c, sl_DigestColumn(t_253, t_256, t_259, v_g.f_d));
+v_r = (t_269 = v_g.f_a, t_272 = v_f.f_b, t_275 = v_e.f_c, sl_DigestColumn(t_269, t_272, t_275, v_t.f_d));
+v_s = (t_285 = v_t.f_a, t_288 = v_g.f_b, t_291 = v_f.f_c, sl_DigestColumn(t_285, t_288, t_291, v_e.f_d));
 }}
-}}
+sl_digest_store(v_h, ((size_t)0), v_p);
+sl_digest_store(v_h, ((size_t)1), v_q);
+sl_digest_store(v_h, ((size_t)2), v_r);
+sl_digest_store(v_h, ((size_t)3), v_s);
 }
 }
-static size_t sl_digest_word(Bytes v_src, size_t v_start) {
+static void sl_digest_load(Words v_block, Bytes v_src) {
+(void)v_block;
 (void)v_src;
-(void)v_start;
-size_t t_34;
-size_t v_value = ((size_t)0);
-(void)v_value;
+size_t t_62;
+size_t t_47;
+size_t t_32;
+size_t t_42;
+size_t t_57;
+size_t t_72;
+{
 {
 size_t v_i = ((size_t)0);
-size_t stop = ((size_t)4);
+size_t stop = ((size_t)16);
 for (; v_i < stop; ++v_i) {
-size_t v_pos = add(v_start, sub(((size_t)3), v_i));
-(void)v_pos;
-v_value = (t_34 = sl_mul(v_value, ((size_t)256)), add(t_34, ((v_pos<v_src.len) ? sl_widen(SL_AT_PROVEN(v_src, v_pos)) : ((size_t)0))));
+size_t v_j = sl_mul(((size_t)4), v_i);
+(void)v_j;
+sl_word_set(v_block, v_i, (t_62 = (t_47 = (t_32 = sl_widen(at(v_src, v_j)), slop_int_usize_or(t_32, (t_42 = sl_widen(at(v_src, add(v_j, ((size_t)1)))), slop_int_usize_shl(t_42, (uint64_t)((size_t)8))))), slop_int_usize_or(t_47, (t_57 = sl_widen(at(v_src, add(v_j, ((size_t)2)))), slop_int_usize_shl(t_57, (uint64_t)((size_t)16))))), slop_int_usize_or(t_62, (t_72 = sl_widen(at(v_src, add(v_j, ((size_t)3)))), slop_int_usize_shl(t_72, (uint64_t)((size_t)24))))));
 }}
-return v_value;
+}
 }
 static Bytes sl_digest_hex(Words v_state) {
 (void)v_state;
@@ -9558,66 +9576,46 @@ return sl_buf_take_bytes(v_dst);
 }
 static Bytes sl_focus_digest(Bytes v_src) {
 (void)v_src;
-size_t t_31;
-size_t t_63;
-size_t t_102;
-size_t t_125;
-size_t t_138;
-size_t t_157;
-size_t t_165;
-size_t t_186;
-size_t t_232;
-size_t t_269;
-size_t t_278;
-Words v_tab = sl_digest_table();
-(void)v_tab;
+size_t t_24;
+size_t t_51;
+size_t t_69;
+size_t t_83;
+size_t t_100;
+size_t t_110;
+size_t t_106;
+size_t t_128;
+size_t t_137;
+size_t t_177;
+size_t t_188;
+size_t t_184;
 Words v_iv = sl_digest_iv();
 (void)v_iv;
 Words v_h = sl_digest_iv();
 (void)v_h;
-sl_word_set(v_h, ((size_t)0), (t_31 = sl_word_get(v_h, ((size_t)0)), sl_digest_xor(v_tab, t_31, ((size_t)16842784))));
-Words v_v = sl_words(((size_t)16));
-(void)v_v;
+sl_word_set(v_h, ((size_t)0), (t_24 = sl_word_get(v_h, ((size_t)0)), slop_int_usize_xor(t_24, ((size_t)16842784))));
 Words v_block = sl_words(((size_t)16));
 (void)v_block;
-size_t v_last = ((v_src.len==((size_t)0)) ? ((size_t)0) : (t_63 = sub(v_src.len, ((size_t)1)), sl_div(t_63, ((size_t)64))));
-(void)v_last;
+size_t v_full = ((v_src.len==((size_t)0)) ? ((size_t)0) : (t_51 = sub(v_src.len, ((size_t)1)), sl_div(t_51, ((size_t)64))));
+(void)v_full;
 {
 size_t v_k = ((size_t)0);
-size_t stop = add(v_last, ((size_t)1));
+size_t stop = v_full;
 for (; v_k < stop; ++v_k) {
-{
-size_t v_i = ((size_t)0);
-size_t stop = ((size_t)8);
-for (; v_i < stop; ++v_i) {
-sl_word_set(v_v, v_i, sl_word_get(v_h, v_i));
-(t_102 = add(v_i, ((size_t)8)), sl_word_set(v_v, t_102, sl_word_get(v_iv, v_i)));
-}}
-size_t v_end = ((v_k==v_last) ? v_src.len : (t_125 = SL_NEXT_PROVEN(v_k, ((size_t)1)), sl_mul(t_125, ((size_t)64))));
+size_t v_end = (t_69 = sl_mul(v_k, ((size_t)64)), add(t_69, ((size_t)64)));
 (void)v_end;
-size_t v_high = (t_138 = sl_div(v_end, ((size_t)65536)), sl_div(t_138, ((size_t)65536)));
-(void)v_high;
-sl_word_set(v_v, ((size_t)12), (t_157 = sl_word_get(v_v, ((size_t)12)), sl_digest_xor(v_tab, t_157, sub(v_end, (t_165 = sl_mul(v_high, ((size_t)65536)), sl_mul(t_165, ((size_t)65536)))))));
-sl_word_set(v_v, ((size_t)13), (t_186 = sl_word_get(v_v, ((size_t)13)), sl_digest_xor(v_tab, t_186, v_high)));
-if (v_k==v_last) {
-{
-sl_word_set(v_v, ((size_t)14), sub(((size_t)4294967295), sl_word_get(v_v, ((size_t)14))));
+sl_digest_load(v_block, (t_83 = sl_mul(v_k, ((size_t)64)), slice(v_src, t_83, v_end)));
+(t_100 = slop_int_usize_and(v_end, ((size_t)4294967295)), t_110 = (t_106 = sl_div(v_end, ((size_t)65536)), sl_div(t_106, ((size_t)65536))), sl_digest_block(v_h, v_iv, v_block, t_100, t_110, ((size_t)0)));
+}}
+Buffer v_tail = sl_buffer();
+(void)v_tail;
+sl_buf_append(v_tail, (t_128 = sl_mul(v_full, ((size_t)64)), slice(v_src, t_128, v_src.len)));
+while (t_137 = sl_buf_size(v_tail), (t_137<((size_t)64))) {
+size_t before = sub(((size_t)64), sl_buf_size(v_tail));
+sl_buf_push(v_tail, ((size_t)0));
+progress(((size_t)64), before, sl_buf_size(v_tail));
 }
-}
-{
-size_t v_i = ((size_t)0);
-size_t stop = ((size_t)16);
-for (; v_i < stop; ++v_i) {
-sl_word_set(v_block, v_i, sl_digest_word(v_src, (t_232 = sl_mul(v_k, ((size_t)64)), add(t_232, sl_mul(v_i, ((size_t)4))))));
-}}
-sl_digest_rounds(v_tab, v_v, v_block);
-{
-size_t v_i = ((size_t)0);
-size_t stop = ((size_t)8);
-for (; v_i < stop; ++v_i) {
-sl_word_set(v_h, v_i, (t_269 = sl_word_get(v_h, v_i), sl_digest_xor(v_tab, t_269, (t_278 = sl_word_get(v_v, v_i), sl_digest_xor(v_tab, t_278, sl_word_get(v_v, add(v_i, ((size_t)8))))))));
-}}
-}}
+sl_digest_load(v_block, sl_buf_take_bytes(v_tail));
+(t_177 = slop_int_usize_and(v_src.len, ((size_t)4294967295)), t_188 = (t_184 = sl_div(v_src.len, ((size_t)65536)), sl_div(t_184, ((size_t)65536))), sl_digest_block(v_h, v_iv, v_block, t_177, t_188, ((size_t)4294967295)));
 return sl_digest_hex(v_h);
 }
 static void sl_usage(void) {
@@ -22168,6 +22166,11 @@ static bool sl_arithmetic_type(const Compiler * v_self, ty_Type v_t) {
 (void)v_t;
 return (((eq_Type(v_t, sl_TUsize())) || (eq_Type(v_t, sl_TF64()))) || ((!sl_compiler_mode(v_self)) && sl_integer_type(v_t)));
 }
+static bool sl_whole_number(const Compiler * v_self, ty_Type v_t) {
+(void)v_self;
+(void)v_t;
+return (sl_integer_type(v_t) && sl_arithmetic_type(v_self, v_t));
+}
 static void sl_check_literal(Compiler * v_self, size_t v_id, ty_Type v_t, bool v_negative) {
 (void)v_self;
 (void)v_id;
@@ -22318,16 +22321,16 @@ static void sl_check_integer_mode(Compiler * v_self, size_t v_id, ty_Type v_want
 (void)v_self;
 (void)v_id;
 (void)v_want;
-bool t_15;
-size_t t_27;
+bool t_21;
 size_t t_33;
-bool t_58;
+size_t t_39;
+bool t_64;
 {
-(t_15 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_15, v_id, SL_BYTES("explicit arithmetic modes are unavailable in compiler mode")));
-(t_27 = sl_child(v_self, v_id, ((size_t)0)), t_33 = sl_child(v_self, v_id, ((size_t)2)), sl_check_pair(v_self, t_27, t_33, (sl_integer_type(v_want) ? v_want : sl_TUnknown())));
+(t_21 = ((!sl_compiler_mode(v_self)) || (!sl_fallible_integer(v_self, v_id))), sl_need(v_self, t_21, v_id, SL_BYTES("fallible arithmetic is unavailable in compiler mode")));
+(t_33 = sl_child(v_self, v_id, ((size_t)0)), t_39 = sl_child(v_self, v_id, ((size_t)2)), sl_check_pair(v_self, t_33, t_39, (sl_integer_type(v_want) ? v_want : sl_TUnknown())));
 ty_Type v_t = sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)));
 (void)v_t;
-(t_58 = sl_integer_type(v_t), sl_need(v_self, t_58, v_id, SL_BYTES("explicit arithmetic modes require integers")));
+(t_64 = sl_whole_number(v_self, v_t), sl_need(v_self, t_64, v_id, SL_BYTES("explicit arithmetic modes require integers")));
 if (sl_fallible_integer(v_self, v_id)) {
 sl_arithmetic_result(v_self, v_id, v_t);
 } else {
@@ -22377,11 +22380,9 @@ static void sl_check_bitwise(Compiler * v_self, size_t v_id, ty_Type v_want) {
 (void)v_self;
 (void)v_id;
 (void)v_want;
-bool t_15;
-bool t_70;
-bool t_96;
+bool t_61;
+bool t_87;
 {
-(t_15 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_15, v_id, SL_BYTES("bitwise operators are unavailable in compiler mode")));
 ty_Type v_hint = (sl_integer_type(v_want) ? v_want : sl_TUnknown());
 (void)v_hint;
 size_t v_first = sl_child(v_self, v_id, ((size_t)0));
@@ -22392,14 +22393,14 @@ if (sl_is_shift(v_self, v_id)) {
 {
 sl_check(v_self, v_first, v_hint);
 sl_check(v_self, v_last, sl_TUnknown());
-(t_70 = sl_integer_type(sl_inferred_type(v_self, v_last)), sl_need(v_self, t_70, v_last, SL_BYTES("a shift count must be an integer")));
+(t_61 = sl_integer_type(sl_inferred_type(v_self, v_last)), sl_need(v_self, t_61, v_last, SL_BYTES("a shift count must be an integer")));
 }
 } else {
 sl_check_pair(v_self, v_first, v_last, v_hint);
 }
 ty_Type v_t = sl_inferred_type(v_self, v_first);
 (void)v_t;
-(t_96 = sl_integer_type(v_t), sl_need(v_self, t_96, v_id, SL_BYTES("bitwise operators require integers")));
+(t_87 = sl_whole_number(v_self, v_t), sl_need(v_self, t_87, v_id, SL_BYTES("bitwise operators require integers")));
 sl_annotate(v_self, v_id, v_t);
 }
 }
@@ -22407,16 +22408,14 @@ static void sl_check_complement(Compiler * v_self, size_t v_id, ty_Type v_want) 
 (void)v_self;
 (void)v_id;
 (void)v_want;
-bool t_15;
-bool t_52;
+bool t_43;
 {
-(t_15 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_15, v_id, SL_BYTES("bitwise operators are unavailable in compiler mode")));
 size_t v_arg = sl_child(v_self, v_id, ((size_t)0));
 (void)v_arg;
 sl_check(v_self, v_arg, (sl_integer_type(v_want) ? v_want : sl_TUnknown()));
 ty_Type v_t = sl_inferred_type(v_self, v_arg);
 (void)v_t;
-(t_52 = sl_integer_type(v_t), sl_need(v_self, t_52, v_id, SL_BYTES("bitwise operators require integers")));
+(t_43 = sl_whole_number(v_self, v_t), sl_need(v_self, t_43, v_id, SL_BYTES("bitwise operators require integers")));
 sl_annotate(v_self, v_id, v_t);
 }
 }

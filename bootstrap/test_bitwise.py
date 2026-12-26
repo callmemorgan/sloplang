@@ -1,8 +1,10 @@
 """Compare bitwise operators with Python integers on every width."""
 
 import itertools
+import subprocess
 import unittest
 
+from bootstrap.test_compiler import SCANNER, build_native
 from bootstrap.test_integer_modes import operands
 from bootstrap.test_integers import IntegerPrograms, MAIN, RANGE, WASI
 
@@ -123,6 +125,65 @@ fn main()->Unit = print_num(mark(1)<<mark(2)|mark(3)^~mark(4))
             ("u8(1)<<8", message), ("u64(1)>>64", message), ("i32(1)<<i8(-1)", message),
             ("i8(-1)>>i64(-9223372036854775808)", message), (f"usize(1)<<usize({width})", message),
         ])
+
+    def test_compiler_mode_has_bits_and_modes_for_usize(self):
+        # Literals in the compiler's source stop at 32 bits, so ~ makes the wide values.
+        width = self.bounds["usize"][1].bit_length()
+        mask = (1 << width) - 1
+        values = [0, 1, 7, 255, 4294967295, mask, mask >> 1, mask ^ 1]
+        ops = ("&", "|", "^", "+%", "-%", "*%", "+|", "-|", "*|")
+        source = SCANNER + """
+fn put(mut self:Compiler,n:usize)->Unit = {
+  write(number_text(n))
+  write(" ")
+}
+fn compile(mut self:Compiler)->Unit = {
+  let xs=words(0)
+""" + "".join(f"  word_push(xs,{n})\n" for n in ("0", "1", "7", "255", "4294967295", "~0", "~0>>1", "~1")) + """
+  for i in 0..8 { for j in 0..8 { pair(word_get(xs,i),word_get(xs,j)) } }
+}
+fn pair(mut self:Compiler,a b:usize)->Unit = {
+""" + "".join(f"  put(a{op}b)\n" for op in ops) + """  put(~a)
+  put(a<<(b&MASK))
+  put(a>>(b&MASK))
+}
+""".replace("MASK", str(width - 1))
+        expected = []
+        for a in values:
+            for b in values:
+                expected += [a & b, a | b, a ^ b, (a + b) & mask, (a - b) & mask, (a * b) & mask,
+                             min(a + b, mask), max(a - b, 0), min(a * b, mask), ~a & mask,
+                             (a << (b % width)) & mask, a >> (b % width)]
+        # The archived host of a small compiler has helpers that this one never calls.
+        build_native(self.generated(source, "--compiler"), self.exe)
+        output = subprocess.check_output([self.exe], input=b"", timeout=10)
+        self.assertEqual(list(map(int, output.split())), expected)
+        entry = SCANNER + "fn compile(mut self:Compiler)->Unit = ()\nfn f(a:u8)->u8 = "
+        for body in ("a&1", "a|1", "a^1", "a<<1", "a>>1", "~a"):
+            self.reject(entry + body, "--compiler", message="bitwise operators require integers")
+        for op in ops[3:]:
+            self.reject(entry + f"a{op}a", "--compiler", message="explicit arithmetic modes require integers")
+        for op in ("+?", "-?", "*?"):
+            self.reject(SCANNER + f"fn compile(mut self:Compiler)->Unit = {{ let x=1{op}2 }}", "--compiler",
+                        message="fallible arithmetic is unavailable in compiler mode")
+
+    def test_compiler_mode_checks_shift_counts_at_word_width(self):
+        width = self.bounds["usize"][1].bit_length()
+        source = SCANNER + """
+fn shift(n:u8)->usize = 1<<n
+fn compile(mut self:Compiler)->Unit = write(number_text(shift(narrow(COUNT))))
+"""
+        for count in (width - 1, width):
+            with self.subTest(count=count):
+                code = source.replace("COUNT", str(count))
+                build_native(self.generated(code, "--compiler"), self.exe)
+                run = subprocess.run([self.exe], input=b"", capture_output=True, timeout=10)
+                if count == width:
+                    self.assertEqual((run.returncode, run.stdout), (2, b""))
+                    self.assertIn(b"bootstrap failure: shift count out of range", run.stderr)
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout, str(1 << count).encode())
 
     def test_type_errors(self):
         for op in ("&", "|", "^", "<<", ">>"):

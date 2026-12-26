@@ -451,9 +451,7 @@ fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
   if program_effect(root(),16) { write("#define SLOP_USE_CLOCK 1\n") }
  }
  write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
- write("#include \"runtime.h\"\n")
- if !compiler { write("#include \"integers.h\"\n") }
- write("#include \"system.h\"\n")
+ write("#include \"runtime.h\"\n#include \"integers.h\"\n#include \"system.h\"\n")
  if hosted() then write("static Token sl_next_token(Bytes, size_t);\n")
  else if compiler {
   if return_type("collect_templates")!=TUnknown { write("#define SLOP_TEMPLATE_TABLE 1\n") }

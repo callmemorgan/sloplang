@@ -145,6 +145,7 @@ compiler-share: ready build/compiler.slop
 # Probe the syntax used by the live compiler. If an older parser rejects
 # the probe, it must also accept the control in its own language. Never
 # retry errors in the live source or depend on exact diagnostic wording.
+# Old scanners recognize | from unions, but reject a single & before parsing.
 selfhost: build/compiler.slop
 	@set -eu; compiler="$(SLOPC)"; \
 	if [ "$$compiler" = build/slopc ] && [ ! -x "$$compiler" ]; then \
@@ -155,6 +156,7 @@ selfhost: build/compiler.slop
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
 	    'fn parse(mut p:Parser)->Unit = ()' "$$@"; }; \
 	if slop_compiler_probe 'type Flag = On | Off' \
+	    'fn set_bit(a b:usize)->usize = (a+%b)|1' \
 	    'fn compile(mut self:Compiler)->Unit = if On!=Off { match On { On | Off => () } }' \
 	    | "$$compiler" --compiler > build/probe.c 2> build/probe.err; then \
 	    test -s build/probe.c; \

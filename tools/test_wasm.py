@@ -1,9 +1,11 @@
 """Check target diagnostics always, plus real WASI modules with ZIG and Node."""
 
 from contextlib import nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shlex
 import shutil
 import subprocess
@@ -309,6 +311,23 @@ process.exitCode = wasi.start(instance)
         self.check_stream(b"", b"6\noverflow at row 3\noverflow at row 2\n")
         self.build_source(ORDER)
         self.check_stream(b"", ORDER_OUTPUT)
+
+    def test_the_digest_behind_a_revision_matches_hashlib(self):
+        # Compile the compiler's own function for this computer and for a 32-bit usize.
+        self.build_source((ROOT / "compiler/host_digest.slop").read_text() + """
+fn main(in src:[u8])->Unit = {
+  for n in 0..301 { print_line(focus_digest(src[0..n])) }
+  for k in 5..40 {
+    for n in 64*k-1..64*k+2 { print_line(focus_digest(src[0..n])) }
+  }
+  print_line(focus_digest(src))
+}
+""")
+        full = 1 << 20
+        sizes = [*range(301), *(64*k + d for k in range(5, 40) for d in (-1, 0, 1)), full]
+        for data in (random.Random(7).randbytes(full), b"\xff" * full, b"\x80" * full):
+            expected = "".join(hashlib.blake2s(data[:n]).hexdigest() + "\n" for n in sizes)
+            self.check_stream(data, expected.encode())
 
     def test_scoped_lambda_uses_the_callers_environment_and_owns_its_exits(self):
         from bootstrap.test_lambdas import EXITS, RECURSIVE

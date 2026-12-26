@@ -180,7 +180,8 @@ fn main()->Unit = print_num(wrap(last(T(29))).item)
         common = application & active
         generated = {"bootstrap/core.h"}
         self.assertTrue(generated < common)
-        self.assertIn("bootstrap/integers.h", application - active)
+        self.assertIn("bootstrap/integers.h", common)
+        self.assertNotIn("bootstrap/recursion.h", active)
         self.assertTrue(common < active)
         self.assertFalse(any("legacy/" in path for path in active))
         self.assertIn("bootstrap/host.h", active - common)
@@ -190,7 +191,8 @@ fn main()->Unit = print_num(wrap(last(T(29))).item)
         meter = translate((ROOT / "tools/compiler_share.slop").read_bytes(), compiler=False)
         with tempfile.TemporaryDirectory() as tmp:
             app, host, exe = (Path(tmp) / name for name in ("app.d", "host.d", "meter"))
-            app.write_bytes(plain)
+            # A header that only a program uses doesn't count as shared.
+            app.write_bytes(plain.rstrip() + b" bootstrap/recursion.h\n")
             host.write_bytes(native)
             subprocess.run([*CC, "-x", "c", "-", "-lm", "-o", exe], cwd=ROOT,
                            input=meter, check=True, timeout=30)

@@ -26,6 +26,10 @@ fn integer_primitive(name:Bytes)->Bool = integer_output(name) || integer_type(pa
 fn arithmetic_type(in self:Compiler,t:Type)->Bool =
  t==TUsize || t==TF64 || (!compiler_mode() && integer_type(t))
 
+// Compiler mode computes with usize only. No other integer type has bits
+// or explicit modes there, not even u8.
+fn whole_number(in self:Compiler,t:Type)->Bool = integer_type(t) && arithmetic_type(t)
+
 fn check_literal(mut self:Compiler,id:usize,t:Type,negative:Bool)->Unit = {
  // The portable compiler source retains its original 32-bit ceiling.
  let spec=integer_spec(t,compiler_mode() || small_target())
@@ -104,10 +108,10 @@ fn fallible_integer(in self:Compiler,id:usize)->Bool = {
 // The two operands have the same type. Only the fallible mode changes
 // the result type. A postfix ? can guide the width of literal operands.
 fn check_integer_mode(mut self:Compiler,id:usize,want:Type)->Unit = {
- need(!compiler_mode(),id,"explicit arithmetic modes are unavailable in compiler mode")
+ need(!compiler_mode() || !fallible_integer(id),id,"fallible arithmetic is unavailable in compiler mode")
  check_pair(child(id,0),child(id,2),if integer_type(want) then want else TUnknown)
  let t=inferred_type(child(id,0))
- need(integer_type(t),id,"explicit arithmetic modes require integers")
+ need(whole_number(t),id,"explicit arithmetic modes require integers")
  if fallible_integer(id) then arithmetic_result(id,t) else annotate(id,t)
 }
 
@@ -132,7 +136,6 @@ fn machine_op(op:Bytes)->Bool = integer_mode(op) || bitwise(op)
 fn is_shift(in self:Compiler,id:usize)->Bool = is_kind(id,KBinary) && shift(spelling(id,1))
 
 fn check_bitwise(mut self:Compiler,id:usize,want:Type)->Unit = {
- need(!compiler_mode(),id,"bitwise operators are unavailable in compiler mode")
  let hint=if integer_type(want) then want else TUnknown
  let first=child(id,0)
  let last=child(id,2)
@@ -142,16 +145,15 @@ fn check_bitwise(mut self:Compiler,id:usize,want:Type)->Unit = {
   need(integer_type(inferred_type(last)),last,"a shift count must be an integer")
  } else check_pair(first,last,hint)
  let t=inferred_type(first)
- need(integer_type(t),id,"bitwise operators require integers")
+ need(whole_number(t),id,"bitwise operators require integers")
  annotate(id,t)
 }
 
 fn check_complement(mut self:Compiler,id:usize,want:Type)->Unit = {
- need(!compiler_mode(),id,"bitwise operators are unavailable in compiler mode")
  let arg=child(id,0)
  check(arg,if integer_type(want) then want else TUnknown)
  let t=inferred_type(arg)
- need(integer_type(t),id,"bitwise operators require integers")
+ need(whole_number(t),id,"bitwise operators require integers")
  annotate(id,t)
 }
 
