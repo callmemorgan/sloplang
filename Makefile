@@ -339,7 +339,7 @@ verified-replay:
 
 verified-contracts:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts \
+	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_dropped_tasks lab.test_option_contracts \
 	    lab.test_union_contracts lab.test_generic_contracts lab.test_focus_proof lab.test_proof_cache \
 	    lab.test_proof_session \
 	    tools.test_focus_preview tools.test_fuzz

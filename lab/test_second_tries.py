@@ -231,12 +231,12 @@ class Places(unittest.TestCase):
         x, y, more = z3.Ints("x y more")
         places = [x, y]
         wide = z3.ForAll(i, z3.Implies(i < n, a[more+i] < a[2*i]))
-        for fact, count in ((rising, 4), (z3.Implies(p, small), 2), (z3.Or(p, small, rising), 6), (z3.And(small, q), 2),
+        for fact, count in ((rising, 6), (z3.Implies(p, small), 2), (z3.Or(p, small, rising), 8), (z3.And(small, q), 2),
                             (z3.Implies(z3.Not(small), p), 2), (z3.Not(z3.Implies(small, p)), 2), (z3.Implies(small, p), 0),
                             (z3.Not(small), 0), (small == p, 0), (z3.ForAll([i, j], a[i] <= a[j]+i), 4)):
             self.follow(fact, places, [], count)
         for fact, seen, count in ((wide, [more+(n+1), 2*n, n, n+more, a[more]], 3), (wide, [more+x], 1), (small, [n+1, y], 3),
-                                  (z3.Implies(small, p), [n], 0), (rising, [n], 6)):
+                                  (z3.Implies(small, p), [n], 0), (rising, [n], 8)):
             self.follow(fact, places if fact is not wide else [x], seen, count)
 
         def cell(row, column):
@@ -265,11 +265,35 @@ class Places(unittest.TestCase):
         result, _, *_ = answers(fact, way=second_tries.by_places)
         self.assertEqual(result, z3.sat)
 
+    def test_whole_range_names_can_only_refute_and_distinct_claims_stay_distinct(self):
+        i, n = z3.Ints("i n")
+        a = z3.Array("a", z3.IntSort(), z3.IntSort())
+        small = z3.ForAll(i, z3.Implies(i < n, a[i] < 9))
+        other = z3.ForAll(i, z3.Implies(i < n, a[i] < 8))
+        # A single truth value stands for a whole claim, even across
+        # different uses. A model of that abstraction proves nothing.
+        for fact, answer in ((z3.Not(small), z3.unsat), (z3.Not(other), z3.unknown),
+                             (a[0] == 10, z3.unknown), (z3.Bool("range!0"), z3.unknown)):
+            self.assertEqual(second_tries.by_claims([fact], [small], "AUFLIA", 10000), (answer, None))
+
+    def test_two_ranges_share_a_truth_value_only_at_equal_endpoints(self):
+        i, n, m = z3.Ints("i n m")
+        a = z3.Array("a", z3.IntSort(), z3.IntSort())
+
+        def clear(end):
+            return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < end), a[i] == 0))
+
+        for relation, expected in ((n == m, z3.unsat), (n < m, z3.unknown)):
+            result = second_tries.by_claims([relation, clear(n)], [z3.Not(clear(m))],
+                                            "AUFLIA", 10000, (n, m))
+            self.assertEqual(result, (expected, None))
+
     def test_naming_an_index_changes_no_answer(self):
         a, i, n, p = z3.Array("a", z3.IntSort(), z3.IntSort()), z3.Int("i"), z3.Int("n"), z3.Bool("p")
         small = z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < n), a[i] < 9))
         for fact, count in ((small, 0), (z3.Not(small), 1), (z3.Or(p, z3.Not(z3.And(small, p))), 1),
-                            (z3.Implies(small, p), 1), (small == p, 0), (z3.Not(z3.Implies(p, small)), 1)):
+                            (z3.Implies(small, p), 1), (small == p, 0), (z3.Not(z3.Implies(p, small)), 1),
+                            (z3.Not(small == p), 1), (z3.Not(p == z3.Not(small)), 1)):
             for more in ((), (n == 0,), (z3.Not(p), n > 5), (p, a[3] == 10, n == 4), (z3.K(z3.IntSort(), z3.IntVal(1)) == a,)):
                 with self.subTest(fact=fact, more=more):
                     places = []

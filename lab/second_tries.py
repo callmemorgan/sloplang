@@ -113,6 +113,17 @@ def opened(fact, places, holds=True, names=None):
     """Name the index where a claim about a range has to fail. Add each name to places."""
     if names is None:
         names = Names([fact])
+    if not holds and z3.is_eq(fact) and z3.is_bool(fact.arg(0)):
+        # A Boolean result can disagree with all(..) in two ways. Only
+        # the case where the range fails has a witness to name. Keep the
+        # other universal intact, including the order of its binders.
+        left, right = fact.children()
+        for flag, claim in ((left, right), (right, left)):
+            if z3.is_not(claim):
+                flag, claim = z3.Not(flag), claim.arg(0)
+            if z3.is_quantifier(claim) and claim.is_forall():
+                one = opened(claim, places, False, names)
+                return z3.And(z3.Implies(flag, one), z3.Implies(claim, flag))
     if z3.is_not(fact):
         return z3.Not(opened(fact.arg(0), places, not holds, names))
     if z3.is_and(fact) or z3.is_or(fact):
@@ -149,7 +160,11 @@ def placed(fact, places, seen, holds=True):
                 continue
             used.add(key)
             body = z3.substitute_vars(fact.body(), *chosen)
-            yield from placed(body, places, seen) if quantified(body) else (body,)
+            # A condition may itself compare ranges. Keep that whole
+            # comparison even when no inner universal can be specialized.
+            yield body
+            if quantified(body):
+                yield from placed(body, places, seen)
     elif z3.is_not(fact):
         yield from map(z3.Not, placed(fact.arg(0), places, seen, not holds))
     elif z3.is_and(fact) or z3.is_or(fact) or z3.is_implies(fact):
@@ -436,6 +451,37 @@ def over_words(facts, points, logic, limit):
     return answer if answer == z3.sat else z3.unknown, model
 
 
+def by_claims(facts, points, logic, limit, places=()):
+    """Keep equality of identical range claims without solving their contents.
+
+    Every original model assigns one truth value to each closed universal.
+    Forgetting how it got that value can only add models. A refutation still
+    proves the claim. A satisfying assignment tells us nothing.
+    """
+    if not any(map(quantified, points)):
+        return z3.unknown, None
+    rows = [*facts, *points]
+    names = Names(rows)
+    claims = {q.get_id(): q for row in rows for q in pieces(row) if z3.is_quantifier(q) and q.is_forall()}
+    if not claims or len(claims) > CHOICES:
+        return z3.unknown, None
+    pairs = [(q, names.fresh(q.sort(), "range")) for q in claims.values()]
+    weaker = [z3.substitute(row, *pairs) for row in rows]
+    # At the last step of a loop the arbitrary position may equal its
+    # counter. If replacing one with the other gives the very same claim,
+    # their truth values agree under that equality.
+    flags = {q.get_id(): flag for q, flag in pairs}
+    for a, b in product(places, repeat=2):
+        if a.eq(b) or a.sort() != b.sort():
+            continue
+        for q, flag in pairs:
+            other = z3.substitute(q, (a, b))
+            if not q.eq(other) and other.get_id() in flags:
+                weaker.append(z3.Implies(a == b, flag == flags[other.get_id()]))
+    answer, _ = run(z3.SimpleSolver(ctx=facts[0].ctx), weaker, limit)
+    return (z3.unsat if answer == z3.unsat else z3.unknown), None
+
+
 def by_places(facts, points, logic, limit):
     """Use a fact about a range only where the claim has to fail and at indices that the question reads.
 
@@ -476,7 +522,7 @@ def steps(context):
 # Each way with its limit, as a multiple of the budget of the first try. A step
 # over words takes less time than the others. A wide question about bits can need
 # many of them, but the quicker ways go first.
-WAYS = (restart, 1), (over_words, 30), (by_places, 30), (for_logic, 30), (over_words, 100)
+WAYS = (restart, 1), (by_claims, 1), (over_words, 30), (by_places, 30), (for_logic, 30), (over_words, 100)
 
 
 def ask(facts, logic, limit, allowance, note=None):
@@ -503,6 +549,12 @@ def ask(facts, logic, limit, allowance, note=None):
             named = [opened(fact, places, names=names) for fact in facts]
             # The newest facts come first, since the claim is the last one.
             seen = list({index.get_id(): index for fact in reversed(named) for index in reads(fact)}.values())[:READS]
+            # A loop index may only appear as the endpoint of a slice.
+            # Such a place is invisible to reads() under the inner binder.
+            if len(places) < PLACES:
+                ends = (term for fact in reversed(facts) for term in pieces(fact)
+                        if z3.is_const(term) and z3.is_int(term) and not z3.is_int_value(term))
+                places.extend({term.get_id(): term for term in islice(ends, READS)}.values())
             points = [claim for fact in named if quantified(fact)
                       for claim in islice(placed(fact, places[:PLACES], seen), CHOICES)]
         if note is not None:
@@ -511,6 +563,8 @@ def ask(facts, logic, limit, allowance, note=None):
         try:
             if way is restart:
                 answer, model = restart(facts, points, logic, most, seed)
+            elif way is by_claims:
+                answer, model = way(named, points, logic, most, places[:PLACES])
             else:
                 answer, model = way(facts if original else named, points, logic, most)
         except z3.Z3Exception as exc:

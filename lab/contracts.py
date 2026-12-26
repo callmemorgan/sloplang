@@ -1737,11 +1737,15 @@ class Check:
 
     def undecided(self, site, reason, about, asked):
         """Say that the solver gave up and what to try. Nobody knows yet if the program is right."""
-        if reason not in ("steps", "function", "memory"):
+        limit = {"steps": "ran out of steps", "memory": "ran out of memory",
+                 "function": "used up all its steps for this function"}.get(reason)
+        if asked and asked["obligation"] == "storage_limit":
+            why = f"The solver {limit}" if limit else f"The solver could not prove the allocation fits because {reason}"
+            self.reject(site, "unknown", f"{about}. {why}", detail=reason, **asked,
+                        help="Limit the length of the input with requires or the length of the vector with an invariant.")
+        if not limit:
             self.reject(site, "unknown", f"solver could not decide this obligation because {reason}",
                         detail=reason, **(asked or {}))
-        limit = {"steps": "ran out of steps", "memory": "ran out of memory",
-                 "function": "used up all its steps for this function"}[reason]
         advice = {}
         if about in ("find an input that meets the requires clauses", "find a result that this contract rules out"):
             advice["help"] = "Slop hasn't checked the body yet. Try a simpler contract or add a lemma."
@@ -1749,8 +1753,6 @@ class Check:
             rule = "put the rule behind this claim in a lemma and apply it here with prove."
             if reason == "function":
                 tip = "Move part of this function into a helper with its own contract."
-            elif asked["obligation"] == "storage_limit":
-                tip = "Limit the length of the input with requires or the length of the vector with an invariant."
             elif self.heads:
                 tip = "Add an invariant with what this claim needs from the loop, or " + rule
             else:
@@ -1828,7 +1830,7 @@ class Check:
             return
         asked = {"obligation": code, **{k: extra[k] for k in ("goal", "callee", "contract_file", "record") if k in extra}}
         model = self.model(violation, node, *self.tables.local, defer_failure=True, split_returns=(code == "postcondition"),
-                           about=f"rule out this problem ({message})", asked=asked)
+                           about=message if code == "storage_limit" else f"rule out this problem ({message})", asked=asked)
         if model is None:
             return
         if self.program.replaying:
