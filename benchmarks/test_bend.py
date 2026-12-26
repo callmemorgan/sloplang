@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+from random import Random
 import re
 import shutil
 import subprocess
@@ -156,6 +157,29 @@ class FileTests(unittest.TestCase):
 
 
 class GuideTrialTests(unittest.TestCase):
+    def test_saved_guide_trial_matches_the_frozen_plan(self):
+        def assignment(row):
+            return row["change"], row["group"], row["model"], row["try"]
+
+        data = report.load("find_guide")
+        frozen, trials = data["frozen"], data["trials"]
+        for name, digest in frozen["files"].items():
+            with self.subTest(name):
+                self.assertEqual(sha256((ROOT / name).read_bytes()).hexdigest(), digest)
+        self.assertEqual((frozen["seed"], frozen["effort"]), (find_guide.SEED, find_guide.EFFORT))
+        expected = [(change, group, model, turn) for change in find_guide.hard.names()
+                    for group in find_guide.GROUPS for model in find_guide.MODELS for turn in range(1, find_guide.TRIES + 1)]
+        Random(frozen["seed"]).shuffle(expected)
+        original = {row["trial"]: row for row in trials if "repeats" not in row}
+        self.assertEqual(list(map(assignment, original.values())), expected)
+        repeats = [row["repeats"] for row in trials if "repeats" in row]
+        self.assertCountEqual(repeats, [number for number, row in original.items() if row["invalid"]])
+        for row in find_guide.counted(trials):
+            with self.subTest(row["trial"]):
+                self.assertEqual(assignment(row), assignment(original[row.get("repeats", row["trial"])]))
+                self.assertEqual(row["models"], [row["model"]])
+                self.assertFalse(row["invalid"])
+
     def test_the_stand_in_only_prints_documentation(self):
         """An agent's ./slop hands its words to the real launcher, unless the call needs a program."""
         with tempfile.TemporaryDirectory() as work:

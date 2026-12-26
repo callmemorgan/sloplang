@@ -151,6 +151,22 @@ def spread(draws=20_000):
     return centre(names), found[int(draws * 0.025)], found[int(draws * 0.975)]
 
 
+def guide():
+    """One row for each group and model, and one for both models together."""
+    # All eight repeats passed the audit. Keep this report independent of the trial's compilers.
+    rows = [row for row in load("find_guide")["trials"] if not row["invalid"]]
+    table_rows = []
+    for group, title in (("old", "No guide"), ("new", "Guide in help"), ("named", "Guide in help and request")):
+        for model, name in ((None, "both models"), *MODELS.items()):
+            mine = [row for row in rows if row["group"] == group and model in (None, row["model"])]
+            right = sum(row["outcome"] == "passed" for row in mine)
+            found = sum(any(call["words"] == ["guide"] and call["status"] == 0 for call in row["calls"]) for row in mine)
+            tokens = median(row["output_tokens"] for row in mine)
+            table_rows.append([f"{title}, {name}", f"{right} of {len(mine)}", f"{found} of {len(mine)}" if group != "old" else "n/a",
+                               f"{tokens:,}" if tokens % 1 else f"{tokens:,.0f}"])
+    return table(["Group", "Right on the first try", "Opened the guide", "Output tokens, median"], table_rows)
+
+
 def write(x, y, words, size=17, color=INK, anchor="start", weight=400):
     return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{color}" text-anchor="{anchor}" font-weight="{weight}">{escape(words)}</text>'
 
@@ -188,7 +204,8 @@ def chart():
             f'<rect width="1040" height="{end + 44}" fill="#ffffff"/>\n' + "\n".join(shapes) + "\n</svg>\n")
 
 
-TABLES = {"proofs": proofs, "edits": edits, "recursion": recursion, "speed": speed, "text": text, "tokens": tokens, "checks": checks, "trials": trials, "trial tasks": trial_tasks}
+TABLES = {"proofs": proofs, "edits": edits, "recursion": recursion, "speed": speed, "text": text, "tokens": tokens, "checks": checks,
+          "trials": trials, "trial tasks": trial_tasks, "guide": guide}
 
 
 def update(page):

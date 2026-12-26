@@ -21,6 +21,7 @@ Each study is one runner with its programs next to it. Results are in [results](
 | `benchmarks.bend.recursion` | What would it take to use a recursive function in a Slop contract? | No |
 | `benchmarks.bend.trials.plan replay` | Does the judge still accept the same answers from the blind trial? | Yes |
 | `benchmarks.bend.trial_tasks` | Are the tasks of that trial sound? | Yes, or `--language slop` |
+| `benchmarks.bend.find_guide replay` | Do the saved edits from the [guide trial](#do-agents-find-slop-guide) still get the same verdicts? | No |
 | `benchmarks.bend.undecided` | Which valid programs does Slop's solver give up on? | No |
 | `benchmarks.bend.ownership` | What do ownership mistakes, copies and shared values cost? | All but `proofs` |
 | `benchmarks.bend.native` | How far is each language from C on one thread? | Yes |
@@ -29,7 +30,7 @@ Each study is one runner with its programs next to it. Results are in [results](
 | `benchmarks.bend.messages` | What does an agent read when something goes wrong? | All but `recorded` |
 | `benchmarks.bend.checking` | What does a check cost, and where does it go? | Without Bend, it counts only Slop |
 
-`gates`, `homework`, `recursion`, `ownership`, `checking` and `trials.plan replay` compare their answers with the recorded ones and fail if anything changed. `text`, `parallel`, `messages`, `pairs_checks` and a full run of `pairs` or `gates` replace the saved results. `native`, `ownership` and `checking` do that only with `--save`.
+`gates`, `homework`, `recursion`, `ownership`, `checking`, `trials.plan replay` and `find_guide replay` compare their answers with the recorded ones and fail if anything changed. `text`, `parallel`, `messages`, `pairs_checks` and a full run of `pairs` or `gates` replace the saved results. `native`, `ownership` and `checking` do that only with `--save`.
 
 [Six small patches](prototypes/) for Slop and [one for `sum_chunks`](parallel/stop.patch) show how far some of the proposals get. They apply to commit `83e068b1`. We tried each one only in the ways that its proposal names. Four of them change the verifier. With those, some of the verifier's own tests fail, because they write an empty clause on purpose or replace the solver with one that never decides. The other three change the C runtime, which makes Slop refuse some proofs about `sum_chunks` or growing vectors until somebody compares its models against the new text. Nobody has reviewed any of the patches for merging.
 
@@ -164,6 +165,44 @@ The trial wasn't neutral, and most of the bias favors Slop:
 - Two Opus agents with Slop once copied their stub to `/tmp`, which their instructions forbid. Each sandbox has an empty `/tmp` of its own, and our rules don't call that invalid.
 
 [The rules](trials/README.md#what-cant-be-concluded) list what else can't be concluded.
+
+## Do agents find `slop guide`?
+
+**The guide missed both targets.** When `slop guide` appeared only in the tool's help, 39 of 48 agents got the edit right on the first try and 32 opened the guide. [B4](../../design/bend-lessons.md#what-we-propose) called for at least 44 of each. All 32 agents who ran `./slop` went on to open the guide. The other 16 never called the tool.
+
+We asked Haiku 5.5 and Opus 5.6 to make [12 changes](../kernels/hard/), twice per model at medium effort in each of three groups. Each agent got one request, the whole program and a copy of `./slop` that could print help but couldn't check or run code. We applied each agent's first answer, compiled the result and ran hidden tests. There were no repair rounds.
+
+The first group used the [old tool](https://github.com/callmemorgan/sloplang/tree/6b7f3853), which had no guide. The second used the [new tool](https://github.com/callmemorgan/sloplang/tree/79e86048), which recommended the guide on the first line of its help. The third used the new tool with one extra sentence in the request, “`./slop guide` prints a guide to the language.”
+
+<!-- guide -->
+
+| Group | Right on the first try | Opened the guide | Output tokens, median |
+| --- | ---: | ---: | ---: |
+| No guide, both models | 25 of 48 | n/a | 5,895.5 |
+| No guide, Haiku 5.5 | 10 of 24 | n/a | 10,445.5 |
+| No guide, Opus 5.6 | 15 of 24 | n/a | 4,439.5 |
+| Guide in help, both models | 39 of 48 | 32 of 48 | 4,643 |
+| Guide in help, Haiku 5.5 | 15 of 24 | 11 of 24 | 8,575 |
+| Guide in help, Opus 5.6 | 24 of 24 | 21 of 24 | 2,863.5 |
+| Guide in help and request, both models | 41 of 48 | 44 of 48 | 4,511 |
+| Guide in help and request, Haiku 5.5 | 17 of 24 | 20 of 24 | 9,595 |
+| Guide in help and request, Opus 5.6 | 24 of 24 | 24 of 24 | 2,615.5 |
+
+<!-- end guide -->
+
+Output tokens include thinking and cover all attempts, including failed edits. They exclude the request, the program and the tool's replies.
+
+Opening the guide means the command succeeded, even if an agent only searched inside it. By our estimate, 21 of the 32 agents who opened it in the help group saw more than 90% of its text, and 32 of 44 did in the group where the request named it. We looked for distinct guide lines longer than 20 characters in the tool output and weighted them by length.
+
+**What changed.** With the guide in the help, agents got 14 more edits right than with the old tool. They did better on eight changes, worse on two and the same on two. Compiler errors fell from 19 to 5. Of the other four failures in that group, three broke the edit format and one printed a price across two lines. Haiku accounted for all nine failures. Opus got all 24 right in both groups that had the guide.
+
+Naming the guide in the request led to 12 more opens and two more correct edits. Haiku accounted for nine of those extra opens and both extra successes. If you want agents to find the guide, name the command in the request. We can't tell from these numbers whether that extra sentence improves the edits.
+
+For first-try accuracy, two-sided Fisher tests gave p = 0.004 for help against no guide, p = 0.001 for naming the guide against no guide and p = 0.785 for naming it against help alone. These tests treat four attempts at the same change as independent, so the differences may look more certain than they are.
+
+**Limits.** Opus 5.6 wrote the guide and took part. We drew on earlier answers to these same changes when editing the guide. None required a proof, and in a real project the agent could learn from compiler messages. The [earlier card trial](../kernels/README.md#a-shorter-card) gave agents different tools and didn't record their effort level.
+
+**Audit and replay.** We froze the [rules](find_guide/README.md) and runner in [`349dacf1`](https://github.com/callmemorgan/sloplang/commit/349dacf157970f16bb8a74a865b63054486cf81f). We stopped eight runs early to save quota (`084`, `096`, `097`, `098`, `099`, `101`, `102` and `103`), and each got one fresh attempt (`145` through `152`, in that order). All 144 counted runs passed the audit before scoring. [The record](results/find_guide.json) includes the interruptions, replacements, `./slop` calls, answers, verdicts and hashes. Run `.venv/bin/python -m benchmarks.bend.find_guide replay` to judge the saved answers again without calling a model.
 
 ## Speed on one thread
 
@@ -320,7 +359,7 @@ After a change to a result, `.venv/bin/python -m benchmarks.bend.report` refresh
 
 - Everything ran on one busy x86-64 Linux computer. Apart from the graphics card we compare instructions and cycles, not seconds. Bend's authors tuned their programs on Apple computers.
 - Nearly all programs here are small. Both sides have the same authors, who know Slop better than Bend.
-- We ran Slop as of 24 and 25 December 2026, on commits from `05bf5b5d` to `83e068b1`. The trial used `39a8dabc`, and judging all 48 answers again on a later build gave the same verdicts. Slop changes every day, so some gaps may be closed when you read this. The probes at the top of this page show which.
+- For the original comparison we ran Slop on 24 and 25 December 2026, on commits from `05bf5b5d` to `83e068b1`. The proof trial used `39a8dabc`, and judging all 48 answers again on a later build gave the same verdicts. Slop changes every day, so some gaps may be closed when you read this. The probes at the top of this page show which.
 - We read 152 of the 672 issues that people opened about Bend 2, which include feature requests. We picked them by title and search words.
 
 ## License
