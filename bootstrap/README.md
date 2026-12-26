@@ -8,7 +8,7 @@ To write a program, start with the [language guide](../GUIDE.md). This page cove
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Use `--compiler` for trusted compiler sources. It selects the compiler entry points and their private interface to the runtime. Ordinary programs start at `main`.
 
-Run `make check` from the repository root on Linux to build the compiler, run the [example suite](../examples/tests.tsv) with the [native test runner](../tools/testing.md) and check the outline command and Focus. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
+Run `make check` from the repository root on Linux or macOS to build the compiler, run the [example suite](../examples/tests.tsv) with the [native test runner](../tools/testing.md) and check the outline command and Focus. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
 
 A fresh build checks [the generated C snapshot](snapshot/slopc.c), all runtime headers including [the generated core library](core.h), and [the compiler driver](compile_driver.c) against a [SHA-256 manifest](snapshot/manifest.sha256). It compiles the checked source into `build/seed`. A current compiler can rebuild directly. The build first tries a small fixed program that uses the new syntax. If the compiler rejects it, a control program in older syntax must compile before the checked seed takes over. This test is independent of byte offsets and exact diagnostic wording. Errors in the live Slop source fail the build and leave the installed compiler in place.
 
@@ -21,6 +21,16 @@ The native rebuild has three steps.
 Use `make selfhost` for the native rebuild alone or `make bootstrap` to start explicitly from the checked seed. See [snapshot verification and regeneration](snapshot/README.md) for `make verify-seed` and the independent route from `f9d9ee0`.
 
 The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Python and Git off the search path. The [compiler tests](test_compiler.py) also cover changes to the tokenizer and C generator, invalid input, runtime signatures, older compiler upgrades and a damaged seed. Python and Lark remain optional development tools. Their [historical v4 bridge](bridge/README.md) and the [frozen Python comparison](../benchmarks/python/slopc.py) independently build an intermediate compiler with the earlier syntax. That Slop compiler can then read the full current source.
+
+### Testing on Apple Silicon
+
+Start with the [Mac build instructions](../GUIDE.md#apple-silicon). For a quick check using the tools Apple ships, run `make bootstrap verify-seed check check-apps CFLAGS=-O1 APPFLAGS=-O0`. The command confirms that the compiler reproduces the seed, runs the examples and exercises all eight command-line tools.
+
+For the Python suites, install [the test dependencies](../lab/requirements.txt) and [Zig](../lab/wasm-requirements.txt) in `.venv`. Some tests also use Node, Go, Rust, GNU Patch, GNU Findutils, PCRE2 and Zstandard. Put the GNU versions of `patch` and `find` first on `PATH`. Use a private `TMPDIR` on a case-sensitive volume for fixtures whose names differ only in case. APFS rejects filenames with invalid UTF-8, even on a case-sensitive volume.
+
+The native Mac run covered all six `tests-*` and twelve `verified-*` groups, plus `make check-ts`. Some checks use Linux features such as procfs, mount namespaces and `perf_event_open`. Others need fixed-address heap snapshots or enforced address-space limits. The Go translator's process metadata and timestamp tests also need Linux procfs and GNU `touch`. The [TypeScript parser](../apps/sts.slop) does not need the Go translator.
+
+All eight tools also cross-linked for Linux x86-64 with glibc 2.17. That check covers compilation and linking. Before glibc 2.25, [temporary files](staging.h) get their random names from `/dev/urandom`. Apple and BSD systems use `arc4random_buf`. The optional shared heap needs a `memfd_create` wrapper, available in glibc 2.27 and later.
 
 ### Earlier build results
 
@@ -174,7 +184,7 @@ If `run_copies` returns `true`, the caller has everything the copies wrote and a
 
 The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` runs commands in groups of up to 32 and returns reports in submission order. Each deadline starts when its command launches. A zero timeout disables the deadline. Commands start even if the program's own stdin, stdout, or stderr is closed. Each command still gets its own input and two output pipes. A command with empty input reads `/dev/null`. Some tools, such as `rg`, then search the current directory instead of their input, so pass them `-` if the input can be empty. Both functions need the `process` effect and are unavailable in file workers and WebAssembly programs.
 
-The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. For a [per-command working directory](../tools/testing.md#choose-a-working-directory), the Linux runtime uses a child-only spawn action and gives the child its own `PWD`, leaving the parent unchanged. Only run trusted commands. The runner provides no sandbox.
+The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. For a [per-command working directory](../tools/testing.md#choose-a-working-directory), the runtime on Linux and macOS uses a child-only spawn action and gives the child its own `PWD`, leaving the parent unchanged. Only run trusted commands. The runner provides no sandbox.
 
 If a signal such as `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` would end the program while a command is running, Slop stops the command first and then ends with the same signal. This also applies to `SIGALRM`, `SIGUSR1`, `SIGUSR2`, `SIGXCPU` and `SIGXFSZ`. After a pool has started its first command, these signals take effect at the next pool call until you close the pool. Slop keeps any inherited settings that ignore these signals. If C code around Slop has its own handler for `SIGQUIT`, `SIGALRM`, `SIGUSR1`, `SIGUSR2`, `SIGXCPU` or `SIGXFSZ`, that handler stays in place. During capture, it temporarily turns off automatic reaping so it can collect the exit status, and custom `SIGCHLD` handlers still receive notifications. Let Slop reap the commands it starts. If it detects that another handler has already reaped a child, it reports `CaptureError(ECHILD)` and skips signaling a process ID that may have been reused. When that happens, descendant processes can outlive the command.
 
@@ -196,15 +206,15 @@ Keep calling the event functions to drain pipes and check deadlines. Each reply 
 
 ### Supervised Slop workers
 
-On Linux, [`std.workers`](../std/workers.slop) runs a pure Slop callback in each long-lived child process. The dispatcher calls `fork` at startup. This is process isolation for trusted code. Children inherit a copy of the parent's address space and can inherit file descriptors. The API provides no sandbox. One program can have one active team. Close it before using `std.process`, which needs the same signal handlers.
+On Linux and macOS, [`std.workers`](../std/workers.slop) runs a pure Slop callback in each long-lived child process. The dispatcher calls `fork` at startup. This is process isolation for trusted code. Children inherit a copy of the parent's address space and can inherit file descriptors. The API provides no sandbox. One program can have one active team. Close it before using `std.process`, which needs the same signal handlers.
 
-The [native support](workers.h) maps a bounded array of rows for each slot. The dispatcher fills the array directly. The child mapping is read-only. The filter mode adds a separate bitmap the child can write and the dispatcher can only read. A child receives a sequence number and count over a dedicated socket. It publishes a scalar answer in one packet and acknowledges it in another. No snapshot of the array travels through the socket.
+The [native support](workers.h) maps a bounded array of rows for each slot. The dispatcher fills the array directly. The child mapping is read-only. The filter mode adds a separate bitmap the child can write and the dispatcher can only read. A child receives a sequence number and count over a dedicated socket. It sends a scalar answer and a separate acknowledgement. Linux uses sequenced packets. On macOS, the runtime reads and writes each message in full over a Unix stream socket, even when a transfer takes several calls. No snapshot of the array travels through the socket.
 
 The [compiler](../compiler/host_library.slop) reserves these operations for the selected standard library and keeps process management out of parallel file visitors. The opaque team and batch each own a two-word vector with a cleanup function. A unique ticket protects each slot. Sending a batch invalidates that ticket. Counters stop issuing new IDs before they would wrap. Normal scope exit drops an unsent reservation or closes the whole team. Shutdown kills and reaps remaining children and releases the mappings. A cancelled worker stays retired. The team never starts a replacement or retries a pending job.
 
 Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
 
-Use [`std.workers`](../std/workers.slop) on native Linux. A `Row` carries a `u32` tag and a `usize` value. In [the report](../examples/workers.slop) they stand for status and duration. Each child can have one batch in flight. One dispatcher handles submissions and replies.
+Use [`std.workers`](../std/workers.slop) on Linux or macOS. A `Row` carries a `u32` tag and a `usize` value. In [the report](../examples/workers.slop) they stand for status and duration. Each child can have one batch in flight. One dispatcher handles submissions and replies.
 
 - `start(workers,rows,handler)` returns `Result[Team,usize]`. Choose 1 through 32 processes and a positive row limit per slot. A pure `fn(Job)->Answer !{}` receives `number(job)` and can read `item(job,i)` for `i<size(job)`. Return `Value(n)` or `Failed(n)`. A handler error is still an answer.
 - `reserve(team)` returns an owned `Batch` or a reason such as `Full`. Each reservation takes one slot. Use `room(b)` and `push(mut b,Row(503,137),mut ok)`. If the row does not fit, `ok` is false. Dropping an unsent batch returns its slot.
@@ -240,13 +250,15 @@ Use [`std.history`](../std/history.slop) to keep several versions of a sorted ma
 
 The [Linux runtime](inspect.h) opens one path component at a time with `O_PATH` and `O_NOFOLLOW`. Each parent must be a directory. It checks the final entry before trying to read data, so a FIFO won't block waiting for a writer. The regular file reader requires a trusted procfs at `/proc/self/fd`. It opens the pinned object there, checks its device and inode and never looks up the original name again. A link uses `readlinkat` on its own descriptor, including when the buffer has to grow.
 
+On macOS 13 and later, `read_link` pins a symlink with `O_SYMLINK` and reads its target with `freadlink`. It rejects symlinks in parent directories. The regular file helpers require Linux procfs.
+
 These operations allow absolute paths and `..`. They provide no directory confinement or guarantee against concurrent changes to file contents. Calling `input_reopen` on a returned cursor starts a new lookup with the ordinary input rules.
 
 [Tests](test_inspect.py) replace files, directory entries and links during lookup. They also check interrupted reads, cleanup failures, a missing procfs and repeated calls with a 32-descriptor limit.
 
 ### Create a file without replacing one
 
-Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local directory on Linux. The [runtime](file_sink.h) opens the parent once, creates a temporary file with mode `0600` subject to the umask and closes it before publication. The final `renameat2` uses `RENAME_NOREPLACE`. An existing file, directory or symlink at the destination blocks publication, including one created after the first check. Parent paths can follow symlinks. The API requires filesystem and kernel support for this operation.
+Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local directory on Linux or macOS. The [runtime](file_sink.h) opens the parent once, creates a temporary file with mode `0600` subject to the umask and closes it before publication. Linux uses `renameat2` with `RENAME_NOREPLACE`. macOS uses `renameatx_np` with `RENAME_EXCL`. An existing file, directory or symlink at the destination blocks publication, including one created after the first check. Parent paths can follow symlinks. The API requires filesystem and kernel support for this operation.
 
 | Call | Result | Behavior |
 | --- | --- | --- |
@@ -269,7 +281,7 @@ Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local d
 
 ### Durable file replacement
 
-To save a small local record on Linux, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.
+To save a small local record on Linux or macOS, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.
 
 | Outcome | What the caller knows |
 | --- | --- |
@@ -356,7 +368,7 @@ You can build a project without copying the standard library into it. Try the fo
 
 The first command checks the example. The second reports `verify_pair.slop.main`. Here `use std.fs.{replace_durable}` resolves to `std/fs.slop`, even if `examples/std/fs.slop` exists.
 
-On Linux, a compiler in `build/` finds the adjacent `std/` directory through `/proc/self/exe`. For a standalone binary or another install layout, pass `--std-root DIR` to point directly at a trusted library directory. Slop never falls back to project files for a missing `std.*` import. Library modules can only import other library modules, and a single file cannot serve both roles in one build.
+A compiler in `build/` finds the adjacent `std/` directory using `/proc/self/exe` on Linux or `_NSGetExecutablePath` on macOS. For a standalone binary or another install layout, pass `--std-root DIR` to point directly at a trusted library directory. Slop never falls back to project files for a missing `std.*` import. Library modules can only import other library modules, and a single file cannot serve both roles in one build.
 
 `--std-root` only affects imports. Built-in functions from [`std/core.slop`](../std/core.slop) and the native runtime still come from the toolchain.
 
@@ -419,7 +431,7 @@ The [compiler](../compiler/host_recursion.slop) checks for direct and mutual rec
 
 For callbacks, the compiler makes a second pass. It connects each callback type to every function or lambda the program supplies for that type. This covers functions passed through other helpers or stored in records and vectors. If a cycle is possible, the function that calls the callback counts toward the limit. The callback itself only counts if it needs a check of its own. A library can receive a callback from outside the build, so every library function that calls one keeps its check.
 
-A generated wrapper releases the entry on every ordinary return, including `?`. Each edit regenerates these wrappers outside cached bodies, so a change elsewhere can add or remove a cycle safely. Pass a positive value such as `-DSLOP_RECURSION_LIMIT=256` when compiling generated C to change the limit. Where supported on Linux, [the guard](recursion.h) also reserves space for diagnostics and for the largest stack step seen in the current call chain. A first oversized frame can still exhaust the stack. `./slop` and `make` compile with `-fstack-clash-protection`, so that such a frame ends the program at the guard page of its thread instead of writing into the stack of another thread. Pass the flag as well when you compile generated C yourself. It has no effect on targets where Clang doesn't support it, such as 32-bit ARM and macOS. The guard offers no general guarantee for foreign code or arbitrary stack sizes.
+A generated wrapper releases the entry on every ordinary return, including `?`. Each edit regenerates these wrappers outside cached bodies, so a change elsewhere can add or remove a cycle safely. Pass a positive value such as `-DSLOP_RECURSION_LIMIT=256` when compiling generated C to change the limit. On macOS and supported Linux targets, [the guard](recursion.h) also reserves space for diagnostics and for the largest stack step seen in the current call chain. A first oversized frame can still exhaust the stack. `./slop` and `make` compile with `-fstack-clash-protection`, so that such a frame ends the program at the guard page of its thread instead of writing into the stack of another thread. Pass the flag as well when you compile generated C yourself. It has no effect on targets where Clang doesn't support it, such as 32-bit ARM and macOS. The guard offers no general guarantee for foreign code or arbitrary stack sizes.
 
 On 64-bit x86 and ARM Linux, a program with very deep calls can use `-DSLOP_RECURSION_BY_STACK` instead of the count. Each entry then compares the stack pointer with a limit that the thread finds on its first entry, and returning costs nothing. The limit leaves 512 KiB free, or a quarter of a smaller stack. An unlimited stack stops after 1 GiB, about where Go stops. Because a frame may already be in use when it's checked, the build has to reject any frame over 256 KiB. [Programs translated from Go](../tools/ts/translate/README.md#how-it-works) are built this way, and [their build script](../tools/ts/translate.py) checks the frame sizes reported by the C compiler. On other targets, the option has no effect and the count stays.
 
@@ -516,7 +528,7 @@ The [ownership checker](../compiler/ownership.slop) distinguishes a moved owner,
 
 For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), the [native exporter](../compiler/host_focus_proof.slop) sends the checked trees and fixed contracts to a separate Python and Z3 verifier. The internal `--proof-input` flag only exports verifier inputs. It never certifies a result or emits C. The [program launcher](../GUIDE.md#verify-a-program-before-you-run-it) requires proof by default. Bootstrap and the raw C translator remain independent of the verifier.
 
-[Native revision keys](../compiler/host_focus_revision.slop) include the running executable. On Linux the compiler reads `/proc/self/exe`. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. Each compiler process hashes the entire executable again with [BLAKE2s-256 written in Slop](../compiler/host_digest.slop). That way, changing the compiler changes the revision even when the file name stays the same. A compact view shares the same key as the full view.
+[Native revision keys](../compiler/host_focus_revision.slop) include the running executable. The compiler looks up its executable through `/proc/self/exe` on Linux or `_NSGetExecutablePath` on macOS. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. Each compiler process hashes the entire executable again with [BLAKE2s-256 written in Slop](../compiler/host_digest.slop). That way, changing the compiler changes the revision even when the file name stays the same. A compact view shares the same key as the full view.
 
 ## Find the source of generated C
 
@@ -568,7 +580,7 @@ In an [earlier comparison of 205 compiler edits and 54 entry-file edits](../benc
 
 ## Persistent native cache
 
-Pass `--cache-dir DIR` and optional `--cache-stats` with `--no-verify` on `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. With verification enabled these flags select the [proof cache](../design/verification.md#when-a-proof-can-be-reused). Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. The native cache does not apply to `--session`, `--index`, Focus queries or WASI. [Focus proofs](../tools/focus.md#reuse-proofs-after-an-edit) have a separate cache. Building and running still use `cc` as usual.
+Pass `--cache-dir DIR` and optional `--cache-stats` with `--no-verify` on `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. With verification enabled these flags select the [proof cache](../design/verification.md#when-a-proof-can-be-reused). Without `--cache-dir`, no disk cache is used. On Linux and macOS, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. The native cache does not apply to `--session`, `--index`, Focus queries or WASI. [Focus proofs](../tools/focus.md#reuse-proofs-after-an-edit) have a separate cache. Building and running still use `cc` as usual.
 
 Each successful translation may replace one cache entry per canonical program path, or one slot for `--compiler` stdin. An exact hit checks the compiler executable, target word size, root, every source byte and where imports lead, then returns the saved C without parsing. Rejecting an edit leaves the last accepted translation in place.
 
@@ -582,7 +594,7 @@ Use a trusted private directory. Slop creates the last directory if its parent a
 
 [The host](cache.h) publishes entries up to 64 MiB by atomically renaming a uniquely named temporary file into place. Each time it writes a new entry, it also looks for abandoned `.slopc-<16 hex digits>.tmp` files that are at least a day old. It skips locked files, symlinks, files with extra hard links, and files without owner-only permissions. It leaves older `.slop-` names alone because durable writes use them too.
 
-Cache files are disposable. Slop skips reuse if the directory or `/proc/self/exe` is unavailable. BLAKE2s-256 from [Slop](../compiler/host_digest.slop) or optionally `libcrypto.so.3` detects changes and corruption without authenticating cached code.
+Cache files are disposable. Slop skips reuse if it cannot open the directory or identify the running compiler. BLAKE2s-256 from [Slop](../compiler/host_digest.slop) or optionally `libcrypto.so.3` detects changes and corruption without authenticating cached code.
 
 Run `make check-cache` with the Python development dependencies to [compare edits, rejected changes and repeated builds](../tools/check_cache.py) against clean processes. This covers the compiler, the five app entry files and the dependencies of the apps, outline and the test runner. [Focused tests](test_disk_cache.py) also cover changed imports, failed writes, concurrent processes and damaged entries.
 

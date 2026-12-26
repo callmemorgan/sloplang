@@ -19,6 +19,21 @@ python3 -m venv .venv
 
 If you checked out a release tag, use the guide that came with it. The [changelog](CHANGELOG.md) explains which commands and features came after `v0.1.0`.
 
+### Apple Silicon
+
+On an Apple Silicon Mac, install the Xcode Command Line Tools and run `make check` from the repository root. You can build the compiler and run all 40 examples without Python. For verification, use Python 3.11 or later with the virtual environment above.
+
+To check the seed, the eight [command-line tools](apps/README.md) and the TypeScript front end, run these commands.
+
+```sh
+make bootstrap verify-seed check check-apps
+make build/sts
+```
+
+`make build/sts` uses Python to replay the saved proofs for UTF-8 decoding and source positions. The rest of the TypeScript front end builds with `--no-verify`.
+
+The [macOS test notes](bootstrap/README.md#testing-on-apple-silicon) cover optional dependencies and Linux-only checks. Source verification and WebAssembly proofs work on Apple Silicon. Checking the instructions in a native executable or shared library still requires Linux x86-64.
+
 ## Read a Slop function
 
 Save this program as `build/digits.slop` for the exercise. The `build/` directory is temporary, so keep work you want to save elsewhere.
@@ -59,7 +74,7 @@ printf 'no digits' | ./build/digits
 
 This time the answer is `0`. Use `./slop test --no-verify --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program. To find out what your tests miss, run `./slop cover --suite tests.tsv --root .`. It lists the [branches that no test runs](tools/cover.md).
 
-`./slop run` passes each Ctrl-C to your program once and cleans up the temporary build directory when it exits. It keeps file descriptors 3, 8 and 9 for itself, so your program can't inherit those. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
+`./slop run` passes each Ctrl-C to your program once and cleans up the temporary build directory when it exits. It keeps file descriptors 3, 8 and 9 for itself, so your program can't inherit those. For background jobs, the launcher can restore interrupt and quit signals with GNU `env`, or with the system Perl on macOS. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
 
 ## Pipe data into Slop
 
@@ -197,12 +212,12 @@ Use [`std.inspect`](std/inspect.slop) when a path must lead to a regular file wi
 
 ```sh
 ./slop run --no-verify examples/inspect_file.slop -- file examples/count.txt
-d=$(mktemp -d)
+d=$(mktemp -d build/inspect.XXXXXXXX)
 ln -s ../missing "$d/link"
 ./slop run --no-verify examples/inspect_file.slop -- link "$d/link"
 ```
 
-The last command prints `../missing` without adding a newline. Using `file` on that same path reports the wrong entry kind. Neither operation follows a symlink in a parent directory.
+The last command prints `../missing` without adding a newline. On Linux, running `file` on that same path reports the wrong entry kind. The `link` command also works on macOS 13 and later. Neither operation follows a symlink in a parent directory, so the example creates its temporary directory under `build/`.
 
 For a small file, read up to a byte limit so you check and use the exact same bytes. This program prints `one two` after checking that the input fits and contains valid UTF-8.
 
@@ -253,7 +268,7 @@ Use [`std.text`](std/text.slop) when you need to keep or slice the validated byt
 
 ### Copy a binary file on Linux
 
-Choose a fresh destination in a trusted local directory. This example also works with binary data on stdin.
+This example also works on macOS. Choose a fresh destination in a trusted local directory. The example accepts binary data on stdin.
 
 ```sh
 d=$(mktemp -d)
@@ -264,7 +279,7 @@ printf 'a\000b\377c' | ./slop run --no-verify examples/copy_file.slop -- - "$d/b
 
 The [program](examples/copy_file.slop) uses [`copy_new`](std/fs.slop) to copy at most 64 KiB per read. It leaves an existing destination alone. If another writer has claimed that path by the time the copy finishes, the final rename fails. Use [`replace_durable`](bootstrap/README.md#durable-file-replacement) when you intend to replace a small record and need to sync it to disk.
 
-For custom output, [open a new file and write chunks](bootstrap/README.md#create-a-file-without-replacing-one). This API needs Linux and a local filesystem that supports no-replace renames.
+For custom output, [open a new file and write chunks](bootstrap/README.md#create-a-file-without-replacing-one). This API needs a local filesystem on Linux or macOS that supports no-replace renames.
 
 ## Handle every possible reply
 
@@ -523,7 +538,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | [Read integers from text](#read-numbers-and-lines) | [`std.parse`](std/parse.slop) | `parse_nums`, `try_parse_nums`, `try_parse_num`, `NumError` |
 | [Read text line by line](#read-numbers-and-lines) | [`std.lines`](std/lines.slop) | `next_line` |
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
-| Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
+| Save a small record on Linux or macOS | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
 | [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
 | [Connect simulated computers in a test](#test-programs-that-talk-to-each-other) | [`std.sim_net`](std/sim_net.slop) | `hunt`, `next_event`, `Node`, `load_net`, `save_net`, `send_net`, `now_net`, `show`, `replay` |
@@ -681,7 +696,7 @@ The third save fails, and the first two lines survive. [`std.files`](std/files.s
 | --- | --- |
 | `Load[F]`, `Save[F]` | The types of the two operations. `F` is `Disk`, `Memory` or the [simulated computer](#crash-a-program-in-a-test) `Sim`. |
 | `Now[F]` | The type of a clock that takes the files as its argument. A simulated computer needs this. For the real clock, pass `\|disk\| unix_seconds()`. |
-| `Disk`, `load`, `save` | Files in a folder on disk. `Disk("")` uses each path as it is. `save` calls [`replace_durable`](bootstrap/README.md#durable-file-replacement), which only works on Linux. |
+| `Disk`, `load`, `save` | Files in a folder on disk. `Disk("")` uses each path as it is. `save` calls [`replace_durable`](bootstrap/README.md#durable-file-replacement), which works on Linux and macOS. |
 | `memory`, `load_memory`, `save_memory` | Files in memory. There are no folders, so a path is just a name. Any non-empty name works, even one a disk would refuse. |
 | `refuse_save(files,after,code)` | After `after` more saves, the next one fails and leaves the old contents unchanged. A new call replaces the previous plan. |
 | `doubt_save(files,after,code)` | The same, but the new contents are already visible. The caller gets `DurabilityUnknown`, as it can on disk. |

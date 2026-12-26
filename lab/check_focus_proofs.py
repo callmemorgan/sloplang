@@ -79,7 +79,10 @@ def compare(compiler, *, check_reuse=False, no_z3=False):
     hits = 0
     pending = cases()
     with TemporaryDirectory() as tmp:
-        src = Path(tmp) / "rotation.slop"
+        # macOS can put TMPDIR under /var, a link to /private/var.
+        # Keep the cache's no-follow rule and name our own folder directly.
+        directory = Path(tmp).resolve()
+        src = directory / "rotation.slop"
         # Amortize the compiler launch. A rejected function must not hide
         # the next test, so use the single-function checker for each leaf.
         while batch := list(itertools.islice(pending, 125)):
@@ -87,13 +90,13 @@ def compare(compiler, *, check_reuse=False, no_z3=False):
                 # First prove the correct implementation of each contract.
                 original = [(256-n, n, 256-n, n, cap) for _, _, _, n, cap in batch]
                 good = export(compiler, src, original)
-                with ProofCache(tmp, compiler) as cache:
+                with ProofCache(directory, compiler) as cache:
                     checked = good.verify(cache)
                     cache.publish(checked["functions"])
                     if not cache.stored:
                         raise ValueError("could not seed a private proof cache, check the environment and rebuild slopc")
             program = export(compiler, src, batch, no_z3=no_z3)
-            with ProofCache(tmp if check_reuse else None, compiler) as cache:
+            with ProofCache(directory if check_reuse else None, compiler) as cache:
                 if cache:
                     cache.prepare(program, checked["solver"])
                 for i, (fn, case) in enumerate(zip(program.functions.values(), batch, strict=True)):
@@ -118,10 +121,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check-reuse", action="store_true", help="also check every Linux proof cache lookup")
+    mode.add_argument("--check-reuse", action="store_true", help="also check every proof cache lookup")
     mode.add_argument("--no-z3", action="store_true", help="check locally generated proofs and counterexamples")
     args = parser.parse_args()
-    if args.check_reuse and not (sys.platform.startswith("linux") and Path("/proc/self/maps").is_file()):
-        print("Skipping the Linux proof cache check on this host.", file=sys.stderr)
+    if args.check_reuse and sys.platform != "darwin" and not (
+            sys.platform.startswith("linux") and Path("/proc/self/maps").is_file()):
+        print("Skipping the proof cache check on this host.", file=sys.stderr)
         args.check_reuse = False
     print(json.dumps(compare(args.compiler, check_reuse=args.check_reuse, no_z3=args.no_z3), sort_keys=True))

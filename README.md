@@ -8,7 +8,7 @@ Slop is an experimental systems programming language for people and coding agent
 
 ## Build and run
 
-On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The compiler bootstraps offline. The default verifier needs Python 3.11 or later and Z3. Run these commands from the repository root.
+On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. On [Apple Silicon](GUIDE.md#apple-silicon), install the Xcode Command Line Tools. The compiler bootstraps offline. The default verifier needs Python 3.11 or later and Z3. Run these commands from the repository root.
 
 ```sh
 make check

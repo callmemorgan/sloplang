@@ -52,7 +52,7 @@ Each lookup asks the compiler to resolve imports and check effects again. To be 
 
 Pass `--all` to force a fresh run. Before the build starts, a forced run replaces any earlier pass for the same key with a pending record. Only a test that passes on its first try can save a new pass. The runner checks files, links and tools around the build and drops the result if anything changed. A newer run can take over a pending record, so an older pass can't hide a newer failure. Prebuilt programs (`--built`) always run.
 
-The runner needs Linux and Python to reuse results. You can still run unverified tests without Python. A test also runs if the runner can't identify the tools, if the compiler's description is too large for the runner to capture, or if the store is unavailable. Using a script as a tool, setting a file size limit or setting an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` can also turn reuse off.
+The runner can reuse results on Linux and macOS. It needs Python and GNU `find`. On macOS, it also looks for `gfind` from Homebrew's `findutils`. You can still run unverified tests without Python. A test also runs if the runner can't identify the tools, if the compiler's description is too large for the runner to capture, or if the store is unavailable. Using a script as a tool, setting a file size limit or setting an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` can also turn reuse off.
 
 The [shared store](../design/shared-cache.md#where-the-records-live) holds keys and small status records. Source snapshots stay in memory. The runner ignores old records in `build/tests`. Keep the store in a private directory outside any checkout, and share it only with worktrees and tools you trust. Set `SLOP_CACHE_MAX_GB=0` to turn the store off.
 
@@ -117,6 +117,8 @@ The first report belongs to `left`, even if `right` finishes first. A missing di
 A run that finds nothing is not a proof, and no other command treats it as one. The verifier never reads these results.
 
 [The harness](fuzzing/harness.py) is ordinary Slop code added to a copy of your file in memory. It can call private functions, and the compiler still checks its types and effects. The generated code may only use memory, plus stdout, stderr or worker threads if the function does. The compiler itself rejects a function that reaches anything else. Your file never changes.
+
+On macOS, each batch starts in a fresh process with CPU and file size limits. The harness samples resident memory while it waits for a reply. A short memory spike can fall between samples.
 
 [The evaluator](fuzzing/contracts.py) reads a contract the way the verifier does. Integers have no limits, `/` rounds down and a call to a helper stands for the equation in the helper's contract. If the helper has no such equation, Slop runs it. Bit operations use the [same types](fuzzing/words.py) as [in a proof](../design/verification.md#bitwise-operations). The [tests](test_fuzz.py) compare the evaluator with [the verifier's own](../lab/evaluate.py) on random inputs and results.
 

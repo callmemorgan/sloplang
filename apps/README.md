@@ -4,7 +4,7 @@ Each command-line tool is an ordinary Slop program. Run `./slop TOOL --help` for
 
 ## Build and run
 
-These tools target Linux. The initial build needs GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works without Python. Run the checks and build the apps from the repository root.
+These tools run on Linux and [macOS on Apple Silicon](../GUIDE.md#apple-silicon). The initial build needs GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works without Python. Run the checks and build the apps from the repository root.
 
 ```sh
 make check
@@ -150,8 +150,8 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 
 - `-C` sets both context lengths. You can override either side with `-A` or `-B` in any order, including zero. Passing `--passthru` clears those settings.
 - `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
-- Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
-- Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
+- Uses PCRE2 (`libpcre2-8.so.0` on Linux or `libpcre2-8.0.dylib` on macOS) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
+- Supports `-z` for compressed inputs through zlib (gzip) and libzstd (Zstandard), with a default decoded limit of 256 MiB per input.
 - If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. An ignore file that can't be read counts as a read error in every mode, including `--files`, `--stats` and `-q`. So does one `grep` can't reach, such as when you can list its folder but not enter it. A `.git` folder that's closed to you isn't an error, since nobody can tell whether it has any rules. With `-q`, a match still exits with status 0 unless you also pass `--stats` or `--json`. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
 - Some generated files, such as `/proc/self/pagemap`, report no size and are practically endless. `grep` stops reading a file without a reported size at 64 MiB and reports `File too large`.
 - Searching a folder skips the file that receives the output, so `./slop grep foo . >> log.txt` doesn't find its own earlier results. Name the file to search it. Another hard link to it, or a link followed with `-L`, is still searched.
