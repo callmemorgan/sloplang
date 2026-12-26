@@ -14,10 +14,10 @@ We wrote twenty small programs in Slop, Rust, C++ and Go. All four versions use 
 - **Tests for agents:** in the same eight changes, Haiku got 25 of 48 right on the first submission when it could run the program's tests and add its own. Without tests, it got 14 right. A third group also had `slop refs`, `slop holes` and `slop cover`, but only 6 of 96 agents used one of them.
 - **`slop mcp` by choice:** in the same eight changes, 16 of 48 agents used Slop's tools when they didn't have to. Offering the tools saved no tokens, and just as many changes were right in the end.
 - **Native code:** when all three check overflow and indices, Slop runs 25% more instructions than Rust and 24% more than C++ on average. One kernel stands out at 7 to 10 times as many. Without it, the averages are 14% and 11%.
-- **Checking and building:** Slop's own compiler finds mistakes with fewer instructions than the other three. A build with GCC takes more instructions than in Rust or Go, but fewer than in C++. The C compiler does nearly all of that work.
+- **Checking and building:** Slop's own compiler finds mistakes with fewer instructions than the other three. The C compiler does nearly all the work of a build without proofs. On 42 small programs, faster compiler hashing cut the instructions for a full check by 39%.
 - **Binary size, startup and memory:** a Slop kernel is a 19 KiB file, and a Rust kernel is 345 KiB. C++ files are just as small as Slop's, but they load a large shared library. With that library inside, they are 1,358 KiB. Slop starts with about half as many instructions as Rust. When the files include everything, even the C library, Slop is 839 KiB and Rust is 1,245 KiB. Which one starts faster depends on how we link Slop.
 
-These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. The exact versions and every count are in [results.json](results.json) with two exceptions: the cost of checking and building is in [build_cost.json](build_cost.json), and the size, startup and memory of the finished programs are in [footprint.json](footprint.json).
+These results come from Clang 23.1.7, GCC 16.2.1, Rust 1.97.1 and Go 1.27.5 on x86-64 Linux. [results.json](results.json) lists the exact versions and counts. We keep the [cost of checking and building](build_cost.json) and the [size, startup and memory of the finished programs](footprint.json) in separate files.
 
 ![Token and instruction counts for the kernels](../../assets/kernels.svg)
 
@@ -553,6 +553,8 @@ The checked builds stop on overflow and bad indices like Slop does. The next two
 | **Geometric mean** |  |  |  |  |  |  |  | **1.25** | **1.24** |
 <!-- end native -->
 
+We reran all seven builds of the 20 kernels after [the compiler hashing change](https://github.com/callmemorgan/sloplang/commit/402171aa5a597aa5030861ad147370737487a2e1). The seven builds agreed on each workload. The numbers in the native code, code size and memory tables were unchanged at the precision shown, so we kept the original measurements.
+
 Slop runs fewer instructions than checked Rust in four of the twenty kernels, and fewer than checked C++ in five. Compared with the usual release builds, it runs 30% more than Rust and 36% more than C++.
 
 Slop's compiler now leaves out the overflow check for a simple counter in a `for` loop, because the counter can't pass the loop's limit. That changed three kernels. `utf8_scan` runs 24% fewer instructions, `csv_total` runs 0.1% fewer, and `hash_count` runs 1.6% more. Before this change, the averages were 1.34 and 1.32.
@@ -612,7 +614,7 @@ Kernels that don't build a result made no allocator calls in any build. The rest
 
 ### Checking and building
 
-An agent checks its work many times in a session. These tables show how much work the tools do for that. They count the instructions for a command and every process it starts, and show the CPU time in brackets. They say nothing about how fast the finished programs run, so don't combine them with the native counts above.
+These tables count user-space instructions for each command and every process it starts, with CPU time in parentheses. On [`402171aa`](https://github.com/callmemorgan/sloplang/commit/402171aa5a597aa5030861ad147370737487a2e1), we ran each command three times per program, took each program's median and then took the geometric mean across programs. The [native counts](#native-code) above measure the finished programs separately.
 
 For the projects, the one-line edit rewords a message in a file that no other file includes. The whole change is one of our [editing tasks](#whole-projects) and touches most files. Both start from the finished first build, so cargo and Go can reuse earlier work. For C++, we only check and compile the files affected by the change, as Make would. Slop always builds the whole program.
 
@@ -620,45 +622,49 @@ For the projects, the one-line edit rewords a message in a file that no other fi
 | Millions of instructions (CPU time) | 20 kernels | 3 projects, from scratch | 3 projects, one-line edit | 3 projects, whole change |
 | --- | ---: | ---: | ---: | ---: |
 | **Check** | | | | |
-| `slop check --no-verify` | 17 (3 ms) | 32 (6 ms) | 32 (6 ms) | 38 (7 ms) |
-| `rustc --emit=metadata`, `cargo check` for projects | 42 (24 ms) | 292 (106 ms) | 127 (43 ms) | 266 (83 ms) |
-| `go vet` | 413 (91 ms) | 405 (97 ms) | 472 (97 ms) | 513 (102 ms) |
-| `g++ -fsyntax-only` | 3,161 (561 ms) | 11,856 (1,923 ms) | 2,994 (504 ms) | 10,348 (1,784 ms) |
-| `clang++ -fsyntax-only` | 4,071 (786 ms) | 14,003 (2,750 ms) | 3,829 (722 ms) | 12,015 (2,379 ms) |
+| `slop check --no-verify` | 20 (4 ms) | 35 (6 ms) | 35 (7 ms) | 42 (7 ms) |
+| `rustc --emit=metadata`, `cargo check` for projects | 42 (22 ms) | 292 (102 ms) | 127 (40 ms) | 266 (79 ms) |
+| `go vet` | 393 (89 ms) | 408 (98 ms) | 421 (96 ms) | 430 (95 ms) |
+| `g++ -fsyntax-only` | 3,152 (555 ms) | 11,811 (2,013 ms) | 2,987 (509 ms) | 10,308 (1,728 ms) |
+| `clang++ -fsyntax-only` | 4,071 (770 ms) | 13,999 (2,636 ms) | 3,827 (785 ms) | 12,015 (2,321 ms) |
 | **Build** | | | | |
-| `slop build --no-verify` with GCC | 1,338 (235 ms) | 3,978 (617 ms) | 3,978 (611 ms) | 5,201 (753 ms) |
-| `slop build --no-verify` with Clang | 823 (175 ms) | 1,708 (362 ms) | 1,709 (340 ms) | 2,159 (409 ms) |
-| Rust, debug | 219 (80 ms) | 1,000 (327 ms) | 292 (109 ms) | 817 (237 ms) |
-| Rust, release | 422 (130 ms) | 1,391 (354 ms) | 1,346 (323 ms) | 1,685 (384 ms) |
-| `go build` | 998 (173 ms) | 1,178 (205 ms) | 1,126 (198 ms) | 1,265 (227 ms) |
-| `g++ -O0` | 3,629 (658 ms) | 17,233 (3,031 ms) | 4,597 (876 ms) | 14,935 (2,662 ms) |
-| `g++ -O2` | 3,954 (726 ms) | 29,999 (5,480 ms) | 8,581 (1,607 ms) | 24,868 (4,444 ms) |
-| `clang++ -O0` | 4,403 (890 ms) | 15,820 (3,205 ms) | 4,480 (898 ms) | 13,600 (2,767 ms) |
-| `clang++ -O2` | 4,589 (937 ms) | 20,317 (4,254 ms) | 5,882 (1,216 ms) | 17,251 (3,742 ms) |
+| `slop build --no-verify` with GCC | 1,382 (234 ms) | 4,021 (583 ms) | 4,020 (609 ms) | 5,243 (813 ms) |
+| `slop build --no-verify` with Clang | 888 (187 ms) | 1,772 (364 ms) | 1,773 (368 ms) | 2,221 (420 ms) |
+| Rust, debug | 219 (76 ms) | 1,001 (307 ms) | 292 (110 ms) | 817 (229 ms) |
+| Rust, release | 422 (126 ms) | 1,391 (330 ms) | 1,346 (304 ms) | 1,685 (377 ms) |
+| `go build` | 944 (168 ms) | 1,121 (205 ms) | 1,154 (209 ms) | 1,226 (227 ms) |
+| `g++ -O0` | 3,617 (666 ms) | 17,142 (3,018 ms) | 4,576 (836 ms) | 14,854 (2,644 ms) |
+| `g++ -O2` | 3,944 (723 ms) | 29,935 (5,349 ms) | 8,566 (1,603 ms) | 24,812 (4,358 ms) |
+| `clang++ -O0` | 4,404 (871 ms) | 15,818 (3,166 ms) | 4,479 (921 ms) | 13,603 (2,822 ms) |
+| `clang++ -O2` | 4,590 (929 ms) | 20,306 (4,137 ms) | 5,877 (1,234 ms) | 17,246 (3,475 ms) |
 | **Prove** | | | | |
-| `slop check --partial` | 1,359 (226 ms) | 1,948 (336 ms) | 1,948 (316 ms) | 2,115 (354 ms) |
-| `slop build --partial` with GCC | 3,453 (592 ms) | 6,708 (1,064 ms) | 6,708 (1,091 ms) | 8,201 (1,269 ms) |
+| `slop check --partial` | 792 (144 ms) | 1,396 (246 ms) | 1,397 (241 ms) | 1,564 (247 ms) |
+| `slop build --partial` with GCC | 2,667 (474 ms) | 5,914 (960 ms) | 5,914 (961 ms) | 7,407 (1,180 ms) |
 <!-- end build cost -->
 
-- **Finding mistakes** takes Slop's compiler 17 million instructions for a kernel and 32 million for a project. Rust needs 2.5 times as many for a kernel and 4 times as many for a project after a one-line edit. Go and C++ need more than ten times as many.
-- **Building** in Slop is nearly all done by the C compiler. Slop's own part is about 1% of the work. With GCC, a kernel takes 1.3 times as many instructions as in Go and 6 times as many as a debug build in Rust. After a one-line edit to a project, it takes 3.5 times as many as in Go and 14 times as many as Rust's debug build, because Slop builds everything again. Clang does the same job with 1.6 times fewer instructions for the kernels and 2.3 times fewer for the projects. On average, C++ costs more than Slop with the same compiler, mostly because it reads large standard headers.
-- **Proving** costs much more than finding mistakes. `slop check --partial` takes about 80 times as many instructions as a check without proofs for a kernel, and 60 times as many for a project. On average, that is still less than a C++ check.
+- **Finding mistakes.** With proofs off, Slop checks a kernel in 20 million instructions and a project in 35 million. Rust needs 2.1 times as many for a kernel and 3.6 times as many for a project after a one-line edit. Go and C++ need over ten times as many in both cases.
+- **Building.** The C compiler does most of the work. With proofs off, building a Slop kernel with GCC takes 1.5 times as many instructions as Go and 6.3 times as many as a Rust debug build. After a one-line project edit, those ratios rise to 3.5 and 14 because Slop rebuilds everything. Switching from GCC to Clang saves 36% of the instructions for a kernel and 56% for a project after a one-line edit. C++ builds cost more than Slop builds with the same compiler.
+- **Proving.** `slop check --partial` takes about 41 times as many instructions as `slop check --no-verify` for a kernel and 40 times as many for a project from scratch. Both are still cheaper than checking the same programs in C++.
 
 Slop can't prove any of these programs as a whole yet. `--partial` proves single functions, but it doesn't get far here either. It proves none of the functions in the kernels and 1 of the 116 in the projects. The next table shows what full proofs cost for the programs in [examples/contracts](../../examples/contracts). They are much smaller than the kernels, so don't compare the two tables.
 
 <!-- proof cost -->
 | Millions of instructions (CPU time) | 42 proved programs |
 | --- | ---: |
-| `slop focus main --json` | 372 (50 ms) |
-| `slop check --no-verify` | 13 (3 ms) |
-| `slop check` | 1,500 (245 ms) |
-| `slop check --no-z3` | 3,298 (441 ms) |
-| `slop build --no-verify` | 574 (103 ms) |
-| `slop build` | 2,937 (483 ms) |
-| `slop build --no-z3` | 4,810 (692 ms) |
+| `slop focus main --json` | 101 (11 ms) |
+| `slop check --no-verify` | 16 (3 ms) |
+| `slop check` | 927 (160 ms) |
+| `slop check --no-z3` | 1,635 (215 ms) |
+| `slop build --no-verify` | 618 (112 ms) |
+| `slop build` | 1,996 (359 ms) |
+| `slop build --no-z3` | 2,794 (417 ms) |
 <!-- end proof cost -->
 
-About half of the work in a `slop check` with proofs goes to hashing the compiler. A proof has to notice if anything changes while it runs, including Slop itself, so it does two of these hashes. Each one costs about 360 million instructions, and so does every `slop focus --json`. Running without Z3 takes 2.2 times as many instructions for a check and 1.6 times as many for a build.
+A full check hashes the running compiler twice so it can detect a change during the proof. Slop now computes the same hash with native bitwise operations. We also measured these 42 programs on the [parent commit](https://github.com/callmemorgan/sloplang/commit/20c166fce0a6b32d484891255b3511d55a7ccc40) with the same toolchain and three runs per program. The parent run covered just these 42 programs with four workers. The new run covered all groups with six.
+
+Compared with the [parent measurements](build_cost_20c166fc.json), `slop check` fell from 1,516 million to 927 million instructions (39% fewer) and `slop focus main --json` fell from 380 million to 101 million (73% fewer). All 42 programs used fewer instructions for a full check, a check without Z3, a verified build and Focus.
+
+With `--no-z3`, checks fell from 3,211 million to 1,635 million instructions (49% fewer). On the updated compiler, turning off Z3 still takes 1.8 times as many instructions for a check and 1.4 times as many for a build.
 
 ### Binary size, startup and memory
 
