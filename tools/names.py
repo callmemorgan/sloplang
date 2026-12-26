@@ -122,6 +122,8 @@ class Module(File):
         # A name refers to a Binding, or keeps its text if nothing declares it.
         self.table = [None] * len(self.names)
         self.types, self.values, self.own, self.clashes, self.unknown, self.holes = {}, {}, {}, {}, {}, {}
+        # The modules that this one imports, as they were when its names were resolved.
+        self.after = None
 
     def declarations(self):
         for node in self.root.kids:
@@ -162,18 +164,19 @@ class Program:
             if found[1] == "syntax" and not message.startswith("expected"):
                 message = "expected " + message
             raise Problem("does_not_compile", message, File(path, source), int(found[2]), int(found[3]))
-        stack, names, shape = [], [], []
-        for row in result.stdout.decode().splitlines():
-            _, start, end, count, kind = row.split()
-            count = int(count)
-            kids = stack[len(stack) - count:]
+        # Each line has a depth, where the node starts and ends, how many kids it has and its kind.
+        words = result.stdout.decode().split()
+        counts, kinds = list(map(int, words[3::5])), words[4::5]
+        stack, names, shape = [], [], list(zip(kinds, counts))
+        for start, end, count, kind in zip(map(int, words[1::5]), map(int, words[2::5]), counts, kinds):
             if count:
-                del stack[len(stack) - count:]
-            node = Node(kind, int(start), int(end), kids)
-            if kind == "NAME":
-                node.text = source[node.start:node.end].decode()
-                names.append(node)
-            shape.append((kind, count))
+                node = Node(kind, start, end, stack[-count:])
+                del stack[-count:]
+            else:
+                node = Node(kind, start, end, [])
+                if kind == "NAME":
+                    node.text = source[start:end].decode()
+                    names.append(node)
             stack.append(node)
         # A pipe lists its input before its callee, as the source does.
         names.sort(key=lambda name: name.start)
@@ -395,11 +398,26 @@ class Program:
         return None
 
     def resolve(self):
+        """Find out what each name means. A module that was resolved before stays as it is, unless something that it imports is new."""
+        after = {path: [self.modules[target] for _, _, target in module.uses] for path, module in self.modules.items()}
+        stale, waiting = {}, [path for path, module in self.modules.items() if module.after != after[path]]
+        users = {}
+        for path, module in self.modules.items():
+            for _, _, target in module.uses:
+                users.setdefault(target, []).append(path)
+        while waiting:
+            path = waiting.pop()
+            if path not in stale:
+                stale[path] = None
+                waiting += users.get(path, ())
+        fresh = [module for path, module in self.modules.items() if path in stale]
         for step in (declare, import_names, signatures, bodies):
-            for module in self.modules.values():
+            for module in fresh:
                 if step is declare:
                     module.clear()
                 step(self, module)
+        for module in fresh:
+            module.after = after[module.path]
 
 
 def listed(uses):

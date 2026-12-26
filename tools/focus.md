@@ -15,7 +15,7 @@ slop focus pushed Bound
 slop focus eval.slop.pushed --callers
 ```
 
-You get each one in full, then the types and signatures they use, the imports they need and what's declared nearby. This is the same view that [`slop mcp`](mcp.md#what-the-agent-gets) gives a coding agent.
+You get each one in full, then the types and signatures they use, the imports they need and what's declared nearby. [`slop mcp`](mcp.md#what-the-agent-gets) gives a coding agent almost the same view, but shows only the names of nearby code instead of its signatures.
 
 - Put the end of a file path before a name to pick between matches: `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work. For a variant, write `Reply.Ok`.
 - `--callers` adds what uses each one. `--suite FILE` runs the [tests](testing.md) that use them and lists the branches no test reaches.

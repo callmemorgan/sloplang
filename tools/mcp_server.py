@@ -22,6 +22,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import built_in
 import changes
 import cover
 from edits import Code, above, applied, covered, edited, empty, ending
@@ -38,8 +39,16 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LONGEST, ANSWER, OUTLINE, OBJECT = 16 << 20, 30_000, 20_000, 400_000
 # How many declarations above and below one are worth knowing about. In Slop's own apps, 80% of the helpers in the same file are above.
 ABOVE, BELOW = 8, 2
-# A use line with more characters than this isn't shown in full.
+# In real commits, two of three helpers that a function starts to use are farther away than that. So an agent gets the names of this many declarations instead.
+NAMES = 100
+# A function with more lines than this can be shown in part: the lines around a word, and this many before and after each.
+LONG, AROUND = 40, 5
+# How many results of a search are worth reading, how many words it can have, and words that say nothing about them.
+FOUND, WORDS, SMALL = 20, 20, {"a", "an", "the", "to", "of", "in", "for", "and", "or", "with", "from", "how"}
+# A use line with more characters than this isn't shown in full, and neither is a signature that a search found.
 WIDE = 600
+# The words in a name like word_map or WordMap.
+PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 # How many characters of unseen code an answer has room for, how many mistakes, and how many drafts the server keeps.
 SHOWN, MOST, DRAFTS = 20_000, 10, 20
 # New versions of files wait under this name until all of them are written.
@@ -180,6 +189,8 @@ class Project:
         self.trees, self.known, self.items, self.answers = {}, {}, {}, {}
         # The files in the project (False) and the library (True), those that can't be read and the links. An answer about any other file isn't kept.
         self.now, self.closed, self.links, self.info, self.state, self.other = None, None, None, None, None, False
+        # The functions of the language, once somebody has asked.
+        self.language = None
         # A project can have its own std folder and use another library.
         self.library = self.std + os.sep if os.path.lexists(os.path.join(self.root, "std")) else "std/"
 
@@ -260,6 +271,7 @@ class Project:
             self.info = info
             for kept in (self.trees, self.known, self.items):
                 kept.clear()
+            self.language = None
         return digest.digest(), info
 
     def remember(self, work, *question):
@@ -353,7 +365,7 @@ class Project:
             raise Problem("unknown_name", f"{row.name} has no {name.rpartition('.')[2]}" + (f". It has {', '.join(row.members[:30])}" if row.members else ""))
         last = re.split(r"[./:]", name)[-1]
         if last == name and (why := self.built_in(name)):
-            raise Problem("unknown_name", why)
+            raise Problem("unknown_name", why, built_in=last)
         # Only a name that nothing declares is worth reading every file for.
         every = [(path, source) for library in (False, True) for path, source in self.now[library].items()]
         self.parse(every)
@@ -364,7 +376,7 @@ class Project:
                 near.setdefault(row.name, []).append(self.label(path))
         where = "in " + " or ".join(map(self.label, files[:5] if files else [chosen])) if files or chosen else "in this project or the standard library" if meanings else "with a path like that"
         if last not in near and not files and (why := self.built_in(last)):
-            raise Problem("unknown_name", why)
+            raise Problem("unknown_name", why, built_in=last)
         like = difflib.get_close_matches(owner, sorted(near), 3, .75)
         there = next((one for one in (owner, last) if one in near), None)
         hint = f". {there} is in {receipt.listed(near[there], 6)}" if there else f". Did you mean {' or '.join(like)}?" if like else ""
@@ -392,7 +404,7 @@ class Project:
             return None
         if not why:
             return None
-        return f"{name} is a keyword" if "keyword" in why else f"{name} is built into the language, so no file declares it"
+        return f"{name} is a keyword" if "keyword" in why else f"{built_in.signatures().get(name, name)} is built into the language, so no file declares it"
 
 
 class Tools:
@@ -406,6 +418,8 @@ class Tools:
         self.seen, self.shown = {}, {}
         # The same for the source of declarations, which an edit can replace only if the agent knows it.
         self.given, self.giving = {}, {}
+        # Whether an answer lists what's nearby with names only.
+        self.brief = False
         # The new versions of files that an edit didn't save, by number.
         self.drafts, self.count, self.read_only = {}, 0, False
 
@@ -469,8 +483,131 @@ class Tools:
         except Problem as problem:
             return {}, str(problem)
 
-    def outline(self, path=".", effects=None):
+    def built_in(self):
+        """The functions of the language as signatures with effects. The compiler only has to say so once."""
         project = self.project
+        if project.language is None:
+            found = built_in.effects(self.commands.run, project.compiler, next(iter(project.now[True])), project.std)
+            known = {name: text + (f" !{{{','.join(found[name])}}}" if name in found else "") for name, text in built_in.signatures().items()}
+            if not found:
+                # The compiler failed, but it may work next time. So this answer isn't worth keeping either.
+                project.other = True
+                return known
+            project.language = known
+        return project.language
+
+    def search(self, path, find, effects=False):
+        """The declarations with some words in their name, signature or comment, and the same for the functions of the language."""
+        project, typed = self.project, [word.lower() for word in re.findall(r"[^\W_]+", find)]
+        if not typed:
+            raise Problem("usage", "find needs a word")
+        if len(typed) > WORDS or len(find) > WIDE:
+            raise Problem("usage", f"find takes up to {WORDS} words and {WIDE} characters")
+
+        def stem(word):
+            return word[:-1] if len(word) > 3 and word.endswith("s") else word
+        every = [stem(word) for word in typed]
+        asked = {stem(word): word for word in typed if word not in SMALL} or dict(zip(every, typed))
+        words = list(asked)
+
+        def score(name, text, comment=""):
+            """How many of the words are there, how many are in the name, and how well all of that fits."""
+            parts, name, text, comment = [stem(part.lower()) for part in PART.findall(name)], name.lower(), text.lower(), comment.lower()
+            points = [4 if word in parts else 3 if len(word) > 2 and word in name else 2 if word in text else int(word in comment) for word in words]
+            hits, named = sum(map(bool, points)), sum(point > 2 for point in points)
+            # The best name is exactly what somebody asked for. After that, a name with nothing else in it.
+            return hits, named, sum(points) + 20 * (parts == every) + 10 * (parts == words) + 2 * (named > 0 and set(parts) <= set(words)) + 6 * (hits == len(words) > 1)
+        chosen = None if path is None else project.slop(path, True) if path.endswith(".slop") else self.folder(path)
+        chosen = None if chosen == project.root else chosen
+
+        def inside(file):
+            return chosen is None or file == chosen or file.startswith(chosen.rstrip(os.sep) + os.sep)
+        # std/core.slop has the code of some functions of the language. Nobody can import it.
+        core, comments, known = os.path.join(project.std, "core.slop"), {}, built_in.signatures()
+        found, unread = [], [(0, project.label(file), message) for file, message in project.closed.items() if inside(file)]
+        for library in (False, True):
+            # The project can contain the library.
+            files = [(file, source, (project.label(file) + source.decode(errors="replace")).lower()) for file, source in sorted(project.now[library].items()) if not (library and file in project.now[False]) and inside(file)]
+            files = [(file, source, sum(word in text for word in words)) for file, source, text in files]
+            files = [row for row in files if row[2]]
+            project.parse([row[:2] for row in files])
+            for file, source, hits in files:
+                rows, label = project.declarations(file, source), project.label(file)
+                if isinstance(rows, str):
+                    unread.append((hits, label, rows))
+                    continue
+                for row in rows:
+                    comment = source[above(source, row.start):row.start].decode(errors="replace")
+                    if file == core != chosen and row.name in known:
+                        comments[row.name] = comment
+                    # Nobody else can use what's private in the library.
+                    elif row.public or not library:
+                        found.append((score(row.name, "\n".join([row.signature, *row.contract]), label + comment), file, row))
+        if chosen in (None, project.std):
+            found += [(score(name, text, comments.get(name, "")), None, SimpleNamespace(name=name, line=0, signature=text, public=True)) for name, text in self.built_in().items()]
+        most, best = (max((row[0][index] for row in found), default=0) for index in (0, 1))
+        rows = [row for row in found if row[0][0] == most] if most else []
+        if rows and all(row[0][1] < best for row in rows):
+            # A chance match in a comment mustn't hide a good name.
+            rows = [row for row in found if row[0][0] == most or row[0][1] == best]
+        # Of two equal ones, something public is easier to use.
+        rows.sort(key=lambda row: (-row[0][2], not row[2].public))
+        limit = FOUND if most == len(words) else FOUND // 2
+        more, entries, language, now = max(len(rows) - limit, 0), {}, [], project.now[False] | project.now[True]
+        for _, file, row in rows[:limit]:
+            if not file:
+                language.append(row)
+            elif file not in entries:
+                entries[file] = {"file": project.label(file), "declarations": [row]}
+            else:
+                entries[file]["declarations"].append(row)
+        pure = False
+        for file, entry in entries.items():
+            self.listed(entry, file, now[file], entry["declarations"], effects)
+            pure = pure or not effects and any(row["kind"] == "function" and row["declared_effects"] is None for row in entry["declarations"])
+        out = []
+        if not rows:
+            out = [f"Nothing {'here ' * bool(chosen)}has {either([word if len(word) <= 40 else word[:40] + '...' for word in asked.values()])} in its name, signature, comment or path."]
+        elif most < len(words):
+            out = ["Nothing has all of these words. These have some of them:"]
+        elif any(row[0][0] < most for row in rows[:limit]):
+            out = ["Not all of these have every word:"]
+        # Files and the language are in the order of their best result.
+        for file in dict.fromkeys(file for _, file, _ in rows[:limit]):
+            if file:
+                # This is about finding something. A long contract can wait until somebody looks at it.
+                short = [{**row, "signature": row["signature"][:WIDE] + " ..." * (len(row["signature"]) > WIDE) + "  has a contract" * bool(row["contract"]), "contract": []} for row in sorted(entries[file]["declarations"], key=lambda row: row["line"])]
+                out.append(self.outlined({**entries[file], "declarations": short}, 0))
+            else:
+                out += ["Built into the language", *("  " + row.signature for row in language)]
+        out += [f"and {more} more. Add a word to see fewer."] * bool(more) + ["Only declared effects are shown. Pass effects to infer the others."] * pure
+        # What can't be read may have more of the words than anything else, and then it's the best answer.
+        unread.sort(key=lambda row: -row[0])
+        first = bool(unread) and unread[0][0] > most
+        unread = [(label, message.partition("\n")[0]) for hits, label, message in unread if hits == 0 or hits >= most]
+        if unread:
+            out.insert(0 if first and rows else len(out), f"Not searched: {', '.join(f'{label} ({why})' for label, why in unread[:3])}{f' and ' + changes.number(len(unread) - 3, 'more file') if len(unread) > 3 else ''}.")
+        return ("\n".join(out), False), {"files": list(entries.values()), "built_in": [{"name": row.name, "signature": row.signature} for row in language], "words": list(asked.values()), "matched": most, "more": more,
+                                         "unread": [{"file": label, "message": why} for label, why in unread]}
+
+    def listed(self, entry, file, source, rows, effects):
+        """Add what an outline says about some declarations of a file."""
+        known, problem = {}, None
+        if effects:
+            try:
+                known, problem = self.effects(file, source)
+            except Problem as error:
+                problem = self.said(error)
+            entry["inferred"] = not problem
+            if problem:
+                entry["effects_unknown"] = problem
+        entry["declarations"] = [{"name": row.name, "kind": row.kind, "public": row.public, "line": row.line, "end_line": row.last, "signature": row.signature,
+                                  "declared_effects": row.effects, "effects": known.get(row.name), "contract": row.contract} for row in rows]
+
+    def outline(self, path=None, effects=None, find=None):
+        if find is not None:
+            return self.search(path, find, effects)
+        project, path = self.project, path or "."
         chosen = project.slop(path, True) if path.endswith(".slop") else self.folder(path)
         library = not (chosen + os.sep).startswith(project.root.rstrip(os.sep) + os.sep)
         inside = chosen.rstrip(os.sep) + os.sep
@@ -484,17 +621,7 @@ class Tools:
             if isinstance(rows, str):
                 entry["problem"] = rows
                 continue
-            known, problem = {}, None
-            if effects or effects is None and file == chosen:
-                try:
-                    known, problem = self.effects(file, source)
-                except Problem as error:
-                    problem = self.said(error)
-                entry["inferred"] = not problem
-                if problem:
-                    entry["effects_unknown"] = problem
-            entry["declarations"] = [{"name": row.name, "kind": row.kind, "public": row.public, "line": row.line, "end_line": row.last, "signature": row.signature,
-                                      "declared_effects": row.effects, "effects": known.get(row.name), "contract": row.contract} for row in rows]
+            self.listed(entry, file, source, rows, effects or effects is None and file == chosen)
         if not found and path.endswith(".slop"):
             raise Problem("not_found", f"{path} is hidden, so only a tool that you give this path reads it")
         if not found:
@@ -505,7 +632,7 @@ class Tools:
         pure = "Only declared effects are shown. Pass effects to infer the others.\n\n" * any(
             row["kind"] == "function" and row["declared_effects"] is None for entry in found if "inferred" not in entry for row in entry.get("declarations", ()))
         for level, note in enumerate((pure, left.format("Contracts and private functions are left out, and only declared effects are shown."), left.format("Only names are left."), left.format("Only files are left."))):
-            text = note + "\n".join(self.outlined(entry, level) for entry in found)
+            text = note + "\n".join(self.outlined(entry, level, library) for entry in found)
             if len(text) <= OUTLINE:
                 return (text, not level), {"files": found}
         folders = {}
@@ -534,7 +661,7 @@ class Tools:
             raise Problem("usage", f"{path} is not a Slop file or a folder")
         return real
 
-    def outlined(self, entry, level):
+    def outlined(self, entry, level, library=False):
         rows, problem = entry.get("declarations", []), entry.get("problem", "")
         head = entry["file"] + (f" (revision {entry['revision']})" if "revision" in entry and not level else "") + (f": {problem.partition(chr(10))[0] if level else problem}" if problem else "")
         if level == 3:
@@ -543,7 +670,8 @@ class Tools:
         if "effects_unknown" in entry:
             out.append(f"  The effects aren't known: {entry['effects_unknown']}")
         if level == 2:
-            return "\n".join([*out, *["  " + ", ".join(row["name"] for row in rows)] * bool(rows)])
+            names = [row["name"] for row in rows if row["public"] or not library]
+            return "\n".join([*out, *["  " + ", ".join(names)] * bool(names)])
         for row in rows:
             if level and not row["public"] and row["name"] != "main":
                 continue
@@ -558,8 +686,8 @@ class Tools:
         text = self.plain(explain(problem) if problem.module else str(problem)).replace(self.project.root.rstrip(os.sep) + os.sep, "")
         return text + "".join(rows[:30]) + f"\n  and {len(rows) - 30} more" * (len(rows) > 30)
 
-    def focus(self, symbols, file=None, context=True, callers=False, suite=None):
-        project, found, out, notes, unread, uses = self.project, [], [], [], {}, {}
+    def focus(self, symbols, file=None, context=True, callers=False, suite=None, around=None):
+        project, found, out, notes, unread, uses, language = self.project, [], [], [], {}, {}, {}
         near, begins = {}, {}
 
         def tried(name, unknown, work, *arguments):
@@ -578,7 +706,11 @@ class Tools:
             except Problem as error:
                 if error.code != "unknown_name":
                     raise
-                notes.append({"symbol": name, "message": str(error)})
+                known = error.details.get("built_in")
+                if known in self.built_in():
+                    language[known] = self.built_in()[known]
+                else:
+                    notes.append({"symbol": name, "message": str(error)})
                 continue
             unread.update({row["file"]: row["message"] for row in unparsed})
             chosen.append(choices[:8])
@@ -599,18 +731,24 @@ class Tools:
                     continue
                 same = next((one for one in found if (row.name, entry["source"]) == (one["name"], one["source"])), None)
                 found.append(entry)
+                core = path == os.path.join(project.std, "core.slop") and row.name in built_in.signatures()
+                notes += [{"symbol": row.name, "message": "built into the language, so it needs no import" + ", and no tool lists what uses it" * callers}] * core
                 place = f"{entry['file']}:{line}-{row.last} (revision {entry['revision']})"
                 # The same text can still call other functions, and other code can use it.
-                out.append(f"{place} is a copy of {same['file']}:{same['line']}." if same else f"{place}\n{entry['source']}")
+                part = self.part(source, first, row, around) if around and not same else None
+                if part or same and same.get("part"):
+                    entry["part"] = True
+                out.append(f"{place} is a copy of {same['file']}:{same['line']}." if same else f"{place}, in part\n{part}" if part else f"{place}\n{entry['source']}")
                 if context:
                     if (used := tried(row.name, "nobody knows what it uses", self.used, path, row)) is not None:
                         entry["context"] = used
                         uses.update({(one["file"], one["name"]): one for one in used})
-                    entry["imports"], lines, entry["nearby"], every = self.around(path, source, row)
-                    known = begins.setdefault(entry["file"], ([], lines, every))[0]
+                    entry["imports"], lines, entry["nearby"], every, at = self.around(path, source, row)
+                    known, *_, places = begins.setdefault(entry["file"], ([], lines, every, []))
                     known += [one for one in entry["imports"] if one not in known]
+                    places.append(at)
                     near.update({(entry["file"], one["name"]): {"file": entry["file"], **one} for one in entry["nearby"]})
-                if callers and (result := tried(row.name, "nobody knows what uses it", self.references, path, row.at, row.name, True)):
+                if callers and not core and (result := tried(row.name, "nobody knows what uses it", self.references, path, row.at, row.name, True)):
                     entry["callers"] = result["callers"]
                     closed = self.skipped(result)
                     unread.update(closed)
@@ -625,8 +763,11 @@ class Tools:
                     entry["untested"], told = self.untested(report, path, row)
                     out += told
                 out.append("")
-        if not found:
+        if not found and not language:
             raise Problem("unknown_name", "\n".join(row["message"] for row in notes))
+        if language:
+            out += ["Built into the language:", *("  " + text for text in language.values()), ""]
+            notes += [{"symbol": ", ".join(language), "message": "built into the language, and no tool lists what uses that"}] * callers
         if report:
             failed = [test["name"] for test in report["tests"] if test["status"] != "passed"]
             notes += [{"file": suite, "message": f"these tests don't pass, so they may reach more: {receipt.listed(failed, 10)}"}] * bool(failed)
@@ -636,10 +777,30 @@ class Tools:
         whole = {(one["file"], one["name"]): one for one in found}
         parts = "\n".join(out), {key: one for key, one in uses.items() if key not in whole}, whole, [self.plain(f"{row.get('symbol') or row.get('file')}: {row['message']}") for row in notes], \
             {key: one for key, one in near.items() if key not in whole}, begins
-        return parts, {"symbols": found, "notes": notes}
+        return parts, {"symbols": found, "built_in": [{"name": name, "signature": text} for name, text in language.items()], "notes": notes}
+
+    def part(self, source, first, row, word):
+        """The lines of a long function around each place with a word, and its signature. None if all of it is worth showing."""
+        lines = source[first:row.end].decode(errors="replace").split("\n")
+        if len(lines) <= LONG or not row.body:
+            return None
+        head = source.count(b"\n", first, row.body.start) + 1
+        # The body can start on the last line of the signature.
+        begin = source[row.body.start:row.end].decode(errors="replace").partition("\n")[0]
+        found = [number for number, line in enumerate([begin, *lines[head:]], head - 1) if word.lower() in line.lower()]
+        kept = sorted({*range(head), len(lines) - 1, *(near for number in found for near in range(max(number - AROUND, 0), min(number + AROUND + 1, len(lines))))})
+        if len(kept) > .8 * len(lines):
+            return None
+        out, last = [], -1
+        for number in kept:
+            # A gap of one line isn't worth a line that says so.
+            out += lines[last + 1:number] if number - last == 2 else [f"... {number - last - 1} lines ..."] * (number > last + 1)
+            out.append(lines[number])
+            last = number
+        return "\n".join(out + [f"No line of the body has {word}."] * (not found))
 
     def around(self, path, source, row):
-        """What helps with an edit of a declaration: the use lines that it needs or else the last one, all use lines, the declarations right above and below, and all their names."""
+        """What helps with an edit of a declaration: the use lines that it needs or else the last one, all use lines, the declarations right above and below, all that code in this file or, for the library, elsewhere can use, and where among them the declaration is."""
         root, nodes = self.project.program().tree(source, path)[0], []
         words = set(re.findall(r"\w+", source[row.start:row.end].decode(errors="replace")))
         for node in root.kids:
@@ -648,11 +809,12 @@ class Tools:
         needed = [(line, [leaf.text for leaf in node.kids[1:]]) for line, node in zip(lines, nodes)]
         imports = [line if len(line) <= WIDE else f"{line.partition('{')[0]}{{{','.join(name for name in names if name in words)} ...}} is cut here, because it has {len(names)} names. Read it in the file before you change it"
                    for line, names in [row for row in needed if words & set(row[1])] or needed[-1:]]
-        rows = self.project.declarations(path, source)
+        rows, library = self.project.declarations(path, source), path in self.project.now[True] and path not in self.project.now[False]
+        every = [one for one in rows if one is row or one.public or not library]
         above, below = [one for one in rows if one.start < row.start and one.name != "main"], [one for one in rows if one.start > row.start and one.name != "main"]
         first = max(ABOVE, ABOVE + BELOW - len(below))
         near = above[-first:] + below[:ABOVE + BELOW - min(first, len(above))]
-        return imports, lines, [{"name": one.name, "line": one.line, "signature": one.signature, "contract": one.contract} for one in near], {one.name for one in rows} - {"main"}
+        return imports, lines, [{"name": one.name, "line": one.line, "signature": one.signature, "contract": one.contract} for one in near], every, every.index(row)
 
     def focused(self, parts, again=False):
         """The text of an answer about some names. What the agent has seen isn't worth paying for again."""
@@ -673,18 +835,29 @@ class Tools:
         if old:
             names = [one["name"] for one in old]
             lines.append(f"Also uses {', '.join(one['name'] if names.count(one['name']) == 1 else one['name'] + ' (' + one['file'] + ')' for one in old)}, with signatures as shown before.")
-        for file, (imports, written, every) in begins.items():
-            rows = [one for place, one in near.items() if one["file"] == file and place not in uses]
+        for file, (imports, written, every, places) in begins.items():
+            # Each of the names is as close as possible to something that this answer is about.
+            closest = [every[index] for index in sorted(sorted(range(len(every)), key=lambda index: min(abs(index - at) for at in places))[:NAMES]) if every[index].name != "main"]
+            every = {one.name for one in every} - {"main"}
+            other = [{"name": one.name, "line": one.line, "signature": one.signature, "contract": one.contract} for one in closest if (file, one.name) not in self.shown] if self.brief else []
+            closest = {one.name for one in closest}
+            # Whoever has seen a signature has to know that it's different now.
+            changed = [] if again else [one for one in other if self.seen.get((file, one["name"]), "name") not in ("name", self.words(one))]
+            rows = changed if self.brief else [one for place, one in near.items() if one["file"] == file and place not in uses]
+            names = [one["name"] for one in other if again or (file, one["name"]) not in self.seen]
             # An import is shown in full, so that an edit can copy it. If it's cut, nobody can tell later whether it's still there.
             fresh, new = [one for one in imports if again or (file, one) not in self.seen or self.seen[file, one] == "gone"], [one for one in rows if again or self.seen.get((file, one["name"])) != self.words(one)]
             gone = [one for (place, one), what in self.seen.items() if place == file and what == "use" and one not in written]
-            self.shown.update({(file, one): "use" if one in written else "cut" for one in fresh} | {(file, one): "gone" for one in gone} | {(file, one["name"]): self.words(one) for one in new})
+            self.shown.update({(file, one): "use" if one in written else "cut" for one in fresh} | {(file, one): "gone" for one in gone} | {(file, one["name"]): self.words(one) for one in new} | {(file, one): "name" for one in names})
             known, left = len(imports) - len(fresh) + len(rows) - len(new), len(every - {name for place, name in [*whole, *uses, *near] if place == file})
             if fresh or new or gone:
                 lines += [f"Also in {file}:", *("  " + line for one in fresh for line in one.split("\n")), *[f"  and {changes.number(len(written) - len(imports), 'more use line')}"] * bool(fresh and len(written) > len(imports)),
-                          *[f"  This line was shown before, but it's gone or different now: {' '.join(one.split())}" for one in gone], *told(new), *[f"  and {known} as shown before"] * bool(known),
-                          *[self.plain(f"  and {left} more, which slop_outline shows")] * bool(new and left)]
-            elif known:
+                          *[f"  This line was shown before, but it's gone or different now: {' '.join(one.split())}" for one in gone], *told(new), *[f"  and {known} as shown before"] * bool(known and not self.brief),
+                          *[self.plain(f"  and {left} more, which slop_outline shows")] * bool(new and left and not self.brief)]
+            if names:
+                rest = len(every) - len(closest)
+                lines += [f"Also in {file}:"] * (not (fresh or new or gone)) + [f"  {', '.join(names)}{f' and {rest} more' * bool(rest)}"]
+            elif known and not (fresh or new or gone or self.brief):
                 lines.append(f"Also in {file}: nothing new.")
         return "\n\n".join(part for part in ("\n".join(lines).rstrip("\n"), "\n".join(notes)) if part)
 
@@ -1608,10 +1781,10 @@ NUMBER = {"type": "integer", "minimum": 1}
 SUITE = "Test suite to run, such as tests.tsv"
 TOOLS = {
     "slop_outline": ("List what a file, a folder or std/ declares: signatures, effects and contracts, no bodies.",
-                     {"path": text("Default: the whole project"), "effects": flag("Infer undeclared effects")}, ()),
+                     {"path": text("Default: the whole project"), "find": text("Words to search in names, signatures and comments, also of std/ and built-ins"), "effects": flag("Infer undeclared effects")}, ()),
     "slop_focus": ("Show the source of functions and types by name, with the signatures they use and what's nearby. You don't need to know the file. Pass every name you need at once.",
                    {"symbols": some(words()), "file": text(), "context": flag("false: only the source"), "callers": flag("Also list what uses them"),
-                    "suite": text(SUITE + ". Lists branches that no test reaches"), "include_seen": flag("Repeat signatures shown before")}, ("symbols",)),
+                    "suite": text(SUITE + ". Lists branches that no test reaches"), "include_seen": flag("Repeat signatures shown before"), "around": text("In a long function, only show the lines near this word")}, ("symbols",)),
     "slop_refs": ("Find every use of a name, without grep's false matches.",
                   {"symbol": text(), "file": text(), "line": NUMBER, "callers": flag("Only list the functions that use it")}, ("symbol",)),
     "slop_holes": ("Show the type that each _ in a file needs, and what fits there.", {"file": text(), "all": flag("Try every function")}, ("file",)),
@@ -1697,7 +1870,7 @@ class Server:
 
     def __init__(self, project, input, output, read_only=False):
         self.tools, self.input, self.output = Tools(project), input, output
-        self.tools.read_only = read_only
+        self.tools.read_only, self.tools.brief = read_only, True
         # The calls that have no answer yet, the one that runs now, and those that the client gave up on.
         self.waiting, self.open, self.current, self.cancelled, self.ending = queue.Queue(), set(), None, set(), False
         self.lock, self.writing, self.done = threading.Lock(), threading.Lock(), threading.Event()
@@ -1792,7 +1965,7 @@ class Server:
                 answer, data = tool(**arguments)
             if name == "slop_focus":
                 self.tools.giving = {**self.tools.complete((row["file"], row["name"]) for entry in data["symbols"] for row in entry.get("context", ())),
-                                     **{(entry["file"], entry["name"]): revision(entry["source"].encode()) for entry in data["symbols"]}}
+                                     **{(entry["file"], entry["name"]): revision(entry["source"].encode()) for entry in data["symbols"] if form == "json" or not entry.get("part")}}
             if form != "json" and name == "slop_focus":
                 answer = self.tools.focused(answer, again)
             elif form != "json" and name == "slop_outline":
@@ -1800,7 +1973,14 @@ class Server:
                 if full:
                     self.tools.shown = {(entry["file"], row["name"]): self.tools.words(row) for entry in data["files"] for row in entry.get("declarations", ())}
                     self.tools.giving = self.tools.complete(self.tools.shown)
+                elif arguments.get("find") is not None:
+                    # A search leaves out contracts and the end of a long signature.
+                    self.tools.shown = {(entry["file"], row["name"]): self.tools.words(row) for entry in data["files"] for row in entry["declarations"] if not row["contract"] and len(row["signature"]) <= WIDE}
+                    self.tools.giving = self.tools.complete(self.tools.shown)
             if form == "json":
+                if name == "slop_focus":
+                    # An object always has the whole source.
+                    data = {**data, "symbols": [{key: value for key, value in entry.items() if key != "part"} for entry in data["symbols"]]}
                 if name == "slop_edit":
                     self.tools.giving.update({(row["file"], row["symbol"]): revision(row["source"].encode()) for row in data["unread"]})
                 data = project.short(data)

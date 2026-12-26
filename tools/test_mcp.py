@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -13,6 +14,10 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import built_in  # noqa: E402
+
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 MATH = """\
 // Twice a number.
@@ -136,6 +141,10 @@ class Client:
 class McpTests(unittest.TestCase):
     maxDiff = None
 
+    @classmethod
+    def setUpClass(cls):
+        cls.effects = built_in.effects(lambda command, input: subprocess.run(command, input=input, capture_output=True, check=False), str(COMPILER), str(ROOT / "std/core.slop"), str(ROOT / "std"))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -192,7 +201,7 @@ class McpTests(unittest.TestCase):
         told = client.ask("initialize", {})["instructions"]
         tools = [{key: tool[key] for key in ("name", "description", "inputSchema")} for tool in client.ask("tools/list")["tools"]]
         # Every session of every agent reads this, even if it never calls a tool.
-        self.assertLess(len(told) + len(json.dumps(tools, separators=(",", ":"))), 4_100)
+        self.assertLess(len(told) + len(json.dumps(tools, separators=(",", ":"))), 4_300)
         shown = json.dumps(tools)
         for word in ("additionalProperties", "minItems", "maxItems", "minimum", "rare", "format", "strict", "entry"):
             self.assertNotIn(f'"{word}"', shown)
@@ -241,7 +250,7 @@ class McpTests(unittest.TestCase):
                                          ("refs", {"symbol": "main", "line": 1}, "a line needs a file"), ("refs", {"symbol": "\ud800"}, "symbol isn't valid Unicode"),
                                          ("rename", {"symbol": "pick", "new_name": "x\0y"}, "new_name can't contain a zero byte"), ("changes", {"base": "HEAD\0"}, "base can't contain a zero byte"),
                                          ("edit", {"edits": [{"file": "a\0b.slop", "code": ""}]}, "edits[0].file can't contain a zero byte"),
-                                         ("outline", {"format": "xml"}, "format has to be one of text, json"), ("outline", {"root": "/"}, "the call has no root. It takes path, effects, format"),
+                                         ("outline", {"format": "xml"}, "format has to be one of text, json"), ("outline", {"root": "/"}, "the call has no root. It takes path, find, effects, format"),
                                          ("receipt", {"file": "main.slop", "skip": ["types"]}, "skip[0] has to be one of proof, tests, inputs"),
                                          ("edit", {"edits": [{"file": "main.slop", "mode": 1}]}, "edits[0] has no mode. It takes file, symbol, code, old_text, new_text"),
                                          ("rename", {"symbol": "pick", "new_name": "x", "line": 3}, "a position needs file, line and column")):
@@ -278,6 +287,113 @@ class McpTests(unittest.TestCase):
         (self.work / "empty").mkdir()
         self.assertEqual(client.text("outline", path="empty"), "There are no Slop files in empty.")
 
+    def test_a_search(self):
+        self.write({"lib/words.slop": "// Cut a line into words.\npub fn cut(line:Bytes)->usize = line.len\nfn private_words()->usize = 1\npub fn words()->usize = 2\npub type Word = {text:Bytes}\n"})
+        client = self.start("--std-root", str(ROOT / "std"))
+        # The best name comes first, and a comment or a path counts too. An s at the end doesn't matter.
+        rows = client.data("outline", find="words", path="lib")["files"]
+        self.assertEqual([(row["file"], [one["name"] for one in row["declarations"]]) for row in rows], [("lib/words.slop", ["words", "Word", "private_words", "cut"])])
+        self.assertEqual(client.text("outline", find="How to cut lines", path="lib").splitlines(), ["lib/words.slop", "  2: pub fn cut(line:Bytes)->usize", "Only declared effects are shown. Pass effects to infer the others."])
+        # The library and the language count unless a path says otherwise. What's private in the library is no use to anybody.
+        text = client.text("outline", find="regex pattern")
+        self.assertIn("\n  regex_compile(Bytes,Bool)->Pattern !{alloc}", text)
+        self.assertRegex("\n" + text, r"\nstd/regex\.slop\n(  .*\n)*  \d+: pub fn pattern\(source:Bytes,fold:Bool\)->Result\[Pattern,Bytes\] !\{alloc\}")
+        self.assertNotIn("Part", client.text("outline", find="regex part"))
+        self.assertIn("regex_compile", client.text("outline", find="regex", path="std"))
+        self.assertNotIn("regex_compile", client.text("outline", find="regex", path="std/regex.slop"))
+        self.assertIn("pub fn is_some", client.text("outline", find="is_some"))
+        # A project can contain the library. Then it isn't listed twice.
+        own = self.start("--std-root", str(ROOT / "std"), "--root", str(ROOT))
+        self.assertEqual(own.text("outline", find="is_some", path="std").count("pub fn is_some"), 1)
+        # If nothing has all words, some of them are better than nothing.
+        self.assertTrue(client.text("outline", find="cut nonsense", path="lib").startswith("Nothing has all of these words. These have some of them:\nlib/words.slop\n  2: pub fn cut"))
+        found = client.data("outline", find="cut the nonsense", path="lib")
+        self.assertEqual((found["words"], found["matched"], found["more"], found["unread"]), (["cut", "nonsense"], 1, 0, []))
+        self.assertEqual(client.text("outline", find="nonsense gibberish"), "Nothing has nonsense or gibberish in its name, signature, comment or path.")
+        self.assertEqual(client.text("outline", find="nonsense", path="lib"), "Nothing here has nonsense in its name, signature, comment or path.")
+        self.assertEqual(client.text("outline", find="alias", path="lib"), "Nothing here has alias in its name, signature, comment or path.")
+        self.assertLess(len(client.text("outline", find="x" * 600)), 200)
+        self.assertEqual(client.problem("outline", find=" + "), "find needs a word")
+        for find in ("a b " * 11, "x" * 601):
+            self.assertEqual(client.problem("outline", find=find), "find takes up to 20 words and 600 characters")
+        self.write({"many.slop": "".join(f"fn thing{number}()->usize = {number}\n" for number in range(25)) + "fn thing()->usize = 0\n"})
+        text = client.text("outline", find="thing", path="many.slop")
+        self.assertEqual((text.count("->usize"), text.splitlines()[-2]), (20, "and 6 more. Add a word to see fewer."))
+        self.assertIn("fn thing()->usize", text)
+        self.assertEqual(client.data("outline", find="thing", path="many.slop")["more"], 6)
+
+    def test_the_order_of_a_search(self):
+        noise = "".join(f"// This one can print an error.\nfn odd{index}()->usize = 1\nfn start{index}()->usize = 1\n" for index in range(12))
+        self.write({"noise.slop": noise + "fn start()->usize = 1\ntype Line = {print:usize}\npub fn report_error()->usize = 1\n"})
+        client = self.start("--std-root", str(ROOT / "std"))
+        # A name that's exactly the question comes first, also if it has a small word.
+        for find, name in (("starts with", "starts_with"), ("print line", "print_line"), ("number to text", "number_text"), ("join_bytes", "join_bytes"), ("word map", "word_map")):
+            self.assertEqual(client.text("outline", find=find).removeprefix("Not all of these have every word:\n").splitlines()[:2], ["Built into the language", "  " + f"{built_in.signatures()[name]} !{{{','.join(self.effects[name])}}}"], find)
+        # Two words in a comment don't hide a good name.
+        text = client.text("outline", find="print error")
+        self.assertTrue(text.startswith("Not all of these have every word:\n"), text)
+        self.assertIn("fn report_error", text)
+        # The whole project is the default, however somebody asks for it.
+        self.assertEqual(client.text("outline", find="print_line", path="."), client.text("outline", find="print_line"))
+        # std/core.slop has the code of eight functions of the language, but nobody can import it.
+        self.assertNotIn("core.slop", client.text("outline", find="ascii_eq"))
+        self.assertIn("\n  10: pub fn ascii_eq", client.text("outline", find="ascii_eq", path="std/core.slop"))
+        self.assertIn("ascii_eq: built into the language, so it needs no import", client.text("focus", symbols=["ascii_eq"]))
+
+    def test_what_a_search_leaves_out(self):
+        self.write({"bad.slop": "pub fn parse_order()->usize = 1\nfn total()->usize = (1\n", "long.slop": f"type Wide = {{{','.join(f'field{index}:usize' for index in range(90))}}}\n",
+                    "sure.slop": "fn sure(n:usize)->usize\n  requires n>0\n= n\nfn talk()->Unit = print_line(\"\")\ntype Small = One | Two\n"})
+        client = self.start()
+        # A file with a mistake can have what somebody is looking for.
+        text = client.text("outline", find="parse_order")
+        self.assertRegex(text, r"^Not searched: bad\.slop \(line 3: .*\)\.\nNothing has all of these words\. These have some of them:\n")
+        self.assertRegex(client.text("outline", find="parse_order", path="bad.slop"), r"^Nothing here has parse or order in its name, signature, comment or path\.\nNot searched: bad\.slop \(line 3: .*\)\.$")
+        self.assertEqual([row["file"] for row in client.data("outline", find="parse_order")["unread"]], ["bad.slop"])
+        self.assertNotIn("Not searched", client.text("outline", find="sure"))
+        text = client.text("outline", find="wide")
+        self.assertTrue("field40:usize" in text and "field50:usize" not in text and " ..." in text, text)
+        # A contract is only worth a hint, and effects are inferred for whoever asks.
+        self.assertIn("  1: fn sure(n:usize)->usize  has a contract\n", client.text("outline", find="sure"))
+        self.assertEqual(client.data("outline", find="sure")["files"][0]["declarations"][0]["contract"], ["requires n>0"])
+        self.assertEqual(client.text("outline", find="talk", effects=True), "sure.slop\n  4: fn talk()->Unit  can use io")
+        self.write({"lost.slop": "use lib.gone.{x}\nfn talkative()->Unit = ()\n"})
+        self.assertRegex(client.text("outline", find="talk", effects=True), r"^sure\.slop\n  4: fn talk\(\)->Unit  can use io\nlost\.slop\n  The effects aren't known: (.*\n)+  2: fn talkative\(\)->Unit$")
+        # The line of a type says everything about it, so an edit can replace it. A line that's cut doesn't.
+        client.ask("initialize", {})
+        self.assertIn("5: type Small = One | Two", client.text("outline", find="small"))
+        self.assertIn("Saved sure.slop", client.text("edit", edits=[{"code": "type Small = One | Two | Three"}]))
+        client.text("outline", find="wide")
+        self.assertIn("you haven't seen the current version of Wide", client.text("edit", edits=[{"code": "type Wide = {a:usize}"}]))
+
+    def test_functions_of_the_language(self):
+        """No file declares them, but an agent wants to know what they take."""
+        client = self.start()
+        self.assertEqual(client.text("focus", symbols=["regex_test", "vec_push", "print_view"]), "Built into the language:\n  regex_test(Pattern,Bytes)->Bool !{}\n  vec_push(mut ByteVec,u8)->Unit !{alloc,state}\n  print_view(ByteView)->Unit !{io}")
+        text = client.text("focus", symbols=["argc", "pick", "nope"], context=False)
+        self.assertIn("\nfn pick(r:Reply)->usize", text)
+        self.assertIn("\nBuilt into the language:\n  argc()->usize !{args}\n\nnope: nothing in this project", text)
+        self.assertEqual(client.data("focus", symbols=["argc"])["built_in"], [{"name": "argc", "signature": "argc()->usize !{args}"}])
+        self.assertIn("\n\nargc, print_num: built into the language, and no tool lists what uses that", client.text("focus", symbols=["argc", "print_num"], callers=True))
+        # A function of the project comes first.
+        self.write({"own.slop": "fn own()->usize = 1\n"})
+        self.assertNotIn("Built", client.text("focus", symbols=["own"]))
+        # The compiler agrees with the list, and knows the effects of each.
+        known = built_in.signatures()
+        self.assertEqual(self.effects.keys(), known.keys())
+        table = re.findall(r'\b(?:service|native)\([\w+]*,"[^"]*","[^"]*","([^"]*)"\)', (ROOT / "compiler/compile.slop").read_text())
+        self.assertEqual({name for names in table for name in names.split()}, known.keys() - built_in.FOLDS.keys())
+        folds = re.search(r"fn parallel_fold.*?\n\n", source := (ROOT / "compiler/parallel.slop").read_text(), re.S)[0] + re.search(r"fn chunk_fold.*", source)[0]
+        self.assertEqual(set(re.findall(r'"(\w+)"', folds)), set(built_in.FOLDS))
+        for name in ("regex_error", "contains", "print_num", "word_get", "map_put", *built_in.FOLDS):
+            said = subprocess.run([COMPILER, "--focus", name, "--file", self.work / "own.slop"], capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(said.replace("self:", "").replace("integer", "usize"), known[name])
+        # If the compiler fails once, the next answer has the effects again.
+        flaky = self.work.parent / "flaky"
+        flaky.write_text(f'#!/bin/sh\ncase "$*" in *--symbols*) [ -e "$0.ran" ] || {{ : > "$0.ran"; exit 1; }};; esac\nexec "{COMPILER}" "$@"\n')
+        flaky.chmod(0o755)
+        client = self.start("--std-root", str(ROOT / "std"), SLOPC=str(flaky))
+        self.assertEqual([client.text("outline", find="read_file", path="std").splitlines()[1] for _ in range(2)], ["  read_file(Bytes)->Bytes", "  read_file(Bytes)->Bytes !{io,fs,alloc}"])
+
     def test_a_long_outline_gets_shorter(self):
         def many(count, size, public=True):
             for index in range(count):
@@ -309,7 +425,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(text.splitlines(), [
             f"lib/math.slop:1-5 (revision {revision(MATH)})", *MATH.splitlines()[:5], "Used by:", "  main.slop:7:4: main calls it at 8:37", "",
             f"main.slop:3-6 (revision {revision(MAIN)})", *MAIN.splitlines()[2:6], "Used by:", "  main.slop:7:4: main calls it at 8:28", "",
-            "What these use:", "main.slop", "  2: type Reply = Yes(usize) | No", "Also in lib/math.slop:", "  6: pub fn first[T](a b:T)->T", "Also in main.slop:", "  use lib.math.{double}", "",
+            "What these use:", "main.slop", "  2: type Reply = Yes(usize) | No", "Also in lib/math.slop:", "  first", "Also in main.slop:", "  use lib.math.{double}", "",
             "doubel: nothing in this project or the standard library declares doubel. Did you mean double?"])
         found, = client.data("focus", symbols=["pick", "pick"], suite="tests.tsv")["symbols"]
         self.assertEqual((found["file"], found["line"], found["end_line"], found["source"]), ("main.slop", 3, 6, "\n".join(MAIN.splitlines()[2:6])))
@@ -334,7 +450,7 @@ class McpTests(unittest.TestCase):
         text = client.text("focus", symbols=["main"])
         self.assertIn(double, text)
         self.assertIn("\nAlso in main.slop:\n  use lib.math.{double}", text)
-        self.assertTrue(client.text("focus", symbols=["main"]).endswith("\n\nAlso uses pick, Reply, double, with signatures as shown before.\nAlso in main.slop: nothing new."))
+        self.assertTrue(client.text("focus", symbols=["main"]).endswith("\n\nAlso uses pick, Reply, double, with signatures as shown before."))
         text = client.text("focus", symbols=["main"], include_seen=True)
         self.assertIn(double, text)
         self.assertIn("\nAlso in main.slop:\n  use lib.math.{double}", text)
@@ -385,9 +501,9 @@ class McpTests(unittest.TestCase):
         self.assertEqual(client.problem("outline", path="math.slop"), "2 files end with math.slop:\n  app/math.slop\n  lib/math.slop")
         for name, message in (("app.math.treble", "nothing in app/math.slop declares treble"), ("other.math.double", "nothing with a path like that declares double. double is in app/math.slop and lib/math.slop"),
                               ("math.slop.pick", "nothing in app/math.slop or lib/math.slop declares pick. pick is in main.slop"), ("Reply.Perhaps", "Reply has no Perhaps. It has Yes, "),
-                              ("find_byte", "find_byte is built into the language, so no file declares it"), ("Vec", "Vec is built into the language, so no file declares it"), ("match", "match is a keyword"),
+                              ("Vec", "Vec is built into the language, so no file declares it"), ("match", "match is a keyword"),
                               ("nofile.pick", "nothing in this project or the standard library declares nofile. pick is in main.slop"), ("no.file.main", "nothing with a path like that declares main. main is in main.slop"),
-                              ("no.file.find_byte", "find_byte is built into the language"), ("..", "nothing with a path like that declares ")):
+                              ("..", "nothing with a path like that declares ")):
             self.assertIn(message, client.problem("focus", symbols=[name]))
         for name, file, message in (("math.double", "main.slop", "nothing in main.slop declares double. double is in app/math.slop and lib/math.slop"), ("half", "main.slop", "nothing in main.slop declares half")):
             self.assertIn(message, client.problem("focus", symbols=[name], file=file))
@@ -402,27 +518,29 @@ class McpTests(unittest.TestCase):
         self.assertEqual(client.problem("focus", symbols=["one", "app.math.two"]).splitlines(), ["nothing in this project or the standard library declares one", "nothing in app/math.slop declares two"])
         self.assertIn("Did you mean app/deep/tool.slop?", client.problem("edit", edits=[{"file": "tool.slop", "code": "fn other()->usize = 1"}]))
 
-    def test_what_is_nearby(self):
-        """Code right next to a function is the likeliest to help with an edit."""
-        names = ", ".join(["alpha", "beta", "gamma"] * 12)
-        begin = f"use lib.math.{{double,\n  first}}\n// {names}\n"
-        self.write({"far.slop": "use std.option.{Option}\n" + begin + "".join(f"fn f{index}(x:usize)->usize = x\n" for index in range(30)) + "fn main()->Unit = { let n=double(1) }\n"})
+    def test_what_else_is_in_the_file(self):
+        """An agent gets the names of the declarations near the one it asked for, once in a session."""
+        begin = f"use lib.math.{{double,\n  first}}\n// {', '.join(['alpha', 'beta', 'gamma'] * 12)}\n"
+        self.write({"far.slop": "use std.option.{Option}\n" + begin + "".join(f"fn f{index}(x:usize)->usize = x\n" for index in range(130)) + "fn main()->Unit = { let n=double(1) }\n"})
         client = self.start()
 
         def nearby(name, **more):
             return client.text("focus", symbols=[name], **more).partition("Also in far.slop:\n")[2].splitlines()
 
-        def line(index):
-            return f"  {index + 5}: fn f{index}(x:usize)->usize"
+        def listed(*indexes):
+            return "  " + ", ".join(f"f{index}" for index in indexes)
         # A function that needs no import still gets the last one, because a new one can go there.
         imports = ["  use lib.math.{double,", "    first}", "  and 1 more use line"]
-        self.assertEqual(nearby("f15"), [*imports, *map(line, (*range(7, 15), 16, 17)), "  and 19 more, which slop_outline shows"])
-        self.assertEqual(nearby("f16"), [line(18), "  and 10 as shown before", "  and 19 more, which slop_outline shows"])
-        self.assertIn("\nAlso in far.slop: nothing new.", client.text("focus", symbols=["f16"]))
-        self.assertEqual(nearby("f1", include_seen=True), [*imports, *map(line, (0, *range(2, 11))), "  and 19 more, which slop_outline shows"])
-        self.assertEqual(nearby("f29", include_seen=True), [*imports, *map(line, range(19, 29)), "  and 19 more, which slop_outline shows"])
+        self.assertEqual(nearby("f55"), [*imports, listed(*range(5, 55), *range(56, 105)) + " and 30 more"])
+        self.assertEqual(nearby("f57"), [listed(105, 106) + " and 30 more"])
+        self.assertNotIn("Also in", client.text("focus", symbols=["f57"]))
+        self.assertEqual(nearby("f1", include_seen=True), [*imports, listed(0, *range(2, 100)) + " and 30 more"])
+        self.assertEqual(nearby("f129", include_seen=True), [*imports, listed(*range(31, 129)) + " and 31 more"])
+        # Several functions share the names.
+        text = client.text("focus", symbols=["f3", "f120"], include_seen=True)
+        self.assertIn(listed(*range(3), *range(4, 47)) + ", " + listed(*range(78, 120), *range(121, 130)).strip(), text)
         found, = client.data("focus", symbols=["main"], file="far.slop")["symbols"]
-        self.assertEqual((found["imports"], [row["name"] for row in found["nearby"]]), (["use lib.math.{double,\n  first}"], [f"f{index}" for index in range(20, 30)]))
+        self.assertEqual((found["imports"], [row["name"] for row in found["nearby"]]), (["use lib.math.{double,\n  first}"], [f"f{index}" for index in range(120, 130)]))
         self.assertNotIn("Also in", client.text("focus", symbols=["f28"], context=False))
         # Generated copies are listed, not repeated.
         self.write({"copy.slop": "fn f3(x:usize)->usize = x\n"})
@@ -465,13 +583,61 @@ class McpTests(unittest.TestCase):
         self.write({"a.slop": "use lib.math.{double,first}\nfn a()->usize = 1\n"})
         text = client.text("focus", symbols=["a"])
         self.assertIn("  use lib.math.{double,first}\n  This line was shown before, but it's gone or different now: use lib.math.{double}", text)
-        self.assertIn("\nAlso in a.slop: nothing new.", client.text("focus", symbols=["a"]))
+        self.assertNotIn("Also", client.text("focus", symbols=["a"]))
         # Nobody can compare a line that was cut.
         self.write({"a.slop": f"use wide.{{{','.join(names)}}}\nfn b()->usize = name_3()\nfn c()->usize = name_4()\n"})
         self.assertIn("  use wide.{name_3 ...} is cut here", client.text("focus", symbols=["b"]))
         self.assertIn("  use wide.{name_4 ...} is cut here", text := client.text("focus", symbols=["c"]))
         self.assertNotIn("gone", text)
-        self.assertIn("\nAlso in a.slop: nothing new.", client.text("focus", symbols=["b"]))
+        self.assertNotIn("use wide", client.text("focus", symbols=["b"]))
+
+    def test_names_from_a_file(self):
+        client = self.start("--std-root", str(ROOT / "std"))
+        # Nobody can import what's private in the library.
+        text = client.text("focus", symbols=["std.map.put"])
+        self.assertRegex(text, r"\nAlso in std/map\.slop:\n(.*\n)*  .*\bclear, .*\blookup\b")
+        for name in ("relink", "locate", "insert"):
+            self.assertNotRegex(text.partition("Also in std/map.slop")[2], rf"\b{name}\b")
+        # Whoever has seen a signature hears about it when it's different, and a name isn't one.
+        self.write({"a.slop": "fn helper(x:usize)->usize = x\nfn one()->usize = helper(1)\nfn two()->usize = 2\n"})
+        self.assertIn("1: fn helper(x:usize)->usize", client.text("focus", symbols=["one"]))
+        self.assertNotIn("helper", client.text("focus", symbols=["two"]))
+        self.write({"a.slop": "fn helper(x y:usize)->usize = x\nfn one()->usize = helper(1,2)\nfn two()->usize = 2\n"})
+        self.assertTrue((text := client.text("focus", symbols=["two"])).endswith("\n\nAlso in a.slop:\n  1: fn helper(x y:usize)->usize"), text)
+        self.assertNotIn("helper", client.text("focus", symbols=["two"]))
+
+    def test_a_part_of_a_long_function(self):
+        body = [f"  let v{index}={index}" for index in range(60)]
+        self.write({"long.slop": "// Long.\nfn long(x:usize)\n  ->usize = {\n" + "\n".join(body) + "\n  v20+v41+x\n}\nfn main()->Unit = print_num(long(1))\n"})
+        client = self.start()
+        text = client.text("focus", symbols=["long"], around="V20", context=False)
+        self.assertEqual(text.splitlines(), [text.splitlines()[0], "// Long.", "fn long(x:usize)", "  ->usize = {", "... 15 lines ...", *body[15:26], "... 29 lines ...", *body[55:], "  v20+v41+x", "}"])
+        self.assertRegex(text, r"^long\.slop:1-65 \(revision \w+\), in part\n")
+        self.assertIn("\n... 61 lines ...\n}\nNo line of the body has nothing.", client.text("focus", symbols=["long"], around="nothing", context=False))
+        # Nobody can replace what they've only seen in part.
+        code = [{"code": "fn long(x:usize)->usize = x"}]
+        self.assertIn("you haven't seen the current version of long", client.text("edit", edits=code))
+        client.ask("initialize", {})
+        self.assertIn("let v41=41", client.data("focus", symbols=["long"], around="v20")["symbols"][0]["source"])
+        self.assertIn("Saved long.slop", client.text("edit", edits=code))
+        # That's also true for a copy of what they've seen in part.
+        self.write({"copy.slop": (self.work / "long.slop").read_text(), "a.slop": MAIN})
+        long = "fn long(x:usize)->usize = {\n" + "\n".join(body) + "\n  x\n}\n"
+        self.write({"one.slop": long, "two.slop": long})
+        client.ask("initialize", {})
+        self.assertRegex(client.text("focus", symbols=["long"], around="v20"), r"\ntwo\.slop:1-63 \(revision \w+\) is a copy of one\.slop:1\.")
+        for name in ("one.slop", "two.slop"):
+            self.assertIn("you haven't seen the current version of long", client.text("edit", edits=[{"file": name, **code[0]}]))
+        self.assertNotIn("part", client.data("focus", symbols=["long"], around="v20")["symbols"][0])
+        # The body can start next to the signature.
+        self.write({"one.slop": long.replace("= {", "= if argc()==7 then 1 else {")})
+        text = client.text("focus", symbols=["one.long"], around="argc", context=False)
+        self.assertEqual(text.splitlines()[1:], ["fn long(x:usize)->usize = if argc()==7 then 1 else {", *body[:5], "... 56 lines ...", "}"])
+        self.assertIn("No line of the body has Usize.", client.text("focus", symbols=["one.long"], around="Usize", context=False))
+        # A short function is shown in full, and so is one with the word all over it.
+        self.assertIn("No => 0", client.text("focus", symbols=["pick"], around="Yes"))
+        self.write({"long.slop": "fn long()->usize = {\n" + "\n".join(body) + "\n  v20\n}\n"})
+        self.assertNotIn("...", client.text("focus", symbols=["long"], around="let", context=False))
 
     def test_what_tests_reach(self):
         self.write({"sub/lib.slop": "pub fn a(x:usize)->usize = if x>5 then 1 else x\npub fn b(x:usize)->usize = x\npub fn c()->usize = 1\n",

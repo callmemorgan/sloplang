@@ -27,8 +27,8 @@ The server works in the folder the client starts it in. Choose another one with 
 
 | Tool | What it answers |
 | --- | --- |
-| `slop_outline` | What's in this file, folder or project? Types, signatures, effects and contracts, without bodies. |
-| `slop_focus` | What does `parse` look like? One or more functions or types by name, from any file, with the types and signatures they use, their imports and what's declared nearby. Can add what uses each one and which branches no test reaches. |
+| `slop_outline` | What's in this file, folder or project? Types, signatures, effects and contracts, without bodies. With `find`, what's there for `regex`? |
+| `slop_focus` | What does `parse` look like? One or more functions or types by name, from any file, with the types and signatures they use, their imports and what else the file declares. Can add what uses each one and which branches no test reaches. |
 | `slop_refs` | Where is this name used? Every reference, or the functions that use it, like [`slop refs`](refs.md). |
 | `slop_holes` | What fits here? The type each `_` needs and what the compiler accepts there, like [`slop holes`](holes.md). |
 | `slop_edit` | Replace a function or type, add a new one or edit an exact piece of text. Checks the programs that use those files before saving, and can also check contracts, effects and proofs. |
@@ -38,30 +38,52 @@ The server works in the folder the client starts it in. Choose another one with 
 
 The agent doesn't have to know which file something is in. If a name has several declarations, `slop_focus` shows them all, and `slop_refs` and `slop_rename` ask for the file. The end of a file's path can come before a name, so `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work if only one file ends that way. The same goes for file paths. Your project comes first. If it also declares `map`, ask for `std.option.map` to see the one in the standard library.
 
-An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 900 tokens (3,900 characters). Parameters that only programs need aren't listed there, though they still work. Those are `format` for every tool, `strict` and `entry` for `slop_changes`, and `revision` for `slop_rename`. A wrong call gets an answer that names every parameter.
+An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 1,000 tokens (4,300 characters). Parameters that only programs need aren't listed there, though they still work. Those are `format` for every tool, `strict` and `entry` for `slop_changes`, and `revision` for `slop_rename`. A wrong call gets an answer that names every parameter.
 
 Answers are short text by default. With `"format": "json"`, a tool returns an object instead. A long outline first leaves out contracts, private functions and inferred effects, then shows only names, files or folders. It always says what's missing. Any other answer over 30,000 characters is cut, and says so.
 
-### What's nearby
+### Look something up
 
-The best helper for an edit is often right next to the function. So `slop_focus` also lists up to ten declarations around it, mostly the ones above, and the `use` lines the function needs. Each `use` line is shown in full, so an edit can copy it. If it's over 600 characters, the answer leaves out names the function doesn't need and says the line is cut. This comes with `extent` in [`apps/json/eval.slop`](../apps/json/eval.slop):
+An agent often knows what it needs, just not what it's called. `slop_outline` with `{"find": "regex pattern"}` searches names, signatures, contracts, comments and paths across the project, the standard library and the functions built into the language. It shows up to 20 results, best match first. Add `"path": "std"` to search only the library and the language:
+
+```text
+std/regex.slop
+  50: pub fn fold_ranges(s:Bytes)->Bytes !{alloc,state}
+  69: pub fn pattern(source:Bytes,fold:Bool)->Result[Pattern,Bytes] !{alloc}
+Built into the language
+  regex_compile(Bytes,Bool)->Pattern !{alloc}
+  regex_test(Pattern,Bytes)->Bool !{}
+  regex_start(Pattern,Bytes,usize)->usize !{}
+  regex_end(Pattern,Bytes,usize)->usize !{}
+  regex_found(Pattern,Bytes,usize)->Bool !{}
+  regex_capture_start(Pattern,Bytes,usize,usize)->usize !{}
+  regex_capture_end(Pattern,Bytes,usize,usize)->usize !{}
+std/pcre.slop
+  2: pub fn perl_pattern(source:Bytes,fold:Bool)->Result[Pattern,Bytes] !{alloc}
+```
+
+If nothing matches all the words, the answer says so and shows partial matches instead. A file with a syntax error can't be searched, so the answer just names it if it contains the words. To keep results short, a function with a contract only says `has a contract`. With `"effects": true`, the search also infers effects that aren't declared.
+
+No file declares a function like `regex_test`, but `slop_focus` knows it too. It shows what the function takes, what it returns and which effects it has.
+
+### What else is in the file
+
+To edit a function, an agent needs to know which imports and helpers are available. `slop_focus` includes the `use` lines the function needs, along with the names of up to 100 declarations around it. In the standard library, it only lists public ones. Here is what comes with `extent` in [`apps/json/eval.slop`](../apps/json/eval.slop), with most of the names left out:
 
 ```text
 Also in apps/json/eval.slop:
   use apps.json.query.{Query,Scope,Bound,unbound,after,streams}
   and 8 more use lines
-  712: fn branch(j:Json,q:Query,f:Output,id start next depth mark:usize)->usize
-  719: fn resume(rows:Operand,q:Query,f:Output,next stop depth mark:usize)->usize
-  736: fn calculated(result:Result[Bytes,CalcError])->Operand
-  742: fn emit_operand(f:Output,depth:usize,result:Operand)->usize
-  757: fn append_node(b:Buffer,j:Json,id:usize)->Unit
-  761: fn variable(s:Scope,n:usize)->Bound
-  772: fn variable_text(s:Scope,n:usize)->Bytes
-  778: fn same_document(a b:Json)->Bool
-  790: fn weight(x y z:Bound)->usize
-  796: fn pushed(s:Scope,j:Json,id:usize)->Scope
-  and 66 more, which slop_outline shows
+  Access, lookup, stored, Place, locate, subscript, sort_pairs, plain_path, key_rows, reordered, ...
 ```
+
+Each `use` line is shown in full so an edit can copy it. If a line is over 600 characters, the answer leaves out names the function doesn't need and notes that the line is cut.
+
+Why only names? We looked at 1,053 functions changed by commits in this repository. When one started using another function in the same file, that function was among the ten closest declarations less than a third of the time. On the command line, [`slop focus`](focus.md#look-up-names-in-a-project) still shows the signatures of those ten.
+
+### Long functions
+
+With `"around": "separator"`, a function of more than 40 lines is shown in part: its signature and the lines near that word in its body. That's enough to change a line with `old_text`. To replace the whole function, the agent has to see all of it first.
 
 ### Nothing twice
 
@@ -69,10 +91,9 @@ The code around a function often costs an agent more than the function itself, b
 
 ```text
 Also uses CalcError, numeric, decoded, with signatures as shown before.
-Also in apps/json/eval.slop: nothing new.
 ```
 
-Imports and nearby declarations it has already shown are only counted. If a signature, type or contract changes on disk, the agent sees it again. Anything it asks for by name is always shown in full. An agent that no longer has an earlier answer can pass `"include_seen": true`. JSON answers (`"format": "json"`) always include everything, and `"context": false` leaves out the surrounding code.
+Imports and same-file names that have already been shown are left out. If a signature, type or contract changes on disk, the agent sees it again. Anything the agent asks for by name is always shown. If an agent no longer has an earlier answer, it can pass `"include_seen": true`. JSON answers (`"format": "json"`) always include everything, and `"context": false` leaves out the surrounding code.
 
 ### Tests
 
