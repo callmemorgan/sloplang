@@ -1,7 +1,8 @@
 use apps.awk.plan.{Program,Node,node,symbol,first_rule}
 use apps.awk.reader.{digits,failed}
 use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,store,slot,ofs,ors,current_fs,reset_fields}
-use apps.awk.fields.{Separator,plain_field,field,pair,space_end,skip_space}
+use apps.awk.columns.{line_end,column_span}
+use apps.awk.fields.{Separator,plain_field,field,pair,space_end,skip_space,record_field}
 use apps.awk.eval.{eval,relates}
 use apps.awk.project.{compile_output,render}
 use apps.awk.pattern.{analyze,Literal,locate_literal}
@@ -392,7 +393,8 @@ pub fn integer_match(s digits:Bytes,n:usize,rule:Relation)->Bool = {
 
 // Field projection is common enough to choose once per input. When the two
 // requested columns ascend, continue scanning from the first field's end.
-fn project(buf:Buffer,s:Bytes,fs:Separator,ofs:Bytes,a b:usize,pair:Bool)->Unit = {
+fn project(buf:Buffer,src:Bytes,from end:usize,fs:Separator,ofs:Bytes,a b:usize,pair:Bool)->Unit = {
+ let s=src[from..end]
  if fs.spaces && a!=0 && (!pair || b>a) then {
   let mut pos=0
   for i in 1..a {
@@ -413,12 +415,33 @@ fn project(buf:Buffer,s:Bytes,fs:Separator,ofs:Bytes,a b:usize,pair:Bool)->Unit 
    buf_append(buf,s[begin..space_end(s,begin)])
   }
  } else {
-  buf_append(buf,field(s,fs,a))
+  buf_append(buf,record_field(src,from,end,fs,a))
   if pair {
    buf_append(buf,ofs)
-   buf_append(buf,field(s,fs,b))
+   buf_append(buf,record_field(src,from,end,fs,b))
   }
  }
+}
+
+// What a pass over all records found. The last record is src[start..end].
+type Pass = {lines:usize,start:usize,end:usize,sum:f64}
+
+// Add up column n of every record.
+fn sum_column(src:Bytes,c:u8,n:usize,first:f64)->Pass !{} = {
+ let mut lines=0
+ let mut start=0
+ let mut end=0
+ let mut sum=first
+ let mut pos=0
+ while pos<src.len decreases src.len-pos {
+  start=pos
+  end=line_end(src,pos)
+  let at=column_span(src,pos,end,c,n)
+  sum=sum+read_number(src[at.start..at.stop])
+  lines=lines+1
+  pos=if end==src.len then end else end+1
+ }
+ Pass(lines,start,end,sum)
 }
 
 fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
@@ -436,15 +459,22 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
  let paired_key=fs.one && weighted && q.b>0 && q.b<=q.a && !paired_test
  let factor=q.extra.factor
  let op=q.extra.math
+ let mut sum=as_num(load(s,q.target))
+ if all && fs.one && !fs.spaces && q.a>0 && q.op=="sum" && op=="" {
+  let pass=sum_column(src,fs.c,q.a,sum)
+  store(s,q.target,numeric(pass.sum))
+  finish_counts(s,q.extra.counts,pass.lines)
+  return Row(src[pass.start..pass.end],prior.file,prior.nr+pass.lines,prior.fnr+pass.lines)
+ }
  let mut pos=0
  let mut last=prior.line
  let mut lines=0
  let mut hits=0
- let mut sum=as_num(load(s,q.target))
  let mut last_key=blank()
  while pos<src.len decreases src.len-pos {
+  let start=pos
   let end=find_byte(src,pos,10)
-  last=src[pos..end]
+  last=src[start..end]
   pos=if end==src.len then end else end+1
   lines=lines+1
   let mut cell=""
@@ -456,7 +486,7 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
     let cells=pair(last,fs.spaces,fs.c,q.a,test.index)
     cell=cells.first
     v=cells.second
-   } else if test.index!=0 { v=field(last,fs,test.index) }
+   } else if test.index!=0 { v=record_field(src,start,end,fs,test.index) }
    let accept=if natural then integer_match(v,test.rhs,test.number,rule) else string_match(test,v)
    if accept==test.negate { continue }
   }
@@ -474,8 +504,7 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
    key=cells.first
    cell=cells.second
   } else if !paired_test {
-   cell=if fs.spaces then plain_field(last,true,32,q.a)
-    else if fs.one then plain_field(last,false,fs.c,q.a) else field(last,fs,q.a)
+   cell=if fs.spaces then plain_field(last,true,32,q.a) else record_field(src,start,end,fs,q.a)
   }
   if group {
    map_add(keys,cell,1)
@@ -486,7 +515,7 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
   let value=if op=="" then n else if op=="*" then n*factor else if op=="+" then n+factor
    else if op=="-" then n-factor else n/factor
   if weighted then {
-   if !paired_key { key=field(last,fs,q.b) }
+   if !paired_key { key=record_field(src,start,end,fs,q.b) }
    let index=slot(s,q.target,key)
    store(s,index,numeric(as_num(load(s,index))+value))
    if q.extra.alias!=0 { last_key=source(key) }
@@ -542,14 +571,15 @@ pub fn scan(s:State,q:Scan,prior:Row,src:Bytes)->Row = {
  let mut lines=0
  let mut last=prior.line
  while pos<src.len decreases src.len-pos {
+  let start=pos
   let end=find_byte(src,pos,10)
-  last=src[pos..end]
+  last=src[start..end]
   lines=lines+1
   pos=if end==src.len then end else end+1
   if numbered then {
    if !by_number(test,(if global then prior.nr else prior.fnr)+lines) { continue }
   } else if !any {
-   let v=if test.index==0 then last else field(last,fs,test.index)
+   let v=if test.index==0 then last else record_field(src,start,end,fs,test.index)
    let accept=if natural then integer_match(v,test.rhs,test.number,rule)
     else if exact then (v==test.rhs)==(test.op=="==")
     else if choice then v==test.op || v==test.rhs
@@ -563,7 +593,7 @@ pub fn scan(s:State,q:Scan,prior:Row,src:Bytes)->Row = {
   hits=hits+1
   if printing || output {
    if q.extra.alias!=0 { assigned=last }
-   if printing then project(s.buf,last,fs,sep,q.a,q.b,q.pair)
+   if printing then project(s.buf,src,start,end,fs,sep,q.a,q.b,q.pair)
    else render(s.g,q.extra.steps,s.buf,last,fs,sep,prior.nr+lines,prior.fnr+lines)
    buf_append(s.buf,endmark)
    if buf_size(s.buf)>=262144 {

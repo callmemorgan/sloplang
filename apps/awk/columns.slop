@@ -1,0 +1,122 @@
+// Find line ends and columns by comparing 64 bytes at once. The contracts say
+// what a search from one separator to the next would find.
+
+// The end of the record that starts at pos. Most records end within 128
+// bytes, so look for the line end there before searching with a call.
+pub fn line_end(s:Bytes,pos:usize)->usize !{}
+  requires pos<=s.len
+  ensures pos<=out && out<=s.len && (out==s.len || s[out]==10) && all(pos,out,|i| s[i]!=10)
+= {
+  let near=mark_byte(s,pos,10)
+  if near!=0 { return pos+trailing_zeros(near) }
+  if s.len-pos<=64 { return s.len }
+  let far=mark_byte(s,pos+64,10)
+  if far!=0 { return pos+64+trailing_zeros(far) }
+  if s.len-pos<=128 then s.len else find_byte(s,pos+128,10)
+}
+
+// Where a column lies. Without the column, both are the record's end.
+pub type Span = {start:usize,stop:usize}
+
+// A range without c counts none.
+fn quiet(s:Bytes,lo hi:usize,c:u8)->Unit !{}
+  requires lo<=hi && hi<=s.len && all(lo,hi,|i| s[i]!=c)
+  ensures count_byte(s[lo..hi],c)==0
+= {
+  for i in lo..hi
+    invariant count_byte(s[lo..i],c)==0 {
+    prove s[i]!=c
+  }
+}
+
+// A range that ends with c counts at least one.
+fn some(s:Bytes,lo hi:usize,c:u8)->Unit !{}
+  requires lo<hi && hi<=s.len && s[hi-1]==c
+  ensures count_byte(s[lo..hi],c)>=1
+= {
+  prove count_byte(s[lo..hi-1],c)>=0
+}
+
+// Column n of the record s[pos..end], from one separator to the next.
+fn search_span(s:Bytes,pos end:usize,c:u8,n:usize)->Span !{}
+  requires pos<=end && end<=s.len && n>=1
+  ensures (pos<=out.start && out.start<=out.stop && out.stop<=end
+           && (out.stop==end || s[out.stop]==c) && all(out.start,out.stop,|i| s[i]!=c))
+  ensures (pos<=out.start && out.start<=end
+           && ((count_byte(s[pos..out.start],c)==n-1 && (out.start==pos || s[out.start-1]==c))
+               || (out.start==end && out.stop==end && count_byte(s[pos..end],c)<n-1)))
+= {
+  let line=s[0..end]
+  let mut start=pos
+  for i in 1..n
+    invariant pos<=start && start<=end && count_byte(s[pos..start],c)==i-1 && (start==pos || s[start-1]==c) {
+    let stop=find_byte(line,start,c)
+    prove all(start,stop,|k| s[k]!=c)
+    prove quiet(s,start,stop,c)
+    if stop==end { return Span(end,end) }
+    start=stop+1
+  }
+  Span(start,find_byte(line,start,c))
+}
+
+// Skip n-1 separators in 64 bytes from pos. Column number begins at start,
+// and the marks show the separators after it. Without marks, a search has to
+// go on from there.
+type Ahead = {start:usize,number:usize,marks:u64}
+
+fn ahead(s:Bytes,pos:usize,c:u8,n:usize)->Ahead !{}
+  requires pos<=s.len && n>=1
+  ensures (pos<=out.start && out.start<=s.len && 1<=out.number && out.number<=n
+           && count_byte(s[pos..out.start],c)==out.number-1 && (out.start==pos || s[out.start-1]==c))
+  ensures (out.marks==0 || out.number==n)
+  ensures (out.marks!=0 || all(out.start,s.len,|p| p>=pos+64 || s[p]!=c))
+  ensures (out.marks==0 || all(pos,pos+64,|p| (out.marks>>(p-pos) & 1 != 0)==(p>=out.start && p<s.len && s[p]==c)))
+= {
+  let mut m=mark_byte(s,pos,c)
+  let mut start=pos
+  for i in 1..n
+    invariant pos<=start && start<=s.len && count_byte(s[pos..start],c)==i-1 && (start==pos || s[start-1]==c)
+    invariant all(pos,pos+64,|p| (m>>(p-pos) & 1 != 0)==(p>=start && p<s.len && s[p]==c)) {
+    if m==0 { return Ahead(start,i,0) }
+    let next=pos+trailing_zeros(m)
+    prove all(start,next,|p| s[p]!=c)
+    prove quiet(s,start,next,c)
+    start=next+1
+    m=m&(m-%1)
+  }
+  Ahead(start,n,m)
+}
+
+// The same column. One comparison marks the separators in the record's first
+// 64 bytes. A column that ends later needs a search per separator from there.
+pub fn column_span(s:Bytes,pos end:usize,c:u8,n:usize)->Span !{}
+  requires pos<=end && end<=s.len && n>=1
+  ensures (pos<=out.start && out.start<=out.stop && out.stop<=end
+           && (out.stop==end || s[out.stop]==c) && all(out.start,out.stop,|i| s[i]!=c))
+  ensures (pos<=out.start && out.start<=end
+           && ((count_byte(s[pos..out.start],c)==n-1 && (out.start==pos || s[out.start-1]==c))
+               || (out.start==end && out.stop==end && count_byte(s[pos..end],c)<n-1)))
+= {
+  if pos==end { return Span(end,end) }
+  let a=ahead(s,pos,c,n)
+  if a.start>end {
+    prove some(s,end,a.start,c)
+    prove count_byte(s[pos..a.start],c)==count_byte(s[pos..end],c)+count_byte(s[end..a.start],c)
+    return Span(end,end)
+  }
+  if a.marks==0 {
+    if end-pos>64 {
+      let rest=search_span(s,a.start,end,c,n-a.number+1)
+      prove count_byte(s[pos..rest.start],c)==count_byte(s[pos..a.start],c)+count_byte(s[a.start..rest.start],c)
+      prove count_byte(s[pos..end],c)==count_byte(s[pos..a.start],c)+count_byte(s[a.start..end],c)
+      return rest
+    }
+    prove all(a.start,end,|p| s[p]!=c)
+    prove quiet(s,a.start,end,c)
+    prove count_byte(s[pos..end],c)==count_byte(s[pos..a.start],c)+count_byte(s[a.start..end],c)
+    return Span(if a.number==n then a.start else end,end)
+  }
+  let stop=pos+trailing_zeros(a.marks)
+  prove all(a.start,stop,|p| s[p]!=c)
+  Span(a.start,if stop<end then stop else end)
+}

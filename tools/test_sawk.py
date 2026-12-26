@@ -2,6 +2,8 @@
 
 import os
 from pathlib import Path
+import random
+import re
 import select
 import subprocess
 import tempfile
@@ -51,6 +53,127 @@ class AwkTests(AppTests):
                          b"2 b\n1 \n")
         self.assertEqual(self.invoke("-F", r"\t", "{print $2}", data=b"left\ta b\tend"),
                          b"a b\n")
+
+    def test_columns_and_line_ends_around_64_bytes(self):
+        # sawk compares 64 bytes at once. Put separators and line ends on both sides of each border.
+        draw = random.Random(1)
+        lines = [b"", b",", b"1,2", b","*70+b"5", b",".join(b"%d" % k for k in range(90)), b"7"*63+b",7", b"7"*64+b",7"]
+        for size in (*range(61, 68), *range(125, 132), 200):
+            for places in (draw.choices(range(size), k=2), draw.choices(range(size), k=6), [size-1, 0, 63]):
+                line = bytearray(draw.choices(b"0123456789", k=size))
+                for i in places:
+                    line[min(i, size-1)] = 44
+                lines.append(bytes(line))
+        for end in (b"", b"\n"):
+            data = b"\n".join(lines)+end
+            for n in (1, 2, 3, 4, 7, 64, 65, 71):
+                with self.subTest(column=n, end=end):
+                    cells = [[*line.split(b","), *[b""]*n][n-1] for line in lines]
+                    self.assertEqual(self.invoke("-F,", "{ print $%d }" % n, data=data),
+                                     b"".join(cell+b"\n" for cell in cells))
+                    total = 0.0
+                    for cell in cells:
+                        total += float(cell or 0)
+                    program = '{ s += $%d } END { printf "%%.17g %%d %%s\\n", s, NR, $0 }' % n
+                    self.assertEqual(self.invoke("-F,", program, data=data),
+                                     b"%.17g %d %s\n" % (total, len(lines), lines[-1]))
+                    want = sum(float(cell or 0) == 7 for cell in cells if cell)
+                    self.assertEqual(self.invoke("-F,", "$%d == 7 { n++ } END { print n+0 }" % n, data=data),
+                                     b"%d\n" % want)
+
+    def test_the_last_line_of_a_sum(self):
+        for data, want in ((b"1,2\n5", b"6 2 5\n"), (b"5", b"5 1 5\n"), (b"1,2\n\n", b"1 2 \n"), (b"\n", b"0 1 \n")):
+            with self.subTest(data=data):
+                self.assertEqual(self.invoke("-F,", "{ s += $1 } END { print s, NR, $0 }", data=data), want)
+
+    def test_numbers_with_about_nine_digits(self):
+        numbers = {b"999999999": 999999999, b"1000000000": 10**9, b"0999999999": 999999999, b"000000001": 1,
+                   b"4294967295": 2**32-1, b"4294967296": 2**32, b"9007199254740993": 2.0**53,
+                   b"9999999999999999999": 1e19, b"18446744073709551616": 2.0**64, b"99999999999999999999": 1e20,
+                   b"12a": 12, b"a12": 0, b"": 0, b"-5": -5, b"+5": 5, b" 5": 5, b"99999999.5": 99999999.5,
+                   b"1e3": 1000, b"/": 0, b":": 0, b"1/2": 1, b"9:9": 9}
+        for text, value in numbers.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.invoke("-F,", '{ s += $2 } END { printf "%.17g\\n", s }', data=b"x,"+text+b",3\n"),
+                                 b"%.17g\n" % value)
+
+    def test_simple_programs_with_every_kind_of_separator(self):
+        # Such programs run in loops of their own. Blanks, a single byte and a pattern each have their own case.
+        draw = random.Random(2)
+        numeric = re.compile(rb"[ \t]*[-+]?(?:\d+\.?\d*|\.\d+)")
+
+        def number(cell):
+            found = numeric.match(cell)
+            return float(found[0]) if found else 0.0
+
+        def above(cell, n):
+            return number(cell) > n if numeric.fullmatch(cell) else cell > b"%d" % n
+
+        def total(rows, n, when=lambda row: True, change=lambda value: value):
+            out = 0.0
+            for row in rows:  # sum() would round less often than sawk does.
+                out += change(number(row[n])) if when(row) else 0.0
+            return out
+        blanks = [b" ", b"\t", b"   ", b" \t"]
+        for flag, joints, edges, split in (
+                (" ", blanks, [b"", b" ", b"\t "], lambda line: line.split()),
+                (",", [b","], [b""], lambda line: line.split(b",")),
+                (".", [b"."], [b""], lambda line: line.split(b".")),
+                ("::", [b"::"], [b""], lambda line: line.split(b"::")),
+                ("[,;]", [b",", b";"], [b""], lambda line: re.split(b"[,;]", line))):
+            words = [b"x", b"7", b"12", b"3.5", b"-2", b"1/2", b"7x"]+[b"y"]*(flag == " ")+[b"x y", b""]*(flag != " ")
+            files = []
+            for count in (30, 30, 9):  # A file can have as many lines as all files before it.
+                lines = []
+                for _ in range(count):
+                    cells = [draw.choice(words) for _ in range(draw.randrange(7))]
+                    line = b"".join(draw.choice(joints)*bool(k)+cell for k, cell in enumerate(cells))
+                    lines.append(draw.choice(edges)+line+draw.choice(edges) if cells else line)
+                files.append(lines)
+            files[-1].append(joints[0].join([b"7", b"12", b"x", b"3"]))
+            lines = sum(files, [])
+            # Row k holds the whole line and then its fields. A missing field is empty.
+            rows = [[line, *split(line), *[b""]*8] for line in lines]
+            sums = ' END { printf "%.17g %d %d %s\\n", s, NR, FNR, $0 }'
+
+            def ending(value):
+                return b"%.17g %d %d %s\n" % (value, len(lines), len(files[-1]), lines[-1])
+
+            def printed(*columns, when=lambda row: True):
+                return b"".join(b" ".join(row[n] for n in columns)+b"\n" for row in rows if when(row))
+            pair = ' END { printf "%.17g %.17g\\n", s["x"], s[7] }'
+            for program, want in (
+                    ('{ s += $2 }'+sums, ending(total(rows, 2))),
+                    ('{ s += $0 }'+sums, ending(total(rows, 0))),
+                    ('{ s += $3 * 2 }'+sums, ending(total(rows, 3, change=lambda value: value*2))),
+                    ('{ s += $1 - 1 }'+sums, ending(total(rows, 1, change=lambda value: value-1))),
+                    ('$3 == "x" { s += $1 }'+sums, ending(total(rows, 1, lambda row: row[3] == b"x"))),
+                    ('$1 == "x" { s += $3 }'+sums, ending(total(rows, 3, lambda row: row[1] == b"x"))),
+                    ('$2 == "x" { s += $0 }'+sums, ending(total(rows, 0, lambda row: row[2] == b"x"))),
+                    ('/x/ { s += $2 }'+sums, ending(total(rows, 2, lambda row: b"x" in row[0]))),
+                    ('$2 > 5 { s += $2 }'+sums, ending(total(rows, 2, lambda row: above(row[2], 5)))),
+                    ('{ s += $2; n++ } END { printf "%.17g %d\\n", s, n }',
+                     b"%.17g %d\n" % (total(rows, 2), len(rows))),
+                    ('{ v = $2; s += v } END { printf "%.17g %s\\n", s, v }',
+                     b"%.17g %s\n" % (total(rows, 2), rows[-1][2])),
+                    ('{ s[$1] += $3 }'+pair,
+                     b"%.17g %.17g\n" % tuple(total(rows, 3, lambda row: row[1] == key) for key in (b"x", b"7"))),
+                    ('{ s[$3] += $1 }'+pair,
+                     b"%.17g %.17g\n" % tuple(total(rows, 1, lambda row: row[3] == key) for key in (b"x", b"7"))),
+                    ('{ s[$0] += $2 } END { printf "%.17g\\n", s[$0] }',
+                     b"%.17g\n" % total(rows, 2, lambda row: row[0] == lines[-1])),
+                    ('{ n[$2]++ } END { print n["x"]+0, n[7]+0, n[""]+0 }',
+                     b"%d %d %d\n" % tuple(sum(row[2] == key for row in rows) for key in (b"x", b"7", b""))),
+                    ('{ print $4 }', printed(4)), ('{ print $2, $4 }', printed(2, 4)),
+                    ('{ print $3, $1 }', printed(3, 1)), ('{ print $0, $2 }', printed(0, 2)),
+                    ('$2 > 5 { print $1 }', printed(1, when=lambda row: above(row[2], 5))),
+                    ('$3 == ""', printed(0, when=lambda row: not row[3]))):
+                with self.subTest(separator=flag, program=program), tempfile.TemporaryDirectory() as folder:
+                    paths = [Path(folder)/str(k) for k in range(len(files))]
+                    for path, part in zip(paths, files):
+                        # The last line may have no line break, unless it is empty.
+                        path.write_bytes(b"\n".join(part)+b"\n"*(not part[-1] or draw.random() < .5))
+                    self.assertEqual(self.invoke("-F", flag, program, *map(str, paths)), want)
 
     def test_posix_field_separator_and_option_order(self):
         data = b"abtx\tend\n"

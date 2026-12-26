@@ -1,12 +1,13 @@
-// Use a checked native word for short runs of digits on both 32- and
-// 64-bit targets. Every other spelling follows the binary64 parser.
+// Use a native word for up to nine digits. They fit on 32- and 64-bit
+// targets, so nothing here can wrap. Every other spelling follows the
+// binary64 parser.
 pub fn small_uint(s:Bytes)->usize !{} = {
  if s.len==0 || s.len>9 { return usize_max() }
  let mut n=0
  for i in 0..s.len {
   let c=s[i]
   if c<48 || c>57 { return usize_max() }
-  n=n*10+(widen(c)-48)
+  n=n*%10+%(widen(c)-%48)
  }
  n
 }

@@ -1,3 +1,5 @@
+use apps.awk.columns.{column_span}
+
 // Slice the original record. A plain separator preserves empty fields, while
 // a single space means runs of horizontal whitespace with trimmed ends.
 pub type Separator = {spaces:Bool,one:Bool,c:u8,many:Bool,re:Pattern}
@@ -25,6 +27,27 @@ pub fn plain_field(s:Bytes,spaces:Bool,c:u8,n:usize)->Bytes = {
  if spaces { pos=skip_space(s,pos) }
  let stop=if spaces then space_end(s,pos) else find_byte(s,pos,c)
  s[pos..stop]
+}
+
+// Field n between blanks.
+fn blank_field(s:Bytes,n:usize)->Bytes = {
+ if n==0 { return s }
+ let mut pos=0
+ for i in 1..n {
+  pos=space_end(s,skip_space(s,pos))
+  if pos==s.len { return "" }
+  pos=pos+1
+ }
+ pos=skip_space(s,pos)
+ s[pos..space_end(s,pos)]
+}
+
+// Field n of the record s[pos..end].
+pub fn record_field(s:Bytes,pos end:usize,fs:Separator,n:usize)->Bytes = {
+ if fs.spaces { return blank_field(s[pos..end],n) }
+ if n==0 || !fs.one { return field(s[pos..end],fs,n) }
+ let at=column_span(s,pos,end,fs.c,n)
+ s[at.start..at.stop]
 }
 
 type Delimiter = {start:usize,end:usize}
