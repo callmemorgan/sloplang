@@ -249,11 +249,23 @@ fn main()->usize ensures out==0 = {
                     with self.assertRaisesRegex(ValueError, "counterexample"):
                         prove_chunks.check_width(bits)
 
+    def test_a_late_failure_cannot_win_or_publish_its_bytes(self):
+        for bits in (32, 64):
+            self.assertEqual(len(prove_chunks.check_failure(bits)), 5)
+            for name, change in (("first_failure", lambda ops, prior, start: start),
+                                 ("pending", lambda ops, locked, turn, start, length: length)):
+                with self.subTest(name=name, bits=bits), patch.object(prove_chunks, name, change):
+                    with self.assertRaisesRegex(ValueError, "counterexample"):
+                        prove_chunks.check_failure(bits)
+
     def test_altered_runtime_and_damaged_visitor_links_are_not_trusted(self):
         original = Path.read_bytes
         for name, before, after in (("chunks.h", b"pool->published != start", b"pool->published == start"),
                                     ("chunks.h", b"pool->next = end", b"pool->next = start"),
                                     ("chunks.h", b"visit(pool->context", b"visit(NULL"),
+                                    ("chunks.h", b"pool->published == start", b"pool->published <= start"),
+                                    ("runtime.h", b"slop_chunk_failure(true)", b"slop_chunk_failure(false)"),
+                                    ("byte_search.h", b"slop_stop();", b"return;"),
                                     ("runtime.h", b"s.data + lo", b"s.data")):
             def changed(path):
                 raw = original(path)

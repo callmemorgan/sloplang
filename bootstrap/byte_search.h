@@ -257,11 +257,13 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
         memcpy(line, slop_failure_prefix, head);
         if (message.len) memcpy(line + head, message.data, message.len);
         line[n - 1] = '\n';
+        // The no-memory fallback below goes through slop_fail_check.
+        // Wait exactly once, after we know which diagnostic we can use.
+        if (slop_chunk_failure) slop_chunk_failure(false);
         (void)fwrite(line, 1, n, stderr);
         free(line);
         (void)fflush(stderr);
-        if (slop_workers_active) _Exit(2);
-        exit(2);
+        slop_stop();
     }
     char text[256];
     n = message.len < sizeof text ? message.len : sizeof text - 1;

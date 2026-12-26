@@ -1381,7 +1381,9 @@ A worker can stay silent or [copy its entire chunk](../examples/contracts/parall
 
 Run `make prove-chunks` to check the [runtime model](../lab/prove_chunks.py) at 32 and 64 bits. A verified build runs 19 checks for its own target. The JSON report names each worker, its call site and the digest of the reviewed sources. [The tests](../lab/test_parallel_contracts.py) change publication and partition rules, force partial launches and compare actual output across chunk boundaries.
 
-**What remains trusted.** The model assumes valid storage, correct synchronization, successful allocation where needed and agreement between the model and the C runtime. It proves safety of claims and publication under those assumptions. It leaves OS scheduling, eventual completion and the implementation of the thread primitives open. WebAssembly builds reject `sum_chunks`.
+The same command runs five more checks at each width for failed visits. They check how workers pick the earliest failure, which worker can append its unfinished output and why a timeout can't skip a gap in the output. A visitor that fails on its turn holds the lock until the process exits. The runtime publishes a completed group before adding its contribution, so even an overflow leaves that group in the output. The bound on verified contributions rules out that overflow. These five failure checks run separately and leave the 19 certificate checks in saved proofs unchanged.
+
+**What remains trusted.** The model assumes valid storage, correct synchronization, successful allocation where needed and agreement between the model and the C runtime. It proves safety of claims and publication under those assumptions. It leaves OS scheduling, eventual completion, delivery of bytes and signals, and the implementation of the thread primitives open. WebAssembly builds reject `sum_chunks`.
 
 ## Supervised chunk results
 

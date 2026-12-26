@@ -72,6 +72,34 @@ fn main(in data:[u8])->Unit !{io,args,alloc,parallel,state} = {
 }
 """
 
+# The first letter of a chunk says how its visit goes. An "s" fails like an "f",
+# but only after the later chunks had time to finish.
+STOPS = """
+fn wait(n:usize)->usize !{} = {
+  let mut x=1
+  for i in 0..n { x=(x*48271)%2147483647 }
+  x
+}
+
+fn visit(slow:usize,part:Bytes,offset:usize)->usize = {
+  print_num(offset)
+  let bad=part[0]==102 || part[0]==115 && wait(slow)>0
+  let one=if bad then part.len/(offset-offset) else 1
+  assert(part[0]!=97,"a chunk starts with a")
+  print_line("done")
+  if part[0]==104 then usize_max()/2+1 else one
+}
+
+fn loop(src:Bytes,slow:usize)->usize = {
+  let mut sum=0
+  for i in 0..src.len/262144 { sum=sum+visit(slow,src[i*262144..(i+1)*262144],i*262144) }
+  sum
+}
+
+fn main(in src:[u8])->Unit =
+  print_num(if arg(0)=="loop" then loop(src,3000000) else sum_chunks(src,10,parse_num(arg(0)),3000000,visit))
+"""
+
 VALID = """
 fn visit(c:usize,p:Bytes,i:usize)->usize = {
   print_num(i)
@@ -159,6 +187,72 @@ class ChunkChecks:
             result = self.execute(two, jobs, mode="0")
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn(b"overflow", result.stderr)
+
+    def test_a_failed_visit_stops_where_a_loop_would(self):
+        """Everything before the first failure of the input gets out, and only that failure is reported."""
+        stops = self.work / "stops"
+        code = self.compile(STOPS)
+        self.assertEqual(code.returncode, 0, code.stderr)
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
+                        "-x", "c", "-", "-o", stops], input=code.stdout, timeout=60, check=True)
+        for shape in ("....", "...f", "f...", "s.f.", "..sf", ".f.s", ".a.s", "..hh", "s.a.f.h."):
+            data = b"".join(letter.encode() + b"x" * (BLOCK - 2) + b"\n" for letter in shape)
+            want, *found = [subprocess.run([stops, jobs], input=data, capture_output=True, timeout=30)
+                            for jobs in ("loop", "1", "2", "8", "8", "8")]
+            self.assertEqual(want.returncode, 0 if shape == "...." else 2, want.stderr)
+            for run in found:
+                with self.subTest(shape=shape, jobs=run.args[1]):
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (want.returncode, want.stdout, want.stderr))
+
+    def test_a_slow_reader_can_finish_and_only_a_failure_has_a_deadline(self):
+        """A pipe holds less than one chunk. Wait before draining it, with and without a failed check."""
+        code = self.compile("""
+fn visit(fail:Bool,part:Bytes,base:usize)->usize = {
+  print_bytes(part)
+  assert(!fail || base==0,"after printing")
+  0
+}
+fn main(in src:[u8])->usize = sum_chunks(src,10,2,arg(0)=="fail",visit)
+""")
+        self.assertEqual(code.returncode, 0, code.stderr)
+        exe = self.work / "slow"
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
+                        "-x", "c", "-", "-o", exe], input=code.stdout, timeout=60, check=True)
+        raw = (b"x" * (BLOCK-1) + b"\n") * 8
+        source = self.work / "large"
+        source.write_bytes(raw)
+        for mode, delay in (("fail", 0.1), ("pass", 2.2)):
+            with self.subTest(mode=mode), source.open("rb") as stream:
+                with subprocess.Popen([exe, mode], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as program:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            program.wait(timeout=delay)
+                        output, problem = program.communicate(timeout=10)
+                    finally:
+                        program.kill()
+                    self.assertEqual(program.returncode, 2 if mode == "fail" else 0)
+                    self.assertEqual(output, raw[:2*BLOCK] if mode == "fail" else raw)
+                    self.assertEqual(problem, b"Slop runtime error: after printing\n" if mode == "fail" else b"")
+
+    def test_a_failure_without_memory_for_its_message_still_ends(self):
+        """The assertion can't allocate its line, so it reports a second failure on the same thread."""
+        scarce = self.work / "scarce.h"
+        scarce.write_text('#include <stdio.h>\n#include <stdlib.h>\nstatic inline void *scarce(size_t n) {\n'
+                          '    if (n != sizeof "Slop runtime error: a chunk starts with a") return malloc(n);\n'
+                          '    fputs("no memory\\n", stderr);\n    return NULL;\n}\n'
+                          '#define malloc(n) scarce(n)\n')
+        code = self.compile(STOPS)
+        self.assertEqual(code.returncode, 0, code.stderr)
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-D_GNU_SOURCE",
+                        "-include", scarce, "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", self.work / "stops-scarce"],
+                       input=code.stdout, timeout=60, check=True)
+        data = b"".join(letter + b"x" * (BLOCK - 2) + b"\n" for letter in (b".", b".", b"a", b"."))
+        want, *found = [subprocess.run([self.work / "stops-scarce", jobs], input=data, capture_output=True, timeout=10)
+                        for jobs in ("loop", "1", "8")]
+        self.assertEqual(want.stderr, b"no memory\nSlop runtime error: a chunk starts with a\n")
+        for run in found:
+            with self.subTest(jobs=run.args[1]):
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (want.returncode, want.stdout, want.stderr))
 
     def test_fold_and_visitor_effects_without_filesystem(self):
         result = self.compile(VALID)

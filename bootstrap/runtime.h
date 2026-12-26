@@ -26,6 +26,9 @@ typedef struct { const char *kind; size_t end; } Token;
 // Set before starting workers, cleared after joining the last one. A fatal
 // error must never run global cleanup while another thread is using the data.
 static bool slop_workers_active;
+// Only a thread in sum_chunks installs this. Wait for the preceding chunks
+// before the diagnostic, then drain the output up to the failed check.
+static _Thread_local void (*slop_chunk_failure)(bool reported);
 // Set in a copy made by run_copies. A copy can use its own memory and read
 // ordinary files. Its caller learns only whether it finished, so everything
 // that could reach outside it stops it first, including error messages.
@@ -49,14 +52,20 @@ static inline _Noreturn void slop_fail_check(const char *reason) {
     __builtin_trap();
 }
 #else
+static _Noreturn void slop_stop(void) {
+    if (!slop_workers_active) exit(2);
+    if (slop_chunk_failure) slop_chunk_failure(true);
+    _Exit(2);
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((cold, noinline))
 #endif
 static _Noreturn void slop_fail_check(const char *reason) {
     slop_parent_only();
+    if (slop_chunk_failure) slop_chunk_failure(false);
     fprintf(stderr, "%s%s\n", slop_failure_prefix, reason);
-    if (slop_workers_active) _Exit(2);
-    exit(2);
+    slop_stop();
 }
 #endif
 

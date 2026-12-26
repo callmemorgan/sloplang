@@ -314,7 +314,10 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         core = (ts_heap.ROOT/"bootstrap/core.h").read_bytes()
         search = (ts_heap.ROOT/"bootstrap/byte_search.h").read_bytes()
         changed = core.replace(b"sl_core_require(v_ok,", b"sl_core_require(true,")
-        self.assertNotEqual(ts_heap.assertion_digest(changed, search), ts_heap.ASSERT_HELPERS)
+        runtime = (ts_heap.ROOT/"bootstrap/runtime.h").read_bytes()
+        self.assertNotEqual(ts_heap.assertion_digest(changed, search, runtime), ts_heap.ASSERT_HELPERS)
+        changed = runtime.replace(b"if (!slop_workers_active) exit(2);", b"if (!slop_workers_active) return;")
+        self.assertNotEqual(ts_heap.assertion_digest(core, search, changed), ts_heap.ASSERT_HELPERS)
 
     def test_a_weaker_proved_contract_is_not_an_allocation_check(self):
         from tools import certify

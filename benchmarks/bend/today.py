@@ -232,12 +232,17 @@ def deep_recursion(work):
 def lost_output(work):
     program = build(work, "lines", LINES)
     text = "".join(mark + "x" * (256 * 1024 - 2) + "\n" for mark in "...f")
-    loop, crew = (run([program, jobs], stdin=text) for jobs in ("loop", "2"))
+    loop, *workers = [run([program, jobs], stdin=text) for jobs in ("loop", "1", "2", "8")]
     error = says(loop, "index out of range", 2)
-    lines = [len(re.findall(r"(?m)^\d+$", done.output)) for done in (loop, crew)]
-    note = "A loop printed {} lines and 2 workers printed {}. Then: ".format(*lines) + error
-    known = error and error == says(crew, "index out of range", 2)
-    return answer([loop, crew], known and lines[0] > lines[1] and note, known and lines[0] == lines[1] and note)
+    offsets = lambda done: re.findall(r"(?m)^\d+$", done.output)
+    if not error or offsets(loop) != ["0", "262144", "524288"]:
+        raise Unexpected(loop)
+    for jobs, worker in zip((1, 2, 8), workers):
+        if says(worker, "index out of range", 2) != error:
+            raise Unexpected(worker)
+        if offsets(worker) != offsets(loop):
+            return True, f"With {jobs} workers the offsets differ from the loop's. {error}"
+    return False, f"1, 2 and 8 workers printed the same three offsets as a loop. {error}"
 
 
 def constructor_name(work):

@@ -2809,6 +2809,8 @@ The first `10` tells the runtime where it can split the input. The second tells 
 
 Each worker gets a read-only chunk and its starting offset. The worker's loop proves the count for that chunk. Because the chunks cover the input exactly once, the sum is the count for the whole input. No partial sum can exceed the input length.
 
+If a check fails in a `sum_chunks` visitor, you still get the output a loop would have printed up to that check. [The runtime](bootstrap/README.md#streams-files-and-workers) limits how long it waits after a failure, so a slow earlier visitor or a stalled reader can cut the output short.
+
 Short inputs can run entirely on the calling thread. The [proof](design/verification.md#parallel-chunk-proofs) works for every allowed worker count. These examples need a native target.
 
 ## Handle a missing worker reply

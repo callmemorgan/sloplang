@@ -3,8 +3,8 @@
 Bend runs both sides of `a b = f(x) g(y)` in parallel. Slop has no such form.
 parallel/pair.h is a prototype of it, put into the C that Slop emits, so both
 languages can run the same tree. Slop's apps use sum_chunks and sum_files.
-parallel/stop.patch makes a failed check stop those where a plain loop would,
-but doesn't wait for a reader who is gone.
+The order and search probes run the current runtime and compare its output
+on a failed visit with a plain loop. No patch is applied.
 
 A clock says little on a busy computer. This counts user instructions, writes
 down what every piece of work cost (pieces.h) and then places the pieces on the
@@ -56,7 +56,7 @@ LEAVES = 4096
 WAYS = {"a fork for every leaf": (1, 0), "up to 64 leaves don't fork": (64, 0), "the caller keeps those out of the fork": (64, 1)}
 WAKE = 100000
 KIB = 1024
-UNLIKE = "patched, but unlike a loop"  # These rows contradict the page, so the command fails.
+UNLIKE = "unlike a loop"  # These rows contradict the page, so the command fails.
 # Where pieces.h hooks into the C that Bend writes. A worker claims piece r of a row and runs it.
 BEND_PIECES = ("#include <pthread.h>\n", f'#include "{FOLDER}/pieces.h"\n#include <pthread.h>\n',
                "    a32_acq(&pool_row);\n", "    a32_acq(&pool_row);\n    PieceCost piece_start = piece_now();\n",
@@ -198,16 +198,6 @@ def headers(work, name, **edits):
     for header in (ROOT / "bootstrap").glob("*.h"):
         (folder / header.name).write_text(swap(header.read_text(), *edits.get(header.stem, ())))
     return folder
-
-
-def patched(work):
-    """Fix the runtime as stop.patch does. Once Slop has changed these lines itself, test the runtime as it is. Say which it was."""
-    folder = headers(work, "patched")
-    fix = ["patch", "--quiet", "-p1", "-d", folder.parent, "-i", FOLDER / "stop.patch"]
-    if subprocess.run([*fix, "--dry-run"], stdout=subprocess.DEVNULL).returncode:
-        return folder, "doesn't fit any more, so \"patched\" means the runtime as it is"
-    subprocess.run(fix, check=True)
-    return folder, "applied"
 
 
 def pair_headers(work):
@@ -437,43 +427,44 @@ def ignored(program, jobs, text):
 
 def order(work):
     """Does a failed check stop a parallel fold where a plain loop would?"""
-    code, (runtime, note), unlike = slop_code("chunks"), patched(work), []
-    today, fixed = gcc(work, "chunks", code), gcc(work, "chunks-fixed", code, runtime)
+    code, runtime, unlike = slop_code("chunks"), ROOT / "bootstrap", []
+    today = gcc(work, "chunks", code)
     (work / "good").write_bytes((b"x" * 99 + b"\n") * 160000)
-    result = {"stop.patch": note, UNLIKE: unlike, "million instructions for 160,000 good lines, today and patched": [
-        million(count(["sh", "-c", f"{program} 1 < {work}/good"], 3)[1]) for program in (today, fixed)]}
+    result = {UNLIKE: unlike, "million instructions for 160,000 good lines":
+              million(count(["sh", "-c", f"{today} 1 < {work}/good"], 3)[1])}
     for shape in ("....", "...f", "s.f.", "..sf", ".f.s", ".a.s", "..hh"):
         text = lines(shape)
         want = tell([today, "loop"], stdin=text)
-        result[shape] = {"a loop": want}
-        for name, program in (("today", today), ("patched", fixed)):
-            seen = Counter(tell([program, jobs], stdin=text) for jobs in ("1", "2", "8") for _ in range(20))
-            result[shape][name] = {"the same": f"{seen.pop(want, 0)} of 60", **dict(seen.most_common())}
-        unlike += [shape] * (len(result[shape]["patched"]) > 1)
-    # One full chunk, and then a line that fails at once. The second chunk of two megabytes keeps its worker waiting while it prints.
+        seen = Counter(tell([today, jobs], stdin=text) for jobs in ("1", "2", "8") for _ in range(20))
+        result[shape] = {"a loop": want, "the same": f"{seen.pop(want, 0)} of 60", **dict(seen.most_common())}
+        if seen:
+            unlike.append(shape)
+    # A large first group can block the publisher while the next visitor fails.
     for name, line in (("nobody reads", b"x" * 511 + b"\n"), ("nobody reads two megabytes", b"x\n")):
         text = line * (256 * KIB // len(line)) + b"fail\n"
-        result[name] = {kind: ignored(program, jobs, text)
-                        for kind, program, jobs in (("a loop", today, "loop"), ("today", today, "2"), ("patched", fixed, "2"))}
-        unlike += [name] * ("still running" in result[name]["patched"])
+        result[name] = ignored(today, "2", text)
+        if "index out of range\nstatus 2" not in result[name]:
+            unlike.append(name)
     race, dice, clean = gcc(work, "race", code, runtime, ("-O1", "-g", "-fsanitize=thread")), random.Random(1), Counter()
     for _ in range(12):
         text = lines(dice.choices("....sfah", k=dice.randrange(2, 13)))
         want = tell([today, "loop"], stdin=text)
         clean.update(tell([race, jobs], stdin=text) == want for jobs in ("1", "3", "8", "32"))
-    result["random lines, patched, under the race detector"] = f"{clean[True]} of {clean.total()} the same"
+    result["random lines under the race detector"] = f"{clean[True]} of {clean.total()} the same"
     unlike += ["random lines"] * bool(clean[False])
     crew = slop_code("crew")
     # A worker process holds a copy of what its parent has not printed yet. It must not print that too.
-    texts = {tell([gcc(work, f"crew-{folder.parent.name}", crew, folder), "1"]) for folder in (ROOT / "bootstrap", runtime)}
-    result["std.workers, patched"] = "the same" if len(texts) == 1 else sorted(texts)
+    text = tell([gcc(work, "crew", crew), "1"])
+    result["std.workers"] = text
+    if text.count("six batches\n") != 1 or text.count(" is lost\n") != 1:
+        unlike.append("std.workers")
     zig = os.environ.get("ZIG") or shutil.which("zig")
     if zig:
         (work / "fib.c").write_text(slop_code("fib", "--target", "wasm32-wasi"))
         caches = {name: str(work / "zig") for name in ("ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR")}
         subprocess.run([zig, "cc", "-target", "wasm32-wasi", "-std=c11", "-O2", "-I", runtime, work / "fib.c", "-o", work / "fib.wasm"],
                        check=True, env={**os.environ, **caches})
-    result["WebAssembly, patched"] = "links" if zig else "not tried without zig"
+    result["WebAssembly"] = "links" if zig else "not tried without zig"
     return result
 
 
@@ -482,14 +473,14 @@ def shown(command, reader):
     parent, child = pty.openpty() if reader == "a terminal" else os.pipe()
     with subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=child, stderr=subprocess.DEVNULL) as p:
         os.close(child)
-        text = b""
+        lines = 0
         # A terminal reports its end as an error.
         with suppress(OSError):
             while part := os.read(parent, 64 * KIB):
-                text += part
+                lines += part.count(b"\n")
                 sleep(0.002 if reader == "a slow pipe" else 0)
         os.close(parent)
-    return text.count(b"\n")
+    return lines
 
 
 def search(work):
@@ -502,19 +493,18 @@ def search(work):
     for i in range(300):
         (folder / f"{i:03}").write_bytes(bad if i == 150 else good * 20)
     code, ask = slop_code("apps/sgrep.slop"), ("-P", "-e", r"ok request|(x+x+)+\1y")
-    (runtime, note), unlike = patched(work), []
-    programs = {"today": gcc(work, "sgrep", code), "patched": gcc(work, "sgrep-fixed", code, runtime)}
-    result = {"stop.patch": note, UNLIKE: unlike,
-              "a line that ends early": tell([programs["today"], "-j8", *ask, work / "dense"]).splitlines()[-2]}
+    program, unlike = gcc(work, "sgrep", code), []
+    result = {UNLIKE: unlike, "a line that ends early": tell([program, "-j8", *ask, work / "dense"]).splitlines()[-2]}
     for name, matches in (("dense", 60000), ("sparse", 5000), ("folder", 5980)):
         tries = [("-j1", "a pipe"), ("-j2", "a pipe"), ("-j8", "a pipe")]
         tries += [("-j8", "a slow pipe"), ("-j8", "a terminal")] if name == "dense" else []
         result[f"{name}, {matches} matches"] = rows = {"grep": shown(["grep", "-r", *ask, work / name], "a pipe")}
-        for build, program in programs.items():
-            for jobs, reader in tries:
-                rows[f"{build}, {jobs}, {reader}"] = spread([shown([program, jobs, *ask, work / name], reader) for _ in range(6)])
-        # A search in a folder has no order, so there a failure may cut off more or less.
-        unlike += [f"{name}, {row}" for row, seen in rows.items() if name != "folder" and row.startswith("patched") and seen != matches]
+        for jobs, reader in tries:
+            label = f"{jobs}, {reader}"
+            rows[label] = spread([shown([program, jobs, *ask, work / name], reader) for _ in range(6)])
+            # A folder has no order, so a failure can cut off more or less.
+            if name != "folder" and rows[label] != matches:
+                unlike.append(f"{name}, {label}")
     return result
 
 

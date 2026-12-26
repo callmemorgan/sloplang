@@ -23,7 +23,7 @@ RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
 SHARING = ROOT / "bootstrap/sharing.h"
 DESCRIPTORS = ROOT / "bootstrap/descriptors.h"
-ASSERT_HELPERS = "4951bd50fc62311ec35dc13e183106c098f805c803d0428f2b4e9348946e9d3b"
+ASSERT_HELPERS = "15c31952038ea01b0eea87d3b4ac8022f1e7b5632bb285051dfe0c8dafe3b687"
 WORD_HELPERS = "fe75a211daa4254e5eca2c52e71160adb9e5be54c3e5401514ad3d31426ca89f"
 SHARING_HELPERS = "2b7dc0a8374c1158fea941ecfdeeab4e986af8570d2c1d9e681343d10b587cbe"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
@@ -50,21 +50,26 @@ def sharing_digest(data):
     return sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
-def assertion_digest(core, search):
+def assertion_digest(core, search, runtime):
     """Pin the implementation that must stop before a failed allocation."""
     core = core.replace(b"\r\n", b"\n")
     search = search.replace(b"\r\n", b"\n")
     alias = reviewed_section(core, b"#define sl_core_require", b"\n")
     wrapper = reviewed_section(core, b"SL_LOCAL void sl_assert(bool v_ok, Bytes v_message) {")
     guard = reviewed_section(search, b"static inline void slop_require_bytes(")
-    return sha256(b"\0".join((alias, wrapper, guard))).hexdigest()
+    # Both the full message and the allocation-free fallback must stop.
+    runtime = runtime.replace(b"\r\n", b"\n")
+    stop = reviewed_section(runtime, b"static _Noreturn void slop_stop(")
+    fallback = reviewed_section(runtime, b"static _Noreturn void slop_fail_check(")
+    return sha256(b"\0".join((alias, wrapper, guard, stop, fallback))).hexdigest()
 
 
 def check_words():
     expect(BUILTINS.get("assert"), (["Bool", "Bytes"], "Unit"))
     expect(BUILTINS.get("heap_len"), (["WordHeap"], "usize"))
     if assertion_digest((ROOT/"bootstrap/core.h").read_bytes(),
-                        (ROOT/"bootstrap/byte_search.h").read_bytes()) != ASSERT_HELPERS:
+                        (ROOT/"bootstrap/byte_search.h").read_bytes(),
+                        (ROOT/"bootstrap/runtime.h").read_bytes()) != ASSERT_HELPERS:
         raise ValueError("review changed assertion helpers")
     expect(BUILTINS.get("word_heap"), (["usize"], "WordHeap"))
     expect(BUILTINS.get("heap_get"), (["WordHeap", "usize"], "usize"))

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -369,7 +370,7 @@ fn main(in s:[u8])->Unit !{io,alloc,fs,parallel} =
     def test_worker_failure_preserves_output_from_before_the_fold(self):
         self.build("""
 fn chunk(divisor:usize,part:Bytes,offset:usize)->usize = {
-  print_line("unpublished")
+  print_line("unfinished")
   part.len/divisor
 }
 fn file(divisor:usize,name data:Bytes)->usize = chunk(divisor,data,0)
@@ -389,11 +390,12 @@ fn main(in src:[u8])->Unit = {
             for jobs in ("1", "4"):
                 with self.subTest(mode=mode, length=len(data), jobs=jobs):
                     output = self.run_program(jobs, mode, data=data, error=b"division by zero")
-                    self.assertEqual(output, b"before\n")
+                    # Chunks have an order, so a loop would print the first one's line too. Files have none.
+                    self.assertEqual(output, b"before\nunfinished\n" if mode == "chunks" else b"before\n")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "sets the size of a pipe")
     def test_worker_failure_ends_the_program_even_if_nobody_reads(self):
-        """Flushing the finished chunk here would wait for a reader forever."""
+        """After a failure, a full pipe cannot keep the process alive, even if the parent masked SIGALRM."""
         import fcntl
         self.build("""
 fn chunk(limit:usize,part:Bytes,offset:usize)->usize = {
@@ -412,14 +414,20 @@ fn main(in src:[u8])->Unit = {
                 fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
                 with open(reader, "rb") as output:
                     with open(writer, "wb") as full:
-                        program = subprocess.Popen([self.exe, jobs], stdin=subprocess.PIPE, stdout=full,
-                                                   stderr=subprocess.PIPE)
+                        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                        try:
+                            program = subprocess.Popen([self.exe, jobs], stdin=subprocess.PIPE, stdout=full,
+                                                       stderr=subprocess.PIPE)
+                        finally:
+                            signal.pthread_sigmask(signal.SIG_SETMASK, old)
                     try:
-                        _, problem = program.communicate(b"x" * 262144 + b"\ny", timeout=20)
+                        _, problem = program.communicate(b"x" * 262144 + b"\ny", timeout=3)
                     finally:
                         program.kill()
+                        program.wait()
                     self.assertEqual((program.returncode, problem), (2, b"Slop runtime error: second chunk\n"))
-                    self.assertEqual(output.read(), b"before\n")
+                    text = output.read()
+                    self.assertTrue(text.startswith(b"before\nx") and (b"before\n" + b"x" * 8000).startswith(text), text)
 
     def test_failed_traversal_sentinel_and_overflow(self):
         self.build("""

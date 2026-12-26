@@ -13,7 +13,7 @@ else:
 CHUNK = 256 * 1024
 WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "d2da3811036c3de87152ad89bc5c39bcb86a34ed24f549371910f6830f79126c"
+MODEL = "c7e285e0795b95a78cd6602f1d880d7134ca39ebd8ea0cc8d7e1eee5a256246d"
 
 
 def source_digest():
@@ -22,7 +22,10 @@ def source_digest():
                  "bootstrap/byte_search.h"):
         fingerprint.update((ROOT / path).read_bytes().replace(b"\r\n", b"\n"))
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    for first, end in ((b"#define SLOP_OUTPUT_GROUPS", b"static inline void sl_write_byte("),
+    # The diagnostic, the no-return stop and the checked addition are part
+    # of the publication protocol too. A visitor must never resume.
+    for first, end in ((b"static bool slop_workers_active;", b"static inline size_t sub("),
+                       (b"#define SLOP_OUTPUT_GROUPS", b"static inline void sl_write_byte("),
                        (b"static inline Bytes slice(", b"\n}")):
         start = runtime.index(first)
         fingerprint.update(runtime[start:runtime.index(end, start)])
@@ -116,6 +119,40 @@ def check_width(bits, evidence=None):
     return p.goals
 
 
+def first_failure(ops, prior, start):
+    """One successful atomic minimum, or an observation of an earlier failure."""
+    return ops.If(start < prior, start, prior)
+
+
+def pending(ops, locked, turn, start, length):
+    """Only the visitor that takes its turn may append an unfinished group."""
+    return ops.If(ops.And(locked, publish(turn, start)), length, 0)
+
+
+def check_failure(bits):
+    """Fatal paths lie outside the 19 obligations for a successful certified fold.
+
+    Check the prefix decisions independently. The mutex, atomic operations,
+    process exit, scheduling and actual delivery of bytes are trusted here.
+    """
+    ops, proof = model("chunks", "QF_LIA", None)
+    maximum = (1 << bits) - 1
+    a, b, turn, length = ops.Ints("first second turn length")
+    valid = ops.And(0 <= turn, turn <= a, a < b, b < maximum, 0 <= length, length <= maximum)
+    first = first_failure(ops, maximum, a)
+    second = first_failure(ops, maximum, b)
+    proof.prove("the first failure replaces the sentinel", valid, ops.And(first == a, second == b))
+    proof.prove("either arrival order selects the earlier error", valid,
+                ops.And(first_failure(ops, first, b) == a, first_failure(ops, second, a) == a))
+    # An earlier failed visitor never advances turn. A later visitor cannot
+    # append anything, even if it fails before the earlier one.
+    proof.prove("a later error cannot append its group", valid, pending(ops, True, turn, b, length) == 0)
+    proof.prove("a timeout cannot append an out-of-order group", valid, pending(ops, False, turn, a, length) == 0)
+    proof.prove("a visitor on its turn keeps exactly its own prefix", ops.And(valid, turn == a),
+                pending(ops, True, turn, a, length) == length)
+    return proof.goals
+
+
 def check(bits, evidence=None):
     if source_digest() != MODEL:
         raise ValueError("review changed chunk helpers and their model")
@@ -124,4 +161,4 @@ def check(bits, evidence=None):
 
 
 if __name__ == "__main__":
-    print(json.dumps({bits: check(bits) for bits in (32, 64)}, indent=2))
+    print(json.dumps({bits: {**check(bits), "failure_checks": check_failure(bits)} for bits in (32, 64)}, indent=2))
