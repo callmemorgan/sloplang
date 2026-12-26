@@ -199,6 +199,20 @@ fn main()->Unit = match run(3) { Ok(i)=>print_num(i), Err(e)=>() }
             self.run_both(code, b"3\n" if source == DECODER else b"",
                           None if source == DECODER else b"loop measure did not decrease")
 
+    def test_count_only_after_a_step_in_the_helper(self):
+        text = SCAN.replace("while true", "let mut count=0\n while true").replace(
+            "Item=>()", "Item=>{ count=count+1 }").replace("Ok(i)", "Ok(count)", 1)
+        increment = b"v_count = SL_NEXT_PROVEN("
+        code = self.generated(text)
+        self.assertIn(increment, code)
+        self.run_both(code, b"3\n")
+        for change in (text.replace("Ok(End)", "Ok(Item)"), text.replace("End=>{ break }", "End=>()"),
+                       text.replace("i=i+1", "if i==0 { return Ok(Item) }\n  i=i+1"),
+                       text.replace("i=i+1", "i=0"), text.replace("count=0", "count=1")):
+            self.assertNotIn(increment, self.generated(change))
+        mapped = json.loads(self.generated(text, "--no-verify", "--module-map", "--json", "--keep-progress"))
+        self.assertNotIn(increment, mapped["candidate_c"].encode())
+
     def test_a_sentinel_must_leave_the_loop(self):
         code = self.generated(SCAN)
         self.assertIn(b"SL_RISE_PROVEN(", code)

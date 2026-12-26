@@ -37,11 +37,14 @@ class SuccessorProof(unittest.TestCase):
                                           "--compiler", "build/slopc"], cwd=successor.ROOT)
         report = json.loads(result)
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
-        self.assertEqual(report["proved"], ["mark_successors", "mark_counters"])
+        self.assertEqual(report["proved"], ["mark_successors", "mark_counters", "mark_pass_counters"])
+        self.assertEqual(report["pass_rule_sha256"], successor.PASS_RULE)
         self.assertEqual(set(report["checks"]), {"32", "64"})
         for bits, check in report["checks"].items():
             self.assertEqual(check["usize_max"], 2**int(bits) - 1)
             for goal in ("exact emission in either order", "strict upper bound",
+                         "one increment per completed pass", "strict guard leaves room on the last pass",
+                         "exit at the limit leaves room on the last pass", "helper already advanced leaves room on the last pass",
                          "i+1 fits usize", "1+i fits usize", "n+1 fits usize", "1+n fits usize"):
                 self.assertIn(goal, check["goals"])
 
@@ -79,6 +82,10 @@ class SuccessorProof(unittest.TestCase):
             ("mark_counter", ",name)==1", ",name)>0", "review the counter rule in mark_counter"),
             ("writes_of", " || is_kind(id,KBorrowMut)", "", "review the counter rule in writes_of"),
             ("mark_step", "k!=KLoop && ", "", "review the counter rule in mark_step"),
+            ("counter_room", "!writes_name(test,cursor)", "true", "review the loop counter pass"),
+            ("pass_counter", "site!=usize_max()", "true", "review the loop counter pass"),
+            ("counter_site", "k==KLoop || ", "", "review the loop counter pass"),
+            ("sequence", "mark_pass_counters(id,first,i)", "mark_pass_counters(id,0,i)", "review the loop counter pass"),
             ("locate_exits", "0..arity(id)", "1..arity(id)", "unsupported successor hook"),
             ("locate_exits", "nested,fn_id", "nested,id", "unsupported successor hook"),
             ("locate_exits", "k==KLambda", "k==KAdd", "unsupported successor hook"),
@@ -211,6 +218,29 @@ fn main()->Unit = f(arg(0),argc())
                     body = " print_num(k)\n" * before + " let mut n=0\n" + " print_num(n)\n" * between
                     self.assertEqual(self.additions(body + " for i in 0..v.len { n=n+1 }"), ("n" * (between < 17), 1))
 
+    def test_room_for_a_counter_on_the_last_pass(self):
+        prefix = " let mut n=0\n let mut i=0\n"
+        for body in ("while i<v.len decreases v.len-i { i=i+2\n n=n+1 }",
+                     "while i<k && n!=9 decreases k-i { n=n+1\n i=i+1 }",
+                     "while i<k decreases k-i { n=n+1\n break }",
+                     "while i<k decreases k-i { if n==3 { n=n-1 } else { n=n+1 }\n i=i+1 }",
+                     "while i!=k decreases k-n { if i>k || n==k { return () }\n n=n+1 }",
+                     "for j in 0..k { if n==3 { n=0 } else { n=n+1 } }"):
+            with self.subTest(body=body):
+                self.assertEqual(self.additions(prefix + body)[0], "n")
+        for body in ("while i<=k decreases k-i { n=n+1\n break }",
+                     "while i<k && next(mut i)>0 decreases k-i { n=n+1\n i=i+1 }",
+                     "while i<k decreases next(mut i)-i { n=n+1\n i=i+1 }",
+                     "while i<k decreases k-i { n=n+1\n print_num(next(mut n))\n i=i+1 }",
+                     "while i<k decreases k-i { n=n+1\n n=n+1\n i=i+1 }",
+                     "while i<k decreases k-i { for j in 0..k { n=n+1 }\n i=i+1 }",
+                     "while i!=k decreases k-n { if n==k { n=n+1\n return () } }",
+                     "while i!=k decreases k-n { if i>k && n==k { return () }\n n=n+1 }",
+                     "while i<k decreases k-i { n=n+1\n n=n-%1\n i=i+1 }",
+                     "while i<k decreases k-i { n=n+1\n n=k\n i=i+1 }"):
+            with self.subTest(body=body):
+                self.assertEqual(self.additions(prefix + body)[0], "")
+
     def test_other_counters_keep_their_check(self):
         for body in ("for i in 0..v.len {\n n=n+1\n n=n+1\n }",
                      "for i in 0..v.len { if v[i]==65 then { n=n+1 } else { n=n+1 } }",
@@ -223,7 +253,6 @@ fn main()->Unit = f(arg(0),argc())
                      "n=k\n for i in 0..v.len { n=n+1 }",
                      "if k>1 { n=k }\n for i in 0..v.len { n=n+1 }",
                      "for j in 0..k { n=n+1\n for i in 0..v.len { n=n+1 } }",
-                     "let mut i=0\n while i<v.len decreases v.len-i {\n i=i+2\n n=n+1\n }",
                      "for i in 0..v.len { n=n+2 }", "for i in 0..v.len { n=n+i }", "for i in 0..v.len { n=k+1 }",
                      "for i in 0..v.len { n=n+1+i }", "for i in 0..v.len { n=n+01 }",
                      "for i in 0..v.len { n=if v[i]==65 then n+1 else n }"):

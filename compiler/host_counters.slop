@@ -1,0 +1,108 @@
+// Find a single assignment that adds one to the counter. Ignore resets
+// to zero and checked decrements, which can only lower it. Zero means no
+// increment, usize_max() means we cannot establish a bound.
+fn counter_site(in self:Compiler,id:usize,name:Bytes)->usize = {
+ let k=node_kind(id)
+ let mut site=0
+ if k==KAssign && spelling(id,0)==name then {
+  let value=child(id,1)
+  if is_kind(value,KAdd) && cursor_name(child(value,0),name) && count_literal(child(value,1),"1") then {
+   site=value
+  } else if !(zero(value) || (is_kind(value,KSub) && cursor_name(child(value,0),name) &&
+                               count_literal(child(value,1),"1"))) { site=usize_max() }
+ } else if k==KLoop || k==KRangeLoop || k==KLambda || k==KBorrowMut then {
+  if writes_name(id,name) { site=usize_max() }
+ } else {
+  for j in 0..arity(id) {
+   let next=counter_site(child(id,j),name)
+   if next!=0 { site=if site==0 then next else usize_max() }
+  }
+ }
+ site
+}
+
+// A measure limit-i checks i<=limit before the first statement. If
+// i==limit leaves the loop, every later statement has i<limit, provided
+// no earlier statement could change i.
+fn exits_at_limit(in self:Compiler,id limit:usize,name:Bytes)->Bool = {
+ let first=statement_start(id)
+ let mut stops=false
+ if first<arity(id) && writes_of(id,name)==1 {
+  let gate=child(id,first)
+  if is_kind(gate,KBranch) && arity(gate)==2 && !writes_name(gate,name) {
+   let body=child(gate,1)
+   let test=child(gate,0)
+   let eq=if is_kind(test,KEither) then child(test,1) else test
+   stops=is_kind(eq,KCompare) && spelling(eq,1)=="==" && cursor_name(child(eq,0),name) &&
+     same_bound(child(eq,2),limit) && is_kind(body,KBlock) && arity(body)==1 &&
+     is_kind(child(body,0),KReturn)
+  }
+ }
+ stops
+}
+
+// A sentinel arm exits immediately. Every other successful result has
+// already advanced the cursor. That step needs room in usize, even if
+// the guard is simply true. No increment may run inside the call itself.
+fn counted_match(in self:Compiler,id measure:usize,cursor name:Bytes)->Bool = {
+ let first=statement_start(id)
+ let mut safe=false
+ if arity(id)==first+1 && is_kind(child(id,0),KYes) && writes_of(id,cursor)==1 {
+  let stmt=child(id,first)
+  if is_kind(stmt,KMatch) {
+   let call=tried_call(child(stmt,0))
+   safe=call!=0 && passes_cursor(call,cursor) && !writes_name(call,name) && strict_progress(id,measure)
+  }
+ }
+ safe
+}
+
+// Each completed pass of a while loop advances i because limit-i fell.
+// The guard must not rewind i between passes. Thus a counter that began
+// at zero and grew at most once per pass is at most i on entry. It needs
+// a strict bound even on a final pass that leaves by break or return.
+fn counter_room(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let measure=child(id,after_invariants(id,1))
+ let mut room=false
+ if cursor_measure(measure) && fixed(child(measure,0),id) {
+  let limit=child(measure,0)
+  let cursor=spelling(child(measure,1),0)
+  let test=child(id,0)
+  if cursor==name then { room=exits_at_limit(id,limit,name) }
+  else if !writes_name(test,cursor) {
+   room=strict_test(first_test(test),cursor) || counted_match(id,measure,cursor,name)
+  }
+ }
+ room
+}
+
+fn pass_counter(mut self:Compiler,block first slot:usize,name:Bytes)->Unit = {
+ let loop=child(block,slot)
+ let start=statement_start(loop)
+ let mut safe=true
+ for i in first..slot { safe=safe && !writes_name(child(block,i),name) }
+ for i in 0..start { safe=safe && !writes_name(child(loop,i),name) }
+ let mut site=0
+ if safe {
+  for i in start..arity(loop) {
+   let next=counter_site(child(loop,i),name)
+   if next!=0 { site=if site==0 then next else usize_max() }
+  }
+ }
+ if site!=0 && site!=usize_max() && (is_kind(loop,KRangeLoop) || counter_room(loop,name)) {
+  mark_next(site,name)
+ }
+}
+
+// Examine only preceding siblings in the same executed statement list.
+// The original range rule runs earlier, before bindings are checked.
+fn mark_pass_counters(mut self:Compiler,block first slot:usize)->Unit = {
+ if !compiler_mode() && !core_mode() && !wasm_mode() && !self.config.keep_progress {
+  for j in (if slot-first>17 then slot-17 else first)..slot {
+   let init=child(block,j)
+   if starts_at_zero(init) && inferred_type(init)==TUsize {
+    pass_counter(block,j+1,slot,spelling(init,0))
+   }
+  }
+ }
+}

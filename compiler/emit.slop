@@ -246,6 +246,7 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
    if borrow { write(")") }
   } else {
    let n=child(id,i)
+   if is_kind(n,KLoop) || is_kind(n,KRangeLoop) { mark_pass_counters(id,first,i) }
    write_stmt(n)
   }
  }

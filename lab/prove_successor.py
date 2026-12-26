@@ -65,6 +65,23 @@ fn mark_step(mut self:Compiler,id:usize,name:Bytes)->Unit = {
 """
 
 
+# Review the checked syntax of the second counter pass, its emission
+# hook and the guards that prove room on a final, possibly exiting pass.
+# The separate progress job also pins the one-call analysis and proves
+# the arithmetic of its increasing steps.
+PASS_RULE = "dc89ebe104e248cb6449be92e08db498d5c898778a6f643c8039b005f806fd80"
+
+
+def pass_digest(functions):
+    names = ("sequence", "mark_pass_counters", "pass_counter", "counter_site",
+             "counter_room", "exits_at_limit", "counted_match", "first_test",
+             "strict_test", "cursor_measure", "cursor_name", "same_bound",
+             "count_literal", "fixed", "may_write", "writes_name", "writes_part",
+             "strict_progress", "tried_call", "passes_cursor")
+    code = json.dumps([functions.get(n) for n in names], separators=(",", ":"))
+    return sha256(code.encode()).hexdigest()
+
+
 def check_runtime():
     data = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
     add = scan.reviewed_section(data, b"static inline size_t add(")
@@ -146,10 +163,13 @@ def checked_rule(compiler, data):
     # A number on the literal 1 of any other addition would drop a check that it needs. Before you
     # change the last count, make sure that no new call can write one there.
     for name, count in (("locate_exits", 2), ("mark_successors", 1), ("mark_counters", 1), ("mark_next_body", 2),
-                        ("mark_next", 2), ("mark_next_pair", 2), ("proven_next", 1), ("marked_one", 2),
-                        ("mark_counter", 1), ("mark_step", 2), ("note_number", 35)):
+                        ("mark_next", 3), ("mark_next_pair", 2), ("proven_next", 1), ("marked_one", 2),
+                        ("mark_counter", 1), ("mark_step", 2), ("mark_pass_counters", 1),
+                        ("pass_counter", 1), ("note_number", 35)):
         if events["call", name] != count:
             raise ValueError(f"unexpected callers of {name}")
+    if pass_digest(functions) != PASS_RULE:
+        raise ValueError("review the loop counter pass and its emission hook")
     for fn in declarations(compiler, COUNTERS):
         if (reviewed := scan.tree(fn, COUNTERS)) != functions.get(reviewed[1]):
             raise ValueError(f"review the counter rule in {reviewed[1]}")
@@ -270,6 +290,28 @@ class Proof(scan.Proof):
                 self.prove(f"{label} fits usize", case, z3.And(self.fits(total), total == value + 1, total <= hi))
 
 
+    def passes(self):
+        # The counter is at most the old cursor at the head. A reset
+        # or a checked decrement can only reduce it. A completed pass
+        # increases the cursor because limit-cursor strictly decreases.
+        n, i, limit, after, high, reduced = z3.Ints("n i limit after high reduced")
+        head = z3.And(self.fits(limit), 0 <= i, i <= limit, 0 <= n, n <= i)
+        self.prove("initial zero fits any starting cursor", self.fits(i), 0 <= i)
+        step = z3.And(head, self.fits(after), 0 <= limit - after, limit - after < limit - i)
+        self.prove("one increment per completed pass", step, z3.And(n + 1 <= after, self.fits(n + 1)))
+        # The same argument applies to a counted loop with i = passes
+        # completed. Resets and decrements may come before or after +1.
+        self.prove("reset and decrement preserve the bound", z3.And(head, n > 0),
+                   z3.And(0 <= n - 1, n - 1 <= i, 0 <= i))
+        for name, evidence in (("strict guard", z3.And(self.fits(high), i < high)),
+                               ("exit at the limit", i != limit),
+                               ("helper already advanced", z3.And(self.fits(after), i < after))):
+            path = z3.And(head, evidence, 0 <= reduced, reduced <= n)
+            if not self.satisfiable(name, path, reduced == self.maximum - 1):
+                raise ValueError(f"missing {name} maximum witness")
+            self.prove(f"{name} leaves room on the last pass", path, self.fits(reduced + 1))
+
+
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
     data = compiler_source().encode() if data is None else data
@@ -282,19 +324,23 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
     for bits in scan.WIDTHS:
         proof = Proof(bits)
         proof.rule(*rule)
+        proof.passes()
         checks[bits] = {"usize_max": proof.maximum, "goals": proof.goals}
     return {
-        "proved": ["mark_successors", "mark_counters"], "checks": checks, "compiler_source_sha256": sha256(data).hexdigest(),
+        "proved": ["mark_successors", "mark_counters", "mark_pass_counters"], "checks": checks,
+        "compiler_source_sha256": sha256(data).hexdigest(), "pass_rule_sha256": PASS_RULE,
         "slopc_sha256": binary, "runtime_helpers_sha256": HELPERS,
         "solver": {"z3": z3.get_version_string(), "logic": scan.LOGIC, **scan.OPTIONS},
-        "requires": "a reached body of for i in lo..hi with usize endpoints and an immutable index",
+        "requires": "a counted range or a while loop with a fixed limit minus a usize cursor",
         "ensures": "a marked i+1 or 1+i with the exact literal 1 equals the mathematical successor and fits usize, "
                    "where i is the index or a counter that starts at 0 and grows at most once per pass",
         "assumes": ["native parser and type checker", "this translation and Z3",
                     "WordMap returns the last value stored for a name or zero for a missing name",
                     "unshadowed active index and counter, unique NUMBER leaves with no other numeric writers",
                     "only an assignment or a mut argument can change a local number",
-                    "the emitted loop test dominates body evaluation and the endpoint is a usize snapshot",
+                    "a range snapshots its usize endpoint, and the loop test dominates body evaluation",
+                    "a while back edge decreases the measure, and its test does not rewind the cursor",
+                    "the progress analysis identifies advancing calls and exits correctly",
                     "the statements of a block run in order, and only a loop or a lambda can repeat a part of a pass"],
         "unproved": ["other arithmetic including the bounds", "compiler state and table slot bounds",
                      "body termination", "C compiler and runtime"],

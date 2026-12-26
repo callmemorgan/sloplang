@@ -922,6 +922,12 @@ static bool sl_core_mode(const Compiler * v_self);
 static void sl_core_services(Compiler * v_self);
 static void sl_library_symbols(Compiler * v_self, bool v_define);
 static void sl_emit_core(Compiler * v_self);
+static size_t sl_counter_site(const Compiler * v_self, size_t v_id, Bytes v_name);
+static bool sl_exits_at_limit(const Compiler * v_self, size_t v_id, size_t v_limit, Bytes v_name);
+static bool sl_counted_match(const Compiler * v_self, size_t v_id, size_t v_measure, Bytes v_cursor, Bytes v_name);
+static bool sl_counter_room(const Compiler * v_self, size_t v_id, Bytes v_name);
+static void sl_pass_counter(Compiler * v_self, size_t v_block, size_t v_first, size_t v_slot, Bytes v_name);
+static void sl_mark_pass_counters(Compiler * v_self, size_t v_block, size_t v_first, size_t v_slot);
 static Bytes sl_display_symbol(const Compiler * v_self, Bytes v_name);
 static Bytes sl_module_label(const Compiler * v_self, ty_FileId v_file);
 static Bytes sl_file_symbol(const Compiler * v_self, ty_FileId v_file, Bytes v_name);
@@ -5973,6 +5979,11 @@ sl_write(v_self, SL_BYTES(")"));
 {
 size_t v_n = sl_child(v_self, v_id, v_i);
 (void)v_n;
+if ((sl_is_kind(v_self, v_n, sl_KLoop()) || sl_is_kind(v_self, v_n, sl_KRangeLoop()))) {
+{
+sl_mark_pass_counters(v_self, v_id, v_first, v_i);
+}
+}
 sl_write_stmt(v_self, v_n);
 }
 }
@@ -8833,6 +8844,241 @@ sl_functions(v_self, true);
 sl_functions(v_self, false);
 sl_library_symbols(v_self, false);
 sl_write(v_self, SL_BYTES("#undef sl_byte_vec\n#undef sl_core_require\n#undef SL_BYTES\n#endif\n"));
+}
+}
+static size_t sl_counter_site(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+Bytes t_33;
+size_t t_59;
+size_t t_70;
+size_t t_96;
+size_t t_107;
+size_t t_176;
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+size_t v_site = ((size_t)0);
+(void)v_site;
+if (((eq_NodeKind(v_k, sl_KAssign())) && (t_33 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_33, v_name)))) {
+{
+size_t v_value = sl_child(v_self, v_id, ((size_t)1));
+(void)v_value;
+if (((sl_is_kind(v_self, v_value, sl_KAdd()) && (t_59 = sl_child(v_self, v_value, ((size_t)0)), sl_cursor_name(v_self, t_59, v_name))) && (t_70 = sl_child(v_self, v_value, ((size_t)1)), sl_count_literal(v_self, t_70, SL_BYTES("1"))))) {
+{
+v_site = v_value;
+}
+} else {
+if ((!(sl_zero(v_self, v_value) || ((sl_is_kind(v_self, v_value, sl_KSub()) && (t_96 = sl_child(v_self, v_value, ((size_t)0)), sl_cursor_name(v_self, t_96, v_name))) && (t_107 = sl_child(v_self, v_value, ((size_t)1)), sl_count_literal(v_self, t_107, SL_BYTES("1"))))))) {
+{
+v_site = sl_usize_max();
+}
+}
+}
+}
+} else {
+if (((((eq_NodeKind(v_k, sl_KLoop())) || (eq_NodeKind(v_k, sl_KRangeLoop()))) || (eq_NodeKind(v_k, sl_KLambda()))) || (eq_NodeKind(v_k, sl_KBorrowMut())))) {
+{
+if (sl_writes_name(v_self, v_id, v_name)) {
+{
+v_site = sl_usize_max();
+}
+}
+}
+} else {
+{
+{
+size_t v_j = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_j < stop; ++v_j) {
+size_t v_next = (t_176 = sl_child(v_self, v_id, v_j), sl_counter_site(v_self, t_176, v_name));
+(void)v_next;
+if (v_next!=((size_t)0)) {
+{
+v_site = ((v_site==((size_t)0)) ? v_next : sl_usize_max());
+}
+}
+}}
+}
+}
+}
+return v_site;
+}
+static bool sl_exits_at_limit(const Compiler * v_self, size_t v_id, size_t v_limit, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_limit;
+(void)v_name;
+size_t t_35;
+size_t t_58;
+Bytes t_117;
+size_t t_129;
+size_t t_140;
+size_t t_155;
+size_t t_167;
+size_t v_first = sl_statement_start(v_self, v_id);
+(void)v_first;
+bool v_stops = false;
+(void)v_stops;
+if (((v_first<sl_arity(v_self, v_id)) && (t_35 = sl_writes_of(v_self, v_id, v_name), (t_35==((size_t)1))))) {
+{
+size_t v_gate = sl_child(v_self, v_id, v_first);
+(void)v_gate;
+if (((sl_is_kind(v_self, v_gate, sl_KBranch()) && (t_58 = sl_arity(v_self, v_gate), (t_58==((size_t)2)))) && (!sl_writes_name(v_self, v_gate, v_name)))) {
+{
+size_t v_body = sl_child(v_self, v_gate, ((size_t)1));
+(void)v_body;
+size_t v_test = sl_child(v_self, v_gate, ((size_t)0));
+(void)v_test;
+size_t v_eq = (sl_is_kind(v_self, v_test, sl_KEither()) ? sl_child(v_self, v_test, ((size_t)1)) : v_test);
+(void)v_eq;
+v_stops = ((((((sl_is_kind(v_self, v_eq, sl_KCompare()) && (t_117 = sl_spelling(v_self, v_eq, ((size_t)1)), equal(t_117, SL_BYTES("==")))) && (t_129 = sl_child(v_self, v_eq, ((size_t)0)), sl_cursor_name(v_self, t_129, v_name))) && (t_140 = sl_child(v_self, v_eq, ((size_t)2)), sl_same_bound(v_self, t_140, v_limit))) && sl_is_kind(v_self, v_body, sl_KBlock())) && (t_155 = sl_arity(v_self, v_body), (t_155==((size_t)1)))) && (t_167 = sl_child(v_self, v_body, ((size_t)0)), sl_is_kind(v_self, t_167, sl_KReturn())));
+}
+}
+}
+}
+return v_stops;
+}
+static bool sl_counted_match(const Compiler * v_self, size_t v_id, size_t v_measure, Bytes v_cursor, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_measure;
+(void)v_cursor;
+(void)v_name;
+size_t t_26;
+size_t t_40;
+size_t t_50;
+size_t v_first = sl_statement_start(v_self, v_id);
+(void)v_first;
+bool v_safe = false;
+(void)v_safe;
+if ((((t_26 = sl_arity(v_self, v_id), (t_26==add(v_first, ((size_t)1)))) && (t_40 = sl_child(v_self, v_id, ((size_t)0)), sl_is_kind(v_self, t_40, sl_KYes()))) && (t_50 = sl_writes_of(v_self, v_id, v_cursor), (t_50==((size_t)1))))) {
+{
+size_t v_stmt = sl_child(v_self, v_id, v_first);
+(void)v_stmt;
+if (sl_is_kind(v_self, v_stmt, sl_KMatch())) {
+{
+size_t v_call = sl_tried_call(v_self, sl_child(v_self, v_stmt, ((size_t)0)));
+(void)v_call;
+v_safe = ((((v_call!=((size_t)0)) && sl_passes_cursor(v_self, v_call, v_cursor)) && (!sl_writes_name(v_self, v_call, v_name))) && sl_strict_progress(v_self, v_id, v_measure));
+}
+}
+}
+}
+return v_safe;
+}
+static bool sl_counter_room(const Compiler * v_self, size_t v_id, Bytes v_name) {
+(void)v_self;
+(void)v_id;
+(void)v_name;
+size_t t_37;
+size_t t_57;
+size_t t_99;
+size_t v_measure = sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1)));
+(void)v_measure;
+bool v_room = false;
+(void)v_room;
+if ((sl_cursor_measure(v_self, v_measure) && (t_37 = sl_child(v_self, v_measure, ((size_t)0)), sl_fixed(v_self, t_37, v_id)))) {
+{
+size_t v_limit = sl_child(v_self, v_measure, ((size_t)0));
+(void)v_limit;
+Bytes v_cursor = (t_57 = sl_child(v_self, v_measure, ((size_t)1)), sl_spelling(v_self, t_57, ((size_t)0)));
+(void)v_cursor;
+size_t v_test = sl_child(v_self, v_id, ((size_t)0));
+(void)v_test;
+if (equal(v_cursor, v_name)) {
+{
+v_room = sl_exits_at_limit(v_self, v_id, v_limit, v_name);
+}
+} else {
+if ((!sl_writes_name(v_self, v_test, v_cursor))) {
+{
+v_room = ((t_99 = sl_first_test(v_self, v_test), sl_strict_test(v_self, t_99, v_cursor)) || sl_counted_match(v_self, v_id, v_measure, v_cursor, v_name));
+}
+}
+}
+}
+}
+return v_room;
+}
+static void sl_pass_counter(Compiler * v_self, size_t v_block, size_t v_first, size_t v_slot, Bytes v_name) {
+(void)v_self;
+(void)v_block;
+(void)v_first;
+(void)v_slot;
+(void)v_name;
+size_t t_45;
+size_t t_67;
+size_t t_95;
+{
+size_t v_loop = sl_child(v_self, v_block, v_slot);
+(void)v_loop;
+size_t v_start = sl_statement_start(v_self, v_loop);
+(void)v_start;
+bool v_safe = true;
+(void)v_safe;
+{
+size_t v_i = v_first;
+size_t stop = v_slot;
+for (; v_i < stop; ++v_i) {
+v_safe = (v_safe && (!(t_45 = sl_child(v_self, v_block, v_i), sl_writes_name(v_self, t_45, v_name))));
+}}
+{
+size_t v_i = ((size_t)0);
+size_t stop = v_start;
+for (; v_i < stop; ++v_i) {
+v_safe = (v_safe && (!(t_67 = sl_child(v_self, v_loop, v_i), sl_writes_name(v_self, t_67, v_name))));
+}}
+size_t v_site = ((size_t)0);
+(void)v_site;
+if (v_safe) {
+{
+{
+size_t v_i = v_start;
+size_t stop = sl_arity(v_self, v_loop);
+for (; v_i < stop; ++v_i) {
+size_t v_next = (t_95 = sl_child(v_self, v_loop, v_i), sl_counter_site(v_self, t_95, v_name));
+(void)v_next;
+if (v_next!=((size_t)0)) {
+{
+v_site = ((v_site==((size_t)0)) ? v_next : sl_usize_max());
+}
+}
+}}
+}
+}
+if ((((v_site!=((size_t)0)) && (v_site!=sl_usize_max())) && (sl_is_kind(v_self, v_loop, sl_KRangeLoop()) || sl_counter_room(v_self, v_loop, v_name)))) {
+{
+sl_mark_next(v_self, v_site, v_name);
+}
+}
+}
+}
+static void sl_mark_pass_counters(Compiler * v_self, size_t v_block, size_t v_first, size_t v_slot) {
+(void)v_self;
+(void)v_block;
+(void)v_first;
+(void)v_slot;
+size_t t_34;
+ty_Type t_64;
+size_t t_77;
+{
+if (((((!sl_compiler_mode(v_self)) && (!sl_core_mode(v_self))) && (!sl_wasm_mode(v_self))) && (!(v_self->f_config).f_keep_progress))) {
+{
+{
+size_t v_j = ((t_34 = sub(v_slot, v_first), (t_34>((size_t)17))) ? sub(v_slot, ((size_t)17)) : v_first);
+size_t stop = v_slot;
+for (; v_j < stop; ++v_j) {
+size_t v_init = sl_child(v_self, v_block, v_j);
+(void)v_init;
+if ((sl_starts_at_zero(v_self, v_init) && (t_64 = sl_inferred_type(v_self, v_init), (eq_Type(t_64, sl_TUsize()))))) {
+{
+(t_77 = SL_NEXT_PROVEN(v_j, ((size_t)1)), sl_pass_counter(v_self, v_block, t_77, v_slot, sl_spelling(v_self, v_init, ((size_t)0))));
+}
+}
+}}
+}
+}
 }
 }
 static Bytes sl_display_symbol(const Compiler * v_self, Bytes v_name) {

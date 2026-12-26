@@ -45,6 +45,7 @@ fn core_mode(in self:Compiler)->Bool = false
 fn contracts_allowed(in self:Compiler)->Bool = false
 fn proven_progress(in self:Compiler,id measure:usize)->Bool = false
 fn strict_progress(in self:Compiler,id measure:usize)->Bool = false
+fn mark_pass_counters(mut self:Compiler,block first slot:usize)->Unit = ()
 fn inspect_body(mut self:Compiler,d:usize)->Unit = inspect(d,false)
 fn private_constructor(in self:Compiler,n:usize)->Bool = false
 fn hidden_fields(in self:Compiler,n:usize)->Bool = false

@@ -60,6 +60,14 @@ Only the compiler knows this rule. To prove a function with a counter like this,
 
 Every build relies on these rules, so they have a proof of their own. `make prove-successor` [compares them with a reviewed copy](../lab/prove_successor.py) and uses Z3 to prove that the sum fits, for both 32-bit and 64-bit numbers. The [tests](../lab/test_prove_successor.py) also run random loops that compare each counter like this with the number of passes.
 
+### More counters in native builds
+
+In ordinary native builds, the [compiler](../compiler/host_counters.slop) also recognizes a counter that can reset to zero or decrease by one. Neither `n=0` nor `n=n-1` raises the counter. Subtraction still checks for underflow. The counter must start at zero and have just one place where it can grow, written `n=n+1`.
+
+For a `while` loop, the measure must have the form `end-i`, with a fixed limit and a test that can't rewind `i`. Each completed pass raises `i`, so the counter is at most `i` when the next pass begins. Even the final pass needs room for one more. A test like `i<end` supplies that bound. So can a helper that has already advanced the index before the counter goes up, as in the [lexer](../benchmarks/kernels/lexer/kernel.slop). If the counter itself is the index, the compiler looks for a return when it reaches the limit, as in [tree lookup](../benchmarks/kernels/tree_lookup/kernel.slop).
+
+`make prove-successor` checks the reviewed rules and verifies the arithmetic at 32 and 64 bits. WebAssembly and builds that use proofs keep the original rules for counted loops. Compile with `-DSLOP_KEEP_CHECKS` to restore the checks.
+
 ### Progress in `while` loops
 
 A `while` loop's measure must get smaller on every pass that reaches the next test, including a pass that ends in `continue`. If it doesn't, the program stops with `loop measure did not decrease`. Normally, the C code computes the measure before and after each pass and compares the two.
