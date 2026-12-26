@@ -1,22 +1,29 @@
-use apps.diff.lines.{Lines,Range,length,line,changes,get,store}
+use apps.diff.lines.{Lines,Range,length,line,store,get,changes}
 
-// Bidirectional Myers search. A frontier stores the furthest x reached on
-// each diagonal after exactly d edits. Index m+1+(x-y) and store x+1 so
-// both the diagonal and an unreachable slot fit an unsigned word.
-type Grid = {a:Lines,b:Lines,front:Words,back:Words}
+// Bidirectional Myers search on dense 1-based line IDs after unique-line
+// compaction. A frontier stores the furthest x reached on each diagonal
+// after exactly d edits. Index m+1+(x-y) and store x+1 so both the
+// diagonal and an unreachable slot fit an unsigned word.
+type Grid = {
+  a:Words,b:Words,
+  front:Words,back:Words,
+  seen:Words,ca:Words,cb:Words,pos_a:Words,stamp:Words
+}
 type Point = {x:usize,y:usize}
 type Cut = Split(Point) | Apart
 
 fn smaller(x y:usize)->usize !{} = if x<y then x else y
 fn floor_sub(x y:usize)->usize !{} = if x<y then 0 else x-y
 
-fn advance(g:Grid,r:Range,d:usize,reverse:Bool)->Cut = {
+fn advance_fwd(g:Grid,r:Range,d:usize)->Cut = {
   let n=r.end_a-r.a
   let m=r.end_b-r.b
-  let current=if reverse then g.back else g.front
-  let other=if reverse then g.front else g.back
-  let meet=if reverse then (n+m)%2==0 else d!=0 && (n+m)%2==1
-  let prior=if reverse || d==0 then d else d-1
+  let current=g.front
+  let other=g.back
+  let ga=g.a
+  let gb=g.b
+  let meet=d!=0 && (n+m)%2==1
+  let prior=if d==0 then 0 else d-1
   let low=m+1+2*floor_sub(prior,m)-prior
   let high=m+1+2*smaller(prior,n)-prior
   // j deletions and d-j insertions must both fit the rectangle. Slots
@@ -39,9 +46,7 @@ fn advance(g:Grid,r:Range,d:usize,reverse:Bool)->Cut = {
     let mut x=slot-1
     let mut y=slot+m-k
     while x<n && y<m decreases n-x {
-      let i=if reverse then r.end_a-x-1 else r.a+x
-      let t=if reverse then r.end_b-y-1 else r.b+y
-      if line(g.a,i)!=line(g.b,t) { break }
+      if word_get(ga,r.a+x)!=word_get(gb,r.b+y) { break }
       x=x+1
       y=y+1
     }
@@ -49,60 +54,202 @@ fn advance(g:Grid,r:Range,d:usize,reverse:Bool)->Cut = {
     let opposite=n+m+2-k
     if meet && opposite>=low && opposite<=high &&
        word_get(other,opposite)>n-x {
-      return Split(if reverse then Point(r.end_a-x,r.end_b-y) else Point(r.a+x,r.b+y))
+      return Split(Point(r.a+x,r.b+y))
     }
   }
   Apart
 }
 
-// For very different inputs, look for an equal line near the middle of
-// both ranges. No shared line means the entire range is one replacement.
-// --minimal keeps searching for the shortest path when an anchor exists.
-fn anchor(g:Grid,r:Range)->Cut = {
+fn advance_bwd(g:Grid,r:Range,d:usize)->Cut = {
+  let n=r.end_a-r.a
+  let m=r.end_b-r.b
+  let current=g.back
+  let other=g.front
+  let ga=g.a
+  let gb=g.b
+  let meet=(n+m)%2==0
+  let low=m+1+2*floor_sub(d,m)-d
+  let high=m+1+2*smaller(d,n)-d
+  for j in floor_sub(d,m)..smaller(d,n)+1 {
+    let k=m+1+j-(d-j)
+    let mut slot=if d==0 then 1 else 0
+    if j<d {
+      let above=word_get(current,k+1)
+      if above<=k { slot=above }
+    }
+    if j>0 {
+      let left=word_get(current,k-1)
+      if left>0 && left<=n && left>=slot { slot=left+1 }
+    }
+    if slot==0 {
+      word_set(current,k,0)
+      continue
+    }
+    let mut x=slot-1
+    let mut y=slot+m-k
+    while x<n && y<m decreases n-x {
+      if word_get(ga,r.end_a-x-1)!=word_get(gb,r.end_b-y-1) { break }
+      x=x+1
+      y=y+1
+    }
+    word_set(current,k,x+1)
+    let opposite=n+m+2-k
+    if meet && opposite>=low && opposite<=high &&
+       word_get(other,opposite)>n-x {
+      return Split(Point(r.end_a-x,r.end_b-y))
+    }
+  }
+  Apart
+}
+
+fn next_stamp(g:Grid)->usize = {
+  let cur=word_get(g.stamp,0)
+  if cur==usize_max() {
+    let seen=g.seen
+    for i in 0..word_len(seen) { word_set(seen,i,0) }
+    word_set(g.stamp,0,1)
+    return 1
+  }
+  let s=cur+1
+  word_set(g.stamp,0,s)
+  s
+}
+
+fn has_common_id(g:Grid,r:Range)->Bool = {
+  let s=next_stamp(g)
+  let seen=g.seen
+  let ga=g.a
+  let gb=g.b
+  if r.end_a-r.a<=r.end_b-r.b {
+    for i in r.a..r.end_a { word_set(seen,word_get(ga,i),s) }
+    for j in r.b..r.end_b {
+      if word_get(seen,word_get(gb,j))==s { return true }
+    }
+  } else {
+    for j in r.b..r.end_b { word_set(seen,word_get(gb,j),s) }
+    for i in r.a..r.end_a {
+      if word_get(seen,word_get(ga,i))==s { return true }
+    }
+  }
+  false
+}
+
+// Exact zero-allocation anchor when one side has a single line.
+fn anchor_single(g:Grid,r:Range)->Cut = {
+  let n=r.end_a-r.a
+  let m=r.end_b-r.b
+  let mut best=usize_max()
+  let mut pick=Apart
+  if n==1 {
+    let target=word_get(g.a,r.a)
+    let mid=r.b+m/2
+    let gb=g.b
+    for j in r.b..r.end_b {
+      if word_get(gb,j)!=target { continue }
+      let dist=if j<mid then mid-j else j-mid
+      if dist<best {
+        best=dist
+        pick=Split(Point(r.a,j))
+      }
+    }
+  } else {
+    let target=word_get(g.b,r.b)
+    let mid=r.a+n/2
+    let ga=g.a
+    for i in r.a..r.end_a {
+      if word_get(ga,i)!=target { continue }
+      let dist=if i<mid then mid-i else i-mid
+      if dist<best {
+        best=dist
+        pick=Split(Point(i,r.b))
+      }
+    }
+  }
+  pick
+}
+
+// Fallback anchor using pre-allocated dense-ID arrays (no WordMap).
+fn anchor_id(g:Grid,r:Range)->Cut = {
   let middle_a=r.a+(r.end_a-r.a)/2
   let middle_b=r.b+(r.end_b-r.b)/2
+  let s=next_stamp(g)
+  let seen=g.seen
+  let pos_b=g.pos_a
+  let ga=g.a
+  let gb=g.b
+  for j in r.b..r.end_b {
+    let id=word_get(gb,j)
+    let had=word_get(seen,id)==s
+    if !had {
+      word_set(seen,id,s)
+      word_set(pos_b,id,j)
+    } else {
+      let prior=word_get(pos_b,id)
+      if j<=middle_b || (prior<=middle_b && middle_b-prior>j-middle_b) {
+        word_set(pos_b,id,j)
+      }
+    }
+  }
   let mut best=usize_max()
   let mut a=0
   let mut b=0
-  scratch {
-    let index=word_map()
-    for j in r.b..r.end_b {
-      let value=line(g.b,j)
-      let prior=map_get(index,value)
-      if prior==0 || j<=middle_b || (prior<=middle_b && middle_b-(prior-1)>j-middle_b) {
-        map_put(index,value,j+1)
-      }
-    }
-    for i in r.a..r.end_a {
-      let hit=map_get(index,line(g.a,i))
-      if hit==0 { continue }
-      let j=hit-1
-      let distance=(if i<middle_a then middle_a-i else i-middle_a)+
-                   (if j<middle_b then middle_b-j else j-middle_b)
-      if distance<best {
-        best=distance
-        a=i
-        b=j
-      }
+  for i in r.a..r.end_a {
+    let id=word_get(ga,i)
+    if word_get(seen,id)!=s { continue }
+    let j=word_get(pos_b,id)
+    let dist=(if i<middle_a then middle_a-i else i-middle_a)+
+             (if j<middle_b then middle_b-j else j-middle_b)
+    if dist<best {
+      best=dist
+      a=i
+      b=j
     }
   }
   if best==usize_max() then Apart else Split(Point(a,b))
 }
 
+// Give up on the shortest path and split where either search has come furthest,
+// as GNU diff does. Both sweeps up to distance d are complete.
+fn furthest(g:Grid,r:Range,d:usize)->Cut = {
+  let n=r.end_a-r.a
+  let m=r.end_b-r.b
+  let mut best=0
+  let mut pick=Apart
+  for side in 0..2 {
+    let grid=if side==0 then g.front else g.back
+    for j in floor_sub(d,m)..smaller(d,n)+1 {
+      let k=m+1+j-(d-j)
+      let slot=word_get(grid,k)
+      if slot==0 { continue }
+      let x=slot-1
+      let y=slot+m-k
+      if x+y>best && x+y<n+m {
+        best=x+y
+        pick=Split(if side==0 then Point(r.a+x,r.b+y) else Point(r.end_a-x,r.end_b-y))
+      }
+    }
+  }
+  pick
+}
+
 fn bisect(g:Grid,r:Range,minimal:Bool)->Cut = {
   let n=r.end_a-r.a
   let m=r.end_b-r.b
-  if n==1 || m==1 { return anchor(g,r) }
+  if n==1 || m==1 { return anchor_single(g,r) }
+  let limit=256
   for d in 0..(n+m+1)/2+1 {
-    if d==512 {
-      let pick=anchor(g,r)
-      if !minimal || pick==Apart { return pick }
+    if d==limit && !minimal {
+      if !has_common_id(g,r) { return Apart }
+      let pick=furthest(g,r,d-1)
+      if pick!=Apart { return pick }
+      return anchor_id(g,r)
     }
-    match advance(g,r,d,false) {
+    if d==512 && minimal && !has_common_id(g,r) { return Apart }
+    match advance_fwd(g,r,d) {
       Split(p) => { return Split(p) },
       Apart => ()
     }
-    match advance(g,r,d,true) {
+    match advance_bwd(g,r,d) {
       Split(p) => { return Split(p) },
       Apart => ()
     }
@@ -110,7 +257,85 @@ fn bisect(g:Grid,r:Range,minimal:Bool)->Cut = {
   Apart
 }
 
-fn trim(a b:Lines,r:Range)->Range = {
+// Patience LIS pre-splitting for non-minimal mode only. Matches lines that
+// appear exactly once in each side of r, finds their longest increasing
+// common subsequence, and pushes nonempty sub-ranges onto todo right-to-left.
+fn patience(g:Grid,r:Range,todo:Words)->Bool = {
+  let ga=g.a
+  let gb=g.b
+  let ca=g.ca
+  let cb=g.cb
+  let pos_a=g.pos_a
+  for i in r.a..r.end_a {
+    let id=word_get(ga,i)
+    word_set(ca,id,word_get(ca,id)+1)
+    word_set(pos_a,id,i)
+  }
+  for j in r.b..r.end_b {
+    let id=word_get(gb,j)
+    word_set(cb,id,word_get(cb,id)+1)
+  }
+  let mut matched=false
+  scratch {
+    let tails_a=words(0)
+    let tails_node=words(0)
+    let node_a=words(0)
+    let node_b=words(0)
+    let node_prev=words(0)
+    for j in r.b..r.end_b {
+      let id=word_get(gb,j)
+      if word_get(ca,id)!=1 || word_get(cb,id)!=1 { continue }
+      let ai=word_get(pos_a,id)
+      let mut lo=word_len(tails_a)
+      if lo>0 && !(word_get(tails_a,lo-1)<ai) {
+        let mut hi=lo
+        lo=0
+        while lo<hi decreases hi-lo {
+          let mid=lo+(hi-lo)/2
+          if word_get(tails_a,mid)<ai { lo=mid+1 } else { hi=mid }
+        }
+      }
+      let prev=if lo==0 then 0 else word_get(tails_node,lo-1)+1
+      let idx=word_len(node_a)
+      word_push(node_a,ai)
+      word_push(node_b,j)
+      word_push(node_prev,prev)
+      if lo==word_len(tails_a) {
+        word_push(tails_a,ai)
+        word_push(tails_node,idx)
+      } else {
+        word_set(tails_a,lo,ai)
+        word_set(tails_node,lo,idx)
+      }
+    }
+    let tlen=word_len(tails_a)
+    if tlen>0 {
+      matched=true
+      let mut cur=word_get(tails_node,tlen-1)+1
+      let mut end_a=r.end_a
+      let mut end_b=r.end_b
+      while cur>0 decreases cur {
+        let idx=cur-1
+        let ai=word_get(node_a,idx)
+        let bj=word_get(node_b,idx)
+        cur=word_get(node_prev,idx)
+        if ai+1<end_a || bj+1<end_b {
+          store(todo,Range(ai+1,end_a,bj+1,end_b))
+        }
+        end_a=ai
+        end_b=bj
+      }
+      if r.a<end_a || r.b<end_b {
+        store(todo,Range(r.a,end_a,r.b,end_b))
+      }
+    }
+  }
+  for i in r.a..r.end_a { word_set(ca,word_get(ga,i),0) }
+  for j in r.b..r.end_b { word_set(cb,word_get(gb,j),0) }
+  matched
+}
+
+fn trim_lines(a b:Lines,r:Range)->Range = {
   let mut x=r.a
   let mut y=r.b
   let mut stop=r.end_a
@@ -126,50 +351,211 @@ fn trim(a b:Lines,r:Range)->Range = {
   Range(x,stop,y,end)
 }
 
-fn record(edits:Words,r:Range)->Unit = {
-  let size=changes(edits)
-  if size>0 {
-    let prev=get(edits,size-1)
-    if prev.end_a==r.a && prev.end_b==r.b {
-      word_set(edits,4*size-3,r.end_a)
-      word_set(edits,4*size-1,r.end_b)
-      return ()
-    }
+fn trim_ids(a b:Words,r:Range)->Range = {
+  let mut x=r.a
+  let mut y=r.b
+  let mut stop=r.end_a
+  let mut end=r.end_b
+  while x<stop && y<end && word_get(a,x)==word_get(b,y) decreases stop-x {
+    x=x+1
+    y=y+1
   }
-  store(edits,r)
+  while x<stop && y<end && word_get(a,stop-1)==word_get(b,end-1) decreases stop-x {
+    stop=stop-1
+    end=end-1
+  }
+  Range(x,stop,y,end)
+}
+
+fn mark_range(del_a ins_b orig_a orig_b:Words,r:Range)->Unit = {
+  for i in r.a..r.end_a { word_set(del_a,word_get(orig_a,i),1) }
+  for j in r.b..r.end_b { word_set(ins_b,word_get(orig_b,j),1) }
+}
+
+// Slide runs of changed lines forward across equal kept lines. Preserves
+// the exact kept subsequence and edit length, even for --minimal.
+fn shift_boundaries(text:Lines,base:usize,changed:Words,n:usize)->Unit = {
+  let mut i=0
+  while i<n decreases n-i {
+    if word_get(changed,i)==0 {
+      i=i+1
+      continue
+    }
+    let mut start=i
+    let mut end=i
+    while end<n && word_get(changed,end)!=0 decreases n-end { end=end+1 }
+    while end<n && word_get(changed,end)==0 &&
+          line(text,base+start)==line(text,base+end) decreases n-end {
+      word_set(changed,start,0)
+      word_set(changed,end,1)
+      start=start+1
+      end=end+1
+      while end<n && word_get(changed,end)!=0 decreases n-end { end=end+1 }
+    }
+    i=end
+  }
 }
 
 pub fn compare(a b:Lines,minimal:Bool)->Words = {
   let edits=words(0)
-  let middle=trim(a,b,Range(0,length(a),0,length(b)))
-  let n=(middle.end_a-middle.a)+(middle.end_b-middle.b)
-  if n==0 { return edits }
-  if middle.a==middle.end_a || middle.b==middle.end_b {
+  let middle=trim_lines(a,b,Range(0,length(a),0,length(b)))
+  let na=middle.end_a-middle.a
+  let nb=middle.end_b-middle.b
+  if na==0 && nb==0 { return edits }
+  if na==0 || nb==0 {
     store(edits,middle)
     return edits
   }
-  let g=Grid(a,b,words(n+3),words(n+3))
-  let todo=words(0)
-  store(todo,middle)
-  // Each split produces two nonempty children, so the binary tree has
-  // fewer than 2*n nodes. Use a worklist even for very uneven splits.
-  let mut budget=2*n+1
-  while changes(todo)>0 decreases budget {
-    budget=budget-1
-    let last=changes(todo)-1
-    let r=trim(a,b,get(todo,last))
-    word_truncate(todo,4*last)
-    if r.a==r.end_a && r.b==r.end_b { continue }
-    if r.a==r.end_a || r.b==r.end_b {
-      record(edits,r)
-      continue
-    }
-    match bisect(g,r,minimal) {
-      Apart => record(edits,r),
-      Split(p) => {
-        store(todo,Range(p.x,r.end_a,p.y,r.end_b))
-        store(todo,Range(r.a,p.x,r.b,p.y))
+  scratch {
+    let a_small=na<=nb
+    let s_lines=if a_small then a else b
+    let l_lines=if a_small then b else a
+    let s_base=if a_small then middle.a else middle.b
+    let l_base=if a_small then middle.b else middle.a
+    let ns=if a_small then na else nb
+    let nl=if a_small then nb else na
+    let del_a=words(na)
+    let ins_b=words(nb)
+    let chg_s=if a_small then del_a else ins_b
+    let chg_l=if a_small then ins_b else del_a
+    let asym=nl/4>ns && nl>65536
+    let r_s=if asym then words(0) else words(ns)
+    let o_s=if asym then words(0) else words(ns)
+    let r_l=if asym then words(0) else words(nl)
+    let o_l=if asym then words(0) else words(nl)
+    let mut max_id=0
+    // Release the WordMap and copied line bytes as soon as compaction finishes.
+    scratch {
+      let m=word_map()
+      let ids_s=words(ns)
+      if asym {
+        for i in 0..ns {
+          let s=line(s_lines,s_base+i)
+          let id=map_get(m,s)
+          if id==0 {
+            max_id=max_id+1
+            map_put(m,s,max_id)
+            word_set(ids_s,i,max_id)
+          } else {
+            word_set(ids_s,i,id)
+          }
+        }
+      } else {
+        for i in 0..ns {
+          word_set(ids_s,i,map_number(m,line(s_lines,s_base+i)))
+        }
+        max_id=map_len(m)
       }
+      let in_large=words(max_id+1)
+      if asym {
+        for i in 0..nl {
+          let id=map_get(m,line(l_lines,l_base+i))
+          if id>0 {
+            word_set(in_large,id,1)
+            word_push(r_l,id)
+            word_push(o_l,i)
+          } else {
+            word_set(chg_l,i,1)
+          }
+        }
+        for i in 0..ns {
+          let id=word_get(ids_s,i)
+          if word_get(in_large,id)!=0 {
+            word_push(r_s,id)
+            word_push(o_s,i)
+          } else {
+            word_set(chg_s,i,1)
+          }
+        }
+      } else {
+        let mut kl=0
+        for i in 0..nl {
+          let id=map_number(m,line(l_lines,l_base+i))
+          if id<=max_id {
+            word_set(in_large,id,1)
+            word_set(r_l,kl,id)
+            word_set(o_l,kl,i)
+            kl=kl+1
+          } else {
+            word_set(chg_l,i,1)
+          }
+        }
+        word_truncate(r_l,kl)
+        word_truncate(o_l,kl)
+        let mut ks=0
+        for i in 0..ns {
+          let id=word_get(ids_s,i)
+          if word_get(in_large,id)!=0 {
+            word_set(r_s,ks,id)
+            word_set(o_s,ks,i)
+            ks=ks+1
+          } else {
+            word_set(chg_s,i,1)
+          }
+        }
+        word_truncate(r_s,ks)
+        word_truncate(o_s,ks)
+      }
+    }
+    let ra=if a_small then r_s else r_l
+    let rb=if a_small then r_l else r_s
+    let orig_a=if a_small then o_s else o_l
+    let orig_b=if a_small then o_l else o_s
+    let mid_c=trim_ids(ra,rb,Range(0,word_len(ra),0,word_len(rb)))
+    let cn=mid_c.end_a-mid_c.a
+    let cm=mid_c.end_b-mid_c.b
+    if cn==0 || cm==0 {
+      mark_range(del_a,ins_b,orig_a,orig_b,mid_c)
+    } else {
+      let csum=cn+cm
+      let ca=if minimal then words(0) else words(max_id+1)
+      let cb=if minimal then words(0) else words(max_id+1)
+      let pos_a=words(max_id+1)
+      let g=Grid(ra,rb,words(csum+3),words(csum+3),words(max_id+1),ca,cb,pos_a,words(1))
+      let todo=words(0)
+      store(todo,mid_c)
+      // Potential sum(2*size(r)-1) strictly drops by >=1 on every split
+      // (and >=3 on Patience splits), so 2*csum+1 always suffices.
+      let mut budget=2*csum+1
+      while changes(todo)>0 decreases budget {
+        budget=budget-1
+        let last=changes(todo)-1
+        let r=trim_ids(ra,rb,get(todo,last))
+        word_truncate(todo,4*last)
+        let rn=r.end_a-r.a
+        let rm=r.end_b-r.b
+        if rn==0 && rm==0 { continue }
+        if rn==0 || rm==0 {
+          mark_range(del_a,ins_b,orig_a,orig_b,r)
+          continue
+        }
+        if !minimal && rn>1 && rm>1 && rn+rm>=256 && patience(g,r,todo) {
+          continue
+        }
+        match bisect(g,r,minimal) {
+          Apart => mark_range(del_a,ins_b,orig_a,orig_b,r),
+          Split(p) => {
+            store(todo,Range(p.x,r.end_a,p.y,r.end_b))
+            store(todo,Range(r.a,p.x,r.b,p.y))
+          }
+        }
+      }
+    }
+    shift_boundaries(a,middle.a,del_a,na)
+    shift_boundaries(b,middle.b,ins_b,nb)
+    let mut i=0
+    let mut j=0
+    while i<na || j<nb decreases (na-i)+(nb-j) {
+      if i<na && word_get(del_a,i)==0 && j<nb && word_get(ins_b,j)==0 {
+        i=i+1
+        j=j+1
+        continue
+      }
+      let start_a=i
+      let start_b=j
+      while i<na && word_get(del_a,i)!=0 decreases na-i { i=i+1 }
+      while j<nb && word_get(ins_b,j)!=0 decreases nb-j { j=j+1 }
+      store(edits,Range(middle.a+start_a,middle.a+i,middle.b+start_b,middle.b+j))
     }
   }
   edits

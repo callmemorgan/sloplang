@@ -7,6 +7,7 @@ import random
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 
 from tools.app_test import AppTests, ROOT
@@ -319,3 +320,55 @@ class DiffTests(AppTests):
             self.invoke(*args, status=2)
         self.assertIn(b"usage:", self.invoke("--help", status=0))
         self.assertIn(b"sdiff", self.invoke("--version", status=0))
+
+    def test_fifo_and_symlink_to_fifo_do_not_hang(self):
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        link = self.root / "pipe_link"
+        link.symlink_to(fifo)
+        self.b.write_bytes(b"alpha\nbeta\n")
+        for path in ("pipe", "pipe_link"):
+            with self.subTest(path=path):
+                done = []
+                def feed():
+                    with open(fifo, "wb") as w:
+                        w.write(b"alpha\ngamma\n")
+                    done.append(True)
+                t = threading.Thread(target=feed, daemon=True)
+                t.start()
+                out = self.invoke(path, "b")
+                t.join(timeout=5)
+                self.assertEqual(done, [True])
+                self.assertIn(b"-gamma\n+beta\n", out)
+
+    def test_patience_shuffled_asymmetric_and_large_unified_flush(self):
+        # Shuffled and reversed unique lines exercise both binary search and tail fast-path in Patience LIS.
+        lines = [f"u{i:04d}\n".encode() for i in range(600)]
+        rev = b"".join(reversed(lines))
+        self.replay(b"".join(lines), rev)
+        rng = random.Random(99)
+        shuf = list(lines)
+        rng.shuffle(shuf)
+        self.replay(b"".join(lines), b"".join(shuf))
+        # Asymmetric sizes crossing the 65536 compaction threshold in both default and --minimal modes.
+        big = b"".join(f"row_{i}\n".encode() for i in range(70000))
+        small = b"row_10\nrow_35000\nnew_line\nrow_69990\n"
+        doc = self.replay(small, big)
+        self.assertEqual(doc["removed"], 1)
+        self.assertEqual(doc["added"], 69997)
+        doc_min = self.replay(small, big, "--minimal")
+        self.assertEqual(doc_min["removed"], 1)
+        self.assertEqual(doc_min["added"], 69997)
+        # Unified output crossing the 64 KiB buffer boundary with missing trailing newlines.
+        left = b"".join(f"old_{i:05d}_".encode() + b"x" * 60 + b"\n" for i in range(1100)) + b"tail_old"
+        right = b"".join(f"new_{i:05d}_".encode() + b"y" * 60 + b"\n" for i in range(1100)) + b"tail_new"
+        self.files(left, right)
+        patch = self.invoke("a", "b")
+        self.assertGreater(len(patch), 131072)
+        self.assertEqual(patch.count(b"\\ No newline at end of file\n"), 2)
+        if shutil.which("patch"):
+            target = self.root / "out_64k"
+            target.write_bytes(left)
+            subprocess.run(["patch", "--binary", "--batch", "--no-backup-if-mismatch", "-s", target],
+                           input=patch, capture_output=True, check=True, timeout=10)
+            self.assertEqual(target.read_bytes(), right)

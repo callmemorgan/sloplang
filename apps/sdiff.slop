@@ -1,4 +1,4 @@
-use std.io.{FileError,read}
+use std.io.{FileError,read,mapped}
 use apps.diff.options.{Format,Options,parse}
 use apps.diff.lines.{lines}
 use apps.diff.edit.{compare}
@@ -34,9 +34,31 @@ fn report(o:Options,binary equal:Bool)->Unit = {
   print_line(if equal then " are identical" else " differ")
 }
 
+fn is_regular(path:Bytes)->Bool = {
+  let info=words(3)
+  if stat_path(path,info)!=0 { return false }
+  let tag=word_get(info,0)/4096%16
+  if tag==8 { return true }
+  if tag==10 {
+    let target=real_path(path)
+    return target!="" && stat_path(target,info)==0 && word_get(info,0)/4096%16==8
+  }
+  false
+}
+
+fn load(path:Bytes)->Result[Bytes,FileError] = {
+  if path!="-" && is_regular(path) {
+    match mapped(path) {
+      Ok(data) => { return Ok(data) },
+      Err(_) => ()
+    }
+  }
+  read(path)
+}
+
 fn run(o:Options)->Result[usize,FileError] = {
-  let left=read(o.left)?
-  let right=read(o.right)?
+  let left=load(o.left)?
+  let right=load(o.right)?
   let equal=left==right
   let mut status=if equal then 0 else 1
   let mut extra=""
@@ -68,6 +90,16 @@ fn run(o:Options)->Result[usize,FileError] = {
     if !o.text && (contains(left,0) || contains(right,0)) {
       report(o,true,false)
       return Ok(1)
+    }
+  }
+  if equal {
+    if o.mode==Summary {
+      print_line("0 added, 0 removed")
+      return Ok(status)
+    }
+    if o.mode==JsonDiff {
+      json_diff(lines(""),lines(""),words(0),o.from_name,o.to_name,extra)
+      return Ok(status)
     }
   }
   let a=lines(left)
