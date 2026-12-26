@@ -48,6 +48,23 @@ class FocusProofTests(unittest.TestCase):
             self.assertEqual(result["code"], code, result)
         return result
 
+    def test_nested_casts_leave_room_for_their_argument(self):
+        # A helper frame per cast can crowd out the additions below it.
+        # Set the budget after parsing so this only exercises the checker.
+        depth = 64
+        term = "u8(" * depth + "x" + "+0" * depth + ")" * depth
+        self.entry.write_text(f"fn f(x:u8)->u8 ensures out=={term} = x")
+        data = focus_proof.native([SLOPC, "--focus", "f", "--file", self.entry, "--json", "--proof-input"])
+        program = contracts.Program(data)
+        fn, = program.functions.values()
+        previous = sys.getrecursionlimit()
+        try:
+            sys.setrecursionlimit(320)
+            report = contracts.Check(program, fn).verify()
+        finally:
+            sys.setrecursionlimit(previous)
+        self.assertEqual(report["obligations"], depth + 1)
+
     def test_direct_proof_supplies_executable_identity_without_procfs(self):
         wrapper = self.root / "proof-compiler"
         wrapper.write_text('#!/bin/sh\n[ "$SLOP_FOCUS_EXE" = "$0" ] || exit 2\necho \'{"ok":true}\'\n')
