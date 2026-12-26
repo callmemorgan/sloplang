@@ -1,0 +1,922 @@
+// A plan is a table of steps. The letter a acts for one unit and 1 is done. The
+// operator | picks a side, ; runs its left side and then its right one, and *
+// repeats its left side any number of times. Any other step fails. The sides
+// of a step come earlier in the table. The last step is the whole plan.
+//
+// null[i] is 1 when step i has a run that costs nothing.
+fn ordered(in op:[u32],in left right:[usize])->Bool !{}
+  ensures left.len<op.len ==> !out
+  ensures out==(left.len==op.len && right.len==op.len && all(0,op.len,|i| left[i]<=i && right[i]<=i &&
+    (op[i]==59 || op[i]==124 ==> left[i]<i && right[i]<i) && (op[i]==42 ==> left[i]<i)))
+= {
+  if left.len!=op.len || right.len!=op.len { return false }
+  for i in 0..op.len
+    invariant all(0,i,|j| left[j]<=j && right[j]<=j && (op[j]==59 || op[j]==124 ==> left[j]<j && right[j]<j) && (op[j]==42 ==> left[j]<j)) {
+    let l=left[i]
+    let r=right[i]
+    let pair=op[i]==59 || op[i]==124
+    if l>i || r>i || (pair && (l==i || r==i)) || (op[i]==42 && l==i) { return false }
+  }
+  true
+}
+
+fn empty(o null nl nr:u32)->Bool !{}
+  ensures out==((null==1)==(o==49 || o==42 || (o==124 && (nl==1 || nr==1)) || (o==59 && nl==1 && nr==1)))
+= (null==1)==(o==49 || o==42 || (o==124 && (nl==1 || nr==1)) || (o==59 && nl==1 && nr==1))
+
+fn empties(in op null:[u32],in left right:[usize])->Bool !{}
+  ensures null.len<op.len ==> !out
+  ensures out==(null.len==op.len && left.len==op.len && right.len==op.len &&
+    all(0,op.len,|i| left[i]<=i && right[i]<=i && empty(op[i],null[i],null[left[i]],null[right[i]])))
+= {
+  if null.len!=op.len || left.len!=op.len || right.len!=op.len { return false }
+  for i in 0..op.len
+    invariant all(0,i,|j| left[j]<=j && right[j]<=j && empty(op[j],null[j],null[left[j]],null[right[j]])) {
+    if left[i]>i || right[i]>i { return false }
+    if !empty(op[i],null[i],null[left[i]],null[right[i]]) { return false }
+  }
+  true
+}
+
+// Find the steps that can cost nothing.
+fn find_empty(in op:[u32],in left right:[usize])->Vec[u32] !{alloc,state}
+  requires op.len>0 ==> ordered(op,left,right)
+  requires left.len==op.len && right.len==op.len
+  ensures out.len==op.len
+  ensures empties(op,out,left,right)
+= {
+  let mut null=Vec[u32]()
+  for i in 0..op.len
+    invariant null.len==i && all(0,i,|j| left[j]<=j && right[j]<=j && empty(op[j],null[j],null[left[j]],null[right[j]])) {
+    let o=op[i]
+    let l=left[i]
+    let r=right[i]
+    prove l<=i && r<=i && (o==59 || o==124 ==> l<i && r<i) && (o==42 ==> l<i)
+    let nl=l<i && null[l]==1
+    let nr=r<i && null[r]==1
+    let yes=o==49 || o==42 || (o==124 && (nl || nr)) || (o==59 && nl && nr)
+    null.push(if yes then 1 else 0)
+    prove empty(o,null[i],null[l],null[r])
+  }
+  move(null)
+}
+
+// The clean plan has four cells for each step i. whole[i] is the clean form of
+// the step. some[i] is its form for the runs that cost something. A sequence
+// needs extra[i] for the runs whose left side costs something. spare[i] fails.
+// from and role say what a cell is for.
+pub type Rows = {whole:Vec[usize],extra:Vec[usize],spare:Vec[usize],some:Vec[usize],from:Vec[usize],role:Vec[usize]}
+
+fn laid_out(in whole extra spare some from role:[usize])->Bool !{}
+  ensures some.len<whole.len ==> !out
+  ensures out==(whole.len<=100000000000000000 && extra.len==whole.len && spare.len==whole.len && some.len==whole.len && from.len==4*whole.len && role.len==from.len &&
+    all(0,whole.len,|i| whole[i]==4*i && extra[i]==4*i+1 && spare[i]==4*i+2 && some[i]==4*i+3 && some[i]<from.len &&
+      from[whole[i]]==i && from[extra[i]]==i && from[spare[i]]==i && from[some[i]]==i &&
+      role[whole[i]]==0 && role[extra[i]]==1 && role[spare[i]]==2 && role[some[i]]==3))
+= {
+  if whole.len>100000000000000000 || extra.len!=whole.len || spare.len!=whole.len || some.len!=whole.len || from.len!=4*whole.len || role.len!=from.len { return false }
+  for i in 0..whole.len
+    invariant all(0,i,|j| whole[j]==4*j && extra[j]==4*j+1 && spare[j]==4*j+2 && some[j]==4*j+3 && some[j]<from.len &&
+      from[whole[j]]==j && from[extra[j]]==j && from[spare[j]]==j && from[some[j]]==j &&
+      role[whole[j]]==0 && role[extra[j]]==1 && role[spare[j]]==2 && role[some[j]]==3) {
+    let w=whole[i]
+    let x=extra[i]
+    let z=spare[i]
+    let s=some[i]
+    if w!=4*i || x!=4*i+1 || z!=4*i+2 || s!=4*i+3 { return false }
+    if from[w]!=i || from[x]!=i || from[z]!=i || from[s]!=i { return false }
+    if role[w]!=0 || role[x]!=1 || role[z]!=2 || role[s]!=3 { return false }
+  }
+  true
+}
+
+// Cell c belongs to step from[c], and all steps are below n.
+fn numbered(in from role:[usize],n:usize)->Bool !{}
+  ensures n==0 && from.len>0 ==> !out
+  ensures out==(role.len==from.len && all(0,from.len,|c| from[c]<n && role[c]<=3 && c==4*from[c]+role[c]))
+= {
+  if role.len!=from.len { return false }
+  for c in 0..from.len
+    invariant all(0,c,|k| from[k]<n && role[k]<=3 && k==4*from[k]+role[k]) {
+    if from[c]>=n || role[c]>3 || from[c]!=c/4 || role[c]!=c%4 { return false }
+  }
+  true
+}
+
+fn cells_of(mut from role:Vec[usize],i:usize)->Unit !{alloc,state}
+  requires i<100000000000000000 && from.len==4*i && role.len==from.len
+  ensures from.len>4*i
+  ensures from.len==4*i+4 && role.len==from.len && from[4*i]==i && from[4*i+1]==i && from[4*i+2]==i && from[4*i+3]==i && role[4*i]==0 && role[4*i+1]==1 && role[4*i+2]==2 && role[4*i+3]==3
+  ensures from.len==4*i+4 && role.len==from.len && all(0,4*i,|c| from[c]==old(from[c]) && role[c]==old(role[c]))
+  ensures numbered(old(from),old(role),i) ==> numbered(from,role,i+1)
+= {
+  from.push(i)
+  from.push(i)
+  from.push(i)
+  from.push(i)
+  role.push(0)
+  role.push(1)
+  role.push(2)
+  role.push(3)
+}
+
+fn lay_out(n:usize)->Rows !{alloc,state}
+  requires n<100000000000000000
+  ensures out.whole.len==n
+  ensures laid_out(out.whole,out.extra,out.spare,out.some,out.from,out.role)
+  ensures numbered(out.from,out.role,n)
+= {
+  let mut t=Rows(Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+  for i in 0..n
+    invariant t.whole.len==i && laid_out(t.whole,t.extra,t.spare,t.some,t.from,t.role)
+    invariant numbered(t.from,t.role,i) {
+    cells_of(mut t.from,mut t.role,i)
+    t.whole.push(4*i)
+    t.extra.push(4*i+1)
+    t.spare.push(4*i+2)
+    t.some.push(4*i+3)
+  }
+  move(t)
+}
+
+// What does a cell hold? k is its role and o the letter of its step. nl is 1
+// when the left side can cost nothing. w, x, z and s are the cells of the step.
+// wl, sl, wr and sr are the clean forms of its sides.
+fn cell(k:usize,o nl:u32,w x z s wl sl wr sr:usize,o2:u32,l2 r2:usize)->Bool !{}
+  ensures out==(if k==0 then o2==o && (if o==59 || o==124 then l2==wl && r2==wr else if o==42 then l2==sl && r2==0 else l2==0 && r2==0)
+    else if k==3 && o==97 then o2==97 && l2==0 && r2==0
+    else if k==3 && o==124 then o2==124 && l2==sl && r2==sr
+    else if k==3 && o==59 then o2==124 && l2==x && r2==(if nl==1 then sr else z)
+    else if k==3 && o==42 then o2==59 && l2==sl && r2==w
+    else if k==1 && o==59 then o2==59 && l2==sl && r2==wr
+    else o2==48 && l2==0 && r2==0)
+= {
+  let pair=o==59 || o==124
+  if k==0 { return o2==o && l2==(if pair then wl else if o==42 then sl else 0) && r2==(if pair then wr else 0) }
+  if k==3 && o==97 { return o2==97 && l2==0 && r2==0 }
+  if k==3 && o==124 { return o2==124 && l2==sl && r2==sr }
+  if k==3 && o==59 { return o2==124 && l2==x && r2==(if nl==1 then sr else z) }
+  if k==3 && o==42 { return o2==59 && l2==sl && r2==w }
+  if k==1 && o==59 { return o2==59 && l2==sl && r2==wr }
+  o2==48 && l2==0 && r2==0
+}
+
+fn cells(in op null:[u32],in left right whole extra spare some from role:[usize],in op2:[u32],in left2 right2:[usize])->Bool !{}
+  ensures op.len==0 && op2.len>0 ==> !out
+  ensures out==(null.len==op.len && left.len==op.len && right.len==op.len && whole.len==op.len && extra.len==op.len && spare.len==op.len && some.len==op.len &&
+    role.len==from.len && op2.len<=from.len && left2.len==op2.len && right2.len==op2.len &&
+    all(0,op2.len,|c| from[c]<op.len && left[from[c]]<op.len && right[from[c]]<op.len &&
+      cell(role[c],op[from[c]],null[left[from[c]]],whole[from[c]],extra[from[c]],spare[from[c]],some[from[c]],
+        whole[left[from[c]]],some[left[from[c]]],whole[right[from[c]]],some[right[from[c]]],op2[c],left2[c],right2[c])))
+= {
+  if null.len!=op.len || left.len!=op.len || right.len!=op.len || whole.len!=op.len || extra.len!=op.len || spare.len!=op.len || some.len!=op.len { return false }
+  if role.len!=from.len || op2.len>from.len || left2.len!=op2.len || right2.len!=op2.len { return false }
+  for c in 0..op2.len
+    invariant all(0,c,|k| from[k]<op.len && left[from[k]]<op.len && right[from[k]]<op.len &&
+      cell(role[k],op[from[k]],null[left[from[k]]],whole[from[k]],extra[from[k]],spare[from[k]],some[from[k]],
+        whole[left[from[k]]],some[left[from[k]]],whole[right[from[k]]],some[right[from[k]]],op2[k],left2[k],right2[k])) {
+    let i=from[c]
+    if i>=op.len { return false }
+    let l=left[i]
+    let r=right[i]
+    if l>=op.len || r>=op.len { return false }
+    if !cell(role[c],op[i],null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[r],some[r],op2[c],left2[c],right2[c]) { return false }
+  }
+  true
+}
+
+// Remove empty rounds from every loop. The clean plan's last cell is the clean
+// form that costs something, and the one before it by three is the whole plan.
+fn clean(in op null:[u32],in left right whole extra spare some from role:[usize],mut left2 right2:Vec[usize])->Vec[u32] !{alloc,state}
+  requires null.len==op.len && left.len==op.len && right.len==op.len && whole.len==op.len && extra.len==op.len && spare.len==op.len && some.len==op.len && role.len==from.len
+  requires op.len>0 ==> ordered(op,left,right)
+  requires op.len>0 ==> numbered(from,role,op.len)
+  requires op.len==0 ==> from.len==0
+  ensures out.len==from.len
+  ensures cells(op,null,left,right,whole,extra,spare,some,from,role,out,left2,right2)
+= {
+  let mut op2=Vec[u32]()
+  left2.clear()
+  right2.clear()
+  for c in 0..from.len
+    invariant op2.len==c && cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2) {
+    let i=from[c]
+    let l=left[i]
+    let r=right[i]
+    let k=role[c]
+    let o=op[i]
+    let pair=o==59 || o==124
+    let nl=null[l]==1
+    let mut o2:u32=48
+    let mut l2=0
+    let mut r2=0
+    if k==0 {
+      o2=o
+      l2=if pair then whole[l] else if o==42 then some[l] else 0
+      r2=if pair then whole[r] else 0
+    } else if k==1 && o==59 {
+      o2=59
+      l2=some[l]
+      r2=whole[r]
+    } else if k==3 && (pair || o==42 || o==97) {
+      o2=if o==42 then 59 else if o==97 then 97 else 124
+      l2=if o==59 then extra[i] else if o==97 then 0 else some[l]
+      r2=if o==59 then (if nl then some[r] else spare[i]) else if o==124 then some[r] else if o==42 then whole[i] else 0
+    }
+    prove cell(k,o,null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[r],some[r],o2,l2,r2)
+    op2.push(o2)
+    left2.push(l2)
+    right2.push(r2)
+  }
+  move(op2)
+}
+
+// The sides of a cell come earlier in the clean plan too.
+fn clean_ordered(in op null:[u32],in left right whole extra spare some from role:[usize],in op2:[u32],in left2 right2:[usize])->Unit !{}
+  requires op2.len==from.len && whole.len==op.len
+  ensures (ordered(op,left,right) && laid_out(whole,extra,spare,some,from,role) && numbered(from,role,op.len) &&
+    cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2)) ==> ordered(op2,left2,right2)
+= {
+  if !ordered(op,left,right) || !laid_out(whole,extra,spare,some,from,role) || !numbered(from,role,op.len) { return () }
+  if !cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2) { return () }
+  for c in 0..op2.len
+    invariant all(0,c,|k| left2[k]<=k && right2[k]<=k && (op2[k]==59 || op2[k]==124 ==> left2[k]<k && right2[k]<k) && (op2[k]==42 ==> left2[k]<k)) {
+    let i=from[c]
+    let l=left[i]
+    let r=right[i]
+    prove i<op.len && role[c]<=3 && c==4*i+role[c]
+    prove l<=i && r<=i && (op[i]==59 || op[i]==124 ==> l<i && r<i) && (op[i]==42 ==> l<i)
+    prove whole[i]==4*i && extra[i]==4*i+1 && spare[i]==4*i+2 && some[i]==4*i+3
+    prove whole[l]==4*l && some[l]==4*l+3 && whole[r]==4*r && some[r]==4*r+3
+    prove cell(role[c],op[i],null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[r],some[r],op2[c],left2[c],right2[c])
+    prove left2[c]<=c && right2[c]<=c && (op2[c]==59 || op2[c]==124 ==> left2[c]<c && right2[c]<c) && (op2[c]==42 ==> left2[c]<c)
+  }
+}
+
+// The form for the runs that cost something never costs nothing.
+fn never_empty(in op null:[u32],in left right whole extra spare some from role:[usize],in op2 null2:[u32],in left2 right2:[usize])->Unit !{}
+  requires op2.len==from.len && whole.len==op.len && some.len==op.len && null2.len==op2.len
+  ensures (ordered(op,left,right) && laid_out(whole,extra,spare,some,from,role) && empties(op2,null2,left2,right2) &&
+    cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2)) ==> all(0,op.len,|i| some[i]<null2.len && null2[some[i]]!=1)
+= {
+  if !ordered(op,left,right) || !laid_out(whole,extra,spare,some,from,role) || !empties(op2,null2,left2,right2) { return () }
+  if !cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2) { return () }
+  for i in 0..op.len
+    invariant all(0,i,|j| some[j]<null2.len && null2[some[j]]!=1) {
+    let l=left[i]
+    let r=right[i]
+    let s=some[i]
+    let x=extra[i]
+    let z=spare[i]
+    prove l<=i && r<=i && (op[i]==59 || op[i]==124 ==> l<i && r<i) && (op[i]==42 ==> l<i)
+    prove from[s]==i && from[x]==i && from[z]==i && role[s]==3 && role[x]==1 && role[z]==2 && s<from.len && x<from.len && z<from.len
+    prove cell(3,op[i],null[l],whole[i],x,z,s,whole[l],some[l],whole[r],some[r],op2[s],left2[s],right2[s])
+    prove cell(1,op[i],null[l],whole[i],x,z,s,whole[l],some[l],whole[r],some[r],op2[x],left2[x],right2[x])
+    prove cell(2,op[i],null[l],whole[i],x,z,s,whole[l],some[l],whole[r],some[r],op2[z],left2[z],right2[z])
+    prove empty(op2[s],null2[s],null2[left2[s]],null2[right2[s]])
+    prove empty(op2[x],null2[x],null2[left2[x]],null2[right2[x]])
+    prove empty(op2[z],null2[z],null2[left2[z]],null2[right2[z]])
+    prove null2[s]!=1
+  }
+}
+
+// Does every loop have a body that always costs something?
+fn proper(in op null:[u32],in left:[usize])->Bool !{}
+  ensures null.len==0 && op.len>0 ==> !out
+  ensures out==(null.len==op.len && left.len==op.len && all(0,op.len,|c| op[c]==42 ==> left[c]<null.len && null[left[c]]!=1))
+= {
+  if null.len!=op.len || left.len!=op.len { return false }
+  for c in 0..op.len
+    invariant all(0,c,|k| op[k]==42 ==> left[k]<null.len && null[left[k]]!=1) {
+    if op[c]==42 {
+      if left[c]>=null.len { return false }
+      if null[left[c]]==1 { return false }
+    }
+  }
+  true
+}
+
+// LAW: no loop of a clean plan has a body that can cost nothing.
+fn clean_proper(in op null:[u32],in left right whole extra spare some from role:[usize],in op2 null2:[u32],in left2 right2:[usize])->Unit !{}
+  requires op2.len==from.len && whole.len==op.len && some.len==op.len && null2.len==op2.len
+  ensures (ordered(op,left,right) && laid_out(whole,extra,spare,some,from,role) && numbered(from,role,op.len) && empties(op2,null2,left2,right2) &&
+    cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2)) ==> proper(op2,null2,left2)
+= {
+  prove never_empty(op,null,left,right,whole,extra,spare,some,from,role,op2,null2,left2,right2)
+  if !ordered(op,left,right) || !laid_out(whole,extra,spare,some,from,role) || !numbered(from,role,op.len) || !empties(op2,null2,left2,right2) { return () }
+  if !cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2) { return () }
+  for c in 0..op2.len
+    invariant all(0,c,|k| op2[k]==42 ==> left2[k]<null2.len && null2[left2[k]]!=1) {
+    let i=from[c]
+    let l=left[i]
+    prove i<op.len && role[c]<=3 && l<=i
+    prove cell(role[c],op[i],null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[right[i]],some[right[i]],op2[c],left2[c],right2[c])
+    prove op2[c]==42 ==> left2[c]==some[l]
+    prove some[l]<null2.len && null2[some[l]]!=1
+  }
+}
+
+// A run is a table of moves. Move d runs step at[d] and costs cost[d]. The
+// letter q does nothing, m acts, l and r pick a side, j runs both sides of a
+// sequence, f stops a loop and n runs its body once more. The parts of a move
+// come earlier in the table.
+pub type Run = {tag:Vec[u32],first:Vec[usize],second:Vec[usize],at:Vec[usize],cost:Vec[usize]}
+
+fn one(d f s:usize,tag op:u32,l r here fat sat cost fcost scost:usize)->Bool !{}
+  ensures out==(if tag==113 then op==49 && cost==0
+    else if tag==109 then op==97 && cost==1
+    else if tag==108 then op==124 && f<d && fat==l && cost==fcost
+    else if tag==114 then op==124 && s<d && sat==r && cost==scost
+    else if tag==102 then op==42 && cost==0
+    else if tag==106 then op==59 && f<d && s<d && fat==l && sat==r && cost==fcost+scost
+    else tag==110 && op==42 && f<d && s<d && fat==l && sat==here && cost==fcost+scost)
+= {
+  if tag==113 { return op==49 && cost==0 }
+  if tag==109 { return op==97 && cost==1 }
+  if tag==108 { return op==124 && f<d && fat==l && cost==fcost }
+  if tag==114 { return op==124 && s<d && sat==r && cost==scost }
+  if tag==102 { return op==42 && cost==0 }
+  if f>=d || s>=d || fat!=l || cost<fcost || cost-fcost!=scost { return false }
+  if tag==106 then op==59 && sat==r else tag==110 && op==42 && sat==here
+}
+
+fn runs(in op:[u32],in left right:[usize],in tag:[u32],in first second at cost:[usize])->Bool !{}
+  ensures out ==> at.len==tag.len
+  ensures out==(left.len==op.len && right.len==op.len && first.len==tag.len && second.len==tag.len && at.len==tag.len && cost.len==tag.len &&
+    all(0,tag.len,|d| at[d]<op.len && first[d]<=d && second[d]<=d &&
+      one(d,first[d],second[d],tag[d],op[at[d]],left[at[d]],right[at[d]],at[d],at[first[d]],at[second[d]],cost[d],cost[first[d]],cost[second[d]])))
+= {
+  if left.len!=op.len || right.len!=op.len || first.len!=tag.len || second.len!=tag.len || at.len!=tag.len || cost.len!=tag.len { return false }
+  for d in 0..tag.len
+    invariant all(0,d,|e| at[e]<op.len && first[e]<=e && second[e]<=e &&
+      one(e,first[e],second[e],tag[e],op[at[e]],left[at[e]],right[at[e]],at[e],at[first[e]],at[second[e]],cost[e],cost[first[e]],cost[second[e]])) {
+    let i=at[d]
+    let f=first[d]
+    let s=second[d]
+    if i>=op.len || f>d || s>d { return false }
+    if !one(d,f,s,tag[d],op[i],left[i],right[i],i,at[f],at[s],cost[d],cost[f],cost[s]) { return false }
+  }
+  true
+}
+
+// Do at2 and cost2 begin with all of at and cost?
+fn kept(in at cost at2 cost2:[usize])->Bool !{}
+  ensures at2.len<at.len ==> !out
+  ensures out==(cost.len==at.len && cost2.len==at2.len && at.len<=at2.len && all(0,at.len,|d| at[d]==at2[d] && cost[d]==cost2[d]))
+= {
+  if cost.len!=at.len || cost2.len!=at2.len || at.len>at2.len { return false }
+  for d in 0..at.len
+    invariant all(0,d,|e| at[e]==at2[e] && cost[e]==cost2[e]) {
+    if at[d]!=at2[d] || cost[d]!=cost2[d] { return false }
+  }
+  true
+}
+
+// Is out[d] the entry of row at[d], for every move d?
+fn looked_up(in row at found:[usize])->Bool !{}
+  ensures found.len<at.len ==> !out
+  ensures out==(found.len==at.len && all(0,at.len,|d| at[d]<row.len && found[d]==row[at[d]]))
+= {
+  if found.len!=at.len { return false }
+  for d in 0..at.len
+    invariant all(0,d,|e| at[e]<row.len && found[e]==row[at[e]]) {
+    if at[d]>=row.len || found[d]!=row[at[d]] { return false }
+  }
+  true
+}
+
+fn look_up(in row at:[usize],mut found:Vec[usize])->Unit !{alloc,state}
+  requires all(0,at.len,|d| at[d]<row.len)
+  ensures found.len==at.len
+  ensures looked_up(row,at,found)
+= {
+  found.clear()
+  for d in 0..at.len
+    invariant found.len==d && all(0,d,|e| at[e]<row.len && found[e]==row[at[e]]) { found.push(row[at[d]]) }
+}
+
+// Add a move to a run.
+fn add(in op:[u32],in left right:[usize],mut t:Run,tag:u32,first second at cost:usize)->usize !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<1000000000000000000
+  requires left.len==op.len && right.len==op.len && at<op.len && first<=t.tag.len && second<=t.tag.len
+  requires (t.tag.len>0 || first==0 && second==0) && one(t.tag.len,first,second,tag,op[at],left[at],right[at],at,if first<t.tag.len then t.at[first] else at,if second<t.tag.len then t.at[second] else at,
+    cost,if first<t.tag.len then t.cost[first] else cost,if second<t.tag.len then t.cost[second] else cost)
+  ensures op.len==0 ==> t.tag.len==0
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && out==old(t.tag.len) && t.tag.len==out+1 && t.at[out]==at && t.cost[out]==cost
+  ensures kept(old(t.at),old(t.cost),t.at,t.cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  let n=t.tag.len
+  t.tag.push(tag)
+  t.first.push(first)
+  t.second.push(second)
+  t.at.push(at)
+  t.cost.push(cost)
+  n
+}
+
+// Add a move only when it's needed.
+fn add_if(yes:Bool,in op:[u32],in left right:[usize],mut t:Run,tag:u32,first second at cost:usize)->usize !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<1000000000000000000 && left.len==op.len && right.len==op.len
+  requires yes ==> at<op.len && first<=t.tag.len && second<=t.tag.len && (t.tag.len>0 || first==0 && second==0) &&
+    one(t.tag.len,first,second,tag,op[at],left[at],right[at],at,if first<t.tag.len then t.at[first] else at,if second<t.tag.len then t.at[second] else at,
+      cost,if first<t.tag.len then t.cost[first] else cost,if second<t.tag.len then t.cost[second] else cost)
+  ensures out<=old(t.tag.len)
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=old(t.tag.len)+1 && old(t.tag.len)<=t.tag.len &&
+    (yes ==> out<t.tag.len && t.at[out]==at && t.cost[out]==cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  ensures kept(old(t.at),old(t.cost),t.at,t.cost)
+= if yes then add(op,left,right,mut t,tag,first,second,at,cost) else 0
+
+// Two places, once for a whole step and once for its runs that cost something.
+type Two = {whole:usize,some:usize}
+
+// Can move d run in the clean plan? It has two places there: w for its whole
+// step and s for the runs that cost something. wl and sl are the places of its
+// first part, wr and sr those of its second part.
+fn fits(d f g:usize,tag:u32,w s wl sl wr sr cost fcost scost:usize,in op:[u32],in left right:[usize])->Bool !{}
+  requires left.len==op.len && right.len==op.len
+  ensures w>=op.len ==> !out
+  ensures out==(w<op.len && s<op.len && left[s]<op.len &&
+    (if tag==113 then op[w]==49 && cost==0
+      else if tag==109 then op[w]==97 && op[s]==97 && cost==1
+      else if tag==102 then op[w]==42 && cost==0
+      else if tag==108 then f<d && op[w]==124 && left[w]==wl && op[s]==124 && left[s]==sl && cost==fcost
+      else if tag==114 then g<d && op[w]==124 && right[w]==wr && op[s]==124 && right[s]==sr && cost==scost
+      else if tag==106 then f<d && g<d && op[w]==59 && left[w]==wl && right[w]==wr && op[s]==124 && op[left[s]]==59 && left[left[s]]==sl && right[left[s]]==wr &&
+        (fcost==0 ==> right[s]==sr) && cost==fcost+scost
+      else tag==110 && f<d && g<d && op[w]==42 && left[w]==sl && wr==w && sr==s && op[s]==59 && left[s]==sl && right[s]==w && cost==fcost+scost))
+= {
+  if w>=op.len || s>=op.len || left[s]>=op.len { return false }
+  let x=left[s]
+  if tag==113 { return op[w]==49 && cost==0 }
+  if tag==109 { return op[w]==97 && op[s]==97 && cost==1 }
+  if tag==102 { return op[w]==42 && cost==0 }
+  if tag==108 { return f<d && op[w]==124 && left[w]==wl && op[s]==124 && x==sl && cost==fcost }
+  if tag==114 { return g<d && op[w]==124 && right[w]==wr && op[s]==124 && right[s]==sr && cost==scost }
+  if f>=d || g>=d || cost<fcost || cost-fcost!=scost { return false }
+  if tag==106 { return op[w]==59 && left[w]==wl && right[w]==wr && op[s]==124 && op[x]==59 && left[x]==sl && right[x]==wr && (fcost!=0 || right[s]==sr) }
+  tag==110 && op[w]==42 && left[w]==sl && wr==w && sr==s && op[s]==59 && x==sl && right[s]==w
+}
+
+// Is move w at step p, and is the same true of move s when it costs something?
+fn placed(w s p q cost:usize,in at costs:[usize])->Bool !{}
+  requires at.len==costs.len
+  ensures out ==> w<at.len
+  ensures out==(w<at.len && at[w]==p && costs[w]==cost && (cost>0 ==> s<at.len && at[s]==q && costs[s]==cost))
+= w<at.len && at[w]==p && costs[w]==cost && (cost==0 || (s<at.len && at[s]==q && costs[s]==cost))
+
+// Copy one move to the clean plan, once for its whole step and once for the
+// runs that cost something. The parts of the move are already there: wf and sf
+// are the two copies of the first part, wg and sg those of the second. A
+// sequence whose left side costs nothing becomes its right side alone. A loop
+// drops a round that costs nothing. Tag 0 means no move at all.
+fn copy(in op:[u32],in left right:[usize],mut t:Run,d f g:usize,tag:u32,w s wl sl wr sr cost fcost scost wf sf wg sg:usize)->Two !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<900000000000000000 && left.len==op.len && right.len==op.len
+  requires tag>=1 ==> fits(d,f,g,tag,w,s,wl,sl,wr,sr,cost,fcost,scost,op,left,right) && (f<d ==> placed(wf,sf,wl,sl,fcost,t.at,t.cost)) && (g<d ==> placed(wg,sg,wr,sr,scost,t.at,t.cost))
+  ensures tag<1 ==> out.some<=t.tag.len
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=old(t.tag.len)+3 && (tag>=1 ==> placed(out.whole,out.some,w,s,cost,t.at,t.cost))
+  ensures kept(old(t.at),old(t.cost),t.at,t.cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  let both=tag==106
+  let round=tag==110
+  let x=if both then left[s] else 0
+  let real=tag>=1 && (!round || fcost>0)
+  let a=add_if(real,op,left,right,mut t,tag,if round then sf else if both || tag==108 then wf else 0,if both || round || tag==114 then wg else 0,w,cost)
+  prove runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  prove kept(old(t.at),old(t.cost),t.at,t.cost)
+  let y=add_if(both && fcost>0,op,left,right,mut t,106,sf,wg,x,cost)
+  prove runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  prove kept(old(t.at),old(t.cost),t.at,t.cost)
+  let alone=both && fcost==0
+  let b=add_if(real && cost>0,op,left,right,mut t,if alone then 114 else if both then 108 else if round then 106 else tag,
+    if both && !alone then y else if round || tag==108 then sf else 0,if alone || tag==114 then sg else if round then wg else 0,s,cost)
+  prove runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  prove kept(old(t.at),old(t.cost),t.at,t.cost)
+  if tag>=1 && !real then Two(wg,sg) else Two(a,b)
+}
+
+// Can every move run in the clean plan? wat[d] and sat[d] are its two places.
+fn ready(in tag:[u32],in first second cost wat sat:[usize],in op:[u32],in left right:[usize])->Bool !{}
+  ensures op.len==0 && tag.len>0 ==> !out
+  ensures out==(left.len==op.len && right.len==op.len && first.len==tag.len && second.len==tag.len && cost.len==tag.len && wat.len==tag.len && sat.len==tag.len &&
+    all(0,tag.len,|d| first[d]<=d && second[d]<=d &&
+      fits(d,first[d],second[d],tag[d],wat[d],sat[d],wat[first[d]],sat[first[d]],wat[second[d]],sat[second[d]],cost[d],cost[first[d]],cost[second[d]],op,left,right)))
+= {
+  if left.len!=op.len || right.len!=op.len || first.len!=tag.len || second.len!=tag.len || cost.len!=tag.len || wat.len!=tag.len || sat.len!=tag.len { return false }
+  for d in 0..tag.len
+    invariant all(0,d,|e| first[e]<=e && second[e]<=e &&
+      fits(e,first[e],second[e],tag[e],wat[e],sat[e],wat[first[e]],sat[first[e]],wat[second[e]],sat[second[e]],cost[e],cost[first[e]],cost[second[e]],op,left,right)) {
+    let f=first[d]
+    let g=second[d]
+    if f>d || g>d { return false }
+    if !fits(d,f,g,tag[d],wat[d],sat[d],wat[f],sat[f],wat[g],sat[g],cost[d],cost[f],cost[g],op,left,right) { return false }
+  }
+  true
+}
+
+// Every move of a run has its places in the clean plan.
+fn all_fit(in op null:[u32],in left right whole extra spare some from role:[usize],in op2:[u32],in left2 right2:[usize],in tag:[u32],in first second at cost wat sat:[usize])->Unit !{}
+  requires left2.len==op2.len && right2.len==op2.len && first.len==tag.len && second.len==tag.len && cost.len==tag.len && at.len==tag.len && wat.len==tag.len && sat.len==tag.len
+  requires whole.len==op.len && extra.len==op.len && spare.len==op.len && some.len==op.len && op2.len==from.len
+  requires tag.len>0 ==> empties(op,null,left,right) && laid_out(whole,extra,spare,some,from,role)
+  requires tag.len>0 ==> cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2)
+  requires tag.len>0 ==> runs(op,left,right,tag,first,second,at,cost) && looked_up(whole,at,wat) && looked_up(some,at,sat)
+  ensures ready(tag,first,second,cost,wat,sat,op2,left2,right2)
+= {
+  for d in 0..tag.len
+    invariant all(0,d,|e| cost[e]==0 ==> null[at[e]]==1)
+    invariant all(0,d,|e| first[e]<=e && second[e]<=e &&
+      fits(e,first[e],second[e],tag[e],wat[e],sat[e],wat[first[e]],sat[first[e]],wat[second[e]],sat[second[e]],cost[e],cost[first[e]],cost[second[e]],op2,left2,right2)) {
+    let i=at[d]
+    let f=first[d]
+    let g=second[d]
+    prove one(d,f,g,tag[d],op[i],left[i],right[i],i,at[f],at[g],cost[d],cost[f],cost[g])
+    let l=left[i]
+    let r=right[i]
+    prove l<=i && r<=i && empty(op[i],null[i],null[l],null[r])
+    prove cost[d]==0 ==> null[i]==1
+    let w=whole[i]
+    let x=extra[i]
+    let s=some[i]
+    prove w<from.len && x<from.len && s<from.len && from[w]==i && from[x]==i && from[s]==i && role[w]==0 && role[x]==1 && role[s]==3
+    prove cell(0,op[i],null[l],w,x,spare[i],s,whole[l],some[l],whole[r],some[r],op2[w],left2[w],right2[w])
+    prove cell(1,op[i],null[l],w,x,spare[i],s,whole[l],some[l],whole[r],some[r],op2[x],left2[x],right2[x])
+    prove cell(3,op[i],null[l],w,x,spare[i],s,whole[l],some[l],whole[r],some[r],op2[s],left2[s],right2[s])
+    prove f<d && at[f]==l ==> wat[f]==whole[l] && sat[f]==some[l]
+    prove g<d && at[g]==r ==> wat[g]==whole[r] && sat[g]==some[r]
+    prove g<d && at[g]==i ==> wat[g]==w && sat[g]==s
+    prove cost[f]==0 && at[f]==l ==> null[l]==1
+    prove fits(d,f,g,tag[d],w,s,wat[f],sat[f],wat[g],sat[g],cost[d],cost[f],cost[g],op2,left2,right2)
+  }
+}
+
+// Are the copies of the first moves in place? ws[d] is the copy of move d for
+// its whole step and ss[d] the one for the runs that cost something.
+fn copied(in wat sat cost ws ss at costs:[usize])->Bool !{}
+  ensures at.len<costs.len ==> !out
+  ensures out==(at.len==costs.len && sat.len==wat.len && cost.len==wat.len && ss.len==ws.len && ws.len<=wat.len &&
+    all(0,ws.len,|d| placed(ws[d],ss[d],wat[d],sat[d],cost[d],at,costs)))
+= {
+  if at.len!=costs.len || sat.len!=wat.len || cost.len!=wat.len || ss.len!=ws.len || ws.len>wat.len { return false }
+  for d in 0..ws.len
+    invariant all(0,d,|e| placed(ws[e],ss[e],wat[e],sat[e],cost[e],at,costs)) {
+    if !placed(ws[d],ss[d],wat[d],sat[d],cost[d],at,costs) { return false }
+  }
+  true
+}
+
+// Copy the next move and note where its copies are.
+fn copy_next(in op:[u32],in left right wat sat cost:[usize],mut t:Run,mut ws ss:Vec[usize],d f g:usize,tag:u32,w s wl sl wr sr price fcost scost wf sf wg sg:usize)->Unit !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<900000000000000000 && left.len==op.len && right.len==op.len && ws.len==d && d<900000000000000000 && ss.len==d
+  requires tag>=1 ==> fits(d,f,g,tag,w,s,wl,sl,wr,sr,price,fcost,scost,op,left,right) && (f<d ==> placed(wf,sf,wl,sl,fcost,t.at,t.cost)) && (g<d ==> placed(wg,sg,wr,sr,scost,t.at,t.cost))
+  ensures op.len==0 ==> ws.len>0
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=old(t.tag.len)+3 && ss.len==d+1 && ws.len==d+1
+  ensures (tag>=1 && d<wat.len && sat.len==wat.len && cost.len==wat.len && wat[d]==w && sat[d]==s && cost[d]==price &&
+    copied(wat,sat,cost,old(ws),old(ss),old(t.at),old(t.cost))) ==> copied(wat,sat,cost,ws,ss,t.at,t.cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  let new=copy(op,left,right,mut t,d,f,g,tag,w,s,wl,sl,wr,sr,price,fcost,scost,wf,sf,wg,sg)
+  prove copied(wat,sat,cost,old(ws),old(ss),old(t.at),old(t.cost)) ==> copied(wat,sat,cost,ws,ss,t.at,t.cost)
+  ws.push(new.whole)
+  ss.push(new.some)
+}
+
+// LAW: every run of a plan is a run of its clean form with the same cost.
+fn forward(in tag:[u32],in first second cost wat sat:[usize],in op:[u32],in left right:[usize],mut t:Run,mut ws ss:Vec[usize])->Unit !{alloc,state}
+  requires t.tag.len==0 && t.first.len==0 && t.second.len==0 && t.at.len==0 && t.cost.len==0 && ws.len==0 && ss.len==0 && tag.len<200000000000000000
+  requires tag.len>0 ==> ready(tag,first,second,cost,wat,sat,op,left,right)
+  requires left.len==op.len && right.len==op.len && wat.len==tag.len && sat.len==tag.len && cost.len==tag.len
+  ensures ws.len==tag.len
+  ensures runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  ensures copied(wat,sat,cost,ws,ss,t.at,t.cost)
+= {
+  for d in 0..tag.len
+    invariant t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=3*d && ws.len==d && ss.len==d
+    invariant runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+    invariant copied(wat,sat,cost,ws,ss,t.at,t.cost) {
+    let f=first[d]
+    let g=second[d]
+    prove fits(d,f,g,tag[d],wat[d],sat[d],wat[f],sat[f],wat[g],sat[g],cost[d],cost[f],cost[g],op,left,right) && tag[d]>=1
+    let wf=if f<d then ws[f] else 0
+    let sf=if f<d then ss[f] else 0
+    let wg=if g<d then ws[g] else 0
+    let sg=if g<d then ss[g] else 0
+    copy_next(op,left,right,wat,sat,cost,mut t,mut ws,mut ss,d,f,g,tag[d],wat[d],sat[d],wat[f],sat[f],wat[g],sat[g],cost[d],cost[f],cost[g],wf,sf,wg,sg)
+  }
+}
+
+// Is move b at step i with this cost?
+fn found(b i price:usize,in at cost:[usize])->Bool !{}
+  requires at.len==cost.len
+  ensures b>=at.len ==> !out
+  ensures out==(b<at.len && at[b]==i && cost[b]==price)
+= b<at.len && at[b]==i && cost[b]==price
+
+// Has every step that can cost nothing a move zs[i] that does?
+fn zeros(in null:[u32],in zs at cost:[usize])->Bool !{}
+  ensures null.len==0 && zs.len>0 ==> !out
+  ensures out==(at.len==cost.len && zs.len<=null.len && all(0,zs.len,|i| null[i]==1 ==> found(zs[i],i,0,at,cost)))
+= {
+  if at.len!=cost.len || zs.len>null.len { return false }
+  for i in 0..zs.len
+    invariant all(0,i,|j| null[j]==1 ==> found(zs[j],j,0,at,cost)) {
+    if null[i]==1 && !found(zs[i],i,0,at,cost) { return false }
+  }
+  true
+}
+
+// Add a move that costs nothing for step i if there is one. a and b are the
+// moves of its two sides.
+fn zero_next(in op null:[u32],in left right:[usize],mut t:Run,mut zs:Vec[usize],i a b:usize)->Unit !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<900000000000000000 && left.len==op.len && right.len==op.len && null.len==op.len && zs.len==i && i<900000000000000000
+  requires i<op.len ==> left[i]<=i && right[i]<=i && (op[i]==59 || op[i]==124 ==> left[i]<i && right[i]<i) && empty(op[i],null[i],null[left[i]],null[right[i]]) &&
+    (left[i]<i && null[left[i]]==1 ==> found(a,left[i],0,t.at,t.cost)) && (right[i]<i && null[right[i]]==1 ==> found(b,right[i],0,t.at,t.cost))
+  ensures op.len==0 && i==0 ==> zs.len>0
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=old(t.tag.len)+1 && zs.len==i+1
+  ensures (i<op.len && zeros(null,old(zs),old(t.at),old(t.cost))) ==> zeros(null,zs,t.at,t.cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  let live=i<op.len
+  let yes=live && null[i]==1
+  let o=if live then op[i] else 48
+  let nl=yes && null[left[i]]==1
+  let two=o==59 || o==124
+  let tag:u32=if o==49 then 113 else if o==42 then 102 else if o==59 then 106 else if nl then 108 else 114
+  let n=add_if(yes,op,left,right,mut t,tag,if two && nl then a else 0,if o==59 || (o==124 && !nl) then b else 0,i,0)
+  prove (live && zeros(null,old(zs),old(t.at),old(t.cost))) ==> zeros(null,zs,t.at,t.cost)
+  zs.push(n)
+}
+
+fn find_zeros(in op null:[u32],in left right:[usize],mut t:Run,mut zs:Vec[usize])->Unit !{alloc,state}
+  requires t.tag.len==0 && t.first.len==0 && t.second.len==0 && t.at.len==0 && t.cost.len==0 && zs.len==0 && op.len<100000000000000000 && left.len==op.len && right.len==op.len && null.len==op.len
+  requires op.len>0 ==> ordered(op,left,right)
+  requires op.len>0 ==> empties(op,null,left,right)
+  ensures zs.len==op.len
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=op.len
+  ensures zeros(null,zs,t.at,t.cost)
+  ensures runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  for i in 0..op.len
+    invariant t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=i && zs.len==i
+    invariant zeros(null,zs,t.at,t.cost)
+    invariant runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost) {
+    let l=left[i]
+    let r=right[i]
+    prove l<=i && r<=i && (op[i]==59 || op[i]==124 ==> l<i && r<i)
+    prove empty(op[i],null[i],null[l],null[r])
+    let a=if l<i then zs[l] else 0
+    let b=if r<i then zs[r] else 0
+    prove l<i && null[l]==1 ==> found(a,l,0,t.at,t.cost)
+    prove r<i && null[r]==1 ==> found(b,r,0,t.at,t.cost)
+    zero_next(op,null,left,right,mut t,mut zs,i,a,b)
+  }
+}
+
+// Can move d of the clean plan go back to step i? hf and hg are the steps of
+// its two parts.
+fn goes_back(d f g:usize,tag o nl:u32,i l r hf hg cost fcost scost:usize)->Bool !{}
+  ensures d==0 && tag==108 ==> !out
+  ensures out==(if tag==113 then o==49 && cost==0
+    else if tag==109 then o==97 && cost==1
+    else if tag==102 then o==42 && cost==0
+    else if tag==108 then f<d && cost==fcost && (o==124 && hf==l || o==59 && hf==i)
+    else if tag==114 then g<d && cost==scost && hg==r && (o==124 || o==59 && nl==1)
+    else f<d && g<d && hf==l && cost==fcost+scost && (tag==106 && o==59 && hg==r || (tag==106 || tag==110) && o==42 && hg==i))
+= {
+  if tag==113 { return o==49 && cost==0 }
+  if tag==109 { return o==97 && cost==1 }
+  if tag==102 { return o==42 && cost==0 }
+  if tag==108 { return f<d && cost==fcost && (o==124 && hf==l || o==59 && hf==i) }
+  if tag==114 { return g<d && cost==scost && hg==r && (o==124 || o==59 && nl==1) }
+  if f>=d || g>=d || hf!=l || cost<fcost || cost-fcost!=scost { return false }
+  (tag==106 && o==59 && hg==r) || ((tag==106 || tag==110) && o==42 && hg==i)
+}
+
+fn all_go_back(in tag:[u32],in first second cost home:[usize],in op null:[u32],in left right:[usize])->Bool !{}
+  ensures op.len==0 && tag.len>0 ==> !out
+  ensures out==(left.len==op.len && right.len==op.len && null.len==op.len && first.len==tag.len && second.len==tag.len && cost.len==tag.len && home.len==tag.len &&
+    all(0,tag.len,|d| first[d]<=d && second[d]<=d && home[d]<op.len && left[home[d]]<op.len && right[home[d]]<op.len &&
+      goes_back(d,first[d],second[d],tag[d],op[home[d]],null[left[home[d]]],home[d],left[home[d]],right[home[d]],home[first[d]],home[second[d]],cost[d],cost[first[d]],cost[second[d]])))
+= {
+  if left.len!=op.len || right.len!=op.len || null.len!=op.len || first.len!=tag.len || second.len!=tag.len || cost.len!=tag.len || home.len!=tag.len { return false }
+  for d in 0..tag.len
+    invariant all(0,d,|e| first[e]<=e && second[e]<=e && home[e]<op.len && left[home[e]]<op.len && right[home[e]]<op.len &&
+      goes_back(e,first[e],second[e],tag[e],op[home[e]],null[left[home[e]]],home[e],left[home[e]],right[home[e]],home[first[e]],home[second[e]],cost[e],cost[first[e]],cost[second[e]])) {
+    let f=first[d]
+    let g=second[d]
+    let i=home[d]
+    if f>d || g>d || i>=op.len { return false }
+    let l=left[i]
+    let r=right[i]
+    if l>=op.len || r>=op.len { return false }
+    if !goes_back(d,f,g,tag[d],op[i],null[l],i,l,r,home[f],home[g],cost[d],cost[f],cost[g]) { return false }
+  }
+  true
+}
+
+// Every move of a run of the clean plan can go back.
+fn all_return(in op null:[u32],in left right whole extra spare some from role:[usize],in op2:[u32],in left2 right2:[usize],in tag:[u32],in first second at cost home:[usize])->Unit !{}
+  requires first.len==tag.len && second.len==tag.len && cost.len==tag.len && at.len==tag.len && home.len==tag.len && left.len==op.len && right.len==op.len && null.len==op.len
+  requires tag.len>0 ==> ordered(op,left,right) && laid_out(whole,extra,spare,some,from,role)
+  requires whole.len==op.len && extra.len==op.len && spare.len==op.len && some.len==op.len && op2.len==from.len
+  requires tag.len>0 ==> cells(op,null,left,right,whole,extra,spare,some,from,role,op2,left2,right2)
+  requires tag.len>0 ==> runs(op2,left2,right2,tag,first,second,at,cost) && looked_up(from,at,home)
+  ensures all_go_back(tag,first,second,cost,home,op,null,left,right)
+= {
+  for d in 0..tag.len
+    invariant all(0,d,|e| first[e]<=e && second[e]<=e && home[e]<op.len && left[home[e]]<op.len && right[home[e]]<op.len &&
+      goes_back(e,first[e],second[e],tag[e],op[home[e]],null[left[home[e]]],home[e],left[home[e]],right[home[e]],home[first[e]],home[second[e]],cost[e],cost[first[e]],cost[second[e]])) {
+    let c=at[d]
+    let f=first[d]
+    let g=second[d]
+    prove one(d,f,g,tag[d],op2[c],left2[c],right2[c],c,at[f],at[g],cost[d],cost[f],cost[g])
+    let i=from[c]
+    prove home[d]==i && home[f]==from[at[f]] && home[g]==from[at[g]]
+    let l=left[i]
+    let r=right[i]
+    prove l<=i && r<=i
+    prove from[whole[i]]==i && from[extra[i]]==i && from[some[i]]==i && from[spare[i]]==i && role[spare[i]]==2 && spare[i]<from.len
+    prove from[whole[l]]==l && from[some[l]]==l && from[whole[r]]==r && from[some[r]]==r
+    prove cell(role[c],op[i],null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[r],some[r],op2[c],left2[c],right2[c])
+    prove cell(2,op[i],null[l],whole[i],extra[i],spare[i],some[i],whole[l],some[l],whole[r],some[r],op2[spare[i]],left2[spare[i]],right2[spare[i]])
+    prove op2[at[g]]!=48
+    prove goes_back(d,f,g,tag[d],op[i],null[l],i,l,r,home[f],home[g],cost[d],cost[f],cost[g])
+  }
+}
+
+// Are the first moves back in the plan? bs[d] is the copy of move d.
+fn returned(in home cost bs at costs:[usize])->Bool !{}
+  ensures home.len==0 && bs.len>0 ==> !out
+  ensures out==(at.len==costs.len && cost.len==home.len && bs.len<=home.len && all(0,bs.len,|d| found(bs[d],home[d],cost[d],at,costs)))
+= {
+  if at.len!=costs.len || cost.len!=home.len || bs.len>home.len { return false }
+  for d in 0..bs.len
+    invariant all(0,d,|e| found(bs[e],home[e],cost[e],at,costs)) {
+    if !found(bs[d],home[d],cost[d],at,costs) { return false }
+  }
+  true
+}
+
+// Take move d back to step i. bf and bg are the copies of its parts and z is a
+// move of the left side that costs nothing. A right side that stood alone gets
+// its left side back. The pick around a sequence goes away.
+fn back_next(in op null:[u32],in left right home cost zs:[usize],mut t:Run,mut bs:Vec[usize],d f g:usize,tag o nl:u32,i l r hf hg price fcost scost bf bg z:usize)->Unit !{alloc,state}
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<900000000000000000 && left.len==op.len && right.len==op.len && bs.len==d && d<900000000000000000
+  requires tag>=1 ==> goes_back(d,f,g,tag,o,nl,i,l,r,hf,hg,price,fcost,scost) && i<op.len && op[i]==o && left[i]==l && right[i]==r &&
+    (f<d ==> found(bf,hf,fcost,t.at,t.cost)) && (g<d ==> found(bg,hg,scost,t.at,t.cost)) && (nl==1 ==> found(z,l,0,t.at,t.cost))
+  ensures d==0 ==> bs.len>0
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=old(t.tag.len)+1 && bs.len==d+1
+  ensures (tag>=1 && d<home.len && cost.len==home.len && home[d]==i && cost[d]==price && returned(home,cost,old(bs),old(t.at),old(t.cost))) ==> returned(home,cost,bs,t.at,t.cost)
+  ensures zeros(null,zs,old(t.at),old(t.cost)) ==> zeros(null,zs,t.at,t.cost)
+  ensures runs(op,left,right,old(t.tag),old(t.first),old(t.second),old(t.at),old(t.cost)) ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+= {
+  let alone=o==59 && tag==114
+  let skip=tag<1 || (o==59 && tag==108)
+  let both=tag==106 || tag==110
+  let new=add_if(!skip,op,left,right,mut t,if alone then 106 else if tag==106 && o==42 then 110 else tag,
+    if alone then z else if both || tag==108 then bf else 0,if both || tag==114 then bg else 0,i,price)
+  let b=if skip then bf else new
+  prove tag>=1 ==> found(b,i,price,t.at,t.cost)
+  prove returned(home,cost,old(bs),old(t.at),old(t.cost)) ==> returned(home,cost,bs,t.at,t.cost)
+  bs.push(b)
+}
+
+// LAW: every run of a clean plan is a run of the plan with the same cost.
+fn back(in tag:[u32],in first second cost home:[usize],in op null:[u32],in left right zs:[usize],mut t:Run,mut bs:Vec[usize])->Unit !{alloc,state}
+  requires op.len>0 ==> runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  requires tag.len>0 ==> all_go_back(tag,first,second,cost,home,op,null,left,right)
+  requires t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=op.len && op.len<100000000000000000 && zs.len==op.len && bs.len==0 && tag.len<200000000000000000 && left.len==op.len && right.len==op.len && null.len==op.len && home.len==tag.len && cost.len==tag.len
+  requires op.len>0 ==> zeros(null,zs,t.at,t.cost)
+  ensures bs.len==tag.len
+  ensures t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=op.len+tag.len
+  ensures runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost)
+  ensures returned(home,cost,bs,t.at,t.cost)
+= {
+  for d in 0..tag.len
+    invariant t.first.len==t.tag.len && t.second.len==t.tag.len && t.at.len==t.tag.len && t.cost.len==t.tag.len && t.tag.len<=op.len+d && bs.len==d
+    invariant zeros(null,zs,t.at,t.cost)
+    invariant returned(home,cost,bs,t.at,t.cost)
+    invariant runs(op,left,right,t.tag,t.first,t.second,t.at,t.cost) {
+    let f=first[d]
+    let g=second[d]
+    let i=home[d]
+    let l=left[i]
+    prove goes_back(d,f,g,tag[d],op[i],null[l],i,l,right[i],home[f],home[g],cost[d],cost[f],cost[g]) && tag[d]>=1
+    let bf=if f<d then bs[f] else 0
+    let bg=if g<d then bs[g] else 0
+    prove f<d ==> found(bf,home[f],cost[f],t.at,t.cost)
+    prove g<d ==> found(bg,home[g],cost[g],t.at,t.cost)
+    prove null[l]==1 ==> found(zs[l],l,0,t.at,t.cost)
+    back_next(op,null,left,right,home,cost,zs,mut t,mut bs,d,f,g,tag[d],op[i],null[l],i,l,right[i],home[f],home[g],cost[d],cost[f],cost[g],bf,bg,zs[l])
+  }
+}
+
+fn no_moves()->Run !{alloc,state}
+  ensures out.tag.len==0 && out.first.len==0 && out.second.len==0 && out.at.len==0 && out.cost.len==0
+= Run(Vec[u32](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+
+// The two laws below build the clean plan and then test what they promise. The
+// proof says that the answer is always true.
+//
+// LAWS: no loop of the clean plan has a body that can cost nothing. Every run
+// of the plan is a run of its clean form with the same cost.
+pub fn clean_keeps(in op:[u32],in left right:[usize],in m:Run)->Bool !{alloc,state}
+  requires left.len==op.len && right.len==op.len && op.len<100000000000000000 && m.first.len==m.tag.len && m.second.len==m.tag.len && m.at.len==m.tag.len && m.cost.len==m.tag.len && m.tag.len<200000000000000000
+  requires op.len>0 ==> ordered(op,left,right)
+  requires m.tag.len>0 ==> runs(op,left,right,m.tag,m.first,m.second,m.at,m.cost)
+  ensures out
+= {
+  if op.len==0 || m.tag.len==0 { return true }
+  let null=find_empty(op,left,right)
+  let t=lay_out(op.len)
+  let mut left2=Vec[usize]()
+  let mut right2=Vec[usize]()
+  let op2=clean(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,mut left2,mut right2)
+  prove clean_ordered(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,op2,left2,right2)
+  let null2=find_empty(op2,left2,right2)
+  prove clean_proper(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,op2,null2,left2,right2)
+  let mut wat=Vec[usize]()
+  let mut sat=Vec[usize]()
+  look_up(t.whole,m.at,mut wat)
+  look_up(t.some,m.at,mut sat)
+  prove all_fit(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,op2,left2,right2,m.tag,m.first,m.second,m.at,m.cost,wat,sat)
+  let mut r=no_moves()
+  let mut ws=Vec[usize]()
+  let mut ss=Vec[usize]()
+  forward(m.tag,m.first,m.second,m.cost,wat,sat,op2,left2,right2,mut r,mut ws,mut ss)
+  let last=m.tag.len-1
+  let w=ws[last]
+  proper(op2,null2,left2) && runs(op2,left2,right2,r.tag,r.first,r.second,r.at,r.cost) && w<r.at.len && r.at[w]==t.whole[m.at[last]] && r.cost[w]==m.cost[last]
+}
+
+// LAW: every run of the clean plan is a run of the plan with the same cost. A
+// move at a cell of the clean plan comes back to the step of that cell.
+pub fn clean_adds_nothing(in op:[u32],in left right:[usize],in m:Run)->Bool !{alloc,state}
+  requires left.len==op.len && right.len==op.len && op.len<100000000000000000 && m.first.len==m.tag.len && m.second.len==m.tag.len && m.at.len==m.tag.len && m.cost.len==m.tag.len && m.tag.len<200000000000000000
+  requires op.len>0 ==> ordered(op,left,right)
+  ensures out
+= {
+  if op.len==0 || m.tag.len==0 { return true }
+  let null=find_empty(op,left,right)
+  let t=lay_out(op.len)
+  let mut left2=Vec[usize]()
+  let mut right2=Vec[usize]()
+  let op2=clean(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,mut left2,mut right2)
+  if !runs(op2,left2,right2,m.tag,m.first,m.second,m.at,m.cost) { return true }
+  let mut home=Vec[usize]()
+  look_up(t.from,m.at,mut home)
+  prove all_return(op,null,left,right,t.whole,t.extra,t.spare,t.some,t.from,t.role,op2,left2,right2,m.tag,m.first,m.second,m.at,m.cost,home)
+  let mut r=no_moves()
+  let mut zs=Vec[usize]()
+  let mut bs=Vec[usize]()
+  find_zeros(op,null,left,right,mut r,mut zs)
+  back(m.tag,m.first,m.second,m.cost,home,op,null,left,right,zs,mut r,mut bs)
+  let last=m.tag.len-1
+  let b=bs[last]
+  runs(op,left,right,r.tag,r.first,r.second,r.at,r.cost) && b<r.at.len && r.at[b]==t.from[m.at[last]] && r.cost[b]==m.cost[last]
+}
+
+fn step(mut op:Vec[u32],mut left right:Vec[usize],o:u32,l r:usize)->Unit !{alloc,state}
+  requires op.len<9 && left.len==op.len && right.len==op.len
+  ensures op.len==old(op.len)+1 && left.len==op.len && right.len==op.len
+= {
+  op.push(o)
+  left.push(l)
+  right.push(r)
+}
+
+fn note(mut m:Run,tag:u32,first second at cost:usize)->Unit !{alloc,state}
+  requires m.tag.len<9 && m.first.len==m.tag.len && m.second.len==m.tag.len && m.at.len==m.tag.len && m.cost.len==m.tag.len
+  ensures m.tag.len==old(m.tag.len)+1 && m.first.len==m.tag.len && m.second.len==m.tag.len && m.at.len==m.tag.len && m.cost.len==m.tag.len
+= {
+  m.tag.push(tag)
+  m.first.push(first)
+  m.second.push(second)
+  m.at.push(at)
+  m.cost.push(cost)
+}
+
+// The plan (a|1)* and a run with a round that acts, an empty round and a stop.
+fn main()->usize !{alloc,state}
+  ensures out<=1
+= {
+  let mut op=Vec[u32]()
+  let mut left=Vec[usize]()
+  let mut right=Vec[usize]()
+  step(mut op,mut left,mut right,97,0,0)
+  step(mut op,mut left,mut right,49,0,0)
+  step(mut op,mut left,mut right,124,0,1)
+  step(mut op,mut left,mut right,42,2,0)
+  let mut m=no_moves()
+  note(mut m,109,0,0,0,1)
+  note(mut m,108,0,0,2,1)
+  note(mut m,113,0,0,1,0)
+  note(mut m,114,0,2,2,0)
+  note(mut m,102,0,0,3,0)
+  note(mut m,110,3,4,3,0)
+  note(mut m,110,1,5,3,1)
+  if !ordered(op,left,right) || !runs(op,left,right,m.tag,m.first,m.second,m.at,m.cost) { return 1 }
+  if clean_keeps(op,left,right,m) && clean_adds_nothing(op,left,right,m) then 0 else 1
+}

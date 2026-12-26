@@ -230,5 +230,186 @@
         "message": "verified source"
       }
     ]
+  },
+  {
+    "name": "hell.combinator_confluence",
+    "from": "evals/hell.combinator_confluence.bend",
+    "promises": [
+      {
+        "promise": "Any two finite walks of K and S steps from one term can both go on to a common term, again in K and S steps.",
+        "status": "weaker",
+        "law": "confluence",
+        "blockers": [
+          "may_always_refuse"
+        ],
+        "note": "Terms and steps are rows in tables, and a term is its row number. After Joined, the result spells out each new walk in single contractions, as a tree of rows: stay, contract a K, contract an S, first the left side and then the right, one walk after another. A step of the given walks may contract one place or several. The caller sets a limit, and the program may answer TooBig when one of its tables outgrows it. The contract doesn't ask whether the table had to grow that much, so a program that fills it for no reason and always refuses passes too."
+      },
+      {
+        "promise": "It holds for terms and walks of any size.",
+        "status": "weaker",
+        "law": "confluence",
+        "blockers": [
+          "unbounded_number"
+        ],
+        "note": "The limit is at most 10^16 rows. The table of steps gets about 16 times as large with every step of the second walk. In our example, 13 rows become 4,368 after two steps and 1,134,848 after four, so in practice that walk can only have a few steps. The first walk can be long. Removing unbounded_number alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/combinator_confluence.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hell.glob_backtrack_match",
+    "from": "evals/hell.glob_backtrack_match.bend",
+    "promises": [
+      {
+        "promise": "When the backtracking matcher says yes, the path fits the glob.",
+        "status": "proved",
+        "law": "cut",
+        "blockers": [],
+        "note": "We describe a fit with cuts that give each part of the glob its run of codes. A contract can't define the matcher by recursion alone, so the program fills a table with one cell for each part and place. The contracts of both matchers say that they return the table's answer, and cut turns a yes into cuts."
+      },
+      {
+        "promise": "When the path fits the glob, the backtracking matcher says yes.",
+        "status": "proved",
+        "law": "follow",
+        "blockers": [],
+        "note": "The proof follows any list of cuts from the start of the path to its end."
+      },
+      {
+        "promise": "The NFA gives the same answer as the backtracking matcher.",
+        "status": "proved",
+        "law": "nfa",
+        "blockers": [],
+        "note": "A clause in the contract of nfa. The NFA keeps one mark for every state at every place of the path, not only the last set."
+      },
+      {
+        "promise": "Shortening two runs of one class in a row to one run keeps the answer.",
+        "status": "proved",
+        "law": "squash_keeps",
+        "blockers": [],
+        "note": "The program builds both globs with their tables and proves that their answers match. The shorter glob drops the later of two equal stars, not the first, and has no star right after an equal one."
+      },
+      {
+        "promise": "The live set never holds a state twice.",
+        "status": "proved",
+        "law": "dedup",
+        "blockers": [],
+        "note": "Proved in a second file, where the live set is a list of state numbers with its own dedup. The matcher marks cells in its table instead. It makes one cell for each state and place, but its contracts don't rule out two cells standing for the same state and place."
+      },
+      {
+        "promise": "Dropping repeated states twice is the same as dropping them once.",
+        "status": "proved",
+        "law": "dedup_twice",
+        "blockers": [],
+        "note": "Proved for the list of states in the second file. The contract of dedup also says that no state is lost and none is new."
+      },
+      {
+        "promise": "Every path either fits a glob or can't fit it, and the program says which.",
+        "status": "proved",
+        "law": "decide",
+        "blockers": [],
+        "note": "decide returns Fits with cuts that show it, or Differs. After Differs the table that it leaves behind refuses the path, and no_cuts proves that no cuts at all fit then. It can also answer TooBig, but only when the glob or the path has a billion entries or more."
+      },
+      {
+        "promise": "A state finds itself in a list that starts with it.",
+        "status": "proved",
+        "law": "finds_itself",
+        "blockers": [],
+        "note": "Proved in the second file."
+      },
+      {
+        "promise": "A live set accepts every path that one of its states accepts.",
+        "status": "weaker",
+        "law": "sim",
+        "blockers": [
+          "about_one_glob"
+        ],
+        "note": "The contract of sim says exactly when a live set accepts, not only that it does. But all its states belong to one glob, and Bend's law allows any list of globs."
+      },
+      {
+        "promise": "When the NFA says yes, the path fits the glob.",
+        "status": "proved",
+        "law": "cut",
+        "blockers": [],
+        "note": "The NFA answers what the table says too, so the law about the backtracking matcher covers both."
+      },
+      {
+        "promise": "When the path fits the glob, the NFA says yes.",
+        "status": "proved",
+        "law": "follow",
+        "blockers": [],
+        "note": "The same in the other direction."
+      },
+      {
+        "promise": "It works for codes, globs and paths of any size.",
+        "status": "weaker",
+        "law": "decide",
+        "blockers": [
+          "unbounded_number",
+          "recursion_depth"
+        ],
+        "note": "Codes are u32 numbers. The glob and the path have to be shorter than 10^18. At a billion entries or more, decide may answer TooBig and squash_keeps may skip the comparison. Slop allows 512 nested calls, so decide runs the backtracking matcher only when the glob and the path have 500 entries or fewer together. Neither blocker alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/glob_backtrack_match.slop",
+        "expect": "pass",
+        "message": "verified source"
+      },
+      {
+        "file": "hard/glob_live_set.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
+  },
+  {
+    "name": "hell.loop_normalization",
+    "from": "evals/hell.loop_normalization.bend",
+    "promises": [
+      {
+        "promise": "No loop of the clean plan has a body that can finish without cost.",
+        "status": "proved",
+        "law": "clean_keeps",
+        "blockers": [],
+        "note": "Plans are tables of steps, and a step comes after the steps that it's made of. The clean plan gets four cells for every step, so the proof can look at one cell at a time."
+      },
+      {
+        "promise": "Every cost that a plan can have is also a cost of its clean form.",
+        "status": "proved",
+        "law": "clean_keeps",
+        "blockers": [],
+        "note": "A run is a table of moves. The program turns any run of the plan into a run of the clean plan with the same cost and the contract says that this always works."
+      },
+      {
+        "promise": "Every cost of the clean plan is also a cost of the plan.",
+        "status": "proved",
+        "law": "clean_adds_nothing",
+        "blockers": [],
+        "note": "The same in the other direction. A table that isn't a run of the clean plan ends the check early."
+      },
+      {
+        "promise": "It holds for plans, runs and costs of any size.",
+        "status": "weaker",
+        "law": "clean_keeps",
+        "blockers": [
+          "unbounded_number"
+        ],
+        "note": "Every cost has to fit in 64 bits, a plan has fewer than 10^17 steps and a run fewer than 2*10^17 moves. Removing unbounded_number alone would be enough."
+      }
+    ],
+    "checks": [
+      {
+        "file": "hard/loop_normalization.slop",
+        "expect": "pass",
+        "message": "verified source"
+      }
+    ]
   }
 ]

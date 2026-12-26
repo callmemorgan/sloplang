@@ -523,8 +523,12 @@ def homework():
 
 
 def answers():
-    """Return our Slop answers to Bend's evals. They are the larger programs."""
-    return {name: s for name, s, _, _ in homework() if HERE in s.parents}
+    """Return our Slop answers to Bend's evals. They are the larger programs.
+
+    The recorded numbers are from before we had the last three.
+    """
+    later = "hell.combinator_confluence", "hell.glob_backtrack_match", "hell.loop_normalization"
+    return {name: s for name, s, _, _ in homework() if HERE in s.parents and name not in later}
 
 
 def tasks(work, pool, full):

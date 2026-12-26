@@ -1,0 +1,1539 @@
+// Two reductions from one SK term meet again. The proof has three parts. dev[t]
+// is term t with every place contracted that it has. Any step from t can go on to
+// dev[t] in one more step, whatever it contracted. So a walk can follow a step of
+// another walk, and at the end both walks are spelled out in single contractions.
+
+// Terms live in a table. root[t] is the name of the atom at the left end of
+// term t, where 1 is K, 2 is S and any other number is a free atom. args[t] says
+// how many arguments it has. A term without arguments is that atom. Any other
+// term applies term fun[t] to term arg[t], which both come earlier. y[t] is the
+// argument before the last one and x[t] the one before that.
+//
+// So K x y is a term with root 1 and two arguments, and S x y z has root 2 and
+// three. id[t] is t, and the proofs use it to pick the terms that they look at.
+fn terms(in id root args fun arg y x:[usize])->Bool !{}
+  ensures root.len<id.len ==> !out
+  ensures out==(root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len &&
+    all(0,id.len,|t| id[t]==t && args[id[t]]<=t && (args[id[t]]>0 ==> fun[id[t]]<t && arg[id[t]]<t && root[id[t]]==root[fun[id[t]]] && args[id[t]]==args[fun[id[t]]]+1 &&
+      (args[id[t]]>=2 ==> y[id[t]]==arg[fun[id[t]]]) && (args[id[t]]>=3 ==> x[id[t]]==y[fun[id[t]]]))))
+= {
+  if root.len!=id.len || args.len!=id.len || fun.len!=id.len || arg.len!=id.len || y.len!=id.len || x.len!=id.len { return false }
+  for t in 0..id.len
+    invariant all(0,t,|u| id[u]==u && args[id[u]]<=u && (args[id[u]]>0 ==> fun[id[u]]<u && arg[id[u]]<u && root[id[u]]==root[fun[id[u]]] && args[id[u]]==args[fun[id[u]]]+1 &&
+      (args[id[u]]>=2 ==> y[id[u]]==arg[fun[id[u]]]) && (args[id[u]]>=3 ==> x[id[u]]==y[fun[id[u]]]))) {
+    if id[t]!=t { return false }
+    let n=args[t]
+    if n>t { return false }
+    if n>0 {
+      let f=fun[t]
+      if f>=t || arg[t]>=t { return false }
+      if root[t]!=root[f] || args[f]!=n-1 { return false }
+      if (n>=2 && y[t]!=arg[f]) || (n>=3 && x[t]!=y[f]) { return false }
+    }
+  }
+  true
+}
+
+// Is term t the application of f to a?
+fn apply(in args fun arg:[usize],t f a:usize)->Bool !{}
+  requires fun.len==args.len && arg.len==args.len
+  ensures t>=args.len ==> !out
+  ensures out==(t<args.len && args[t]>0 && fun[t]==f && arg[t]==a)
+= t<args.len && args[t]>0 && fun[t]==f && arg[t]==a
+
+// A step contracts one place in a term or several places at once. Its rule is 0
+// for an atom that stays, 1 for steps on both sides of an application, 2 for
+// K x y to x and 3 for S x y z to x z (y z). The steps inside x, y and z come
+// earlier in the table. They are a, b and c, they start at sa, sb and sc and end
+// at da, db and dc. The step itself goes from s to d.
+fn step_ok(p rule a b c s d sa sb sc da db dc:usize,in root args fun arg y x:[usize])->Bool !{}
+  requires root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len
+  ensures s>=args.len ==> !out
+  ensures out==(s<args.len && d<args.len &&
+    (if rule==0 then args[s]==0 && d==s
+      else if rule==1 then a<p && b<p && apply(args,fun,arg,s,sa,sb) && apply(args,fun,arg,d,da,db)
+      else if rule==2 then a<p && root[s]==1 && args[s]==2 && y[s]==sa && d==da
+      else rule==3 && a<p && b<p && c<p && root[s]==2 && args[s]==3 && x[s]==sa && y[s]==sb && arg[s]==sc &&
+        args[d]>0 && apply(args,fun,arg,fun[d],da,dc) && apply(args,fun,arg,arg[d],db,dc)))
+= {
+  if s>=args.len || d>=args.len { return false }
+  if rule==0 { return args[s]==0 && d==s }
+  if rule==1 { return a<p && b<p && apply(args,fun,arg,s,sa,sb) && apply(args,fun,arg,d,da,db) }
+  if rule==2 { return a<p && root[s]==1 && args[s]==2 && y[s]==sa && d==da }
+  if rule!=3 || a>=p || b>=p || c>=p { return false }
+  if root[s]!=2 || args[s]!=3 || args[d]<1 { return false }
+  x[s]==sa && y[s]==sb && arg[s]==sc && apply(args,fun,arg,fun[d],da,dc) && apply(args,fun,arg,arg[d],db,dc)
+}
+
+fn steps(in root args fun arg y x num rule a b c src dst:[usize])->Bool !{}
+  ensures rule.len<num.len ==> !out
+  ensures out==(root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    rule.len==num.len && a.len==num.len && b.len==num.len && c.len==num.len && src.len==num.len && dst.len==num.len &&
+    all(0,num.len,|p| num[p]==p && a[num[p]]<num.len && b[num[p]]<num.len && c[num[p]]<num.len &&
+      step_ok(p,rule[num[p]],a[num[p]],b[num[p]],c[num[p]],src[num[p]],dst[num[p]],src[a[num[p]]],src[b[num[p]]],src[c[num[p]]],dst[a[num[p]]],dst[b[num[p]]],dst[c[num[p]]],root,args,fun,arg,y,x)))
+= {
+  if root.len!=args.len || fun.len!=args.len || arg.len!=args.len || y.len!=args.len || x.len!=args.len { return false }
+  if rule.len!=num.len || a.len!=num.len || b.len!=num.len || c.len!=num.len || src.len!=num.len || dst.len!=num.len { return false }
+  for p in 0..num.len
+    invariant all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len && c[num[q]]<num.len &&
+      step_ok(q,rule[num[q]],a[num[q]],b[num[q]],c[num[q]],src[num[q]],dst[num[q]],src[a[num[q]]],src[b[num[q]]],src[c[num[q]]],dst[a[num[q]]],dst[b[num[q]]],dst[c[num[q]]],root,args,fun,arg,y,x)) {
+    let i=a[p]
+    let j=b[p]
+    let k=c[p]
+    if num[p]!=p { return false }
+    if i>=num.len || j>=num.len || k>=num.len { return false }
+    if !step_ok(p,rule[p],i,j,k,src[p],dst[p],src[i],src[j],src[k],dst[i],dst[j],dst[k],root,args,fun,arg,y,x) { return false }
+  }
+  true
+}
+
+// d is term t after a step that contracts every place it can. dev has the same
+// for the terms before t.
+fn dev_ok(t d:usize,in root args fun arg y x dev:[usize])->Bool !{}
+  requires root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len
+  ensures t>=args.len ==> !out
+  ensures out==(t<args.len && d<args.len && (if args[t]==0 then d==t
+    else fun[t]<dev.len && arg[t]<dev.len &&
+      (if root[t]==1 && args[t]==2 then y[t]<dev.len && d==dev[y[t]]
+        else if root[t]==2 && args[t]==3 then y[t]<dev.len && x[t]<dev.len && args[d]>0 && apply(args,fun,arg,fun[d],dev[x[t]],dev[arg[t]]) && apply(args,fun,arg,arg[d],dev[y[t]],dev[arg[t]])
+        else apply(args,fun,arg,d,dev[fun[t]],dev[arg[t]]))))
+= {
+  if t>=args.len || d>=args.len { return false }
+  if args[t]==0 { return d==t }
+  let f=fun[t]
+  let a=arg[t]
+  if f>=dev.len || a>=dev.len { return false }
+  let drop=root[t]==1 && args[t]==2
+  let copy=root[t]==2 && args[t]==3
+  if !drop && !copy { return apply(args,fun,arg,d,dev[f],dev[a]) }
+  let j=y[t]
+  if j>=dev.len { return false }
+  if drop { return d==dev[j] }
+  let i=x[t]
+  if i>=dev.len || args[d]<1 { return false }
+  apply(args,fun,arg,fun[d],dev[i],dev[a]) && apply(args,fun,arg,arg[d],dev[j],dev[a])
+}
+
+fn devs(in id root args fun arg y x dev:[usize])->Bool !{}
+  ensures dev.len>id.len ==> !out
+  ensures out==(root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len && dev.len<=id.len &&
+    all(0,dev.len,|t| id[t]==t && dev_ok(id[t],dev[id[t]],root,args,fun,arg,y,x,dev)))
+= {
+  if root.len!=id.len || args.len!=id.len || fun.len!=id.len || arg.len!=id.len || y.len!=id.len || x.len!=id.len || dev.len>id.len { return false }
+  for t in 0..dev.len
+    invariant all(0,t,|u| id[u]==u && dev_ok(id[u],dev[id[u]],root,args,fun,arg,y,x,dev)) {
+    if id[t]!=t { return false }
+    if !dev_ok(t,dev[t],root,args,fun,arg,y,x,dev) { return false }
+  }
+  true
+}
+
+// Does the second table begin with all terms of the first?
+fn kept(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2:[usize])->Bool !{}
+  ensures id2.len<id.len ==> !out
+  ensures out==(root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len &&
+    root2.len==id2.len && args2.len==id2.len && fun2.len==id2.len && arg2.len==id2.len && y2.len==id2.len && x2.len==id2.len && id.len<=id2.len &&
+    all(0,id.len,|t| id[t]==t && id2[t]==t && root2[id[t]]==root[id[t]] && args2[id[t]]==args[id[t]] && fun2[id[t]]==fun[id[t]] && arg2[id[t]]==arg[id[t]] && y2[id[t]]==y[id[t]] && x2[id[t]]==x[id[t]]))
+= {
+  if root.len!=id.len || args.len!=id.len || fun.len!=id.len || arg.len!=id.len || y.len!=id.len || x.len!=id.len { return false }
+  if root2.len!=id2.len || args2.len!=id2.len || fun2.len!=id2.len || arg2.len!=id2.len || y2.len!=id2.len || x2.len!=id2.len || id.len>id2.len { return false }
+  for t in 0..id.len
+    invariant all(0,t,|u| id[u]==u && id2[u]==u && root2[id[u]]==root[id[u]] && args2[id[u]]==args[id[u]] && fun2[id[u]]==fun[id[u]] && arg2[id[u]]==arg[id[u]] && y2[id[u]]==y[id[u]] && x2[id[u]]==x[id[u]]) {
+    if id[t]!=t || id2[t]!=t { return false }
+    if root2[t]!=root[t] || args2[t]!=args[t] || fun2[t]!=fun[t] || arg2[t]!=arg[t] || y2[t]!=y[t] || x2[t]!=x[t] { return false }
+  }
+  true
+}
+
+fn kept_at(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2:[usize],t:usize)->Unit !{}
+  ensures kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) && t<id.len ==> t<id2.len && id2[t]==t && root2[t]==root[t] && args2[t]==args[t] && fun2[t]==fun[t] && arg2[t]==arg[t] && y2[t]==y[t] && x2[t]==x[t]
+= {
+  if t>=id.len || !kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) { return () }
+  prove id[t]==t
+}
+
+// Does ys begin with all of xs?
+fn starts(in xs ys:[usize])->Bool !{}
+  ensures ys.len<xs.len ==> !out
+  ensures out==(xs.len<=ys.len && all(0,xs.len,|i| ys[i]==xs[i]))
+= {
+  if xs.len>ys.len { return false }
+  for i in 0..xs.len
+    invariant all(0,i,|j| ys[j]==xs[j]) {
+    if ys[i]!=xs[i] { return false }
+  }
+  true
+}
+
+// More terms change nothing for the steps.
+fn same_steps(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2 num rule a b c src dst:[usize])->Unit !{}
+  ensures kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) && steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) ==> steps(root2,args2,fun2,arg2,y2,x2,num,rule,a,b,c,src,dst)
+= {
+  if !kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) || !steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) { return () }
+  for p in 0..num.len
+    invariant all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len && c[num[q]]<num.len &&
+      step_ok(q,rule[num[q]],a[num[q]],b[num[q]],c[num[q]],src[num[q]],dst[num[q]],src[a[num[q]]],src[b[num[q]]],src[c[num[q]]],dst[a[num[q]]],dst[b[num[q]]],dst[c[num[q]]],root2,args2,fun2,arg2,y2,x2)) {
+    prove num[p]==p
+    prove step_ok(p,rule[p],a[p],b[p],c[p],src[p],dst[p],src[a[p]],src[b[p]],src[c[p]],dst[a[p]],dst[b[p]],dst[c[p]],root,args,fun,arg,y,x)
+    let d=dst[p]
+    let f=if args[d]>0 then fun[d] else d
+    let e=if args[d]>0 then arg[d] else d
+    prove id2[src[p]]==src[p] && id2[d]==d
+    prove rule[p]==3 ==> f<args.len && e<args.len && id2[f]==f && id2[e]==e
+    prove step_ok(p,rule[p],a[p],b[p],c[p],src[p],dst[p],src[a[p]],src[b[p]],src[c[p]],dst[a[p]],dst[b[p]],dst[c[p]],root2,args2,fun2,arg2,y2,x2)
+  }
+}
+
+fn last_dev(in id root args fun arg y x dev:[usize],n:usize)->Unit !{}
+  requires root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len && dev.len==n+1 && dev.len<=id.len
+  ensures all(0,n,|t| id[t]==t && dev_ok(id[t],dev[id[t]],root,args,fun,arg,y,x,dev)) && id[n]==n && dev_ok(n,dev[n],root,args,fun,arg,y,x,dev) ==> devs(id,root,args,fun,arg,y,x,dev)
+= ()
+
+// More terms change nothing for the developed ones.
+fn same_devs(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2 dev:[usize])->Unit !{}
+  ensures kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) && devs(id,root,args,fun,arg,y,x,dev) ==> devs(id2,root2,args2,fun2,arg2,y2,x2,dev)
+= {
+  if !kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) || !devs(id,root,args,fun,arg,y,x,dev) { return () }
+  for t in 0..dev.len
+    invariant all(0,t,|u| id2[u]==u && dev_ok(id2[u],dev[id2[u]],root2,args2,fun2,arg2,y2,x2,dev)) {
+    prove id[t]==t
+    prove dev_ok(t,dev[t],root,args,fun,arg,y,x,dev)
+    let d=dev[t]
+    prove id2[t]==t && id2[d]==d
+    prove root[t]==2 && args[t]==3 ==> fun[d]<args.len && arg[d]<args.len && id2[fun[d]]==fun[d] && id2[arg[d]]==arg[d]
+    prove dev_ok(t,dev[t],root2,args2,fun2,arg2,y2,x2,dev)
+  }
+}
+
+fn more_devs(in id root args fun arg y x dev dev2:[usize])->Unit !{}
+  ensures devs(id,root,args,fun,arg,y,x,dev) && starts(dev,dev2) && dev2.len==dev.len+1 && dev.len<id.len && id[dev.len]==dev.len && dev_ok(dev.len,dev2[dev.len],root,args,fun,arg,y,x,dev) ==> devs(id,root,args,fun,arg,y,x,dev2)
+= {
+  let n=dev.len
+  if !devs(id,root,args,fun,arg,y,x,dev) || !starts(dev,dev2) || n>=id.len || dev2.len<=n { return () }
+  if dev2.len-1!=n || id[n]!=n { return () }
+  if !dev_ok(n,dev2[n],root,args,fun,arg,y,x,dev) { return () }
+  prove dev_ok(n,dev2[n],root,args,fun,arg,y,x,dev2)
+  for t in 0..n
+    invariant all(0,t,|u| id[u]==u && dev_ok(id[u],dev2[id[u]],root,args,fun,arg,y,x,dev2)) {
+    prove id[t]==t && dev2[t]==dev[t]
+    prove dev_ok(t,dev[t],root,args,fun,arg,y,x,dev)
+    prove dev_ok(t,dev2[t],root,args,fun,arg,y,x,dev2)
+  }
+  prove last_dev(id,root,args,fun,arg,y,x,dev2,n)
+}
+
+// The parts of a term come before it.
+fn parts(in id root args fun arg y x:[usize],t:usize)->Unit !{}
+  ensures terms(id,root,args,fun,arg,y,x) && t<id.len ==> id[t]==t && args[t]<=t && (args[t]>0 ==> fun[t]<t && arg[t]<t && root[t]==root[fun[t]] && args[t]==args[fun[t]]+1 && (args[t]>=2 ==> y[t]==arg[fun[t]] && y[t]<t) && (args[t]>=3 ==> x[t]==y[fun[t]] && x[t]<t))
+= {
+  if t>=id.len || !terms(id,root,args,fun,arg,y,x) { return () }
+  prove id[t]==t
+  if args[t]==0 { return () }
+  prove id[fun[t]]==fun[t]
+  if args[t]<3 { return () }
+  prove id[fun[fun[t]]]==fun[fun[t]]
+}
+
+fn dev_fits(in id root args fun arg y x dev:[usize],t:usize)->Unit !{}
+  ensures devs(id,root,args,fun,arg,y,x,dev) && t<dev.len ==> dev[t]<id.len
+= {
+  if t>=dev.len || !devs(id,root,args,fun,arg,y,x,dev) { return () }
+  prove id[t]==t
+}
+
+type Terms = {id:Vec[usize],root:Vec[usize],args:Vec[usize],fun:Vec[usize],arg:Vec[usize],y:Vec[usize],x:Vec[usize]}
+
+fn even(in id root args fun arg y x:[usize])->Bool !{}
+  ensures root.len<id.len ==> !out
+  ensures out==(root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len)
+= root.len==id.len && args.len==id.len && fun.len==id.len && arg.len==id.len && y.len==id.len && x.len==id.len
+
+// Add the application of f to a, or an atom without use when on is false.
+fn node(mut t:Terms,on:Bool,f a:usize)->usize !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<1000000000000000000
+  requires on ==> f<t.id.len && a<t.id.len && t.args[f]<=f
+  ensures out<t.id.len
+  ensures out==old(t.id.len) && t.id.len==out+1 && even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && (on ==> apply(t.args,t.fun,t.arg,out,f,a))
+  ensures terms(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x)) ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures terms(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x)) ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+= {
+  let n=t.id.len
+  let r=if on then t.root[f] else 0
+  let k=if on then t.args[f]+1 else 0
+  let y=if on then t.arg[f] else 0
+  let x=if on then t.y[f] else 0
+  t.id.push(n)
+  t.root.push(r)
+  t.args.push(k)
+  t.fun.push(if on then f else 0)
+  t.arg.push(if on then a else 0)
+  t.y.push(y)
+  t.x.push(x)
+  n
+}
+
+// Add three terms. The last one applies u to w, or when copy is true it applies
+// u w to v w.
+fn three(mut t:Terms,on copy:Bool,u v w:usize)->usize !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<900000000000000000
+  requires t.id.len>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  requires on ==> u<t.id.len && v<t.id.len && w<t.id.len
+  requires copy ==> on
+  ensures old(t.id.len)==0 ==> t.id.len==3
+  ensures t.id.len==old(t.id.len)+3
+  ensures old(t.id.len)>0 ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && out<t.args.len && (on ==> (if copy then t.args[out]>0 && apply(t.args,t.fun,t.arg,t.fun[out],u,w) && apply(t.args,t.fun,t.arg,t.arg[out],v,w) else apply(t.args,t.fun,t.arg,out,u,w)))
+= {
+  if on {
+    prove parts(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,u)
+    prove parts(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,v)
+  }
+  let l=node(mut t,copy,if copy then u else 0,if copy then w else 0)
+  let r=node(mut t,copy,if copy then v else 0,if copy then w else 0)
+  prove parts(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,l)
+  let d=node(mut t,on,if copy then l else u,if copy then r else w)
+  prove t.id[l]==l && t.id[r]==r
+  prove copy ==> apply(t.args,t.fun,t.arg,l,u,w) && apply(t.args,t.fun,t.arg,r,v,w) && apply(t.args,t.fun,t.arg,d,l,r)
+  d
+}
+
+// Develop term dev.len.
+fn develop_next(mut t:Terms,mut dev:Vec[usize])->Unit !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<900000000000000000 && dev.len<=t.id.len
+  requires t.id.len>0 ==> dev.len<t.id.len && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+  ensures old(t.id.len)==0 ==> t.id.len==3 && dev.len==1
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && dev.len==old(dev.len)+1 && t.id.len==old(t.id.len)+3
+  ensures old(t.id.len)>0 ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)>0 ==> devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+= {
+  let n=dev.len
+  let k=if n<t.id.len then t.args[n] else 0
+  let on=k>0
+  if on { prove parts(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,n) }
+  let r=if on then t.root[n] else 0
+  let drop=on && r==1 && k==2
+  let copy=on && r==2 && k==3
+  let f=if on then t.fun[n] else 0
+  let z=if on then t.arg[n] else 0
+  let j=if drop || copy then t.y[n] else 0
+  let i=if copy then t.x[n] else f
+  prove on ==> f<n && z<n && i<n && j<n
+  if on {
+    prove dev_fits(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev,z)
+    prove dev_fits(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev,i)
+    prove dev_fits(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev,j)
+  }
+  let u=if on then dev[i] else 0
+  let v=if on then dev[j] else 0
+  let w=if on then dev[z] else 0
+  let d=three(mut t,on && !drop,copy,u,v,w)
+  prove same_devs(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+  let e=if !on then n else if drop then v else d
+  prove kept_at(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,n)
+  prove old(t.id.len)>0 ==> dev_ok(n,e,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+  prove old(t.id.len)>0 ==> devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+  dev.push(e)
+  prove more_devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,old(dev),dev)
+}
+
+// Develop every term.
+fn develop(mut t:Terms,mut dev:Vec[usize])->Unit !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<200000000000000000 && dev.len==0
+  requires t.id.len>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)==0 ==> t.id.len==0 && dev.len==0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && dev.len==old(t.id.len) && t.id.len<=4*dev.len
+  ensures old(t.id.len)>0 ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures old(t.id.len)>0 ==> devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+= {
+  let m=t.id.len
+  for n in 0..m
+    invariant even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && dev.len==n && m<=t.id.len && t.id.len<=m+3*n
+    invariant m>0 ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant m>0 ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant m>0 ==> devs(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev) {
+    develop_next(mut t,mut dev)
+  }
+}
+
+type Steps = {num:Vec[usize],rule:Vec[usize],a:Vec[usize],b:Vec[usize],c:Vec[usize],src:Vec[usize],dst:Vec[usize]}
+
+// What the table says about step p.
+fn step_at(in root args fun arg y x num rule a b c src dst:[usize],p:usize)->Unit !{}
+  ensures steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) && p<num.len ==> num[p]==p && a[p]<num.len && b[p]<num.len && c[p]<num.len &&
+    step_ok(p,rule[p],a[p],b[p],c[p],src[p],dst[p],src[a[p]],src[b[p]],src[c[p]],dst[a[p]],dst[b[p]],dst[c[p]],root,args,fun,arg,y,x)
+= {
+  if p>=num.len || !steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) { return () }
+  prove num[p]==p
+}
+
+fn last_step(in root args fun arg y x num rule a b c src dst:[usize],p:usize)->Unit !{}
+  requires root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    rule.len==num.len && a.len==num.len && b.len==num.len && c.len==num.len && src.len==num.len && dst.len==num.len && num.len==p+1
+  requires num[p]==p
+  ensures all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len && c[num[q]]<num.len &&
+    step_ok(q,rule[num[q]],a[num[q]],b[num[q]],c[num[q]],src[num[q]],dst[num[q]],src[a[num[q]]],src[b[num[q]]],src[c[num[q]]],dst[a[num[q]]],dst[b[num[q]]],dst[c[num[q]]],root,args,fun,arg,y,x)) &&
+    num[p]==p && a[p]<num.len && b[p]<num.len && c[p]<num.len && step_ok(p,rule[p],a[p],b[p],c[p],src[p],dst[p],src[a[p]],src[b[p]],src[c[p]],dst[a[p]],dst[b[p]],dst[c[p]],root,args,fun,arg,y,x) ==>
+    steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst)
+= ()
+
+fn flat(in num rule a b c src dst:[usize])->Bool !{}
+  ensures rule.len<num.len ==> !out
+  ensures out==(rule.len==num.len && a.len==num.len && b.len==num.len && c.len==num.len && src.len==num.len && dst.len==num.len)
+= rule.len==num.len && a.len==num.len && b.len==num.len && c.len==num.len && src.len==num.len && dst.len==num.len
+
+// Do the later tables begin with all earlier steps?
+fn grown(in num src dst num2 src2 dst2:[usize])->Bool !{}
+  ensures num2.len<num.len ==> !out
+  ensures out==(src.len==num.len && dst.len==num.len && src2.len==num2.len && dst2.len==num2.len && num.len<=num2.len && all(0,num.len,|p| num2[p]==num[p] && src2[p]==src[p] && dst2[p]==dst[p]))
+= {
+  if src.len!=num.len || dst.len!=num.len || src2.len!=num2.len || dst2.len!=num2.len || num.len>num2.len { return false }
+  for p in 0..num.len
+    invariant all(0,p,|q| num2[q]==num[q] && src2[q]==src[q] && dst2[q]==dst[q]) {
+    if num2[p]!=num[p] || src2[p]!=src[p] || dst2[p]!=dst[p] { return false }
+  }
+  true
+}
+
+fn grown_on(in num src dst num2 src2 dst2 num3 src3 dst3:[usize])->Unit !{}
+  ensures grown(num,src,dst,num2,src2,dst2) && grown(num2,src2,dst2,num3,src3,dst3) ==> grown(num,src,dst,num3,src3,dst3)
+= ()
+
+// Are the entries of the first n steps in xs below m?
+fn low(in num xs:[usize],n m:usize)->Bool !{}
+  ensures n>num.len ==> !out
+  ensures out==(n<=num.len && xs.len==num.len && all(0,n,|r| num[r]==r && xs[num[r]]<m))
+= {
+  if n>num.len || xs.len!=num.len { return false }
+  for r in 0..n
+    invariant all(0,r,|q| num[q]==q && xs[num[q]]<m) {
+    if num[r]!=r { return false }
+    if xs[r]>=m { return false }
+  }
+  true
+}
+
+fn low_at(in num xs:[usize],n m r:usize)->Unit !{}
+  ensures low(num,xs,n,m) && r<n ==> r<num.len && num[r]==r && xs[r]<m
+= {
+  if r>=n || !low(num,xs,n,m) { return () }
+  prove num[r]==r
+}
+
+fn same_low(in num src dst num2 src2 dst2:[usize],n m:usize)->Unit !{}
+  requires src2.len==num2.len && dst2.len==num2.len
+  ensures grown(num,src,dst,num2,src2,dst2) && low(num,src,n,m) ==> low(num2,src2,n,m)
+  ensures grown(num,src,dst,num2,src2,dst2) && low(num,dst,n,m) ==> low(num2,dst2,n,m)
+= ()
+
+// One more step that starts below m.
+fn more_low(in num src dst num2 src2 dst2:[usize],m:usize)->Unit !{}
+  requires src2.len==num2.len && dst2.len==num2.len && num2.len==num.len+1
+  ensures grown(num,src,dst,num2,src2,dst2) && low(num,src,num.len,m) && num2[num.len]==num.len && src2[num.len]<m ==> low(num2,src2,num2.len,m)
+= ()
+
+// Add a step to a table that has one. Its unused parts are 0. The proofs only
+// speak about the table when on is true.
+fn put(mut p:Steps,in root args fun arg y x:[usize],on:Bool,rule a b c s d m:usize)->usize !{alloc,state}
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len<900000000000000000
+  requires on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && a<p.num.len && b<p.num.len && c<p.num.len && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    step_ok(p.num.len,rule,a,b,c,s,d,p.src[a],p.src[b],p.src[c],p.dst[a],p.dst[b],p.dst[c],root,args,fun,arg,y,x)
+  ensures !on ==> p.num.len>0
+  ensures out==old(p.num.len) && p.num.len==out+1 && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && out<p.num.len && p.src[out]==s && p.dst[out]==d
+  ensures on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures on && s<m && low(old(p.num),old(p.src),old(p.num.len),m) ==> low(p.num,p.src,p.num.len,m)
+  ensures on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+= {
+  let n=p.num.len
+  p.num.push(n)
+  p.rule.push(rule)
+  p.a.push(a)
+  p.b.push(b)
+  p.c.push(c)
+  p.src.push(s)
+  p.dst.push(d)
+  if on && fun.len==args.len && arg.len==args.len && root.len==args.len && y.len==args.len && x.len==args.len { prove last_step(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,n) }
+  if on { prove more_low(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,m) }
+  n
+}
+
+// up[t] is a step from term t to dev[t].
+fn rises(in id dev up src dst:[usize])->Bool !{}
+  ensures up.len>dev.len ==> !out
+  ensures out==(dev.len<=id.len && up.len<=dev.len && dst.len==src.len && all(0,up.len,|t| id[t]==t && up[id[t]]<src.len && src[up[id[t]]]==t && dst[up[id[t]]]==dev[id[t]]))
+= {
+  if dev.len>id.len || up.len>dev.len || dst.len!=src.len { return false }
+  for t in 0..up.len
+    invariant all(0,t,|u| id[u]==u && up[id[u]]<src.len && src[up[id[u]]]==u && dst[up[id[u]]]==dev[id[u]]) {
+    if id[t]!=t { return false }
+    let p=up[t]
+    if p>=src.len { return false }
+    if src[p]!=t || dst[p]!=dev[t] { return false }
+  }
+  true
+}
+
+fn rise_at(in id dev up src dst:[usize],t:usize)->Unit !{}
+  ensures rises(id,dev,up,src,dst) && t<up.len ==> t<dev.len && up[t]<src.len && src[up[t]]==t && dst[up[t]]==dev[t]
+= {
+  if t>=up.len || !rises(id,dev,up,src,dst) { return () }
+  prove id[t]==t
+}
+
+// More steps change nothing for the first ones.
+fn same_rises(in num src dst num2 src2 dst2 id dev up:[usize])->Unit !{}
+  requires src2.len==num2.len && dst2.len==num2.len
+  ensures grown(num,src,dst,num2,src2,dst2) && rises(id,dev,up,src,dst) ==> rises(id,dev,up,src2,dst2)
+= ()
+
+fn more_rises(in id dev up up2 src dst:[usize])->Unit !{}
+  requires up2.len==up.len+1
+  ensures rises(id,dev,up,src,dst) && starts(up,up2) && up.len<dev.len && id[up.len]==up.len && up2[up.len]<src.len && src[up2[up.len]]==up.len && dst[up2[up.len]]==dev[up.len] ==> rises(id,dev,up2,src,dst)
+= ()
+
+// The steps start and end at terms.
+fn steps_low(in root args fun arg y x num rule a b c src dst:[usize])->Unit !{}
+  ensures steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) ==> low(num,src,num.len,args.len) && low(num,dst,num.len,args.len)
+= {
+  if !steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) { return () }
+  for r in 0..num.len
+    invariant all(0,r,|q| num[q]==q && src[num[q]]<args.len && dst[num[q]]<args.len) {
+    prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,r)
+  }
+}
+
+fn dev_at(in id root args fun arg y x dev:[usize],t:usize)->Unit !{}
+  ensures devs(id,root,args,fun,arg,y,x,dev) && t<dev.len ==> dev_ok(t,dev[t],root,args,fun,arg,y,x,dev)
+= {
+  if t>=dev.len || !devs(id,root,args,fun,arg,y,x,dev) { return () }
+  prove id[t]==t
+}
+
+// Make a step to dev[t] for every term t that has one.
+fn rise(mut p:Steps,mut up:Vec[usize],in id root args fun arg y x dev:[usize])->Unit !{alloc,state}
+  requires dev.len<200000000000000000 && p.num.len<200000000000000000 && up.len==0
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires dev.len>0 ==> low(p.num,p.src,p.num.len,dev.len)
+  requires dev.len>0 ==> p.num.len>0 && terms(id,root,args,fun,arg,y,x) && devs(id,root,args,fun,arg,y,x,dev) && steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures dev.len==0 ==> up.len==0 && p.num.len==old(p.num.len)
+  ensures up.len==dev.len && p.num.len==old(p.num.len)+dev.len && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures dev.len>0 ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures dev.len>0 ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures dev.len>0 ==> rises(id,dev,up,p.src,p.dst)
+  ensures dev.len>0 ==> low(p.num,p.src,p.num.len,dev.len)
+= {
+  for t in 0..dev.len
+    invariant up.len==t && p.num.len==old(p.num.len)+t && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+    invariant dev.len>0 ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+    invariant dev.len>0 ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+    invariant dev.len>0 ==> low(p.num,p.src,p.num.len,dev.len)
+    invariant dev.len>0 ==> rises(id,dev,up,p.src,p.dst) {
+    prove parts(id,root,args,fun,arg,y,x,t)
+    prove dev_at(id,root,args,fun,arg,y,x,dev,t)
+    let k=args[t]
+    let drop=root[t]==1 && k==2
+    let copy=root[t]==2 && k==3
+    let i=if k==0 then t else if drop then y[t] else if copy then x[t] else fun[t]
+    let j=if k==0 || drop then t else if copy then y[t] else arg[t]
+    let l=if copy then arg[t] else t
+    prove (i==t || i<t) && (j==t || j<t) && (l==t || l<t)
+    prove rise_at(id,dev,up,p.src,p.dst,i)
+    prove rise_at(id,dev,up,p.src,p.dst,j)
+    prove rise_at(id,dev,up,p.src,p.dst,l)
+    ghost num0=p.num
+    ghost src0=p.src
+    ghost dst0=p.dst
+    ghost up0=up
+    let q=put(mut p,root,args,fun,arg,y,x,true,if k==0 then 0 else if drop then 2 else if copy then 3 else 1,if i<t then up[i] else 0,if j<t then up[j] else 0,if l<t then up[l] else 0,t,dev[t],dev.len)
+    prove same_rises(num0,src0,dst0,p.num,p.src,p.dst,id,dev,up)
+    up.push(q)
+    prove more_rises(id,dev,up0,up,p.src,p.dst)
+  }
+}
+
+// Both sides of an application step. When its start can contract at the top,
+// the step went through K x or S x y piece by piece, and so its end can too.
+fn inner(in id root args fun arg y x num rule a b c src dst:[usize],r:usize)->Unit !{}
+  requires steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst)
+  ensures r<num.len && num[r]==r && rule[r]==1 && terms(id,root,args,fun,arg,y,x) && root[src[r]]==1 && args[src[r]]==2 ==>
+    a[r]<r && rule[a[r]]==1 && b[a[r]]<r && src[b[a[r]]]==y[src[r]] && root[dst[r]]==1 && args[dst[r]]==2 && y[dst[r]]==dst[b[a[r]]]
+  ensures r<num.len && num[r]==r && rule[r]==1 && terms(id,root,args,fun,arg,y,x) && root[src[r]]==2 && args[src[r]]==3 ==>
+    a[r]<r && rule[a[r]]==1 && b[a[r]]<r && src[b[a[r]]]==y[src[r]] && a[a[r]]<r && b[a[a[r]]]<r && src[b[a[a[r]]]]==x[src[r]] &&
+    root[dst[r]]==2 && args[dst[r]]==3 && y[dst[r]]==dst[b[a[r]]] && x[dst[r]]==dst[b[a[a[r]]]] && arg[dst[r]]==dst[b[r]]
+= {
+  if r>=num.len || !terms(id,root,args,fun,arg,y,x) { return () }
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,r)
+  let s=src[r]
+  let copy=root[s]==2 && args[s]==3
+  if rule[r]!=1 || !(copy || (root[s]==1 && args[s]==2)) { return () }
+  let f=a[r]
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,f)
+  prove parts(id,root,args,fun,arg,y,x,s)
+  prove parts(id,root,args,fun,arg,y,x,dst[r])
+  prove parts(id,root,args,fun,arg,y,x,src[f])
+  prove parts(id,root,args,fun,arg,y,x,dst[f])
+  prove rule[f]==1
+  let g=a[f]
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,g)
+  prove parts(id,root,args,fun,arg,y,x,src[g])
+  prove parts(id,root,args,fun,arg,y,x,dst[g])
+  if !copy {
+    prove rule[g]==0
+    return ()
+  }
+  prove rule[g]==1
+  let h=a[g]
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,h)
+  prove parts(id,root,args,fun,arg,y,x,src[h])
+  prove rule[h]==0
+}
+// tri[r] is a step from the end of step r to dev of its start. It closes the
+// triangle.
+fn falls(in num src dst dev tri:[usize])->Bool !{}
+  ensures tri.len>num.len ==> !out
+  ensures out==(tri.len<=num.len && src.len==num.len && dst.len==num.len && all(0,tri.len,|r| num[r]==r && tri[num[r]]<num.len && src[num[r]]<dev.len && src[tri[num[r]]]==dst[num[r]] && dst[tri[num[r]]]==dev[src[num[r]]]))
+= {
+  if tri.len>num.len || src.len!=num.len || dst.len!=num.len { return false }
+  for r in 0..tri.len
+    invariant all(0,r,|q| num[q]==q && tri[num[q]]<num.len && src[num[q]]<dev.len && src[tri[num[q]]]==dst[num[q]] && dst[tri[num[q]]]==dev[src[num[q]]]) {
+    if num[r]!=r { return false }
+    let t=tri[r]
+    if t>=num.len || src[r]>=dev.len { return false }
+    if src[t]!=dst[r] || dst[t]!=dev[src[r]] { return false }
+  }
+  true
+}
+
+fn fall_at(in num src dst dev tri:[usize],r:usize)->Unit !{}
+  ensures falls(num,src,dst,dev,tri) && r<tri.len ==> r<num.len && tri[r]<num.len && src[r]<dev.len && src[tri[r]]==dst[r] && dst[tri[r]]==dev[src[r]]
+= {
+  if r>=tri.len || !falls(num,src,dst,dev,tri) { return () }
+  prove num[r]==r
+}
+
+fn same_falls(in num src dst num2 src2 dst2 dev tri:[usize])->Unit !{}
+  requires src2.len==num2.len && dst2.len==num2.len
+  ensures grown(num,src,dst,num2,src2,dst2) && falls(num,src,dst,dev,tri) ==> falls(num2,src2,dst2,dev,tri)
+= ()
+
+fn more_falls(in num src dst dev tri tri2:[usize])->Unit !{}
+  requires tri2.len==tri.len+1
+  ensures falls(num,src,dst,dev,tri) && starts(tri,tri2) && tri.len<num.len && num[tri.len]==tri.len && tri2[tri.len]<num.len && src[tri.len]<dev.len && src[tri2[tri.len]]==dst[tri.len] && dst[tri2[tri.len]]==dev[src[tri.len]] ==>
+    falls(num,src,dst,dev,tri2)
+= ()
+
+// Add the steps from u z and v z that the step from d to e needs, where i, j and
+// l are the steps for u, v and z. Without both they are two steps without use.
+fn pair(mut p:Steps,in root args fun arg y x:[usize],on both:Bool,i j l d e m:usize)->Unit !{alloc,state}
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len<850000000000000000
+  requires on && both ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && fun.len==args.len && arg.len==args.len && d<args.len && e<args.len && i<p.num.len && j<p.num.len && l<p.num.len && args[d]>0 && args[e]>0 && fun[d]<=d && arg[d]<=d &&
+    apply(args,fun,arg,fun[d],p.src[i],p.src[l]) && apply(args,fun,arg,fun[e],p.dst[i],p.dst[l]) && apply(args,fun,arg,arg[d],p.src[j],p.src[l]) && apply(args,fun,arg,arg[e],p.dst[j],p.dst[l])
+  requires on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && args.len>0 && args[0]==0 && p.num.len>0
+  ensures !on ==> p.src.len>0
+  ensures p.num.len==old(p.num.len)+2 && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on && both ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && old(p.num.len)+1<p.num.len && d<args.len && e<args.len && fun.len==args.len && arg.len==args.len &&
+    p.src[old(p.num.len)]==fun[d] && p.dst[old(p.num.len)]==fun[e] && p.src[old(p.num.len)+1]==arg[d] && p.dst[old(p.num.len)+1]==arg[e]
+  ensures on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures on && d<m && low(old(p.num),old(p.src),old(p.num.len),m) ==> low(p.num,p.src,p.num.len,m)
+  ensures on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+= {
+  let two=on && both
+  let one=if two then 1 else 0
+  let h=put(mut p,root,args,fun,arg,y,x,on,one,if two then i else 0,if two then l else 0,0,if two then fun[d] else 0,if two then fun[e] else 0,m)
+  prove on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  let k=put(mut p,root,args,fun,arg,y,x,on,one,if two then j else 0,if two then l else 0,0,if two then arg[d] else 0,if two then arg[e] else 0,m)
+  prove k==old(p.num.len)+1 && k<p.src.len && h<p.src.len
+}
+
+// Add the step from d to e. With both it steps on both sides of u z and v z,
+// where i, j and l are the steps for u, v and z. Else its rule is given.
+fn close(mut p:Steps,in root args fun arg y x:[usize],on both:Bool,rule i j l d e m:usize)->usize !{alloc,state}
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len<800000000000000000
+  requires on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && args.len>0 && args[0]==0
+  requires on && both ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && fun.len==args.len && arg.len==args.len && d<args.len && e<args.len && i<p.num.len && j<p.num.len && l<p.num.len && args[d]>0 && args[e]>0 && fun[d]<=d && arg[d]<=d &&
+    apply(args,fun,arg,fun[d],p.src[i],p.src[l]) && apply(args,fun,arg,fun[e],p.dst[i],p.dst[l]) && apply(args,fun,arg,arg[d],p.src[j],p.src[l]) && apply(args,fun,arg,arg[e],p.dst[j],p.dst[l])
+  requires on && !both ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && i<p.num.len && j<p.num.len && l<p.num.len && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    step_ok(p.num.len,rule,i,j,l,d,e,p.src[i],p.src[j],p.src[l],p.dst[i],p.dst[j],p.dst[l],root,args,fun,arg,y,x)
+  ensures !on ==> p.src.len>0
+  ensures p.num.len==old(p.num.len)+3 && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && out<p.num.len && p.src[out]==d && p.dst[out]==e
+  ensures on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures on && d<m && low(old(p.num),old(p.src),old(p.num.len),m) ==> low(p.num,p.src,p.num.len,m)
+  ensures on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+= {
+  let two=on && both
+  let n=p.num.len
+  pair(mut p,root,args,fun,arg,y,x,on,both,i,j,l,d,e,m)
+  prove on ==> i<n && j<n && l<n && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.src[i]==old(p.src[i]) && p.src[j]==old(p.src[j]) && p.src[l]==old(p.src[l]) && p.dst[i]==old(p.dst[i]) && p.dst[j]==old(p.dst[j]) && p.dst[l]==old(p.dst[l])
+  put(mut p,root,args,fun,arg,y,x,on,if two then 1 else rule,if two then n else i,if two then n+1 else j,if two then 0 else l,d,e,m)
+}
+
+// How to close the triangle of step r. With skip on, step t does it already.
+type Plan = {skip:Bool,both:Bool,t:usize,rule:usize,i:usize,j:usize,l:usize,d:usize,e:usize}
+
+fn plan(in id root args fun arg y x dev up tri num rule a b c src dst:[usize],on:Bool,r n:usize)->Plan !{}
+  requires on ==> terms(id,root,args,fun,arg,y,x) && devs(id,root,args,fun,arg,y,x,dev) && steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) && args.len>0
+  requires on ==> rises(id,dev,up,src,dst) && up.len==dev.len && low(num,src,n,dev.len) && falls(num,src,dst,dev,tri) && tri.len==r && r<n
+  ensures !on ==> out.skip
+  ensures on ==> r<num.len && num[r]==r && src[r]<dev.len && dst[r]<args.len && flat(num,rule,a,b,c,src,dst) && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len
+  ensures on && out.skip ==> out.d==0 && flat(num,rule,a,b,c,src,dst) && r<num.len && src[r]<dev.len && out.t<num.len && src[out.t]==dst[r] && dst[out.t]==dev[src[r]]
+  ensures on && !out.skip ==> flat(num,rule,a,b,c,src,dst) && r<num.len && src[r]<dev.len && out.d==dst[r] && out.e==dev[src[r]]
+  ensures on && out.both ==> flat(num,rule,a,b,c,src,dst) && fun.len==args.len && arg.len==args.len && out.d<args.len && out.e<args.len && out.i<num.len && out.j<num.len && out.l<num.len && args[out.d]>0 && args[out.e]>0 && fun[out.d]<=out.d && arg[out.d]<=out.d &&
+    apply(args,fun,arg,fun[out.d],src[out.i],src[out.l]) && apply(args,fun,arg,fun[out.e],dst[out.i],dst[out.l]) && apply(args,fun,arg,arg[out.d],src[out.j],src[out.l]) && apply(args,fun,arg,arg[out.e],dst[out.j],dst[out.l])
+  ensures on && !out.both ==> flat(num,rule,a,b,c,src,dst) && out.i<num.len && out.j<num.len && out.l<num.len && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    step_ok(num.len,out.rule,out.i,out.j,out.l,out.d,out.e,src[out.i],src[out.j],src[out.l],dst[out.i],dst[out.j],dst[out.l],root,args,fun,arg,y,x)
+= {
+  if !on { return Plan(true,false,0,0,0,0,0,0,0) }
+  prove low_at(num,src,n,dev.len,r)
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,r)
+  let s=src[r]
+  let d=dst[r]
+  let e=dev[s]
+  prove dev_at(id,root,args,fun,arg,y,x,dev,s)
+  prove rise_at(id,dev,up,src,dst,s)
+  prove parts(id,root,args,fun,arg,y,x,s)
+  prove parts(id,root,args,fun,arg,y,x,0)
+  let k=rule[r]
+  if k==0 { return Plan(true,false,up[s],0,0,0,0,0,0) }
+  let f=a[r]
+  prove fall_at(num,src,dst,dev,tri,f)
+  if k==2 { return Plan(true,false,tri[f],0,0,0,0,0,0) }
+  let q=b[r]
+  prove fall_at(num,src,dst,dev,tri,q)
+  if k==3 {
+    let z=c[r]
+    prove fall_at(num,src,dst,dev,tri,z)
+    prove parts(id,root,args,fun,arg,y,x,d)
+    let i=tri[f]
+    let j=tri[q]
+    let l=tri[z]
+    prove args[d]>0 && args[e]>0 && apply(args,fun,arg,fun[d],src[i],src[l]) && apply(args,fun,arg,fun[e],dst[i],dst[l])
+    prove apply(args,fun,arg,arg[d],src[j],src[l]) && apply(args,fun,arg,arg[e],dst[j],dst[l])
+    return Plan(false,true,0,0,i,j,l,d,e)
+  }
+  prove inner(id,root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,r)
+  if args[s]==2 && root[s]==1 {
+    prove fall_at(num,src,dst,dev,tri,b[f])
+    let i=tri[b[f]]
+    prove step_ok(num.len,2,i,0,0,d,e,src[i],src[0],src[0],dst[i],dst[0],dst[0],root,args,fun,arg,y,x)
+    return Plan(false,false,0,2,i,0,0,d,e)
+  }
+  if args[s]==3 && root[s]==2 {
+    prove fall_at(num,src,dst,dev,tri,b[f])
+    prove fall_at(num,src,dst,dev,tri,b[a[f]])
+    let i=tri[b[a[f]]]
+    let j=tri[b[f]]
+    let l=tri[q]
+    prove step_ok(num.len,3,i,j,l,d,e,src[i],src[j],src[l],dst[i],dst[j],dst[l],root,args,fun,arg,y,x)
+    return Plan(false,false,0,3,i,j,l,d,e)
+  }
+  let i=tri[f]
+  let j=tri[q]
+  prove step_ok(num.len,1,i,j,0,d,e,src[i],src[j],src[0],dst[i],dst[j],dst[0],root,args,fun,arg,y,x)
+  Plan(false,false,0,1,i,j,0,d,e)
+}
+
+// Close the triangle of step r. More steps change nothing for the tables. When
+// deep is true, step r ends below dev.len, and then the new steps start there.
+fn fall_next(mut p:Steps,in id root args fun arg y x dev up tri:[usize],on deep:Bool,r n:usize)->usize !{alloc,state}
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len<800000000000000000
+  requires on ==> terms(id,root,args,fun,arg,y,x) && devs(id,root,args,fun,arg,y,x,dev) && steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && args.len>0
+  requires on ==> rises(id,dev,up,p.src,p.dst) && up.len==dev.len && low(p.num,p.src,n,dev.len) && falls(p.num,p.src,p.dst,dev,tri) && tri.len==r && r<n
+  requires on && deep ==> low(p.num,p.dst,n,dev.len) && low(p.num,p.src,p.num.len,dev.len)
+  ensures !on ==> p.num.len>0 && p.src.len>0
+  ensures p.num.len==old(p.num.len)+3 && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures on ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> low(p.num,p.src,n,dev.len)
+  ensures on && deep ==> low(p.num,p.dst,n,dev.len)
+  ensures on && deep ==> low(p.num,p.src,p.num.len,dev.len)
+  ensures on ==> rises(id,dev,up,p.src,p.dst)
+  ensures on ==> falls(p.num,p.src,p.dst,dev,tri)
+  ensures on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && r<p.num.len && p.num[r]==r && out<p.num.len && p.src[r]<dev.len && p.src[out]==p.dst[r] && p.dst[out]==dev[p.src[r]]
+= {
+  let q=plan(id,root,args,fun,arg,y,x,dev,up,tri,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,on,r,n)
+  if on { prove parts(id,root,args,fun,arg,y,x,0) }
+  if deep { prove low_at(p.num,p.dst,n,dev.len,r) }
+  prove on && deep ==> q.d<dev.len
+  let t=close(mut p,root,args,fun,arg,y,x,on,q.both,q.rule,q.i,q.j,q.l,q.d,q.e,dev.len)
+  prove same_low(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,n,dev.len)
+  prove same_rises(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,id,dev,up)
+  prove same_falls(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,dev,tri)
+  if q.skip then q.t else t
+}
+
+// LAW: a step to dev closes every triangle. Whatever step r contracted, the
+// other places can still contract from where it ended.
+fn fall(mut p:Steps,mut tri:Vec[usize],in id root args fun arg y x dev up:[usize],deep:Bool,n:usize)->Unit !{alloc,state}
+  requires n<200000000000000000 && p.num.len<200000000000000000 && tri.len==0 && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires n>0 ==> args.len>0 && terms(id,root,args,fun,arg,y,x) && devs(id,root,args,fun,arg,y,x,dev) && steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires n>0 ==> rises(id,dev,up,p.src,p.dst) && up.len==dev.len && low(p.num,p.src,n,dev.len)
+  requires n>0 && deep ==> low(p.num,p.dst,n,dev.len) && low(p.num,p.src,p.num.len,dev.len)
+  ensures n==0 ==> tri.len==0
+  ensures tri.len==n && p.num.len==old(p.num.len)+3*n && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures n>0 ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures n>0 ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures n>0 && deep ==> low(p.num,p.src,p.num.len,dev.len)
+  ensures n>0 ==> rises(id,dev,up,p.src,p.dst)
+  ensures n>0 ==> falls(p.num,p.src,p.dst,dev,tri)
+= {
+  for r in 0..n
+    invariant tri.len==r && p.num.len==old(p.num.len)+3*r && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+    invariant n>0 ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+    invariant n>0 ==> low(p.num,p.src,n,dev.len)
+    invariant n>0 && deep ==> low(p.num,p.dst,n,dev.len)
+    invariant n>0 && deep ==> low(p.num,p.src,p.num.len,dev.len)
+    invariant n>0 ==> steps(root,args,fun,arg,y,x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+    invariant n>0 ==> rises(id,dev,up,p.src,p.dst)
+    invariant n>0 ==> falls(p.num,p.src,p.dst,dev,tri) {
+    let t=fall_next(mut p,id,root,args,fun,arg,y,x,dev,up,tri,true,deep,r,n)
+    ghost tri0=tri
+    tri.push(t)
+    prove more_falls(p.num,p.src,p.dst,dev,tri0,tri)
+  }
+}
+// A walk is a list of steps. Step w[i] goes from term at[i] to term at[i+1], so
+// at has one entry more than w. All steps come before step n. pos[i] is i.
+fn chain(in pos src dst w at:[usize],n:usize)->Bool !{}
+  ensures at.len==0 ==> !out
+  ensures out==(n<=src.len && n<=dst.len && at.len==w.len+1 && w.len<=pos.len && all(0,w.len,|i| pos[i]==i && w[pos[i]]<n && src[w[pos[i]]]==at[pos[i]] && dst[w[pos[i]]]==at[pos[i]+1]))
+= {
+  if n>src.len || n>dst.len || at.len<1 { return false }
+  if at.len-1!=w.len || w.len>pos.len { return false }
+  for i in 0..w.len
+    invariant all(0,i,|j| pos[j]==j && w[pos[j]]<n && src[w[pos[j]]]==at[pos[j]] && dst[w[pos[j]]]==at[pos[j]+1]) {
+    if pos[i]!=i { return false }
+    let s=w[i]
+    if s>=n { return false }
+    if src[s]!=at[i] || dst[s]!=at[i+1] { return false }
+  }
+  true
+}
+
+fn chain_at(in pos src dst w at:[usize],n i:usize)->Unit !{}
+  ensures chain(pos,src,dst,w,at,n) && i<w.len ==> pos[i]==i && w[i]<n && src[w[i]]==at[i] && dst[w[i]]==at[i+1]
+= {
+  if i>=w.len || !chain(pos,src,dst,w,at,n) { return () }
+  prove pos[i]==i
+}
+
+// More steps change nothing for a walk.
+fn same_chain(in num src dst num2 src2 dst2 pos w at:[usize],n:usize)->Unit !{}
+  requires src2.len==num2.len && dst2.len==num2.len && n<=num.len
+  ensures grown(num,src,dst,num2,src2,dst2) && chain(pos,src,dst,w,at,n) ==> chain(pos,src2,dst2,w,at,n)
+= {
+  if !grown(num,src,dst,num2,src2,dst2) || !chain(pos,src,dst,w,at,n) { return () }
+  for i in 0..w.len
+    invariant all(0,i,|j| pos[j]==j && w[pos[j]]<n && src2[w[pos[j]]]==at[pos[j]] && dst2[w[pos[j]]]==at[pos[j]+1]) {
+    prove chain_at(pos,src,dst,w,at,n,i)
+  }
+}
+
+fn wide_chain(in pos src dst w at:[usize],n m:usize)->Unit !{}
+  requires n<=m && m<=src.len && m<=dst.len
+  ensures chain(pos,src,dst,w,at,n) ==> chain(pos,src,dst,w,at,m)
+= ()
+
+// One more step at the end of a walk.
+fn more_chain(in pos src dst w at w2 at2:[usize],n:usize)->Unit !{}
+  requires w2.len==w.len+1 && at2.len==at.len+1 && at.len>0
+  ensures chain(pos,src,dst,w,at,n) && starts(w,w2) && starts(at,at2) && w.len<pos.len && pos[w.len]==w.len && w2[w.len]<n && src[w2[w.len]]==at[at.len-1] && dst[w2[w.len]]==at2[at.len] ==> chain(pos,src,dst,w2,at2,n)
+= {
+  if !chain(pos,src,dst,w,at,n) || !starts(w,w2) || !starts(at,at2) || w.len>=pos.len { return () }
+  if pos[w.len]!=w.len || w2[w.len]>=n { return () }
+  if src[w2[w.len]]!=at[at.len-1] || dst[w2[w.len]]!=at2[at.len] { return () }
+  for i in 0..w2.len
+    invariant all(0,i,|j| pos[j]==j && w2[pos[j]]<n && src[w2[pos[j]]]==at2[pos[j]] && dst[w2[pos[j]]]==at2[pos[j]+1]) {
+    prove chain_at(pos,src,dst,w,at,n,i)
+    prove w2[i]<n && src[w2[i]]==at2[i] && dst[w2[i]]==at2[i+1]
+  }
+}
+
+fn under(in xs:[usize],m:usize)->Bool !{}
+  ensures xs.len==0 ==> out
+  ensures out==all(0,xs.len,|i| xs[i]<m)
+= {
+  for i in 0..xs.len
+    invariant all(0,i,|j| xs[j]<m) {
+    if xs[i]>=m { return false }
+  }
+  true
+}
+
+fn falls_under(in num src dst dev tri:[usize])->Unit !{}
+  ensures falls(num,src,dst,dev,tri) ==> under(tri,num.len)
+= {
+  if !falls(num,src,dst,dev,tri) { return () }
+  for r in 0..tri.len
+    invariant all(0,r,|q| tri[q]<num.len) {
+    prove fall_at(num,src,dst,dev,tri,r)
+  }
+}
+
+// Step h leaves the first term of a walk. Move the walk to the end of h: its
+// new terms are the end of h and then dev of each old term but the last. The
+// result is a step from the old last term to the new one.
+fn slide(mut w at:Vec[usize],in pos num src dst dev tri tri2:[usize],on:Bool,h:usize)->usize !{state}
+  requires at.len==w.len+1 && w.len<=pos.len && src.len==num.len && dst.len==num.len
+  requires on ==> chain(pos,src,dst,w,at,tri.len) && h<tri.len && h<src.len && src[h]==at[0]
+  requires on ==> falls(num,src,dst,dev,tri) && falls(num,src,dst,dev,tri2) && under(tri,tri2.len)
+  ensures on || at.len>0
+  ensures at.len==old(at.len) && w.len==old(w.len)
+  ensures on ==> chain(pos,src,dst,w,at,num.len)
+  ensures on ==> at.len>w.len && h<dst.len && at[0]==dst[h] && out<src.len && out<dst.len && src[out]==old(at[w.len]) && dst[out]==at[w.len]
+= {
+  let m=w.len
+  ghost w0=w
+  ghost at0=at
+  if on {
+    prove fall_at(num,src,dst,dev,tri,h)
+  }
+  let mut x=at[0]
+  let mut r=h
+  let mut s=if on then tri[h] else 0
+  at.set(0,if on then dst[h] else 0)
+  for i in 0..m
+    invariant w.len==m && at.len==m+1
+    invariant on ==> r<num.len && x<dev.len && x==at0[i] && src[r]==x && dst[r]==at[i]
+    invariant on ==> s<num.len && src[s]==at[i] && dst[s]==dev[x]
+    invariant all(i,m,|j| w[j]==w0[j]) && all(i+1,m+1,|j| at[j]==at0[j])
+    invariant on ==> at[0]==dst[h]
+    invariant on ==> all(0,i,|j| pos[j]==j && w[pos[j]]<num.len && src[w[pos[j]]]==at[pos[j]] && dst[w[pos[j]]]==at[pos[j]+1]) {
+    prove chain_at(pos,src,dst,w0,at0,tri.len,i)
+    let g=w[i]
+    let y=at[i+1]
+    prove on ==> g<tri.len && dst[g]==y && src[g]==x
+    prove fall_at(num,src,dst,dev,tri,g)
+    let t=if on then tri[g] else 0
+    prove fall_at(num,src,dst,dev,tri2,t)
+    w.set(i,s)
+    at.set(i+1,if on then dev[x] else 0)
+    x=y
+    r=t
+    s=if on then tri2[t] else 0
+  }
+  r
+}
+
+// Fewer steps, or terms that come earlier.
+fn less_low(in num xs:[usize],n m k:usize)->Unit !{}
+  ensures low(num,xs,n,m) && k<=n ==> low(num,xs,k,m)
+= ()
+
+// Move a walk to the end of step h, which leaves its first term. The result is a
+// step from the old end of the walk to its new end.
+fn strip(mut t:Terms,mut p:Steps,mut w at:Vec[usize],in pos:[usize],on:Bool,h:usize)->usize !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && t.id.len<=10000000000000000 && p.num.len<=10000000000000000
+  requires at.len==w.len+1 && w.len<=pos.len && on==(t.id.len>0)
+  requires on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && chain(pos,p.src,p.dst,w,at,p.num.len) && h<p.num.len && at.len>0 && p.src[h]==at[0]
+  ensures on || at.len>0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && at.len==old(at.len) && w.len==old(w.len) && on==(t.id.len>0)
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  ensures on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> chain(pos,p.src,p.dst,w,at,p.num.len)
+  ensures on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && at.len>w.len && h<p.num.len && at[0]==p.dst[h] && out<p.num.len && p.src[out]==old(at[w.len]) && p.dst[out]==at[w.len]
+= {
+  let k=p.num.len
+  let n=if on then k else 0
+  prove steps_low(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  let mut dev=Vec[usize]()
+  develop(mut t,mut dev)
+  prove same_steps(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  let mut up=Vec[usize]()
+  rise(mut p,mut up,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev)
+  prove same_low(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,k,dev.len)
+  prove less_low(p.num,p.src,p.num.len,dev.len,n)
+  let mut tri=Vec[usize]()
+  fall(mut p,mut tri,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev,up,true,n)
+  prove falls_under(p.num,p.src,p.dst,dev,tri)
+  ghost num1=p.num
+  ghost src1=p.src
+  ghost dst1=p.dst
+  prove on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  let n2=if on then p.num.len else 0
+  let mut tri2=Vec[usize]()
+  fall(mut p,mut tri2,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,dev,up,false,n2)
+  prove same_falls(num1,src1,dst1,p.num,p.src,p.dst,dev,tri)
+  prove on ==> grown(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst)
+  prove same_chain(old(p.num),old(p.src),old(p.dst),p.num,p.src,p.dst,pos,w,at,k)
+  if on { prove chain(pos,p.src,p.dst,w,at,tri.len) }
+  slide(mut w,mut at,pos,p.num,p.src,p.dst,dev,tri,tri2,on,h)
+}
+
+// A table that grew twice still begins with its first terms.
+fn kept_on(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2 id3 root3 args3 fun3 arg3 y3 x3:[usize])->Unit !{}
+  ensures kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) && kept(id2,root2,args2,fun2,arg2,y2,x2,id3,root3,args3,fun3,arg3,y3,x3) ==> kept(id,root,args,fun,arg,y,x,id3,root3,args3,fun3,arg3,y3,x3)
+= ()
+
+fn kept_all(in id root args fun arg y x:[usize])->Unit !{}
+  ensures terms(id,root,args,fun,arg,y,x) ==> kept(id,root,args,fun,arg,y,x,id,root,args,fun,arg,y,x)
+= ()
+
+// LAW: two walks from one term meet again. The first goes from at[0] to b and
+// the second from at[0] to c. Afterwards w goes from c to a term d and w2 goes
+// from b to d. The result is false when a table outgrows the limit.
+fn meet(mut t:Terms,mut p:Steps,mut w at:Vec[usize],in v vat pos:[usize],mut w2 at2:Vec[usize],on:Bool,limit:usize)->Bool !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && limit<=10000000000000000 && on==(t.id.len>0)
+  requires at.len==w.len+1 && w.len<=pos.len && vat.len==v.len+1 && v.len<=pos.len && w2.len==0 && at2.len==0
+  requires on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  requires on ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && chain(pos,p.src,p.dst,w,at,p.num.len) && chain(pos,p.src,p.dst,v,vat,p.num.len) && at.len>0 && vat.len>0 && at[0]==vat[0]
+  ensures on || at2.len>0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on ==> at.len==w.len+1 && w.len==old(w.len) && at2.len==w2.len+1 && w2.len<=v.len
+  ensures !out ==> t.id.len>limit || p.num.len>limit
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+  ensures on && out ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && chain(pos,p.src,p.dst,w,at,p.num.len) && at.len>0 && vat.len>v.len && at[0]==vat[v.len]
+  ensures on && out ==> flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && chain(pos,p.src,p.dst,w2,at2,p.num.len) && at2.len>w2.len && at.len>w.len && at2[0]==old(at[w.len]) && at2[w2.len]==at[w.len]
+= {
+  let m=w.len
+  at2.push(at[m])
+  let mut j=0
+  prove kept_all(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  while j<v.len && t.id.len<=limit && p.num.len<=limit
+    invariant even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && at.len==m+1 && w.len==m && j<=v.len && w2.len==j && at2.len==j+1 && on==(t.id.len>0)
+    invariant on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst)
+    invariant on ==> chain(pos,p.src,p.dst,w,at,p.num.len)
+    invariant on ==> chain(pos,p.src,p.dst,v,vat,p.num.len)
+    invariant on ==> chain(pos,p.src,p.dst,w2,at2,p.num.len)
+    invariant on ==> at[0]==vat[j] && at2[0]==old(at[w.len]) && at2[j]==at[m]
+    decreases v.len-j {
+    prove chain_at(pos,p.src,p.dst,v,vat,p.num.len,j)
+    ghost id0=t.id
+    ghost root0=t.root
+    ghost args0=t.args
+    ghost fun0=t.fun
+    ghost arg0=t.arg
+    ghost y0=t.y
+    ghost x0=t.x
+    ghost num0=p.num
+    ghost src0=p.src
+    ghost dst0=p.dst
+    let s=strip(mut t,mut p,mut w,mut at,pos,on,if on then v[j] else 0)
+    prove kept_on(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),id0,root0,args0,fun0,arg0,y0,x0,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    prove same_chain(num0,src0,dst0,p.num,p.src,p.dst,pos,v,vat,num0.len)
+    prove same_chain(num0,src0,dst0,p.num,p.src,p.dst,pos,w2,at2,num0.len)
+    prove on ==> num0.len<=p.num.len
+    if on {
+      prove wide_chain(pos,p.src,p.dst,v,vat,num0.len,p.num.len)
+      prove wide_chain(pos,p.src,p.dst,w2,at2,num0.len,p.num.len)
+    }
+    ghost was=w2
+    ghost wat=at2
+    w2.push(s)
+    at2.push(at[m])
+    prove more_chain(pos,p.src,p.dst,was,wat,w2,at2,p.num.len)
+    j=j+1
+  }
+  j==v.len
+}
+
+// A route spells a walk out in single contractions. Its kind is 0 for staying at
+// a term, 2 for K x y to x and 3 for S x y z to x z (y z). Kind 1 first takes
+// route a on the left side of an application and then route b on its right side.
+// Kind 4 takes route b after route a. A route goes from term f to term t, and
+// its parts a and b go from fa to ta and from fb to tb.
+fn route_ok(p kind a b f t fa ta fb tb:usize,in root args fun arg y x:[usize])->Bool !{}
+  requires root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len
+  ensures f>=args.len ==> !out
+  ensures out==(f<args.len && t<args.len &&
+    (if kind==0 then t==f
+      else if kind==1 then a<p && b<p && apply(args,fun,arg,f,fa,fb) && apply(args,fun,arg,t,ta,tb)
+      else if kind==2 then root[f]==1 && args[f]==2 && t==y[f]
+      else if kind==3 then root[f]==2 && args[f]==3 && args[t]>0 && apply(args,fun,arg,fun[t],x[f],arg[f]) && apply(args,fun,arg,arg[t],y[f],arg[f])
+      else kind==4 && a<p && b<p && f==fa && ta==fb && t==tb))
+= {
+  if f>=args.len || t>=args.len { return false }
+  if kind==0 { return t==f }
+  if kind==1 { return a<p && b<p && apply(args,fun,arg,f,fa,fb) && apply(args,fun,arg,t,ta,tb) }
+  if kind==2 { return root[f]==1 && args[f]==2 && t==y[f] }
+  if kind==3 {
+    if root[f]!=2 || args[f]!=3 || args[t]<1 { return false }
+    return apply(args,fun,arg,fun[t],x[f],arg[f]) && apply(args,fun,arg,arg[t],y[f],arg[f])
+  }
+  kind==4 && a<p && b<p && f==fa && ta==fb && t==tb
+}
+
+fn long(in num kind a b from to:[usize])->Bool !{}
+  ensures kind.len<num.len ==> !out
+  ensures out==(kind.len==num.len && a.len==num.len && b.len==num.len && from.len==num.len && to.len==num.len)
+= kind.len==num.len && a.len==num.len && b.len==num.len && from.len==num.len && to.len==num.len
+
+fn routes(in root args fun arg y x num kind a b from to:[usize])->Bool !{}
+  ensures kind.len<num.len ==> !out
+  ensures out==(root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    kind.len==num.len && a.len==num.len && b.len==num.len && from.len==num.len && to.len==num.len &&
+    all(0,num.len,|p| num[p]==p && a[num[p]]<num.len && b[num[p]]<num.len &&
+      route_ok(p,kind[num[p]],a[num[p]],b[num[p]],from[num[p]],to[num[p]],from[a[num[p]]],to[a[num[p]]],from[b[num[p]]],to[b[num[p]]],root,args,fun,arg,y,x)))
+= {
+  if root.len!=args.len || fun.len!=args.len || arg.len!=args.len || y.len!=args.len || x.len!=args.len { return false }
+  if kind.len!=num.len || a.len!=num.len || b.len!=num.len || from.len!=num.len || to.len!=num.len { return false }
+  for p in 0..num.len
+    invariant all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len &&
+      route_ok(q,kind[num[q]],a[num[q]],b[num[q]],from[num[q]],to[num[q]],from[a[num[q]]],to[a[num[q]]],from[b[num[q]]],to[b[num[q]]],root,args,fun,arg,y,x)) {
+    let i=a[p]
+    let j=b[p]
+    if num[p]!=p { return false }
+    if i>=num.len || j>=num.len { return false }
+    if !route_ok(p,kind[p],i,j,from[p],to[p],from[i],to[i],from[j],to[j],root,args,fun,arg,y,x) { return false }
+  }
+  true
+}
+
+fn last_route(in root args fun arg y x num kind a b from to:[usize],p:usize)->Unit !{}
+  requires root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    kind.len==num.len && a.len==num.len && b.len==num.len && from.len==num.len && to.len==num.len && num.len==p+1
+  requires num[p]==p
+  ensures all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len &&
+    route_ok(q,kind[num[q]],a[num[q]],b[num[q]],from[num[q]],to[num[q]],from[a[num[q]]],to[a[num[q]]],from[b[num[q]]],to[b[num[q]]],root,args,fun,arg,y,x)) &&
+    num[p]==p && a[p]<num.len && b[p]<num.len && route_ok(p,kind[p],a[p],b[p],from[p],to[p],from[a[p]],to[a[p]],from[b[p]],to[b[p]],root,args,fun,arg,y,x) ==> routes(root,args,fun,arg,y,x,num,kind,a,b,from,to)
+= ()
+
+fn route_at(in root args fun arg y x num kind a b from to:[usize],p:usize)->Unit !{}
+  ensures routes(root,args,fun,arg,y,x,num,kind,a,b,from,to) && p<num.len ==> from[p]<args.len && to[p]<args.len
+= {
+  if p>=num.len || !routes(root,args,fun,arg,y,x,num,kind,a,b,from,to) { return () }
+  prove num[p]==p
+}
+
+// More terms change nothing for the routes.
+fn same_routes(in id root args fun arg y x id2 root2 args2 fun2 arg2 y2 x2 num kind a b from to:[usize])->Unit !{}
+  ensures kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) && routes(root,args,fun,arg,y,x,num,kind,a,b,from,to) ==> routes(root2,args2,fun2,arg2,y2,x2,num,kind,a,b,from,to)
+= {
+  if !kept(id,root,args,fun,arg,y,x,id2,root2,args2,fun2,arg2,y2,x2) || !routes(root,args,fun,arg,y,x,num,kind,a,b,from,to) { return () }
+  for p in 0..num.len
+    invariant all(0,p,|q| num[q]==q && a[num[q]]<num.len && b[num[q]]<num.len &&
+      route_ok(q,kind[num[q]],a[num[q]],b[num[q]],from[num[q]],to[num[q]],from[a[num[q]]],to[a[num[q]]],from[b[num[q]]],to[b[num[q]]],root2,args2,fun2,arg2,y2,x2)) {
+    prove num[p]==p
+    prove route_ok(p,kind[p],a[p],b[p],from[p],to[p],from[a[p]],to[a[p]],from[b[p]],to[b[p]],root,args,fun,arg,y,x)
+    let d=to[p]
+    let f=if args[d]>0 then fun[d] else d
+    let e=if args[d]>0 then arg[d] else d
+    prove id2[from[p]]==from[p] && id2[d]==d
+    prove kind[p]==3 ==> f<args.len && e<args.len && id2[f]==f && id2[e]==e
+    prove route_ok(p,kind[p],a[p],b[p],from[p],to[p],from[a[p]],to[a[p]],from[b[p]],to[b[p]],root2,args2,fun2,arg2,y2,x2)
+  }
+}
+
+type Routes = {num:Vec[usize],kind:Vec[usize],a:Vec[usize],b:Vec[usize],from:Vec[usize],to:Vec[usize]}
+
+// Add a route. Its unused parts are 0.
+fn add(mut q:Routes,in root args fun arg y x:[usize],on:Bool,kind a b f t:usize)->usize !{alloc,state}
+  requires long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len<900000000000000000
+  requires on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  requires on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && a<q.num.len && b<q.num.len && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len &&
+    route_ok(q.num.len,kind,a,b,f,t,q.from[a],q.to[a],q.from[b],q.to[b],root,args,fun,arg,y,x)
+  ensures !on ==> q.num.len>0
+  ensures out==old(q.num.len) && q.num.len==out+1 && long(q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out<q.num.len && q.from[out]==f && q.to[out]==t
+  ensures on ==> grown(old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  ensures on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+= {
+  let n=q.num.len
+  q.num.push(n)
+  q.kind.push(kind)
+  q.a.push(a)
+  q.b.push(b)
+  q.from.push(f)
+  q.to.push(t)
+  if on && root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len { prove last_route(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to,n) }
+  n
+}
+
+// Add the route from m to d on both sides of both sides. i, j and l are the
+// routes from u, v and w, where m is u w (v w). They end at the parts of d.
+fn sides(mut q:Routes,in root args fun arg y x:[usize],on copy:Bool,i j l m d:usize)->usize !{alloc,state}
+  requires long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len<800000000000000000
+  requires on && copy ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && fun.len==args.len && arg.len==args.len && m<args.len && d<args.len && i<q.num.len && j<q.num.len && l<q.num.len && args[m]>0 && args[d]>0 &&
+    apply(args,fun,arg,fun[m],q.from[i],q.from[l]) && apply(args,fun,arg,fun[d],q.to[i],q.to[l]) && apply(args,fun,arg,arg[m],q.from[j],q.from[l]) && apply(args,fun,arg,arg[d],q.to[j],q.to[l])
+  requires on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to) && args.len>0 && q.num.len>0
+  ensures !on ==> q.from.len>0
+  ensures q.num.len==old(q.num.len)+3 && long(q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on && copy ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out<q.num.len && q.from[out]==m && q.to[out]==d
+  ensures on ==> grown(old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  ensures on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+= {
+  let two=on && copy
+  let one=if two then 1 else 0
+  let h=add(mut q,root,args,fun,arg,y,x,on,one,if two then i else 0,if two then l else 0,if two then fun[m] else 0,if two then fun[d] else 0)
+  let k=add(mut q,root,args,fun,arg,y,x,on,one,if two then j else 0,if two then l else 0,if two then arg[m] else 0,if two then arg[d] else 0)
+  prove two ==> h<q.num.len && long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.from[h]==fun[m] && q.to[h]==fun[d]
+  add(mut q,root,args,fun,arg,y,x,on,one,if two then h else 0,if two then k else 0,if two then m else 0,if two then d else 0)
+}
+
+// way[r] is a route from the start of step r to its end.
+fn ways(in num src dst way from to:[usize])->Bool !{}
+  ensures way.len>num.len ==> !out
+  ensures out==(way.len<=num.len && src.len==num.len && dst.len==num.len && to.len==from.len &&
+    all(0,way.len,|r| num[r]==r && way[num[r]]<from.len && from[way[num[r]]]==src[num[r]] && to[way[num[r]]]==dst[num[r]]))
+= {
+  if way.len>num.len || src.len!=num.len || dst.len!=num.len || to.len!=from.len { return false }
+  for r in 0..way.len
+    invariant all(0,r,|q| num[q]==q && way[num[q]]<from.len && from[way[num[q]]]==src[num[q]] && to[way[num[q]]]==dst[num[q]]) {
+    if num[r]!=r { return false }
+    let l=way[r]
+    if l>=from.len { return false }
+    if from[l]!=src[r] || to[l]!=dst[r] { return false }
+  }
+  true
+}
+
+fn way_at(in num src dst way from to:[usize],r:usize)->Unit !{}
+  ensures ways(num,src,dst,way,from,to) && r<way.len ==> r<num.len && way[r]<from.len && from[way[r]]==src[r] && to[way[r]]==dst[r]
+= {
+  if r>=way.len || !ways(num,src,dst,way,from,to) { return () }
+  prove num[r]==r
+}
+
+// More routes change nothing for the first ones.
+fn same_ways(in num src dst way q0 from0 to0 q from to:[usize])->Unit !{}
+  requires from.len==q.len && to.len==q.len
+  ensures grown(q0,from0,to0,q,from,to) && ways(num,src,dst,way,from0,to0) ==> ways(num,src,dst,way,from,to)
+= ()
+
+fn more_ways(in num src dst way way2 from to:[usize])->Unit !{}
+  requires way2.len==way.len+1
+  ensures ways(num,src,dst,way,from,to) && starts(way,way2) && way.len<num.len && num[way.len]==way.len && way2[way.len]<from.len && from[way2[way.len]]==src[way.len] && to[way2[way.len]]==dst[way.len] ==> ways(num,src,dst,way2,from,to)
+= ()
+
+// Spell out step r in single contractions. The top goes first, then the places
+// inside.
+fn spell_next(mut t:Terms,mut q:Routes,in way num rule a b c src dst:[usize],on:Bool,r:usize)->usize !{alloc,state}
+  requires on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to) && ways(num,src,dst,way,q.from,q.to) && way.len==r && r<num.len
+  requires on ==> t.id.len>0 && q.num.len>0 && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len<700000000000000000 && q.num.len<700000000000000000 && on==(t.id.len>0)
+  ensures !on ==> q.from.len>0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len==old(t.id.len)+3 && q.num.len==old(q.num.len)+5
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  ensures on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> ways(num,src,dst,way,q.from,q.to)
+  ensures on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out<q.num.len && r<src.len && r<dst.len && q.from[out]==src[r] && q.to[out]==dst[r]
+= {
+  if on {
+    prove step_at(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst,r)
+    prove parts(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,src[r])
+  }
+  let s=if on then src[r] else 0
+  let d=if on then dst[r] else 0
+  let k=if on then rule[r] else 0
+  let app=on && k==1
+  let drop=on && k==2
+  let copy=on && k==3
+  let some=app || drop || copy
+  prove some ==> a[r]<r
+  prove app || copy ==> b[r]<r
+  prove copy ==> c[r]<r
+  if some { prove way_at(num,src,dst,way,q.from,q.to,a[r]) }
+  if app || copy { prove way_at(num,src,dst,way,q.from,q.to,b[r]) }
+  if copy { prove way_at(num,src,dst,way,q.from,q.to,c[r]) }
+  let i=if some then way[a[r]] else 0
+  let j=if app || copy then way[b[r]] else 0
+  let l=if copy then way[c[r]] else 0
+  let u=if copy then t.x[s] else 0
+  let v=if copy || drop then t.y[s] else 0
+  let w=if copy then t.arg[s] else 0
+  let m=three(mut t,copy,copy,u,v,w)
+  prove same_steps(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  prove same_routes(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  prove kept_at(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,s)
+  prove kept_at(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,d)
+  if on { prove step_at(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst,r) }
+  prove copy ==> t.args[m]>0 && t.args[d]>0 && apply(t.args,t.fun,t.arg,t.fun[m],u,w) && apply(t.args,t.fun,t.arg,t.arg[m],v,w)
+  prove copy ==> apply(t.args,t.fun,t.arg,t.fun[d],dst[a[r]],dst[c[r]]) && apply(t.args,t.fun,t.arg,t.arg[d],dst[b[r]],dst[c[r]])
+  let top=add(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,on,if copy then 3 else if drop then 2 else 0,0,0,s,if copy then m else if drop then v else s)
+  prove copy ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && i<q.num.len && j<q.num.len && l<q.num.len && q.from[i]==u && q.from[j]==v && q.from[l]==w && q.to[i]==dst[a[r]] && q.to[j]==dst[b[r]] && q.to[l]==dst[c[r]]
+  let rest=sides(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,on,copy,i,j,l,if copy then m else 0,if copy then d else 0)
+  let e=add(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,on,if copy || drop then 4 else if app then 1 else 0,if copy || drop then top else if app then i else 0,if copy then rest else if drop then i else if app then j else 0,s,d)
+  prove on ==> grown(old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  prove same_ways(num,src,dst,way,old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  e
+}
+
+// Spell out step way.len and remember its route.
+fn spell_one(mut t:Terms,mut q:Routes,mut way:Vec[usize],in num rule a b c src dst:[usize],on:Bool)->Unit !{alloc,state}
+  requires on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to) && ways(num,src,dst,way,q.from,q.to) && way.len<num.len
+  requires on ==> t.id.len>0 && q.num.len>0 && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len<700000000000000000 && q.num.len<700000000000000000 && way.len<700000000000000000 && on==(t.id.len>0)
+  ensures !on ==> way.len>0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len==old(t.id.len)+3 && q.num.len==old(q.num.len)+5 && way.len==old(way.len)+1
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  ensures on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> ways(num,src,dst,way,q.from,q.to)
+= {
+  let r=way.len
+  let l=spell_next(mut t,mut q,way,num,rule,a,b,c,src,dst,on,r)
+  way.push(l)
+  if on {
+    prove step_at(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst,r)
+    prove more_ways(num,src,dst,old(way),way,q.from,q.to)
+  }
+}
+
+// Spell out every step.
+fn spell(mut t:Terms,mut q:Routes,mut way:Vec[usize],in num rule a b c src dst:[usize],on:Bool)->Unit !{alloc,state}
+  requires on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  requires on ==> t.id.len>0 && q.num.len>0 && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len<=10000000000000000 && num.len<=10000000000000000 && q.num.len<10 && way.len==0 && on==(t.id.len>0)
+  ensures !on ==> way.len==0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && t.id.len<=40000000000000000 && q.num.len<=60000000000000000
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> way.len==num.len && q.num.len>0 && ways(num,src,dst,way,q.from,q.to)
+= {
+  let n=if on then num.len else 0
+  prove kept_all(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  for r in 0..n
+    invariant even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && way.len==r && t.id.len==old(t.id.len)+3*r && q.num.len==old(q.num.len)+5*r
+    invariant on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+    invariant on ==> steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+    invariant on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+    invariant on ==> ways(num,src,dst,way,q.from,q.to) {
+    ghost id0=t.id
+    ghost root0=t.root
+    ghost args0=t.args
+    ghost fun0=t.fun
+    ghost arg0=t.arg
+    ghost y0=t.y
+    ghost x0=t.x
+    spell_one(mut t,mut q,mut way,num,rule,a,b,c,src,dst,true)
+    prove kept_on(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),id0,root0,args0,fun0,arg0,y0,x0,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  }
+}
+
+fn first_route(mut q:Routes,in root args fun arg y x:[usize],on:Bool)->Unit !{alloc,state}
+  requires on ==> root.len==args.len && fun.len==args.len && arg.len==args.len && y.len==args.len && x.len==args.len && args.len>0
+  requires long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len==0
+  ensures on || q.num.len>0
+  ensures q.num.len==1 && long(q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+= {
+  q.num.push(0)
+  q.kind.push(0)
+  q.a.push(0)
+  q.b.push(0)
+  q.from.push(0)
+  q.to.push(0)
+  if on { prove last_route(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to,0) }
+}
+
+// One route for a whole walk.
+fn fold(mut q:Routes,in root args fun arg y x num src dst way pos w at:[usize],on:Bool)->usize !{alloc,state}
+  requires on ==> chain(pos,src,dst,w,at,num.len) && way.len==num.len && at.len>0 && at[0]<args.len && q.num.len>0
+  requires on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to) && ways(num,src,dst,way,q.from,q.to)
+  requires long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len<=300000000000000000 && w.len<=100000000000000000 && at.len==w.len+1
+  ensures !on ==> q.from.len>0
+  ensures long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len==old(q.num.len)+w.len+1
+  ensures on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out<q.num.len && at.len>w.len && q.from[out]==at[0] && q.to[out]==at[w.len]
+  ensures on ==> grown(old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  ensures on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> ways(num,src,dst,way,q.from,q.to)
+= {
+  let mut l=add(mut q,root,args,fun,arg,y,x,on,0,0,0,if on then at[0] else 0,if on then at[0] else 0)
+  prove same_ways(num,src,dst,way,old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+  for i in 0..w.len
+    invariant long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len==old(q.num.len)+i+1 && l<q.num.len
+    invariant on ==> q.from[l]==at[0] && q.to[l]==at[i]
+    invariant on ==> grown(old(q.num),old(q.from),old(q.to),q.num,q.from,q.to)
+    invariant on ==> routes(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to)
+    invariant on ==> ways(num,src,dst,way,q.from,q.to) {
+    prove chain_at(pos,src,dst,w,at,num.len,i)
+    let s=if on then w[i] else 0
+    prove way_at(num,src,dst,way,q.from,q.to,s)
+    if on {
+      prove way[s]<q.num.len && q.from[way[s]]==at[i] && q.to[way[s]]==at[i+1]
+      prove route_at(root,args,fun,arg,y,x,q.num,q.kind,q.a,q.b,q.from,q.to,way[s])
+    }
+    ghost q0=q.num
+    ghost from0=q.from
+    ghost to0=q.to
+    l=add(mut q,root,args,fun,arg,y,x,on,if on then 4 else 0,if on then l else 0,if on then way[s] else 0,if on then at[0] else 0,if on then at[i+1] else 0)
+    prove same_ways(num,src,dst,way,q0,from0,to0,q.num,q.from,q.to)
+  }
+  l
+}
+
+// Spell out the walk w and the walk w2. The result has the route of each.
+type Ends = {left:usize,right:usize}
+
+fn spell_both(mut t:Terms,mut q:Routes,in num rule a b c src dst pos w at w2 at2:[usize],on:Bool)->Ends !{alloc,state}
+  requires on ==> t.id.len>0 && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && steps(t.root,t.args,t.fun,t.arg,t.y,t.x,num,rule,a,b,c,src,dst)
+  requires on ==> chain(pos,src,dst,w,at,num.len) && at.len>0 && at[0]<t.id.len && chain(pos,src,dst,w2,at2,num.len) && at2.len>0 && at2[0]<t.id.len
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len==0 && t.id.len<=10000000000000000 && num.len<=10000000000000000 && on==(t.id.len>0)
+  requires at.len==w.len+1 && at2.len==w2.len+1 && w.len<=10000000000000000 && w2.len<=10000000000000000
+  ensures !on ==> q.num.len>0
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && long(q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  ensures on ==> routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out.left<q.num.len && at2.len>w2.len && q.from[out.left]==at2[0] && q.to[out.left]==at2[w2.len]
+  ensures on ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out.right<q.num.len && at.len>w.len && q.from[out.right]==at[0] && q.to[out.right]==at[w.len]
+= {
+  first_route(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,on)
+  let mut way=Vec[usize]()
+  spell(mut t,mut q,mut way,num,rule,a,b,c,src,dst,on)
+  let l=fold(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,num,src,dst,way,pos,w2,at2,on)
+  ghost num1=q.num
+  ghost from1=q.from
+  ghost to1=q.to
+  let r=fold(mut q,t.root,t.args,t.fun,t.arg,t.y,t.x,num,src,dst,way,pos,w,at,on)
+  prove on ==> l<num1.len && q.from[l]==from1[l] && q.to[l]==to1[l]
+  Ends(l,r)
+}
+
+// Are these two walks from one term?
+fn forked(in id root args fun arg y x num rule a b c src dst pos w at v vat:[usize])->Bool !{}
+  ensures at.len==0 ==> !out
+  ensures out==(terms(id,root,args,fun,arg,y,x) && steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) && chain(pos,src,dst,w,at,num.len) && chain(pos,src,dst,v,vat,num.len) && at.len>0 && vat.len>0 && at[0]==vat[0] && at[0]<id.len)
+= {
+  if !terms(id,root,args,fun,arg,y,x) || !steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) || !chain(pos,src,dst,w,at,num.len) || !chain(pos,src,dst,v,vat,num.len) { return false }
+  at[0]==vat[0] && at[0]<id.len
+}
+
+// A walk ends at a term.
+fn walk_end(in root args fun arg y x num rule a b c src dst pos w at:[usize])->Unit !{}
+  requires at.len==w.len+1 && at[0]<args.len
+  ensures steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) && chain(pos,src,dst,w,at,num.len) ==> at[w.len]<args.len
+= {
+  if w.len==0 || !steps(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst) || !chain(pos,src,dst,w,at,num.len) { return () }
+  let l=w.len-1
+  prove chain_at(pos,src,dst,w,at,num.len,l)
+  prove step_at(root,args,fun,arg,y,x,num,rule,a,b,c,src,dst,w[l])
+}
+
+type Fate = Joined | TooBig | NoFork
+type Meeting = {fate:Fate,left:usize,right:usize}
+
+// LAW: two walks from one term meet again. The walk w goes from a term to b and
+// the walk v goes from there to c. When the result is Joined, route left goes
+// from b to a term d and route right goes from c to d. TooBig means that a table
+// outgrew the limit, and NoFork that these are no walks from one term.
+fn confluence(mut t:Terms,mut p:Steps,mut w at:Vec[usize],in v vat pos:[usize],mut q:Routes,limit:usize)->Meeting !{alloc,state}
+  requires long(q.num,q.kind,q.a,q.b,q.from,q.to) && q.num.len==0 && limit<=10000000000000000 && w.len<=10000000000000000 && v.len<=10000000000000000
+  ensures out.fate==NoFork ==> !forked(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),old(p.num),old(p.rule),old(p.a),old(p.b),old(p.c),old(p.src),old(p.dst),pos,old(w),old(at),v,vat)
+  ensures out.fate==TooBig ==> t.id.len>limit || p.num.len>limit
+  ensures out.fate==Joined ==> kept(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && terms(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && routes(t.root,t.args,t.fun,t.arg,t.y,t.x,q.num,q.kind,q.a,q.b,q.from,q.to)
+  ensures out.fate==Joined ==> long(q.num,q.kind,q.a,q.b,q.from,q.to) && out.left<q.num.len && out.right<q.num.len && old(at.len)>old(w.len) && vat.len>v.len &&
+    q.from[out.left]==old(at[w.len]) && q.from[out.right]==vat[v.len] && q.to[out.left]==q.to[out.right]
+= {
+  if !forked(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,pos,w,at,v,vat) { return Meeting(NoFork,0,0) }
+  prove walk_end(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,pos,w,at)
+  prove walk_end(t.root,t.args,t.fun,t.arg,t.y,t.x,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,pos,v,vat)
+  let mut w2=Vec[usize]()
+  let mut at2=Vec[usize]()
+  let met=meet(mut t,mut p,mut w,mut at,v,vat,pos,mut w2,mut at2,true,limit)
+  if !met || t.id.len>limit || p.num.len>limit { return Meeting(TooBig,0,0) }
+  ghost id1=t.id
+  ghost root1=t.root
+  ghost args1=t.args
+  ghost fun1=t.fun
+  ghost arg1=t.arg
+  ghost y1=t.y
+  ghost x1=t.x
+  prove old(t.args.len)==old(t.id.len) && old(t.id.len)<=t.id.len
+  prove at[0]<t.id.len && at2[0]<t.id.len
+  prove chain(pos,p.src,p.dst,w,at,p.num.len) && chain(pos,p.src,p.dst,w2,at2,p.num.len)
+  let e=spell_both(mut t,mut q,p.num,p.rule,p.a,p.b,p.c,p.src,p.dst,pos,w,at,w2,at2,true)
+  prove kept_on(old(t.id),old(t.root),old(t.args),old(t.fun),old(t.arg),old(t.y),old(t.x),id1,root1,args1,fun1,arg1,y1,x1,t.id,t.root,t.args,t.fun,t.arg,t.y,t.x)
+  Meeting(Joined,e.left,e.right)
+}
+
+fn atom(mut t:Terms,name:usize)->usize !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<50
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len==old(t.id.len)+1 && out==old(t.id.len)
+= {
+  let n=node(mut t,false,0,0)
+  t.root.set(n,name)
+  n
+}
+
+fn app(mut t:Terms,f a:usize)->usize !{alloc,state}
+  requires even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len<50
+  ensures even(t.id,t.root,t.args,t.fun,t.arg,t.y,t.x) && t.id.len==old(t.id.len)+1 && out==old(t.id.len)
+= {
+  let on=f<t.id.len && a<t.id.len && (if f<t.args.len then t.args[f]<=f else false)
+  node(mut t,on,f,a)
+}
+
+fn row(mut p:Steps,rule a b c s d:usize)->usize !{alloc,state}
+  requires flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len<50
+  ensures flat(p.num,p.rule,p.a,p.b,p.c,p.src,p.dst) && p.num.len==old(p.num.len)+1 && out==old(p.num.len)
+= {
+  let n=p.num.len
+  p.num.push(n)
+  p.rule.push(rule)
+  p.a.push(a)
+  p.b.push(b)
+  p.c.push(c)
+  p.src.push(s)
+  p.dst.push(d)
+  n
+}
+
+// Take S K K (K f g). One walk contracts K f g first, and then the S. The other
+// contracts the S first, and then a K. Both have two steps.
+fn main()->usize !{alloc,state}
+  ensures out<=1
+= {
+  let mut t=Terms(Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+  let k=atom(mut t,1)
+  let s=atom(mut t,2)
+  let f=atom(mut t,3)
+  let g=atom(mut t,4)
+  let sk=app(mut t,s,k)
+  let skk=app(mut t,sk,k)
+  let kf=app(mut t,k,f)
+  let kfg=app(mut t,kf,g)
+  let start=app(mut t,skk,kfg)
+  let inner_first=app(mut t,skk,f)
+  let left_end=app(mut t,kf,kf)
+  let half=app(mut t,k,kfg)
+  let outer_first=app(mut t,half,half)
+  let mut p=Steps(Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+  let k0=row(mut p,0,0,0,0,k,k)
+  let s0=row(mut p,0,0,0,0,s,s)
+  let f0=row(mut p,0,0,0,0,f,f)
+  let g0=row(mut p,0,0,0,0,g,g)
+  let sk0=row(mut p,1,s0,k0,0,sk,sk)
+  let skk0=row(mut p,1,sk0,k0,0,skk,skk)
+  let kf0=row(mut p,1,k0,f0,0,kf,kf)
+  let kfg0=row(mut p,1,kf0,g0,0,kfg,kfg)
+  let drop=row(mut p,2,f0,0,0,kfg,f)
+  let mut w=Vec[usize]()
+  w.push(row(mut p,1,skk0,drop,0,start,inner_first))
+  w.push(row(mut p,3,k0,k0,f0,inner_first,left_end))
+  let mut v=Vec[usize]()
+  v.push(row(mut p,3,k0,k0,kfg0,start,outer_first))
+  v.push(row(mut p,2,kfg0,0,0,outer_first,kfg))
+  let mut at=Vec[usize]()
+  at.push(start)
+  at.push(inner_first)
+  at.push(left_end)
+  let mut vat=Vec[usize]()
+  vat.push(start)
+  vat.push(outer_first)
+  vat.push(kfg)
+  let mut pos=Vec[usize]()
+  pos.push(0)
+  pos.push(1)
+  let mut q=Routes(Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+  let m=confluence(mut t,mut p,mut w,mut at,v,vat,pos,mut q,100000)
+  if m.fate!=Joined { return 1 }
+  if q.from[m.left]==left_end && q.from[m.right]==kfg && q.to[m.left]==q.to[m.right] then 0 else 1
+}

@@ -1,0 +1,89 @@
+// A set of NFA states as a list of state numbers. The matcher in
+// glob_backtrack_match.slop marks the cells of its table instead. This file is
+// about the list.
+//
+// Is state p in the list from place n on?
+fn has(in states:[u32],n:usize,p:u32)->Bool !{}
+  ensures n>=states.len ==> !out
+  ensures out==!all(n,states.len,|i| states[i]!=p)
+= {
+  if n>=states.len { return false }
+  for i in n..states.len
+    invariant all(n,i,|j| states[j]!=p) {
+    if states[i]==p { return true }
+  }
+  false
+}
+
+// LAW: a state finds itself in a list that starts with it.
+fn finds_itself(in states:[u32])->Unit !{}
+  ensures states.len>0 ==> has(states,0,states[0])
+= ()
+
+// Is no state in the list twice?
+fn distinct(in states:[u32])->Bool !{}
+  ensures states.len==0 ==> out
+  ensures out==all(0,states.len,|i| all(i+1,states.len,|j| states[i]!=states[j]))
+= {
+  for i in 0..states.len
+    invariant all(0,i,|k| all(k+1,states.len,|j| states[k]!=states[j])) {
+    if has(states,i+1,states[i]) { return false }
+  }
+  true
+}
+
+fn same(in a b:[u32])->Bool !{}
+  ensures b.len>a.len ==> !out
+  ensures out==(b.len==a.len && all(0,a.len,|i| a[i]==b[i]))
+= {
+  if b.len!=a.len { return false }
+  for i in 0..a.len
+    invariant all(0,i,|j| a[j]==b[j]) {
+    if a[i]!=b[i] { return false }
+  }
+  true
+}
+
+// Drop every state that comes again later in the list.
+//
+// LAWS: no state is left twice, none is lost and none is new. A list without
+// repeated states stays as it is.
+pub fn dedup(in states:[u32],mut kept:Vec[u32])->Unit !{alloc,state}
+  ensures kept.len<=states.len
+  ensures distinct(kept)
+  ensures all(0,states.len,|i| has(kept,0,states[i]))
+  ensures all(0,kept.len,|k| has(states,0,kept[k]))
+  ensures distinct(states) ==> same(states,kept)
+= {
+  kept.clear()
+  for i in 0..states.len
+    invariant kept.len<=i && distinct(kept)
+    invariant all(0,kept.len,|k| !has(states,i,kept[k]) && has(states,0,kept[k]))
+    invariant all(0,i,|k| has(kept,0,states[k]) || has(states,i,states[k]))
+    invariant distinct(states) ==> kept.len==i && all(0,i,|k| states[k]==kept[k]) {
+    if !has(states,i+1,states[i]) { kept.push(states[i]) }
+  }
+}
+
+// LAW: dropping twice is the same as dropping once.
+pub fn dedup_twice(in states:[u32])->Bool !{alloc,state}
+  ensures out
+= {
+  let mut once=Vec[u32]()
+  let mut twice=Vec[u32]()
+  dedup(states,mut once)
+  dedup(once,mut twice)
+  same(once,twice)
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0
+= {
+  let mut states=Vec[u32]()
+  states.push(3)
+  states.push(1)
+  states.push(3)
+  states.push(2)
+  states.push(1)
+  if dedup_twice(states) then 0 else 1
+}

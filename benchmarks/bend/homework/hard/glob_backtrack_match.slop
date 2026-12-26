@@ -1,0 +1,749 @@
+// A glob is a row of parts. Part j takes the codes from lo[j] to hi[j]. A part
+// with the letter * takes any number of them and any other part takes one.
+//
+// Does part j take the code x?
+fn takes(in lo hi:[u32],j:usize,x:u32)->Bool !{}
+  requires j<lo.len && j<hi.len
+  ensures out==(lo[j]<=x && x<=hi[j])
+= lo[j]<=x && x<=hi[j]
+
+// The table has one cell for each part of the glob and each place in the path.
+// Cell c stands for part[c] and pos[c]. right[c] is the cell of the next place,
+// down[c] is the cell of the next part and over[c] is the cell of both. They
+// come earlier in the table. Cell 0 is the end of the glob and the path.
+fn spot(m n:usize,in part pos right down over:[usize],c:usize)->Bool !{}
+  requires pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len && c<part.len && n<isize.max && m<isize.max
+  ensures out==(part[c]<=m && pos[c]<=n && (c==0)==(part[c]==m && pos[c]==n) &&
+    (pos[c]<n ==> right[c]<c && part[right[c]]==part[c] && pos[right[c]]==pos[c]+1) &&
+    (part[c]<m ==> down[c]<c && part[down[c]]==part[c]+1 && pos[down[c]]==pos[c]) &&
+    (part[c]<m && pos[c]<n ==> over[c]<c && part[over[c]]==part[c]+1 && pos[over[c]]==pos[c]+1))
+= {
+  let j=part[c]
+  let i=pos[c]
+  let r=right[c]
+  let d=down[c]
+  let e=over[c]
+  if j>m || i>n || (c==0)!=(j==m && i==n) { return false }
+  if i<n && (r>=c || part[r]!=j || pos[r]!=i+1) { return false }
+  if j<m && (d>=c || part[d]!=j+1 || pos[d]!=i) { return false }
+  if j<m && i<n && (e>=c || part[e]!=j+1 || pos[e]!=i+1) { return false }
+  true
+}
+
+// hit[c] is 1 when the part takes the code at that place, and fit[c] is 1 when
+// the rest of the glob fits the rest of the path.
+fn rule(in kind lo hi path:[u32],in part pos right down over:[usize],in hit fit:[u32],c:usize)->Bool !{}
+  requires lo.len==kind.len && hi.len==kind.len && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len
+  requires c<part.len && c<hit.len && c<fit.len && path.len<isize.max && kind.len<isize.max && spot(kind.len,path.len,part,pos,right,down,over,c)
+  ensures out==((hit[c]==1)==(part[c]<kind.len && pos[c]<path.len && takes(lo,hi,part[c],path[pos[c]])) &&
+    (fit[c]==1)==(if part[c]==kind.len then pos[c]==path.len
+      else if kind[part[c]]==42 then fit[down[c]]==1 || (hit[c]==1 && pos[c]<path.len && fit[right[c]]==1)
+      else hit[c]==1 && pos[c]<path.len && fit[over[c]]==1))
+= {
+  let j=part[c]
+  let i=pos[c]
+  let yes=j<kind.len && i<path.len && takes(lo,hi,j,path[i])
+  if (hit[c]==1)!=yes { return false }
+  if j==kind.len { return (fit[c]==1)==(i==path.len) }
+  if kind[j]==42 { return (fit[c]==1)==(fit[down[c]]==1 || (yes && fit[right[c]]==1)) }
+  (fit[c]==1)==(yes && fit[over[c]]==1)
+}
+
+fn table(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32])->Bool !{}
+  ensures path.len>=isize.max ==> !out
+  ensures out==(lo.len==kind.len && hi.len==kind.len && path.len<isize.max && kind.len<isize.max && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len && fit.len==part.len &&
+    cell.len==part.len && all(0,part.len,|c| cell[c]==c && spot(kind.len,path.len,part,pos,right,down,over,cell[c]) && rule(kind,lo,hi,path,part,pos,right,down,over,hit,fit,cell[c])))
+= {
+  if lo.len!=kind.len || hi.len!=kind.len || path.len>=9223372036854775807 || kind.len>=9223372036854775807 { return false }
+  if cell.len!=part.len || pos.len!=part.len || right.len!=part.len || down.len!=part.len || over.len!=part.len || hit.len!=part.len || fit.len!=part.len { return false }
+  for c in 0..part.len
+    invariant all(0,c,|d| cell[d]==d && spot(kind.len,path.len,part,pos,right,down,over,cell[d]) && rule(kind,lo,hi,path,part,pos,right,down,over,hit,fit,cell[d])) {
+    if cell[c]!=c { return false }
+    if !spot(kind.len,path.len,part,pos,right,down,over,c) { return false }
+    if !rule(kind,lo,hi,path,part,pos,right,down,over,hit,fit,c) { return false }
+  }
+  true
+}
+
+// The backtracking matcher. Does the glob from part j on fit the path from
+// place i on? Cell c of the table is the pair of j and i, and left is what
+// remains of the glob and the path together.
+fn bt(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],c left:usize)->Bool !{}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires cell.len==part.len && pos.len==part.len && (c<part.len ==> cell[c]==c && part[c]+pos[c]+left==kind.len+path.len)
+  ensures part.len==0 ==> !out
+  ensures out==(c<part.len && fit[c]==1)
+  decreases left
+= {
+  if c>=part.len { return false }
+  prove cell[c]==c
+  let j=part[c]
+  let i=pos[c]
+  if j==kind.len { return i==path.len }
+  let yes=i<path.len && takes(lo,hi,j,path[i])
+  if kind[j]!=42 { return yes && bt(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,over[c],left-2) }
+  bt(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,down[c],left-1) || (yes && bt(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,right[c],left-1))
+}
+
+// The meaning of a glob. Part j takes the codes from cuts[j] to cuts[j+1]. A
+// star may take any run of its class. Any other part takes exactly one code.
+// This says that the first m parts take the codes before cuts[m].
+fn begins(in kind lo hi path:[u32],in cuts:[usize],m:usize)->Bool !{}
+  ensures cuts.len==0 ==> !out
+  ensures out==(lo.len==kind.len && hi.len==kind.len && m<=kind.len && m<cuts.len && cuts[0]==0 && cuts[m]<=path.len &&
+    all(0,m,|j| cuts[j]<=cuts[j+1] && cuts[j+1]<=path.len && (kind[j]==42 || cuts[j+1]==cuts[j]+1) &&
+      all(cuts[j],cuts[j+1],|x| takes(lo,hi,j,path[x]))))
+= {
+  if lo.len!=kind.len || hi.len!=kind.len || m>kind.len || m>=cuts.len || cuts[0]!=0 || cuts[m]>path.len { return false }
+  for j in 0..m
+    invariant all(0,j,|k| cuts[k]<=cuts[k+1] && cuts[k+1]<=path.len && (kind[k]==42 || cuts[k+1]==cuts[k]+1) &&
+      all(cuts[k],cuts[k+1],|x| takes(lo,hi,k,path[x]))) {
+    let a=cuts[j]
+    let b=cuts[j+1]
+    if a>b || b>path.len || (kind[j]!=42 && b!=a+1) { return false }
+    for i in a..b
+      invariant all(a,i,|x| takes(lo,hi,j,path[x])) {
+      if !takes(lo,hi,j,path[i]) { return false }
+    }
+  }
+  true
+}
+
+fn fits(in kind lo hi path:[u32],in cuts:[usize])->Bool !{}
+  ensures cuts.len==0 ==> !out
+  ensures out==(begins(kind,lo,hi,path,cuts,kind.len) && cuts[kind.len]==path.len)
+= begins(kind,lo,hi,path,cuts,kind.len) && cuts[kind.len]==path.len
+
+// LAW: when the path fits the glob, the matcher says yes. Follow the cuts from
+// cell c to the end.
+fn follow(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],in cuts:[usize],c:usize)->Unit !{}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  ensures (c<part.len && cell[c]==c && fits(kind,lo,hi,path,cuts) && (if part[c]==kind.len then pos[c]==path.len
+    else if kind[part[c]]==42 then cuts[part[c]]<=pos[c] && pos[c]<=cuts[part[c]+1] else pos[c]==cuts[part[c]])) ==> fit[c]==1
+  decreases c
+= {
+  if c>=part.len { return () }
+  if !fits(kind,lo,hi,path,cuts) { return () }
+  prove cell[c]==c
+  let j=part[c]
+  let i=pos[c]
+  if j==kind.len { return () }
+  prove cuts[j]<=cuts[j+1] && cuts[j+1]<=path.len && (kind[j]==42 || cuts[j+1]==cuts[j]+1)
+  prove j+1<kind.len ==> cuts[j+1]<=cuts[j+2]
+  if i<cuts[j] || i>cuts[j+1] || (i!=cuts[j] && kind[j]!=42) { return () }
+  prove i<cuts[j+1] ==> takes(lo,hi,j,path[i])
+  let d=if i>=cuts[j+1] then down[c] else if kind[j]==42 then right[c] else over[c]
+  prove d<c && part[d]==(if i<cuts[j+1] && kind[j]==42 then j else j+1) && pos[d]==(if i<cuts[j+1] then i+1 else i)
+  prove cell[d]==d
+  prove if part[d]==kind.len then pos[d]==path.len else if kind[part[d]]==42 then cuts[part[d]]<=pos[d] && pos[d]<=cuts[part[d]+1] else pos[d]==cuts[part[d]]
+  follow(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,cuts,d)
+  prove fit[d]==1
+  prove fit[c]==1
+}
+
+fn single(in lo hi path:[u32],j a:usize)->Unit !{}
+  requires j<lo.len && j<hi.len
+  ensures a<path.len && takes(lo,hi,j,path[a]) ==> a+1<=path.len && all(a,a+1,|x| takes(lo,hi,j,path[x]))
+= ()
+
+// Part j starts at place a, in cell c. In which cell does the next part start?
+fn run(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],c j a:usize)->usize !{}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  ensures out==0 || part.len>0
+  ensures (c<part.len && j<kind.len && part[c]==j && pos[c]==a && fit[c]==1) ==>
+    (out<part.len && part[out]==j+1 && fit[out]==1 && a<=pos[out] && pos[out]<=path.len && (kind[j]==42 || pos[out]==a+1) &&
+      all(a,pos[out],|x| takes(lo,hi,j,path[x])))
+= {
+  if c>=part.len || j>=kind.len || part[c]!=j || pos[c]!=a || fit[c]!=1 { return 0 }
+  prove cell[c]==c
+  if kind[j]!=42 {
+    prove a<path.len && takes(lo,hi,j,path[a])
+    prove single(lo,hi,path,j,a)
+    return over[c]
+  }
+  let mut d=c
+  let mut i=a
+  while fit[down[d]]!=1
+    invariant d<part.len && fit[d]==1 && part[d]==j && pos[d]==i && a<=i && i<=path.len && down[d]<part.len
+    invariant i<=path.len && all(a,i,|x| takes(lo,hi,j,path[x]))
+    decreases d {
+    prove cell[d]==d
+    prove i<path.len && takes(lo,hi,j,path[i])
+    d=right[d]
+    i=i+1
+    prove cell[d]==d
+  }
+  prove cell[d]==d
+  down[d]
+}
+
+// One more part of the glob is right.
+fn extend(in kind lo hi path:[u32],in cuts:[usize],j:usize)->Unit !{}
+  requires j<kind.len && lo.len==kind.len && hi.len==kind.len && j+1<cuts.len
+  ensures (begins(kind,lo,hi,path,cuts,j) && cuts[j]<=cuts[j+1] && cuts[j+1]<=path.len && (kind[j]==42 || cuts[j+1]==cuts[j]+1) &&
+    all(cuts[j],cuts[j+1],|x| takes(lo,hi,j,path[x]))) ==> begins(kind,lo,hi,path,cuts,j+1)
+= ()
+
+fn all_begins(in kind lo hi path:[u32],in cuts:[usize],a:usize)->Unit !{}
+  requires kind.len<cuts.len
+  ensures begins(kind,lo,hi,path,cuts,kind.len) && cuts[kind.len]==a && a==path.len ==> fits(kind,lo,hi,path,cuts)
+= ()
+
+// LAW: when the matcher says yes, the path fits the glob. Write down where
+// each part starts.
+fn cut(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],start:usize,mut cuts:Vec[usize])->Bool !{alloc,state}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit) && kind.len<1000000000000000000
+  ensures out || cuts.len==0
+  ensures out==(start<part.len && part[start]==0 && pos[start]==0 && fit[start]==1)
+  ensures out ==> fits(kind,lo,hi,path,cuts)
+= {
+  cuts.clear()
+  if start>=part.len || kind.len>=1000000000000000000 { return false }
+  if part[start]!=0 || pos[start]!=0 || fit[start]!=1 { return false }
+  cuts.push(0)
+  let mut c=start
+  let mut a=0
+  for j in 0..kind.len
+    invariant c<part.len && fit[c]==1 && part[c]==j && pos[c]==a && cuts.len==j+1 && cuts[j]==a
+    invariant begins(kind,lo,hi,path,cuts,j) {
+    c=run(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,c,j,a)
+    let b=pos[c]
+    prove a<=b && b<=path.len && (kind[j]==42 || b==a+1) && all(a,b,|x| takes(lo,hi,j,path[x]))
+    cuts.push(b)
+    prove begins(kind,lo,hi,path,cuts,j)
+    prove extend(kind,lo,hi,path,cuts,j)
+    a=b
+  }
+  prove cell[c]==c
+  prove a==path.len
+  prove all_begins(kind,lo,hi,path,cuts,a)
+  prove fits(kind,lo,hi,path,cuts)
+  true
+}
+
+// The NFA keeps a set of live states. It marks cells of the table, and live[c] is
+// 1 when cell c is in the set. A cell hands its life on to the cells that can
+// come next.
+fn passed(in kind:[u32],in part right down over:[usize],in hit live:[u32],c:usize)->Bool !{}
+  requires right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len && live.len==part.len
+  ensures live.len==0 ==> !out
+  ensures out==(c<part.len && (live[c]==1 && part[c]<kind.len ==>
+    (if kind[part[c]]==42 then down[c]<part.len && live[down[c]]==1 && (hit[c]==1 ==> right[c]<part.len && live[right[c]]==1)
+      else hit[c]==1 ==> over[c]<part.len && live[over[c]]==1)))
+= {
+  if c>=part.len { return false }
+  if live[c]!=1 || part[c]>=kind.len { return true }
+  let star=kind[part[c]]==42
+  let e=if star then right[c] else over[c]
+  if star {
+    if down[c]>=part.len { return false }
+    if live[down[c]]!=1 { return false }
+  }
+  if hit[c]!=1 { return true }
+  if e>=part.len { return false }
+  live[e]==1
+}
+
+// Have all cells from cell p on handed their life on?
+fn handed(in kind:[u32],in part right down over:[usize],in hit live:[u32],p:usize)->Bool !{}
+  ensures live.len<part.len ==> !out
+  ensures out==(right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len && live.len==part.len && all(p,part.len,|c| passed(kind,part,right,down,over,hit,live,c)))
+= {
+  if right.len!=part.len || down.len!=part.len || over.len!=part.len || hit.len!=part.len || live.len!=part.len { return false }
+  if p>=part.len { return true }
+  for c in p..part.len
+    invariant all(p,c,|d| passed(kind,part,right,down,over,hit,live,d)) {
+    if !passed(kind,part,right,down,over,hit,live,c) { return false }
+  }
+  true
+}
+
+// Is there no live cell that fits the rest of the path?
+fn hopeless(in live fit:[u32])->Bool !{}
+  ensures live.len>fit.len ==> !out
+  ensures out==(live.len<=fit.len && all(0,live.len,|c| live[c]!=1 || fit[c]!=1))
+= {
+  if live.len>fit.len { return false }
+  for c in 0..live.len
+    invariant all(0,c,|d| live[d]!=1 || fit[d]!=1) {
+    if live[c]==1 && fit[c]==1 { return false }
+  }
+  true
+}
+
+// Mark one cell. Nothing that is live dies.
+fn wake(yes:Bool,mut live:Vec[u32],d:usize)->Unit !{state}
+  requires yes ==> d<live.len
+  ensures live.len==old(live.len)
+  ensures live.len==old(live.len) && (yes ==> live[d]==1) && all(0,live.len,|c| live[c]==old(live[c]) || (yes && c==d))
+= { if yes { live.set(d,1) } }
+
+// A cell that has handed its life on stays that way when more cells wake up.
+fn still(in kind:[u32],in part right down over:[usize],in hit live more:[u32],p:usize)->Unit !{}
+  requires right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len && live.len==part.len && more.len==part.len
+  ensures all(0,part.len,|c| (live[c]==1 ==> more[c]==1) && (c>=p ==> more[c]==live[c])) && p<part.len && handed(kind,part,right,down,over,hit,live,p+1) && passed(kind,part,right,down,over,hit,more,p) ==> handed(kind,part,right,down,over,hit,more,p)
+= ()
+
+// Cell p hands its life on. Only the cells that can come next wake up.
+fn step(in kind:[u32],in part right down over:[usize],in hit:[u32],mut live:Vec[u32],p:usize)->Unit !{state}
+  requires right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len && live.len==part.len
+  requires p<part.len && part[p]<kind.len ==> down[p]<p && (hit[p]==1 ==> right[p]<p && over[p]<p)
+  ensures live.len==old(live.len)
+  ensures live.len==old(live.len) && all(0,live.len,|c| (old(live[c])==1 ==> live[c]==1) && (c>=p ==> live[c]==old(live[c])))
+  ensures live.len==old(live.len) && (p<part.len ==> all(0,live.len,|c| live[c]==old(live[c]) || (live[p]==1 && part[p]<kind.len &&
+    (if kind[part[p]]==42 then c==down[p] || (hit[p]==1 && c==right[p]) else hit[p]==1 && c==over[p]))))
+  ensures live.len==old(live.len) && p<part.len && handed(kind,part,right,down,over,hit,old(live),p+1) ==> handed(kind,part,right,down,over,hit,live,p)
+= {
+  if p>=part.len { return () }
+  let j=part[p]
+  if live[p]==1 && j<kind.len {
+    let star=kind[j]==42
+    let taken=hit[p]==1
+    wake(star,mut live,if star then down[p] else 0)
+    wake(taken,mut live,if !taken then 0 else if star then right[p] else over[p])
+  }
+  prove passed(kind,part,right,down,over,hit,live,p)
+  prove still(kind,part,right,down,over,hit,old(live),live,p)
+}
+
+// Waking cells a and b brings no hope when cell p fits as soon as one of them does.
+fn woken(in fit live more:[u32],p a b:usize,one two:Bool)->Unit !{}
+  requires more.len==live.len && live.len<=fit.len && (one || two ==> p<live.len && live[p]==1) && (one ==> a<fit.len && (fit[a]==1 ==> fit[p]==1)) && (two ==> b<fit.len && (fit[b]==1 ==> fit[p]==1))
+  ensures all(0,live.len,|c| more[c]==live[c] || (one && c==a) || (two && c==b)) && hopeless(live,fit) ==> hopeless(more,fit)
+= ()
+
+// The same step in the table. It wakes no cell that fits when none did before.
+fn hand_on(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],mut live:Vec[u32],p:usize)->Unit !{state}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires live.len==part.len && fit.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len && hit.len==part.len
+  ensures live.len==old(live.len)
+  ensures live.len==old(live.len) && all(0,live.len,|c| old(live[c])==1 ==> live[c]==1)
+  ensures live.len==old(live.len) && p<part.len && handed(kind,part,right,down,over,hit,old(live),p+1) ==> handed(kind,part,right,down,over,hit,live,p)
+  ensures hopeless(old(live),fit) ==> hopeless(live,fit)
+= {
+  if p>=part.len { return () }
+  prove cell[p]==p
+  let on=live[p]==1 && part[p]<kind.len
+  let star=on && kind[part[p]]==42
+  let taken=on && hit[p]==1
+  let b=if !taken then p else if star then right[p] else over[p]
+  prove star ==> down[p]<p && (fit[down[p]]==1 ==> fit[p]==1)
+  prove b<=p && (fit[b]==1 ==> fit[p]==1)
+  step(kind,part,right,down,over,hit,mut live,p)
+  prove woken(fit,old(live),live,p,down[p],b,star,taken)
+}
+
+// Once every cell has handed its life on, a live cell that fits leads to cell 0.
+fn arrive(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit live:[u32])->Unit !{}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires part.len>0 ==> handed(kind,part,right,down,over,hit,live,0)
+  requires live.len==part.len && fit.len==part.len
+  ensures all(0,part.len,|c| live[c]==1 && fit[c]==1 ==> live[0]==1)
+= {
+  for c in 0..part.len
+    invariant all(0,c,|d| live[d]==1 && fit[d]==1 ==> live[0]==1) {
+    prove cell[c]==c
+    prove passed(kind,part,right,down,over,hit,live,c)
+  }
+}
+
+// Run the NFA from a set of live cells. The cells of one place in the path are
+// the live set at that place. The table is in order, so each set is complete
+// before the next one starts.
+//
+// LAW: a live set accepts what any of its cells accepts, and nothing else.
+fn sim(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],mut live:Vec[u32])->Bool !{state}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires live.len==part.len && fit.len==part.len
+  ensures part.len==0 ==> !out
+  ensures out==!all(0,part.len,|c| old(live[c])!=1 || fit[c]!=1)
+= {
+  if part.len==0 { return false }
+  let mut p=part.len
+  while p>0
+    invariant p<=part.len && live.len==part.len && all(0,live.len,|c| old(live[c])==1 ==> live[c]==1)
+    invariant handed(kind,part,right,down,over,hit,live,p)
+    invariant hopeless(old(live),fit) ==> hopeless(live,fit)
+    decreases p {
+    p=p-1
+    hand_on(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,mut live,p)
+  }
+  prove arrive(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,live)
+  prove cell[0]==0
+  prove fit[0]==1
+  prove live[0]==1 ==> !hopeless(live,fit)
+  live[0]==1
+}
+
+fn shape(m n:usize,in cell part pos right down over:[usize])->Bool !{}
+  ensures m>=isize.max ==> !out
+  ensures out==(cell.len==part.len && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len && m<isize.max && n<isize.max && all(0,part.len,|c| cell[c]==c && spot(m,n,part,pos,right,down,over,cell[c])))
+= {
+  if cell.len!=part.len || pos.len!=part.len || right.len!=part.len || down.len!=part.len || over.len!=part.len || m>=9223372036854775807 || n>=9223372036854775807 { return false }
+  for c in 0..part.len
+    invariant all(0,c,|d| cell[d]==d && spot(m,n,part,pos,right,down,over,cell[d])) {
+    if cell[c]!=c { return false }
+    if !spot(m,n,part,pos,right,down,over,c) { return false }
+  }
+  true
+}
+
+// Cells that stay the same stay good.
+fn same_spots(m n:usize,in cell part pos right down over cell2 part2 pos2 right2 down2 over2:[usize])->Unit !{}
+  requires cell.len==part.len && cell2.len==part2.len && pos2.len==part2.len && right2.len==part2.len && down2.len==part2.len && over2.len==part2.len && part2.len==part.len+1 && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len
+  requires cell2[part.len]==part.len
+  ensures all(0,part.len,|c| cell2[c]==cell[c] && part2[c]==part[c] && pos2[c]==pos[c] && right2[c]==right[c] && down2[c]==down[c] && over2[c]==over[c]) && shape(m,n,cell,part,pos,right,down,over) ==>
+    all(0,part.len,|c| cell2[c]==c && spot(m,n,part2,pos2,right2,down2,over2,cell2[c]))
+= ()
+
+// One more good cell keeps the shape.
+fn one_more(m n:usize,in cell part pos right down over:[usize],c:usize)->Unit !{}
+  requires m<isize.max && n<isize.max && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len && cell.len==part.len && part.len==c+1
+  ensures all(0,c,|x| cell[x]==x && spot(m,n,part,pos,right,down,over,cell[x])) && cell[c]==c && spot(m,n,part,pos,right,down,over,c) ==> shape(m,n,cell,part,pos,right,down,over)
+= ()
+
+// Are these cells one row, from the last part back?
+fn row(in part pos:[usize],from to i m:usize)->Bool !{}
+  ensures pos.len<part.len ==> !out
+  ensures out==(pos.len==part.len && from<=to && to<=part.len && all(from,to,|c| pos[c]==i && part[c]+c==m+from))
+= {
+  if pos.len!=part.len || from>to || to>part.len { return false }
+  for c in from..to
+    invariant all(from,c,|d| pos[d]==i && part[d]+d==m+from) {
+    if pos[c]!=i || part[c]>m || m-part[c]!=c-from { return false }
+  }
+  true
+}
+
+// Is the next cell the one for part j and place i? Its row starts at from.
+fn due(m n:usize,in part pos:[usize],j i from:usize)->Bool !{}
+  requires m<1000000000000000000 && n<1000000000000000000
+  ensures pos.len<part.len ==> !out
+  ensures out==(j<=m && i<=n && j+part.len==m+from && row(part,pos,from,part.len,i,m) && (if i<n then from>m && row(part,pos,from-m-1,from,i+1,m) else from==0))
+= {
+  if j>m || i>n || from>part.len || pos.len!=part.len { return false }
+  if part.len-from!=m-j || !row(part,pos,from,part.len,i,m) { return false }
+  if i==n { return from==0 }
+  from>m && row(part,pos,from-m-1,from,i+1,m)
+}
+
+fn grow(m n:usize,in cell part pos right down over cell2 part2 pos2 right2 down2 over2:[usize],j i from:usize)->Unit !{}
+  requires part2.len==part.len+1 && cell2.len==part2.len && cell.len==part.len && pos2.len==part2.len && right2.len==part2.len && down2.len==part2.len && over2.len==part2.len && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len
+  requires m<1000000000000000000 && n<1000000000000000000
+  requires cell2[part.len]==part.len && part2[part.len]==j && pos2[part.len]==i && (i<n ==> right2[part.len]+m+1==part.len) && (j<m ==> down2[part.len]+1==part.len) && (i<n && j<m ==> over2[part.len]+m+2==part.len)
+  ensures all(0,part.len,|c| cell2[c]==cell[c] && part2[c]==part[c] && pos2[c]==pos[c] && right2[c]==right[c] && down2[c]==down[c] && over2[c]==over[c]) && shape(m,n,cell,part,pos,right,down,over) && due(m,n,part,pos,j,i,from) ==>
+    shape(m,n,cell2,part2,pos2,right2,down2,over2)
+= {
+  let c=part.len
+  if !shape(m,n,cell,part,pos,right,down,over) || !due(m,n,part,pos,j,i,from) { return () }
+  ghost good=all(0,part.len,|x| cell2[x]==cell[x] && part2[x]==part[x] && pos2[x]==pos[x] && right2[x]==right[x] && down2[x]==down[x] && over2[x]==over[x])
+  prove same_spots(m,n,cell,part,pos,right,down,over,cell2,part2,pos2,right2,down2,over2)
+  prove good ==> spot(m,n,part2,pos2,right2,down2,over2,c)
+  prove one_more(m,n,cell2,part2,pos2,right2,down2,over2,c)
+}
+
+pub type Grid = {cell:Vec[usize],part:Vec[usize],pos:Vec[usize],right:Vec[usize],down:Vec[usize],over:Vec[usize]}
+
+fn no_cells()->Grid !{alloc,state}
+  ensures out.cell.len==0 && out.part.len==0 && out.pos.len==0 && out.right.len==0 && out.down.len==0 && out.over.len==0
+= Grid(Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize](),Vec[usize]())
+
+// Add the cell of part j and place i.
+fn put(m n:usize,mut g:Grid,j i from:usize)->Unit !{alloc,state}
+  requires g.cell.len==g.part.len && g.pos.len==g.part.len && g.right.len==g.part.len && g.down.len==g.part.len && g.over.len==g.part.len && g.part.len<1000000000000000000 && j<=m && i<=n && m<1000000000000000000 && n<1000000000000000000
+  requires (i<n ==> g.part.len>m) && (j<m ==> g.part.len>0) && (i<n && j<m ==> g.part.len>m+1)
+  ensures g.part.len>old(g.part.len)
+  ensures g.part.len==old(g.part.len)+1 && g.cell.len==g.part.len && g.pos.len==g.part.len && g.right.len==g.part.len && g.down.len==g.part.len && g.over.len==g.part.len
+  ensures (j+old(g.part.len)==m+from && row(old(g.part),old(g.pos),from,old(g.part.len),i,m)) ==> row(g.part,g.pos,from,g.part.len,i,m)
+  ensures (from>m && row(old(g.part),old(g.pos),from-m-1,from,i+1,m)) ==> row(g.part,g.pos,from-m-1,from,i+1,m)
+  ensures shape(m,n,old(g.cell),old(g.part),old(g.pos),old(g.right),old(g.down),old(g.over)) && due(m,n,old(g.part),old(g.pos),j,i,from) ==> shape(m,n,g.cell,g.part,g.pos,g.right,g.down,g.over)
+= {
+  let c=g.part.len
+  g.cell.push(c)
+  g.part.push(j)
+  g.pos.push(i)
+  g.right.push(if i<n then c-m-1 else 0)
+  g.down.push(if j<m then c-1 else 0)
+  g.over.push(if i<n && j<m then c-m-2 else 0)
+  prove grow(m,n,old(g.cell),old(g.part),old(g.pos),old(g.right),old(g.down),old(g.over),g.cell,g.part,g.pos,g.right,g.down,g.over,j,i,from)
+}
+
+// Lay out all cells, from the ends of the glob and the path back to their
+// starts. The answer is false when there are too many of them.
+fn lay_out(m n:usize,mut g:Grid)->Bool !{alloc,state}
+  requires m<1000000000000000000 && n<1000000000000000000 && g.cell.len==0 && g.part.len==0 && g.pos.len==0 && g.right.len==0 && g.down.len==0 && g.over.len==0
+  ensures g.cell.len==g.part.len
+  ensures m<1000000000 && n<1000000000 ==> out
+  ensures out ==> g.part.len>0
+  ensures out ==> g.part.len>0 && g.pos.len==g.part.len && g.part[g.part.len-1]==0 && g.pos[g.part.len-1]==0
+  ensures out ==> shape(m,n,g.cell,g.part,g.pos,g.right,g.down,g.over)
+= {
+  let mut j=m
+  let mut i=n
+  let mut from=0
+  while j>0 || i>0
+    invariant g.cell.len==g.part.len && g.pos.len==g.part.len && g.right.len==g.part.len && g.down.len==g.part.len && g.over.len==g.part.len && g.part.len<=999999999999999999 && j<=m && i<=n && j+g.part.len==m+from
+    invariant m<1000000000 && n<1000000000 ==> from<=(n-i)*1000000000
+    invariant due(m,n,g.part,g.pos,j,i,from)
+    invariant shape(m,n,g.cell,g.part,g.pos,g.right,g.down,g.over)
+    decreases 999999999999999999-g.part.len {
+    if g.part.len>=999999999999999999 { return false }
+    put(m,n,mut g,j,i,from)
+    if j>0 { j=j-1 } else {
+      i=i-1
+      j=m
+      from=g.part.len
+    }
+  }
+  put(m,n,mut g,0,0,from)
+  true
+}
+
+// Fill in which codes the parts take and which cells fit.
+fn fill(in kind lo hi path:[u32],in cell part pos right down over:[usize],mut hit fit:Vec[u32])->Unit !{alloc,state}
+  requires part.len>0 ==> shape(kind.len,path.len,cell,part,pos,right,down,over)
+  requires lo.len==kind.len && hi.len==kind.len && path.len<isize.max && kind.len<isize.max && cell.len==part.len && pos.len==part.len && right.len==part.len && down.len==part.len && over.len==part.len
+  ensures hit.len==part.len
+  ensures table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+= {
+  hit.clear()
+  fit.clear()
+  for c in 0..part.len
+    invariant hit.len==c && fit.len==c && all(0,c,|d| cell[d]==d && spot(kind.len,path.len,part,pos,right,down,over,cell[d]) && rule(kind,lo,hi,path,part,pos,right,down,over,hit,fit,cell[d])) {
+    prove cell[c]==c
+    let j=part[c]
+    let i=pos[c]
+    let yes=j<kind.len && i<path.len && takes(lo,hi,j,path[i])
+    let live=if j==kind.len then i==path.len
+      else if kind[j]==42 then fit[down[c]]==1 || (yes && fit[right[c]]==1)
+      else yes && fit[over[c]]==1
+    hit.push(if yes then 1 else 0)
+    fit.push(if live then 1 else 0)
+    prove rule(kind,lo,hi,path,part,pos,right,down,over,hit,fit,c)
+  }
+}
+
+// Run the NFA with one live cell.
+//
+// LAW: it agrees with the backtracking matcher.
+fn nfa(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],start:usize)->Bool !{alloc,state}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires fit.len==part.len
+  ensures part.len==0 ==> !out
+  ensures out==(start<part.len && fit[start]==1)
+  ensures start<part.len && cell.len==part.len && pos.len==part.len && cell[start]==start && part[start]==0 && pos[start]==0 ==> out==bt(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,start,kind.len+path.len)
+= {
+  if start>=part.len { return false }
+  let mut live=Vec[u32]()
+  for c in 0..part.len
+    invariant live.len==c && all(0,c,|d| (live[d]==1)==(d==start)) { live.push(if c==start then 1 else 0) }
+  prove live[start]==1
+  sim(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,mut live)
+}
+
+pub type Answer = Fits | Differs | TooBig
+
+// Does the last cell say that the whole path doesn't fit the whole glob?
+fn refused(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32])->Bool !{}
+  ensures part.len==0 ==> !out
+  ensures out==(part.len>0 && table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit) && cell[part.len-1]==part.len-1 && part[part.len-1]==0 && pos[part.len-1]==0 && fit[part.len-1]!=1)
+= {
+  if part.len==0 || !table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit) { return false }
+  let c=part.len-1
+  cell[c]==c && part[c]==0 && pos[c]==0 && fit[c]!=1
+}
+
+// LAW: after such a table no cuts at all show how the path fits.
+pub fn no_cuts(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],in cuts:[usize])->Unit !{}
+  ensures refused(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit) ==> !fits(kind,lo,hi,path,cuts)
+= {
+  if !refused(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit) { return () }
+  prove follow(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,cuts,part.len-1)
+}
+
+// Does the path fit the glob? The answer comes from the NFA when fast is true
+// and from the backtracking matcher when it's false. Calls may nest 512 deep in
+// Slop, so the backtracking matcher only runs on a short glob and path.
+//
+// LAWS: after Fits the cuts show how the path fits. After Differs the table that
+// decide leaves behind refuses the path, so by no_cuts no cuts can.
+pub fn decide(fast:Bool,in kind lo hi path:[u32],mut cuts:Vec[usize],mut g:Grid,mut hit fit:Vec[u32])->Answer !{alloc,state}
+  requires lo.len==kind.len && hi.len==kind.len && kind.len<1000000000000000000 && path.len<1000000000000000000
+  requires fast || kind.len+path.len<=500
+  ensures kind.len==0 && path.len>0 ==> out!=Fits
+  ensures g.cell.len==g.part.len && hit.len==fit.len
+  ensures out==Fits || cuts.len==0
+  ensures out==Fits ==> fits(kind,lo,hi,path,cuts)
+  ensures out==Differs ==> refused(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit)
+  ensures kind.len<1000000000 && path.len<1000000000 ==> out!=TooBig
+= {
+  cuts.clear()
+  g.cell.clear()
+  g.part.clear()
+  g.pos.clear()
+  g.right.clear()
+  g.down.clear()
+  g.over.clear()
+  hit.clear()
+  fit.clear()
+  if !lay_out(kind.len,path.len,mut g) { return TooBig }
+  fill(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,mut hit,mut fit)
+  let start=g.part.len-1
+  prove g.cell[start]==start
+  let yes=if fast then nfa(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit,start) else bt(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit,start,kind.len+path.len)
+  if yes && cut(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit,start,mut cuts) then Fits else Differs
+}
+
+// Two stars of the same class in a row are as good as one. home[x] is the place
+// of part x in the shorter glob.
+fn homes(in kind lo hi kind2 lo2 hi2:[u32],in home:[usize])->Bool !{}
+  ensures home.len==0 ==> !out
+  ensures out==(lo.len==kind.len && hi.len==kind.len && lo2.len==kind2.len && hi2.len==kind2.len && home.len==kind.len+1 && home[0]==0 && home[kind.len]==kind2.len &&
+    all(0,kind.len,|x| home[x]<kind2.len && kind2[home[x]]==kind[x] && lo2[home[x]]==lo[x] && hi2[home[x]]==hi[x] &&
+      (home[x+1]==home[x]+1 || (home[x+1]==home[x] && kind[x]==42))))
+= {
+  if lo.len!=kind.len || hi.len!=kind.len || lo2.len!=kind2.len || hi2.len!=kind2.len || home.len<1 { return false }
+  if home.len-1!=kind.len { return false }
+  if home[0]!=0 || home[kind.len]!=kind2.len { return false }
+  for x in 0..kind.len
+    invariant all(0,x,|y| home[y]<kind2.len && kind2[home[y]]==kind[y] && lo2[home[y]]==lo[y] && hi2[home[y]]==hi[y] &&
+      (home[y+1]==home[y]+1 || (home[y+1]==home[y] && kind[y]==42))) {
+    let k=home[x]
+    if k>=kind2.len { return false }
+    if kind2[k]!=kind[x] || lo2[k]!=lo[x] || hi2[k]!=hi[x] { return false }
+    if home[x+1]!=k+1 && (home[x+1]!=k || kind[x]!=42) { return false }
+  }
+  true
+}
+
+// LAW: the shorter glob fits the same paths. Cell c of the first table and cell d
+// of the second stand for the same part and place.
+fn twin(in kind lo hi path:[u32],in cell part pos right down over:[usize],in hit fit:[u32],in kind2 lo2 hi2:[u32],in cell2 part2 pos2 right2 down2 over2:[usize],in hit2 fit2:[u32],in home:[usize],c d:usize)->Unit !{}
+  requires part.len>0 ==> table(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit)
+  requires part2.len>0 ==> table(kind2,lo2,hi2,path,cell2,part2,pos2,right2,down2,over2,hit2,fit2)
+  requires part.len>0 ==> homes(kind,lo,hi,kind2,lo2,hi2,home)
+  ensures (c<part.len && cell[c]==c && d<part2.len && cell2[d]==d && part[c]<home.len && home[part[c]]==part2[d] && pos[c]==pos2[d]) ==> (fit[c]==1)==(fit2[d]==1)
+  decreases c
+= {
+  if c>=part.len || d>=part2.len { return () }
+  prove cell[c]==c
+  prove cell2[d]==d
+  let x=part[c]
+  let i=pos[c]
+  if x>=home.len { return () }
+  if home[x]!=part2[d] || i!=pos2[d] || x==kind.len { return () }
+  prove home[x]<kind2.len && kind2[home[x]]==kind[x] && lo2[home[x]]==lo[x] && hi2[home[x]]==hi[x] && (home[x+1]==home[x]+1 || (home[x+1]==home[x] && kind[x]==42))
+  prove (hit[c]==1)==(hit2[d]==1)
+  if kind[x]==42 {
+    let e=if home[x+1]==home[x] then d else down2[d]
+    prove cell[down[c]]==down[c] && cell2[e]==e
+    prove down[c]<part.len && part[down[c]]==x+1 && pos[down[c]]==i && e<part2.len && part2[e]==home[x+1] && pos2[e]==i
+    twin(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,kind2,lo2,hi2,cell2,part2,pos2,right2,down2,over2,hit2,fit2,home,down[c],e)
+    prove (fit[down[c]]==1)==(fit2[e]==1)
+    if i<path.len {
+      prove cell[right[c]]==right[c] && cell2[right2[d]]==right2[d]
+      prove part[right[c]]==x && pos[right[c]]==i+1 && part2[right2[d]]==home[x] && pos2[right2[d]]==i+1
+      twin(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,kind2,lo2,hi2,cell2,part2,pos2,right2,down2,over2,hit2,fit2,home,right[c],right2[d])
+      prove (fit[right[c]]==1)==(fit2[right2[d]]==1)
+    }
+  } else if i<path.len {
+    prove cell[over[c]]==over[c] && cell2[over2[d]]==over2[d]
+    prove part[over[c]]==x+1 && pos[over[c]]==i+1 && part2[over2[d]]==home[x+1] && pos2[over2[d]]==i+1
+    twin(kind,lo,hi,path,cell,part,pos,right,down,over,hit,fit,kind2,lo2,hi2,cell2,part2,pos2,right2,down2,over2,hit2,fit2,home,over[c],over2[d])
+    prove (fit[over[c]]==1)==(fit2[over2[d]]==1)
+  }
+}
+
+// Drop every star that follows a star of the same class.
+fn squash(in kind lo hi:[u32],mut kind2 lo2 hi2:Vec[u32],mut home:Vec[usize])->Unit !{alloc,state}
+  requires lo.len==kind.len && hi.len==kind.len && kind.len<1000000000000000000
+  ensures home.len>0
+  ensures kind2.len<=kind.len
+  ensures kind2.len==lo2.len && kind2.len==hi2.len && all(1,kind2.len,|k| kind2[k]!=42 || kind2[k-1]!=42 || lo2[k]!=lo2[k-1] || hi2[k]!=hi2[k-1])
+  ensures homes(kind,lo,hi,kind2,lo2,hi2,home)
+= {
+  kind2.clear()
+  lo2.clear()
+  hi2.clear()
+  home.clear()
+  for x in 0..kind.len
+    invariant lo2.len==kind2.len && hi2.len==kind2.len && home.len==x && kind2.len<=x && (if x==0 then kind2.len==0 else home[0]==0 && home[x-1]+1==kind2.len)
+    invariant all(1,kind2.len,|k| kind2[k]!=42 || kind2[k-1]!=42 || lo2[k]!=lo2[k-1] || hi2[k]!=hi2[k-1])
+    invariant all(0,x,|y| home[y]<kind2.len && kind2[home[y]]==kind[y] && lo2[home[y]]==lo[y] && hi2[home[y]]==hi[y] &&
+      (y+1<x ==> home[y+1]==home[y]+1 || (home[y+1]==home[y] && kind[y]==42))) {
+    let k=kind2.len
+    let again=kind[x]==42 && k>0 && kind2[k-1]==42 && lo2[k-1]==lo[x] && hi2[k-1]==hi[x]
+    if !again {
+      kind2.push(kind[x])
+      lo2.push(lo[x])
+      hi2.push(hi[x])
+    }
+    home.push(kind2.len-1)
+  }
+  home.push(kind2.len)
+}
+
+// LAW: a glob and its shorter form always get the same answer.
+pub fn squash_keeps(in kind lo hi path:[u32])->Bool !{alloc,state}
+  requires lo.len==kind.len && hi.len==kind.len && kind.len<1000000000000000000 && path.len<1000000000000000000
+  ensures out
+= {
+  let mut kind2=Vec[u32]()
+  let mut lo2=Vec[u32]()
+  let mut hi2=Vec[u32]()
+  let mut home=Vec[usize]()
+  squash(kind,lo,hi,mut kind2,mut lo2,mut hi2,mut home)
+  let mut g=no_cells()
+  let mut s=no_cells()
+  if !lay_out(kind.len,path.len,mut g) || !lay_out(kind2.len,path.len,mut s) { return true }
+  let mut hit=Vec[u32]()
+  let mut fit=Vec[u32]()
+  let mut hit2=Vec[u32]()
+  let mut fit2=Vec[u32]()
+  fill(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,mut hit,mut fit)
+  fill(kind2,lo2,hi2,path,s.cell,s.part,s.pos,s.right,s.down,s.over,mut hit2,mut fit2)
+  let c=g.part.len-1
+  let d=s.part.len-1
+  prove g.cell[c]==c && s.cell[d]==d
+  prove twin(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit,kind2,lo2,hi2,s.cell,s.part,s.pos,s.right,s.down,s.over,hit2,fit2,home,c,d)
+  let long=nfa(kind,lo,hi,path,g.cell,g.part,g.pos,g.right,g.down,g.over,hit,fit,c)
+  let short=nfa(kind2,lo2,hi2,path,s.cell,s.part,s.pos,s.right,s.down,s.over,hit2,fit2,d)
+  long==short
+}
+
+fn part(mut kind lo hi:Vec[u32],o a b:u32)->Unit !{alloc,state}
+  requires kind.len<9 && lo.len==kind.len && hi.len==kind.len
+  ensures kind.len==old(kind.len)+1 && lo.len==kind.len && hi.len==kind.len
+= {
+  kind.push(o)
+  lo.push(a)
+  hi.push(b)
+}
+
+// A glob for any run of codes from 1 to 9 and then a 5, with its star written
+// twice. The path 3 7 5 fits it and 3 7 6 differs.
+fn main()->usize !{alloc,state}
+  ensures out<=1
+= {
+  let mut kind=Vec[u32]()
+  let mut lo=Vec[u32]()
+  let mut hi=Vec[u32]()
+  part(mut kind,mut lo,mut hi,42,1,9)
+  part(mut kind,mut lo,mut hi,42,1,9)
+  part(mut kind,mut lo,mut hi,49,5,5)
+  let mut good=Vec[u32]()
+  good.push(3)
+  good.push(7)
+  good.push(5)
+  let mut bad=Vec[u32]()
+  bad.push(3)
+  bad.push(7)
+  bad.push(6)
+  let mut cuts=Vec[usize]()
+  let mut g=no_cells()
+  let mut hit=Vec[u32]()
+  let mut fit=Vec[u32]()
+  if decide(true,kind,lo,hi,good,mut cuts,mut g,mut hit,mut fit)!=Fits || decide(false,kind,lo,hi,good,mut cuts,mut g,mut hit,mut fit)!=Fits { return 1 }
+  if decide(true,kind,lo,hi,bad,mut cuts,mut g,mut hit,mut fit)!=Differs || decide(false,kind,lo,hi,bad,mut cuts,mut g,mut hit,mut fit)!=Differs { return 1 }
+  if squash_keeps(kind,lo,hi,good) && squash_keeps(kind,lo,hi,bad) then 0 else 1
+}
