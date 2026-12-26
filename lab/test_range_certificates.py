@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (certificates, contracts, integer_kernel as k, integer_search, integer_terms, local_ranges, range_kernel as rk,
+from lab import (certificates, contracts, instances, integer_kernel as k, integer_search, integer_terms, local_ranges, range_kernel as rk,
                  range_search, replay_terms as rt, test_policy as policy, test_verified as builds, verified)
 from tools import certify
 
@@ -504,7 +504,7 @@ class RangeCertificates(unittest.TestCase):
                 calls.append(len(query))
                 return z3.unknown if len(calls)-1 in unknown else solve(*query)
 
-            with patch.object(check.solver, "check", answer):
+            with patch.object(check.solver, "check", answer), patch.object(instances, "impossible", return_value=False):
                 return prove(check, condition, site, code, *args, **kwargs)
 
         with patch.object(contracts.Check, "prove", retry):
@@ -543,7 +543,7 @@ class RangeCertificates(unittest.TestCase):
             def answer(*query):
                 return first.pop() if first else solve(*query)
 
-            with patch.object(check.solver, "check", answer):
+            with patch.object(check.solver, "check", answer), patch.object(instances, "impossible", return_value=False):
                 return prove(check, condition, site, code, *args, **kwargs)
 
         with patch.object(contracts.Check, "prove", undecided):

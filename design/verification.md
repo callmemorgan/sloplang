@@ -597,6 +597,17 @@ Slop builds these modules without jump tables, which need data in memory. It als
 
 The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper, keep a flag, step through records or compare a slice with part of another. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
 
+### Claims about many neighbours
+
+In [`life_step`](../examples/contracts/life_step.slop), each cell on the grid depends on eight others. Each neighbour's position depends on a remainder and several tests. A search that checks the whole claim at once tries far too many combinations, so Slop breaks it into smaller claims first.
+
+- After a write, Slop splits a claim about a range into [two claims](../lab/range_split.py). One covers the position the write changed. The other covers every other position, which still holds its old byte.
+- With Z3, Slop names the [one position](../lab/instances.py) where the claim could fail and asks only about that position.
+- Without Z3, Slop compares parts of the linked code with parts of the contract in a few sample states. It starts with the innermost parts. If two parts look equal, it [proves that they are](../lab/merging.py) and uses one for both.
+- For any width above zero, Slop proves how remainders like `(i+len-w)%w` and `i%w` [relate](../lab/remainders.py). It then gives each remainder a name, so the rest of the search doesn't have to divide.
+
+Samples and guesses can't complete a proof because the kernel or Z3 still settles each smaller claim. You do have to trust the code that splits a claim. If a name could mean something else after a split, that code keeps the claim whole. The [tests](../lab/test_smaller_claims.py) build thousands of small random claims, many using one name for two things, and check that a split never loses a failing input. For the grid itself, [Node compares](../lab/test_buffers.py) 2,000 random grids against a plain JavaScript version.
+
 ### Libraries with their own evidence
 
 [`--certified`](../GUIDE.md#ship-a-library-with-its-proof) adds a custom section named `slop.evidence` after the code. It holds one [JSON document](../lab/bundle.py) with the exports, the target, the [source certificate](#source-proof-certificates) and the text of every module the library uses. [`slop verify`](../tools/verify.py) treats all of it as untrusted.

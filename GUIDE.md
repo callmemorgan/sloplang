@@ -2291,6 +2291,15 @@ The library build needs a contract that leaves no byte open. Say what `dst[i]` h
 
 Slop refuses some correct functions because their proof gets too big. Bit operations on the bytes of a slice are a common reason. If `c>>4` and `c&15` fail, try `c/16` and `c%16`. One loop that writes is also much easier to check than two, so put an `if` inside a single loop where you can.
 
+Contracts can call helper functions, so they stay readable even when each byte depends on many others. [`life_step`](examples/contracts/life_step.slop) computes one step of Conway's Game of Life on a grid of `w` by `h` cells whose edges wrap around. Its contract describes each cell in terms of its eight neighbours:
+
+```sh
+./slop wasm examples/contracts/life_step.slop --library life_step --certified -o build/life.wasm
+./slop verify build/life.wasm
+```
+
+The build takes a minute or two because `--certified` checks the linked code without Z3. Leave the flag out while you are still working on a function.
+
 ## Ship a library with its proof
 
 Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte, reads the start of a row, searches sorted bytes and copies a line. Only the first command needs [Zig](#development-setup).

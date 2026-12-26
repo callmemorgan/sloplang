@@ -7,6 +7,11 @@ a model of a few instances is never enough to justify a universal claim.
 from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
 
 
+QUICK = 600_000  # steps for each cheap search
+EXAMPLE = 2_500_000  # and for a tiny example
+SMALL = 1  # the largest number in one
+
+
 def product_bounds(ground):
     """Use the declared cell ranges before bounding products of two reads."""
     # A relaxed product can violate its claimed bound even if the
@@ -49,7 +54,7 @@ def adjust_product(nodes, problem, values, budget):
     raise kernel.Unsupported("could not find a consistent product assignment")
 
 
-def values_for(ground, pairs):
+def values_for(ground, pairs, *, focused=False):
     """Find values of all terms in one weak, quantifier-free question."""
     lowered = ground.lower(pairs)
     problem = integer_search.SearchProblem(lowered, ground.budget)
@@ -79,7 +84,7 @@ def values_for(ground, pairs):
     # Direct elimination produces short proofs on small inputs. With
     # many clauses, share derived conflicts between alternative paths.
     if len(problem.clauses) >= 80:
-        proof, assignment = integer_search.solve_cases(problem, ground.budget)
+        proof, assignment = integer_search.solve_cases(problem, ground.budget, focused=focused)
         if proof is not None:
             return proof, None
     else:
@@ -120,7 +125,14 @@ def values_for(ground, pairs):
     if terms[-1] is not True:
         if not problem.products:
             raise kernel.Unsupported("inconsistent candidate for a range proof")
-        terms = adjust_product(lowered, problem, values, ground.budget)
+        try:
+            terms = adjust_product(lowered, problem, values, ground.budget)
+        except kernel.Unsupported:
+            # The claim may have nothing to do with the product. These values
+            # can still show which instance is missing.
+            terms = problem.relaxed(lowered, values, integers)
+            if ground.fixed is not None or terms[-1] is not True:
+                raise
     # Leave irrelevant quantifiers out of the search for instances. Their
     # default truth values in this assignment need no counterexamples.
     inactive = {q for q in ground.claims if problem.symbols[q] not in atoms and -problem.symbols[q] not in atoms}
@@ -189,13 +201,78 @@ def collisions(ground, terms):
                 yield other, i
 
 
-def search(nodes, budget, *, values=None, hints=(), count_span=0):
+def same_places(ground):
+    """Pairs of reads at one index, written as i and 0+i or as a+(i-a). No search is needed to see that these agree."""
+    sums, first = [], {}
+    for i, (op, *args) in enumerate(ground.nodes):
+        total = {i: 1}
+        if op == "int":
+            total = {None: args[0]} if args[0] else {}
+        elif op in ("+", "-"):
+            total = dict(sums[args[0]])
+            for term, n in sums[args[1]].items():
+                total[term] = total.get(term, 0) + (n if op == "+" else -n)
+            total = {term: n for term, n in total.items() if n}
+            ground.budget.use(1+len(total))
+        sums.append(total)
+        if op == "read" and (j := first.setdefault((args[0], frozenset(sums[args[1]].items())), i)) != i:
+            yield j, i
+
+
+def attempts(budget, *tries, last):
+    """Try searches with a limit and a small part of the budget each, and the last one with all that is left."""
+    for limit, attempt in tries:
+        limit = min(limit, budget.remaining // 4)
+        part = kernel.Budget(limit)
+        try:
+            found = attempt(part)
+        except kernel.Unsupported:
+            found = None
+        budget.use(limit-max(0, part.remaining))
+        if found is not None:
+            return found
+    return last(budget)
+
+
+def search(nodes, budget, *, values=None, hints=(), count_span=0, focused=False):
     """Try to refute the question, or its negation for a fixed assignment."""
-    ground = range_kernel.Ground(nodes, budget, values=values, count_span=count_span)
-    return refine(ground, hints)
+    def plain(budget):
+        return refine(range_kernel.Ground(nodes, budget, values=values, count_span=count_span), hints, focused=focused)
+
+    def eager(budget):
+        # A range that fails at some index usually contradicts what the
+        # others say there.
+        proof, _ = refine(range_kernel.Ground(nodes, budget), eager=True, focused=True)
+        return None if proof is None else (proof, None)
+
+    if not focused or values is not None or count_span or not any(n[0] == "forall" for n in nodes):
+        return plain(budget)
+    return attempts(budget, (QUICK, plain), (QUICK, eager), last=plain)
 
 
-def refine(ground, hints=()):
+def small_inputs(nodes, budget):
+    """Propose tiny lengths and numbers. They may not fit, and finding none proves nothing."""
+    ground = range_kernel.Ground(nodes, budget)
+    put = ground.put
+    for i, term in enumerate(list(ground.nodes)):
+        if term[0] == "Int":
+            ground.rules.extend((put(">=", i, put("int", 0)), put("<=", i, put("int", SMALL))))
+    proof, candidate = values_for(ground, [], focused=True)
+    if proof is not None:
+        return None
+    # With every number known, only the contents of arrays are left to find.
+    terms, _ = candidate
+    known = {key: terms[i] for key, i in ground.ids.items() if key[0] == "Int"}
+    order = range_kernel.inputs(nodes)
+    fixed = kernel.Question(("int", known.get(n, 0)) if n[0] == "Int" else n for n in nodes)
+    proof, candidate = refine(range_kernel.Ground(fixed, budget), focused=True)
+    if proof is not None:
+        return None
+    rest = dict(zip(range_kernel.inputs(fixed), candidate[0], strict=True))
+    return [known.get(key, 0) if key[0] == "Int" else rest[key] for key in order], candidate[1]
+
+
+def refine(ground, hints=(), *, eager=False, focused=False):
     values = ground.fixed
     budget, nodes = ground.budget, ground.source
     # Ground terms are append-only. Retain just the pairs needed to
@@ -207,8 +284,12 @@ def refine(ground, hints=()):
         # avoid searching through impossible independent cell values.
         keep_pairs = reads <= 4 and any(n[0] == "*" for n in ground.nodes)
         sparse = values is None and reads >= 2 and not keep_pairs
-        pairs = [list(pair) for pair in sorted(required)] if sparse else None
-        proof, candidate = values_for(ground, pairs)
+        pairs = None
+        if sparse:
+            if focused:
+                required.update(same_places(ground))
+            pairs = [list(pair) for pair in sorted(required)]
+        proof, candidate = values_for(ground, pairs, focused=focused)
         if proof is not None:
             doc = {"instances": ground.actions, **proof}
             if ground.count_span:
@@ -250,7 +331,15 @@ def refine(ground, hints=()):
                 else:
                     args.append(False if key[0] == "Bool" else 0)
             return None, (args, [terms[i] for i in ground.fresh.values()])
+        before = list(ground.claims)
         ground.instance(action)
+        if eager:
+            if len(action) > 1:
+                return None, None  # The first instances were not enough.
+            index = ground.fresh[action[0]]
+            for q in before:
+                if q != action[0] and value(q) is True:
+                    ground.instance([q, index])
 
 
 def short_prefixes(nodes, budget, limit):
@@ -368,17 +457,35 @@ def count_evidence(nodes, budget, *, suggested=None):
     raise kernel.Unsupported("could not establish the byte counts for a complete witness")
 
 
-def evidence(nodes, budget):
+def evidence(nodes, budget, *, focused=False):
+    """Propose a refutation or a witness.
+
+    A focused search looks at the claim first, and tries tiny examples and
+    several short searches before a long one. Contents that a loop writes need that.
+    """
     if any(n[0] == "prefix" for n in nodes):
         return count_evidence(nodes, budget)
-    doc, candidate = search(nodes, budget)
+    def tiny(budget):
+        candidate = small_inputs(nodes, budget)
+        if candidate is not None:
+            proof, _ = search(nodes, budget, values=candidate[0], hints=candidate[1], focused=focused)
+            return {"witness": proof}
+
+    def full(budget):
+        return complete(nodes, budget, focused=focused)
+
+    return attempts(budget, (QUICK, full), (EXAMPLE, tiny), last=full) if focused and any(n[0] == "forall" for n in nodes) else full(budget)
+
+
+def complete(nodes, budget, *, focused=False):
+    doc, candidate = search(nodes, budget, focused=focused)
     if candidate is None:
         return {"refutation": doc}
     args, indices = candidate
     # Prove the *original* quantified question for these complete inputs
     # by ruling out its negation. Sampled cells only helped choose inputs.
     try:
-        proof, _ = search(nodes, budget, values=args, hints=indices)
+        proof, _ = search(nodes, budget, values=args, hints=indices, focused=focused)
     except kernel.Unsupported:
         # The partial assignment may fix a delimiter in the input and
         # leave the corresponding output unconstrained. A constant array
@@ -393,7 +500,7 @@ def evidence(nodes, budget):
             if uniform == args:
                 continue
             try:
-                proof, _ = search(nodes, budget, values=uniform, hints=indices)
+                proof, _ = search(nodes, budget, values=uniform, hints=indices, focused=focused)
                 break
             except kernel.Unsupported:
                 continue

@@ -163,7 +163,7 @@ class BundleCase(unittest.TestCase):
 
     def slop(self, *args, status=0, env=None, cwd=None):
         run = subprocess.run([builds.SLOP, *args], cwd=cwd or self.work, env=env or self.env,
-                             capture_output=True, timeout=180)
+                             capture_output=True, timeout=600)
         self.assertEqual(run.returncode, status, (args, run.stdout[:300], run.stderr[:600]))
         self.assertEqual(list(self.tmp.iterdir()), [])
         self.assertNotIn(b"Traceback", run.stderr)

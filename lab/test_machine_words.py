@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (codeproof, contracts, elf_library, linked_integer, machine_words, native_proof,
+from lab import (codeproof, contracts, elf_library, linked_integer, loop_samples, machine_words, native_proof,
                  replay_terms, test_byte_contracts as binary, test_linked_proof as linked,
                  test_policy as policy, test_verified as builds, test_wasm_proof as wasm,
                  verified, wasm_proof, x86_proof)
@@ -45,6 +45,26 @@ class WordTests(unittest.TestCase):
                         self.assertEqual(value(term, word=n, flag=f), join(n, f), (name, n, f))
                 # Neither of these is known to be 0 or 1.
                 self.assertIsNone(machine_words.with_flag(ops, name, word, flag))
+
+    def test_large_constants_become_small_ones_below_zero(self):
+        rng = random.Random(6)
+        for ops in (replay_terms, z3):
+            words = x, y = ops.Int("x"), ops.Int("y")
+
+            def total(depth):
+                if not depth or rng.random() < .2:
+                    return rng.choice((*words, *(ops.IntVal(n) for n in (0, 1, 2**31-1, 2**31, 2**32-1, 2**32, 2**63, 2**64-1))))
+                a, b = total(depth-1), total(depth-1)
+                return rng.choice((lambda: a+b, lambda: a-b, lambda: ops.If(x < y, a, b), lambda: a*2))()
+
+            for _ in range(150):
+                bits, before = rng.choice((32, 64)), total(3)
+                same = before % (1 << bits) == machine_words.recentred(ops, before, bits) % (1 << bits)
+                question = loop_samples.Question(ops, same)
+                for a, b in ((0, 0), (1, 2**32-1), (2**31, 5), (2**64-1, 2**63)):
+                    self.assertIs(question.value(loop_samples.State({"x": a, "y": b}, {}, ())), True)
+            back = machine_words.recentred(ops, x+(2**32-1), 32)
+            self.assertTrue(back.eq(x+ops.IntVal(-1)), back)
 
     def test_a_shared_word_is_read_once_for_its_low_zeros(self):
         # Each step uses the last word twice, so a walk over every path to it would never end.

@@ -6,6 +6,8 @@ proof, and one that gets lost here only makes the search less complete.
 
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import reduce
+import operator
 from random import Random
 
 from . import integer_kernel as kernel, replay_terms
@@ -25,11 +27,14 @@ class Question:
     """An expression in either term language, prepared once and evaluated often."""
 
     def __init__(self, ops, term):
+        self.run = None
+        self.bits = []  # the names of and, or and xor on two words, with a question for each word
         if ops is replay_terms:
             self.nodes = replay_terms.encode_value(term)
             self.root = len(self.nodes)-1
         else:
             from . import integer_terms
+            term = self.name_bits(ops, term)
             # Only claims can be encoded, so take a number from one side of a comparison.
             claim = term if ops.is_bool(term) else term <= ops.Int("sample")
             self.nodes, _ = integer_terms.encode([claim], ranges=True)
@@ -46,54 +51,182 @@ class Question:
             elif op == "read":
                 need = self.depth[args[1]]
             else:
-                need = max(self.depth[i] for i in args) - (op == "forall")
+                need = max((self.depth[i] for i in args), default=0) - (op == "forall")
             self.depth.append(max(0, need))
+
+    def name_bits(self, ops, term):
+        """Only Z3 has a term for bits. Give each its own name and work it out separately."""
+        kinds = {ops.Z3_OP_BAND: operator.and_, ops.Z3_OP_BOR: operator.or_, ops.Z3_OP_BXOR: operator.xor}
+        todo, seen, found = [term], set(), []
+        while todo:
+            part = todo.pop()
+            if part.get_id() in seen or not ops.is_app(part):
+                continue
+            seen.add(part.get_id())
+            if part.decl().kind() != ops.Z3_OP_BV2INT:
+                todo.extend(part.children())
+                continue
+            word = part.arg(0)
+            if word.decl().kind() not in kinds or not all(
+                    arg.decl().kind() == ops.Z3_OP_INT2BV for arg in word.children()):
+                raise kernel.Unsupported("unfamiliar bit operation")
+            name = f"machine_bits_{len(found)}"
+            found.append((part, ops.Int(name)))
+            self.bits.append((name, kinds[word.decl().kind()], (1 << word.size())-1,
+                              [Question(ops, arg.arg(0)) for arg in word.children()]))
+        return ops.substitute(term, *found) if found else term
 
     def value(self, state):
         """The value in one state, or None if this cannot tell."""
-        seen = {}
+        if self.bits:
+            words = {}
+            for name, function, mask, parts in self.bits:
+                values = [part.value(state) for part in parts]
+                if None in values:
+                    return None
+                words[name] = reduce(function, (n & mask for n in values))
+            state = State({**state.words, **words}, state.cells, state.points)
+        if self.run is None:
+            self.run = compiled(self.nodes, self.root, self.depth)
+        return self.run(state.words, state.cells, state.points)
 
-        def visit(i, binders=()):
-            key = i, binders[:self.depth[i]]
-            if key not in seen:
-                seen[key] = evaluate(*self.nodes[i], binders=binders)
-            return seen[key]
 
-        def evaluate(op, *args, binders):
-            if op in ("int", "bool"):
-                return args[0]
-            if op in ("Int", "Bool"):
-                return state.words[args[0]]
-            if op == "bound":
-                return binders[args[0]]
-            if op == "read":
-                address = visit(args[1], binders)
-                return None if address is None else state.cells[args[0]].get(address, 0)
-            if op == "forall":
-                points = whole(args[0], binders)
-                tried = [visit(args[0], (at, *binders)) for at in (state.points if points is None else points)]
-                return False if False in tried else None if points is None or None in tried else True
-            if op == "=>" and visit(args[0], binders) is False:
-                return True
-            if op == "if" and (test := visit(args[0], binders)) is not None:
-                return visit(args[1 if test else 2], binders)
-            return kernel.operation_value(op, [visit(arg, binders) for arg in args])
+BETWEEN = {"+": "+", "-": "-", "*": "*", "=": "==", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
-        def whole(body, binders):
-            """Every index of a range, or None if it is long or written in an unfamiliar way."""
-            implies, guard, *_ = self.nodes[body]
-            both, *limits = self.nodes[guard] if implies == "=>" else (None,)
-            limits = [self.nodes[i] for i in limits] if both == "and" else ()
-            if [op for op, *_ in limits] != ["<=", "<"]:
-                return None
-            (_, low, index), (_, _, high) = limits
-            low, high = (visit(i, (None, *binders)) for i in (low, high))
-            shift = visit(index, (0, *binders))
-            if None in (low, high, shift) or high-low > LONGEST:
-                return None
-            return range(low-shift, high-shift)
 
-        return visit(self.root)
+def compiled(nodes, root, depth):
+    """Turn an expression into a Python function, since the search asks for its value in hundreds of states.
+
+    Every part becomes a line, in order. Each range becomes a function of its
+    own index and those of the ranges around it. A value of None is unknown.
+    """
+    lines, open_ = [], [False]*len(nodes)  # whether each part can be unknown
+
+    def reach(start, inside):
+        """The parts of an expression, without those of the ranges in it. Inside a range, leave out what its index cannot change."""
+        todo, found = [start], set()
+        while todo:
+            i = todo.pop()
+            if i in found or inside and not depth[i]:
+                continue
+            found.add(i)
+            op, *args = nodes[i]
+            todo.extend(() if op in ("int", "bool", "Int", "Bool", "bound", "forall") else args[1:] if op == "read" else args)
+        return sorted(found)
+
+    def emit(i, indent, binders):
+        op, *args = nodes[i]
+        a = [f"v{arg}" for arg in args if type(arg) is int]
+        unsure = [open_[arg] for arg in args if type(arg) is int and op not in ("int", "bool", "bound")]
+        open_[i] = any(unsure)
+        if op in ("int", "bool"):
+            line = repr(args[0])
+        elif op in ("Int", "Bool"):
+            line = f"words[{args[0]!r}]"
+        elif op == "bound":
+            line, open_[i] = f"b[{args[0]}]", True
+        elif op == "read":
+            line = f"cells[{args[0]!r}].get(v{args[1]}, 0)"
+            if open_[args[1]]:
+                line = f"None if v{args[1]} is None else {line}"
+        elif op == "forall":
+            line, open_[i] = f"r{i}({binders})", True
+        elif op in BETWEEN and not open_[i]:
+            line = f"{a[0]} {BETWEEN[op]} {a[1]}"
+        elif op in ("and", "or") and not open_[i]:
+            line = f" {op} ".join(a) or str(op == "and")
+        elif op == "=>" and not open_[i]:
+            line = f"not {a[0]} or {a[1]}"
+        elif op in ("not", "neg") and not open_[i]:
+            line = f"not {a[0]}" if op == "not" else f"-{a[0]}"
+        elif op == "if" and not unsure[0]:
+            line = f"{a[1]} if {a[0]} else {a[2]}"
+        else:
+            line, open_[i] = f"value({op!r}, ({', '.join(a)},))", True
+        lines.append(f"{'    '*indent}v{i} = {line}")
+
+    def parts(start, indent, binders, inside, done=()):
+        wanted = [i for i in reach(start, inside) if i not in done]
+        for i in wanted:
+            emit(i, indent, binders)
+        return wanted
+
+    # What no index can change comes first, wherever it is.
+    everything, todo = set(), [root]
+    while todo:
+        i = todo.pop()
+        if i not in everything:
+            everything.add(i)
+            op, *args = nodes[i]
+            todo.extend(() if op in ("int", "bool", "Int", "Bool", "bound") else args[1:] if op == "read" else args)
+    ranges = {i for i in everything if nodes[i][0] == "forall"}
+
+    def write_range(i, indent):
+        """A function that goes through a range from end to end, or through the points of a state."""
+        pad = "    "*indent
+        body = nodes[i][1]
+        lines.append(f"{pad}def r{i}(b0):")
+        for inner in sorted(j for j in ranges if j != i and depth[j] and j in within(body)):
+            write_range(inner, indent+1)
+        limits = span(body)
+        lines.append(f"{pad}    points = state_points")
+        if limits:
+            low, high, index = limits
+            lines.append(f"{pad}    whole = None")
+            lines.append(f"{pad}    b = (None, *b0)")
+            for term in (low, high):
+                parts(term, indent+1, "b", True)
+            lines.append(f"{pad}    low, high = v{low}, v{high}")
+            lines.append(f"{pad}    b = (0, *b0)")
+            parts(index, indent+1, "b", True)
+            lines.append(f"{pad}    if None not in (low, high, v{index}) and high-low <= {LONGEST}:")
+            lines.append(f"{pad}        points = whole = range(low-v{index}, high-v{index})")
+        else:
+            lines.append(f"{pad}    whole = None")
+        lines.append(f"{pad}    unsure = whole is None")
+        lines.append(f"{pad}    for at in points:")
+        lines.append(f"{pad}        b = (at, *b0)")
+        done = []
+        if nodes[body][0] == "=>":
+            done = parts(nodes[body][1], indent+2, "b", True)
+            lines.append(f"{pad}        if v{nodes[body][1]} is False: continue")
+        parts(body, indent+2, "b", True, done)
+        lines.append(f"{pad}        if v{body} is False: return False")
+        lines.append(f"{pad}        unsure = unsure or v{body} is None")
+        lines.append(f"{pad}    return None if unsure else True")
+
+    def within(start):
+        found, todo = set(), [start]
+        while todo:
+            i = todo.pop()
+            if i not in found:
+                found.add(i)
+                op, *args = nodes[i]
+                todo.extend(() if op in ("int", "bool", "Int", "Bool", "bound") else args[1:] if op == "read" else args)
+        return found
+
+    def span(body):
+        """The first index, the one after the last and the index itself, if a range starts by naming them."""
+        implies, guard, *_ = nodes[body]
+        both, *limits = nodes[guard] if implies == "=>" else (None,)
+        limits = [nodes[i] for i in limits] if both == "and" else ()
+        if [op for op, *_ in limits] != ["<=", "<"]:
+            return None
+        (_, low, index), (_, _, high) = limits
+        return low, high, index
+
+    lines.append("def run(words, cells, state_points):")
+    for i in sorted(everything):
+        if nodes[i][0] == "forall":
+            if not depth[i]:
+                write_range(i, 1)
+                emit(i, 1, "()")
+        elif not depth[i]:
+            emit(i, 1, "()")
+    lines.append(f"    return v{root}")
+    scope = {"value": kernel.operation_value}
+    exec("\n".join(lines), scope)
+    return scope["run"]
 
 
 @dataclass(frozen=True)
@@ -103,6 +236,17 @@ class State:
     words: dict
     cells: dict  # the bytes of each memory
     points: tuple
+
+
+class Bytes(dict):
+    """The contents of a whole memory, with one byte everywhere except at a few addresses."""
+
+    def __init__(self, default, cells=()):
+        super().__init__(cells)
+        self.default = default
+
+    def get(self, at, other=None):
+        return super().get(at, self.default)
 
 
 class Pool:
@@ -116,6 +260,8 @@ class Pool:
         self.ops = ops
         self.states = []
         self.answers = {}
+        self.mixed = None  # the same states with other bytes in memory, and more that a search found
+        self.copied = 0    # how many of these states it has seen
 
     def tell(self, term):
         """The states in which a claim holds and those in which it fails, as two sets of bits."""
@@ -280,6 +426,20 @@ def holds(ops, claim, states):
         question = Question(ops, claim)
         return all(question.value(state) is not False for state in states)
     return True
+
+
+class Test:
+    """Whether some facts all hold for sure, in one state after another."""
+
+    def __init__(self, ops, facts):
+        self.ops, self.facts, self.question = ops, facts, None
+
+    def holds(self, state):
+        with suppress(*UNREADABLE):
+            if self.question is None:
+                self.question = Question(self.ops, self.ops.And(*self.facts))
+            return self.question.value(state) is True
+        return False
 
 
 def ratios(ops, words, found):

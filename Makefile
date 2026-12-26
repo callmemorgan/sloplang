@@ -308,7 +308,7 @@ verified-wasm:
 # proof and hand-written modules. The second compiles its programs with Zig.
 verified-writes:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_loan_check lab.test_write_proofs lab.test_linked_memory
+	    lab.test_loan_check lab.test_write_proofs lab.test_linked_memory lab.test_smaller_claims
 
 verified-buffers:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

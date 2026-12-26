@@ -35,6 +35,44 @@ def unwrapped(ops, word, bits):
     return None
 
 
+def recentred(ops, total, bits):
+    """The same sum up to whole words, with each large constant in it below zero.
+
+    Adding 4294967295 to a 32-bit word subtracts one. Compilers also choose
+    between such constants first and add the result later.
+    """
+    seen = {}
+
+    def visit(term):
+        key = id(term) if ops is replay_terms else term.get_id()
+        if key not in seen:
+            seen[key] = term, rewrite(term)  # Keeping the term keeps its key.
+        return seen[key][1]
+
+    def rewrite(term):
+        if ops.is_int_value(term):
+            n = term.as_long()
+            return ops.IntVal(n-(1 << bits)) if 1 << bits-1 <= n < 1 << bits else term
+        if ops is replay_terms:
+            op, args = term.op, term.args
+        else:
+            op = {ops.Z3_OP_ADD: "+", ops.Z3_OP_SUB: "-", ops.Z3_OP_ITE: "if"}.get(term.decl().kind())
+            args = term.children()
+        if op not in ("+", "-", "if"):
+            return term
+        parts = [arg if op == "if" and not i else visit(arg) for i, arg in enumerate(args)]
+        if all(new.eq(old) for new, old in zip(parts, args)):
+            return term
+        if op == "if":
+            return ops.If(*parts)
+        first, *rest = parts
+        for part in rest:
+            first = first+part if op == "+" else first-part
+        return first
+
+    return visit(total)
+
+
 def predicate_bit(ops, word):
     """Recognize a comparison flag stored as 0 or 1, even after truncation."""
     for _ in range(8):

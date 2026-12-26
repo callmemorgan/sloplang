@@ -1400,6 +1400,24 @@ class Check:
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
         solver = self.solver
+        if result == self.ops.unknown and self.program.quantified and self.program.writable_slices:
+            from . import instances
+            if evidence is not None:
+                evidence.probe()
+            if instances.impossible(self.ops, [*self.solver.assertions(), *terms[1:]], terms[0], OPTIONS["rlimit"]):
+                result = self.ops.unsat
+            slices = [v for v in self.initial.values() if isinstance(v, Slice)]
+            if result == self.ops.unknown and slices and not defer_failure and not self.counts.used:
+                # Such a question asks for an example. Look at slices of at
+                # most one element before anything longer.
+                probe = self.ops.Then("simplify", "propagate-values", "solve-eqs", "simplify", "smt",
+                                      ctx=self.context).solver()
+                probe.set(random_seed=0, rlimit=4*OPTIONS["rlimit"])
+                probe.add(*self.solver.assertions(), *terms, *self.terms([v.length <= 1 for v in slices]))
+                if evidence is not None:
+                    evidence.probe()
+                if probe.check() == self.ops.sat:
+                    result, solver = self.ops.sat, probe
         expanded = (self.words.used or self.substituted) and self.program.logic in (LOGIC, "QF_NIA")
         dispatch = self.program.storage and self.program.storage.get("function_elements")
         if result == self.ops.unknown and (expanded or dispatch):
@@ -1554,6 +1572,8 @@ class Check:
     def prove(self, condition, node, code, message, *, args=None, outcome=None, **extra):
         self.obligations += 1
         violation = self.ops.Not(condition)
+        if self.in_parts(condition, node):
+            return
         model = self.model(violation, node, defer_failure=True, split_returns=(code == "postcondition"))
         if model is None:
             return
@@ -1594,6 +1614,38 @@ class Check:
         except ValueError as exc:
             extra["detail"] = str(exc)  # The claim is still false, even if this case is too large to show.
         self.reject(node, code, message, **extra)
+
+    def in_parts(self, condition, node):
+        """Certify a range after a store as two questions. If either fails, ask the whole one instead."""
+        evidence = self.program.evidence
+        if evidence is None or not self.program.writable_slices or self.counts.used:
+            return False
+        from . import instances, range_split
+        from .focus_proof import Failure
+        questions = [*range_split.questions(self.ops, self.facts, condition)]
+        if not questions or not evidence.expects(self.fn, node, questions[0]):
+            return False
+        before = evidence.mark_split()
+        failed = False
+        try:
+            for question in questions:
+                if evidence.uses_kernel:
+                    failed = evidence.decide(self.fn, node, question) is not None
+                elif not evidence.refute(self.fn, node, question):
+                    *facts, goal = self.terms(question)
+                    evidence.probe()
+                    failed = not instances.impossible(self.ops, facts, goal, OPTIONS["rlimit"])
+                    if not failed:
+                        evidence.record(self.fn, node, question, None)
+                if failed:
+                    break
+            else:
+                return True
+        except (Failure, Rejected):
+            if evidence.replaying:
+                raise
+        evidence.rewind_split(before)
+        return False
 
     def counterexample(self, model, condition, args, outcome):
         model, extra = self.words.reading(model, complete=True), {}

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.test_file_input import build_c
-from lab import (contracts, focus_proof, prove_vector,
+from lab import (contracts, focus_proof, instances, prove_vector,
                  test_focus_proof as focus, test_induction as induction, verified)
 from lab.test_slice_contracts import unpack
 
@@ -174,7 +174,7 @@ int main(void) {
                     return z3.unknown
                 return solver_check(*args)
 
-            with patch.object(check.solver, "check", once):
+            with patch.object(check.solver, "check", once), patch.object(instances, "impossible", return_value=False):
                 return original(check, condition, site, code, message, **details)
 
         with patch.object(contracts.Check, "prove", uncertain):

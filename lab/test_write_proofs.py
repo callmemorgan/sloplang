@@ -190,9 +190,19 @@ EARLY = """pub fn early(mut dst:[u8])->u8 !{state} requires dst.len>1
  kept
 }
 """
-RIGHT = (BYTES, LINE, MIDDLE, SPLIT, EXCHANGE, RECURSE, UNTIL, MARK, STEP, READ, VECTOR, EARLY)
+# The claim about each place in a holds another one, about b. Both buffers change.
+INNER = """pub fn inner(mut a:[u8],mut b:[u8])->Unit !{state}
+ requires a.len==2 && b.len==2 && b[1]==0
+ ensures all(1,2,|i| a[i]==old(a[i]) && all(0,1,|j| b[i]==0))
+= {
+ a.set(0,0)
+ b.set(1,0)
+}
+"""
+RIGHT = (INNER, BYTES, LINE, MIDDLE, SPLIT, EXCHANGE, RECURSE, UNTIL, MARK, STEP, READ, VECTOR, EARLY)
 # The source, one edit and the error that the edit has to cause.
 WRONG = (
+    (INNER, "b.set(1,0)", "b.set(1,1)", "postcondition"),
     (FILL, "0..dst.len\n", "0..dst.len+1\n", "out_of_range"),
     (FILL, "  invariant all(0,i,|k| dst[k]==x)\n", "", "postcondition"),
     (FILL, "all(0,dst.len,|i| dst[i]==x)", "dst.len==old(dst.len)", "vacuous_postcondition"),

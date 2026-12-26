@@ -5,7 +5,7 @@ from itertools import combinations, product
 import re
 
 if __package__:
-    from . import linked_memory, replay_terms
+    from . import instances, linked_memory, replay_terms
     from .contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
     from .focus_proof import Failure
     from .induction import loops
@@ -310,6 +310,7 @@ class Obligation:
         self.learned = {}    # facts about loops, with the tests on the way there
         self.split = {}      # and the separate tests of each path
         self.simpler = {}    # each of those without the wraps that never happen
+        self.terms = None if spec.program.replaying else instances.Terms(self.ops)
         self.bytes = {}      # where the domain says that a cell holds a byte
         self.reads = set()   # positions of the instructions that read memory
         self.writes = set()
@@ -360,6 +361,8 @@ class Obligation:
         self.thorough = False  # and whether to try those as well
         self.samples = []  # states that short runs of the loops got to
         self.pool = None   # and all of those that can show that a claim is wrong
+        self.factors = {}  # bounds on the factors of a product, from the facts about it
+        self.lemmas = {}   # small questions about remainders, and whether each has a proof
         self.ranges = []  # loop facts that use all(...), kept apart because they cost the most
         self.count = 0
         if self.split_paths:
@@ -452,6 +455,8 @@ class Obligation:
             linked_integer.require(self, domain, ranges, condition, message, observed, original)
             return
         import z3
+        if self.outputs and z3.is_implies(original) and self.implied(*original.children(), self.ranges):
+            return  # That leaves out how the slices lie, which hardly ever matters.
 
         # Integer bounds can rule out a bad product without nonlinear
         # solver search. Only a separately checked refutation suffices.
@@ -475,6 +480,11 @@ class Obligation:
         context = z3.Context()
         plain = query.translate(context)
         outcome, solver = refuted(context, [plain], (OPTIONS["rlimit"],))
+        if outcome != z3.unsat and self.regions and ranges:
+            goal, = self.products.hide(z3.Not(condition))
+            if instances.impossible(z3, self.products.hide(*domain, *ranges, self.every_byte()), goal,
+                                    3*OPTIONS["rlimit"], terms=self.terms, context=context):
+                return
         # Most claims need only the bounds above. Add ranges if they do not
         # settle it. A contract can also read cells that the code never loads.
         # Usually a single range is enough, and the others only slow Z3 down.
@@ -638,6 +648,11 @@ class Obligation:
             return ops.And(*common)
         return ops.And(*common, ops.Or(ops.And(*a), ops.And(*b)))
 
+    def apart_from(self, guard, other):
+        """The tests of a path that another path has not passed."""
+        both = self.keys(guard) & self.keys(other)
+        return self.ops.And(*(test for test in self.conditions(guard) if not self.keys(test) <= both)) if both else guard
+
     def imagine(self, guard=None, words=()):
         """Add states to look at before a proof, with some that get to this point if the caller names it."""
         from . import loop_samples
@@ -667,15 +682,33 @@ class Obligation:
             return linked_integer.implied(self, domain, guard, claim, ranges, work)
         import z3
         context = z3.Context()
+
+        def ruled_out(*some):
+            goal, = self.products.hide(ops.Not(claim))
+            return instances.impossible(z3, self.products.hide(*domain, guard, *some), goal,
+                                        100_000 if quick else 3*OPTIONS["rlimit"], terms=self.terms, context=context)
+
+        if self.product_guards:
+            # Start without the exact value of a product, since Z3 has no reliable limit there.
+            if ruled_out(*ranges):
+                return True
+            if quick:
+                return False
         probe = z3.Solver(ctx=context)
         probe.set(random_seed=0, rlimit=20_000 if quick else 200_000)
         question, = self.products.hide(z3.And(*domain, guard, ops.Not(claim)))
         probe.add(question.translate(context))
-        if probe.check() == z3.unsat:
-            return True
+        outcome = probe.check()
+        if outcome == z3.unsat or self.product_guards:
+            return outcome == z3.unsat
+        # Sums of choices in the tests of a path can use up those steps.
         if not ranges:
+            return outcome == z3.unknown and not quick and ruled_out()
+        if ruled_out(*ranges):
+            return True
+        if quick:
             return False
-        # A range takes more steps to use than a plain fact.
+        # Some claims need a range at two places.
         query = question.translate(context), self.products.hide(z3.And(*ranges))[0].translate(context)
         return refuted(context, query, SHORT)[0] == z3.unsat
 
@@ -683,8 +716,11 @@ class Obligation:
         """The sum behind a 32-bit word, if it stays in range on this path."""
         from . import machine_words
         total = machine_words.unwrapped(self.ops, self.simplify(word), 32)
-        if total is not None and self.implied(guard, self.ops.And(0 <= total, total < 1 << 32)):
-            return total
+        if total is not None:
+            centred = machine_words.recentred(self.ops, total, 32)
+            for sum_ in (centred,) if centred.eq(total) else (centred, total):
+                if self.implied(guard, self.ops.And(0 <= sum_, sum_ < 1 << 32)):
+                    return sum_
         return otherwise
 
     def exact(self, word, guard):

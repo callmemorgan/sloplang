@@ -396,8 +396,12 @@ class Loops(Checks):
             for _ in range(200):
                 left, right = guard(), guard()
                 joined = [loop_samples.Question(ops, claim) for claim in (proof.either(left, right), ops.Or(left, right))]
+                # Once the paths have met, this alone tells whether the call came from the right.
+                apart, right = (loop_samples.Question(ops, claim) for claim in (proof.apart_from(right, left), right))
                 for state in states:
                     self.assertEqual(*(question.value(state) for question in joined), (left, right))
+                    if joined[0].value(state):
+                        self.assertEqual(apart.value(state), right.value(state))
             false = ops.BoolVal(False)
             self.assertIs(proof.either(false, tests[0]), tests[0])
             self.assertIs(proof.either(tests[0], false), tests[0])

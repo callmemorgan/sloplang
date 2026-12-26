@@ -18,6 +18,10 @@ def proof(rows, steps, last):
     return result
 
 
+LEAVES = "int", "bool", "Int", "Bool"
+SHALLOW = 8  # Up to this many splits, look at the claim first and check all bounds together.
+
+
 def choose_atom(clauses, *, lazy=False):
     # Favor frequent literals in short clauses. In a delayed conjunction
     # one negative literal suffices to disprove it. Prefer the busiest
@@ -59,12 +63,36 @@ class SearchProblem(division_kernel.Problem):
         self.delayed = set()
         self.implications = {}
         self.definitions = {}
+        self.results = []  # one for each node that is not a leaf, in order
+        self.nodes = nodes
         super().__init__(nodes, budget if budget is not None else kernel.Budget())
         for atom, row in self.bounds.items():
             for var in row:
                 if var in self.definitions:
                     for sign in (atom, -atom):
                         self.implications.setdefault(sign, []).extend(self.definitions[var])
+
+    def from_claim(self):
+        """Count the steps from the claim, which a question states last, to each clause that it can use."""
+        nodes = self.nodes
+        at, terms = len(nodes)-1, dict(zip((i for i, n in enumerate(nodes) if n[0] not in LEAVES), self.results))
+        if nodes[at][0] == "and" and len(nodes[at]) > 1:
+            at = nodes[at][1]  # The other parts are rules for reads and ranges.
+        while nodes[at][0] == "and" and len(nodes[at]) > 1:
+            at = nodes[at][-1]
+        distance, level, step = {}, [terms[at]] if type(terms.get(at)) is int else [], 0
+        seen = set(level)
+        while level:
+            found = []
+            for literal in level:
+                for i in self.implications.get(literal, ()):
+                    if i not in distance:
+                        distance[i] = step
+                        found += self.clauses[i]
+            level = [x for x in dict.fromkeys(found) if x not in seen]
+            seen.update(level)
+            step += 1
+        return distance
 
     def both(self, args):
         before = len(self.clauses)
@@ -86,7 +114,25 @@ class SearchProblem(division_kernel.Problem):
         if self.variables == variables+1:
             self.definitions[self.variables] = range(start, len(self.clauses))
             self.delayed.update(self.definitions[self.variables])
+        self.results.append(result)
         return result
+
+    def relaxed(self, nodes, witness, integers):
+        """Values of all terms if each product keeps the value that the search gave it, even a wrong one."""
+        witness, results, values = iter(witness), iter(self.results), []
+        for op, *args in nodes:
+            if op in ("int", "bool"):
+                value, = args
+            elif op in ("Int", "Bool"):
+                value = next(witness)
+            else:
+                form = next(results)
+                if op in ("*", "div", "mod", "quot"):
+                    value = sum(n*integers.get(k, 0) if k else n for k, n in form.items())
+                else:
+                    value = kernel.operation_value(op, [values[i] for i in args])
+            values.append(value)
+        return values
 
 
 def cycle_proof(parent, start):
@@ -166,8 +212,38 @@ def ordered_bounds(problem):
                 yield [[a, -b], [[0, 1, key[0][0]]]]
 
 
-def solve_cases(problem, budget, *, use_bounds=True):
-    """Find one consistent branch, or justify the rejection of every branch."""
+def choice_limits(problem, indices, combine):
+    """Derive that a choice between two numbers lies between them.
+
+    Otherwise a sum of choices takes one case for each combination.
+    """
+    def atom(row):
+        return problem.predicates.get(tuple(sorted(row.items())))
+
+    for var, (test, *arms) in problem.choices.items():
+        if any(arm.keys() - {0} for arm in arms):
+            continue
+        a, b = (arm.get(0, 0) for arm in arms)
+        if a == b:
+            continue
+        for sign in (1, -1):
+            # Both arms bound the choice. The weaker bound holds for either.
+            first, second = (atom(kernel.normalize({k: n for k, n in ((0, -sign*value), (var, sign)) if n})) for value in (a, b))
+            if first is None or second is None:
+                continue
+            weak, strong, guard = (first, second, test) if sign*a > sign*b else (second, first, -test)
+            steps = [indices.get(frozenset(clause)) for clause in ((-guard, weak), (guard, strong), (-strong, weak))]
+            if None not in steps:
+                yield weak, combine(combine(steps[1], steps[2], strong), steps[0], guard)
+
+
+def solve_cases(problem, budget, *, use_bounds=True, focused=False):
+    """Find one consistent branch, or justify the rejection of every branch.
+
+    A focused search starts with what the claim says, and compares all bounds
+    after each of the first few splits. That suits a claim that few of the
+    facts are about.
+    """
     clauses = list(map(frozenset, problem.clauses))
     indices = {c: i for i, c in enumerate(clauses)}
     conflicts, steps, learned = {}, {}, []
@@ -209,7 +285,9 @@ def solve_cases(problem, budget, *, use_bounds=True):
             item = [literals, split_range(rows, budget, 0)]
         return learn(item)
 
+    limits = []
     lazy = use_bounds and isinstance(problem, SearchProblem)
+    distance = problem.from_claim() if lazy and focused else {}
     triggers = {a: items.copy() for a, items in problem.implications.items()} if lazy else {}
 
     def case(fixed, depth, pending, previous, state):
@@ -250,13 +328,20 @@ def solve_cases(problem, budget, *, use_bounds=True):
                 if item is not None:
                     conflict = learn(item)
                     break
+                if focused and depth <= SHALLOW and (conflict := arithmetic(fixed, False)) is not None:
+                    break  # The mandatory facts may already clash. No split changes them.
             elif use_bounds:
                 conflict = arithmetic(fixed, not remaining)
                 if isinstance(conflict, tuple):
                     return conflict
                 if conflict is not None:
                     break
-            pivot = choose_atom(remaining.values(), lazy=lazy)
+            nearest = remaining
+            if focused and lazy and depth <= SHALLOW:
+                # Look at what the claim says before anything unrelated to it.
+                first = min((distance.get(i, len(clauses)) for i in remaining), default=0)
+                nearest = {i: c for i, c in remaining.items() if distance.get(i, len(clauses)) == first}
+            pivot = choose_atom(nearest.values(), lazy=lazy)
             first = len(learned)
             yes = case(fixed | {pivot}, depth+1, remaining, fixed, state)
             if isinstance(yes, tuple):
@@ -288,8 +373,13 @@ def solve_cases(problem, budget, *, use_bounds=True):
             if lazy:
                 for literal in item[0]:
                     triggers.setdefault(literal, []).append(index)
+    if lazy and focused:
+        for literal, index in choice_limits(problem, indices, combine):
+            # This follows from the definition, so there is no need to look at that.
+            triggers.pop(literal, None)
+            limits.append(index)
     pending = {i: clause for i, clause in enumerate(clauses)
-               if not lazy or i < len(problem.clauses) and i not in problem.delayed}
+               if not lazy or i < len(problem.clauses) and i not in problem.delayed or i in limits}
     last = case(set(), 0, pending, set(), ({}, {}, {}))
     if isinstance(last, tuple):
         return None, last

@@ -895,7 +895,7 @@ class Meaning(Programs):
 
     def samples(self, program, fn, sampler, wanted):
         """Yield accepted inputs with the outcome of the body."""
-        for _ in range(10*wanted):
+        for _ in range(100*wanted):  # Few inputs meet a rule such as w*h==len.
             inputs = sampler.inputs(fn)
             if self.decide(evaluate.admits, program, fn, inputs):
                 outcome = self.decide(evaluate.call, program, fn, inputs)

@@ -68,10 +68,10 @@ def unique(proof, fn):
     for name in elements:
         left, right = (side[name].data[i] for side in finals)
         claims.append(ops.Not(ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), left == right))))
-    return all(refutes(ops, [*facts, claim]) for claim in claims)
+    return all(refutes(ops, [*facts, claim], focused=bool(elements)) for claim in claims)
 
 
-def refutes(ops, facts):
+def refutes(ops, facts, *, focused=False):
     """Use only an independently checked contradiction."""
     try:
         if ops is replay_terms:
@@ -81,7 +81,7 @@ def refutes(ops, facts):
             nodes, _ = integer_terms.encode(facts, ranges=True)
         from . import linked_ranges
         if linked_ranges.needed(nodes):
-            return linked_ranges.answer(nodes, kernel.Budget()) is None
+            return linked_ranges.answer(nodes, kernel.Budget(), focused=focused) is None
         nodes = slice_terms.lower(nodes)
         problem = division_kernel.InstructionProblem(nodes, kernel.Budget())
         steps = integer_search.refutation(problem, kernel.Budget())

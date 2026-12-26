@@ -99,7 +99,8 @@ def answer(facts):
     from . import integer_terms, local_ranges, range_kernel
     try:
         nodes, _ = integer_terms.encode(facts, ranges=True)
-        (kind, found), = local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget()).items()
+        # Nothing else is left to try, so this may take longer than usual.
+        (kind, found), = local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(4*kernel.MAX_WORK), focused=True).items()
         range_kernel.check(nodes, found, kernel.Budget(), witness=kind == "witness")
         return kind, found
     except kernel.Invalid:
@@ -220,15 +221,37 @@ class Evidence:
             reject(f"cannot certify {helper} model goal {goal}. {exc}",
                    "certificate_invalid" if self.replaying else "certificate_open")
 
-    def question(self, fn, site, facts):
-        self.ranged |= self.ranges
+    def encode(self, fn, site, facts):
         if self.uses_kernel:
             from . import replay_terms
             nodes, variables = replay_terms.encode(facts), ()
         else:
             from . import integer_terms
             nodes, variables = integer_terms.encode(facts, ranges=self.ranges)
-        location = (fn.file, fn.node.start, site.start if site is not None else None)
+        return (fn.file, fn.node.start, site.start if site is not None else None), nodes, variables
+
+    def expects(self, fn, site, facts):
+        """Whether a saved proof goes on with this question. A new one can go on with any."""
+        if not self.replaying:
+            return True
+        if self.count >= len(self.questions):
+            return False
+        location, nodes, _ = self.encode(fn, site, facts)
+        self.budget.use(len(nodes))
+        row = self.questions[self.count]
+        return type(row) is dict and row.get("question") == sha256(packed((location, nodes))).hexdigest()
+
+    def mark_split(self):
+        return self.count, len(self.questions), self.witnesses, self.incomplete
+
+    def rewind_split(self, mark):
+        """Forget the questions since then. The work on them still counts."""
+        self.count, length, self.witnesses, self.incomplete = mark
+        del self.questions[length:]
+
+    def question(self, fn, site, facts):
+        self.ranged |= self.ranges
+        location, nodes, variables = self.encode(fn, site, facts)
         key = self.register(location, nodes)
         # Bind the question to the original reads and array identities
         # before reproducing the finite scalar question on each path.
@@ -282,7 +305,7 @@ class Evidence:
             return None
         from . import local_ranges
         try:
-            return local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget()).get(kind)
+            return local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(), focused=True).get(kind)
         except kernel.Invalid:
             return None
 
@@ -299,8 +322,20 @@ class Evidence:
             elif self.ranges:
                 from . import range_search
                 kind = "witness" if model is not None else "refutation"
-                row[kind] = self.suggested(nodes, kind) or range_search.evidence(
-                    nodes, variables, model, self.probe, self.clause_probe)
+                try:
+                    # The caller may already have evidence instead of a model.
+                    row[kind] = model if type(model) is dict else self.suggested(nodes, kind) or range_search.evidence(
+                        nodes, variables, model, self.probe, self.clause_probe)
+                except kernel.Unsupported:
+                    if failure or not self.local_first:
+                        raise
+                    # The solver can lose its way where more steps of the local
+                    # search do not. All such questions share one budget.
+                    from . import local_ranges
+                    found = local_ranges.evidence(tuple(map(tuple, nodes)), self.model_budget, focused=True).get(kind)
+                    if found is None:
+                        raise
+                    row[kind] = found
             elif model is not None:
                 values = [model.eval(term, model_completion=True) for term in variables]
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]
@@ -322,6 +357,20 @@ class Evidence:
                 return
             reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
 
+    def refute(self, fn, site, facts):
+        """Record that these facts clash if a short local search finds out why. Otherwise change nothing."""
+        before = self.mark_split()
+        try:
+            key, nodes, _ = self.question(fn, site, facts)
+            found = self.suggested(nodes, "refutation")
+            if found is not None and not self.check(nodes, row := {"question": key, "refutation": found}):
+                self.questions.append(row)
+                return True
+        except kernel.Invalid:
+            pass
+        self.rewind_split(before)
+        return False
+
     def decide(self, fn, site, facts):
         if self.replaying:
             return self.replay(fn, site, facts)
@@ -331,8 +380,9 @@ class Evidence:
             key, nodes, _ = self.question(fn, site, facts)
             # Independently reconstruct every bound and check the proposed
             # answer before the source verifier may use it.
-            search = local_ranges if self.ranges else integer_search
-            suggestion = search.evidence(tuple(map(tuple, nodes)), self.search_budget)
+            question = tuple(map(tuple, nodes))
+            suggestion = (local_ranges.evidence(question, self.search_budget, focused=self.local_first) if self.ranges
+                          else integer_search.evidence(question, self.search_budget))
             row = dict(suggestion, question=key)
             witness = self.check(nodes, row)
             self.questions.append(row)

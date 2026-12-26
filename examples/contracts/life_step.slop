@@ -1,0 +1,44 @@
+// One generation of Conway's Game of Life on a torus.
+
+fn left(i w:usize)->usize !{}
+  requires 0<w && i+w<=usize.max
+  ensures out==(if i%w==0 then i+(w-1) else i-1)
+= if i%w==0 then i+(w-1) else i-1
+
+fn right(i w:usize)->usize !{}
+  requires 0<w && i<usize.max
+  ensures out==(if i%w==w-1 then i-(w-1) else i+1)
+= if i%w==w-1 then i-(w-1) else i+1
+
+fn live(in cells:[u8],i:usize)->usize !{}
+  ensures out==(if i<cells.len && cells[i]!=0 then 1 else 0)
+= if i<cells.len && cells[i]!=0 then 1 else 0
+
+fn rule(a:u8,n:usize)->u8 !{}
+  ensures out==(if n==3 || n==2 && a!=0 then 1 else 0)
+= if n==3 || n==2 && a!=0 then 1 else 0
+
+fn row(in cells:[u8],i w:usize)->usize !{}
+  requires 0<w && i+w<=usize.max && i<usize.max
+  ensures out==live(cells,left(i,w))+live(cells,i)+live(cells,right(i,w))
+  ensures out<=3
+= live(cells,left(i,w))+live(cells,i)+live(cells,right(i,w))
+
+pub fn life_step(in cur:[u8],mut next:[u8],w:usize,h:usize)->usize !{state}
+  requires 0<w && 0<h && w*h==cur.len && cur.len==next.len && cur.len<=usize.max/2
+  ensures out==next.len
+  ensures all(0,next.len,|i| next[i]==rule(cur[i],
+    row(cur,if i<w then i+(next.len-w) else i-w,w)+live(cur,left(i,w))+live(cur,right(i,w))+
+    row(cur,if i+w<next.len then i+w else i+w-next.len,w)))
+= {
+  let n=next.len
+  for i in 0..n
+    invariant all(0,i,|j| next[j]==rule(cur[j],
+      row(cur,if j<w then j+(n-w) else j-w,w)+live(cur,left(j,w))+live(cur,right(j,w))+
+      row(cur,if j+w<n then j+w else j+w-n,w))) {
+    let up=if i<w then i+(n-w) else i-w
+    let down=if i+w<n then i+w else i+w-n
+    next.set(i,rule(cur[i],row(cur,up,w)+live(cur,left(i,w))+live(cur,right(i,w))+row(cur,down,w)))
+  }
+  n
+}

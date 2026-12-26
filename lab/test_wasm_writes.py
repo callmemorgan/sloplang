@@ -369,6 +369,38 @@ class Writes(EngineChecks):
                                     (late, "code_loop", "cannot show that a loop in put stops")):
             self.denies(put(f"get 2; get 1; i32.ge_u; if; {loop} end; {check} {write}"), code, message, self.of(PUT, "put"))
 
+    def test_what_one_path_knows_about_a_shift_stays_there_in_a_loop(self):
+        # As in test_byte_sets, a word is shifted in 64 bits for a byte of 32 or more, and in 32 bits otherwise. Each
+        # round stores one bit of it, so both paths meet again inside the loop.
+        word, mask, top = 0x7fbfec3a, 0x40268840, 1 << 30
+        code = f"""get 1; i32.eqz; if; return; end; i32.const 0; set 2; loop; i32.const 0; set 4;
+            get 0; get 2; i32.add; i32.load8_u 0 0; tee 3; i32.const 63; i32.le_u; if;
+            get 3; i32.const 32; i32.ge_u; if; i64.const {word}; get 3; extend; i64.shl; i64.const {mask}; i64.and; wrap; set 4;
+            else; i32.const {word}; get 3; i32.shl; i32.const {mask}; i32.and; set 4; end;
+            get 4; i32.const {top}; i32.and; i32.const 30; i32.shr_u; set 4; end;
+            get 0; get 2; i32.add; get 4; i32.store8 0 0;
+            get 2; i32.const 1; i32.add; tee 2; get 1; i32.lt_u; br_if 0; end; return;"""
+        raw = linked.module(guarded(code, FITS.format(0, 1)), "mark", (32, 32), locals_=3)
+        test = " && ".join(["c<32", *(f"c!={k}" for k in range(32) if not word << k & top)])
+        for more in ("", " || c>=32 && c<64"):
+            both = self.source_specs(f"""fn odd(c:u8)->u8 !{{}}
+  ensures out==(if {test}{more} then 1 else 0)
+= if {test}{more} then 1 else 0
+pub fn mark(mut dst:[u8])->Unit !{{state}}
+  ensures all(0,dst.len,|j| dst[j]==odd(old(dst[j])))
+= {{
+  for i in 0..dst.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then odd(old(dst[j])) else old(dst[j]))) {{
+    let c=dst[i]
+    dst.set(i,odd(c))
+  }}
+}}
+""", "mark")
+            if more:
+                self.denies(raw, "code_mismatch", "violate its Slop postcondition", both)
+            else:
+                self.accepts(raw, both)
+
     def test_a_block_fill_has_to_fit_the_slice(self):
         def clear(length, value=0):
             return module(guarded(f"get 0; i32.const {value}; {length}; bulk 11 0; return;", FITS.format(0, 1)),

@@ -68,11 +68,14 @@ class Block:
                 slots[:] = saved
                 live = guard
                 continue
+            # Whatever follows assumes the tests that both paths have passed,
+            # so the others are enough to tell the two apart.
+            chosen = proof.apart_from(guard, live)
             live = proof.either(live, guard)
             for i, (bits, prior) in enumerate(saved):
                 value = slots[i][1]
                 slots[i] = (bits, shared(ops, prior, value) if prior.eq(value) else
-                            linked_memory.merge(ops, guard, prior, value))
+                            linked_memory.merge(ops, chosen, prior, value))
         return live
 
 
@@ -102,6 +105,10 @@ def binary(proof, op, bits, x, y, live):
     ops = proof.ops
     width = 1 << bits
     if op == 0:
+        if (n := constant(ops, y)) is not None and n >= width//2:
+            # Compilers subtract a small number by adding a large one. The
+            # caller drops whole words, and x-1 itself is usually in range.
+            return x-(width-n)
         return x+y
     if op == 1:
         return x-y
@@ -251,9 +258,26 @@ def written(code):
     def meet(left, right):
         return right if left is None else left if right is None else left & right
 
-    while blocks:
+    later = set()  # what the code after the loop reads
+    while blocks or scan.pos < len(scan.data):
         op = scan.byte()
-        if op in (0x02, 0x03, 0x04):
+        if not blocks:
+            # All that matters here is which locals this reads.
+            if op in (0x02, 0x03, 0x04, 0x3f):
+                scan.byte()
+            elif op in (0x0c, 0x0d, 0x10) or 0x20 <= op <= 0x22:
+                index = scan.integer()
+                if op == 0x20:
+                    later.add(index)
+            elif op in (0x41, 0x42):
+                scan.integer(32 if op == 0x41 else 64, signed=True)
+            elif op in LOADS or op in STORES:
+                scan.integer(), scan.integer()
+            elif op == 0xfc:
+                scan.take(bulk(scan)[1])
+            elif op not in BARE and op not in (0x00, 0x05, 0x0b, 0x0f):
+                raise unsupported(op, scan)
+        elif op in (0x02, 0x03, 0x04):
             scan.byte()
             blocks.append([{0x02: "block", 0x03: "loop", 0x04: "if"}[op], None, now])
         elif op == 0x05:
@@ -300,8 +324,8 @@ def written(code):
         # The main pass stops at any write that this scan missed.
     leaving = meet(leaving, now)
     if leaving is not None:
-        # The code after the loop may still read what an iteration left alone.
-        exposed.update(found.keys() - leaving)
+        # The code after the loop can still read what an iteration left alone.
+        exposed.update(later & found.keys() - leaving)
     needed = sorted(found.keys() & exposed)
     return (*needed, *sorted(found.keys() - exposed), *stores), len(needed)
 
@@ -341,6 +365,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
     stack = []
     or_value = xor_value = masked = None
     extended, tables = {}, {}
+    joined = {}  # the two words behind each bitwise or
 
     def pop(expect=None):
         if not stack:
@@ -370,6 +395,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             return ops.Not(masked[1])
         # Every premise of a path goes through here, so keep a comparison as it was.
         test = machine_words.predicate_bit(ops, word)
+        if test is None and id(word) in joined:
+            # No bit is set in either word if none is set in both together.
+            return ops.Or(*(nonzero(part) for part in joined[id(word)][1:]))
         return word != 0 if test is None else test
 
     def flag(test):
@@ -462,6 +490,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             # across a large disjunction. If we run out of paths, keep
             # every remaining input in the ordinary merged expression.
             if (getattr(proof, "split_paths", False) and len(work) < MAX_PATHS
+                    and not (proof.outputs and not all(isinstance(f, Block) for f in frames)
+                             and all(slots[MEMORY][1].eq(saved[MEMORY][1]) for guard, saved in (*block.incoming, *([block.otherwise] if block.otherwise else ()))
+                                     if not ops.is_false(guard)))
                     and not any(f.otherwise is not None for f in frames)):
                 if block.otherwise is not None:
                     block.incoming.append(block.otherwise)
@@ -584,8 +615,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             stack.append((bits, ops.IntVal(code.integer(bits, signed=True) % (1 << bits))))
         elif op in (0x45, 0x50):
             word = pop(32 if op == 0x45 else 64)
-            test = machine_words.predicate_bit(ops, word)
-            flag(word == 0 if test is None else ops.Not(test))
+            flag(ops.Not(nonzero(word)) if id(word) in joined or machine_words.predicate_bit(ops, word) is not None else word == 0)
         elif 0x46 <= op <= 0x5a:
             bits, rel = (32, op-0x46) if op < 0x50 else (64, op-0x51)
             y, x = pop(bits), pop(bits)
@@ -633,7 +663,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 if empty is not None:
                     masked = stack[-1][1], empty
             elif index == 8:
-                or_value = stack[-1][1], x, y
+                or_value = joined[id(stack[-1][1])] = stack[-1][1], x, y
             elif index == 9:
                 xor_value = stack[-1][1], bits, x, y
         elif op == 0xa7:
@@ -709,31 +739,32 @@ def check(spec, name, data, exits, pages, errors):
         # Only the contract can settle the result here. If it can't, say so
         # before spending any time on the loops.
         proof.settle()
-    try:
+    failed = None
+    while True:
         try:
             report = body(proof, data, exits)
-        except Failure:
-            if not proof.skipped:
+            break
+        except Failure as error:
+            if not proof.loops and error.fields["code"] != "code_loop":
+                raise
+            # The state that broke this proof may never occur. Run the first few
+            # iterations as they are to find an input that really goes wrong.
+            if failed is None:
+                attempt = ShortRun(spec, name, pages)
+                attempt.result_check, attempt.expected = proof.result_check, proof.expected
+                try:
+                    body(attempt, data, exits, rounds=MAX_ROUNDS)
+                except Failure as example:
+                    raise example from error
+                except (Invalid, *errors):
+                    pass
+            if failed is not None or not proof.skipped:
                 raise
             # The source may say something about a local that this code no longer reads.
+            failed = error
             again = codeproof.Obligation(spec, name, pages)
             again.result_check, again.expected, again.thorough = proof.result_check, proof.expected, True
             proof = again
-            report = body(proof, data, exits)
-    except Failure as error:
-        if not proof.loops and error.fields["code"] != "code_loop":
-            raise
-        # The state that broke this proof may never occur. Run the first few
-        # iterations as they are to find an input that really goes wrong.
-        attempt = ShortRun(spec, name, pages)
-        attempt.result_check, attempt.expected = proof.result_check, proof.expected
-        try:
-            body(attempt, data, exits, rounds=MAX_ROUNDS)
-        except Failure as example:
-            raise example from error
-        except (Invalid, *errors):
-            pass
-        raise
     require_a_caller(spec, name, pages)
     return report, proof.integer_refutations
 

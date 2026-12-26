@@ -441,6 +441,20 @@ def lockstep(proof, changed, start, head, places, runs):
                     break
 
 
+def remainders(proof, changed, start, head, runs):
+    """A counter that starts over each time another one passes a multiple of an argument."""
+    states = [state for run in runs for state in run.states]
+    counters = [i for i in changed if i != MEMORY]
+    for i, j in product(counters, counters):
+        for word, bits in proof.parts:
+            if i == j or bits != start[i][0] or start[i][0] != start[j][0] or any(word.eq(head[k][1]) for k in counters):
+                continue
+            claim = lambda state, i=i, j=j, word=word: proof.ops.Implies(word > 0, state[i][1] == state[j][1] % word)
+            if (states and loop_samples.holds(proof.ops, claim(head), states)
+                    and not loop_samples.holds(proof.ops, head[i][1] == head[j][1], states)):
+                yield claim
+
+
 def distinct(proof, entry, head, readings):
     """Keep one of several machine expressions that always agree."""
     found = []
@@ -630,6 +644,7 @@ def enter(proof, live, slots, changed, needed, follow, position):
         guesses = [*(fact for claim in known.facts for fact in translate(claim, likely, olds)),
                    *(untouched(proof, start) if MEMORY in tried else ()),
                    *(lockstep(proof, tried, start, head, near, runs) if proof.outputs else ()),
+                   *(remainders(proof, order, start, head, runs) if proof.outputs else ()),
                    *islice(bounds(proof, tried, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
                    *(fact for claim in single for fact in translate(claim, others))]
         if wanted is not None:

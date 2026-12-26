@@ -1,8 +1,11 @@
 """Discharge a linked-code obligation with independently checked integer steps."""
 
-from . import division_kernel, integer_kernel as kernel, integer_search, linked_ranges, local_witness
-from . import machine_words, range_kernel, replay_terms, slice_terms
+from . import division_kernel, integer_kernel as kernel, integer_search, linked_ranges, local_witness, loop_samples, merging
+from . import machine_words, range_kernel, range_split, remainders, replay_terms, slice_terms
 from .codeproof import fail
+
+
+PART = 500_000  # steps to show that two parts of a claim agree
 
 
 def value(term, environment):
@@ -63,8 +66,28 @@ def refute(facts, work=kernel.MAX_WORK):
     division_kernel.InstructionProblem(question, kernel.Budget(work)).refute(steps, kernel.Budget(work))
 
 
+def settled(question, work):
+    """Refute a question without ranges by a search that shares what it learns between cases.
+
+    Returns True after that, a value for each input that meets all the facts, or None if it did not get there.
+    """
+    try:
+        found = linked_ranges.find(question, kernel.Budget(work), focused=True)
+        if found is None:
+            return True
+        example, indices = found
+        linked_ranges.find(question, kernel.Budget(work), values=example, hints=indices, focused=True)
+        return example
+    except kernel.Invalid:
+        return None
+
+
 def implied(proof, domain, guard, claim, ranges, work):
     """Settle a helpful fact about one path, or give up."""
+    if proof.outputs and proof.pool is not None:
+        answer = in_parts(proof, domain, guard, claim, ranges)
+        if answer is not None:
+            return answer
     condition = replay_terms.Implies(guard, claim)
     attempts = [lambda: [replay_terms.Not(condition)]]
     if proof.signed_parts:
@@ -79,6 +102,128 @@ def implied(proof, domain, guard, claim, ranges, work):
         except kernel.Invalid:
             continue
     return False
+
+
+def in_parts(proof, domain, guard, claim, ranges):
+    """Whether a claim follows, by way of smaller ones, or None if this cannot tell."""
+    parts = range_split.linked(claim, ranges, [*domain, guard]) if ranges else None
+    if parts is None:
+        answer = alike(proof, [*domain, guard], claim)
+    else:
+        answer = all(alike(proof, [*domain, guard], part) for part in parts)
+    # If there are more ranges, one of them could still rule out an example.
+    return True if answer else None if ranges else answer
+
+
+def conjuncts(terms):
+    return [part for term in terms for part in (conjuncts(term.args) if term.op == "and" else [term])]
+
+
+def multiplies(term):
+    """Whether a term has a product of two unknowns."""
+    from .address_ranges import visit
+    return any(part.op == "*" and not any(arg.op == "int" for arg in part.args) for part in visit(replay_terms, term))
+
+
+def reads(term):
+    from .address_ranges import visit
+    return any(part.op == "read" for part in visit(replay_terms, term))
+
+
+def linear(proof, facts):
+    """These facts without products, and with what each product says about its factors.
+
+    A search tries to combine every pair of bounds as soon as there is one
+    product, such as width*height==len. Few claims need more than width<=len.
+    """
+    from .range_split import names
+    plain, products = [], []
+    for fact in facts:
+        (products if multiplies(fact) else plain).append(fact)
+    for fact in products:
+        if fact.op != "=":
+            continue
+        about = names(replay_terms, fact)
+        near = [fact, *(other for other in plain if names(replay_terms, other) <= about)]
+        key = tuple(replay_terms.encode(near))
+        if key not in proof.factors:
+            proof.factors[key] = []
+            for product, whole in (fact.args, fact.args[::-1]):
+                for factor in product.args if product.op == "*" else ():
+                    try:
+                        refute([*near, factor > whole])
+                    except kernel.Invalid:
+                        continue
+                    proof.factors[key].append(factor <= whole)
+        plain.extend(proof.factors[key])
+    return plain
+
+
+def alike(proof, facts, claim, divisor=None):
+    """Prove a claim whose two sides share many parts, though each side computes them in its own way.
+
+    Returns True, False if some state meets the facts but breaks the claim, or None.
+    """
+    while True:
+        if claim.op == "=>":
+            guard, claim = claim.args
+            facts = [*facts, guard]
+        elif claim.op == "and" and len(claim.args) == 1:
+            claim, = claim.args
+        elif claim.op == "forall" and not any(
+                range_split.mentions(replay_terms, fact, replay_terms.Int(claim.args[0])) for fact in facts):
+            _, claim = claim.args  # What holds for an index that no fact is about holds for every index.
+        else:
+            break
+    given = loop_samples.Test(replay_terms, facts)
+    *facts, claim = merging.flat([*conjuncts(facts), claim])
+
+    def proves(facts, claim):
+        question = tuple(replay_terms.encode([*facts, replay_terms.Not(claim)]))
+        if question not in proof.lemmas:
+            proof.lemmas[question] = settled(list(question), 2*PART) is True
+        return proof.lemmas[question]
+
+    if divisor is None and (divisor := remainders.unsettled(claim)) is not None and not remainders.positive(facts, divisor, proves):
+        # Remainders are only easy to compare by a positive number.
+        for side in (divisor > 0, divisor <= 0):
+            if (answer := alike(proof, [*facts, side], claim, divisor)) is not True:
+                return answer
+        return True
+    found = remainders.related(facts, claim, proves)
+    if found is not None:
+        facts, claim = found
+    if not multiplies(claim):
+        facts = linear(proof, facts)
+
+    facts = list({tuple(replay_terms.encode_value(fact)): fact for fact in facts}.values())
+    # What a cell holds says nothing about where another one is.
+    near = [fact for fact in facts if not reads(fact) or fact.op in ("<=", ">=")]
+
+    def prove(claim, facts=near, work=PART):
+        """True, None or a state that meets the facts and breaks the claim."""
+        question = replay_terms.encode([*facts, replay_terms.Not(claim)])
+        if linked_ranges.needed(question):
+            return None
+        if found is not None:
+            question = remainders.named(question)
+        example = settled(question, work)
+        if example in (True, None):
+            return example
+        words, cells = {}, {memory.args[0]: loop_samples.Bytes(0) for memory in proof.unknown}
+        for (kind, name), value in zip(range_kernel.inputs(question), example, strict=True):
+            if kind == "Array":
+                default, some = value
+                cells[name] = loop_samples.Bytes(default, map(tuple, some))
+            else:
+                words[name] = value
+        # The example came from fewer facts than there are.
+        state = loop_samples.State(words, cells, ())
+        return state if given.holds(state) else None
+
+    simpler = merging.merged(proof.pool, facts, claim, prove)
+    answer = prove(claim if simpler is None else simpler, facts, 2*PART)
+    return answer if answer in (True, None) else False
 
 
 def with_signs(proof, domain, condition):
@@ -170,6 +315,10 @@ def require(proof, domain, ranges, condition, message, observed, original):
     # Most claims need only plain bounds. Add ranges if they do not settle
     # it. A contract can also read cells that the code never loads.
     from .address_ranges import operands, visit
+    if proof.outputs and proof.pool is not None:
+        guard, claim = condition.args if condition.op == "=>" else (replay_terms.BoolVal(True), condition)
+        if in_parts(proof, domain, guard, claim, ranges):
+            return
     ranged = any(operands(replay_terms, part)[0] == "forall" for part in visit(replay_terms, condition))
     attempts = [] if ranged and ranges else [()]
     if ranges:

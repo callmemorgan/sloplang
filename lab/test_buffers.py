@@ -190,6 +190,27 @@ for (let round=0;round<2000;round++) {
 """
 
 
+# The rules as anyone would write them, with a row and a column for each cell.
+LIFE = """const assert=require("node:assert/strict"),fs=require("node:fs")
+const lib=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))).exports
+const mem=new Uint8Array(lib.memory.buffer)
+let seed=9; const random=n=>(seed=(Math.imul(seed,1103515245)+12345)>>>0)%65521%n
+for (let round=0;round<2000;round++) {
+  const w=1+random(9), h=1+random(9), size=w*h, cur=1030+random(4), next=cur+size+random(4)
+  for (let i=1024;i<1300;i++) mem[i]=random(3) ? 0 : 1+random(255)
+  const wanted=mem.slice()
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+    let n=0
+    for (const dy of [-1,0,1]) for (const dx of [-1,0,1])
+      if (dx || dy) n+=+(mem[cur+(y+dy+h)%h*w+(x+dx+w)%w]!==0)
+    wanted[next+y*w+x]=+(n===3 || n===2 && mem[cur+y*w+x]!==0)
+  }
+  assert.equal(lib.life_step(cur,size,next,size,w,h),size)
+  assert.equal(Buffer.compare(Buffer.from(mem),Buffer.from(wanted)),0)
+}
+"""
+
+
 def engine(file, *seeds):
     """Thousands of calls, compared with JavaScript in all of memory."""
     return [subprocess.run([binary.NODE, SCRIPT, file, str(seed)], capture_output=True, text=True, timeout=120) for seed in seeds]
@@ -270,6 +291,28 @@ class Libraries(BundleCase):
         load = b"\x2d\x00\x00"
         self.assertGreater(code.count(load), 0)
         self.refused(bundle.attach(code.replace(load, b"\x2d\x00\x01", 1), document), "code_mismatch")
+
+    def test_a_step_of_life_on_a_grid_that_wraps_around(self):
+        self.certified(builds.EXAMPLES / "life_step.slop", "life_step")
+        row, = self.report()["exports"]
+        self.assertEqual((row["slices"], row["writable"], row["result_check"]), (["cur", "next"], ["next"], "unique_contract"))
+        subprocess.run([binary.NODE, "-e", LIFE, self.output], check=True, timeout=60)
+        # Store each cell one place further on, in the finished file.
+        code, document = bundle.split(self.output.read_bytes())
+        store = b"\x3a\x00\x00"
+        self.assertEqual(code.count(store), 1)
+        self.refused(bundle.attach(code.replace(store, b"\x3a\x00\x01"), document), "code_mismatch")
+
+    def test_a_wrong_step_of_life_is_refused_in_the_source(self):
+        text = (builds.EXAMPLES / "life_step.slop").read_text()
+        source = self.work / "life.slop"
+        for old, new in (("row(cur,down,w)))\n  }", "row(cur,up,w)))\n  }"), ("let up=if i<w then i+(n-w)", "let up=if i<w then i+(n-1)"),
+                         ("w*h==cur.len && ", "")):
+            self.assertEqual(text.count(old), 1, old)
+            source.write_text(text.replace(old, new))
+            run = self.slop("wasm", source, "--library", "life_step", "--no-z3", "-o", self.output, status=1)
+            self.assertFalse(self.output.exists())
+            self.assertIn(b"life", run.stderr)
 
     def test_the_report_says_which_bytes_a_contract_means_even_without_old(self):
         self.certified(BUFFERS, "fill")
