@@ -207,6 +207,25 @@ class ProofCacheTests(unittest.TestCase):
         helper.write_text(source.replace("u32", "u64"))
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_a_cached_helper_explains_a_failure_about_bits(self):
+        # The proof that fails uses the rules in bit_sets.py. The helper can only be proved without them.
+        self.name = "f"
+        self.entry.write_text("""fn clear(flags mask:u32)->u32 !{}
+  ensures out & mask == 0
+  ensures out | flags == flags
+= flags & ~mask
+
+fn f(n:usize,flags mask:u32)->u64 !{}
+  requires n<64
+  ensures out>>n & 1 == 1
+= if clear(flags,mask)==0 then u64(1)<<n else ~(u64(0)<<n)
+""")
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        for body, status in (("if clear(flags,mask)==flags & ~mask then 0 else u64(1)<<n", "reproduced"),
+                             ("if clear(flags,mask)==flags & ~mask then u64(1)<<n else 0", "not_reproduced")):
+            self.assertEqual(self.paired("--body", body, code="postcondition")["replay"]["status"], status)
+
     def test_lookahead_checks_a_second_iteration_without_adding_a_call_site(self):
         self.entry.write_bytes((EXAMPLES / "accept.slop").read_bytes())
         self.name = "prefix"

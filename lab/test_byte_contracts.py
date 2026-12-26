@@ -324,6 +324,30 @@ int main(void) {
         self.check('fn f(s:Bytes)->Bool ensures out = contains(s, "x")', code="argument_type")
         self.check('fn f(s:Bytes)->Bool ensures contains("x","y") = true', code="expected_integer")
 
+    def test_a_long_text_in_a_failing_case_lists_its_exceptions(self):
+        i, data = z3.Int("i"), z3.Array("data", z3.IntSort(), z3.IntSort())
+        few = z3.Lambda([i], z3.If(z3.And(i != 150, i == 12), 1, z3.If(z3.Or(i == 150, 151 == i, i == 9999), 2, 7)))
+        every = z3.Lambda([i], z3.Sum([z3.If(i == k, k, 0) for k in range(500)]))
+        for array, items in ((few, {12: 1, 150: 2, 151: 2}), (z3.Store(z3.Store(few, 12, 9), 700, 5), {12: 9, 150: 2, 151: 2, 700: 5}),
+                             (z3.Store(few, 12, 7), {150: 2, 151: 2}), (z3.Store(z3.K(z3.IntSort(), 7), 300, 3), {300: 3}),
+                             (every, {k: k for k in range(500)}), (z3.Lambda([i], z3.If(i < 300, 1, 7)), None),
+                             (z3.Lambda([i], i), None), (z3.Lambda([i], z3.If(i == z3.Int("n"), 1, 7)), None)):
+            class Model:
+                def eval(self, term, model_completion=False, array=array):
+                    return z3.simplify(z3.substitute(term, (data, array)))
+            for start, size in ((0, 800), (100, 129), (150, 600)):
+                with self.subTest(array=array, start=start, size=size):
+                    view = byte_logic.describe(Model(), data, start, size)
+                    if items is None:
+                        self.assertEqual(view, {"len": size, "symbolic": True})
+                        continue
+                    cells = [view["default"]]*size
+                    for k, value in view["items"]:
+                        cells[k] = value
+                    other = 0 if array is every else 7
+                    self.assertEqual(cells, [items.get(start+k, other) for k in range(size)])
+                    self.assertLess(len(view["items"]), 5 if array is not every else 501)
+
     def test_quantified_unknown_is_never_a_success(self):
         self.entry.write_text(SEARCH)
         with patch.object(z3.Solver, "check", return_value=z3.unknown):

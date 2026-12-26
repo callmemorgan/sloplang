@@ -702,6 +702,7 @@ b*b*b*b*b*b*b*b*b>u64.max
 ~b==55 && b&15==8 && b|7==207 && b^b==0 && b<<1==144 && b>>3==25
 ~a==2 && a&3==1 && a>>1==-2 && -1&a==-3
 1<<63==9223372036854775808
+trailing_zeros(40)==3 && trailing_zeros(0)==64 && trailing_zeros(1<<63)==63 && trailing_zeros(~0)==0
 all(0,xs.len,|i| xs[i]>=0) && all(5,2,|i| xs[i]==9) && all(0,s.len,|i| s[i]!=0)
 s=="a\\n\\"b\\\\" && s[0]==97 && s[1..3]=="\\n\\"" && s.len==5
 starts_with(s,1,"\\n") && !starts_with(s,9,"") && contains(s,98) && count_byte(s,34)==1
@@ -734,6 +735,7 @@ all(0,2,|i| xs[i+2]==9)
 u8(b+100)==44
 odd(2)==2
 1<<64==0
+trailing_zeros(0-1)==0
 double(0-1)==0
 u8(~0)==255
 x/0.0>1e300

@@ -1,3 +1,5 @@
+use apps.csv.window.{split}
+
 // Field ends refer to the original record. Quoted fields are decoded only
 // when requested, and the caller never needs to retain the input block.
 pub type Row = {raw:Bytes,ends:Words}
@@ -80,6 +82,16 @@ fn deliver[T](path:Bytes,n expected:usize,data:Bytes,ends:Words,ctx:T,visit:Visi
   true
 }
 
+// Bit k of `cells` stands for a cell end at `from`+k.
+fn note(ends:Words,cells:u64,from:usize)->Unit = {
+  let mut m=cells
+  for _ in 0..64 {
+    if m==0 { break }
+    word_push(ends,from +% trailing_zeros(m))
+    m=m&(m -% 1)
+  }
+}
+
 // Avoid waiting for a full block on a pipe. Only read ahead if a UTF-8
 // mark might straddle the very first two reads.
 fn initial(cursor:Input)->Bytes = {
@@ -100,10 +112,11 @@ pub fn scan[T](path:Bytes,delim:u8,first_only:Bool,ctx:T,visit:Visitor[T])->Bool
   let mut expected=0
   let mut n=0
   let mut first=true
+  // Where the next byte is: at the start of a field, inside quotes or right
+  // after a closing quote.
   let mut at_start=true
   let mut quoted=false
   let mut closed=false
-  let mut after_cr=false
   let mut left=usize_max()
   while left>0 decreases left {
     left=left-1
@@ -116,31 +129,95 @@ pub fn scan[T](path:Bytes,delim:u8,first_only:Bool,ctx:T,visit:Visitor[T])->Bool
         if buf_size(pending)==0 { return true }
         return deliver(path,n+1,expected,buf_take_bytes(pending),ends,ctx,visit)
       }
-      let mut start=if after_cr && block[0]==10 then 1 else 0
-      after_cr=false
-      let mut i=start
-      while i<block.len decreases block.len-i {
+      let mut start=0
+      let mut base=0
+      // Add this to a place in the block to get its place in the record.
+      let mut shift=buf_size(pending)
+      // Each pass consumes at least one byte, and usually 64.
+      for pass in 0..block.len {
+        if base==block.len { break }
+        if at_start && block[base]==34 {
+          quoted=true
+          at_start=false
+          base=base+1
+        }
+        let mut line_end=false
         if quoted {
-          let stop=find_byte(block,i,34)
-          if stop==block.len { break }
-          i=stop+1
+          // Only a quote can end a quoted field. Skip doubled quotes and
+          // move straight into the next quoted field when it fits.
+          for _ in base..block.len {
+            let q=find_byte(block,base,34)
+            if q+2>=block.len {
+              // Leave a quote near the end to split. It can carry a
+              // closing quote over to the next read.
+              base=q
+              break
+            }
+            let after=block[q+1]
+            if after==34 {
+              base=q+2
+              continue
+            }
+            if after==delim {
+              word_push(ends,q+1 +% shift)
+              if block[q+2]!=34 {
+                base=q+2
+                quoted=false
+                at_start=true
+                break
+              }
+              base=q+3
+              continue
+            }
+            base=q
+            if after==10 || after==13 {
+              base=q+1
+              line_end=true
+            }
+            break
+          }
+          if base==block.len { break }
+        }
+        // If we found a line end, deliver that record directly. Otherwise
+        // compare up to 64 bytes. Bit k stands for block[base+k].
+        let mut last=0
+        let mut bad=u64(0)
+        let mut cells=u64(0)
+        let mut lines=u64(1)
+        if line_end then {
           quoted=false
-          closed=true
+          at_start=true
+        } else {
+          last=if block.len-base<64 then block.len-base-1 else 63
+          let window=split(block,base,mark_byte(block,base,34),delim,quoted,at_start,closed)
+          bad=window.wrong
+          quoted=window.inside>>63!=0
+          closed=window.closing>>last & 1 != 0
+          at_start=(window.cells | window.lines)>>last & 1 != 0
+          // Take only the ends before the first bad byte. No byte is both.
+          let good=bad -% u64(1)
+          cells=window.cells&good
+          lines=window.lines&good
+        }
+        // A whole window of blank lines can be skipped at once.
+        if lines==~u64(0) && start==base && buf_size(pending)==0 {
+          base=base+64
+          start=base
+          shift=0 -% start
           continue
         }
-        let c=block[i]
-        if c==34 then {
-          // A quote right after a closing quote escapes it, even when
-          // the two bytes arrived in different blocks.
-          if !at_start && !closed { return problem(path,n+1,"quote in unquoted field") }
-          quoted=true
-          closed=false
-          at_start=false
-        } else if c==delim then {
-          word_push(ends,buf_size(pending)+(i-start))
-          at_start=true
-          closed=false
-        } else if c==10 || c==13 then {
+        // Each pass takes the cells before the next line end. The last
+        // pass takes any remaining cells.
+        for _ in 0..64 {
+          let mut i=base
+          if !line_end {
+            let before=lines -% 1
+            if cells&before!=0 { note(ends,cells&before,base +% shift) }
+            if lines==0 { break }
+            i=base+trailing_zeros(lines)
+            cells=cells&~before
+            lines=lines&before
+          }
           if i!=start || buf_size(pending)>0 {
             let mut data=block[start..i]
             if buf_size(pending)>0 {
@@ -156,15 +233,15 @@ pub fn scan[T](path:Bytes,delim:u8,first_only:Bool,ctx:T,visit:Visitor[T])->Bool
             expected=word_len(ends)
             word_truncate(ends,0)
           }
-          at_start=true
-          closed=false
-          if c==13 && i+1==block.len { after_cr=true }
           start=i+1
-        } else {
-          if closed { return problem(path,n+1,"unexpected byte after closing quote") }
-          at_start=false
+          shift=0 -% start
+          if line_end { break }
         }
-        i=i+1
+        if bad!=0 {
+          let c=block[base+trailing_zeros(bad)]
+          return problem(path,n+1,if c==34 then "quote in unquoted field" else "unexpected byte after closing quote")
+        }
+        base=base+last+1
       }
       if start<block.len { buf_append(pending,block[start..block.len]) }
       if path=="-" { flush_stdout() }

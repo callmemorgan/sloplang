@@ -376,6 +376,8 @@ def explain(info):
         if contract and contract != info.get("file"):
             lines.append(f'{contract} — {info["callee"]}')
         lines.append(quoted(info["goal"]))
+        if info.get("detail"):
+            lines.append(f'No example: {info["detail"]}')
     for key in ("inputs", "arguments"):
         if info.get(key):
             owner = info["function"] if key == "inputs" else info["callee"]

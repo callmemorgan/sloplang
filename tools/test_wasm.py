@@ -425,6 +425,26 @@ fn main(in src:[u8])->Unit !{io,alloc} = {
                            for i in range(n + 1) for lo in (0, 1))
                 self.check_stream(data, b"".join(b"%d\n" % offset for offset in offsets))
 
+    def test_marks_from_every_byte(self):
+        self.build_source("""
+fn main(in src:[u8])->Unit !{io,alloc} = {
+  for i in 0..src.len+1 {
+    print_num(mark_byte(src,i,0))
+    print_num(mark_any(src,i,"a,\\n"))
+    print_num(trailing_zeros(mark_byte(src,i,128)))
+  }
+}
+""")
+        self.check_stream_imports()
+        for data in (b"", b"\0" * 70, b"\x80, a\n\0" * 23, bytes(range(256))):
+            with self.subTest(length=len(data)):
+                rows = []
+                for i in range(len(data) + 1):
+                    window = data[i:i+64]
+                    marks = [sum(1 << k for k, c in enumerate(window) if c in wanted) for wanted in (b"\0", b"a,\n")]
+                    rows += [*marks, window.find(b"\x80") if b"\x80" in window else 64]
+                self.check_stream(data, b"".join(b"%d\n" % row for row in rows))
+
     def test_checked_arithmetic_arguments_and_status(self):
         self.build_source("""
 fn main(in src:[u8])->usize !{args,io,alloc} = {

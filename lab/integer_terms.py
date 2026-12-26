@@ -32,16 +32,18 @@ def encode(questions, *, ranges=False):
     nodes, positions, shared = [], {}, {}
     variables = {} if ranges else []
 
+    def put(node):
+        if node not in shared:
+            if len(nodes) >= MAX_NODES:
+                raise Unsupported("integer question exceeds the node limit")
+            shared[node] = len(nodes)
+            nodes.append(node)
+        return shared[node]
+
     def visit(term):
         key = term.get_id()
         if key not in positions:
-            node = describe(term)
-            if node not in shared:
-                if len(nodes) >= MAX_NODES:
-                    raise Unsupported("integer question exceeds the node limit")
-                shared[node] = len(nodes)
-                nodes.append(node)
-            positions[key] = shared[node]
+            positions[key] = put(describe(term))
         return positions[key]
 
     def describe(term):
@@ -110,6 +112,12 @@ def encode(questions, *, ranges=False):
             else:
                 variables.append(term)
             return node
+        unknown = kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 1 and z3.is_int(term.arg(0))
+        if ranges and unknown and ty == "Bool":
+            # The kernel keeps the bits of a word in an array. Bit k is on if cell k is positive.
+            name, k = str(term.decl().name()), z3.Int("k")
+            variables["Array", name] = z3.Lambda(k, z3.If(term.decl()(k), z3.IntVal(1), z3.IntVal(0)))
+            return (">", put(("read", name, visit(term.arg(0)))), put(("int", 0)))
         if kind not in OPS:
             raise Unsupported(f"unsupported proof operation {term.decl().name()}")
         op, arity, expected = OPS[kind]

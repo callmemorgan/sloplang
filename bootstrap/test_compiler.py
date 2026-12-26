@@ -631,7 +631,7 @@ int main(int argc, char **argv) {
         # Check exact C function types, including constness. Ordinary calls
         # could silently convert a Bool to a usize, for instance.
         assertions = []
-        c_types = TYPES | {"0Vusize": "SlopVec", "u32": "uint32_t", "FileSink": "FileSink"}
+        c_types = TYPES | {"0Vusize": "SlopVec", "u32": "uint32_t", "u64": "uint64_t", "FileSink": "FileSink"}
         c_types.update({t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")})
         # Only 64-bit Linux can save its state, and only a build that asks for it.
         saving = []

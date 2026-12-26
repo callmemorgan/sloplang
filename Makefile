@@ -286,7 +286,7 @@ verified-language:
 
 verified-data:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage \
+	    lab.test_byte_contracts lab.test_bit_contracts lab.test_bit_sets lab.test_csv_window lab.test_data_contracts lab.test_storage \
 	    lab.test_output_contracts lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants \
 	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_ts_bytes lab.test_ts_slices lab.test_ts_lookup lab.test_ts_iteration lab.test_ts_offsets \
 	    lab.test_static_calls lab.test_function_vectors
@@ -494,7 +494,7 @@ tests-runtime:
 	    bootstrap.test_process_pool bootstrap.test_workers bootstrap.test_queue bootstrap.test_durable \
 	    bootstrap.test_file_info bootstrap.test_file_input bootstrap.test_file_sink bootstrap.test_inspect \
 	    bootstrap.test_scan_if bootstrap.test_scan_limited bootstrap.test_probe_files \
-	    bootstrap.test_unpack_workers bootstrap.test_search_runtime bootstrap.test_regex bootstrap.test_map \
+	    bootstrap.test_unpack_workers bootstrap.test_search_runtime bootstrap.test_marks bootstrap.test_regex bootstrap.test_map \
 	    bootstrap.test_numbered_keys bootstrap.test_word_heap bootstrap.test_sharing bootstrap.test_history bootstrap.test_real \
 	    bootstrap.test_real_format bootstrap.test_integers bootstrap.test_integer_modes bootstrap.test_bitwise
 
@@ -607,7 +607,8 @@ build/sts: apps/sts.slop apps/ts/modules.json tools/ts/compile.py | ready
 	@SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py --no-verify --build \
 	    $(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm
 
-TRANSLATE = "$(SLOPC)" --root . --file "$<"
+# Some apps have contracts. `make verified-data` proves them, not this build.
+TRANSLATE = "$(SLOPC)" --root . --no-verify --file "$<"
 $(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \

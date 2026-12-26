@@ -1,6 +1,8 @@
 """Exercise the native streaming parser and every command without xsv."""
 import collections
+import contextlib
 import csv
+import fcntl
 import io
 import os
 from pathlib import Path
@@ -8,8 +10,11 @@ import random
 import select
 import subprocess
 import tempfile
+import termios
+import time
 
 from tools.app_test import AppTests
+from tools.test_tree_library import narrow_compiler
 
 
 def encode(rows):
@@ -20,6 +25,46 @@ def encode(rows):
 
 def decode(data):
     return list(csv.reader(io.StringIO(data.decode(), newline=""), strict=True))
+
+
+def read_slowly(data, delim=44):
+    """Read one byte at a time. Return the records and the first problem, if any."""
+    rows, row, cell = [], [], bytearray()
+    state = "start"  # Or "plain", "quoted" and "closed", which follows a closing quote.
+    for c in data:
+        if state == "quoted":
+            if c == 34:
+                state = "closed"
+            else:
+                cell.append(c)
+        elif c == 34:
+            if state == "plain":
+                return rows, b"quote in unquoted field"
+            if state == "closed":
+                cell.append(c)
+            state = "quoted"
+        elif c == delim or c in b"\r\n":
+            if c == delim or row or cell or state != "start":
+                row.append(bytes(cell))
+                cell.clear()
+            if c != delim and row:
+                rows.append(row)
+                if len(row) != len(rows[0]):
+                    return rows[:-1], b"expected"
+                row = []
+            state = "start"
+        elif state == "closed":
+            return rows, b"unexpected byte after closing quote"
+        else:
+            cell.append(c)
+            state = "plain"
+    if state == "quoted":
+        return rows, b"unterminated quoted field"
+    if row or cell or state != "start":
+        rows.append([*row, bytes(cell)])
+        if len(rows[-1]) != len(rows[0]):
+            return rows[:-1], b"expected"
+    return rows, None
 
 
 class CsvTests(AppTests):
@@ -39,6 +84,24 @@ class CsvTests(AppTests):
         self.assertIn(error, p.stderr)
         self.assertNotIn(b"Slop runtime error", p.stderr)
 
+    def in_two_reads(self, args, first, rest):
+        with subprocess.Popen([self.exe, *args], bufsize=0, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            try:
+                # The program can stop at a problem in the first part.
+                with contextlib.suppress(BrokenPipeError):
+                    p.stdin.write(first)
+                end = time.monotonic() + 5
+                while first and p.poll() is None and time.monotonic() < end:
+                    # Once the pipe is empty, the program has read the first part.
+                    if fcntl.ioctl(p.stdin, termios.FIONREAD, bytes(4)) == bytes(4):
+                        break
+                out, err = p.communicate(rest, timeout=15)
+                return p.returncode, out, err
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
     def test_count_headers_and_bom(self):
         data = b'\xef\xbb\xbfid,"last, first",title\r\n1,x,"a\nb"\n\r2,,3\r3,,"""hello"""'
         self.assertEqual(self.invoke("count", data=data), b"3\n")
@@ -49,6 +112,12 @@ class CsvTests(AppTests):
             self.assertEqual(self.invoke("count", data=s), b"0\n")
         self.assertEqual(self.invoke("count", "-n", data=b'\n""\r\nx\n\n'), b"2\n")
         self.assertEqual(self.invoke("select", "1", data=b'a\n""\nx\n'), b'a\n""\nx\n')
+
+    def test_bom_in_two_reads(self):
+        for first, rest in ((b"\xef", b"\xbb\xbfa\n"), (b"\xef\xbb\xbf", b"a\n")):
+            with self.subTest(first=first):
+                self.assertEqual(self.in_two_reads(["count", "-n"], first, rest), (0, b"1\n", b""))
+                self.assertEqual(self.in_two_reads(["headers", "-j"], first, rest), (0, b"a\n", b""))
 
     def test_selection_order_ranges_names_and_raw_bytes(self):
         data = b'k,tag,"a,b","a""b",x,5\n1,2,3,4,\xff\x00,6'
@@ -83,6 +152,61 @@ class CsvTests(AppTests):
         for pad in (65534, 65535):
             data = b"x" * pad + b"\r\nnext"
             self.assertEqual(self.invoke("count", "-n", data=data), b"2\n")
+
+    def test_against_a_reader_that_takes_one_byte_at_a_time(self):
+        # The program compares 64 bytes at once. Put the bytes that matter around each border.
+        rng = random.Random(64)
+        parts = [b'"', b'"', b",", b",", b"\n", b"\r", b"\r\n", b"x", b'""', b'"a,b"', b'"\n"', b"\x00", b"\xa2", b"\x8a"]
+        for case in range(600):
+            border = rng.choice((64, 64, 128, 192, 65536))
+            head = rng.choice((b"", b"x,y\n", b'"q",', b'"'))
+            data = head + b"x" * (border - len(head) - rng.randrange(8))
+            data += b"".join(rng.choices(parts, k=rng.randrange(1, 9)))
+            if rng.random() < .5:
+                data += rng.choice((b"x", b"x,y\n", b'"')) * rng.randrange(1, 70)
+            rows, problem = read_slowly(data)
+            cut = 0
+            if case % 2:  # End the first read after a byte that matters.
+                cut = rng.choice([i for i, c in enumerate(data, 1) if c in b'",\r\n'] or [border])
+            with self.subTest(case=case, data=data[-160:], cut=cut):
+                # Rows in front of a problem still arrive.
+                code, out, err = self.in_two_reads(["select", "-n", "1-"], data[:cut], data[cut:])
+                self.assertEqual((code, read_slowly(out)), (2 if problem else 0, (rows, None)), err)
+                message = b"record %d: %s" % (len(rows) + 1, problem or b"")
+                self.assertIn(message if problem else b"", err)
+                code, out, err = self.in_two_reads(["headers", "-j"], data[:cut], data[cut:])
+                if rows or not problem:
+                    self.assertEqual((code, out, err), (0, b"".join(cell + b"\n" for row in rows[:1] for cell in row), b""))
+                else:
+                    self.assertEqual((code, out), (2, b""))
+                    self.assertIn(message, err)
+                if not problem:
+                    self.assertEqual(self.invoke("count", "-n", data=data), b"%d\n" % len(rows))
+
+    def test_jumping_between_quoted_fields_across_reads(self):
+        first = b'"' + b'q' * 100 + b'""tail"'
+        second = b'"' + b'x,' * 65 + b'\r\ny"'
+        row = first + b',' + second + b',end\r\n'
+        # A read can end on either side of an escaped quote, the delimiter
+        # between quoted fields, the following plain field or a line end.
+        for i, byte in enumerate(row):
+            if byte not in b'"\r\n' and row[i-1] != 34:
+                continue
+            for cut in (i, i+1):
+                with self.subTest(cut=cut):
+                    code, out, err = self.in_two_reads(["select", "-n", "1-"], row[:cut], row[cut:])
+                    self.assertEqual((code, read_slowly(out), err), (0, read_slowly(row), b""))
+        # A run of line ends still has to finish the pending record.
+        result = self.in_two_reads(["select", "-n", "1-"], b'first', b'\n' * 128 + b'last')
+        self.assertEqual(result, (0, b"first\nlast\n", b""))
+
+    def test_64_bytes_can_hold_nothing_but_field_ends(self):
+        for n in (63, 64, 65, 200):
+            for before in (0, 1, 40):
+                data = b"\n" * before + b"," * n + b"\n" * n + b"a" + b"," * n + b"\r" * n + b"\n"
+                with self.subTest(n=n, before=before):
+                    got = self.invoke("select", "-n", "1-", data=data)
+                    self.assertEqual(got, b"," * n + b"\na" + b"," * n + b"\n")
 
     def test_pipe_returns_complete_records_before_eof(self):
         with subprocess.Popen([self.exe, "select", "2"], stdin=subprocess.PIPE,
@@ -167,3 +291,14 @@ class CsvTests(AppTests):
             self.invoke(*args, error=b"")
         self.assertIn(b"usage:", self.invoke("--help"))
         self.assertIn(b"scsv", self.invoke("--version"))
+
+
+class NarrowCsvTests(CsvTests):
+    """The reader works with 64-bit numbers. That has to fit a program with a 32-bit usize too."""
+
+    cppflags = ("-m32",)
+
+    @classmethod
+    def setUpClass(cls):
+        narrow_compiler()
+        super().setUpClass()

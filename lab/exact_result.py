@@ -162,13 +162,9 @@ class Expansion:
         self.spend()
         if fn.symbol not in self.program.equations.checked or depth >= 64:
             raise kernel.Unsupported("unchecked function or excessive call depth")
-        if fn.symbol not in self.program.bodies and fn.symbol in self.program.cached:
-            # A source cache entry stores only the verdict. Reconstruct
-            # the equation from this build's checked tree on demand.
-            Check(self.program, fn).verify()
-        body = self.program.bodies.get(fn.symbol)
-        if body is None:
+        if fn.symbol not in self.program.bodies and fn.symbol not in self.program.cached:
             raise kernel.Unsupported("missing body")
+        body = self.program.equation(fn)
         ops = self.ops
         formals = {}
         seen = set()

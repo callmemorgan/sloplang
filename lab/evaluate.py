@@ -18,7 +18,7 @@ import operator
 import sys
 
 from . import bit_logic, chunk_logic, output_logic, proof_calls, storage
-from .byte_logic import decode_literal
+from .byte_logic import MARKS, decode_literal
 from .contracts import COMPARE, SLICE_ELEMENTS, WRITABLE, Check, update
 from .data_types import Product, cases
 from .induction import PROOF_ONLY, loop_parts
@@ -49,10 +49,11 @@ FUNCTIONS = {
     "count_byte": ("bn", lambda text, byte: text.count(byte)),
     "byte": ("n", lambda byte: Cells("u8", [byte])),
     "decimal": ("n", lambda value: Cells("u8", b"%d" % value)),
+    "trailing_zeros": ("n", lambda word: (word & -word).bit_length()-1 if word else 64),
     "trunc_div": ("nn", lambda left, right: truncate(left, right)[0]),
     "trunc_rem": ("nn", lambda left, right: truncate(left, right)[1]),
 }
-RANGES = {"byte": (0, 255), "count_byte": (0, 255), "decimal": (-2**63, 2**64-1)}
+RANGES = {"byte": (0, 255), "count_byte": (0, 255), "decimal": (-2**63, 2**64-1), "trailing_zeros": (0, 2**64-1)}
 # Each search stops at the first position that passes its test.
 SEARCHES = {
     "find_byte": lambda text, i, byte: text[i] == byte,
@@ -516,6 +517,8 @@ class Body(Frame):
             return self.fit("u8", *values, "byte conversion overflow")
         if name in SEARCHES:
             return self.search(name, *values)
+        if name in MARKS:
+            return self.marks(*values)
         if name in output_logic.WRITERS:
             return self.write(name, *values)
         if name in FUNCTIONS:
@@ -575,6 +578,13 @@ class Body(Frame):
         # A test may read a whole word at every place.
         self.run.spend(len(places) * (1 + sum(map(weight, terms)) // 64))
         return next((i for i in places if SEARCHES[name](text, i, *terms)), size)
+
+    def marks(self, text, start, term):
+        if start > len(text):
+            raise Stopped("search offset out of range")
+        stops = term if isinstance(term, Cells) else (term,)
+        self.run.spend(1 + len(stops))
+        return sum(1 << k for k, byte in enumerate(text[start:start+64]) if byte in stops)
 
     def write(self, name, value, offset=None):
         raw = [value] if name == "write_byte" else value

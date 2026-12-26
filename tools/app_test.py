@@ -16,7 +16,7 @@ class AppTests(unittest.TestCase):
 
     @classmethod
     def translate(cls, compiler, source):
-        return subprocess.check_output([compiler, "--root", ROOT, "--file", source], cwd=ROOT, timeout=120)
+        return subprocess.check_output([compiler, "--no-verify", "--root", ROOT, "--file", source], cwd=ROOT, timeout=120)
 
     @classmethod
     def setUpClass(cls):

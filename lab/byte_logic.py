@@ -178,7 +178,16 @@ def contains(ops, view, byte):
 PREDICATES = {"contains", "starts_with", "is_ascii", "ascii_eq"}
 SEARCHES = {"find_byte", "rfind_byte", "find_bytes", "find_any", "skip_any",
             "skip_range", "find_control", "find_non_ascii"}
-PRIMITIVES = PREDICATES | SEARCHES | {"widen", "narrow"}
+MARKS = {"mark_byte", "mark_any"}
+PRIMITIVES = PREDICATES | SEARCHES | MARKS | {"widen", "narrow", "trailing_zeros"}
+
+
+def marks(ops, name, view, start, term):
+    """Which bits mark_byte and mark_any turn on. The C code in bootstrap/marks.h has to keep to this."""
+    def test(k):
+        byte = view.data[view.start+start+k]
+        return ops.And(start+k < view.length, byte == term if name == "mark_byte" else contains(ops, term, byte))
+    return test
 
 
 def is_ascii(ops, view):
@@ -226,9 +235,37 @@ def search(ops, name, view, start, terms, out):
                   ops.ForAll(i, ops.Implies(ops.And(start <= i, i < out), ops.Not(match(i)))))
 
 
+def exceptions(array):
+    """The only positions that can hold another value than all the rest, or None if a model's array doesn't say."""
+    import z3
+
+    if not (z3.is_quantifier(array) and array.is_lambda()):
+        return None
+    found, seen, todo = set(), set(), [array.body()]
+    while todo:
+        part = todo.pop()
+        if part.get_id() in seen:
+            continue
+        seen.add(part.get_id())
+        parts = part.children()
+        if z3.is_eq(part) and any(map(z3.is_var, parts)):
+            place = parts[z3.is_var(parts[0])]
+            if not z3.is_int_value(place):
+                return None
+            found.add(place.as_long())
+        elif z3.is_var(part) or z3.is_quantifier(part):
+            return None  # It does more than compare the position with a few numbers.
+        else:
+            todo += parts
+    return found
+
+
 def describe(model, data, start, size):
     """Show finite models sparsely. Don't invent a default for a symbolic array."""
     import z3
+
+    def cell(i):
+        return model.eval(data[start+i], model_completion=True)
 
     array = model.eval(data, model_completion=True)
     items = {}
@@ -246,11 +283,20 @@ def describe(model, data, start, size):
         items = {}
         default = 0
         for i in range(size):
-            value = model.eval(data[start+i], model_completion=True)
+            value = cell(i)
             if not z3.is_int_value(value):
                 return {"len": size, "symbolic": True}
             items[i] = value.as_long()
     else:
-        return {"len": size, "symbolic": True}
+        places = exceptions(array)
+        if places is None:
+            return {"len": size, "symbolic": True}
+        places = {i for place in places if 0 <= (i := place-start) < size} | items.keys()
+        other = next((i for i in range(size) if i not in places), 0)
+        cells = {i: cell(i) for i in (*places, other)}
+        if not all(map(z3.is_int_value, cells.values())):
+            return {"len": size, "symbolic": True}
+        items = {i: value.as_long() for i, value in cells.items()}
+        default = items[other]
     return {"len": size, "default": default,
             "items": [[i, v] for i, v in sorted(items.items()) if v != default]}

@@ -176,8 +176,7 @@ def arguments(check, node, evaluate, guard):
         else:
             actual[name] = check.integer(value, arg)
             if guard is not None:
-                lo, hi = program.bounds[ty]
-                fits = check.ops.And(lo <= value, value <= hi)
+                fits = check.words.fits(value, *program.bounds[ty])
                 check.prove(check.ops.Implies(guard, fits), arg, "contract_range",
                             f"argument {name} to {target.name} may be outside {ty}",
                             callee=target.name, outcome={name: value})

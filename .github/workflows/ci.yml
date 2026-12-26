@@ -192,3 +192,5 @@ jobs:
         run: |
           make -s ready CFLAGS=-O1
           sudo unshare --net sudo -u "$USER" ./slop verify build/bytes.wasm --expect examples/contracts/newline.slop
+      - name: Compare the ARM code for 64 bytes at once with a plain loop
+        run: python3 bootstrap/test_marks.py

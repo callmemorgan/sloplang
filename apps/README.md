@@ -52,7 +52,9 @@ printf 'id,team\n3,blue\n1,red\n' | ./slop csv join --left id build/cities.csv i
 
 The reader accepts LF, CRLF and CR, skips blank lines and removes an initial UTF-8 byte order mark. Write a single empty field as `""`. To change the input or output delimiter, pass `-d` or `-D` with one byte or `'\t'` for a tab. Both default to a comma. CSV output uses LF.
 
-The [reader](csv/records.slop) keeps an unfinished record across reads. If quotes are malformed or field counts differ, scsv prints the record number and exits with status 2. Earlier rows may already be on stdout. Memory use depends on the largest record. Frequency tables also hold distinct values, and joins keep an index of the right input.
+The [reader](csv/records.slop) marks delimiters, quotes and line ends in blocks of up to 64 bytes. Inside a quoted field it can jump straight to the next quote. [One function](csv/window.slop) then works out which marks end a field. Its contract matches a reader that checks one byte at a time, and `make verified-data` proves it for every input. Tests cover the rest of the reader, including quoted fields that span two reads. The proof covers only that function and its helpers. `make apps` doesn't run proofs. If you build scsv with `./slop build`, pass `--partial` or `--no-verify`.
+
+The reader keeps an unfinished record across reads. If quotes are malformed or field counts differ, scsv prints the record number and exits with status 2. Earlier rows may already be on stdout. Memory use depends on the largest record. Frequency tables also hold distinct values, and joins keep an index of the right input.
 
 ## diff
 

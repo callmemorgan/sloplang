@@ -130,6 +130,24 @@ fn main()->usize !{} ensures out<2 = choose(1,0,true)
         for row in self.answers(source, main="open", copy="unique", head="open"):
             self.assertEqual(row["differs"], ["out"])
 
+    def test_contracts_about_the_bits_of_a_word(self):
+        rows = self.answers("""pub fn quotes(s:Bytes)->u64 !{}
+  ensures all(0,64,|k| (out>>k & 1 != 0) == (k<s.len && s[k]==34))
+= mark_byte(s,0,34)
+
+pub fn most(s:Bytes)->u64 !{}
+  ensures all(0,63,|k| (out>>k & 1 != 0) == (k<s.len && s[k]==34))
+= mark_byte(s,0,34)
+
+pub fn right(x:u64,n:usize)->u64 !{}
+  requires n<64
+  ensures out<=x
+= x>>n
+""", quotes="unique", most="open", right="open")
+        for row in rows:
+            if row["name"] == "most":  # The highest bit is large in any case. That is no reason to show a long text.
+                self.assertLess(row["inputs"]["s"]["len"], 64)
+
     def test_vectors_differ_in_their_length_and_in_their_contents(self):
         source = """pub fn blur(mut xs:Vec[u8])->Unit !{state} ensures xs.len==old(xs.len) = ()
 pub fn trim(mut xs:Vec[u8])->Unit !{state}

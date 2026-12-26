@@ -59,6 +59,7 @@ FUNCTIONS = {
     "count_byte": ("bn", lambda text, byte: text.count(byte)),
     "byte": ("n", lambda byte: bytes([byte])),
     "decimal": ("n", lambda value: b"%d" % value),
+    "trailing_zeros": ("n", lambda word: (word & -word).bit_length() - 1 if word else 64),
     "find_byte": ("bnn", search(lambda text, i, byte: text[i] == byte)),
     "find_bytes": ("bnb", search(lambda text, i, word: text[i:i+len(word)] == word)),
     "find_any": ("bnb", search(lambda text, i, word: text[i] in word)),
@@ -508,6 +509,8 @@ class Contracts:
             raise Undefined(node, f"offset {values[1]} is outside a length of {len(values[0])}")
         if name in ("decimal", "real") and not -2**63 <= values[0] < 2**64:
             raise Undefined(node, f"{values[0]} doesn't fit 64 bits")
+        if name == "trailing_zeros" and not 0 <= values[0] < 2**64:
+            raise Undefined(node, f"{values[0]} is outside u64")
         return rule(*values)
 
     def text(self, node, scope):

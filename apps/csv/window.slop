@@ -1,0 +1,65 @@
+// A reader that takes one byte at a time is at the start of a field, inside
+// quotes, right after a closing quote or inside a field without quotes. Here
+// it takes 64 bytes at once. Bit k of each word is about s[at+k].
+pub type Window = {inside:u64,cells:u64,lines:u64,closing:u64,wrong:u64}
+
+// One level of a running XOR. In x, bits k and k-1 differ exactly if bits k
+// and k-n of the quotes do. In the result, that is true for 2*n.
+fn spread(quotes x:u64,n:usize)->u64 !{}
+  requires 1<=n && n<=32 && x ^ x<<1==quotes ^ quotes<<n
+  ensures out ^ out<<1==(if n<32 then quotes ^ quotes<<(2*n) else quotes)
+= x ^ x<<n
+
+// Bit k tells whether the bytes up to k hold an odd number of quotes.
+fn between(quotes:u64)->u64 !{}
+  ensures out ^ out<<1==quotes
+= {
+  let a=spread(quotes,quotes,1)
+  let b=spread(quotes,a,2)
+  let c=spread(quotes,b,4)
+  let d=spread(quotes,c,8)
+  let e=spread(quotes,d,16)
+  spread(quotes,e,32)
+}
+
+fn bit(on:Bool)->u64 !{}
+  ensures out==(if on then 1 else 0)
+= u64(if on then 1 else 0)
+
+fn on(x:u64,k:usize)->Bool !{}
+  requires k<64
+  ensures out==(x>>k & 1 != 0)
+= x>>k & 1 != 0
+
+// Bit k-1 of x, or `first` for bit 0.
+fn before(x:u64,k:usize,first:Bool)->Bool !{}
+  requires k<64
+  ensures out==(if k==0 then first else x>>(k-1) & 1 != 0)
+= if k==0 then first else x>>(k-1) & 1 != 0
+
+pub fn split(s:Bytes,at:usize,quotes:u64,delim:u8,open start after:Bool)->Window !{}
+  requires at<=s.len && delim!=34 && !(open && start) && !(open && after) && !(start && after)
+  requires all(0,64,|k| on(quotes,k)==(at+k<s.len && s[at+k]==34))
+  ensures all(0,64,|k| on(out.inside,k)==(on(quotes,k)!=before(out.inside,k,open)))
+  ensures all(0,64,|k| on(out.closing,k)==(on(quotes,k) && before(out.inside,k,open)))
+  ensures all(0,64,|k| on(out.cells,k)==(at+k<s.len && s[at+k]==delim && !before(out.inside,k,open)))
+  ensures all(0,64,|k| on(out.lines,k)==(at+k<s.len && (s[at+k]==10 || s[at+k]==13) && !before(out.inside,k,open)))
+  ensures all(0,64,|k| on(out.wrong,k)==(at+k<s.len &&
+    (if s[at+k]==34 then !before(out.inside | out.cells | out.lines | out.closing,k,open || start || after)
+     else before(out.closing,k,after) && s[at+k]!=delim && s[at+k]!=10 && s[at+k]!=13)))
+= {
+  let commas=mark_byte(s,at,delim)
+  let breaks=mark_any(s,at,"\r\n")
+  if quotes==0 && !open && !after { return Window(0,commas,breaks,0,0) }
+  let inside=between(quotes^bit(open))
+  let cells=commas&~inside
+  let lines=breaks&~inside
+  let closing=quotes&~inside
+  // A quote can open a field or follow a closing quote. Only a quote or the
+  // end of the field can follow a closing quote.
+  let opens=(cells | lines)<<1 | bit(start)
+  let next=closing<<1 | bit(after)
+  let text=if s.len-at<64 then (u64(1)<<(s.len-at)) -% u64(1) else ~u64(0)
+  let wrong=(quotes&inside&~(opens | next) | next&~(cells | lines | quotes))&text
+  Window(inside,cells,lines,closing,wrong)
+}

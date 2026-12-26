@@ -98,6 +98,8 @@ On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and 
 
 `env_value("NAME")` needs `env` and `alloc`. It returns raw bytes, or an empty value if the name is missing, empty or invalid. Never print private settings.
 
+[`mark_byte` and `mark_any`](marks.h) compare 64 bytes at once with AVX2, SSE2 or NEON, depending on what the C compiler can use. Other builds work on eight bytes at a time with ordinary 64-bit arithmetic. A [test](test_marks.py) compares each version the computer can run against a loop over single bytes. It covers all pairs of byte values and every offset in texts of up to 199 bytes. Slop's proofs trust this code.
+
 [`std.regex.pattern`](../std/regex.slop), [`std.pcre.perl_pattern` and `std.pcre.byte_pattern`](../std/pcre.slop) return `Result[Pattern,Bytes]`. The last two need native PCRE2. [`std.encoding`](../std/encoding.slop) decodes UTF-8, UTF-16 and Windows-1252, with Latin-1 names selecting Windows-1252. For those single-byte encodings, if input starts with a UTF-8 mark followed by valid UTF-8, Slop keeps the text after the mark. If the remaining bytes are invalid UTF-8, Slop uses Windows-1252. The `none` mode keeps the original bytes, including any mark.
 
 For POSIX regular expressions, the [runtime](byte_search.h) uses `REG_STARTEND` where available to search a bounded slice. Without it, a NUL byte in the searched suffix raises a runtime error. A NUL before the starting offset is allowed. On that fallback path, a word boundary at the starting offset cannot see the character before it.

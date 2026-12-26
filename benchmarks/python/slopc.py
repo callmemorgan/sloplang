@@ -546,11 +546,11 @@ class Parser:
 
 
 # Runtime declarations. Each signature lists the result followed by the parameters.
-SIZE, BYTE, REAL, DATA, BOOL, VOID = "usize", "u8", "f64", "Bytes", "Bool", "Unit"
+SIZE, BYTE, WORD, REAL, DATA, BOOL, VOID = "usize", "u8", "u64", "f64", "Bytes", "Bool", "Unit"
 VEC, VIEW, IN_VEC, MUT_VEC = "ByteVec", "ByteView", "in ByteVec", "mut ByteVec"
 P, MP, C, MC = "in Parser", "mut Parser", "in Compiler", "mut Compiler"
 HANDLES = ("Buffer", "Words", "WordHeap", "WordMap", "Pattern", "PathTree", "Strings", "FileMapping", "Input")
-SCRATCH_SAFE = {VOID, SIZE, REAL, BOOL, BYTE, VEC}
+SCRATCH_SAFE = {VOID, SIZE, REAL, BOOL, BYTE, WORD, VEC}
 SUM_FILES = {
     "walk_files": (DATA, SIZE, SIZE, SIZE, DATA),
     "probe_files": (DATA, SIZE, SIZE),
@@ -560,7 +560,7 @@ SUM_FILES = {
     "sum_files_joined": (DATA, SIZE, SIZE, DATA),
 }
 PARALLEL_OPS = {**SUM_FILES, "sum_chunks": (DATA, BYTE, SIZE)}
-C_TYPES = {SIZE: "size_t", BYTE: "uint8_t", REAL: "double", DATA: "Bytes", BOOL: "bool", VOID: "void",
+C_TYPES = {SIZE: "size_t", BYTE: "uint8_t", WORD: "uint64_t", REAL: "double", DATA: "Bytes", BOOL: "bool", VOID: "void",
            VEC: VEC, VIEW: VIEW, IN_VEC: VEC, MUT_VEC: "ByteVec *",
            "Mark": "Mark", P: "const Parser *", MP: "Parser *",
            C: "const Compiler *", MC: "Compiler *", **{t: t for t in HANDLES}}
@@ -601,7 +601,8 @@ STANDARD = {
     "count_byte": (SIZE, DATA, BYTE),
     "find_byte": (SIZE, DATA, SIZE, BYTE), "rfind_byte": (SIZE, DATA, SIZE, BYTE),
     **dict.fromkeys(("find_control", "skip_range"), (SIZE, DATA, SIZE, BYTE, BYTE)),
-    "find_non_ascii": (SIZE, DATA, SIZE),
+    "find_non_ascii": (SIZE, DATA, SIZE), "trailing_zeros": (SIZE, WORD),
+    "mark_byte": (WORD, DATA, SIZE, BYTE), "mark_any": (WORD, DATA, SIZE, DATA),
     **dict.fromkeys(("find_bytes", "find_ascii_fold", "find_any", "skip_any"), (SIZE, DATA, SIZE, DATA)),
     "assert": (VOID, BOOL, DATA), "is_ascii": (BOOL, DATA), "pcre_available": (BOOL,),
     "ascii_eq": (BOOL, DATA, DATA), "compare_bytes": (SIZE, DATA, DATA),
@@ -1100,7 +1101,7 @@ def prototype(fn, types):
 VISITOR_PRIMITIVES = set("""
     assert contains starts_with widen mul div rem utf8_error narrow count_byte find_byte rfind_byte
     find_bytes find_ascii_fold find_any skip_any skip_range find_control ascii_eq is_ascii find_non_ascii compare_bytes parse_num
-    mapping_error mapping_bytes unpack
+    mark_byte mark_any trailing_zeros mapping_error mapping_bytes unpack
     real real_uint real_fits real_trunc real_finite real_pow real_rem real_lo real_hi real_bits real_end parse_real
     regex_test regex_start regex_end regex_found regex_capture_start regex_capture_end usize_max
     print_num print_line print_bytes write_num write_byte print_view vec_len vec_view

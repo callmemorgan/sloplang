@@ -135,8 +135,10 @@ def example(check, *facts):
     # Z3 can propose byte counts that no string has. Keep such an example
     # for now. The evaluator has to confirm it before anyone sees it.
     model = check.model(test, check.fn.node, defer_failure=True)
-    if model is None or not check.program.replaying:
-        return model
+    if model is None:
+        return None
+    if not check.program.replaying:
+        return check.words.reading(model, complete=True)
     row = check.program.evidence.questions[-1]
     return local_witness.assignment((*check.facts, test), row["witness"])
 
@@ -144,17 +146,19 @@ def example(check, *facts):
 def smallest(check, different, states, model):
     """Look for a shorter example. An empty search proves nothing and changes nothing."""
     ops = check.ops
-    for limit in SMALL:
-        terms = list(scalars(check, *states))
-        if all(-limit <= values(model, term) <= limit for term in terms):
-            break
-        bounds = [ops.And(-limit <= term, term <= limit) for term in terms]
-        try:
-            smaller = example(check, different, *bounds)
-        except (Failure, Rejected):
-            continue
-        if smaller is not None:
-            return smaller
+    # Some numbers have to be large, such as a word whose highest bit is on. Then keep just the slices short.
+    for terms in (list(scalars(check, *states)),
+                  [part.length for state in states for part in leaves(state) if isinstance(part, Slice)]):
+        for limit in SMALL:
+            if all(-limit <= values(model, term) <= limit for term in terms):
+                return model
+            bounds = [ops.And(-limit <= term, term <= limit) for term in terms]
+            try:
+                smaller = example(check, different, *bounds)
+            except (Failure, Rejected):
+                continue
+            if smaller is not None:
+                return smaller
     return model
 
 
@@ -274,6 +278,16 @@ def examine(program, fn, failing=None):
 
     saved, equations = program.evidence, program.equations
     row = {"name": fn.name, "file": program.paths[fn.file], "start": fn.node.args[0].start}
+
+    def compare(check):
+        found = search(check)
+        if found is None:
+            return {**row, "status": "unique"}
+        found = describe(program, fn, *found)
+        if check.counts.used and not program.replaying and not found["confirmed"]:
+            raise Failure("unknown", "could not confirm the byte counts in a possible example")
+        return {**row, "status": "open", **found}
+
     # The proof has its own result. Trouble with this question must not replace it.
     trouble = (Rejected, Failure, evaluate.Stopped, ValueError, KeyError, TypeError, IndexError, AttributeError,
                RecursionError, *(() if program.replaying else (program.ops.Z3Exception,)))
@@ -289,14 +303,7 @@ def examine(program, fn, failing=None):
             program.evidence.begin(program, "native", False, focus=True)
         if failing is not None and impossible(program, fn, failing):
             return {**row, "status": "none", "inputs": failing}
-        check = Check(program, fn)
-        found = search(check)
-        if found is None:
-            return {**row, "status": "unique"}
-        found = describe(program, fn, *found)
-        if check.counts.used and not program.replaying and not found["confirmed"]:
-            raise Failure("unknown", "could not confirm the byte counts in a possible example")
-        return {**row, "status": "open", **found}
+        return program.decide(fn, compare)
     except trouble as exc:
         return {**row, "status": "unknown", "detail": str(exc)}
     finally:

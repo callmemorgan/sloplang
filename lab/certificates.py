@@ -122,14 +122,17 @@ class Evidence:
         self.bound = False
         self.incomplete = False
         self.local_first = False
+        self.ranged = False
+        # Both ways of writing down a word may need a full local search.
+        # Across the whole run, allow at most one extra search budget for
+        # discarded attempts. Checking the evidence has just one budget.
+        self.retry_work = MAX_WORK if self.search_budget else 0
 
     def begin(self, program, target, library, *, focus=False):
         if self.bound:
             reject("a certificate is for one verification run")
+        self.program = program
         self.format = profile(program)
-        self.ranges = self.format in RANGE_FORMATS or (
-            self.format in (PRODUCT_FORMAT, DIVISION_FORMAT) and program.quantified)
-        self.slices = program.typed_slices and not self.ranges
         self.local_first = program.writable_slices
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
@@ -147,6 +150,30 @@ class Evidence:
                 reject("the certificate does not match these sources, entry point or target", "certificate_context")
         self.document["unit"] = unit
         self.bound = True
+
+    @property
+    def ranges(self):
+        """Does this question need a range proof? The function at hand decides, never the file."""
+        return self.format in RANGE_FORMATS or self.program.quantified
+
+    @property
+    def slices(self):
+        return self.program.typed_slices and not self.ranges
+
+    def mark_words(self):
+        """Remember this place in case the proof restarts with other rules."""
+        remaining = self.search_budget.remaining if self.search_budget else 0
+        return self.count, self.witnesses, self.model_questions, self.incomplete, self.ranged, remaining
+
+    def rewind_words(self, mark):
+        """Discard the attempt's questions without resetting the checker's limits."""
+        self.count, self.witnesses, self.model_questions, self.incomplete, self.ranged, remaining = mark
+        if not self.replaying:
+            del self.questions[self.count:]
+        if self.search_budget:
+            spent = min(self.retry_work, remaining - max(0, self.search_budget.remaining))
+            self.retry_work -= spent
+            self.search_budget.remaining = max(0, self.search_budget.remaining) + spent
 
     def register(self, location, nodes):
         if not self.bound or self.count >= MAX_QUESTIONS:
@@ -194,6 +221,7 @@ class Evidence:
                    "certificate_invalid" if self.replaying else "certificate_open")
 
     def question(self, fn, site, facts):
+        self.ranged |= self.ranges
         if self.uses_kernel:
             from . import replay_terms
             nodes, variables = replay_terms.encode(facts), ()
@@ -334,10 +362,10 @@ class Evidence:
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.uses_kernel else self.count-self.model_questions+self.probes,
                 **({"model_questions": self.model_questions} if self.model_questions else {}),
-                **({"generator": "local_ranges" if self.ranges else "integer_search"}
+                **({"generator": "local_ranges" if self.ranged else "integer_search"}
                    if self.search_budget else {}),
                 **({"instance_queries": self.probes-self.clause_queries-self.case_queries,
-                    "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.ranges else {})}
+                    "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.ranged else {})}
 
     def serialize(self):
         self.finish()

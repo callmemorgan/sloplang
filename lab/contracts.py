@@ -20,11 +20,13 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 if __package__:
-    from . import bit_logic, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls
+    from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls
     from . import static_calls, storage, tally
+    from .focus_proof import Failure
     from .induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
 else:
     import bit_logic
+    import bit_sets
     import byte_logic
     import chunk_logic
     import tally
@@ -34,6 +36,7 @@ else:
     import proof_calls
     import static_calls
     import storage
+    from focus_proof import Failure
     from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
@@ -413,6 +416,7 @@ class Program:
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
                 any(record.node.nonlinear() for record in self.layouts.values())):
             self.logic = self.logic.replace("LIA", "NIA")
+        self.usual = self.quantified, self.logic  # See prove.
         # The input for one function of a larger program has no target. See verify_function.
         if data["target"] is not None and (
                 not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets)):
@@ -507,7 +511,63 @@ class Program:
         if recursive:
             self.reject(fn, fn.node.args[0], "recursive_call", "a recursive function needs a proof of the whole program")
         self.equations.checked.update(self.functions.keys() - {symbol})
-        return Check(self, fn).verify()
+        return self.prove(fn)
+
+    def prove(self, fn):
+        def prove(check):
+            report = check.verify()
+            if check.words.sets:
+                self.bodies[fn.symbol] = None  # Its inputs are bits. A caller cannot replace those. See equation.
+            return report
+        return self.decide(fn, prove)
+
+    def decide(self, fn, ask):
+        """Ask one question about a function. If it uses a bit at a computed position, try the rules in bit_sets.py."""
+        if not bit_sets.wanted(self, fn):
+            return ask(Check(self, fn))
+        place = self.evidence.mark_words() if self.evidence is not None else None
+        doubt = None
+        # All three are exact, so the first clear answer counts. The ordinary rules know more about a word's value.
+        # To write out every claim takes the most work.
+        if place is None:
+            attempts = bit_sets.Sets, None, bit_sets.Spelled
+        elif self.evidence.uses_kernel and not self.quantified and self.called_names.isdisjoint(bit_sets.CALLS):
+            # For an ordinary shift, try the old scalar proof first. The local
+            # search can spend its whole budget trying to reconstruct 64 bits.
+            attempts = None, bit_sets.Sets
+        else:
+            attempts = bit_sets.Sets, None
+        for rules in attempts:
+            if rules:
+                # A claim about every bit needs a quantifier. Other functions keep the logic that suits them.
+                self.quantified, self.logic = True, "AUFNIA" if self.logic.endswith("NIA") else "AUFLIA"
+            try:
+                check = Check(self, fn)
+                if rules:
+                    check.words = rules(check)
+                return ask(check)
+            except (Rejected, Failure) as error:
+                if isinstance(error, Rejected) and error.diagnostic["code"] != "unknown":
+                    raise
+                doubt = doubt if isinstance(doubt, Rejected) else error  # Only this kind names a line.
+                if place is not None:
+                    self.evidence.rewind_words(place)
+            finally:
+                self.quantified, self.logic = self.usual
+        raise doubt
+
+    def equation(self, fn):
+        """What a proved function computes from its inputs."""
+        if fn.symbol not in self.bodies:
+            # A cache entry stores only the verdict. Use this build's checked tree. A failed proof can ask for this.
+            now, (self.quantified, self.logic) = (self.quantified, self.logic), self.usual
+            try:
+                self.prove(fn)
+            finally:
+                self.quantified, self.logic = now
+        if self.bodies[fn.symbol] is None:
+            Equation(self, fn).verify()
+        return self.bodies[fn.symbol]
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
@@ -589,7 +649,7 @@ class Program:
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
             if prior is not None:
                 self.cached.add(name)
-            report = prior if prior is not None else Check(self, fn).verify()
+            report = prior if prior is not None else self.prove(fn)
             if deployed and name in required and report["guarantee"] != "contract":
                 self.reject(fn, fn.post[0], "vacuous_postcondition",
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
@@ -915,9 +975,10 @@ class Replay:
     from the callee body. Never add any of these facts to a proof solver.
     """
 
-    def __init__(self, program, witness):
+    def __init__(self, program, witness, words):
         self.program = program
         self.witness = witness
+        self.words = words
         self.difference = None
         self.remaining = 4096
 
@@ -995,7 +1056,7 @@ class Replay:
                 term = src.eval(actual)
                 if not (ops.is_int_value(term) or ops.is_true(term) or ops.is_false(term)):
                     raise ValueError("incomplete replay")
-                dest.update_value(formal, term)
+                self.words.assign(dest, formal, term)
 
     def calls(self, frame, calls, depth):
         ops = self.program.ops
@@ -1013,13 +1074,10 @@ class Replay:
                     or not set(call.target.body.calls()).isdisjoint(chunk_logic.FOLDS)):
                 # An arbitrary induction state is not a concrete trace.
                 raise ValueError("replay would need to execute an induction proof")
-            if call.target.symbol not in self.program.bodies:
-                if self.program.replaying:
-                    raise ValueError("missing helper body in local replay")
-                # Cache hits have no equations. Rebuild only the bodies that
-                # this failed witness visits, using today's checked trees.
-                Check(self.program, call.target).verify()
-            body = self.program.bodies[call.target.symbol]
+            if self.program.replaying and call.target.symbol not in self.program.bodies:
+                raise ValueError("missing helper body in local replay")
+            # Rebuild only the bodies that this failed witness visits.
+            body = self.program.equation(call.target)
             child = self.frame()
             self.bind(child, body.inputs, frame, call.args)
             self.calls(child, body.calls, depth + 1)
@@ -1040,7 +1098,7 @@ class Replay:
         if not self.program.replaying:
             failures += (ops.Z3Exception,)
         try:
-            frame = self.frame()
+            frame = self.words.reading(self.frame())
             self.bind(frame, initial, self.witness, initial)
             self.calls(frame, calls, 0)
             answer = frame.eval(condition)
@@ -1232,6 +1290,8 @@ class Check:
             return self.ops.Bool(name)
         if ty not in self.program.bounds:
             self.unsupported(site, f"type {ty}")
+        if ty == "u64" and self.words.sets:
+            return self.words.variable(name)
         x = self.ops.Int(name)
         lo, hi = self.program.bounds[ty]
         self.add(lo <= x, x <= hi)
@@ -1454,11 +1514,14 @@ class Check:
             # Only this path rejects a satisfying assignment. Try recording
             # the small example, but always report the original violation.
             self.program.evidence.record(self.fn, node, (*self.facts, violation), model, failure=True)
-        extra.update(self.counterexample(model, condition, args, outcome))
+        try:
+            extra.update(self.counterexample(model, condition, args, outcome))
+        except ValueError as exc:
+            extra["detail"] = str(exc)  # The claim is still false, even if this case is too large to show.
         self.reject(node, code, message, **extra)
 
     def counterexample(self, model, condition, args, outcome):
-        extra = {}
+        model, extra = self.words.reading(model, complete=True), {}
         if args is not None:
             extra["arguments"] = values(model, args)
         if outcome is not None:
@@ -1491,7 +1554,7 @@ class Check:
             # Local witnesses already checked all prefix counts exactly.
             witness = "count"
         elif abstract:
-            extra["replay"] = Replay(self.program, model).explain(self.initial, self.calls, condition)
+            extra["replay"] = Replay(self.program, model, self.words).explain(self.initial, self.calls, condition)
             witness = "contract"
         return dict(inputs=values(model, self.initial), witness=witness, **extra)
 
@@ -1919,7 +1982,7 @@ class Check:
         # The enclosing union establishes one concrete layout on both
         # sides. Do not infer nominal record types from field spellings.
         if ty in self.program.bounds or ty == "Bool":
-            return left == right
+            return self.words.compare(operator.eq, left, right)
         if ty in self.program.static.types:
             return static_calls.require(self, left, ty, node).tag == static_calls.require(self, right, ty, node).tag
         if ty == "Bytes":
@@ -2252,8 +2315,16 @@ class Check:
                 inside = self.ops.And(start <= i, i < end)
                 guard = self.ops.And(logic, inside) if logic is not None else None
                 old_scope = {**old, binding.text: i} if old is not None else None
+                self.words.depth += 1
                 value = self.expr(body, {**env, binding.text: i}, None, old_scope, guard)
-                return self.ops.ForAll(i, self.ops.Implies(inside, self.boolean(value, body)))
+                self.words.depth -= 1
+                claim = self.boolean(value, body)
+                listed = self.words.listed(i, start, end, claim)
+                return self.ops.ForAll(i, self.ops.Implies(inside, claim)) if listed is None else listed
+            if a[0].text == "trailing_zeros":
+                if len(a) != 2:
+                    self.reject(node, "contract_type", "expected trailing_zeros(word)")
+                return self.words.low(bit_logic.operand(self, self.integer(evaluate(a[1]), a[1]), "u64", a[1], logic))
             if a[0].text in byte_logic.PREDICATES or a[0].text == "widen":
                 return self.byte_call(node, [evaluate(arg) for arg in a[1:]])
             if a[0].text in ("trunc_div", "trunc_rem") and len(a) == 3 and a[0].kind == "NAME":
@@ -2354,7 +2425,7 @@ class Check:
                 if not (self.ops.is_int(left) and self.ops.is_int(right) or
                         op.text in ("==", "!=") and self.ops.is_bool(left) and self.ops.is_bool(right)):
                     self.reject(op, "contract_type", "expected comparable scalar values")
-                facts.append(COMPARE[op.text](left, right))
+                facts.append(self.words.compare(COMPARE[op.text], left, right))
                 left = right
             return self.ops.And(*facts)
         if k in ("add", "sub", "binary"):
@@ -2374,10 +2445,12 @@ class Check:
             value = (self.divide(node, op, left, right, path, logic) if op in ("/", "%")
                      else ARITHMETIC[op](left, right))
             if policy is not None:
-                return self.explicit_integer(node, policy, value)
-            if path is not None:
+                value = self.explicit_integer(node, policy, value)
+            elif path is not None:
                 self.range_check(node, value, path)
                 self.ranged.add(id(node))
+            if path is not None and op == "-" and policy in (None, "%") and self.ops.is_int_value(right):
+                return self.words.minus(left, right.as_long(), value, *self.program.bounds[node.ty])
             return value
         self.unsupported(node, k)
 
@@ -2418,8 +2491,7 @@ class Check:
     def range_check(self, node, value, path):
         if node.ty not in self.program.bounds:
             self.unsupported(node, f"arithmetic on {node.ty}")
-        lo, hi = self.program.bounds[node.ty]
-        fits = self.ops.And(lo <= value, value <= hi)
+        fits = self.words.fits(value, *self.program.bounds[node.ty])
         self.prove(self.ops.Implies(self.active(path), fits), node, "out_of_range",
                    f"operation can leave the {node.ty} range",
                    outcome={"value": value})
@@ -2567,12 +2639,16 @@ class Check:
                 value = self.integer(actual[0], node)
                 self.range_check(node, value, path)
                 return value
-            if symbol in byte_logic.SEARCHES:
+            if symbol == "trailing_zeros":
+                return self.words.low(self.integer(actual[0], node))
+            if symbol in byte_logic.SEARCHES | byte_logic.MARKS:
                 view, start, *terms = actual
                 path = self.active(path)
                 self.prove(self.ops.Implies(path, self.ops.And(0 <= start, start <= view.length)),
                            node, "out_of_bounds", "search offset may be outside the byte string",
                            outcome={"offset": start, "length": view.length})
+                if symbol in byte_logic.MARKS:
+                    return self.words.given(byte_logic.marks(self.ops, symbol, view, start, *terms), view.start+start)
                 result = self.fresh("usize", node)
                 self.add(self.ops.Implies(path, byte_logic.search(self.ops, symbol, view, start, terms, result)))
                 return result
@@ -2964,3 +3040,13 @@ class Check:
             self.call(node, env, path)
         elif node.kind != "unit":
             self.unsupported(node, node.kind)
+
+
+class Equation(Check):
+    """Work out what a proved function computes, in terms of integers. Nothing here is left to prove."""
+
+    def prove(self, *args, **extra):
+        pass
+
+    def model(self, *args, **extra):
+        return True  # None would rule out a case.

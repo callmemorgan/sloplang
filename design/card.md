@@ -442,6 +442,8 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `skip_range(src,i,lo,hi)` skips contiguous bytes within an inclusive unsigned byte interval and returns the first outside index, or `src.len` if it reaches the end. A reversed interval consumes nothing.
 
+`mark_byte(src,i,c)` and `mark_any(src,i,set)` compare 64 bytes at once and return a `u64`. Bit `k` is on if `src[i+k]` is the byte `c` or one of the bytes in `set`. Bits past the end stay off. An offset past the end stops the program. `trailing_zeros(m)` takes a `u64` and gives the position of its lowest bit that is on, or 64 if none are on. `m&(m-%1)` turns that bit off, so a loop can visit one mark after another.
+
 [`sum_chunks(data,10,0,level,locate)`](../examples/log_offsets.slop) sums a named visitor's `usize` results. It passes immutable context, a chunk ending at a record boundary and the starting byte offset. Callback output keeps its input order. Allow `alloc`, `parallel` and the [visitor's effects](../bootstrap/README.md#streams-files-and-workers).
 
 [`try_sum_chunks(src,10,jobs,10,count)`](../examples/contracts/supervised_count.slop) runs a pure visitor in worker processes. Match `Ok(total)` for a complete sum and `Err(at)` for the first unconfirmed byte offset. Allow `io`, `alloc`, `clock`, `state`, `parallel` and `process`. Both chunk operations require a native target.

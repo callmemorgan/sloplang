@@ -12,7 +12,7 @@ from .syntax import BOOL, BYTES, INTEGERS, REAL, Type, Unsupported
 
 SHIFTS = {"<<", ">>"}
 BITS = {"&", "|", "^"}
-U8, I64, USIZE = (Type("int", name) for name in ("u8", "i64", "usize"))
+U8, I64, U64, USIZE = (Type("int", name) for name in ("u8", "i64", "u64", "usize"))
 # No single type. An open expression can still take one from its context.
 OPEN, SIGNED, UNKNOWN, MIXED = "", "-", "?", "!"
 # What the compiler gives a literal that nothing else decides. Two types nearby decide nothing.
@@ -26,6 +26,7 @@ FUNCTIONS = {
     "ascii_eq": ((), BOOL),
     "widen": ((U8,), USIZE),
     "count_byte": ((OPEN, U8), USIZE),
+    "trailing_zeros": ((U64,), USIZE),
     "byte": ((U8,), BYTES),
     "decimal": ((), BYTES),
     "concat": ((), BYTES),
