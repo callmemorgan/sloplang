@@ -1,0 +1,33 @@
+// The weight of all parcels. This function only gives the contracts below a
+// meaning. The program never calls it.
+fn total(in weights:[u32])->u64
+  requires weights.len<=1000000
+  decreases weights.len
+= if weights.len==0 then 0 else total(weights[0..weights.len-1])+u64(weights[weights.len-1])
+
+// How many parcels fit in the van, from the front of the queue? The next one
+// would be too much.
+pub fn fitting(in weights:[u32],limit:u32)->usize
+  requires weights.len<=1000000
+  ensures out<=weights.len && total(weights[0..out])<=limit
+  ensures out<weights.len ==> total(weights[0..out+1])>limit
+= {
+  let mut load=u32(0)
+  for i in 0..weights.len
+    invariant load==total(weights[0..i]) && load<=limit {
+    if weights[i]>limit-load { return i }
+    load=load+weights[i]
+  }
+  weights.len
+}
+
+fn main()->usize
+  ensures out==2
+= {
+  let mut weights=Vec[u32]()
+  weights.push(300)
+  weights.push(500)
+  weights.push(400)
+  prove total(weights[0..2])==800 && total(weights[0..3])==1200
+  fitting(weights,1000)
+}

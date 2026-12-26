@@ -70,7 +70,7 @@ The more careful Bend proofs take about 100 more tokens per task, from 173 fewer
 
 ## Recursive definitions
 
-A law in Bend can use a function that calls itself, such as a sum over a list. Slop refuses that in a contract with "a proof call would be circular". `benchmarks.bend.recursion` is a prototype of the missing rule, about 260 lines around the real verifier. It treats `sum(xs[0..i])` as an unknown number and adds what one unfolding says about it.
+A law in Bend can use a function that calls itself, such as a sum over a list. Slop has allowed that [since V43](../../design/verification.md#recursive-functions-in-contracts). `benchmarks.bend.recursion` is an older prototype of that idea, about 260 lines wrapped around the real verifier. In V43, a function's body is its definition, while the prototype reads an equation in `ensures`, treats `sum(xs[0..i])` as an unknown number and adds what one unfolding says about it.
 
 [Its set](results/recursion.json) has 89 programs, and the command repeats the verdict on each one. The other numbers in this section are recorded in the same file, without the scripts behind them. The prototype proves all 39 valid programs and refuses all 50 wrong ones. Without Z3, it still refuses all 50 and proves 32 of the 39. For 37 of the 39 valid programs a single unfolding is enough, and two need a second. Remove any of its 20 guards, and a wrong program gets through.
 
@@ -252,7 +252,7 @@ A string in Bend is a linked list. These are user instructions per byte of input
 
 `range_merge` mostly reads and prints numbers. The merge itself takes Bend 1.7 to 2.2 times as many instructions as Slop on a flat array and 2.7 to 3.4 times on a list. Reading in chunks keeps four of the five Bend programs under 3 MB of memory. `range_merge` keeps its ranges and takes 8.0 MB, where Slop's takes 3.4. The suite's Slop programs hold the whole input. Our `csv_total` in Slop reads chunks and stays under 2 MB.
 
-Both languages can prove that it doesn't matter to the CSV sum where one chunk ends. Bend needs 403 tokens for the law and its proof, and Slop 1,248, because a Slop contract can't name a scan that calls itself (B1). In Slop the proved scan is also the fast one. In Bend the proof is about the version with lists, and the fastest one gets its bytes from C that no proof covers. It takes 25.8 instructions per byte.
+Both languages can prove that where a chunk ends doesn't change the CSV sum. Bend needs 403 tokens for the law and its proof, and Slop needed 1,248 because back then a Slop contract couldn't name a scan that calls itself (B1). In Slop, the proved scan is also the fast one. In Bend, the proof covers the list version, while the fastest version gets its bytes from C code that no proof covers and takes 25.8 instructions per byte.
 
 ## Tokens
 

@@ -56,7 +56,6 @@ def lacking():
 
 # Programs without the gap, for the probes that a program can satisfy today.
 FIXED = {
-    "SUM": "pub fn sum(in xs:[u32],n:usize)->u64 !{}\n  requires n<=xs.len\n  ensures out==0\n= 0\n",
     "FIND": """pub fn find(in xs:[u32],x:u32)->usize !{}
   ensures out==0
 = {

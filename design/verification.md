@@ -153,6 +153,7 @@ An edit can weaken a contract and its code together, and the proof still passes.
 | `added_effect` | The function gained an effect such as `io`. |
 | `removed_function` | The function is gone or no longer public. |
 | `missing_instance` | The old version uses a generic function with a type that the new version never uses, so there is no proof to compare. |
+| `changed_definition` | A contract uses a [function that calls itself](#recursive-functions-in-contracts), and the new version doesn't define it the same way. |
 | `empty_domain` | No input in the new version meets the old preconditions, so there is nothing to compare. |
 | `unknown` | The search stopped without an answer. |
 
@@ -167,6 +168,7 @@ The comparison has limits.
 - A type is only checked if a compared function mentions it. Moving a type to another module changes the signature.
 - A signature with a [stored function](#stored-functions) stops the comparison.
 - Two contracts that say the same thing in very different ways can end as `unknown`.
+- Two [recursive definitions](#recursive-functions-in-contracts) count as the same only if they match word for word, apart from names. The error shows small arguments where they differ, if it finds any.
 
 The [tests](../lab/test_baseline.py) generate 100 pairs of small contracts and check each verdict against a full table of their inputs and outcomes, with Z3 and without it. They do the same for every pair of four claims about each output stream.
 
@@ -597,7 +599,7 @@ Step 5 says nothing about how long a call takes. A few nested counters can run l
 
 A wrong guess can stop a proof but never complete one. When a proof fails, the state that broke it might never occur. The report then says so, and the JSON has `witness: induction`. Slop also follows the first four iterations exactly as written. If that turns up an input that really fails, the report shows its arguments and the size of memory instead. The same run catches a loop that repeats without changing anything.
 
-Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length because that makes them harder to follow. The search fills in each source invariant in at most 1,024 ways. From the guesses that pass the small runs, it tries to prove the first 128. It makes no assumptions about inner loops, so most nested loops are refused. So are contracts that use `count_byte`, even through a helper. A function that takes a slice or runs a loop needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
+Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length because that makes them harder to follow. The search fills in each source invariant in at most 1,024 ways. From the guesses that pass the small runs, it tries to prove the first 128. It makes no assumptions about inner loops, so most nested loops are refused. So are contracts that use `count_byte` or a [recursive definition](#recursive-functions-in-contracts), even through a helper. A function that takes a slice or runs a loop needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
 
 The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper, keep a flag, step through records or compare a slice with part of another. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
 
@@ -727,7 +729,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Loop invariants can also use locals, and `all` checks a bounded range. Function contracts can [reuse pure helpers](#proof-calls). |
 | Limits | Local computation, `state`, modeled allocation and the stdin driver for `main` are supported. No `Unit` payloads, recursive layouts, vectors of owners, general callbacks or external code. Unsupported constructs fail even in dead branches. |
 
-The selected function needs a postcondition. A function without one proves only safety within this profile. For functions with outputs, the verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant. A pure [lemma](#lemmas) describes its inputs and has no outputs to constrain.
+The selected function needs a postcondition. A function without one proves only safety within this profile. The exception is a [recursive definition](#recursive-functions-in-contracts), whose body is its promise. For functions with outputs, the verifier also checks whether any well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check can't tell whether a stronger specification matches what you meant. A pure [lemma](#lemmas) describes its inputs and has no outputs to constrain.
 
 Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, output, owned vectors and `all` use arrays with quantifiers (`AUFLIA`), and so do functions that use [bits at any position](#bits-at-any-position). For a variable divisor or a product with two nonliteral factors, the verifier uses the corresponding nonlinear logic (`QF_NIA`, `QF_AUFNIA` or `AUFNIA`). All use seed 0, at most 4 GB of memory and a resource limit of 100,000 per query. For a function that uses those bit rules, the last attempt gets 20 times that resource limit. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails. For a loop with arrays the verifier can try a smaller state to explain the failure. Finding no counterexample in that smaller search can never establish the original claim.
 
@@ -743,13 +745,66 @@ Run `make check-proofs` with the [development dependencies](../GUIDE.md#developm
 
 The [page counter](../GUIDE.md#reuse-a-verified-helper) uses a checked function in a postcondition. You can also use a helper in `requires`, a function's `decreases` measure, a loop invariant, `ghost` or `prove`. Record invariants still use the built-in contract language. A loop's executable measure follows its own [termination rules](#induction-and-termination).
 
-A helper used as an expression must be a pure, non-generic function that returns an integer or Boolean. It can take integers, Booleans, `Bytes` and read-only integer slices such as `in xs:[i16]`. Write an unconditional equation such as `ensures out==length-1`. Either side can be `out`, and the other side cannot mention `out`. Slop requires an explicit equation even when inequalities would determine a unique answer. Contract operators such as `all` and `trunc_div` keep their built-in meanings. If a module defines or imports a function, type or case with the same name as a contract operator, its contracts can't use that operator. Otherwise a reader could mistake one for the other.
+A helper used as an expression must be a pure, non-generic function that returns an integer or Boolean. It can take integers, Booleans, `Bytes` and read-only integer slices such as `in xs:[i16]`. Write an unconditional equation such as `ensures out==length-1`. Either side can be `out`, and the other side cannot mention `out`. A [function that calls itself](#recursive-functions-in-contracts) needs no equation, because its body is one. Any other helper needs an explicit equation even when inequalities would determine a unique answer. Contract operators such as `all` and `trunc_div` keep their built-in meanings. If a module defines or imports a function, type or case with the same name as a contract operator, its contracts can't use that operator. Otherwise a reader could mistake one for the other.
 
 The [compiler](../compiler/host_focus_proof.slop) resolves the helper in the module that wrote the contract. The [verifier](../lab/proof_calls.py) proves its body before using the equation. At each use, the verifier checks the argument types, integer ranges and preconditions on the paths that reach it. Then it substitutes the arguments into the equation. A proof call emits no runtime instructions. The function's JSON report lists `proof_calls` separately from executable calls.
 
 The [slice example](../GUIDE.md#read-a-slice-in-a-proof) passes a suffix of a byte string. Slop keeps the offset, length and contents at that point in the program. It checks the element type and proves the length fits the target before using the helper's contract. For example, `concat(s,".")` describes one byte more than `s`. Passing it to a helper that takes `Bytes` requires proof that `s.len<usize.max`. The [tests](../lab/test_slice_calls.py) also cover nested ranges, old contents and calls through stored functions.
 
 A cycle involving a proof call is an error, even if part of the cycle runs at runtime. A recursive implementation with a separate, noncircular contract can still use the ordinary termination rules. Slop allows up to 4,096 proof calls in a single function check, including nested equation expansions and applications of lemmas. [The tests](../lab/test_proof_calls.py) cover short-circuit guards, quantified indices, module names, cache reuse and changed contracts in native and WebAssembly code.
+
+## Recursive functions in contracts
+
+[Try it on a queue of parcels](../GUIDE.md#say-what-a-loop-adds-up). A contract can use a function that calls itself. The body of that function says what the call means, so you can leave out the equation in `ensures`.
+
+```slop
+fn total(in weights:[u32])->u64
+  requires weights.len<=1000000
+  decreases weights.len
+= if weights.len==0 then 0 else total(weights[0..weights.len-1])+u64(weights[weights.len-1])
+```
+
+A function counts as a definition when a contract or a proof step uses it, it calls itself and no `ensures out==...` already describes its result. Slop reports the first rule the function breaks.
+
+- It has no effects, is not generic and isn't stored in a value. It takes integers, `Bool`, `Bytes` and read-only slices of integers. It returns an integer or a `Bool`.
+- It has one `decreases` measure. Any measure that falls will do, as in `gcd(b,a%b)` with `decreases b`.
+- Its body is one value made of `if`, `let`, `match`, `return`, arithmetic and reads. A loop, a write or a proof step belongs in a second function.
+- It calls only itself, other definitions and [helpers with an equation](#proof-calls). Two functions can't define each other.
+- It passes a slice on unchanged or trimmed from the end, as in `xs[0..xs.len-1]`. The start stays the same, so a loop from the front can prove it.
+- It can't use itself in its own contract. Any other `ensures` clause is an extra promise that every use gets.
+
+The position form works too, such as `total(xs,n-1)` with `requires n<=xs.len` and `decreases n`.
+
+**The definition is proved first.** Slop checks the body like any other function before a contract can use it. The measure is never negative, and each inner call meets `requires` and has a smaller measure. No operation overflows, every read is in range and every promise holds. During this proof, an inner call only has its promises. So `f(n)=f(n)+1` fails because the measure doesn't fall, and nothing can ever use its equation.
+
+**A call becomes a read of a table.** For each definition and each list, the proof has one unknown array. Its index holds every number that the value can depend on, with the one that counts down first. The facts Slop can add depend on the call.
+
+| Fact | When |
+| --- | --- |
+| Each cell fits the result type. | For each table |
+| The cell equals the body, where the inner calls are cells too. All promises hold. | For each call that the proof names and for the start at 0. Under an `all` that is a known fact, only the promises hold, for every index. |
+| The value is at most the base value plus the largest step for each round, and at least the same with the smallest step. | When the body adds a limited step to one inner call |
+| From `m` to `n` the value changes by at least `n-m` smallest steps and at most `n-m` largest ones. | For two calls with the same table, if the step never goes both ways |
+| Lists with the same first `n` cells give the same value. | After a write or an append, and in a claim that compares calls on two lists |
+| The same facts one step further. | At the start of a round of a loop, and for the index of an `all` that has to hold |
+
+Slop reads the third to fifth rows off the body and proves each of them once, by induction. If the proof of the fourth or fifth one stays open, the program just goes without that fact.
+
+**Every fact has a condition.** It only says something if each call in it is allowed. Its arguments have to fit their types, meet `requires` and stay in the slice. Each number that a contract or a write puts into a list has to fit the element type. Without that last rule, `byte(300)` or a write in a branch that isn't taken could prove a false claim.
+
+**Why a proof stays right.** The first proof shows that the function ends for every allowed input, stays in its type and keeps its promises. So exactly one function matches the body. Take any real case and fill each table with what that function returns, and with any value of the type where a call isn't allowed. Then every added fact is true. A question that has no answer with these facts has no real answer either. A claim `all(lo,hi,|i| ...)` that has to hold can ask about one arbitrary index, because it fails exactly if some index breaks it. The [proof kernel](#source-proof-certificates) knows nothing about definitions. It sees ordinary arrays, and it rebuilds each fact from the source. A saved proof can leave out an optional fact, but it can't add one. This argument is on paper. The [Lean proof](#a-proof-of-the-kernels-rules) covers the kernel's rules and not how Slop builds a question.
+
+**An example needs more care**, because an unknown table can hold values that the function never returns. To show that some input meets `requires`, or that a contract rules out some result, Slop works every call out in full. It tries up to 1 step and then up to 4. If that finds nothing, it asks the question with tables, where a refutation is final. Then it tries 8 and 16 steps. `found no short input that meets the precondition` means that none of this gave an answer. A counterexample is also run through the function. When the computed value differs from the one assumed in the proof, the diagnostic shows both. If Slop can't finish the calculation, it omits the example.
+
+**Overflow follows the code.** A contract counts with exact integers, but the result of a definition has to fit its type. A count always fits in `usize`. A sum of `u32` values fits in `u64` for up to 4,294,967,297 values, so on a 64-bit target the definition needs a limit in `requires`. The error says which one. If you want the result to cap at the largest value, add with `+|` or multiply with `*|` in the definition and in the code.
+
+**A definition that only contracts use costs nothing at runtime**, and it can go as deep as it likes. If the program calls it, the usual [limit on nested calls](#induction-and-termination) applies. The same goes for a `pub` definition in the file you check, because any code could call it. For long inputs, compute the value with a loop in a second function that promises `out==total(..)`.
+
+[`--outcomes`](#what-a-contract-leaves-open) works out both results in full before showing them. [`--baseline`](#comparing-two-versions) compares contracts only if both versions define the function the same way, apart from names. A [build with `--partial`](#proving-one-function-at-a-time) keeps the checks for a function whose contract uses a definition, and [module proofs](#check-selected-libraries) don't accept a library with one. The [checker for linked libraries](#webassembly-code-proofs) refuses those functions for now, even if only an invariant uses the definition. `verify --expect` can't use one either, because no certified library has any.
+
+There are a few more limits. The index of an `all` can't decide where a slice starts in a call to a definition. One function check can use at most 64 tables. Slop doesn't work out by itself how a single in-place write changes a sum or a count. State it once as a [lemma](#lemmas) such as `sum(after)+before[i]==sum(before)+after[i]`, which needs only a call to itself as its body. Then an in-place sort can promise that it keeps every value.
+
+The [tests](../lab/test_definitions.py) prove 37 programs with Z3, 35 of them also without it, and refuse 52 others on both routes. A [second test](../lab/test_definition_facts.py) gives every unknown a random value, fills the tables by running the functions and evaluates every fact that these programs added. It also takes conditions away and checks that a fact turns false.
 
 ## Stored functions
 
@@ -771,7 +826,7 @@ A [lemma](../GUIDE.md#prove-a-lemma-once) states a property of its inputs. Decla
 
 Write `prove name(arguments)` to apply it. Slop checks that at least one valid input satisfies the lemma’s preconditions and proves its body before checking any use. At each `prove` statement, the verifier checks argument types, integer bounds and all preconditions. Once those checks pass, it can use the lemma’s promises for those arguments along that path. The same [cycle rule](#proof-calls) applies. A lemma cannot appear inside an expression or supply a missing output contract.
 
-The verifier reports `guarantee: lemma` for the declaration. Each entry in `proof_calls` has a `kind` of `lemma` or `equation`. The statement adds no executable call. Calling the function outside a proof is an ordinary call. The [tests](../lab/test_lemmas.py) cover both cases, rejected claims, changing imports, proof replay and linked code.
+The verifier reports `guarantee: lemma` for the declaration. Each entry in `proof_calls` has a `kind` of `lemma`, `equation` or `definition`. The statement adds no executable call. Calling the function outside a proof is an ordinary call. The [tests](../lab/test_lemmas.py) cover both cases, rejected claims, changing imports, proof replay and linked code.
 
 ## Local proof statements
 
@@ -1032,7 +1087,7 @@ Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [
 Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks and rebuilds the call graph. The cache also tracks groups of recursive functions and their stack allowances. A change that creates a cycle can require a new proof of an unchanged caller.
 
 - A function's key covers its resolved signature, visibility, effects, contracts, typed body, output checks and the interfaces of its direct callees. A build checks each public writable argument even if Focus already proved a partial contract. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
-- A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers. When a contract uses a [proof call](#proof-calls), its cache key includes the helper's contract and any equations that contract depends on. Changing a helper used only in a local proof leaves the function's public promises unchanged.
+- A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers. When a contract uses a [proof call](#proof-calls), its cache key includes the helper's contract, the body of a [recursive definition](#recursive-functions-in-contracts) and everything that either depends on. Changing a helper used only in a local proof leaves the function's public promises unchanged.
 - Changing the import graph, source roots, record layouts, constructor visibility, record invariants, union case order or payloads, `Result` payload types, marker identities, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
 - The shared context covers every Python file in `lab` except the tests, along with Z3's Python files. A running verifier keeps the modules it has already loaded, even after an update. So Slop records these files before loading any proof module and compares them again before using or saving a result. If any of them changed, the run bypasses the cache. An open session ends with `stale_context`. The cache also stays off if Python might be running old bytecode, which can happen after two edits to the same file in one second.
 

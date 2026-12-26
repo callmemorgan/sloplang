@@ -46,7 +46,8 @@ HALFWAY = "If you or your engine stops a call early, a mut slice can be half wri
 # A comparison normally looks at two versions of one program.
 BROKEN = {"stronger_precondition": "{} refuses an input that your contract allows",
           "weaker_postcondition": "{} allows a result that your contract rules out",
-          "empty_domain": "no input meets what your contract requires, so nothing was compared"}
+          "empty_domain": "no input meets what your contract requires, so nothing was compared",
+          "changed_definition": "your contracts use {}, which calls itself. No certified library can promise that yet"}
 # A contract does not always calculate the way code does.
 NOTES = {("old", "mut"): "In an ensures clause a mut slice means its bytes after the call, and old(x) means x before "
                          "the call. No slice changes its length.",

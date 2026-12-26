@@ -20,10 +20,10 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 if __package__:
-    from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls
+    from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, definitions, loan_check, output_logic, proof_calls
     from . import static_calls, storage, tally
     from .focus_proof import Failure
-    from .induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
+    from .induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder, proof_order
 else:
     import bit_logic
     import bit_sets
@@ -31,17 +31,19 @@ else:
     import chunk_logic
     import tally
     import data_types
+    import definitions
     import loan_check
     import output_logic
     import proof_calls
     import static_calls
     import storage
     from focus_proof import Failure
-    from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
+    from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 MEMORY = 4096  # megabytes for Z3
 FACTORS = 8  # unknowns multiplied in one product
+CORRECTIONS = 8  # tries to find an example where each recursive function has its real value
 LOGIC = "QF_LIA"
 PARAMETERS = {"values", "borrowed", "shared", "exclusive", "exclusive_slice"}
 SLICE_ELEMENTS = {"u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -273,6 +275,8 @@ class Function:
         induction = list(loops(self.body))
         logical = program.equations.report(program, self)
         guarantee = "contract" if self.post and not vacuous else "safety_only"
+        if self.symbol in program.definitions and not self.post:
+            guarantee = "definition"  # Its body says it all.
         if self.symbol in program.equations.lemmas:
             guarantee = "lemma"
         assertions, guards, ghosts = [], [], []
@@ -292,7 +296,8 @@ class Function:
             **({"ghosts": ghosts} if ghosts else {}),
             **({"proof_calls": logical} if logical else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
-            **({"recursive": True} if self.symbol in program.recursive else {}),
+            **({"recursive": True} if self.symbol in program.recursive and self.symbol not in program.unused else {}),
+            **({"definition": True} if self.symbol in program.definitions else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
             **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
             "guarantee": guarantee,
@@ -371,6 +376,7 @@ class Program:
         self.bodies = {}
         self.cached = set()
         self.recursive = {}
+        self.unused = set()
         self.frame_budget = 0
         self.check_slots = set()
         self.parallel = None
@@ -444,6 +450,9 @@ class Program:
         self.runtime_calls = {name: tuple(c for c in fn.body.calls(self.static.targets) if c in self.functions)
                               for name, fn in self.functions.items()}
         self.equations = proof_calls.Equations(self.functions, self.static)
+        self.definitions = definitions.find(self)
+        # What Z3 leaves open gets a second look without a solver, for at most this many steps.
+        self.second_look = 8_000_000 if self.definitions or self.writable_slices else 0
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
         self.called_names = {n.args[0].text for root in clauses for n in preorder(root)
@@ -452,7 +461,7 @@ class Program:
                            or any(ty == "u8" and mode in ("borrowed", "exclusive_slice") for f in self.functions.values()
                                   for _, ty, mode in f.params)
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
-        self.quantified = (self.storage is not None or any(self.output.used.values())
+        self.quantified = (self.storage is not None or any(self.output.used.values()) or bool(self.definitions)
                            or self.byte_terms or any(node.uses_arrays() for node in clauses))
         self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if self.typed_slices else LOGIC
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
@@ -544,6 +553,19 @@ class Program:
                 self.reject(f, f.node.args[0], "storage_model", str(exc))
         return self.check_invariants()
 
+    def idle(self):
+        """Definitions that no build runs. They only give contracts a meaning.
+
+        Only the entry file and the code that runs can call a public one from another file.
+        """
+        running, todo = set(), [f.symbol for f in self.functions.values() if f in self.targets or
+                                f.public and (not f.file or f.symbol not in self.definitions)]
+        while todo:
+            if (symbol := todo.pop()) not in running:
+                running.add(symbol)
+                todo.extend(self.runtime_calls[symbol])
+        return self.definitions.keys() - running
+
     def verify_function(self, symbol, model=storage.verify_model):
         """Prove one function of a larger program. partial_proofs prepares its input.
 
@@ -597,6 +619,8 @@ class Program:
             except (Rejected, Failure) as error:
                 if isinstance(error, Rejected) and error.diagnostic["code"] != "unknown":
                     raise
+                if definition := self.definitions.get(fn.symbol):
+                    definition.growth, definition.framed = None, False
                 doubt = doubt if isinstance(doubt, Rejected) else error  # Only this kind names a line.
                 if place is not None:
                     self.evidence.rewind_words(place)
@@ -620,6 +644,9 @@ class Program:
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
+        self.equations.checked.clear()
+        for definition in self.definitions.values():
+            definition.growth, definition.framed = None, False
         if "run_copies" in self.called_names:
             for fn in self.functions.values():
                 for n in preorder(fn.node):
@@ -647,11 +674,11 @@ class Program:
             self.check_slots = {name for name in required if len(self.functions[name].output_slots) > 1}
             for name in sorted(required):
                 f = self.functions[name]
-                if not f.post:
+                if not f.post and name not in self.definitions:
                     self.reject(f, f.node.args[0], "missing_contract",
                                 "an entry or public function with outputs needs an ensures clause")
         for selected in self.targets:
-            if not executable and not selected.post:
+            if not executable and not selected.post and selected.symbol not in self.definitions:
                 self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
         self.parallel = chunk_logic.plan(self)
@@ -668,6 +695,10 @@ class Program:
         self.cached.clear()
         solver = None if self.replaying else {"z3": self.ops.get_version_string(), "logic": self.logic, **OPTIONS}
         order, self.recursive, layers = self.equations.plan(self, graph)
+        self.unused = self.idle() if self.definitions else set()
+        if self.unused:
+            graph = {s: tuple(t for t in calls if t not in self.unused) for s, calls in graph.items() if s not in self.unused}
+            _, _, layers = proof_order(graph)
         limit = 128 if target == "wasm32-wasi" else 512
         # A group consumes one guarded frame per call, down to rank zero.
         # Reserve disjoint allowances for nested groups on a single stack.
@@ -687,7 +718,7 @@ class Program:
             if name in self.recursive:
                 if not fn.measures:
                     self.reject(fn, fn.node.args[0], "recursive_call", "recursive functions need a decreases clause")
-                if deployed and not self.frame_budget:
+                if deployed and not self.frame_budget and name not in self.unused:
                     self.reject(fn, fn.measures[0], "recursion_limit", "too many nested recursive groups")
         if cache is not None:
             cache.prepare(self, solver)
@@ -695,11 +726,11 @@ class Program:
             # A cache hit is conditional on the whole program passing.
             # The cache includes induction groups and the stack allowance.
             fn = self.functions[name]
-            prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
+            prior = cache.lookup(self, fn, self.runtime_calls[name]) if cache is not None else None
             if prior is not None:
                 self.cached.add(name)
             report = prior if prior is not None else self.prove(fn)
-            if deployed and name in required and report["guarantee"] != "contract":
+            if deployed and name in required and report["guarantee"] not in ("contract", "definition"):
                 self.reject(fn, fn.post[0], "vacuous_postcondition",
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
             self.equations.checked.add(name)
@@ -1231,6 +1262,10 @@ class Check:
         self.strangers = False
         self.literals = {}
         self.rank = None
+        self.tables = definitions.Tables(self)
+        self.admission = None  # An older contract can supply the input domain in a comparison.
+        # In a claim to prove, 1 marks a part that has to hold and -1 one that has to fail.
+        self.polarity = None
 
     def reject(self, node, code, message, **extra):
         self.program.reject(self.fn, node, code, message, **extra)
@@ -1251,6 +1286,7 @@ class Check:
     def cells(self, ty, labels):
         """Arbitrary contents, once the length and place are known."""
         data = self.ops.Array(f"slice{self.serial}", self.ops.IntSort(), self.ops.IntSort())
+        self.tables.elements[f"slice{self.serial}"] = ty
         if self.program.quantified and not labels:
             lo, hi = self.program.bounds[ty]
             i = self.ops.Int("cell")
@@ -1291,6 +1327,7 @@ class Check:
         labels = self.element_labels(ty, site)
         length = self.fresh("usize", site)
         start = self.ops.Int(f"start{self.serial}")
+        self.tables.starts.add(f"start{self.serial}")
         data, typed = self.cells(ty, labels)
         self.add(start == 0)
         # Only typed vector storage has the slop_grow_array size bound.
@@ -1314,6 +1351,7 @@ class Check:
             self.reject(site, "proof_limit", "too many symbolic values")
         size = self.ops.Int(f"trace_length{self.serial}")
         data = self.ops.Array(f"trace{self.serial}", self.ops.IntSort(), self.ops.IntSort())
+        self.tables.elements[f"trace{self.serial}"] = "u8"
         start = self.ops.Int(f"trace_start{self.serial}")
         i = self.ops.Int("trace_byte")
         self.add(start == 0, size >= 0, self.ops.ForAll(i, self.ops.And(0 <= data[i], data[i] <= 255)))
@@ -1386,7 +1424,7 @@ class Check:
 
     def add(self, *facts):
         if (self.program.evidence is not None or "count_byte" in self.program.called_names or
-                self.program.writable_slices or self.products is not None):
+                self.program.second_look or self.products is not None):
             self.facts.extend(facts)
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
@@ -1443,7 +1481,7 @@ class Check:
             if evidence is not None:
                 evidence.probe()
             result = solver.check()
-        if result == self.ops.unknown and self.program.writable_slices:
+        if result == self.ops.unknown and self.program.second_look:
             # The answers to earlier questions can lead this one astray. Ask
             # a new solver, which sees the same facts and nothing else.
             solver = self.ops.SolverFor(self.program.logic, ctx=self.context)
@@ -1466,12 +1504,12 @@ class Check:
                 result = solver.check(*terms, guard)
                 if result != self.ops.unsat:
                     break
-        if result == self.ops.unknown and self.program.writable_slices and not diagnostic and not self.counts.used:
+        if result == self.ops.unknown and self.program.second_look and not diagnostic and not self.counts.used:
             # Z3 also depends on what this process proved before. The
             # search without a solver does not.
             from . import certificates
             question = (*self.facts, test, *assumptions)
-            kind, found = certificates.answer(question)
+            kind, found = certificates.answer(question, self.program.second_look)
             if kind == "refutation":
                 result = self.ops.unsat
             elif kind == "witness" and not defer_failure:
@@ -1546,6 +1584,29 @@ class Check:
             self.reject(site or self.fn.node, "unknown", "solver could not decide this obligation", detail=reason)
         return None
 
+    def settles(self, kind, test, site, *more):
+        """Whether this question surely has a witness or a refutation. An open one leaves no trace."""
+        facts = (*self.tables.local, *more)
+
+        def ask():
+            return self.model(test, site, *facts) is not None
+
+        evidence = self.program.evidence
+        try:
+            if evidence is not None:
+                return evidence.optional(self.fn, site, (*self.facts, test, *facts), kind, ask)
+            return ask() == (kind == "witness")
+        except Rejected:
+            return False
+
+    def claim(self, clause, env, old, *, guard=None):
+        """A claim to prove. An all(..) that has to hold can speak about one arbitrary index instead."""
+        self.polarity = 1 if definitions.uses(self.program, clause) else None
+        try:
+            return self.predicate(clause, env, old, guard=guard)
+        finally:
+            self.polarity = None
+
     def slice_witness(self, model, violation, node):
         inputs = [v for v in self.initial.values() if isinstance(v, Slice)]
         if not inputs:
@@ -1557,7 +1618,7 @@ class Check:
             if all(values(model, x.length) <= limit for x in inputs):
                 break
             short = self.ops.And(*(x.length <= limit for x in inputs))
-            smaller = self.model(violation, None, short, diagnostic=True)
+            smaller = self.model(violation, None, *self.tables.local, short, diagnostic=True)
             if smaller is not None:
                 model = smaller
                 break
@@ -1565,7 +1626,7 @@ class Check:
         if any(x.reads for x in inputs):
             sizes = [x.length == values(model, x.length) for x in inputs]
             bits = [self.ops.And(-1 <= x.data[i], x.data[i] <= 1) for x in inputs for i in x.reads]
-            smaller = self.model(violation, None, *sizes, *bits, diagnostic=True)
+            smaller = self.model(violation, None, *self.tables.local, *sizes, *bits, diagnostic=True)
             if smaller is not None:
                 model = smaller
         if self.program.quantified:
@@ -1586,7 +1647,10 @@ class Check:
         violation = self.ops.Not(condition)
         if self.in_parts(condition, node):
             return
-        model = self.model(violation, node, defer_failure=True, split_returns=(code == "postcondition"))
+        broad = [fact for fact, _ in self.tables.broad]
+        if broad and self.settles("refutation", violation, node, *broad):
+            return
+        model = self.model(violation, node, *self.tables.local, defer_failure=True, split_returns=(code == "postcondition"))
         if model is None:
             return
         if self.program.replaying:
@@ -1598,7 +1662,8 @@ class Check:
                 from . import local_witness
                 try:
                     row = evidence.questions[-1]
-                    model = local_witness.assignment((*self.facts, violation), row["witness"])
+                    model = local_witness.assignment((*self.facts, violation, *self.tables.local), row["witness"])
+                    model = self.confirmed(model, violation, node, code, message, extra, outcome)
                     extra.update(self.counterexample(model, condition, args, outcome))
                 except (ValueError, RecursionError, KeyError, TypeError, IndexError, AttributeError):
                     # A display limit cannot replace or reverse the source error.
@@ -1611,16 +1676,16 @@ class Check:
                         for v in state.values() if self.ops.is_int(v)]
             if operands:
                 for cap in (1, 3, 8, 16, 255):
-                    small = self.model(violation, None, self.ops.And(
+                    small = self.model(violation, None, *self.tables.local, self.ops.And(
                         *[self.ops.And(-cap <= term, term <= cap) for term in operands]), diagnostic=True)
                     if small is not None:
                         model = small
                         break
-        model = self.slice_witness(model, violation, node)
+        model = self.confirmed(self.slice_witness(model, violation, node), violation, node, code, message, extra, outcome)
         if self.program.evidence is not None:
             # Only this path rejects a satisfying assignment. Try recording
             # the small example, but always report the original violation.
-            self.certify(self.program.evidence.record, node, (*self.facts, violation), model, failure=True)
+            self.certify(self.program.evidence.record, node, (*self.facts, violation, *self.tables.local), model, failure=True)
         try:
             extra.update(self.counterexample(model, condition, args, outcome))
         except ValueError as exc:
@@ -1658,6 +1723,56 @@ class Check:
                 raise
         evidence.rewind_split(before)
         return False
+
+    def confirmed(self, model, violation, node, code, message, extra, outcome):
+        """A failing case in which every recursive function has its real value."""
+        from . import outcomes
+
+        lists = [v.length for v in self.initial.values() if isinstance(v, Slice)] if self.tables.arrays else ()
+        for most in (8, definitions.WIDE):
+            if any(values(model, size) > most for size in lists):
+                model = self.another(violation, [size <= most for size in lists]) or model
+        known = [size <= definitions.WIDE for size in lists]
+        first = detail = None
+        for _ in range(CORRECTIONS):
+            try:
+                wrong = definitions.mistakes(self, model)
+                if not wrong and not definitions.forbidden(self, model):
+                    if code == "postcondition" and definitions.permits(self, model, node, outcome):
+                        detail = "the proposed example satisfies this postcondition when the recursive calls run"
+                        break
+                    return model
+                if wrong and first is None:
+                    first = wrong[0]
+                same = [fact for name, term in self.initial.items()
+                        for fact in outcomes.fixed(self.ops, term, values(model, term))]
+                if wrong:
+                    # The same inputs can still break the claim. If not, try others.
+                    known += [fact for mistake in wrong for fact in definitions.corrected(self, *mistake)]
+                    model = self.another(violation, [*known, *same]) or self.another(violation, known)
+                else:
+                    known.append(self.ops.Not(self.ops.And(*same)))
+                    model = self.another(violation, known)
+                if model is None:
+                    break
+            except (Rejected, ValueError):
+                if first is None:
+                    detail = "Slop could not finish evaluating a recursive call for this example"
+                break
+        if detail:
+            extra["detail"] = detail
+            self.reject(node, code, message, **extra)
+        self.reject(node, code, definitions.unconfirmed(*first) if first else definitions.UNCONFIRMED+
+                    "Every one that Slop tried breaks a requires clause. A fact about a function in that clause is missing", **extra)
+
+    def another(self, violation, known):
+        """An example for a message. It never decides anything."""
+        if not self.program.replaying:
+            return self.model(violation, None, *self.tables.local, *known, diagnostic=True)
+        from . import certificates, local_witness
+        question = (*self.facts, violation, *self.tables.local, *known)
+        kind, found = certificates.answer(question, 3*certificates.OPTIONAL_WORK, replaying=True)
+        return local_witness.assignment(question, found) if kind == "witness" else None
 
     def counterexample(self, model, condition, args, outcome):
         model, extra = self.words.reading(model, complete=True), {}
@@ -1697,6 +1812,26 @@ class Check:
             witness = "contract"
         return dict(inputs=values(model, self.initial), witness=witness, **extra)
 
+    def enter(self):
+        """Any arguments that a caller can pass."""
+        f = self.fn
+        for name, ty, mode in f.params:
+            if (mode not in ("values", "borrowed", *WRITABLE) and
+                    not (mode == "shared" and (storage.element(ty) or ty in self.program.records))):
+                self.unsupported(f.node.args[1], f"parameter mode {mode}")
+            self.initial[name] = self.parameter(name, ty, mode, f.node.args[1])
+
+    def outcome(self):
+        """Any result and final contents of the right types."""
+        f, possible = self.fn, self.initial.copy()
+        for name, ty, mode in f.params:
+            if mode in WRITABLE:
+                possible[name] = self.final(ty, mode, self.initial[name], f.node.args[1])
+        if f.result != "Unit":
+            possible["out"] = self.fresh(f.result, f.node.args[2])
+        self.add_streams(f, possible, f.node)
+        return possible
+
     def verify(self):
         f = self.fn
         # The native driver reads the input before calling the body.
@@ -1713,16 +1848,12 @@ class Check:
         if set(f.effects) - allowed:
             self.reject(f.node.args[0], "unsupported_effect", "this effect has no proof model",
                         effects=f.effects)
-        for name, ty, mode in f.params:
-            if (mode not in ("values", "borrowed", *WRITABLE) and
-                    not (mode == "shared" and (storage.element(ty) or ty in self.program.records))):
-                self.unsupported(f.node.args[1], f"parameter mode {mode}")
-            self.initial[name] = self.parameter(name, ty, mode, f.node.args[1])
+        self.enter()
         for clause in f.pre:
             self.precondition = clause
             self.add(self.predicate(clause, self.initial, check_reads=True))
             self.precondition = None
-        if self.model(self.ops.BoolVal(True), f.node) is None:
+        if not self.possible(f.pre):
             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
 
         if f.measures:
@@ -1736,18 +1867,13 @@ class Check:
         # Would every well-typed outcome already satisfy this contract?
         # Check against arbitrary result and write slots, before using the
         # body. A vacuous postcondition cannot justify a behavioral claim.
-        possible = self.initial.copy()
-        for name, ty, mode in f.params:
-            if mode in WRITABLE:
-                possible[name] = self.final(ty, mode, self.initial[name], f.node.args[1])
-        if f.result != "Unit":
-            possible["out"] = self.fresh(f.result, f.node.args[2])
-        self.add_streams(f, possible, f.node)
+        possible = self.outcome()
+        if self.program.definitions:
+            self.tables.spare = definitions.unknowns(self, possible)-definitions.unknowns(self, self.initial)
         contract = self.ops.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
         # A lemma has no outputs. Its claim about inputs must be proved
         # below, using any intermediate steps in the body.
-        vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and (
-            self.model(self.ops.Not(contract), f.post[0]) is None)
+        vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and not self.restricts(contract, possible)
 
         self.default = possible.get("out")
         env = self.initial.copy()
@@ -1761,13 +1887,19 @@ class Check:
             exits = self.ops.Or(exits, taken)
         after = {**self.initial, **changes}
         for clause in f.post:
-            promise = self.predicate(clause, after, self.initial)
+            promise = self.claim(clause, after, self.initial)
             # A symbolic back edge is neither a normal nor an early exit.
             if self.heads:
                 promise = self.ops.Implies(exits, promise)
             self.prove(promise, clause, "postcondition",
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
+            self.tables.settle()
+        if d := self.program.definitions.get(f.symbol):
+            for promise in definitions.bound(self, d, self.initial, after["out"]):
+                self.prove(promise, f.node.args[0], "automatic_bound",
+                           f"the steps of {f.name} do not lead to the limits that Slop expected", outcome=changes)
+            self.obligations += definitions.learn(self, d)
         self.check_output_coverage(possible, contract, after, exits)
         # A build can drop these overflow checks. Do not infer a range proof
         # from the absence of an error in code that this walk never visited.
@@ -1777,13 +1909,42 @@ class Check:
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, vacuous)
 
+    def possible(self, clauses, *, inputs=None):
+        """Can any input meet these requires clauses?"""
+        if not any(definitions.uses(self.program, clause) for clause in clauses):
+            return self.model(self.ops.BoolVal(True), self.fn.node) is not None
+        yes = self.ops.BoolVal(True)
+        return definitions.example(self, clauses[0], lambda probe, after: yes, lambda: yes,
+                                   "found no short input that meets the precondition", inputs=inputs)
+
+    def restricts(self, contract, possible):
+        """Does the contract rule out any outcome at all?"""
+        f, program = self.fn, self.program
+        if not any(definitions.uses(program, clause) for clause in (*f.pre, *f.post)):
+            return self.model(self.ops.Not(contract), f.post[0]) is not None
+        if list(f.output_slots) == ["out"] and f.result in (*program.bounds, "Bool") and proof_calls.equation(f):
+            return True  # Any other number breaks out==..
+        plain = [clause for clause in f.post if not definitions.uses(program, clause)]
+        if plain and not any(definitions.uses(program, clause) for clause in f.pre) and self.settles(
+                "witness", self.ops.Not(self.ops.And(*[self.predicate(c, possible, self.initial) for c in plain])), plain[0]):
+            return True
+
+        def broken(check, after):
+            return check.ops.Not(check.ops.And(*[check.claim(c, after, check.initial) for c in f.post]))
+
+        return definitions.example(self, f.post[0], broken, lambda: broken(self, possible),
+                                   "found no short example that this contract rules out")
+
     def check_output_coverage(self, possible, contract, actual, exits):
         f = self.fn
         writes = self.program.output.writes[f.symbol]
         if not writes and f.symbol not in self.program.check_slots:
             return
 
-        def check(name, other, *, stream=False):
+        counted = any(definitions.uses(self.program, c) for c in (*f.pre, *f.post))
+
+        def check(name, make, *, stream=False):
+            other = make(self)
             # Hold inputs and all other outputs fixed. Only clauses naming
             # this output can change, but the original outcome must meet
             # *every* clause. For example out==0 makes out==0 || x==1
@@ -1796,7 +1957,17 @@ class Check:
 
             # The body just proved the whole contract on every exit. Try
             # that solution first to avoid synthesizing formatted arrays.
-            if rules:
+            if rules and counted:
+                def spare(check, after):
+                    changed = {**after, name: make(check)}
+                    return check.ops.And(*[check.predicate(c, after, check.initial) for c in f.post], check.ops.Not(
+                        check.ops.And(*[check.claim(c, changed, check.initial) for c in rules])))
+
+                if name == "out" and proof_calls.equation(f) or definitions.example(
+                        self, rules[0], spare, lambda: spare(self, possible),
+                        f"found no short example that shows how the contract limits {name}"):
+                    return
+            elif rules:
                 if self.model(self.ops.And(exits, violates(actual)), None) is not None:
                     return
                 # Another permitted outcome might distinguish this output.
@@ -1813,13 +1984,24 @@ class Check:
 
         for name in writes:
             if not any(output_logic.defines(rule, name) for rule in f.post):
-                check(name, self.trace(f.node), stream=True)
+                check(name, lambda check: check.trace(f.node), stream=True)
         if f.public or f.symbol == "main":
             slots = {name: (ty, mode) for name, ty, mode in f.params if mode in WRITABLE}
             if f.result != "Unit":
                 slots["out"] = f.result, "values"
             for name, (ty, mode) in slots.items():
-                check(name, self.final(ty, mode, self.initial.get(name), f.node))
+                check(name, lambda check: check.final(ty, mode, check.initial.get(name), f.node))
+
+    def equation(self, fn, actual):
+        """The value that a checked equation gives for these arguments."""
+        # The definition was checked for all allowed inputs. As at an ordinary
+        # call, reuse its definedness proof when substituting the arguments.
+        previous = self.scope
+        self.scope = fn
+        try:
+            return self.expr(self.program.equations.values[fn.symbol], actual, None, old=actual)
+        finally:
+            self.scope = previous
 
     def measure(self, fn, env, guard=None):
         previous = self.scope
@@ -1831,9 +2013,16 @@ class Check:
             self.scope = previous
 
     def frame_check(self, target, rank, site, path):
+        if self.fn.symbol in self.program.unused:
+            return
         budget = self.program.frame_budget
+        advice = ""
+        if target.symbol in self.program.definitions:
+            advice = f". Compute it with a loop in a second function that promises out=={target.base}(..)"
+            if target is self.fn:
+                advice = f", because pub lets any code call it{advice} and leave pub out here"
         self.prove(self.ops.Implies(path, rank < budget), site, "recursion_limit",
-                   f"{target.name} needs an initial rank below {budget} for this target",
+                   f"{target.name} needs an initial rank below {budget} for this target{advice}",
                    callee=target.name, outcome={"rank": rank}, frames=budget,
                    contract_file=self.program.paths[target.file],
                    goal=self.program.source(target, target.measures[0]))
@@ -2306,7 +2495,21 @@ class Check:
                 for key in env:
                     env[key] = merge(self.ops, when, local[key], env[key])
                 return value
-            return self.expr(part, env, under(path), old, under(logic), want)
+            before = self.polarity
+            if before is not None:
+                self.polarity = before*side(part)
+            try:
+                return self.expr(part, env, under(path), old, under(logic), want)
+            finally:
+                self.polarity = before
+
+        def side(part):
+            """Whether this part of a claim has to hold, has to fail or can do either."""
+            if k in ("both", "either") or k == "branch" and part is not a[0]:
+                return 1
+            if k == "binary" and a[1].text == "==>":
+                return -1 if part is a[0] else 1
+            return -1 if k == "negate" else 0
 
         if path is None and k in ("call", "proof_call"):
             self.callee(node, env)
@@ -2450,16 +2653,36 @@ class Check:
                 if binding.text in env or binding.text == "out":
                     self.reject(binding, "duplicate_binder", "a quantified index needs its own name")
                 self.serial += 1
-                i = self.ops.Int(f"index{self.serial}")
+                name, tables = f"index{self.serial}", self.tables
+
+                def claim(i, guard=None):
+                    old_scope = {**old, binding.text: i} if old is not None else None
+                    self.words.depth += 1
+                    try:
+                        return self.boolean(self.expr(body, {**env, binding.text: i}, None, old_scope, guard), body)
+                    finally:
+                        self.words.depth -= 1
+
+                i = self.ops.Int(name)
                 inside = self.ops.And(start <= i, i < end)
-                guard = self.ops.And(logic, inside) if logic is not None else None
-                old_scope = {**old, binding.text: i} if old is not None else None
-                self.words.depth += 1
-                value = self.expr(body, {**env, binding.text: i}, None, old_scope, guard)
-                self.words.depth -= 1
-                claim = self.boolean(value, body)
-                listed = self.words.listed(i, start, end, claim)
-                return self.ops.ForAll(i, self.ops.Implies(inside, claim)) if listed is None else listed
+                # If the claim fails, it fails for one index. Naming that one says the same.
+                # Never lift a universal over an enclosing quantifier. Its
+                # witness could depend on the enclosing index.
+                free = self.polarity == 1 and all(tables.binders.values())
+                tables.binders[name] = free
+                if tables.limit is not None and not free and definitions.uses(self.program, body):
+                    try:
+                        return tables.every(start, end, name, claim)
+                    finally:
+                        del tables.binders[name]
+                mark = tables.mark()
+                value = claim(i, self.ops.And(logic, inside) if logic is not None else None)
+                if free:
+                    return self.ops.Implies(inside, value)
+                del tables.binders[name]
+                tables.release(mark)
+                listed = self.words.listed(i, start, end, value)
+                return self.ops.ForAll(i, self.ops.Implies(inside, value)) if listed is None else listed
             if a[0].text == "trailing_zeros":
                 if len(a) != 2:
                     self.reject(node, "contract_type", "expected trailing_zeros(word)")
@@ -2528,7 +2751,7 @@ class Check:
                     a = a[::-1]
             left = evaluate(a[0])
             facts = []
-            for op, term in zip(a[1::2], a[2::2]):
+            for before, op, term in zip(a[::2], a[1::2], a[2::2]):
                 hint = left.ty if isinstance(left, (Option, Union, data_types.Product, static_calls.Reference)) else None
                 right = evaluate(term, want=hint)
                 if path is None and isinstance(left, static_calls.Reference) and op.text in ("==", "!="):
@@ -2570,6 +2793,8 @@ class Check:
                         op.text in ("==", "!=") and self.ops.is_bool(left) and self.ops.is_bool(right)):
                     self.reject(op, "contract_type", "expected comparable scalar values")
                 facts.append(self.words.compare(COMPARE[op.text], left, right))
+                if op.text == "==" and path is None:
+                    self.tables.equate(before, term)
                 left = right
             return self.ops.And(*facts)
         if k in ("add", "sub", "binary"):
@@ -2636,8 +2861,9 @@ class Check:
         if node.ty not in self.program.bounds:
             self.unsupported(node, f"arithmetic on {node.ty}")
         fits = self.words.fits(value, *self.program.bounds[node.ty])
+        d = self.program.definitions.get(self.fn.symbol)
         self.prove(self.ops.Implies(self.active(path), fits), node, "out_of_range",
-                   f"operation can leave the {node.ty} range",
+                   f"operation can leave the {node.ty} range" + (definitions.advice(self.program, d, node) if d else ""),
                    outcome={"value": value})
 
     def proof_slice(self, value, element, node, guard, target, name):
@@ -2898,6 +3124,12 @@ class Check:
         self.add_streams(target, after, node)
         for clause in target.post:
             self.add(self.ops.Implies(path, self.predicate(clause, after, actual, owner=target)))
+        if d := self.program.definitions.get(target.symbol):
+            # Inside its own proof only the promises about smaller inputs are known.
+            proved = target.symbol in self.program.equations.checked
+            value = self.tables.value(d, actual, unfold=proved)
+            limits = () if proved else definitions.bound(self, d, actual, after["out"])
+            self.add(self.ops.Implies(path, self.ops.And(after["out"] == value, *limits)))
         # The result and final values are one outcome constrained by the
         # entire contract. Publish them only after taking the old snapshot.
         # update copies the record path, preserving earlier reads of it.
@@ -2986,12 +3218,13 @@ class Check:
 
     def check_rules(self, rules, env, guard, stage):
         for rule in rules:
-            claim = self.predicate(rule, env, self.initial, guard=guard)
+            claim = self.claim(rule, env, self.initial, guard=guard)
             self.prove(self.ops.Implies(guard, claim), rule, "invariant_" + stage,
                        ("loop invariant may fail on entry" if stage == "entry" else
                         "an iteration may break the loop invariant"), goal=self.program.source(self.fn, rule),
                        outcome={k: v for k, v in env.items()
                                 if k in self.locals and (not isinstance(v, Slice) or v.fixed)})
+            self.tables.settle()
 
     def join_jumps(self, state, jumps):
         # Each jump freezes the state at that statement. Discard any locals
@@ -3055,8 +3288,10 @@ class Check:
         if ranged:
             changed[index] = head[index] = counter
         self.heads.append((entry, node, changed))
+        self.tables.heads = []
         for rule in rules:
             self.add(self.ops.Implies(entry, self.predicate(rule, head, self.initial)))
+        self.tables.forward([counter] if ranged else [v for v in changed.values() if self.ops.is_int(v)])
 
         if ranged:
             test = counter < stop
@@ -3150,13 +3385,16 @@ class Check:
             guard = self.active(path)
             if proof_calls.use_lemma(self, node, env, guard):
                 return None
-            claim = self.predicate(node, env, self.initial, guard=guard)
+            claim = self.claim(node, env, self.initial, guard=guard)
             fact = self.ops.Implies(guard, claim)
             names = {term.text for term in preorder(node.args[0]) if term.kind == "NAME"}
             self.prove(fact, node, "assertion", "the claim may be false here",
                        goal=self.program.source(self.fn, node),
                        outcome={k: v for k, v in (env | self.ghosts).items() if k in names and
                                 (k not in self.initial or k in self.locals)})
+            if definitions.uses(self.program, node):
+                self.tables.settle()
+                fact = self.ops.Implies(guard, self.predicate(node, env, self.initial))
             self.add(fact)
         elif node.kind in ("loop", "range_loop"):
             self.loop(node, env, path)
@@ -3184,6 +3422,47 @@ class Check:
             self.call(node, env, path)
         elif node.kind != "unit":
             self.unsupported(node, node.kind)
+
+    def reading(self, fn, actual):
+        """The value that a proved body returns for these arguments."""
+        return Reading(self, fn).result(actual)
+
+
+class Reading(Check):
+    """Evaluate a body as the value it returns. Its own proof has settled every obligation in it."""
+
+    def __init__(self, check, fn):
+        self.__dict__.update(check.__dict__)
+        self.owner = check
+        self.fn = self.scope = fn
+        self.streams = self.program.output.used[fn.symbol]
+        self.ghosts, self.locals, self.ranged = {}, {}, set()
+        self.returns, self.jumps, self.heads, self.calls = [], [], [], []
+        self.live = self.ops.BoolVal(True)
+
+    @property
+    def serial(self):
+        return self.owner.serial
+
+    @serial.setter
+    def serial(self, value):
+        self.owner.serial = value
+
+    def result(self, actual):
+        value = self.body(self.fn.body, dict(actual), self.ops.BoolVal(True), True)
+        for taken, change in self.returns:
+            value = change["out"] if value is None else self.ops.If(taken, change["out"], value)
+        return value
+
+    def prove(self, condition, node, code, message, **extra):
+        pass
+
+    def invoke(self, node, target, actual, writes, env, path):
+        if d := self.program.definitions.get(target.symbol):
+            return self.tables.value(d, actual)
+        if target.symbol in self.program.static.expressions:
+            return static_calls.substitute(self, target, actual)
+        return self.owner.equation(target, actual)
 
 
 class Equation(Check):

@@ -21,6 +21,7 @@ RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
+OPTIONAL_WORK = 1_000_000  # For one question that may stay open
 
 
 def read(path):
@@ -94,13 +95,18 @@ def profile(program):
     reject("certificates do not support this arithmetic profile", "certificate_profile")
 
 
-def answer(facts):
+def answer(facts, work, *, replaying=False):
     """Decide a question without a solver. The kernel checks the evidence before anyone uses it."""
-    from . import integer_terms, local_ranges, range_kernel
+    from . import local_ranges, range_kernel
     try:
-        nodes, _ = integer_terms.encode(facts, ranges=True)
+        if replaying:
+            from . import replay_terms
+            nodes = replay_terms.encode(facts)
+        else:
+            from . import integer_terms
+            nodes, _ = integer_terms.encode(facts, ranges=True)
         # Nothing else is left to try, so this may take longer than usual.
-        (kind, found), = local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(4*kernel.MAX_WORK), focused=True).items()
+        (kind, found), = local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(work), focused=True).items()
         range_kernel.check(nodes, found, kernel.Budget(), witness=kind == "witness")
         return kind, found
     except kernel.Invalid:
@@ -128,6 +134,7 @@ class Evidence:
         # Across the whole run, allow at most one extra search budget for
         # discarded attempts. Checking the evidence has just one budget.
         self.retry_work = MAX_WORK if self.search_budget else 0
+        self.local_work = 0
 
     def begin(self, program, target, library, *, focus=False):
         if self.bound:
@@ -135,6 +142,7 @@ class Evidence:
         self.program = program
         self.format = profile(program)
         self.local_first = program.writable_slices
+        self.local_work = program.second_look
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -301,11 +309,11 @@ class Evidence:
         local search shares conflicts between them. It has to reach the
         solver's verdict, and the caller still checks every step.
         """
-        if not self.local_first:
+        if not self.local_work:
             return None
         from . import local_ranges
         try:
-            return local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(), focused=True).get(kind)
+            return local_ranges.evidence(tuple(map(tuple, nodes)), kernel.Budget(self.local_work), focused=self.local_first).get(kind)
         except kernel.Invalid:
             return None
 
@@ -390,6 +398,42 @@ class Evidence:
         except kernel.Invalid as exc:
             self.incomplete = True
             reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
+
+    def optional(self, fn, site, facts, kind, ask):
+        """Whether this question has a witness or a refutation, as kind says. Without one it leaves no row.
+
+        A replay asks the same questions in the same order. A row for another question means that this one
+        stayed open when the file was made.
+        """
+        before, whole = self.mark_split(), self.search_budget
+        matched = False
+        try:
+            if self.replaying:
+                key, nodes, _ = self.question(fn, site, facts)
+                row = self.questions[self.count-1] if self.count <= len(self.questions) else {}
+                if type(row) is dict and row.get("question") == key and kind in row:
+                    matched = True
+                    self.check(nodes, row)
+                    return True
+            else:
+                if whole is not None:
+                    self.search_budget = kernel.Budget(min(OPTIONAL_WORK, whole.remaining))
+                if ask() == (kind == "witness"):
+                    return True
+        except kernel.Invalid as exc:
+            # The generator may have skipped a question that could not be
+            # encoded. Once a row matches, its evidence must be valid.
+            if matched:
+                reject(f"invalid evidence for question {self.count} in {fn.name}. {exc}")
+        except Failure:
+            if matched:
+                raise
+        finally:
+            if self.search_budget is not whole:
+                whole.remaining -= min(OPTIONAL_WORK, whole.remaining)-self.search_budget.remaining
+                self.search_budget = whole
+        self.rewind_split(before)
+        return False
 
     def replay(self, fn, site, facts):
         try:

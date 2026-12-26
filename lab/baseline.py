@@ -7,13 +7,15 @@ allowed. The old version supplies declarations. Its bodies are never checked.
 """
 
 from copy import copy
+from dataclasses import replace
 from functools import partial
+from itertools import islice, product
 import os.path
 from pathlib import Path
 import re
 
 # Load the proof cache before anything else that a proof uses.
-from .focus_proof import Failure, count, native
+from .focus_proof import Failure, count, native, show_argument
 from . import evaluate, proof_calls, storage
 from .codeproof import byte_slice
 from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union,
@@ -309,7 +311,109 @@ def interface(program):
     return sorted(found, key=lambda f: f.node.start)
 
 
-def definitions(old, selected):
+class Meaning:
+    """Do two functions that give contracts a meaning compute the same, apart from the names in them?"""
+
+    def __init__(self, new, old):
+        self.new, self.old = new, old
+        self.pairs = set()
+
+    def same(self, new, old):
+        if (new, old) in self.pairs:
+            return True  # Both end, so their calls of each other can be taken as equal.
+        a, b = self.new.functions[new], self.old.functions[old]
+        (kind, left), (other, right) = self.parts(self.new, a), self.parts(self.old, b)
+        if (kind != other or len(left) != len(right) or a.result != b.result or
+                [row[1:] for row in a.params] != [row[1:] for row in b.params]):
+            return False
+        kept, self.pairs = self.pairs, self.pairs | {(new, old)}
+        names = {x: y for (x, _, _), (y, _, _) in zip(a.params, b.params)}
+        if all(self.match(x, y, names, {y: x for x, y in names.items()}) for x, y in zip(left, right)):
+            return True
+        self.pairs = kept
+        return False
+
+    def parts(self, program, fn):
+        """What a contract takes from this function: its domain, and its body or its equation."""
+        clauses = [clause.args[0] for clause in fn.pre]
+        if fn.symbol in program.definitions:
+            return "definition", [*clauses, *(m.args[0] for m in fn.measures), fn.body]
+        equation = proof_calls.equation(fn)
+        return "equation" if equation else None, [*clauses, *([equation] if equation else ())]
+
+    def match(self, a, b, names, back):
+        """Compare two trees. The two maps give each local name its counterpart, in both directions."""
+        if (a.kind, a.ty, len(a.args)) != (b.kind, b.ty, len(b.args)):
+            return False
+        if a.kind == "NAME":
+            if a.text in self.new.functions or b.text in self.old.functions:
+                return a.text in self.new.functions and b.text in self.old.functions and self.same(a.text, b.text)
+            return names.get(a.text, a.text) == b.text and back.get(b.text, b.text) == a.text
+        if a.kind == "proof_call":
+            return self.same(a.text, b.text) and all(self.match(x, y, names, back) for x, y in zip(a.args[1:], b.args[1:]))
+        if a.text != b.text:
+            return False
+        if a.kind in ("block", "lambda"):
+            names, back = dict(names), dict(back)
+        if a.kind in ("bind", "typed_bind", "lambda"):
+            # The value of a binding can still use an older meaning of its name.
+            (x, *rest), (y, *others) = a.args, b.args
+            values = a.kind == "lambda" or all(self.match(p, q, names, back) for p, q in zip(rest, others))
+            names[x.text], back[y.text] = y.text, x.text
+            return values and (a.kind != "lambda" or all(self.match(p, q, names, back) for p, q in zip(rest, others)))
+        return all(self.match(x, y, names, back) for x, y in zip(a.args, b.args))
+
+
+def difference(new, old, found, base):
+    """Small arguments that show how the meaning changed."""
+    if not found or found[0].fn.base != base.base or [p[1:] for p in found[0].fn.params] != [p[1:] for p in base.params]:
+        return ""
+    fn, bounds = found[0].fn, new.bounds
+    lists = [{"len": n, "default": 0, "items": [[i, x] for i, x in enumerate(cells) if x]}
+             for n in range(3) for cells in product(range(3), repeat=n)]
+    choices = [lists if mode == "borrowed" or ty == "Bytes" else (False, True) if ty == "Bool" else
+               [n for n in (0, 1, 2, 3, -1, -2) if bounds[ty][0] <= n] for _, ty, mode in base.params]
+    for values in islice(product(*choices), 2000):
+        now, then = (dict(zip((name for name, _, _ in f.params), values)) for f in (fn, base))
+        try:
+            if not evaluate.admits(new, fn, now) or not evaluate.admits(old, base, then):
+                continue
+            here, there = evaluate.meaning(new, fn, now), evaluate.meaning(old, base, then)
+        except (evaluate.Unsupported, evaluate.Stopped):
+            continue
+        if here != there:
+            given = " and ".join(f"{name}={show_argument(value)}" for name, value in then.items())
+            return f". For {given} it gives {show_argument(there)} there and {show_argument(here)} here"
+    return ""
+
+
+def share(new, old, symbols, public):
+    """Give both versions one table for each function that calls itself, and refuse one that changed.
+
+    The new version proved its own definitions, so an old one with the same meaning needs no proof.
+    """
+    new.definitions = {symbol: replace(d, program=new) for symbol, d in new.definitions.items()}
+    shared = {}
+    for symbol in sorted(symbols & old.definitions.keys()):
+        base = old.functions[symbol]
+        found = sorted(new.definitions.values(), key=lambda d: (d.fn.base != base.base, d.fn.symbol))
+        if symbol in public:
+            # A private copy cannot stand in for the function a client calls.
+            found = [d for d in found if d.fn.public and not d.fn.file and d.fn.base == base.base]
+        twin = next((d for d in found if Meaning(new, old).same(d.fn.symbol, symbol)), None)
+        if twin is None:
+            change = difference(new, old, found, base)
+            why = (f"{base.base} means something else in the new version{change}" if change else
+                   f"{base.base} changed, so contracts that use it can't be compared"
+                   if found and found[0].fn.base == base.base else
+                   f"a contract uses {base.base}, and nothing in the contracts of the new version means the same, "
+                   "so they can't be compared")
+            old.reject(base, base.node.args[0], "changed_definition", why)
+        shared[symbol] = twin
+    old.definitions = shared
+
+
+def definitions(new, old, selected):
     """Plan the equations that these clauses use. Proof steps inside baseline bodies promise nothing."""
     equations = proof_calls.Equations(old.functions, old.static)
     needed, todo = set(), [f.symbol for f in selected]
@@ -318,6 +422,7 @@ def definitions(old, selected):
         if symbol not in needed:
             needed.add(symbol)
             todo.extend(equations.header.get(symbol, ()))
+    share(new, old, needed, {f.symbol for f in selected})
     equations.sites = {s: sites[:len(equations.header[s])] if s in needed else ()
                        for s, sites in equations.sites.items()}
     equations.plan(old, dict.fromkeys(old.functions, ()))
@@ -459,11 +564,23 @@ def promises(types, fn, base, source):
     check.read(old, base, before)
     for clause in base.pre:
         check.add(check.predicate(clause, before))
-    if check.model(check.ops.BoolVal(True), base.node) is None:
+
+    def inputs(limit):
+        # The old precondition must hold for a value that can still exist
+        # under the new record invariants. Recreate both views on each try.
+        from .definitions import Worked
+        probe = Question(new, fn)
+        probe.tables = Worked(probe, limit)
+        actual = probe.arguments()
+        probe.read(old, base, {names[k]: types.translate(v) for k, v in actual.items()})
+        return probe
+
+    if not check.possible(base.pre, inputs=inputs):
         # The baseline may accept inputs that a stronger record invariant rules out now.
         check.reject(base.pre[0] if base.pre else base.node, "empty_domain",
                      "no input of the new version meets the baseline precondition, so nothing was compared")
 
+    check.admission = old, base, before
     check.read(new, fn, current)
     for clause in fn.pre:
         accepted = check.predicate(clause, current)
@@ -565,6 +682,8 @@ def restricts(old, base):
 
 def promises_nothing(new, old, base):
     """This only adds a warning, so an open question adds none. An equation for the result needs no question."""
+    if base.symbol in old.definitions:
+        return False
     if not base.post:
         return True
     if proof_calls.equation(base) or not (base.output_slots or streams(old, base)):
@@ -613,10 +732,11 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
         if evidence is not None:
             begin(evidence, new, old)
         old.check_invariants()
-        definitions(old, selected)
+        definitions(new, old, selected)
         for fn in helpers(old, selected) if linked else ():
             well_defined(old, fn)
-            agrees(old, fn)
+            if fn.symbol not in old.definitions:
+                agrees(old, fn)
         types = Types(new, old)
         rows = []
         for base in selected:

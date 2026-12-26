@@ -1486,6 +1486,45 @@ The edit should fail. With one byte left, `mid` equals `lo`, so `mid+1` can leav
 
 [Round up a half](examples/contracts/upper_half.slop) uses the same lemma to compute `(n+1)/2` as `n-n/2`. That works even when `n` is `usize.max`. Slop can replay the proof for this example and the [binary search](#build-a-byte-search-without-z3). See the [lemma rules](design/verification.md#lemmas) for what Slop checks at each use.
 
+## Say what a loop adds up
+
+A van can carry a certain load. How many parcels fit if you take them in order? To promise that, a contract needs the weight of the first few parcels, and `all` can't add anything up. Write a small function that calls itself and use it in the contract.
+
+```slop
+fn total(in weights:[u32])->u64
+  requires weights.len<=1000000
+  decreases weights.len
+= if weights.len==0 then 0 else total(weights[0..weights.len-1])+u64(weights[weights.len-1])
+
+pub fn fitting(in weights:[u32],limit:u32)->usize
+  requires weights.len<=1000000
+  ensures out<=weights.len && total(weights[0..out])<=limit
+  ensures out<weights.len ==> total(weights[0..out+1])>limit
+= {
+  let mut load=u32(0)
+  for i in 0..weights.len
+    invariant load==total(weights[0..i]) && load<=limit {
+    if weights[i]>limit-load { return i }
+    load=load+weights[i]
+  }
+  weights.len
+}
+```
+
+An empty list weighs zero. For a non-empty list, `total` adds the last parcel's weight to the total for all the earlier parcels. The contract then says that the first `out` parcels fit, and that one more would be too heavy.
+
+The loop computes the same number from the front, so its invariant compares `load` with the total of the parcels so far. Slop follows the definition for one more parcel in each round. It also knows that a total never shrinks, which it needs for the early return. Only the proof calls `total`, so the program pays no runtime cost for it.
+
+```sh
+./slop check examples/contracts/parcels.slop
+./slop focus fitting --file examples/contracts/parcels.slop --prove \
+  --replace 'weights[i]>limit-load' 'weights[i]>=limit-load'
+```
+
+The edit should fail. It leaves out a parcel that fits exactly.
+
+Without the limit in `requires`, the check fails inside `total` with `operation can leave the u64 range` and tells you what limit you need. Leave out `decreases` and it asks for one. Remove the last element at each step so the definition matches a loop that reads from the front. See [what a definition can look like](design/verification.md#recursive-functions-in-contracts).
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.
@@ -1541,7 +1580,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `49/49 passed`. The suite covers 41 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `51/51 passed`. The suite covers 43 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 

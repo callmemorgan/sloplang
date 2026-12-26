@@ -237,6 +237,24 @@ def proof_helpers(fn, data, *, body=False):
         pending.extend((child, logical) for child in node.children)
 
 
+def is_result(node, data):
+    return node.kind == "variable" and node.children[0].text(data) == "out"
+
+
+def is_definition(fn, data):
+    """Does a contract that names this function need its body? It calls itself, and no equation in ensures says its result."""
+    clauses = {kind: [node.children[0] for node in fn.children if node.kind == kind] for kind in ("ensures", "decreases")}
+    equation = any(term.kind == "compare" and len(term.children) == 3 and term.children[1].text(data) == "==" and
+                   any(is_result(side, data) for side in term.children[::2]) for term in clauses["ensures"])
+    name, pending = fn.children[0].text(data), [fn.children[-1]]
+    while clauses["decreases"] and not equation and pending:
+        node = pending.pop()
+        if node.kind == "call" and node.children[0].kind == "NAME" and node.children[0].text(data) == name:
+            return True
+        pending.extend(node.children)
+    return False
+
+
 def scoped_nodes(fn, data):
     """Track local names that can shadow constructors and function values."""
     stack = [(fn, frozenset())]
@@ -630,21 +648,30 @@ class Program:
         return summary if len(summary) * 2 <= len(full) else full
 
     def _proof_dependencies(self, bodies, dependencies):
+        """Add the helpers of all visible contracts. Return those whose bodies say what a contract means."""
         # Keep logical references separate from callers and symbol queries.
         pending = list(dependencies | bodies.keys())
-        seen = set()
+        seen, definitions = set(), set()
         while pending:
             name = pending.pop()
             if name in seen or name not in self.functions:
                 continue
             seen.add(name)
-            for helper in proof_helpers(self.functions[name], self.data, body=name in bodies):
+            if name in definitions:
+                calls = self.references(name)[0]
+                dependencies.update(calls)
+                pending.extend(calls)
+            for helper in proof_helpers(self.functions[name], self.data, body=name in bodies or name in definitions):
                 node = self.functions.get(helper)
                 if node is None and self.modules and helper in self.entry.imports:
                     node = self.modules[self.entry.imports[helper]].public.get(helper)
                 if node is not None and node.kind == "function" and not node.generics:
                     dependencies.add(helper)
                     pending.append(helper)
+                    if helper in self.functions and helper not in definitions and is_definition(node, self.data):
+                        definitions.add(helper)
+                        seen.discard(helper)  # Its body counts now, too.
+        return definitions
 
     def group_context(self, names, *, compact=False):
         """Show each requested definition once, sharing types and signatures."""
@@ -669,7 +696,11 @@ class Program:
             else:
                 compact = False  # Explicit type and constructor queries stay complete.
                 dependencies.add(name)
-        self._proof_dependencies(bodies, dependencies)
+        definitions = self._proof_dependencies(bodies, dependencies)
+        for name in definitions:
+            _, referenced, has_match = self._references(name, members)
+            types.update(referenced)
+            compact &= not has_match
         # Follow payloads and fields transitively, even in unfinished code
         # with cyclic layouts. The native checker still rejects such layouts.
         if self.types or self.imported:
@@ -704,7 +735,8 @@ class Program:
                 self.state_fields[field].text(self.data) for field in sorted(fields)))
         signatures = dependencies.difference(bodies, self.constructors, self.imported,
                                              self.types.keys() - self.functions.keys())
-        lines.extend(self.signatures.get(dep, f"? {dep}") for dep in sorted(signatures))
+        lines.extend(self.functions[dep].definition(self.data) if dep in definitions else
+                     self.signatures.get(dep, f"? {dep}") for dep in sorted(signatures))
         lines.extend(bodies.values())
         return "\n".join(lines) + "\n"
 

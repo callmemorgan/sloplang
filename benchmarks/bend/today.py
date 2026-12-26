@@ -22,11 +22,20 @@ from benchmarks.bend.toolchain import ROOT, Ran, run, slop
 
 VERIFIED = "verified source"
 ONE = "fn main()->usize\n  ensures out==0\n= 0\n"
-SUM = """pub fn sum(in xs:[u32],n:usize)->u64 !{}
+SUM = """fn sum(in xs:[u32],n:usize)->u64 !{}
   requires n<=xs.len && n<=1000
-  ensures out==(if n==0 then 0 else sum(xs,n-1)+u64(xs[n-1]))
   decreases n
 = if n==0 then 0 else sum(xs,n-1)+u64(xs[n-1])
+
+pub fn total(in xs:[u32])->u64 !{}
+  requires xs.len<=1000
+  ensures out==sum(xs,xs.len)
+= {
+  let mut all:u64=0
+  for i in 0..xs.len
+    invariant all==sum(xs,i) { all=all+u64(xs[i]) }
+  all
+}
 """
 BANK = """fn limit()->u32 !{}
   ensures out==500

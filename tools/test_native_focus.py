@@ -219,6 +219,26 @@ fn main()->usize = if f(1)==1 then 0 else 1
             self.assertEqual(self.invoke(name, *args, "--callers"), b"")
             self.assertEqual(next(s for s in entries if s["name"] == name)["callers"], [])
 
+    def test_a_contract_shows_what_a_recursive_function_means(self):
+        """Its body says that, unless an equation in ensures does."""
+        self.entry.write_text("""fn step(a b:usize)->usize ensures out==a+b = a+b
+fn ones(n:usize)->usize ensures out<=n decreases n = if n==0 then 0 else step(ones(n/2),n%2)
+fn same(n:usize)->usize ensures out==n decreases n = if n==0 then 0 else same(n-1)+1
+fn count(n:usize)->usize ensures out==ones(n) = n
+fn copy(n:usize)->usize ensures out==same(n) = n
+fn loose(n:usize)->usize = ones(n)
+fn main()->usize = count(copy(1))
+""")
+        lines = self.entry.read_text().splitlines()
+        p = Program.load(self.entry, compiler=SLOPC)
+        for name, shown in (("count", [lines[1], lines[0].removesuffix(" = a+b"), lines[3]]),
+                            ("copy", [lines[2].split(" = ")[0], lines[4]]),
+                            ("loose", [lines[1].split(" = ")[0], lines[5]])):
+            for flags in ((), ("--compact",)):
+                text = self.invoke(name, "--file", self.entry, *flags).decode()
+                self.assertEqual(text, p.context(name))
+                self.assertEqual(text.splitlines(), shown)
+
     def test_cyclic_draft_contracts_and_logical_operators(self):
         self.entry.write_text("""fn decimal(x:u8)->u8 = x
 fn other[T](x:T)->T = x

@@ -85,6 +85,18 @@ def counts_bytes(program, fn):
     return False
 
 
+def recursive_meaning(program, fn):
+    """A function that calls itself and gives a contract or an invariant behind this function its meaning."""
+    todo, seen = [fn.symbol], set()
+    while todo:
+        if (symbol := todo.pop()) in program.definitions:
+            return program.functions[symbol].name
+        if symbol not in seen:
+            seen.add(symbol)
+            todo += [*program.runtime_calls[symbol], *(site.text for site in program.equations.sites[symbol])]
+    return None
+
+
 def closed_command(program):
     entry = program.functions["main"]
     return not entry.params and local_computation(program, entry)
@@ -138,6 +150,9 @@ def export(program, name, *, local=False, wasm=False):
         fail("code_export", f"{name} takes {words} machine words of arguments. The limit is 32, and a slice takes two")
     if counts_bytes(program, fn):
         fail("code_export", f"the contract of {name} counts bytes, which the instruction checker cannot do yet")
+    if used := recursive_meaning(program, fn):
+        fail("code_export", f"a contract or an invariant behind {name} uses {used}, which calls itself. The instruction "
+             "checker cannot follow that yet")
     if not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", fn.symbol):
         fail("code_export", f"invalid compiler symbol for {name}")
     return fn

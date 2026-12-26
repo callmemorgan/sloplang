@@ -242,6 +242,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Replace a function](contracts/routes.slop) returns the previous function and preserves all other entries in a table. [Try writing to the wrong slot](../GUIDE.md#replace-one-stored-function).
 - [Choose a direction](contracts/steps.slop) moves up one byte value or steps back at 255. [Change the selection](../GUIDE.md#prove-a-stored-call) and see which function would get a bad input.
 - [Read a tree](contracts/trees.slop) checks a parser across two files. [Break the termination proof](../GUIDE.md#prove-recursion-across-files) by deleting a single increment.
+- [Fill a van](contracts/parcels.slop) with as many parcels as it can carry. The contract adds up weights with a [function that calls itself](../GUIDE.md#say-what-a-loop-adds-up).
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
 - [Handle a missing reply](contracts/supervised_count.slop) from a worker process. [Try the supervised counter](../GUIDE.md#handle-a-missing-worker-reply) and check both outcomes.
 - [Count LF bytes](contracts/parallel_count.slop) across input chunks. [Parallel echo](contracts/parallel_echo.slop) checks ordered output. [Try both on a native target](../GUIDE.md#prove-a-parallel-byte-count).

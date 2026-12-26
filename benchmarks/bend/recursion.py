@@ -1,11 +1,12 @@
 """A prototype: recursive functions in Slop's contracts. It isn't part of Slop.
 
-Slop refuses `ensures out==E` when E uses the function itself. This wrapper around the real verifier allows it after a proof that
-the equation describes exactly one function. An application such as sum(xs[0..i]) is an unknown number, and each unfolding of it is
-a plain fact. Nobody has proved this wrapper sound. Its first version proved false claims, and results/recursion.json keeps those.
+Slop has such definitions since V43, but there the body of a function is its definition. It still refuses `ensures out==E` when E
+uses the function itself. This wrapper around the real verifier allows it after a proof that the equation describes exactly one
+function. An application such as sum(xs[0..i]) is an unknown number, and each unfolding of it is a plain fact. Nobody has proved
+this wrapper sound. Its first version proved false claims, and results/recursion.json keeps those.
 
     python3 -m benchmarks.bend.recursion            check the programs in that file again
-    python3 -m benchmarks.bend.recursion --plain    ask ./slop check instead, which fails as long as Slop has no such definitions
+    python3 -m benchmarks.bend.recursion --plain    ask ./slop check instead, which refuses this spelling
     python3 -m benchmarks.bend.recursion [--no-z3] [--outcomes] --library NAME --file FILE
 """
 
@@ -32,6 +33,7 @@ class Item:
 class Definitions(proof_calls.Equations):
     """Let an equation use its own function. Every other circle of proofs is still refused."""
     def plan(self, program, runtime):
+        program.definitions = {}  # Slop has its own rule now. It takes the body as the definition and refuses this spelling.
         every, numbers, self.rules, self.others = self.sites, set(program.bounds), {}, {}
         self.sites = {name: tuple(site for site in sites if site.text != name) for name, sites in every.items()}
         plan, self.sites = super().plan(program, runtime), every
@@ -290,7 +292,7 @@ from lab import outcomes, verified  # noqa: E402
 
 
 def plain():
-    """Slop has such definitions once it proves the right programs and refuses the wrong ones, for whatever reason."""
+    """Does Slop accept this spelling? Then it proves the right programs and refuses the wrong ones, for whatever reason."""
     def ask(program):
         with tempfile.NamedTemporaryFile("w", suffix=".slop") as file:
             print(*program["source"], sep="\n", file=file, flush=True)

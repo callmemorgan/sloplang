@@ -10,7 +10,7 @@ it picks, and never supports the answer. A contract can also ask for too
 much. If a body fails on some input, ask whether any result would do there.
 """
 
-from . import byte_logic, evaluate, static_calls, storage
+from . import byte_logic, definitions, evaluate, static_calls, storage
 from .contracts import OWN_OUT, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union, shown, values
 from .focus_proof import Failure
 from .induction import preorder
@@ -134,13 +134,13 @@ def example(check, *facts):
     test = check.ops.And(*facts)
     # Z3 can propose byte counts that no string has. Keep such an example
     # for now. The evaluator has to confirm it before anyone sees it.
-    model = check.model(test, check.fn.node, defer_failure=True)
+    model = check.model(test, check.fn.node, *check.tables.local, defer_failure=True)
     if model is None:
         return None
     if not check.program.replaying:
         return check.words.reading(model, complete=True)
     row = check.program.evidence.questions[-1]
-    return local_witness.assignment((*check.facts, test), row["witness"])
+    return local_witness.assignment((*check.facts, test, *check.tables.local), row["witness"])
 
 
 def smallest(check, different, states, model):
@@ -175,15 +175,26 @@ def search(check):
     """Two permitted outcomes for one input, or None if every input has one."""
     program, fn = check.program, check.fn
     parts = slots(program, fn)
-    different, first, second = distinct(check)
-    model = example(check, different)
-    if model is None:
-        settled(fn, first)
-        covered(check)
-        return None
-    model = smallest(check, different, (check.initial, first, second), model)
-    return (values(model, check.initial),
-            [{name: values(model, state[name]) for name in parts} for state in (first, second)])
+    for probe in definitions.probes(check):
+        try:
+            different, first, second = distinct(probe)
+            different = probe.ops.And(different, *probe.tables.small)
+            model = example(probe, different)
+        except (Failure, Rejected):
+            if probe is check:
+                raise
+            continue  # Too much to work out. Another size can still help.
+        if model is None and probe is check:
+            settled(fn, first)
+            covered(check)
+            return None
+        # A call that was not worked out can have any value in this example.
+        if model is None or probe is check and check.tables.arrays:
+            continue
+        model = smallest(probe, different, (probe.initial, first, second), model)
+        return (values(model, probe.initial),
+                [{name: values(model, state[name]) for name in parts} for state in (first, second)])
+    raise Failure("unknown", "found no short input with two results, but could not rule one out")
 
 
 def fixed(ops, term, value):
@@ -321,4 +332,5 @@ def review(program, functions=None, failure=None):
                      fn.file == 0 and (fn.public or fn.symbol == "main")]
     failure = failure or {}
     return [examine(program, fn, failure.get("inputs") if failure.get("function") == fn.name else None)
-            for fn in functions if slots(program, fn) and fn.symbol not in program.equations.lemmas]
+            for fn in functions if slots(program, fn) and fn.symbol not in program.equations.lemmas
+            and fn.symbol not in program.definitions]  # A definition gives one result.

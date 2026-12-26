@@ -15,7 +15,7 @@ import unittest
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import byte_logic, contracts, evaluate, static_calls
+from lab import byte_logic, contracts, definitions, evaluate, static_calls
 from lab.data_types import Product
 from lab.focus_proof import native
 from lab.induction import preorder
@@ -697,7 +697,8 @@ def symbolic(check, ty, value):
 
 def reading(program, fn, inputs, outcome):
     """Ask the verifier whether an outcome meets the postcondition."""
-    check = contracts.Check(program, fn)
+    # The lists are short here, so it can work out every call of a recursive function.
+    check = definitions.worked(contracts.Check(program, fn), definitions.LONG[-1])
     before = {name: symbolic(check, ty, inputs[name]) for name, ty in evaluate.parameters(fn).items()}
     after = before | {name: symbolic(check, ty, outcome[name]) for name, ty in slots(program, fn).items()}
     claim = z3.And(*[check.predicate(clause, after, before, check_reads=True) for clause in fn.post])

@@ -3,14 +3,17 @@
 from dataclasses import replace
 
 if __package__:
-    from . import static_calls
+    from . import definitions, static_calls
     from .induction import PROOF_ONLY, preorder, proof_order
 else:
+    import definitions
     import static_calls
     from induction import PROOF_ONLY, preorder, proof_order
 
 
 MAX_EXPANSIONS = 4096
+OWN_CONTRACT = ("{0} cannot use itself in its own contract. Make its body say what it means, as in "
+                "if n==0 then 0 else {0}(n-1)+1. Then move this code to a second function that promises out=={0}(..)")
 
 
 def uses_result(node):
@@ -89,6 +92,12 @@ class Equations:
         self.lemmas = {name for name, fn in program.functions.items()
                        if name != "main" and not fn.template and fn.result == "Unit" and fn.post and pure(fn)}
         order, recursive, layers = proof_order(runtime)
+        for name, d in program.definitions.items():
+            if d.problem:
+                program.reject(d.fn, d.problem[0], "unsupported_proof", d.problem[1])
+            for symbol in runtime[name]:
+                if symbol not in program.definitions:
+                    self.values[symbol] = equation(program.functions[symbol])
         if not any(self.sites.values()):
             self.order = order
             return order, recursive, layers
@@ -118,11 +127,16 @@ class Equations:
             for site in sites:
                 target = program.functions[site.text]
                 if target.symbol in groups.get(symbol, ()):
-                    program.reject(caller, site, "unsupported_proof", "a proof call would be circular",
+                    own = target is caller and sites.index(site) < len(self.header[symbol])
+                    program.reject(caller, site, "unsupported_proof", OWN_CONTRACT.format(target.base) if own else
+                                   "a proof call would be circular",
                                    callee=target.name,
                                    cycle=[program.functions[s].name for s in groups[symbol]],
                                    cycle_files=[program.paths[program.functions[s].file] for s in groups[symbol]])
                 if site.kind == "proof_dispatch":
+                    if target.symbol in program.definitions:
+                        program.reject(caller, site, "unsupported_proof", f"a contract cannot use {target.name} yet, "
+                                       "because it calls itself and is stored in a value")
                     if program.static.types[site.ty].effects or target.result == "Unit":
                         program.reject(caller, site, "unsupported_proof",
                                        "a stored proof call needs a pure function type and a scalar result")
@@ -140,7 +154,7 @@ class Equations:
                 elif target.result not in scalar:
                     program.reject(caller, site, "unsupported_proof",
                                    "a proof expression needs an integer or Boolean result", callee=target.name)
-                elif target.symbol not in self.values:
+                elif target.symbol not in self.values and target.symbol not in program.definitions:
                     definition = target.body if target.symbol in program.static.expressions else equation(target)
                     if definition is None:
                         program.reject(caller, site, "missing_equation",
@@ -155,7 +169,8 @@ class Equations:
         for site in self.sites[fn.symbol]:
             target = program.functions[site.text]
             rows.append({"callee": target.name, "callee_file": program.paths[target.file],
-                         "kind": "lemma" if target.symbol in self.lemmas else "equation",
+                         "kind": ("lemma" if target.symbol in self.lemmas else
+                                  "definition" if target.symbol in program.definitions else "equation"),
                          "file": program.paths[fn.file], "start": site.start, "end": site.end})
         return rows
 
@@ -188,7 +203,10 @@ def arguments(check, node, evaluate, guard):
                             f"argument {name} to {target.name} may be outside {ty}",
                             callee=target.name, outcome={name: value})
     if guard is not None:
+        # A precondition always has to hold, wherever the call stands in its claim.
+        polarity, check.polarity = check.polarity, None if check.polarity is None else 1
         check.preconditions(node, target, actual, guard)
+        check.polarity = polarity
     return target, actual
 
 
@@ -228,16 +246,11 @@ def dispatch(check, node, env, evaluate, guard):
 def apply(check, node, evaluate, guard):
     """Substitute a checked equation only after establishing its domain."""
     equations = check.program.equations
-    if node.text not in equations.values:
+    if node.text not in equations.values and node.text not in check.program.definitions:
         check.unsupported(node, "a proof call without a defining equation")
     target, actual = arguments(check, node, evaluate, guard)
+    if target.symbol in check.program.definitions:
+        return definitions.apply(check, node, actual, guard)
     if target.symbol in check.program.static.expressions:
         return static_calls.substitute(check, target, actual)
-    # The definition was checked for all allowed inputs. As at an ordinary
-    # call, reuse its definedness proof when substituting the arguments.
-    previous = check.scope
-    check.scope = target
-    try:
-        return check.expr(equations.values[target.symbol], actual, None, old=actual)
-    finally:
-        check.scope = previous
+    return check.equation(target, actual)

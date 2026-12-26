@@ -57,7 +57,7 @@ The [page counter](../examples/contracts/pages.slop) uses two imported functions
 ./slop focus pages --file examples/contracts/pages.slop
 ```
 
-Focus shows the `use` line and both signatures, including the condition that `last_byte` needs a positive length. It traces references in visible contracts back to the modules where they are defined. Private helpers stay in their own files. A helper used only in a body appears when Focus shows that body in full.
+Focus shows the `use` line and both signatures, including the condition that `last_byte` needs a positive length. It traces references in visible contracts back to the modules where they are defined. Private helpers stay in their own files. If a contract uses a [function that calls itself](../design/verification.md#recursive-functions-in-contracts), Focus shows its whole body, because the body says what the contract means. A helper used only in a body appears when Focus shows that body in full.
 
 The executable never calls either helper. Running `./slop focus last_byte --file examples/contracts/pages.slop --callers` returns an empty list. The [symbol index](#export-declarations) uses the same rule.
 

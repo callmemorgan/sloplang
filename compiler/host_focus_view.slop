@@ -50,6 +50,9 @@ fn focus_signature(in self:Compiler,id:NodeId)->Bytes = {
  src[outer_start(id.raw)..end]
 }
 
+fn focus_header(in self:Compiler,uses:FocusUses,id:NodeId)->Bytes =
+ if map_has(uses.meanings,number_text(id.raw)) then focus_definition(id) else focus_signature(id)
+
 fn focus_line(dst:Buffer,s:Bytes)->Unit = {
  buf_append(dst,s)
  buf_append(dst,"\n")
@@ -210,7 +213,7 @@ fn opaque_header(in self:Compiler,d:NodeId)->Bytes = {
 fn focus_decl(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Bytes = {
  let compact=self.config.query.compact && !map_has(uses.flags,"complete")
  let kind=node_kind(d.raw)
- if kind==KFunction then focus_signature(d)
+ if kind==KFunction then focus_header(uses,d)
  else if hidden_fields(d.raw) && module_of(d.raw)!=0 then opaque_header(d)
  else if compact && kind==KTags then focus_short_type(uses,d,false)
  else if compact && kind==KRecord && arity(d.raw)>=7 && !index.ambiguous &&
@@ -233,15 +236,15 @@ fn focus_select(in self:Compiler,view:FocusView,d:NodeId)->Unit = {
  }
 }
 
-// Expand displayed interfaces in insertion order. A contract can add a
-// visible function key at most once, even in cyclic or incomplete drafts.
+// Expand displayed interfaces in insertion order. A contract or a body that
+// it needs can add each key at most once, even in cyclic or incomplete drafts.
 fn focus_expand(in self:Compiler,index:FocusIndex,view:FocusView)->Unit = {
  let uses=view.uses
  for i in 0..map_len(uses.fields) {
   let field=map_get(uses.fields,map_key(uses.fields,i))
   focus_type_ref(index,uses,NodeId(field),NodeId(child(field,1)))
  }
- let limit=map_len(uses.calls)+map_len(index.functions)
+ let limit=map_len(uses.calls)+self.nodes.len
  let mut i=0
  while i<map_len(uses.calls) decreases limit-i {
   let name=map_key(uses.calls,i)
@@ -252,6 +255,7 @@ fn focus_expand(in self:Compiler,index:FocusIndex,view:FocusView)->Unit = {
   else if d.raw!=0 then {
    focus_select(view,d)
    focus_interface(index,uses,d)
+   if map_has(uses.meanings,number_text(d.raw)) { focus_references(index,uses,d) }
   } else if map_has(index.types,name) { map_put(uses.types,name,map_get(index.types,name)) }
  }
  let mut pos=0
@@ -331,7 +335,7 @@ fn focus_render(in self:Compiler,index:FocusIndex,view:FocusView)->Bytes = {
   if !map_has(view.bodies,name) && !map_has(index.cases,name) {
    let d=focus_function(index,name)
    if d.raw!=0 then {
-    if module_of(d.raw)==0 { focus_line(dst,focus_signature(d)) }
+    if module_of(d.raw)==0 { focus_line(dst,focus_header(uses,d)) }
    }
    else if !map_has(index.types,name) { focus_external(index,dst,name) }
   }

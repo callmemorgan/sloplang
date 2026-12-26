@@ -289,7 +289,14 @@ def refine(ground, hints=(), *, eager=False, focused=False):
             if focused:
                 required.update(same_places(ground))
             pairs = [list(pair) for pair in sorted(required)]
-        proof, candidate = values_for(ground, pairs, focused=focused)
+        try:
+            proof, candidate = values_for(ground, pairs, focused=focused)
+        except kernel.Unsupported:
+            if pairs is None or not any(n[0] == "*" for n in ground.nodes):
+                raise
+            # No value fits a product as long as two reads of one cell can differ. Compare all reads.
+            sparse, pairs = False, None
+            proof, candidate = values_for(ground, None, focused=focused)
         if proof is not None:
             doc = {"instances": ground.actions, **proof}
             if ground.count_span:

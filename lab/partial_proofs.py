@@ -129,6 +129,9 @@ class Tree:
             raise Unproved("nothing_to_prove", "no contract and no overflow check")
         if symbol in cycles:
             raise Unproved("recursive_call", "a recursive function needs a proof of the whole program")
+        if used := [self.name(name) for name in names(stated(self.functions[symbol])) if name in self.callers[name]]:
+            raise Unproved("unsupported_proof", f"its contract or a proof step uses {used[0]}, which calls itself. "
+                           "That needs a proof of the whole program")
         if self.items[symbol]["effects"]:
             raise Unproved("unsupported_effect", "a function with effects needs a proof of the whole program")
         if sum(1 for _ in walk(self.functions[symbol])) > LONGEST:

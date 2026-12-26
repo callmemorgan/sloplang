@@ -600,6 +600,12 @@ pub fn locate(in t:[u8],b:u8)->usize ensures out<t.len ==> is(t,out,b) = 0
         self.assertEqual(text.splitlines()[0],
                          "wanted.slop:2:3 locate allows a result that your contract rules out")
         self.assertRegex(text, r"This library gives out=\d+ here\. Your contract rules that out too\.")
+        # A certified library has no recursive definitions, so none of them can mean the same.
+        found = ("fn found(in text:[u8],byte:u8)->Bool decreases text.len\n= text.len>0 && (found(text[0..text.len-1],byte) || "
+                 "text[text.len-1]==byte)\npub fn locate(in text:[u8],byte:u8)->usize\n  ensures out<text.len==found(text,byte)\n= 0\n")
+        error = json.loads(self.expect(found, 1, "--json"))
+        self.assertEqual((error["code"], error["line"], error["message"]), (
+            "changed_definition", 1, "your contracts use found, which calls itself. No certified library can promise that yet"))
 
     def test_only_a_promise_can_meet_an_expectation(self):
         # The code returns the smaller number. Its own contract compares the result with one of them.

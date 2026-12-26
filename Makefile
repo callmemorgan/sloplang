@@ -283,7 +283,7 @@ verified-language verified-data verified-code verified-wasm verified-writes veri
 verified-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_verified lab.test_policy lab.test_partial_proofs lab.test_promises lab.test_versions lab.test_induction lab.test_assertions \
-	    lab.test_ghosts lab.test_proof_calls lab.test_slice_calls lab.test_lemmas \
+	    lab.test_ghosts lab.test_proof_calls lab.test_definitions lab.test_definition_facts lab.test_slice_calls lab.test_lemmas \
 	    lab.test_module_contracts lab.test_mut_contracts lab.test_outcomes lab.test_evaluate lab.test_baseline
 
 verified-data:

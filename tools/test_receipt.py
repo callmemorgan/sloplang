@@ -30,7 +30,9 @@ class ReceiptTests(unittest.TestCase):
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop receipt "))).resolve()
-        self.enterContext(mock.patch.dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable))
+        # The first receipt should run the suite even if another checkout has already passed it.
+        self.enterContext(mock.patch.dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable,
+                                          SLOP_CACHE_DIR=str(self.work / "cache")))
 
     def receipt(self, source, tests=(), **options):
         (self.work / "main.slop").write_text(source)
@@ -166,6 +168,13 @@ class ReceiptTests(unittest.TestCase):
         # Without a proof, nothing says that the limit is fine.
         result = self.receipt(source + "fn main()->Unit = print_num(down(argc()))\n")
         self.assertEqual(self.checks(result)["inputs"], ("failed", "1 function failed."))
+
+    def test_a_function_that_only_contracts_use(self):
+        """Nothing runs it, so its recursion has no limit."""
+        result = self.receipt("fn tens(n:usize)->usize !{}\n  requires n<=1000\n  decreases n\n= if n==0 then 0 else tens(n-1)+10\n\n"
+                              "fn main()->usize !{}\n  ensures out==tens(2)\n= 20\n")
+        self.assertEqual([(row["function"], row["proof"]["status"]) for row in result["functions"]], [("tens", "safe"), ("main", "proved")])
+        self.assertEqual([row["code"] for row in result["assumed"]], ["trusted"])
 
     def test_a_library_that_someone_changed(self):
         shutil.copytree(ROOT / "std", self.work / "std")

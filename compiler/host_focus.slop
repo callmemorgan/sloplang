@@ -8,9 +8,11 @@ type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bo
  point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool,add_import:Bytes,preview:Bool,proof:Bool,proof_unit:Bool,cases:CaseOptions}
 type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,
  tokens:WordMap,fields:WordMap,ambiguous:Bool}
-type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap,sites:Words}
+// meanings holds the functions whose bodies a contract needs, by declaration.
+type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap,sites:Words,meanings:WordMap}
 
-fn focus_uses()->FocusUses = FocusUses(word_map(),word_map(),word_map(),word_map(),word_map(),words(0))
+fn focus_uses()->FocusUses =
+ FocusUses(word_map(),word_map(),word_map(),word_map(),word_map(),words(0),word_map())
 
 fn focus_error(in self:Compiler,code message:Bytes)->Unit =
  finish_diagnostic(begin_diagnostic("focus",0,0,code,message))
@@ -133,6 +135,30 @@ fn focus_type_ref(in self:Compiler,index:FocusIndex,uses:FocusUses,owner ref:Nod
  }
 }
 
+fn focus_calls(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let mut found=is_kind(id,KCall) && is_kind(child(id,0),KName) && original(child(id,0))==name
+ for i in 0..arity(id) { if focus_calls(child(id,i),name) { found=true } }
+ found
+}
+
+fn focus_equation(in self:Compiler,term:usize)->Bool =
+ is_kind(term,KCompare) && arity(term)==3 && text(child(term,1))=="==" &&
+  (is_kind(child(term,0),KVariable) && spelling(child(term,0),0)=="out" ||
+   is_kind(child(term,2),KVariable) && spelling(child(term,2),0)=="out")
+
+// Without an equation in ensures, a function that calls itself means what
+// its body says. A reader of a contract that names it needs that body.
+fn focus_meaning(in self:Compiler,d:NodeId)->Bool = {
+ let mut ends=false
+ let mut equation=false
+ for i in 1..arity(d.raw)-1 {
+  let item=child(d.raw,i)
+  if is_kind(item,KDecreases) { ends=true }
+  if is_kind(item,KEnsures) && focus_equation(child(item,0)) { equation=true }
+ }
+ ends && !equation && focus_calls(child(d.raw,arity(d.raw)-1),focus_name(d))
+}
+
 // Resolve only visible helpers. An imported contract can rely on a helper
 // of the same name as an unrelated function in the entry file.
 fn focus_proof_refs(in self:Compiler,index:FocusIndex,uses:FocusUses,id:usize)->Unit = {
@@ -140,7 +166,10 @@ fn focus_proof_refs(in self:Compiler,index:FocusIndex,uses:FocusUses,id:usize)->
  if name!="" {
   let key=focus_key(FileId(module_of(id)),name)
   let d=focus_function(index,key)
-  if d.raw!=0 && !generic(d.raw) { map_put(uses.calls,key,1) }
+  if d.raw!=0 && !generic(d.raw) {
+   map_put(uses.calls,key,1)
+   if focus_meaning(d) { map_put(uses.meanings,number_text(d.raw),1) }
+  }
  }
  for i in 0..arity(id) { focus_proof_refs(index,uses,child(id,i)) }
 }

@@ -49,3 +49,4 @@ supervised_empty	examples/contracts/supervised_count.slop		0\n		0
 parallel_echo	examples/contracts/parallel_echo.slop	\x00first\n\xfflast	\x00first\n\xfflast		0
 byte_total	examples/contracts/byte_total.slop	abc			43
 columns	examples/contracts/columns.slop		nut..7\n		0
+parcels	examples/contracts/parcels.slop				2

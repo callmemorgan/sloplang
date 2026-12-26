@@ -501,6 +501,25 @@ A verified `main(in src:[u8])` can read arbitrary bytes. In a specification or i
 
 Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. The helper must be non-generic and return an integer or Boolean. It can take integers, Booleans, `Bytes` and [read-only integer slices](../GUIDE.md#read-a-slice-in-a-proof). The verifier checks its preconditions wherever the equation applies. Try the [page counter](../GUIDE.md#reuse-a-verified-helper).
 
+For a count, a sum or anything else that builds up, use a [function that calls itself](verification.md#recursive-functions-in-contracts). Its body is its meaning, so it needs no `ensures`. Give it a `decreases` measure and drop the last element at each step, as in `yes(votes[0..votes.len-1])`. The [parcel walkthrough](../GUIDE.md#say-what-a-loop-adds-up) has another example.
+
+```slop
+fn yes(in votes:[u8])->usize
+  decreases votes.len
+= if votes.len==0 then 0 else yes(votes[0..votes.len-1])+(if votes[votes.len-1]==1 then 1 else 0)
+
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes)>=need)
+= {
+  let mut n=0
+  for i in 0..votes.len
+    invariant n==yes(votes[0..i]) {
+    if votes[i]==1 { n=n+1 }
+  }
+  n>=usize(need)
+}
+```
+
 Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma. A lemma is a pure, non-generic `Unit` function with an `ensures` clause. It accepts the same inputs as a proof helper. The [binary search](../GUIDE.md#prove-a-lemma-once) uses one to show that its midpoint stays inside a nonempty range.
 
 ## Focus proofs

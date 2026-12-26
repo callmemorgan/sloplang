@@ -231,7 +231,7 @@ class Receipt:
     def verdict(self, row):
         reason = row.get("reason", {})
         if row.get("verification", "source") == "source":
-            return {"status": "safe" if row["guarantee"] == "safety_only" else "proved"}
+            return {"status": "safe" if row["guarantee"] in ("safety_only", "definition") else "proved"}
         if not row["claims"]:
             return self.failure("no contract", reason if reason.get("witness") == "input" else {})
         return self.failure("refuted" if reason.get("witness") == "input" else "unproved", reason)

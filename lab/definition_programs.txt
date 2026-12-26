@@ -1,0 +1,1487 @@
+Programs for lab/test_definitions.py. A line with === starts a program and gives it a name.
+
+=== quorum1s proves
+// A count in slice form. Nobody writes a bound.
+fn yes(in votes:[u8])->usize
+  decreases votes.len
+= if votes.len==0 then 0 else yes(votes[0..votes.len-1])+(if votes[votes.len-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes)>=need)
+= {
+  let mut n=0
+  for i in 0..votes.len
+    invariant n==yes(votes[0..i]) {
+    if votes[i]==1 { n=n+1 }
+  }
+  n>=usize(need)
+}
+
+=== quorum3p proves
+// Counts down and returns early. The first votes can already be enough.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes,votes.len)>=need)
+= {
+  let mut left=usize(need)
+  for i in 0..votes.len
+    invariant left+yes(votes,i)==need {
+    if left==0 { return true }
+    if votes[i]==1 { left=left-1 }
+  }
+  left==0
+}
+
+=== capped1s proves
+// An early return needs to know that a sum only grows.
+fn total(in xs:[u32])->u64
+  requires xs.len<=4294967297
+  decreases xs.len
+= if xs.len==0 then 0 else total(xs[0..xs.len-1])+u64(xs[xs.len-1])
+pub fn capped(in xs:[u32],limit:u32)->u32
+  requires xs.len<=4294967297
+  ensures out==(if total(xs)>limit then limit else total(xs))
+= {
+  let mut sum=u32(0)
+  for i in 0..xs.len
+    invariant sum==total(xs[0..i]) && sum<=limit {
+    if xs[i]>limit-sum { return limit }
+    sum=sum+xs[i]
+  }
+  sum
+}
+
+=== parcels1p proves
+// A while loop with a limit, and one step more in the promise.
+fn total(in xs:[u32],n:usize)->u64
+  requires n<=xs.len && n<=4294967297
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+pub fn parcels(in xs:[u32],limit:u32)->usize
+  requires xs.len<=4294967297
+  ensures out<=xs.len && total(xs,out)<=limit && (out==xs.len || total(xs,out+1)>limit)
+= {
+  let mut n=0
+  let mut sum=u32(0)
+  while n<xs.len && xs[n]<=limit-sum
+    invariant n<=xs.len && sum==total(xs,n) && sum<=limit
+    decreases xs.len-n {
+    sum=sum+xs[n]
+    n=n+1
+  }
+  n
+}
+
+=== bracket1s proves
+// Steps in both directions, and a definition under all(..).
+fn depth(in text:[u8])->i64
+  requires text.len<=9223372036854775807
+  decreases text.len
+= if text.len==0 then 0 else depth(text[0..text.len-1])+(if text[text.len-1]==40 then 1 else if text[text.len-1]==41 then -1 else 0)
+pub fn unmatched(in text:[u8])->usize
+  requires text.len<=9223372036854775807
+  ensures out<=text.len && all(0,out,|k| depth(text[0..k+1])>=0) && (out==text.len || depth(text[0..out+1])<0)
+= {
+  let mut open=0
+  for i in 0..text.len
+    invariant open==depth(text[0..i]) && all(0,i,|k| depth(text[0..k+1])>=0) {
+    if text[i]==40 { open=open+1 }
+    if text[i]==41 {
+      if open==0 { return i }
+      open=open-1
+    }
+  }
+  text.len
+}
+
+=== zeros2p proves
+// A definition gives a position in the result.
+fn kept(in xs:[i32],n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else kept(xs,n-1)+(if xs[n-1]!=0 then 1 else 0)
+pub fn without_zeros(in xs:[i32])->Vec[i32] !{alloc,state}
+  ensures out.len==kept(xs,xs.len) && all(0,xs.len,|i| xs[i]!=0 ==> out[kept(xs,i)]==xs[i])
+= {
+  let mut v=Vec[i32]()
+  for i in 0..xs.len
+    invariant v.len==kept(xs,i) && all(0,i,|k| xs[k]!=0 ==> v[kept(xs,k)]==xs[k]) {
+    if xs[i]!=0 { v.push(xs[i]) }
+  }
+  move(v)
+}
+
+=== best1 proves
+// One definition uses another.
+fn run(in xs:[i32],n:usize)->i64
+  requires n<=xs.len && n<=1000000
+  ensures 0<=out && out<=n*2147483647
+  decreases n
+= if n==0 then 0 else if run(xs,n-1)+i64(xs[n-1])>0 then run(xs,n-1)+i64(xs[n-1]) else 0
+fn top(in xs:[i32],n:usize)->i64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else if run(xs,n)>top(xs,n-1) then run(xs,n) else top(xs,n-1)
+pub fn best(in xs:[i32])->i64
+  requires xs.len<=1000000
+  ensures out==top(xs,xs.len)
+= {
+  let mut r=i64(0)
+  let mut t=i64(0)
+  for i in 0..xs.len
+    invariant r==run(xs,i) && t==top(xs,i) {
+    let s=r+i64(xs[i])
+    r=if s>0 then s else 0
+    if r>t { t=r }
+  }
+  t
+}
+
+=== escape1p proves
+// A Bool over a byte string.
+fn escaped(s:Bytes,n:usize)->Bool
+  requires n<=s.len
+  decreases n
+= n>0 && s[n-1]==92 && !escaped(s,n-1)
+pub fn ends_escaped(s:Bytes)->Bool
+  ensures out==escaped(s,s.len)
+= {
+  let mut on=false
+  for i in 0..s.len
+    invariant on==escaped(s,i) { on=s[i]==92 && !on }
+  on
+}
+
+=== checksum proves
+// A remainder in the body, so there is no growth.
+fn check(in xs:[u8],n:usize)->u32
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else (check(xs,n-1)*31+u32(xs[n-1]))%65521
+pub fn checksum(in xs:[u8])->u32
+  ensures out==check(xs,xs.len)
+= {
+  let mut c=u32(0)
+  for i in 0..xs.len
+    invariant c==check(xs,i) { c=(c*31+u32(xs[i]))%65521 }
+  c
+}
+
+=== fitsp proves
+// A sum in requires keeps a u32 loop from overflowing.
+fn total(in xs:[u32],n:usize)->u64
+  requires n<=xs.len && n<=4294967297
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+pub fn sum(in xs:[u32])->u32
+  requires xs.len<=4294967297 && total(xs,xs.len)<=u32.max
+  ensures out==total(xs,xs.len)
+= {
+  let mut sum=u32(0)
+  for i in 0..xs.len
+    invariant sum==total(xs,i) { sum=sum+xs[i] }
+  sum
+}
+
+=== splitlemma proves
+// The difference of two sums.
+fn total(in xs:[u16],n:usize)->u64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+pub fn part(in xs:[u16],lo hi:usize)->u64
+  requires lo<=hi && hi<=xs.len && xs.len<=1000000
+  ensures out==total(xs,hi)-total(xs,lo)
+= {
+  let mut sum=u64(0)
+  for i in lo..hi
+    invariant sum==total(xs,i)-total(xs,lo) { sum=sum+u64(xs[i]) }
+  sum
+}
+
+=== reverse proves
+// Every value as often as before, in a loop from the back.
+fn count(in xs:[i32],x:i32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],x)+(if xs[xs.len-1]==x then 1 else 0)
+pub fn reverse(in xs:[i32])->Vec[i32] !{alloc,state}
+  ensures out.len==xs.len && all(0,xs.len,|i| out[i]==xs[xs.len-1-i])
+  ensures all(i32.min,i32.max+1,|x| count(out,x)==count(xs,x))
+= {
+  let mut v=Vec[i32]()
+  let mut i=xs.len
+  while i>0
+    invariant i<=xs.len && v.len==xs.len-i && all(0,v.len,|k| v[k]==xs[xs.len-1-k])
+    invariant i<=xs.len && all(i32.min,i32.max+1,|x| count(v,x)+count(xs[0..i],x)==count(xs,x))
+    decreases i {
+    i=i-1
+    v.push(xs[i])
+  }
+  move(v)
+}
+
+=== merge3p proves
+// Sorted, with every value as often as in both lists together.
+fn count(in xs:[i32],n:usize,x:i32)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else count(xs,n-1,x)+(if xs[n-1]==x then 1 else 0)
+pub fn merge(in a b:[i32])->Vec[i32] !{alloc,state}
+  requires a.len<=1000000 && b.len<=1000000
+  requires all(1,a.len,|i| a[i-1]<=a[i]) && all(1,b.len,|i| b[i-1]<=b[i])
+  ensures out.len==a.len+b.len
+  ensures all(1,out.len,|i| out[i-1]<=out[i])
+  ensures all(i32.min,i32.max+1,|x| count(out,out.len,x)==count(a,a.len,x)+count(b,b.len,x))
+= {
+  let mut v=Vec[i32]()
+  let mut i=0
+  let mut j=0
+  while i<a.len || j<b.len
+    invariant i<=a.len && j<=b.len && v.len==i+j
+    invariant i<=a.len && j<=b.len && v.len==i+j && all(i32.min,i32.max+1,|x| count(v,v.len,x)==count(a,i,x)+count(b,j,x))
+    invariant i<=a.len && j<=b.len && v.len==i+j && all(1,v.len,|k| v[k-1]<=v[k])
+    invariant i<=a.len && j<=b.len && v.len==i+j && (v.len>0 && i<a.len ==> v[v.len-1]<=a[i]) && (v.len>0 && j<b.len ==> v[v.len-1]<=b[j])
+    decreases a.len-i+(b.len-j) {
+    if j==b.len || (i<a.len && a[i]<=b[j]) {
+      v.push(a[i])
+      i=i+1
+    } else {
+      v.push(b[j])
+      j=j+1
+    }
+  }
+  move(v)
+}
+
+=== copies proves
+// Equal cells give equal sums.
+fn total(in xs:[u16],n:usize)->u64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+fn copy(in xs:[u16])->Vec[u16] !{alloc,state}
+  ensures out.len==xs.len && all(0,xs.len,|i| out[i]==xs[i])
+= {
+  let mut v=Vec[u16]()
+  for i in 0..xs.len
+    invariant v.len==i && all(0,i,|k| v[k]==xs[k]) { v.push(xs[i]) }
+  move(v)
+}
+pub fn same(in xs:[u16])->Vec[u16] !{alloc,state}
+  requires xs.len<=1000000
+  ensures out.len==xs.len && total(out,out.len)==total(xs,xs.len)
+= copy(xs)
+
+=== double proves
+// Writes in place, next to a sum of the old contents.
+fn total(in xs:[u16],n:usize)->u64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+pub fn halve(mut xs:[u16])->u64 !{state}
+  requires xs.len<=1000000
+  ensures out+total(xs,xs.len)==total(old(xs),xs.len)
+  ensures all(0,xs.len,|i| xs[i]==old(xs[i])/2)
+= {
+  let mut lost=u64(0)
+  for i in 0..xs.len
+    invariant lost+total(xs,i)==total(old(xs),i)
+    invariant all(0,i,|k| xs[k]==old(xs[k])/2) && all(i,xs.len,|k| xs[k]==old(xs[k])) {
+    let x=xs[i]
+    xs.set(i,x/2)
+    lost=lost+u64(x-x/2)
+  }
+  lost
+}
+
+=== gcd proves
+// Two arguments change.
+fn gcd(a b:u32)->u32
+  decreases b
+= if b==0 then a else gcd(b,a%b)
+pub fn common(a b:u32)->u32
+  ensures out==gcd(a,b)
+= {
+  let mut x=a
+  let mut y=b
+  while y>0
+    invariant gcd(x,y)==gcd(a,b)
+    decreases usize(y) {
+    let r=x%y
+    x=y
+    y=r
+  }
+  x
+}
+
+=== up2 proves
+// The measure falls while n goes up.
+fn f(n:usize)->usize
+  requires n<=100
+  decreases 100-n
+= if n==100 then 0 else f(n+1)+1
+pub fn g(n:usize)->usize
+  requires n<=100
+  ensures out==f(n)
+= {
+  let mut c=0
+  let mut i=n
+  while i<100
+    invariant i<=100 && c+f(i)==f(n) && c<=i
+    decreases 100-i {
+    c=c+1
+    i=i+1
+  }
+  c
+}
+
+=== reset proves
+// The value can fall back to 0.
+fn run(in xs:[u8],n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else if xs[n-1]==0 then 0 else run(xs,n-1)+1
+pub fn tail(in xs:[u8])->usize
+  ensures out==run(xs,xs.len)
+= {
+  let mut c=0
+  for i in 0..xs.len
+    invariant c==run(xs,i) {
+    if xs[i]==0 { c=0 } else { c=c+1 }
+  }
+  c
+}
+
+=== helper proves
+// The index of all(..) reaches a definition through a second function.
+fn count(in xs:[i32],x:i32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],x)+(if xs[xs.len-1]==x then 1 else 0)
+fn many(in xs:[i32],x:i32)->usize
+  ensures out==count(xs,x)
+= {
+  let mut n=0
+  for i in 0..xs.len
+    invariant n==count(xs[0..i],x) { if xs[i]==x { n=n+1 } }
+  n
+}
+pub fn once(in xs:[i32])->Bool
+  requires all(0,3,|x| many(xs,x)==1)
+  ensures out==(count(xs,2)==1)
+= true
+
+=== d_power proves
+// A product that stops at the largest u64.
+fn pow(base:u32,n:usize)->u64
+  decreases n
+= if n==0 then 1 else pow(base,n-1) *| u64(base)
+pub fn power(base:u32,times:usize)->u64
+  ensures out==pow(base,times)
+= {
+  let mut n=u64(1)
+  for i in 0..times
+    invariant n==pow(base,i) { n=n *| u64(base) }
+  n
+}
+
+=== fact proves
+// The same with a factor that changes.
+fn factorial(n:usize)->u64
+  requires n<=20
+  decreases n
+= if n==0 then 1 else u64(n) *| factorial(n-1)
+pub fn fact(n:usize)->u64
+  requires n<=20
+  ensures out==factorial(n)
+= {
+  let mut p=u64(1)
+  for i in 0..n
+    invariant p==factorial(i) { p=u64(i+1) *| p }
+  p
+}
+
+=== fib proves
+// Two calls in one body.
+fn fib(n:usize)->u64
+  requires n<=91
+  decreases n
+= if n<2 then u64(n) else fib(n-1) +| fib(n-2)
+pub fn fibonacci(n:usize)->u64
+  requires n<90
+  ensures out==fib(n)
+= {
+  let mut a=u64(0)
+  let mut b=u64(1)
+  for i in 0..n
+    invariant a==fib(i) && b==fib(i+1) {
+    prove fib(i+2)==(if a+b>u64.max then u64.max else a+b)
+    let c=a +| b
+    a=b
+    b=c
+  }
+  a
+}
+
+=== f_req5 proves
+// Only lists of five votes or more meet this precondition.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn pick(in votes:[u8])->usize
+  requires yes(votes,votes.len)>=5
+  ensures out<votes.len
+= 0
+
+=== mean proves
+// The precondition of the loop is in a second function.
+fn sum(in xs:[u32],n:usize)->u64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else sum(xs,n-1)+u64(xs[n-1])
+fn add(in xs:[u32])->u64
+  requires xs.len<=1000000
+  ensures out==sum(xs,xs.len)
+= {
+  let mut t=u64(0)
+  for i in 0..xs.len
+    invariant t==sum(xs,i) { t=t+u64(xs[i]) }
+  t
+}
+pub fn mean(in xs:[u32])->u64
+  requires xs.len>=2 && xs.len<=1000000 && sum(xs,xs.len)<=4294967295
+  ensures out==sum(xs,xs.len)/xs.len
+= add(xs)/u64(xs.len)
+
+=== steady1 proves
+// Hard for the search without Z3.
+pub type Stretch = {start:usize,size:usize}
+// How many of the first n numbers are further than gap from the one before?
+fn jumps(in xs:[i32],gap:u32,n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n<2 then 0 else jumps(xs,gap,n-1)+(if i64(xs[n-1])-i64(xs[n-2])<= i64(gap) && i64(xs[n-2])-i64(xs[n-1])<=i64(gap) then 0 else 1)
+pub fn steady(in xs:[i32],gap:u32)->Stretch
+  ensures out.start<=xs.len && out.size<=xs.len-out.start && all(out.start+1,out.start+out.size,|k| -i64(gap)<=i64(xs[k])-i64(xs[k-1])<=i64(gap))
+  ensures all(0,xs.len+1,|s| all(s+out.size+1,xs.len+1,|e| jumps(xs,gap,e)>jumps(xs,gap,s+1)))
+= {
+  let mut start=0
+  let mut size=0
+  let mut begin=0
+  for i in 0..xs.len
+    invariant begin<=i && start<=i && size<=i-start && i-begin<=size && (i>0 ==> begin<i)
+    invariant start<=i && size<=i-start && all(start+1,start+size,|k| -i64(gap)<=i64(xs[k])-i64(xs[k-1])<=i64(gap))
+    invariant all(begin+1,i,|k| -i64(gap)<=i64(xs[k])-i64(xs[k-1])<=i64(gap))
+    invariant begin<i && begin>0 ==> jumps(xs,gap,i)>jumps(xs,gap,begin)
+    invariant all(0,i+1,|s| all(s+size+1,i+1,|e| jumps(xs,gap,e)>jumps(xs,gap,s+1))) {
+    if i>0 && (i64(xs[i])-i64(xs[i-1])>i64(gap) || i64(xs[i-1])-i64(xs[i])>i64(gap)) { begin=i }
+    if i+1-begin>size {
+      size=i+1-begin
+      start=begin
+    }
+  }
+  Stretch(start,size)
+}
+
+=== nested proves
+// A call as the argument of a call.
+fn f(n:usize)->usize
+  requires n<=100
+  ensures out<=0
+  decreases n
+= if n==0 then 0 else f(f(n-1))
+pub fn g(n:usize)->usize
+  requires n<=100
+  ensures out==f(n)
+= 0
+
+=== bitcount proves
+// The measure halves.
+fn ones(n:u32)->u32
+  decreases n
+= if n==0 then 0 else ones(n/2)+n%2
+pub fn bits(n:u32)->u32
+  ensures out==ones(n)
+= {
+  let mut left=n
+  let mut c=u32(0)
+  while left>0
+    invariant c+ones(left)==ones(n)
+    decreases usize(left) {
+    c=c+left%2
+    left=left/2
+  }
+  c
+}
+
+=== most proves
+// The largest number.
+fn most(in xs:[i32],n:usize)->i32
+  requires n<=xs.len
+  decreases n
+= if n==0 then -2147483648 else if xs[n-1]>most(xs,n-1) then xs[n-1] else most(xs,n-1)
+pub fn largest(in xs:[i32])->i32
+  ensures out==most(xs,xs.len)
+= {
+  let mut m:i32=-2147483648
+  for i in 0..xs.len
+    invariant m==most(xs,i) { if xs[i]>m { m=xs[i] } }
+  m
+}
+
+=== weighted proves
+// Each step adds a product with the count.
+fn weigh(in xs:[u8],n:usize)->u64
+  requires n<=xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else weigh(xs,n-1)+u64(n)*u64(xs[n-1])
+pub fn checksum(in xs:[u8])->u64
+  requires xs.len<=1000000
+  ensures out==weigh(xs,xs.len)
+= {
+  let mut sum=u64(0)
+  for i in 0..xs.len
+    invariant sum==weigh(xs,i) { sum=sum+u64(i+1)*u64(xs[i]) }
+  sum
+}
+
+=== three proves
+// Three numbers that add up to six exist, and their mean is two.
+fn sum(in xs:[u32],n:usize)->u64
+  requires n<=xs.len && n<=100
+  decreases n
+= if n==0 then 0 else sum(xs,n-1)+u64(xs[n-1])
+pub fn mean(in xs:[u32])->u64
+  requires xs.len==3 && sum(xs,3)==6
+  ensures out==2
+= sum(xs,3)/3
+
+=== put proves
+// One write into the list. The lemma names the two sums that differ.
+fn sum(in xs:[u32])->u64
+  requires xs.len<=1000000
+  decreases xs.len
+= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])
+
+fn changed(in before after:[u32],i:usize)->Unit
+  requires before.len==after.len && i<before.len && before.len<=1000000
+  requires all(0,before.len,|k| k==i || after[k]==before[k])
+  ensures sum(after)+before[i]==sum(before)+after[i]
+  decreases before.len
+= if i+1<before.len { changed(before[0..before.len-1],after[0..after.len-1],i) }
+
+pub fn put(mut xs:Vec[u32],i:usize,x:u32)->Unit !{state}
+  requires i<xs.len && xs.len<=1000000
+  ensures xs.len==old(xs.len) && (i<xs.len && xs.len<=1000000 ==> sum(xs)+old(xs[i])==sum(old(xs))+x)
+= {
+  ghost before=xs
+  xs.set(i,x)
+  prove changed(before,xs,i)
+}
+
+=== sort proves
+// Sorts in place and keeps every value. The lemma covers one write.
+fn count(in xs:[u32],c:u32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0)
+
+fn changed(in before after:[u32],i:usize)->Unit
+  requires before.len==after.len && i<before.len
+  requires all(0,before.len,|k| k==i || after[k]==before[k])
+  ensures all(0,4294967296,|c|
+    count(after,c)+(if before[i]==c then 1 else 0)==count(before,c)+(if after[i]==c then 1 else 0))
+  decreases before.len
+= if i+1<before.len { changed(before[0..before.len-1],after[0..after.len-1],i) }
+
+pub fn sort(mut xs:Vec[u32])->Unit !{state}
+  ensures xs.len==old(xs.len) && all(1,xs.len,|i| xs[i-1]<=xs[i])
+  ensures all(0,4294967296,|c| count(xs,c)==count(old(xs),c))
+= {
+  for i in 0..xs.len
+    invariant xs.len==old(xs.len) && all(1,i,|j| xs[j-1]<=xs[j])
+    invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c)) {
+    let mut at=i
+    while at>0 && xs[at-1]>xs[at]
+      invariant at<=i && xs.len==old(xs.len)
+      invariant all(1,i+1,|j| j==at || xs[j-1]<=xs[j])
+      invariant at>0 && at<i ==> xs[at-1]<=xs[at+1]
+      invariant all(0,4294967296,|c| count(xs,c)==count(old(xs),c))
+      decreases at {
+      ghost before=xs
+      let a=xs[at-1]
+      let b=xs[at]
+      xs.set(at-1,b)
+      ghost middle=xs
+      xs.set(at,a)
+      prove changed(before,middle,at-1)
+      prove changed(middle,xs,at)
+      at=at-1
+    }
+  }
+}
+
+=== depths proves
+// The depth below every node of a tree, from a table of the earlier ones.
+fn larger(a b:usize)->usize
+  ensures out==(if a>=b then a else b)
+= if a>=b then a else b
+
+fn depth(in left right:[usize],root:usize)->usize
+  requires left.len==right.len && root<left.len
+  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)
+  ensures out<=root+1
+  decreases root
+= 1+larger(if left[root]<root then depth(left,right,left[root]) else 0,
+    if right[root]<root then depth(left,right,right[root]) else 0)
+
+pub fn depths(in left right:[usize])->Vec[usize] !{alloc,state}
+  requires left.len==right.len
+  requires all(0,left.len,|i| left[i]<=i && right[i]<=i)
+  ensures out.len==left.len && all(0,out.len,|i| out[i]==depth(left,right,i))
+= {
+  let mut table=Vec[usize]()
+  for i in 0..left.len
+    invariant table.len==i && all(0,i,|j| table[j]==depth(left,right,j)) {
+    let a=if left[i]<i then table[left[i]] else 0
+    let b=if right[i]<i then table[right[i]] else 0
+    table.push(1+larger(a,b))
+  }
+  move(table)
+}
+
+=== byte_total proves
+// The usual loop over bytes, with widen.
+fn sum(in xs:[u8])->usize
+  requires xs.len<=16777216
+  decreases xs.len
+= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+widen(xs[xs.len-1])
+
+pub fn total(in xs:[u8])->usize
+  requires xs.len<=16777216
+  ensures out==sum(xs)
+= {
+  let mut all=0
+  for i in 0..xs.len
+    invariant all==sum(xs[0..i]) {
+    all=all+widen(xs[i])
+  }
+  all
+}
+
+=== known_all proves
+// What a definition promises holds for each index of a known all(..), too.
+fn low(n:usize)->usize
+  requires n<=10
+  ensures out<=5
+  decreases n
+= if n==0 then 5 else low(n-1)
+
+pub fn f(in t:[usize],k:usize)->usize
+  requires k<t.len && t.len<=11
+  requires all(0,t.len,|i| t[i]==low(i))
+  ensures out==t[k] && out<=5
+= t[k]
+
+=== lit proves
+// All ten steps have known numbers.
+fn fib(n:usize)->u64
+  requires n<=91
+  decreases n
+= if n<2 then u64(n) else fib(n-1) +| fib(n-2)
+pub fn g()->u64
+  ensures out==fib(10)
+= 55
+
+=== gauss2 proves
+// A lemma about a definition, by induction.
+fn sum(n:usize)->usize
+  requires n<=100
+  decreases n
+= if n==0 then 0 else sum(n-1)+n
+fn closed(n:usize)->Unit
+  requires n<=100
+  ensures sum(n)==n*(n+1)/2
+  decreases n
+= if n>0 then closed(n-1) else ()
+pub fn fast(n:usize)->usize
+  requires n<=100
+  ensures out==sum(n)
+= {
+  prove closed(n)
+  n*(n+1)/2
+}
+
+=== a_loop fails
+// f(n) never ends.
+fn f(n:usize)->usize
+  requires n<100
+  decreases n
+= f(n)+1
+pub fn api(n:usize)->usize
+  requires n<100
+  ensures out==f(n)
+= n
+
+=== a_self fails
+// A definition cannot talk about itself.
+fn f(n:usize)->usize
+  requires n<100
+  ensures out==f(n)+1
+  decreases n
+= if n==0 then 0 else f(n-1)+1
+pub fn api(n:usize)->usize
+  requires n<100
+  ensures out==f(n)
+= n
+
+=== a_lemma fails
+// f uses a lemma about itself that is false.
+fn low(n:usize)->Unit
+  requires n<100
+  ensures f(n)==0
+= ()
+fn f(n:usize)->usize
+  requires n<100
+  decreases n
+= if n==0 then 1 else f(n-1)
+pub fn api(n:usize)->usize
+  requires n<100
+  ensures out==f(n) && out==0
+= {
+  prove low(n)
+  0
+}
+
+=== a_801 fails
+// Both are never allowed to run, so the recursion check has nothing to say about them.
+fn odd(n:usize)->Bool
+  requires n<0
+  decreases n
+= !odd(n)
+pub fn bad(n:usize)->usize
+  ensures out==7
+= {
+  prove odd(n)==!odd(n)
+  0
+}
+
+=== byte_cell fails
+// A byte string with a cell outside its type.
+fn total(b:Bytes,n:usize)->usize
+  requires n<=b.len && n<=1000
+  ensures out<=255*n
+  decreases n
+= if n==0 then 0 else total(b,n-1)+usize(b[n-1])
+fn note(x:u32)->u32
+  ensures out==x
+  ensures x<=255 ==> total(byte(x),1)==x
+= x
+// False for x==300.
+pub fn small(x:u32)->u32
+  ensures out==x && out<=255
+= note(x)
+
+=== outside fails
+// f(256) is outside the type of n. A fact without its guard would say 256<=255.
+fn f(n:u8)->u8
+  ensures out==n && out<=n
+  decreases n
+= if n==0 then 0 else f(n-1)+1
+fn note(n:usize)->usize
+  ensures out==n
+  ensures n<=255 ==> f(n)==n
+= n
+// False for n==256.
+pub fn small(n:usize)->usize
+  ensures out==n && out<=255
+= note(n)
+
+=== dead_branch fails
+// The last branch is dead for n<10. Outside the domain it says f(n)==f(n)+1.
+fn f(n:usize)->usize
+  requires n<10
+  ensures out<=0
+  decreases n
+= if n==0 then 0 else if n<10 then f(n-1) else f(n-1)+1
+fn note(n:usize)->usize
+  ensures out==n
+  ensures n<10 ==> f(n)==0
+= n
+pub fn small(n:usize)->usize
+  ensures out==n && out<10
+= note(n)
+
+=== divide_outside fails
+// The body divides by a number that is 0 outside the domain.
+fn part(d:usize,n:usize)->usize
+  requires d>0
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else part(d,n-1)+1/d
+fn note(d:usize)->usize
+  ensures out==d
+  ensures d>0 ==> part(d,1)<=1
+= d
+// False for d==0.
+pub fn some(d:usize)->usize
+  ensures out==d && out>0
+= note(d)
+
+=== cell_rule fails
+// The domain of one of two calls fails. A growth or frame fact that forgets it would be wrong.
+fn f(in xs:[u16],n:usize)->u64
+  requires n<=xs.len && n<=100 && all(0,n,|i| xs[i]<=9)
+  ensures out<=9*n
+  decreases n
+= if n==0 then 0 else f(xs,n-1)+u64(xs[n-1])
+fn note(in xs:[u16],n:usize)->usize
+  requires n<=xs.len && n<=100
+  ensures out==n
+  ensures all(0,n,|i| xs[i]<=9) ==> f(xs,n)<=900
+= n
+pub fn poke(mut xs:[u16])->usize !{state}
+  requires xs.len==2 && xs[0]<=9 && xs[1]<=9
+  ensures out==7
+= {
+  prove f(xs,2)<=18
+  xs.set(1,1000)
+  note(xs,2)
+}
+
+=== length_equal fails
+// The value is the length, so equal cells do not make it equal. False for these inputs.
+fn size(in xs:[u16],n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then xs.len else size(xs,n-1)
+pub fn bad(in a b:[u16])->Unit
+  requires a.len==1 && b.len==2 && a[0]==b[0]
+  ensures size(a,1)==size(b,1)
+= ()
+
+=== a_len2 fails
+// The value depends on where the slice ends, so two cuts of one array need two tables.
+fn f(in xs:[u8],n:usize)->usize
+  requires n<=xs.len
+  ensures out<=xs.len
+  decreases n
+= if n==0 then xs.len else f(xs,n-1)
+pub fn bad(in xs:[u8])->usize
+  requires xs.len==5
+  ensures out==7
+= {
+  prove f(xs[0..1],0)==1
+  prove f(xs[0..2],0)==2
+  prove false
+  0
+}
+
+=== a_cells fails
+// Two different arrays must never share a table.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn bad(in a b:[u8])->usize
+  requires a.len==1 && b.len==1
+  ensures out==7
+= {
+  prove yes(a,1)==yes(b,1)
+  0
+}
+
+=== a_start fails
+// The same array from another start is another slice.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn bad(in a:[u8])->usize
+  requires a.len==2
+  ensures out==7
+= {
+  prove yes(a[1..2],1)==yes(a,1)
+  0
+}
+
+=== a_order fails
+// Swapped arguments of the same types must not meet in one table.
+fn less(a b:usize,n:usize)->usize
+  requires n<=100 && a<=1000 && b<=1000
+  ensures out<=100000
+  decreases n
+= if n==0 then a else less(a,b,n-1)
+pub fn bad(a b:usize)->usize
+  requires a==1 && b==2
+  ensures out==7
+= {
+  prove less(a,b,0)==less(b,a,0)
+  0
+}
+
+=== a_last fails
+// This one looks at xs[n], so a write at n matters. No frame may be used.
+fn g(in xs:[u8],n:usize)->usize
+  requires n<xs.len
+  ensures out<=n+1
+  decreases n
+= if n==0 then (if xs[0]==1 then 1 else 0) else g(xs,n-1)+(if xs[n]==1 then 1 else 0)
+pub fn bad(mut xs:[u8])->Unit !{state}
+  requires xs.len==2
+  ensures all(0,2,|i| xs[i]==0)
+= {
+  xs.set(0,0)
+  xs.set(1,0)
+  ghost before=xs
+  prove g(before,0)==0
+  prove g(before,1)==0
+  xs.set(1,1)
+  prove g(xs,0)==0
+  prove g(xs,1)==0
+  xs.set(1,0)
+}
+
+=== trap_cell_n fails
+// The body reads xs[n], so a write at n changes the value.
+fn f(in xs:[u16],n:usize)->u64
+  requires n<xs.len && n<=1000000
+  decreases n
+= if n==0 then 0 else f(xs,n-1)+u64(xs[n])
+pub fn poke(mut xs:[u16],n:usize)->Unit !{state}
+  requires n<xs.len && n<=1000000
+  ensures n<xs.len && xs[n]==0 && f(xs,n)==f(old(xs),n)
+= xs.set(n,0)
+
+=== reset_bad fails
+// False. A run can shrink.
+fn run(in xs:[u8],n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else if xs[n-1]==0 then 0 else run(xs,n-1)+1
+pub fn grows(in xs:[u8],m:usize)->Unit
+  requires m<=xs.len
+  ensures run(xs,m)<=run(xs,xs.len)
+= ()
+
+=== quotient fails
+// In code / rounds toward zero. In a contract it rounds down. The value has to be that of the code.
+fn f(n:usize)->i64
+  requires n<=10
+  ensures -5<=out<=5
+  decreases n
+= if n==0 then -5 else f(n-1)/2
+pub fn half()->i64
+  ensures out==f(1) && out==-3
+= -3
+
+=== empty_all fails
+// No list of one element holds 0, 1 and 2 once each. No input can meet this.
+fn count(in xs:[u8],n:usize,x:u8)->usize
+  requires n<=xs.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else count(xs,n-1,x)+(if xs[n-1]==x then 1 else 0)
+pub fn never(in xs:[u8])->usize
+  requires xs.len==1 && all(0,3,|x| count(xs,xs.len,x)==1)
+  ensures out==7
+= 7
+
+=== empty_all_index fails
+// yes grows by at most one, so no input can meet this.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn never(in votes:[u8])->usize
+  requires votes.len==3 && all(1,3,|k| yes(votes,k)==(if k==1 then 1 else 0))
+  ensures out==7
+= 7
+
+=== vacuous1 fails
+// Three votes never hold more than three, so this allows everything.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn nothing(in votes:[u8])->usize
+  requires votes.len>=3
+  ensures yes(votes,3)<=3 || out==7
+= 7
+
+=== trap_helper fails
+// An index reaches the name of a table through a second function.
+fn count(in xs:[i32],x:i32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],x)+(if xs[xs.len-1]==x then 1 else 0)
+fn many(in xs:[i32],x:i32)->usize
+  ensures out==count(xs,x)
+= {
+  let mut n=0
+  for i in 0..xs.len
+    invariant n==count(xs[0..i],x) { if xs[i]==x { n=n+1 } }
+  n
+}
+pub fn g(in xs:[i32])->usize
+  requires xs.len==2 && all(0,3,|x| many(xs,x)==(if x==0 then 2 else 0))
+  ensures out==1
+= {
+  prove many(xs,1)==many(xs,0)
+  1
+}
+
+=== bad_count fails
+// Counts votes that are not 0.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes,votes.len)>=need)
+= {
+  let mut n=0
+  for i in 0..votes.len
+    invariant n==yes(votes,i) {
+    if votes[i]!=0 { n=n+1 }
+  }
+  n>=usize(need)
+}
+
+=== x_wrong fails
+// A wrong body has to be refused.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes,votes.len)>=need)
+= {
+  let mut n=0
+  for i in 0..votes.len
+    invariant n==yes(votes,i) && n<=i {
+    if votes[i]==1 { n=n+1 }
+  }
+  n>usize(need)
+}
+
+=== wrong_def fails
+// The merge takes the larger one first.
+fn count(in xs:[i32],n:usize,x:i32)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else count(xs,n-1,x)+(if xs[n-1]==x then 1 else 0)
+pub fn merge(in a b:[i32])->Vec[i32] !{alloc,state}
+  requires a.len<=1000000 && b.len<=1000000
+  requires all(1,a.len,|i| a[i-1]<=a[i]) && all(1,b.len,|i| b[i-1]<=b[i])
+  ensures out.len==a.len+b.len
+  ensures all(1,out.len,|i| out[i-1]<=out[i])
+  ensures all(i32.min,i32.max+1,|x| count(out,out.len,x)==count(a,a.len,x)+count(b,b.len,x))
+= {
+  let mut v=Vec[i32]()
+  let mut i=0
+  let mut j=0
+  while i<a.len || j<b.len
+    invariant i<=a.len && j<=b.len && v.len==i+j
+    invariant i<=a.len && j<=b.len && v.len==i+j && all(i32.min,i32.max+1,|x| count(v,v.len,x)==count(a,i,x)+count(b,j,x))
+    invariant i<=a.len && j<=b.len && v.len==i+j && all(1,v.len,|k| v[k-1]<=v[k])
+    invariant i<=a.len && j<=b.len && v.len==i+j && (v.len>0 && i<a.len ==> v[v.len-1]<=a[i]) && (v.len>0 && j<b.len ==> v[v.len-1]<=b[j])
+    decreases a.len-i+(b.len-j) {
+    if j==b.len || (i<a.len && a[i]>=b[j]) {
+      v.push(a[i])
+      i=i+1
+    } else {
+      v.push(b[j])
+      j=j+1
+    }
+  }
+  move(v)
+}
+
+=== trap_lost fails
+// The sort writes one value twice and loses the other.
+fn count(in xs:[i32],x:i32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],x)+(if xs[xs.len-1]==x then 1 else 0)
+pub fn sort(mut xs:[i32])->Unit !{state}
+  ensures all(1,xs.len,|k| xs[k-1]<=xs[k])
+  ensures all(i32.min,i32.max+1,|x| count(xs,x)==count(old(xs),x))
+= {
+  for i in 0..xs.len
+    invariant i<=xs.len && all(1,i,|k| xs[k-1]<=xs[k])
+    invariant all(i32.min,i32.max+1,|x| count(xs,x)==count(old(xs),x)) {
+    let mut j=i
+    while j>0 && xs[j-1]>xs[j]
+      invariant j<=i && i<xs.len && all(1,i+1,|k| k==j || xs[k-1]<=xs[k]) && (0<j && j<i ==> xs[j-1]<=xs[j+1])
+      invariant all(i32.min,i32.max+1,|x| count(xs,x)==count(old(xs),x))
+      decreases j {
+      let t=xs[j]
+      let u=xs[j-1]
+      xs.set(j,u)
+      xs.set(j-1,u)
+      j=j-1
+    }
+  }
+}
+
+=== forgot fails
+// No decreases.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes,votes.len)>=need)
+= false
+
+=== nolimit fails
+// The sum can leave u64.
+fn total(in xs:[u32],n:usize)->u64
+  requires n<=xs.len
+  decreases n
+= if n==0 then 0 else total(xs,n-1)+u64(xs[n-1])
+pub fn parcels(in xs:[u32],limit:u32)->usize
+  ensures out<=xs.len && total(xs,out)<=limit && (out==xs.len || total(xs,out+1)>limit)
+= {
+  let mut n=0
+  let mut sum=u32(0)
+  while n<xs.len && xs[n]<=limit-sum
+    invariant n<=xs.len && sum==total(xs,n) && sum<=limit
+    decreases xs.len-n {
+    sum=sum+xs[n]
+    n=n+1
+  }
+  n
+}
+
+=== k_mutual fails
+// Two functions define each other.
+fn even(n:usize)->Bool
+  requires n<=1000
+  decreases n
+= n==0 || odd(n-1)
+fn odd(n:usize)->Bool
+  requires n<=1000
+  decreases n
+= n!=0 && even(n-1)
+pub fn f(n:usize)->Bool
+  requires n<=1000
+  ensures out==even(n)
+= n%2==0
+
+=== k_front fails
+// Takes the first element off.
+fn yes(in votes:[u8])->usize
+  ensures out<=votes.len
+  decreases votes.len
+= if votes.len==0 then 0 else yes(votes[1..votes.len])+(if votes[0]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:usize)->Bool
+  ensures out==(yes(votes)>=need)
+= false
+
+=== dispatch fails
+// A definition that is reached only through a stored function.
+type Map = static fn(usize)->usize !{}
+fn same(n:usize)->usize
+  ensures n<=out<=n
+  decreases n
+= if n==0 then 0 else same(n-1)+1
+fn also(n:usize)->usize
+  ensures out==same(n)
+= n
+// f(i)==i holds for also, so the answer is true.
+fn keeps(f:Map)->Bool
+  ensures out==all(0,3,|i| f(i)==i)
+= false
+pub fn caller()->Bool
+  ensures out==false
+= keeps(also)
+
+=== shape fails
+fn never(b:Bool,n:usize)->Bool
+  decreases n
+= n>0 && never(!b,n-1)
+// The third argument of all(...) is not a claim about an index.
+pub fn g(b:Bool)->Bool
+  requires b
+  ensures all(0,3,never(b,1)) && out==b
+= b
+
+=== runs fails
+// The definition itself runs, too deep for a long list.
+fn yes(in votes:[u8],n:usize)->usize
+  requires n<=votes.len
+  ensures out<=n
+  decreases n
+= if n==0 then 0 else yes(votes,n-1)+(if votes[n-1]==1 then 1 else 0)
+pub fn quorum(in votes:[u8],need:u32)->Bool
+  ensures out==(yes(votes,votes.len)>=need)
+= yes(votes,votes.len)>=usize(need)
+
+=== trap_measure fails
+// The equation in ensures talks about the function itself.
+fn f(n:usize,m:usize)->usize
+  requires n<=100
+  ensures out==(if n==0 then 0 else f(n,m)+1)
+  decreases m
+= 0
+pub fn g(n:usize)->usize
+  requires n<=100
+  ensures out==f(n,0) && out==7
+= 7
+
+=== empty_slice fails
+// Wrong for an empty slice. One of length -1 must not have a sum, or it would prove anything here.
+fn sum(in xs:[u32])->u64
+  requires xs.len<=500
+  decreases xs.len
+= if xs.len==0 then 0 else sum(xs[0..xs.len-1])+u64(xs[xs.len-1])
+
+pub fn add_up(in xs:[u32])->u64
+  requires xs.len<=500
+  ensures out==sum(xs)
+  decreases xs.len
+= if xs.len==0 then 7 else add_up(xs[0..xs.len-1])+u64(xs[xs.len-1])
+
+=== first_only fails
+// Zero does not occur in the list, but five does.
+fn count(in xs:[u32],c:u32)->usize
+  decreases xs.len
+= if xs.len==0 then 0 else count(xs[0..xs.len-1],c)+(if xs[xs.len-1]==c then 1 else 0)
+
+pub fn nothing(in xs:[u32])->Unit
+  requires xs.len==1 && xs[0]==5
+  ensures all(0,4294967296,|c| count(xs,c)==0)
+= {}
+
+=== borrowed_domain fails
+// The body calls g where g has no value.
+fn g(n:usize)->usize
+  requires n<10
+  ensures out==0 && n<10
+  decreases n
+= if n==0 then 0 else g(n-1)
+
+fn f(n:usize)->usize
+  requires n<100 && g(0)==0
+  ensures out==0
+  decreases n
+= if n==0 then 0 else f(n-1)+g(n)
+
+pub fn small(n:usize)->usize
+  requires n<100
+  ensures out==n && (n<10 || f(n)!=0)
+= n
+
+=== other_partial fails
+// The body asks for the largest number of an empty list.
+fn largest(in xs:[u32])->u32
+  requires xs.len>0
+  decreases xs.len
+= if xs.len==1 then xs[0] else
+    if xs[xs.len-1]>largest(xs[0..xs.len-1]) then xs[xs.len-1] else largest(xs[0..xs.len-1])
+
+fn down(in xs:[u32])->u32
+  decreases xs.len
+= if xs.len==0 then largest(xs)*0 else down(xs[0..xs.len-1])
+
+pub fn down_body(in xs:[u32])->u32
+  ensures out==down(xs)
+= 0
+
+=== dead_all fails
+// Beyond 10, low has no value and its promise says nothing.
+fn low(n:usize)->usize
+  requires n<=10
+  ensures out<=5
+  decreases n
+= if n==0 then 5 else low(n-1)
+
+pub fn f(in t:[usize],k:usize)->usize
+  requires k<t.len
+  requires all(0,t.len,|i| i<=10 ==> t[i]==low(i))
+  ensures out==t[k] && out<=5
+= t[k]
+
+=== byte_all fails
+// There is no byte(300), also under all(..).
+fn head(b:Bytes)->u8
+  requires b.len<=4
+  ensures out<=255
+  decreases b.len
+= if b.len==0 then 0 else if b.len==1 then b[0] else head(b[0..b.len-1])
+
+fn note(x:u32)->u32
+  ensures out==x
+  ensures all(0,3,|i| x<256 ==> head(byte(x))==x)
+= x
+
+pub fn small(x:u32)->u32
+  ensures out==x && out<=255
+= note(x)
+
+=== hidden fails
+// The bound on low needs an induction that nobody wrote.
+fn low(n:usize)->usize
+  requires n<=10
+  decreases n
+= if n==0 then 5 else low(n-1)%7
+
+pub fn f(in t:[usize],k:usize)->usize
+  requires k<t.len && t.len<=11
+  requires all(0,t.len,|i| t[i]==low(i))
+  ensures out==t[k] && out<=5
+= t[k]
+
+=== vacuous4 fails
+// f(n) is never 7, so no input is allowed.
+fn f(n:usize)->usize
+  requires n<10
+  ensures out==1
+  decreases n
+= if n==0 then 1 else f(n-1)
+
+pub fn anything(n:usize)->usize
+  requires n<5
+  requires all(0,1,|a| all(0,1,|b| all(0,1,|c| all(0,1,|d| f(n)==7))))
+  ensures out==n
+= n
+
+=== lit_bad fails
+// The tenth number is 55.
+fn fib(n:usize)->u64
+  requires n<=91
+  decreases n
+= if n<2 then u64(n) else fib(n-1) +| fib(n-2)
+pub fn g()->u64
+  ensures out==fib(10)
+= 56
+
+=== untaken fails
+// A branch that is not taken writes 300 into a byte. Nothing may follow from it.
+fn total(in v:[u8],n:usize)->u64
+  requires n<=v.len && n<=1000
+  decreases n
+= if n==0 then 0 else total(v,n-1)+u64(v[n-1])
+
+pub fn small(x:u64)->u64
+  ensures out==x && out<=255
+= {
+  let mut v=Vec[u8]()
+  if x<=255 {
+    v.push(u8(x))
+    prove total(v,1)==x
+  }
+  x
+}
+
+=== loop_lost fails
+// The sum from before the loop is gone.
+fn total(in v:[u8],n:usize)->u64
+  requires n<=v.len && n<=1000
+  decreases n
+= if n==0 then 0 else total(v,n-1)+u64(v[n-1])
+
+pub fn clear(mut v:[u8])->u64
+  requires v.len>=1 && v.len<=1000
+  ensures out==total(v,1) && out==u64(old(v[0]))
+= {
+  let x=u64(v[0])
+  prove total(v,1)==x
+  for i in 0..v.len { v.set(i,0) }
+  x
+}
+
+=== startbind fails
+// The start of the slice depends on the index.
+fn total(in xs:[u8])->u64
+  requires xs.len<=1000
+  decreases xs.len
+= if xs.len==0 then 0 else total(xs[0..xs.len-1])+u64(xs[xs.len-1])
+
+pub fn g(in xs:[u8])->Bool
+  requires xs.len<=1000
+  ensures out==all(0,xs.len,|i| total(xs[i..xs.len])==total(xs))
+= true
+
+=== lenhelper fails
+// The value is the length, but only through a second function.
+fn size(in xs:[u8])->usize
+  ensures out==xs.len
+= xs.len
+
+fn f(in xs:[u8],n:usize)->usize
+  requires n<=xs.len
+  decreases n
+= if n==0 then size(xs) else f(xs,n-1)
+
+pub fn bad(in xs:[u8],m:usize)->Bool
+  requires m<=xs.len
+  ensures out==(f(xs,0)==f(xs[0..m],0))
+= true
+
+=== trap_let fails
+// The body divides by a number that is 0 outside the domain, in a let.
+fn f(n:i64,d:i64)->i64
+  requires 0<=n && n<=100 && d>0
+  decreases n
+= {
+  let q=100/d
+  if n==0 { return q }
+  f(n-1,d)
+}
+
+pub fn bad(d:i64)->i64
+  ensures out==d && d>0
+= {
+  if d>0 { prove f(1,d)==f(0,d) }
+  d
+}
+
+=== minmax fails
+// Fewer numbers cannot have a smaller minimum.
+fn low(in xs:[i32])->i32
+  decreases xs.len
+= {
+  if xs.len==0 { return 2147483647 }
+  let last=xs[xs.len-1]
+  let rest=low(xs[0..xs.len-1])
+  if last<rest then last else rest
+}
+
+pub fn wrong(in xs:[i32],m:usize)->Bool
+  requires m<=xs.len
+  ensures out==(low(xs[0..m])<=low(xs))
+= true
+
+=== wide1 fails
+// n+1 is no usize for the largest n.
+fn up(n:usize)->usize
+  decreases n
+= if n==0 then 0 else (up(n-1) +| 1)
+
+pub fn wrong(n:usize)->Bool
+  ensures out==(up(n)<=n && up(n+1)>=0)
+= true
+
+=== limit32 fails
+// A sum of two u32 can leave u32 already.
+fn total(in xs:[u32])->u32
+  decreases xs.len
+= if xs.len==0 then 0 else total(xs[0..xs.len-1])+xs[xs.len-1]
+pub fn g(in xs:[u32])->Bool
+  ensures out==(total(xs)>=0)
+= true
+
+=== double_up fails
+// Doubling leaves u64 after 64 steps.
+fn twice(n:usize)->u64
+  decreases n
+= if n==0 then 1 else 2*twice(n-1)
+pub fn g(n:usize)->u64
+  ensures out==twice(n)
+= 1

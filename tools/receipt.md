@@ -50,7 +50,7 @@ A proof can depend on something Slop didn't check. The receipt lists these cases
 - A function needs its `requires` clause, but a caller without a proof doesn't promise to keep it. The receipt names both functions.
 - A function with a proof calls one without a proof. That call could stop the program or never return, and the proof only covers calls that return.
 - A program can run out of memory, or fail to read stdin or write its output. The proof covers runs where that doesn't happen.
-- A recursive function can only nest a limited number of calls. The receipt gives the limit.
+- A recursive function can only nest a limited number of calls. The receipt gives the limit. A function that only contracts use never runs, so it has no limit.
 - Every proof trusts a few tools, such as the compiler. The [verification guide](../design/verification.md#verified-builds) says more about them.
 
 The tests run a normal build and a second one that records branches. A test has to pass both times. If a test passed before and nothing it depends on has changed, [Slop doesn't run the normal build again](testing.md#skip-unchanged-tests). The receipt says how many tests that applies to.

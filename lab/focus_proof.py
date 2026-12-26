@@ -501,6 +501,9 @@ def proof_counts(rows):
     lemmas = sum(row["guarantee"] == "lemma" for row in rows)
     if lemmas:
         yield count(lemmas, "lemma")
+    definitions = sum(row.get("definition", False) for row in rows)
+    if definitions:
+        yield count(definitions, "definition")
 
 
 def assumptions(report):

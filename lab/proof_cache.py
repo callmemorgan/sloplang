@@ -180,7 +180,8 @@ def profile(compiler, program, solver, store, target):
     return fingerprint("proof-context", compiler_digest, verifier_digest, "z3", solver_build(store), solver,
                        sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
                        target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
-                       len(program.sources), layouts, sorted(set(program.recursive.values())), program.frame_budget,
+                       len(program.sources), layouts, sorted(set(program.recursive.values())),
+                       sorted(program.unused), program.frame_budget,
                        program.types.cache_key(), program.output.cache_key(), program.static.cache_key(),
                        program.storage, program.typed_slices, program.writable_slices, program.byte_terms,
                        program.specialized, "count_byte" in program.called_names,
@@ -445,10 +446,13 @@ class ProofCache:
             self.interfaces[name] = fingerprint(
                 "signature", fn.file, fn.public, fn.effects, fn.template, fn.substitution,
                 [term(n, source) for n in fn.node.args[:-1]],
-                self.bodies[name] if name in program.static.expressions else None)
+                self.bodies[name] if name in program.static.expressions or name in program.definitions else None)
         # Equation dependencies are acyclic, even in recursive programs.
         for name in program.equations.order:
             deps = program.equations.header[name]
+            if name in program.definitions:
+                # The body is its meaning. That includes the functions it calls.
+                deps = (*deps, *(other for other in program.runtime_calls[name] if other != name))
             if deps:
                 self.interfaces[name] = fingerprint("equation", self.interfaces[name],
                                                     [self.interfaces[d] for d in deps])
@@ -469,8 +473,8 @@ class ProofCache:
     def lookup(self, program, fn, calls):
         key = None
         saved = None
-        # The verifier needs the actual checked term of an inline expression.
-        if self.enabled and fn.symbol not in program.static.expressions:
+        # Rebuild checked expressions and the facts learned from recursive definitions.
+        if self.enabled and fn.symbol not in program.static.expressions and fn.symbol not in program.definitions:
             key = self.key(program, fn.symbol, calls)
             try:
                 payload = self.store.read("proof", key, VERDICT.size)

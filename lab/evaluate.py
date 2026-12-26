@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import reduce
 from itertools import repeat
+import math
 import operator
 import sys
 
@@ -256,6 +257,14 @@ class Run:
             _, value = leave.args
         self.calls -= 1
         return value
+
+    def meaning(self, fn, env):
+        """What a call in a contract stands for. Nothing there runs, so its depth has no limit."""
+        calls, self.calls = self.calls, -math.inf
+        try:
+            return self.invoke(fn, env)
+        finally:
+            self.calls = calls
 
 
 class Frame:
@@ -802,10 +811,10 @@ class Clause(Frame):
                 self.fault(f"argument {name} to {target.name} is {value}")
         if not Clause(self.run, target, env).holds(target.pre):
             self.fault(f"a precondition of {target.name} fails")
-        if symbol in program.static.expressions:
-            # A lifted lambda has no written contract. Its body is the equation.
+        if symbol in program.static.expressions or symbol in program.definitions:
+            # The body is the equation of a lifted lambda or a function that calls itself.
             try:
-                return self.run.invoke(target, env)
+                return self.run.meaning(target, env)
             except Stopped as exc:
                 self.fault(str(exc))
         definition = proof_calls.equation(target)
@@ -839,6 +848,13 @@ def call(program, fn, inputs, *, steps=STEPS):
         outputs = {name: env[name] for name in fn.output_slots}
         outputs.update((name, Cells("u8", run.streams[name])) for name in program.output.used[fn.symbol])
         return {name: run.encode(value) for name, value in outputs.items()}
+
+
+def meaning(program, fn, inputs, *, steps=STEPS):
+    """The value of a call in a contract for a function that calls itself."""
+    with limits():
+        run = Run(program, steps)
+        return run.encode(run.meaning(fn, run.slots(parameters(fn), inputs)))
 
 
 def admits(program, fn, inputs, *, steps=STEPS):

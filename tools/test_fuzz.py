@@ -877,6 +877,18 @@ class ExampleTests(FuzzCase):
         refused = []
 
         def check(label, program, name):
+            if label == "parcels.total":
+                # Only contracts call this helper. Asking the fuzzer to run it as code
+                # introduces the native stack limit. Check both sides of that limit.
+                for size, expected in ((511, 0), (512, 1)):
+                    options = fuzz.parser().parse_args([str(program.path), "--json", "--input",
+                                                        json.dumps({"weights": [0] * size})])
+                    report, status = fuzz.test(program, name, options)
+                    self.assertEqual(status, expected, report)
+                    if expected:
+                        self.assertEqual(report["code"], "stopped")
+                        self.assertIn("recursion limit exceeded in total", report["message"])
+                return
             options = fuzz.parser().parse_args([str(program.path), "--json", "--runs", "100"])
             try:
                 report, status = fuzz.test(program, name, options)
