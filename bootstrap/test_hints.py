@@ -243,20 +243,18 @@ HINTS = {
          ["!{alloc,state}"], "fn put[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)" + MAIN),
     ],
     "a vector of u8 as Bytes": [
-        ("fn main()->Unit = {\n let mut v=Vec[u8]()\n v.push(65)\n print_line(«v»)\n}",
-         "v is a vector of u8, not Bytes. Copy it with let mut b=byte_vec() and for i in 0..v.len { vec_push(mut b,v[i]) }, "
-         "then use vec_bytes(b)",
-         ["let mut b=byte_vec()", "for i in 0..v.len { vec_push(mut b,v[i]) }", "vec_bytes(b)"],
-         "fn main()->Unit = {\n let mut v=Vec[u8]()\n v.push(65)\n let mut b=byte_vec()\n"
-         " for i in 0..v.len { vec_push(mut b,v[i]) }\n print_line(vec_bytes(b))\n}"),
+        ("fn keep(in v:Vec[u8])->Bytes = «v»" + MAIN,
+         "this borrows bytes. To keep a copy, write vec_bytes(v)",
+         ["vec_bytes(v)"], "fn keep(in v:Vec[u8])->Bytes = vec_bytes(v)" + MAIN),
         ("fn cut(in v:Vec[u8],n:usize)->Bytes = «v[1..n]»" + MAIN,
-         "v is a vector of u8, not Bytes. Copy it with let mut b=byte_vec() and for i in 1..n { vec_push(mut b,v[i]) }, "
-         "then use vec_bytes(b)",
-         ["let mut b=byte_vec()", "for i in 1..n { vec_push(mut b,v[i]) }", "vec_bytes(b)"],
-         "fn cut(in v:Vec[u8],n:usize)->Bytes = {\n let mut b=byte_vec()\n for i in 1..n { vec_push(mut b,v[i]) }\n vec_bytes(b)\n}" + MAIN),
-        ("fn main()->Unit = {\n let b=byte_vec()\n print_line(«b»)\n}",
+         "this borrows bytes. To keep a copy, write vec_bytes(v[1..n])",
+         ["vec_bytes(v[1..n])"], "fn cut(in v:Vec[u8],n:usize)->Bytes = vec_bytes(v[1..n])" + MAIN),
+        ("fn keep(in b:ByteVec)->Bytes = «b»" + MAIN,
          "b is a ByteVec, not Bytes. Write vec_bytes(b)",
-         ["vec_bytes(b)"], "fn main()->Unit = {\n let b=byte_vec()\n print_line(vec_bytes(b))\n}"),
+         ["vec_bytes(b)"], "fn keep(in b:ByteVec)->Bytes = vec_bytes(b)" + MAIN),
+        ("fn id(s:Bytes)->Bytes = s\nfn keep(in b:ByteVec)->Bytes = id(«b»)" + MAIN,
+         "this function could keep bytes that change after the call. Pass vec_bytes(b) to make a copy",
+         ["vec_bytes(b)"], "fn id(s:Bytes)->Bytes = s\nfn keep(in b:ByteVec)->Bytes = id(vec_bytes(b))" + MAIN),
     ],
     "a ByteVec argument missing mut": [
         ("fn main()->Unit = {\n let mut out=byte_vec()\n vec_push(«out»,65)\n}",
@@ -291,7 +289,8 @@ HINTS = {
         ("fn main()->Unit = {\n let mut logs=Vec[ByteVec]()\n logs.push(byte_vec())\n vec_clear(«logs[0]»)\n}",
          "vec_clear needs a writable ByteVec. Pass a name or field with mut", [], None),
         ("fn main()->Unit = {\n let mut v=Vec[u8]()\n vec_clear(«v»)\n}",
-         "v is Vec[u8], but this place needs mut ByteVec", [], None),
+         "vec_clear needs a writable Vec[u8]. Pass mut v", ["mut v"],
+         "fn main()->Unit = {\n let mut v=Vec[u8]()\n vec_clear(mut v)\n}"),
     ],
     "a function that does not exist here": [
         ('fn main()->Unit = «println»("a")', "unknown function println. Write print_line(...) for text or print_num(...) for a number",

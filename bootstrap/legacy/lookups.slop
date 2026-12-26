@@ -146,6 +146,7 @@ fn replace_hint(in self:Compiler,target value:usize,t:Type)->Bytes = "cannot rea
 fn value_hint(in self:Compiler,id:usize)->Bytes = "unsupported expression"
 fn move_hint(in self:Compiler,id:usize)->Bytes = "expected a new owner or move"
 fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = "scoped storage requires a named loan or move"
+fn retained_bytes_hint(in self:Compiler,id:usize)->Bytes = bytes_hint(id)
 fn bytes_hint(in self:Compiler,id:usize)->Bytes = "a borrowed vector of u8 cannot become immutable Bytes"
 fn call_hint(in self:Compiler,id:usize)->Bytes = "unknown function"
 fn crowded_hint(in self:Compiler,d v:usize)->Bytes = "expected a variant with at most one payload"

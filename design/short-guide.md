@@ -52,7 +52,7 @@ Write the result type (`->Unit` for none) and `=`, even before `{`. Separate nam
 | --- | --- | --- |
 | `x:T` | Plain values: numbers, `Bool`, `Bytes`, unions, records without a `Vec`. Copied, read-only | `f(x)` |
 | `in xs:[T]` | Reading all or part of a `Vec` of plain elements | `f(xs)`, `f(xs[lo..hi])` |
-| `in g:Vec[Vec[T]]`, `in r:R`, `in b:Vec[u8]` | Reading a nested `Vec`, a record with a `Vec` field or a `Vec[u8]` | `f(g)` |
+| `in g:Vec[Vec[T]]`, `in r:R`, `in b:Vec[u8]` | Reading a nested vector, an owning record or a byte vector | `f(g)` |
 | `mut n:T`, `mut xs:Vec[T]` | Changing the caller's `let mut` variable, `mut` parameter or a field of one | `f(mut n)`, `f(mut p.x)` |
 | `mut xs:[T]` | Replacing entries in all or part of a `Vec` of plain elements with `xs.set(i,v)`. The length stays | `f(mut xs)`, `f(mut xs[lo..hi])` |
 
@@ -187,7 +187,9 @@ fn sort(mut xs:Vec[u32])->Unit !{state}
 | `contains(s,c)`, `starts_with(s,at,prefix)` | `Bool`: byte `c` is in `s`, `prefix` is at `s[at]` |
 | `compare_bytes(a,b)` | 0 less, 1 equal, 2 greater. `<` does not work on `Bytes` |
 
-A `Vec[u8]` is not `Bytes`: write it out byte by byte. To build text, start with `let mut t=byte_vec()`, add `vec_extend(mut t,s)` or `vec_push(mut t,c)` and end with `vec_bytes(t)`. This `ByteVec` also has `vec_len(t)` and `vec_clear(mut t)`. A contract or invariant reads `t.len` and `t[i]`. `number_text(n)` turns a `usize` into `Bytes`.
+Build bytes with `let mut t=byte_vec()` or `let mut t=Vec[u8]()`. Both support `vec_extend(mut t,s)`, `vec_push(mut t,c)`, `vec_len(t)` and `vec_clear(mut t)`. In contracts use `t.len` and `t[i]`. `number_text(n)` turns a `usize` into `Bytes`.
+
+`in src:[u8]` and `s:Bytes` accept `Bytes`. They can also borrow a `ByteVec`, `Vec[u8]` or byte range without copying if the function can't keep it. Call `print_bytes(t)` directly. To keep a copy, use `vec_bytes(t)`. Outside `scratch`, it lasts for the whole program.
 
 ```slop
 use std.lines.{next_line}

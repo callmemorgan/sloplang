@@ -66,6 +66,7 @@ class VectorProof(unittest.TestCase):
         for file, before, after in (
             ("byte_vec.h", b"v->len = end;", b"v->len = end+1;"),
             ("collections.h", b"cap <= PTRDIFF_MAX - sizeof *b", b"cap <= PTRDIFF_MAX"),
+            ("vector.h", b"owner->cap = v.cap", b"owner->cap = v.len"),
             ("vector.h", b"index < len", b"index <= len"),
             ("vector.h", b"owner->len * width", b"end * width"),
             ("vector.h", b"--owner->len", b"owner->len--"),

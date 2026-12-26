@@ -69,7 +69,7 @@ fn mark_step(mut self:Compiler,id:usize,name:Bytes)->Unit = {
 # hook and the guards that prove room on a final, possibly exiting pass.
 # The separate progress job also pins the one-call analysis and proves
 # the arithmetic of its increasing steps.
-PASS_RULE = "dc89ebe104e248cb6449be92e08db498d5c898778a6f643c8039b005f806fd80"
+PASS_RULE = "bd3793d5991e2a069c669fdd3b61dfcc32bd7e10a8d6b21e71200333cc46a9c6"
 
 
 def pass_digest(functions):

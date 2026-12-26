@@ -60,6 +60,27 @@ fn check_named_path(mut self:Compiler,id:usize)->Unit = {
  else check_field(id,is_kind(id,KProject))
 }
 
+// The type of a path that nobody has checked yet
+fn place_type(in self:Compiler,n:usize)->Type = {
+ let k=node_kind(n)
+ let base=if arity(n)>0 then place_type(child(n,0)) else TUnknown
+ if k==KName then read_type(binding_type(text(n)))
+ else if k==KVariable then base
+ else if (k==KIndex || k==KSlotIndex) && (vector(base) || vector_view(base)) then element(base)
+ else if k==KField || k==KProject || k==KLength then field_type(type_id(base),original(child(n,1)))
+ else TUnknown
+}
+
+fn field_type(in self:Compiler,d:usize,name:Bytes)->Type = {
+ let mut t=TUnknown
+ if d!=0 && is_kind(d,KRecord) {
+  for i in 1..record_end(d) {
+   if original(child(child(d,i),0))==name { t=member_type(d,i) }
+  }
+ }
+ t
+}
+
 // The first projection on a local uses the original NAME leaf. Later
 // projections and fields on computed values take an expression as their base.
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {

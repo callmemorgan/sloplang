@@ -24,8 +24,10 @@ fn put(mut v:Vec[u16],x:usize)->usize !{state} = x
 fn at(mut d:[u16],x:usize)->usize !{state} = x
 fn give(s:Bytes,mut b:Bytes,mut d:[u16])->Unit !{state} = { b="" }
 fn move_on(r:R,mut q:R,mut d:[u16])->Unit !{state} = { q=R("",0) }
+fn retain(s:Bytes)->Bytes = s
+fn append(s:Bytes,mut d:Vec[u8])->Unit = vec_extend(mut d,s)
 fn peek(in self:[u16])->u16 = self[0]
-pub fn f(in x:[u16],mut y z:[u16],mut v w:Vec[u16],mut p:P,s:Bytes,in t:[u8],mut u:[u8],c:Bool)->u16 !{alloc,state} = {
+pub fn f(in x:[u16],mut y z:[u16],mut v w:Vec[u16],mut p:P,s:Bytes,in t:[u8],mut u:[u8],mut a1 a2:Vec[u8],mut bytes:ByteVec,c:Bool)->u16 !{alloc,state} = {
  BODY
  0
 }
@@ -120,6 +122,10 @@ WRONG = (
     ("let a=y[0..2]\n fill(mut z[0..2],3)\n let e=y[0]", [rename("z", "a")], "borrow_mode"),
     ("z.set(0,3)", [rename("z", "x")], "borrow_mode"),
     ("copy(x,mut v)", [argument("copy", 1, lambda n: ["variable", *n[1:]])], "borrow_mode"),
+    ("append(a1,mut a2)", [rename("a1", "a2")], "loan_conflict"),
+    ("vec_extend(mut a1,a2[0..1])", [rename("a2", "a1")], "loan_conflict"),
+    ("let b=retain(s)", [rename("s", "a1")], "byte_loan"),
+    ("let b=retain(s)", [rename("s", "bytes")], "byte_loan"),
     # Bytes never change, so nothing may keep a writable slice as Bytes.
     ("let a=t[0..2]", [rename("t", "u")], "byte_loan"),
     ("let a=t", [rename("t", "u")], "byte_loan"),
@@ -130,6 +136,7 @@ WRONG = (
 )
 # These copy a value before the call or only read a view before the write.
 RIGHT = (
+    "let b=vec_bytes(u)\n let d=retain(b)\n append(a1,mut a2)\n vec_extend(mut bytes,a1)",
     'let mut b="abc"\n give(b,mut b,mut y)',
     'let mut q=R("a",1)\n move_on(q,mut q,mut y)',
     "let a=y[0..2]\n let b=a[0..1]\n let e=b[0]\n y.set(0,e)\n let d=y[0..1]\n let g=d[0]",

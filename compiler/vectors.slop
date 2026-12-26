@@ -174,11 +174,11 @@ fn check_slice(mut self:Compiler,id:usize)->Unit = {
  else if is_kind(base,KSlice) then check_slice(base)
  else check_named_path(base)
  let t=inferred_type(base)
- need(t==TBytes || vector(t) || vector_view(t),id,"expected a byte slice or vector")
- if t!=TBytes { need(!owner(element(t)),id,"a slice needs copyable elements") }
+ need(t==TBytes || t==TByteVec || vector(t) || vector_view(t),id,"expected a byte slice or vector")
+ if t!=TBytes && t!=TByteVec { need(!owner(element(t)),id,"a slice needs copyable elements") }
  check(child(id,1),TUsize)
  check(child(id,2),TUsize)
- annotate(id,if t==TBytes then TBytes else TVectorView(type_key(t)))
+ annotate(id,if t==TBytes then TBytes else TVectorView(if t==TByteVec then "0Vu8" else type_key(t)))
 }
 
 // A slice parameter accepts an existing loan or a place that owns the
@@ -228,13 +228,19 @@ fn check_slice_loan(mut self:Compiler,id:usize,want:Type,name:Bytes,index:usize)
  }
 }
 
-// A function can read a writable [u8] as Bytes while it runs. The caller may
-// change the storage right after, so the callee must have no way to keep it.
-fn written_bytes(in self:Compiler,id:usize)->Bool =
- if is_kind(id,KSlice) && !is_kind(child(id,0),KName) then written_bytes(child(id,0))
- else (is_kind(id,KSlice) || is_kind(id,KVariable)) && lends_bytes(binding_type(spelling(id,0)))
+// Only an argument to a known function can borrow as Bytes. Keep its
+// checked type and place until emission, including through nested ranges.
+fn byte_storage(t:Type)->Bool =
+ t==TByteVec || t==TByteView || ((vector(t) || vector_view(t)) && element(t)==TU8)
 
-fn lends_bytes(t:Type)->Bool = slice_loan(t) && element(t)==TU8
+fn byte_source(in self:Compiler,id:usize)->Bool = {
+ let k=node_kind(id)
+ if k==KSlice then !lent_range(id) && byte_source(child(id,0))
+ else if k==KName then byte_storage(read_type(binding_type(text(id))))
+ else if k==KMethod then spelling(id,1)=="view" && byte_storage(place_type(child(id,0)))
+ else if k==KCall then named_call(id,"vec_view") && binding_type("vec_view")==TUnknown && return_type("vec_view")==TByteView
+ else k!=KBorrowMut && (path_parts(id)>0 || indexed_path(id)) && byte_storage(place_type(id))
+}
 
 fn keeps_no_bytes(in self:Compiler,decl:Option[NodeId],name:Bytes)->Bool = {
  let mut safe=independent(return_type(name))
@@ -246,12 +252,22 @@ fn keeps_no_bytes(in self:Compiler,decl:Option[NodeId],name:Bytes)->Bool = {
  safe
 }
 
-fn check_written_bytes(mut self:Compiler,id:usize,decl:Option[NodeId],name:Bytes,index:usize)->Unit = {
- if !keeps_no_bytes(decl,name) {
-  report(source_span(NodeId(id)),"byte_loan","this function could keep bytes that change after the call. It has to return Unit, a number, a Bool or a vector of these. Its other parameters can have these types or be Bytes, but not mut Bytes",
-   "Bytes",diagnostic_type(TSliceLoan("0Vu8")),name,index)
+fn check_byte_source(mut self:Compiler,id:usize,decl:Option[NodeId],name:Bytes,index:usize,want:Type)->Unit = {
+ if inferred_type(id)==TUnknown {
+  if is_kind(id,KSlice) then check_slice(id)
+  else if is_kind(id,KMethod) then check_method(id)
+  else if is_kind(id,KCall) then check_call(call_site(NodeId(id)))
+  else check_named_path(id)
  }
- check_slice_argument(id,TUnknown,name,index)
+ let actual=inferred_type(id)
+ need(byte_storage(actual),id,"expected byte storage")
+ if name=="vec_view" { need(!view_type(actual),id,"this is already a view") }
+ // vec_bytes takes its own copy. A loan into a Bytes parameter must
+ // leave no way to observe the storage once the call has finished.
+ if want==TBytes && !keeps_no_bytes(decl,name) {
+  report(source_span(NodeId(id)),"byte_loan",retained_bytes_hint(id),
+   "Bytes",diagnostic_type(actual),name,index)
+ }
 }
 
 fn lent_type(t:Type)->Type = TSliceLoan(if t==TByteVec then "0Vu8" else type_key(t))
@@ -278,13 +294,44 @@ fn emit_slice(mut self:Compiler,id:usize)->Unit = {
   write("))")
  } else if !vector_view(t) then render(id,if named then "slice(v_$0, $1, $2)" else "slice($0, $1, $2)")
  else {
-  let whole=vector(inferred_type(child(id,0)))
+  let base=inferred_type(child(id,0))
   write("slop_vec_slice(")
-  if whole { write("slop_vec_view(") }
+  if vector(base) then write("slop_vec_view(")
+  else if base==TByteVec { write("slop_slice_view(slop_byte_loan(") }
   render(id,if named then "v_$0" else "$0")
-  if whole { write(")") }
+  if vector(base) then write(")")
+  else if base==TByteVec { write("))") }
   render(id,", $1, $2, sizeof(")
   write_type(element(t))
   write("))")
+ }
+}
+
+// ByteView already has the Bytes layout. No conversion below takes a
+// second look at the source or allocates storage for a loan.
+fn emit_byte_read(mut self:Compiler,id i:usize)->Unit = {
+ let t=inferred_type(child(id,i))
+ if t==TByteVec then write("sl_vec_view(")
+ else if t!=TByteView { write("slop_view_bytes(") }
+ if vector(t) { write("slop_vec_view(") }
+ operand(id,i)
+ if vector(t) { write(")") }
+ if t!=TByteView { write(")") }
+}
+
+fn byte_builder(name:Bytes)->Bool =
+ name=="vec_bytes" || name=="vec_extend" || name=="vec_push" || name=="vec_clear" || name=="vec_len" || name=="vec_view"
+
+fn emit_byte_builder(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,0)
+ if name=="vec_extend" then render(id,"slop_vec_extend_bytes($*)")
+ else if name=="vec_push" then render(id,"SL_VEC_PUSH(uint8_t, $1, ($2))")
+ else if name=="vec_clear" then render(id,"slop_vec_reset($1)")
+ else if name=="vec_len" then render(id,"($1).len")
+ else if name=="vec_view" then emit_byte_read(id,1)
+ else {
+  write("sl_view_bytes(")
+  emit_byte_read(id,1)
+  write(")")
  }
 }

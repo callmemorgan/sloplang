@@ -20,6 +20,7 @@ else:
 
 WRITES = ("exclusive", "exclusive_slice")
 LENT = ("0V", "ByteView")
+BYTE_STORAGE = ("0Vu8", "ByteVec", "ByteView")
 
 
 def place(node):
@@ -288,6 +289,11 @@ def check(program):
         of them has to leave all the others alone. Ranges of one owner
         count as overlapping, whatever their bounds are.
         """
+        if operation(node) == "extend":
+            _, dst, src = node.args
+            if any(overlaps(place(dst), origin(q, scope)) for q in touched(src)):
+                program.reject(fn, src, "loan_conflict", "cannot extend a vector from its own storage")
+            return
         target = program.functions.get(node.args[0].text)
         if node.kind == "indirect_call" or target is None or all(mode not in WRITES for _, _, mode in target.params):
             return
@@ -307,8 +313,9 @@ def check(program):
                 lent.append(path)
             elif mode != "values" or keeps(ty):
                 shown = [path] if arg is None else [origin(p, scope) for p in shows(arg)]
-                # A value was copied before the loan began, unless it shows the bytes of a writable slice.
-                seen += [p for p in shown if p and (mode != "values" or p[0] in slices)]
+                # A Bytes parameter can also be a loan of vector storage.
+                seen += [p for p in shown if p and (mode != "values" or p[0] in byte_owners or
+                                                    arg is not None and arg.ty in BYTE_STORAGE)]
 
     def keeps(ty):
         """Can a value of this type show bytes that belong to someone else?"""
@@ -318,23 +325,40 @@ def check(program):
     def passing(node, scope):
         """Bytes never change, so a callee may keep a Bytes argument.
 
-        A writable [u8] can stand for one only if the callee has nowhere to
-        put it. Otherwise a later write would change a value that the proof
-        treats as fixed.
+        When the argument borrows storage, a result or a writable output
+        could outlive it. An explicit snapshot makes an independent copy.
         """
-        for arg in node.args[1:]:
-            path = next((p for p in (origin(q, scope) for q in shows(arg)) if len(p) == 1 and slices.get(p[0]) == "u8"), ())
-            if not path or arg.kind == "slice" and arg.args[0].kind == "borrow_mut" or arg.ty in program.bounds:
+        if operation(node) in ("snapshot", "view"):
+            return
+        target = program.functions.get(node.args[0].text)
+        for i, arg in enumerate(node.args[1:], int(node.kind == "implicit_call")):
+            if arg.ty in program.bounds or arg.kind == "borrow_mut" or (
+                    arg.kind == "slice" and arg.args[0].kind == "borrow_mut"):
                 continue
-            target = program.functions.get(node.args[0].text)
-            outputs = [ty for _, ty, mode in target.params if mode == "exclusive"] if target else []
+            if target:
+                name, ty, mode = target.params[i]
+                if (ty, mode) not in (("Bytes", "values"), ("u8", "borrowed")):
+                    continue
+                # A specialized [T] is a typed view. Only a literal [u8]
+                # can expose Bytes, even when T happens to be u8.
+                if mode == "borrowed" and target.template:
+                    ref = next(group.args[-1] for group in target.node.args[1].args
+                               if any(n.text == name for n in group.args[:-1]))
+                    if program.source(target, ref) != "u8":
+                        continue
+            path = next((p for p in (origin(q, scope) for q in shows(arg))
+                         if p and (arg.ty in BYTE_STORAGE or p[0] in byte_owners)), ())
+            if not path:
+                continue
+            outputs = [ty for _, ty, mode in target.params if mode in WRITES] if target else []
             if node.kind == "indirect_call" or any(map(keeps, (node.ty, *outputs))):
-                program.reject(fn, arg, "byte_loan", "this call could keep a writable slice as immutable Bytes",
+                program.reject(fn, arg, "byte_loan", "this call could keep borrowed storage as immutable Bytes",
                                owner=path[0])
 
     for fn in program.functions.values():
         loans = {name for name, _, mode in fn.params if mode in ("borrowed", "shared", *WRITES)}
         slices = {name: ty for name, ty, mode in fn.params if mode == "exclusive_slice"}
+        byte_owners = {name for name, ty, _ in fn.params if ty in BYTE_STORAGE or slices.get(name) == "u8"}
         visit(fn.body, Scope())
         views += check_views(program, fn)
     return {"moves": moves, "named_views": views}

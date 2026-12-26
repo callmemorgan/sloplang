@@ -55,8 +55,11 @@ fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)
   }
   need(t!=TUnknown,child(id,i),"unknown field")
  }
- if want!=TUnknown && !same_type(t,want) {
-  report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",diagnostic_type(want),diagnostic_type(t),callee,position)
+ // Only the built-in byte builders accept either owner. A user-defined
+ // mut ByteVec parameter still requires exactly that descriptor.
+ let bytes=want==TByteSlot && (t==TByteVec || (vector(t) && element(t)==TU8))
+ if want!=TUnknown && !bytes && !same_type(t,want) {
+  report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",diagnostic_type(if want==TByteSlot then TByteVec else want),diagnostic_type(t),callee,position)
  }
  annotate(id,t)
 }

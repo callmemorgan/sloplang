@@ -699,7 +699,6 @@ fn main()->Unit = ()
             "let x = v.len",
             "let x = v[0]",
             "let same = v==v",
-            "print_bytes(v)",
             "print_view(v)",
             "let x = vec_len(buffer())",
         ])
@@ -757,7 +756,6 @@ fn main()->Unit = ()
             "let n = vec_view(v).len",
             "let b = vec_view(v)[0]",
             "let mut s = \"\"\ns = vec_view(v)",
-            "print_bytes(vec_view(v))",
             "print_view(if true then vec_view(v) else vec_view(v))",
             "{ let w = vec_view(v) }\nprint_view(w)",
         ])
@@ -766,14 +764,11 @@ fn main()->Unit = ()
             "let copy = move(w)",
             "w = vec_view(v)",
             "let bytes = w[0..1]",
-            "let n = vec_len(w)",
             "let n = w.missing",
             "let b = w[false]",
             "w[0] = 1",
-            "print_bytes(w)",
             "print_view(if false then w else w)",
             "print_view(view_bytes(w))",
-            "let mut dst = byte_vec()\nvec_extend(mut dst,w)",
         ])
 
     def test_no_write_before_the_last_read_of_a_view(self):

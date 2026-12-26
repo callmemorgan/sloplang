@@ -224,7 +224,7 @@ fn main()->Unit = {
         for statement in (
             "push(v,1)", "push(mut fixed,1)", "push(mut v.data,1)",
             "let w = vec_view(v)\nprint_num(length(w))",
-            "let w = vec_view(v)\nprint_line(vec_bytes(w))",
+            "let w = vec_view(v)\nprint_line(vec_bytes(move(w)))",
             "let x = move(v)\nprint_num(length(v))",
             "let x = move(v)\npush(mut v,1)",
         ):
@@ -245,7 +245,7 @@ fn main()->Unit = match fresh() { Ok(v) => push(mut v,1), Err(n) => () }
                 "let y = x", "let y = move(x)", "x = byte_vec()", "let y = byte_vec()\nx = move(y)",
                 "if false then { let y = move(x) } else ()",
                 "for i in 0..1 { let y = move(x) }", "scratch { let y = move(x) }",
-                "let view = vec_view(x)\nprint_line(vec_bytes(view))",
+                "let view = vec_view(x)\nlet saved:Bytes=view",
             ]
             if mode == "in":
                 statements += ["vec_push(mut x,1)", "push(mut x,1)", "vec_clear(mut x)"]

@@ -169,6 +169,8 @@ fn emit_call(mut self:Compiler,id:usize)->Unit =
  else if number_of(child(id,0))!=0 && is_kind(number_of(child(id,0)),KCallback) then
   render(id,if !has_environment(number_of(child(id,0))) then "v_$0($*)"
     else if arity(id)==1 then "v_$0.call(v_$0.scope)" else "v_$0.call(v_$0.scope, $*)")
+ else if !compiler_mode() && arity(id)>1 && (vector(inferred_type(child(id,1))) || view_type(inferred_type(child(id,1)))) &&
+         byte_builder(spelling(id,0)) then emit_byte_builder(id)
  else render(id,"sl_$0($*)")
 
 fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit expression")
@@ -238,12 +240,15 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
    let arg=child(id,i)
    let given=inferred_type(arg)
    let lent=is_kind(arg,KBorrowMut)
-   let want=if !compiler_mode() && (lent || vector(given) || vector_view(given)) then
+   let want=if !compiler_mode() && (lent || vector(given) || vector_view(given) || given==TByteVec) then
      argument_type(spelling(id,0),if receiver then i else i-1) else TUnknown
-   let borrow=(vector(given) && vector_view(want)) || (vector_view(given) && want==TBytes)
-   if borrow { write(if want==TBytes then "slop_view_bytes(" else "slop_vec_view(") }
-   if lent && slice_loan(want) then emit_slice_loan(arg) else operand(id,i)
-   if borrow { write(")") }
+   if lent && slice_loan(want) then emit_slice_loan(arg)
+   else if want==TBytes && byte_storage(given) then emit_byte_read(id,i)
+   else if vector(given) && vector_view(want) then {
+    write("slop_vec_view(")
+    operand(id,i)
+    write(")")
+   } else operand(id,i)
   } else {
    let n=child(id,i)
    if is_kind(n,KLoop) || is_kind(n,KRangeLoop) { mark_pass_counters(id,first,i) }

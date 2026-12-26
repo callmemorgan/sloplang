@@ -337,7 +337,9 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
 
 The [runnable pipeline](../examples/pipeline.slop) passes both the full input and smaller windows. A temporary slice lasts through the call. A named slice like `let window=xs[1..xs.len]` keeps the owner borrowed until its last use. You can index or reslice it. You cannot mutate, store, return or capture it. To keep independent storage, use [`copy(window)`](../std/vec.slop).
 
-Use `in xs:[T]` in a generic helper for copyable vector elements, including `u8`. The literal spelling `in src:[u8]` keeps its original meaning of immutable `Bytes`. A range of a growable `Vec[u8]` cannot become `Bytes`. Use a generic slice helper to read it.
+A byte reader such as `fn size(in src:[u8])->usize = src.len` accepts `Bytes`, `ByteVec`, `Vec[u8]` and byte ranges. Write `size(v)` or `size(v[lo..hi])`. The same works for `src:Bytes`, including `print_bytes(v)`. Lending passes the address and length without copying. A generic `in xs:[T]` still takes a typed view, including when `T` is `u8`.
+
+A function that could keep the bytes, such as `fn id(s:Bytes)->Bytes = s`, needs an independent copy. Write `id(vec_bytes(v))`. Slop checks the signature even if the function body never saves the bytes. The [loan rules](#writable-slices) apply to both byte vectors and writable slices.
 
 ### Writable slices
 
@@ -362,7 +364,7 @@ A writable loan prevents another loan of the same owner in the same call, even w
 
 On vectors and writable slices, `xs.set(i,xs[i]+1)` reads the old value before writing. You can also write `xs.set(xs.len-1,xs[0])` or append a copy with `xs.push(xs[0])` on a nonempty vector. Plain arguments may read the receiver but cannot change or move it. For example, `xs.push(xs.pop())` is an error.
 
-You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
+You can pass a writable slice to `in xs:[T]` or lend a range of it. A `mut dst:[u8]` can also go to `Bytes` or `in src:[u8]`, as in `print_line(dst)`. When lending bytes, the result may be `Unit`, a number, a `Bool` or a vector of these. Other parameters can use those types, read-only bytes or slices of plain numbers. A `mut s:Bytes` parameter would let the function keep a pointer, so the call needs an explicit copy.
 
 In `ensures`, `dst[i]` is the element after the call, and `old(dst[i])` is the element before it. The index can refer to a name introduced later, such as a loop variable or `out`, and that name takes its current value. A parameter in the index keeps its value from before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other element types, use `--no-verify`.
 
@@ -489,7 +491,9 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `run_copies(n,replies,ends,ctx,work)` calls `fn work(ctx:T,i:usize)->Bytes` for each `i<n` in its own copy of the program. The caller gets the replies in order. On failure, the call returns `false` and leaves both output buffers unchanged. Other changes stay in each copy unless you use [`heap_share`](../bootstrap/README.md#build-one-result-together). Allow `alloc`, `parallel`, `process` and the visitor's effects. It needs a native target and `--no-verify`. See [what a copy can do](../bootstrap/README.md#copies-of-a-program).
 
-`let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until its last use. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
+Start with `let mut data=byte_vec()` or `let mut data=Vec[u8]()`. Both support `vec_push(mut data,65)`, `vec_extend(mut data,"BC")`, `vec_len(data)`, `vec_clear(mut data)` and `vec_view(data)`. Extend from another byte vector or a range of it with `vec_extend(mut data,other[lo..hi])`. A view prevents mutation and moves until its last use.
+
+`vec_bytes(data)` copies the bytes into the current `scratch` block or, outside one, into storage that lasts for the whole program. For repeated reads, lend the vector directly. The two owner types remain distinct for `move`, returns and writable parameters. A `Buffer` is a separate, shared handle. Both vector types release their storage on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 
 Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 

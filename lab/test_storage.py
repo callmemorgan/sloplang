@@ -263,6 +263,27 @@ int main(void) {
         self.verify(SUFFIX.replace("src[1..src.len]", "src[0..src.len-1]"), "postcondition")
         self.verify(SUFFIX.replace(" && src.len<=isize.max-24", ""), "storage_limit")
 
+    def test_lent_bytes_and_explicit_snapshots_for_both_owners(self):
+        source = """fn label[T:Copy](in s:[T])->Bytes ensures out=="fixed" = "fixed"
+fn size(in s:[u8])->usize ensures out==s.len = s.len
+fn count(s:Bytes)->usize ensures out==s.len = s.len
+fn main()->usize ensures out==0 = {
+ let mut src=Vec[u8]()
+ let mut dst=byte_vec()
+ vec_extend(mut src,"ABC")
+ vec_extend(mut dst,src)
+ let n=size(src)+size(dst)+count(src)+count(dst)
+ let snapshot=vec_bytes(src[1..3])
+ vec_clear(mut src)
+ vec_push(mut src,42)
+ if label(src)=="fixed" && n==12 && snapshot=="BC" && vec_len(src)==1 then 0 else 1
+}
+"""
+        code, _ = self.verify(source)
+        self.trace(code, 2)
+        self.verify(source, target="wasm32-wasi")
+        self.verify(source.replace('snapshot=="BC"', 'snapshot=="AB"'), "postcondition")
+
     def test_snapshot_requires_space_for_the_arena_header(self):
         source = """fn copy(in src:ByteVec)->Bytes
  requires src.len<=isize.max-24

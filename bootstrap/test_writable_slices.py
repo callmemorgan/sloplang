@@ -767,10 +767,76 @@ fn mix(mut v:[usize],n x:usize)->usize = {
                     self.compile(head + f" let m=w.len\n {write}\n}}" + MAIN)
                     self.compile(head.replace(f"let w={view}\n", f"{{ let w={view} }}\n") + f" {write}\n}}" + MAIN)
 
+    def test_byte_owners_lend_without_a_copy_and_snapshots_outlive_growth(self):
+        source = """fn show(in s:[u8])->Unit !{io} = print_bytes(s)
+fn save(s:Bytes)->Bytes = s
+fn main(in src:[u8])->Unit = {
+ let mut left=Vec[u8]()
+ let mut right=byte_vec()
+ show(left)
+ show(right)
+ vec_extend(mut left,src)
+ vec_extend(mut right,left)
+ let snap=save(vec_bytes(left))
+ for i in 0..src.len {
+  if i%2==0 then vec_push(mut left,src[i]) else vec_push(mut right,src[i])
+ }
+ show(left)
+ print_bytes(right)
+ let tail=right[src.len..vec_len(right)]
+ vec_extend(mut left,tail)
+ let w=vec_view(left)
+ show(w)
+ vec_extend(mut right,w)
+ show(vec_view(right))
+ show(left[1..vec_len(w)])
+ vec_clear(mut left)
+ vec_clear(mut right)
+ print_bytes(snap)
+}
+"""
+        code = self.compile(source)
+        self.assertIn(b"sl_0_show(slop_view_bytes(slop_vec_view(", code)
+        self.assertIn(b"sl_0_show(sl_vec_view(", code)
+        self.assertEqual(code.count(b"sl_view_bytes("), 1)
+        self.assertNotIn(b"sl_vec_bytes(", code)
+        exe = self.build(source, *SANITIZERS)
+        rng = random.Random(303)
+        for size in [1, 2, 3, 254, 255, 256, 4097, *[rng.randrange(1, 2048) for _ in range(24)]]:
+            data = rng.randbytes(size)
+            left, right = data + data[::2], data + data[1::2]
+            joined = left + data[1::2]
+            run = subprocess.run([exe], input=data, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stderr), (0, b""))
+            self.assertEqual(run.stdout, left + right + joined + right + joined + joined[1:] + data)
+
+    def test_byte_loans_protect_the_owner_in_both_orders(self):
+        helpers = """fn first(in a:[u8],mut b:[u8])->Unit = ()
+fn last(mut b:[u8],a:Bytes)->Unit = ()
+fn id(in a:[u8])->Bytes = a
+fn touch(mut a:[u8])->usize = 0
+"""
+        for kind in ("Vec[u8]", "ByteVec"):
+            for read in ("v", "v[0..1]", "v[0..1][0..0]", "vec_view(v)", "v.view()" if kind == "Vec[u8]" else "v[1..1]"):
+                prefix = helpers + f"fn f(mut v w:{kind})->Unit = {{\n"
+                for pattern in ("first(READ,mut v)", "last(mut v,READ)", "vec_extend(mut v,READ)"):
+                    with self.subTest(kind=kind, read=read, pattern=pattern):
+                        self.compile(prefix + pattern.replace("mut v", "mut w").replace("READ", read) + "\n}" + MAIN)
+                        self.reject(prefix + pattern.replace("READ", read) + "\n}" + MAIN, "overlapping access", "loan_conflict")
+                self.reject(prefix + f"print_bytes(id({read}))\n}}" + MAIN, "Pass vec_bytes(", "byte_loan")
+                self.compile(prefix + f"print_bytes(id(vec_bytes({read})))\n}}" + MAIN)
+            self.reject(prefix + "print_bytes(v[touch(mut v)..1])\n}" + MAIN, "overlapping access", "loan_conflict")
+            self.reject(prefix + "let part=v[0..1]\n vec_clear(mut v)\n print_bytes(part)\n}" + MAIN, "live view", "live_view")
+            self.reject(prefix + "let part=vec_view(v)\n vec_clear(mut v)\n print_bytes(part)\n}" + MAIN, "live view", "live_view")
+        self.reject("fn f(mut v:Vec[u16])->Unit = vec_extend(mut v,\"x\")" + MAIN, "type mismatch")
+        self.reject("fn g(mut b:ByteVec)->Unit = ()\nfn f(mut v:Vec[u8])->Unit = g(mut v)" + MAIN, "type mismatch")
+        self.reject("fn f()->Unit = print_bytes(Vec[u8]())" + MAIN, "owner")
+        self.reject("fn f(mut v:Vec[u8])->Unit = { let mut s=\"\"\n scratch { s=vec_bytes(v) }\n}" + MAIN,
+                    "scratch value cannot escape")
+
     def test_a_function_that_keeps_nothing_can_read_the_bytes(self):
         self.assertEqual(self.outputs(READS), ["abaaa", "200", "10", "bba", "17", "", "2baaa", "bba", "0"])
-        kept = ("this function could keep bytes that change after the call. It has to return Unit, a number, a Bool or a vector "
-                "of these. Its other parameters can have these types or be Bytes, but not mut Bytes")
+        kept = "this function could keep bytes that change after the call. Pass vec_bytes(d) to make a copy"
         for callee, call in (
                 ("->Bytes = xs", "print_line(g(d))"), ("->Result[Unit,Bytes] = Err(xs)", "let r=g(d)"),
                 ("->Box = Box(xs)", "let r=g(d)"), ("->Box = Box(xs)", "let r=Box(d)"),
@@ -788,7 +854,8 @@ fn f(mut d:[u8])->Unit = {{
  let mut row=Vec[Bytes]()
  {call}
 }}"""
-            self.reject(source + MAIN, kept, "byte_loan")
+            for kind in ("mut d:[u8]", "mut d:Vec[u8]", "mut d:ByteVec"):
+                self.reject(source.replace("mut d:[u8]", kind) + MAIN, kept, "byte_loan")
             # The same call is fine with bytes that never change.
             self.compile(source.replace("mut d:[u8]", "in d:[u8]") + MAIN)
         read = "fn g(in xs:[u8],n:usize)->usize = xs.len\nfn put(mut xs:[u8])->usize = 0\n"
@@ -797,9 +864,9 @@ fn f(mut d:[u8])->Unit = {{
                 ("mut d:[u8])->usize = g(d,put(mut d))", conflict), ("mut d:[u8])->usize = g(d[put(mut d)..1],2)", conflict),
                 ("mut d:[u8])->usize = g(mut d,1)", "Leave out mut and write d"),
                 ("mut d:[u16])->usize = g(d,1)", "d is [u16], but this place needs Bytes"),
-                ("mut d:[u8])->usize = { let w=d[0..1]\n g(w,1) }", "not Bytes. Copy it"),
-                ("mut d:Vec[u8])->usize = g(d,1)", "not Bytes. Copy it"),
-                ("mut d:[u8],h:Size)->usize = h(d)", "not Bytes. Copy it")):
+                ("mut d:Vec[u8])->usize = g(d,put(mut d))", conflict),
+                ("mut d:ByteVec)->usize = g(d,put(mut d))", conflict),
+                ("mut d:[u8],h:Size)->usize = h(d)", "To keep a copy, write vec_bytes(")):
             self.reject(f"type Size = fn(Bytes)->usize !{{}}\n{read}fn f({body}{MAIN}", reason)
 
     def test_a_writable_slice_has_no_other_use(self):
@@ -836,8 +903,8 @@ fn f(mut d:[u8])->Unit = {{
                 ("mut v:[Unit])->Unit = ()", "Unit has no value to pass"),
                 ("mut v:[u32])->u32 !{} = 1", "missing effect"),
                 ("mut v:[u8])->Bytes = text(v)", kept), ("mut v:[u8])->Bytes = text(v[0..1])", kept),
-                ("mut v:[u8])->Bytes = v", "not Bytes. Copy it"),
-                ("mut v:[u8])->Bytes = v[0..1]", "not Bytes. Copy it"),
+                ("mut v:[u8])->Bytes = v", "To keep a copy, write vec_bytes("),
+                ("mut v:[u8])->Bytes = v[0..1]", "To keep a copy, write vec_bytes("),
                 ("mut v:[Bytes])->Unit = { scratch { v.set(0,number_text(3)) } }", scratch),
                 ("mut v:[Bytes])->Unit = { scratch { any(mut v[0..1]) } }", scratch),
                 ("mut v:[u32])->Result[Unit,usize] = Ok(take(mut v))", "mutable call requires a statement")):

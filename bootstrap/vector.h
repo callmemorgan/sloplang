@@ -46,6 +46,17 @@ static inline void slop_vec_drop(SlopVec *owner) {
 #endif
 }
 
+// A Vec[u8] has the same byte width and growth limit as a ByteVec.
+// Pass a separate descriptor so C never aliases the two struct types.
+// The caller has excluded all loans of owner, including through bytes.
+static inline void slop_vec_extend_bytes(SlopVec *owner, Bytes bytes) {
+    ByteVec v = {.data = owner->data, .len = owner->len, .cap = owner->cap};
+    sl_vec_extend(&v, bytes);
+    owner->data = v.data;
+    owner->len = v.len;
+    owner->cap = v.cap;
+}
+
 static inline SlopView slop_vec_view(SlopVec owner) {
     return (SlopView){owner.data, owner.len};
 }

@@ -205,6 +205,13 @@ fn text(in p:R,at n from:usize,c:u8)->Bytes = {
   vec_extend(mut t,number_text(n))
   vec_bytes(t)
 }
+fn bytes_copy(s:Bytes)->Bytes = {
+  let mut t=Vec[u8]()
+  vec_extend(mut t,s)
+  print_bytes(t)
+  scratch { print_bytes(vec_bytes(t)) }
+  vec_bytes(t)
+}
 fn restart(mut t:ByteVec)->usize = {
   vec_clear(mut t)
   vec_len(t)

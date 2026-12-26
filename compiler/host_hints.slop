@@ -303,7 +303,7 @@ fn mentions_place(in self:Compiler,loan n:usize)->Bool = {
 // The byte-vector primitives take their writable argument first. Showing
 // both read types would hide the missing mut and print ByteVec twice.
 fn byte_slot_hint(in self:Compiler,call id:usize)->Bytes = {
- let need=join_bytes(callee_text(call)," needs a writable ByteVec")
+ let need=join_bytes(callee_text(call),if vector(inferred_type(id)) then " needs a writable Vec[u8]" else " needs a writable ByteVec")
  let root=if path_parts(id)==0 then "" else place_root(id)
  let place=if root=="" then "" else protected_place(id)
  if is_kind(id,KCall) then join_bytes(need,". Give it a name with let mut first, then pass it with mut")
@@ -321,7 +321,7 @@ fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = {
  let name=receiver_text(id)
  let reads=(owner(read_type(actual)) && owner(want)) || (want==TBytes && vector_view(read_type(actual)))
  if is_kind(id,KBorrowMut) && reads then sentence("this place only reads ",name,join_bytes(". Leave out mut and write ",name))
- else if want==TByteSlot && actual==TByteVec && p!=0 && is_kind(p,KCall) then byte_slot_hint(p,id)
+ else if want==TByteSlot && byte_storage(actual) && !view_type(actual) && p!=0 && is_kind(p,KCall) then byte_slot_hint(p,id)
  else if want==TBytes && read_type(actual)==TByteVec && named then
   sentence(name," is a ByteVec, not Bytes. Write vec_bytes(",join_bytes(name,")"))
  else if named && bound && owner(read_type(actual)) && (want==TUnknown || same_type(read_type(actual),want)) then move_hint(id)
@@ -376,18 +376,13 @@ fn close_function(in self:Compiler,n:usize,name:Bytes)->Bytes = {
 
 // Bytes from a vector
 
-fn bytes_hint(in self:Compiler,id:usize)->Bytes = {
- let part=is_kind(id,KSlice) && is_kind(child(id,0),KName)
- let name=if part then original(child(id,0)) else if is_kind(id,KVariable) then original(id) else ""
- let b=spare(id,"b")
- let i=spare(id,"i")
- let range=if part then sentence(original(child(id,1)),"..",original(child(id,2))) else sentence("0..",name,".len")
- let push=sentence(sentence(" { vec_push(mut ",b,","),name,sentence("[",i,"]) }"))
- if name=="" || range.len>48 || !one_line(range) then
-  "a vector of u8 cannot become Bytes by itself. Copy it into a byte_vec() with vec_push and read that with vec_bytes"
- else join_bytes(sentence(name," is a vector of u8, not Bytes. Copy it with let mut ",b),
-  sentence(sentence("=byte_vec() and for ",i," in "),join_bytes(range,push),sentence(", then use vec_bytes(",b,")")))
-}
+fn retained_bytes_hint(in self:Compiler,id:usize)->Bytes =
+ sentence("this function could keep bytes that change after the call. Pass vec_bytes(",snippet(id),") to make a copy")
+
+fn bytes_hint(in self:Compiler,id:usize)->Bytes =
+ if owner(inferred_type(id)) && (is_kind(id,KCall) || is_kind(id,KTry) || mutating_method(id)) then
+  sentence("give the new owner a name first. Write let ",spare(id,"v"),join_bytes("=",snippet(id)))
+ else sentence("this borrows bytes. To keep a copy, write vec_bytes(",snippet(id),")")
 
 // Blocks and statements where a value belongs
 
@@ -908,27 +903,6 @@ fn index_hint(in self:Compiler,place value:usize)->Bytes = {
 fn changed_text(in self:Compiler,g:usize,name:Bytes)->Bytes = {
  let ref=code_text(child(g,arity(g)-1))
  sentence(sentence("mut ",name,":"),if is_kind(g,KBorrowed) then sentence("[",ref,"]") else ref,"")
-}
-
-// The type of a path that nobody has checked yet
-fn place_type(in self:Compiler,n:usize)->Type = {
- let k=node_kind(n)
- let base=if arity(n)>0 then place_type(child(n,0)) else TUnknown
- if k==KName then read_type(binding_type(text(n)))
- else if k==KVariable then base
- else if (k==KIndex || k==KSlotIndex) && (vector(base) || vector_view(base)) then element(base)
- else if k==KField || k==KProject || k==KLength then field_type(type_id(base),original(child(n,1)))
- else TUnknown
-}
-
-fn field_type(in self:Compiler,d:usize,name:Bytes)->Type = {
- let mut t=TUnknown
- if d!=0 && is_kind(d,KRecord) {
-  for i in 1..record_end(d) {
-   if original(child(child(d,i),0))==name { t=member_type(d,i) }
-  }
- }
- t
 }
 
 // Build a plain record again with one new field. Return nothing if this file

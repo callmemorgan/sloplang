@@ -191,7 +191,8 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   if slice_loan(t) then check_slice_loan(arg.raw,t,name,i+1)
   else if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
   else if vector_view(t) then check_slice_argument(arg.raw,t,name,i+1)
-  else if t==TBytes && !compiler_mode() && written_bytes(arg.raw) then check_written_bytes(arg.raw,decl,name,i+1)
+  else if !compiler_mode() && (t==TBytes || (t==TByteVec && (name=="vec_bytes" || name=="vec_len" || name=="vec_view"))) &&
+          byte_source(arg.raw) then check_byte_source(arg.raw,decl,name,i+1,t)
   else if !compiler_mode() && integer_output(name) then check_integer_argument(arg.raw,name)
   else if constructor && owner(t) then {
    // An inferred field was already checked as a transfer.
@@ -199,7 +200,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
    else concrete_argument(arg.raw,t,name,i+1)
   }
   else if t==TByteSlot && is_kind(arg.raw,KBorrowMut) && !compiler_mode() then
-   check_place(arg.raw,TByteVec,name,i+1)
+   check_place(arg.raw,TByteSlot,name,i+1)
   else if template_of(id)!=0 then concrete_argument(arg.raw,t,name,i+1)
   else check_as(arg.raw,t,name,i+1)
  }
