@@ -1,0 +1,388 @@
+[
+ {
+  "app": "sgrep",
+  "name": "find a whole word in the tree, ignoring case, with line numbers",
+  "arguments": [
+   "-n",
+   "-i",
+   "-w",
+   "overflow",
+   "repo"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-n",
+   "-i",
+   "-w",
+   "overflow",
+   "repo"
+  ],
+  "compare": "lines",
+  "stdin": null
+ },
+ {
+  "app": "sgrep",
+  "name": "list Python files that import json or re",
+  "arguments": [
+   "-l",
+   "-g",
+   "*.py",
+   "^import (json|re)\\b",
+   "repo"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-l",
+   "-g",
+   "*.py",
+   "^import (json|re)\\b",
+   "repo"
+  ],
+  "compare": "lines",
+  "stdin": null
+ },
+ {
+  "app": "sgrep",
+  "name": "find a literal call in a large C file",
+  "arguments": [
+   "-n",
+   "-F",
+   "sl_host_member(",
+   "slopc-new.c"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-n",
+   "-F",
+   "sl_host_member(",
+   "slopc-new.c"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sgrep",
+  "name": "pull the host names out of every URL in a big file",
+  "arguments": [
+   "-o",
+   "-r",
+   "$1",
+   "https?://([A-Za-z0-9._-]+)",
+   "all.txt"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-o",
+   "-r",
+   "$1",
+   "https?://([A-Za-z0-9._-]+)",
+   "all.txt"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sgrep",
+  "name": "show type declarations with the lines around them",
+  "arguments": [
+   "-n",
+   "-C",
+   "2",
+   "^(pub )?(type|record|enum) [A-Z]\\w*",
+   "compiler-new.slop"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-n",
+   "-C",
+   "2",
+   "^(pub )?(type|record|enum) [A-Z]\\w*",
+   "compiler-new.slop"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sgrep",
+  "name": "find one client's requests in a large log",
+  "arguments": [
+   "-n",
+   "-F",
+   "client=962 ",
+   "blood/access.log"
+  ],
+  "other": "rg",
+  "other_arguments": [
+   "-n",
+   "-F",
+   "client=962 ",
+   "blood/access.log"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "print a numbered range of lines and stop",
+  "arguments": [
+   "-v",
+   "from=200000",
+   "-v",
+   "to=200040",
+   "NR >= from { printf \"%7d  %s\\n\", NR, $0 } NR >= to { exit }",
+   "all.txt"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "-v",
+   "from=200000",
+   "-v",
+   "to=200040",
+   "NR >= from { printf \"%7d  %s\\n\", NR, $0 } NR >= to { exit }",
+   "all.txt"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "remove duplicate lines, keeping the first of each",
+  "arguments": [
+   "!seen[$0]++",
+   "all.txt"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "!seen[$0]++",
+   "all.txt"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "report changed, added and removed files between two listings",
+  "arguments": [
+   "-F",
+   ",",
+   "FNR == 1 { next }\nNR == FNR { old[$1] = $3; order[++n] = $1; next }\n!($1 in old) { printf \"added    %s (%d bytes)\\n\", $1, $3; added++; next }\n{\n    diff = $3 - old[$1]\n    if (diff != 0) {\n        printf \"%-8s %s %+d\\n\", (diff > 0 ? \"grew\" : \"shrank\"), $1, diff\n        total += diff\n    }\n    delete old[$1]\n}\nEND {\n    for (i = 1; i <= n; i++)\n        if (order[i] in old) { print \"removed  \" order[i]; gone++ }\n    printf \"%d added, %d removed, net change %+d\\n\", added, gone, total\n}",
+   "files.csv",
+   "made/files-new.csv"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "-F",
+   ",",
+   "FNR == 1 { next }\nNR == FNR { old[$1] = $3; order[++n] = $1; next }\n!($1 in old) { printf \"added    %s (%d bytes)\\n\", $1, $3; added++; next }\n{\n    diff = $3 - old[$1]\n    if (diff != 0) {\n        printf \"%-8s %s %+d\\n\", (diff > 0 ? \"grew\" : \"shrank\"), $1, diff\n        total += diff\n    }\n    delete old[$1]\n}\nEND {\n    for (i = 1; i <= n; i++)\n        if (order[i] in old) { print \"removed  \" order[i]; gone++ }\n    printf \"%d added, %d removed, net change %+d\\n\", added, gone, total\n}",
+   "files.csv",
+   "made/files-new.csv"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "tabulate log levels against status codes",
+  "arguments": [
+   "{\n    count[$2, $3]++\n    if (!($2 in levels)) { levels[$2] = 1; lname[++nl] = $2 }\n    if (!($3 in codes)) { codes[$3] = 1; cname[++nc] = $3 }\n    if (match($0, /client=[0-9]+/))\n        client = substr($0, RSTART + 7, RLENGTH - 7) + 0\n    if (client > top) top = client\n}\nEND {\n    printf \"%-8s\", \"level\"\n    for (j = 1; j <= nc; j++) printf \"%8s\", cname[j]\n    print \"\"\n    for (i = 1; i <= nl; i++) {\n        printf \"%-8s\", lname[i]\n        for (j = 1; j <= nc; j++) {\n            key = lname[i] SUBSEP cname[j]\n            printf \"%8s\", (key in count) ? count[key] : \"-\"\n        }\n        print \"\"\n    }\n    print \"highest client id:\", top\n}",
+   "made/log-new.log"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "{\n    count[$2, $3]++\n    if (!($2 in levels)) { levels[$2] = 1; lname[++nl] = $2 }\n    if (!($3 in codes)) { codes[$3] = 1; cname[++nc] = $3 }\n    if (match($0, /client=[0-9]+/))\n        client = substr($0, RSTART + 7, RLENGTH - 7) + 0\n    if (client > top) top = client\n}\nEND {\n    printf \"%-8s\", \"level\"\n    for (j = 1; j <= nc; j++) printf \"%8s\", cname[j]\n    print \"\"\n    for (i = 1; i <= nl; i++) {\n        printf \"%-8s\", lname[i]\n        for (j = 1; j <= nc; j++) {\n            key = lname[i] SUBSEP cname[j]\n            printf \"%8s\", (key in count) ? count[key] : \"-\"\n        }\n        print \"\"\n    }\n    print \"highest client id:\", top\n}",
+   "made/log-new.log"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "build a table of contents from Markdown headings",
+  "arguments": [
+   "/^```/ { fenced = !fenced; next }\nfenced { next }\n/^#+ / {\n    level = index($0, \" \") - 1\n    title = substr($0, level + 2)\n    anchor = tolower(title)\n    gsub(/[^a-z0-9 _-]/, \"\", anchor)\n    gsub(/ /, \"-\", anchor)\n    if (anchor in used) anchor = anchor \"-\" used[anchor]++\n    else used[anchor] = 1\n    indent = \"\"\n    i = 1\n    while (i < level) { indent = indent \"  \"; i++ }\n    print indent \"- [\" title \"](#\" anchor \")\"\n}",
+   "repo/GUIDE.md"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "/^```/ { fenced = !fenced; next }\nfenced { next }\n/^#+ / {\n    level = index($0, \" \") - 1\n    title = substr($0, level + 2)\n    anchor = tolower(title)\n    gsub(/[^a-z0-9 _-]/, \"\", anchor)\n    gsub(/ /, \"-\", anchor)\n    if (anchor in used) anchor = anchor \"-\" used[anchor]++\n    else used[anchor] = 1\n    indent = \"\"\n    i = 1\n    while (i < level) { indent = indent \"  \"; i++ }\n    print indent \"- [\" title \"](#\" anchor \")\"\n}",
+   "repo/GUIDE.md"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sawk",
+  "name": "summarise distinct clients and slow requests per block of log lines",
+  "arguments": [
+   "-v",
+   "size=80000",
+   "function report() {\n    n = 0\n    for (c in seen) n++\n    printf \"block %2d: %6d lines, %5d clients, %5d slow, worst %d ms on %s\\n\", ++block, rows, n, slow, worst, where\n    delete seen\n    rows = slow = worst = 0\n}\n{\n    rows++\n    split($7, kv, \"=\")\n    seen[kv[2] + 0] = 1\n    if ($5 + 0 > 900) slow++\n    if ($5 + 0 > worst) { worst = $5 + 0; where = $4 }\n}\nrows == size { report() }\nEND { if (rows) report() }",
+   "blood/access.log"
+  ],
+  "other": "gawk, LC_ALL=C",
+  "other_arguments": [
+   "-v",
+   "size=80000",
+   "function report() {\n    n = 0\n    for (c in seen) n++\n    printf \"block %2d: %6d lines, %5d clients, %5d slow, worst %d ms on %s\\n\", ++block, rows, n, slow, worst, where\n    delete seen\n    rows = slow = worst = 0\n}\n{\n    rows++\n    split($7, kv, \"=\")\n    seen[kv[2] + 0] = 1\n    if ($5 + 0 > 900) slow++\n    if ($5 + 0 > worst) { worst = $5 + 0; where = $4 }\n}\nrows == size { report() }\nEND { if (rows) report() }",
+   "blood/access.log"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sparallel",
+  "name": "checksum every listed file, four jobs at a time",
+  "arguments": [
+   "-P",
+   "4",
+   "-n",
+   "20",
+   "/usr/bin/env",
+   "-C",
+   "repo",
+   "/usr/bin/sha256sum"
+  ],
+  "other": "xargs",
+  "other_arguments": [
+   "-P",
+   "4",
+   "-n",
+   "20",
+   "/usr/bin/env",
+   "-C",
+   "repo",
+   "/usr/bin/sha256sum"
+  ],
+  "compare": "lines",
+  "stdin": "items.txt"
+ },
+ {
+  "app": "sparallel",
+  "name": "check that each listed file exists",
+  "arguments": [
+   "-P",
+   "8",
+   "-I",
+   "{}",
+   "/usr/bin/test",
+   "-f",
+   "repo/{}"
+  ],
+  "other": "xargs",
+  "other_arguments": [
+   "-P",
+   "8",
+   "-I",
+   "{}",
+   "/usr/bin/test",
+   "-f",
+   "repo/{}"
+  ],
+  "compare": "lines",
+  "stdin": "items.txt"
+ },
+ {
+  "app": "sparallel",
+  "name": "count the lines of all listed files in one batch",
+  "arguments": [
+   "--xargs",
+   "/usr/bin/env",
+   "-C",
+   "repo",
+   "/usr/bin/wc",
+   "-l"
+  ],
+  "other": "xargs",
+  "other_arguments": [
+   "/usr/bin/env",
+   "-C",
+   "repo",
+   "/usr/bin/wc",
+   "-l"
+  ],
+  "compare": "exact",
+  "stdin": "items.txt"
+ },
+ {
+  "app": "sparallel",
+  "name": "generate a backup command for each file name",
+  "arguments": [
+   "-k",
+   "-I",
+   "{}",
+   "/usr/bin/printf",
+   "cp -- %s backup/%s.bak\\n",
+   "{}",
+   "{}"
+  ],
+  "other": "xargs",
+  "other_arguments": [
+   "-I",
+   "{}",
+   "/usr/bin/printf",
+   "cp -- %s backup/%s.bak\\n",
+   "{}",
+   "{}"
+  ],
+  "compare": "exact",
+  "stdin": "made/items-new.txt"
+ },
+ {
+  "app": "sparallel",
+  "name": "run one build command per target, output in order",
+  "arguments": [
+   "-k",
+   "SAY",
+   "build",
+   "--release",
+   "--target",
+   "{}",
+   ":::",
+   "x86_64-linux",
+   "aarch64-linux",
+   "aarch64-macos",
+   "x86_64-windows",
+   "wasm32-wasi",
+   "riscv64-linux"
+  ],
+  "other": "parallel",
+  "other_arguments": [
+   "-k",
+   "SAY",
+   "build",
+   "--release",
+   "--target",
+   "{}",
+   ":::",
+   "x86_64-linux",
+   "aarch64-linux",
+   "aarch64-macos",
+   "x86_64-windows",
+   "wasm32-wasi",
+   "riscv64-linux"
+  ],
+  "compare": "exact",
+  "stdin": null
+ },
+ {
+  "app": "sparallel",
+  "name": "checksum a log in chunks of 1000 lines",
+  "arguments": [
+   "-k",
+   "--pipe",
+   "-n",
+   "1000",
+   "/usr/bin/cksum"
+  ],
+  "other": "parallel",
+  "other_arguments": [
+   "-k",
+   "--pipe",
+   "-N",
+   "1000",
+   "/usr/bin/cksum"
+  ],
+  "compare": "exact",
+  "stdin": "made/log-new.log"
+ }
+]

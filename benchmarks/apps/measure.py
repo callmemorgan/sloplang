@@ -4,7 +4,7 @@
 
 prints the new counts next to the saved ones. Build the tools first with `make apps` (and `make build/sts`). The first run
 makes the inputs, about 500 MB, from one commit of this repository, so it needs the Git history. It measures one thing at
-a time: `--study work` runs the 109 commands, `start` the smallest jobs, and `build` checks and builds each tool.
+a time: `--study work` runs the 127 commands, `start` the smallest jobs, and `build` checks and builds each tool.
 
 Instruction counts cover user space in every process and thread. They need Linux on x86-64 with hardware counters.
 """
@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 
 from benchmarks.blood.fixtures import generate
-from .cases import APPS, PROGRAMS, cases, smallest
+from .cases import APPS, PARTS, PROGRAMS, cases, smallest
 from .report import SAVED, write
 
 
@@ -290,7 +290,7 @@ def main():
     parser.add_argument("--tools", type=Path, default=ROOT / "build", help="where the built Slop tools are (default: build)")
     parser.add_argument("--typescript", type=Path, help="the tsc folder of a TypeScript checkout, for sts. Needs Go 1.27")
     parser.add_argument("--study", choices=STUDIES, default="work")
-    parser.add_argument("--parts", default="ABC", help="which sets of commands to run, such as C (default: ABC)")
+    parser.add_argument("--parts", default=PARTS, help=f"which sets of commands to run, such as D (default: {PARTS})")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--save", action="store_true", help="replace the saved rows of these tools. Run benchmarks.apps.report next")
     options = parser.parse_args()

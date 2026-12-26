@@ -1,20 +1,24 @@
-"""The 109 commands. Each one runs a Slop tool and one or more other programs on the same input.
+"""The 127 commands. Each one runs a Slop tool and one or more other programs on the same input.
 
 Part A holds the 25 timed commands of benchmarks/blood/cases.py. Five of the tools were tuned on them. Part B holds 54
-commands that were chosen for this comparison and fixed before any instruction was counted. Five tools were
-tuned since, most of them with these commands in view. So part C has 30 more for those five, by an author who saw only the help texts and the inputs. They were
-fixed before the first count as well. Keep the three parts apart.
+commands that were chosen for this comparison. Every time a tool is tuned with one of these sets in view, it needs commands
+that it hasn't seen: part C has 30 for five tools, and part D has 18 for three of those. Their authors saw only the help
+texts and the inputs. Each set was fixed before the first count. Keep the parts apart.
 """
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 from benchmarks.blood.cases import CASES as BLOOD
 
 
 APPS = ("sgrep", "sfd", "sdu", "sjq", "sawk", "scsv", "sdiff", "sparallel", "sts")
-# These were tuned after part B was published, so only part C counts as new to them.
-CHANGED = ("sgrep", "sawk", "scsv", "sdiff", "sparallel")
+PARTS = "ABCD"
+# The part that is new to a tool. It was published after the last change that had the earlier parts in view.
+NEW = {"sgrep": "D", "sfd": "B", "sdu": "B", "sjq": "B", "sawk": "D", "scsv": "C", "sdiff": "C", "sparallel": "D", "sts": "B"}
+# Commands that a tool can't run. sawk has no `delete` for a whole array.
+REFUSED = {("sawk", "D summarise distinct clients and slow requests per block of log lines")}
 # The other programs, by the name in the tables. The rest of a command follows it.
 PROGRAMS = {"rg": ["rg"], "grep": ["grep"], "fd": ["fd"], "find": ["find"], "du": ["du"], "jq": ["jq"], "gawk": ["gawk"],
             "gawk, LC_ALL=C": ["env", "LC_ALL=C", "gawk"], "gawk --csv": ["gawk", "--csv"], "python csv": ["python3", "-I", "-c"],
@@ -230,8 +234,15 @@ for r in csv.reader(sys.stdin):
     yield Case("sparallel", "pass awkward arguments through literally", words, {"parallel": ["-q", *words]}, "C", **loose)
 
 
+def fourth(work):
+    """Return part D, just as its author wrote it. SAY stands for the path of say."""
+    words = lambda row: [str(Path(work) / "say") if word == "SAY" else word for word in row]
+    for row in json.loads((Path(__file__).parent / "fourth.json").read_text()):
+        yield Case(row["app"], row["name"], words(row["arguments"]), {row["other"]: words(row["other_arguments"])}, "D", row["compare"], row["stdin"] or "/dev/null")
+
+
 def cases(work):
-    return [*blood(), *chosen(work), *fresh(work)]
+    return [*blood(), *chosen(work), *fresh(work), *fourth(work)]
 
 
 def smallest(work):

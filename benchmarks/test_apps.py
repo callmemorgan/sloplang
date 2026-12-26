@@ -17,7 +17,7 @@ class AppsTests(unittest.TestCase):
         self.cases = cases.cases("/work")
 
     def test_every_command_has_saved_counts(self):
-        self.assertEqual([sum(case.part == part for case in self.cases) for part in "ABC"], [25, 54, 30])
+        self.assertEqual([sum(case.part == part for case in self.cases) for part in cases.PARTS], [25, 54, 30, 18])
         wanted = {app: {} for app in cases.APPS}
         for case in self.cases:
             programs = [case.app, *case.others]
@@ -26,12 +26,18 @@ class AppsTests(unittest.TestCase):
         for case in cases.smallest("/work"):
             self.assertEqual(set(self.saved["start"][case.app]), {case.app, *case.others})
         self.assertEqual(set(self.saved["build"]), set(cases.APPS))
-        self.assertEqual({app: set(row) for app, row in self.saved["earlier"]["instructions"].items()}, {app: set(wanted[app]) for app in cases.CHANGED})
-        self.assertEqual({case.app for case in self.cases if case.part == "C"}, set(cases.CHANGED))
+        tuned = {app: set(wanted[app]) for app in cases.APPS if cases.NEW[app] != "B"}
+        for version in self.saved["earlier"]:
+            self.assertEqual({app: set(row) for app, row in version["instructions"].items()}, tuned)
 
-    def test_only_gawk_in_a_utf8_locale_gives_other_answers(self):
+    def test_the_newest_set_of_each_tool_is_new_to_it(self):
+        last = {case.app: case.part for case in self.cases}
+        self.assertEqual(last, cases.NEW)
+
+    def test_other_answers_are_known(self):
         other = {(name, who) for rows in self.saved["work"].values() for name, found in rows.items() for who, row in found.items() if not row["same"]}
-        self.assertEqual(other, {("B long lines", "gawk"), ("B change text", "gawk")})
+        refused = {(name, next(who for who in self.saved["work"][app][name] if who != app)) for app, name in cases.REFUSED}
+        self.assertEqual(other, {("B long lines", "gawk"), ("B change text", "gawk")} | refused)
 
     def test_the_page_shows_the_saved_counts(self):
         page = report.PAGE.read_text()

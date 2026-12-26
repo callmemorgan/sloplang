@@ -10,7 +10,7 @@ from math import exp, log
 from pathlib import Path
 from statistics import median
 
-from .cases import APPS, CHANGED
+from .cases import APPS, NEW, PARTS, REFUSED
 
 
 HERE = Path(__file__).resolve().parent
@@ -19,6 +19,7 @@ OTHERS = {"sgrep": ("rg", "grep"), "sfd": ("fd", "find"), "sdu": ("du",), "sjq":
           "scsv": ("gawk --csv", "python csv"), "sdiff": ("diff",), "sparallel": ("parallel", "xargs"), "sts": ("TypeScript's Go code",)}
 # GNU parallel's Perl crashes after each of these jobs on the computer that measured them, and the count includes that.
 CRASHES = {("parallel", "B 1,000 jobs through pipes")}
+SETS = {"B": "second", "C": "third", "D": "fourth"}
 NAMES = {"gawk, LC_ALL=C": "`gawk` with `LC_ALL=C`", "python csv": "Python's `csv`", "TypeScript's Go code": "TypeScript's Go code"}
 
 
@@ -39,11 +40,11 @@ def millions(n):
     return f"{n / 1e6:,.0f}" if n >= 1e8 else f"{n / 1e6:,.1f}" if n >= 1e6 else f"{n / 1e6:.2f}"
 
 
-def ratios(saved, app, other, parts, earlier=False):
-    """Compare only runs with the same answer. The earlier tools meet the same runs of the other programs."""
-    mine = lambda name, rows: saved["earlier"]["instructions"][app][name] if earlier else count(rows[app])
+def ratios(saved, app, other, parts, version=None):
+    """Compare only runs with the same answer. Earlier versions of a tool meet the same runs of the other programs."""
+    mine = lambda name, rows: version["instructions"][app][name] if version else count(rows[app])
     return [mine(name, rows) / count(rows[other]) for name, rows in saved["work"][app].items()
-            if name[0] in parts and other in rows and rows[other]["same"] and (other, name) not in CRASHES]
+            if name[0] in parts and other in rows and rows[other]["same"] and (other, name) not in CRASHES and (app, name) not in REFUSED]
 
 
 def mean(found, spread=True):
@@ -57,19 +58,27 @@ def mean(found, spread=True):
 def averages(saved):
     lines = ["| Tool | Next to | New to the tool | Known to the tool |", "| --- | --- | ---: | ---: |"]
     for app in APPS:
-        new, known = ("C", "AB") if app in CHANGED else ("B", "A")
         for other in OTHERS[app]:
-            lines.append(f"| `{app}` | {code(other)} | {mean(ratios(saved, app, other, new))} | {mean(ratios(saved, app, other, known))} |")
+            new, known = (mean(ratios(saved, app, other, parts)) for parts in (NEW[app], PARTS[:PARTS.index(NEW[app])]))
+            lines.append(f"| `{app}` | {code(other)} | {new} | {known} |")
     return "\n".join(lines) + "\n"
 
 
 def changes(saved):
-    lines = ["| Tool | Next to | Second set, before | after | Fresh set, before | after |", "| --- | --- | ---: | ---: | ---: | ---: |"]
-    for app in CHANGED:
-        for other in OTHERS[app]:
-            if ratios(saved, app, other, "C"):
-                cells = [mean(ratios(saved, app, other, part, earlier), spread=False) for part in "BC" for earlier in (True, False)]
-                lines.append(f"| `{app}` | {code(other)} | {' | '.join(cells)} |")
+    """Compare each version on each set. Bold means that the version was not tuned with that set in view."""
+    versions = [*saved["earlier"], None]
+    commits = [version["commit"] if version else saved["commit"] for version in versions]
+    lines = ["| Tool | Next to | Commands | " + " | ".join(f"`{commit}`" for commit in commits) + " |", "| --- | --- | --- |" + " ---: |" * len(versions)]
+    for app in APPS:
+        if NEW[app] == "B":
+            continue
+        other = OTHERS[app][-1] if app in ("scsv", "sparallel") else OTHERS[app][0]
+        for part in PARTS[1:PARTS.index(NEW[app]) + 1]:
+            cells = []
+            for i, version in enumerate(versions):
+                text = mean(ratios(saved, app, other, part, version), spread=False)
+                cells.append(f"**{text}**" if part >= NEW[app] or part > PARTS[i] else text)
+            lines.append(f"| `{app}` | {code(other)} | {SETS[part]} set | {' | '.join(cells)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -80,6 +89,9 @@ def work(part):
         for app in APPS:
             for name, rows in saved["work"][app].items():
                 if name[0] != part:
+                    continue
+                if (app, name) in REFUSED:
+                    lines.append(f"| `{app}` {name[2:]} | not supported |" + " |" * 6)
                     continue
                 mine = rows[app]
                 for other in (key for key in rows if key != app and not key.endswith(" -j1")):
@@ -112,7 +124,7 @@ def build(saved):
     return "\n".join(lines) + "\n"
 
 
-TABLES = {"averages": averages, "changes": changes, "tuned": work("A"), "second": work("B"), "fresh": work("C"), "start": start, "build": build}
+TABLES = {"averages": averages, "changes": changes, "tuned": work("A"), "second": work("B"), "third": work("C"), "fourth": work("D"), "start": start, "build": build}
 
 
 def update(page, saved):
@@ -131,9 +143,11 @@ def write(saved):
     parts = []
     for study in ("work", "start", "build", "earlier"):
         if study == "earlier":
-            old = saved[study]
-            apps = [f'  "commit": {json.dumps(old["commit"])}', '  "instructions": {\n' + ",\n".join(f"   {json.dumps(app)}: {json.dumps(row)}" for app, row in old["instructions"].items()) + "\n  }"]
-        elif study == "build":
+            rounds = [f'  {{"commit": {json.dumps(version["commit"])}, "instructions": {{\n' + ",\n".join(f"   {json.dumps(app)}: {json.dumps(row)}" for app, row in version["instructions"].items())
+                      + "\n  }}" for version in saved[study]]
+            parts.append(f' "{study}": [\n' + ",\n".join(rounds) + "\n ]")
+            continue
+        if study == "build":
             apps = [f'  "{app}": {json.dumps(row)}' for app, row in saved[study].items()]
         else:
             apps = [f'  "{app}": {{\n' + ",\n".join(f"   {json.dumps(name)}: {json.dumps(row)}" for name, row in rows.items()) + "\n  }" for app, rows in saved[study].items()]
