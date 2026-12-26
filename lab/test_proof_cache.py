@@ -5,6 +5,7 @@ import json
 import mmap
 import os
 import py_compile
+import random
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import contracts, focus_proof, proof_cache
+from lab import contracts, focus_proof, proof_cache, verified
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/contracts"
@@ -75,6 +76,9 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(meta["checked"], len(rows) - meta["reused"])
         return meta
 
+    def artifacts(self):
+        return {path.name: path.read_bytes() for path in self.directory.glob("slop-proof-*.cache")}
+
     def artifact(self):
         file, = self.directory.glob("slop-proof-*.cache")
         return file
@@ -121,7 +125,9 @@ class ProofCacheTests(unittest.TestCase):
         first = self.paired()
         self.assertEqual((first["cache"], first["checked"], first["stored"]), ("miss", 3, True))
         self.assertEqual(self.directory.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(self.artifact().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.artifacts()), 3)
+        for name in self.artifacts():
+            self.assertEqual((self.directory / name).stat().st_mode & 0o777, 0o600)
         revision = self.export()["revision"]
         self.assertEqual(self.paired()["cache"], "hit")
         stat = self.helper.stat()
@@ -133,7 +139,7 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual((edited["cache"], edited["checked"], edited["stored"]), ("partial", 1, True))
         self.assertEqual({row["name"]: row["reused"] for row in edited["functions"]},
                          {"transfer": False, "pay": True, "example": True})
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.helper.write_text(changed.replace("n <= src", "n < src"))
         problem = self.paired(code="precondition")
         self.assertEqual((problem["function"], problem["callee"]), ("pay", "transfer"))
@@ -143,7 +149,7 @@ class ProofCacheTests(unittest.TestCase):
         self.paired(code="empty_domain")
         self.helper.write_text(changed.replace("dst = n+dst", "dst = false"))
         self.paired(code="type_mismatch")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         self.helper.write_text(changed)
         self.assertEqual(self.paired()["cache"], "hit")
         # A new, valid contract also revisits the direct caller. The
@@ -158,7 +164,7 @@ class ProofCacheTests(unittest.TestCase):
         self.entry.write_text((EXAMPLES / "validated.slop").read_text().replace("use status.", "use accounts."))
         self.helper.write_text(status)
         self.assertEqual(self.paired()["checked"], 4)
-        prior = self.artifact().read_bytes()
+        prior = self.artifacts()
         revision = self.export()["revision"]
         self.assertEqual(self.paired()["reused"], 4)
         # Even on a hit an unknown answer for the type itself fails closed.
@@ -172,7 +178,7 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired(code="postcondition")["inputs"], {"status": {"code": 600}})
         self.helper.write_text(status.replace("code<600 then", "code<=600 then"))
         self.assertEqual(self.paired(code="precondition")["arguments"], {"code": 600})
-        self.assertEqual(self.artifact().read_bytes(), prior)
+        self.assertEqual(self.artifacts(), prior)
         self.helper.write_text(status.replace("where 100 <= code", "where 99 <= code"))
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
@@ -187,7 +193,7 @@ class ProofCacheTests(unittest.TestCase):
         helper.write_text(source)
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["reused"], 2)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         revision = self.export()["revision"]
         bad = self.paired("--body", LAST, code="postcondition")
         self.assertEqual(bad["replay"]["status"], "reproduced")
@@ -199,7 +205,7 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired(code="contract_bounds")["function"], "get")
         helper.write_text(source.replace(" && n == xs[i]", ""))
         self.assertEqual(self.paired(code="postcondition")["replay"]["status"], "not_reproduced")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         helper.write_text(source.replace("i < xs.len then", "xs.len > i then"))
         self.assertEqual(self.paired()["reused"], 1)
         self.assertEqual(self.paired()["cache"], "hit")
@@ -245,7 +251,7 @@ fn f(n:usize,flags mask:u32)->u64 !{}
         original = OPTIONAL.read_text()
         helper.write_text(original)
         self.assertEqual(self.paired()["checked"], 2)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.assertEqual(self.paired()["reused"], 2)
         wrong = "match first(xs) { None=>0, Some(v)=>v }"
         issue = self.paired("--body", wrong, code="postcondition")
@@ -258,12 +264,12 @@ fn f(n:usize,flags mask:u32)->u64 !{}
         plain = original.replace("Some(T)", "Some(u32)")
         helper.write_text(plain.replace("= " + BODY, "= None"))
         self.assertEqual(self.paired(code="postcondition")["function"], "first")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         helper.write_text(plain)
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["reused"], 2)
         helper.write_text(original)
-        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
         helper.write_text(original.replace("= " + BODY, "= " + BODY.replace("== 0", "< 1")))
         self.assertEqual(self.paired()["reused"], 1)
         helper.write_text(original.replace("u32", "u16"))
@@ -279,10 +285,10 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         self.entry.write_text(source)
         self.assertEqual(self.paired()["checked"], 1)
         self.assertEqual(self.paired()["reused"], 1)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.entry.write_text(source.replace("Flag[u8]", "Flag[u16]"))
         self.paired(code="contract_type")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         self.entry.write_text(source.replace("u8", "u16"))
         self.assertEqual(self.paired()["checked"], 1)
         self.assertEqual(self.paired()["reused"], 1)
@@ -296,11 +302,11 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         self.entry.write_text(PHANTOM)
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["reused"], 2)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.entry.write_text(PHANTOM.replace("fits[u32]", "fits[u16]"))
         problem = self.paired(code="postcondition")
         self.assertEqual((problem["function"], problem["inputs"]), ("fits[u16]", {"x": 65536}))
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         self.entry.write_text(PHANTOM)
         self.assertEqual(self.paired()["cache"], "hit")
 
@@ -310,11 +316,11 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         self.entry.write_text(source)
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["reused"], 2)
-        prior = self.artifact().read_bytes()
+        prior = self.artifacts()
         bad = self.paired("--replace", "High => true", "High => false", code="postcondition")
         self.assertEqual(bad["replay"]["status"], "reproduced")
         self.assertGreaterEqual(bad["inputs"]["r"]["Sample"], 100)
-        self.assertEqual(self.artifact().read_bytes(), prior)
+        self.assertEqual(self.artifacts(), prior)
         self.assertEqual(self.paired()["reused"], 2)
         for changed in (source.replace("Low | Normal | High", "High | Low | Normal"),
                         source.replace("i16", "i32")):
@@ -329,14 +335,14 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         self.entry.write_text(DISTANCE.read_text())
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["cache"], "hit")
-        original = self.artifact().read_bytes()
+        original = self.artifacts()
         bad = self.paired("--body", "magnitude(a -| b)", code="postcondition")
         self.assertEqual(bad["replay"]["status"], "reproduced")
         self.assertGreater(bad["inputs"]["a"] - bad["inputs"]["b"], 32767)
         self.name = "magnitude"
         bad = self.paired("--body", "if x<0 then Ok(-x) else Ok(x)", code="out_of_range")
         self.assertEqual(bad["inputs"], {"x": -32768})
-        self.assertEqual(self.artifact().read_bytes(), original)
+        self.assertEqual(self.artifacts(), original)
         self.assertEqual(self.paired()["cache"], "hit")
         self.entry.write_text(DISTANCE.read_text().replace("i16", "i32"))
         self.assertEqual(self.paired()["reused"], 0)
@@ -348,11 +354,11 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         source = NEXT.read_text()
         self.entry.write_text(source)
         self.assertEqual(self.paired()["checked"], 4)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.assertEqual(self.paired()["reused"], 4)
         issue = self.paired("--body", NARROW, code="postcondition")
         self.assertEqual((issue["function"], issue["inputs"]), ("next[u32]", {"x": 65535}))
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         meta = self.paired("--body", "1 +% x")
         self.assertEqual([r["name"] for r in meta["functions"] if r["reused"]], ["next16", "next32"])
         self.entry.write_text(source.split("fn next32")[0])
@@ -370,14 +376,14 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         helper.write_text(source)
         self.assertEqual(self.paired()["checked"], 2)
         self.assertEqual(self.paired()["reused"], 2)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         bad = self.paired("--body", "plus(price *| 2,fee)", code="postcondition")
         self.assertEqual((bad["replay"]["status"], bad["inputs"]["fee"]), ("reproduced", 0))
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         helper.write_text(source.replace("a +? b", "Ok(a +% b)"))
         bad = self.paired(code="postcondition")
         self.assertEqual(bad["function"], "plus")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         helper.write_text(source.replace("a +? b", "b +? a"))
         meta = self.paired()
         self.assertEqual([row["name"] for row in meta["functions"] if row["reused"]], ["pair_cost"])
@@ -400,13 +406,13 @@ fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
         self.solve(self.export())
         with patch.object(z3.Solver, "check", side_effect=AssertionError("unexpected solve")):
             self.assertEqual(self.solve(self.export())["reused"], 3)
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.helper.write_text(self.transfer.replace("dst = dst+n", "dst = n+dst"))
         with patch.object(z3.Solver, "check", return_value=z3.unknown), self.assertRaises(contracts.Rejected) as caught:
             self.solve(self.export())
         self.assertEqual(caught.exception.diagnostic["code"], "unknown")
         self.assertEqual(caught.exception.diagnostic["function"], "transfer")
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
 
     def test_current_body_replay_through_reused_helpers(self):
         self.name = "copy"
@@ -459,7 +465,7 @@ pub fn outer(x:u32)->u32 ensures out <= x = inner(x)
         self.assertEqual(self.entry.read_bytes(), original)
         self.entry.write_bytes(preview)
         self.paired("--against", revision, code="stale_context")
-        self.assertEqual(self.paired()["reused"], 0)
+        self.assertEqual(self.paired()["reused"], 4)
 
     def test_topology_and_alias_changes_with_identical_source_sets(self):
         for label, value in (("a", 1), ("b", 2)):
@@ -481,7 +487,7 @@ fn example()->u8 ensures out <= 2 = pick()
         self.assertEqual(before["modules"], after["modules"])
         self.assertNotEqual(before["import_graph"], after["import_graph"])
         self.paired("--against", before["revision"], code="stale_context")
-        self.assertEqual(self.paired()["reason"], "context")
+        self.assertEqual([row["name"] for row in self.paired()["functions"] if not row["reused"]], ["example"])
 
     def test_changes_in_shapes_and_effects_and_graph_roots(self):
         self.entry.write_text("""type Cell = {a:u8,b:u8}
@@ -501,14 +507,14 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         self.entry.write_text(original.replace("other()->u8", "other()->u8 !{io}"))
         self.paired(code="unsupported_effect")
         self.entry.write_text(original)
-        self.assertEqual(self.paired("--root", self.root.parent)["reused"], 0)
-        self.assertEqual(self.paired("--root", self.root)["reused"], 0)
+        self.assertEqual(self.paired("--root", self.root.parent)["reused"], 2)
+        self.assertEqual(self.paired("--root", self.root)["reused"], 2)
         for directory in ("one", "two"):
             std = self.root / directory
             std.mkdir()
             (std / "probe.slop").write_text("pub fn value()->u8 ensures out==2 = 2")
             self.entry.write_text("use std.probe.{value}\nfn example()->u8 ensures out==2 = value()")
-            self.assertEqual(self.paired("--std-root", std)["reused"], 0)
+            self.assertEqual(self.paired("--std-root", std)["reused"], 0 if directory == "one" else 2)
             self.assertEqual(self.paired("--std-root", std)["cache"], "hit")
 
     def test_solver_settings_compiler_and_target_are_part_of_the_context(self):
@@ -521,18 +527,18 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         self.assertEqual(error.exception.diagnostic["code"], "out_of_range")
         self.assertEqual(self.solve(wide)["reused"], 1)
         with patch.dict(contracts.OPTIONS, random_seed=7):
-            self.assertEqual(self.solve(wide)["reason"], "context")
+            self.assertEqual(self.solve(wide)["cache"], "miss")
             self.assertEqual(self.solve(wide)["reused"], 1)
-        self.assertEqual(self.solve(wide)["reused"], 0)
+        self.assertEqual(self.solve(wide)["reused"], 1)
         with patch.object(z3, "get_full_version", return_value="different build"):
             self.assertEqual(self.solve(wide)["reused"], 0)
-        self.assertEqual(self.solve(wide)["reused"], 0)
+        self.assertEqual(self.solve(wide)["reused"], 1)
         other = self.root / "alternate"
         shutil.copy2(self.compiler, other)
         with other.open("ab") as f:
             f.write(b"new compiler")
         self.compiler = other
-        self.assertEqual(self.solve(wide)["reason"], "context")
+        self.assertEqual(self.solve(wide)["cache"], "miss")
 
     def verifier(self):
         """Copy the verifier, so that a test can replace its files.
@@ -580,7 +586,7 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
                 self.assertEqual(ask("usize(x)+2")["error"]["code"], "stale_context")
                 self.assertEqual(session.wait(timeout=30), 1)
         self.propose(command, "usize(x)+2", code="postcondition")
-        self.assertEqual(self.propose(command, "1+usize(x)")["reason"], "context")
+        self.assertEqual(self.propose(command, "1+usize(x)")["cache"], "miss")
 
     def test_the_files_are_recorded_before_any_proof_module_loads(self):
         code = """import os, runpy, sys
@@ -675,7 +681,7 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
 
     def test_cache_never_publishes_a_stale_result(self):
         self.solve(self.export())
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         original = contracts.Program.verify
         for edit in ([], ["--replace", "money,4", "money,3+1"]):
             self.helper.write_text(self.transfer)
@@ -690,7 +696,7 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
                 with self.assertRaises(focus_proof.Failure) as exc:
                     focus_proof.verify(self.compiler, ROOT, self.name, ["--file", self.entry], edit, cache)
                 self.assertEqual(exc.exception.fields["code"], "stale_context")
-            self.assertEqual(saved, self.artifact().read_bytes())
+            self.assertEqual(saved, self.artifacts())
         # The verifier can load a module late, after an update replaced it.
         self.helper.write_text(self.transfer.replace("dst+n", "n+dst"))
         with proof_cache.ProofCache(self.directory, self.compiler) as cache:
@@ -698,27 +704,28 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
             with patch.object(proof_cache, "LOADED", {}):
                 cache.publish(result["functions"])
             self.assertFalse(cache.stored)
-            self.assertEqual(saved, self.artifact().read_bytes())
+            self.assertEqual(saved, self.artifacts())
             cache.publish(result["functions"])
             self.assertTrue(cache.stored)
 
     def test_invalid_or_unavailable_cache_never_suppresses_a_check(self):
-        self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x\nfn plain()->u8=7")
+        self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x")
         data = self.export()
         self.paired()
         self.assertEqual(self.paired()["cache"], "hit")  # includes the warning
         item = self.artifact()
         good = item.read_bytes()
-        for invalid in (b"", good[:-1], good + good, good[:90] + bytes([good[90] ^ 1]) + good[91:]):
+        for invalid in (b"", good[:-1], good + good, good[:-1] + bytes([good[-1] ^ 1])):
             item.write_bytes(invalid)
             meta = self.solve(data)
             self.assertEqual((meta["reused"], meta["reason"]), (0, "corrupt"))
             self.assertEqual(item.read_bytes(), good)
         with patch.object(os, "replace", side_effect=OSError("write failed")):
-            self.entry.write_text(self.entry.read_text().replace("=7", "=8"))
+            self.entry.write_text(self.entry.read_text().replace("= x", "= 7"))
             self.assertFalse(self.solve(self.export())["stored"])
         self.assertEqual(item.read_bytes(), good)
-        self.assertEqual(list(self.directory.iterdir()), [item])
+        self.assertEqual(self.artifacts(), {item.name: good})
+        self.assertFalse(list(self.directory.glob(".slop-proof-*")))
         self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x+1")
         self.paired(code="out_of_range")
         for path in (item, self.directory):
@@ -772,8 +779,9 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda flags: self.invoke(*flags), args))
         self.assertTrue(all(json.loads(p.stderr)["stored"] for p in results))
-        self.assertEqual(len(list(self.directory.iterdir())), 1)
-        self.assertEqual(self.paired()["reason"], "functions")
+        self.assertEqual(len(self.artifacts()), len(args))
+        for flags in args:
+            self.assertEqual(self.paired(*flags)["cache"], "hit")
         for flags in (("--cache-stats",), ("--cache-dir", ""), ("--cache-dir", "x", "--cache-dir", "y"),
                       ("--cache-dir", "--cache-stats")):
             result = self.invoke(*flags, status=2, cache=False)
@@ -804,11 +812,11 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
     def test_unchanged_contract_never_excuses_an_unused_broken_helper(self):
         self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 = x\n")
         self.paired()
-        saved = self.artifact().read_bytes()
+        saved = self.artifacts()
         self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 = x+1\n")
         err = self.paired(code="out_of_range")
         self.assertEqual((err["function"], err["inputs"]), ("spare", {"x": 255}))
-        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.assertEqual(self.artifacts(), saved)
         self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 ensures out == x = x\n")
         self.assertEqual(self.paired()["checked"], 1)
 
@@ -832,6 +840,226 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
         self.assertEqual(err["replay"]["status"], "not_reproduced")
         self.entry.write_text("\n".join((changed, b, caller.replace("leaf", "other"))))
         self.assertEqual(self.paired()["checked"], 1)
+
+    def test_store_location_and_negative_environment_inputs(self):
+        home = self.root / "home"
+        xdg = self.root / "xdg"
+        with patch.dict(os.environ, {"HOME": str(home)}, clear=True):
+            self.assertEqual(proof_cache.cache_directory(), home / ".cache/sloplang/v1")
+            os.environ["XDG_CACHE_HOME"] = str(xdg)
+            self.assertEqual(proof_cache.cache_directory(), xdg / "sloplang/v1")
+            os.environ["SLOP_CACHE_DIR"] = "relative"
+            self.assertIsNone(proof_cache.cache_directory())
+            os.environ["SLOP_CACHE_DIR"] = str(self.directory)
+            self.assertEqual(proof_cache.cache_directory(), self.directory)
+            self.assertEqual(proof_cache.cache_directory(home), home)
+        data = self.export()
+        self.assertEqual(self.solve(data)["cache"], "miss")
+        with patch.dict(os.environ, Z3_TEST_SETTING=""):
+            self.assertEqual(self.solve(data)["cache"], "miss")
+        self.assertEqual(self.solve(data)["cache"], "hit")
+        for limit in ("0", "-1", "nan", "inf", "bad"):
+            with patch.dict(os.environ, SLOP_CACHE_MAX_GB=limit):
+                self.assertEqual(self.solve(data)["cache"], "bypass")
+        for marker in ("file", "folder"):
+            checkout = self.root / marker
+            checkout.mkdir(mode=0o700)
+            git = checkout / ".git"
+            if marker == "file":
+                git.touch()
+            else:
+                git.mkdir()
+            self.directory = checkout / "sub/cache"
+            self.assertEqual(self.solve(data)["cache"], "bypass")
+            self.assertFalse(self.directory.parent.exists())
+        link = self.root / "parent"
+        link.symlink_to(self.root)
+        self.directory = link / "unsafe"
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+        self.assertFalse(self.directory.exists())
+
+    def test_textual_proof_decisions_survive_trivia_removal(self):
+        source = "fn example(n:u8)->u8 ensures out==n && all(n+0,n + 0,|i| i<n) = n"
+        self.entry.write_text(source)
+        self.assertTrue(self.paired()["stored"])
+        self.entry.write_text("// moved\n" + source.replace("n + 0", "n+0"))
+        self.paired(code="empty_range")
+        source = "fn example(n:u8)->u8 ensures out==trunc_div(n,255) = n/255"
+        self.entry.write_text(source)
+        self.assertTrue(self.paired()["stored"])
+        self.entry.write_text("fn trunc_div(n d:u8)->u8 = 1\n" + source)
+        self.paired(code="operator_shadow")
+
+    def test_mutual_induction_is_cached_as_a_group(self):
+        source = ("fn example(x:u8)->u8 ensures out==0 decreases x = if x==0 then 0 else other(x-1)\n"
+                  "fn other(x:u8)->u8 ensures out==0 decreases x = if x==0 then 0 else example(x-1)\n")
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.entry.write_text("// same cycle\n" + source)
+        self.assertEqual(self.paired()["reused"], 2)
+        self.entry.write_text(source.replace("else example(x-1)", "else example(x)"))
+        self.paired(code="recursive_decrease")
+        self.entry.write_text(source.replace("else example(x-1)", "else example(x-1)+0"))
+        self.assertEqual(self.paired()["checked"], 2)
+
+    def test_bad_lock_rejected_before_flock(self):
+        import fcntl
+
+        data = self.export()
+        target = self.root / "held"
+        target.touch(mode=0o600)
+        target.write_bytes(b"intact")
+        for kind in ("fifo", "directory", "symlink", "hardlink", "public"):
+            self.directory = self.root / kind
+            self.directory.mkdir(mode=0o700)
+            lock = self.directory / proof_cache.LOCK
+            if kind == "fifo":
+                os.mkfifo(lock, 0o600)
+            elif kind == "directory":
+                lock.mkdir(mode=0o700)
+            elif kind == "symlink":
+                lock.symlink_to(target)
+            elif kind == "hardlink":
+                lock.hardlink_to(target)
+            else:
+                lock.touch()
+                lock.chmod(0o644)
+            with self.subTest(kind=kind), patch.object(fcntl, "flock", side_effect=AssertionError):
+                self.assertEqual(self.solve(data)["cache"], "bypass")
+                self.assertEqual(target.read_bytes(), b"intact")
+                self.assertEqual(list(self.directory.iterdir()), [lock])
+
+    def test_bad_payload_and_special_files(self):
+        self.entry.write_text("fn example()->u8 ensures out==0 = 0")
+        data = self.export()
+        self.solve(data)
+        item = self.artifact()
+        original = item.read_bytes()
+        magic, key, _ = proof_cache.HEADER.unpack_from(original)
+        for row in ((0, 0), (1, 2)):
+            payload = proof_cache.VERDICT.pack(*row)
+            checksum = proof_cache.BlobStore.checksum("proof", key.hex(), payload)
+            item.write_bytes(proof_cache.HEADER.pack(magic, key, checksum) + payload)
+            self.assertEqual(self.solve(data)["reason"], "corrupt")
+            self.assertEqual(item.read_bytes(), original)
+        with item.open("wb") as stream:
+            stream.truncate(1 << 30)
+        self.assertEqual(self.solve(data)["reason"], "corrupt")
+        self.assertEqual(item.read_bytes(), original)
+        item.unlink()
+        os.mkfifo(item, 0o600)
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+        self.assertTrue(item.is_fifo())
+        item.unlink()
+        item.mkdir(mode=0o700)
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+        self.assertTrue(item.is_dir())
+
+    def test_budget_evicts_least_recently_read_safe_blob(self):
+        store = proof_cache.BlobStore(self.directory)
+        self.addCleanup(store.close)
+        keys = [proof_cache.fingerprint("sample", i) for i in range(3)]
+        paths = [self.directory / store.name("proof", key) for key in keys]
+        store.publish([("proof", key, b"pass") for key in keys[:2]])
+        other = self.directory / "unrelated"
+        other.write_bytes(b"keep")
+        alias = self.directory / store.name("proof", "f" * 64)
+        alias.symlink_to(other)
+        for i, path in enumerate(paths[:2], 1):
+            os.utime(path, (i, i))
+        store.limit = sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in paths[:2])
+        self.assertEqual(store.read("proof", keys[0], 4), b"pass")
+        store.publish([("proof", keys[2], b"pass")])
+        self.assertEqual([path.exists() for path in paths], [True, False, True])
+        self.assertEqual(alias.read_bytes(), b"keep")
+
+    def test_auto_store_across_commands_and_certificate_bypass(self):
+        self.entry.write_bytes((EXAMPLES / "increment.slop").read_bytes())
+        env = dict(os.environ, SLOPC=str(self.compiler), PYTHON=sys.executable, SLOP_CACHE_DIR=str(self.directory))
+
+        def run(*args):
+            return subprocess.run([ROOT / "slop", *args], env=env, capture_output=True, check=True, timeout=30)
+
+        run("check", self.entry, "--no-z3")
+        self.assertFalse(self.directory.exists())
+        run("focus", "main", "--file", self.entry, "--prove")
+        self.assertEqual(len(self.artifacts()), 2)
+        self.entry.write_text("// moved\n\n" + self.entry.read_text())
+        for args in (["check"], ["build", "-o", self.root / "out"]):
+            result = run(*args, self.entry, "--cache-dir", self.directory, "--cache-stats")
+            self.assertEqual(json.loads(result.stderr)["reused"], 2)
+        command = verified.command_for(self.compiler, ROOT, self.entry, target="wasm32-wasi")
+        with patch.dict(os.environ, env):
+            self.assertFalse(verified.build_unit(command, reuse=True)[2].cached)
+            self.assertEqual(len(verified.build_unit(command, reuse=True)[2].cached), 2)
+            fresh = verified.build_unit(command)[2]
+            self.assertFalse(fresh.cached)
+            self.assertEqual(set(fresh.bodies), set(fresh.functions))
+
+    def test_edit_sequences_in_parallel_worktrees(self):
+        """Compare the real check driver with and without hits after 1,024 edits."""
+        left, right = self.root / "left", self.root / "right"
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, timeout=15)
+
+        git("init", "-q", left)
+        git("-C", left, "-c", "user.name=cache test", "-c", "user.email=test@example.org",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture")
+        git("-C", left, "worktree", "add", "--detach", right)
+
+        def check(command, cache):
+            try:
+                # Each CLI process starts with its own default Z3 context. A
+                # shared one lets the first run affect the second witness.
+                with patch.object(z3.z3, "_main_ctx", None):
+                    code, report = verified.prove(command, cache)
+                return 0, report, code
+            except verified.Failure as error:
+                return error.status, error.fields, b""
+
+        rng = random.Random(90421)
+        successes = failures = hits = partial = 0
+        name, ty, pre, post, body = "pick", "u8", 10, "==", "x"
+        for step in range(1024):
+            edit = rng.randrange(9)
+            if step < 2 or step % 13 == 0:
+                pre, post, body = 10, "==", "x"
+            elif edit == 0:
+                name = rng.choice(("pick", "copy", "keep", "value"))
+            elif edit == 1:
+                ty = rng.choice(("u8", "u16", "u32"))
+            elif edit == 2:
+                pre = rng.randrange(2, 15)
+            elif edit == 3:
+                post = rng.choice(("==", "<=", ">="))
+            elif edit == 4:
+                body = rng.choice(("x", "0", "x+1", "x+0", "if x==0 then 0 else x"))
+            root = (left, right)[step % 2]
+            entry, helper = root / "main.slop", root / "lib.slop"
+            prefix = "\n" * rng.randrange(4) + f"// edit {step}\n"
+            args = 1 if step < 2 else rng.randrange(1, 10)
+            entry.write_text(f"use lib.{{{name}}}\n{prefix}fn relay(x:{ty})->{ty} requires x<6 "
+                             f"ensures out==x = {name}(x)\nfn main()->usize ensures out=={args} = usize(relay({args}))\n")
+            if edit == 5 and step >= 2 and step % 13:
+                helper.unlink(missing_ok=True)
+            else:
+                helper.write_text(f"{prefix}pub fn {name}(x:{ty})->{ty} requires x<{pre} ensures out{post}x = {body}\n")
+            command = verified.command_for(self.compiler, ROOT, entry)
+            cold = check(command, None)
+            with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+                warm = check(command, cache)
+                self.assertEqual(warm, cold, (step, name, ty, pre, post, body, args))
+                if cold[0]:
+                    failures += 1
+                else:
+                    successes += 1
+                    state = cache.stats(warm[1]["functions"])["cache"]
+                    if step == 1:
+                        self.assertEqual(state, "hit")  # other tree, fresh spans
+                    hits += state == "hit"
+                    partial += state == "partial"
+        self.assertGreater(min(successes, failures, hits, partial), 10, (successes, failures, hits, partial))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
-"""Private, opt-in cache of successful Focus proof checks.
+"""Disposable, private records shared by worktrees on the same Linux host.
 
-One atomic snapshot per entry file. Store no solver expressions, source,
-diagnostics or executable code. The checksum detects damaged data only.
-Just like the native build cache, the directory must have a trusted owner.
+Only trust the owner. Checksums catch damage, not a forged verdict.
+See design/shared-cache.md for the inputs and the publication protocol.
 """
 
 import ctypes
@@ -17,20 +16,21 @@ import stat
 import struct
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
 if sys.platform.startswith("linux"):
     import fcntl
 
-MAGIC = b"SlopP01\n"
-LIMIT = 16 * 1024 * 1024
-# Version, checksum over the context and rows, shared context fingerprint.
+CACHE_FORMAT = b"SlopB01\n"
+HASH_DOMAIN = "sloplang.shared.v1"
 HEADER = struct.Struct(">8s32s32s")
-# Function fingerprint, obligation count, vacuous postcondition.
-ROW = struct.Struct(">32sIB")
-TEMP_NAME = re.compile(r"\.slop-proof-[0-9a-f]{64}\.cache\.[0-9a-f]{20}")
+VERDICT = struct.Struct(">IB")  # obligation count, vacuous postcondition
+LOCK = ".slop-store.lock"
+NAME = r"slop-(?:proof|solver|test)-[0-9a-f]{64}\.cache"
+BLOB_NAME = re.compile(NAME)
+TEMP_NAME = re.compile(rf"\.{NAME}\.[0-9a-f]{{20}}")
 
 
 def identity(meta):
@@ -73,18 +73,31 @@ def stale_bytecode(path, meta):
     return header[4:] == current and written < meta.st_mtime_ns
 
 
-def digest(value):
-    return hashlib.blake2s(value).digest()
+def fingerprint(domain, *parts):
+    """Length-prefix even the domain. JSON distinguishes types and nested lists."""
+    h = hashlib.blake2s()
+    for part in (HASH_DOMAIN, CACHE_FORMAT.hex(), domain, *parts):
+        data = json.dumps(part, ensure_ascii=True, separators=(",", ":")).encode()
+        h.update(struct.pack(">Q", len(data)))
+        h.update(data)
+    return h.hexdigest()
 
 
-def fingerprint(*parts):
-    return digest(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode())
-
-
-def term(node):
-    # Offsets locate errors only. Preserve tree shape, resolved names,
-    # implicit receivers, inferred types, constants and operator order.
-    return [node.kind, node.ty, node.text, *map(term, node.args)]
+def term(node, source):
+    # Program.declares also sees unused declarations outside the proof
+    # tree. Record negative lookups as well as successful ones. Keep the
+    # spelling comparison in Check.empty_range without storing offsets.
+    extra = []
+    if node.kind in ("call", "arm"):
+        from .contracts import declared_names
+    if node.kind == "call" and node.args:
+        extra.append(node.args[0].text in declared_names(source))
+    if node.kind == "arm" and len(node.args) == 3:
+        extra.append(node.args[1].text in declared_names(source))
+    if node.kind == "call" and len(node.args) == 4 and node.args[0].text == "all":
+        _, lo, hi, _ = node.args
+        extra.append(source[lo.start:lo.end] == source[hi.start:hi.end])
+    return [node.kind, node.ty, node.text, *extra, *(term(child, source) for child in node.args)]
 
 
 def mapping_matches(stream, device, inode):
@@ -101,7 +114,7 @@ def mapping_matches(stream, device, inode):
     return False
 
 
-def solver_build():
+def solver_build(store=None):
     # The Python bindings can load a different shared library from the one
     # in their package. Pin the actual local build without reading its many
     # megabytes on each hit. If its identity is unclear, bypass the cache.
@@ -122,38 +135,71 @@ def solver_build():
         if (not stat.S_ISREG(meta.st_mode) or not meta.st_size or meta.st_ino != int(ino) or
                 (meta.st_dev != device and not mapping_matches(stream, dev, ino))):
             raise OSError("Z3 image changed")
-    return version, identity(meta)
+        # Separate venvs can install identical libraries at different inodes.
+        # Memoize the bytes' digest only for this boot and unchanged open image.
+        key = fingerprint("image", Path("/proc/sys/kernel/random/boot_id").read_text(), identity(meta))
+        value = None
+        if store:
+            with suppress(ValueError):
+                value = store.read("solver", key, 32)
+        if value is None:
+            value = hashlib.file_digest(stream, "blake2s").digest()
+            if identity(os.fstat(fd)) != identity(meta):
+                raise OSError("Z3 image changed")
+            if store:
+                store.publish([("solver", key, value)])
+    return version, value.hex()
 
 
-def profile(compiler, program, solver):
+def profile(compiler, program, solver, store, target):
     """Inputs common to all functions, including record layout in field order."""
     import z3
+
     exe = shutil.which(compiler)
-    if not exe:
-        raise OSError("cannot identify the compiler")
+    if not exe or not solver:
+        raise OSError("expected an identifiable compiler and a Z3 proof")
     if LOADED is None or Path(z3.__file__) not in LOADED:
         raise OSError("cannot identify the verifier")
+    with open(exe, "rb") as stream:
+        compiler_digest = hashlib.file_digest(stream, "blake2s").hexdigest()
     implementation = []
-    for path in (exe, *LOADED):
-        with open(path, "rb") as stream:
-            implementation.append(hashlib.file_digest(stream, "blake2s").hexdigest())
-            if path != exe and stale_bytecode(path, os.fstat(stream.fileno())):
+    for path in LOADED:
+        with path.open("rb") as stream:
+            implementation.append((path.parent.name, path.name, hashlib.file_digest(stream, "blake2s").hexdigest()))
+            if stale_bytecode(path, os.fstat(stream.fileno())):
                 raise OSError("Python may be running an older verifier")
     if not unchanged():
         raise OSError("the verifier changed after it was loaded")
-    data = program.data
-    # A changed invariant can affect every consumer, even through a nested
-    # field or a callee with an unchanged signature and postcondition.
-    layouts = [(name, record.file, record.private, term(record.node))
+    verifier_digest = fingerprint("verifier", implementation, sys.version, sys.flags.optimize)
+    # Resolution, including missing files, happens before every lookup. The
+    # native import_graph digest embeds absolute paths. Use the current
+    # module ordinals and resolved symbols instead.
+    layouts = [(name, record.file, record.private, term(record.node, program.sources[record.file]))
                for name, record in program.layouts.items()]
-    return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
-                       data["usize_bits"], data["import_graph"], program.paths, layouts,
-                       sorted(set(program.recursive.values())), program.frame_budget, program.types.cache_key(),
-                       program.output.cache_key(), program.static.cache_key(), program.storage is not None,
+    data = program.data
+    return fingerprint("proof-context", compiler_digest, verifier_digest, "z3", solver_build(store), solver,
+                       sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
+                       target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
+                       len(program.sources), layouts, sorted(set(program.recursive.values())), program.frame_budget,
+                       program.types.cache_key(), program.output.cache_key(), program.static.cache_key(),
+                       program.storage, program.typed_slices, program.writable_slices, program.byte_terms,
+                       program.specialized, "count_byte" in program.called_names,
                        sorted(program.dispatchers), sorted(program.supervisors),
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
-                       [(name, term(node)) for name, node in program.markers.items()])
+                       [(name, term(node, b"")) for name, node in program.markers.items()])
+
+
+def cache_directory(directory=None):
+    if directory is not None:
+        return Path(directory)
+    if "SLOP_CACHE_DIR" in os.environ:
+        path = Path(os.environ["SLOP_CACHE_DIR"])
+        return path if path.is_absolute() else None
+    base = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not base.is_absolute():
+        base = Path(os.environ.get("HOME", "")) / ".cache"
+    return base / "sloplang/v1" if base.is_absolute() else None
 
 
 def private(meta):
@@ -161,14 +207,206 @@ def private(meta):
 
 
 def private_file(meta):
-    return stat.S_ISREG(meta.st_mode) and meta.st_nlink <= 1 and private(meta)
+    return stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and private(meta)
+
+
+def check_directory(fd):
+    meta = os.fstat(fd)
+    if (meta.st_uid not in (0, os.geteuid()) or
+            meta.st_mode & 0o022 and not meta.st_mode & stat.S_ISVTX):
+        raise OSError("unsafe cache parent")
+    try:
+        os.stat(".git", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise OSError("cache in a checkout")
+
+
+def open_directory(path):
+    # No resolve()/open() race and no mkdir through a symlink, even if
+    # only an ancestor of the configured path is a link.
+    if not path.is_absolute() or ".." in path.parts or ".git" in path.parts:
+        raise OSError("expected a cache outside a checkout")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open("/", flags)
+    try:
+        check_directory(fd)
+        for part in path.parts[1:]:
+            with suppress(FileExistsError):
+                os.mkdir(part, mode=0o700, dir_fd=fd)
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            check_directory(fd)
+        if not private(os.fstat(fd)):
+            raise OSError("expected a private directory")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class BlobStore:
+    """The only files read here have small, fixed-size payloads."""
+
+    def __init__(self, path):
+        self.fd = self.guard = None
+        self.limit = int(float(os.environ.get("SLOP_CACHE_MAX_GB", "1")) * (1 << 30))
+        if not sys.platform.startswith("linux") or self.limit <= 0:
+            raise OSError("cache disabled")
+        self.fd = open_directory(path)
+        try:
+            self.guard = self.open(LOCK, os.O_RDWR | os.O_CREAT)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        for fd in (self.guard, self.fd):
+            if fd is not None:
+                os.close(fd)
+        self.guard = self.fd = None
+
+    def open(self, name, flags=os.O_RDONLY):
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=self.fd)
+        try:
+            self.check(fd, name)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def check(self, fd, name):
+        meta = os.fstat(fd)
+        if not private_file(meta) or not os.path.samestat(meta, os.stat(name, dir_fd=self.fd, follow_symlinks=False)):
+            raise OSError("expected a private regular file")
+        return meta
+
+    @contextmanager
+    def exclusive(self):
+        # Never sleep on another writer's solver or on a stranded lock.
+        deadline = time.monotonic() + 0.25
+        while True:
+            self.check(self.guard, LOCK)
+            try:
+                fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
+        try:
+            self.check(self.guard, LOCK)
+            yield
+        finally:
+            fcntl.flock(self.guard, fcntl.LOCK_UN)
+
+    @staticmethod
+    def name(kind, key):
+        name = f"slop-{kind}-{key}.cache"
+        if not BLOB_NAME.fullmatch(name):
+            raise ValueError("invalid cache key")
+        return name
+
+    @staticmethod
+    def checksum(kind, key, payload):
+        return bytes.fromhex(fingerprint("record", kind, key, payload.hex()))
+
+    def read(self, kind, key, size):
+        name = self.name(kind, key)
+        try:
+            fd = self.open(name)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            length = HEADER.size + size
+            if os.fstat(fd).st_size != length:
+                raise ValueError("wrong record size")
+            data = stream.read(length + 1)
+            if len(data) != length:
+                raise ValueError("incomplete record")
+            magic, saved, checksum = HEADER.unpack_from(data)
+            payload = data[HEADER.size:]
+            if magic != CACHE_FORMAT or saved.hex() != key or checksum != self.checksum(kind, key, payload):
+                raise ValueError("corrupt record")
+            self.check(fd, name)
+            with suppress(OSError):
+                os.utime(fd)
+            return payload
+
+    def replace(self, name, data):
+        tmp = f".{name}.{secrets.token_hex(10)}"
+        fd = self.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(data)
+            if self.check(fd, tmp).st_size != len(data):
+                raise OSError("incomplete write")
+            with suppress(FileNotFoundError):
+                if not private_file(os.stat(name, dir_fd=self.fd, follow_symlinks=False)):
+                    raise OSError("unsafe destination")
+            os.replace(tmp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        finally:
+            with suppress(OSError):
+                self.check(fd, tmp)
+                os.unlink(tmp, dir_fd=self.fd)
+            os.close(fd)
+
+    def discard(self, name, meta):
+        fd = self.open(name)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if identity(self.check(fd, name)) == identity(meta):
+                os.unlink(name, dir_fd=self.fd)
+                return True
+            return False
+        finally:
+            os.close(fd)
+
+    def trim(self):
+        cutoff = time.time() - 86400
+        total = 0
+        candidates = []
+        with os.scandir(self.fd) as items:
+            for item in items:
+                blob = BLOB_NAME.fullmatch(item.name)
+                if not blob and not TEMP_NAME.fullmatch(item.name):
+                    continue
+                with suppress(OSError):
+                    meta = item.stat(follow_symlinks=False)
+                    if not private_file(meta):
+                        continue
+                    if blob:
+                        cost = max(meta.st_size, meta.st_blocks * 512)
+                        total += cost
+                        candidates.append((meta.st_mtime_ns, item.name, cost, meta))
+                    elif meta.st_mtime <= cutoff:
+                        self.discard(item.name, meta)
+        if total > self.limit:
+            for _, name, cost, meta in sorted(candidates):
+                with suppress(OSError):
+                    if self.discard(name, meta):
+                        total -= cost
+                        if total <= self.limit:
+                            break
+
+    def publish(self, entries):
+        with self.exclusive():
+            try:
+                for kind, key, payload in entries:
+                    header = HEADER.pack(CACHE_FORMAT, bytes.fromhex(key), self.checksum(kind, key, payload))
+                    self.replace(self.name(kind, key), header + payload)
+            finally:
+                self.trim()
 
 
 class ProofCache:
     def __init__(self, directory, compiler):
         self.directory = directory
         self.compiler = compiler
-        self.fd = None
+        self.target = "native"
+        self.store = None
 
     def __enter__(self):
         return self if self.directory is not None else None
@@ -177,157 +415,93 @@ class ProofCache:
         self.close()
 
     def close(self):
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
+        if self.store is not None:
+            self.store.close()
+            self.store = None
 
     def prepare(self, program, solver):
         self.close()
-        self.prior = {}
         self.entries = []
         self.reason = "unavailable"
         self.enabled = self.stored = False
-        if not sys.platform.startswith("linux") or "import_graph" not in program.data:
+        if not solver or "import_graph" not in program.data:
             return
         try:
-            self.context = profile(self.compiler, program, solver)
-            self.slot = "slop-proof-" + digest(os.fsencode(program.paths[0])).hex() + ".cache"
-            path = Path(self.directory)
-            path.mkdir(mode=0o700, exist_ok=True)
-            self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            if not private(os.fstat(self.fd)):
-                return
-            self.load()
-        except OSError:
+            self.store = BlobStore(Path(self.directory).absolute())
+            self.context = profile(self.compiler, program, solver, self.store, self.target)
+            self.keys(program)
+        except (OSError, ValueError, OverflowError, RecursionError):
+            self.close()
             return
         self.enabled = True
-        # A caller sees signatures, effects and contracts. The dependency
-        # walk checks each implementation separately before any of its users.
-        self.interfaces = {
-            fn.symbol: fingerprint(fn.file, fn.public, fn.effects, fn.template, fn.substitution,
-                                   list(map(term, fn.node.args[:-1])),
-                                   term(fn.body) if fn.symbol in program.static.expressions else None).hex()
-            for fn in program.functions.values()
-        }
-        # A visible equation can depend on other equations. Fold those
-        # interfaces into the caller's key in dependency order. A local
-        # proof in the body still belongs only to the function itself.
+        self.reason = "empty"
+
+    def keys(self, program):
+        self.interfaces = {}
+        self.bodies = {}
+        for name, fn in program.functions.items():
+            source = program.sources[fn.file]
+            self.bodies[name] = fingerprint("body", term(fn.body, source))
+            self.interfaces[name] = fingerprint(
+                "signature", fn.file, fn.public, fn.effects, fn.template, fn.substitution,
+                [term(n, source) for n in fn.node.args[:-1]],
+                self.bodies[name] if name in program.static.expressions else None)
+        # Equation dependencies are acyclic, even in recursive programs.
         for name in program.equations.order:
             deps = program.equations.header[name]
             if deps:
-                self.interfaces[name] = fingerprint(self.interfaces[name], [self.interfaces[d] for d in deps]).hex()
+                self.interfaces[name] = fingerprint("equation", self.interfaces[name],
+                                                    [self.interfaces[d] for d in deps])
+        # A recursive proof can use another member's induction hypothesis.
+        # Bind the entire group to one simultaneous proof, including every
+        # member's outgoing assumptions. Never mix two versions of a cycle.
+        self.groups = {}
+        for group in set(program.recursive.values()):
+            members = [self.key(program, name, program.runtime_calls[name]) for name in sorted(group)]
+            self.groups.update(dict.fromkeys(group, fingerprint("induction", members)))
 
-    def load(self):
-        try:
-            fd = os.open(self.slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
-        except FileNotFoundError:
-            self.reason = "empty"
-            return
-        with os.fdopen(fd, "rb") as stream:
-            meta = os.fstat(fd)
-            if not private_file(meta):
-                raise OSError("expected a private file")
-            self.reason = "corrupt"
-            if not HEADER.size < meta.st_size <= LIMIT or (meta.st_size - HEADER.size) % ROW.size:
-                return
-            data = stream.read(meta.st_size)
-        if len(data) != meta.st_size:
-            return
-        magic, checksum, context = HEADER.unpack_from(data)
-        rows = data[HEADER.size:]
-        if magic != MAGIC or digest(context + rows) != checksum:
-            return
-        if context != self.context:
-            self.reason = "context"
-            return
-        prior = {}
-        for key, obligations, vacuous in ROW.iter_unpack(rows):
-            if key in prior or vacuous > 1:
-                return
-            prior[key] = (obligations, bool(vacuous))
-        self.prior = prior
-        self.reason = "functions"
+    def key(self, program, name, calls):
+        return fingerprint("proof", self.context, self.interfaces[name], self.bodies[name],
+                           [self.interfaces[d] for d in calls],
+                           [self.interfaces[site.text] for site in program.equations.sites[name]],
+                           name in program.check_slots, self.groups.get(name))
 
     def lookup(self, program, fn, calls):
         key = None
-        if self.enabled:
-            # An editor proof may have checked a partial contract. A
-            # deployed function with several writable parameters needs
-            # evidence that its contract constrains each one separately.
-            key = fingerprint(self.interfaces[fn.symbol], term(fn.body),
-                              [self.interfaces[name] for name in calls],
-                              [self.interfaces[site.text] for site in program.equations.sites[fn.symbol]],
-                              fn.symbol in program.check_slots)
-        # An inline function supplies its expression to callers. The cache
-        # stores a verdict, so rebuild the checked term on each run.
-        saved = None if fn.symbol in program.static.expressions else self.prior.get(key)
-        if saved and (saved[0] < len(fn.post) or (saved[1] and not fn.post)):
-            saved = None
+        saved = None
+        # The verifier needs the actual checked term of an inline expression.
+        if self.enabled and fn.symbol not in program.static.expressions:
+            key = self.key(program, fn.symbol, calls)
+            try:
+                payload = self.store.read("proof", key, VERDICT.size)
+                if payload is not None:
+                    obligations, vacuous = VERDICT.unpack(payload)
+                    if obligations < len(fn.post) or vacuous > 1 or (vacuous and not fn.post):
+                        raise ValueError("invalid verdict")
+                    saved = fn.report(program, obligations, bool(vacuous))
+                    if self.reason == "empty":
+                        self.reason = "functions"
+            except ValueError:
+                self.reason = "corrupt"
+            except OSError:
+                self.enabled = False
+                self.reason = "unavailable"
         self.entries.append((key, saved is not None))
-        if saved is None:
-            return None
-        obligations, vacuous = saved
-        return fn.report(program, obligations, vacuous)
+        return saved
 
     def publish(self, reports):
-        # Only reached after the final source revision check, and only if
-        # the entire dependency graph succeeded. Keep the last good file
-        # on an invalid edit, a failed solver query or a short write.
-        if not self.enabled or all(reused for _, reused in self.entries):
+        # Only reached after the final source revision check, when all
+        # functions have passed. Failed edits cannot displace a valid proof.
+        if not self.enabled:
             return
-        if HEADER.size + ROW.size * len(reports) > LIMIT:
-            return
-        rows = b"".join(ROW.pack(key, report["obligations"], "warning" in report)
-                        for (key, _), report in zip(self.entries, reports, strict=True))
-        header = HEADER.pack(MAGIC, digest(self.context + rows), self.context)
-        try:
-            if not unchanged():
-                return
-            self.replace(header + rows)
-        except OSError:
-            return
-        self.stored = True
-
-    def sweep(self):
-        # Only a publisher scans the directory. A paused writer may have
-        # an old mtime, so take a nonblocking lock and recheck the inode.
-        cutoff = time.time() - 86400
-        with os.scandir(self.fd) as items:
-            for item in items:
-                if not TEMP_NAME.fullmatch(item.name):
-                    continue
-                with suppress(OSError):
-                    meta = item.stat(follow_symlinks=False)
-                    if not private_file(meta) or meta.st_mtime > cutoff:
-                        continue
-                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    fd = os.open(item.name, flags, dir_fd=self.fd)
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        locked = os.fstat(fd)
-                        if (os.path.samestat(meta, locked) and private_file(locked)
-                                and locked.st_nlink == 1 and locked.st_mtime <= cutoff):
-                            os.unlink(item.name, dir_fd=self.fd)
-                    finally:
-                        os.close(fd)
-
-    def replace(self, data):
-        with suppress(OSError):
-            self.sweep()
-        tmp = f".{self.slot}.{secrets.token_hex(10)}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.fd)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with os.fdopen(fd, "wb", closefd=False) as stream:
-                stream.write(data)
-            with suppress(FileNotFoundError):
-                if not private_file(os.stat(self.slot, dir_fd=self.fd, follow_symlinks=False)):
-                    raise OSError("expected a private file")
-            os.replace(tmp, self.slot, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-        finally:
-            os.close(fd)
-            with suppress(FileNotFoundError):
-                os.unlink(tmp, dir_fd=self.fd)
+        pending = [("proof", key, VERDICT.pack(report["obligations"], "warning" in report))
+                   for (key, hit), report in zip(self.entries, reports, strict=True) if key and not hit]
+        if pending and unchanged():
+            try:
+                self.store.publish(pending)
+                self.stored = True
+            except OSError:
+                pass
 
     def stats(self, reports):
         reused = sum(hit for _, hit in self.entries)

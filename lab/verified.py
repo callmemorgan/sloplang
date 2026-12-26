@@ -16,6 +16,7 @@ if not __package__:
 from lab.focus_proof import (Failure, ProofCache, assumptions, count, explain, human, native, permitted,
                              proof_counts, question_count)
 from lab import certificates
+from lab.proof_cache import cache_directory
 from lab.solver import ignored
 
 
@@ -132,7 +133,12 @@ def target_checks(program, report):
     return check
 
 
-def prove_unit(command, cache=None, *, library=False, evidence=None):
+def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False):
+    # Programmatic callers can need every checked equation immediately.
+    # Opt in only when the caller can reconstruct equations on demand.
+    if reuse and cache is None and evidence is None:
+        with ProofCache(cache_directory(), command[0]) as shared:
+            return prove_unit(command, shared, library=library)
     unknown = solver_errors(evidence is not None and evidence.uses_kernel)
     from lab.contracts import Program, Rejected, solver_problem
 
@@ -147,6 +153,8 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         raise ValueError("invalid native translation")
     revision = data["revision"]
     target = command[command.index("--target")+1] if "--target" in command else "native"
+    if cache is not None:
+        cache.target = target
     try:
         report = program.verify(cache, executable=not library, library=library, target=target)
     except Rejected as exc:
@@ -296,14 +304,14 @@ def replay_generated(command, report, evidence, *, library=False):
     return data, result
 
 
-def build_unit(command, *, library=False, proof=None, no_z3=False):
+def build_unit(command, *, library=False, proof=None, no_z3=False, reuse=False):
     """Select one source verification route. Only the replayed tree supplies C for a certificate."""
     if proof is not None:
         if no_z3:
             raise ValueError("choose either a fresh proof or a proof file")
         return replay_unit(command, proof, library=library)
     if not no_z3:
-        return prove_unit(command, library=library)
+        return prove_unit(command, library=library, reuse=reuse)
     evidence = certificates.Evidence(no_z3=True)
     _, initial, _ = prove_unit(command, library=library, evidence=evidence)
     data, (code, report, program) = replay_generated(command, initial, evidence, library=library)
@@ -339,7 +347,7 @@ def whole_program(args, command):
     if args.proof is not None or args.no_z3:
         code, report, program = build_unit(command, library=library, proof=args.proof, no_z3=args.no_z3)
     else:
-        with ProofCache(args.cache_dir, args.compiler) as cache:
+        with ProofCache(cache_directory(args.cache_dir), args.compiler) as cache:
             code, report, program = prove_unit(command, cache, library=library)
             if args.cache_stats:
                 stats = cache.stats(report["functions"])

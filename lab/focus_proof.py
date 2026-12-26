@@ -17,11 +17,11 @@ if __name__ == "__main__":
 
 
 if __package__:
-    from .proof_cache import ProofCache, unchanged
+    from .proof_cache import ProofCache, cache_directory, unchanged
     from .solver import ignored
     from .diagnostic_details import details
 else:
-    from proof_cache import ProofCache, unchanged
+    from proof_cache import ProofCache, cache_directory, unchanged
     from solver import ignored
     from diagnostic_details import details
 
@@ -73,7 +73,7 @@ def split(args):
         raise Failure("usage", "--cache-stats requires --cache-dir", 2)
     if "--no-z3" in opts and directory is not None:
         raise Failure("usage", "local proofs cannot use a proof cache", 2)
-    return base, edit, opts, directory
+    return base, edit, opts, None if "--no-z3" in opts else cache_directory(directory)
 
 
 def native(command, *, stdin=False):
