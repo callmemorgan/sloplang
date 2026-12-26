@@ -59,6 +59,7 @@ fn mark_counter(mut self:Compiler,block first loop:usize,name:Bytes)->Unit = {
 // assignment or a mut argument can change a number.
 fn writes_of(in self:Compiler,id:usize,name:Bytes)->usize = {
  let mut n=if (is_kind(id,KAssign) || is_kind(id,KBorrowMut)) && spelling(id,0)==name then 1 else 0
+ if is_kind(id,KStore) && place_root(child(id,0))==name { n=1 }
  for j in 0..arity(id) { n=n+writes_of(child(id,j),name) }
  n
 }

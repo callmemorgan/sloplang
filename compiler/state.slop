@@ -111,6 +111,7 @@ fn check_state_handle(mut self:Compiler,id:usize,callee:Bytes,argument:usize)->U
 
 fn check_slot(mut self:Compiler,id:usize)->Unit = {
  let field=child(id,0)
+ need(!lent_slot(id),id,"an indexed mut argument requires a writable parameter")
  if compiler_mode() then check_table(field,false)
  else if is_kind(field,KSlice) then check_slice(field)
  else {
@@ -133,7 +134,10 @@ fn check_table_index(mut self:Compiler,table id:usize)->Unit = {
  for i in 0..arity(id) { check_table_index(table,child(id,i)) }
 }
 
-fn check_store(mut self:Compiler,id:usize)->Unit = {
+fn check_store(mut self:Compiler,id:usize)->Unit =
+ if compiler_mode() then check_state_store(id) else check_field_store(id)
+
+fn check_state_store(mut self:Compiler,id:usize)->Unit = {
  need(hosted(),id,store_hint(id))
  let place=child(id,0)
  let value=child(id,1)
@@ -154,7 +158,10 @@ fn check_store(mut self:Compiler,id:usize)->Unit = {
 
 // Evaluate index and value before taking the address of the final slot.
 // No pointer into a vector survives a call which might resize the vector.
-fn emit_store(mut self:Compiler,id:usize)->Unit = {
+fn emit_store(mut self:Compiler,id:usize)->Unit =
+ if compiler_mode() then emit_state_store(id) else emit_field_store(id)
+
+fn emit_state_store(mut self:Compiler,id:usize)->Unit = {
  let place=child(id,0)
  let record=is_kind(place,KProject)
  let slot=child(place,0)

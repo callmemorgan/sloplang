@@ -194,7 +194,7 @@ fn check_slice(mut self:Compiler,id:usize)->Unit = {
 // vector. Keep the latter's annotation intact for the ownership walk.
 fn check_slice_argument(mut self:Compiler,id:usize,want:Type,name:Bytes,index:usize)->Unit = {
  let k=node_kind(id)
- need(k!=KBorrowMut,id,"a read-only slice cannot take mut")
+ need(k!=KBorrowMut && !lent_slot(id),id,"a read-only slice cannot take mut")
  if inferred_type(id)==TUnknown {
   if k==KSlice then check_local(id,k)
   else if k==KMethod && spelling(id,1)=="view" then check_method(id)
@@ -248,7 +248,7 @@ fn byte_source(in self:Compiler,id:usize)->Bool = {
  else if k==KName then byte_storage(read_type(binding_type(text(id))))
  else if k==KMethod then spelling(id,1)=="view" && byte_storage(place_type(child(id,0)))
  else if k==KCall then named_call(id,"vec_view") && binding_type("vec_view")==TUnknown && return_type("vec_view")==TByteView
- else k!=KBorrowMut && (path_parts(id)>0 || indexed_path(id)) && byte_storage(place_type(id))
+ else k!=KBorrowMut && !lent_slot(id) && (path_parts(id)>0 || indexed_path(id)) && byte_storage(place_type(id))
 }
 
 fn keeps_no_bytes(in self:Compiler,decl:Option[NodeId],name:Bytes)->Bool = {
@@ -287,7 +287,7 @@ fn emit_slice_loan(mut self:Compiler,id:usize)->Unit = {
  if slice_loan(t) then write_place(id)
  else {
   write(if t==TByteVec then "slop_byte_loan(" else "slop_vec_loan(")
-  write_path(id)
+  if lent_slot(id) then render(id,"*$i") else write_path(id)
   write(")")
  }
 }

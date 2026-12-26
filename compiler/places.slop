@@ -34,26 +34,38 @@ fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
  }
 }
 
+// The parser keeps the mut path under the index, just as for a range.
+fn lent_slot(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KSlotIndex) && is_kind(child(id,0),KBorrowMut)
+
 fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)->Unit = {
- need(is_kind(id,KBorrowMut),id,if lent_range(id) then "a mut range needs a writable slice parameter" else "expected an explicit mut argument")
- let name=spelling(id,0)
+ let indexed=lent_slot(id) && !compiler_mode()
+ let path=if indexed then child(id,0) else id
+ need(is_kind(path,KBorrowMut),id,if lent_range(id) then "a mut range needs a writable slice parameter" else "expected an explicit mut argument")
+ let name=spelling(path,0)
  let mut t=binding_type(name)
  need(t!=TUnknown,id,"unknown local")
  if t==TByteLoan || vector_loan(t) || record_loan(t) { t=read_type(t) }
  if !writable(name) {
   report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),callee,position)
  }
- for i in 1..arity(id) {
+ for i in 1..arity(path) {
   let d=type_id(t)
-  need(d!=0 && is_kind(d,KRecord),child(id,i),"expected a writable record field")
-  field_access(d,child(id,i),true)
-  let field=spelling(id,i)
+  need(d!=0 && is_kind(d,KRecord),child(path,i),"expected a writable record field")
+  field_access(d,child(path,i),true)
+  let field=spelling(path,i)
   t=TUnknown
-  for j in 1..arity(d) {
+  for j in 1..record_end(d) {
    let f=child(d,j)
    if spelling(f,0)==field { t=child_type(f,1) }
   }
-  need(t!=TUnknown,child(id,i),"unknown field")
+  need(t!=TUnknown,child(path,i),"unknown field")
+ }
+ if indexed {
+  need(vector(t),path,"an indexed mut argument needs a writable Vec")
+  annotate(path,t)
+  if inferred_type(id)==TUnknown { check(child(id,1),TUsize) }
+  t=element(t)
  }
  // Only the built-in byte builders accept either owner. A user-defined
  // mut ByteVec parameter still requires exactly that descriptor.
@@ -126,6 +138,7 @@ fn conflict(in self:Compiler,loan id:usize,reads:Bool)->usize = {
   let name=place_root(loan)
   let mut overlap=false
   if k==KAssign || (!reads && (k==KSlice || k==KIndex)) then { overlap=name==spelling(id,0) }
+  else if k==KStore then { overlap=overlaps(loan,child(id,0)) }
   else if reads && mutating_method(id) then { overlap=overlaps(loan,child(id,0)) }
   else if reads && named_call(id,"move") then { overlap=overlaps(loan,child(id,1)) }
   // An ordinary program must pass mut self explicitly.
@@ -144,6 +157,52 @@ fn check_disjoint(mut self:Compiler,call slot loan:usize)->Unit = {
  let reads=mutating_method(call) && !compiler_mode() && value_type(inferred_type(arg))
  let found=conflict(loan,arg,reads)
  if found!=0 { loan_issue(call,slot,loan,found) }
+}
+
+// Check every projection for write access, including private records higher
+// up the path. A length on a descriptor is never a writable record field.
+fn check_store_path(mut self:Compiler,id site:usize)->Unit = {
+ let k=node_kind(id)
+ if k==KField || k==KLength || k==KProject then {
+  let base=child(id,0)
+  let d=type_id(inferred_type(base))
+  need(d!=0 && is_kind(d,KRecord),id,"expected a writable record field")
+  field_access(d,child(id,1),true)
+  check_store_path(base,site)
+ } else if k==KIndex || k==KSlotIndex then {
+  let base=child(id,0)
+  need(vector(inferred_type(base)) && !indexed_path(base) && value_type(inferred_type(id)),
+   id,"a field store needs a Vec of copyable records")
+  check_store_path(base,site)
+ } else if k==KVariable then check_store_path(child(id,0),site)
+ else {
+  need(k==KName,id,"expected a writable record")
+  if !writable(text(id)) { error_at(site,store_hint(site)) }
+ }
+}
+
+fn check_field_store(mut self:Compiler,id:usize)->Unit = {
+ let place=child(id,0)
+ let value=child(id,1)
+ if is_kind(place,KIndex) || (!indexed_path(place) && path_parts(place)==0) {
+  error_at(id,store_hint(id))
+ }
+ check_named_path(place)
+ check_store_path(place,id)
+ let t=inferred_type(place)
+ need(value_type(t),place,"cannot replace an owned field")
+ if is_kind(value,KMatch) then check_match(value,t,true) else check(value,t)
+}
+
+// As with an indexed method, check the index once and keep the slot
+// protected until the write. A fallible RHS can leave before committing.
+fn emit_field_store(mut self:Compiler,id:usize)->Unit = {
+ let indexed=indexed_path(child(id,0))
+ write("{\n")
+ if indexed { prepare_slot(id) }
+ prepare(child(id,1))
+ render(id,if indexed then "*slot_$i = $1;\n" else "$0 = $1;\n")
+ write("}\n")
 }
 
 fn write_place(mut self:Compiler,id:usize)->Unit =

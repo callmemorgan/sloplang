@@ -33,6 +33,8 @@ LEFT, RIGHT = ("call", "child", ID, ZERO), ("call", "child", ID, ONE)
 # this local, and only one place in the loop may, inside no other loop or
 # lambda. So the counter is 0 when the loop starts and grows once per pass at
 # most. Each new run of the statement list declares the local again.
+# Counting stores to the named root adds no writes for a scalar counter.
+# Its index and value are still visited for nested calls that might write it.
 COUNTERS = b"""
 fn mark_counters(mut self:Compiler,block loop:usize)->Unit = {
  for j in (if loop>17 then loop-17 else 0)..loop {
@@ -52,6 +54,7 @@ fn mark_counter(mut self:Compiler,block first loop:usize,name:Bytes)->Unit = {
 }
 fn writes_of(in self:Compiler,id:usize,name:Bytes)->usize = {
  let mut n=if (is_kind(id,KAssign) || is_kind(id,KBorrowMut)) && spelling(id,0)==name then 1 else 0
+ if is_kind(id,KStore) && place_root(child(id,0))==name { n=1 }
  for j in 0..arity(id) { n=n+writes_of(child(id,j),name) }
  n
 }
@@ -69,7 +72,7 @@ fn mark_step(mut self:Compiler,id:usize,name:Bytes)->Unit = {
 # hook and the guards that prove room on a final, possibly exiting pass.
 # The separate progress job also pins the one-call analysis and proves
 # the arithmetic of its increasing steps.
-PASS_RULE = "bd3793d5991e2a069c669fdd3b61dfcc32bd7e10a8d6b21e71200333cc46a9c6"
+PASS_RULE = "822f3a1300d52e89a48195396ea0eadc93227f2d89e900625278035d0f52e208"
 
 
 def pass_digest(functions):

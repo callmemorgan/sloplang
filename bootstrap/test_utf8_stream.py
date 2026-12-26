@@ -21,11 +21,11 @@ __attribute__((noinline))
 #endif
 static size_t batch_error(Bytes data) { return sl_utf8_error(data); }
 static int accepted(ty_1_Utf8Check s, size_t bytes, size_t scalars) {
-    ty_0R0 r = sl_1_finish_utf8(s);
+    ty_0R0 r = sl_1_finish_utf8(&s);
     return r.tag == 1 && r.data.p_Ok.f_bytes == bytes && r.data.p_Ok.f_scalars == scalars;
 }
 static int rejected(ty_1_Utf8Check s, size_t offset) {
-    ty_0R0 r = sl_1_finish_utf8(s);
+    ty_0R0 r = sl_1_finish_utf8(&s);
     return r.tag == 2 && r.data.p_Err.tag == 1 && r.data.p_Err.data.p_1_BadSequence == offset;
 }
 int main(void) {
@@ -43,7 +43,7 @@ int main(void) {
             sl_1_feed_utf8(&s,SL_BYTES("ab"));
             sl_1_feed_utf8(&s,slice(all,offset,offset+j));
             sl_1_feed_utf8(&s,SL_BYTES(""));
-            if (sl_1_utf8_failed(s)) return 1;
+            if (sl_1_utf8_failed(&s)) return 1;
             if (j && j<n && !rejected(s,2)) return 2;
             sl_1_feed_utf8(&s,slice(all,offset+j,offset+n));
             if (!accepted(s,2+n,3)) return 3;
@@ -64,7 +64,7 @@ int main(void) {
         } else {
             if (!rejected(s,first)) return 6;
             sl_1_feed_utf8(&s,SL_BYTES("more input"));
-            if (!sl_1_utf8_failed(s) || !rejected(s,first)) return 7;
+            if (!sl_1_utf8_failed(&s) || !rejected(s,first)) return 7;
         }
     }
 
@@ -75,7 +75,7 @@ int main(void) {
     if (!accepted(near,SIZE_MAX,SIZE_MAX)) return 8;
     sl_1_feed_utf8(&near,SL_BYTES("b"));
     sl_1_feed_utf8(&run,SL_BYTES("ab"));
-    ty_0R0 one=sl_1_finish_utf8(near), two=sl_1_finish_utf8(run);
+    ty_0R0 one=sl_1_finish_utf8(&near), two=sl_1_finish_utf8(&run);
     if (one.tag!=2 || one.data.p_Err.tag!=2 || two.tag!=2 || two.data.p_Err.tag!=2) return 9;
     return finish_program(0);
 }

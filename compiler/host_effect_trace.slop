@@ -40,6 +40,7 @@ fn call_witness(in self:Compiler,call bit:usize,fixed:Bool)->EffectWitness = {
 // still require the effect when it passes a pure function.
 fn find_effect(in self:Compiler,id bit:usize,fixed:Bool)->EffectWitness = {
  let mut found=if bit==4 && is_kind(id,KScratch) then EffectWitness(id,0,0)
+  else if bit==32 && is_kind(id,KStore) && indexed_path(child(id,0)) then EffectWitness(child(child(id,0),1),0,0)
   else if is_kind(id,KMethod) && has_effect(method_effects(id),bit) then EffectWitness(child(id,1),0,0)
   else if is_kind(id,KCall) then call_witness(id,bit,fixed) else EffectWitness(0,0,0)
  for i in 0..arity(id) {

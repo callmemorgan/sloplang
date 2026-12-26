@@ -326,7 +326,7 @@ fn main()->Unit = {
             "set(mut p.missing,1)", "set(mut p.left,1)", "set(mut s.len,1)",
             "set(mut s[0],1)", "set(mut (p.left.n),1)", "set(mut value(1),2)",
             "set(mut p.left.n+1,2)", "set(mut p.left.n,mut p.right.n)",
-            "p.left.n = 3", "for i in 0..2 { set(mut i,0) }",
+            "fixed.left.n = 3", "for i in 0..2 { set(mut i,0) }",
         ):
             with self.subTest(statement=statement):
                 self.reject(prefix + statement + "\n}")
@@ -367,6 +367,95 @@ fn main()->Unit = print_num(sum_files("item",0,1,7,visit))
 
 class NativeMutTests(MutChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
+
+    def test_nested_field_updates_and_copying_before_a_later_write(self):
+        self.check(PAIR + """
+type Table = {rows:Vec[Pair],top:usize}
+type Choice = Reset | Keep
+fn update(mut data:Table,choice:Choice)->Unit !{state} = {
+ data.rows[0].left.n=data.rows[0].right.n+1
+ data.top=match choice { Reset => 0, Keep => data.rows[0].left.n }
+}
+fn pair(p:Pair,v:usize)->usize = p.left.n+v
+fn main()->Unit = {
+ let mut p=Pair(Cell(3),Cell(9))
+ let mut t=Table(Vec[Pair](),1)
+ t.rows.push(p)
+ update(mut t,Keep)
+ print_num(t.top)
+ print_num(t.rows[0].right.n)
+ print_num(pair(p,match Reset { Reset => { p.left.n=6
+  4 }, Keep => 0 }))
+ print_num(p.left.n)
+}
+""", b"10\n9\n7\n6\n")
+
+    def test_field_updates_require_writable_storage_and_non_escaping_values(self):
+        prefix = PAIR + """
+type Data = {buf:Vec[usize],cell:Cell,s:Bytes}
+type Name = {text:Bytes}
+fn grow(mut xs:Vec[Cell])->usize = {
+ xs.push(Cell(0))
+ 1
+}
+fn main()->Unit = {
+ let mut r=Data(Vec[usize](),Cell(2),"old")
+ let mut xs=Vec[Cell]()
+ xs.push(Cell(3))
+ let mut names=Vec[Name]()
+ names.push(Name("old"))
+"""
+        for body in (
+                "r.cell.n=false", "r.missing=1", "r.buf=Vec[usize]()", "r.buf.len=9", "r.s.len=0",
+                "xs.len=1", "xs[0].n=grow(mut xs)", "xs[grow(mut xs)].n=1", "Cell(1).n=0",
+                "let view=xs.view()\nxs[0].n=2\nprint_num(view[0].n)", "let v=xs.view()\nv[0].n=2",
+                "let t=move(r)\nr.cell.n=0", "let t=move(xs)\nxs[0].n=0",
+                "scratch { r.s=number_text(1) }", "scratch { names[0].text=number_text(2) }"):
+            with self.subTest(body=body):
+                self.reject(prefix + body + "\n}")
+        self.check(prefix + """let v=xs.view()
+ print_num(v[0].n)
+ xs[0].n=4
+ let w=r.buf.view()
+ scratch { r.cell.n=xs[0].n }
+ print_num(r.cell.n+w.len)
+}
+""", b"3\n4\n")
+        self.reject(PAIR + "fn bad(in xs:Vec[Cell])->Unit = { xs[0].n=2 }\n" + MAIN)
+        self.reject(PAIR + "fn bad(in xs:[Cell])->Unit = { xs[0].n=2 }\n" + MAIN)
+
+    def test_read_only_record_abi_recursion_callbacks_and_aliases(self):
+        source = """
+type Big = {a:usize,b:usize,c:usize,d:usize,e:usize}
+type Small = {n:usize}
+type Step = static fn(Big)->usize !{}
+type Read = fn(Big)->usize !{}
+fn apply(f:Read,b:Big)->usize = f(b)
+fn get(b:Big)->usize = b.a
+fn small(s:Small)->usize = s.n
+fn rec(self:Big,n:usize)->usize = if n==0 then get(self) else rec(n-1)
+fn before(b:Big,mut dst:Big)->usize = {
+ dst.a=77
+ b.a
+}
+fn main()->Unit = {
+ let mut b=Big(1,2,3,4,5)
+ let saved=b
+ let f:Step=get
+ print_num(before(b,mut b))
+ print_num(rec(b,3))
+ print_num(apply(get,b))
+ print_num(f(b))
+ print_num(apply(|x| saved.a+x.a,b))
+ print_num(get(Big(8,0,0,0,0)))
+}
+"""
+        self.check(source, b"1\n77\n77\n77\n78\n8\n")
+        code = self.compile(source).stdout
+        self.assertIn(b"sl_get(const ty_Big *ref_b)", code)
+        self.assertIn(b"sl_rec(&v_b,", code)
+        self.assertIn(b"sl_small(ty_Small v_s)", code)
+        self.assertIn(b"sl_before(ty_Big v_b, ty_Big *slot_dst)", code)
 
     def test_structured_errors_locate_the_offending_access(self):
         prefix = "// 🦕\r\n" + PAIR + SET + TRANSFER + """

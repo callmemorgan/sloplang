@@ -165,8 +165,6 @@ class DiagnosticTests(unittest.TestCase):
                  "A for loop takes no decreases"),
                 ("fn f()->Unit = { for x in xs «{» } }", "..", "expected .. here, found {. "
                  "A for loop counts, as in for i in 0..xs.len {"),
-                ("fn f()->Unit = g(mut xs[0«]»)", "..", "expected .. here, found ]. "
-                 "After mut comes a variable, one of its fields or a range, as in mut xs[0..n]"),
                 ("fn f()->usize = if a «=» 1 then 2 else 3", "then", "expected then here, found =. Compare with =="),
                 ("fn f()->Unit = { while a «=» 1 { } }", "decreases", "expected decreases here, found =. Compare with =="),
                 ("fn f()->Unit = {\n if a then b\n «c»\n}", "else", "expected else here, found c. "

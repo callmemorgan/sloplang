@@ -510,11 +510,13 @@ class HoleTests(unittest.TestCase):
         rows = self.find("use std.vec.{copy}\nfn f(in xs:Vec[usize],s:Bytes)->usize = {\n  let a=copy(_)\n  let n:usize=_\n  n\n}\n")
         self.assertEqual((rows[1]["type"], rows[1]["assumed"]), ("usize", False))
 
+    def test_the_field_decides_the_type_of_its_new_value(self):
+        self.types("type S = {items:Vec[usize],top:usize}\nfn push(mut s:S,n:usize)->Unit = {\n  s.items.push(n)\n  s.top=_\n}\n",
+                   "usize")
+
     def test_errors_that_no_hole_can_cause(self):
         self.refuse("fn go(n:usize)->usize = {\n  let xs=Vec[usize]()\n  xs.push(_)\n  xs.len\n}\n",
                     "fix this first: cannot borrow an immutable place", 3)
-        self.refuse("type S = {items:Vec[usize],top:usize}\nfn push(mut s:S,n:usize)->Unit = {\n  s.items.push(n)\n  s.top=_\n}\n",
-                    "fix this first: fields and slices are read-only. Pass mut s.top to a function that changes it", 4)
         self.refuse("fn f(n:usize)->usize = {\n  let n=_\n  n\n}\n", "fix this first: duplicate local or parameter", 2)
         self.refuse("fn f(n:usize)->usize = {\n  let x=_\n  x=n\n  x\n}\n", "fix this first: cannot assign to immutable binding", 3)
         start = "fn g(b:Bytes,n:usize)->usize = n\n"

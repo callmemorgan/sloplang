@@ -212,24 +212,9 @@ HINTS = {
          ["byte_vec()", "vec_push"], "fn main()->Unit = {\n let mut s=byte_vec()\n vec_push(mut s,65)\n}"),
         ("fn main()->Unit = {\n let mut n=1\n «n[0]=2»\n}", "n is usize, which has no elements", [], None),
         ("fn main()->Unit = {\n «n[0]=2»\n}", "unknown local n", [], None),
-        ("type P = {x:usize,y:usize}\nfn main()->Unit = {\n let mut p=P(1,2)\n «p.x=3»\n}",
-         "fields and slices are read-only. Write p=P(3,p.y)",
-         ["p=P(3,p.y)"], "type P = {x:usize,y:usize}\nfn main()->Unit = {\n let mut p=P(1,2)\n p=P(3,p.y)\n}"),
-        ("type P = {x:usize,y:usize}\ntype Q = {p:P,n:usize}\nfn main()->Unit = {\n let mut q=Q(P(1,2),4)\n «q.p.x=3»\n}",
-         "fields and slices are read-only. Write q=Q(P(3,q.p.y),q.n)",
-         ["q=Q(P(3,q.p.y),q.n)"],
-         "type P = {x:usize,y:usize}\ntype Q = {p:P,n:usize}\nfn main()->Unit = {\n let mut q=Q(P(1,2),4)\n q=Q(P(3,q.p.y),q.n)\n}"),
         ("type P = {x:usize,y:usize}\nfn move_up(p:P)->P = {\n «p.x=3»\n p\n}" + MAIN,
-         "fields and slices are read-only. Build a new record instead, as in P(3,p.y)",
+         "this record is read-only. Build a new record instead, as in P(3,p.y)",
          ["P(3,p.y)"], "type P = {x:usize,y:usize}\nfn move_up(p:P)->P = P(3,p.y)" + MAIN),
-        ("type P = {x:usize,y:usize}\nfn main()->Unit = {\n let mut ps=Vec[P]()\n ps.push(P(1,2))\n «ps[0].x=3»\n}",
-         "fields and slices are read-only. Write let p=ps[0] and then ps.set(0,P(3,p.y))",
-         ["let p=ps[0]", "ps.set(0,P(3,p.y))"],
-         "type P = {x:usize,y:usize}\nfn main()->Unit = {\n let mut ps=Vec[P]()\n ps.push(P(1,2))\n let p=ps[0]\n ps.set(0,P(3,p.y))\n}"),
-        ("type S = {v:Vec[usize],n:usize}\nfn main()->Unit = {\n let mut s=S(Vec[usize](),2)\n «s.n=3»\n}",
-         "fields and slices are read-only. Pass mut s.n to a function that changes it",
-         ["mut s.n"], "type S = {v:Vec[usize],n:usize}\nfn put(mut n:usize,x:usize)->Unit = { n=x }\n"
-         "fn main()->Unit = {\n let mut s=S(Vec[usize](),2)\n put(mut s.n,3)\n}"),
     ],
     "an effect that the function does not list": [
         ("fn make(n:usize)->Vec[usize] !{} = {\n let mut a=«Vec[usize]»()\n a.push(n)\n move(a)\n}" + MAIN,
@@ -287,7 +272,8 @@ HINTS = {
          ["mut log.data"], "type Log = {data:ByteVec,other:ByteVec}\nfn add(mut log:Log)->Unit = "
          "vec_push(mut log.data,narrow(vec_len(log.other)))" + MAIN),
         ("fn main()->Unit = {\n let mut logs=Vec[ByteVec]()\n logs.push(byte_vec())\n vec_clear(«logs[0]»)\n}",
-         "vec_clear needs a writable ByteVec. Pass a name or field with mut", [], None),
+         "vec_clear needs a writable ByteVec. Pass mut logs[0]", ["mut logs[0]"],
+         "fn main()->Unit = {\n let mut logs=Vec[ByteVec]()\n logs.push(byte_vec())\n vec_clear(mut logs[0])\n}"),
         ("fn main()->Unit = {\n let mut v=Vec[u8]()\n vec_clear(«v»)\n}",
          "vec_clear needs a writable Vec[u8]. Pass mut v", ["mut v"],
          "fn main()->Unit = {\n let mut v=Vec[u8]()\n vec_clear(mut v)\n}"),
@@ -484,9 +470,7 @@ class HintTests(unittest.TestCase):
     def test_read_modify_write_evaluates_index_once(self):
         head = ("type P = {x:usize,y:usize}\nfn next(mut i:usize)->usize = {\n let n=i\n i=i+1\n n\n}\n"
                 "fn main()->Unit = {\n let mut ps=Vec[P]()\n ps.push(P(1,2))\n let mut i=0\n ")
-        self.refuses(head + "«ps[next(mut i)].x=3»\n}",
-                     "fields and slices are read-only. Save the index once, read the record and write the new record with set")
-        fixed = head + "let k=next(mut i)\n let p=ps[k]\n ps.set(k,P(3,p.y))\n print_num(i+ps[0].x+ps[0].y)\n}"
+        fixed = head + "ps[next(mut i)].x=3\n print_num(i+ps[0].x+ps[0].y)\n}"
         exe = self.work / "updated"
         build_native(self.run_file(fixed).stdout.encode(), exe)
         self.assertEqual(subprocess.check_output([exe], timeout=5).strip(), b"6")

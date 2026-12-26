@@ -6,7 +6,7 @@ from .induction import PROOF_ONLY
 
 # The compiler puts all parameters on the first line of a function.
 HEADER = re.compile(rb"\w+ (.*?)\b(slop_\w+)\((.*)\) \{\n")
-PARAMETER = re.compile(rb"\b(?:v|slot)_\w+(?=,|$)")
+PARAMETER = re.compile(rb"\b(?:v|slot|ref)_\w+(?=,|$)")
 INDEX = re.compile(rb"\b(?:at\(|SL_VEC_AT\(\w+, )(v_\w+)")
 CUT = re.compile(rb"^\w+ (v_\w+) = .*\b(?:slop_vec_)?slice\(", re.M)
 # A string can hold text that looks like a call.
@@ -48,6 +48,11 @@ def declare(function):
 
 def begin(function, line):
     start = function.index(b"\n") + 1
+    # Entry tests precede the macros that give indirect records their Slop
+    # names. Only rewrite complete parameter names in this generated test.
+    for param in PARAMETER.findall(HEADER.match(function)[3]):
+        if param.startswith(b"ref_"):
+            line = re.sub(rb"\bv_" + param[4:] + rb"\b", b"(*" + param + b")", line)
     return function[:start] + line + function[start:]
 
 

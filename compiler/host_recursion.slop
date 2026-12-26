@@ -150,7 +150,7 @@ fn recursion_wrapper(mut self:Compiler,id:usize)->Unit = {
   write_type(result)
   render(id,if i==0 then " slop_body_$0(" else " sl_$0(")
   if arity(params)==0 { write("void") }
-  forward_args(params,true)
+  forward_args(id,true)
   write(if i==0 then ");\n" else ") {\n")
  }
  // A lambda starts with | and has no name. Its source would become C code
@@ -164,20 +164,24 @@ fn recursion_wrapper(mut self:Compiler,id:usize)->Unit = {
   write(" value = ")
  }
  render(id,"slop_body_$0(")
- forward_args(params,false)
+ forward_args(id,false)
  write(");\nslop_stack_leave();\n")
  if result!=TUnit { write("return value;\n") }
  write("}\n")
 }
 
-fn forward_args(mut self:Compiler,params:usize,declare_types:Bool)->Unit = {
+fn forward_args(mut self:Compiler,id:usize,declare_types:Bool)->Unit = {
+ let params=child(id,1)
  for i in 0..arity(params) {
   let group=child(params,i)
   for j in 0..arity(group)-1 {
    if i!=0 || j!=0 { write(", ") }
    if declare_types {
-    write_type(param_type(group))
-    write(if is_kind(group,KExclusive) then " *" else " ")
+    let t=param_type(group)
+    let indirect=indirect_param(id,t)
+    if indirect { write("const ") }
+    write_type(t)
+    write(if indirect || is_kind(group,KExclusive) then " *" else " ")
    }
    write("v_")
    write(spelling(group,j))

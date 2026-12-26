@@ -81,6 +81,7 @@ class SuccessorProof(unittest.TestCase):
             ("mark_counter", "j==loop && ", "", "review the counter rule in mark_counter"),
             ("mark_counter", ",name)==1", ",name)>0", "review the counter rule in mark_counter"),
             ("writes_of", " || is_kind(id,KBorrowMut)", "", "review the counter rule in writes_of"),
+            ("writes_of", "is_kind(id,KStore)", "true", "review the counter rule in writes_of"),
             ("mark_step", "k!=KLoop && ", "", "review the counter rule in mark_step"),
             ("counter_room", "!writes_name(test,cursor)", "true", "review the loop counter pass"),
             ("pass_counter", "site!=usize_max()", "true", "review the loop counter pass"),

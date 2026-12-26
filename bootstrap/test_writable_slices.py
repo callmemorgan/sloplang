@@ -302,6 +302,146 @@ class WritableSlices(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr), (0, b""))
         return run.stdout.decode().splitlines()
 
+    def test_indexed_loans_and_wide_values_match_snapshots_under_growth(self):
+        source = """type Big = {a:usize,b:usize,c:usize,d:usize,e:usize}
+fn change(mut r:Big,x:usize)->usize = {
+ r.a=x
+ x
+}
+fn grow(mut xs:Vec[Big],x:usize)->usize = {
+ xs.push(Big(x,1,2,3,4))
+ x
+}
+fn observe(r:Big,x:usize)->usize = r.a*1000+x
+fn add[T](mut xs:Vec[T],x:T)->Unit = xs.push(x)
+fn main()->Unit = {
+ let mut r=Big(3,1,2,3,4)
+ let mut xs=Vec[Big]()
+ let mut rows=Vec[Vec[usize]]()
+ let mut logs=Vec[ByteVec]()
+ for i in 0..8 {
+  rows.push(Vec[usize]())
+  logs.push(byte_vec())
+  xs.push(r)
+ }
+ for k in 0..argc() {
+  let x=parse_num(arg(k))
+  let i=x%8
+  print_num(observe(r,change(mut r,x)))
+  print_num(observe(xs[i],grow(mut xs,x)))
+  print_num(observe(xs[i],change(mut xs[i],x)))
+  add(mut rows[i],x)
+  vec_extend(mut logs[i],arg(k))
+  xs[i].b=rows[i].len
+  print_num(xs[i].b)
+ }
+ for i in 0..8 {
+  print_line(vec_bytes(logs[i]))
+  for j in 0..rows[i].len { print_num(rows[i][j]) }
+ }
+}
+"""
+        rng = random.Random(9401)
+        args = [str(rng.randrange(1000)) for _ in range(512)]
+        expected, rows, slots, value = [], [[] for _ in range(8)], [3]*8, 3
+        for arg in args:
+            x = int(arg)
+            i = x % 8
+            rows[i].append(arg)
+            expected.extend(map(str, (1000*value+x, 1000*slots[i]+x, 1000*slots[i]+x, len(rows[i]))))
+            slots[i] = value = x
+        for row in rows:
+            expected.extend(["".join(row), *row])
+        self.assertEqual(self.outputs(source, *args), expected)
+
+    def test_indexed_loans_protect_the_entire_vector(self):
+        prefix = """fn both(mut x y:ByteVec)->Unit = ()
+fn read(in x:ByteVec,mut y:ByteVec)->Unit = ()
+fn write(mut x:ByteVec,in rows:Vec[ByteVec])->Unit = ()
+fn change(mut xs:Vec[ByteVec])->usize = {
+ xs.clear()
+ 0
+}
+fn main()->Unit = {
+ let mut rows=Vec[ByteVec]()
+ rows.push(byte_vec())
+ rows.push(byte_vec())
+"""
+        for bad in ("both(mut rows[0],mut rows[1])", "read(rows[0],mut rows[1])",
+                    "write(mut rows[0],rows)", "vec_extend(mut rows[0],rows[1])",
+                    "vec_extend(mut rows[0],number_text(change(mut rows)))",
+                    "vec_clear(mut rows[change(mut rows)])", "vec_push(mut rows[0],narrow(rows.len))"):
+            with self.subTest(bad=bad):
+                self.reject(prefix+bad+"\n}", "", "loan_conflict")
+        self.reject(prefix+"let v=vec_view(rows[1])\nvec_clear(mut rows[0])\nprint_view(v)\n}", "", "live_view")
+        self.reject(prefix+"let x=move(rows)\nvec_clear(mut rows[0])\n}", "", "use_after_move")
+        self.reject(prefix+"vec_clear(mut rows[false])\n}", "type mismatch")
+        self.reject(prefix+"let n=vec_len(mut rows[0])\n}", "writable parameter")
+        self.reject(prefix+"let x=move(rows)\nvec_clear(mut x[0])\n}", "", "borrow_mode")
+        self.reject("""type Row = {s:Bytes}
+fn save(mut r:Row)->Unit = { r.s=number_text(1) }
+fn main()->Unit = {
+ let mut rows=Vec[Row]()
+ rows.push(Row("a"))
+ scratch { save(mut rows[0]) }
+}
+""", "scratch value cannot escape")
+
+    def test_fallible_index_and_value_do_not_replay_or_commit_a_write(self):
+        source = """type Data = {rows:Vec[Vec[usize]],other:Vec[Vec[usize]]}
+type P = {n:usize}
+fn step(n:usize,fail:usize)->Result[usize,Bytes] = {
+ print_num(n)
+ if n==fail then Err("stop") else Ok(0)
+}
+fn set(mut xs:[usize],n:usize)->Unit = xs.set(0,n)
+fn update(mut d:Data,mut ps:Vec[P],fail:usize)->Result[Unit,Bytes] = {
+ set(mut d.rows[step(1,fail)?],d.other[0][step(2,fail)?])
+ ps[step(3,fail)?].n=step(4,fail)?
+ Ok()
+}
+fn main()->Unit = {
+ for fail in 1..6 {
+  let mut d=Data(Vec[Vec[usize]](),Vec[Vec[usize]]())
+  d.rows.push(Vec[usize]())
+  d.rows[0].push(10)
+  d.other.push(Vec[usize]())
+  d.other[0].push(20)
+  let mut ps=Vec[P]()
+  ps.push(P(7))
+  match update(mut d,mut ps,fail) { Ok => (), Err(e) => print_line(e) }
+  print_num(d.rows[0][0]+ps[0].n)
+ }
+}
+"""
+        self.assertEqual(self.outputs(source), [
+            "1", "stop", "17", "1", "2", "stop", "17", "1", "2", "3", "stop", "27",
+            "1", "2", "3", "4", "stop", "27", "1", "2", "3", "4", "20"])
+
+    def test_indexed_loan_bounds_and_evaluation_order(self):
+        source = """fn index(i:usize)->usize = {
+ print_num(i)
+ i
+}
+fn text()->Bytes = {
+ print_line("value")
+ "ok"
+}
+fn main()->Unit = {
+ let mut rows=Vec[Vec[u8]]()
+ rows.push(Vec[u8]())
+ vec_extend(mut rows[index(parse_num(arg(0)))],text())
+ print_line(vec_bytes(rows[0]))
+}
+"""
+        exe = self.build(source, *SANITIZERS)
+        for i in (0, 1, 1000):
+            run = subprocess.run([exe, str(i)], capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 2 if i else 0, run.stderr)
+            self.assertEqual(run.stdout, f"{i}\n".encode() if i else b"0\nvalue\nok\n")
+            if i:
+                self.assertIn(b"index", run.stderr)
+
     def test_reads_before_replacement_and_growth_match_a_list(self):
         # Repeated growth moves the array under ASan. Every push must have
         # copied its argument by the time the allocator sees the old array.

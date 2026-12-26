@@ -449,7 +449,7 @@ exec cc "$@"''')
 
     def test_a_caller_cannot_forge_a_value_that_the_proof_relies_on(self):
         for body, reason in (("print_num(width(Span(9,4)))", "only the defining module can construct this record"),
-                             ("{ let mut s=span(4,9)\n s.hi=0\n print_num(width(s)) }", "fields and slices are read-only")):
+                             ("{ let mut s=span(4,9)\n s.hi=0\n print_num(width(s)) }", "fields of this record are read-only")):
             self.source.write_text("use limits.{Span,span,width}\nuse steps.{step}\nuse pairs.{padded}\n"
                                    f"fn main()->Unit = {body}\n")
             failed = self.call("check", *self.flags, "--json", status=1)

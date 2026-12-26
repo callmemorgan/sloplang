@@ -211,6 +211,30 @@ class Versions(unittest.TestCase):
         """Where can each function move to AVX2?"""
         return {name.decode(): "loop" if test == b"SLOP_LONG_LOOP" else "start" for test, name in ENTER.findall(code)}
 
+    def test_record_address_reaches_both_versions_and_the_entry_test(self):
+        code = self.prepare("""type Big = {a:usize,b:usize,c:usize,d:usize,e:usize}
+fn score(bounds:Big,in data:[u8])->usize
+ requires bounds.a<=data.len
+ ensures out<=bounds.a
+= {
+ let mut n=0
+ for i in 0..bounds.a invariant n<=i {
+  if data[i]!=0 { n=n+1 }
+ }
+ n
+}
+fn main(in s:[u8])->Unit = print_num(score(Big(3,2,3,4,5),s))
+""")
+        self.assertIn(b"(*ref_bounds).f_a", code)
+        for version in (b"proved", b"avx2"):
+            self.assertIn(b"return slop_" + version + b"_0_score(ref_bounds, v_data);", code)
+        for edits in ((ANY_LENGTH,), (NO_AVX2,)):
+            program = self.compile(code, *edits)
+            self.assertEqual(self.run_program(program, b"abc"), (0, b"3\n", b""))
+            status, _, err = self.run_program(program, b"ab")
+            self.assertEqual(status, 2)
+            self.assertIn(b"index", err)
+
     def test_every_version_gives_the_same_answer(self):
         random = Random(32)
         first = random.randbytes(700)

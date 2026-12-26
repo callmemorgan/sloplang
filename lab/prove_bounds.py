@@ -312,8 +312,7 @@ def host_functions(compiler, data):
 
 
 def check_state_writes(functions):
-    # A store must not provide a second assignment route for a local. Its
-    # target is a field on a writable context, directly or via a table slot.
+    # Only the compiler path may write context fields or table slots.
     n, t, writing, place, slot = map(scan.var, ("n", "t", "writing", "place", "slot"))
     local = ("call", "binding_type", ("call", "spelling", n, ZERO))
     field = ("both", node_is(n, "field"), ("call", "context_type", ("call", "read_type", local)))
@@ -350,7 +349,13 @@ def check_state_writes(functions):
     dispatch = [a[2] for a in nodes(functions["check_stmt"]) if a[:2] == ("branch", kind_is(KIND, "store"))]
     child = ("call", "child", place, ZERO)
     nested = ("both", node_is(place, "project"), node_is(child, "slot_index"))
-    match functions["check_store"][-1]:
+    for action in ("check", "emit"):
+        if functions[action + "_store"][-1] != (
+                "branch", ("call", "compiler_mode"), ("call", action + "_state_store", ID),
+                ("call", action + "_field_store", ID)):
+            raise ValueError("review compiler state stores")
+    check_field_stores(functions)
+    match functions["check_state_store"][-1]:
         case ("block", ("call", "need", ("call", "hosted"), _, _), ("bind", "place", target), _,
               ("branch", test, ("block", ("bind", "slot", source), table, _, _), direct), _, _) if (
                 dispatch == [("call", "check_store", ID)] and target == NAME and test == nested and source == child
@@ -358,6 +363,35 @@ def check_state_writes(functions):
                 and direct == ("call", "check_state_field", place, ("yes",))):
             return
     raise ValueError("review compiler state stores")
+
+
+def check_field_stores(functions):
+    # Follow only the base of each projection or index. A store must end
+    # at a writable binding, never an immutable Bytes or a guarded index.
+    base, site, place = map(scan.var, ("base", "site", "place"))
+    match functions["check_field_store"][-1]:
+        case ("block", ("bind", "place", target), _, _, ("call", "check_named_path", checked),
+              ("call", "check_store_path", path, store), *_) if target == NAME and checked == path == place and store == ID:
+            pass
+        case _:
+            raise ValueError("review field store permission")
+    fields = ("either", ("either", kind_is(KIND, "field"), kind_is(KIND, "length")), kind_is(KIND, "project"))
+    indices = ("either", kind_is(KIND, "index"), kind_is(KIND, "slot_index"))
+    descend = ("call", "check_store_path", base, site)
+    immutable = ("negate", ("call", "writable", ("call", "text", ID)))
+    match functions["check_store_path"][-1]:
+        case ("block", ("bind", "k", tag),
+              ("branch", field, ("block", ("bind", "base", parent), _, _, ("call", "field_access", _, _, ("yes",)), first),
+               ("branch", index, ("block", ("bind", "base", vector), ("call", "need", ("both", ("both", kind, _), _), _, _), second),
+                ("branch", variable, third, ("block", ("call", "need", name, _, _),
+                 ("branch", guard, ("block", ("call", "error_at", *_)))))))) if (
+                tag == ("call", "node_kind", ID) and field == fields and index == indices
+                and parent == vector == NAME and first == second == descend
+                and kind == ("call", "vector", ("call", "inferred_type", base))
+                and variable == kind_is(KIND, "variable") and third == ("call", "check_store_path", NAME, site)
+                and name == kind_is(KIND, "name") and guard == immutable):
+            return
+    raise ValueError("review field store path")
 
 
 def check_bindings(functions):
@@ -669,12 +703,26 @@ def check_loans(functions):
             pass
         case _:
             raise ValueError("review writable slice loans")
+    # An indexed loan checks the mut path under the index. Only a Vec
+    # may supply the slot, so this cannot turn a Bytes into mutable storage.
+    path = scan.var("path")
+    indexed = ("both", ("call", "lent_slot", ID), ("negate", ("call", "compiler_mode")))
+    if functions["lent_slot"][-1] != ("both", node_is(ID, "slot_index"), node_is(given, "borrow_mut")):
+        raise ValueError("review indexed loans")
     match functions["check_place"][-1]:
-        case ("block", _, ("bind", "name", read), *body) if read == ("call", "spelling", ID, ZERO):
+        case ("block", ("bind", "indexed", test), ("bind", "path", selected), ("call", "need", explicit, _, _),
+              ("bind", "name", read), *body) if (
+                test == indexed and selected == ("branch", scan.var("indexed"), given, ID)
+                and explicit == node_is(path, "borrow_mut") and read == ("call", "spelling", path, ZERO)):
             immutable = ("negate", ("call", "writable", scan.var("name")))
+            permission = False
             for statement in body:
                 match statement:
                     case ("branch", test, ("block", ("call", "report", *_))) if test == immutable:
+                        permission = True
+                    case ("branch", test, ("block", ("call", "need", required, _, _), _, _, ("assign", "t", item))) if (
+                            permission and test == scan.var("indexed") and required == ("call", "vector", t)
+                            and item == ("call", "element", t)):
                         return
     raise ValueError("review mutable loans")
 
@@ -697,6 +745,7 @@ def check_guard_lowering(functions, checked, emitted):
                                                    "!=", scan.var("TUnknown")))
     special = ("either", ("either", ("either", node_is(ID, "try"), match_value),
                           ("call", "unit_success", ID)), ("call", "slot_method", ID))
+    special = ("either", special, ("call", "lent_slot", ID))
     found = scan.var("found")
     child = ("call", "needs_steps", ("call", "child", ID, scan.var("i")))
     descend = ("range_loop", "i", ZERO, ("call", "arity", ID), ("assign", "found", ("either", found, child)))
@@ -733,6 +782,9 @@ def check_guard_lowering(functions, checked, emitted):
             or checked["KIndex"] != ("call", "check_local", ID, KIND)):
         raise ValueError("unsupported guard lowering in check_as")
     require("write_stmt", kind_is(KIND, "store"), ("call", "emit_store", ID))
+    require("prepare", ("call", "lent_slot", ID),
+            ("block", ("call", "prepare_operand", ID, ONE), render("$T *$i = &SL_VEC_SLOT($T, "),
+             ("call", "write_path", NAME), render(r", ($1));\n")))
     match functions["operation"][-1]:
         case ("block", ("bind", "op", op), ("branch", binary, _, ("branch", scalar, fmt, _))) if (
                 op == ("call", "text", OFFSET) and binary == kind_is(KIND, "binary")

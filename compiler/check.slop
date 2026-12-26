@@ -199,7 +199,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
    if inferred_type(arg.raw)==TUnknown then take_owner(arg.raw,t)
    else concrete_argument(arg.raw,t,name,i+1)
   }
-  else if t==TByteSlot && is_kind(arg.raw,KBorrowMut) && !compiler_mode() then
+  else if t==TByteSlot && (is_kind(arg.raw,KBorrowMut) || lent_slot(arg.raw)) && !compiler_mode() then
    check_place(arg.raw,TByteSlot,name,i+1)
   else if template_of(id)!=0 then concrete_argument(arg.raw,t,name,i+1)
   else check_as(arg.raw,t,name,i+1)

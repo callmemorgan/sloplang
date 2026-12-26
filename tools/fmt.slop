@@ -187,7 +187,7 @@ fn close(self:Layout,end:Bytes,line:usize)->Unit = {
 
 // Brackets indent their contents one level from the line that opens them, and
 // at least as far as the code around them would continue.
-type Entry = Names | Types | Generics | Fields | Params | Args | Value | View | Index | MutSlice
+type Entry = Names | Types | Generics | Fields | Params | Args | Value | View | Index
 
 fn bracket(self:Layout,open end:Bytes,entry:Entry,empty:Bool)->Unit = {
   let back=get(Level)
@@ -195,7 +195,7 @@ fn bracket(self:Layout,open end:Bytes,entry:Entry,empty:Bool)->Unit = {
   expect(open)
   set(Level,larger(line+1,back))
   if !empty || !on(end) {
-    if entry==Value || entry==View || entry==Index || entry==MutSlice then one(entry)
+    if entry==Value || entry==View || entry==Index then one(entry)
     else entries(entry)
   }
   close(end,line)
@@ -250,7 +250,7 @@ fn part(self:Layout,entry:Entry)->Unit = match entry {
       advance()
       identifier()
     }
-    if on("[") { bracket("[","]",MutSlice,false) }
+    if on("[") { bracket("[","]",Index,false) }
   } else {
     let mix=grouped()
   },
@@ -262,10 +262,6 @@ fn part(self:Layout,entry:Entry)->Unit = match entry {
       range(mix,true)
       set(Shape,sliced())
     } else set(Shape,item())
-  },
-  MutSlice => {
-    let mix=grouped()
-    if on("..") then range(mix,true) else fail("..")
   }
 }
 

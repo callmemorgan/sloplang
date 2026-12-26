@@ -273,7 +273,7 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize,mode:NodeKind)->
    let d=template_of(site)
    let storage=owner_pattern(d,pattern)
    if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
-   else if is_kind(arg,KBorrowMut) then check_place(arg,TUnknown,"",0)
+   else if is_kind(arg,KBorrowMut) || lent_slot(arg) then check_place(arg,TUnknown,"",0)
    else if (storage || mode==KShared || (!compiler_mode() && copy_argument(d,pattern,arg))) &&
            (path_parts(arg)>0 || indexed_path(arg)) then check_named_path(arg)
    else {
@@ -340,7 +340,7 @@ fn infer_data(mut self:Compiler,site d variant:usize,want:Type)->Unit = {
 // Keep its annotations (especially ownership and implicit self) and compare
 // the result with the concrete signature instead of inspecting it twice.
 fn concrete_argument(mut self:Compiler,arg:usize,t:Type,name:Bytes,index:usize)->Unit = {
- need(!is_kind(arg,KBorrowMut),arg,"unexpected mut argument")
+ need(!is_kind(arg,KBorrowMut) && !lent_slot(arg),arg,"unexpected mut argument")
  if inferred_type(arg)==TUnknown then check_as(arg,t,name,index)
  else if !same_type(inferred_type(arg),t) {
   report(source_span(NodeId(arg)),"argument_type","type mismatch",diagnostic_type(t),diagnostic_type(inferred_type(arg)),name,index)

@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # The native reader remembers the previous sample. Wasm tests for
 # another iteration before checking data.len-i at the end of the body.
 # Pin both complete translations and compare every extracted choice.
-MODEL = "08745b28d61a2caa29415873240ea810d3e20b1f86e9ae946b5e7daf80a9b636"
-WASI_MODEL = "44c127657365cfa42da0365f388ddceb5a1d76515572dd9a26535e6591540813"
+MODEL = "967d63f1c7dc3574f4ec94f141d4e00a67804018f769d76296a84ff5f8ecd48c"
+WASI_MODEL = "9b6d5a028041c17b278eaa6a18880c5df7f65a137d6658994e4fbad0729f869d"
 
 
 def extract(compiler, target):

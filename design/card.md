@@ -15,7 +15,7 @@ Slop looks like Rust but has far fewer forms. Use only those on this card or in 
 | Habit | Slop |
 | --- | --- |
 | `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
-| `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
+| `xs[i] = v` | `xs.set(i,v)` |
 | `f(mut xs,xs.len)` | Save `let n=xs.len`, then call `f(mut xs,n)` |
 | `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
 | `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
@@ -150,11 +150,11 @@ Use `match` as a statement, as the final result of a function or arm, to set a l
 
 In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The arms must agree on a type. Write it out, as in `let value:i16 = …`, when inference needs help. Such a match cannot produce an owner, view or callback. Put it in parentheses to use it as an operand.
 
-Declare a record with `type Size = {w:u32,h:u32}`, giving every field its own type. Build it with every field in order, as in `Size(2,3)`, and read `s.w`. Each declaration creates a distinct type. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. A record or union cannot contain itself.
+Declare a record with `type Size = {w:u32,h:u32}`, giving every field its own type. Build it with every field in order, as in `Size(2,3)`, and read `s.w`. Each declaration creates a distinct type. On a mutable record, write `p.x=v` to update a copyable field. On a `Vec` of plain records, use `xs[i].x=v`. A record or union cannot contain itself.
 
 Use `==` and `!=` for plain values of the same concrete type. Records compare field by field, tagged unions by case and active payload, and bytes by content. Plain generic instances and `Result` work too. Owners, views, callbacks and shared resource handles rule out comparison.
 
-Writable Slop parameters require the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
+Writable parameters require `mut` and the `state` effect. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
 
 ### Return a value from a `mut` function
 
@@ -314,7 +314,7 @@ fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
 fn head[T](in xs:Vec[T])->T !{} = xs[0]
 ```
 
-A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, read `rows[i][j]`, write with `rows[i].push(65)` or `rows[i].set(j,65)` and take a row with `let last=rows.pop()`. Each index runs once before the method arguments. A view of one row keeps the whole outer vector borrowed until the view's last use. Try [the transpose example](../examples/transpose.slop).
+A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, read `rows[i][j]`, write with `rows[i].push(65)` or `rows[i].set(j,65)` and take a row with `let last=rows.pop()`. To lend one element, call `vec_extend(mut rows[i],text)`. Slop checks `i` once before evaluating later arguments. The whole vector stays borrowed until the call returns. A view of one row keeps the whole outer vector borrowed until the view's last use. Try [the transpose example](../examples/transpose.slop).
 
 Shared resource handles, views, scoped callbacks and `Unit` cannot be elements. [Stored functions](#stored-functions) can. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
 

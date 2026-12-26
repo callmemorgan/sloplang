@@ -130,12 +130,13 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
     prepared=true
    }
    if role==7 then
-    render(d,"static Bytes visit_$0(const void *context, size_t index) {\nreturn sl_$0(*(const ")
+    render(d,"static Bytes visit_$0(const void *context, size_t index) {\nreturn sl_$0(")
    else if role==2 || role==4 || role==5 then
-    render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
+    render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(")
    else if role==3 || role==6 then
-    render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
-   else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
+    render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(")
+   else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(")
+   write(if indirect_param(d,t) then "(const " else "*(const ")
    write_type(t)
    write(if role==7 then " *)context, index);\n}\n" else " *)context, path, data);\n}\n")
    code_part(d,start)

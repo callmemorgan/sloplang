@@ -101,7 +101,7 @@ fn forbid_access(mut self:Compiler,id loan:usize,guard:AccessGuard)->Unit = {
  let read=k==KVariable || k==KIndex || k==KSlice || k==KField || k==KLength
  let access=(read && guard_reads(guard)) || k==KBorrowMut || k==KAssign
  let moving=!guard_reads(guard) && named_call(id,"move") && overlaps(loan,child(id,1))
- if moving || (access && overlaps(loan,id)) || (mutating_method(id) && overlaps(loan,child(id,0))) {
+ if moving || (access && overlaps(loan,id)) || ((mutating_method(id) || k==KStore) && overlaps(loan,child(id,0))) {
   let here=source_span(NodeId(id))
   match guard {
    AfterMove => report(here,"use_after_move","use after move","",place_root(loan),"",0),
@@ -286,7 +286,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    let arg=child(id,i)
    if implicit { forbid_access(arg,0,DuringCall) }
    let range=lent_range(arg)
-   if range || is_kind(arg,KBorrowMut) then {
+   if range || lent_slot(arg) || is_kind(arg,KBorrowMut) then {
     for j in i+1..arity(id) { check_disjoint(id,j,if range then child(arg,0) else arg) }
    } else if view_type(inferred_type(arg)) then {
     for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
@@ -297,6 +297,8 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
   }
  } else if mutating_method(id) then {
   for i in 2..arity(id) { check_disjoint(id,i,child(id,0)) }
+ } else if k==KStore && !compiler_mode() && indexed_path(child(id,0)) then {
+  forbid_access(child(id,1),child(id,0),DuringCall)
  } else if k==KSlice && (vector_view(inferred_type(id)) || !compiler_mode()) then {
   let source=view_source(id)
   forbid_access(child(id,1),source,DuringCall)
@@ -346,8 +348,8 @@ fn scratch_value(in self:Compiler,t:Type)->Bool = {
 
 fn check_scratch(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if k==KAssign || k==KBorrowMut || mutating_method(id) then {
-  let target=if k==KMethod then child(id,0) else id
+ if k==KAssign || k==KBorrowMut || k==KStore || mutating_method(id) then {
+  let target=if k==KMethod || k==KStore then child(id,0) else id
   let outer=binding_type(place_root(target))
   if outer!=TUnknown {
    let place=if k==KAssign then outer else inferred_type(target)

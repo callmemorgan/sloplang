@@ -13,7 +13,9 @@ else:
 CHUNK = 256 * 1024
 WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "c7e285e0795b95a78cd6602f1d880d7134ca39ebd8ea0cc8d7e1eee5a256246d"
+# The visitor reads a wide context through the same const pointer the pool
+# keeps until all workers join. Partitioning and publication are unchanged.
+MODEL = "d5e2d82c2e725bedcbfcdfd8d7eacc950de1ae0c6ac92ce88e6994b44cf1af11"
 
 
 def source_digest():

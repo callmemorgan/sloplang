@@ -432,8 +432,7 @@ fn flow_hint(before gap word expected found:Bytes,fresh:Bool)->Bytes = {
  let left=if found=="{" then "" else leftover_hint(before,gap,word,found,fresh)
  if found=="=" then "Compare with =="
  else if left!="" then left
- else if expected==".." then (if found=="]" then "After mut comes a variable, one of its fields or a range, as in mut xs[0..n]"
-  else "A for loop counts, as in for i in 0..xs.len {")
+ else if expected==".." then "A for loop counts, as in for i in 0..xs.len {"
  else if expected=="decreases" then "A while loop needs a measure that gets smaller, as in while i<n decreases n-i {"
  else if expected=="then" then (if listed(" return break continue ",found) then sentence("Write if c { ",found," ... }")
   else "Write if c { ... }, or if c then a else b for a value")
@@ -675,7 +674,8 @@ fn free_name(in self:Compiler,id:usize)->Bytes = {
 }
 
 fn lends_place(in self:Compiler,id i:usize)->Bool =
- is_kind(child(id,i),KBorrowMut) || lent_range(child(id,i)) || (i==0 && (is_kind(id,KMethod) || is_kind(id,KStore)))
+ is_kind(child(id,i),KBorrowMut) || lent_range(child(id,i)) || lent_slot(child(id,i)) ||
+ (i==0 && (is_kind(id,KMethod) || is_kind(id,KStore)))
 
 // Report whether moved means the same if it runs before operand i of a node.
 fn keeps_order(in self:Compiler,id i moved:usize)->Bool = {

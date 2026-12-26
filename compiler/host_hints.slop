@@ -304,8 +304,9 @@ fn mentions_place(in self:Compiler,loan n:usize)->Bool = {
 // both read types would hide the missing mut and print ByteVec twice.
 fn byte_slot_hint(in self:Compiler,call id:usize)->Bytes = {
  let need=join_bytes(callee_text(call),if vector(inferred_type(id)) then " needs a writable Vec[u8]" else " needs a writable ByteVec")
- let root=if path_parts(id)==0 then "" else place_root(id)
- let place=if root=="" then "" else protected_place(id)
+ let slot=is_kind(id,KIndex) || (is_kind(id,KSlotIndex) && path_parts(child(id,0))>0)
+ let root=if !slot && path_parts(id)==0 then "" else place_root(id)
+ let place=if slot then snippet(id) else if root=="" then "" else protected_place(id)
  if is_kind(id,KCall) then join_bytes(need,". Give it a name with let mut first, then pass it with mut")
  else if root=="" then join_bytes(need,". Pass a name or field with mut")
  else if !writable(root) then sentence(need,", but ",join_bytes(root," is read-only here"))
@@ -877,7 +878,15 @@ fn store_hint(in self:Compiler,id:usize)->Bytes = {
  let value=child(id,1)
  if hosted() then ""
  else if is_kind(place,KIndex) || is_kind(place,KSlotIndex) then index_hint(place,value)
- else join_bytes("fields and slices are read-only",field_hint(place,value))
+ else immutable_field_hint(place,value)
+}
+
+fn immutable_field_hint(in self:Compiler,place value:usize)->Bytes = {
+ let base=child(place,0)
+ let local=is_kind(base,KName) || is_kind(base,KVariable)
+ let next=if local then rebuilt(place,if whole_text(value) then original(value) else "x") else ""
+ if next!="" then join_bytes("this record is read-only. Build a new record instead, as in ",next)
+ else "a field update needs a mutable record or a mutable Vec of plain records"
 }
 
 fn index_hint(in self:Compiler,place value:usize)->Bytes = {
@@ -925,44 +934,6 @@ fn record_from(in self:Compiler,place:usize,from value:Bytes)->Bytes = {
   s=join_bytes(s,")")
  }
  if s.len>96 then "" else s
-}
-
-fn field_hint(in self:Compiler,place value:usize)->Bytes = {
- let base=child(place,0)
- let k=node_kind(base)
- let t=place_type(base)
- let name=root_text(place)
- let given=if whole_text(value) then original(value) else "x"
- let local=k==KName || k==KVariable
- let next=if local then rebuilt(place,given) else ""
- if vector(t) && original(child(place,1))=="len" then ". Use push, pop and clear to change the length"
- else if local && record_owner(t) then sentence(". Pass mut ",code_text(place)," to a function that changes it")
- else if local && next=="" then ""
- else if local && writable(name) then sentence(sentence(". Write ",name,"="),next,"")
- else if local then join_bytes(". Build a new record instead, as in ",next)
- else if k==KIndex || k==KSlotIndex then slot_record(place,base,given)
- else nested_record(place,base,given)
-}
-
-// q.p.x=3 needs a new p inside a new q.
-fn nested_record(in self:Compiler,place base:usize,value:Bytes)->Bytes = {
- let inner=if is_kind(base,KField) then rebuilt(place,value) else ""
- let next=if inner=="" then "" else rebuilt(base,inner)
- if next=="" || !writable(root_text(place)) then "" else sentence(sentence(". Write ",root_text(place),"="),next,"")
-}
-
-// Read the element first. A write cannot look at its own vector.
-fn slot_record(in self:Compiler,place slot:usize,value:Bytes)->Bytes = {
- let root=root_text(slot)
- let key=child(slot,1)
- let index=original(key)
- let p=spare(place,"p")
- // The suggested code reads the slot and then writes it. Never repeat a call.
- let simple=is_kind(slot,KIndex) && (is_kind(key,KNumber) || is_kind(key,KVariable))
- let next=if !simple || says(value,root) || says(index,root) || !one_line(original(slot)) || !writable(root) then ""
-  else record_from(place,p,value)
- if !simple && writable(root) then ". Save the index once, read the record and write the new record with set"
- else if next=="" then "" else sentence(sentence(". Write let ",p,"="),original(slot),sentence(sentence(" and then ",root,".set("),index,sentence(",",next,")")))
 }
 
 // The parser stops at the = in rows[i][j]=x and p.items[i]=x. The path is the

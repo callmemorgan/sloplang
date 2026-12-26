@@ -110,11 +110,11 @@ int main(int argc, char **argv) {
         sl_word_set(p.f_n,5,1);
         sl_word_set(p.f_ls,3,1);
         sl_word_set(p.f_kids,1,17);
-        if (argv[1][0]=='n') return (int)sl_STATE_slot(p,0,1);
-        if (argv[1][0]=='l') return (int)sl_STATE_litem(p,sl_STATE_list_bit(),1);
+        if (argv[1][0]=='n') return (int)sl_STATE_slot(&p,0,1);
+        if (argv[1][0]=='l') return (int)sl_STATE_litem(&p,sl_STATE_list_bit(),1);
         sl_word_set(p.f_ls,2,1);
         sl_word_set(p.f_ls,3,0);
-        sl_STATE_replace_last(p,sl_STATE_list_bit(),8,10);
+        sl_STATE_replace_last(&p,sl_STATE_list_bit(),8,10);
         return 0;
     }
 #if defined(__linux__)
@@ -127,10 +127,10 @@ int main(int argc, char **argv) {
         sl_word_set(p.f_s,sl_SCAN_s_start(),pos);
         sl_word_set(p.f_s,sl_SCAN_s_end(),pos+3);
         memcpy(src+pos,"bar",3);
-        size_t word=sl_STATE_token_value(p);
+        size_t word=sl_STATE_token_value(&p);
         if (word%2!=(pos>=base)) return 1;
         if (pos>=base) memcpy(src+pos,"zzz",3);
-        Bytes read=sl_STATE_text_at(p,word);
+        Bytes read=sl_STATE_text_at(&p,word);
         if (read.len!=3 || memcmp(read.data,"bar",3)) return 2;
     }
     munmap(src,size);

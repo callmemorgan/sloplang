@@ -21,8 +21,7 @@ Use only the forms here or in the program you're changing. `slop check` [proves]
 | Habit | Slop |
 | --- | --- |
 | `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
-| `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
-| `xs[i].x = v` | `let p=xs[i]`, next line `xs.set(i,P(v,p.y))` |
+| `xs[i] = v` | `xs.set(i,v)` |
 | `f(mut xs,xs.len)` | `let n=xs.len`, then `f(mut xs,n)` |
 | `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
 | `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
@@ -170,9 +169,9 @@ fn sort(mut xs:Vec[u32])->Unit !{state}
 
 - Give both bounds, as in `xs[1..xs.len]`. A slice cannot be stored or returned. `let part=xs[0..2]` blocks writes to `xs` until the last use of `part`, including any loop that reads it.
 - Transfer an owner (a vector or record holding one) with `move(xs)`, `Ok(move(xs))`, `rows.push(move(row))` or `Bag(move(xs),0)`. Move in the declaring block unless returning. Write `if c { return move(xs) }`. Fresh owners need no `move`, as in `rows.push(Vec[u32]())`.
-- Owners cannot be reassigned. Use `xs.clear()` or declare inside the loop. To change a plain field on an owner, define `fn add(mut n:usize,by:usize)->Unit = { n=n+by }` and call `add(mut bag.n,1)`.
+- Owners cannot be reassigned. Use `xs.clear()` or declare inside the loop. On a mutable record, write `p.x=v` to update a copyable field. On a `Vec` of plain records, use `xs[i].x=v`.
 - Unpack a `Result` with `let mut xs=read(s)?` or `match read(s) { Ok(xs) => ..., Err(e) => ... }` (read-only). A match cannot produce an owner.
-- Use `g[r][c]`, `g[r].push(v)`, `g[r].set(c,v)`, `g[r].len` and `bag.items.push(v)`. No `let row=g[r]` or `f(mut g[r])`.
+- Use `g[r][c]`, `g[r].push(v)`, `g[r].set(c,v)`, `g[r].len` and `bag.items.push(v)`. Lend a row with `f(mut g[r])`. The whole vector stays borrowed until the call returns. No `let row=g[r]`.
 
 ## Bytes and output
 

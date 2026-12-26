@@ -229,13 +229,44 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
  }
 }
 
+// Use the layout bound already computed for this target. A function with
+// writable parameters keeps its value ABI, even when a particular caller
+// could prove the arguments disjoint. Constructors and callbacks keep theirs.
+fn large_record(in self:Compiler,t:Type)->Bool = {
+ let d=if compiler_mode() then 0 else type_id(t)
+ d!=0 && is_kind(d,KRecord) && !owns_fields(d) && number_of(d)>4
+}
+
+fn indirect_param(in self:Compiler,d:usize,t:Type)->Bool =
+ large_record(t) && d!=0 && is_kind(d,KFunction) && !writes_slots(d)
+
+// An earlier argument is already saved if a later argument writes its
+// source. Never pass an interior pointer into a growable collection.
+// C compound literals give other rvalues a home for the entire call.
+fn record_argument(mut self:Compiler,id i:usize)->Unit = {
+ let arg=child(id,i)
+ let saved=needs_temp(id,i) || needs_steps(arg)
+ if saved || path_parts(arg)>0 then {
+  write("&")
+  operand(id,i)
+ } else {
+  render(arg,"($T[]){")
+  operand(id,i)
+  write("}")
+ }
+}
+
 fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  let call=is_kind(id,KCall)
  let loop=is_kind(id,KLoop) || is_kind(id,KRangeLoop)
  let base=local_count()
  if loop { bind_local("",TUnknown,false) }
  let receiver=call && uses_receiver(id)
- if receiver { write("v_self") }
+ let target=if call && !compiler_mode() then number_of(child(id,0)) else 0
+ if receiver {
+  if indirect_param(target,argument_type(spelling(id,0),0)) { write("&") }
+  write("v_self")
+ }
  for i in first..stop {
   if call then {
    if i>first || receiver { write(", ") }
@@ -244,7 +275,8 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
    let lent=is_kind(arg,KBorrowMut)
    let want=if !compiler_mode() && (lent || vector(given) || vector_view(given) || given==TByteVec) then
      argument_type(spelling(id,0),if receiver then i else i-1) else TUnknown
-   if lent && slice_loan(want) then emit_slice_loan(arg)
+   if (lent || lent_slot(arg)) && slice_loan(want) then emit_slice_loan(arg)
+   else if indirect_param(target,given) then record_argument(id,i)
    else if want==TBytes && byte_storage(given) then emit_byte_read(id,i)
    else if vector(given) && vector_view(want) then {
     write("slop_vec_view(")
@@ -367,6 +399,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   for i in 0..count {
    let g=child(params,i)
    let t=param_type(g)
+   let indirect=indirect_param(id,t)
    let slot=!compiler && is_kind(g,KExclusive)
    let lent=slice_loan(t)
    if slot {
@@ -375,7 +408,13 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
     if t==TParserMut && (!host || !cursor_helper(spelling(id,0))) { cursor=arg }
-    if discard && slot && direct && direct_vector(t) then {
+    if discard && indirect then {
+     write("#define v_")
+     write(arg)
+     write(" (*ref_")
+     write(arg)
+     write(")\n(void)ref_")
+    } else if discard && slot && direct && direct_vector(t) then {
      write("#define v_")
      write(arg)
      write(" (*slot_")
@@ -395,8 +434,9 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
      write(");\n(void)v_")
     } else if discard then write("(void)v_") else {
      if i>0 || j>0 { write(", ") }
+     if indirect { write("const ") }
      write_type(t)
-     write(if slot then " *slot_" else if lent then " slot_" else " v_")
+     write(if indirect then " *ref_" else if slot then " *slot_" else if lent then " slot_" else " v_")
     }
     write(arg)
     if discard { write(";\n") }
@@ -422,6 +462,18 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write(");\n")
   }
   function_body(body,result)
+  if !compiler {
+   for i in 0..count {
+    let g=child(params,i)
+    if indirect_param(id,param_type(g)) {
+     for j in 0..arity(g)-1 {
+      write("#undef v_")
+      write(spelling(g,j))
+      write("\n")
+     }
+    }
+   }
+  }
   if !compiler && (result==TUnit || slot_result()) {
    if slot_result() || has_return(body) { write("slop_exit: ;\n") }
    finish_slots(params,direct)

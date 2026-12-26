@@ -147,6 +147,8 @@ fn known(x:u32)->u32 = {
 }
 fn points(mut xs:Vec[P],mut p:P,i:usize,v:u32)->Unit = {
   p=P(v,p.y)
+  p.x=v
+  xs[i].x=v
   change(mut p.x)
   let q=plain(p)
   xs.set(i,P(v,p.y))
@@ -184,6 +186,7 @@ fn items(mut bag:Bag,i:usize,c:Bool)->Vec[u32] = {
   move(xs)
 }
 fn grid(mut g:Vec[Vec[u32]],r c:usize,v:u32)->Unit = {
+  entries(mut g[r])
   g[r].push(v)
   g[r].set(c,v)
   print_num(nested(g)+g[r].len+usize(g[r][c]))
@@ -396,8 +399,6 @@ WRONG = r"""
 let x = if c { 1 } else { 2 };           unexpected character ;
 let x=if c { 1 } else { 2 }              Write if c then 1 else 2
 xs[i] = v                                write an element with xs.set
-p.x = v                                  read-only
-xs[i].x = v                              fields and slices are read-only
 xs.push(xs.pop())                        overlapping access
 let y=put(mut xs,xs.len)                 overlapping access
 n += 1                                   Write n=n\+1
@@ -438,7 +439,6 @@ xs=ys                                    cannot take over another vector
 bag=Bag(move(xs),1)                      cannot be replaced
 let xs=match read(s) { Ok(y) => y, Err(e) => { return () } }  scoped storage
 let row=g[r]                             scoped storage
-clear(mut g[r])                          After mut comes a variable
 type Shape = Size(Size)                  duplicate declaration
 fn f(in n:usize)->Unit = ()              Write n:usize
 fn f[T](xs:Vec[T])->Unit = ()            Write in xs:Vec\[T\] to read it

@@ -131,6 +131,7 @@ fn local_effects(in self:Compiler,d:usize,users:CallEdges,logical:Words)->usize 
  for id in signature_end(d)+1..d {
   if checked_node(id)!=id || logical_node(logical,id) then ()
   else if is_kind(id,KMethod) then { bits=merge_effects(bits,method_effects(id)) }
+  else if is_kind(id,KStore) && indexed_path(child(id,0)) then { bits=merge_effects(bits,32) }
   else if is_kind(id,KScratch) then { bits=merge_effects(bits,516) }
   else if is_kind(id,KCall) {
    let site=child(id,0)

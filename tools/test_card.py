@@ -60,12 +60,10 @@ class CardTests(unittest.TestCase):
         self.assertEqual((stopped.returncode, stopped.stdout), (0, b"1\n2\n3\n"))
 
     def test_the_habits(self):
-        pair = "type P = {x:usize,y:usize}\n"
         # Each row holds the declarations, the habit and what the card says to write instead.
         for before, habit, fixed in (
                 ("fn f(c:Bool)->usize = {\n", "let x = if c { 1 } else { 2 }\nx", "let x=if c then 1 else 2\nx"),
                 ("fn f(mut xs:Vec[u8])->Unit = {\n", "xs[0]=1", "xs.set(0,1)"),
-                (pair + "fn f(mut p:P)->Unit = {\n", "p.x=1", "p=P(1,p.y)"),
                 ("fn f(mut xs:Vec[u8])->Unit = {\n", "xs[0]=xs[0]+1", "xs.set(0,xs[0]+1)"),
                 ("fn g(mut xs:Vec[u8],n:usize)->Unit = xs.clear()\nfn f(mut xs:Vec[u8])->Unit = {\n", "g(mut xs,xs.len)",
                  "let n=xs.len\ng(mut xs,n)"),

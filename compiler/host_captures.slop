@@ -30,6 +30,7 @@ fn emit_adapter(mut self:Compiler,d cb:usize)->Unit = {
  let args=child(cb,1)
  let result=child_type(cb,2)
  let first=closure_start(cb)
+ let captured=has_environment(cb)
  let extra=lambda_function(d) && arity(params)>first
  if extra {
   write("typedef struct { ")
@@ -42,41 +43,52 @@ fn emit_adapter(mut self:Compiler,d cb:usize)->Unit = {
  }
  write("SL_LOCAL ")
  write_type(result)
- render(d," adapt_$0(const void *raw")
+ render(d,if captured then " adapt_$0(const void *raw" else " value_$0(")
  for i in 0..first {
-  write(", ")
+  if captured || i>0 { write(", ") }
   let t=child_type(args,i)
   write_type(t)
   write(" a")
   digits(i,10,1)
  }
  write(") {\n")
- if extra then render(d,"const scope_$0 *scope = raw;\n") else write("(void)raw;\n")
+ if extra then render(d,"const scope_$0 *scope = raw;\n") else if captured { write("(void)raw;\n") }
  if result!=TUnit { write("return ") }
  render(d,"sl_$0(")
  for i in 0..first {
   if i>0 { write(", ") }
+  if indirect_param(d,child_type(args,i)) { write("&") }
   write("a")
   digits(i,10,1)
  }
  if extra {
   for i in first..arity(params) {
    if i>0 { write(", ") }
+   if indirect_param(d,param_type(child(params,i))) { write("&") }
    render(child(params,i),"scope->f_$0")
   }
  }
  write(");\n}\n")
 }
 
-// Named functions can also supply a captured callback type. Emit one
-// adapter per provider, even when several nominal signatures use it.
-fn emit_adapters(mut self:Compiler)->Unit = if self.has_captures {
- let seen=word_map()
- for id in 0..self.effects.len {
-  if self.effects[id].formal!=0 {
+// Keep the callback ABI by value. A named function can supply both a
+// stored function and a closure, each requiring its own adapter.
+fn value_adapter(in self:Compiler,cb:usize)->Bool = {
+ let args=child(cb,1)
+ let mut found=false
+ for i in 0..arity(args) { found=found || large_record(child_type(args,i)) }
+ found
+}
+
+fn emit_adapters(mut self:Compiler)->Unit = if self.effects.len!=0 {
+ let closures=word_map()
+ let values=word_map()
+ for id in 1..self.effects.len {
+  if is_kind(id,KVariable) && checked_node(id)==id && number_of(child(id,0))!=0 {
    let d=number_of(child(id,0))
    let cb=callback_id(inferred_type(id))
-   if d!=0 && has_environment(cb) {
+   if cb!=0 && (has_environment(cb) || value_adapter(cb)) {
+    let seen=if has_environment(cb) then closures else values
     let name=spelling(d,0)
     if !map_has(seen,name) {
      map_put(seen,name,1)
@@ -92,7 +104,7 @@ fn emit_adapters(mut self:Compiler)->Unit = if self.has_captures {
 fn emit_provider(mut self:Compiler,id:usize)->Unit = {
  let cb=callback_id(inferred_type(id))
  let d=number_of(child(id,0))
- if !has_environment(cb) then render(d,"sl_$0")
+ if !has_environment(cb) then render(d,if value_adapter(cb) then "value_$0" else "sl_$0")
  else {
   let params=child(d,1)
   let first=closure_start(cb)

@@ -391,8 +391,7 @@ fn f(a:T)->Unit = {
                 "use a.b.{}", "type T[] = A", "fn f[]()->Unit = ()",
                 "fn f(in a:[])->T=a", "fn f(mut a:[T,U])->T=a", "fn f()->T=g[]()", "fn f()->T=a |> g[]",
                 *("fn f(a b:T)->U = " + expr for expr in (
-                    "g(mut a[0])", "g(mut a.b[0])", "a.f(mut b[0])", "a |> g(mut b[0])", "g(mut a[T])",
-                    "g(mut a[b[i..j]])", "a[]", "a[i,j]", "a[0..1].f(1)", "a.b[0..1].f(1)", "g(a[i]).f()",
+                    "a[]", "a[i,j]", "a[0..1].f(1)", "a.b[0..1].f(1)", "g(a[i]).f()",
                     "{ a[0..1] = b }", "{ a.b[0..1] = c }", "{ a.b[i] = x }", "{ a[i][j] = x }", "{ a }.f()"))):
             with self.subTest(source=source):
                 self.assertIsNone(tree(source.encode()))
@@ -402,6 +401,8 @@ fn f(a:T)->Unit = {
                 "type T=static fn()->Unit !{}", "fn f()->Unit !{}=()", "fn f(in a:[Vec[T,U]],mut b:[T])->T=a",
                 "fn f(x:T)->usize = match x { A() => 1 }",
                 *("fn f(a:T)->T = " + expr for expr in (
+                    "g(mut a[0])", "g(mut a.b[0])", "a.f(mut b[0])", "a |> g(mut b[0])", "g(mut a[T])",
+                    "g(mut a[b[i..j]])",
                     "g()", "g(mut a.b.c)", "g(mut a.b[lo+?1..hi*2])", "g(mut a[lo // first\n..hi])",
                     "a[i..j][k].f()", "{ a[i..j].field=x }", "(a[i..j])[k]", "a[b[i..j]].f()", "{ a[b[i..j]]=x }"))):
             with self.subTest(source=source):

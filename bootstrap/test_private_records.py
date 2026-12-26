@@ -99,6 +99,17 @@ pub fn start()->Box = Box(Inner(7))
         source = "use api.{Box,start}\n" + write + "fn forge(mut b:Box)->Unit = change(mut b.item.n)\n"
         self.reject(self.files(nested, source + "fn main()->Unit = ()"), "private_field", "item")
 
+    def test_direct_stores_cannot_bypass_private_constructors(self):
+        nested = """pub type Inner = {n:usize}
+pub type Box = private {item:Inner}
+pub fn start()->Box = Box(Inner(7))
+"""
+        for write in ("let mut b=start()\n b.item.n=0", "let mut xs=Vec[Box]()\n xs.push(start())\n xs[0].item.n=0"):
+            source = "use api.{Box,start}\nfn main()->Unit = {\n " + write + "\n}"
+            self.reject(self.files(nested, source), "private_field", "item")
+        inside = LIB + "fn forge(mut x:Status)->Unit = { x.code=0 }\n"
+        self.reject(self.files(inside, USE + "fn main()->Unit = ()"), "private_field", "code")
+
     def test_generic_instance_cannot_lose_field_protection(self):
         api = "pub type Box[T] = private {value:T}\n"
         source = """use api.{Box}
