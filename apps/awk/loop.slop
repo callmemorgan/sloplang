@@ -852,7 +852,7 @@ fn arr_slot_cached(s:State,cache:Words,owner:usize,k:f64)->usize = {
  slot(s,owner,as_text(s,numeric(k)))
 }
 
-pub type EvalBound = fn(Frame,usize)->f64 !{args,io,fs,state,alloc}
+pub type EvalBound = fn(Frame,usize)->f64 !{args,io,fs,state,alloc,clock}
 
 pub fn run_for_loop(f:Frame,for_id:usize,init_val bound_init:f64,
                     eval_bound:EvalBound)->Bool = {

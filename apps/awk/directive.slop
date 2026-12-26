@@ -1,7 +1,8 @@
 // Validate an AWK directive before passing a single numeric conversion
 // and a bounded precision to the runtime. No user format becomes C code.
 pub type Spec = {mode:Bytes,end:usize,width:usize,precise:Bool,digits:usize,
- left:Bool,zero:Bool,plus:Bool,space:Bool,alternate:Bool}
+ left:Bool,zero:Bool,plus:Bool,space:Bool,alternate:Bool,
+ width_star:Bool,prec_star:Bool}
 
 // Compiled directive mode codes:
 // 0=literal, 1=%, 2=s, 3=c, 4=d, 5=i, 6=u, 7=o, 8=x, 9=X, 10=e, 11=E, 12=f, 13=F, 14=g, 15=G
@@ -48,7 +49,39 @@ pub fn spec_flags(spec:Spec)->usize !{} =
  (if spec.zero then 4 else 0) +
  (if spec.plus then 8 else 0) +
  (if spec.space then 16 else 0) +
- (if spec.alternate then 32 else 0)
+ (if spec.alternate then 32 else 0) +
+ (if spec.width_star then 64 else 0) +
+ (if spec.prec_star then 128 else 0)
+
+pub fn resolve_width_star(w_raw:f64,flags:usize)->Result[usize,Bytes] !{} = {
+ let w=real_trunc(w_raw)
+ let mag=if w<real(0) then -w else w
+ if !real_finite(mag) || !real_fits(mag) || mag>real(1048576) {
+  return Err("printf width or precision too large")
+ }
+ Ok(real_uint(mag))
+}
+
+pub fn resolve_width_flags(w_raw:f64,flags:usize)->usize !{} = {
+ let w=real_trunc(w_raw)
+ let cleared=flags-(if ((flags/64)%2)!=0 then 64 else 0)
+ if w<real(0) && ((cleared/2)%2)==0 then cleared+2 else cleared
+}
+
+pub fn resolve_prec_star(d_raw:f64)->Result[usize,Bytes] !{} = {
+ let d=real_trunc(d_raw)
+ if d<real(0) { return Ok(0) }
+ if !real_finite(d) || !real_fits(d) || d>real(1024) {
+  return Err("printf width or precision too large")
+ }
+ Ok(real_uint(d))
+}
+
+pub fn resolve_prec_flags(d_raw:f64,flags:usize)->usize !{} = {
+ let d=real_trunc(d_raw)
+ let cleared=flags-(if ((flags/128)%2)!=0 then 128 else 0)
+ if d<real(0) && (cleared%2)!=0 then cleared-1 else cleared
+}
 
 fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
  let mut n=0
@@ -62,23 +95,30 @@ fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
 pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
  let w=skip_any(s,start,"-0+ #")
  let flags=s[start..w]
- let dot=skip_any(s,w,"0123456789")
- let width=bounded(s[w..dot],1048576)?
+ let width_star=w<s.len && s[w]==42
+ let dot=if width_star then w+1 else skip_any(s,w,"0123456789")
+ let width=if width_star then 0 else bounded(s[w..dot],1048576)?
  let precise=dot<s.len && s[dot]==46
  let p=if precise then dot+1 else dot
- let end=skip_any(s,p,"0123456789")
- let digits=bounded(s[p..end],1024)?
- // A percent before a line break or at the end is literal. A width
- // on a percent conversion is ignored and consumes no argument.
+ let prec_star=precise && p<s.len && s[p]==42
+ let end=if prec_star then p+1 else if width_star && !precise then p else skip_any(s,p,"0123456789")
+ let digits=if prec_star || (width_star && !precise) then 0 else bounded(s[p..end],1024)?
+ // A percent before a line break or at the end is literal unless * or .* was
+ // used. A numeric width on a percent conversion is ignored and consumes no
+ // argument, while * or .* still consume their integer arguments.
  let trailing=end==s.len || s[end]<32
- if trailing || s[end]==37 {
-  return Ok(Spec("%",if trailing then start else end+1,0,false,0,false,false,false,false,false))
+ if trailing {
+  if width_star || prec_star { return Err("unsupported printf conversion") }
+  return Ok(Spec("%",start,0,false,0,false,false,false,false,false,false,false))
+ }
+ if s[end]==37 {
+  return Ok(Spec("%",end+1,0,false,0,false,false,false,false,false,width_star,prec_star))
  }
  if !contains("scdiuoxXeEfFgG",s[end]) { return Err("unsupported printf conversion") }
  let alternate=contains(flags,35)
  if alternate && !contains("oxX",s[end]) { return Err("unsupported alternate format") }
  Ok(Spec(s[end..end+1],end+1,width,precise,digits,contains(flags,45),contains(flags,48),
-   contains(flags,43),contains(flags,32),alternate))
+   contains(flags,43),contains(flags,32),alternate,width_star,prec_star))
 }
 
 // Compile a constant printf/sprintf format string into `specs` (4 words per
@@ -124,7 +164,11 @@ pub fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
  let mut needed=0
  let mut off=start+1
  for i in 0..segs {
-  if word_get(specs,off)>=2 { needed=needed+1 }
+  let code=word_get(specs,off)
+  let fl=word_get(specs,off+3)
+  if code>=2 { needed=needed+1 }
+  if ((fl/64)%2)!=0 { needed=needed+1 }
+  if ((fl/128)%2)!=0 { needed=needed+1 }
   off=off+4
  }
  needed
@@ -133,6 +177,7 @@ pub fn spec_arg_count(specs:Words,spec_id:usize)->usize !{state} = {
 pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
  if !starts_with(fmt,0,"%") { return Err("expected a numeric format") }
  let spec=directive(fmt,1)?
+ if spec.width_star || spec.prec_star { return Err("expected a numeric format") }
  let mode=spec.mode
  if spec.end!=fmt.len || !contains("eEfFgG",mode[0]) { return Err("expected one floating-point conversion") }
  Ok(spec)

@@ -2,12 +2,14 @@
 // before reading any input files. Fields initially share the input and
 // switch to a mutable snapshot on the first write.
 use apps.awk.reader.{Reader,reader,assign,failed,argument,assignment,intern}
-use apps.awk.plan.{parse,readonly}
+use apps.awk.plan.{parse,readonly,unsupported_var}
 use apps.awk.run.{run}
 
 fn assignable(name:Bytes)->Bool = {
- if name=="RS" {
-  err_line("sawk: RS is unsupported; records are separated by newlines")
+ let bad=unsupported_var(name)
+ if bad.len!=0 {
+  err_bytes("sawk: ")
+  err_line(bad)
   return false
  }
  if readonly(name) {

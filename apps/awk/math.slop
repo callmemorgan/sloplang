@@ -1,0 +1,431 @@
+// Pure Slop IEEE-754 binary64 math builtins and SplitMix64 PRNG for sawk.
+// All bit manipulation operates on 32-bit halves from real_lo/real_hi so
+// behavior is identical on 32-bit and 64-bit hosts.
+
+fn qnan()->f64 !{} = real_bits(0,2146959360)
+fn pos_inf()->f64 !{} = real_bits(0,2146435072)
+fn neg_inf()->f64 !{} = real_bits(0,4293918720)
+fn neg_zero()->f64 !{} = real_bits(0,2147483648)
+fn two_54()->f64 !{} = real_bits(0,1129316352)
+fn sqrt2()->f64 !{} = real_bits(1719614413,1073127582)
+fn inv_ln2()->f64 !{} = real_bits(1697350398,1073157447)
+fn ln2_hi()->f64 !{} = real_bits(4276092928,1072049730)
+fn ln2_lo()->f64 !{} = real_bits(897137782,1038760431)
+fn pi_hi()->f64 !{} = real_bits(1413754136,1074340347)
+fn pi_lo()->f64 !{} = real_bits(856972295,1017226790)
+fn pio2_hi()->f64 !{} = real_bits(1413754136,1073291771)
+fn pio2_lo()->f64 !{} = real_bits(856972295,1016178214)
+fn pi_4()->f64 !{} = real_bits(1413754136,1072243195)
+fn three_pi4()->f64 !{} = real_bits(2134057426,1073928572)
+fn cw_pio2_1()->f64 !{} = real_bits(1409286144,1073291771)
+fn cw_pio2_2()->f64 !{} = real_bits(285212672,1041304390)
+fn cw_pio2_3()->f64 !{} = real_bits(1653309660,1011139782)
+fn inv_pio2()->f64 !{} = real_bits(1841940611,1071931184)
+fn atan05_hi()->f64 !{} = real_bits(90291023,1071492199)
+fn atan05_lo()->f64 !{} = real_bits(573531618,1014639487)
+fn atan10_hi()->f64 !{} = real_bits(1413754136,1072243195)
+fn atan10_lo()->f64 !{} = real_bits(856972295,1015129638)
+fn exp_ovf()->f64 !{} = real_bits(4277811695,1082535490)
+fn exp_unf()->f64 !{} = real_bits(3576508498,3230091536)
+fn inv_2_53()->f64 !{} = real_bits(0,1017118720)
+
+// 1360 bits (170 bytes) of 2/PI starting at weight 2^-1.
+fn two_over_pi_hex()->Bytes !{} =
+ "a2f9836e4e441529fc2757d1f534ddc0db6295993c439041fe5163abdebbc561b7246e3a424dd2e006492eea09d1921cfe1deb1cb129a73ee88235f52ebb4484e99c7026b45f7e413991d639835339f49c845f8bbdf9283b1ff897ffde05980fef2f118b5a0a6d1f6d367ecf27cb09b74f463f669e5fea2d7527bac7ebe5f17b3d0739f78a5292ea6bfb5fb11f8d5d0856033046fc7b6babf0cfbc209af4361da9e391615ee61b086599"
+
+fn u64_pair(lo hi:usize)->u64 !{} = (u64(hi)<<32) | u64(lo)
+fn u64_lo(x:u64)->usize !{} = usize(x & u64(4294967295))
+fn u64_hi(x:u64)->usize !{} = usize(x>>32)
+
+fn f64_is_nan(x:f64)->Bool !{} = {
+ let lo=real_lo(x)
+ let hi=real_hi(x)%2147483648
+ let exp=hi/1048576
+ exp==2047 && ((hi%1048576)!=0 || lo!=0)
+}
+
+fn f64_is_inf(x:f64)->Bool !{} = {
+ let lo=real_lo(x)
+ let hi=real_hi(x)%2147483648
+ let exp=hi/1048576
+ exp==2047 && (hi%1048576)==0 && lo==0
+}
+
+fn f64_sign(x:f64)->usize !{} = real_hi(x)/2147483648
+
+fn scale_pow2(y:f64,k_signed:f64)->f64 !{} = {
+ if k_signed>=-real(1022) && k_signed<=real(1023) {
+  let e=real_uint(k_signed+real(1023))
+  return y*real_bits(0,e*1048576)
+ }
+ if k_signed>real(1023) {
+  if k_signed==real(1024) { return (y*real_bits(0,2046*1048576))*real(2) }
+  return pos_inf()
+ }
+ // Subnormal range: k_signed in [-1075, -1023]. Multiply by normal 2^(k+1022)
+ // first (exact), then apply a single rounding multiply by 2^-1022.
+ if k_signed<-real(1075) { return real(0) }
+ let e2=real_uint(k_signed+real(2045))
+ (y*real_bits(0,e2*1048576))*real_bits(0,1048576)
+}
+
+pub fn awk_sqrt(x:f64)->f64 !{} = {
+ let lo=real_lo(x)
+ let hi=real_hi(x)
+ let sign=hi/2147483648
+ let hi_abs=hi%2147483648
+ let exp=hi_abs/1048576
+ let frac_hi=hi_abs%1048576
+ if exp==2047 {
+  if frac_hi!=0 || lo!=0 { return x }
+  if sign==1 { return qnan() }
+  return x
+ }
+ if exp==0 && frac_hi==0 && lo==0 { return x }
+ if sign==1 { return qnan() }
+ let mut lo2=lo
+ let mut f2=frac_hi
+ let mut ek=0
+ if exp==0 {
+  let xs=x*two_54()
+  lo2=real_lo(xs)
+  let ha2=real_hi(xs)%2147483648
+  ek=(ha2/1048576)-3
+  f2=ha2%1048576
+ } else {
+  ek=exp+51
+ }
+ let half_k=ek/2
+ let odd=ek%2
+ let m=real_bits(lo2,(1023+odd)*1048576+f2)
+ let mut y=if m<real(2) then real_bits(2611943918,1071834538)+real_bits(2929785662,1071298924)*m
+  else real_bits(1808239784,1072347664)+real_bits(2318549964,1070782735)*m
+ y=real_bits(0,1071644672)*(y+m/y)
+ y=real_bits(0,1071644672)*(y+m/y)
+ y=real_bits(0,1071644672)*(y+m/y)
+ y=real_bits(0,1071644672)*(y+m/y)
+ y=real_bits(0,1071644672)*(y+m/y)
+ // Veltkamp-Dekker exact residual check (y^2 - m) for <= 1 ULP rounding.
+ let c=real(134217729)*y
+ let yh=c-(c-y)
+ let yl=y-yh
+ let err=((yh*yh-m)+real(2)*yh*yl)+yl*yl
+ let yb=u64_pair(real_lo(y),real_hi(y))
+ let h=y*real_bits(0,1018167296) // y * 2^-52
+ if err>h {
+  let ydn=yb-%u64(1)
+  y=real_bits(u64_lo(ydn),u64_hi(ydn))
+ } else if -err>h {
+  let yup=yb+%u64(1)
+  y=real_bits(u64_lo(yup),u64_hi(yup))
+ }
+ y*real_bits(0,(half_k+486)*1048576)
+}
+
+pub fn awk_exp(x:f64)->f64 !{} = {
+ if f64_is_nan(x) { return x }
+ if x>exp_ovf() { return pos_inf() }
+ if x<=exp_unf() { return real(0) }
+ let ax=if x<real(0) then -x else x
+ if ax<real_bits(0,1016070144) { return real(1)+x } // |x| < 2^-54
+ let k=real_trunc(x*inv_ln2()+(if x>=real(0) then real_bits(0,1071644672) else -real_bits(0,1071644672)))
+ let r=(x-k*ln2_hi())-k*ln2_lo()
+ let mut p=real_bits(329805065,1038488134) // 1/13!
+ p=real_bits(4026063000,1042411224)+r*p // 1/12!
+ p=real_bits(1744127204,1046144581)+r*p // 1/11!
+ p=real_bits(3078135644,1049787983)+r*p // 1/10!
+ p=real_bits(2773927732,1053236707)+r*p // 1/9!
+ p=real_bits(436314138,1056571808)+r*p  // 1/8!
+ p=real_bits(436314138,1059717536)+r*p  // 1/7!
+ p=real_bits(381774871,1062650220)+r*p  // 1/6!
+ p=real_bits(286331153,1065423121)+r*p  // 1/5!
+ p=real_bits(1431655765,1067799893)+r*p // 1/4!
+ p=real_bits(1431655765,1069897045)+r*p // 1/3!
+ p=real_bits(0,1071644672)+r*p          // 1/2!
+ p=real(1)+r*(real(1)+r*p)
+ scale_pow2(p,k)
+}
+
+pub fn awk_log(x:f64)->f64 !{} = {
+ let lo=real_lo(x)
+ let hi=real_hi(x)
+ let sign=hi/2147483648
+ let hi_abs=hi%2147483648
+ let exp=hi_abs/1048576
+ let frac_hi=hi_abs%1048576
+ if exp==2047 {
+  if frac_hi!=0 || lo!=0 { return x }
+  if sign==1 { return qnan() }
+  return x
+ }
+ if exp==0 && frac_hi==0 && lo==0 { return neg_inf() }
+ if sign==1 { return qnan() }
+ if x==real(1) { return real(0) }
+ let mut lo2=lo
+ let mut f2=frac_hi
+ let mut kf=real(0)
+ if exp==0 {
+  let xs=x*two_54()
+  lo2=real_lo(xs)
+  let ha2=real_hi(xs)%2147483648
+  kf=real(ha2/1048576)-real(1077)
+  f2=ha2%1048576
+ } else {
+  kf=real(exp)-real(1023)
+ }
+ let mut m=real_bits(lo2,1023*1048576+f2)
+ if m>sqrt2() {
+  m=m*real_bits(0,1071644672)
+  kf=kf+real(1)
+ }
+ let u=(m-real(1))/(m+real(1))
+ let s=u*u
+ let mut p=real_bits(409044504,1067999622) // 1/21
+ p=real_bits(3164712744,1068167814)+s*p   // 1/19
+ p=real_bits(505290270,1068375582)+s*p    // 1/17
+ p=real_bits(286331153,1068568849)+s*p    // 1/15
+ p=real_bits(330382100,1068740923)+s*p    // 1/13
+ p=real_bits(1952257862,1068975569)+s*p   // 1/11
+ p=real_bits(477218588,1069314503)+s*p    // 1/9
+ p=real_bits(2454267026,1069697316)+s*p   // 1/7
+ p=real_bits(2576980378,1070176665)+s*p   // 1/5
+ p=real_bits(1431655765,1070945621)+s*p   // 1/3
+ let u2=real(2)*u
+ (kf*ln2_hi())+((kf*ln2_lo()+u2*s*p)+u2)
+}
+
+fn kernel_sin(r:f64)->f64 !{} = {
+ let z=r*r
+ let mut p=real_bits(1882238282,1021924039) // 1/17!
+ p=real_bits(3878926367,3177900019)+z*p   // -1/15!
+ p=real_bits(329805065,1038488134)+z*p    // 1/13!
+ p=real_bits(1744127204,3193628229)+z*p   // -1/11!
+ p=real_bits(2773927732,1053236707)+z*p   // 1/9!
+ p=real_bits(436314138,3207201184)+z*p    // -1/7!
+ p=real_bits(286331153,1065423121)+z*p    // 1/5!
+ p=real_bits(1431655765,3217380693)+z*p   // -1/3!
+ r+(r*z)*p
+}
+
+fn kernel_cos(r:f64)->f64 !{} = {
+ let z=r*r
+ let mut p=real_bits(1673100695,3165028984) // -1/18!
+ p=real_bits(3878926367,1026222067)+z*p   // 1/16!
+ p=real_bits(2831187101,3181984116)+z*p   // -1/14!
+ p=real_bits(4026063000,1042411224)+z*p   // 1/12!
+ p=real_bits(3078135644,3197271631)+z*p   // -1/10!
+ p=real_bits(436314138,1056571808)+z*p    // 1/8!
+ p=real_bits(381774871,3210133868)+z*p    // -1/6!
+ p=real_bits(1431655765,1067799893)+z*p   // 1/4!
+ real(1)-real_bits(0,1071644672)*z+(z*z)*p
+}
+
+fn hex_val(c:u8)->usize !{} = {
+ let b=widen(c)
+ if b>=48 && b<=57 then b-48 else b-87
+}
+
+fn pi_byte(hex:Bytes,i:usize)->usize !{} =
+ hex_val(hex[i*2])*16+hex_val(hex[i*2+1])
+
+// Payne-Hanek range reduction modulo PI/2 for |x| > 2^20.
+// Returns quadrant (0..3) packed via caller helper; writes reduced r to out[0..1].
+fn payne_hanek(ax:f64,out_r:Words)->usize = {
+ let lo=real_lo(ax)
+ let hi_abs=real_hi(ax)%2147483648
+ let exp=hi_abs/1048576
+ let frac_hi=hi_abs%1048576
+ let mant=u64_pair(lo,1048576+frac_hi)
+ // ax > 2^20 implies e = exp - 1023 - 52 >= -32.
+ let e_pos=exp-1043
+ let base_byte=e_pos/8
+ let bit_off=e_pos%8
+ let m_shifted=mant<<bit_off
+ let hex=two_over_pi_hex()
+ let mut acc=words(20)
+ let mut mb=words(8)
+ for j in 0..8 { word_set(mb,j,usize((m_shifted>>(j*8)) & u64(255))) }
+ let mut carry=0
+ let mut p=20
+ while p>0 decreases p {
+  p=p-1
+  let mut sum=carry
+  for j in 0..8 {
+   // idx = p + (base_byte - 4) + j - 1 = p + base_byte + j - 5
+   let raw=p+base_byte+j
+   if raw>=5 {
+    let idx=raw-5
+    if idx<170 { sum=sum+word_get(mb,j)*pi_byte(hex,idx) }
+   }
+  }
+  word_set(acc,p,sum%256)
+  carry=sum/256
+ }
+ let mut q=word_get(acc,0)%4
+ let mut neg=false
+ if word_get(acc,1)>=128 {
+  q=(q+1)%4
+  neg=true
+  let mut borrow=1
+  let mut k=20
+  while k>1 decreases k {
+   k=k-1
+   let inv=(255-word_get(acc,k))+borrow
+   word_set(acc,k,inv%256)
+   borrow=inv/256
+  }
+ }
+ let mut nz=1
+ while nz<19 && word_get(acc,nz)==0 decreases 19-nz { nz=nz+1 }
+ let mut f_hi=real(0)
+ let mut scale=real_bits(0,(1023-nz*8)*1048576)
+ for k in 0..7 {
+  let idx=nz+k
+  if idx<20 { f_hi=f_hi+real(word_get(acc,idx))*scale }
+  scale=scale*real_bits(0,1015*1048576)
+ }
+ let mut f_lo=real(0)
+ for k in 7..14 {
+  let idx=nz+k
+  if idx<20 { f_lo=f_lo+real(word_get(acc,idx))*scale }
+  scale=scale*real_bits(0,1015*1048576)
+ }
+ let mut r=f_hi*pio2_hi()+(f_hi*pio2_lo()+f_lo*pio2_hi())
+ if neg { r=-r }
+ word_set(out_r,0,real_lo(r))
+ word_set(out_r,1,real_hi(r))
+ q
+}
+
+fn eval_trig(x:f64,is_cos:Bool)->f64 = {
+ if !real_finite(x) { return qnan() }
+ if x==real(0) { return if is_cos then real(1) else x }
+ let neg=f64_sign(x)==1
+ let ax=if neg then -x else x
+ let mut q=0
+ let mut r=ax
+ if ax<=real(1048576) {
+  let kf=real_trunc(ax*inv_pio2()+real_bits(0,1071644672))
+  r=((ax-kf*cw_pio2_1())-kf*cw_pio2_2())-kf*cw_pio2_3()
+  q=real_uint(kf)%4
+ } else {
+  let out=words(2)
+  q=payne_hanek(ax,out)
+  r=real_bits(word_get(out,0),word_get(out,1))
+ }
+ if is_cos { q=(q+1)%4 }
+ let mag=if q==0 then kernel_sin(r)
+  else if q==1 then kernel_cos(r)
+  else if q==2 then -kernel_sin(r)
+  else -kernel_cos(r)
+ if !is_cos && neg then -mag else mag
+}
+
+pub fn awk_sin(x:f64)->f64 = eval_trig(x,false)
+pub fn awk_cos(x:f64)->f64 = eval_trig(x,true)
+
+fn kernel_atan(t:f64)->f64 !{} = {
+ let mut base_hi=real(0)
+ let mut base_lo=real(0)
+ let mut u=t
+ if t>real_bits(0,1072037888) { // t > 11/16 (0.6875)
+  base_hi=atan10_hi()
+  base_lo=atan10_lo()
+  u=(t-real(1))/(t+real(1))
+ } else if t>real_bits(0,1070596096) { // t > 1/4 (0.25)
+  base_hi=atan05_hi()
+  base_lo=atan05_lo()
+  u=(t-real_bits(0,1071644672))/(real(1)+real_bits(0,1071644672)*t)
+ }
+ let z=u*u
+ let mut p=real_bits(3181457256,3215128196) // -1/27
+ p=real_bits(1202590843,1067743969)+z*p   // 1/25
+ p=real_bits(1493901668,3215344328)+z*p   // -1/23
+ p=real_bits(409044504,1067999622)+z*p    // 1/21
+ p=real_bits(3164712744,3215651462)+z*p   // -1/19
+ p=real_bits(505290270,1068375582)+z*p    // 1/17
+ p=real_bits(286331153,3216052497)+z*p    // -1/15
+ p=real_bits(330382100,1068740923)+z*p    // 1/13
+ p=real_bits(1952257862,3216459217)+z*p   // -1/11
+ p=real_bits(477218588,1069314503)+z*p    // 1/9
+ p=real_bits(2454267026,3217180964)+z*p   // -1/7
+ p=real_bits(2576980378,1070176665)+z*p   // 1/5
+ p=real_bits(1431655765,3218429269)+z*p   // -1/3
+ base_hi+((u+(u*z)*p)+base_lo)
+}
+
+pub fn awk_atan2(y x:f64)->f64 !{} = {
+ if f64_is_nan(y) { return y }
+ if f64_is_nan(x) { return x }
+ let y_neg=f64_sign(y)==1
+ let x_neg=f64_sign(x)==1
+ let y_inf=f64_is_inf(y)
+ let x_inf=f64_is_inf(x)
+ if y==real(0) {
+  if x_neg { return if y_neg then -pi_hi() else pi_hi() }
+  return y
+ }
+ if x==real(0) { return if y_neg then -pio2_hi() else pio2_hi() }
+ if y_inf {
+  if x_inf {
+   let v=if x_neg then three_pi4() else pi_4()
+   return if y_neg then -v else v
+  }
+  return if y_neg then -pio2_hi() else pio2_hi()
+ }
+ if x_inf {
+  if x_neg { return if y_neg then -pi_hi() else pi_hi() }
+  return if y_neg then neg_zero() else real(0)
+ }
+ let ay=if y_neg then -y else y
+ let ax=if x_neg then -x else x
+ let mut base=real(0)
+ if ay<=ax {
+  base=kernel_atan(ay/ax)
+ } else {
+  base=(pio2_hi()-kernel_atan(ax/ay))+pio2_lo()
+ }
+ if x_neg { base=(pi_hi()-base)+pi_lo() }
+ if y_neg then -base else base
+}
+
+fn splitmix64_mix(s:u64)->u64 !{} = {
+ let mut z=s
+ z=(z^(z>>30))*%u64_pair(484763065,3210233709)
+ z=(z^(z>>27))*%u64_pair(321982955,2496678331)
+ z^(z>>31)
+}
+
+fn seed_state(rng:Words,seed:f64)->Unit !{state} = {
+ let norm=if seed==real(0) then real(0) else seed
+ let st=splitmix64_mix(u64_pair(real_lo(norm),real_hi(norm)))
+ word_set(rng,0,u64_lo(st))
+ word_set(rng,1,u64_hi(st))
+ word_set(rng,2,1)
+ word_set(rng,3,real_lo(norm))
+ word_set(rng,4,real_hi(norm))
+}
+
+fn ensure_rng(rng:Words)->Unit !{state} = {
+ if word_get(rng,2)==0 { seed_state(rng,real(1)) }
+}
+
+pub fn awk_rand(rng:Words)->f64 !{state} = {
+ ensure_rng(rng)
+ let s=u64_pair(word_get(rng,0),word_get(rng,1))+%u64_pair(2135587861,2654435769)
+ word_set(rng,0,u64_lo(s))
+ word_set(rng,1,u64_hi(s))
+ let z=splitmix64_mix(s)
+ let top53=z>>11
+ let hi21=u64_hi(top53)
+ let lo32=u64_lo(top53)
+ (real(hi21)*real(4294967296)+real(lo32))*inv_2_53()
+}
+
+pub fn awk_srand(rng:Words,has_arg:Bool,seed:f64)->f64 !{state,clock} = {
+ ensure_rng(rng)
+ let prev=real_bits(word_get(rng,3),word_get(rng,4))
+ let next_seed=if has_arg then seed else real(unix_seconds())
+ seed_state(rng,next_seed)
+ prev
+}

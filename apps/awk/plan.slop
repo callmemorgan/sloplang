@@ -90,6 +90,22 @@ pub fn op_never()->usize !{} = 81
 pub fn op_parameter()->usize !{} = 82
 pub fn op_definition()->usize !{} = 83
 pub fn op_for_gen()->usize !{} = 84
+pub fn op_sqrt()->usize !{} = 85
+pub fn op_exp()->usize !{} = 86
+pub fn op_log()->usize !{} = 87
+pub fn op_sin()->usize !{} = 88
+pub fn op_cos()->usize !{} = 89
+pub fn op_atan2()->usize !{} = 90
+pub fn op_rand()->usize !{} = 91
+pub fn op_srand()->usize !{} = 92
+
+pub fn unsupported_var(name:Bytes)->Bytes !{} = {
+ if name=="RS" { return "RS is unsupported; records are separated by newlines" }
+ if name=="ARGV" { return "ARGV is unsupported" }
+ if name=="ARGC" { return "ARGC is unsupported" }
+ if name=="ENVIRON" { return "ENVIRON is unsupported" }
+ ""
+}
 
 pub fn is_var_op(op:usize)->Bool !{} = op>=1 && op<=6
 pub fn is_assign_var_op(op:usize)->Bool !{} = op==1 || op==2
@@ -154,6 +170,14 @@ fn builtin_opcode(name:Bytes)->usize !{} = {
  if name=="sub" { return 58 }
  if name=="gsub" { return 59 }
  if name=="sprintf" { return 60 }
+ if name=="sqrt" { return 85 }
+ if name=="exp" { return 86 }
+ if name=="log" { return 87 }
+ if name=="sin" { return 88 }
+ if name=="cos" { return 89 }
+ if name=="atan2" { return 90 }
+ if name=="rand" { return 91 }
+ if name=="srand" { return 92 }
  0
 }
 
@@ -233,7 +257,8 @@ fn scalar_id(g:Program,name:Bytes)->usize = {
   mark_param(g,pn,1)
   return node_b(g.nodes,pn)
  }
- if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
+ let bad=unsupported_var(name)
+ if bad.len!=0 { fail(g.p,bad) }
  if reserved_keyword(name) || !identifier(name) || map_has(g.arrays,name) { fail(g.p,"expected a scalar variable") }
  map_put(g.scalars,name,1)
  intern(g.p.pool,name)
@@ -245,7 +270,8 @@ fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
   mark_param(g,pn,2)
   return node_b(g.nodes,pn)
  }
- if name=="RS" { fail(g.p,"RS is unsupported; records are separated by newlines") }
+ let bad=unsupported_var(name)
+ if bad.len!=0 { fail(g.p,bad) }
  if reserved_keyword(name) || var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" {
   fail(g.p,"expected an array name")
  }
@@ -317,7 +343,7 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
    let key=take(p)
    if eat(p,")") { return build(g,50,array_id(g,key,false),0,0) }
    if !failed(p) { word_set(p.state,0,saved) }
-  } else if identifier(next) && !readonly(next) && var_opcode(next)==1 && next!="RS" &&
+  } else if identifier(next) && !readonly(next) && var_opcode(next)==1 && unsupported_var(next).len==0 &&
             !map_has(p.bindings,next) && !map_has(g.scalars,next) &&
             !map_has(g.functions,next) && !builtin_name(next) && next!="getline" {
    let saved=word_get(p.state,0)
@@ -347,7 +373,7 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
     let saved=word_get(p.state,0)
     let tok=peek(p)
     let mut handled=false
-    if identifier(tok) && !reserved_keyword(tok) && !readonly(tok) && var_opcode(tok)==1 && tok!="RS" &&
+    if identifier(tok) && !reserved_keyword(tok) && !readonly(tok) && var_opcode(tok)==1 && unsupported_var(tok).len==0 &&
        !map_has(g.functions,tok) && !builtin_name(tok) && tok!="getline" {
      let t=take(p)
      if peek(p)=="," || peek(p)==")" {
@@ -435,8 +461,14 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  } else if op==52 then {
   if count!=2 { fail(p,"index needs two arguments") }
  } else if op==49 && count==0 then { first=field_node(g,number_node(g,"0")) }
- else if op==49 || op==55 || op==53 || op==54 then {
+ else if op==49 || op==55 || op==53 || op==54 || (op>=85 && op<=89) then {
   if count!=1 { fail(p,"expected one argument") }
+ } else if op==90 then {
+  if count!=2 { fail(p,"atan2 needs two arguments") }
+ } else if op==91 then {
+  if count!=0 { fail(p,"rand takes no arguments") }
+ } else if op==92 then {
+  if count>1 { fail(p,"srand takes at most one argument") }
  } else fail(p,"unsupported function")
  build(g,op,first,0,0)
 }
@@ -744,9 +776,15 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
   let code=if boundary(p) then 0 else expr(g,0,depth+1)
   return build(g,72,code,0,0)
  }
+ if eat(p,";") { return build(g,63,0,0,0) }
  if eat(p,"delete") {
   let t=take(p)
-  if !identifier(t) || readonly(t) || t=="RS" || builtin_name(t) || map_has(g.functions,t) {
+  let bad=unsupported_var(t)
+  if bad.len!=0 {
+   fail(p,bad)
+   return 0
+  }
+  if !identifier(t) || readonly(t) || builtin_name(t) || map_has(g.functions,t) {
    fail(p,"expected array or array element")
    return 0
   }
@@ -771,9 +809,6 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
  if eat(p,"print") { return print_stmt(g,false,depth) }
  if eat(p,"printf") { return print_stmt(g,true,depth) }
  let id=expr(g,0,depth+1)
- let op=node_op(g.nodes,id)
- if !is_assign_op(op) && !is_inc_op(op) &&
-   op!=56 && op!=58 && op!=59 && op!=57 && op!=47 && op!=48 { fail(p,"unsupported statement") }
  build(g,62,id,0,0)
 }
 
@@ -793,7 +828,7 @@ fn block(g:Program,records:Bool,depth:usize)->usize = {
   if first==0 then { first=id } else link(g,last,id)
   last=id
   let pos=word_get(p.state,0)
-  if !boundary(p) && (pos==0 || src[pos-1]!=125) { fail(p,"expected a separator or closing brace") }
+  if !boundary(p) && (pos==0 || (src[pos-1]!=125 && src[pos-1]!=59)) { fail(p,"expected a separator or closing brace") }
  }
  build(g,63,first,0,0)
 }
@@ -823,6 +858,11 @@ fn rule(g:Program)->usize = {
 fn definition(g:Program)->Unit = {
  let p=g.p
  let name=take(p)
+ let bad_name=unsupported_var(name)
+ if bad_name.len!=0 {
+  fail(p,bad_name)
+  return ()
+ }
  let reserved=" if else do while for in break continue next function exit return delete print printf getline "
  if !identifier(name) || builtin_name(name) || map_has(g.functions,name) ||
     find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))!=reserved.len {
@@ -836,7 +876,12 @@ fn definition(g:Program)->Unit = {
  if !eat(p,")") {
   while !failed(p) decreases left(p) {
    let param=take(p)
-   if !identifier(param) || readonly(param) || param=="RS" || formal(g,param)!=0 {
+   let bad=unsupported_var(param)
+   if bad.len!=0 {
+    fail(p,bad)
+    break
+   }
+   if !identifier(param) || readonly(param) || formal(g,param)!=0 {
     fail(p,"invalid or duplicate parameter")
     break
    }
@@ -979,7 +1024,7 @@ pub fn parse(p:Reader)->Program = {
       }
      } else if expected==2 {
       if var_opcode(name)!=1 || name=="SUBSEP" || name=="RSTART" || name=="RLENGTH" ||
-         name=="RS" || map_has(g.scalars,name) || map_has(p.bindings,name) {
+         unsupported_var(name).len!=0 || map_has(g.scalars,name) || map_has(p.bindings,name) {
        fail(p,"expected an array argument")
        break
       }
@@ -1044,10 +1089,6 @@ pub fn parse(p:Reader)->Program = {
   if map_has(g.scalars,fn_name) || map_has(g.arrays,fn_name) || map_has(p.bindings,fn_name) {
    fail(p,"function name used as variable")
   }
- }
- for i in 0..map_len(g.arrays) {
-  let name=map_key(g.arrays,i)
-  if map_get(g.arrays,name)!=2 { fail(p,"array was never defined") }
  }
  g
 }

@@ -15,7 +15,7 @@ use apps.awk.pattern.{Literal}
 pub type Batch = {code:Words,meta:Words,targets:Words,reads:Words}
 
 // A compiled condition can hand a selected row to the ordinary evaluator.
-pub type Action = fn(Program,Frame,usize)->Bool !{args,io,fs,state,alloc}
+pub type Action = fn(Program,Frame,usize)->Bool !{args,io,fs,state,alloc,clock}
 
 fn reject(p:Batch)->usize = {
  word_set(p.meta,0,1)
@@ -306,6 +306,17 @@ fn emit_printf(g:Program,s:State,p:Batch,first:usize)->Unit = {
  if spec_id==0 {
   let invalid=reject(p)
   return ()
+ }
+ let seg_start=spec_id-1
+ let segs=word_get(s.specs,seg_start)
+ let mut soff=seg_start+1
+ for si in 0..segs {
+  let sf=word_get(s.specs,soff+3)
+  if ((sf/64)%2)!=0 || ((sf/128)%2)!=0 {
+   let invalid=reject(p)
+   return ()
+  }
+  soff=soff+4
  }
  let mut count=0
  let mut cur=node_tail(nodes,first)

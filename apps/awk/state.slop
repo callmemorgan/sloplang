@@ -85,7 +85,7 @@ pub type State = {nodes:Words,vars:Words,keys:WordMap,links:Words,heads:Words,
  control:Words,pool:WordMap,p_state:Words,specs:Words,loop_code:Words,loop_meta:Words,
  pat_pref:Words,split_keys:Strings,split_base:Words,split_slots:Words,cursor:Cursor,
  arr_len:Words,slot_link:Words,fn_active:Words,save_words:Words,save_strs:Strings,
- arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words}
+ arg_words:Words,arg_strs:Strings,free_arrs:Words,owned_arrs:Words,eval_ic:Words,rng:Words}
 pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
 pub type Frame = {s:State,line:Bytes,file:Bytes,fs_re:Pattern}
 
@@ -242,7 +242,7 @@ pub fn state(g:Program)->State = {
   sk,words(n),words(1),
   Cursor(open_input("-"),strings(),buffer(),words(8),g.arrays),
   words(n),words(n),words(word_len(g.nodes)/5+2),words(0),strings(),
-  words(0),strings(),words(0),words(0),words(0))
+  words(0),strings(),words(0),words(0),words(0),words(6))
  store(s,ofmt_id,string("%.6g"))
  store(s,convfmt_id,string("%.6g"))
  // The default subscript separator is ASCII file separator (octal 034).

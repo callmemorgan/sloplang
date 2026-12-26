@@ -330,18 +330,20 @@ fn lower(g:Program,s:State,rule:Node)->Scan = {
   if st_op==74 { break }
   if st_op==62 then {
    let x_op=node_op(nodes,st_a)
-   let lhs=node_a(nodes,st_a)
-   if node_op(nodes,lhs)==1 {
-    let lhs_a=node_a(nodes,lhs)
-    if x_op==42 || x_op==44 {
-     if lhs_a==alias || load_val(s.vars,s.values,lhs_a).kind!=0 { return fallback() }
-     word_push(counts,lhs_a)
-     continue
-    }
-    if x_op==35 && action==0 && alias==0 && !counted(counts,lhs_a) && independent(g,node_b(nodes,st_a)) {
-     alias=lhs_a
-     rhs=node_b(nodes,st_a)
-     continue
+   if x_op==42 || x_op==44 || x_op==35 {
+    let lhs=node_a(nodes,st_a)
+    if node_op(nodes,lhs)==1 {
+     let lhs_a=node_a(nodes,lhs)
+     if x_op==42 || x_op==44 {
+      if lhs_a==alias || load_val(s.vars,s.values,lhs_a).kind!=0 { return fallback() }
+      word_push(counts,lhs_a)
+      continue
+     }
+     if x_op==35 && action==0 && alias==0 && !counted(counts,lhs_a) && independent(g,node_b(nodes,st_a)) {
+      alias=lhs_a
+      rhs=node_b(nodes,st_a)
+      continue
+     }
     }
    }
   } else if st_op!=75 && st_op!=65 { return fallback() }

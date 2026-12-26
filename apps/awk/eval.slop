@@ -1,5 +1,6 @@
 use std.regex.{pattern}
-use apps.awk.directive.{directive,compile_format,append_padded_buf,mode_code,spec_arg_count}
+use apps.awk.directive.{Spec,directive,compile_format,append_padded_buf,mode_code,spec_flags,spec_arg_count,resolve_width_star,resolve_width_flags,resolve_prec_star,resolve_prec_flags}
+use apps.awk.math.{awk_sqrt,awk_exp,awk_log,awk_sin,awk_cos,awk_atan2,awk_rand,awk_srand}
 use apps.awk.format.{converted,append_converted_raw}
 use apps.awk.input.{reads,pull,filename,record_number,file_number}
 use apps.awk.pattern.{Literal,extract_prefilter,locate_literal,extent}
@@ -565,12 +566,31 @@ fn format_compiled(s:State,fmt:Bytes,spec_id:usize,output:Buffer,mut args:Vec[Va
   off=off+4
   if code==0 {
    buf_append(output,fmt[a..b])
-  } else if code==1 {
-   buf_push(output,37)
   } else {
-   if arg==args.len { return Err("missing printf argument") }
-   let ok=append_converted_raw(s,output,code,a,b,c,args[arg])?
-   arg=arg+1
+   let mut flags=c
+   let mut w=a
+   let mut d=b
+   if ((flags/64)%2)!=0 {
+    if arg==args.len { return Err("missing printf argument") }
+    let wr=as_num(args[arg])
+    arg=arg+1
+    w=resolve_width_star(wr,flags)?
+    flags=resolve_width_flags(wr,flags)
+   }
+   if ((flags/128)%2)!=0 {
+    if arg==args.len { return Err("missing printf argument") }
+    let dr=as_num(args[arg])
+    arg=arg+1
+    d=resolve_prec_star(dr)?
+    flags=resolve_prec_flags(dr,flags)
+   }
+   if code==1 {
+    buf_push(output,37)
+   } else {
+    if arg==args.len { return Err("missing printf argument") }
+    let ok=append_converted_raw(s,output,code,w,d,flags,args[arg])?
+    arg=arg+1
+   }
   }
  }
  Ok(0)
@@ -586,14 +606,33 @@ fn format_dynamic(s:State,fmt:Bytes,output:Buffer,mut args:Vec[Value])->Result[u
   pos=end+1
   let spec=directive(fmt,pos)?
   pos=spec.end
+  let mut flags=spec_flags(spec)
+  let mut w=spec.width
+  let mut d=spec.digits
+  if spec.width_star {
+   if arg==args.len { return Err("missing printf argument") }
+   let wr=as_num(args[arg])
+   arg=arg+1
+   w=resolve_width_star(wr,flags)?
+   flags=resolve_width_flags(wr,flags)
+  }
+  if spec.prec_star {
+   if arg==args.len { return Err("missing printf argument") }
+   let dr=as_num(args[arg])
+   arg=arg+1
+   d=resolve_prec_star(dr)?
+   flags=resolve_prec_flags(dr,flags)
+  }
   if spec.mode=="%" {
    buf_push(output,37)
    continue
   }
   if arg==args.len { return Err("missing printf argument") }
-  let text=converted(s,spec,args[arg])?
+  let resolved=Spec(spec.mode,spec.end,w,(flags%2)!=0,d,((flags/2)%2)!=0,((flags/4)%2)!=0,
+   ((flags/8)%2)!=0,((flags/16)%2)!=0,((flags/32)%2)!=0,false,false)
+  let text=converted(s,resolved,args[arg])?
   arg=arg+1
-  append_padded_buf(output,spec,text)
+  append_padded_buf(output,resolved,text)
  }
  if failed_state(s.p_state) { return Err("printf argument failed") }
  Ok(0)
@@ -677,28 +716,81 @@ fn printf(f:Frame,cmd_id first:usize)->Unit = {
     off=off+4
     if code==0 {
      buf_append(s.buf,fmt[a..b])
-    } else if code==1 {
-     buf_push(s.buf,37)
     } else {
-     if cur==0 {
-      buf_truncate(s.buf,mark)
-      fail_state(s.p_state,"missing printf argument")
-      return ()
-     }
-     let v=operand(f,cur)
-     if failed_state(s.p_state) {
-      buf_truncate(s.buf,mark)
-      return ()
-     }
-     match append_converted_raw(s,s.buf,code,a,b,c,v) {
-      Ok(ok) => (),
-      Err(reason) => {
+     let mut flags=c
+     let mut w=a
+     let mut d=b
+     if ((flags/64)%2)!=0 {
+      if cur==0 {
        buf_truncate(s.buf,mark)
-       fail_state(s.p_state,reason)
+       fail_state(s.p_state,"missing printf argument")
        return ()
       }
+      let wr=as_num(operand(f,cur))
+      cur=node_tail(nodes,cur)
+      if failed_state(s.p_state) {
+       buf_truncate(s.buf,mark)
+       return ()
+      }
+      match resolve_width_star(wr,flags) {
+       Ok(nw) => {
+        w=nw
+        flags=resolve_width_flags(wr,flags)
+       },
+       Err(reason) => {
+        buf_truncate(s.buf,mark)
+        fail_state(s.p_state,reason)
+        return ()
+       }
+      }
      }
-     cur=node_tail(nodes,cur)
+     if ((flags/128)%2)!=0 {
+      if cur==0 {
+       buf_truncate(s.buf,mark)
+       fail_state(s.p_state,"missing printf argument")
+       return ()
+      }
+      let dr=as_num(operand(f,cur))
+      cur=node_tail(nodes,cur)
+      if failed_state(s.p_state) {
+       buf_truncate(s.buf,mark)
+       return ()
+      }
+      match resolve_prec_star(dr) {
+       Ok(nd) => {
+        d=nd
+        flags=resolve_prec_flags(dr,flags)
+       },
+       Err(reason) => {
+        buf_truncate(s.buf,mark)
+        fail_state(s.p_state,reason)
+        return ()
+       }
+      }
+     }
+     if code==1 {
+      buf_push(s.buf,37)
+     } else {
+      if cur==0 {
+       buf_truncate(s.buf,mark)
+       fail_state(s.p_state,"missing printf argument")
+       return ()
+      }
+      let v=operand(f,cur)
+      if failed_state(s.p_state) {
+       buf_truncate(s.buf,mark)
+       return ()
+      }
+      match append_converted_raw(s,s.buf,code,w,d,flags,v) {
+       Ok(ok) => (),
+       Err(reason) => {
+        buf_truncate(s.buf,mark)
+        fail_state(s.p_state,reason)
+        return ()
+       }
+      }
+      cur=node_tail(nodes,cur)
+     }
     }
    }
    sync(s)
@@ -1486,6 +1578,17 @@ pub fn eval_num(f:Frame,id:usize)->f64 = {
   if aop==7 && node_b(nodes,a)!=0 { return real(read_field_bytes(f,node_b(nodes,a)-1).len) }
   return real(as_text(s,operand(f,a)).len)
  }
+ if op==85 { return awk_sqrt(eval_num(f,a)) }
+ if op==86 { return awk_exp(eval_num(f,a)) }
+ if op==87 { return awk_log(eval_num(f,a)) }
+ if op==88 { return awk_sin(eval_num(f,a)) }
+ if op==89 { return awk_cos(eval_num(f,a)) }
+ if op==90 { return awk_atan2(eval_num(f,a),eval_num(f,node_tail(nodes,a))) }
+ if op==91 { return awk_rand(s.rng) }
+ if op==92 {
+  if a==0 { return awk_srand(s.rng,false,real(0)) }
+  return awk_srand(s.rng,true,eval_num(f,a))
+ }
  as_num(eval(f,id))
 }
 
@@ -1578,5 +1681,16 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op==57 { return locate(f,a) }
  if op==58 || op==59 { return substitute(f,a,op==59) }
  if op==60 { return formatted_text(f,id,a) }
+ if op==85 { return numeric(awk_sqrt(eval_num(f,a))) }
+ if op==86 { return numeric(awk_exp(eval_num(f,a))) }
+ if op==87 { return numeric(awk_log(eval_num(f,a))) }
+ if op==88 { return numeric(awk_sin(eval_num(f,a))) }
+ if op==89 { return numeric(awk_cos(eval_num(f,a))) }
+ if op==90 { return numeric(awk_atan2(eval_num(f,a),eval_num(f,node_tail(nodes,a)))) }
+ if op==91 { return numeric(awk_rand(s.rng)) }
+ if op==92 {
+  if a==0 { return numeric(awk_srand(s.rng,false,real(0))) }
+  return numeric(awk_srand(s.rng,true,eval_num(f,a)))
+ }
  blank()
 }

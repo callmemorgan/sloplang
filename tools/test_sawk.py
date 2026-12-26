@@ -543,9 +543,9 @@ class AwkTests(AppTests):
     def test_syntax_errors_before_input(self):
         for args in [(), ("-F",), ("-v", "oops", "{print}"), ("--csv", "{print}"),
                      ("{print $-1}",), ("{print $1048577}",), ("{print $1",),
-                     ("{print ($1+)}",), ("{not_supported()}",), ("END {for (k in a)print k}",),
+                     ("{print ($1+)}",), ("{not_supported()}",), ("BEGIN {print ARGV[0]}",),
                      ('{print "unterminated}',), ('/unterminated',),
-                     ('{a[$1]++} END {for(k in a)print missing[k]}',), ("END {next}",),
+                     ('BEGIN {print ENVIRON["PATH"]}',), ("END {next}",),
                      ("BEGIN { x=1; x[1]=2 }",), ('{print 1.2.3}',), ('{split($1, $2)}',),
                      ("{print x++ + }",), ("BEGIN { for (i=1; i<5) print i }",), ("BEGIN { for (i in) print i }",),
                      ("{delete $1}",), ("{for(NR=1;NR<6;NR++) print NR}",),
@@ -1440,17 +1440,20 @@ class AwkTests(AppTests):
             ),
             b"2 1 2\n0 0 0\n",
         )
-        # Invalid deletes and undefined forward array references still fail with status 2.
+        # Invalid deletes still fail with status 2; never-written forward arrays stay empty.
         for bad in (
             "{ delete $1 }",
             "{ delete 123 }",
             "BEGIN { x = 1; delete x }",
             "BEGIN { delete a; a = 1 }",
-            "function f() { return length(a) } END { for (k in a) print k }",
             "function f() {} BEGIN { delete f }",
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(self.invoke(bad, data=b"x\n", status=2), b"")
+        self.assertEqual(
+            self.invoke("function f() { return length(a) } END { for (k in a) print k; print f() }", data=b"x\n"),
+            b"0\n",
+        )
 
     def test_array_parameters_and_local_arrays(self):
         # Pass global array by reference: mutate, measure length, iterate, check in, split, delete.
@@ -1891,6 +1894,234 @@ class AwkTests(AppTests):
             input=b"", capture_output=True, timeout=5,
         )
         self.assertEqual((p.returncode, p.stdout, p.stderr), (4, b"15\n25\n", b""))
+
+    def test_m7_unsupported_argv_argc_environ(self):
+        cases = [
+            ("BEGIN { print length(ARGV), ARGC }", "ARGV"),
+            ("BEGIN { print length(ENVIRON) }", "ENVIRON"),
+            ('function f(e) { return e["FOO"] } BEGIN { print f(ENVIRON) }', "ENVIRON"),
+            ('BEGIN { ENVIRON["x"] = 1; print ENVIRON["FOO"] }', "ENVIRON"),
+            ("BEGIN { print ARGC }", "ARGC"),
+            ("BEGIN { delete ARGV }", "ARGV"),
+            ('BEGIN { delete ENVIRON["x"] }', "ENVIRON"),
+            ('BEGIN { print ("x" in ENVIRON) }', "ENVIRON"),
+            ("BEGIN { for (k in ARGV) print k }", "ARGV"),
+            ("function f(ARGC) { return ARGC }", "ARGC"),
+            ("-v", "ARGV=1", "{print}", "ARGV"),
+            ("-v", "ARGC=1", "{print}", "ARGC"),
+            ("-v", "ENVIRON=1", "{print}", "ENVIRON"),
+            ("BEGIN { print 1 }", "ARGC=1", "ARGC"),
+        ]
+        for *args, needle in cases:
+            with self.subTest(args=args):
+                p = subprocess.run([self.exe, *args], input=b"x\n", capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 2)
+                self.assertEqual(p.stdout, b"")
+                self.assertIn(b"unsupported", p.stderr)
+                self.assertIn(needle.encode(), p.stderr)
+
+    def test_m7_expr_statements_empty_stmt_and_empty_arrays(self):
+        with tempfile.TemporaryDirectory() as d:
+            p1 = Path(d) / "keys.txt"
+            p2 = Path(d) / "rows.txt"
+            p1.write_text("b\nd\n")
+            p2.write_text("a\nb\nc\nd\ne\n")
+            self.assertEqual(
+                self.invoke("NR == FNR { a[$1]; next } $1 in a", str(p1), str(p2)),
+                b"b\nd\n",
+            )
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { '
+                '  print ("x" in a), length(a); '
+                '  for (k in a) n++; '
+                '  delete a; '
+                '  missing["k"]; '
+                '  print n+0, ("k" in missing), length(missing) '
+                '}'
+            ),
+            b"0 0\n0 1 1\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                'BEGIN { '
+                '  for (i = 0; i < 5; i++); print i; '
+                '  if (0) ; else print "e"; '
+                '  if (1) print "t"; else ; print "after"; '
+                '  while (j++ < 3) ; print j; '
+                '  do ; while (0); print "do" '
+                '}'
+            ),
+            b"5\ne\nt\nafter\n4\ndo\n",
+        )
+
+    def test_m7_math_rng_and_printf_star(self):
+        import math
+        script = (
+            'BEGIN { '
+            '  printf "%.15g %.15g %.15g %.15g %.15g %.15g\\n", '
+            '    sqrt(2), exp(1), log(2), sin(1), cos(1), atan2(1, -1); '
+            '  printf "%.15g %.15g %.15g %.15g\\n", '
+            '    sin(1e20), cos(1e20), atan2(0, -1), atan2(-0.0, -1); '
+            '  s1 = srand(42); s2 = srand(7); s3 = srand(42); '
+            '  r1 = rand(); r2 = rand(); srand(42); r3 = rand(); r4 = rand(); '
+            '  print s1, s2, s3, (r1 == r3), (r2 == r4), (r1 >= 0 && r1 < 1), (r2 >= 0 && r2 < 1); '
+            '  printf "[%*d][%*d][%0*d][%*.*f][%.*d][%.*s][%*%][%d][%.*%][%d]\\n", '
+            '    5, 7, -5, 7, -5, 7, 8, 2, 1.5, -2, 0, -2, "hello", 5, 9, 3, 4; '
+            '  printf "%s\\n", sprintf("[%0*d][%*.*f]", 5, -7, 6, 3, 1.25) '
+            '}'
+        )
+        out = self.invoke(script).decode().splitlines()
+        vals = [float(x) for x in out[0].split()]
+        refs = [math.sqrt(2), math.exp(1), math.log(2), math.sin(1), math.cos(1), math.atan2(1, -1)]
+        for v, r in zip(vals, refs):
+            self.assertAlmostEqual(v, r, places=14)
+        vals2 = [float(x) for x in out[1].split()]
+        refs2 = [math.sin(1e20), math.cos(1e20), math.atan2(0.0, -1.0), math.atan2(-0.0, -1.0)]
+        for v, r in zip(vals2, refs2):
+            self.assertAlmostEqual(v, r, places=13)
+        self.assertEqual(out[2], "1 42 7 1 1 1 1")
+        self.assertEqual(out[3], "[    7][7    ][7    ][    1.50][0][hello][%][9][%][4]")
+        self.assertEqual(out[4], "[-0007][ 1.250]")
+        self.assertEqual(self.invoke('BEGIN { printf "[%*%]\n" }', status=2), b"")
+        self.assertEqual(self.invoke('BEGIN { OFMT="%*f"; print 1.5 }', status=2), b"")
+        self.assertEqual(self.invoke('BEGIN { printf "%*d", 2000000, 1 }', status=2), b"")
+
+    def test_m7_deep_recursion_vm(self):
+        # Depth 2000 self-recursion + expression sibling save/restore.
+        self.assertEqual(
+            self.invoke('function sum(n) { return n <= 0 ? 0 : n + sum(n - 1) } BEGIN { print sum(2000) }'),
+            b"2001000\n",
+        )
+        # Mutual recursion depth 1000.
+        self.assertEqual(
+            self.invoke(
+                'function ev(n) { return n == 0 ? 1 : od(n - 1) } '
+                'function od(n) { return n == 0 ? 0 : ev(n - 1) } '
+                'BEGIN { print ev(1000), od(1000) }'
+            ),
+            b"1 0\n",
+        )
+        # Recursive quicksort on 5000 elements via dynamic array parameter.
+        self.assertEqual(
+            self.invoke(
+                'function qsort(a, lo, hi,   i, j, p, t) { '
+                '  if (lo >= hi) return; '
+                '  p = a[int((lo + hi) / 2)]; i = lo; j = hi; '
+                '  while (i <= j) { '
+                '    while (a[i] < p) i++; '
+                '    while (a[j] > p) j--; '
+                '    if (i <= j) { t = a[i]; a[i] = a[j]; a[j] = t; i++; j-- } '
+                '  } '
+                '  if (lo < j) qsort(a, lo, j); '
+                '  if (i < hi) qsort(a, i, hi) '
+                '} '
+                'BEGIN { '
+                '  n = 5000; '
+                '  for (i = 1; i <= n; i++) a[i] = (i * 1103 + 17) % n; '
+                '  qsort(a, 1, n); '
+                '  ok = 1; '
+                '  for (i = 2; i <= n; i++) if (a[i] < a[i - 1]) ok = 0; '
+                '  print ok, a[1], a[n] '
+                '}'
+            ),
+            b"1 0 4999\n",
+        )
+        # Infinite recursion cleanly exits 2 at depth 4096 without crashing.
+        self.assertEqual(
+            self.invoke('function boom(n) { return boom(n + 1) } BEGIN { print boom(0) }', status=2),
+            b"",
+        )
+        # Recursive omitted local arrays and exit checks.
+        self.assertEqual(
+            self.invoke(
+                'function loc(n,   t) { '
+                '  t[n] = n; '
+                '  if (n <= 1) return length(t); '
+                '  return length(t) + loc(n - 1) '
+                '} '
+                'BEGIN { print loc(50) }'
+            ),
+            b"50\n",
+        )
+        p = subprocess.run(
+            [self.exe, 'function f(n) { if (n == 0) exit 5; f(n - 1) } BEGIN { f(5) } END { print "end" }'],
+            input=b"", capture_output=True, timeout=5,
+        )
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (5, b"end\n", b""))
+        self.assertEqual(
+            self.invoke('function f(n) { if (n == 0) exit 5; return f(n - 1) } BEGIN { print f(5) }', status=2),
+            b"",
+        )
+
+    def test_m7_review_regressions(self):
+        # B1: pk==0 (ambiguous/unused) params packed pdst across all argument kinds.
+        self.assertEqual(
+            self.invoke(
+                'function f(n, a, b) { if (n <= 0) return 0; return 1 + f(n - 1, a, b) } '
+                'BEGIN { print f(5) }'
+            ),
+            b"5\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                'function f(n, p, loc) { if (n <= 0) return length(loc); loc[n] = n; return f(n - 1, p, loc) } '
+                'BEGIN { print f(2, 9, arr) }'
+            ),
+            b"2\n",
+        )
+        self.assertEqual(
+            self.invoke(
+                'function g(n, p) { if (n <= 0) return length(p); return g(n - 1, p) } '
+                'BEGIN { a["x"] = 1; a["y"] = 2; print g(3, a), g(3, 42) }'
+            ),
+            b"2 2\n",
+        )
+        # B2: inlined leaf temps inside callable subroutine included in sub_max_reg.
+        self.assertEqual(
+            self.invoke(
+                'function r2(n) { if (n <= 0) return 0; return 1 + r2(n - 1) } '
+                'function leaf1(x) { return sprintf("%d|%d|%s|%s|%s|%d", 101, 102, "AAA", "BBB", "CCC", r2(x)) } '
+                'function r1(n) { if (n <= 0) return ""; return leaf1(n) } '
+                'BEGIN { print r1(5) }'
+            ),
+            b"101|102|AAA|BBB|CCC|5\n",
+        )
+        # B3: exit inside an inlined leaf called in expression context inside a VM subroutine.
+        self.assertEqual(
+            self.invoke(
+                'function leaf_exit() { exit 7 } '
+                'function r(n) { if (n <= 0) { y = leaf_exit(); return y } return r(n - 1) } '
+                'BEGIN { r(2) }',
+                status=2,
+            ),
+            b"",
+        )
+        # A1 & A3: reject digits after * width and trailing %* / %.* specs.
+        for bad_fmt in ('"%*5d"', '"%*5s"', '"%*5%"', '"%*"', '"%.*"', '"%*\\n"', '"%*\\t"'):
+            with self.subTest(bad_fmt=bad_fmt):
+                self.assertEqual(
+                    self.invoke(f'BEGIN {{ printf {bad_fmt}, 3, 4 }}', status=2),
+                    b"",
+                )
+        # A2: exp(709.78271289338397) remains finite (matches gawk).
+        out_exp = self.invoke('BEGIN { printf "%.16e\\n", exp(709.78271289338397) }').decode().strip()
+        self.assertNotIn("inf", out_exp.lower())
+        self.assertAlmostEqual(float(out_exp) / 1.7976931348622732e308, 1.0, places=14)
+        # A4: function ARGC/ARGV/ENVIRON rejected with unsupported error.
+        for bad_fn in ("ARGC", "ARGV", "ENVIRON"):
+            with self.subTest(bad_fn=bad_fn):
+                p = subprocess.run([self.exe, f"function {bad_fn}() {{ return 1 }}"],
+                                   input=b"", capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 2)
+                self.assertEqual(p.stdout, b"")
+                self.assertIn(bad_fn.encode(), p.stderr)
+                self.assertIn(b"unsupported", p.stderr)
+        # A5: srand(-0.0) normalizes -0.0 to +0.0 on the next srand() return.
+        self.assertEqual(
+            self.invoke('BEGIN { srand(-0.0); printf "%g\\n", srand(1) }'),
+            b"0\n",
+        )
 
 
 if __name__ == "__main__":
