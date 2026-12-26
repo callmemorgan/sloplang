@@ -52,7 +52,7 @@ fn next_token(in src:[u8],i:usize)->Token = {
   if tick(4) < tick(5) then print_num(tick(6) + tick(7)) else ()
   if false && pick(tick(8),tick(9)) == 0 then print_num(10) else ()
   let mut n = 0
-  while pick(tick(n),tick(20)) < 22 decreases 2-n {
+  while pick(tick(n),tick(20)) < 22 decreases 1-tick(n) {
     n = n+1
   }
   print_num(if true then 11 else pick(tick(12),tick(13)))
@@ -70,5 +70,5 @@ fn next_token(in src:[u8],i:usize)->Token = {
                                             timeout=5, check=True)
                     self.assertEqual(result.stdout.splitlines(), [
                         b"1", b"2", b"3", b"0", b"2", b"xy", b"4", b"5", b"6", b"7", b"13",
-                        b"0", b"20", b"1", b"20", b"2", b"20", b"11", b"Eof 0",
+                        b"0", b"20", b"0", b"1", b"20", b"1", b"2", b"20", b"11", b"Eof 0",
                     ])

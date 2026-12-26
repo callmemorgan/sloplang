@@ -80,9 +80,9 @@ fn grade(n:u32)->u32 = {
 - `if c { }` with optional `else { }` is a statement, never a value. A function with a result must end in a value, even after an `if` or loop whose paths all return.
 - `return`, `break`, `continue` and assignments always need braces around them. Write `return ()`, never `return` alone.
 - `for i in lo..hi { }` takes `usize` bounds, computed once. `hi` is excluded and `lo>=hi` runs nothing. There is no step.
-- `while c decreases m { }` needs a `usize` measure `m` that is smaller after every pass, including the last one. Only `break` and `return` skip the check. If a cursor can jump past the end, write `while at<s.len decreases s.len-|at {`.
+- In `while c decreases m { }`, Slop reads the `usize` measure `m` each time `c` is true. Each reading must be smaller than the previous one. `continue` tests `c` again. A false test skips the measure.
 - When nothing shrinks in every pass, as with a work list or input in chunks, write `for pass in 0..usize_max() {` and `break` when you're done.
-- A function with a `mut` parameter can also return a value: `let c=next(s,mut at)?`. Call it in the loop body, because progress in the condition doesn't count.
+- A function with a `mut` parameter can also return a value: `let c=next(s,mut at)?`. A call in the loop condition can advance the cursor.
 
 ## Records, unions, match
 

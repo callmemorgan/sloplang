@@ -98,7 +98,7 @@ class Progress(unittest.TestCase):
                     self.assertFalse(p.stderr)
 
     def test_arithmetic_and_review_boundary(self):
-        self.assertEqual(len(proof.verify()["checks"]), 7)
+        self.assertEqual(len(proof.verify()["checks"]), 8)
         with patch.object(proof, "midpoint", lambda lo, hi: hi), self.assertRaisesRegex(ValueError, "counterexample"):
             proof.check()
         for i in range(3):
@@ -116,7 +116,7 @@ class Progress(unittest.TestCase):
                        BOUNDED.replace("i=i+", "i=i+%"), BOUNDED.replace("i=i+", "continue\n i=i+")):
             with self.subTest(change=change):
                 self.assertNotIn(b"SL_PROGRESS_PROVEN(", self.generated(change))
-        self.run_both(self.generated(BOUNDED.replace("n+1", "n")), error=b"subtraction underflow")
+        self.run_both(self.generated(BOUNDED.replace("n+1", "n")), b"4\n")
         self.run_both(self.generated(BOUNDED.replace("then 2", "then 0")), error=b"loop measure did not decrease")
         self.run_both(self.generated(BOUNDED.replace("run(3)", "run(usize_max())")), error=b"addition overflow")
         self.assertNotIn(b"SL_PROGRESS_PROVEN(", self.generated(BOUNDED, "--target", "wasm32-wasi"))
@@ -141,14 +141,33 @@ class Progress(unittest.TestCase):
  }
 }
 """
-        # Falling off the final pass still checks end-i for underflow.
+        # Only a subsequent pass needs end-i to fit.
         code = self.generated(text)
         self.assertIn(b"SL_RISE_PROVEN(", code)
-        self.run_both(code, error=b"subtraction underflow")
+        self.run_both(code)
+        self.run_both(self.generated(text.replace("i<end", "i!=end")), error=b"subtraction underflow")
         for body in ("if i==0 { continue }", "i=0", "reset(mut i)"):
             changed = text.replace("  i=i+1", "  " + body, 1)
             changed += "fn reset(mut i:usize)->Unit = { i=0 }\n"
             self.assertNotIn(b"SL_RISE_PROVEN(", self.generated(changed))
+
+    def test_a_guard_can_undo_a_strict_step(self):
+        text = """fn reset(mut i:usize)->Bool = {
+ i=0
+ true
+}
+fn main()->Unit = {
+ let mut i=0
+ let end=3
+ while i<end && reset(mut i) decreases end-i {
+  i=i+1
+  i=i+1
+ }
+}
+"""
+        code = self.generated(text)
+        self.assertNotIn(b"SL_RISE_PROVEN(", code)
+        self.run_both(code, error=b"loop measure did not decrease")
 
     def test_returned_indices_and_loans_cannot_move_back(self):
         text = """type Bad = Missing

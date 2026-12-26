@@ -507,13 +507,13 @@ fn stuck(n:usize)->usize = {
         code = one_version(self.prepare()[0])
         # Proved versions of skip, meet, and exact drop their progress checks;
         # the checked fallback of skip (for callers breaking from<=a.len) and unproved `stuck` keep theirs.
-        self.assertEqual(code.count(b"progress(v_a.len, before, v_i);\n"), 1)
-        self.assertEqual(code.count(b"progress(v_n, before, v_k);\n"), 1)  # only `stuck`, not `exact`
+        self.assertEqual(code.count(b"progress(v_a.len, previous, v_i);\n"), 1)
+        self.assertEqual(code.count(b"progress(v_n, previous, v_k);\n"), 1)  # only `stuck`, not `exact`
         self.assertEqual(code.count(b"size_t before = sub(v_hi, v_lo);\n"), 0)
         # --keep-checks keeps every progress check.
         kept = one_version(self.prepare(keep=True)[0])
-        self.assertEqual(kept.count(b"progress(v_a.len, before, v_i);\n"), 1)
-        self.assertEqual(kept.count(b"progress(v_n, before, v_k);\n"), 2)
+        self.assertEqual(kept.count(b"progress(v_a.len, previous, v_i);\n"), 1)
+        self.assertEqual(kept.count(b"progress(v_n, previous, v_k);\n"), 2)
         self.assertEqual(kept.count(b"size_t before = sub(v_hi, v_lo);\n"), 1)
         # An unproved loop that fails to decrease still traps at runtime!
         status, out, error = self.compare(text.replace("stuck(2)", "stuck(4)"))
@@ -1262,9 +1262,8 @@ fn check_ok(in ps:[Pair])->Result[Unit,Bad] = {
         self.assertNotIn(b"progress(", code)
         self.assertEqual(self.compare(text), (0, b"4\n", b""))
 
-        # CRITICAL: test_writes while loop that undoes progress must NEVER assume the second loop_decrease check
-        # or drop its progress check! (Note: spin(3) loops forever even with runtime progress checks because the
-        # test resets k before `before = n-k`, so call spin(0) at runtime and assert the C keeps progress + checks.)
+        # A guard can undo the body's progress. Keep the comparison on
+        # re-entry and the arithmetic check on the false-test path.
         undo = """fn reset(mut k:usize)->Bool = {
   k=0
   true
@@ -1281,6 +1280,10 @@ fn spin(n:usize,x:u8)->u8 = {
         status, out, error = self.compare(undo)
         self.assertEqual((status, out), (2, b""))
         self.assertIn(b"addition overflow", error)
+
+        status, out, error = self.compare(undo.replace("spin(0,255)", "spin(3,255)"))
+        self.assertEqual((status, out), (2, b""))
+        self.assertIn(b"loop measure did not decrease", error)
 
         # CRITICAL: A failed `prove` statement must NEVER be assumed by SafetyCheck!
         bad_prove = """fn lie(x:u8)->u8 = {

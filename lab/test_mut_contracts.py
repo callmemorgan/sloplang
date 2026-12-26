@@ -230,7 +230,7 @@ pub fn run(mut i:usize)->Unit requires i<=1 ensures i<=1 = {{
                     if take[i]:
                         before = guard[i]
                         after = body[before]
-                        valid &= after < before and (not take[after] or guard[after] < before)
+                        valid &= not take[after] or guard[after] < before
                 self.verify(source, None if valid else "loop_decrease")
 
     def test_mixed_words_are_proved_against_full_call_equations(self):
@@ -261,7 +261,7 @@ fn main()->Unit = {
         issue = self.verify(source.replace("at+remaining==src.len", "at<=src.len"), "out_of_range")
         self.assertEqual(issue["function"], "prefix")
         self.verify(source.replace("at=at+1", "at=at+2"), "out_of_range")
-        self.verify(source.replace("remaining=remaining-1", "remaining=remaining"), "loop_decrease")
+        self.verify(source.replace("remaining=remaining-1", "remaining=remaining"), "invariant_step")
 
     def test_a_call_can_write_a_stream_and_an_argument_and_return_a_value(self):
         source = r"""pub fn echo(mut count:usize,c:u8)->Bool !{state,io}

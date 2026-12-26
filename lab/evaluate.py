@@ -418,6 +418,7 @@ class Body(Frame):
         _, measure, body = loop_parts(node)
         counted = measure is None
         low, high = (self.expr(part) for part in node.args[1:3]) if counted else (0, None)
+        previous = None
         for turn in count():
             self.run.spend()
             if counted:
@@ -427,7 +428,10 @@ class Body(Frame):
             if not more:
                 break
             if not counted:
-                before = self.expr(measure)
+                current = self.expr(measure)
+                if previous is not None and current >= previous:
+                    raise Stopped("loop measure did not decrease")
+                previous = current
             try:
                 for item in body:
                     self.step(item)
@@ -436,10 +440,6 @@ class Body(Frame):
                     raise
                 if leave.args[0] == "break":
                     break
-            # Unlike the other proof clauses, a while loop's measure also
-            # runs in the compiled program. A break skips this second read.
-            if not counted and self.expr(measure) >= before:
-                raise Stopped("loop measure did not decrease")
 
     def special(self, node, want):
         k, a = node.kind, node.args

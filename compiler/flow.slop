@@ -70,38 +70,81 @@ fn writes_part(in self:Compiler,id:usize,name:Bytes)->Bool = {
  found
 }
 
-// With a fixed limit, the measure limit-i falls exactly when i moves toward
-// the limit and not past it. C compilers rarely see that the difference falls,
-// but they do see that i rises. They can then drop the check or use SIMD.
+// Compare simple indices directly when the limit is fixed. Never evaluate
+// a call or an index expression again just to check the measure.
 fn nears_limit(in self:Compiler,id measure:usize)->Bool =
- is_kind(measure,KSub) && fixed(child(measure,0),id)
+ is_kind(measure,KSub) && is_kind(child(measure,1),KVariable) &&
+ fixed(child(measure,0),id)
 
-// C break would only leave the switch generated for a match. Target the
-// actual loop and run the decreases check even on a continued iteration.
+// The test runs once per visit. Only successful tests start iterations.
+// Compare the current measure with the previous such sample, so a final
+// false test can leave the measure undefined. The flag admits usize_max()
+// as the very first measure. Each nested loop has its own pair of locals.
+fn emit_while(mut self:Compiler,id:usize)->Unit = {
+ let test=child(id,0)
+ let measure=child(id,after_invariants(id,1))
+ write("{\nsize_t previous = 0;\nbool entered = false;\n(void)previous; (void)entered;\n")
+ if needs_steps(test) then {
+  write("for (;;) {\n")
+  prepare(test)
+  render(id,"if (!($0)) break;\n")
+ } else render(id,"while $? {\n")
+ prepare(measure)
+ let start=code_offset()
+ render(id,"size_t before = $m;\n")
+ let compare=code_offset()
+ write("if (entered) {\n")
+ if proven_progress(id,measure) then write("SL_PROGRESS_PROVEN(previous, before);\n")
+ else if strict_progress(id,measure) && !writes_name(test,spelling(child(measure,1),0)) then
+  write("SL_RISE_PROVEN(previous, before);\n")
+ else if nears_limit(id,measure) then render(measure,"progress($0, previous, $1);\n")
+ else write("require(before < previous, \"loop measure did not decrease\");\n")
+ write("}\nprevious = before;\nentered = true;\n")
+ if !needs_steps(measure) { code_loop_sites(measure,start,compare) }
+ render(id,"$*")
+}
+
+// A second loop-carried value and a first-pass flag can hide the
+// induction variable from the linked Wasm checker, including in core.h.
+// Compare on the path back to the top instead. Only repeat reads
+// and arithmetic whose operands have not changed since the comparison.
+fn local_measure(in self:Compiler,id:usize)->Bool =
+ if is_kind(id,KAdd) || is_kind(id,KSub) then local_measure(child(id,0)) && local_measure(child(id,1))
+ else if named_call(id,"usize") && arity(id)==2 then local_measure(child(id,1))
+ else is_kind(id,KNumber) || path_parts(id)>0
+
+fn wasm_back_edge(in self:Compiler,id measure:usize)->Bool =
+ (wasm_mode() || core_mode()) && !needs_steps(child(id,0)) && local_measure(measure) &&
+ (!is_kind(measure,KVariable) || !writes_name(child(id,0),spelling(measure,0)))
+
+fn check_back_edge(mut self:Compiler,id measure:usize)->Unit = {
+ // A plain counter read cannot trap and the test cannot change it.
+ // If it fell, run the test at the top. Otherwise test here and exit
+ // or trap. For an expression, test first so it cannot trap on exit.
+ if is_kind(measure,KVariable) then render(id,"if (!($m < before)) { if (!($0)) break; require(false, \"loop measure did not decrease\"); }\n")
+ else {
+  render(id,"if (!($0)) break;\n")
+  if nears_limit(id,measure) then render(measure,"progress($0, before, $1);\n")
+  else render(id,"require($m < before, \"loop measure did not decrease\");\n")
+ }
+}
+
+// A C break inside a match would only leave the switch. A continue jumps
+// past the remaining statements and cleanup, then runs the test again.
 fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
  if range then render(id,"{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*")
- else if needs_steps(child(id,0)) || needs_steps(child(id,after_invariants(id,1))) then {
-  write("for (;;) {\n")
-  prepare(child(id,0))
-  render(id,"if (!($0)) break;\nsize_t before;\n{\n")
-  prepare(child(id,after_invariants(id,1)))
-  render(id,"before = $m;\n}\n$*")
+ else {
+  let measure=child(id,after_invariants(id,1))
+  if !wasm_back_edge(id,measure) then emit_while(id)
+  else if is_kind(measure,KVariable) then render(id,"{\nwhile $? {\nsize_t before = $m;\n$*")
+  else render(id,"if $? {\nfor (;;) {\nsize_t before = $m;\n$*")
  }
- else render(id,"while $? {\nsize_t before = $m;\n$*")
  let flags=number_of(id)
  if flags>=2 { render(id,"next_$i: ;\n") }
- if range then write("}}\n")
- else if needs_steps(child(id,after_invariants(id,1))) then {
-  write("{\n")
-  prepare(child(id,after_invariants(id,1)))
-  render(id,"require($m < before, \"loop measure did not decrease\");\n}\n}\n")
+ if !range {
+  let measure=child(id,after_invariants(id,1))
+  if wasm_back_edge(id,measure) { check_back_edge(id,measure) }
  }
- else if proven_progress(id,child(id,after_invariants(id,1))) then
-  render(id,"SL_PROGRESS_PROVEN(before, $m);\n}\n")
- else if strict_progress(id,child(id,after_invariants(id,1))) then
-  render(id,"SL_RISE_PROVEN(before, $m);\n}\n")
- else if nears_limit(id,child(id,after_invariants(id,1))) then
-  render(child(id,after_invariants(id,1)),"progress($0, before, $1);\n}\n")
- else render(id,"require($m < before, \"loop measure did not decrease\");\n}\n")
+ write("}}\n")
  if rem(flags,2)==1 { render(id,"done_$i: ;\n") }
 }

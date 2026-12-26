@@ -386,7 +386,6 @@ class SafetyCheck(Check):
         self._probing = False
         self._houdini_depth = 0
         self._local_kept = 0
-        self._allow_loop_decrease_assume = False
         self.proved_arith = set()
         self.kept_arith = set()
         self.proved_loops = set()
@@ -469,9 +468,7 @@ class SafetyCheck(Check):
             if code == "out_of_range" and is_checked_arith_node(node):
                 self.kept_arith.add((node.start, node.end))
         # Only assume checks that ACTUALLY remain and trap in C!
-        if (code in RUNTIME_CHECKS
-                or (code == "assertion" and node.kind == "call")
-                or (code == "loop_decrease" and self._allow_loop_decrease_assume)):
+        if code in RUNTIME_CHECKS or (code == "assertion" and node.kind == "call"):
             self.pending.append(condition)
         return False
 
@@ -1124,33 +1121,19 @@ class SafetyCheck(Check):
                        node, "range_progress", "the induction variable must advance within the range")
         else:
             mk = self._local_kept
-            after = self.integer(self.expr(measure, step, back), measure)
+            # A terminating test performs no measurement. In particular,
+            # never assume progress on an exit when proving a later check.
+            following = step.copy()
+            again = self.boolean(self.expr(node.args[0], following, back), node.args[0])
             self.flush_pending()
-            self._allow_loop_decrease_assume = True
-            try:
-                dec1 = self.prove(self.ops.Implies(back, self.ops.And(0 <= after, after < before)),
-                                  measure, "loop_decrease", "the loop measure must decrease on every back edge",
-                                  goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
-            finally:
-                self._allow_loop_decrease_assume = False
+            continuing = self.ops.And(back, again)
+            after = self.integer(self.expr(measure, following, continuing), measure)
             self.flush_pending()
+            decrease_ok = self.prove(self.ops.Implies(continuing, self.ops.And(0 <= after, after < before)),
+                                     measure, "loop_decrease", "the loop measure must decrease before the next iteration",
+                                     goal=self.program.source(self.fn, measure),
+                                     outcome={"before": before, "after": after})
             after_kept = self._local_kept - mk
-            decrease_ok = dec1
-            if test_writes:
-                mk2 = self._local_kept
-                following = step.copy()
-                again = self.boolean(self.expr(node.args[0], following, back), node.args[0])
-                self.flush_pending()
-                continuing = self.ops.And(back, again)
-                next_before = self.integer(self.expr(measure, following, continuing), measure)
-                self.flush_pending()
-                # NEVER assume this second check: there is no runtime check for next_before < before!
-                dec2 = self.prove(self.ops.Implies(continuing, self.ops.And(0 <= next_before, next_before < before)),
-                                  measure, "loop_decrease", "the next successful loop test can undo progress",
-                                  goal=self.program.source(self.fn, measure),
-                                  outcome={"before": before, "after": next_before})
-                after_kept += self._local_kept - mk2
-                decrease_ok = decrease_ok and dec2
 
         if record_progress and not ranged and not self._probing:
             span = (measure.start, measure.end)

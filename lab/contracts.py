@@ -131,6 +131,10 @@ def truncating_division(ops, left, divisor):
     return q, left - q * divisor
 
 
+class RetryProgress(Exception):
+    """Repeat a certificate proof using only consecutive loop entries."""
+
+
 class Rejected(Exception):
     def __init__(self, diagnostic):
         self.diagnostic = diagnostic
@@ -606,13 +610,26 @@ class Program:
         return self.prove(fn)
 
     def prove(self, fn):
+        # Existing certificates prove a stronger condition on every body
+        # exit that reaches the test. Try those questions first. If that
+        # fails, discard the entire attempt, including any extra facts.
+        mark = self.evidence.mark_words() if self.evidence is not None else None
+
         def prove(check):
+            check.strong_progress = mark is not None
             report = check.verify()
             if check.words.sets:
                 self.bodies[fn.symbol] = None  # Its inputs are bits. A caller cannot replace those. See equation.
             return report
         try:
-            return self.decide(fn, prove)
+            try:
+                return self.decide(fn, prove)
+            except RetryProgress:
+                self.evidence.rewind_words(mark)
+                mark = None
+                if definition := self.definitions.get(fn.symbol):
+                    definition.growth, definition.framed = None, False
+                return self.decide(fn, prove)
         except Rejected as error:
             # Only after the proof has failed. Never use a concrete run to
             # discharge an obligation, or to explain another function's error.
@@ -1273,6 +1290,7 @@ class Check:
         self.program = program
         self.ops = program.ops
         self.fn = fn
+        self.strong_progress = False
         self.scope = fn
         self.streams = program.output.used[fn.symbol] if isinstance(fn, Function) else ()
         # A cache hit skips earlier declarations. Keep their allocation
@@ -3494,9 +3512,8 @@ class Check:
             start = self.integer(self.expr(lower, env, path), lower)
             stop = self.integer(self.expr(upper, env, path), upper)
         else:
-            # The test may call a mutating helper. The runtime computes
-            # the measure only after a true test, and once more on a back
-            # edge. The measure itself must stay read-only.
+            # The test may call a mutating helper. The measure is read
+            # once per successful test, after any writes by that test.
             for expression in (node.args[0], measure):
                 for part in preorder(expression):
                     if part.kind == "borrow_mut" or self.writes_self(part):
@@ -3562,23 +3579,26 @@ class Check:
             # The implicit increment is safe even when stop is usize.max.
             self.prove(self.ops.Implies(back, self.ops.And(counter < step[index], step[index] <= stop)),
                        node, "range_progress", "the induction variable must advance within the range")
-        else:
-            after = self.integer(self.expr(measure, step, back), measure)
-            self.prove(self.ops.Implies(back, self.ops.And(0 <= after, after < before)), measure, "loop_decrease",
-                       "the loop measure must decrease on every back edge",
-                       goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
+        elif self.strong_progress:
+            try:
+                after = self.integer(self.expr(measure, step, back), measure)
+                self.prove(self.ops.Implies(back, self.ops.And(0 <= after, after < before)), measure, "loop_decrease",
+                           "the loop measure must decrease on every back edge",
+                           goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
+            except (Rejected, Failure) as error:
+                raise RetryProgress from error
         self.check_rules(rules, step, back, "step")
-        if test_writes:
-            # A test could reset the measure before every iteration even
-            # though the body meets the runtime check. Compare successive
-            # taken iterations. A false test exits with its writes intact.
+        if not ranged and (test_writes or not self.strong_progress):
+            # The invariant holds before testing again, even on exit.
+            # Compare only two consecutive entries to the body. Evaluate
+            # the next test on a copy to preserve the induction head.
             following = step.copy()
             again = self.boolean(self.expr(guard, following, back), guard)
             continuing = self.ops.And(back, again)
-            next_before = self.integer(self.expr(measure, following, continuing), measure)
-            self.prove(self.ops.Implies(continuing, self.ops.And(0 <= next_before, next_before < before)),
-                       measure, "loop_decrease", "the next successful loop test can undo progress",
-                       goal=self.program.source(self.fn, measure), outcome={"before": before, "after": next_before})
+            after = self.integer(self.expr(measure, following, continuing), measure)
+            self.prove(self.ops.Implies(continuing, self.ops.And(0 <= after, after < before)),
+                       measure, "loop_decrease", "the loop measure must decrease before the next iteration",
+                       goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
 
         # The induction step ends here. Only a false test or a break can
         # reach the next statement. Earlier returns have their own guards.

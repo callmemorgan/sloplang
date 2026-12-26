@@ -11,7 +11,7 @@ from lab.prove_range import OPTIONS, Proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEWED = "5098560c46da0dda13f17ddf3bed5caf4baf023ac3758abaf0174c54d1204aff"
+REVIEWED = "04aae05fc52edbe4e05d7c9b58f6e8ce05920da19da56d18f8ec04714726e969"
 
 
 def sources():
@@ -31,6 +31,12 @@ def midpoint(lo, hi):
 def check():
     p = Proof("QF_LIA")
     i, end, step, limit, top = z3.Ints("i end step limit top")
+    # On Wasm a plain counter can be compared before a test that cannot
+    # write it. A failed comparison must still give the test a chance to exit.
+    again = z3.Bool("again")
+    path = z3.And(0 <= i, i <= top, 0 <= step, step <= top)
+    p.prove("a counter can exit without a decrease", path,
+            z3.If(step < i, True, z3.Not(again)) == z3.Implies(again, step < i))
     for slack in (0, 1):
         # Entry has already evaluated end+slack and the original subtraction.
         bound = end + slack

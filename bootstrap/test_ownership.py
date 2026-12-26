@@ -305,7 +305,7 @@ fn run()->Result[Unit,Bytes] = {
   let mut outer = byte_vec()
   vec_push(mut outer,1)
   let mut i = 0
-  while i==0 decreases measure(i)? {
+  while i<2 decreases measure(i)? {
     let mut inner = byte_vec()
     vec_push(mut inner,2)
     i = i+1

@@ -58,6 +58,24 @@ class Certificates(unittest.TestCase):
                     self.assertEqual(original["certificate"]["sha256"], info["sha256"])
                     self.assertNotIn(str(builds.ROOT).encode(), self.output.read_bytes())
 
+    def test_replay_when_the_last_step_leaves_the_measure_out_of_range(self):
+        source = self.work/"exit.slop"
+        source.write_text("""fn main()->usize ensures out==2 = {
+ let mut n=0
+ while n<1 invariant n<=2 && n!=1 decreases 1-n { n=n+2 }
+ n
+}
+""")
+        original = certify.certify(source, compiler=builds.COMPILER, output=self.output)
+        with patch.object(z3, "SolverFor", side_effect=AssertionError("solver")):
+            again = certify.certify(source, compiler=builds.COMPILER, recheck=self.output)
+        self.assertEqual(original["functions"], again["functions"])
+        self.assertEqual(again["certificate"]["solver_queries"], 0)
+        doc = json.loads(self.output.read_bytes())
+        doc["questions"].pop()
+        self.output.write_bytes(cert.packed(doc))
+        self.denied(lambda: certify.certify(source, compiler=builds.COMPILER, recheck=self.output))
+
     def test_recheck_with_only_the_standard_library(self):
         self.env["PYTHON"] = self.script("bare-python", 'exec '+shlex.quote(sys.executable)+' -I -S "$@"')
         for name in ("increment", "service", "swap", "batches", "readings", "parity"):

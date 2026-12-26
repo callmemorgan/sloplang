@@ -70,8 +70,8 @@ fn grade(n:u32)->u32 = {
 
 - `if c then a else b` is a value. Put it in parentheses inside arithmetic. `if c { ... }` with an optional `else` is a statement and never a value. `return x`, `break`, `continue` and assignments need braces around them. Leave a `Unit` function early with `return ()`.
 - `for i in lo..hi { ... }` stops before `hi` and skips reversed bounds. The bounds are `usize`.
-- `while c decreases m { ... }` needs a `usize` measure that is smaller after every pass, including the last one and any that ends in `continue`. Only `break` and `return` skip the check. If a cursor can jump past the end, write `decreases s.len-|at`, which stops at 0.
-- Each pass reads the measure after the condition. A condition that moves the cursor itself makes no progress, so call it [in the body](#return-a-value-from-a-mut-function).
+- In `while c decreases m { ... }`, Slop reads the `usize` measure `m` each time `c` is true. Each reading must be smaller than the previous one. `continue` tests `c` again. A false test exits without reading `m`.
+- To pad a vector to a multiple of eight, write `while bits.len%8!=0 decreases 8-bits.len%8 { bits.push(0) }`. At that point `8-bits.len%8` would be 8 again, but the false test skips it.
 - If nothing clearly shrinks, count passes. Put `let mut fuel=usize_max()` before `while work.len>0 decreases fuel {` and start the body with `fuel=fuel-1`.
 - `&&` and `||` short-circuit. Only the first parameter can be called `self`. If both caller and callee declare `self` first, a call without it inserts it. `contains` and `starts_with` opt in too.
 
@@ -179,7 +179,7 @@ fn signs(src:Bytes,mut at:usize)->usize = {
 }
 ```
 
-Keep the call in the body. `while accept(src,mut at,43) decreases src.len-at { … }` compiles but stops with `loop measure did not decrease`, because the condition has moved `at` before the measure is read. Operands run from left to right. In `at + number(src,mut at)`, the first `at` keeps its value from before the call.
+You can also write `while accept(src,mut at,43) decreases src.len-at { n=n+1 }`. Each match advances `at` before Slop reads the measure. Operands run from left to right. In `at + number(src,mut at)`, the first `at` keeps its value from before the call.
 
 Every exit from the function updates the caller's variable, including an early `return` and an error passed on by `?`. If you don't need the result, bind it with `let ignored = accept(src,mut at,43)`.
 

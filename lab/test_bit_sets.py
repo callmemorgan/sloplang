@@ -576,11 +576,13 @@ pub fn f(x:u64,n:usize)->u64 !{}
 = if m==0 then 0 else 1+f(m&(m-%1))
 """
         self.holds(loop)
+        # Only the exit state has 64 trailing zeros.
+        self.holds(loop.replace("decreases 64-trailing_zeros(x)", "decreases 63-trailing_zeros(x)"))
         self.holds(call)
         for source, before, after, code in (
                 (loop, "decreases 64-trailing_zeros(x)", "decreases trailing_zeros(x)", "loop_decrease"),
                 (loop, "decreases 64-trailing_zeros(x)", "decreases 64-trailing_zeros(m)", "loop_decrease"),
-                (loop, "decreases 64-trailing_zeros(x)", "decreases 63-trailing_zeros(x)", "out_of_range"),
+                (loop, "decreases 64-trailing_zeros(x)", "decreases 62-trailing_zeros(x)", "out_of_range"),
                 (call, "decreases 64-trailing_zeros(m)", "decreases 63-trailing_zeros(m)", "negative_measure"),
                 (call, "f(m&(m-%1))", "f(m-%1)", "recursive_decrease")):
             with self.subTest(change=after):

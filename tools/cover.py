@@ -215,9 +215,6 @@ class Build:
                     nodes.append(node)
                     if node.kind != "lambda":
                         waiting += [kid for kid in node.kids if kid.kind not in UNUSED]
-                    if node.kind == "loop":
-                        # The C works out the measure both before and after the body.
-                        waiting.append(next(kid for kid in node.kids[1:] if kid.kind != "invariant"))
                 asked, known = [], {}
                 for node in reversed(nodes):
                     if id(node) not in known:

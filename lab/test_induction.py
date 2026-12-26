@@ -105,13 +105,14 @@ fn f(n:usize)->Pair requires n<=255 ensures out.v==n && out.other==7 = {
         self.assertEqual(weak["witness"], "induction")
         self.assertGreater(weak["loop_heads"][0]["values"]["i"], weak["inputs"]["n"])
 
-    def test_while_measure_is_checked_after_the_last_iteration_too(self):
+    def test_while_measure_is_only_checked_on_entry(self):
         source = """fn f()->usize ensures out==2 = {
  let mut n=0
- while n<1 invariant n<=2 decreases 1-n { n=n+2 }
+ while n<1 invariant n<=2 && n!=1 decreases 1-n { n=n+2 }
  n
 }"""
-        self.check(source, code="out_of_range")
+        self.check(source)
+        self.check(source.replace("while n<1", "while n<=2"), code="out_of_range")
         self.check("fn f()->Unit ensures true = { while true decreases 0 { () } }", code="loop_decrease")
         self.check("fn f()->Unit ensures true = { while false decreases 0 { () } }")
         self.check("fn f()->Unit ensures true = { while true decreases 0 { break } }")
@@ -130,7 +131,7 @@ fn f(n:usize)->Pair requires n<=255 ensures out.v==n && out.other==7 = {
 }"""
         self.check(source)
         self.check(source.replace("i=i+1\n   continue", "continue"), code="loop_decrease")
-        self.check(source.replace("i=i+1\n   continue", "i=2\n   continue"), code="out_of_range")
+        self.check(source.replace("i=i+1\n   continue", "i=2\n   continue"), code="invariant_step")
         bad = """fn f(n:usize)->usize ensures out==n = {
  let mut sum=0
  for i in 0..n invariant sum==i { if i==0 { continue }
@@ -488,7 +489,7 @@ fn main()->usize ensures out==0 = if f(42)==0 then 0 else 1
             value = start
             for _ in range(n):
                 value += step
-                if value > 255 or form == "stuck":
+                if value > 255 or (form == "stuck" and n > 1):
                     return False
             return value == start + n*(step+error)
 
@@ -512,7 +513,7 @@ fn main()->usize ensures out==0 = if f(42)==0 then 0 else 1
                     self.assertIn(exc.diagnostic["code"], ("postcondition", "out_of_range", "loop_decrease"))
                     passed = False
                 self.assertEqual(passed, expected, case)
-        self.assertEqual(success, {"while", "for"})
+        self.assertEqual(success, {"while", "for", "stuck"})
 
     def test_match_jumps_and_early_errors(self):
         program = """type Kind = Quit | Skip | Take

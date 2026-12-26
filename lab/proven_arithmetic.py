@@ -12,8 +12,8 @@ USIZE = {"add": "add", "sub": "sub", "mul": "sl_mul"}
 NAMES = {old: f"slop_int_usize_wrap_{op}" for op, old in USIZE.items()}
 NAMES.update({f"slop_int_{word}_{op}": f"slop_int_{word}_wrap_{op}" for word in WORDS for op in USIZE})
 SITE_ARITH, SITE_LOOP_BEFORE, SITE_LOOP_AFTER = 1, 2, 3
-BEFORE_PREFIXES = (b"size_t before = ", b"size_t before;\n{\n")
-AFTER_PREFIXES = (b"progress(", b"require(", b"SL_PROGRESS_PROVEN(", b"SL_RISE_PROVEN(")
+BEFORE_PREFIX = b"size_t before = "
+AFTER_PREFIXES = tuple(b"if (entered) {\n" + op for op in (b"progress(", b"require(", b"SL_PROGRESS_PROVEN(", b"SL_RISE_PROVEN("))
 
 
 def aliases(names=NAMES):
@@ -27,7 +27,7 @@ def aliases(names=NAMES):
 
 
 def checks(code):
-    """The overflow checks in a part of a translation. The C can hold the measure of a while loop twice."""
+    """The overflow checks in a part of a translation."""
     return [name for name in map(bytes.decode, versions.calls(code)) if name in NAMES]
 
 
@@ -81,9 +81,9 @@ def group_sites(code, found, site_map):
             if fragment.decode("ascii", "replace") not in NAMES or code[c1:c1 + 1] != b"(":
                 raise ValueError("arithmetic check site does not match generated C")
         elif kind == SITE_LOOP_BEFORE:
-            if not fragment.startswith(BEFORE_PREFIXES) or not fragment.endswith((b";\n", b"}\n")):
+            if not fragment.startswith(BEFORE_PREFIX) or not fragment.endswith(b";\n"):
                 raise ValueError("loop entry site does not match generated C")
-        elif not fragment.startswith(AFTER_PREFIXES) or not fragment.endswith(b");\n"):
+        elif not fragment.startswith(AFTER_PREFIXES) or not fragment.endswith(b");\n}\nprevious = before;\nentered = true;\n"):
             raise ValueError("loop progress site does not match generated C")
         grouped[key].append((kind, s0, s1, c0 - first, c1 - first))
     return grouped

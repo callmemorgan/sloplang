@@ -134,7 +134,7 @@ fn main()->Unit = {
         inner = b"0\n5\n10\n20\n12\n22\n"
         self.assertEqual(result.stdout, inner + b"30\n" + inner + b"31\n")
 
-    def test_continue_runs_measure_before_retesting_guard(self):
+    def test_continue_guard_and_measure_order(self):
         result = self.execute("""
 fn guard(i:usize)->Bool = {
   print_num(100+i)
@@ -158,6 +158,8 @@ fn main()->Unit = {
             b"101", b"201", b"302", b"202",
             b"102", b"202", b"303", b"203",
             b"103",
+        ] if self.compiler[0] == sys.executable else [
+            b"100", b"200", b"101", b"201", b"302", b"102", b"202", b"303", b"103",
         ])
 
     def test_continue_cannot_bypass_progress_check(self):
@@ -165,9 +167,9 @@ fn main()->Unit = {
         result = self.execute("""
 type Event = Again
 fn main()->Unit = {
-  let mut active = true
-  while active decreases 1 {
-    active = false
+  let mut left = 2
+  while left>0 decreases 1 {
+    left = left-1
     match Again { Again => { continue } }
   }
   print_num(99)
@@ -219,7 +221,7 @@ fn walk(n from step:usize)->Unit = {
                 self.assertEqual(result.stdout, out)
                 self.assertIn(error, result.stderr)
 
-    def test_a_measure_runs_once_before_and_once_after_each_pass(self):
+    def test_a_measure_with_observable_calls(self):
         result = self.execute("""
 fn show(n:usize)->usize = {
   print_num(n)
@@ -231,7 +233,9 @@ fn main()->Unit = {
   while i>0 decreases show(7)-show(7-i) { i = i-1 }
 }
 """)
-        self.assertEqual(result.stdout.split(), [b"%d" % n for n in (0, 1, 1, 2, 7, 5, 7, 6, 7, 6, 7, 7)])
+        # The frozen Python compiler samples again at the end of each pass.
+        samples = (0, 1, 1, 2, 7, 5, 7, 6, 7, 6, 7, 7) if self.compiler[0] == sys.executable else (0, 1, 7, 5, 7, 6)
+        self.assertEqual(result.stdout.split(), [b"%d" % n for n in samples])
 
     def test_a_sum_is_no_distance(self):
         result = self.execute("""
@@ -289,6 +293,27 @@ fn main()->Unit = {
 class NativeFlowTests(FlowChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
 
+    def test_final_pass_can_wrap_a_remainder_or_leave_the_measure_undefined(self):
+        result = self.execute("""
+fn main()->Unit = {
+  for n in 0..33 {
+    let mut bits=Vec[u8]()
+    for j in 0..n { bits.push(1) }
+    while bits.len%8!=0 decreases 8-bits.len%8 {
+      bits.push(0)
+      continue
+    }
+    print_num(bits.len)
+  }
+  let mut i=0
+  while i<2 decreases usize_max()-i { i=i+1 }
+  while i<3 decreases 2-i { i=i+1 }
+  while i<3 decreases 2-i { print_num(0) }
+  print_num(i)
+}
+""")
+        self.assertEqual(list(map(int, result.stdout.split())), [8*((n+7)//8) for n in range(33)] + [3])
+
     def test_only_a_fixed_limit_compares_indices(self):
         def compared(limit, body="()", index="i"):
             """Does the C compare indices instead of measures?"""
@@ -318,7 +343,7 @@ fn main()->Unit = {{
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             # A proved step toward a fixed limit needs no runtime comparison.
             forms = (result.stdout.count(b"progress(") + result.stdout.count(b"SL_PROGRESS_PROVEN(")
-                     + result.stdout.count(b"SL_RISE_PROVEN("), result.stdout.count(b" < before, "))
+                     + result.stdout.count(b"SL_RISE_PROVEN("), result.stdout.count(b" < previous, "))
             self.assertIn(forms, ((1, 0), (0, 1)))
             return forms == (1, 0)
         for limit in ("9", "n", "m", "s.len", "self.len", "xs.len", "v.len", "r.end", "r.src.len", "t.name", "t.rows.len",
@@ -330,7 +355,7 @@ fn main()->Unit = {{
                 self.assertFalse(compared(limit))
         for index in ("(i+0)", "usize(i)", "r.end", "(if i>3 then 3 else i)", "0"):
             with self.subTest(index=index):
-                self.assertTrue(compared("n", index=index))
+                self.assertFalse(compared("n", index=index))
         for body in ("m = 3", "raise(mut m)", "if n>3 { m = 3 }", "for j in 0..n { m = j }"):
             with self.subTest(body=body):
                 self.assertFalse(compared("m", body))

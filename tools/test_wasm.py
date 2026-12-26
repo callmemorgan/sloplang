@@ -237,6 +237,33 @@ process.exitCode = wasi.start(instance)
         result = self.compare(data)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (status, stdout, stderr))
 
+    def test_progress_between_true_tests(self):
+        self.build_source("""
+fn next(mut i:usize)->Bool = {
+  print_num(i)
+  i=i+1
+  i<3
+}
+fn reset(mut n:usize)->Bool = {
+  n=2
+  true
+}
+fn main()->Unit = {
+  let mut i=0
+  let mut n=2
+  while next(mut i) decreases n { n=n-1 }
+  while i<5 decreases 4-i { i=i+1
+    continue }
+  while i<6 decreases n { i=i+1 }
+  print_num(i)
+  if argc()>0 { while reset(mut n) decreases n { n=n-1 } }
+}
+""")
+        self.check_stream(b"", b"0\n1\n2\n6\n")
+        failed = self.compare(b"", "reset")
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn(b"loop measure did not decrease", failed.stderr)
+
     def test_outline_uses_real_imported_tokenizer(self):
         self.build(ROOT / "tools/outline.slop", ROOT)
         self.check_stream_imports()

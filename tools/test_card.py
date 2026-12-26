@@ -49,7 +49,7 @@ class CardTests(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertIn(block, [(ROOT / f"examples/{name}.slop").read_text() for name in ("mid", "transfer")])
 
-    def test_a_cursor_moves_in_the_body_of_a_loop(self):
+    def test_a_cursor_can_move_in_the_body_or_guard(self):
         blocks = re.findall(r"```slop\n(.*?)```", CARD, re.S)
         reader = "".join(block for block in blocks if "fn accept" in block or "fn signs" in block)
         used = 'fn main()->Unit = {\n  let mut at=0\n  print_num(signs("+++x",mut at))\n  print_num(at)\n}\n'
@@ -57,8 +57,7 @@ class CardTests(unittest.TestCase):
         moved = ('fn main()->Unit = {\n  let src="+++x"\n  let mut at=0\n'
                  '  while accept(src,mut at,43) decreases src.len-at { print_num(at) }\n}\n')
         stopped = self.run_program(reader + moved)
-        self.assertEqual(stopped.returncode, 2)
-        self.assertIn(b"loop measure did not decrease", stopped.stderr)
+        self.assertEqual((stopped.returncode, stopped.stdout), (0, b"1\n2\n3\n"))
 
     def test_the_habits(self):
         pair = "type P = {x:usize,y:usize}\n"

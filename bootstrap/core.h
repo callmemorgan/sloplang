@@ -91,6 +91,7 @@ uint8_t t_46;
 (t_20 = (v_before<=v_s.len), sl_core_require(t_20, SL_BYTES("reverse search offset out of range")));
 size_t v_i = v_before;
 (void)v_i;
+{
 while (v_i>((size_t){UINT64_C(0)})) {
 size_t before = v_i;
 v_i = sub(v_i, ((size_t)1));
@@ -103,8 +104,8 @@ return out_t_52;
 }
 } else {
 }
-require(v_i < before, "loop measure did not decrease");
-}
+if (!(v_i < before)) { if (!((v_i>((size_t){UINT64_C(0)})))) break; require(false, "loop measure did not decrease"); }
+}}
 return v_s.len;
 }
 SL_LOCAL size_t sl_parse_num(Bytes v_s) {
@@ -142,22 +143,24 @@ size_t v_reversed = ((size_t){UINT64_C(0)});
 (void)v_reversed;
 size_t v_count = ((size_t){UINT64_C(0)});
 (void)v_count;
+{
 while (v_prefix>((size_t){UINT64_C(0)})) {
 size_t before = v_prefix;
 v_reversed = (t_39 = sl_mul(v_reversed, ((size_t)10)), add(t_39, sl_rem(v_prefix, ((size_t)10))));
 v_count = add(v_count, ((size_t)1));
 v_prefix = sl_div(v_prefix, ((size_t)10));
-require(v_prefix < before, "loop measure did not decrease");
-}
+if (!(v_prefix < before)) { if (!((v_prefix>((size_t){UINT64_C(0)})))) break; require(false, "loop measure did not decrease"); }
+}}
 ByteVec v_dst = sl_byte_vec();
 (void)v_dst;
+{
 while (v_count>((size_t){UINT64_C(0)})) {
 size_t before = v_count;
 sl_vec_push(&v_dst, sl_narrow(add(((size_t)48), sl_rem(v_reversed, ((size_t)10)))));
 v_reversed = sl_div(v_reversed, ((size_t)10));
 v_count = sub(v_count, ((size_t)1));
-require(v_count < before, "loop measure did not decrease");
-}
+if (!(v_count < before)) { if (!((v_count>((size_t){UINT64_C(0)})))) break; require(false, "loop measure did not decrease"); }
+}}
 sl_vec_push(&v_dst, sl_narrow(add(((size_t)48), sl_rem(v_n, ((size_t)10)))));
 Bytes out_t_125 = sl_vec_bytes(v_dst);
 slop_drop_vec(&v_dst);

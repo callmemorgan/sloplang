@@ -118,7 +118,7 @@ fn count(in self:[u8],pattern:Bytes)->usize = {
 }
 ```
 
-`for i in lo..hi { ... }` evaluates both `usize` bounds once from left to right before the index enters scope. It visits `lo` through `hi-1` and skips empty or reversed ranges. The immutable index cannot shadow an active binding and disappears at the closing brace. A `for` loop needs no `decreases` clause. A `while` loop keeps its measure.
+`for i in lo..hi { ... }` evaluates both `usize` bounds once from left to right before the index enters scope. It visits `lo` through `hi-1` and skips empty or reversed ranges. The immutable index cannot shadow an active binding and disappears at the closing brace. A `for` loop needs no `decreases` clause. A `while c decreases m { ... }` loop evaluates `c` first and exits if it is false. When `c` is true, the loop evaluates the `usize` measure `m` once. From the second iteration on, the new value must be strictly smaller than the previous one. The loop then runs the body and tests `c` again. A `continue` goes straight to that test.
 
 When both caller and callee declare a first parameter named `self`, a call with exactly one fewer argument supplies the caller's `self` first. Here `starts_with(i,pattern)` means `starts_with(self,i,pattern)`. Full calls use the arguments as written. No later parameter or local may be named `self`. Types and modes must match. A writable context can be reborrowed for reading. A read-only context cannot be upgraded.
 

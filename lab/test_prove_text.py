@@ -47,6 +47,16 @@ class TextProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review"):
             utf8_flow.read(original.replace(b"v_lo = ((size_t)128);", b"v_lo = ((size_t)129);"))
 
+    def test_the_incremental_reader_pins_both_loop_shapes_and_their_choices(self):
+        native = utf8_flow.extract(None, "native")
+        wasm = utf8_flow.extract(None, "wasm32-wasi")
+        for old, new in ((b"progress(v_data.len, before, v_i)", b"progress(v_data.len, before, v_seen)"),
+                         (b"v_byte<((size_t)194)", b"v_byte<((size_t)193)")):
+            self.assertEqual(wasm.count(old), 1)
+            with patch.object(utf8_flow, "extract", side_effect=[native, wasm.replace(old, new)]):
+                with self.assertRaisesRegex(ValueError, "review"):
+                    utf8_flow.verify(None, {})
+
     def test_encoding_errors_produce_counterexamples(self):
         for old, new, goal in [
             ("0x8080808080808080", "0x8080808000808080", "word shortcut"),

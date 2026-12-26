@@ -191,8 +191,10 @@ class Function:
             size = self.expect(measure, "usize")
             local = self.scope()
             statements = "\n".join(local.statement(s) for s in body)
-            return (f"while ({cond}) {{\nsize_t before = {size};\n{statements}\n"
-                    f'require({size} < before, "loop measure did not decrease");\n}}')
+            return ("{\nsize_t previous = 0;\nbool entered = false;\n"
+                    f"while ({cond}) {{\nsize_t before = {size};\n"
+                    'if (entered) require(before < previous, "loop measure did not decrease");\n'
+                    f"previous = before;\nentered = true;\n{statements}\n}}\n}}")
         check(kind in ("assign", "bind", "mutable"), f"unexpected statement {kind}")
         name, value = args
         if kind == "assign":

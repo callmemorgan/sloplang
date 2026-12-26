@@ -1179,7 +1179,7 @@ printf 'abc' | ./build/byte_total
 
 The build reports `1 overflow check removed`. The program exits with status 43, the total modulo 251. In a copy, remove the `requires` line from `total`. The proof fails and Slop builds nothing.
 
-When every function in a native program is verified, Slop drops all of its overflow checks on `+`, `-` and `*`. Otherwise it can drop them in [the part you prove](#speed-up-one-part-of-a-program). Index, division, conversion, allocation and loop progress checks stay. To compare with a build that keeps the overflow checks too, pass `--keep-checks` to `check`, `build` or `run`. See [what happens if a proof is wrong](design/verification.md#dropping-overflow-checks).
+When every function in a native program is verified, Slop drops all of its overflow checks on `+`, `-` and `*`. Otherwise it can drop them in [the part you prove](#speed-up-one-part-of-a-program). Slop also drops [loop progress checks](design/verification.md#progress-in-while-loops) that it can prove. Index, division, conversion and allocation checks stay. To keep the overflow and progress checks too, pass `--keep-checks` to `check`, `build` or `run`. See [what happens if a proof is wrong](design/verification.md#dropping-overflow-checks).
 
 ## Speed up one part of a program
 

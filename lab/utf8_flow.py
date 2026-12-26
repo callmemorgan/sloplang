@@ -13,7 +13,11 @@ from lab.prove_scan import RELATIONS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "259dcc724df29fd4a424b947ece1096ad4641b5cd386b001d822795e1b9f3b62"
+# The native reader remembers the previous sample. Wasm tests for
+# another iteration before checking data.len-i at the end of the body.
+# Pin both complete translations and compare every extracted choice.
+MODEL = "08745b28d61a2caa29415873240ea810d3e20b1f86e9ae946b5e7daf80a9b636"
+WASI_MODEL = "44c127657365cfa42da0365f388ddceb5a1d76515572dd9a26535e6591540813"
 
 
 def extract(compiler, target):
@@ -22,7 +26,7 @@ def extract(compiler, target):
                                     "--target", target], timeout=15)
 
 
-def read(code):
+def read(code, model=MODEL):
     r = Captures(code.decode("ascii"))
     r.capture("sticky", "return (t_9 = v_state.f_failure, (t_9", "==|!=", "((size_t){UINT64_C(0)})))")
     r.capture("full", "if (v_seen", "==|!=", "sl_usize_max())")
@@ -35,7 +39,7 @@ def read(code):
     r.capture("decrement", "v_left = sub(v_left, ((size_t)", "[012]", "));")
     r.capture("increment", "v_count = add(v_count, ((size_t)", "[012]", "));")
     r.capture("eof", "t_33 = v_state.f_left, (t_33", "==|!=", "((size_t){UINT64_C(0)}))")
-    return r.check("incremental UTF-8", MODEL)
+    return r.check("incremental UTF-8", model)
 
 
 def check(f, batch, bits):
@@ -97,11 +101,9 @@ def check(f, batch, bits):
 def verify(compiler, batch):
     native = extract(compiler, "native")
     wasm = extract(compiler, "wasm32-wasi")
-    before = b"int main(int argc, char **argv) { slop_program_init(argc,argv);"
-    after = b"int main(void) { slop_program_init(0,NULL);"
-    if native.count(before) != 1 or wasm != b"#define SLOP_WASM_TARGET 1\n" + native.replace(before, after):
-        raise ValueError("review divergent incremental WebAssembly reader")
     facts = read(native)
+    if read(wasm, WASI_MODEL) != facts:
+        raise ValueError("review divergent incremental WebAssembly reader")
     return {"checks": {bits: check(facts, batch, bits) for bits in (32, 64)},
             "native_c_sha256": sha256(native).hexdigest(), "wasi_c_sha256": sha256(wasm).hexdigest(),
             "assumes": ["find_non_ascii returns the exact end of the ASCII run",

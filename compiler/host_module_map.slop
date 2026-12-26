@@ -21,19 +21,20 @@ fn code_part(mut self:Compiler,d start:usize)->Unit = {
  }
 }
 
-fn code_slot(in self:Compiler,key:Bytes,previous:usize)->usize =
- if self.config.module_map && key=="m" then buf_size(self.output) else previous
-
-fn code_render_begin(in self:Compiler,id:usize,fmt:Bytes)->usize =
- if self.config.module_map then buf_size(self.output) else 0
-
 fn push_site(mut self:Compiler,kind node start end:usize)->Unit =
  self.code_sites.push(CheckSite(kind,NodeId(node),OutputOffset(start),OutputOffset(end)))
 
-// Record exact C byte ranges for runtime check sites without altering the C.
-// Kind 1: checked arithmetic (+, -, *). Kind 2: while-loop entry measure.
-// Kind 3: while-loop trailing progress check.
-fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start m_start m_end:usize)->Unit = {
+// Record both spans at their actual boundaries. A proof can keep the
+// measure's arithmetic checks (2) and remove just the comparison (3).
+fn code_loop_sites(mut self:Compiler,measure start compare:usize)->Unit = {
+ if self.config.module_map {
+  push_site(2,measure,start,compare)
+  push_site(3,measure,compare,code_offset())
+ }
+}
+
+// Kind 1 marks checked arithmetic (+, -, *).
+fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start:usize)->Unit = {
  if self.config.module_map {
   let end=buf_size(self.output)
   let k=node_kind(id)
@@ -44,24 +45,6 @@ fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start m_start m_end:usiz
      (starts_with(fmt,0,"_add(") || starts_with(fmt,0,"_sub(") || starts_with(fmt,0,"_mul(")) then {
    let prefix=9+type_key(inferred_type(id)).len
    if start>=prefix { push_site(1,id,start-prefix,start+4) }
-  }
-  else if k==KLoop && starts_with(fmt,0,"while $? {\nsize_t before = $m;\n") then {
-   if m_start>=16 && m_end>=m_start {
-    push_site(2,child(id,after_invariants(id,1)),m_start-16,m_end+2)
-   }
-  }
-  else if k==KLoop && starts_with(fmt,0,"before = $m;\n}\n") then {
-   let measure=child(id,after_invariants(id,1))
-   if !needs_steps(measure) && m_start>=26 && m_end>=m_start {
-    push_site(2,measure,m_start-26,m_end+4)
-   }
-  }
-  else if fmt=="progress($0, before, $1);\n}\n" then {
-   if end>=start+2 { push_site(3,id,start,end-2) }
-  }
-  else if k==KLoop && (fmt=="require($m < before, \"loop measure did not decrease\");\n}\n" ||
-     fmt=="SL_PROGRESS_PROVEN(before, $m);\n}\n" || fmt=="SL_RISE_PROVEN(before, $m);\n}\n") then {
-   if end>=start+2 { push_site(3,child(id,after_invariants(id,1)),start,end-2) }
   }
   else ()
  }

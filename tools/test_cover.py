@@ -243,16 +243,16 @@ fn run(n:usize)->Result[usize,usize] = {
 }
 fn main()->Unit = match run(argc()) { Ok(n) => print_num(n), Err(e) => print_num(100+e) }
 """
-        rows = self.rows({"main.slop": source}, [("a", "main.slop", "2\\n"), ("b", "main.slop", "103\\n", "x"), ("c", "main.slop", "103\\n", "x", "x", "x")],
+        rows = self.rows({"main.slop": source}, [("a", "main.slop", "2\\n"), ("b", "main.slop", "2\\n", "x"), ("c", "main.slop", "103\\n", "x", "x", "x")],
                          function=["run"])
         self.assertEqual(rows, [
             (4, "fn run", "called", "a b c"),
             (5, "half(x)?", "succeeded", ""), (5, "half(x)?", "failed", ""),
             (7, "while i<2", "ran", "a b c"),
-            (7, "left(i+n)?", "succeeded", "a b"), (7, "left(i+n)?", "failed", "b c"),
+            (7, "left(i+n)?", "succeeded", "a b"), (7, "left(i+n)?", "failed", "c"),
             (7, "if i==0", "true", "a b"), (7, "if i==0", "false", "a b"),
             (7, "half(2)?", "succeeded", "a b"), (7, "half(2)?", "failed", ""),
-            (8, "left(i)?", "succeeded", "a"), (8, "left(i)?", "failed", "")])
+            (8, "left(i)?", "succeeded", "a b"), (8, "left(i)?", "failed", "")])
 
     def test_question_marks_that_cannot_be_matched(self):
         """The C has text like that of a question mark, or no code for the function."""

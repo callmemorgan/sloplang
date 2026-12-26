@@ -365,15 +365,16 @@ fn main()->Unit = {
   show(run(11))
   show(run(22))
 }
-""", b"g0m0m1g1m1bm2g2=2\ng0!10\ng0m0!20\ng0m0m1!21\ng0m0m1g1!11\ng0m0m1g1m1bm2!22\n")
+""", b"g0m0m1g1m1bm2g2=2\ng0!10\ng0m0!20\ng0m0m1!21\ng0m0m1g1!11\ng0m0m1g1m1bm2!22\n"
+            if self.compiler[0] == sys.executable else b"g0m0g1m1bg2=2\ng0!10\ng0m0!20\ng0m0g1m1!21\ng0m0g1!11\ng0m0g1m1bg2=2\n")
 
     def test_successful_try_does_not_bypass_progress_check(self):
         self.check(SHOW + """
 fn constant()->Result[usize,usize] = Ok(1)
 fn run()->Result[usize,usize] = {
-  let mut active = true
-  while active decreases constant()? {
-    active = false
+  let mut left = 2
+  while left>0 decreases constant()? {
+    left = left-1
     continue
   }
   Ok(1)
