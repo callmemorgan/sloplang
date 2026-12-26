@@ -1,6 +1,6 @@
 // Run one node of a replicated key-value store. It keeps its state in FILE and
 // FILE.snapshot, so it can stop at any moment and start again.
-// usage: replicated_kv FILE NODE NODES [LIMIT]
+// usage: replicated_kv FILE NODE NODES [LIMIT] [--spare]
 //
 // Slop has no sockets yet, so something else has to carry the messages. Each input
 // line has the number of a sender, a tab and a message. Each output line has the
@@ -20,11 +20,17 @@
 // changes. A node that has lost its files can't come back. NODES has to be the same for all
 // nodes and can never change.
 //
+// With --spare, NODES includes one spare and must be an odd number, at least 3. Use the
+// same setting on every start. The last machine follows without voting. One replace
+// request can give it another node's vote. A majority of the new voters must be able
+// to communicate to finish the change. Each node takes a snapshot when it learns that
+// the change has committed, even before LIMIT.
+//
 // This program is short rather than fast. Every change saves the whole FILE, so choose a
 // small LIMIT if the texts are long. A snapshot is a single line with all keys and texts,
 // and a node does nothing else while it reads, saves or sends one. Keep it below a few
 // megabytes. If messages often take longer than 100 ms, the nodes may never find a leader.
-use examples.replicated_kv.node.{Server,new_server,start,tick,receive}
+use examples.replicated_kv.node.{Server,new_server,new_with_spare,start,tick,receive}
 use examples.replicated_kv.raft.{Problem}
 use std.files.{Disk,load,save}
 use std.fs.{ReplaceError}
@@ -88,15 +94,17 @@ fn handle_all(server:Server,path:Bytes,part:Buffer)->Bool = {
 }
 
 fn main()->usize = {
-  let right=argc()==3 || argc()==4
+  let spare=argc()>=4 && arg(argc()-1)=="--spare"
+  let count=if spare then argc()-1 else argc()
+  let right=count==3 || count==4
   let id=if right then number(arg(1)) else usize_max()
   let nodes=if right then number(arg(2)) else 0
-  let limit=if argc()==4 then number(arg(3)) else 1000
-  if id>=nodes || nodes>99 || limit==0 || limit==usize_max() {
-    err_line("usage: replicated_kv FILE NODE NODES [LIMIT]")
+  let limit=if count==4 then number(arg(3)) else 1000
+  if id>=nodes || nodes>99 || spare && (nodes<3 || nodes%2==0) || limit==0 || limit==usize_max() {
+    err_line("usage: replicated_kv FILE NODE NODES [LIMIT] [--spare]")
     return 2
   }
-  let server=new_server(id,nodes,limit)
+  let server=if spare then new_with_spare(id,nodes,limit) else new_server(id,nodes,limit)
   match start(Disk(""),server,arg(0),load,save) {
     Ok => (),
     Err(problem) => {

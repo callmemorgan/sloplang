@@ -257,18 +257,16 @@ BUGS = {
         (NODE, "command_for(request))\n", 'command_for(request))\n  reply(server,from,request,"ok")\n')]),
     "commits without most of the group": ("a wrong answer", 2, [(RAFT, "  2*have>raft.nodes\n", "  2*have>=raft.nodes-1\n")]),
     "swaps in two steps": ("a wrong answer", 0, [
-        (NODE, """ else { ask_for_change(server,from,request) }
-  },""", """ else {
+        (NODE, """ else { ask_for_change(server,from,request) }""", """ else {
       let swap=request.what=="cas" && text_of(server.store,request.key)==request.a
       ask_for_change(server,from,if swap then Request("put",request.client,request.number,request.key,request.b,"","") else request)
-    }
-  },""")]),
+    }""")]),
     "does a repeated request again": ("a wrong answer", 2, [
         (STORE, "  if request.number<=last_number(store,request.client) { return () }\n", ""), *seeds(101, 300)]),
     "takes a snapshot without the last answers": ("the copies differ", 0, [
         (STORE, "for i in 0..map_len(store.clients) {\n    buf_append", "for i in 0..0 {\n    buf_append")]),
     "saves a snapshot that it gets without a look at it": ("the copies differ", 0, [
-        (NODE, "    if !load_state(server.store,snapshot(raft)) { return false }\n", "")]),
+        (NODE, "    if !load_state(server.store,state) { return false }\n", "")]),
     "cuts the log before the snapshot is safe": ("a file is damaged", 1, [(RAFT, "".join(SAVE), "".join(reversed(SAVE)))]),
     "takes a file for safe that the disk may not have": ("a node forgets", 1, [
         (RAFT, "  Err(e) => Err(NotSaved(e))\n", "  Err(e) => match e { NotReplaced(why) => Err(NotSaved(e)), DurabilityUnknown(why) => Ok() }\n")]),
@@ -302,10 +300,10 @@ TORN = [
 # long as all programs run and agree on the length of a tick. The tick of each round comes after the other numbers.
 LEASE = [
     (RAFT, "fn own()->usize !{} = 11\n",
-     "fn own()->usize !{} = 11\nfn ticks()->usize !{} = 14\n// The last tick with a message from a leader\nfn sign()->usize !{} = 15\n"),
-    (RAFT, "Raft(id,nodes,words(14),", "Raft(id,nodes,words(16),"),
+     "fn own()->usize !{} = 11\nfn ticks()->usize !{} = 16\n// The last tick with a message from a leader\nfn sign()->usize !{} = 17\n"),
+    (RAFT, "Raft(id,nodes,words(16),", "Raft(id,nodes,words(18),"),
     (RAFT, "  set(raft,quiet(),get(raft,quiet())+1)\n", "  set(raft,quiet(),get(raft,quiet())+1)\n  set(raft,ticks(),get(raft,ticks())+1)\n"),
-    (RAFT, "    set(raft,round_at(),0)\n", "    set(raft,round_at(),0)\n    word_truncate(raft.numbers,16)\n"),
+    (RAFT, "    set(raft,round_at(),0)\n", "    set(raft,round_at(),0)\n    word_truncate(raft.numbers,18)\n"),
     (RAFT, "fn next_round(raft:Raft)->Unit !{state} = set(raft,round_at(),get(raft,round_at())+1)\n", """fn next_round(raft:Raft)->Unit !{alloc,state} = {
   set(raft,round_at(),get(raft,round_at())+1)
   word_push(raft.numbers,get(raft,ticks()))
@@ -314,7 +312,7 @@ LEASE = [
     (RAFT, "pub fn is_confirmed(raft:Raft,round:usize)->Bool !{state} = most(raft,raft.heard,round)\n", """pub fn has_lease(raft:Raft)->Bool !{state} = {
   for i in 0..raft.nodes {
     let round=word_get(raft.heard,i)
-    if round>0 && most(raft,raft.heard,round) && get(raft,ticks())-word_get(raft.numbers,15+round)<5 { return true }
+    if round>0 && most(raft,raft.heard,round) && get(raft,ticks())-word_get(raft.numbers,17+round)<5 { return true }
   }
   false
 }
@@ -609,9 +607,10 @@ class Live(test_replicated_log.Live):
 class Quiet(test_replicated_log.Quiet):
     """The same for servers that take snapshots. The number of a client isn't in the answers that it gets."""
 
-    def __init__(self, program, folder, nodes=3, copies=1, limit=1000):
+    def __init__(self, program, folder, nodes=3, copies=1, limit=1000, spare=False):
         super().__init__(program, folder, nodes, copies)
         self.limit = limit
+        self.spare = spare
 
     def state(self, i):
         return self.folder / str(i)
@@ -619,6 +618,8 @@ class Quiet(test_replicated_log.Quiet):
     def start(self, *which):
         for i in which:
             command = [self.program, self.state(i), str(i), str(self.nodes), str(self.limit)]
+            if self.spare:
+                command.append("--spare")
             self.servers[i] = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             self.waiting[i].clear()
 
@@ -693,9 +694,11 @@ class ReplicatedKvTests(unittest.TestCase):
     def folder(self):
         return Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.states)))
 
-    def run_real(self, state, lines=b"", node=0, nodes=1, limit=1000, program="real", **settings):
-        return subprocess.run([self.program(program), state, str(node), str(nodes), str(limit)], input=lines, capture_output=True,
-                              env=dict(os.environ, **settings))
+    def run_real(self, state, lines=b"", node=0, nodes=1, limit=1000, program="real", spare=False, **settings):
+        command = [self.program(program), state, str(node), str(nodes), str(limit)]
+        if spare:
+            command.append("--spare")
+        return subprocess.run(command, input=lines, capture_output=True, env=dict(os.environ, **settings))
 
     def run_well(self, state, lines="", **arguments):
         """What a server sends for these lines until it ends in good order"""
@@ -860,6 +863,191 @@ class ReplicatedKvTests(unittest.TestCase):
             else:
                 self.check_talk(servers, ("2 add 3 0 0 0 1 3 put d 1 x b ", "2 has 3 1 1"))
                 self.check_files(servers.state(0), "term 3 0 0 0; 3 put d 1 x b ")
+
+    def test_the_spare_cannot_complete_a_majority(self):
+        servers = self.quiet(5, spare=True)
+        servers.start(0, 1, 4)
+        servers.tick(4, 40)
+        self.assertFalse(servers.sent)
+        servers.tick(0, 40)
+        self.assertFalse(any(kind == "add" for _, _, kind in servers.sent))
+        self.assertNotIn("done", servers.ask(0, "put w 1 x early"))
+        servers.start(2)
+        servers.elect(0)
+        servers.stop(2)
+        # The spare follows the log, but even repeated acknowledgments
+        # from these three machines cannot commit a write or grant a read.
+        self.assertEqual(servers.ask(0, "put w 1 x a; get r 1 x"), "")
+        servers.tick(0, 6)
+        self.assertEqual(servers.heard, [])
+        self.assertIn(b"put\tw\t1\tx\ta", servers.state(4).read_bytes())
+        self.assertIn("replaced 2", servers.ask(0, "replace 2"))
+        self.assertEqual(servers.ask(0, "get r 2 x"), "done r 2 a")
+
+    def test_replace_a_missing_voter(self):
+        """A cold spare joins by snapshot. The old voter no longer counts after it comes back."""
+        servers = self.quiet(5, limit=2, spare=True)
+        servers.start(0, 1, 2)
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "put2 w 1 x a y b"), "done w 1 ok")
+        self.assertEqual(servers.ask(0, "cas c 1 x a c"), "done c 1 yes")
+        self.assertEqual(servers.ask(0, "replace 3"), "replaced 3")
+        # A second proposal learns the outcome instead of replacing another voter.
+        self.assertEqual(servers.ask(0, "replace 1"), "replaced 3")
+        self.assertEqual(servers.ask(0, "put w 2 y d"), "done w 2 ok")
+        servers.start(3, 4)
+        servers.tick(0, 15)
+        self.assertGreater(servers.sent[0, 4, "state"], 0)
+        for i in range(5):
+            self.assertIn(b"spare\t3\t", snapshot_of(servers.state(i)).read_bytes())
+        servers.stop(*range(5))
+        servers.start(0, 1, 3)
+        servers.tick(3, 40)
+        servers.sent.clear()
+        servers.tick(0, 40)
+        self.assertFalse(any(kind == "add" for _, _, kind in servers.sent))
+        servers.stop(3)
+        servers.start(4)
+        servers.elect(4)
+        self.assertEqual(servers.ask(4, "get2 r 1 x y"), "done r 1 c d")
+        self.assertEqual(servers.ask(4, "cas c 1 x a c"), "done c 1 yes")
+        self.assertEqual(servers.ask(4, "replace 0"), "replaced 3")
+        self.assertEqual(servers.ask(4, "put2 w 3 y e x f"), "done w 3 ok")
+        servers.stop(1)
+        servers.start(3)
+        servers.tick(4, 5)
+        self.assertEqual(servers.ask(4, "get r 2 y; put w 4 x z"), "")
+        servers.tick(4, 5)
+        self.assertEqual(servers.heard, [])
+
+    def test_replace_the_only_node_that_knows_about_it(self):
+        """The outgoing leader crashes before sending the entry. Nobody else is up to date."""
+        servers = self.quiet(3, spare=True)
+        servers.start(0, 1, 2)
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "put w 1 x a"), "done w 1 ok")
+        dropped = servers.talk(0, "7 replace 0")
+        self.assertIn("replace 0", dropped)
+        self.assertNotIn("replaced", dropped)
+        servers.stop(0)
+        servers.start(0)
+        servers.elect(0)
+        servers.tick(0, 6)
+        self.assertIn("elsewhere", servers.ask(0, "get r 1 x"))
+        servers.stop(0)
+        servers.elect(2)
+        self.assertEqual(servers.ask(2, "replace 1"), "replaced 0")
+        self.assertEqual(servers.ask(2, "get r 2 x"), "done r 2 a")
+
+    def test_a_late_snapshot_ends_a_campaign(self):
+        """A delayed snapshot can tell the candidate its replacement already committed."""
+        servers = self.quiet(5, spare=True)
+        self.write_files(servers.state(0), "group 5 2 1 0 0; 1 ; 2 replace 0 ")
+        servers.start(0)
+        self.assertIn("1 vote 3 2 2", servers.wait_for_votes(0))
+        self.assertEqual(servers.talk(0, "1 state 2 2 2 7 spare 0 "), "1 no 3")
+        self.assertEqual(servers.talk(0, "2 yes 3; 3 yes 3; 4 yes 3"), "")
+        self.assertIn("elsewhere", servers.talk(0, "7 put w 1 x late"))
+
+    def test_retirement_is_durable_before_reply(self):
+        """Power can fail before anyone hears that the retiring leader committed a change."""
+        servers = self.quiet(3, spare=True, limit=1000)
+        servers.start(0, 1, 2)
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "replace 0"), "replaced 0")
+        servers.stop(0, 1, 2)
+        servers.start(0, 1, 2)
+        self.assertEqual(servers.talk(0, "; ".join(["tick"] * 40)), "")
+        self.assertIn(b"spare\t0\t", snapshot_of(servers.state(0)).read_bytes())
+        servers.elect(1)
+        self.assertEqual(servers.ask(1, "replace 1"), "replaced 0")
+
+    def test_conflicting_replacements_after_a_partition(self):
+        """The old leader saves a proposal alone. A different voter wins the other side of the partition."""
+        servers = self.quiet(5, spare=True, limit=50)
+        servers.start(*range(5))
+        servers.elect(0)
+        self.assertEqual(servers.ask(0, "put2 w 1 x a y b"), "done w 1 ok")
+        stale = servers.talk(0, "7 replace 3")
+        self.assertNotIn("replaced", stale)
+        # Disconnect 0, retaining its memory and durable log.
+        old = servers.servers.pop(0)
+        try:
+            servers.elect(1)
+            self.assertEqual(servers.ask(1, "replace 0"), "replaced 0")
+            self.assertEqual(servers.ask(1, "cas c 1 x a d"), "done c 1 yes")
+        finally:
+            servers.servers[0] = old
+        self.assertNotIn("done", servers.talk(0, "7 get2 r 1 x y"))
+        for line in lines_of(stale):
+            to, message = line.split(" ", 1)
+            servers.give(int(to), [tabs("0 " + message)])
+        servers.settle()
+        servers.tick(1, 12)
+        self.assertNotIn("replaced 3", servers.heard)
+        self.assertEqual(servers.ask(1, "get2 r 2 x y"), "done r 2 d b")
+        for i in range(5):
+            log = servers.state(i).read_bytes()
+            self.assertNotIn(b"\treplace\t", log)
+            self.assertIn(b"spare\t0\t", snapshot_of(servers.state(i)).read_bytes())
+
+    def test_power_loss_while_saving_membership(self):
+        """A committed replacement survives a newer snapshot with an older log, including the suffix."""
+        messages = ("1 add 1 0 0 0 1 1 put c 1 x a ; 1 add 1 1 1 1 2 1 replace 0 ; "
+                    "1 add 1 2 1 1 3 1 cas c 2 x a b ; 1 add 1 3 1 2 4")
+        data = b"".join(tabs(line) + b"\n" for line in lines_of(messages))
+        want = self.folder() / "want"
+        self.run_well(want, messages, spare=True, nodes=3)
+        self.check_files(want, "group 3 1 0 2 1; 1 cas c 2 x a b ", "snapshot 2 1 spare 0 key x a client c 1 ok ")
+        between = 0
+        for stop in itertools.count(1):
+            state = self.folder() / "state"
+            run = self.run_real(state, data, spare=True, nodes=3, program="mortal", STOP=str(stop))
+            if run.returncode == 0:
+                break
+            self.assertEqual((run.returncode, run.stderr), (-signal.SIGKILL, b""))
+            log, snapshot = files_of(state)
+            if snapshot and b"\treplace\t" in log:
+                between += 1
+                # No contact with any peer before we check that 0 cannot run.
+                self.assertEqual(self.run_well(state, "; ".join(["tick"] * 40), spare=True, nodes=3), "")
+                self.assertEqual(files_of(state), files_of(want))
+            self.run_well(state, messages, spare=True, nodes=3)
+            self.assertEqual(files_of(state), files_of(want), stop)
+        self.assertGreater(between, 0)
+
+    def test_only_one_replacement_fits_the_files(self):
+        state = self.folder() / "state"
+        for log, snapshot in (("group 3 4 1 2 1; 4 replace 1 ", "snapshot 2 1 spare 0 "),
+                              ("group 3 4 1 0 0; 3 replace 0 ; 4 replace 1 ", None),
+                              ("group 3 4 1 2 1", "snapshot 2 1 spare 3 "),
+                              ("group 3 4 1 2 1", "snapshot 2 1 spare 1"),
+                              ("group 3 4 1 2 1", "snapshot 2 1 key x a ")):
+            self.write_files(state, log, snapshot)
+            run = self.run_real(state, spare=True, nodes=3)
+            self.check_failure(run, state, b"this is not the state of a node")
+            self.check_files(state, log, snapshot)
+        # A snapshot before a pending change keeps the newer configuration from the suffix.
+        self.write_files(state, "group 3 4 1 2 1; 4 replace 1 ", "snapshot 2 1 spare 2 ")
+        self.assertEqual(self.run_well(state, "; ".join(["tick"] * 20), spare=True, nodes=3), "2 vote 5 3 4")
+
+    def test_spare_mode_is_explicit_and_stable(self):
+        servers = self.quiet(5, spare=True)
+        servers.start(0)
+        for request in ("replace", "replace -1", "replace 4", "replace 5", "replace 3 2", "replace x"):
+            self.assertEqual(servers.talk(0, f"7 {request}"), f"7 refused {request}")
+        servers.stop(0)
+        before = files_of(servers.state(0))
+        for args in (["5"], ["7", "--spare"]):
+            run = subprocess.run([self.program("real"), servers.state(0), "0", *args], input=b"tick\n", capture_output=True)
+            self.assertEqual((run.returncode, run.stdout), (1, b""))
+            self.assertEqual(files_of(servers.state(0)), before)
+        servers = self.quiet(5)
+        servers.start(0)
+        self.assertEqual(servers.talk(0, "7 replace 0"), "7 refused replace 0")
+        servers.stop(0)
+        run = subprocess.run([self.program("real"), servers.state(0), "0", "5", "--spare"], input=b"", capture_output=True)
+        self.assertEqual(run.returncode, 1)
 
     def test_read_index_after_competing_swaps(self):
         """Both clients saw a. Only one can replace it, even across compaction and re-election."""
@@ -1165,12 +1353,12 @@ class ReplicatedKvTests(unittest.TestCase):
         self.assertEqual(server.communicate(), (tabs("1 done c 1 ok") + b"\n", None))
 
     def test_wrong_arguments(self):
-        for arguments in ("", "state", "state 0", "state 3 3", "state 0 0", "state 0 3 4 5", "state x 3", "state  3", "state -1 3", "state 0 x", "state 0 100",
+        for arguments in ("", "state", "state 0", "state 3 3", "state 0 0", "state 0 3 4 5", "state 0 1 --spare", "state 0 4 --spare", "state 0 3 1 --wrong", "state x 3", "state  3", "state -1 3", "state 0 x", "state 0 100",
                           f"state {9**30} 3", f"state 0 {9**30}", "state 0 3 0", "state 0 3 x", "state 0 3 -1", "state 0 3 ", f"state 0 3 {9**30}"):
             with self.subTest(arguments):
                 folder = self.folder()
                 run = subprocess.run([self.program("real"), *(arguments.split(" ") if arguments else [])], cwd=folder, input=b"tick\n" * 9, capture_output=True)
-                self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", b"usage: replicated_kv FILE NODE NODES [LIMIT]\n"))
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", b"usage: replicated_kv FILE NODE NODES [LIMIT] [--spare]\n"))
                 self.assertEqual(list(folder.iterdir()), [])
 
     def test_lines_that_mean_nothing(self):

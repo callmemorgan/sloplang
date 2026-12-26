@@ -1,7 +1,7 @@
 // A log that a group of nodes agrees on. The first entries of a long log turn into a
 // snapshot, which is what the service on top of it knows after them. This is Raft with
-// a fixed group, see https://raft.github.io/raft.pdf, and replicated_log/node.slop is a
-// simpler form without snapshots.
+// a fixed set of machines, see https://raft.github.io/raft.pdf. A group with one spare
+// can replace a voter once. replicated_log/node.slop is simpler and has no snapshots.
 //
 // These functions only change the memory of a node and collect lines for other nodes and
 // clients. save_and_send saves what is new and sends the lines after that. Once someone else has
@@ -23,7 +23,8 @@
 // There are two files. The snapshot is in PATH.snapshot, with the line "snapshot LAST
 // LAST_TERM SNAPSHOT". The log is in PATH and has the line "term TERM VOTE BASE BASE_TERM"
 // and then "ENTRY_TERM COMMAND" for each entry after BASE. VOTE is the node plus one that
-// got the vote in this term, or 0.
+// got the vote in this term, or 0. With a spare the header starts with "group NODES"
+// in place of "term", and a snapshot starts with "spare NODE" before the service data.
 use std.files.{Load,Save}
 use std.fs.{ReplaceError}
 use std.io.{FileError}
@@ -67,6 +68,10 @@ fn own()->usize !{} = 11
 // A leader waits for answers to this round, and for how many ticks it has done so
 fn asked()->usize !{} = 12
 fn alone()->usize !{} = 13
+// Zero in a fixed group, otherwise one plus the nonvoter in the latest configuration.
+// changed is the replacement entry, or the base if it is already in the snapshot.
+fn excluded()->usize !{} = 14
+fn changed()->usize !{} = 15
 
 fn follows()->usize !{} = 0
 fn asks()->usize !{} = 1
@@ -77,7 +82,30 @@ fn set(raft:Raft,what value:usize)->Unit !{state} = word_set(raft.numbers,what,v
 
 // A node that hasn't read its files yet
 pub fn new_raft(id nodes:usize)->Raft !{alloc,state} =
-  Raft(id,nodes,words(14),words(0),strings(),strings(),words(nodes),words(nodes),words(nodes),words(nodes),words(0),strings())
+  Raft(id,nodes,words(16),words(0),strings(),strings(),words(nodes),words(nodes),words(nodes),words(nodes),words(0),strings())
+
+// With 2k voters and one spare, every majority has k+1 of the same 2k+1
+// machines. Even across a replacement, any two majorities share a machine.
+// This would be false for an odd number of voters. Never change the set of
+// machines or reuse an identity. Each machine still has just one vote per term.
+pub fn with_spare(raft:Raft)->Unit !{state} = {
+  assert(raft.nodes>=3 && raft.nodes%2==1,"a spare needs an even number of voters")
+  set(raft,excluded(),raft.nodes)
+}
+
+pub fn has_spare(raft:Raft)->Bool !{state} = get(raft,excluded())!=0
+fn voter(raft:Raft,i:usize)->Bool !{state} = i+1!=get(raft,excluded())
+pub fn replacement(raft:Raft)->usize !{state} = get(raft,changed())
+pub fn replaced(raft:Raft)->usize !{state} = if has_spare(raft) then get(raft,excluded())-1 else bad()
+
+// Only the last machine can join, and only once. Unlike a key update, this
+// assignment has no client state. Even competing requests get the winner's id.
+pub fn retiring(raft:Raft,line:Bytes)->usize !{state} = {
+  if !has_spare(raft) || !starts_with(line,0,"replace\t") { return bad() }
+  let mut rest=line[8..line.len]
+  let id=next_number(mut rest)
+  if rest=="" && id<raft.nodes-1 then id else bad()
+}
 
 pub fn term(raft:Raft)->usize !{state} = get(raft,term_at())
 // The node plus one that leads this term, or zero if this node hasn't heard of it
@@ -141,11 +169,24 @@ fn say_last(raft:Raft,to:usize,what:Bytes,last round:usize)->Unit !{alloc,state}
 fn push_entry(raft:Raft,term:usize,command:Bytes)->Unit !{alloc,state} = {
   text_set(raft.commands,word_len(raft.terms),command)
   word_push(raft.terms,term)
+  // Use the last configuration in the log, even before commitment. A new
+  // election can then finish the change if the leader dies before announcing it.
+  if has_spare(raft) && replacement(raft)==0 {
+    let id=retiring(raft,command)
+    if id!=bad() {
+      set(raft,excluded(),id+1)
+      set(raft,changed(),size(raft))
+    }
+  }
   set(raft,new_log(),1)
 }
 
 // Entries after n are gone.
 fn forget_after(raft:Raft,n:usize)->Unit !{state} = {
+  if replacement(raft)>n {
+    set(raft,excluded(),raft.nodes)
+    set(raft,changed(),0)
+  }
   word_truncate(raft.terms,n-base(raft))
   set(raft,new_log(),1)
 }
@@ -159,21 +200,47 @@ fn use_snapshot(raft:Raft,n term:usize,state:Bytes)->Unit !{alloc,state} = {
     word_set(raft.terms,i,word_get(raft.terms,gone+i))
     text_set(raft.commands,i,text_get(raft.commands,gone+i))
   }
+  // A snapshot can arrive before the entry it includes, or while a later
+  // replacement is still in the suffix. Keep that suffix's configuration too.
+  if has_spare(raft) && (replacement(raft)<=n || left==0) {
+    let mut rest=state
+    let tag=next_field(mut rest)
+    let id=next_number(mut rest)
+    set(raft,excluded(),if id<raft.nodes then id+1 else raft.nodes)
+    set(raft,changed(),if id<raft.nodes-1 then n else 0)
+  }
   word_truncate(raft.terms,left)
   text_set(raft.state,0,state)
   set(raft,base_at(),n)
   set(raft,base_term(),term)
   if committed(raft)<n { set(raft,commit(),n) }
+  // Even a delayed snapshot from an earlier term can settle the change
+  // while the outgoing node is still asking for votes to finish it.
+  if !voter(raft,raft.id) && replacement(raft)>0 && replacement(raft)<=n && get(raft,role())!=follows() {
+    step_down(raft)
+  }
   set(raft,new_log(),1)
   set(raft,new_state(),1)
 }
 
 // Put a snapshot in the place of the committed entries up to n.
-pub fn compact(raft:Raft,n:usize,state:Bytes)->Unit !{alloc,state} = use_snapshot(raft,n,entry_term(raft,n),state)
+pub fn compact(raft:Raft,n:usize,state:Bytes)->Unit !{alloc,state} = {
+  let mut text=state
+  if has_spare(raft) {
+    let spare=if replacement(raft)>n then raft.nodes-1 else replaced(raft)
+    text=join_bytes("spare\t",join_bytes(number_text(spare),join_bytes("\t",state)))
+  }
+  use_snapshot(raft,n,entry_term(raft,n),text)
+}
 
 // What the file with the log should have now
 pub fn log_text(raft:Raft)->Bytes !{alloc,state} = {
-  let b=begin(raft,"term")
+  let b=buffer()
+  if has_spare(raft) {
+    buf_append(b,"group")
+    put(b,raft.nodes)
+  } else { buf_append(b,"term") }
+  put(b,term(raft))
   put(b,get(raft,vote()))
   put(b,base(raft))
   put(b,get(raft,base_term()))
@@ -209,7 +276,10 @@ fn is_whole(text:Bytes)->Bool !{} = text!="" && text[text.len-1]==10
 fn read_log(raft:Raft,text:Bytes)->Bool !{alloc,state} = {
   let mut rest=text
   let mut line=next_line(mut rest)
-  if !is_whole(text) || next_field(mut line)!="term" { return false }
+  if !is_whole(text) { return false }
+  if has_spare(raft) {
+    if next_field(mut line)!="group" || next_number(mut line)!=raft.nodes { return false }
+  } else if next_field(mut line)!="term" { return false }
   let term=next_number(mut line)
   let voted=next_number(mut line)
   let base=next_number(mut line)
@@ -311,12 +381,16 @@ pub fn tick_raft(raft:Raft)->Unit !{alloc,state} = {
     // More than half of the nodes don't answer. If they still hear this leader, they never
     // look for another one, so it has to stop.
     if get(raft,alone())>=16 {
-      set(raft,role(),follows())
-      set(raft,leader(),0)
+      step_down(raft)
       return ()
     }
     if get(raft,quiet())>=3 { let round=lead_all(raft) }
-  } else if get(raft,quiet())>=patience(raft) && term(raft)+1<bad() { ask_for_votes(raft) }
+  } else if get(raft,quiet())>=patience(raft) && term(raft)+1<bad() {
+    // A leader may have crashed with the only copy of its own replacement.
+    // Let it finish the change without counting its vote. Once it learns
+    // that the change committed it cannot run again.
+    if voter(raft,raft.id) || replacement(raft)>committed(raft) { ask_for_votes(raft) }
+  }
 }
 
 fn wait_for(raft:Raft,round:usize)->Unit !{state} = {
@@ -328,9 +402,13 @@ fn wait_for(raft:Raft,round:usize)->Unit !{state} = {
 fn enter(raft:Raft,term:usize)->Unit !{state} = {
   set(raft,term_at(),term)
   set(raft,vote(),0)
+  step_down(raft)
+  set(raft,new_log(),1)
+}
+
+fn step_down(raft:Raft)->Unit !{state} = {
   set(raft,role(),follows())
   set(raft,leader(),0)
-  set(raft,new_log(),1)
 }
 
 fn ask_for_votes(raft:Raft)->Unit !{alloc,state} = {
@@ -342,7 +420,9 @@ fn ask_for_votes(raft:Raft)->Unit !{alloc,state} = {
   let line=begin(raft,"vote")
   put(line,size(raft))
   put(line,entry_term(raft,size(raft)))
-  for i in 0..raft.nodes { if i!=raft.id { tell(raft,i,buf_bytes(line)) } }
+  // Ask only voters in the candidate's log. A voter may still need to
+  // learn this configuration, so it uses the usual term and log checks.
+  for i in 0..raft.nodes { if i!=raft.id && voter(raft,i) { tell(raft,i,buf_bytes(line)) } }
   count_vote(raft,raft.id)
 }
 
@@ -350,7 +430,7 @@ fn ask_for_votes(raft:Raft)->Unit !{alloc,state} = {
 fn count_vote(raft:Raft,from:usize)->Unit !{alloc,state} = {
   word_set(raft.known,from,1)
   let mut yes=0
-  for i in 0..raft.nodes { yes=yes+word_get(raft.known,i) }
+  for i in 0..raft.nodes { if voter(raft,i) { yes=yes+word_get(raft.known,i) } }
   if 2*yes>raft.nodes {
     set(raft,role(),leads())
     set(raft,leader(),raft.id+1)
@@ -420,16 +500,23 @@ fn find_commit(raft:Raft)->Unit !{alloc,state} = {
   while n>committed(raft) && entry_term(raft,n)==term(raft) decreases n {
     if most(raft,raft.known,n) {
       set(raft,commit(),n)
+      // The outgoing leader can finish its replacement, but it didn't
+      // count itself and cannot keep serving after the change.
+      if !voter(raft,raft.id) && n>=replacement(raft) {
+        let last=lead_all(raft)
+        step_down(raft)
+      }
       break
     }
     n=n-1
   }
 }
 
-// Do more than half of the nodes have at least this number? The leader itself does.
+// Count only voters, even though the spare gets the same replication traffic.
+// With a spare the threshold is unchanged since there are 2k+1 machines.
 fn most(raft:Raft,numbers:Words,least:usize)->Bool !{state} = {
-  let mut have=1
-  for i in 0..raft.nodes { if i!=raft.id && word_get(numbers,i)>=least { have=have+1 } }
+  let mut have=0
+  for i in 0..raft.nodes { if voter(raft,i) && (i==raft.id || word_get(numbers,i)>=least) { have=have+1 } }
   2*have>raft.nodes
 }
 
@@ -475,6 +562,8 @@ pub fn hear(raft:Raft,from:usize,line:Bytes)->Unit !{alloc,state} = {
   let question=what=="vote" || what=="add" || what=="state"
   let answer=what=="yes" || what=="no" || what=="has" || what=="lacks"
   if from==raft.id || term==bad() || !question && !answer { return () }
+  // A retired node still catching up can't start a new election.
+  if what=="vote" && !voter(raft,from) && replacement(raft)>0 && replacement(raft)<=committed(raft) { return () }
   if term>term(raft) { enter(raft,term) }
   if term<term(raft) {
     // This only tells the other node that there is a new term.

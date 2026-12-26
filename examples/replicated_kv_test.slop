@@ -6,8 +6,8 @@
 //        replicated_kv_test SERVERS SEED
 // It plays 1,000 runs if you don't say. More of them find rarer mistakes. With 1 to 5
 // servers and a seed, show that run. If it fails, show its simplest form.
-use examples.replicated_kv.node.{Server,new_server,start,tick,receive}
-use examples.replicated_kv.raft.{Problem,next_field,is_leader,term,base,log_text,snapshot_text}
+use examples.replicated_kv.node.{Server,new_server,new_with_spare,start,tick,receive}
+use examples.replicated_kv.raft.{Problem,next_field,is_leader,term,base,committed,replacement,replaced,log_text,snapshot_text}
 use examples.replicated_kv.store.{Store,text_of,last_number,last_answer}
 use std.linearize.{History,Model,Outcome,begin,describe,explain,finish,key_values,linearize,new_history,register}
 use std.parse.{try_parse_num}
@@ -48,7 +48,8 @@ fn with_member(g:Group,i:usize,server:Server)->Group !{} = Group(
 
 // lines has the request of each caller and own its numbers, see below. seen has the text
 // that each caller last saw for each key. shown has two numbers of each server that the
-// trace has told about. news has the time when a server last applied a command. An answer
+// trace has told about. news has the time of the last application, the replacement
+// reported by the servers (plus one), the two retry times and the two proposals (plus one). An answer
 // that takes longer than limit is a failure.
 type Test = {history:History,lines:Strings,own:Words,seen:Strings,shown:Words,news:Words,limit:usize}
 
@@ -148,12 +149,33 @@ fn number_in(word:Bytes)->usize !{} = match try_parse_num[usize](word) {
 fn is_request(line:Bytes)->Bool !{} =
   starts_with(line,0,"get\t") || starts_with(line,0,"put\t") || starts_with(line,0,"cas\t") ||
     starts_with(line,0,"get2\t") || starts_with(line,0,"put2\t")
-fn is_answer(line:Bytes)->Bool !{} = starts_with(line,0,"done\t") || starts_with(line,0,"elsewhere\t") || starts_with(line,0,"refused\t")
+fn is_answer(line:Bytes)->Bool !{} = starts_with(line,0,"replaced\t") || starts_with(line,0,"done\t") || starts_with(line,0,"elsewhere\t") || starts_with(line,0,"refused\t")
+
+// Race two proposals while the callers change the map. Both administrators
+// must learn the same result, including if the original leader is replaced.
+fn propose(net:Net,test:Test,i:usize)->Unit !{alloc,state} = {
+  let place=i-servers(net)
+  if time_net(net)<400 || time_net(net)<word_get(test.news,2+place) { return () }
+  word_set(test.news,2+place,time_net(net)+100)
+  if word_get(test.news,4+place)==0 { word_set(test.news,4+place,1+place*2+get(test,place,number())%2) }
+  let id=word_get(test.news,4+place)-1
+  for to in 0..servers(net) { send_net(Node(net,i),to,say("replace\t",id,"")) }
+}
 
 fn client_hears(net:Net,test:Test,mail:Mail)->Bytes !{alloc,state} = {
   let mut rest=mail.data
   let what=next_field(mut rest)
   if mail.from>=servers(net) { return "a strange answer" }
+  if what=="replaced" && pairs(net) {
+    let id=number_in(rest)
+    if mail.to<servers(net) || id>=servers(net)-1 || number_text(id)!=rest { return "a strange answer" }
+    if id+1!=word_get(test.news,4) && id+1!=word_get(test.news,5) { return "a replacement nobody asked for" }
+    let known=word_get(test.news,1)
+    if known!=0 && known!=id+1 { return "the replacements differ" }
+    word_set(test.news,1,id+1)
+    word_set(test.news,2+mail.to-servers(net),usize_max())
+    return ""
+  }
   if what=="elsewhere" {
     let leader=number_in(next_field(mut rest))
     if leader>servers(net) || count_byte(mail.data,9)!=2 { return "a strange answer" }
@@ -247,6 +269,15 @@ fn judge_end(net:Net,test:Test,group:Group)->Bytes !{alloc,state} = {
     if get(test,caller,waits())==1 { return say("no progress: caller ",caller," has no answer") }
     if get(test,caller,number())==0 { return say("no progress: caller ",caller," never asked") }
   }
+  if pairs(net) {
+    for i in 2..4 { if word_get(test.news,i)!=usize_max() { return "no progress: the replacement has no answer" } }
+    for i in 0..servers(net) {
+      let raft=member(group,i).raft
+      if replacement(raft)==0 || replacement(raft)>committed(raft) || replaced(raft)+1!=word_get(test.news,1) {
+        return say("the replacement is missing on node ",i,"")
+      }
+    }
+  }
   if time_net(net)-word_get(test.news,0)<300 { return "" }
   for i in 1..servers(net) {
     if word_get(member(group,i).applied,0)!=word_get(group.a.applied,0) { return say("no progress: node ",i," knows more or less than node 0") }
@@ -271,7 +302,7 @@ fn play(net:Net)->Bytes !{alloc,state} = {
   // With no faults, answers must be fast once there is a leader. A replay uses the same limit.
   let limit=if trouble_ms(net)==0 then 100 else usize_max()
   let count=servers(net)
-  let test=Test(new_history(),strings(),words(6*callers()),strings(),words(2*count),words(1),limit)
+  let test=Test(new_history(),strings(),words(6*callers()),strings(),words(2*count),words(6),limit)
   for i in 0..2*callers() { text_set(test.seen,i,"") }
   // Take snapshots much more often than in real life.
   let none=new_server(0,count,8)
@@ -298,7 +329,7 @@ fn play(net:Net)->Bytes !{alloc,state} = {
     }
     if i<count && !heard {
       // A program that starts knows nothing yet.
-      let server=if event==Start(i) then new_server(i,count,8) else member(group,i)
+      let server=if event!=Start(i) then member(group,i) else if pairs(net) then new_with_spare(i,count,8) else new_server(i,count,8)
       let known=word_get(server.applied,0)
       match handle(Node(net,i),server,event) {
         Ok => {
@@ -316,7 +347,10 @@ fn play(net:Net)->Bytes !{alloc,state} = {
         }
       }
     }
-    if event==Tick(i) && running(net,i) { clients_tick(net,test,i) }
+    if event==Tick(i) && running(net,i) {
+      clients_tick(net,test,i)
+      if pairs(net) && i>=count { propose(net,test,i) }
+    }
     if wrong!="" { return judge(net,test,wrong) }
   }
   judge(net,test,judge_end(net,test,group))

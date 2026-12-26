@@ -1071,6 +1071,14 @@ Clocks could make reads faster. If the others promise to wait before they choose
 
 In a test with `std.sim_net`, return `describe(h,n)` as the failure. Finding the few calls that matter takes longer, so only do it if `watching(net)` is true and add the text to the trace with `remark(net,explain(h,register,"",100000,n))`.
 
+### Replace one voter
+
+The [key-value store](examples/replicated_kv.slop) can start with one spare. Give every process the same odd number of machines, from 3 to 99, and pass `--spare` on every start. Keep each machine's number and files for its whole life. With five machines, nodes 0 through 3 vote, while node 4 follows the log without voting.
+
+To replace node 2, send the leader `7\treplace\t2` followed by a newline. Here 7 is a client number and each `\t` stands for one tab. A reply of `7\treplaced\t2` means the change has committed. Node 4 now votes in place of node 2. The old node can still follow the log. If the leader itself was replaced, it steps down. If you don't get a reply, retry. This example allows only one replacement per group, and even competing requests learn which node was actually replaced.
+
+The change takes a single log entry. Each node uses the latest configuration in its log for elections, writes and ReadIndex, though an uncommitted proposal can still be overwritten. To finish the change, a majority of the new voters must be able to communicate. With four voters, that takes three machines. Any two groups of three out of the same five share a machine, even if they disagree on who votes. That overlap makes the single step safe. With three voters and one spare, two majorities of two might not overlap at all, so the program rejects that setup.
+
 ## Prove a fact inside a function
 
 How do you find the midpoint of two `u32` indices when their sum might overflow? The [midpoint example](examples/contracts/midpoint.slop) halves the distance between them first.

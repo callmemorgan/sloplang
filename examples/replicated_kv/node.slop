@@ -17,6 +17,9 @@
 //                                 "ok" and that to a cas is "yes" or "no". A get2
 //                                 returns both texts in order with a tab between
 //                                 them. A put2 returns "ok".
+//   replace NODE                 Ask to give NODE's vote to the spare.
+//   replaced NODE                The node actually replaced. All attempts, even
+//                                competing ones, learn the same committed result.
 //   elsewhere NODE TERM           Ask node NODE-1. If NODE is 0, ask any other one.
 //   refused REQUEST               This can't be a request.
 // Every client needs a NAME of its own, and its requests have rising numbers from 1 on. If
@@ -29,7 +32,7 @@
 // The nodes remember the last write number and answer for each NAME forever. A
 // repeat gets that answer and older writes get no answer. Use few names and keep them.
 // A client that has forgotten its number needs a new name.
-use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,ReadIndex,read_index,can_read,hear,tell,put,bad}
+use examples.replicated_kv.raft.{Problem,Raft,Send,new_raft,with_spare,has_spare,replacement,replaced,retiring,next_field,next_number,start_raft,tick_raft,save_raft,save_and_send,is_leader,known_leader,term,committed,base,size,snapshot,command,add_command,compact,ReadIndex,read_index,can_read,hear,tell,put,bad}
 use examples.replicated_kv.store.{Request,Store,new_store,read_request,is_read,command_for,text_of,last_number,last_answer,apply,state_text,load_state}
 use std.files.{Load,Save}
 use std.option.{Option}
@@ -37,17 +40,25 @@ use std.option.{Option}
 // applied has one number, the last entry that the store knows. Once there are limit more
 // than in the snapshot, the node takes a new one.
 //
+// admins holds the senders waiting to hear which voter was replaced.
 // asked has three numbers for each name: the client that asked for its last write,
 // the number of that request and the term of this node then. waiting has the client and
 // the three fields of its ReadIndex for each pending read.
 pub type Server = {
   raft:Raft,store:Store,applied:Words,limit:usize,
-  names:WordMap,asked:Words,reads:Strings,waiting:Words
+  admins:Words,names:WordMap,asked:Words,reads:Strings,waiting:Words
 }
 
 // A node that hasn't read its files yet
 pub fn new_server(id nodes limit:usize)->Server !{alloc,state} =
-  Server(new_raft(id,nodes),new_store(),words(1),limit,word_map(),words(0),strings(),words(0))
+  Server(new_raft(id,nodes),new_store(),words(1),limit,words(0),word_map(),words(0),strings(),words(0))
+
+// The last machine follows the log without a vote until one voter is replaced.
+pub fn new_with_spare(id nodes limit:usize)->Server !{alloc,state} = {
+  let server=new_server(id,nodes,limit)
+  with_spare(server.raft)
+  server
+}
 
 pub fn start[W](world:W,server:Server,path:Bytes,load:Load[W],store:Save[W])->Result[Unit,Problem] = {
   let raft=server.raft
@@ -57,6 +68,7 @@ pub fn start[W](world:W,server:Server,path:Bytes,load:Load[W],store:Save[W])->Re
   for n in base(raft)+1..size(raft)+1 {
     let line=command(raft,n)
     if line=="" { continue }
+    if retiring(raft,line)!=bad() && replacement(raft)==n { continue }
     match read_request(line) {
       Some(request) => { if is_read(request) { return Err(Damaged) } },
       None => { return Err(Damaged) }
@@ -80,17 +92,35 @@ pub fn receive[W](world:W,server:Server,path:Bytes,from:usize,line:Bytes,store:S
 fn finish[W](world:W,server:Server,path:Bytes,store:Save[W],send:Send[W])->Result[Unit,Problem] =
   if go_on(server) then save_and_send(world,server.raft,path,store,send) else Err(Damaged)
 
-fn hear_client(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = match read_request(line) {
-  Some(request) => {
-    if !is_leader(server.raft) {
-      let reply=buffer()
-      buf_append(reply,"elsewhere")
-      put(reply,known_leader(server.raft))
-      put(reply,term(server.raft))
-      tell(server.raft,from,buf_bytes(reply))
-    } else if is_read(request) { ask_for_read(server,from,line) } else { ask_for_change(server,from,request) }
-  },
-  None => tell(server.raft,from,join_bytes("refused\t",line))
+fn redirect(raft:Raft,from:usize)->Unit !{alloc,state} = {
+  let reply=buffer()
+  buf_append(reply,"elsewhere")
+  put(reply,known_leader(raft))
+  put(reply,term(raft))
+  tell(raft,from,buf_bytes(reply))
+}
+
+fn hear_client(server:Server,from:usize,line:Bytes)->Unit !{alloc,state} = {
+  let raft=server.raft
+  let id=retiring(raft,line)
+  if id!=bad() {
+    if !is_leader(raft) {
+      redirect(raft,from)
+      return ()
+    }
+    for i in 0..word_len(server.admins) { if word_get(server.admins,i)==from { return () } }
+    word_push(server.admins,from)
+    if replacement(raft)==0 {
+      let n=add_command(raft,join_bytes("replace\t",join_bytes(number_text(id),"\t")))
+    }
+    return ()
+  }
+  match read_request(line) {
+    Some(request) => {
+      if !is_leader(raft) { redirect(raft,from) } else if is_read(request) { ask_for_read(server,from,line) } else { ask_for_change(server,from,request) }
+    },
+    None => tell(raft,from,join_bytes("refused\t",line))
+  }
 }
 
 fn ask_for_change(server:Server,from:usize,request:Request)->Unit !{alloc,state} = {
@@ -176,7 +206,13 @@ fn answer_reads(server:Server)->Unit !{alloc,state} = {
 fn go_on(server:Server)->Bool !{alloc,state} = {
   let raft=server.raft
   if base(raft)>word_get(server.applied,0) {
-    if !load_state(server.store,snapshot(raft)) { return false }
+    let mut state=snapshot(raft)
+    if has_spare(raft) {
+      if next_field(mut state)!="spare" || state=="" || state[state.len-1]!=9 { return false }
+      let spare=next_number(mut state)
+      if spare>=raft.nodes || spare!=raft.nodes-1 && replacement(raft)!=base(raft) { return false }
+    }
+    if !load_state(server.store,state) { return false }
     word_set(server.applied,0,base(raft))
   }
   for n in word_get(server.applied,0)+1..committed(raft)+1 {
@@ -186,12 +222,21 @@ fn go_on(server:Server)->Bool !{alloc,state} = {
         apply(server.store,request)
         answer(server,request)
       },
-      // Only a new leader's empty entry has no command.
-      None => { if command(raft,n)!="" { return false } }
+      // A new leader's empty entry and the membership change have no key.
+      None => { if command(raft,n)!="" && n!=replacement(raft) { return false } }
     }
     word_set(server.applied,0,n)
   }
+  if replacement(raft)>0 && replacement(raft)<=committed(raft) {
+    for i in 0..word_len(server.admins) {
+      tell(raft,word_get(server.admins,i),join_bytes("replaced\t",number_text(replaced(raft))))
+    }
+    word_truncate(server.admins,0)
+  } else if !is_leader(raft) { word_truncate(server.admins,0) }
   answer_reads(server)
-  if committed(raft)-base(raft)>=server.limit { compact(raft,committed(raft),state_text(server.store)) }
+  // Remember the change as soon as it commits. Otherwise a retired node
+  // could wake up thinking it still needed to finish its own replacement.
+  let changed=base(raft)<replacement(raft) && replacement(raft)<=committed(raft)
+  if changed || committed(raft)-base(raft)>=server.limit { compact(raft,committed(raft),state_text(server.store)) }
   true
 }
