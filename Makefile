@@ -516,7 +516,7 @@ tests-apps:
 	    tools.test_sdiff tools.test_sparallel benchmarks.blood.test_campaign benchmarks.blood.test_memory \
 	    benchmarks.blood.test_options benchmarks.blood.test_run benchmarks.blood.test_saved \
 	    benchmarks.blood.test_series benchmarks.test_baseline benchmarks.test_guided benchmarks.test_kernels \
-	    benchmarks.test_bend benchmarks.test_trials benchmarks.verified_python.test_verify lab.test_slop lab.test_tokens
+	    benchmarks.test_apps benchmarks.test_bend benchmarks.test_trials benchmarks.verified_python.test_verify lab.test_slop lab.test_tokens
 
 # Opt in to building and executing deliberately edited native compilers.
 test-repairs: all
