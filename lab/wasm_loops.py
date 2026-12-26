@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from . import integer_kernel as kernel, linked_memory, loop_samples, machine_words, replay_terms
+from . import address_ranges, integer_kernel as kernel, linked_memory, loop_nests, loop_samples, machine_words, replay_terms, search_loops
 from .contracts import Rejected
 from .induction import PROOF_ONLY, loop_parts
 from .wasm_binary import Invalid
@@ -26,12 +26,13 @@ MAX_FRAMES = 32
 MAX_PLACES = 4
 MEMORY = -1  # the last item of a state, after all of its locals
 BEFORE = -2  # what the memory held when the function that owns a claim began
+FIRST = "first"  # marks what a counter held when its loop began
 BINDINGS = ("bind", "typed_bind", "mutable", "typed_mutable")
 # A guess that has no meaning in some state is simply not a fact about it.
 UNUSABLE = (Rejected, KeyError, ValueError, TypeError, AttributeError, IndexError, kernel.Invalid)
 
 
-@dataclass
+@dataclass(eq=False)
 class Loop:
     """What every path back to the start of a loop must preserve."""
 
@@ -40,8 +41,23 @@ class Loop:
     facts: list = field(default_factory=list)
     measure: object = None
     edges: list | None = None  # Only while looking for facts.
-    nested: bool = False       # Whether that search met another loop inside.
+    inner: list = field(default_factory=list)  # The loops that this search met inside.
+    begin: tuple = ()          # When such a loop starts and with what state.
+    deep: bool = False         # Whether to learn about the loops inside too.
+    open: bool = False         # Whether that is going on now.
+    at: int = 0                # Where its body starts.
+    entry: object = None       # When it runs, and with which locals.
+    start: list | None = None
+    order: tuple = ()
+    carried: tuple = ()        # Changed locals that the body reads before it writes them.
+    outer: object = None
+    known: list = ()           # What the checker assumes from each fact.
+    indexes: list = ()         # Where the source is, as machine expressions.
     otherwise = None           # A loop never has an else branch.
+
+    def inside(self):
+        """The loops in its body, in the order in which they start."""
+        return [loop for inner in self.inner for loop in (inner, *inner.inside())]
 
     def again(self, proof, guard, state):
         """Check one path back to the start."""
@@ -51,8 +67,12 @@ class Loop:
         if self.measure is None:
             raise Invalid("unexpected branch back to the start of a loop")
         ops = proof.ops
-        for fact in self.facts:
-            proof.require(ops.Implies(guard, fact(state)), "can break a loop invariant")
+        for j, fact in enumerate(self.facts):
+            known = self.known[j] if self.known else ()
+            parts = proof.pieces(fact(state))
+            for i, part in enumerate(parts):
+                near = known[i:i+1] if len(parts) == len(known) > 1 else ()
+                proof.require(ops.Implies(guard, part), "can break a loop invariant", near)
         before, after = self.measure(self.head), self.measure(state)
         proof.require(ops.Implies(guard, ops.And(0 <= after, after < before)), "can repeat a loop without progress",
                       before=before, after=after)
@@ -67,6 +87,7 @@ class Fact:
     ranged: bool                   # Whether it contains all(...).
     words: frozenset = frozenset()  # The names of the changing locals in it.
     equation: bool = False          # Whether it ties some of them together exactly.
+    instead: object = None          # A weaker claim to try if this one fails.
 
 
 @dataclass(frozen=True)
@@ -94,7 +115,8 @@ class Trial:
 
     trial = True
 
-    def __init__(self, proof, loop=None, entry=None):
+    def __init__(self, proof, loop=None, entry=None, *, wraps=None):
+        self.wraps = wraps
         self.proof = proof
         self.loop = loop
         self.entry = entry  # what holds whenever the loop begins
@@ -115,7 +137,7 @@ class Trial:
         return self.proof.ops.And(self.entry, guard) if self.loop else None
 
     def address(self, word, offset, guard):
-        address = self.unwrapped(word, guard, self.simplify(word)) if self.outputs else word
+        address = self.unwrapped(word, guard, self.simplify(word)) if self.outputs or self.wraps else word
         return address+offset if offset else address
 
     def load(self, word, offset, size, guard, memory):
@@ -132,7 +154,12 @@ class Trial:
 
     # Dropping a wrap takes a proof. Only the search for facts gains from it.
     def unwrapped(self, word, guard, otherwise):
+        if self.wraps:
+            return self.wraps.unwrapped(self.proof, word, guard, otherwise)
         return self.proof.unwrapped(word, self.within(guard) if self.outputs else guard, otherwise) if self.loop else otherwise
+
+    def flags(self, both, x, y, guard):
+        return self.wraps.flags(self.proof, both, x, y, guard) if self.wraps else None
 
     def amount(self, word, bits, guard):
         return self.proof.amount(word, bits, guard) if self.loop else word % bits
@@ -164,9 +191,22 @@ class Source:
     types: dict = field(default_factory=dict)
     initial: dict = field(default_factory=dict)  # each local's first value
     slices: list = field(default_factory=list)   # parts of an argument that a loop may walk through
+    counters: set = field(default_factory=set)   # the variables of built-in searches
+    loops: list = field(default_factory=list)    # the claims of each loop by itself
+    frames: dict = field(default_factory=dict)   # a number for each chain of calls
+    given: dict = field(default_factory=dict)    # what a local held when it was set, if that can change
 
 
-def source(proof):
+@dataclass(frozen=True)
+class Part:
+    """The claims about one source loop."""
+
+    key: tuple
+    facts: list
+    measures: list
+
+
+def source(proof, *, tracked=False):
     """Collect the loops of a function and of every helper that it calls.
 
     The compiler copies a helper into its caller, where the helper's loop runs
@@ -180,11 +220,13 @@ def source(proof):
     root = proof.spec.exports.get(proof.name)
     frames = iter(range(MAX_FRAMES))
 
-    def gather(fn, given):
+    def gather(fn, given, path=()):
         frame = next(frames, None)
         if frame is None:
             return
+        found.frames[path] = frame
         check, known, nodes = proof.contract(fn), set(), []
+        ops = check.ops
         entry = {name: Claim(claim.used, lambda env, claim=claim: claim.build({**env, MEMORY: env.get(BEFORE)}))
                  for name, claim in given.items()}
 
@@ -198,6 +240,7 @@ def source(proof):
         def claim(parts, build):
             # A value can mention only names that come before it.
             words = {part.text for part in preorder_all(*parts) if part.kind == "NAME"}
+            words -= {part.args[0].text for part in preorder_all(*parts) if part.kind == "lambda"}
             guessed = [name for name in sorted(words) if name in known]
             settled = {name: given[name] for name in sorted(words) if name in given and name not in known}
             used = [*((frame, name) for name in guessed), *(key for claim in settled.values() for key in claim.used)]
@@ -217,30 +260,67 @@ def source(proof):
             limit = value(bound)
             return claim([index, bound], lambda scope, env: rule(scope[index.text], limit.build(env)))
 
+        def unknown(label, ty):
+            """A value that only the linked code holds, so the search has to guess where."""
+            key = frame, f"{label} {len(found.types)}"
+            found.types[key] = ty
+            return Claim((key,), lambda env: env[key])
+
+        def scan(name, view, *terms):
+            """The loop of a built-in search or test. The linked code has one where the source has a call."""
+            if part := search_loops.inner(name, view, terms, unknown):
+                scan(*part)
+            first, at, terms = search_loops.split(name, terms, Claim((), lambda env: ops.IntVal(0)))
+            limit = terms[0] if name in search_loops.COMPARISONS else view
+            with suppress(*UNUSABLE):
+                if limit.build({}).literal is not None:
+                    return  # The compiler tests the bytes of a literal one by one.
+            (key,) = unknown(name, "usize").used
+            found.initial[key] = first
+            found.counters.add(key)
+
+            def about(rule, *parts):
+                used = tuple(dict.fromkeys((*(name for part in parts for name in part.used), key)))
+                return Claim(used, lambda env: rule(env[FIRST, key], env[key], *(part.build(env) for part in parts)))
+
+            found.facts += [about(lambda *values: search_loops.passed(ops, name, *values), view, at, *terms),
+                            about(lambda first, here, all: here <= all.length, limit),
+                            about(lambda first, here, all: here < all.length, limit)]
+            found.measures.append(about(lambda first, here, all: here if name == "rfind_byte" else all.length-here, limit))
+
         def visit(node):
             if node.kind in PROOF_ONLY:
                 return
             if node.kind in BINDINGS or node.kind == "range_loop":
                 name, first = node.args[0].text, node.args[1 if node.kind == "range_loop" else -1]
-                if node.kind in ("bind", "typed_bind") and simple(program, first):
-                    given[name] = value(first)
+                start = value(first)
+                if node.kind in ("bind", "typed_bind") and simple(program, first) and not (tracked and start.used):
+                    given[name] = start
                 else:
                     known.add(name)
                     found.types[frame, name] = "usize" if node.kind == "range_loop" else node.ty
-                    found.initial[frame, name] = value(first)
+                    found.initial[frame, name] = start
+                    if node.kind in ("bind", "typed_bind") and simple(program, first):
+                        found.given[frame, name] = start
             if node.kind in ("loop", "range_loop"):
                 nodes.append(node)
             if node.kind == "slice":
                 found.slices.append(value(node))
             for child in node.args:
                 visit(child)
+            if node.kind == "compare" and node.args[0].ty == "Bytes":
+                scan("==", value(node.args[0]), value(node.args[2]))
+            if node.kind in ("call", "implicit_call") and node.args[0].text in search_loops.NAMES:
+                receiver = [claim([replace(node.args[0], text="self")], lambda scope, _: scope["self"])]
+                scan(node.args[0].text, *(receiver if node.kind == "implicit_call" else ()), *map(value, node.args[1:]))
             if node.kind == "call" and (target := program.functions.get(node.args[0].text)) is not None:
                 # Any other writable parameter is one of the caller's locals.
                 gather(target, {name: value(lent(arg) if mode == "exclusive_slice" else arg)
-                                for (name, _, mode), arg in zip(target.params, node.args[1:]) if mode != "exclusive"})
+                                for (name, _, mode), arg in zip(target.params, node.args[1:]) if mode != "exclusive"}, (*path, id(node)))
 
         visit(fn.body)
         for node in nodes:
+            before = len(found.facts), len(found.measures)
             rules, measure, _ = loop_parts(node)
             for rule in rules:
                 for part in conjuncts(rule.args[0]):
@@ -257,6 +337,7 @@ def source(proof):
             else:
                 found.facts += [value(part) for part in conjuncts(node.args[0])]
                 found.measures.append(value(measure))
+            found.loops.append(Part((frame, id(node)), found.facts[before[0]:], found.measures[before[1]:]))
 
     def argument(name):
         value = proof.inputs[name]
@@ -288,8 +369,9 @@ def preorder_all(*nodes):
 
 def simple(program, node):
     """Whether a contract could contain this expression. It then has one value wherever it appears."""
-    return not any(part.kind in ("block", "match", "try", "method", "implicit_call", "indirect_call") or
-                   part.kind == "call" and part.args[0].text in program.functions for part in preorder_all(node))
+    return not any(part.kind in ("block", "match", "try", "method", "implicit_call", "indirect_call") or part.kind == "call"
+                   and (part.args[0].text in program.functions or part.args[0].text in search_loops.byte_logic.SEARCHES)
+                   for part in preorder_all(node))
 
 
 def places(proof, source):
@@ -302,6 +384,17 @@ def places(proof, source):
             if not any(a.eq(c) and b.eq(d) for (a, b), (c, d) in product([place], found)):
                 found.append(place)
     return found[:MAX_PLACES]
+
+
+def held(proof, changed, start, ty, places):
+    """Machine expressions for a value that this loop leaves alone, such as the counter of a loop around it."""
+    if ty in proof.spec.program.bounds:
+        for i, (bits, word) in enumerate(start):
+            if (i not in changed and bits >= proof.spec.width(ty) and not proof.ops.is_int_value(word)
+                    and not any(word is raw for raw in proof.raw)):
+                yield lambda state, i=i: proof.simplify(proof.spec.decode(state[i][1], ty))
+                for low, _ in places:
+                    yield lambda state, i=i, low=low: proof.simplify(state[i][1])-low
 
 
 def readings(proof, changed, start, ty, places):
@@ -347,11 +440,13 @@ def ranked(proof, entry, changed, start, source, name, places, runs):
     return first, rest
 
 
-def translate(claim, choices, before=(None,)):
+def translate(claim, choices, start, begin=None, before=(None,)):
     """Fill in a source claim with combinations of machine expressions, up to a limit."""
-    for picks in islice(product(before, *(choices[name] for name in claim.used)), MAX_TRIES):
-        yield lambda state, picks=picks: claim.build(
-            {MEMORY: state[MEMORY][1], BEFORE: picks[0], **{name: pick(state) for name, pick in zip(claim.used, picks[1:])}})
+    for old, *picks in islice(product(before, *(choices[name] for name in claim.used)), MAX_TRIES):
+        chosen = dict(zip(claim.used, picks))
+        settled = {BEFORE: old, **{(FIRST, name): begin[name] if begin and name in begin else pick(start) for name, pick in chosen.items()}}
+        yield lambda state, chosen=chosen, settled=settled: claim.build(
+            {MEMORY: state[MEMORY][1], **settled, **{name: pick(state) for name, pick in chosen.items()}})
 
 
 def untouched(proof, start):
@@ -455,11 +550,16 @@ def remainders(proof, changed, start, head, runs):
                 yield claim
 
 
-def distinct(proof, entry, head, readings):
+def distinct(proof, entry, state, readings, runs, **options):
     """Keep one of several machine expressions that always agree."""
-    found = []
-    for reading in usable(readings, head):
-        if not any(proof.implied(entry, reading(head) == other(head)) for other in found):
+    found, states = [], [state for run in runs for state in run.states]
+
+    def agree(reading, other):
+        claim = reading(state) == other(state)
+        return loop_samples.holds(proof.ops, claim, states) and proof.implied(entry, claim, **options)
+
+    for reading in usable(readings, state):
+        if not any(agree(reading, other) for other in found):
             found.append(reading)
     return found
 
@@ -493,28 +593,29 @@ def plausible(proof, guesses, start, head, runs):
                         if new(guess) and loop_samples.holds(ops, guess(head), states)), MAX_GUESSES))
 
 
+def changing(ops, start, head):
+    """The names of the locals and memories that a loop changes."""
+    return {loop_samples.name(ops, part) for (_, was), (_, now) in zip(start, head) if was is not now
+            for part in ([array for _, array in now.changed] if isinstance(now, linked_memory.Unknown) else [now])}
+
+
+def scan(ops, term):
+    """The names of the words and memories in an expression, and whether it contains all(...)."""
+    bare, ranged, words = ops is replay_terms, False, set()
+    for part in address_ranges.visit(ops, term):
+        if part.op == "forall" if bare else ops.is_quantifier(part):
+            ranged = True
+        if part.op in ("Int", "array", "read") if bare else ops.is_const(part) and part.decl().kind() == ops.Z3_OP_UNINTERPRETED:
+            words.add(loop_samples.name(ops, part))
+    return words, ranged
+
+
 def noted(ops, guess, start, head):
     """A guess as a fact about the start of an iteration."""
     now = guess(head)
-    changing = {loop_samples.name(ops, part) for (_, was), (_, now) in zip(start, head) if was is not now
-                for part in ([array for _, array in now.changed] if isinstance(now, linked_memory.Unknown) else [now])}
-    bare, ranged, words = ops is replay_terms, False, set()
-    todo, seen = [now], set()
-    while todo:
-        term = todo.pop()
-        key = id(term) if bare else term.get_id()
-        if key in seen:
-            continue
-        seen.add(key)
-        if term.op == "forall" if bare else ops.is_quantifier(term):
-            ranged = True
-        if term.op == "Int" if bare else ops.is_const(term) and term.decl().kind() == ops.Z3_OP_UNINTERPRETED:
-            words.add(loop_samples.name(ops, term))
-        if bare and term.op == "read":
-            words.add(term.args[0])
-        todo.extend((arg for arg in term.args if isinstance(arg, replay_terms.Term)) if bare else term.children())
-    equation = now.op == "=" if bare else ops.is_eq(now)
-    return Fact(guess, now, ranged, frozenset(words & changing), equation and not ranged)
+    words, ranged = scan(ops, now)
+    equation = now.op == "=" if ops is replay_terms else ops.is_eq(now)
+    return Fact(guess, now, ranged, frozenset(words & changing(ops, start, head)), equation and not ranged)
 
 
 def follows(proof, guard, facts, claim, own=None, *, quick=False):
@@ -577,34 +678,127 @@ def inductive(proof, entry, start, head, edges, guesses, known=(), proved=None):
     return basis
 
 
-def enter(proof, live, slots, changed, needed, follow, position):
+def enter_nest(proof, live, slots, changed, follow, *, at, carried, outer):
+    """Replace what the loop changes by arbitrary values, then learn about them."""
+    if MEMORY in changed or proof.outputs:
+        raise Invalid("nested read proof needs a constant memory")
+    start = slots.copy()
+    if not proof.trial:
+        for loop in proof.planned:
+            if loop.at == at and resumes(proof, live, start, loop):
+                # The search for the loop around this one has already settled it.
+                proof.planned = [other for other in proof.planned if other is not loop]
+                if not loop.edges:
+                    return Loop(frozenset(changed), start)
+                return adopt(proof, live, slots, loop)
+    before = len(proof.domain), len(proof.parts)
+    head = slots.copy()
+    for i in changed:
+        head[i] = (slots[i][0], proof.wraps.word(proof, slots[i][0]) if proof.trial and proof.wraps else
+                   proof.arbitrary(slots[i][0]))
+    loop = Loop(frozenset(changed), head, edges=[], at=at, entry=live, start=start, order=changed, carried=carried,
+                outer=outer)
+    if proof.trial:
+        # Assume nothing about it yet. The search for the loop around it settles both.
+        if outer is not None:
+            outer.inner.append(loop)
+        slots[:] = head
+        return loop
+    loop = loop_nests.search(proof, loop, follow)
+    if loop.edges:
+        proof.passed.append(loop)
+        proof.planned += loop.inside()
+    del proof.domain[before[0]:], proof.parts[before[1]:]
+    # Without a branch back, the body runs once from the actual state.
+    return adopt(proof, live, slots, loop) if loop.edges else Loop(frozenset(changed), start)
+
+
+def resumes(proof, live, start, loop):
+    """Whether a loop starts here in the state that an earlier search expected."""
+    ops = proof.ops
+    return proof.implied(live, ops.And(loop.entry, *(now[1] == then[1] for now, then in zip(start[:-1], loop.start[:-1]))))
+
+
+def adopt(proof, live, slots, loop):
+    """Prove what the search suggested about a loop like any other claim. Then rely on it."""
+    from .codeproof import fail
+
+    ops, start = proof.ops, slots.copy()
+    if loop.measure is None:
+        why = ". It has to stop even if a caller breaks a requires clause" if proof.promised is not None else ""
+        fail("code_loop", f"cannot show that a loop in {proof.name} stops{why}", function=proof.name)
+    # A claim about any state can name only words that the checker knew before the loop. One from this
+    # iteration, or from a loop inside it, is another one next time. Then induction would show nothing.
+    given = {loop_samples.name(ops, word) for word, _ in proof.parts}
+    new = {f"machine_word_{k}" for k in range(proof.arbitrary_words)} - given
+    new.update(f"machine_memory_{k}" for k in range(1, proof.arbitrary_memories+1))
+    # A range can be empty on entry. Check dependencies at independent
+    # symbolic values too, before any constant bounds can erase them.
+    symbolic = start.copy()
+    for i in loop.order:
+        symbolic[i] = start[i][0], ops.Int(f"scope_check_{i}")
+    if (not {loop_samples.name(ops, loop.head[i][1]) for i in loop.order} <= new or
+            any(new & scan(ops, claim(state))[0] for claim in (*(fact.at for fact in loop.facts), loop.measure)
+                for state in (symbolic, start))):
+        raise Invalid("a fact about a loop depends on one of its iterations")
+    head = slots.copy()
+    for i in loop.order:
+        head[i] = loop.head[i]
+        proof.add(*head[i])
+    for fact in loop.facts:
+        for part in proof.pieces(fact.at(start)):
+            proof.require(ops.Implies(live, part), "can enter a loop in an unexpected state")
+    known, path = [], proof.simplify(live)
+    for fact in loop.facts:
+        known.append([ops.Implies(path, part) for part in proof.pieces(fact.at(head))])
+        (proof.ranges if fact.ranged else proof.domain).extend(known[-1])
+    proof.indexes += loop.indexes
+    slots[:] = head
+    return Loop(loop.changed, head, [fact.at for fact in loop.facts], loop.measure, known=known)
+
+
+def enter(proof, live, slots, changed, needed, follow, position, *, outer=None, nested=False):
     """Replace what the loop changes by arbitrary values, then learn about them.
 
     Only the first few locals, as many as needed, matter to the next iteration.
     """
     from .codeproof import fail
 
+    if not proof.outputs and MEMORY not in changed:
+        if proof.trial and proof.wraps:
+            return enter_nest(proof, live, slots, changed, follow, at=position, outer=outer, carried=changed[:needed])
+        if not proof.trial and (nested or proof.depth > 1 or any(loop.at == position for loop in proof.planned)):
+            # The compiler can introduce a nest with no matching source
+            # loop. If matching fails, try the ordinary proof on a fresh
+            # pass, which can establish independent counters separately.
+            if not source(proof).counters and (proof.depth > 1 or not proof.thorough):
+                if proof.depth <= 1:
+                    proof.skipped = True
+                return enter_nest(proof, live, slots, changed, follow, at=position, outer=outer, carried=changed[:needed])
     ops = proof.ops
     start = slots.copy()
     head = slots.copy()
     for i in changed:
         head[i] = (slots[i][0], proof.unknown_memory() if i == MEMORY else proof.arbitrary(slots[i][0]))
-    if proof.trial:
+    if proof.trial and not (proof.loop and proof.loop.deep):
         # An outer loop is looking for facts. Assume nothing about this one.
+        loop = Loop(frozenset(changed), head, edges=[], begin=(live, start))
         if proof.loop is not None:
-            proof.loop.nested = True
+            proof.loop.inner.append(loop)
         slots[:] = head
-        return Loop(frozenset(changed), head, edges=[])
-    before = len(proof.domain), len(proof.parts), len(proof.unknown)
+        return loop
+    assumed = proof.domain, proof.parts, proof.unknown, proof.ranges
+    before = [len(items) for items in assumed]
     proof.imagine(live, [word for i, (_, word) in enumerate(head) if i in changed and i != MEMORY])
 
     clean = before[0] + sum(i != MEMORY for i in changed)  # without anything but the range of each new word
 
     def forget():
-        del proof.domain[before[0]:], proof.parts[before[1]:], proof.unknown[before[2]:]
+        for items, size in zip(assumed, before):
+            del items[size:]
 
-    def attempt():
-        trial = Loop(frozenset(changed), head, edges=[])
+    def attempt(deep=False):
+        trial = Loop(frozenset(changed), head, edges=[], begin=(live, start), deep=deep)
         follow(Trial(proof, trial, live), trial, head.copy())
         return trial
 
@@ -613,17 +807,21 @@ def enter(proof, live, slots, changed, needed, follow, position):
         # Nothing branches back, so the body runs once from the actual state.
         forget()
         return Loop(frozenset(changed), start)
-    # A loop inside this one has an unknown state, which no run can follow.
-    runs = [] if trial.nested else loop_samples.runs(
-        proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
+    known = source(proof)
+    if known.counters:
+        runs = loop_samples.sequences(proof, proof.domain[:before[0]], proof.ranges, trial)
+        proof.entered.append(trial)
+        entered = len(proof.entered)
+    else:
+        runs = [] if trial.inner else loop_samples.runs(
+            proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
     proof.samples.extend(state for run in runs for state in run.states)
     if runs:
         proof.pool.states.extend(state for run in runs for state in run.states)
-    known = source(proof)
     near = places(proof, known)
     order = changed[:needed]
     if needed < sum(i != MEMORY for i in changed):
-        if proof.thorough:
+        if proof.thorough or known.counters:
             order = tuple(i for i in changed if i != MEMORY)
         else:
             proof.skipped = True
@@ -632,21 +830,38 @@ def enter(proof, live, slots, changed, needed, follow, position):
               for (i, j), ratio in loop_samples.ratios(ops, [head[i][1] for i in order], runs).items()}
     choices = {name: ranked(proof, live, tried, start, known, name, near, runs)
                for name in dict.fromkeys(name for claim in (*known.facts, *known.measures) for name in claim.used)}
-    likely = {name: first for name, (first, _) in choices.items()}
+    likely = {name: first if not known.counters or name in known.counters else [
+                  *first, *distinct(proof, live, start, held(proof, tried, start, known.types[name], near), runs, quick=True)]
+              for name, (first, _) in choices.items()}
+    begin = {}
+    for name in known.counters:
+        if likely.get(name):
+            with suppress(*UNUSABLE):
+                begin[name] = known.initial[name].build({MEMORY: start[MEMORY][1]})
     others = {name: rest for name, (_, rest) in choices.items()}
     # The compiler can start a counter elsewhere, for instance after moving
     # one iteration out of the loop. Try that only for facts on one local.
-    single = [claim for claim in known.facts if len(claim.used) == 1]
+    single = [] if proof.trial else [claim for claim in known.facts if len(claim.used) == 1 and
+                                     not (claim.used[0] in known.counters and likely[claim.used[0]])]
     # A helper can begin with the memory of this loop or that of the call.
     olds = [start[MEMORY][1], *([proof.start] if start[MEMORY][1] is not proof.start else [])]
 
     def suggest(likely, wanted=None):
-        guesses = [*(fact for claim in known.facts for fact in translate(claim, likely, olds)),
+        # A trial may have used temporary names from the outer search.
+        # Only carry guesses over if their dependencies still exist here.
+        suggestions = proof.suggestions.get(position, ())
+        if suggestions:
+            available = {loop_samples.name(ops, term) for term in (*(word for word, _ in proof.parts), *proof.unknown)}
+            suggestions = [guess for guess in usable(suggestions, start)
+                           if not any(name.startswith(("machine_word_", "machine_memory_"))
+                                      for name in scan(ops, guess(start))[0]-available)]
+        guesses = [*suggestions,
+                   *(fact for claim in known.facts for fact in translate(claim, likely, start, begin, olds)),
                    *(untouched(proof, start) if MEMORY in tried else ()),
                    *(lockstep(proof, tried, start, head, near, runs) if proof.outputs else ()),
                    *(remainders(proof, order, start, head, runs) if proof.outputs else ()),
                    *islice(bounds(proof, tried, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
-                   *(fact for claim in single for fact in translate(claim, others))]
+                   *(fact for claim in single for fact in translate(claim, others, start))]
         if wanted is not None:
             guesses = [guess for guess in usable(guesses, start) if noted(ops, guess, start, head).ranged == wanted]
         return plausible(proof, guesses, start, head, runs)
@@ -658,7 +873,7 @@ def enter(proof, live, slots, changed, needed, follow, position):
             for guard, state in trial.edges)
 
     kept, measure = [], None
-    recipe = None if proof.thorough else proof.recipes.get(position)
+    recipe = None if proof.thorough or known.counters else proof.recipes.get(position)
     if recipe is not None:
         # An earlier path came here with other values. Its facts often hold for this one as well.
         plain, ranged, tried_before = recipe
@@ -676,7 +891,7 @@ def enter(proof, live, slots, changed, needed, follow, position):
             trial, kept = attempt(), []
     if measure is not None:
         pass
-    elif proof.outputs:
+    elif proof.outputs or trial.inner and known.counters:
         # Which slice an address belongs to is only clear once the counters
         # have bounds. Learn those first and follow the body again.
         guesses, settled = suggest(likely, False), []
@@ -685,8 +900,17 @@ def enter(proof, live, slots, changed, needed, follow, position):
         del proof.domain[clean:]
         for fact in kept:
             proof.learn(live, fact.now)
-        trial = attempt()
-        likely = {name: distinct(proof, live, head, some) for name, some in likely.items()}
+        if trial.inner and known.counters:
+            size = len(proof.ranges)
+            proof.domain.append(live)
+            trial.open = True
+            trial = attempt(deep=True)
+            proof.entered[entered-1].open = False
+            del proof.entered[entered:]
+            trial.edges = [(ops.And(guard, *proof.ranges[size:]), state) for guard, state in trial.edges]
+        else:
+            trial = attempt()
+        likely = {name: distinct(proof, live, head, some, runs) for name, some in likely.items()}
         guesses = [*suggest(likely, True), *(guess for guess in guesses if not any(guess is fact for fact in settled))]
     else:
         guesses = suggest(likely)
@@ -694,19 +918,28 @@ def enter(proof, live, slots, changed, needed, follow, position):
         kept += inductive(proof, live, start, head, trial.edges, guesses, kept)
     if measure is None and proof.promised is not None:
         # An invariant can depend on a precondition, such as sorted input.
-        rest = (fact for claim in known.facts for fact in translate(claim, likely, olds))
+        rest = (fact for claim in known.facts for fact in translate(claim, likely, start, begin, olds))
         rest = plausible(proof, rest, start, head, [run for run in runs if run.kept])
         rest = [lambda state, fact=fact: proof.kept(fact(state)) for fact in rest]
         kept += inductive(proof, live, start, head, trial.edges, rest, kept)
 
-    options = [*(m for claim in known.measures for m in translate(claim, likely)),
+    if proof.trial:
+        # Suggestions from finding an inner loop can guide the real proof.
+        # Check each one again on entry and on every branch back.
+        forget()
+        proof.suggestions.setdefault(position, []).extend(fact.at for fact in kept)
+        for fact in kept:
+            proof.learn(live, fact.now, ranged=fact.ranged)
+        slots[:] = head
+        return Loop(frozenset(changed), head, edges=[])
+    options = [*(m for claim in known.measures for m in translate(claim, likely, start, begin)),
                *readings(proof, tried, start, "usize", near)]
     measure = measure or next(filter(shrinks, usable(options, start)), None)
     if measure is not None and proof.outputs:
         proof.recipes[position] = ([fact.at for fact in kept if not fact.ranged], [fact.at for fact in kept if fact.ranged], measure)
     forget()
     if measure is None:
-        why = ". It has another loop inside, which this checker can rarely follow" if trial.nested else ""
+        why = ". It has another loop inside, which this checker can rarely follow" if trial.inner or trial.deep else ""
         if proof.promised is not None:
             why += ". It has to stop even if a caller breaks a requires clause"
         fail("code_loop", f"cannot show that a loop in {proof.name} stops{why}", function=proof.name)

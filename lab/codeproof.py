@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from itertools import combinations, product
+from functools import cached_property
 import re
 
 if __package__:
@@ -65,7 +66,7 @@ def local_computation(program, fn, *, wasm=False):
         current = program.functions[symbol]
         if (set(current.effects) - {"state"} or current.stdin or symbol in program.recursive or
                 symbol in program.static.sites or program.output.used[symbol] or not wasm and any(loops(current.body))
-                or not slices and current.body.uses_arrays(skip_assert_literals=True)):
+                or not wasm and current.body.uses_arrays(skip_assert_literals=True)):
             return False
         todo.extend(program.runtime_calls[current.symbol])
     return True
@@ -289,6 +290,7 @@ class Obligation:
     """
     trial = False
     loop = None  # Only a trial follows a single loop.
+    unrolled = False  # Whether the compiler wrote out an inner loop.
 
     def __init__(self, spec, name, pages=(1, PAGE)):
         self.ops = spec.program.ops
@@ -332,7 +334,12 @@ class Obligation:
         self.reads = set()   # positions of the instructions that read memory
         self.writes = set()
         self.loops = set()   # and of the loops that can repeat
+        self.entered = []    # the loops so far, in order, for running a later one on small inputs
+        self.suggestions = {}  # guesses about a loop inside another, by position
         self.arbitrary_words = self.arbitrary_memories = 0
+        self.passed = []     # loops that a search has settled, each with those in its body
+        self.planned = []    # those in a body that the checker has yet to reach
+        self.indexes = []    # where the source is in each loop so far
         abi = iter(enumerate(self.params))
         for param, ty, mode in params:
             if linked_slice(ty, mode):
@@ -396,6 +403,21 @@ class Obligation:
         (a, n), (b, m) = left, right
         return self.ops.Or(n == 0, m == 0, a+n <= b, b+m <= a)
 
+    @cached_property
+    def depth(self):
+        """How many loops of the source run inside each other at most."""
+        from . import loop_nests
+        fn = self.spec.exports.get(self.name)
+        return 0 if fn is None or self.outputs else loop_nests.depth(self.spec.program, fn.symbol)
+
+    def pieces(self, claim):
+        """The claims to prove one at a time. Those about ranges inside other ranges are hard enough by themselves."""
+        from . import address_ranges, machine_words
+        if self.depth < 2:
+            return claim,
+        parts = machine_words.conjuncts(self.ops, claim)
+        return [piece for part in parts for piece in address_ranges.columns(self.ops, part)] if self.unrolled else parts
+
     def kept(self, claim):
         """A claim that only a caller who keeps the preconditions can rely on."""
         return claim if self.promised is None else self.ops.Implies(self.promised, claim)
@@ -405,7 +427,7 @@ class Obligation:
         from .address_ranges import Addresses
         check = Check(self.spec.program, fn)
         if self.regions:
-            check.ops = Addresses(self.ops)
+            check.ops = Addresses(self.ops, spelled=self.unrolled)
         return check
 
     def simplify(self, term):
@@ -416,9 +438,12 @@ class Obligation:
         """A machine word with no known value, such as a local at the top of a loop."""
         word = self.ops.Int(f"machine_word_{self.arbitrary_words}")
         self.arbitrary_words += 1
+        self.add(bits, word)
+        return word
+
+    def add(self, bits, word):
         self.parts.append((word, bits))
         self.domain.append(self.ops.And(0 <= word, word < 1 << bits))
-        return word
 
     def unknown_memory(self):
         """Any contents of the writable slices, such as at the top of a loop that writes."""
@@ -458,7 +483,8 @@ class Obligation:
                     return original
         return value
 
-    def require(self, condition, message, **observed):
+    def require(self, condition, message, near=(), /, **observed):
+        """Prove a claim or report how it can fail. Without a solver, try the nearby facts about ranges first."""
         self.count += 1
         original = condition
         domain, ranges = self.assumed(condition)
@@ -469,7 +495,7 @@ class Obligation:
             condition = machine_words.simplify(self.ops, condition, self.parts, self.signed_parts)
         if self.spec.program.replaying:
             from . import linked_integer
-            linked_integer.require(self, domain, ranges, condition, message, observed, original)
+            linked_integer.require(self, domain, ranges, condition, message, observed, original, near)
             return
         import z3
         if self.outputs and z3.is_implies(original) and self.implied(*original.children(), self.ranges):
@@ -513,6 +539,13 @@ class Obligation:
             outcome, solver = refuted(context, [plain, *extra], limits)
         shorten = outcome == z3.sat and self.regions
         model = solver.model() if outcome == z3.sat else None
+        if outcome == z3.unknown and self.ranges and self.indexes:
+            from .address_ranges import instance, outermost
+            # Facts that arrive one by one can lead the solver astray. Start over with all of them.
+            # A claim about all rows also holds for this one, but the solver may not think of it.
+            here = [z3.Implies(claim, instance(z3, claim, i)) for claim in outermost(z3, condition) for i in self.indexes]
+            if self.entails(z3.BoolVal(True), condition, [*self.ranges, *here]):
+                return
         if outcome == z3.unknown:
             from . import contracts, second_tries
             # Keep every product abstraction and every range of the final try.
@@ -618,7 +651,10 @@ class Obligation:
     def learn(self, guard, fact, *, ranged=False):
         """Note a proved fact that holds on one path and on every path that continues it."""
         entry = self.ops.Implies(self.simplify(guard), fact)
-        self.learned[id(entry)] = entry, self.keys(guard), fact
+        # A search inside another loop has to pass its guarded facts back
+        # to the outer loop, whose path can join several of those branches.
+        if not self.entered or self.outputs:
+            self.learned[id(entry)] = entry, self.keys(guard), fact
         (self.ranges if ranged else self.domain).append(entry)
 
     def keys(self, guard):
@@ -736,6 +772,20 @@ class Obligation:
         query = question.translate(context), self.products.hide(z3.And(*ranges))[0].translate(context)
         return refuted(context, query, SHORT)[0] == z3.unsat
 
+    def entails(self, guard, claim, ranges):
+        """Like implied, but with more time and all the ranges from the start."""
+        ops = self.ops
+        if self.spec.program.replaying:
+            from . import linked_integer
+            return linked_integer.entailed(self, guard, claim, ranges)
+        import z3
+        context = z3.Context()
+        probe = z3.Solver(ctx=context)
+        probe.set(random_seed=0, rlimit=1_000_000)
+        question, = self.products.hide(z3.And(*self.domain, *ranges, guard, ops.Not(claim)))
+        probe.add(question.translate(context))
+        return probe.check() == z3.unsat
+
     def unwrapped(self, word, guard, otherwise):
         """The sum behind a 32-bit word, if it stays in range on this path."""
         from . import machine_words
@@ -746,6 +796,28 @@ class Obligation:
                 if self.implied(guard, self.ops.And(0 <= sum_, sum_ < 1 << 32)):
                     return sum_
         return otherwise
+
+    def flags(self, both, x, y, guard):
+        """Join two locals that hold 0 or 1 on this path, as in a nested loop that remembers what it found."""
+        ops = self.ops
+        if self.depth > 1:
+            from .loop_nests import flag, small
+            if self.implied(guard, small(ops, x, y)):
+                return flag(ops, both, x, y)
+        return None
+
+    def chosen(self, word, guard):
+        """The side of a select that this path always takes, if there is one."""
+        from . import machine_words
+        while (parts := machine_words.choice(self.ops, word)) is not None:
+            test, yes, no = parts
+            if self.implied(guard, test):
+                word = yes
+            elif self.implied(guard, self.ops.Not(test)):
+                word = no
+            else:
+                break
+        return word
 
     def exact(self, word, guard):
         return self.unwrapped(word, guard, self.simplify(word))
@@ -884,7 +956,7 @@ class Obligation:
         for i in range(size):
             query = linked_memory.Query(ops, region, guard is not None and (
                 lambda claim: self.implied(guard, claim, quick=True)))
-            byte = query.byte(memory, address+i if i else address)
+            byte = query.byte(memory, linked_memory.further(ops, address, i))
             # Each address in the model holds a byte, whatever the host or an
             # earlier iteration wrote. Say so only about unknown contents. A
             # stored byte can have been simplified for its own path.
@@ -964,7 +1036,11 @@ class Obligation:
         if fn.result != "Unit":
             if self.split_paths and guard is not None:
                 result = self.exact(result, guard)
-            out = self.spec.decode(result, fn.result)
+                if self.depth > 1:
+                    result = self.chosen(result, guard)
+            from . import machine_words
+            flag = machine_words.predicate_bit(self.ops, result) if fn.result == "Bool" else None
+            out = self.spec.decode(result, fn.result) if flag is None else flag
             if self.split_paths:
                 out = self.simplify(out)
             # Narrow returns must be properly extended to the ABI width. In
@@ -975,7 +1051,8 @@ class Obligation:
         check = self.contract(fn)
         for clause in fn.post:
             promise = check.predicate(clause, {**self.inputs, **after}, self.inputs)
-            check_return(self.kept(promise), "can violate its Slop postcondition", **after)
+            for part in self.pieces(promise):
+                check_return(self.kept(part), "can violate its Slop postcondition", **after)
 
         self.settle()
         if self.expected is not None:

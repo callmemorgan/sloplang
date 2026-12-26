@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [verified-wasm, verified-writes, verified-buffers, verified-library, verified-replay, verified-data, verified-language, verified-code, verified-models, verified-contracts, verified-examples]
+        group: [verified-wasm, verified-searches, verified-writes, verified-buffers, verified-library, verified-replay, verified-data, verified-language, verified-code, verified-models, verified-contracts, verified-examples]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

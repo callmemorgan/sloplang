@@ -13,7 +13,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import reduce
-from itertools import repeat
+from itertools import count
 import math
 import operator
 import sys
@@ -246,7 +246,10 @@ class Run:
             return {"function": fn.name, "file": program.paths[fn.file]}
         return value.label if value.payload is None else {value.label: self.encode(value.payload)}
 
-    def invoke(self, fn, env):
+    def head(self, node, env, turn, more):
+        """A loop has just decided whether to go on. A subclass can keep a record."""
+
+    def invoke(self, fn, env, call=None):
         """Run one call. Its writable parameters keep their final values in env."""
         if self.calls == CALLS[self.program.data["usize_bits"]]:
             raise Unsupported("the run has too many active calls")
@@ -410,14 +413,17 @@ class Body(Frame):
     def loop(self, node):
         _, measure, body = loop_parts(node)
         counted = measure is None
-        for i in range(self.expr(node.args[1]), self.expr(node.args[2])) if counted else repeat(None):
+        low, high = (self.expr(part) for part in node.args[1:3]) if counted else (0, None)
+        for turn in count():
             self.run.spend()
             if counted:
-                self.env[node.args[0].text] = i
-            elif self.expr(node.args[0]):
-                before = self.expr(measure)
-            else:
+                self.env[node.args[0].text] = low+turn
+            more = low+turn < high if counted else self.expr(node.args[0])
+            self.run.head(node, self.env, turn, more)
+            if not more:
                 break
+            if not counted:
+                before = self.expr(measure)
             try:
                 for item in body:
                     self.step(item)
@@ -504,7 +510,7 @@ class Body(Frame):
         program, implicit = self.program, node.kind == "implicit_call"
         name, args = node.args[0].text, node.args[1:]
         if name in program.functions:
-            return self.apply(name, args, implicit)
+            return self.apply(name, args, implicit, node)
         if built := self.construct(node):
             return built
         if chunk_logic.visitor(node):
@@ -534,7 +540,7 @@ class Body(Frame):
             return FUNCTIONS[name][1](*values)
         raise Unsupported(f"no concrete rule for {name}")
 
-    def apply(self, symbol, args, implicit=False):
+    def apply(self, symbol, args, implicit=False, call=None):
         """Call a function, then store its writable parameters in the places they came from."""
         target = self.program.functions[symbol]
         # Arguments run once from left to right. The compiler keeps later
@@ -555,7 +561,7 @@ class Body(Frame):
                 values.append(self.expr(arg))
             places.append([part.text for part in place.args])
         env = dict(zip(parameters(target), values, strict=True))
-        result = self.run.invoke(target, env)
+        result = self.run.invoke(target, env, call)
         for i, ((name, _, mode), place) in enumerate(zip(target.params, places)):
             if mode in WRITABLE and i not in ranges:
                 update(self.env, place, env[name])

@@ -1547,9 +1547,12 @@ class Check:
                     model = probe.model()
         reason = None
         if result == self.ops.unknown and model is None and (site is not None or evidence is not None):
-            if defer_failure or (evidence is None and not self.counts.used):
-                example = self.small_case(test, assumptions)
+            if defer_failure or not self.counts.used:
+                example = self.small_case(test, assumptions, evidence)
                 if example is not None:
+                    if evidence is not None and not defer_failure:
+                        if not self.certify(evidence.record, site, question, example):
+                            return None
                     return example
             result, model, reason = self.ask_again(terms, evidence)
             if result != self.ops.unknown:
@@ -1608,11 +1611,11 @@ class Check:
             self.undecided(site or self.fn.node, reason or "steps", about, asked)
         return None
 
-    def small_case(self, test, assumptions):
+    def small_case(self, test, assumptions, evidence):
         """Look for a counterexample with small numbers. An empty search proves nothing."""
         # Finding one can be expensive with an arbitrary loop head or
         # several related byte counts. A bounded one refutes the full claim.
-        if not self.program.quantified or not (self.heads or self.counts.used):
+        if not self.program.quantified:
             return None
         states = (self.initial, self.heads[-1][2]) if self.heads else (self.initial,)
         small = [v.length if isinstance(v, Slice) else v
@@ -1620,6 +1623,8 @@ class Check:
                  for v in state.values() if isinstance(v, Slice) or self.ops.is_int(v)]
         if not small:
             return None
+        if evidence is not None:
+            evidence.probe()
         bounds = self.ops.And(*(self.ops.And(-4 <= x, x <= 4) for x in small))
         return self.model(test, None, *assumptions, bounds, diagnostic=True)
 

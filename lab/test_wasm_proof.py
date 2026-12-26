@@ -621,6 +621,8 @@ class Concrete:
     loop = promised = None
     regions, outputs = (), {}
     start = linked_memory.Memory()
+    depth = 0
+    flags = codeproof.Obligation.flags
 
     def __init__(self, params, result, args):
         self.params = params

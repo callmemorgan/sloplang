@@ -620,7 +620,11 @@ console.log(JSON.stringify(found))
                 with self.subTest(label, search=wrong.__name__), patch.object(wasm_loops, "inductive", wrong):
                     self.denies(assembled(name, code), error, "", self.specs_of(name))
         # Without this check a write that the scan misses would leave the old contents for every iteration.
-        with patch.object(wasm_proof, "written", lambda code: (tuple(i for i in written(code)[0] if i != wasm_proof.MEMORY), written(code)[1])):
+        def misses_memory(code):
+            assigned, needed, depth = written(code)
+            return tuple(i for i in assigned if i != wasm_proof.MEMORY), needed, depth
+
+        with patch.object(wasm_proof, "written", misses_memory):
             self.denies(assembled("fill", FILLS), "code_format", "unexpected write inside a loop", self.specs_of("fill"))
 
     def test_accepted_mutants_do_what_the_contract_says(self):

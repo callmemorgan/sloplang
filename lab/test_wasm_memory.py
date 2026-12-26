@@ -7,6 +7,7 @@ import random
 import re
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from lab import codeproof, test_byte_contracts as binary, test_verified as builds, verified, wasm_binary, wasm_proof
 from lab.test_wasm_proof import TYPES, prefixed, section, signed_leb, uleb
@@ -20,7 +21,7 @@ OPS = {"unreachable": 0x00, "block": 0x02, "loop": 0x03, "if": 0x04, "else": 0x0
        "memory.size": 0x3f, "memory.grow": 0x40, "i32.const": 0x41, "i64.const": 0x42, "i32.eqz": 0x45,
        "i32.eq": 0x46, "i32.ne": 0x47, "i32.lt_u": 0x49, "i32.gt_u": 0x4b, "i32.le_u": 0x4d, "i32.ge_s": 0x4e,
        "i32.ge_u": 0x4f, "i64.ne": 0x52, "i64.gt_u": 0x56, "i64.le_u": 0x58, "i64.ge_u": 0x5a, "i32.add": 0x6a, "i32.sub": 0x6b,
-       "i32.mul": 0x6c, "i32.div_s": 0x6d, "i32.div_u": 0x6e, "i32.and": 0x71, "i32.shl": 0x74, "i32.shr_u": 0x76, "i64.add": 0x7c,
+       "i32.mul": 0x6c, "i32.div_s": 0x6d, "i32.div_u": 0x6e, "i32.and": 0x71, "i32.or": 0x72, "i32.shl": 0x74, "i32.shr_u": 0x76, "i64.add": 0x7c,
        "i64.mul": 0x7e, "i64.and": 0x83, "i64.shl": 0x86, "extend": 0xad, "wrap": 0xa7,
        "i32.load": 0x28, "i64.load": 0x29, "i32.load8_s": 0x2c, "i32.load8_u": 0x2d, "i32.load16_s": 0x2e,
        "i32.load16_u": 0x2f, "i64.load8_s": 0x30, "i64.load8_u": 0x31, "i64.load16_s": 0x32,
@@ -445,7 +446,10 @@ class Engine(EngineChecks):
         output = self.work / "same.wasm"
         output.write_bytes(b"old")
         self.source.write_text("pub fn same(a b:Bytes)->Bool !{} ensures out==(a==b) = a==b\n")
-        with self.assertRaisesRegex(verified.Failure, "needs memcmp from the C library") as caught:
+        # Put back the fast comparison that other builds use.
+        headers, module = b'#include "system.h"\n', wasm.standalone
+        with (patch.object(wasm, "standalone", lambda code, spec: module(code.replace(headers, headers+b"#undef equal\n"), spec)),
+              self.assertRaisesRegex(verified.Failure, "needs memcmp from the C library") as caught):
             self.build(self.source, "same")
         self.assertEqual(caught.exception.fields["code"], "code_link")
         self.assertEqual(output.read_bytes(), b"old")

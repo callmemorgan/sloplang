@@ -205,6 +205,9 @@ int main(void) {
             'fn f(x:Bytes)->Bool ensures out==all(0,x.len,|i| x[i]<128) = is_ascii(x)',
             'fn f(x:Bytes)->Bool ensures out==(x=="Ab" || x=="AB" || x=="aB" || x=="ab") = ascii_eq(x,"ab")',
             'fn f()->Bool ensures !out = ascii_eq("É","é")',
+            'fn f(x:Bytes)->Bool ensures out==ascii_eq(x,"content-security-policy-report-only") = '
+            'ascii_eq(x,"content-security-policy-report-only")',
+            'fn f(x:Bytes)->Bool ensures out==(x=="application/x-www-form-urlencoded") = x=="application/x-www-form-urlencoded"',
             'fn f(s:Bytes,t:Bytes)->Bool ensures out==(t.len<=s.len && s[0..t.len]==t) = starts_with(s,0,t)',
             'fn f(a:Bytes,b:Bytes,x:Bool)->Bytes ensures out==(if x then a else b) = if x then a else b',
             'fn f(a:Bytes,i:usize)->Bytes requires i<=a.len ensures out==a[i..a.len] = a[i..a.len]',

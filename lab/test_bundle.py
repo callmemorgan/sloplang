@@ -41,6 +41,14 @@ pub fn adjust_or(present:Bool,reading bias fallback:i16)->i16 !{}
     "narrow": """pub fn less(n:i8)->i8 ensures out==(if n>0 then n-1 else n) = if n>0 then n-1 else n
 pub fn negative(n:i8)->Bool ensures out==(n<0) = n<0
 pub fn no(flag:Bool)->Bool ensures out==!flag = !flag
+""",
+    "words": """pub fn same(in a b:[u8])->Bool !{} ensures out==(a==b) = a==b
+pub fn is_get(in s:[u8])->Bool !{} ensures out==(s=="GET") = s=="GET"
+pub fn is_form(in s:[u8])->Bool !{}
+  ensures out==(s=="application/x-www-form-urlencoded") = s=="application/x-www-form-urlencoded"
+pub fn first(in s:[u8],c:u8)->usize !{}
+  ensures out<=s.len && (out==s.len || s[out]==c) && all(0,out,|j| s[j]!=c)
+= find_byte(s,0,c)
 """}
 # Fill the last four bytes of the only page, and expect a call to stop.
 STORE = "new Uint8Array(memory.buffer).set({},65532)===undefined"
@@ -74,6 +82,10 @@ LIBRARIES = (
     ("narrow", "less negative no", "local", "narrow",
      ["less(127)==126", "less(256)==0", "less(384)==-128", "negative(128)==1", "negative(256)==0",
       "no(0)==1", "no(2)==0", "no(256)==0"]),
+    ("words", "same is_get is_form first", "local", "words",
+     [STORE.format("[71,69,84,71]"), "same(65532,1,65535,1)==1", "same(65532,1,65533,1)==0", "same(65532,2,65535,1)==0",
+      "is_get(65532,3)==1", "is_get(65533,3)==0", "is_form(0,33)==0", "first(65533,3,71)==2", "first(65532,4,7)==4",
+      TRAPS.format("same(65532,4,65533,4)")]),
 )
 CALLS = """
 const fs = require("node:fs")

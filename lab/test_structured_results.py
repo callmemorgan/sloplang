@@ -3,6 +3,7 @@
 from dataclasses import replace
 from itertools import product
 import json
+import random
 import shutil
 import unittest
 
@@ -195,6 +196,39 @@ class PartialRegisters(unittest.TestCase):
                     value = ops.substitute(result, (a, ops.IntVal(i)), (b, ops.IntVal(j)))
                     expected = {"and": not (i or j), "or": not (i and j), "xor": i != j}
                     self.assertEqual(ops.simplify(value).as_long(), int(expected[name]))
+
+    def test_a_flag_can_be_the_outcome_of_several_branches(self):
+        rng = random.Random(36)
+        for ops in (rt, z3):
+            tests = [x == 0 for x in ops.Ints("a b c d")]
+
+            def grow(depth):
+                """A word and what it holds for each outcome of the tests."""
+                if not depth or rng.random() < .1:
+                    n = 2 if rng.random() < .04 else rng.randrange(2)
+                    return ops.IntVal(n), lambda known: n
+                i, (yes, left), (no, right) = rng.randrange(4), grow(depth-1), grow(depth-1)
+                word, m = ops.If(tests[i], yes, no), rng.choice((1, 2, 256))
+                if rng.random() < .8:
+                    return word, lambda known: left(known) if known[i] else right(known)
+                return word % m, lambda known: (left(known) if known[i] else right(known)) % m
+            found = 0
+            for _ in range(200):
+                word, value = grow(4)
+                flag = machine_words.predicate_bit(ops, word)
+                outcomes = {known: value(known) for known in product((False, True), repeat=4)}
+                found += flag is not None
+                if flag is not None:
+                    for known, n in outcomes.items():
+                        fixed = ops.substitute(flag, *((x, ops.IntVal(1-k)) for x, k in zip(ops.Ints("a b c d"), known)))
+                        self.assertEqual(ops.is_true(ops.simplify(fixed)), n == 1, (word, known))
+                        self.assertIn(n, (0, 1))
+            self.assertGreater(found, 30)
+            # A long chain keeps its ordinary meaning.
+            word = ops.IntVal(1)
+            for _ in range(machine_words.MAX_CHOICES+1):
+                word = ops.If(tests[0], ops.IntVal(0), word)
+            self.assertIsNone(machine_words.predicate_bit(ops, word))
 
 
 class DelayBuilds(unittest.TestCase):

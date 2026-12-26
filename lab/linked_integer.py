@@ -1,5 +1,7 @@
 """Discharge a linked-code obligation with independently checked integer steps."""
 
+from contextlib import suppress
+
 from . import division_kernel, integer_kernel as kernel, integer_search, linked_ranges, local_witness, loop_samples, merging
 from . import machine_words, range_kernel, range_split, remainders, replay_terms, slice_terms
 from .codeproof import fail
@@ -54,10 +56,10 @@ def refuted_product(domain, condition):
         return False
 
 
-def refute(facts, work=kernel.MAX_WORK):
+def refute(facts, work=kernel.MAX_WORK, *, ranged=False):
     """Replay a proof that these facts are inconsistent, built from scratch."""
     question = replay_terms.encode(facts)
-    if linked_ranges.needed(question):
+    if ranged or linked_ranges.needed(question):
         if linked_ranges.answer(question, kernel.Budget(work)) is not None:
             raise kernel.Invalid("the facts have a common solution")
         return
@@ -101,6 +103,21 @@ def implied(proof, domain, guard, claim, ranges, work):
                 return True
         except kernel.Invalid:
             continue
+    return False
+
+
+def entailed(proof, guard, claim, ranges):
+    """Settle what the search for facts about loops asks, or give up."""
+    attempts = [([*ranges, guard, replay_terms.Not(claim)], True)]
+    if not reads(claim):
+        # The bytes seen on the way rarely matter for a claim about counters.
+        path = [part for part in machine_words.conjuncts(replay_terms, guard) if not reads(part)]
+        attempts.insert(0, ([*path, replay_terms.Not(claim)], False))
+    for facts, ranged in attempts:
+        with suppress(kernel.Invalid):
+            # The search for ranges also copes better with many separate bytes.
+            refute([*proof.domain, *facts], 10_000_000 if ranged and ranges else 1_000_000, ranged=ranged)
+            return True
     return False
 
 
@@ -311,7 +328,7 @@ def failing(proof, domain, condition, original, assumed=()):
     return None
 
 
-def require(proof, domain, ranges, condition, message, observed, original):
+def require(proof, domain, ranges, condition, message, observed, original, near=()):
     # Most claims need only plain bounds. Add ranges if they do not settle
     # it. A contract can also read cells that the code never loads.
     from .address_ranges import operands, visit
@@ -320,7 +337,7 @@ def require(proof, domain, ranges, condition, message, observed, original):
         if in_parts(proof, domain, guard, claim, ranges):
             return
     ranged = any(operands(replay_terms, part)[0] == "forall" for part in visit(replay_terms, condition))
-    attempts = [] if ranged and ranges else [()]
+    attempts = [tuple(near)] if near else [] if ranged and ranges else [()]
     if ranges:
         # Usually a single one is enough, and the others only add cases.
         attempts.extend((fact,) for fact in ranges if len(ranges) > 1)

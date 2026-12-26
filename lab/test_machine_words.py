@@ -339,7 +339,7 @@ class WordTests(unittest.TestCase):
         for ops in (replay_terms, z3):
             x, y = ops.Int("x"), ops.Int("y")
             proof = SimpleNamespace(ops=ops, require=lambda *args: None, operand=lambda term, **options: term,
-                                    amount=lambda word, bits, live: word % bits)
+                                    amount=lambda word, bits, live: word % bits, flags=lambda *args: None)
             for bits, op in product((32, 64), range(15)):
                 top = (1 << bits)-1
                 constants = (0, 1, 5, 6, 7, 0xff00, top//2, top//2+1, top-5, top-1, top)

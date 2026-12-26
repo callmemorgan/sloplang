@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 import operator
 
 from . import bit_logic, codeproof, linked_memory, machine_words, replay_terms, wasm_loops
+from .address_ranges import operands
 from .contracts import Rejected, solver_problem, truncating_division
 from .focus_proof import Failure
 from .machine_words import constant
@@ -19,6 +20,8 @@ from .wasm_binary import Invalid, Reader, read
 
 CMP = (operator.eq, operator.ne, operator.lt, operator.lt, operator.gt,
        operator.gt, operator.le, operator.le, operator.ge, operator.ge)
+# Operations that work entry by entry on a table of constants.
+CONSTANTS = {0: operator.add, 1: operator.sub, 7: operator.and_, 8: operator.or_, 9: operator.xor}
 # Result width, bytes read and sign extension for each integer load.
 LOADS = {0x28: (32, 4, False), 0x29: (64, 8, False),
          0x2c: (32, 1, True), 0x2d: (32, 1, False), 0x2e: (32, 2, True), 0x2f: (32, 2, False),
@@ -151,6 +154,8 @@ def binary(proof, op, bits, x, y, live):
             return bit_logic.Words(ops).masked(x, mask, bits, False)
     if op == 8 and (whole := machine_words.joined(ops, x, y, getattr(proof, "parts", ()))) is not None:
         return whole
+    if op in (7, 8) and (flag := proof.flags(op == 7, x, y, live)) is not None:
+        return flag
     if op in (7, 8) and not hasattr(ops, "Int2BV"):
         return bit_logic.Words(ops).expand("&" if op == 7 else "|", x, y, 0, width-1)
     if op == 9:
@@ -206,6 +211,8 @@ def body(proof, data, exits, *, rounds=0):
         count = code.count(MAX_LOCALS - len(slots))
         slots.extend([(code.width(), ops.IntVal(0))] * count)
     slots.append((0, proof.start))
+    if not proof.trial and proof.depth > 1:
+        proof.unrolled = written(code)[2] < proof.depth
     # Every continuation starts just after an empty-stack block. The
     # first one keeps any pending outer branches. Additional paths only
     # carry the enclosing block depth and their own incoming edges.
@@ -247,10 +254,12 @@ def written(code):
     the second result counts them. Each iteration replaces the others before
     it reads them, so they say nothing about the next one. That count only
     guides a search. The main pass still forgets every local listed here.
+    The third result is the greatest loop depth inside this block.
     """
     scan = Reader(code.data)
     scan.pos = code.pos
     found, exposed, stores = {}, set(), ()
+    levels = 0
     # The locals that every path to this point has replaced, or None after a jump.
     # Each open block has those on every branch to its end, with those before an if.
     now, blocks, leaving = frozenset(), [["loop", None, None]], None
@@ -280,6 +289,8 @@ def written(code):
         elif op in (0x02, 0x03, 0x04):
             scan.byte()
             blocks.append([{0x02: "block", 0x03: "loop", 0x04: "if"}[op], None, now])
+            if op == 0x03:
+                levels = max(levels, sum(block[0] == "loop" for block in blocks[1:]))
         elif op == 0x05:
             blocks[-1][1] = meet(blocks[-1][1], now)
             now, blocks[-1][0] = blocks[-1][2], "else"
@@ -327,7 +338,8 @@ def written(code):
         # The code after the loop can still read what an iteration left alone.
         exposed.update(later & found.keys() - leaving)
     needed = sorted(found.keys() & exposed)
-    return (*needed, *sorted(found.keys() - exposed), *stores), len(needed)
+    changed = (*needed, *sorted(found.keys() - exposed), *stores)
+    return changed, len(needed), levels
 
 
 def bulk(code):
@@ -338,21 +350,24 @@ def bulk(code):
     return op == 10, 2 if op == 10 else 1
 
 
-def loop_start(proof, code, exits, live, slots):
+def loop_start(proof, code, exits, live, slots, frames):
     """Learn what every iteration preserves, then continue from an arbitrary one."""
-    changed, needed = written(code)
+    changed, needed, nested = written(code)
     if any(i >= len(slots)-1 for i in changed):
         raise Invalid("invalid local index")
 
     def follow(trial, loop, state):
         position = code.pos
-        explore(trial, code, exits, (position, 0, 0, (loop,), proof.ops.BoolVal(True), state), [])
-        code.pos = position
+        try:
+            explore(trial, code, exits, (position, 0, 0, (loop,), proof.ops.BoolVal(True), state), [])
+        finally:
+            code.pos = position
 
     new = not proof.trial and code.pos not in proof.loops
     if new:
         proof.loops.add(code.pos)
-    loop = wasm_loops.enter(proof, live, slots, changed, needed, follow, code.pos)
+    outer = next((frame for frame in reversed(frames) if isinstance(frame, wasm_loops.Loop)), None)
+    loop = wasm_loops.enter(proof, live, slots, changed, needed, follow, code.pos, outer=outer, nested=bool(nested))
     if new and loop.measure is None:
         proof.loops.remove(code.pos)  # Nothing branches back to it.
     return loop
@@ -398,13 +413,24 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
         if test is None and id(word) in joined:
             # No bit is set in either word if none is set in both together.
             return ops.Or(*(nonzero(part) for part in joined[id(word)][1:]))
-        return word != 0 if test is None else test
+        return ops.Not(same(word, ops.IntVal(0))) if test is None else test
+
+    def same(x, y):
+        """Test for equality, and if one side depends on a single byte, say which of its values pass."""
+        for word, other in ((x, y), (y, x)):
+            if id(word) in tables and (n := constant(ops, other)) is not None:
+                _, tested, amount, values = tables[id(word)]
+                if not proof.keys(tested) <= proof.keys(live):
+                    continue
+                if (count := values.count(n)) <= 4:
+                    return ops.Or(*(amount == k for k, value in enumerate(values) if value == n)) if count else ops.BoolVal(False)
+        return x == y
 
     def flag(test):
         stack.append((32, ops.If(test, 1, 0)))
 
     def table(index, bits, x, y):
-        """List what this instruction gives for each amount of a shift, if every result is a constant.
+        """List what this instruction gives for each amount of a shift or each value of a byte, if every result is a constant.
 
         Compilers test a byte against a set of characters with (1 << n) & mask.
         The amount can rest on what this path has tested, so the list only
@@ -414,10 +440,11 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             return (live, proof.amount(y, bits, live),
                     [constant(ops, shifted(ops, index, x, k, bits) % (1 << bits)) for k in range(bits)])
         for word, other in ((x, y), (y, x)):
-            if index == 7 and id(word) in tables and (mask := constant(ops, other)) is not None:
+            if index in CONSTANTS and id(word) in tables and (k := constant(ops, other)) is not None:
                 _, tested, amount, values = tables[id(word)]
                 if proof.keys(tested) <= proof.keys(live):
-                    return tested, amount, [n & mask for n in values]
+                    op = CONSTANTS[index]
+                    return tested, amount, [(op(n, k) if word is x else op(k, n)) % (1 << bits) for n in values]
         return None
 
     def leave(live):
@@ -448,7 +475,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 continue
             if not proof.trial:
                 live = proof.admitted(live)
-            frames.append(loop_start(proof, code, exits, live, slots))
+            frames.append(loop_start(proof, code, exits, live, slots, frames))
             continue
         if op in (0x02, 0x04):  # block, if
             if len(frames) >= MAX_DEPTH or code.byte() != 0x40:
@@ -592,6 +619,9 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 push_signed(bits, signed(ops, value, 8*size))
             else:
                 stack.append((bits, value))
+                if size == 1 and operands(ops, value)[0] == "read":
+                    # This cell holds a byte for every input, not only on this path.
+                    tables[id(value)] = value, ops.BoolVal(True), value, [*range(256)]
         elif op in STORES and proof.outputs:
             bits, size = STORES[op]
             align, offset = code.integer(), code.integer()
@@ -615,7 +645,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
             stack.append((bits, ops.IntVal(code.integer(bits, signed=True) % (1 << bits))))
         elif op in (0x45, 0x50):
             word = pop(32 if op == 0x45 else 64)
-            flag(ops.Not(nonzero(word)) if id(word) in joined or machine_words.predicate_bit(ops, word) is not None else word == 0)
+            flag(ops.Not(nonzero(word)) if id(word) in joined or machine_words.predicate_bit(ops, word) is not None else same(word, ops.IntVal(0)))
         elif 0x46 <= op <= 0x5a:
             bits, rel = (32, op-0x46) if op < 0x50 else (64, op-0x51)
             y, x = pop(bits), pop(bits)
@@ -626,6 +656,8 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                     x, y = y, x
                 less = machine_words.unsigned_less(ops, x, y, or_value)
                 flag(ops.Not(less) if rel in (7, 9) else less)
+            elif rel < 2:
+                flag(same(x, y) if rel == 0 else ops.Not(same(x, y)))
             else:
                 flag(CMP[rel](x, y))
         elif 0x6a <= op <= 0x78 or 0x7c <= op <= 0x8a:
@@ -647,17 +679,20 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 if count is not None and count % bits >= narrow-1:
                     push(bits, ops.If(machine_words.xor_sign(a, b, narrow), -1, 0))
                     continue
-            if (found := table(index, bits, x, y)) is not None:
+            found = table(index, bits, x, y)
+            if found is not None and len(found[2]) <= 64:
                 tested, amount, values = found
                 usual = max(values, key=values.count)
                 word = ops.IntVal(usual)
-                for k in reversed(range(bits)):
+                for k in reversed(range(len(values))):
                     if values[k] != usual:
                         word = ops.If(amount == k, values[k], word)
                 stack.append((bits, word))
                 tables[id(word)] = word, tested, amount, values
                 continue
             push(bits, binary(proof, index, bits, x, y, live))
+            if found is not None:
+                tables[id(stack[-1][1])] = stack[-1][1], *found
             if index == 7 and or_value:
                 empty = machine_words.masked_or_zero(ops, x, y, or_value, bits)
                 if empty is not None:

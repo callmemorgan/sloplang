@@ -71,6 +71,19 @@ class ExactResults(ExportFixture, unittest.TestCase):
                 self.assertEqual(issue["inputs"], {"x": 9})
                 self.assertEqual(issue["outcome"], {"source": 0, "out": 1})
 
+    def test_a_range_that_always_holds_cannot_settle_the_result(self):
+        # Each range has an index that describes a text. It says nothing about the result.
+        for claim in ("contains(byte(i),i)", 'starts_with(concat("a",byte(i)),1,byte(i))', "i>0 || contains(decimal(i),48)"):
+            for spec in self.specs(f"pub fn pick()->u8 !{{}} ensures out<10 && all(0,10,|i| {claim}) = 5\n"):
+                with self.subTest(claim=claim):
+                    right, wrong = (wasm.module(bytes((0x41, n)), name="pick", inputs=b"") for n in (5, 3))
+                    row = wasm_proof.validate(right, spec)["functions"][-1]
+                    self.assertEqual(row["result_check"], "body")
+                    with self.assertRaises(verified.Failure) as error:
+                        wasm_proof.validate(wrong, spec)
+                    issue = error.exception.fields
+                    self.assertEqual((issue["code"], issue["outcome"]), ("code_mismatch", {"source": 5, "out": 3}))
+
     def test_raw_high_argument_bits_do_not_change_the_source_result(self):
         source = WEAK.replace(" = 0", " = if x==0 then 0 else 1")
         # A test of the full ABI word differs from the low byte for 256.

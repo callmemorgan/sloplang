@@ -283,8 +283,8 @@ build/slopc32: build/compiler.slop | ready
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives
 # each group its own job.
-.PHONY: verified-language verified-data verified-code verified-wasm verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models verified-examples
-verified-language verified-data verified-code verified-wasm verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models: build/slop-test
+.PHONY: verified-language verified-data verified-code verified-wasm verified-searches verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models verified-examples
+verified-language verified-data verified-code verified-wasm verified-searches verified-writes verified-buffers verified-library verified-replay verified-contracts verified-models: build/slop-test
 
 verified-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -309,6 +309,10 @@ verified-code:
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises
+
+# Byte comparisons, searches and nested loops in linked libraries.
+verified-searches:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_search_loops lab.test_loop_nests
 
 # Functions that write into their caller's slice. The first group has the source
 # proof and hand-written modules. The second compiles its programs with Zig.
@@ -365,7 +369,7 @@ verified-examples: check-no-z3
 	    tools.test_sim_net tools.test_replicated_log tools.test_linearize tools.test_replicated_kv
 
 # Start the two longest groups first when running two at a time.
-check-verified: verified-wasm verified-writes verified-buffers verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples
+check-verified: verified-wasm verified-searches verified-writes verified-buffers verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples
 
 check-proofs: ready check-verified
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest benchmarks.test_guided

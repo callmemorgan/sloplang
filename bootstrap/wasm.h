@@ -12,4 +12,8 @@
 #endif
 _Static_assert(SIZE_MAX == UINT32_MAX, "wasm32-wasi requires 32-bit usize");
 
+#ifdef SLOP_WASM_STANDALONE
+#include "wasm_search.h"
+#endif
+
 #endif

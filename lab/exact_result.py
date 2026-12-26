@@ -8,6 +8,7 @@ source checker's symbolic value for these exact arguments.
 from dataclasses import replace
 
 from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms, slice_terms
+from .address_ranges import instance, outermost
 from .contracts import Check, Marker, Option, Outcome, Slice, Union
 from .data_types import Product
 from .proof_calls import equation
@@ -26,7 +27,7 @@ def unique(proof, fn):
     An outcome is the result and the final contents of each writable slice.
     """
     program, ops = proof.spec.program, proof.ops
-    facts = list(proof.arguments)
+    known = list(proof.arguments)
     elements = {name: ty for name, ty, mode in fn.params if mode == "exclusive_slice"}
     # A contract knows a slice only by its bytes and length. Ranges of one
     # memory are a special case, so leave their addresses out.
@@ -35,18 +36,18 @@ def unique(proof, fn):
                           ops.IntVal(0), value.length, [], fixed=name in elements)
               if isinstance(value, Slice) else value for name, value in proof.inputs.items()}
     # The old contents can bound the new ones, as in dst[i]==old(dst[i]).
-    facts.extend(typed(program, ops, ty, inputs[name].data) for name, ty in elements.items())
+    known.extend(typed(program, ops, ty, inputs[name].data) for name, ty in elements.items())
     check = Check(program, fn)
-    facts.extend(check.predicate(clause, inputs) for clause in fn.pre)
-    results = []
-    finals = []
+    known.extend(check.predicate(clause, inputs) for clause in fn.pre)
+    results, finals, sides = [], [], []
     for side in ("left", "right"):
-        after = {}
+        facts, after = [], {}
+        sides.append(facts)
+        finals.append(after)
         for name, ty in elements.items():
             data = ops.Array(f"final_{name}_{side}", ops.IntSort(), ops.IntSort())
             facts.append(typed(program, ops, ty, data))
             after[name] = replace(inputs[name], data=data)
-        finals.append(after)
         if fn.result == "Unit":
             check = Check(program, fn)
             facts.extend(check.predicate(c, {**inputs, **after}, inputs) for c in fn.post)
@@ -62,13 +63,28 @@ def unique(proof, fn):
         results.append(raw)
         check = Check(program, fn)
         facts.extend(check.predicate(c, {**inputs, **after, "out": out}, inputs) for c in fn.post)
+    left, right = sides
+    both = [*known, *left, *right]
     # Ask about one part of the outcome at a time.
-    claims = [results[0] != results[1]] if results else []
+    if results:
+        a, b = results
+        # A search for the first match often needs to know which offset is smaller. Try each order.
+        if not refutes(ops, [*both, a != b], focused=bool(elements)):
+            # Either result could come first. Each range also holds at
+            # both of the candidate offsets whenever that range is true.
+            here = [ops.Implies(c, instance(ops, c, n)) for c in outermost(ops, ops.And(*both)) for n in results]
+            for one, other, smaller in ((left, right, a < b), (right, left, b < a)):
+                facts = [*known, *one, *other, smaller]
+                if not (refutes(ops, facts, focused=bool(elements)) or
+                        here and refutes(ops, [*facts, *here], focused=bool(elements))):
+                    return False
     i = ops.Int("element")
     for name in elements:
-        left, right = (side[name].data[i] for side in finals)
-        claims.append(ops.Not(ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), left == right))))
-    return all(refutes(ops, [*facts, claim], focused=bool(elements)) for claim in claims)
+        x, y = (side[name].data[i] for side in finals)
+        same = ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), x == y))
+        if not refutes(ops, [*both, ops.Not(same)], focused=True):
+            return False
+    return True
 
 
 def refutes(ops, facts, *, focused=False):
@@ -81,7 +97,14 @@ def refutes(ops, facts, *, focused=False):
             nodes, _ = integer_terms.encode(facts, ranges=True)
         from . import linked_ranges
         if linked_ranges.needed(nodes):
-            return linked_ranges.answer(nodes, kernel.Budget(), focused=focused) is None
+            try:
+                return linked_ranges.answer(nodes, kernel.Budget(), focused=focused) is None
+            except kernel.Unsupported:
+                if not focused:
+                    raise
+                # A result and a write can constrain each other. Try the
+                # full range search if the focused one ran out of work.
+                return linked_ranges.answer(nodes, kernel.Budget()) is None
         nodes = slice_terms.lower(nodes)
         problem = division_kernel.InstructionProblem(nodes, kernel.Budget())
         steps = integer_search.refutation(problem, kernel.Budget())

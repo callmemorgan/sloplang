@@ -2278,7 +2278,11 @@ Slop proves these facts about the finished module for any memory contents, any a
 - It finishes, however long the slice is. The proof doesn't say how soon.
 - If the slice reaches past the end of memory, the call stops with a trap before reading anything.
 
-Slices can be `[u8]` or `Bytes`. A function can take several, and slices that it only reads can overlap. A library can also [write into a slice](#write-into-your-callers-buffer). Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
+Slices can be `[u8]` or `Bytes`. A function can take several, and slices that it only reads can overlap. A library can also [write into a slice](#write-into-your-callers-buffer). Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can’t use `count_byte` or a recursive definition, even through a helper.
+
+You can compare slices with `==` and use [built-in searches and tests](design/verification.md#built-in-searches-in-linked-code) such as `contains`, `starts_with`, `find_byte` and `is_ascii`. For example, the body of `locate` can be just `find_byte(src,0,needle)`. The library uses plain loops that Slop can check in the finished module.
+
+Slop can also [follow a loop inside a loop](design/verification.md#loops-in-linked-code), even when the inner loop is in a helper. Searching for a word is one example. These proofs can take longer, especially with `--no-z3`. The compiler can turn short literals into instructions. A long literal may need a data section, which a checked library can’t have.
 
 ## Rely on a promise from the caller
 
@@ -2360,7 +2364,7 @@ Slop proves these facts about the finished module for any memory contents, any a
 
 The library build needs a contract that leaves no byte open. Say what `dst[i]` holds for every `i`, as in the last line of the contract above. A clause about `dst[2*i]` can be proved in the source, but it doesn't settle the bytes for the library build. If the build says some bytes are open, [`--outcomes`](#see-what-a-contract-leaves-open) can show you two buffers that the contract allows. Only slices of bytes can be `mut` in a library. Vectors and slices of larger numbers work inside a program.
 
-Slop refuses some correct functions because their proof gets too big. Bit operations on the bytes of a slice are a common reason. If `c>>4` and `c&15` fail, try `c/16` and `c%16`. One loop that writes is also much easier to check than two, so put an `if` inside a single loop where you can.
+Slop refuses some correct functions because their proof gets too big. Bit operations on the bytes of a slice are a common reason. If `c>>4` and `c&15` fail, try `c/16` and `c%16`. One loop that writes is also much easier to check than two, so put an `if` inside a single loop where you can. A built-in search such as `find_byte` can add a loop of its own.
 
 Contracts can call helper functions, so they stay readable even when each byte depends on many others. [`life_step`](examples/contracts/life_step.slop) computes one step of Conway's Game of Life on a grid of `w` by `h` cells whose edges wrap around. Its contract describes each cell in terms of its eight neighbours:
 

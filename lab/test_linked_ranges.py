@@ -43,9 +43,14 @@ class Computed:
         return self.at(index)
 
 
+ARRAYS = {z3.Z3_OP_CONST_ARRAY: "fill", z3.Z3_OP_STORE: "store"}
+
+
 def python(ops, term, bound=()):
     """Write a term of either language as a Python expression. Its ranges cover a few small indexes."""
     op, args = address_ranges.operands(ops, term)
+    if ops is z3 and z3.is_app(term):
+        op = ARRAYS.get(term.decl().kind(), op)
     if op in ("forall", "lambda"):
         name, body = args if ops is rt else (f"k{len(bound)}", term.body())
         body = python(ops, body, (*bound, name))
@@ -61,8 +66,12 @@ def python(ops, term, bound=()):
     left, *rest = (str(arg) if isinstance(arg, str) else python(ops, arg, bound) for arg in args)
     if op in ("read", "select"):
         return f"{left}[{rest[0]}]"
-    if op == "if":
+    if op in ("if", "array_if"):
         return f"({rest[0]} if {left} else {rest[1]})"
+    if op == "fill":
+        return f"Computed(lambda _: {left})"
+    if op == "store":
+        return f"Computed(lambda at: {rest[1]} if at == {rest[0]} else {left}[at])"
     if not rest:
         return f"({'not' if op == 'not' else '-'} {left})"
     if op in ("and", "or"):
@@ -159,6 +168,12 @@ class RangeProofs(unittest.TestCase):
                 ops.Int("k"), ops.If(ops.Int("k") < i, m(ops)[q(ops)+ops.Int("k")], m(ops)[p(ops)+ops.Int("k")-i]))[0] < 3)),
             "a fixed text": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+i] <= ops.Lambda(
                 ops.Int("k"), ops.If(ops.Int("k") < 1, m(ops)[q(ops)+ops.Int("k")], 3))[i]),
+            # Here the inner index is part of the address, but only as a byte of a text.
+            "a text of the inner index": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.ForAll(
+                ops.Int("j"), ops.Implies(ops.And(0 <= ops.Int("j"), ops.Int("j") < 2),
+                                          m(ops)[p(ops)+(i+ops.K(ops.IntSort(), ops.Int("j"))[0])] < 4))),
+            "an address inside a text": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.Lambda(
+                ops.Int("k"), m(ops)[p(ops)+i+ops.Int("k")])[1] < 3),
         }
         m = lambda ops: ops.Array("m", ops.IntSort(), ops.IntSort())
         n, p, q = (lambda ops, name=name: ops.Int(name) for name in "npq")
@@ -167,11 +182,10 @@ class RangeProofs(unittest.TestCase):
             for name, claim in claims.items():
                 plain, moved = (python(ops, terms.ForAll(ops.Int("i"), claim(terms, ops.Int("i"))))
                                 for terms in (ops, address_ranges.Addresses(ops)))
-                # Only a sum of the index and a start can become an address. Without
-                # the solver, neither can an index that helps to describe an array.
-                self.assertEqual("m[k0]" in moved or "m[i]" in moved,
-                                 name not in ("a mirrored slice", "every other byte", "both indexes in one address")
-                                 and (name, ops) != ("a joined slice", rt))
+                # Only a sum of the index and a start can become an address.
+                self.assertEqual("m[k0]" in moved or "m[i]" in moved, name not in (
+                    "a mirrored slice", "every other byte", "both indexes in one address", "a text of the inner index",
+                    "an address inside a text"))
                 answers = set()
                 for _ in range(60):
                     inputs = {"Computed": Computed, "m": rng.choices(range(5), (4, 4, 4, 1, 1), k=80), "n": rng.randrange(5),
@@ -180,6 +194,88 @@ class RangeProofs(unittest.TestCase):
                     self.assertEqual(eval(moved, inputs), expected, (name, inputs))
                     answers.add(expected)
                 self.assertEqual(answers, {False, True}, name)
+
+    def test_short_ranges_say_the_same_written_out(self):
+        def every(ops, name, low, high, claim):
+            i = ops.Int(name)
+            return ops.ForAll(i, ops.Implies(ops.And(low <= i, i < high), claim(i)))
+
+        claims = {
+            "a few bytes": lambda ops: every(ops, "i", 1, 5, lambda i: m(ops)[p(ops)+i] <= i),
+            "an empty range": lambda ops: ops.And(every(ops, "i", 3, 1, lambda i: i < i), m(ops)[0] < 3),
+            "a negative start": lambda ops: every(ops, "i", -2, 2, lambda i: m(ops)[p(ops)+i] < 4),
+            "rows": lambda ops: every(ops, "i", 0, n(ops), lambda i: every(
+                ops, "j", 0, 4, lambda j: m(ops)[p(ops)+4*i+j] < 4)),
+            "rows with one good byte": lambda ops: every(ops, "i", 0, n(ops), lambda i: ops.Not(every(
+                ops, "j", 0, 4, lambda j: m(ops)[p(ops)+4*i+j] < 2))),
+            "short rows of a few bytes": lambda ops: every(ops, "i", 0, 3, lambda i: ops.Not(every(
+                ops, "j", 0, 2, lambda j: m(ops)[p(ops)+2*i+j] == m(ops)[q(ops)+j]))),
+            "an inner end that depends on the index": lambda ops: every(ops, "i", 0, 3, lambda i: every(
+                ops, "j", 0, i, lambda j: m(ops)[p(ops)+i] != m(ops)[q(ops)+j])),
+            "an inner index of the same name": lambda ops: every(ops, "i", 0, 3, lambda i: ops.And(
+                m(ops)[p(ops)+i] < 4, every(ops, "i", 0, n(ops), lambda i: m(ops)[q(ops)+i] < 4))),
+            "one byte too many": lambda ops: every(ops, "i", 0, address_ranges.SPELLED+1, lambda i: m(ops)[p(ops)-20+i] < i+4),
+            "an unknown end": lambda ops: every(ops, "i", 0, n(ops), lambda i: m(ops)[p(ops)+i] < 3),
+            "an end that is too large": lambda ops: every(ops, "i", 0, 2**32, lambda i: ops.Or(i >= 3, m(ops)[p(ops)+i] < 3)),
+            "an end past the largest size": lambda ops: every(ops, "i", 0, 2**64, lambda i: ops.Or(i >= 3, m(ops)[p(ops)+i] < 3)),
+            "a joined slice": lambda ops: every(ops, "i", 0, 3, lambda i: ops.Lambda(ops.Int("k"), ops.If(
+                ops.Int("k") < i, m(ops)[q(ops)+ops.Int("k")], m(ops)[p(ops)+ops.Int("k")-i]))[1] < 4),
+        }
+        # How many ranges are left of each claim. One about rows of four bytes becomes four about one byte.
+        stay = 0, 0, 0, 4, 1, 0, 3, 3, 1, 1, 1, 1, 0
+        m = lambda ops: ops.Array("m", ops.IntSort(), ops.IntSort())
+        n, p, q = (lambda ops, name=name: ops.Int(name) for name in "npq")
+        rng = random.Random(36)
+        for ops in (z3, rt):
+            written = address_ranges.Addresses(ops, spelled=True)
+            for (name, claim), left in zip(claims.items(), stay, strict=True):
+                plain = python(ops, claim(ops))
+                out = " and ".join(f"({python(ops, part)})" for part in address_ranges.columns(ops, claim(written)))
+                self.assertEqual(out.count("range("), left, name)
+                answers = set()
+                for _ in range(80):
+                    inputs = {"Computed": Computed, "m": rng.choices(range(5), (4, 4, 4, 1, 1), k=80), "n": rng.randrange(5),
+                              "p": rng.randrange(30, 40), "q": rng.randrange(40, 50)}
+                    expected = eval(plain, inputs)
+                    self.assertEqual(eval(out, inputs), expected, (name, inputs))
+                    answers.add(expected)
+                self.assertEqual(answers, {False, True}, name)
+
+    def test_an_array_lambda_is_not_a_universal_claim(self):
+        for ops in (z3, rt):
+            i, j = ops.Int("i"), ops.Int("j")
+            array = ops.Lambda(i, ops.If(ops.ForAll(j, i <= j), 0, i))
+            self.assertEqual(list(address_ranges.outermost(ops, array[0] == 0)), [])
+
+    def test_what_a_range_says_about_one_number(self):
+        def claims(ops):
+            i, j, n, m = ops.Int("i"), ops.Int("j"), ops.Int("n"), ops.Array("m", ops.IntSort(), ops.IntSort())
+            inner = ops.ForAll(j, ops.Implies(ops.And(0 <= j, j < 3), m[4*i+j] != m[i]+j))
+            k, zeros = ops.Int("k"), ops.K(ops.IntSort(), ops.IntVal(0))
+            yield i, ops.Implies(ops.And(0 <= i, i < n), ops.Not(inner))
+            # The next inner range has an index of the same name. After that the index describes an array.
+            for body in (ops.And(m[i] < 4, ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < n), m[i] < 5))),
+                         m[ops.K(ops.IntSort(), i)[0]] < 4, ops.Store(zeros, i, m[i])[j] < 4, ops.Store(zeros, j, i)[2] != 1,
+                         ops.If(m[i] < 3, zeros, ops.K(ops.IntSort(), i))[0] < 2,
+                         ops.Lambda(k, ops.If(k < i, m[k], m[k-i]))[2] < 4,
+                         ops.And(m[i] < 4, ops.Lambda(i, m[i])[1] < 4)):
+                yield i, ops.ForAll(j, ops.Implies(ops.And(0 <= j, j < 3), ops.Implies(ops.And(0 <= i, i < n), body)))
+
+        rng = random.Random(37)
+        for ops in (z3, rt):
+            for i, body in claims(ops):
+                every = ops.ForAll(i, body)
+                found = [*address_ranges.outermost(ops, ops.Or(every, ops.Not(every), ops.Int("n") < 3))]
+                self.assertTrue(len({id(term) if ops is rt else term.get_id() for term in found}) == 1 and found[0].eq(every))
+                at = python(ops, address_ranges.instance(ops, every, ops.Int("p")+2))
+                answers = set()
+                for _ in range(60):
+                    inputs = {"Computed": Computed, "m": rng.choices(range(6), k=300), "n": rng.randrange(6),
+                              "p": rng.randrange(-2, 5)}
+                    expected = eval(python(ops, body), {**inputs, "i": inputs["p"]+2})
+                    self.assertEqual(eval(at, inputs), expected)
+                    answers.add(expected)
+                self.assertEqual(answers, {False, True})
 
     def test_ranges_can_read_one_memory(self):
         cells, i = rt.Array("a", "Int", "Int"), rt.Int("i")

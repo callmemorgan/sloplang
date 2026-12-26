@@ -308,6 +308,13 @@ int main(void) {
         self.check("""fn f(x:Bytes)->Bool
  ensures out==(x=="Ab" || x=="AB" || x=="aB" || x=="ab") = ascii_eq(x,"ab")""")
         self.check('fn f()->Bool ensures !out = ascii_eq("É","é")')
+        # Header names and types are often longer than a machine word or two.
+        for word, limit in (("content-security-policy-report-only", 35), ("application/x-www-form-urlencoded"*4, 128)):
+            word = word[:limit]
+            for test in (f's=="{word}"', f'starts_with(s,0,"{word}")', *([f'ascii_eq(s,"{word}")'] if limit < 128 else [])):
+                with self.subTest(test=test):
+                    self.check(f'fn f(s:Bytes)->Bool ensures out==({test}) = {test}')
+                    self.check(f'fn f(s:Bytes)->Bool ensures out==({test}) = !({test})', code="postcondition")
         self.check('fn f(n:usize)->u8 requires n<=255 ensures out==n = narrow(n)')
         self.check('fn f(n:usize)->u8 ensures out==n = narrow(n)', code="out_of_range")
         self.check('fn f(c:u8)->usize ensures out==c = widen(c)')

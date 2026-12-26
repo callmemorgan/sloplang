@@ -10,6 +10,9 @@ from . import replay_terms
 from .integer_kernel import MAX_NODES
 
 
+MAX_CHOICES = 128  # Branches to follow when a word could be a flag.
+
+
 def constant(ops, term):
     """The value of a term without unknowns, or None."""
     # By default Z3 also flattens products. A square of a square of a square
@@ -73,22 +76,64 @@ def recentred(ops, total, bits):
     return visit(total)
 
 
+def choice(ops, word):
+    """The test and both sides of a conditional value, or None."""
+    if ops is replay_terms:
+        return word.args if word.op == "if" else None
+    return word.children() if word.decl().kind() == ops.Z3_OP_ITE else None
+
+
+def conjuncts(ops, claim):
+    """The claims that this one joins, from left to right."""
+    todo, found = [claim], []
+    while todo:
+        claim = todo.pop()
+        if claim.op == "and" if ops is replay_terms else ops.is_and(claim):
+            todo.extend(reversed(claim.args if ops is replay_terms else claim.children()))
+        else:
+            found.append(claim)
+    return found
+
+
 def predicate_bit(ops, word):
-    """Recognize a comparison flag stored as 0 or 1, even after truncation."""
-    for _ in range(8):
+    """Recognize a comparison flag stored as 0 or 1, even after truncation or as the outcome of several branches."""
+    seen = {}
+
+    def visit(word):
         if ops is replay_terms:
             op, args = word.op, word.args
         else:
             op = {ops.Z3_OP_MOD: "mod", ops.Z3_OP_ITE: "if"}.get(word.decl().kind())
             args = word.children()
         if op == "mod" and ops.is_int_value(args[1]) and args[1].as_long() > 1:
-            word = args[0]
-            continue
-        if op == "if" and all(ops.is_int_value(arg) for arg in args[1:]):
-            if (args[1].as_long(), args[2].as_long()) == (1, 0):
-                return args[0]
-        break
-    return None
+            return flag(args[0])
+        if op != "if":
+            return None
+        test, yes, no = args[0], flag(args[1]), flag(args[2])
+        if yes is None or no is None:
+            return None
+        if isinstance(yes, bool):
+            if isinstance(no, bool):
+                return yes if yes == no else test if yes else ops.Not(test)
+            return ops.Or(test, no) if yes else ops.And(ops.Not(test), no)
+        if isinstance(no, bool):
+            return ops.Or(ops.Not(test), yes) if no else ops.And(test, yes)
+        return ops.Or(ops.And(test, yes), ops.And(ops.Not(test), no))
+
+    def flag(word):
+        """A condition, a known truth value or None."""
+        if ops.is_int_value(word):
+            return {0: False, 1: True}.get(word.as_long())
+        key = id(word) if ops is replay_terms else word.get_id()
+        if key not in seen:
+            if len(seen) >= MAX_CHOICES:
+                return None
+            seen[key] = None  # Count this one first, so the limit holds for the depth as well.
+            seen[key] = visit(word)
+        return seen[key]
+
+    found = None if ops.is_int_value(word) else flag(word)
+    return ops.BoolVal(found) if isinstance(found, bool) else found
 
 
 def combine_flags(ops, op, left, right):

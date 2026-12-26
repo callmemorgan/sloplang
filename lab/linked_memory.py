@@ -18,6 +18,7 @@ must never be used for a byte of another.
 from dataclasses import dataclass, field
 
 from . import machine_words, replay_terms
+from .address_ranges import operands
 
 
 def same(left, right):
@@ -57,6 +58,16 @@ def distance(ops, left, right):
     """How far one address lies past another, if that is the same for every input."""
     total, _ = linear(ops, left-right)
     return total.get(None, 0) if total.keys() <= {None} else None
+
+
+def further(ops, address, n):
+    """An address some bytes past another. Add the constants first, so it looks the same as in a contract about the byte."""
+    if not n:
+        return address
+    op, args = operands(ops, address)
+    if op == "+" and len(args) == 2 and ops.is_int_value(args[1]):
+        return args[0] + (args[1].as_long()+n)
+    return address+n
 
 
 def split(proof, word, size):

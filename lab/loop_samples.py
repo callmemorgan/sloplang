@@ -8,17 +8,20 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import reduce
 import operator
+from itertools import islice
 from random import Random
 
 from . import integer_kernel as kernel, replay_terms
 
 
 RUNS = 12
+POOL = 48  # Runs to choose from. The longest ones tell the most.
 TRIES = 240
 STATES = 16  # Kinds of input to look at before a proof.
 ROUNDS = 8
 LONGEST = 64  # The longest range to go through from end to end.
 BYTES = (0, 1, 32, 97, 127, 128, 255)
+LENGTHS = (0, 1, 2, 3, 5, 9, 12)
 CELL = "machine_cell"
 UNREADABLE = (kernel.Invalid, KeyError, TypeError, ValueError)
 
@@ -335,10 +338,12 @@ def name(ops, word):
     return word.args[0] if ops is replay_terms else word.decl().name()
 
 
-def inputs(proof, rng):
+def inputs(proof, rng, *, searches=False):
     """Short slices close together, with few distinct bytes, and scalars that often match them."""
     ops = proof.ops
     letters = rng.sample(BYTES, rng.choice((1, 2, 3)))
+    # Successive searches often run only when several lengths agree.
+    lengths = rng.sample(LENGTHS, rng.choice((1, 2, len(LENGTHS)))) if searches else LENGTHS
     size = 32 if proof.outputs else 16
     data = [rng.choice(letters) for _ in range(size)]
     if rng.random() < .5:
@@ -346,10 +351,10 @@ def inputs(proof, rng):
     words, places, end = {}, [], 0
     order = rng.sample(proof.regions, len(proof.regions)) if proof.outputs else proof.regions
     for start, length in order:
-        place = end+rng.choice((0, 1, 3)), rng.choice((0, 1, 2, 3, 5, 9, 12))
+        place = end+rng.choice((0, 1, 3)), rng.choice(lengths)
         if proof.outputs:
             # None of these may overlap. Equal lengths are common in real calls.
-            same = places and rng.random() < .5
+            same = not searches and places and rng.random() < .5
             place = place[0], min(places[1] if same else place[1], size-place[0])
             end = sum(place)
         places.extend(place)
@@ -417,6 +422,113 @@ def runs(proof, known, entry, changed, start, head, edges):
                     break
             found.append(Run(kept, states))
         return found
+    return []
+
+
+@dataclass(frozen=True)
+class Steps:
+    """A loop as questions about a state."""
+
+    names: list
+    memories: list  # the names of the memories that it changes
+    entry: Question
+    first: tuple    # what its locals and memories hold when it starts
+    edges: list     # each way to repeat, with what they hold then
+    inner: list     # the loops inside, in order
+    open: bool
+
+
+def prepare(ops, loop):
+    live, start = loop.begin
+    order = sorted(i for i in loop.changed if i >= 0)
+    changed = loop.head[-1][1].changed if len(order) < len(loop.changed) else ()
+
+    def values(state):
+        return [Question(ops, state[i][1]) for i in order], [
+            Question(ops, state[-1][1].within(region)[ops.Int(CELL)]) for region, _ in changed]
+
+    return Steps([name(ops, loop.head[i][1]) for i in order], [name(ops, array) for _, array in changed],
+                 Question(ops, live), values(start), [(Question(ops, guard), values(state)) for guard, state in loop.edges],
+                 [prepare(ops, item) for item in loop.inner], loop.open)
+
+
+def clear(state, loops):
+    """Give all that these loops change some value, since a loop that never starts gives none."""
+    contents = next(iter(state.cells.values()))
+    for loop in loops:
+        state.words.update(dict.fromkeys(loop.names, 0))
+        state.cells.update(dict.fromkeys(loop.memories, contents))
+        clear(state, loop.inner)
+
+
+def advance(state, loop, asked):
+    """Start an iteration with what these questions say about the state so far."""
+    words, memories = asked
+    values, contents = [q.value(state) for q in words], []
+    for question in memories:
+        contents.append({at: question.value(State({**state.words, CELL: at}, state.cells, state.points))
+                         for at in state.points})
+        if None in contents[-1].values():
+            raise ValueError("unknown contents")
+    state.words.update(zip(loop.names, values))
+    state.cells.update(zip(loop.memories, contents))
+
+
+def following(state, loop):
+    """What the next iteration starts with, or None after the last one."""
+    return next((after for guard, after in loop.edges if guard.value(state) is True), None)
+
+
+def finish(state, loops, rng):
+    """Run these loops one after another, and say whether each one ends soon. Stop anywhere in one that is still open."""
+    for loop in loops:
+        if loop.entry.value(state) is not True:
+            continue
+        asked, last = loop.first, rng.randrange(4) if loop.open else LONGEST
+        for count in range(LONGEST):
+            advance(state, loop, asked)
+            if not finish(state, loop.inner, rng):
+                return False
+            asked = following(state, loop)
+            if asked is None or count == last:
+                break
+        else:
+            return False
+    return True
+
+
+def sequences(proof, known, ranges, loop):
+    """Follow the loop from inputs that meet every known fact, or give up without a run."""
+    ops, rng, found = proof.ops, Random(0), []
+    with suppress(*UNREADABLE):
+        steps, earlier = prepare(ops, loop), [prepare(ops, item) for item in proof.entered]
+        ready, ranged = Question(ops, ops.And(*known)), [Question(ops, fact) for fact in ranges]
+        promised = None if proof.promised is None else Question(ops, proof.promised)
+        for _ in range(TRIES):
+            state = inputs(proof, rng, searches=True)
+            clear(state, [*earlier, *steps.inner])
+            # The loops before this one leave it a state that random words would hardly ever match.
+            if (not finish(state, earlier, rng) or steps.entry.value(state) is not True or ready.value(state) is not True
+                    or any(fact.value(state) is False for fact in ranged)):
+                continue
+            kept = promised is None or promised.value(state) is True
+            if sum(run.kept == kept for run in found) >= POOL:
+                continue
+            states, asked = [], steps.first
+            # Contents tell more after a loop is done.
+            for _ in range(2*ROUNDS if proof.outputs else ROUNDS):
+                state = State(state.words.copy(), state.cells.copy(), state.points)
+                advance(state, steps, asked)
+                if not finish(state, steps.inner, rng):
+                    break
+                states.append(state)
+                asked = following(state, steps)
+                if asked is None:
+                    break
+            if states:
+                found.append(Run(kept, states))
+        found.sort(key=lambda run: len(run.states), reverse=True)
+        return [run for kept in (True, False) for run in islice((run for run in found if run.kept == kept), RUNS)]
     return []
 
 

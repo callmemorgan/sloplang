@@ -357,7 +357,7 @@ class Loops(Checks):
             late = FIRST.replace(MORE, f"{MORE} get 3; i32.const 8; i32.ge_u; if; get 1; return; end;")
             self.denies(search(late), "code_loop", "It might enter a loop in an unexpected state", self.locate)
         # A write that the scan misses would leave an old value in place for every iteration.
-        with patch.object(wasm_proof, "written", return_value=((), 0)):
+        with patch.object(wasm_proof, "written", return_value=((), 0, 0)):
             self.denies(search(FIRST), "code_format", "unexpected write inside a loop", self.locate)
 
     def test_a_fact_about_a_loop_stays_on_its_path(self):
@@ -494,8 +494,13 @@ class Loops(Checks):
                 ("a branch past the function", FIRST.replace("br 0;", "br 9;"), "invalid branch depth")):
             with self.subTest(name=name):
                 self.denies(search(code), "code_format", message, self.locate)
+        # The step only ends because it wraps around, which no counter shows.
+        nested = FIRST.replace(NEXT, "loop; get 3; i32.const 3; i32.add; tee 3; i32.const 7; i32.ne; br_if 0; end;")
+        self.denies(search(nested), "code_loop", "cannot show that a loop", self.locate)
+
+        # The inner loop repeats only if the index wraps to zero, which it never does.
         nested = FIRST.replace(NEXT, "loop; get 3; i32.const 1; i32.add; tee 3; i32.eqz; br_if 0; end;")
-        self.denies(search(nested), "code_loop", "another loop inside", self.locate)
+        self.assertEqual(self.accepts(search(nested), self.locate)["loops"], 2)
 
     def test_a_long_chain_of_operations_is_refused(self):
         there_and_back = "i32.const 1; i32.add; i32.const 1; i32.sub;"
@@ -568,7 +573,8 @@ pub fn skip(in src:[u8])->usize !{}
                 (f"loop; get 2; {n} set 2; br_if 0; end; get 2; br_if 0", (2,), 1)):
             with self.subTest(body=body):
                 code = wasm_binary.Reader(assemble(f"{body}; end; end; get 1"))
-                found, count = wasm_proof.written(code)
+                found, count, levels = wasm_proof.written(code)
+                self.assertEqual(levels, int("loop;" in body))
                 self.assertEqual((tuple(sorted(found)), count, code.pos), (all_, needed, 0))
 
     def test_scalar_loops_need_no_memory(self):
@@ -604,7 +610,47 @@ def contents(error):
     return bytes(data)
 
 
-class Engine(EngineChecks):
+class Comparison(EngineChecks):
+    def compare(self, source, cases, loops=1):
+        """Build a library, check it again without Z3 and compare its answers with plain Python."""
+        rng = random.Random(36)
+        memory = bytes(rng.choice(b"  ab\n\x80") for _ in range(65536))
+
+        def view(start, length):
+            return memory[start:start+length] if start+length <= 65536 else None
+
+        def pick():
+            start = rng.choice((0, rng.randrange(65536), 65536-rng.randrange(12), 65536, 65537, 2**32-1))
+            return start, rng.choice((0, 1, 2, rng.randrange(40), max(0, 65536-start), 65537-min(start, 65536), 2**32-1))
+
+        def calls(answer, slices, *arguments):
+            for _ in range(1500):
+                ranges = [pick() for _ in range(slices)]
+                if slices == 2 and rng.random() < .5:  # often compare a slice with its own start
+                    start, length = ranges[0]
+                    ranges[1] = start, rng.randrange(length+2) if length < 100 else 5
+                data = [view(*place) for place in ranges]
+                rest = [rng.choice(b" ab\n\x80\xff") if kind == "byte" else
+                        rng.choice((0, 1, 2, ranges[0][1], 2**32-1, rng.randrange(40))) for kind in arguments]
+                yield [*(n for place in ranges for n in place), *rest], None if None in data else str(int(answer(*data, *rest)))
+
+        self.source.write_text(source)
+        names = list(cases)
+        output, report = self.build(self.source, *names)
+        again = wasm.build(self.source, output, root=None, compiler=builds.COMPILER, zig="/no-zig",
+                           library=names[0], exports=names[1:], recheck=output, no_z3=True)
+        for proof in (report, again):
+            rows = proof["executable_proof"]["functions"]
+            self.assertEqual({row["name"]: row["loops"] for row in rows}, dict.fromkeys(names, loops))
+        jobs = []
+        for name, case in cases.items():
+            rows = list(calls(*case))
+            self.assertGreater(len({value for _, value in rows}), 2)
+            jobs.append([str(output), name, b64encode(memory).decode(), rows])
+        self.run_node(jobs)
+
+
+class Engine(Comparison):
     def test_reported_inputs_fail_in_an_engine(self):
         jobs, endless = [], []
         both = tuple(specs(NEWLINE, "locate"))
@@ -649,44 +695,6 @@ lib[name](...args)
                                   lambda code: reader(code, name="locate", locals_=b"\x01\x02\x7f"),
                                   lambda view, needle: first(view, needle & 255), self.edges)
         self.assertTrue(accepted)
-
-    def compare(self, source, cases):
-        """Build a library, check it again without Z3 and compare its answers with plain Python."""
-        rng = random.Random(36)
-        memory = bytes(rng.choice(b"  ab\n\x80") for _ in range(65536))
-
-        def view(start, length):
-            return memory[start:start+length] if start+length <= 65536 else None
-
-        def pick():
-            start = rng.choice((0, rng.randrange(65536), 65536-rng.randrange(12), 65536, 65537, 2**32-1))
-            return start, rng.choice((0, 1, 2, rng.randrange(40), max(0, 65536-start), 65537-min(start, 65536), 2**32-1))
-
-        def calls(answer, slices, *arguments):
-            for _ in range(1500):
-                ranges = [pick() for _ in range(slices)]
-                if slices == 2 and rng.random() < .5:  # often compare a slice with its own start
-                    start, length = ranges[0]
-                    ranges[1] = start, rng.randrange(length+2) if length < 100 else 5
-                data = [view(*place) for place in ranges]
-                rest = [rng.choice(b" ab\n\x80\xff") if kind == "byte" else
-                        rng.choice((0, 1, 2, ranges[0][1], 2**32-1, rng.randrange(40))) for kind in arguments]
-                yield [*(n for place in ranges for n in place), *rest], None if None in data else str(int(answer(*data, *rest)))
-
-        self.source.write_text(source)
-        names = list(cases)
-        output, report = self.build(self.source, *names)
-        again = wasm.build(self.source, output, root=None, compiler=builds.COMPILER, zig="/no-zig",
-                           library=names[0], exports=names[1:], recheck=output, no_z3=True)
-        for proof in (report, again):
-            rows = proof["executable_proof"]["functions"]
-            self.assertEqual({row["name"]: row["loops"] for row in rows}, dict.fromkeys(names, 1))
-        jobs = []
-        for name, case in cases.items():
-            rows = list(calls(*case))
-            self.assertGreater(len({value for _, value in rows}), 2)
-            jobs.append([str(output), name, b64encode(memory).decode(), rows])
-        self.run_node(jobs)
 
     def test_compiled_searches_agree_with_plain_ones(self):
         self.compare(SEARCHES, {

@@ -195,34 +195,46 @@ def is_ascii(ops, view):
     return ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < view.length), view.data[view.start+i] < 128))
 
 
-def ascii_equal(ops, left, right):
-    def fold(x):
-        return ops.If(ops.And(65 <= x, x <= 90), x+32, x)
+def fold(ops, x):
+    return ops.If(ops.And(65 <= x, x <= 90), x+32, x)
 
+
+def ascii_equal(ops, left, right):
+    literal, other = (left.literal, right) if right.literal is None else (right.literal, left)
+    if getattr(ops, "linked", False) and literal is not None and len(literal) <= 128:
+        # The compiler tests one position after another, so name the bytes that each one allows.
+        cases = (sorted({b, *bytes([b]).swapcase()}) for b in literal)
+        return ops.And(other.length == len(literal), *(ops.Or(*(other.data[other.start+i] == b for b in both))
+                                                       for i, both in enumerate(cases)))
     i = ops.Int("ascii_offset")
-    match = fold(left.data[left.start+i]) == fold(right.data[right.start+i])
+    match = fold(ops, left.data[left.start+i]) == fold(ops, right.data[right.start+i])
     return ops.And(left.length == right.length,
                   ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < left.length), match)))
+
+
+def stops(ops, name, view, i, terms):
+    """Whether a search ends at this offset."""
+    if name == "find_bytes":
+        return starts_with(ops, view, i, terms[0])
+    byte = view.data[view.start+i]
+    if name in ("find_byte", "rfind_byte"):
+        return byte == terms[0]
+    if name in ("skip_any", "find_any"):
+        hit = contains(ops, terms[0], byte)
+        return ops.Not(hit) if name == "skip_any" else hit
+    if name == "skip_range":
+        return ops.Or(byte < terms[0], byte > terms[1])
+    if name == "find_control":
+        return ops.Or(byte < 32, byte == terms[0], byte == terms[1])
+    if name == "find_non_ascii":
+        return byte >= 128
+    raise ValueError("invalid byte search")
 
 
 def search(ops, name, view, start, terms, out):
     """Postcondition of the runtime search on a checked input interval."""
     def match(i):
-        byte = view.data[view.start+i]
-        if name in ("find_byte", "rfind_byte"):
-            return byte == terms[0]
-        if name == "find_bytes":
-            return starts_with(ops, view, i, terms[0])
-        if name in ("skip_any", "find_any"):
-            hit = contains(ops, terms[0], byte)
-            return ops.Not(hit) if name == "skip_any" else hit
-        if name == "skip_range":
-            return ops.Or(byte < terms[0], byte > terms[1])
-        if name == "find_control":
-            return ops.Or(byte < 32, byte == terms[0], byte == terms[1])
-        if name == "find_non_ascii":
-            return byte >= 128
-        raise ValueError("invalid byte search")
+        return stops(ops, name, view, i, terms)
 
     i = ops.Int("search_offset")
     absent = out == view.length
