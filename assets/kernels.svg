@@ -89,9 +89,9 @@
 <circle cx="1122.4" cy="329.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1239.0" cy="339.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="377.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">even sum</text>
-<path d="M1239.0 366.2H1137.3" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 366.2H1137.2" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1239.0 376.2H1239.0" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1137.3" cy="366.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1137.2" cy="366.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1239.0" cy="376.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="413.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">escape text</text>
 <path d="M1239.0 402.8H1258.6" stroke="#e4e4e4" stroke-width="2"/>
@@ -114,60 +114,60 @@
 <circle cx="1257.5" cy="512.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1202.5" cy="522.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="559.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">brackets</text>
-<path d="M1239.0 548.8H1260.7" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 558.8H1222.3" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1260.7" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1222.3" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<path d="M1239.0 548.8H1259.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 558.8H1221.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1259.9" cy="548.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1221.5" cy="558.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="596.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">decimal parse</text>
 <path d="M1239.0 585.2H1260.7" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1239.0 595.2H1238.8" stroke="#e4e4e4" stroke-width="2"/>
 <circle cx="1260.7" cy="585.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1238.8" cy="595.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="632.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
-<path d="M1239.0 621.8H1273.4" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 631.8H1239.0" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1273.4" cy="621.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1239.0" cy="631.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="669.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lexer</text>
-<path d="M1239.0 658.2H1263.1" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 668.2H1262.7" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1263.1" cy="658.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1262.7" cy="668.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="705.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">stack machine</text>
-<path d="M1239.0 694.8H1322.5" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 704.8H1210.4" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1322.5" cy="694.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1210.4" cy="704.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="742.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
-<path d="M1239.0 731.2H1264.4" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 741.2H1269.9" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1264.4" cy="731.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1269.9" cy="741.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="778.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lower bound</text>
-<path d="M1239.0 767.8H1266.4" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 777.8H1270.5" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1266.4" cy="767.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1270.5" cy="777.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="815.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
-<path d="M1239.0 804.2H1281.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 814.2H1273.8" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1281.8" cy="804.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1273.8" cy="814.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="851.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
-<path d="M1239.0 840.8H1286.2" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 850.8H1269.8" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1286.2" cy="840.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1269.8" cy="850.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="888.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">grid path</text>
-<path d="M1239.0 877.2H1347.9" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 887.2H1243.1" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1347.9" cy="877.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1243.1" cy="887.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="944.0" y="924.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">tree lookup</text>
-<path d="M1239.0 913.8H1321.8" stroke="#e4e4e4" stroke-width="2"/>
-<path d="M1239.0 923.8H1301.4" stroke="#e4e4e4" stroke-width="2"/>
-<circle cx="1321.8" cy="913.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="1301.4" cy="923.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="632.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lexer</text>
+<path d="M1239.0 621.8H1252.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 631.8H1252.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1252.4" cy="621.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1252.0" cy="631.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="669.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">log report</text>
+<path d="M1239.0 658.2H1252.8" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 668.2H1258.2" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1252.8" cy="658.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1258.2" cy="668.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="705.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">varint sum</text>
+<path d="M1239.0 694.8H1273.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 704.8H1239.0" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1273.4" cy="694.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1239.0" cy="704.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="742.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">stack machine</text>
+<path d="M1239.0 731.2H1322.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 741.2H1210.4" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1322.5" cy="731.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1210.4" cy="741.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="778.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">csv total</text>
+<path d="M1239.0 767.8H1271.6" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 777.8H1263.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1271.6" cy="767.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1263.5" cy="777.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="815.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">lower bound</text>
+<path d="M1239.0 804.2H1266.4" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 814.2H1270.5" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1266.4" cy="804.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1270.5" cy="814.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="851.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">tree lookup</text>
+<path d="M1239.0 840.8H1282.5" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 850.8H1262.1" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1282.5" cy="840.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1262.1" cy="850.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="888.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">money format</text>
+<path d="M1239.0 877.2H1286.2" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 887.2H1269.8" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1286.2" cy="877.2" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1269.8" cy="887.2" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="944.0" y="924.8" font-size="18" fill="#191919" text-anchor="end" font-weight="400">grid path</text>
+<path d="M1239.0 913.8H1347.9" stroke="#e4e4e4" stroke-width="2"/>
+<path d="M1239.0 923.8H1243.1" stroke="#e4e4e4" stroke-width="2"/>
+<circle cx="1347.9" cy="913.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1243.1" cy="923.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="944.0" y="961.2" font-size="18" fill="#191919" text-anchor="end" font-weight="400">hash count</text>
 <path d="M1239.0 950.2H1314.0" stroke="#e4e4e4" stroke-width="2"/>
 <path d="M1239.0 960.2H1347.3" stroke="#e4e4e4" stroke-width="2"/>
@@ -178,7 +178,7 @@
 <path d="M1239.0 996.8H1371.3" stroke="#e4e4e4" stroke-width="2"/>
 <circle cx="1334.0" cy="986.8" r="7" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1371.3" cy="996.8" r="7" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="800.0" y="1044.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 1.04x Rust and 1.02x C++. Left of the dashed line, Slop runs fewer.</text>
+<text x="800.0" y="1044.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Geometric mean: 1.03x Rust and 1.01x C++. Left of the dashed line, Slop runs fewer.</text>
 <path d="M60 1124H1540" stroke="#e4e4e4"/>
 <text x="60.0" y="1172.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Blind trials: right on the first try</text>
 <text x="60.0" y="1200.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Haiku 5.5 and Opus 5.6 make the same changes without seeing any test</text>
