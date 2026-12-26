@@ -8,8 +8,14 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAB = ROOT / "lab"
 MAKEFILE = (ROOT / "Makefile").read_text().replace("\\\n", " ")
-WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M)
+WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M).replace("\\\n", " ")
 GROUPS = " ".join(re.findall(r"^(?:check-verified:|TESTS :=) (.+)$", MAKEFILE, re.M)).split()
+MACOS_CASES = [
+    "bootstrap.test_workers.WorkerTests.test_fragmented_stream_keeps_publication_and_ack_separate",
+    "bootstrap.test_workers.WorkerTests.test_out_of_order_results_are_committed_in_order",
+    "bootstrap.test_inspect.InspectTypes.test_read_link_pins_each_component",
+    "bootstrap.test_search_runtime.SearchRuntimeTests.test_bounded_regex_matches_whole_subject_search",
+]
 
 
 class WorkflowTests(unittest.TestCase):
@@ -21,6 +27,20 @@ class WorkflowTests(unittest.TestCase):
         for job in re.split(r"^  (?=\w)", WORKFLOW, flags=re.M):
             if "matrix:" in job:
                 self.assertIn("make -s ${{ matrix.group }} ", job)
+
+    def test_native_job_checks_unused_code(self):
+        job = WORKFLOW.partition("\n  native:\n")[2].partition("\n\n")[0]
+        commands = re.findall(r"^ +make -s (.+)$", job, re.M)
+        self.assertIn("check-unused", [word for cmd in commands for word in shlex.split(cmd, comments=True)])
+
+    def test_apple_silicon_smoke_job(self):
+        job = WORKFLOW.partition("\n  macos-15:\n")[2].partition("\n\n")[0]
+        job = " ".join(job.split())
+        for command in ("runs-on: macos-15", 'test "$(uname -m)" = arm64',
+                        "make -s bootstrap verify-seed check check-apps CFLAGS=-O1 APPFLAGS=-O0",
+                        "python3 -m unittest " + " ".join(MACOS_CASES) + " 2>&1 | tee tests.log",
+                        "! grep 'skipped=' tests.log"):
+            self.assertIn(command, job)
 
     def test_the_proof_of_the_kernel_has_a_job(self):
         job = WORKFLOW.partition("\n  kernel-proof:\n")[2].partition("\n\n")[0]
@@ -45,7 +65,8 @@ class WorkflowTests(unittest.TestCase):
         found = [".".join(path.relative_to(ROOT).with_suffix("").parts)
                  for folder in ("bootstrap", "benchmarks", "lab", "tools")
                  for path in (ROOT / folder).rglob("test_*.py")]
-        self.assertCountEqual(run, found)
+        # The Mac smoke job repeats individual cases. Each full module still runs once.
+        self.assertCountEqual(run, found + MACOS_CASES)
 
     def test_every_proof_has_a_test(self):
         tests = "\n".join(path.read_text() for path in LAB.glob("test_*.py"))

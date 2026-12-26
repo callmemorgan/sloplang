@@ -26,6 +26,8 @@ The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Pyt
 
 Start with the [Mac build instructions](../GUIDE.md#apple-silicon). For a quick check using the tools Apple ships, run `make bootstrap verify-seed check check-apps CFLAGS=-O1 APPFLAGS=-O0`. The command confirms that the compiler reproduces the seed, runs the examples and exercises all eight command-line tools.
 
+The [`macos-15` CI job](../.github/workflows/ci.yml) runs this check on Apple Silicon. It then tests fragmented worker messages, out-of-order replies, symlink targets and bounded regex searches.
+
 For the Python suites, install [the test dependencies](../lab/requirements.txt) and [Zig](../lab/wasm-requirements.txt) in `.venv`. Some tests also use Node, Go, Rust, GNU Patch, GNU Findutils, PCRE2 and Zstandard. Put the GNU versions of `patch` and `find` first on `PATH`. Use a private `TMPDIR` on a case-sensitive volume for fixtures whose names differ only in case. APFS rejects filenames with invalid UTF-8, even on a case-sensitive volume.
 
 The native Mac run covered all six `tests-*` and twelve `verified-*` groups, plus `make check-ts`. Some checks use Linux features such as procfs, mount namespaces and `perf_event_open`. Others need fixed-address heap snapshots or enforced address-space limits. The Go translator's process metadata and timestamp tests also need Linux procfs and GNU `touch`. The [TypeScript parser](../apps/sts.slop) does not need the Go translator.
