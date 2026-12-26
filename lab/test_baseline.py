@@ -1,5 +1,6 @@
 """A new version must keep the promises of an old one, with Z3 and without it."""
 
+from functools import partial
 import itertools
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import baseline, certificates, contracts, focus_proof, test_verified as builds, verified
+from lab import baseline, bit_sets, certificates, contracts, focus_proof, test_verified as builds, verified
 from lab.test_slice_contracts import unpack
 from tools import certify
 
@@ -42,7 +43,7 @@ def plain(value):
     if not isinstance(value, dict):
         return value
     if value.keys() == {"len", "default", "items"}:
-        return unpack(value)
+        return unpack(value, 128)
     return {k: plain(v) for k, v in value.items()}
 
 
@@ -81,6 +82,8 @@ QUIET = "pub fn say(n:u8)->u8 !{io} ensures out==n = n\n"
 
 
 class Versions(unittest.TestCase):
+    searches = False, True  # With Z3, and with the local search.
+
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
@@ -105,14 +108,16 @@ class Versions(unittest.TestCase):
         return data
 
     def routes(self, new, old, *, rooted=False, target=None):
-        """Build two versions for each route. Only the new one is ever verified."""
+        """Build two versions for each route. Only the new one is ever verified. A comparison leaves both as they were."""
         units = [self.export(source if isinstance(source, Path) else self.write(side, source),
                              root=self.work/side if rooted else None, target=target)
                  for side, source in (("new", new), ("old", old))]
-        for local in (False, True):
+        for local in self.searches:
             programs = [contracts.Program(data, evidence=fresh(local)) for data in units]
             programs[0].verify(executable=units[0]["target"] == "main", library=units[0]["target"] != "main")
             yield local, programs
+            for program in programs:
+                self.assertEqual((program.quantified, program.logic, program.rules), program.usual)
 
     def keeps(self, new, old, *, names=None, **where):
         """Both routes accept the new version. Saved evidence leads to the same report."""
@@ -127,7 +132,7 @@ class Versions(unittest.TestCase):
                 self.assertEqual(again["functions"], report["functions"])
                 self.assertEqual(again["certificate"]["solver_queries"], 0)
             reports.append((report["functions"], report["added"], report["obligations"]))
-        self.assertEqual(*reports)
+        self.assertEqual(reports[0], reports[-1])
         return report
 
     def failure(self, programs, local, names=None):
@@ -563,6 +568,177 @@ fn spread()->Bool = run_copies(2,buffer(),words(0),0,work)
         self.keeps(area, product)
         self.breaks(area.replace("out==0 = 0", "out==1 = 1"), product, "weaker_postcondition", "ensures out<=w*h",
                     lambda x, o: o.out == 1 > x.w*x.h)
+
+    def test_clauses_about_the_bits_of_a_word(self):
+        self.searches = False,  # Without Z3, a comparison keeps to the ordinary rules.
+        marks = """pub fn commas(s:Bytes,at:usize)->u64 !{}
+  requires at<=s.len && s.len<=100
+  ensures all(0,64,|k| (out>>k & 1 != 0) == (at+k<s.len && s[at+k]==44))
+= mark_byte(s,at,44)
+"""
+        most = edited(marks, ("all(0,64,", "all(0,63,"))
+        self.keeps(marks, marks)
+        self.keeps(marks, most)
+
+        def last(given, outcome):
+            return outcome.out ^ 1 << 63 == sum(1 << k for k, c in enumerate(given.s[given.at:given.at+64]) if c == 44)
+        self.breaks(most, marks, "weaker_postcondition", clause(marks), last)
+        # Two ways to say the same, without a quantifier or only in one of the versions.
+        put = """pub fn put(x:u64,n:usize)->u64 !{}
+  requires n<64
+  ensures out==x|(1<<n)
+= x|1<<n
+"""
+        for other in ("out==(1<<n)|x", "all(0,64,|k| (out>>k & 1) == (if k==n then 1 else x>>k & 1))",
+                      "out>>n & 1==1 && all(0,64,|k| k==n || (out>>k & 1)==(x>>k & 1))"):
+            with self.subTest(other=other):
+                self.keeps(put, edited(put, ("out==x|(1<<n)", other)))
+                self.keeps(edited(put, ("out==x|(1<<n)", other)), put)
+        some = edited(put, ("out==x|(1<<n)", "out>>n & 1==1"))
+        self.keeps(put, some)
+        self.breaks(some, put, "weaker_postcondition", clause(put),
+                    lambda x, o: o.out >> x.n & 1 and o.out != x.x | 1 << x.n)
+        self.breaks(edited(put, ("n<64", "n<64 && x>>n & 1==0")), put, "stronger_precondition",
+                    "requires n<64 && x>>n & 1==0", lambda x, o: x.x >> x.n & 1)
+        self.keeps(put, edited(put, ("n<64", "n<64 && x>>n & 1==0")))
+        # Only the old contract asks for a bit by its number.
+        both = "pub fn both(x y:u64)->u64 !{}\n  ensures out&x==x && out&y==y\n= x|y\n"
+        each = edited(both, ("out&x==x && out&y==y", "all(0,64,|k| (x|y)>>k & 1==0 || out>>k & 1==1)"))
+        self.keeps(both, each)
+        self.keeps(each, both)
+        # The bit that is on says that the clause reads inside of the text.
+        read = """pub fn pick(s:Bytes,x:u64,n:usize)->u8 !{}
+  requires s.len==1 && n<64 && x|(1<<n)==x
+  ensures out==s[1-usize(x>>n & 1)]
+= s[0]
+"""
+        self.keeps(read, read)
+        # This clause always holds, so it promises nothing.
+        always = edited(put, ("out==x|(1<<n)", "(out|(1<<n))>>n & 1==1"))
+        self.assertEqual(self.keeps(put, always)["functions"][0].get("warning"), "no_postcondition")
+
+    def test_record_rules_about_the_bits_of_a_word(self):
+        self.searches = False,
+        # A rule can sit in a record inside the one that a function returns.
+        bits = """pub type Bits = private {word:u64,n:usize} where n<=64 && (n==64 || word>>n==0)
+pub type Pair = {left:Bits,right:usize}
+pub fn none()->Pair !{} ensures out.left.n==0 = Pair(Bits(0,0),1)
+"""
+        rule = "n==64 || word>>n==0"
+        same = edited(bits, (rule, "all(n,64,|k| word>>k & 1 == 0)"))
+        self.keeps(bits, same)
+        self.keeps(same, bits)
+        self.keeps(bits, edited(bits, (rule, "n==64 || word>>n<=1")))
+        self.breaks(edited(bits, (rule, "n==64 || word>>n<=1")), bits, "weaker_invariant", f"where n<=64 && ({rule})")
+        # The rule says what a contract may read here.
+        top = edited(bits, ("out.left.n==0 =", "out.left.n==0 && out.left.word>>0==0 ="))
+        self.keeps(bits, top)
+        # Only the old rule asks for a bit by its number, and only these rules can find a value for the last one.
+        apart = bits.replace("n:usize", "n:u64").replace("where n<=64 && ("+rule+")", "where word&n==0")
+        self.keeps(apart, apart.replace("word&n==0", "all(0,64,|k| word>>k & 1==0 || n>>k & 1==0)"))
+        only = edited(bits, ("n<=64 && ("+rule+")", "n<64 && all(0,64,|k| word>>k & 1 == (if k==n then 1 else 0))"), ("Bits(0,0)", "Bits(1,0)"))
+        self.keeps(only, only)
+        never = edited(bits, (rule, "n<64 && word|(1<<n)==word && word>>n & 1==0"))
+        with self.assertRaises(contracts.Rejected) as caught:
+            contracts.Program(self.export(self.write("new", never))).check_invariants()
+        self.assertEqual(caught.exception.diagnostic["code"], "empty_invariant")
+
+    def test_a_helper_and_a_bit_in_one_clause(self):
+        # Both clauses use the helper. No evidence of its own may get lost, whatever rules decide about the bit.
+        shared = """fn at(s:Bytes,k:usize)->u8 !{}
+  requires k<s.len
+  ensures out==s[k]
+= s[k]
+pub fn f(s:Bytes,x:u64,n:usize)->u8 !{}
+  requires n<8 && x<4 && s.len==8 && x>>n & 1==1
+  ensures out==at(s,n)
+= s[n]
+"""
+        self.keeps(shared, edited(shared, ("out==at(s,n)", "out==(if s[usize(x)]==0 then at(s,n) else at(s,n))")))
+        self.breaks(edited(shared, ("out==at(s,n)", "out<=at(s,n)")), shared, "weaker_postcondition", "ensures out==at(s,n)",
+                    lambda x, o: o.out < x.s[x.n])
+
+    def test_which_rules_a_question_gets(self):
+        source = """pub type Option[T] = None | Some(T)
+pub type Bits = private {word:u64,n:usize} where n<=64 && (n==64 || word>>n==0)
+pub type Pair = {left:Bits,right:usize}
+pub type Held = Empty | Full(Pair)
+fn bit(x:u64,n:usize)->Bool !{}
+  requires n<64
+  ensures out==(x>>n & 1==1)
+= x>>n & 1==1
+pub fn uses(x:u64)->Bool !{} ensures out==bit(x,3) = bit(x,3)
+pub fn holds(x:Pair)->usize !{} ensures out==x.right = x.right
+pub fn body(x:u64,n:usize)->u64 !{} requires n<64 ensures out<=1 = x>>n & 1
+pub fn plain(x:usize)->usize !{} ensures out==x = x
+pub fn given(x:u64,n:usize)->usize !{} requires n<64 && x>>n & 1==1 ensures out==n = n
+pub fn chain(x:u64)->Bool !{} ensures out==uses(x) = uses(x)
+pub fn union(x:Held)->Bool !{} ensures out = true
+pub fn option(x:Option[Bits])->Bool !{} ensures out = true
+"""
+        one, two = (contracts.Program(self.export(self.write(side, source))) for side in ("new", "old"))
+        named = {fn.name: fn for fn in (*one.functions.values(), *one.layouts.values())}
+        wanted = {name for name, item in named.items() if bit_sets.wanted(one, item, body=False)}
+        self.assertEqual(wanted, {"Bits", "Pair", "bit", "uses", "holds", "given", "chain", "union", "option"})
+        self.assertTrue(bit_sets.wanted(one, named["body"]))
+        # What a function computes is about plain numbers, even if a question about bits needs it.
+        proved = contracts.Program(self.export(self.write("new", source)))
+        proved.verify(library=True)
+        body = next(fn for fn in proved.functions.values() if fn.name == "body")
+        self.assertIsNone(proved.bodies[body.symbol])
+        computed = contracts.decide(partial(proved.equation, body), (proved, next(iter(proved.layouts.values()))))
+        self.assertTrue(all(map(proved.ops.is_const, computed.inputs.values())), computed.inputs)
+
+        def state():
+            return [(program.quantified, program.logic, program.rules) for program in (one, two)]
+        before, seen = state(), []
+
+        def ask(answer=None, code="unknown"):
+            seen.append([rules for _, _, rules in state()])
+            self.assertTrue(all(quantified and logic == "AUFLIA" for quantified, logic, rules in state() if rules))
+            with patch.object(contracts.Program, "prove", lambda program, fn: seen.append(state()[0])):
+                one.bodies.pop(named["plain"].symbol, None)
+                with self.assertRaises(KeyError):  # This proof stores no result.
+                    one.equation(named["plain"])
+            if (len(seen)+1)//2 != answer:
+                one.reject(named["bit"], named["bit"].node, code, f"attempt {len(seen)}")
+            return "decided"
+        both = (one, named["bit"]), (two, two.functions[named["bit"].symbol])
+        order = [[rules]*2 for rules in (bit_sets.Sets, None, bit_sets.Spelled)]
+        with self.assertRaisesRegex(contracts.Rejected, "attempt 2"):  # The first doubt is the one to report.
+            contracts.decide(ask, *both)
+        self.assertEqual((seen[::2], seen[1::2], state()), (order, before[:1]*3, before))  # equation() has its own rules.
+        for answer in (1, 2, 3):
+            seen.clear()
+            self.assertEqual(contracts.decide(partial(ask, answer), *both), "decided")
+            self.assertEqual((seen[::2], state()), (order[:answer], before))
+        for subjects, code in ((both, "weaker_postcondition"), (((one, named["plain"]),), "unknown")):
+            seen.clear()
+            with self.assertRaises(contracts.Rejected):
+                contracts.decide(partial(ask, code=code), *subjects)
+            self.assertEqual((len(seen), state()), (2, before))
+        seen.clear()
+
+        def fail():
+            seen.append(one.rules)
+            if len(seen) != 2:
+                raise focus_proof.Failure("solver_unknown", "no line")
+            one.reject(named["bit"], named["bit"].node, "unknown", "a line")
+        with self.assertRaisesRegex(contracts.Rejected, "a line"):  # The other kind of error does not name one.
+            contracts.decide(fail, *both)
+        self.assertEqual((seen, state()), ([bit_sets.Sets, None, bit_sets.Spelled], before))
+        one.evidence = fresh(True)
+        seen.clear()
+        with self.assertRaises(contracts.Rejected):
+            contracts.decide(ask, *both)
+        self.assertEqual(seen[::2], [[None, None]])
+        product = contracts.Program(self.export(self.write("new", source+"""pub fn area(a b:usize)->usize !{}
+  requires a<=9 && b<=9
+  ensures out==a*b
+= a*b
+""")))
+        bit = next(fn for fn in product.functions.values() if fn.name == "bit")
+        self.assertEqual(contracts.decide(lambda: product.logic, (product, bit)), "AUFNIA")
 
     def test_byte_slices_and_vectors(self):
         low = """pub fn low(in xs:[u8])->Bool ensures out==all(0,xs.len,|i| xs[i]<9) = {

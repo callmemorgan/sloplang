@@ -48,10 +48,13 @@ def computed(node):
     return any(map(computed, node.args))
 
 
-def types(program, fn, called):
-    """The types of the values in this function and in the contracts of those that it calls, with all their parts."""
-    todo = [ty for other in (fn, *called) for ty in (other.result, *(ty for _, ty, _ in other.params))]
-    todo += [node.args[0].text for node in preorder(fn.node) if node.kind == "call"]  # It can make a record.
+def types(program, item, called):
+    """The types of the values in this function or record and in the contracts that it uses, with all their parts."""
+    if item.symbol in program.layouts:
+        todo = [item.symbol]
+    else:
+        todo = [ty for fn in (item, *called) for ty in (fn.result, *(ty for _, ty, _ in fn.params))]
+        todo += [node.args[0].text for node in preorder(item.node) if node.kind == "call"]  # It can make a record.
     found = set()
     while todo:
         if (ty := todo.pop()) not in found:
@@ -61,12 +64,21 @@ def types(program, fn, called):
     return found
 
 
-def wanted(program, fn):
-    """Does this function, or a contract or record rule that it relies on, call for these rules?"""
-    if fn.symbol in program.static.expressions:
+def wanted(program, item, *, body=True):
+    """Does this function or record, or a contract or record rule that it relies on, call for these rules?
+
+    Without the body, only the contract counts.
+    """
+    if item.symbol in program.static.expressions:
         return False  # A lifted lambda is a template for its callers. It cannot hold a constant of its own.
-    names, sites = set(), program.equations.sites[fn.symbol]
-    todo = [*program.runtime_calls[fn.symbol], *(site.text for site in sites)]
+    if body:
+        own, todo = [item.node], [*program.runtime_calls[item.symbol]]
+        todo += (site.text for site in program.equations.sites[item.symbol])
+    elif item.symbol in program.layouts:
+        own, todo = [], []  # See types.
+    else:
+        own, todo = item.node.args[3:-1], [*program.equations.header[item.symbol]]
+    names = set()
     while todo:  # A contract can use a function whose own contract uses another one.
         if (name := todo.pop()) not in names:
             names.add(name)
@@ -74,7 +86,7 @@ def wanted(program, fn):
     called = [program.functions[name] for name in names]
     clauses = [clause for other in called for clause in other.node.args[3:-1]]
     ruled = {name for name, record in program.layouts.items() if record.invariant and computed(record.invariant)}
-    return any(map(computed, (fn.node, *clauses))) or bool(ruled and ruled & types(program, fn, called))
+    return any(map(computed, (*own, *clauses))) or bool(ruled and ruled & types(program, item, called))
 
 
 class Sets(Words):

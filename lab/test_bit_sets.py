@@ -713,7 +713,8 @@ pub fn f(x y:u64,n:usize)->u64 !{}
   ensures out==x>>n>>1
 = half(x>>n)
 """
-        for local, (claim, status) in product((False, True), (("x>>n>>1", "not_reproduced"), ("(x>>n)&~u64(1)", "reproduced"))):
+        # The second claim is wrong for every input, because Z3 can pick another one in each run.
+        for local, (claim, status) in product((False, True), (("x>>n>>1", "not_reproduced"), ("(x>>n)|1", "reproduced"))):
             with self.subTest(claim=claim, no_z3=local):
                 error = self.query(source.replace("x>>n>>1", claim), evidence=certificates.Evidence(no_z3=True) if local else None)[1]
                 replay, value = error["replay"], error["inputs"]["x"] >> error["inputs"]["n"]

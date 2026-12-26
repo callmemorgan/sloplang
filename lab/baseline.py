@@ -7,6 +7,7 @@ allowed. The old version supplies declarations. Its bodies are never checked.
 """
 
 from copy import copy
+from functools import partial
 import os.path
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ from .focus_proof import Failure, count, native
 from . import evaluate, proof_calls, storage
 from .codeproof import byte_slice
 from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, WRITABLE, Check, Marker, Option, Outcome, Rejected, Slice, Union,
-                        solver_problem, values)
+                        decide, solver_problem, values)
 from .data_types import Product
 from .output_logic import mentions
 
@@ -576,7 +577,7 @@ def promises_nothing(new, old, base):
         probe.evidence = Evidence(no_z3=True)
         begin(probe.evidence, new, old)
     try:
-        return vacuous(probe, base)
+        return decide(partial(vacuous, probe, base), (probe, base))
     except (Failure, Rejected):
         return False
 
@@ -621,10 +622,11 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
         for base in selected:
             fn = counterpart(types, base)
             signature(types, fn, base, linked)
-            obligations = sum(invariant(types, *pair) for pair in types.refined)
+            obligations = sum(decide(partial(invariant, types, now, then), (new, new.layouts[now]), (old, old.layouts[then]))
+                              for now, then in types.refined)
             types.refined.clear()
-            well_defined(old, base)
-            obligations += promises(types, fn, base, source)
+            decide(partial(well_defined, old, base), (old, base))
+            obligations += decide(partial(promises, types, fn, base, source), (new, fn), (old, base))
             if linked:
                 restricts(old, base)
             silent = [s for s in old.output.writes[base.symbol] if not any(s in mentions(c) for c in base.post)]

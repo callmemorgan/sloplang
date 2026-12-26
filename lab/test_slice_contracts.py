@@ -32,9 +32,9 @@ fn first(in xs:[u32])->u32 !{}
 """
 
 
-def unpack(view):
+def unpack(view, most=8):
     size = view["len"]
-    if not 0 <= size <= 8:
+    if not 0 <= size <= most:
         raise ValueError("expected a small example")
     values = [view["default"]] * size
     for index, value in view["items"]:

@@ -154,7 +154,7 @@ An edit can weaken a contract and its code together, and the proof still passes.
 
 The first three show an input. After a `weaker_postcondition`, Slop also runs the new code on that input and reports its result under `replay`. The `status` there is `reproduced` if the baseline rules out what the code returned, `not_reproduced` if the baseline allows it and `unknown` if the code couldn't run.
 
-The old version supplies its types and contracts. Its code has to compile, but Slop never proves it, so a false contract in an old file still counts as a promise. If the old code writes to a stream that its contract never mentions, the baseline promised nothing about that stream. A clause that can divide by zero or read past the end of a slice has no fixed meaning, so the comparison stops there. A passing report lists the compared functions under `functions` and new public ones under `added`. It adds a `warning` if the baseline promised nothing about a function's results or about what it prints. A clause that is always true promises nothing. With `--no-z3` or `--proof`, the comparison finds its own steps and then checks them again from their saved form. These steps never enter the source certificate.
+The old version supplies its types and contracts. Its code has to compile, but Slop never proves it, so a false contract in an old file still counts as a promise. If the old code writes to a stream that its contract never mentions, the baseline promised nothing about that stream. A clause that can divide by zero or read past the end of a slice has no fixed meaning, so the comparison stops there. A passing report lists the compared functions under `functions` and new public ones under `added`. It adds a `warning` if the baseline promised nothing about a function's results or about what it prints. A clause that is always true promises nothing. With `--no-z3` or `--proof`, the comparison finds its own steps and then checks them again from their saved form. These steps never enter the source certificate. With Z3, comparing contracts about [bits at any position](#bits-at-any-position) uses the same rules as a proof. With `--no-z3` or `--proof`, it sticks to the ordinary rules and more of these questions stay open.
 
 The comparison has limits.
 
@@ -166,7 +166,7 @@ The comparison has limits.
 
 The [tests](../lab/test_baseline.py) generate 100 pairs of small contracts and check each verdict against a full table of their inputs and outcomes, with Z3 and without it. They do the same for every pair of four claims about each output stream.
 
-[`slop changes`](../tools/changes.md) uses the same contract comparison across whole projects, covering private functions, imported modules, renamed or moved declarations and `where` clauses on types.
+[`slop changes`](../tools/changes.md) uses the same contract comparison across whole projects, covering private functions, imported modules, renamed or moved declarations and `where` clauses on types. It doesn't yet use the rules for [bits at any position](#bits-at-any-position) when comparing contracts, so it can say `Can't tell` for a change that `--baseline` accepts.
 
 ## Return values and writes
 

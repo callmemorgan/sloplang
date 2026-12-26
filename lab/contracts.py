@@ -307,8 +307,12 @@ class TypeDeclaration:
     node: Node
 
     @property
+    def symbol(self):
+        return self.node.args[0].text
+
+    @property
     def name(self):
-        return self.node.args[0].text.split("_", 1)[-1]
+        return self.symbol.split("_", 1)[-1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,7 +458,8 @@ class Program:
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
                 any(record.node.nonlinear() for record in self.layouts.values())):
             self.logic = self.logic.replace("LIA", "NIA")
-        self.usual = self.quantified, self.logic  # See prove.
+        self.rules = None  # Rules for the bits of words that stand in for the ordinary ones. See decide.
+        self.usual = self.quantified, self.logic, self.rules
         # The input for one function of a larger program has no target. See verify_function.
         if data["target"] is not None and (
                 not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets)):
@@ -510,9 +515,12 @@ class Program:
             record = self.layouts[symbol]
             rule = record.invariant
             if rule:
-                check = Check(self, record)
-                check.fresh(symbol, rule)
-                if check.model(self.ops.BoolVal(True), rule) is None:
+                def possible(symbol=symbol, record=record, rule=rule):
+                    check = Check(self, record)
+                    check.fresh(symbol, rule)
+                    return check.model(self.ops.BoolVal(True), rule) is not None
+
+                if not decide(possible, (self, record)):
                     self.reject(record, rule, "empty_invariant", "no value meets the record invariant")
                 rules.append({"record": record.name, "file": self.paths[record.file],
                               "goal": self.source(record, rule)})
@@ -591,20 +599,21 @@ class Program:
                 if place is not None:
                     self.evidence.rewind_words(place)
             finally:
-                self.quantified, self.logic = self.usual
+                self.quantified, self.logic, _ = self.usual
         raise doubt
 
     def equation(self, fn):
         """What a proved function computes from its inputs."""
-        if fn.symbol not in self.bodies:
-            # A cache entry stores only the verdict. Use this build's checked tree. A failed proof can ask for this.
-            now, (self.quantified, self.logic) = (self.quantified, self.logic), self.usual
-            try:
-                self.prove(fn)
-            finally:
-                self.quantified, self.logic = now
-        if self.bodies[fn.symbol] is None:
-            Equation(self, fn).verify()
+        # A failed proof can ask for this, and every later question can use the answer. So it gets no special rules.
+        now = self.quantified, self.logic, self.rules
+        self.quantified, self.logic, self.rules = self.usual
+        try:
+            if fn.symbol not in self.bodies:
+                self.prove(fn)  # A cache entry stores only the verdict. Use this build's checked tree.
+            if self.bodies[fn.symbol] is None:
+                Equation(self, fn).verify()
+        finally:
+            self.quantified, self.logic, self.rules = now
         return self.bodies[fn.symbol]
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
@@ -1152,6 +1161,34 @@ class Replay:
         return {"status": "unknown"}
 
 
+def decide(ask, *subjects):
+    """Ask Z3 about contracts and record rules. Every check that ask() makes uses the same rules for words.
+
+    Each subject is a program with one of its functions or records. Program.decide asks about a body. Here a new
+    attempt starts from nothing, so ask() must not share evidence between attempts. Without Z3, there is only one.
+    """
+    programs = [*{id(program): program for program, _ in subjects}.values()]
+    if (any(program.evidence is not None for program in programs)
+            or not any(bit_sets.wanted(program, item, body=False) for program, item in subjects)):
+        return ask()
+    usual = [(program.quantified, program.logic, program.rules) for program in programs]
+    doubt = None
+    for rules in (bit_sets.Sets, None, bit_sets.Spelled):  # As in Program.decide.
+        for program in programs if rules else ():
+            logic = "AUFNIA" if program.logic.endswith("NIA") else "AUFLIA"
+            program.quantified, program.logic, program.rules = True, logic, rules
+        try:
+            return ask()
+        except (Rejected, Failure) as error:
+            if isinstance(error, Rejected) and error.diagnostic["code"] != "unknown":
+                raise
+            doubt = doubt if isinstance(doubt, Rejected) else error  # Only this kind names a line.
+        finally:
+            for program, before in zip(programs, usual):
+                program.quantified, program.logic, program.rules = before
+    raise doubt
+
+
 class Check:
     def __init__(self, program, fn):
         self.program = program
@@ -1185,7 +1222,7 @@ class Check:
         self.jumps = []
         self.heads = []
         self.locals = {}
-        self.words = bit_logic.Words(self.ops)
+        self.words = program.rules(self) if program.rules else bit_logic.Words(self.ops)
         self.products = Products(self.ops) if "NIA" in program.logic and not program.replaying else None
         self.substituted = False
         self.ghosts = {}
