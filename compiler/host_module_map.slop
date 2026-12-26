@@ -33,7 +33,13 @@ fn code_loop_sites(mut self:Compiler,measure start compare:usize)->Unit = {
  }
 }
 
-// Kind 1 marks checked arithmetic (+, -, *).
+fn code_site(mut self:Compiler,kind node start end:usize)->Unit = {
+ if self.config.module_map { push_site(kind,node,start,end) }
+}
+
+// Kind 1: checked arithmetic (+, -, *). Kind 4: checked index read.
+// Kind 5: checked slice. Kind 6: checked Vec.set. Kind 7: checked Vec.pop.
+// Kind 8: checked variable-divisor usize division or remainder.
 fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start:usize)->Unit = {
  if self.config.module_map {
   let end=buf_size(self.output)
@@ -46,6 +52,12 @@ fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start:usize)->Unit = {
    let prefix=9+type_key(inferred_type(id)).len
    if start>=prefix { push_site(1,id,start-prefix,start+4) }
   }
+  else if k==KIndex && fmt=="at(v_$0, $1)" then push_site(4,id,start,start+2)
+  else if (k==KIndex && fmt=="SL_VEC_AT($T, v_$0, ($1))") ||
+     (k==KSlotIndex && fmt=="SL_VEC_AT($T, $0, ($1))") then push_site(4,id,start,start+9)
+  else if k==KSlice && (fmt=="slice(v_$0, $1, $2)" || fmt=="slice($0, $1, $2)") then push_site(5,id,start,start+5)
+  else if k==KBinary && (starts_with(fmt,0,"sl_div(") || starts_with(fmt,0,"sl_rem(")) &&
+     !is_kind(child(id,2),KNumber) then push_site(8,id,start,start+6)
   else ()
  }
 }

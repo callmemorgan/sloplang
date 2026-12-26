@@ -145,19 +145,28 @@ fn prepare_slot(mut self:Compiler,id:usize)->Unit = {
 
 fn emit_method(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,1)
- if slice_loan(inferred_type(child(id,0))) then {
+ let recv=inferred_type(child(id,0))
+ if slice_loan(recv) then {
   write("SL_SLICE_SET(")
-  write_type(element(inferred_type(child(id,0))))
+  write_type(element(recv))
   render(id,", $0, ($2), ($3))")
- } else if inferred_type(child(id,0))==TByteVec then
+ } else if recv==TByteVec then
   render(id,if name=="view" then "sl_vec_view($0)" else if name=="clear" then "sl_vec_clear($0)"
    else if name=="push" then "sl_vec_push($0, $2)" else if name=="pop" then "slop_byte_pop($0)"
    else "slop_byte_set($0, $2, $3)")
  else if name=="view" then render(id,"slop_vec_view($0)")
- else if name=="clear" then render(id,"slop_vec_reset($0)")
- else {
-  write(if name=="push" then "SL_VEC_PUSH(" else if name=="pop" then "SL_VEC_POP(" else "SL_VEC_SET(")
-  write_type(element(inferred_type(child(id,0))))
+ else if name=="clear" then {
+  let elem=element(recv)
+  render(id,if owner(elem) then "slop_vec_reset($0)" else "slop_vec_reset_plain($0)")
+ } else {
+  let elem=element(recv)
+  let site_start=code_offset()
+  let plain=name=="set" && !owner(elem)
+  write(if name=="push" then "SL_VEC_PUSH(" else if name=="pop" then "SL_VEC_POP("
+   else if plain then "SL_VEC_SET_PLAIN(" else "SL_VEC_SET(")
+  if name=="set" { code_site(6,id,site_start,site_start+(if plain then 16 else 10)) }
+  else if name=="pop" { code_site(7,id,site_start,site_start+10) }
+  write_type(elem)
   render(id,if name=="push" then ", $0, ($2))" else if name=="pop" then ", $0)" else ", $0, ($2), ($3))")
  }
 }
@@ -295,7 +304,9 @@ fn emit_slice(mut self:Compiler,id:usize)->Unit = {
  } else if !vector_view(t) then render(id,if named then "slice(v_$0, $1, $2)" else "slice($0, $1, $2)")
  else {
   let base=inferred_type(child(id,0))
+  let site_start=code_offset()
   write("slop_vec_slice(")
+  code_site(5,id,site_start,site_start+14)
   if vector(base) then write("slop_vec_view(")
   else if base==TByteVec { write("slop_slice_view(slop_byte_loan(") }
   render(id,if named then "v_$0" else "$0")
@@ -326,7 +337,7 @@ fn emit_byte_builder(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,0)
  if name=="vec_extend" then render(id,"slop_vec_extend_bytes($*)")
  else if name=="vec_push" then render(id,"SL_VEC_PUSH(uint8_t, $1, ($2))")
- else if name=="vec_clear" then render(id,"slop_vec_reset($1)")
+ else if name=="vec_clear" then render(id,"slop_vec_reset_plain($1)")
  else if name=="vec_len" then render(id,"($1).len")
  else if name=="vec_view" then emit_byte_read(id,1)
  else {

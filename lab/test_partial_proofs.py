@@ -1362,6 +1362,221 @@ fn caller(a:usize)->usize = {
         self.assertIn(b"PTRDIFF_MAX == SIZE_MAX/2", code)
         self.assertEqual(self.compare(trans_vec), (0, b"1\n", b""))
 
+    def test_proven_bounds_slice_set_pop_divrem_and_bitwise_and(self):
+        # Proved index, slice, set, pop, variable div/rem, symbolic unsigned &, and Bytes.len <= PTRDIFF_MAX.
+        text = """fn scan_and_slice(s:Bytes,w:usize)->usize = {
+  if w==0 || s.len==0 || s.len%w!=0 { return 0 }
+  let mut i=0
+  let mut total=0
+  while i<s.len decreases s.len-i {
+    let b=s[i]
+    let sub=s[0..i+1]
+    total=total+usize(b)+sub.len+(i%w)+(i/w)
+    i=i+1
+  }
+  total
+}
+fn first_item(in xs:[u32])->u32 = if xs.len>0 then xs[0] else 0
+fn vec_ops(mut v:Vec[u32],k:usize)->u32 = {
+  if v.len<2 { return 0 }
+  let mask=v.len-1
+  let idx=k&mask
+  let x=v[idx]
+  v.set(idx,x +% 1)
+  let first=first_item(v[0..v.len-1])
+  let last=v.pop()
+  first +% last
+}
+fn main()->Unit = {
+  let mut v=Vec[u32]()
+  v.push(10)
+  v.push(20)
+  let a=scan_and_slice("abcd",2)
+  let b=usize(vec_ops(mut v,7))
+  print_num(a+b)
+}
+"""
+        code, report = self.prepare(text)
+        self.assertIn(b"SL_AT_PROVEN(v_s, v_i)", code)
+        self.assertIn(b"slop_slice_proven(v_s,", code)
+        self.assertIn(b"sl_rem_proven(", code)
+        self.assertIn(b"sl_div_proven(", code)
+        self.assertIn(b"SL_VEC_AT_PROVEN(uint32_t,", code)
+        self.assertIn(b"SL_VEC_SET_PLAIN_PROVEN(uint32_t,", code)
+        self.assertIn(b"slop_vec_slice_proven(", code)
+        self.assertIn(b"SL_VEC_POP_PROVEN(uint32_t,", code)
+        self.assertIn(b"PTRDIFF_MAX == SIZE_MAX/2", code)
+        # --keep-checks keeps all original checked helpers untouched.
+        kept, _ = self.prepare(text, keep=True)
+        for token in (b"SL_VEC_AT_PROVEN", b"SL_VEC_SET_PLAIN_PROVEN", b"SL_VEC_POP_PROVEN",
+                      b"slop_slice_proven", b"slop_vec_slice_proven", b"sl_div_proven", b"sl_rem_proven"):
+            self.assertNotIn(token, kept)
+        self.assertEqual(self.compare(text), (0, b"439\n", b""))
+
+        # Bytes-only function (no Vec) relying on Bytes.len <= PTRDIFF_MAX still emits PTRDIFF_MAX _Static_assert.
+        bytes_only = "fn plus_one(s:Bytes)->usize = s.len+1\n" + SHOW.format('plus_one("hi")')
+        code, _ = self.prepare(bytes_only)
+        self.assertIn(b"PTRDIFF_MAX == SIZE_MAX/2", code)
+        self.assertEqual(self.compare(bytes_only), (0, b"3\n", b""))
+
+        # Unproved OOB / empty-pop / div-by-zero checks MUST stay and trap identically.
+        for prog, msg in (
+            ("fn bad_idx(s:Bytes,i:usize)->u8 = s[i]\n" + SHOW.format('widen(bad_idx("a",5))'), b"index out of range"),
+            ("fn bad_pop(mut v:Vec[u32])->u32 = v.pop()\nfn main()->Unit = { let mut v=Vec[u32]()\n print_num(usize(bad_pop(mut v))) }\n",
+             b"pop from empty vector"),
+            ("fn bad_div(a b:usize)->usize = a/b\n" + SHOW.format("bad_div(5,0)"), b"division by zero"),
+        ):
+            with self.subTest(msg=msg):
+                status, _, err = self.compare(prog)
+                self.assertEqual(status, 2)
+                self.assertIn(msg, err)
+
+    def test_pass2_private_callee_entry_facts_and_soundness_guards(self):
+        # Positive: closed helper called only with proven bounds elides its arithmetic and index checks.
+        good = """fn matches(text needle:Bytes,at:usize)->Bool = {
+  for i in 0..needle.len {
+    if text[at+i]!=needle[i] { return false }
+  }
+  true
+}
+fn find_first(text needle:Bytes)->usize = {
+  if needle.len==0 { return 0 }
+  let mut at=0
+  while at+needle.len<=text.len decreases text.len-at {
+    if matches(text,needle,at) { return at+1 }
+    at=at+1
+  }
+  0
+}
+""" + SHOW.format('find_first("hello world","world")')
+        code, _ = self.prepare(good)
+        m_start = code.index(b"slop_body_0_matches(")
+        m_end = code.index(b"\n}\n", m_start)
+        m_body = code[m_start:m_end]
+        self.assertIn(b"SL_AT_PROVEN(v_text,", m_body)
+        self.assertNotIn(b"at(v_text,", m_body)
+        self.assertEqual(self.compare(good), (0, b"7\n", b""))
+
+        # Negative #1: an extra unproved caller in main (has io) drops Pass-2 entry facts; OOB call still traps!
+        extra_caller = good.replace(
+            'find_first("hello world","world")',
+            'find_first("hello world","world") + (if matches("a","abc",10) then 1 else 0)')
+        code, _ = self.prepare(extra_caller)
+        m_start = code.index(b"slop_body_0_matches(")
+        m_end = code.index(b"\n}\n", m_start)
+        self.assertIn(b"at(v_text,", code[m_start:m_end])
+        status, _, err = self.compare(extra_caller)
+        self.assertEqual(status, 2)
+        self.assertIn(b"index out of range", err)
+
+        # Negative #2: a stored function reference blocks Pass-2 entry facts.
+        stored = """type Matcher = static fn(Bytes,Bytes,usize)->Bool !{}
+fn matches(text needle:Bytes,at:usize)->Bool = {
+  for i in 0..needle.len {
+    if text[at+i]!=needle[i] { return false }
+  }
+  true
+}
+fn find_first(text needle:Bytes)->usize = {
+  if needle.len==0 { return 0 }
+  if needle.len<=text.len && matches(text,needle,0) then 1 else 0
+}
+fn main()->Unit = {
+  let f:Matcher=matches
+  print_num(find_first("ab","a") + (if f("a","abc",9) then 1 else 0))
+}
+"""
+        code, _ = self.prepare(stored)
+        m_start = code.index(b"slop_body_0_matches(")
+        m_end = code.index(b"\n}\n", m_start)
+        self.assertIn(b"at(v_text,", code[m_start:m_end])
+        status, _, err = self.compare(stored)
+        self.assertEqual(status, 2)
+        self.assertIn(b"index out of range", err)
+
+        # Negative #3: a broken private `where` rule invalidates caller and transitively invalidates callee's Pass-2!
+        bad_where = """type Small = private {n:usize} where n<2
+fn make_bad(n:usize)->Small = Small(n)
+fn pick(s:Bytes,i:usize)->u8 = s[i]
+fn call_pick(s:Bytes,n:usize)->u8 = {
+  if s.len<2 { return 0 }
+  let sm=make_bad(n)
+  pick(s,sm.n)
+}
+""" + SHOW.format('widen(call_pick("ab",99))')
+        code, _ = self.prepare(bad_where)
+        p_start = code.index(b"slop_body_0_pick(")
+        p_end = code.index(b"\n}\n", p_start)
+        self.assertIn(b"at(v_s,", code[p_start:p_end])
+        status, _, err = self.compare(bad_where)
+        self.assertEqual(status, 2)
+        self.assertIn(b"index out of range", err)
+
+        # Positive #4: caller with Vec proving entry fact for Vec-free callee propagates report["storage"].
+        vec_witness = """fn read_at(s:Bytes,i:usize)->u8 = s[i]
+fn drive(s:Bytes)->u8 = {
+  let mut v=Vec[u8]()
+  v.push(1)
+  if s.len>0 then read_at(s,0) else v[0]
+}
+""" + SHOW.format('widen(drive("Z"))')
+        code, rep = self.prepare(vec_witness)
+        self.assertEqual(rep["storage"], {"runtime_helpers_sha256": prove_vector.HELPERS})
+        self.assertIn(b"PTRDIFF_MAX == SIZE_MAX/2", code)
+        self.assertEqual(self.compare(vec_witness), (0, b"90\n", b""))
+
+    def test_plain_vs_owning_vector_set_and_clear(self):
+        # Plain Vec[u32] uses SL_VEC_SET_PLAIN / slop_vec_reset_plain; owning vectors MUST keep drop_item helpers.
+        plain = """fn main()->Unit = {
+  let mut v=Vec[u32]()
+  v.push(1)
+  v.set(0,2)
+  let x=v[0]
+  v.clear()
+  print_num(usize(x)+v.len)
+}
+"""
+        code, _ = self.prepare(plain)
+        self.assertIn(b"SL_VEC_SET_PLAIN(", code)
+        self.assertIn(b"slop_vec_reset_plain(", code)
+        self.assertEqual(self.compare(plain), (0, b"2\n", b""))
+
+        owning = """type Box = {items:Vec[u8]}
+type Wrap[T] = {inner:T}
+fn main()->Unit = {
+  let mut a=Vec[Vec[u8]]()
+  let mut x=Vec[u8]()
+  x.push(1)
+  a.push(move(x))
+  let mut y=Vec[u8]()
+  y.push(7)
+  a.set(0,move(y))
+  let mut b=Vec[Box]()
+  let mut z=Vec[u8]()
+  z.push(3)
+  b.push(Box(move(z)))
+  let mut w=Vec[u8]()
+  w.push(8)
+  b.set(0,Box(move(w)))
+  let mut c=Vec[Wrap[Vec[u8]]]()
+  let mut p=Vec[u8]()
+  p.push(4)
+  c.push(Wrap(move(p)))
+  let mut q=Vec[u8]()
+  q.push(9)
+  c.set(0,Wrap(move(q)))
+  let s=usize(a[0][0])+usize(b[0].items[0])+usize(c[0].inner[0])
+  a.clear()
+  b.clear()
+  c.clear()
+  print_num(s)
+}
+"""
+        code, _ = self.prepare(owning)
+        self.assertNotIn(b"SL_VEC_SET_PLAIN", code)
+        self.assertNotIn(b"slop_vec_reset_plain", code)
+        self.assertEqual(self.compare(owning), (0, b"24\n", b""))
+
 
 if __name__ == "__main__":
     unittest.main()

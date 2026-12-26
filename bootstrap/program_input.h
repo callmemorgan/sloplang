@@ -3,8 +3,8 @@
 #ifndef SLOP_STDIN_LIMIT
 #define SLOP_STDIN_LIMIT (16u * 1024u * 1024u)
 #endif
-#if SLOP_STDIN_LIMIT < 0 || SLOP_STDIN_LIMIT > SIZE_MAX
-#error "SLOP_STDIN_LIMIT must fit in size_t"
+#if SLOP_STDIN_LIMIT < 0 || SLOP_STDIN_LIMIT > PTRDIFF_MAX
+#error "SLOP_STDIN_LIMIT must fit in ptrdiff_t"
 #endif
 
 // A failed bounds check exits directly, bypassing the normal return from

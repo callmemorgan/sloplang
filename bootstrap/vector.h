@@ -36,6 +36,11 @@ static inline void slop_vec_reset(SlopVec *owner) {
     } else owner->len = 0;
 }
 
+// Used only when the compiler knows the element type owns nothing.
+static inline void slop_vec_reset_plain(SlopVec *owner) {
+    owner->len = 0;
+}
+
 static inline void slop_vec_drop(SlopVec *owner) {
     if (!owner->data) return;
     slop_vec_reset(owner);
@@ -67,6 +72,15 @@ static inline SlopView slop_vec_slice(SlopView view, size_t lo, size_t hi, size_
     require(lo <= hi && hi <= view.len, "vector slice out of range");
     if (lo == hi) return (SlopView){0};
     return (SlopView){(const unsigned char *)view.data + lo * width, hi - lo};
+}
+
+static inline SlopView slop_vec_slice_proven(SlopView view, size_t lo, size_t hi, size_t width) {
+#ifdef SLOP_KEEP_CHECKS
+    return slop_vec_slice(view, lo, hi, width);
+#else
+    if (lo == hi) return (SlopView){0};
+    return (SlopView){(const unsigned char *)view.data + lo * width, hi - lo};
+#endif
 }
 
 static inline SlopSlice slop_vec_loan(SlopVec owner) {
@@ -110,18 +124,17 @@ static inline void slop_drop_byte_item(void *data, size_t i) {
 }
 
 static inline void slop_vec_append(SlopVec *owner, const void *value, size_t width) {
-    size_t end = add(owner->len, 1);
-    if (end > owner->cap) {
+    if (__builtin_expect(owner->len >= owner->cap, 0)) {
 #ifdef SLOP_VEC_TRACE
         bool fresh = !owner->data;
 #endif
-        owner->data = slop_grow_array(owner->data, &owner->cap, end, width);
+        owner->data = slop_grow_array(owner->data, &owner->cap, add(owner->len, 1), width);
 #ifdef SLOP_VEC_TRACE
         if (fresh) fputs("vec alloc\n", stderr);
 #endif
     }
     memcpy((unsigned char *)owner->data + owner->len * width, value, width);
-    owner->len = end;
+    owner->len++;
 }
 
 static inline size_t slop_vec_index(size_t len, size_t index) {
@@ -134,12 +147,42 @@ static inline size_t slop_vec_pop_index(SlopVec *owner) {
     return --owner->len;
 }
 
+static inline size_t slop_vec_pop_proven(SlopVec *owner) {
+#ifdef SLOP_KEEP_CHECKS
+    return slop_vec_pop_index(owner);
+#else
+    return --owner->len;
+#endif
+}
+
 // Enter the helper only after all arguments have run. A bounds check in
 // the left operand of a C assignment could precede the value expression.
 static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *value, size_t width) {
     size_t i = slop_vec_index(owner->len, index);
     if (owner->drop_item) owner->drop_item(owner->data, i);
     memcpy((unsigned char *)owner->data + i * width, value, width);
+}
+
+static inline void slop_vec_replace_plain(SlopVec *owner, size_t index, const void *value, size_t width) {
+    size_t i = slop_vec_index(owner->len, index);
+    memcpy((unsigned char *)owner->data + i * width, value, width);
+}
+
+static inline void slop_vec_replace_proven(SlopVec *owner, size_t index, const void *value, size_t width) {
+#ifdef SLOP_KEEP_CHECKS
+    slop_vec_replace(owner, index, value, width);
+#else
+    if (owner->drop_item) owner->drop_item(owner->data, index);
+    memcpy((unsigned char *)owner->data + index * width, value, width);
+#endif
+}
+
+static inline void slop_vec_replace_plain_proven(SlopVec *owner, size_t index, const void *value, size_t width) {
+#ifdef SLOP_KEEP_CHECKS
+    slop_vec_replace_plain(owner, index, value, width);
+#else
+    memcpy((unsigned char *)owner->data + index * width, value, width);
+#endif
 }
 
 static inline void slop_slice_replace(SlopSlice slice, size_t index, const void *value, size_t width) {
@@ -154,6 +197,12 @@ static inline void slop_slice_replace(SlopSlice slice, size_t index, const void 
     slop_vec_append((ptr), (T[]){(value)}, sizeof(T))
 #define SL_VEC_SET(T, ptr, index, value) \
     slop_vec_replace((ptr), (index), (T[]){(value)}, sizeof(T))
+#define SL_VEC_SET_PLAIN(T, ptr, index, value) \
+    slop_vec_replace_plain((ptr), (index), (T[]){(value)}, sizeof(T))
+#define SL_VEC_SET_PROVEN(T, ptr, index, value) \
+    slop_vec_replace_proven((ptr), (index), (T[]){(value)}, sizeof(T))
+#define SL_VEC_SET_PLAIN_PROVEN(T, ptr, index, value) \
+    slop_vec_replace_plain_proven((ptr), (index), (T[]){(value)}, sizeof(T))
 #define SL_SLICE_SET(T, slice, index, value) \
     slop_slice_replace((slice), (index), (T[]){(value)}, sizeof(T))
 #define SL_VEC_AT(T, vector, index) \
@@ -163,5 +212,14 @@ static inline void slop_slice_replace(SlopSlice slice, size_t index, const void 
     (((T *)(vector).data)[slop_vec_index((vector).len, (index))])
 #define SL_VEC_POP(T, ptr) \
     ((void)0, ((T const *)(ptr)->data)[slop_vec_pop_index(ptr)])
+#ifdef SLOP_KEEP_CHECKS
+#define SL_VEC_AT_PROVEN(T, vector, index) SL_VEC_AT(T, vector, index)
+#define SL_VEC_POP_PROVEN(T, ptr) SL_VEC_POP(T, ptr)
+#else
+#define SL_VEC_AT_PROVEN(T, vector, index) \
+    ((void)0, ((T const *)(vector).data)[(index)])
+#define SL_VEC_POP_PROVEN(T, ptr) \
+    ((void)0, ((T const *)(ptr)->data)[slop_vec_pop_proven(ptr)])
+#endif
 
 #endif

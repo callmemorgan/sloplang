@@ -147,6 +147,7 @@ static inline size_t sl_rem(size_t a, size_t b) {
 // limit, read one byte to distinguish an exact fit from a truncated stream.
 static inline Bytes read_stdin(size_t limit) {
     slop_parent_only();
+    if (limit > (size_t)PTRDIFF_MAX) limit = (size_t)PTRDIFF_MAX;
     size_t len = 0, capacity = limit < 4096 ? limit : 4096;
     uint8_t *data = malloc(capacity ? capacity : 1);
     require(data != NULL, "out of memory");
@@ -405,3 +406,32 @@ static inline int finish_program(size_t status) {
 #else
 #define SL_LOCAL static inline
 #endif
+
+// Proved slice and division helpers used when a proof already guarantees
+// the bounds or nonzero divisor. Compiling with -DSLOP_KEEP_CHECKS restores
+// the runtime checks.
+static inline Bytes slop_slice_proven(Bytes s, size_t lo, size_t hi) {
+#ifdef SLOP_KEEP_CHECKS
+    return slice(s, lo, hi);
+#elif defined(SLOP_WASM_STANDALONE)
+    return (Bytes){s.len ? s.data + lo : s.data, hi - lo};
+#else
+    return (Bytes){s.len ? s.data + lo : (const uint8_t *)"", hi - lo};
+#endif
+}
+
+static inline size_t sl_div_proven(size_t a, size_t b) {
+#ifdef SLOP_KEEP_CHECKS
+    return sl_div(a, b);
+#else
+    return a / b;
+#endif
+}
+
+static inline size_t sl_rem_proven(size_t a, size_t b) {
+#ifdef SLOP_KEEP_CHECKS
+    return sl_rem(a, b);
+#else
+    return a % b;
+#endif
+}

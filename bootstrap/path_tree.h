@@ -241,8 +241,8 @@ static inline Bytes sl_0N_file_walk_status(Words info) {
 
 static inline void *pt_try_alloc(PtWorker *w, size_t size) {
     size_t align = _Alignof(max_align_t);
-    if (size > PTRDIFF_MAX) return NULL;
-    size = add(size, align - 1) / align * align;
+    if (size > PTRDIFF_MAX - (align - 1)) return NULL;
+    size = (size + align - 1) / align * align;
     PtBlock *b = w->arena;
     if (!b || size > b->capacity - b->used) {
         size_t cap = size > 65536 ? size : 65536;
@@ -369,6 +369,7 @@ static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, boo
 // One huge file must not end the walk, so a failure returns NULL.
 static uint8_t *pt_buffer(PtWorker *w, size_t cap, bool transient) {
     if (!transient) return pt_try_alloc(w, cap);
+    if (cap > PTRDIFF_MAX) return NULL;
     if (w->scratch_cap < cap) {
         size_t size = w->scratch_cap ? w->scratch_cap : 65536;
         // Close to the largest object, rounding up would ask for too much.
@@ -399,7 +400,8 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         return empty;
     }
     struct stat s;
-    size_t limit = limited && limited->depth ? w->pool->max_size : SIZE_MAX;
+    size_t limit = limited && limited->depth ? w->pool->max_size : (size_t)PTRDIFF_MAX;
+    if (limit > (size_t)PTRDIFF_MAX) limit = (size_t)PTRDIFF_MAX;
     if (fstat(fd, &s) < 0) *error = errno;
     else if (!S_ISREG(s.st_mode)) *error = EINVAL;
     else if (limited) {
@@ -408,7 +410,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         if ((uintmax_t)s.st_dev != limited->stat->dev || s.st_ino != limited->stat->inode) *error = EAGAIN;
         else pt_metadata(limited, &s);
     }
-    if (!*error && limit == SIZE_MAX && (uintmax_t)s.st_size >= SIZE_MAX) *error = EOVERFLOW;
+    if (!*error && (uintmax_t)s.st_size >= (size_t)PTRDIFF_MAX) *error = EOVERFLOW;
     if (*error || (uintmax_t)s.st_size > limit) {
         close(fd);
         return empty;
@@ -452,8 +454,12 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
                 *error = EFBIG;
                 break;
             }
-            size_t bigger = cap < 4096 ? 4096 : add(cap, cap);
-            if (bigger > limit) bigger = limit + 1;
+            size_t bigger = cap < 4096 ? 4096 : (cap > (size_t)PTRDIFF_MAX / 2 ? (size_t)PTRDIFF_MAX : cap * 2);
+            if (limit < (size_t)PTRDIFF_MAX && bigger > limit) bigger = limit + 1;
+            if (bigger <= cap) {
+                *error = EOVERFLOW;
+                break;
+            }
             uint8_t *next = pt_buffer(w, bigger, transient);
             if (next && !transient) memcpy(next, data, len);
             data = next;

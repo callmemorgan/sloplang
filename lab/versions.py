@@ -20,7 +20,8 @@ BRACE = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}]')
 BUILDER = re.compile(rb"^SL_LOCAL [^\n]*?\b(sl_\w+)\([^\n]*?\) \{ ([^\n]*) \}$", re.M)
 # These only compute. Doing one again changes nothing and takes next to no time.
 CHEAP = re.compile(rb"if|for|while|switch|return|sizeof|abort|require|__builtin_expect|U?INT64_C|SL_BYTES|SL_AT_PROVEN|"
-                   rb"SL_VEC_AT|at|slice|add|sub|sl_mul|sl_div|sl_rem|sl_widen|sl_usize_max|slop_int_\w+")
+                   rb"SL_VEC_AT|SL_VEC_AT_PROVEN|at|slice|slop_slice_proven|slop_vec_slice|slop_vec_slice_proven|"
+                   rb"add|sub|sl_mul|sl_div|sl_rem|sl_div_proven|sl_rem_proven|sl_widen|sl_usize_max|slop_int_\w+")
 CALL_KINDS = ("call", "implicit_call", "indirect_call")
 # A loop with one of these inside cannot use SIMD.
 NO_SIMD = ("break", "return", "try", "loop", "range_loop")

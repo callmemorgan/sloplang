@@ -86,6 +86,20 @@ class VectorProof(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "review changed vector"):
                     vector.verify()
 
+    def test_fast_push_matches_checked_push(self):
+        for bits in (32, 64):
+            maximum = 2**bits - 1
+            ptrdiff = maximum // 2
+            length, cap, slots = z3.Ints("length cap slots")
+            valid = z3.And(0 <= length, length <= cap, cap <= slots, slots <= ptrdiff)
+            need = length + 1
+            solver = z3.SolverFor("QF_LIA")
+            solver.add(valid, length < cap, z3.Not(z3.And(need <= cap, need <= maximum, need <= ptrdiff)))
+            self.assertEqual(solver.check(), z3.unsat)
+            solver = z3.SolverFor("QF_LIA")
+            solver.add(valid, (length >= cap) != (need > cap))
+            self.assertEqual(solver.check(), z3.unsat)
+
 
 if __name__ == "__main__":
     unittest.main()

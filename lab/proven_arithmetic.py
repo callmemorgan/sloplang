@@ -12,6 +12,15 @@ USIZE = {"add": "add", "sub": "sub", "mul": "sl_mul"}
 NAMES = {old: f"slop_int_usize_wrap_{op}" for op, old in USIZE.items()}
 NAMES.update({f"slop_int_{word}_{op}": f"slop_int_{word}_wrap_{op}" for word in WORDS for op in USIZE})
 SITE_ARITH, SITE_LOOP_BEFORE, SITE_LOOP_AFTER = 1, 2, 3
+SITE_INDEX, SITE_SLICE, SITE_SET, SITE_POP, SITE_DIVREM = 4, 5, 6, 7, 8
+PROVEN_SITES = {
+    SITE_INDEX: {b"at": b"SL_AT_PROVEN", b"SL_VEC_AT": b"SL_VEC_AT_PROVEN"},
+    SITE_SLICE: {b"slice": b"slop_slice_proven", b"slop_vec_slice": b"slop_vec_slice_proven"},
+    SITE_SET: {b"SL_VEC_SET": b"SL_VEC_SET_PROVEN", b"SL_VEC_SET_PLAIN": b"SL_VEC_SET_PLAIN_PROVEN"},
+    SITE_POP: {b"SL_VEC_POP": b"SL_VEC_POP_PROVEN"},
+    SITE_DIVREM: {b"sl_div": b"sl_div_proven", b"sl_rem": b"sl_rem_proven"},
+}
+ALL_SITE_KINDS = (SITE_ARITH, SITE_LOOP_BEFORE, SITE_LOOP_AFTER, *PROVEN_SITES)
 BEFORE_PREFIX = b"size_t before = "
 AFTER_PREFIXES = tuple(b"if (entered) {\n" + op for op in (b"progress(", b"require(", b"SL_PROGRESS_PROVEN(", b"SL_RISE_PROVEN("))
 
@@ -68,7 +77,7 @@ def group_sites(code, found, site_map):
         if type(entry) is not list or len(entry) != 5 or any(type(x) is not int for x in entry):
             raise ValueError("invalid check site entry in module map")
         kind, s0, s1, c0, c1 = entry
-        if kind not in (SITE_ARITH, SITE_LOOP_BEFORE, SITE_LOOP_AFTER) or not 0 <= s0 <= s1 or not 0 <= c0 < c1 <= len(code):
+        if kind not in ALL_SITE_KINDS or not 0 <= s0 <= s1 or not 0 <= c0 < c1 <= len(code):
             raise ValueError("invalid check site offsets in module map")
         slot = bisect_right(starts, c0) - 1
         if slot < 0:
@@ -83,8 +92,11 @@ def group_sites(code, found, site_map):
         elif kind == SITE_LOOP_BEFORE:
             if not fragment.startswith(BEFORE_PREFIX) or not fragment.endswith(b";\n"):
                 raise ValueError("loop entry site does not match generated C")
-        elif not fragment.startswith(AFTER_PREFIXES) or not fragment.endswith(b");\n}\nprevious = before;\nentered = true;\n"):
-            raise ValueError("loop progress site does not match generated C")
+        elif kind == SITE_LOOP_AFTER:
+            if not fragment.startswith(AFTER_PREFIXES) or not fragment.endswith(b");\n}\nprevious = before;\nentered = true;\n"):
+                raise ValueError("loop progress site does not match generated C")
+        elif fragment not in PROVEN_SITES[kind] or code[c1:c1 + 1] != b"(":
+            raise ValueError("proved check site does not match generated C")
         grouped[key].append((kind, s0, s1, c0 - first, c1 - first))
     return grouped
 
@@ -105,8 +117,9 @@ def apply_edits(raw, edits):
     return bytes(out)
 
 
-def edit_body(raw, sites, *, is_full, allowed_arith=(), allowed_loops=(), allowed_after_loops=()):
-    """Drop proved loop progress checks and, for partial functions, replace proved arithmetic sites."""
+def edit_body(raw, sites, *, is_full, allowed_arith=(), allowed_loops=(), allowed_after_loops=(),
+              allowed_proven=None):
+    """Drop proved loop progress, bounds, slice, set, pop, div/rem, and partial arithmetic checks."""
     befores, afters = defaultdict(list), defaultdict(list)
     for kind, s0, s1, r0, r1 in sites:
         if kind == SITE_LOOP_BEFORE:
@@ -143,14 +156,29 @@ def edit_body(raw, sites, *, is_full, allowed_arith=(), allowed_loops=(), allowe
             elif (s0, s1) in allowed_arith:
                 arith_edits.append((r0, r1, NAMES[raw[r0:r1].decode()].encode()))
                 removed_arith += 1
-    with_arith = apply_edits(raw, arith_edits)
-    edited = apply_edits(raw, [*arith_edits, *loop_edits])
+    proven_edits_all = []
+    proven_edits_kept = []
+    if allowed_proven:
+        for kind, s0, s1, r0, r1 in sites:
+            if kind not in PROVEN_SITES:
+                continue
+            allowed_kind = allowed_proven.get(kind)
+            if not allowed_kind:
+                continue
+            if allowed_kind is True or (s0, s1) in allowed_kind:
+                edit = (r0, r1, PROVEN_SITES[kind][raw[r0:r1]])
+                proven_edits_all.append(edit)
+                if not any(d0 <= r0 and r1 <= d1 for d0, d1 in loop_deletes):
+                    proven_edits_kept.append(edit)
+    with_arith = apply_edits(raw, [*arith_edits, *proven_edits_all])
+    edited = apply_edits(raw, [*arith_edits, *proven_edits_kept, *loop_edits])
     return edited, with_arith, removed_arith, removed_loops
 
 
 def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
-                      site_map=(), partial_sites={}, progress_loops={}, progress_after_loops={}):
-    """Drop proved overflow and loop progress checks from these functions and count removed overflow sites.
+                      site_map=(), partial_sites={}, progress_loops={}, progress_after_loops={},
+                      proven_sites={}):
+    """Drop proved overflow, loop progress, and bounds/division checks from these functions.
 
     Each function is a module number and the C name of its body. A function in
     `second` keeps its checks and gets a second version without them. Only
@@ -160,10 +188,11 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
     function not in `proved | second` to source spans `(start, end)` of proved
     arithmetic operations to replace individually. `progress_loops` maps a
     function to `True` or source spans `(measure_start, measure_end)` of proved
-    while loops whose runtime progress checks can be dropped. `loops` says for
-    each loop of a function if it could use SIMD. The function also gets a
-    version for AVX2 if one of these has no overflow checks left. See
-    versions.loops.
+    while loops whose runtime progress checks can be dropped. `proven_sites`
+    maps a function to `{site_kind: True | set_of_spans}` for proved index,
+    slice, set, pop, and division/remainder checks. `loops` says for each loop
+    of a function if it could use SIMD. The function also gets a version for
+    AVX2 if one of these has no overflow checks left. See versions.loops.
     """
     known = proved.union(second)
     found = list(bodies(code, parts))
@@ -176,17 +205,19 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
         allowed_arith = partial_sites.get(key, ())
         allowed_loops = progress_loops.get(key, ())
         allowed_after = progress_after_loops.get(key, ())
-        if not is_full and not allowed_arith and not allowed_loops and not allowed_after:
+        allowed_proven = proven_sites.get(key)
+        if not is_full and not allowed_arith and not allowed_loops and not allowed_after and not allowed_proven:
             continue
         edited, with_arith, removed_arith, _ = edit_body(
             raw, grouped_sites[key], is_full=is_full, allowed_arith=allowed_arith,
-            allowed_loops=allowed_loops, allowed_after_loops=allowed_after)
+            allowed_loops=allowed_loops, allowed_after_loops=allowed_after,
+            allowed_proven=allowed_proven)
         # If per-check elision proved every arithmetic check in the body, wrap the whole body consistently.
         total_here = len(checks(raw))
         if not is_full and total_here > 0 and removed_arith == total_here:
             edited, with_arith, _, _ = edit_body(
                 raw, grouped_sites[key], is_full=True, allowed_loops=allowed_loops,
-                allowed_after_loops=allowed_after)
+                allowed_after_loops=allowed_after, allowed_proven=allowed_proven)
             full_partial.add(key)
         edited_map[key] = edited
         arith_map[key] = with_arith

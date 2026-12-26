@@ -1354,6 +1354,7 @@ static void sl_code_complete(Compiler * v_self);
 static void sl_code_part(Compiler * v_self, size_t v_d, size_t v_start);
 static void sl_push_site(Compiler * v_self, size_t v_kind, size_t v_node, size_t v_start, size_t v_end);
 static void sl_code_loop_sites(Compiler * v_self, size_t v_measure, size_t v_start, size_t v_compare);
+static void sl_code_site(Compiler * v_self, size_t v_kind, size_t v_node, size_t v_start, size_t v_end);
 static void sl_code_render_end(Compiler * v_self, size_t v_id, Bytes v_fmt, size_t v_start);
 static void sl_write_module_map(const Compiler * v_self, Buffer v_dst);
 static void sl_mapped_program(Compiler * v_self);
@@ -8661,7 +8662,7 @@ sl_word_set(v_pos, ((size_t)0), add(v_data.len, ((size_t)1)));
 } else {
 if (equal(v_key, SL_VEC_AT(Bytes, v_self->f_disk_keys, (v_j)))) {
 {
-SL_VEC_SET(Bytes, &v_self->f_cache, (v_d), (slice(v_code, v_start, v_end)));
+SL_VEC_SET_PLAIN(Bytes, &v_self->f_cache, (v_d), (slice(v_code, v_start, v_end)));
 {
 size_t value = (t_188 = v_self->f_reused, add(t_188, ((size_t)1)));
 v_self->f_reused = value;
@@ -8678,7 +8679,7 @@ v_j = SL_NEXT_PROVEN(v_j, ((size_t)1));
 }}
 if (t_220 = sl_word_get(v_pos, ((size_t)0)), (t_220!=v_data.len)) {
 {
-slop_vec_reset(&v_self->f_cache);
+slop_vec_reset_plain(&v_self->f_cache);
 {
 size_t value = ((size_t)0);
 v_self->f_reused = value;
@@ -9203,7 +9204,7 @@ ty_CopyCheck v_check = SL_VEC_AT(ty_CopyCheck, v_self->f_pending_copy, (v_i));
 (void)v_check;
 sl_check_copy(v_self, v_check);
 }}
-slop_vec_reset(&v_self->f_pending_copy);
+slop_vec_reset_plain(&v_self->f_pending_copy);
 }
 }
 static bool sl_core_mode(const Compiler * v_self) {
@@ -10321,7 +10322,7 @@ Bytes v_src = v_self->f_input;
 Bytes value = (t_161 = (v_self->f_edit_outer).f_raw, slice(v_src, t_161, v_edge));
 v_self->f_input = value;
 }
-slop_vec_reset(&v_self->f_stack);
+slop_vec_reset_plain(&v_self->f_stack);
 sl_parse_input(v_self);
 }
 }
@@ -12969,7 +12970,7 @@ Words t_208;
 Words t_253;
 size_t t_329;
 {
-slop_vec_reset(&v_self->f_effects);
+slop_vec_reset_plain(&v_self->f_effects);
 Words v_logical = sl_words((sl_contracts_allowed(v_self) ? (v_self->f_nodes).len : ((size_t)0)));
 (void)v_logical;
 {
@@ -14595,7 +14596,7 @@ v_self->f_focus_unit_id = value;
 bool value = false;
 v_self->f_indexed = value;
 }
-slop_vec_reset(&v_self->f_symbols);
+slop_vec_reset_plain(&v_self->f_symbols);
 {
 WordMap value = v_base.f_names;
 v_self->f_signature_ids = value;
@@ -14628,9 +14629,9 @@ entered = true;
 ty_Type v_removed = SL_VEC_POP(ty_Type, &v_self->f_parameters);
 (void)v_removed;
 }}
-slop_vec_reset(&v_self->f_uses);
-slop_vec_reset(&v_self->f_arguments);
-slop_vec_reset(&v_self->f_instances);
+slop_vec_reset_plain(&v_self->f_uses);
+slop_vec_reset_plain(&v_self->f_arguments);
+slop_vec_reset_plain(&v_self->f_instances);
 {
 ty_NodeId value = sl_NodeId(((size_t)0));
 v_self->f_copied_pattern = value;
@@ -21211,7 +21212,7 @@ SL_STATE_SLOT(ty_SyntaxNode, v_self->f_nodes, pos).f_first = value;
 }
 size_t v_slot = (t_109 = ((SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_program))).f_first).f_raw, add(t_109, v_count));
 (void)v_slot;
-SL_VEC_SET(ty_NodeId, &v_self->f_children, (v_slot), (sl_NodeId(v_d)));
+SL_VEC_SET_PLAIN(ty_NodeId, &v_self->f_children, (v_slot), (sl_NodeId(v_d)));
 {
 size_t pos = v_program;
 size_t value = add(v_count, ((size_t)1));
@@ -21240,7 +21241,7 @@ size_t stop = v_count;
 for (; v_j < stop; ++v_j) {
 ty_NodeId v_item = SL_VEC_AT(ty_NodeId, v_self->f_children, (add(v_first, v_j)));
 (void)v_item;
-(t_71 = (t_68 = add(v_first, v_j), sub(t_68, ((size_t)1))), SL_VEC_SET(ty_NodeId, &v_self->f_children, (t_71), (v_item)));
+(t_71 = (t_68 = add(v_first, v_j), sub(t_68, ((size_t)1))), SL_VEC_SET_PLAIN(ty_NodeId, &v_self->f_children, (t_71), (v_item)));
 }}
 {
 size_t pos = v_program;
@@ -21330,7 +21331,7 @@ size_t t_50;
 ty_TypeUse v_binding = sl_type_use(v_self, v_site);
 (void)v_binding;
 (t_40 = ((t_24 = (v_binding.f_instance).f_raw, (t_24==((size_t)0))) && (v_i<sl_parameter_count(v_self, (v_binding.f_decl).f_raw))), sl_ensure(t_40, SL_BYTES("invalid type assignment")));
-(t_53 = (t_50 = v_binding.f_first, add(t_50, v_i)), SL_VEC_SET(ty_Type, &v_self->f_arguments, (t_53), (v_name)));
+(t_53 = (t_50 = v_binding.f_first, add(t_50, v_i)), SL_VEC_SET_PLAIN(ty_Type, &v_self->f_arguments, (t_53), (v_name)));
 }
 }
 static size_t sl_instance(const Compiler * v_self, size_t v_site) {
@@ -22379,7 +22380,7 @@ if (v_start<v_src.len) {
 (t_60 = sl_utf8_bad_end(v_src), sl_syntax_issue(v_self, SL_BYTES("lexical"), v_start, t_60, SL_BYTES("invalid UTF-8")));
 }
 }
-slop_vec_reset(&v_self->f_stack);
+slop_vec_reset_plain(&v_self->f_stack);
 sl_parse_input(v_self);
 }
 }
@@ -22704,7 +22705,7 @@ ty_FileId value = sl_FileId(((size_t)0));
 v_self->f_current_file = value;
 }
 sl_select_source(v_self, ((size_t)0));
-slop_vec_reset(&v_self->f_stack);
+slop_vec_reset_plain(&v_self->f_stack);
 {
 size_t v_file = ((size_t)0);
 size_t stop = (v_self->f_modules).len;
@@ -22798,7 +22799,7 @@ Bytes value = v_entry.f_source;
 v_self->f_source = value;
 }
 SL_VEC_PUSH(ty_SourcePart, &v_self->f_parts, ((t_32 = v_entry.f_path, t_36 = sl_ByteOffset(((size_t)0)), sl_SourcePart(t_32, t_36, sl_ByteOffset((v_entry.f_source).len)))));
-slop_vec_reset(&v_self->f_modules);
+slop_vec_reset_plain(&v_self->f_modules);
 }
 }
 static void sl_load_imports(Compiler * v_self) {
@@ -22943,6 +22944,20 @@ sl_push_site(v_self, ((size_t)3), v_measure, v_compare, sl_code_offset(v_self));
 }
 }
 }
+static void sl_code_site(Compiler * v_self, size_t v_kind, size_t v_node, size_t v_start, size_t v_end) {
+(void)v_self;
+(void)v_kind;
+(void)v_node;
+(void)v_start;
+(void)v_end;
+{
+if ((v_self->f_config).f_module_map) {
+{
+sl_push_site(v_self, v_kind, v_node, v_start, v_end);
+}
+}
+}
+}
 static void sl_code_render_end(Compiler * v_self, size_t v_id, Bytes v_fmt, size_t v_start) {
 (void)v_self;
 (void)v_id;
@@ -22950,6 +22965,7 @@ static void sl_code_render_end(Compiler * v_self, size_t v_id, Bytes v_fmt, size
 (void)v_start;
 Bytes t_141;
 size_t t_203;
+size_t t_342;
 {
 if ((v_self->f_config).f_module_map) {
 {
@@ -22977,6 +22993,22 @@ if (v_start>=v_prefix) {
 }
 }
 } else {
+if (((eq_NodeKind(v_k, sl_KIndex())) && equal(v_fmt, SL_BYTES("at(v_$0, $1)")))) {
+sl_push_site(v_self, ((size_t)4), v_id, v_start, add(v_start, ((size_t)2)));
+} else {
+if ((((eq_NodeKind(v_k, sl_KIndex())) && equal(v_fmt, SL_BYTES("SL_VEC_AT($T, v_$0, ($1))"))) || ((eq_NodeKind(v_k, sl_KSlotIndex())) && equal(v_fmt, SL_BYTES("SL_VEC_AT($T, $0, ($1))"))))) {
+sl_push_site(v_self, ((size_t)4), v_id, v_start, add(v_start, ((size_t)9)));
+} else {
+if (((eq_NodeKind(v_k, sl_KSlice())) && (equal(v_fmt, SL_BYTES("slice(v_$0, $1, $2)")) || equal(v_fmt, SL_BYTES("slice($0, $1, $2)"))))) {
+sl_push_site(v_self, ((size_t)5), v_id, v_start, add(v_start, ((size_t)5)));
+} else {
+if ((((eq_NodeKind(v_k, sl_KBinary())) && (sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("sl_div(")) || sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("sl_rem(")))) && (!(t_342 = sl_child(v_self, v_id, ((size_t)2)), sl_is_kind(v_self, t_342, sl_KNumber()))))) {
+sl_push_site(v_self, ((size_t)8), v_id, v_start, add(v_start, ((size_t)6)));
+} else {
+}
+}
+}
+}
 }
 }
 }
@@ -24377,7 +24409,7 @@ v_k = SL_NEXT_PROVEN(v_k, ((size_t)1));
 if ((sl_same_declaration(v_self, v_prior, v_id, v_previous, false) && ((sl_compiler_mode(v_self) && (!v_discovered)) || (!sl_needs_binding_pass(v_prior, v_previous))))) {
 {
 (t_167 = (t_160 = (v_def.f_start).f_raw, (t_160<(v_def.f_end).f_raw)), sl_ensure(t_167, SL_BYTES("empty definition in checked base")));
-SL_VEC_SET(Bytes, &v_self->f_cache, (v_id), ((t_182 = (v_def.f_start).f_raw, slice(v_output, t_182, (v_def.f_end).f_raw))));
+SL_VEC_SET_PLAIN(Bytes, &v_self->f_cache, (v_id), ((t_182 = (v_def.f_start).f_raw, slice(v_output, t_182, (v_def.f_end).f_raw))));
 {
 size_t value = (t_195 = v_self->f_reused, add(t_195, ((size_t)1)));
 v_self->f_reused = value;
@@ -25051,7 +25083,7 @@ size_t value = sub(v_count, ((size_t)1));
 SL_STATE_SLOT(ty_SyntaxNode, v_self->f_nodes, pos).f_count = value;
 }
 }}
-slop_vec_reset(&v_self->f_filters);
+slop_vec_reset_plain(&v_self->f_filters);
 }
 }
 static void sl_index_declaration(Compiler * v_self, size_t v_d) {
@@ -25745,8 +25777,8 @@ ty_NodeId v_input = SL_VEC_AT(ty_NodeId, v_self->f_stack, (v_first));
 (void)v_input;
 ty_NodeId v_site = SL_VEC_AT(ty_NodeId, v_self->f_stack, (add(v_first, ((size_t)1))));
 (void)v_site;
-SL_VEC_SET(ty_NodeId, &v_self->f_stack, (v_first), (v_site));
-(t_75 = add(v_first, ((size_t)1)), SL_VEC_SET(ty_NodeId, &v_self->f_stack, (t_75), (v_input)));
+SL_VEC_SET_PLAIN(ty_NodeId, &v_self->f_stack, (v_first), (v_site));
+(t_75 = add(v_first, ((size_t)1)), SL_VEC_SET_PLAIN(ty_NodeId, &v_self->f_stack, (t_75), (v_input)));
 }
 }
 static void sl_append_node(Compiler * v_self, ty_NodeKind v_kind, size_t v_start, size_t v_end, size_t v_count) {
@@ -33127,29 +33159,51 @@ sl_write(v_self, SL_BYTES(";\n"));
 static void sl_emit_method(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
-ty_Type t_57;
 {
 Bytes v_name = sl_spelling(v_self, v_id, ((size_t)1));
 (void)v_name;
-if (sl_slice_loan(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0))))) {
+ty_Type v_recv = sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)));
+(void)v_recv;
+if (sl_slice_loan(v_recv)) {
 {
 sl_write(v_self, SL_BYTES("SL_SLICE_SET("));
-sl_write_type(v_self, sl_element(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)))));
+sl_write_type(v_self, sl_element(v_recv));
 sl_render(v_self, v_id, SL_BYTES(", $0, ($2), ($3))"));
 }
 } else {
-if (t_57 = sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0))), (eq_Type(t_57, sl_TByteVec()))) {
+if (eq_Type(v_recv, sl_TByteVec())) {
 sl_render(v_self, v_id, (equal(v_name, SL_BYTES("view")) ? SL_BYTES("sl_vec_view($0)") : (equal(v_name, SL_BYTES("clear")) ? SL_BYTES("sl_vec_clear($0)") : (equal(v_name, SL_BYTES("push")) ? SL_BYTES("sl_vec_push($0, $2)") : (equal(v_name, SL_BYTES("pop")) ? SL_BYTES("slop_byte_pop($0)") : SL_BYTES("slop_byte_set($0, $2, $3)"))))));
 } else {
 if (equal(v_name, SL_BYTES("view"))) {
 sl_render(v_self, v_id, SL_BYTES("slop_vec_view($0)"));
 } else {
 if (equal(v_name, SL_BYTES("clear"))) {
-sl_render(v_self, v_id, SL_BYTES("slop_vec_reset($0)"));
+{
+ty_Type v_elem = sl_element(v_recv);
+(void)v_elem;
+sl_render(v_self, v_id, (sl_owner(v_self, v_elem) ? SL_BYTES("slop_vec_reset($0)") : SL_BYTES("slop_vec_reset_plain($0)")));
+}
 } else {
 {
-sl_write(v_self, (equal(v_name, SL_BYTES("push")) ? SL_BYTES("SL_VEC_PUSH(") : (equal(v_name, SL_BYTES("pop")) ? SL_BYTES("SL_VEC_POP(") : SL_BYTES("SL_VEC_SET("))));
-sl_write_type(v_self, sl_element(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)))));
+ty_Type v_elem = sl_element(v_recv);
+(void)v_elem;
+size_t v_site_start = sl_code_offset(v_self);
+(void)v_site_start;
+bool v_plain = (equal(v_name, SL_BYTES("set")) && (!sl_owner(v_self, v_elem)));
+(void)v_plain;
+sl_write(v_self, (equal(v_name, SL_BYTES("push")) ? SL_BYTES("SL_VEC_PUSH(") : (equal(v_name, SL_BYTES("pop")) ? SL_BYTES("SL_VEC_POP(") : (v_plain ? SL_BYTES("SL_VEC_SET_PLAIN(") : SL_BYTES("SL_VEC_SET(")))));
+if (equal(v_name, SL_BYTES("set"))) {
+{
+sl_code_site(v_self, ((size_t)6), v_id, v_site_start, add(v_site_start, (v_plain ? ((size_t)16) : ((size_t)10))));
+}
+} else {
+if (equal(v_name, SL_BYTES("pop"))) {
+{
+sl_code_site(v_self, ((size_t)7), v_id, v_site_start, add(v_site_start, ((size_t)10)));
+}
+}
+}
+sl_write_type(v_self, v_elem);
 sl_render(v_self, v_id, (equal(v_name, SL_BYTES("push")) ? SL_BYTES(", $0, ($2))") : (equal(v_name, SL_BYTES("pop")) ? SL_BYTES(", $0)") : SL_BYTES(", $0, ($2), ($3))"))));
 }
 }
@@ -33423,7 +33477,10 @@ sl_render(v_self, v_id, (v_named ? SL_BYTES("slice(v_$0, $1, $2)") : SL_BYTES("s
 {
 ty_Type v_base = sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)));
 (void)v_base;
+size_t v_site_start = sl_code_offset(v_self);
+(void)v_site_start;
 sl_write(v_self, SL_BYTES("slop_vec_slice("));
+sl_code_site(v_self, ((size_t)5), v_id, v_site_start, add(v_site_start, ((size_t)14)));
 if (sl_vector(v_base)) {
 sl_write(v_self, SL_BYTES("slop_vec_view("));
 } else {
@@ -33502,7 +33559,7 @@ if (equal(v_name, SL_BYTES("vec_push"))) {
 sl_render(v_self, v_id, SL_BYTES("SL_VEC_PUSH(uint8_t, $1, ($2))"));
 } else {
 if (equal(v_name, SL_BYTES("vec_clear"))) {
-sl_render(v_self, v_id, SL_BYTES("slop_vec_reset($1)"));
+sl_render(v_self, v_id, SL_BYTES("slop_vec_reset_plain($1)"));
 } else {
 if (equal(v_name, SL_BYTES("vec_len"))) {
 sl_render(v_self, v_id, SL_BYTES("($1).len"));

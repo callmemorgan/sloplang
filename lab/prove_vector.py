@@ -12,7 +12,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "3fbcedc13c39e5e652b62178549d501369e0115e8ea5aade482f2be88f8adbf6"
+HELPERS = "391c98a758452023fb87c6e93ab68042efef421b4043baeb80ab47fc8822babf"
 
 
 def source_digest():
