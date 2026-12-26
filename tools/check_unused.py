@@ -29,11 +29,13 @@ DEFAULT_DIRS = ("apps", "std", "tools", "examples")
 FALLIBLE_OPS = (b"+?", b"-?", b"*?")
 CONTRACT_CLAUSES = {"requires", "ensures"}
 
-# Two example imports kept intentionally: one is SHA-256 pinned by a saved
-# proof and one is spliced into a test driver. Entries are (repo-relative
-# POSIX path, kind, name) and never fail if later removed.
+# Three example imports kept intentionally: one is SHA-256 pinned by a saved
+# proof, one must stay identical to it in `lab.test_invariants`, and one is
+# spliced into a test driver. Entries are (repo-relative POSIX path, kind, name)
+# and never fail if later removed.
 REPO_ALLOWLIST = frozenset({
     ("examples/contracts/validated.slop", "unused_import", "Status"),  # pinned by examples/contracts/validated.proof
+    ("examples/status.slop", "unused_import", "Status"),  # matched to validated.slop by lab.test_invariants
     ("examples/workers.slop", "unused_import", "Batch"),  # spliced by bootstrap/test_workers.py
 })
 
