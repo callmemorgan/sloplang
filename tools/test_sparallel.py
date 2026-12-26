@@ -264,6 +264,24 @@ class ParallelTests(AppTests):
         # Early numbers are short, so a tight limit still works.
         self.assertEqual(self.invoke("-s20", "echo", "{#}", ":::", "abcdefgh").stdout, b"1 abcdefgh\n")
 
+    def test_xargs_fast_words_and_argument_slot_reuse(self):
+        for data in (b"abcdef ", b"'abcdef' ", b"abcdef"):
+            error = self.invoke("--xargs", "--dry-run", "-s10", "echo", data=data, status=2, errors=True)
+            self.assertEqual(error.stderr, b"xargs: input item is too large\n")
+        for n in (1, 15, 62, 63, 64, 65, 127, 128, 65535, 65536, 65537):
+            word = "x" * n
+            with self.subTest(n=n):
+                data = f"{word} x' two' a\\ b\t''\nlast".encode()
+                self.assertEqual(self.docs("--xargs", "--dry-run", "-n4", "echo", data=data),
+                                 [["echo", word, "x two", "a b", ""], ["echo", "last"]])
+                self.invoke("--xargs", "-n1", "--dry-run", "echo", data=word.encode() + b"\0x ",
+                            status=2, errors=True)
+        docs = self.docs("--xargs", "-kP4", "-n3", "--json", "printf", "[%s]", data=b"x y z '' aa bb last")
+        self.assertEqual([d["argv"][2:] for d in docs], [["x", "y", "z"], ["", "aa", "bb"], ["last"]])
+        self.assertEqual([d["stdout"] for d in docs], ["[x][y][z]", "[][aa][bb]", "[last]"])
+        self.assertEqual(self.docs("--xargs", "--dry-run", "-I{}", "echo", "[{}]", "{}{}", data=b"ab\nc\n"),
+                         [["echo", "[ab]", "abab"], ["echo", "[c]", "cc"]])
+
     def test_quoted_word_and_records_across_reads(self):
         data = b"x" * 65534
         for word in (b"'" + data + b" y'", data + b"\\ y", b"'" + data + b"'" + b"\\ y"):

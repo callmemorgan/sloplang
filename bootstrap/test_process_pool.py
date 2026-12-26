@@ -78,7 +78,7 @@ def running(pid):
 
 
 DRIVER = r'''
-use std.process.{Pool,Event,Status,Report,open_pool,submit,wait_event,poll_event,
+use std.process.{Pool,Event,Status,Report,open_pool,submit,submit_args,wait_event,poll_event,
                  cancel_job,close_pool,capture}
 
 fn show(status:Status)->Unit = match status {
@@ -123,6 +123,24 @@ fn admission(result:Result[Unit,usize])->Unit = match result {
 }
 
 fn drive(p:Pool,mode:Bytes)->Result[Unit,usize] = {
+  if mode=="slots" {
+    let args=strings()
+    text_set(args,0,"/usr/bin/printf")
+    text_set(args,1,"[%s]")
+    text_set(args,2,"first")
+    submit_args(p,1,args,4,"",0)?
+    text_set(args,2,"last")
+    submit_args(p,2,args,3,"",0)?
+    text_set(args,2,"changed")
+    for i in 0..2 {
+      match wait_event(p,0)? {
+        Completed(job) => print_line(job.report.stdout),
+        InputData(bytes) => print_line("unexpected input"),
+        EndOfInput | Idle => print_line("unexpected event")
+      }
+    }
+    return Ok()
+  }
   if mode=="quiet" {
     let mut cmd=Vec[Bytes]()
     cmd.push("/bin/true")
@@ -308,10 +326,10 @@ fn score(r:Report)->usize = match r.status {
   TimedOut | OutputLimit => 100
 }
 
-fn pooled(in cmd:Vec[Bytes])->Result[usize,usize] = {
+fn pooled(in cmd:Vec[Bytes],input:Bytes)->Result[usize,usize] = {
   let p=open_pool(2)?
-  submit(p,1,cmd,"input",0)?
-  submit(p,2,cmd,"input",0)?
+  submit(p,1,cmd,input,0)?
+  submit(p,2,cmd,input,0)?
   let mut total=0
   for i in 0..2 {
     match wait_event(p,0)? {
@@ -339,7 +357,7 @@ fn main()->usize = {
     let replies=run_batch(jobs,0)
     return score(replies[0])+score(replies[1])
   }
-  match pooled(cmd) { Ok(total) => total, Err(code) => 100+code }
+  match pooled(cmd,if mode=="null" then "" else "input") { Ok(total) => total, Err(code) => 100+code }
 }
 '''
 
@@ -370,6 +388,8 @@ __attribute__((constructor)) static void test_start(void) { test_before = test_o
 __attribute__((destructor)) static void test_end(void) { if (test_open() != test_before) _exit(99); }
 #define tmpfile() (test_refused() ? NULL : tmpfile())
 #define pipe(fds) (test_refused() ? -1 : pipe(fds))
+#define pipe2(fds, flags) (test_refused() ? -1 : pipe2(fds, flags))
+#define posix_spawn_file_actions_addopen(...) (test_refused() ? EMFILE : posix_spawn_file_actions_addopen(__VA_ARGS__))
 #define fcntl(...) (test_refused() ? -1 : fcntl(__VA_ARGS__))
 #define posix_spawn(...) (test_refused() ? EMFILE : posix_spawn(__VA_ARGS__))
 '''
@@ -466,6 +486,9 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(attempts[0]), 0)
+
+    def test_argument_slots_can_be_reused_before_collecting_a_reply(self):
+        self.assertCountEqual(self.invoke("slots"), ["[first][]", "[last]"])
 
     def test_admission_errors_and_stale_handle(self):
         self.assertEqual(self.invoke("invalid", status=2), [str(errno.EINVAL)])
@@ -634,6 +657,16 @@ sys.stderr.write("err")
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke((), mode, sys.executable, "-IS", "-c", script, self.root), 0)
                 self.assertEqual(finish_helpers(self.root), (2, 2 if mode == "pool" else 0))
+
+    def test_empty_input_and_closed_descriptors(self):
+        seen = self.root / "seen"
+        for closed in self.closed:
+            with self.subTest(closed=closed):
+                seen.write_bytes(b"")
+                self.assertEqual(self.invoke(closed, "null", sys.executable, "-IS", "-c", INSPECT, seen), 0)
+                self.assertEqual(seen.read_text().splitlines(), [f"[0, 1, 2, 3] False 2  {self.root.name}"] * 2)
+                self.assertEqual(self.invoke(closed, "null", "/bin/sh", "-c", "printf out; printf err >&2",
+                                             refuse=1), errno.EMFILE)
 
     def test_refused_calls_fail_one_job_and_release_its_descriptors(self):
         calls = {}

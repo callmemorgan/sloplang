@@ -69,6 +69,25 @@ fn line(r:Reader,o:Options,data:Bytes,start:usize)->Result[Piece,Bytes] = {
 fn word(r:Reader,data:Bytes,start:usize)->Result[Piece,Bytes] = {
   let mut quote=word_get(r.state,1)
   let mut seen=word_get(r.state,2)!=0
+  // A complete unquoted word borrows the input block until add_item
+  // copies it into the batch. Only escapes and partial words need a buffer.
+  if !seen {
+    let first=if contains(" \t\n",data[start]) then skip_any(data,start," \t\n") else start
+    let special=" \t\n\\'\""
+    let mut end=first
+    while end<data.len decreases data.len-end {
+      let n=trailing_zeros(mark_any(data,end,special) | mark_byte(data,end,0))
+      if n<64 {
+        end=end+n
+        break
+      }
+      end=if data.len-end>64 then end+64 else data.len
+    }
+    if end<data.len && contains(" \t\n",data[end]) {
+      if end-first>r.space { return Err("input item is too large") }
+      return Ok(Piece(end+1,data[first..end],true))
+    }
+  }
   for i in start..data.len {
     let ch=data[i]
     if ch==0 { return Err("NUL in an argument, use -0 for NUL-delimited input") }
@@ -111,13 +130,17 @@ fn blank(o:Options,item:Bytes)->Bool = {
   true
 }
 
-// Back-to-back NUL-terminated strings encode an argument list without
-// losing empty arguments. Pipe mode keeps the exact original record bytes.
+// NUL separates arguments and preserves empty ones. A single nonempty
+// item needs no terminator. Pipe mode keeps the original record bytes.
 fn add_item(r:Reader,o:Options,item:Bytes)->Result[Bytes,Bytes] = {
   if o.skip && blank(o,item) { return Ok("") }
   let size=if o.pipe then item.len else item.len+1
   let space=room(r,false)
   if (size>space && size>room(r,true)) || r.items==0 { return Err("input item exceeds the job size limit") }
+  if r.items==1 && item.len!=0 {
+    word_set(r.state,3,word_get(r.state,3)+1)
+    return Ok(item)
+  }
   let used=buf_size(r.group)
   let prior=if used>0 && (size>space || used>space-size) then finish(r) else ""
   buf_append(r.group,item)

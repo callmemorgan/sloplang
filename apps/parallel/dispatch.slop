@@ -1,4 +1,3 @@
-use std.queue.{Transfer,bounded,queued,try_send,try_receive,stop}
 use std.process.{Event,wait_event,open_pool,close_pool}
 use apps.parallel.options.{Options}
 use apps.parallel.input.{Reader,reader,group}
@@ -17,56 +16,28 @@ fn problem(xargs:Bool,reason:Bytes)->Bool = {
 fn success(r:Run,action:Result[Unit,Bytes])->Bool =
   match action { Ok => true, Err(reason) => problem(r.o.xargs,reason) }
 
-fn message(data:Bytes)->ByteVec = {
-  let mut bytes=byte_vec()
-  vec_extend(mut bytes,data)
-  move(bytes)
-}
-
-// Read at most two complete jobs ahead of the workers. Drain these before
-// releasing the input block. Only an unfinished item or batch spans reads.
+// Hold one complete group in the scratch scope that read it until a
+// worker is available. Only an unfinished item or batch spans reads.
 fn feed(r:Run,source:Reader,block:Bytes,last:Bool)->Bool = {
-  let mut q=bounded[ByteVec](2)
-  let mut pending=Vec[ByteVec]()
-  let mut received=Vec[ByteVec]()
-  let mut status=Empty
   let mut i=if r.o.items then r.o.end+1 else 0
-  let mut more=true
   let mut fuel=usize_max()
-  while more || queued(q)>0 decreases fuel {
+  while true decreases fuel {
     fuel=fuel-1
-    if more && queued(q)<q.capacity {
-      scratch {
-        match group(source,r.o,block,i,last) {
-          Err(reason) => { return problem(r.o.xargs,reason) },
-          Ok(job) => {
-            i=job.next
-            more=job.data!=""
-            if more { pending.push(message(job.data)) }
+    scratch {
+      match group(source,r.o,block,i,last) {
+        Err(reason) => { return problem(r.o.xargs,reason) },
+        Ok(job) => {
+          if job.data=="" { return true }
+          i=job.next
+          // Poll before admitting more work, including when a worker
+          // is already free. A failure may have stopped the run.
+          if active(r)>0 && !success(r,progress(r,!available(r))) { return false }
+          while !available(r) && !stopped(r) decreases active(r) {
+            if !success(r,progress(r,true)) { return false }
           }
+          if stopped(r) { return true }
+          if !success(r,start(r,job.data)) { return false }
         }
-      }
-      if more {
-        try_send(mut q,mut pending,mut status)
-        if status!=Sent { return problem(r.o.xargs,"queue refused a job") }
-      }
-    }
-    if active(r)>0 {
-      let wait=!available(r) && (queued(q)==q.capacity || !more)
-      scratch {
-        if !success(r,progress(r,wait)) { return false }
-      }
-    }
-    if stopped(r) {
-      stop(mut q)
-      return true
-    }
-    if available(r) && queued(q)>0 {
-      try_receive(mut q,mut received,mut status)
-      if status!=Received { return problem(r.o.xargs,"missing queued job") }
-      scratch {
-        let job=received.pop()
-        if !success(r,start(r,vec_bytes(job))) { return false }
       }
     }
   }

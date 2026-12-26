@@ -122,7 +122,14 @@ pub fn submit(pool:Pool,id:usize,in argv:Vec[Bytes],input:Bytes,ms:usize)->Resul
     !{process,io,alloc,state,clock,parallel} = {
   let args=strings()
   for i in 0..argv.len { text_set(args,i,argv[i]) }
-  let issue=proc_pool_submit(pool.key,id,args,argv.len,input,ms)
+  submit_args(pool,id,args,argv.len,input,ms)
+}
+
+// For a dispatcher that keeps its argument slots between jobs. The pool
+// copies slots 0 through count-1 before returning, including empty strings.
+pub fn submit_args(pool:Pool,id:usize,args:Strings,count:usize,input:Bytes,ms:usize)->Result[Unit,usize]
+    !{process,io,alloc,state,clock,parallel} = {
+  let issue=proc_pool_submit(pool.key,id,args,count,input,ms)
   if issue==0 then Ok() else Err(issue)
 }
 

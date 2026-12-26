@@ -70,6 +70,9 @@ static inline int slop_catch_signals(int first, int end) {
     struct sigaction cancel = {.sa_handler = slop_cancel_signal};
     sigemptyset(&cancel.sa_mask);
     for (int i = first; i < end; ++i) {
+        // Every launch in a pool or batch shares the same handlers until
+        // slop_restore_signals. Leave ignored and foreign handlers alone.
+        if (slop_replaced[i]) continue;
         int sig = slop_signals[i];
         struct sigaction now;
         if (sigaction(sig, NULL, &now)) return errno;
@@ -150,29 +153,52 @@ static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
 #endif
 }
 
+// Take one private copy of argv, including the terminating NUL of each
+// argument. The serial dispatcher can't change the slots while we copy.
+static inline int slop_job_args(Strings args, size_t first, size_t count, char ***out) {
+    if (!sl_text_length(args, first)) return EINVAL;
+    size_t total = (count + 1) * sizeof(char *);
+    for (size_t i = 0; i < count; ++i) {
+        size_t len = sl_text_length(args, first + i);
+        if (len >= SIZE_MAX - total) return E2BIG;
+        total += len + 1;
+    }
+    char **argv = malloc(total);
+    if (!argv) return ENOMEM;
+    char *next = (char *)(argv + count + 1);
+    for (size_t i = 0; i < count; ++i) {
+        size_t len = sl_text_length(args, first + i);
+        argv[i] = next;
+        if (len) {
+            const uint8_t *src = args->slots[first + i].data;
+            if (memchr(src, 0, len)) { free(argv); return EINVAL; }
+            memcpy(next, src, len);
+            next += len;
+        }
+        *next++ = 0;
+    }
+    argv[count] = NULL;
+    *out = argv;
+    return 0;
+}
+
 static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,
                               Bytes input, size_t timeout, const Bytes *dir) {
     slop_parent_only();
     if (!count || count > 4096 || first > SIZE_MAX - count) return EINVAL;
     *child = (SlopChild){.fd = {-1, -1}, .timeout = timeout};
     int send[2] = {-1, -1}, copy = -1;
-    char **argv = slop_zero_array(count + 1, sizeof *argv);
+    char **argv;
+    int rc = slop_job_args(args, first, count, &argv);
+    if (rc) return rc;
     char **env = NULL;
     FILE *source = NULL;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
-    int rc = posix_spawn_file_actions_init(&actions);
+    rc = posix_spawn_file_actions_init(&actions);
     if (rc) { free(argv); return rc; }
     rc = posix_spawnattr_init(&attr);
     if (rc) { posix_spawn_file_actions_destroy(&actions); free(argv); return rc; }
-    for (size_t i = 0; i < count; ++i) {
-        Bytes s = sl_text_get(args, first + i);
-        if (sl_contains(s, 0) || (!i && !s.len)) { rc = EINVAL; goto done; }
-        argv[i] = malloc(add(s.len, 1));
-        if (!argv[i]) { rc = ENOMEM; goto done; }
-        if (s.len) memcpy(argv[i], s.data, s.len);
-        argv[i][s.len] = 0;
-    }
     if (dir) {
         // Never resolve the verifier itself against the restored workspace.
         if (argv[0][0] != '/') { rc = EINVAL; goto done; }
@@ -180,28 +206,41 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
         if (rc) goto done;
     }
     // rg and other tools search their stdin, not a directory, if it is a file.
-    source = input.len ? tmpfile() : fopen("/dev/null", "re");
-    if (!source) { rc = errno; goto done; }
-    int file = fileno(source);
-    if (file <= 2) {
-        // The stream still owns the low descriptor.
-        file = copy = fcntl(file, F_DUPFD_CLOEXEC, 3);
-        if (file < 0) { rc = errno; goto done; }
+    if (!input.len) {
+        rc = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+        if (rc) goto done;
+    } else {
+        source = tmpfile();
+        if (!source) { rc = errno; goto done; }
+        int file = fileno(source);
+        if (file <= 2) {
+            // The stream still owns the low descriptor.
+            file = copy = fcntl(file, F_DUPFD_CLOEXEC, 3);
+            if (file < 0) { rc = errno; goto done; }
+        }
+        if (fwrite(input.data, 1, input.len, source) != input.len ||
+            fseek(source, 0, SEEK_SET)) { rc = EIO; goto done; }
+        if ((rc = posix_spawn_file_actions_adddup2(&actions, file, 0)) ||
+            (rc = posix_spawn_file_actions_addclose(&actions, file))) goto done;
     }
-    if ((input.len && fwrite(input.data, 1, input.len, source) != input.len) ||
-        fseek(source, 0, SEEK_SET)) { rc = EIO; goto done; }
-    if ((rc = posix_spawn_file_actions_adddup2(&actions, file, 0)) ||
-        (rc = posix_spawn_file_actions_addclose(&actions, file))) goto done;
     for (int i = 0; i < 2; ++i) {
         int fds[2];
+#if defined(__linux__) && defined(_GNU_SOURCE)
+        if (pipe2(fds, O_CLOEXEC)) { rc = errno; goto done; }
+#else
         if (pipe(fds)) { rc = errno; goto done; }
+#endif
         child->fd[i] = slop_above_stdio(fds[0]);
         send[i] = slop_above_stdio(fds[1]);
         if (child->fd[i] < 0 || send[i] < 0 ||
-            fcntl(child->fd[i], F_SETFD, FD_CLOEXEC) ||
             fcntl(child->fd[i], F_SETFL, O_NONBLOCK)) { rc = errno; goto done; }
-        if ((rc = posix_spawn_file_actions_adddup2(&actions, send[i], i + 1)) ||
-            (rc = posix_spawn_file_actions_addclose(&actions, send[i]))) goto done;
+        // dup2 clears close-on-exec on the standard stream. The original
+        // pipe ends can then close at exec without a separate file action.
+        if ((rc = posix_spawn_file_actions_adddup2(&actions, send[i], i + 1))) goto done;
+#if !defined(__linux__) || !defined(_GNU_SOURCE)
+        if (fcntl(child->fd[i], F_SETFD, FD_CLOEXEC)) { rc = errno; goto done; }
+        if ((rc = posix_spawn_file_actions_addclose(&actions, send[i]))) goto done;
+#endif
     }
     // Group ownership makes a timeout cover descendants that inherit pipes.
     if ((rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP)) ||
@@ -212,7 +251,6 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
 done:
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
-    for (size_t i = 0; i < count; ++i) free(argv[i]);
     free(argv);
     if (env) { free(env[0]); free(env); }
     if (source) fclose(source);

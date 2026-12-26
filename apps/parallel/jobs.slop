@@ -1,18 +1,21 @@
-use std.process.{Pool,Completion,Event,submit,cancel_job,wait_event,poll_event}
+use std.process.{Pool,Completion,Event,submit_args,cancel_job,wait_event,poll_event}
 use apps.parallel.options.{Options}
 use apps.parallel.command.{executable,command}
 use apps.parallel.output.{arguments,preview,outcome,publish}
 
 // Slots are recycled only after publication. A slow first job can leave
 // at most two windows of running and completed jobs in the dispatcher.
-// Counts track issued jobs, active jobs, printed replies, status and halt.
-pub type Run = {o:Options,pool:Pool,path:Bytes,counts:Words,ids:Words,commands:Strings,
+// Counts track issued jobs, active jobs, printed replies, status, halt
+// and the length of the last argument list.
+pub type Run = {o:Options,pool:Pool,argv:Strings,counts:Words,ids:Words,commands:Strings,
                 names:Strings,codes:Words,times:Words,output:Strings,errors:Strings}
 
 pub fn runner(o:Options,pool:Pool)->Run = {
   let n=2*o.jobs
   let path=if o.dry then o.command else executable(o.command)
-  Run(o,pool,path,words(5),words(n),strings(),strings(),words(n),words(n),strings(),strings())
+  let argv=strings()
+  text_set(argv,0,path)
+  Run(o,pool,argv,words(6),words(n),strings(),strings(),words(n),words(n),strings(),strings())
 }
 
 pub fn issued(r:Run)->usize = word_get(r.counts,0)
@@ -35,9 +38,15 @@ pub fn start(r:Run,data:Bytes)->Result[Unit,Bytes] = {
   if issued(r)==usize_max() { return Err("too many jobs") }
   let id=issued(r)+1
   let o=r.o
-  let mut argv=command(o,data,id)?
+  let count=command(o,data,id,r.argv)?
+  // A shorter command must release the trailing arguments of the last one.
+  let previous=word_get(r.counts,5)
+  if previous>count {
+    for k in count..previous { text_set(r.argv,k,"") }
+  }
+  word_set(r.counts,5,count)
   let input=if o.pipe then data else ""
-  let description=if o.trace || o.json || o.dry then arguments(argv) else ""
+  let description=if o.trace || o.json || o.dry then arguments(o.command,r.argv,count) else ""
   if o.trace { err_line(description) }
   if o.dry {
     preview(o,id,description,input)
@@ -47,8 +56,7 @@ pub fn start(r:Run,data:Bytes)->Result[Unit,Bytes] = {
   }
   let i=slot(r,0)
   if i==word_len(r.ids) { return Err("no free reply slot") }
-  argv.set(0,r.path)
-  match submit(r.pool,id,argv,input,o.timeout) {
+  match submit_args(r.pool,id,r.argv,count,input,o.timeout) {
     Ok => (),
     Err(code) => { return Err(error_text(code)) }
   }

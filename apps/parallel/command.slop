@@ -33,6 +33,10 @@ pub fn executable(name:Bytes)->Bytes = {
 fn replace(o:Options,s item seq:Bytes,room:usize)->Result[Bytes,Bytes] = {
   let problem="expanded command exceeds the size limit"
   if room==0 { return Err(problem) }
+  if o.marker!="" && s==o.marker {
+    if item.len>=room { return Err(problem) }
+    return Ok(item)
+  }
   let dst=buffer()
   let mut i=0
   let mut start=0
@@ -55,39 +59,51 @@ fn replace(o:Options,s item seq:Bytes,room:usize)->Result[Bytes,Bytes] = {
   Ok(buf_take_bytes(dst))
 }
 
-pub fn command(o:Options,group:Bytes,id:usize)->Result[Vec[Bytes],Bytes] = {
-  let seq=number_text(id)
-  let mut args=Vec[Bytes]()
-  args.push(o.command)
+// Slot zero already holds the resolved executable. Each argument is
+// copied into its final slot, ready to submit without a second vector.
+pub fn command(o:Options,group:Bytes,id:usize,args:Strings)->Result[usize,Bytes] = {
+  let seq=if o.xargs then "" else number_text(id)
+  let mut count=1
   let mut size=o.command.len+1
   if size>o.limit { return Err("command name exceeds the size limit") }
   let mut replaced=false
   for i in o.first..o.end {
     let s=arg(i)
     let expand=!o.pipe && o.marker!="" && find_bytes(s,0,o.marker)<s.len
+    if o.xargs && !expand {
+      if count==4096 { return Err("expanded command exceeds 4096 arguments") }
+      if s.len>=o.limit-size { return Err("expanded command exceeds the size limit") }
+      text_set(args,count,s)
+      count=count+1
+      size=size+s.len+1
+      continue
+    }
     if expand { replaced=true }
     let mut at=0
     let end=if expand then group.len else 1
     while at<end decreases end-at {
-      if args.len==4096 { return Err("expanded command exceeds 4096 arguments") }
+      if count==4096 { return Err("expanded command exceeds 4096 arguments") }
       let stop=if expand then find_byte(group,at,0) else 0
       let item=if expand then group[at..stop] else ""
       let a=replace(o,s,item,seq,o.limit-size)?
-      args.push(a)
+      text_set(args,count,a)
+      count=count+1
       size=size+a.len+1
-      at=stop+1
+      at=if stop==end then end else stop+1
     }
   }
   // With xargs -I, a command that has no marker runs without the item.
   if !o.pipe && !replaced && (!o.xargs || o.marker=="") {
-    if group.len>o.limit-size { return Err("command exceeds the size limit") }
+    let extra=if group.len>0 && group[group.len-1]!=0 then 1 else 0
+    if group.len+extra>o.limit-size { return Err("command exceeds the size limit") }
     let mut at=0
     while at<group.len decreases group.len-at {
-      if args.len==4096 { return Err("command exceeds 4096 arguments") }
+      if count==4096 { return Err("command exceeds 4096 arguments") }
       let end=find_byte(group,at,0)
-      args.push(group[at..end])
-      at=end+1
+      text_set(args,count,group[at..end])
+      count=count+1
+      at=if end==group.len then end else end+1
     }
   }
-  Ok(move(args))
+  Ok(count)
 }

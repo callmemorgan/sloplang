@@ -18,12 +18,13 @@ fn value(dst:Buffer,s:Bytes)->Unit = {
   buf_append(dst,"\"}")
 }
 
-pub fn arguments(in args:Vec[Bytes])->Bytes = {
+pub fn arguments(command:Bytes,args:Strings,count:usize)->Bytes = {
   let b=buffer()
   buf_push(b,91)
-  for i in 0..args.len {
-    if i!=0 { buf_push(b,44) }
-    value(b,args[i])
+  value(b,command)
+  for i in 1..count {
+    buf_push(b,44)
+    value(b,text_get(args,i))
   }
   buf_push(b,93)
   buf_take_bytes(b)
