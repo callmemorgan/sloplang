@@ -30,7 +30,7 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
  else if is_kind(value,KCall) && (owner(return_type(spelling(value,0))) ||
          (module_count()==0 && return_type(spelling(value,0))==TUnknown)) then check_call(call_site(NodeId(value)))
  else if is_kind(value,KTry) then check_try(value,want)
- else error_at(value,"expected a new owner or move")
+ else error_at(value,move_hint(value))
  let actual=inferred_type(value)
  need(owner(actual) && (!compiler_mode() || vector(actual)),value,"expected an owned value")
  if want!=TUnknown && !same_type(actual,want) {
@@ -71,15 +71,14 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
 // vec_view to a non-escaping consumer. Neither kind is a general value.
 fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Type)->Unit = {
  if want==TBytes && (vector(actual) || vector_view(actual)) && element(actual)==TU8 {
-  report(source_span(NodeId(id)),"byte_loan","a borrowed vector of u8 cannot become immutable Bytes",
-   "Bytes",diagnostic_type(actual),"",0)
+  report(source_span(NodeId(id)),"byte_loan",bytes_hint(id),"Bytes",diagnostic_type(actual),"",0)
  }
  let borrow=is_kind(id,KVariable) || (!compiler_mode() && owner(actual) && !is_kind(id,KBorrowMut) && (path_parts(id)>0 || indexed_path(id))) ||
   (actual==TByteView && (named_call(id,"vec_view") || (is_kind(id,KMethod) && spelling(id,1)=="view")))
  // Let the normal argument diagnostic name both element types when an
  // otherwise valid loan was passed to the wrong vector parameter.
  let matches=same_type(actual,want) || (owner(actual) && owner(want))
- need(matches && borrow && (!compiler_mode() || vector(actual)),id,"scoped storage requires a named loan or move")
+ if !(matches && borrow && (!compiler_mode() || vector(actual))) { error_at(id,loan_hint(id,actual,want)) }
 }
 
 // A view protects its source until its last use. Active names cannot be

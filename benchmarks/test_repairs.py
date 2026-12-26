@@ -153,9 +153,9 @@ class BehaviorTests(RepairFixture):
             ("power", 'if at("|>") then 2', 'if at("|>") then 3', "unexpected syntax tree"),
             ("power", 'if at("|>") then 2', 'if at("|>") && line_break() then 2', "candidate parser exited 1"),
             ("check_call", "same_type(expected,read_type(receiver))", "same_type(read_type(expected),read_type(receiver))",
-             "receiver type mismatch' with exit 1, got exit 0"),
+             "receiver type mismatch (expected mut Parser, got in Parser)' with exit 1, got exit 0"),
             ("check_call", "same_type(expected,read_type(receiver))", 'same_type(expected,TParserIn) || same_type(expected,TCompilerIn)',
-             "receiver type mismatch' with exit 1, got exit 0"),
+             "receiver type mismatch (expected in Parser, got mut Compiler)' with exit 1, got exit 0"),
             ("quoted_text", "s[i]==63", "(s[i]>=62 && s[i]<=63)", "unchanged punctuation"),
             ("check_match", "covered!=arity(d)", "covered<4", "non-exhaustive match"),
         ]:

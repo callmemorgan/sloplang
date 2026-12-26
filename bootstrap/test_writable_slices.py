@@ -527,11 +527,11 @@ fn f(mut d:[u8])->Unit = {{
         conflict = "overlapping access to a mutable argument"
         for body, reason in (
                 ("mut d:[u8])->usize = g(d,put(mut d))", conflict), ("mut d:[u8])->usize = g(d[put(mut d)..1],2)", conflict),
-                ("mut d:[u8])->usize = g(mut d,1)", "requires a named loan"),
-                ("mut d:[u16])->usize = g(d,1)", "requires a named loan"),
-                ("mut d:[u8])->usize = { let w=d[0..1]\n g(w,1) }", "cannot become immutable Bytes"),
-                ("mut d:Vec[u8])->usize = g(d,1)", "cannot become immutable Bytes"),
-                ("mut d:[u8],h:Size)->usize = h(d)", "cannot become immutable Bytes")):
+                ("mut d:[u8])->usize = g(mut d,1)", "Leave out mut and write d"),
+                ("mut d:[u16])->usize = g(d,1)", "d is [u16], but this place needs Bytes"),
+                ("mut d:[u8])->usize = { let w=d[0..1]\n g(w,1) }", "not Bytes. Copy it"),
+                ("mut d:Vec[u8])->usize = g(d,1)", "not Bytes. Copy it"),
+                ("mut d:[u8],h:Size)->usize = h(d)", "not Bytes. Copy it")):
             self.reject(f"type Size = fn(Bytes)->usize !{{}}\n{read}fn f({body}{MAIN}", reason)
 
     def test_a_writable_slice_has_no_other_use(self):
@@ -543,11 +543,11 @@ fn f(mut d:[u8])->Unit = {{
                 ("mut v:[u32])->Unit = v.push(1)", fixed), ("mut v:[u32])->Unit = v.clear()", fixed),
                 ("mut v:[u32])->u32 = v.pop()", fixed),
                 ("mut v:[u32])->Unit = { let w=v.view() }", "pass a writable slice by name or take a range"),
-                ("mut v:[u32])->Unit = { let w=v }", "requires a named loan"),
+                ("mut v:[u32])->Unit = { let w=v }", "v is only lent, so it cannot have a second name"),
                 ("mut v:[u32])->Unit = { let mut w=v[0..1] }", "a view must be immutable"),
-                ("mut v w:[u32])->Unit = { v=w }", "cannot reassign scoped storage"),
-                ("mut v:[u32])->Unit = { v[0]=1 }", "write an element with xs.set(i,x)"),
-                ("mut v:[u32])->Vec[u32] = v", "expected a new owner or move"),
+                ("mut v w:[u32])->Unit = { v=w }", "v always covers the same elements"),
+                ("mut v:[u32])->Unit = { v[0]=1 }", "write an element with v.set(0,1)"),
+                ("mut v:[u32])->Vec[u32] = v", "v is only lent to this function"),
                 ("mut v:[u32])->Vec[u32] = move(v)", "cannot move a borrowed owner"),
                 ("in v:[u32])->Unit = v.set(0,1)", "a read-only slice cannot change"),
                 ("in v:[u32])->Unit = take(mut v)", "cannot borrow an immutable place"),
@@ -564,11 +564,12 @@ fn f(mut d:[u8])->Unit = {{
                 ("mut v:[u16])->Unit = take(mut v[0..1])", "type mismatch"),
                 ("mut v:Vec[Vec[u32]])->Unit = any(mut v)", "a slice needs copyable elements"),
                 ("mut p:Spot)->Unit = any(mut p.x)", "expected a vector or a writable slice"),
-                ("mut v:[Vec[u32]])->Unit = ()", kind), ("mut v:[Buffer])->Unit = ()", kind), ("mut v:[Unit])->Unit = ()", kind),
+                ("mut v:[Vec[u32]])->Unit = ()", "a slice cannot hold owners"), ("mut v:[Buffer])->Unit = ()", kind),
+                ("mut v:[Unit])->Unit = ()", "Unit has no value to pass"),
                 ("mut v:[u32])->u32 !{} = 1", "missing effect"),
                 ("mut v:[u8])->Bytes = text(v)", kept), ("mut v:[u8])->Bytes = text(v[0..1])", kept),
-                ("mut v:[u8])->Bytes = v", "cannot become immutable Bytes"),
-                ("mut v:[u8])->Bytes = v[0..1]", "cannot become immutable Bytes"),
+                ("mut v:[u8])->Bytes = v", "not Bytes. Copy it"),
+                ("mut v:[u8])->Bytes = v[0..1]", "not Bytes. Copy it"),
                 ("mut v:[Bytes])->Unit = { scratch { v.set(0,number_text(3)) } }", scratch),
                 ("mut v:[Bytes])->Unit = { scratch { any(mut v[0..1]) } }", scratch),
                 ("mut v:[u32])->Result[Unit,usize] = Ok(take(mut v))", "mutable call requires a statement")):

@@ -70,7 +70,8 @@ fn compile(mut self:Compiler)->Unit = {
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertRegex(result.stderr, rb"^compile \d+ \d+ .+")
                 if extra.endswith("Found(usize,usize)"):
-                    self.assertIn(b"at most one payload", result.stderr)
+                    # The separate Python compiler runs these too, with words of its own.
+                    self.assertRegex(result.stderr, rb"a case holds one value|at most one payload")
                 self.assertEqual(result.stdout, b"")
                 self.assertNotIn(b"Traceback", result.stderr)
 

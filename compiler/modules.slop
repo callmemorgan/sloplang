@@ -58,7 +58,7 @@ fn resolve_type(mut self:Compiler,d node:usize,published:Bool)->Unit = {
   for i in 1..arity(node) { resolve_type(d,child(node,i),published) }
  } else if is_kind(node,KName) && formal(d,name)==0 {
   let owner=lookup(module_of(node),name,true)
-  if owner==0 && nominal_name(parse_type(name)) { unknown(node,"unknown type") }
+  if owner==0 && nominal_name(parse_type(name)) { error_at(node,unknown_hint(node)) }
   if owner!=0 {
    need(!published || is_public(owner),node,"private type in public declaration")
    qualify(node,module_of(owner))

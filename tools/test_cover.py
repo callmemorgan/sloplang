@@ -562,7 +562,7 @@ fn main()->Unit = { print_num(a(Late))
         good = "fn main()->Unit = print_num(1)\n"
         tests = [("t", "main.slop", "1\\n")]
         for files, options, message in (
-            ({"main.slop": "fn main()->Unit = print_num(one())\n"}, {}, "unknown function"),
+            ({"main.slop": "fn main()->Unit = print_num(one())\n"}, {}, "unknown function one"),
             ({"main.slop": "fn main()->Unit = {\n  let a=\n}\n"}, {}, "expected an expression here, found }. The line above is not finished"),
             ({"main.slop": good}, {"variant": ""}, "no match in these programs handles "),
             ({"main.slop": good}, {"function": ["nope"]}, "no program in this suite has a function nope"),
@@ -672,7 +672,7 @@ fn odd(n:usize,m:usize)->Result[usize,usize] = {
     def test_a_program_that_does_not_compile(self):
         self.write({"main.slop": "fn main()->Unit = one()\n"}, [("t", "main.slop", "")])
         done = self.run_cover()
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function\n"))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function one\n"))
 
     def test_nothing_is_left_behind(self):
         self.write({"main.slop": BranchTests.SOURCE}, BranchTests.TESTS)

@@ -214,7 +214,7 @@ fn main()->Unit = {
         self.assertEqual(issue["code"], "escaped_case")
         issue = self.query("--add-case", "Bad(usize,Bytes)", "--bind", "x",
                            "--arm", "()", status=1)
-        self.assertIn("one payload", issue["message"])
+        self.assertIn("a case holds one value", issue["message"])
 
     def test_stale_entry_dependencies_and_even_unchanged_targets_in_a_different_root(self):
         self.modules()

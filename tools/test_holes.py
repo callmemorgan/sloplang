@@ -323,7 +323,7 @@ class HoleTests(unittest.TestCase):
         start = "fn f()->Vec[usize] = {\n  let mut rows=Vec[usize]()\n  let first=rows.view()\n"
         row, = self.find(start + "  let all=_\n  print_num(first.len)\n  move(all)\n}\n")
         self.assertEqual([(item["text"], item["message"], len(item["related"])) for item in row["blocked"]],
-                         [("first", "move requires an owner", 0), ("rows", "cannot move an owner with a live view", 2)])
+                         [("first", "first is only lent, so it cannot have a second name. Write first[0..first.len] for a view of it", 0), ("rows", "cannot move an owner with a live view", 2)])
         # It can move after the last read of the view, or if nothing reads the view.
         for read in ("  print_num(first.len)\n", ""):
             with self.subTest(read=read):
@@ -498,14 +498,15 @@ class HoleTests(unittest.TestCase):
         self.refuse("fn go(n:usize)->usize = {\n  let xs=Vec[usize]()\n  xs.push(_)\n  xs.len\n}\n",
                     "fix this first: cannot borrow an immutable place", 3)
         self.refuse("type S = {items:Vec[usize],top:usize}\nfn push(mut s:S,n:usize)->Unit = {\n  s.items.push(n)\n  s.top=_\n}\n",
-                    "fix this first: fields and slices are read-only", 4)
+                    "fix this first: fields and slices are read-only. Pass mut s.top to a function that changes it", 4)
         self.refuse("fn f(n:usize)->usize = {\n  let n=_\n  n\n}\n", "fix this first: duplicate local or parameter", 2)
         self.refuse("fn f(n:usize)->usize = {\n  let x=_\n  x=n\n  x\n}\n", "fix this first: cannot assign to immutable binding", 3)
         start = "fn g(b:Bytes,n:usize)->usize = n\n"
         self.refuse(start + "fn f(n:usize)->usize = {\n  let x=_\n  g(x,nope)\n}\n", "fix this first: unknown local", 4)
-        self.refuse(start + "fn f(n:usize)->usize !{} = {\n  let x=_\n  print_num(x)\n  x\n}\n", "fix this first: missing effect io", 4)
+        self.refuse(start + "fn f(n:usize)->usize !{} = {\n  let x=_\n  print_num(x)\n  x\n}\n",
+                    "fix this first: missing effect io. Write !{io} after the result type of f instead of !{}", 4)
         self.refuse(start + "fn f[T](x:T)->usize = {\n  let a=_\n  g(a,nope)\n}\n", "fix this first: unknown local", 4)
-        self.refuse(start + "fn f()->usize = nofn(_)\n", "fix this first: unknown function", 2)
+        self.refuse(start + "fn f()->usize = nofn(_)\n", "fix this first: unknown function nofn", 2)
         self.refuse(start + "fn f()->usize = g(_,1,2)\n", "fix this first: wrong number of arguments", 2)
 
     def test_a_generic_function_in_the_same_file(self):
@@ -573,13 +574,14 @@ class HoleTests(unittest.TestCase):
     def test_programs_that_do_not_compile(self):
         self.refuse("fn f()->usize = {\n  let n=missing\n  _\n}\n", "fix this first: unknown local", 2)
         self.refuse("fn f()->usize = _\nfn g()->usize = true\n", "fix this first: type mismatch, expected usize but found Bool", 2)
-        self.refuse("fn f()->usize !{} = {\n  print_line(\"a\")\n  _\n}\n", "fix this first: missing effect io", 2)
+        self.refuse("fn f()->usize !{} = {\n  print_line(\"a\")\n  _\n}\n",
+                    "fix this first: missing effect io. Write !{io} after the result type of f instead of !{}", 2)
         problem = self.refuse({"main.slop": "use lib.{g}\nfn f()->usize = g()+_\n", "lib.slop": "pub fn g()->usize = _\n"},
                               "fix this first: unknown local", 1)
         self.assertEqual(problem.module.path, str(self.work / "lib.slop"))
         # An error on another line is not about a hole that the line does not use.
-        self.refuse("fn f()->usize = {\n  let k=_\n  1\n}\nfn bad()->usize = missing(3)\n", "fix this first: unknown function", 5)
-        self.refuse("fn f()->usize = {\n  let n=_\n  n(1)\n}\n", "cannot tell what fits here because of line 3: unknown function", 2)
+        self.refuse("fn f()->usize = {\n  let k=_\n  1\n}\nfn bad()->usize = missing(3)\n", "fix this first: unknown function missing", 5)
+        self.refuse("fn f()->usize = {\n  let n=_\n  n(1)\n}\n", "cannot tell what fits here because of line 3: unknown function n", 2)
         self.refuse("fn f()->usize = _ +\n", "expected an expression here, found the end of the file", 2)
 
     def test_places_that_cannot_be_a_hole(self):

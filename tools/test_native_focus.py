@@ -275,7 +275,7 @@ fn main()->Unit = broken()
         self.assertIn(b"? broken\n", self.invoke("main", "--file", self.entry))
         self.assertEqual(self.query("broken", "--file", self.entry, status=1)["code"], "unknown_function")
         issue = self.query("emit", "--file", self.entry, "--checked", status=1)
-        self.assertEqual((issue["message"], issue["function"]), ("unknown function", "main"))
+        self.assertEqual((issue["message"], issue["function"]), ("unknown function broken", "main"))
 
     def test_compact_maps_only_the_relevant_fields_and_variants(self):
         model = self.work / "model.slop"

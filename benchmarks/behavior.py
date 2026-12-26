@@ -98,18 +98,22 @@ class Probes:
                 "line 2, column 2: expected fn or type here, found +. To continue a line, end it with +")
 
     def check_call(self):
+        def compile_self(data):
+            # Even a broken repair can emit the whole compiler, now over 1 MiB.
+            return run([self.compiler, "--compiler"], cwd=self.directory, data=data, limit=2 * 1024 * 1024)
+
         # Compiling the real compiler uses both mutable and read-only receivers.
         source = self.program.data
-        c = _success(self.translate(source, "--compiler"), "translate compiler")
+        c = _success(compile_self(source), "translate compiler")
         _build(self.directory, "rebuilt", c)
-        for extra, call in (
-            (b"fn bad(in self:Parser)->Unit = advance()", b"advance()"),
-            (b'fn bad(in self:Compiler)->Unit = write("x")', b'write("x")'),
-            (b'fn bad(mut self:Compiler)->Unit = if at("x") then () else ()', b'at("x")'),
+        for extra, call, types in (
+            (b"fn bad(in self:Parser)->Unit = advance()", b"advance()", "expected mut Parser, got in Parser"),
+            (b'fn bad(in self:Compiler)->Unit = write("x")', b'write("x")', "expected mut Compiler, got in Compiler"),
+            (b'fn bad(mut self:Compiler)->Unit = if at("x") then () else ()', b'at("x")', "expected in Parser, got mut Compiler"),
         ):
             bad = source + b"\n" + extra
-            _reject(self.translate(bad, "--compiler"), "compile", bad, call,
-                    "receiver type mismatch")
+            _reject(compile_self(bad), "compile", bad, call,
+                    f"receiver type mismatch ({types})")
 
     def quoted_text(self):
         # Under C11 trigraph replacement, a raw ??= becomes a single #.

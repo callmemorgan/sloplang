@@ -40,9 +40,11 @@ class DiagnosticTests(unittest.TestCase):
             line = source.count(b"\n", 0, start) + 1
             column = start - source.rfind(b"\n", 0, start)
             place = f"line {line}, column {column}: "
-        # The text form names a missing case, which has a field of its own in JSON.
-        missing = f" (missing {details['missing']})" if "missing" in details else ""
-        self.assertEqual(plain.stderr, f"{category} {start} {end} {place}{message}{missing}\n".encode())
+        told = ""
+        if category == "compile" and "expected" in details:
+            told = (f" (missing {details['missing']})" if "missing" in details else
+                    f" (expected {details['expected']}, got {details['actual']})")
+        self.assertEqual(plain.stderr, f"{category} {start} {end} {place}{message}{told}\n".encode())
         # The tree driver may already have streamed records before a parse error.
         if "--tree" not in flags:
             self.assertEqual(plain.stdout, b"")
@@ -344,7 +346,7 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertTrue(issue["message"].endswith(". " + hint) if hint else ". " not in issue["message"], issue["message"])
 
     def test_checks_answer_habits_too(self):
-        value = "a block in braces gives no value here. Write if c then a else b, or put the value on the line below the if"
+        value = "a value comes from then and else, not from braces. Write if c then 1 else 2"
         methods = "only a Vec has methods, and they are push, pop, set, clear and view. Write f(x) to call a function"
         bag = "type Bag = {items:Vec[u8],name:Bytes}\n"
         option = "use std.option.{Option}\n"
@@ -373,7 +375,7 @@ class DiagnosticTests(unittest.TestCase):
                      "unknown constructor Some. Add use std.option.{Option} at the top of the file"),
                     ("fn f(n:u8)->u8 = «unwrap_or»(n,0)",
                      "unknown function unwrap_or. Add use std.option.{unwrap_or} at the top of the file"),
-                    ("fn f(n:u8)->«Thing» = n", "unknown type"), ("fn f(n:u8)->u8 = «thing»(n)", "unknown function"),
+                    ("fn f(n:u8)->«Thing» = n", "unknown type Thing"), ("fn f(n:u8)->u8 = «thing»(n)", "unknown function thing"),
                     ("fn f(r:Result[u8,u8])->u8 = match r { Ok(n) => n, «Thing»(n) => n }", "unknown constructor")):
                 with self.subTest(marked=marked):
                     before, rest = marked.split("«")

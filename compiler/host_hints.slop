@@ -1,0 +1,1023 @@
+// Words for people who come from another language. The program is already
+// refused when one of these runs, and none of them can change the tree. Each
+// one offers a way out only if it compiles where the mistake is.
+fn one_line(s:Bytes)->Bool = skip_range(s,0,32,255)==s.len
+
+// A message is one line and holds no control characters.
+fn source_part(in self:Compiler,first last:usize)->Bytes = {
+ let src=node_source(module_of(first))
+ let s=src[source_start(first)..source_end(last)]
+ if one_line(s) then s else "..."
+}
+
+fn code_text(in self:Compiler,n:usize)->Bytes = source_part(n,n)
+
+// A tail such as f(...) keeps a long call readable.
+fn snippet(in self:Compiler,n:usize)->Bytes = {
+ let s=original(n)
+ let k=node_kind(n)
+ if s.len<=48 && one_line(s) then s
+ else if k==KCall || k==KMethod then join_bytes(callee_text(n),"(...)")
+ else if k==KTry then join_bytes(snippet(child(n,0)),"?")
+ else "..."
+}
+
+fn whole_text(in self:Compiler,n:usize)->Bool = snippet(n)==original(n)
+
+// The receiver in xs.pop() spans the dot as well.
+fn receiver_text(in self:Compiler,n:usize)->Bytes =
+ if is_kind(n,KVariable) || is_kind(n,KBorrowMut) then source_part(child(n,0),child(n,arity(n)-1)) else snippet(n)
+
+fn callee_text(in self:Compiler,n:usize)->Bytes = {
+ let site=child(n,0)
+ if is_kind(n,KMethod) then sentence(receiver_text(site),".",original(child(n,1)))
+ else if is_kind(site,KTypeApply) then original(child(site,0)) else original(site)
+}
+
+// A reused body cannot hold the mistake, and nobody may read it.
+fn encloses(in self:Compiler,outer inner:usize)->Bool = {
+ let a=self.nodes[outer]
+ let b=self.nodes[inner]
+ !a.sealed && a.span.file==b.span.file && a.span.start.raw<=b.span.start.raw && b.span.end.raw<=a.span.end.raw
+}
+
+fn parent_in(in self:Compiler,top n:usize)->usize = {
+ let mut found=0
+ let mut i=0
+ let count=self.nodes[top].count
+ while found==0 && i<count decreases count-i {
+  let c=self.children[self.nodes[top].first.raw+i].raw
+  if c==n then { found=top } else if encloses(c,n) { found=parent_in(c,n) }
+  i=i+1
+ }
+ found
+}
+
+// Find the declaration whose tree holds a node. Copies of a generic function
+// share their source, so the place in the text is not enough.
+fn home(in self:Compiler,n:usize)->usize = {
+ let program=root()
+ let count=arity(program)
+ let mut found=0
+ let mut i=0
+ while found==0 && i<count+generic_count() decreases count+generic_count()-i {
+  let d=if i<count then child(program,i) else generic_at(i-count)
+  if encloses(d,n) && parent_in(d,n)!=0 { found=d }
+  i=i+1
+ }
+ found
+}
+
+fn parent_of(in self:Compiler,n:usize)->usize = {
+ let d=home(n)
+ if d==0 then 0 else parent_in(d,n)
+}
+
+fn value_block(k:NodeKind)->Bool = k==KBlock || k==KLoop || k==KRangeLoop || k==KScratch
+
+// Only whole words count. A name inside a string or a comment does not.
+fn says(text name:Bytes)->Bool = {
+ let mut found=false
+ let mut t=look(text,0)
+ while t.kind!="Eof" && !found decreases text.len-t.start {
+  found=t.kind=="Name" && text[t.start..t.end]==name
+  t=look(text,t.end)
+ }
+ found
+}
+
+// No name may repeat one that is still visible, so avoid the whole function.
+fn spare_name(text base:Bytes)->Bytes = {
+ let mut name=base
+ let mut i=2
+ while says(text,name) decreases text.len+2-i {
+  name=join_bytes(base,number_text(i))
+  i=i+1
+ }
+ name
+}
+
+fn spare(in self:Compiler,n:usize,base:Bytes)->Bytes = {
+ let d=home(n)
+ spare_name(if d==0 then node_source(module_of(n)) else original(d),base)
+}
+
+// Write a type as its own file would, without the path of the module.
+fn type_words(in self:Compiler,ty:Type,depth:usize)->Bytes = {
+ let t=read_type(ty)
+ let d=if vector(t) || vector_view(t) then 0 else type_id(t)
+ if depth>4 then "..."
+ else if vector_view(t) then sentence("[",type_words(element(t),depth+1),"]")
+ else if vector(t) then sentence("Vec[",type_words(element(t),depth+1),"]")
+ else if d==0 then type_key(t)
+ else if result_key(t) then sentence("Result[",type_list(d,1,3,depth),"]")
+ else if template_of(d)!=0 then sentence(original(child(d,0)),"[",join_bytes(type_list(d,0,parameter_count(template_of(d)),depth),"]"))
+ else original(child(d,0))
+}
+
+fn type_list(in self:Compiler,d first last depth:usize)->Bytes = {
+ let mut s=""
+ for i in first..last {
+  let t=if is_kind(d,KTypeApply) then child_type(d,i) else type_argument(d,i)
+  s=sentence(s,if i==first then "" else ",",type_words(t,depth+1))
+ }
+ s
+}
+
+fn short_type(in self:Compiler,t:Type)->Bytes = type_words(t,0)
+
+// A value that nothing uses
+
+fn unused_hint(in self:Compiler,site:usize,t:Type)->Bytes = {
+ let up=parent_of(site)
+ let tried=up!=0 && is_kind(up,KTry)
+ let n=if tried then up else site
+ let p=if tried then parent_of(up) else up
+ let name=if is_kind(n,KTry) then snippet(n) else callee_text(n)
+ let gives=if t==TUnknown then join_bytes(name," returns a value") else sentence(name," returns ",short_type(t))
+ if p!=0 && named_call(p,"Ok") then empty_ok(n,t,gives)
+ else if p!=0 && is_kind(p,KCall) then join_bytes(gives,", but this argument needs Unit")
+ else if result_key(t) then sentence(gives,", so an error would be lost here. Write ",handle_text(n,p,t))
+ else sentence(gives,", and nothing uses it here. Write ",join_bytes(drop_text(n,p,snippet(n))," to ignore it"))
+}
+
+// Preserve the call inside Ok, including any effects or error it can return.
+fn empty_ok(in self:Compiler,n:usize,t:Type,gives:Bytes)->Bytes = {
+ let f=home(n)
+ let result=if f!=0 && is_kind(f,KFunction) && !generic(f) then child_type(f,2) else TUnknown
+ let why=join_bytes(gives,", but Ok holds no value here. ")
+ if result_key(t) && result_key(result) && child_type(type_id(t),1)==TUnit &&
+  child_type(type_id(t),2)==child_type(type_id(result),2) && whole_text(n) then
+  sentence(why,"Write Ok(",join_bytes(snippet(n),"?) to pass on the error"))
+ else if result_key(t) then join_bytes(why,"Handle the result before returning Ok()")
+ else join_bytes(why,"Use the value before returning Ok()")
+}
+
+// A branch or an arm holds one expression, so a statement needs braces there.
+fn drop_text(in self:Compiler,n p:usize,call:Bytes)->Bytes = {
+ let s=sentence("let ",spare(n,"_"),join_bytes("=",call))
+ if p!=0 && value_block(node_kind(p)) then s else sentence("{ ",s," }")
+}
+
+fn handle_text(in self:Compiler,n p:usize,t:Type)->Bytes = {
+ let d=type_id(t)
+ let f=home(n)
+ let result=if f!=0 && is_kind(f,KFunction) then child_type(f,2) else TUnknown
+ let tried=join_bytes(snippet(n),"?")
+ let empty=child_type(d,1)==TUnit
+ if !compiler_mode() && result_key(result) && child_type(type_id(result),2)==child_type(d,2) then
+  join_bytes(if empty then tried else drop_text(n,p,tried)," to pass it on")
+ else sentence(sentence("match ",snippet(n)," { "),if empty then "Ok" else sentence("Ok(",spare(n,"n"),")"),
+  sentence(" => ..., Err(",spare(n,"e"),") => ... } to handle it"))
+}
+
+// Storage that already has an owner
+
+fn replace_hint(in self:Compiler,target value:usize,ty:Type)->Bytes = {
+ let name=original(target)
+ let t=read_type(ty)
+ let owns=join_bytes(name," owns its storage and cannot be replaced. ")
+ let field=if record_owner(t) then owned_field(type_id(t)) else ""
+ if slice_loan(ty) then join_bytes(name," always covers the same elements. Keep the first index in its own variable and change that")
+ else if vector(t) then refill_text(target,value,t,owns)
+ else if t==TByteVec then join_bytes(owns,sentence("Write vec_clear(mut ",name,") to empty it"))
+ else join_bytes(owns,if field=="" then "Bind the new one to a name of its own"
+  else sentence("Change one field at a time, as in ",name,sentence(".",field,".clear()")))
+}
+
+fn owned_field(in self:Compiler,d:usize)->Bytes = {
+ let mut name=""
+ for i in 1..record_end(d) {
+  let t=member_type(d,i)
+  if name=="" && vector(t) { name=original(child(child(d,i),0)) }
+ }
+ name
+}
+
+fn refill_text(in self:Compiler,target value:usize,t:Type,owns:Bytes)->Bytes = {
+ let name=original(target)
+ let source=if named_call(value,"move") && arity(value)==2 then child(value,1) else value
+ let other=if is_kind(source,KVariable) then original(source) else ""
+ let have=if other=="" then TUnknown else read_type(binding_type(other))
+ let same=other!=name && (vector(have) || vector_view(have)) && type_key(have)==type_key(t)
+ let takes=join_bytes(name," owns its storage and cannot take over another vector. ")
+ let next=spare(target,"next")
+ let bound=sentence(sentence("let ",next,"="),snippet(value),"")
+ if vector_new(value) then join_bytes(owns,sentence("Write ",name,".clear() to empty it"))
+ else if same && vector_view(have) && parameter_group(home(target),other)==0 then
+  join_bytes(takes,"Copy the view into a separate vector before changing its owner")
+ else if same && owner(element(t)) then join_bytes(takes,sentence("Go on with ",other," under its own name"))
+ else if same then join_bytes(takes,sentence(sentence("Write ",name,".clear() and then "),copy_loop(target,name,other),""))
+ else if !gives_vector(value,t) then join_bytes(owns,sentence("Write ",name,".clear() and push the new elements"))
+ else if owner(element(t)) then join_bytes(takes,join_bytes("Give the new one its own name, as in ",bound))
+ else join_bytes(takes,sentence(sentence("Write ",bound,", then "),name,join_bytes(".clear() and ",copy_loop(target,name,next))))
+}
+
+// The verifier cannot prove that a push fits without the invariant. The plain
+// compiler refuses one.
+fn copy_loop(in self:Compiler,n:usize,to from:Bytes)->Bytes = {
+ let i=spare(n,"i")
+ let read=sentence(from,"[",join_bytes(i,"]"))
+ let known=if contracts_allowed() then sentence(" invariant ",to,join_bytes(".len==",i)) else ""
+ sentence(sentence("for ",i," in 0.."),join_bytes(from,".len"),join_bytes(known,sentence(sentence(" { ",to,".push("),read,") }")))
+}
+
+// Trust the declared result only. An error in the call itself comes later.
+fn gives_vector(in self:Compiler,n:usize,t:Type)->Bool =
+ if is_kind(n,KTry) then gives_result(child(n,0),t) else is_kind(n,KCall) && !named_call(n,"move") &&
+  (return_type(spelling(n,0))==t || gives_generic(callable_template(call_name(child(n,0)))))
+
+fn gives_generic(in self:Compiler,d:usize)->Bool = d!=0 && is_kind(d,KFunction) && vector_application(child(d,3))
+
+fn gives_result(in self:Compiler,n:usize,t:Type)->Bool = {
+ let result=if is_kind(n,KCall) then return_type(spelling(n,0)) else TUnknown
+ result_key(result) && child_type(type_id(result),1)==t
+}
+
+// Hand an owner over by name. Match the rules of check_transfers, or say why
+// move would fail as well.
+fn move_hint(in self:Compiler,value:usize)->Bytes = {
+ let name=if is_kind(value,KVariable) then original(value) else ""
+ let ty=if name=="" then TUnknown else binding_type(name)
+ let t=read_type(ty)
+ if name!="" && owner(t) then join_bytes(name,if ty!=t then lent_text(value,name,t) else owned_text(value,name))
+ else if name!="" && slice_loan(ty) then join_bytes(name,lent_text(value,name,TVector(type_key(t))))
+ else if is_kind(value,KBranch) then "an if cannot hand over storage. Declare one vector with let mut and fill it in each branch"
+ else if is_kind(value,KCall) && return_type(spelling(value,0))!=TUnknown then
+  sentence(callee_text(value)," returns ",join_bytes(short_type(return_type(spelling(value,0))),", but a new vector or another owner is needed here"))
+ else "expected a new owner or move"
+}
+
+fn lent_text(in self:Compiler,value:usize,name:Bytes,t:Type)->Bytes = {
+ let group=parameter_group(home(value),name)
+ let ref=if group==0 then 0 else child(group,arity(group)-1)
+ let kind=if ref!=0 && is_kind(ref,KTypeApply) then original(ref) else ""
+ let copy=spare(value,"copy")
+ let fills=vector(t) && !owner(element(t)) && kind!="" && one_line(kind)
+ join_bytes(" is only lent to this function, so it cannot be handed over. ",if !fills then "Copy what you need into a new owner"
+  else sentence(sentence("Write let mut ",copy,"="),kind,sentence("() and ",copy_loop(value,copy,name),"")))
+}
+
+fn owned_text(in self:Compiler,value:usize,name:Bytes)->Bytes = {
+ let state=transfer_state(value,name)
+ if state==0 then sentence(" owns its storage. Write move(",name,") to hand it over")
+ else if state==1 then " owns its storage, and only the block that declares it can hand it over. Declare it in this block or copy its elements"
+ else " owns its storage, and a later line still needs it. Copy its elements into a new owner instead"
+}
+
+// Zero means that move works here, one that another block declares the owner
+// and two that the same block reads it again.
+fn transfer_state(in self:Compiler,value:usize,name:Bytes)->usize = {
+ let mut n=value
+ let mut p=parent_of(n)
+ while p!=0 && is_kind(p,KCall) decreases self.nodes.len-p {
+  n=p
+  p=parent_of(n)
+ }
+ let bound=p!=0 && (is_binding(node_kind(p)) || is_kind(p,KMethod))
+ let scope=if bound then parent_of(p) else 0
+ let mut state=if bound then 1 else 0
+ if scope!=0 {
+  let mut after=false
+  for i in 0..arity(scope) {
+   let c=child(scope,i)
+   if after && says(original(c),name) { state=2 }
+   if !after && is_binding(node_kind(c)) && spelling(c,0)==name { state=0 }
+   after=after || c==p
+  }
+ }
+ state
+}
+
+fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = {
+ let p=parent_of(id)
+ let bound=p!=0 && (is_binding(node_kind(p)) || is_kind(p,KAssign))
+ let named=is_kind(id,KVariable)
+ let name=receiver_text(id)
+ let reads=(owner(read_type(actual)) && owner(want)) || (want==TBytes && vector_view(read_type(actual)))
+ if is_kind(id,KBorrowMut) && reads then sentence("this place only reads ",name,join_bytes(". Leave out mut and write ",name))
+ else if want==TBytes && read_type(actual)==TByteVec && named then
+  sentence(name," is a ByteVec, not Bytes. Write vec_bytes(",join_bytes(name,")"))
+ else if named && bound && owner(read_type(actual)) && (want==TUnknown || same_type(read_type(actual),want)) then move_hint(id)
+ else if named && p!=0 && is_binding(node_kind(p)) && vector_view(read_type(actual)) && want==TUnknown then
+  sentence(name," is only lent, so it cannot have a second name. Write ",sentence(name,"[0..",join_bytes(name,".len] for a view of it")))
+ else if p!=0 && is_kind(p,KCompare) && owner(read_type(actual)) then "two owners cannot be compared. Compare their elements in a loop"
+ else if want!=TUnknown && !(owner(actual) && owner(want)) then
+  sentence(if named then join_bytes(name," is ") else if is_kind(id,KCall) && !vector_new(id) then join_bytes(callee_text(id)," returns ") else "this is ",
+   short_type(actual),join_bytes(", but this place needs ",short_type(want)))
+ else if is_kind(id,KCall) && owner(actual) then
+  sentence(callee_text(id)," returns a new owner that needs a name. Write let ",
+   sentence(spare(id,"v"),"=",sentence(snippet(id)," on a line above and then use ",spare(id,"v"))))
+ else "scoped storage requires a named loan or move"
+}
+
+// Functions that people bring along. Names are often resolved before any type
+// is known, so say which types the way out is for.
+fn call_hint(in self:Compiler,callee:usize)->Bytes = {
+ let name=original(callee)
+ let n=parent_of(callee)
+ let arg=if n!=0 && arity(n)==2 then child(n,1) else 0
+ let named=arg!=0 && is_kind(arg,KVariable)
+ let given=if named then original(arg) else ""
+ let near=close_function(callee,name)
+ let help=if one_of(name,"Some None") && module_count()>0 then join_bytes("Add ",import_text("Option"))
+  else if module_count()>0 && library_home(name)!="" then
+   sentence("Add use std.",library_home(name),sentence(".{",name,"} at the top of the file"))
+  else if name=="Vec" then "Write let mut v=Vec[usize]() and then push each element"
+  else if one_of(name,"len length size count") && named then sentence("Write ",given,".len for text or a vector")
+  else if one_of(name,"println print printf puts echo") then "Write print_line(...) for text or print_num(...) for a number"
+  else if one_of(name,"str string to_string tostring itoa") then "Write number_text(n) to spell a number"
+  else if one_of(name,"int atoi parse_int parseint") && named then
+   sentence(sentence("Write parse_num(",given,") to read digits or usize("),given,") to convert a number")
+  else if near!="" then join_bytes("Write ",near) else ""
+ let p=if n==0 then 0 else parent_of(n)
+ if name=="move" && named && owner(read_type(binding_type(given))) then join_bytes("move hands over an owner, and ",
+  if p!=0 && is_kind(p,KCall) then sentence("this place only borrows one. Write ",given," without move") else "nothing takes it here")
+ else sentence("unknown function ",name,if help=="" then "" else join_bytes(". ",help))
+}
+
+fn close_function(in self:Compiler,n:usize,name:Bytes)->Bytes = {
+ let mut best=Guess("",0,0)
+ let mut link=if module_count()>0 then self.modules[module_of(n)].bindings else 0
+ while link>0 decreases link {
+  let symbol=self.symbols[link-1]
+  if !symbol.types && symbol.name!=name { best=better(best,name,symbol.name) }
+  link=symbol.previous
+ }
+ best=close_word(best,name,"print_line print_num print_bytes err_line parse_num number_text byte_vec vec_push vec_bytes vec_clear buf_append buf_bytes usize_max starts_with contains find_byte find_bytes join_bytes read_file assert")
+ if best.count==1 then best.name else ""
+}
+
+// Bytes from a vector
+
+fn bytes_hint(in self:Compiler,id:usize)->Bytes = {
+ let part=is_kind(id,KSlice) && is_kind(child(id,0),KName)
+ let name=if part then original(child(id,0)) else if is_kind(id,KVariable) then original(id) else ""
+ let b=spare(id,"b")
+ let i=spare(id,"i")
+ let range=if part then sentence(original(child(id,1)),"..",original(child(id,2))) else sentence("0..",name,".len")
+ let push=sentence(sentence(" { vec_push(mut ",b,","),name,sentence("[",i,"]) }"))
+ if name=="" || range.len>48 || !one_line(range) then
+  "a vector of u8 cannot become Bytes by itself. Copy it into a byte_vec() with vec_push and read that with vec_bytes"
+ else join_bytes(sentence(name," is a vector of u8, not Bytes. Copy it with let mut ",b),
+  sentence(sentence("=byte_vec() and for ",i," in "),join_bytes(range,push),sentence(", then use vec_bytes(",b,")")))
+}
+
+// Blocks and statements where a value belongs
+
+fn value_hint(in self:Compiler,id:usize)->Bytes = {
+ let k=node_kind(id)
+ if k==KBlock then block_hint(id,parent_of(id))
+ else if statement_kind(k) then "a value has to come last here, and this is a statement. Put the value on the line below it"
+ else if k==KUnit then "() stands for no value. Write the value that belongs here"
+ else if k==KLambda && !compiler_mode() then "a function needs a type here, as in let f:Handler=|x| x+1"
+ else "unsupported expression"
+}
+
+fn statement_kind(k:NodeKind)->Bool = is_binding(k) || k==KAssign || k==KStore || k==KLoop || k==KRangeLoop || k==KScratch || k==KProve || k==KGhost
+
+fn block_hint(in self:Compiler,id p:usize)->Bytes =
+ if p!=0 && is_kind(p,KBranch) then branch_hint(id,outer_branch(p))
+ else if plain_end(id) && arity(id)==1 then sentence("a block gives no value here. Write ",snippet(child(id,0))," without the braces")
+ else "a block gives no value here. Put its statements on the lines above and use only the value"
+
+// The first if of a chain. Its position decides what can replace it.
+fn outer_branch(in self:Compiler,n:usize)->usize = {
+ let p=parent_of(n)
+ if p!=0 && is_kind(p,KBranch) && child(p,0)!=n then outer_branch(p) else n
+}
+
+// Tell whether a block ends with something that can be copied on one line.
+fn plain_end(in self:Compiler,n:usize)->Bool = {
+ let last=if is_kind(n,KBlock) && arity(n)>0 then child(n,arity(n)-1) else n
+ let k=node_kind(last)
+ !statement_kind(k) && k!=KBlock && k!=KBranch && k!=KUnit && !arm_exit(k) && !vector_new(last) && !named_call(last,"move") &&
+  !(k==KCall && scoped_type(return_type(spelling(last,0)))) && whole_text(last)
+}
+
+// Return the same choice with then and else, or nothing if a branch does more.
+// A return at the end of the function is the value itself.
+fn choice_text(in self:Compiler,n:usize,tail:Bool)->Bytes = {
+ let item=if is_kind(n,KBlock) && arity(n)==1 then child(n,0) else n
+ let inner=if tail && is_kind(item,KReturn) && arity(item)==1 then child(item,0) else item
+ let nested=is_kind(inner,KBranch) && arity(inner)==3 && whole_text(child(inner,0))
+ let yes=if nested then choice_text(child(inner,1),tail) else ""
+ let no=if yes=="" then "" else choice_text(child(inner,2),tail)
+ if no!="" then sentence(sentence("if ",original(child(inner,0))," then "),yes,join_bytes(" else ",no))
+ else if !is_kind(inner,KBlock) && plain_end(inner) then original(inner) else ""
+}
+
+fn branch_hint(in self:Compiler,id top:usize)->Bytes = {
+ let tail=function_tail(top)
+ let short=choice_text(top,tail)
+ let fact="a block gives no value here. "
+ let p=parent_of(top)
+ let last=if plain_end(id) then original(child(id,arity(id)-1)) else ""
+ let leaves=tail && is_kind(p,KBlock) && arity(id)>0 && is_kind(child(id,arity(id)-1),KReturn)
+ if short!="" && short.len<=96 then join_bytes("a value comes from then and else, not from braces. Write ",short)
+ else if leaves then join_bytes(fact,"It returns already, so write the other case below the if, without else")
+ else if last=="" || p==0 then join_bytes(fact,"Write if c then a else b and move the steps to a function")
+ else join_bytes(fact,steps_text(top,p,last))
+}
+
+// Tell whether the function ends with this node.
+fn function_tail(in self:Compiler,n:usize)->Bool = {
+ let p=parent_of(n)
+ let up=if p!=0 && is_kind(p,KBlock) then parent_of(p) else p
+ !compiler_mode() && up!=0 && is_kind(up,KFunction) && child(p,arity(p)-1)==n
+}
+
+fn steps_text(in self:Compiler,top p:usize,last:Bytes)->Bytes = {
+ let k=node_kind(p)
+ let name=if is_binding(k) || k==KAssign then original(child(p,0)) else ""
+ let ends=sentence(name,"=",last)
+ if k==KAssign then sentence("Write the assignment inside, so this one ends with ",ends,"")
+ else if name!="" then sentence(sentence("Put ",first_value(p,top),""),sentence(" above the if and end this block with ",ends,""),"")
+ else if function_tail(top) then sentence(if k==KFunction then "Put the whole body in braces, end" else "End"," this one with return ",
+  join_bytes(last," and write the other case below the if, without else"))
+ else "Write if c then a else b and move the steps to a function"
+}
+
+// The first value of a variable needs the right type. Read it off a literal.
+fn first_value(in self:Compiler,p top:usize)->Bytes = {
+ let typed=typed_binding(node_kind(p))
+ let name=if typed then source_part(child(p,0),child(p,1)) else original(child(p,0))
+ let value=literal_start(top)
+ if value=="" then sentence("let mut ",name," with a first value") else sentence(sentence("let mut ",name,"="),value,"")
+}
+
+fn literal_start(in self:Compiler,n:usize)->Bytes = {
+ let last=if is_kind(n,KBlock) && arity(n)>0 then child(n,arity(n)-1) else n
+ let k=node_kind(last)
+ let yes=if k==KBranch && arity(last)==3 then literal_start(child(last,1)) else ""
+ if yes!="" then (if yes==literal_start(child(last,2)) then yes else "") else if k==KNumber then "0" else if k==KString then "\"\""
+ else if k==KYes || k==KNo || k==KCompare || k==KBoth || k==KEither || k==KNegate then "false" else ""
+}
+
+// Cases with more than one value
+
+fn crowded_hint(in self:Compiler,d v:usize)->Bytes = {
+ let name=original(child(v,0))
+ let count=arity(v)-1
+ let mut plain=count<=8 && one_line(original(v))
+ let mut loops=false
+ let mut fields=""
+ for i in 1..arity(v) {
+  let ref=child(v,i)
+  let own=embeds(ref,d)
+  loops=loops || own
+  plain=plain && (own || plain_ref(d,ref))
+  if plain {
+   let at="abcdefgh"
+   fields=sentence(fields,if i==1 then "" else ",",sentence(at[i-1..i],":",if own then "usize" else original(ref)))
+  }
+ }
+ let record=free_type(v,join_bytes(name,"Info"))
+ let formals=if generic(d) then used_formals(d,v) else ""
+ let shape=sentence(sentence(if is_public(d) then "pub type " else "type ",record,join_bytes(formals," = {")),fields,"}")
+ let choice=sentence(name,"(",sentence(record,formals,")"))
+ let own=original(child(d,0))
+ if !plain then join_bytes("a case holds one value",if loops then
+   ", and a type cannot contain itself. Keep the parts in a Vec and hold their indexes" else ". Keep any owned storage separate and put its index in the case")
+ else if loops then sentence(sentence("a case holds one value, and a type cannot contain itself. Keep every ",own," in one Vec and hold indexes, with "),
+   shape,join_bytes(" and ",choice))
+ else sentence("a case holds one value. Group these with ",shape,join_bytes(" and write ",choice))
+}
+
+fn used_formals(in self:Compiler,d v:usize)->Bytes = {
+ let params=child(d,1)
+ let mut s=""
+ for i in 0..arity(params) {
+  let key=original(child(child(params,i),0))
+  let mut used=false
+  for j in 1..arity(v) { used=used || says(original(child(v,j)),key) }
+  if used { s=sentence(s,if s=="" then "[" else ",",key) }
+ }
+ if s=="" then "" else join_bytes(s,"]")
+}
+
+fn type_known(in self:Compiler,n:usize,name:Bytes)->Bool = {
+ let file=module_of(n)
+ if module_count()>0 then visible(file,name)
+ else declaration_id(name,true)!=0 || declaration_id(name,false)!=0 || template_type(name)!=0 || callable_template(name)!=0
+}
+
+fn free_type(in self:Compiler,n:usize,base:Bytes)->Bytes = {
+ let mut name=base
+ let mut i=2
+ while type_known(n,name) decreases self.nodes.len+2-i {
+  name=join_bytes(base,number_text(i))
+  i=i+1
+ }
+ name
+}
+
+// Only plain values fit in a case, so leave out storage and unknown names.
+fn plain_ref(in self:Compiler,d ref:usize)->Bool = {
+ let head=if is_kind(ref,KTypeApply) then child(ref,0) else ref
+ let name=original(head)
+ let t=parse_type(text(head))
+ let mut plain=name!="Vec" && !storage_type(t) && t!=TUnit && (formal(d,name)!=0 || !nominal_name(t) || name=="Result" || type_known(ref,name))
+ let target=type_decl(ref)
+ if target!=0 && !is_kind(target,KCallback) { plain=plain && !holds_storage(target) }
+ for i in 1..(if head==ref then 1 else arity(ref)) { plain=plain && plain_ref(d,child(ref,i)) }
+ plain
+}
+
+fn type_decl(in self:Compiler,ref:usize)->usize = {
+ let head=if is_kind(ref,KTypeApply) then child(ref,0) else ref
+ let name=text(head)
+ let file=module_of(ref)
+ let own=if module_count()>0 then lookup(file,original(head),true) else 0
+ let plain=if own==0 && nominal_name(parse_type(name)) then declaration_id(name,true) else own
+ if plain!=0 then plain else template_type(name)
+}
+
+// Follow the fields and cases of a type once. Look for one declaration, or
+// for storage if there is none to look for.
+fn reaches(in self:Compiler,first wanted:usize)->Bool = {
+ let seen=words(self.nodes.len)
+ let pending=words(0)
+ word_push(pending,first)
+ let mut found=false
+ let mut fuel=self.children.len+2
+ while word_len(pending)>0 && !found decreases fuel {
+  fuel=fuel-1
+  let n=word_pop(pending)
+  let d=if is_kind(n,KName) || is_kind(n,KTypeApply) then type_decl(n) else n
+  let storage=wanted==0 && d==0 && (original(n)=="ByteVec" || vector_application(n))
+  found=storage || (wanted!=0 && d==wanted)
+  if d!=0 && word_get(seen,d)==0 && !is_kind(d,KCallback) {
+   word_set(seen,d,1)
+   for i in 1..arity(d) {
+    let item=child(d,i)
+    if is_kind(item,KFieldDecl) || is_kind(item,KVariant) {
+     for j in 1..arity(item) { word_push(pending,child(item,j)) }
+    }
+   }
+  }
+  if is_kind(n,KTypeApply) && !vector_application(n) {
+   for i in 1..arity(n) { word_push(pending,child(n,i)) }
+  }
+ }
+ found
+}
+
+fn embeds(in self:Compiler,ref d:usize)->Bool = reaches(ref,d)
+fn holds_storage(in self:Compiler,d:usize)->Bool = reaches(d,0)
+
+// Type names that people bring along
+
+fn one_of(name names:Bytes)->Bool = {
+ let mut found=false
+ let mut i=0
+ while i<names.len && !found decreases names.len+1-i {
+  let end=find_byte(names,i,32)
+  found=ascii_eq(name,names[i..end])
+  i=end+1
+ }
+ found
+}
+
+fn usual_type(name:Bytes)->Bytes =
+ if one_of(name,"bool boolean") then "Bool"
+ else if one_of(name,"string str text bytes bytestring cstring") then "Bytes"
+ else if one_of(name,"byte char uchar uint8 uint8_t") then "u8"
+ else if one_of(name,"int uint integer size size_t uintptr natural nat") then "usize"
+ else if one_of(name,"long int64 int64_t") then "i64"
+ else if one_of(name,"int8 int8_t") then "i8" else if one_of(name,"int16 int16_t short") then "i16"
+ else if one_of(name,"int32 int32_t rune") then "i32" else if one_of(name,"uint16 uint16_t") then "u16"
+ else if one_of(name,"uint32 uint32_t") then "u32" else if one_of(name,"uint64 uint64_t ulong") then "u64"
+ else if one_of(name,"float float64 double real f32 float32") then "f64"
+ else if one_of(name,"void unit none nil null") then "Unit"
+ else if one_of(name,"list array vector slice arraylist seq") then "Vec"
+ else if one_of(name,"map hashmap dict dictionary btreemap treemap hashtable") then "Map"
+ else if one_of(name,"set hashset btreeset treeset") then "Set"
+ else if one_of(name,"option optional maybe") then "Option"
+ else ""
+
+fn library_file(name:Bytes)->Bytes =
+ if name=="Option" then "option" else if name=="Map" then "map" else if name=="Pair" then "pair"
+ else if name=="Overflow" then "arithmetic" else if name=="FileError" then "io" else if name=="Queue" then "queue"
+ else if name=="NumError" then "parse" else if name=="Text" then "text" else ""
+
+// One letter too many, too few or wrong, or two that changed places.
+fn near(a b:Bytes)->Bool = {
+ let mut i=0
+ while i<a.len && i<b.len && a[i]==b[i] decreases a.len-i { i=i+1 }
+ let mut j=0
+ while i+j<a.len && i+j<b.len && a[a.len-1-j]==b[b.len-1-j] decreases a.len-j { j=j+1 }
+ let m=a.len-i-j
+ let n=b.len-i-j
+ a.len>2 && b.len>2 && ((m<=1 && n<=1) || (m==2 && n==2 && a[i]==b[i+1] && a[i+1]==b[i]))
+}
+
+type Guess = {name:Bytes,rank:usize,count:usize}
+
+// Prefer a name that differs in its capitals only. Two equal guesses are none.
+fn better(best:Guess,name word:Bytes)->Guess = {
+ let rank=if ascii_eq(name,word) then 2 else if near(name,word) then 1 else 0
+ if rank==0 || rank<best.rank || best.name==word then best
+ else if rank==best.rank then Guess(best.name,rank,best.count+1) else Guess(word,rank,1)
+}
+
+fn close_word(first:Guess,name names:Bytes)->Guess = {
+ let mut best=first
+ let mut i=0
+ while i<names.len decreases names.len+1-i {
+  let end=find_byte(names,i,32)
+  best=better(best,name,names[i..end])
+  i=end+1
+ }
+ best
+}
+
+fn close_type(in self:Compiler,n:usize,name:Bytes)->Guess = {
+ let mut best=Guess("",0,0)
+ let d=home(n)
+ if d!=0 && generic(d) {
+  for i in 0..arity(child(d,1)) { best=better(best,name,original(child(child(child(d,1),i),0))) }
+ }
+ let mut link=if module_count()>0 then self.modules[module_of(n)].bindings else 0
+ while link>0 decreases link {
+  let symbol=self.symbols[link-1]
+  if symbol.types { best=better(best,name,symbol.name) }
+  link=symbol.previous
+ }
+ close_word(best,name,"Bool Bytes Unit usize isize u8 u16 u32 u64 i8 i16 i32 i64 f64 Vec Result ByteVec Buffer Words WordMap Strings Pattern")
+}
+
+fn known_type(in self:Compiler,n:usize)->Bool = {
+ let name=original(n)
+ name!="Result" && (!nominal_name(parse_type(name)) || formal(home(n),name)!=0 ||
+  (if module_count()>0 then lookup(module_of(n),name,true)!=0 else declaration_id(name,true)!=0 || template_type(name)!=0))
+}
+
+fn right_name(in self:Compiler,n:usize)->Bytes = {
+ let name=original(n)
+ let usual=usual_type(name)
+ let guess=close_type(n,name)
+ if known_type(n) || name=="Result" then name
+ else if guess.rank==2 && guess.count==1 then guess.name
+ else if usual!="" then usual
+ else if guess.count==1 then guess.name else ""
+}
+
+// How many types a name takes in brackets
+fn type_count(in self:Compiler,n:usize,name:Bytes)->usize = {
+ let d=if module_count()>0 then lookup(module_of(n),name,true) else template_type(name)
+ if d!=0 then (if generic(d) then arity(child(d,1)) else 0)
+ else if name=="Vec" || name=="Option" || name=="Set" || name=="Queue" then 1
+ else if name=="Map" || name=="Result" || name=="Pair" then 2 else 0
+}
+
+// Spell a whole type with the right names, or return nothing.
+fn right_type(in self:Compiler,n:usize)->Bytes = {
+ let applied=is_kind(n,KTypeApply)
+ let name=right_name(if applied then child(n,0) else n)
+ let count=if applied then arity(n)-1 else 0
+ let set=name=="Set"
+ let head=if set then "Map" else name
+ let sized=count==2 && name=="Vec" && usual_type(original(child(n,0)))=="Vec"
+ let fits=name!="" && (sized || count==type_count(n,name))
+ let mut s=if fits then head else ""
+ for i in 0..(if sized then 1 else count) {
+  let item=if s=="" then "" else right_type(child(n,i+1))
+  s=if item=="" then "" else sentence(s,if i==0 then "[" else ",",item)
+ }
+ if s=="" then "" else sentence(s,if set then ",Bool" else "",if count>0 then "]" else "")
+}
+
+// Where a type stands decides which types fit.
+type TypeRole = AsResult | AsCallbackResult | AsValue | AsShared | AsChanged | AsStored | AsPlain
+
+fn type_role(in self:Compiler,whole:usize)->TypeRole = {
+ let p=parent_of(whole)
+ let k=if p==0 then KInvalid else node_kind(p)
+ let base=if k==KTypeApply then original(child(p,0)) else ""
+ if k==KFunction || (base=="Result" && child(p,1)==whole) then AsResult
+ else if k==KCallback then AsCallbackResult
+ else if k==KValues then AsValue else if k==KShared then AsShared else if k==KExclusive then AsChanged
+ else if typed_binding(k) || k==KFieldDecl || base=="Vec" then AsStored
+ else AsPlain
+}
+
+fn unknown_hint(in self:Compiler,n:usize)->Bytes = {
+ let name=original(n)
+ let p=parent_of(n)
+ let whole=if p!=0 && is_kind(p,KTypeApply) && child(p,0)==n then p else n
+ let start=join_bytes("unknown type ",name)
+ let to=right_name(n)
+ let full=right_type(whole)
+ let d=home(n)
+ let up=if whole==n then p else parent_of(whole)
+ let found=full==original(whole) || (full=="" && whole!=n)
+ if name=="Result" then "Result needs two types, as in Result[usize,Bytes]"
+ else if up!=0 && is_kind(up,KFunction) && spelling(up,0)=="main" then join_bytes(start,". Write Unit, or usize for an exit status")
+ else if library_file(name)!="" && module_count()>0 && (found || (whole==n && type_count(n,name)==0)) then
+  join_bytes(start,join_bytes(". Add ",import_text(name)))
+ else if to=="" then sentence(start,if d==0 || whole!=n then "" else formal_text(d,name),"")
+ else join_bytes(start,type_advice(n,whole,to,full))
+}
+
+fn import_text(name:Bytes)->Bytes = sentence("use std.",library_file(name),sentence(".{",name,"} at the top of the file"))
+
+// An undeclared T is most often a type parameter.
+fn formal_text(in self:Compiler,d:usize,name:Bytes)->Bytes = {
+ let own=original(child(d,0))
+ let formals=if generic(d) then child(d,1) else 0
+ let params=if formals==0 then name else sentence(source_part(child(formals,0),child(formals,arity(formals)-1)),",",name)
+ if name.len!=1 || name[0]<65 || name[0]>90 || own=="main" then ""
+ else sentence(". Declare it after the name, as in ",own,sentence("[",params,"]"))
+}
+
+fn type_advice(in self:Compiler,n whole:usize,to full:Bytes)->Bytes = {
+ let head=if to=="Set" then "Map" else to
+ let stored=to=="Vec" || head=="Map"
+ let decl=if stored then 0 else if module_count()>0 then lookup(module_of(n),to,true) else 0
+ let owns=stored || to=="ByteVec" || (decl!=0 && !is_kind(decl,KCallback) && holds_storage(decl))
+ let bare=if to=="Vec" || to=="Option" then join_bytes(to,"[usize]") else if head=="Map" then "Map[Bytes,usize]" else to
+ let text=if full!="" then full else bare
+ let need=library_file(head)
+ let known=(full!="" || n==whole || stored) && (need=="" || module_count()>0 || type_known(n,head))
+ let advice=if known then role_advice(whole,type_role(whole),owns,to=="Unit",text) else ""
+ let extra=if need=="" || module_count()==0 || type_known(n,head) then "" else join_bytes(" after ",import_text(head))
+ let count=to=="usize" && one_of(original(n),"int integer") && whole==n && type_role(n)!=AsShared
+ if advice=="" then ""
+ else sentence(advice,extra,if count then " for a count or an index, or i64 if it can be negative"
+  else if full=="" && bare!=to then ", with your own types in the brackets" else "")
+}
+
+fn role_advice(in self:Compiler,whole:usize,role:TypeRole,owns unit:Bool,text:Bytes)->Bytes = {
+ let p=parent_of(whole)
+ let plain=if unit then "" else join_bytes(". Write ",text)
+ let stored=if unit then "" else if owns then "" else plain
+ match role {
+  AsResult => join_bytes(". Write ",text),
+  AsCallbackResult => if owns then "" else join_bytes(". Write ",text),
+  AsValue => if owns then join_bytes(". ",mode_text(p,text)) else plain,
+  AsShared => if owns then plain else if unit then "" else sentence(". Write ",names_text(p),join_bytes(":",text)),
+  AsChanged | AsStored => plain,
+  AsPlain => stored
+ }
+}
+
+// Parameters
+
+fn names_text(in self:Compiler,g:usize)->Bytes = source_part(child(g,0),child(g,arity(g)-2))
+
+fn mode_text(in self:Compiler,g:usize,kind:Bytes)->Bytes = {
+ let body=sentence(names_text(g),":",kind)
+ sentence(sentence("Write in ",body," to read it or mut "),body," to change it")
+}
+
+fn parameter_group(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let pos=if d!=0 && generic(d) then 2 else 1
+ let params=if d!=0 && is_kind(d,KFunction) then child(d,pos) else 0
+ let mut found=0
+ for i in 0..(if params==0 then 0 else arity(params)) {
+  let g=child(params,i)
+  for j in 0..arity(g)-1 {
+   if spelling(g,j)==name { found=g }
+  }
+ }
+ found
+}
+
+fn mode_hint(in self:Compiler,g:usize)->Bytes = {
+ let ref=child(g,arity(g)-1)
+ let head=if is_kind(ref,KTypeApply) then child(ref,0) else ref
+ let t=type_at(ref)
+ let k=node_kind(g)
+ let kind=code_text(ref)
+ let plain=sentence(sentence("Write ",names_text(g),":"),kind,"")
+ let slice=k==KBorrowed || k==KExclusiveSlice
+ let handle=callback_id(t)!=0 || resource(t)
+ if module_count()==0 && !known_type(head) && !(original(head)=="Result" && arity(ref)==3) then unknown_hint(head)
+ else if original(ref)==original(head) && (t==TNamed("Vec") || template_type(text(head))!=0) then bare_text(ref)
+ else if compiler_mode() then "unsupported parameter type or mode"
+ else if k==KValues && owner(t) then sentence(kind," owns its storage, so say how the function uses it. ",mode_text(g,kind))
+ else if owner_result(t) then "a Result that owns its storage cannot be a parameter. Match it first and pass what Ok holds"
+ else if t==TUnit then sentence("Unit has no value to pass. Leave out ",names_text(g),"")
+ else if slice && owner(t) then sentence("a slice cannot hold owners. Write ",if k==KBorrowed then "in " else "mut ",
+  sentence(names_text(g),":Vec[",join_bytes(kind,"]")))
+ else if !slice && (handle || (k==KShared && value_type(t))) then sentence(kind," needs no mode, because a copy costs little. ",plain)
+ else "unsupported parameter type or mode"
+}
+
+fn bare_text(in self:Compiler,ref:usize)->Bytes = {
+ let name=original(ref)
+ let d=template_type(text(ref))
+ let mut args="usize"
+ if d!=0 { for i in 1..arity(child(d,1)) { args=join_bytes(args,",usize") } }
+ sentence(name," needs its types in brackets, as in ",sentence(name,"[",join_bytes(args,"]")))
+}
+
+// A result or local type on standard input has no module to look it up in.
+fn type_hint(in self:Compiler,ref:usize,message:Bytes)->Bytes = {
+ let head=if is_kind(ref,KTypeApply) then child(ref,0) else ref
+ if module_count()==0 && !known_type(head) && !(original(head)=="Result" && arity(ref)==3) then unknown_hint(head)
+ else if head==ref && (text(ref)=="Vec" || template_type(text(ref))!=0) then bare_text(ref) else message
+}
+
+// The same rule in a generic function stops at the type.
+fn lend_hint(in self:Compiler,ref:usize,message:Bytes)->Bytes = {
+ let g=parent_of(ref)
+ if g!=0 && is_kind(g,KValues) then sentence(code_text(ref)," owns its storage, so say how the function uses it. ",mode_text(g,code_text(ref)))
+ else message
+}
+
+// Elements and fields
+
+// Read before the write whatever comes from the vector itself.
+fn element_text(text root base index value:Bytes)->Bytes = {
+ let short=index.len<=48 && one_line(index)
+ let brief=value.len<=48 && one_line(value)
+ let first=short && says(index,root)
+ let last=brief && says(value,root)
+ let i=if first then spare_name(text,"i") else if short then index else "i"
+ let v=if last then spare_name(text,"v") else if brief then value else "x"
+ let set=sentence(sentence(base,".set(",i),",",join_bytes(v,")"))
+ let one=if first then sentence("let ",i,join_bytes("=",index)) else ""
+ let two=if last then sentence("let ",v,join_bytes("=",value)) else ""
+ if one=="" && two=="" then join_bytes("write an element with ",set)
+ else sentence(sentence("write ",one,if one!="" && two!="" then ", " else ""),two,join_bytes(" and then ",set))
+}
+
+fn root_text(in self:Compiler,n:usize)->Bytes = {
+ let mut source=n
+ while !is_kind(source,KName) && arity(source)>0 decreases source { source=child(source,0) }
+ original(source)
+}
+
+fn store_hint(in self:Compiler,id:usize)->Bytes = {
+ let place=child(id,0)
+ let value=child(id,1)
+ if hosted() then ""
+ else if is_kind(place,KIndex) || is_kind(place,KSlotIndex) then index_hint(place,value)
+ else join_bytes("fields and slices are read-only",field_hint(place,value))
+}
+
+fn index_hint(in self:Compiler,place value:usize)->Bytes = {
+ let base=child(place,0)
+ let name=root_text(place)
+ let ty=binding_type(name)
+ let t=read_type(ty)
+ let direct=is_kind(place,KIndex)
+ let d=home(place)
+ let write=element_text(if d==0 then "" else original(d),name,if direct then name else code_text(base),original(child(place,1)),original(value))
+ let group=parameter_group(d,name)
+ if ty==TUnknown then sentence("unknown local ",name,"")
+ else if direct && t==TBytes then join_bytes(name," is Bytes, which never changes. Build the new bytes with byte_vec() and vec_push")
+ else if direct && t==TByteVec then join_bytes(name," is a ByteVec, which only grows at its end. Use a Vec[u8] to replace an element")
+ else if direct && !vector(t) && !vector_view(t) then sentence(name," is ",join_bytes(short_type(t),", which has no elements"))
+ else if !writable(name) && (vector(t) || vector_view(t) || record_owner(t)) then sentence(name," is read-only here. ",
+  if group!=0 then sentence("Take it as ",changed_text(group,name),join_bytes(" and ",write))
+  else if vector_view(ty) then "Write to the vector that it came from"
+  else sentence("Declare it with let mut ",name,join_bytes(" and ",write)))
+ else write
+}
+
+fn changed_text(in self:Compiler,g:usize,name:Bytes)->Bytes = {
+ let ref=code_text(child(g,arity(g)-1))
+ sentence(sentence("mut ",name,":"),if is_kind(g,KBorrowed) then sentence("[",ref,"]") else ref,"")
+}
+
+// The type of a path that nobody has checked yet
+fn place_type(in self:Compiler,n:usize)->Type = {
+ let k=node_kind(n)
+ let base=if arity(n)>0 then place_type(child(n,0)) else TUnknown
+ if k==KName then read_type(binding_type(text(n)))
+ else if k==KVariable then base
+ else if (k==KIndex || k==KSlotIndex) && (vector(base) || vector_view(base)) then element(base)
+ else if k==KField || k==KProject || k==KLength then field_type(type_id(base),original(child(n,1)))
+ else TUnknown
+}
+
+fn field_type(in self:Compiler,d:usize,name:Bytes)->Type = {
+ let mut t=TUnknown
+ if d!=0 && is_kind(d,KRecord) {
+  for i in 1..record_end(d) {
+   if original(child(child(d,i),0))==name { t=member_type(d,i) }
+  }
+ }
+ t
+}
+
+// Build a plain record again with one new field. Return nothing if this file
+// cannot construct it, if a field does not exist or if it gets too long.
+fn rebuilt(in self:Compiler,place:usize,value:Bytes)->Bytes = record_from(place,original(child(place,0)),value)
+
+fn record_from(in self:Compiler,place:usize,from value:Bytes)->Bytes = {
+ let field=original(child(place,1))
+ let t=place_type(child(place,0))
+ let d=type_id(t)
+ let valid=d!=0 && is_kind(d,KRecord) && !record_owner(t) && field_type(d,field)!=TUnknown && record_end(d)<=8 &&
+  one_line(from) && (!private_constructor(d) || module_of(d)==module_of(place))
+ let mut s=""
+ if valid {
+  s=join_bytes(original(child(d,0)),"(")
+  for i in 1..record_end(d) {
+   let name=original(child(child(d,i),0))
+   s=sentence(s,if i==1 then "" else ",",if name==field then value else sentence(from,".",name))
+  }
+  s=join_bytes(s,")")
+ }
+ if s.len>96 then "" else s
+}
+
+fn field_hint(in self:Compiler,place value:usize)->Bytes = {
+ let base=child(place,0)
+ let k=node_kind(base)
+ let t=place_type(base)
+ let name=root_text(place)
+ let given=if whole_text(value) then original(value) else "x"
+ let local=k==KName || k==KVariable
+ let next=if local then rebuilt(place,given) else ""
+ if vector(t) && original(child(place,1))=="len" then ". Use push, pop and clear to change the length"
+ else if local && record_owner(t) then sentence(". Pass mut ",code_text(place)," to a function that changes it")
+ else if local && next=="" then ""
+ else if local && writable(name) then sentence(sentence(". Write ",name,"="),next,"")
+ else if local then join_bytes(". Build a new record instead, as in ",next)
+ else if k==KIndex || k==KSlotIndex then slot_record(place,base,given)
+ else nested_record(place,base,given)
+}
+
+// q.p.x=3 needs a new p inside a new q.
+fn nested_record(in self:Compiler,place base:usize,value:Bytes)->Bytes = {
+ let inner=if is_kind(base,KField) then rebuilt(place,value) else ""
+ let next=if inner=="" then "" else rebuilt(base,inner)
+ if next=="" || !writable(root_text(place)) then "" else sentence(sentence(". Write ",root_text(place),"="),next,"")
+}
+
+// Read the element first. A write cannot look at its own vector.
+fn slot_record(in self:Compiler,place slot:usize,value:Bytes)->Bytes = {
+ let root=root_text(slot)
+ let key=child(slot,1)
+ let index=original(key)
+ let p=spare(place,"p")
+ // The suggested code reads the slot and then writes it. Never repeat a call.
+ let simple=is_kind(slot,KIndex) && (is_kind(key,KNumber) || is_kind(key,KVariable))
+ let next=if !simple || says(value,root) || says(index,root) || !one_line(original(slot)) || !writable(root) then ""
+  else record_from(place,p,value)
+ if !simple && writable(root) then ". Save the index once, read the record and write the new record with set"
+ else if next=="" then "" else sentence(sentence(". Write let ",p,"="),original(slot),sentence(sentence(" and then ",root,".set("),index,sentence(",",next,")")))
+}
+
+// The parser stops at the = in rows[i][j]=x and p.items[i]=x. The path is the
+// newest node, and nothing after the = has been read yet.
+fn writable_hint(in self:Compiler,start end:usize)->Bytes = {
+ let src=self.input
+ let top=if self.stack.len>0 then self.stack[self.stack.len-1].raw else 0
+ let mut text="only a variable can stand before ="
+ if top!=0 && is_kind(top,KSlotIndex) {
+  let base=child(top,0)
+  let index=child(top,1)
+  let mut first=base
+  while !is_kind(first,KName) && arity(first)>0 decreases first { first=child(first,0) }
+  let value=skip_any(src,end," \t")
+  let stop=value_end(src,value)
+  let receiver=src[source_start(base)..source_end(base)]
+  if one_line(receiver) {
+   text=element_text(src,src[source_start(first)..source_end(first)],receiver,
+    src[source_start(index)..source_end(index)],if value==stop then "x" else src[value..stop])
+  }
+ }
+ text
+}
+
+// Stop where the statement does, after the last token that belongs to it.
+fn value_end(src:Bytes,start:usize)->usize = {
+ let mut depth=0
+ let mut end=start
+ let mut t=look(src,start)
+ let mut open=true
+ while open && t.kind!="Eof" && t.kind!="Invalid" && t.kind!="UnclosedString" decreases src.len-t.start {
+  let c=if t.end-t.start==1 then src[t.start] else 0
+  let closes=contains(")]}",c)
+  open=!(depth==0 && (closes || c==44 || (t.newline && t.start>start)))
+  if open {
+   if contains("([{",c) then { depth=depth+1 } else if closes { depth=depth-1 }
+   end=t.end
+  }
+  t=look(src,t.end)
+ }
+ end
+}
+
+// Effects
+
+// Name everything that is missing at once. The declared order stays.
+fn effect_hint(in self:Compiler,row d actual bit:usize)->Bytes = {
+ let declared=number_of(row)
+ let mut names=""
+ for i in 0..arity(row) { names=sentence(names,if i==0 then "" else ",",original(child(row,i))) }
+ let before=sentence(" instead of !{",names,"}")
+ let mut next=1
+ for i in 0..9 {
+  if has_effect(actual,next) && !has_effect(declared,next) { names=sentence(names,if names=="" then "" else ",",effect_name(next)) }
+  next=next*2
+ }
+ let after=sentence("} after the result type of ",original(child(d,0)),before)
+ sentence(sentence("missing effect ",effect_name(bit),". Write !{"),names,after)
+}

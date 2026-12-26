@@ -51,7 +51,8 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
  need(type_id(t)==d,d,"duplicate type")
  for i in 1..arity(d) {
   let v=child(d,i)
-  need(is_kind(v,KVariant) && arity(v)<=2,v,"expected a variant with at most one payload")
+  need(is_kind(v,KVariant),v,"expected a variant")
+  if arity(v)>2 { error_at(v,crowded_hint(d,v)) }
   if template_of(d)==0 { register(child(v,0),t,false) }
   if arity(v)==2 {
    let payload=child_type(v,1)

@@ -295,7 +295,7 @@ fn main()->Unit = {
         p = subprocess.run([ROOT / "build/slopc", "--json", "--file", ROOT / "examples/hello.slop",
                             "--overlay-stdin"], input=data, capture_output=True)
         self.assertEqual((p.returncode, p.stdout), (1, b""))
-        self.assertIn(b"scoped storage", p.stderr)
+        self.assertIn(b"view is ByteView, but this place needs Bytes", p.stderr)
 
     def test_worker_loss_does_not_implicitly_replay_side_effects(self):
         self.suite.write_text("charge\tx\t\t\t\t0\nsibling\tx\t\tgood\\n\t\t0\n")

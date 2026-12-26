@@ -167,7 +167,7 @@ fn main()->Unit = {
                 self.reject(self.files(OPAQUE, body.replace("read(s)", expr)), "opaque_field", token)
         unnamed = body.replace("read(s)", "open[usize]().root.tag")
         err = self.reject(self.files(OPAQUE, unnamed), "compile", "open[usize]()")
-        self.assertIn("named loan", err["message"])
+        self.assertIn("needs a name", err["message"])
         self.reject(self.files(OPAQUE, body.replace("insert(mut s,42)", "s.items.push(1)")),
                     "opaque_field", "items")
         self.reject(self.files(OPAQUE, body.replace("open[usize]()", "Store[usize](1,Vec[usize]())")),

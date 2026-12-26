@@ -482,7 +482,8 @@ fn c()->Unit = print_line("hi")
         info = json.loads(result.stderr)
         self.assertEqual(info["via"], ["main", "a", "b", "c", "print_line"])
         self.assertNotIn("via_truncated", info)
-        self.reject(source, reason=b"missing effect io (main -> a -> b -> c -> print_line)")
+        self.reject(source, reason=b"missing effect io. Write !{io} after the result type of main "
+                    b"instead of !{} (main -> a -> b -> c -> print_line)")
         # An explicit allowance is visible even for a pure implementation.
         alternate = source.replace('->Unit = print_line("hi")', '->Unit !{clock} = ()')
         info = json.loads(self.compile(alternate, "--json").stderr)

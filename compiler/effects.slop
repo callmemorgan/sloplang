@@ -104,7 +104,7 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
     let site=number_of(child(d,1))
     let name=if site==0 || site==d then child(d,0) else site
     let source=if is_kind(name,KScratch) then "scratch" else text(name)
-    report(source_span(NodeId(name)),"missing_effect","missing effect",effect_name(bit),"undeclared",source,0)
+    report(source_span(NodeId(name)),"missing_effect",effect_hint(child(d,3),d,actual,bit),effect_name(bit),"undeclared",source,0)
    }
    bit=bit*2
   }

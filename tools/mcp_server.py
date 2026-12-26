@@ -131,13 +131,17 @@ def mistake(done, command="the compiler"):
 def detail(row, source=b""):
     """What the compiler says, with the names, types or effects that it means."""
     text = cover.worded(row)
-    if text.startswith("unknown ") and re.fullmatch(rb"\w+", source[row.get("start", 0):row.get("end", 0)]):
-        text += " " + source[row["start"]:row["end"]].decode()
+    # A message with a second sentence names these itself.
+    told = ". " in text
+    word = source[row.get("start", 0):row.get("end", 0)]
+    if text.startswith("unknown ") and re.fullmatch(rb"\w+", word) and not re.match(rf"unknown \w+ {word.decode()}\b", text):
+        text += " " + word.decode()
     if row.get("via"):
-        return f"{text}: {row['expected' if row['code'] == 'missing_effect' else 'actual']} ({' -> '.join(row['via'])}{' -> ...' if row.get('via_truncated') else ''})"
+        label = "" if told else f": {row['expected' if row['code'] == 'missing_effect' else 'actual']}"
+        return f"{text}{label} ({' -> '.join(row['via'])}{' -> ...' if row.get('via_truncated') else ''})"
     if "missing" in row:
         return f"{text} (missing {row['missing']})"
-    if row.get("expected") and row.get("actual"):
+    if row.get("expected") and row.get("actual") and not told:
         who = f"argument {row['argument']} of {row['callee'].rpartition('.')[2]}: " if "argument" in row and "callee" in row else ""
         return f"{text} ({who}expected {row['expected']}, got {row['actual']})"
     return text + (f". {row['help']}" if row.get("help") else "")

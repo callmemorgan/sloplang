@@ -373,10 +373,10 @@ NAMES = ("c:Bool,i:usize,r:usize,a:u32,b:u32,v:u32,x:i64,s:Bytes,o:Option[u32],m
          "mut g:Vec[Vec[u32]],mut bag:Bag").split(",")
 WRONG = r"""
 let x = if c { 1 } else { 2 };           unexpected character ;
-let x=if c { 1 } else { 2 }              Write if c then a else b
+let x=if c { 1 } else { 2 }              Write if c then 1 else 2
 xs[i] = v                                write an element with xs.set
 p.x = v                                  read-only
-xs[i].x = v                              write an element with xs.set
+xs[i].x = v                              fields and slices are read-only
 xs.set(i,xs[i]+1)                        overlapping access
 xs.set(xs.len-1,v)                       overlapping access
 let y=put(mut xs,xs.len)                 overlapping access
@@ -402,7 +402,7 @@ if let Some(x)=o { }                     Use match and name every case
 f(x);                                    unexpected character ;
 f(v)                                     type mismatch
 xs.pop();                                unexpected character ;
-xs.pop()                                 type mismatch
+xs.pop()                                 Write let _=xs.pop
 let y=1\nlet y=2                         duplicate local
 let _=1\nlet _=2                         duplicate local
 let y=min(a,b)                           unknown function
@@ -413,15 +413,15 @@ let y=Shape::Circle(3)                   as in Circle\(3\)$
 match o { Some(Dot) => (), None => () }  would accept any payload
 let y=a<b<c                              chained comparisons
 let y=u32.max                            unknown local
-let y=if c then move(xs) else move(ys)   unknown function
-xs=ys                                    cannot reassign
-bag=Bag(move(xs),1)                      cannot reassign
+let y=if c then move(xs) else move(ys)   move hands over an owner
+xs=ys                                    cannot take over another vector
+bag=Bag(move(xs),1)                      cannot be replaced
 let xs=match read(s) { Ok(y) => y, Err(e) => { return () } }  scoped storage
 let row=g[r]                             scoped storage
 clear(mut g[r])                          After mut comes a variable
 type Shape = Size(Size)                  duplicate declaration
-fn f(in n:usize)->Unit = ()              unsupported parameter
-fn f[T](xs:Vec[T])->Unit = ()            owner result or a loan$
+fn f(in n:usize)->Unit = ()              Write n:usize
+fn f[T](xs:Vec[T])->Unit = ()            Write in xs:Vec\[T\] to read it
 pub fn f(n:f64)->Unit\n  ensures n==n\n= ()  type f64 in this profile
 pub fn f(in xs:[Bool])->usize\n  ensures out==xs.len\n= xs.len  element Bool in this profile
 pub fn f(mut a b:u32)->Unit\n  ensures a==old(a+b)\n= ()  expected a variable

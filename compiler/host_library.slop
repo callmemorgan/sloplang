@@ -76,7 +76,7 @@ fn resolve_library_call(mut self:Compiler,node:usize)->Unit = {
  }
  let key=library_key(name)
  let slot=find_signature(key)
- if slot>=self.signatures.len { unknown(node,"unknown function") }
+ if slot>=self.signatures.len { error_at(node,call_hint(node)) }
  let owner=self.signatures[slot].owner
  let file=module_of(node)
  // An entry point, including an overlaid entry, never supplies library code.

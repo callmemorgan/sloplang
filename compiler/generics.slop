@@ -55,8 +55,10 @@ fn validate_pattern(mut self:Compiler,d n:usize,unit callback storage:Bool)->Uni
   need(formal(d,name)==0,n,"cannot apply a type parameter")
   need(builtin || target!=0,n,"expected a generic type")
   need(!result || !compiler_mode(),n,"Result is unavailable in compiler mode")
-  need(name!="Vec" || storage,n,"Vec requires an owner result or a loan")
-  need(storage || builtin || !is_kind(target,KRecord) || !owns_fields(target),n,"an owning record requires a loan or transfer")
+  if name=="Vec" && !storage { error_at(n,lend_hint(n,"Vec requires an owner result or a loan")) }
+  if !storage && !builtin && is_kind(target,KRecord) && owns_fields(target) {
+   error_at(n,lend_hint(n,"an owning record requires a loan or transfer"))
+  }
   need(callback || builtin || !is_kind(target,KCallback) || static_callback(target),n,"callback type requires a parameter")
   need(arity(n)==1+(if result then 2 else if builtin then 1 else arity(child(target,1))),n,"wrong number of type arguments")
   for i in 1..arity(n) {
@@ -117,7 +119,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    validate_pattern(d,ref,false,mode==KValues,mode==KShared || mode==KExclusive)
    if writable_group(g) && !compiler_mode() then {
     need(!resource(type_at(ref)),ref,"unsupported writable parameter type")
-    if effects { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
+    if effects && !has_effect(number_of(child(d,4)),32) { error_at(g,effect_hint(child(d,4),d,32,32)) }
    } else need(mode==KValues || (mode==KBorrowed && (text(ref)=="u8" || (!compiler_mode() && !resource(type_at(ref))))) ||
       (mode==KShared && !compiler_mode() && (owner_pattern(d,ref) ||
         formal(d,text(ref))!=0 || (is_kind(ref,KTypeApply) && template_type(spelling(ref,0))!=0))),g,"unsupported parameter type or mode")
@@ -136,7 +138,8 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    let item=child(d,i)
    let key=spelling(item,0)
    if k==KTags then {
-    need(is_kind(item,KVariant) && arity(item)<=2,item,"expected a variant with at most one payload")
+    need(is_kind(item,KVariant),item,"expected a variant")
+    if arity(item)>2 { error_at(item,crowded_hint(d,item)) }
     if !nominal_name(parse_type(key)) || parallel_fold(key) || key=="main" { taken(item,key,"name") }
     need(callable_template(key)==d && return_type(key)==TUnknown && type_id(parse_type(key))==0,item,"duplicate constructor")
    } else need(is_kind(item,KFieldDecl) && arity(item)==2,item,"expected a plain record field")
@@ -173,7 +176,12 @@ fn bind_type(mut self:Compiler,site i:usize,t:Type,source:usize)->Unit = {
   require_copy(d,i,t,source)
  }
  let owned=!compiler_mode() && owner(t) && (is_kind(d,KFunction) || is_kind(d,KRecord))
- need(owned || (value_type(t) && (!compiler_mode() || (t!=TToken && t!=TMark))),source,"expected a value or owned type")
+ if !(owned || (value_type(t) && (!compiler_mode() || (t!=TToken && t!=TMark)))) {
+  // Only a bare result parameter can mean that the entire return value went unused.
+  let direct=t==TUnit && source==site && is_kind(d,KFunction) && is_kind(child(d,3),KName) &&
+   formal(d,text(child(d,3)))==i+1
+  error_at(source,if direct then unused_hint(site,TUnknown) else "expected a value or owned type")
+ }
  let prior=type_argument(site,i)
  if prior!=TUnknown && !same_type(prior,t) then
   report(source_span(NodeId(source)),"type_mismatch","conflicting type arguments",diagnostic_type(prior),diagnostic_type(t),"",0)

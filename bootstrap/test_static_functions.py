@@ -135,7 +135,8 @@ fn main()->Unit = { go(Box(put))
  go(Box(none)) }
 """
         self.assertEqual(self.run_program(source.replace("ROW", "!{io}")), b"A")
-        issue = self.reject(source.replace("ROW", "!{}"), message="missing effect")
+        issue = self.reject(source.replace("ROW", "!{}"),
+                            message="missing effect io. Write !{io} after the result type of go instead of !{}")
         self.assertEqual((issue["expected"], issue["via"]), ("io", ["go", "f"]))
         # Holding a function costs nothing. Its body must still fit the type.
         self.generated(source.replace("ROW", "!{io}") + "fn hold()->Box !{} = Box(put)\n")
@@ -198,7 +199,7 @@ fn main()->Unit = {
         self.assertEqual(self.run_program("", flags=flags), b"42\n123\n3\n")
         text = (self.work / "main.slop").read_text()
         (self.work / "main.slop").write_text(text.replace("print_num(run(2))", "print_num(absent(2))"))
-        self.reject("", *flags, message="unknown function")
+        self.reject("", *flags, message="unknown function absent")
         (self.work / "main.slop").write_text(text.replace("fn own", "fn run(n:usize)->usize = n\nfn own"))
         self.reject("", *flags, message="callback parameter hides a callable name")
 

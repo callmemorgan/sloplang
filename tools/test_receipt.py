@@ -400,7 +400,7 @@ fn main()->Unit = {
 
     def test_problems(self):
         for source, options, code, message in (
-            ("fn main()->Unit = one()\n", {}, "does_not_compile", "unknown function"),
+            ("fn main()->Unit = one()\n", {}, "does_not_compile", "unknown function one"),
             ("fn main()->Unit = {\n  let a=\n}\n", {}, "does_not_compile", "expected an expression here, found }. The line above is not finished"),
             ("fn main()->Unit = ()\n", {"file": "/nope"}, "usage", "cannot find /nope"),
             ("fn main()->Unit = ()\n", {"suite": "/nope"}, "usage", "/nope: cannot read suite: No such file or directory"),
@@ -447,7 +447,7 @@ fn main()->Unit = {
         self.assertEqual((done.returncode, json.loads(done.stderr)["message"]), (2, "standard output must be open"))
         (self.work / "main.slop").write_text("fn main()->Unit = one()\n")
         done = run()
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function\n"))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function one\n"))
 
     def test_a_signal_stops_every_check(self):
         """The proof, the test and the generated inputs all run when only the tool itself gets the signal."""

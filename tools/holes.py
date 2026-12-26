@@ -441,7 +441,9 @@ class Finder:
             if name:
                 state.numbers[name] = "i64"
             return bool(name)
-        if "type mismatch" not in message or not error.get("expected") or not error.get("actual"):
+        # A result that nobody uses is a mismatch with Unit in words of its own.
+        unused = (error.get("code"), error.get("expected")) == ("type_mismatch", "Unit")
+        if "type mismatch" not in message and not unused or not error.get("expected") or not error.get("actual"):
             return False
         sides = self.parse(error["expected"]), self.parse(error["actual"])
         pairs = list(differ(*sides))

@@ -466,7 +466,8 @@ tests-compiler:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    bootstrap.test_compiler bootstrap.test_type_internals bootstrap.test_node_kinds \
 	    bootstrap.test_checker_stable bootstrap.test_tree_rules bootstrap.test_seed bootstrap.test_seed_tools \
-	    bootstrap.test_parse bootstrap.test_lex bootstrap.test_diagnostics bootstrap.test_pattern_errors
+	    bootstrap.test_parse bootstrap.test_lex bootstrap.test_diagnostics bootstrap.test_hints \
+	    bootstrap.test_pattern_errors
 
 tests-modules:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

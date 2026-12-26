@@ -371,6 +371,9 @@ def explain(info):
     named = name and (info.get("witness") == "executable" or compared) and info["message"].startswith(name+" ")
     head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
+    if info.get("category") == "compile":
+        from tools.diagnostics import details
+        lines[0] += details(info)
     if info.get("goal"):
         contract = info.get("contract_file")
         if contract and contract != info.get("file"):

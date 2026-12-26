@@ -136,6 +136,23 @@ fn taken(mut self:Compiler,site:usize,name what:Bytes)->Unit = error_at(site,"bu
 fn unknown(mut self:Compiler,node:usize,what:Bytes)->Unit = error_at(node,what)
 fn method_text(in self:Compiler,id:usize,t:Type,otherwise:Bytes)->Bytes = otherwise
 
+// Hints read the source around a mistake, and this path only builds sources
+// that the live compiler has accepted.
+fn unused_hint(in self:Compiler,id:usize,t:Type)->Bytes = "type mismatch"
+fn replace_hint(in self:Compiler,target value:usize,t:Type)->Bytes = "cannot reassign scoped storage"
+fn value_hint(in self:Compiler,id:usize)->Bytes = "unsupported expression"
+fn move_hint(in self:Compiler,id:usize)->Bytes = "expected a new owner or move"
+fn loan_hint(in self:Compiler,id:usize,actual want:Type)->Bytes = "scoped storage requires a named loan or move"
+fn bytes_hint(in self:Compiler,id:usize)->Bytes = "a borrowed vector of u8 cannot become immutable Bytes"
+fn call_hint(in self:Compiler,id:usize)->Bytes = "unknown function"
+fn crowded_hint(in self:Compiler,d v:usize)->Bytes = "expected a variant with at most one payload"
+fn unknown_hint(in self:Compiler,id:usize)->Bytes = "unknown type"
+fn mode_hint(in self:Compiler,id:usize)->Bytes = "unsupported parameter type or mode"
+fn type_hint(in self:Compiler,id:usize,message:Bytes)->Bytes = message
+fn lend_hint(in self:Compiler,id:usize,message:Bytes)->Bytes = message
+fn store_hint(in self:Compiler,id:usize)->Bytes = "fields and slices are read-only"
+fn effect_hint(in self:Compiler,row d actual bit:usize)->Bytes = "missing effect"
+
 // Compiler mode returns Unit from every function with a writable context.
 fn slot_result(in self:Compiler)->Bool = false
 fn set_slot_result(mut self:Compiler,on:Bool)->Unit = ()

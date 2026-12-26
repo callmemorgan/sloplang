@@ -400,7 +400,8 @@ fn main()->Unit !{io} = {
             with self.subTest(body=body):
                 self.reject(MAIN + body)
         for function in ("print_num", "write_num"):
-            self.reject(f"fn main()->Unit !{{}} = {function}(i8(-1))", message="missing effect")
+            self.reject(f"fn main()->Unit !{{}} = {function}(i8(-1))",
+                        message="missing effect io. Write !{io} after the result type of main instead of !{}")
 
     def test_evaluation_order_and_float_arithmetic(self):
         self.assertEqual(self.run_program("""

@@ -443,7 +443,7 @@ fn syntax_text(in self:Compiler,start end:usize,expected:Bytes)->Bytes = {
   else if expected=="newline or }" then "a new line or }"
   else if expected=="}" && start!=end then ", or }"
   else expected
- if expected=="writable place" then "only a variable can stand before ="
+ if expected=="writable place" then writable_hint(start,end)
  else if expected=="unknown syntax node kind" then expected
  else if expected=="parentheses around a pipeline before another operator" then
   sentence("put parentheses around the pipeline before ",found,"")
@@ -555,11 +555,14 @@ fn via(mut self:Compiler,name:Bytes)->Unit = if self.via_path.len<16 then {
  self.via_path.push(label)
 } else { self.via_truncated=true }
 
+// A message with a second sentence names its types and effects itself.
+fn explains(message:Bytes)->Bool = find_bytes(message,0,". ")<message.len
+
 fn effect_path(in self:Compiler,dst:Buffer,label:Bytes)->Unit = if self.via_path.len>0 {
  let json=self.config.json
  if json then buf_append(dst,",\"via\":[")
  else {
-  buf_append(dst," ")
+  if label!="" { buf_append(dst," ") }
   buf_append(dst,label)
   buf_append(dst," (")
  }
@@ -589,7 +592,7 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
   if argument>0 { driver_number(dst,",\"argument\":",argument) }
   if code=="missing_case" { json_detail(dst,"missing",want) }
   if code=="receiver_type" { json_detail(dst,"receiver","self") }
- } else if want!="" && (self.config.query.name!="" || code=="missing_case") {
+ } else if want!="" && self.via_path.len==0 && !explains(message) {
   buf_append(dst,if code=="missing_case" then " (missing " else " (expected ")
   buf_append(dst,want)
   if got!="" {
@@ -598,7 +601,7 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
   }
   buf_append(dst,")")
  }
- effect_path(dst,if code=="missing_effect" then want else got)
+ effect_path(dst,if explains(message) then "" else if code=="missing_effect" then want else got)
  finish_diagnostic(dst)
 }
 

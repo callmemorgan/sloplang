@@ -253,8 +253,9 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=child_type(id,2)
  if wasm_mode() && host_type(result) { unavailable(child(id,2)) }
- need(result==TUnit || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result))),
-  child(id,2),"unsupported result type")
+ if !(result==TUnit || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result)))) {
+  error_at(child(id,2),type_hint(child(id,2),"unsupported result type"))
+ }
  // Only an explicit byte slice opts an entry point into reading stdin.
  if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 {
   let group=child(params,0)
@@ -270,7 +271,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   let g=child(params,i)
   let t=param_type(g)
   if wasm_mode() && host_type(t) { unavailable(child(g,arity(g)-1)) }
-  need(t!=TUnknown,g,"unsupported parameter type or mode")
+  if t==TUnknown { error_at(g,mode_hint(g)) }
   if header && (vector_view(t) || slice_loan(t)) { note_vector_element(element(t),child(g,arity(g)-1)) }
   let count=arity(g)-1
   let slot=!compiler_mode() && writable_group(g)

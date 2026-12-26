@@ -106,7 +106,7 @@ fn main(in src:[u8])->Unit = show(src,0)
                 native(SLOPC, f"fn main()->Unit = {{ {body} }}".encode())
         with self.assertRaises(Diagnostic) as ctx:
             native(SLOPC, b"fn main()->usize = if true { return 9 }")
-        self.assertIn("guard", ctx.exception.fields["message"])
+        self.assertIn("if without else", ctx.exception.fields["message"])
 
 
 if __name__ == "__main__":

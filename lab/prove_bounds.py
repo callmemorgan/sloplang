@@ -397,7 +397,7 @@ def check_bindings(functions):
     dispatch = ("either", assignment, ("call", "is_binding", kind))
     match_value = ("both", node_is(value, "match"), ("negate", ("call", "compiler_mode")))
     assign = ("branch", ("call", "scoped_type", ty),
-              ("call", "error_at", target, string("cannot reassign scoped storage")),
+              ("call", "error_at", target, ("call", "replace_hint", target, value, ty)),
               ("branch", match_value, ("call", "check_match", value, ty, ("yes",)), ("call", "check", value, ty)))
     initialize = ("branch", match_value, ("call", "check_match", value, scan.var("want"), ("yes",)),
                   ("call", "check_init", value, scan.var("changing"), scan.var("want")))
@@ -595,7 +595,8 @@ def check_guard_context(functions, checked):
         case _:
             raise ValueError("unsupported guarded read hook in check_op")
     if (checked["KBranch"] != (
-            "block", ("call", "need", full, ID, ("string", '"guard needs an else branch to produce a value"')),
+            "block", ("call", "need", full, ID, string(
+                "an if without else gives no value. Write if c then a else b, or put a value on the line below it")),
             condition, hook, ("bind", "yes", OFFSET),
             ("call", "check_pair", scan.var("yes"), other, scan.var("want")),
             ("bind", "ty", ("call", "inferred_type", scan.var("yes"))), ("call", "annotate", ID, scan.var("ty")))

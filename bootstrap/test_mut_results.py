@@ -266,7 +266,8 @@ fn read(xs:Vec[u32],n:usize)->u32 = 1
         self.reject(BUMP + """fn bad(mut self:u32)->u32 = use_self(bump(mut self,1))
 fn use_self(self n:u32)->u32 = self+n
 """ + MAIN, message="overlapping access to a mutable argument")
-        self.reject(BUMP + "fn main()->Unit = { let mut n=u32(1)\n bump(mut n,1) }", message="type mismatch")
+        self.reject(BUMP + "fn main()->Unit = { let mut n=u32(1)\n bump(mut n,1) }",
+                    message="bump returns u32, and nothing uses it here. Write let _=bump(mut n,1) to ignore it")
         self.reject(BUMP + "fn main()->Unit = { let n=u32(1)\n let x=bump(mut n,1) }")
 
 

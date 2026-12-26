@@ -385,6 +385,8 @@ The compiler emits a [comparison helper](../compiler/equality.slop) only for a r
 
 Add `--json` to ordinary compilation, `--compiler` or `--tree` for structured source diagnostics on stderr. Success output stays the same. A diagnostic includes a category, code, message and a zero-based, half-open UTF-8 byte range (`start`, `end`). Type mismatches can include `expected`, `actual`, `callee` and `argument`, counting arguments as written from 1. An implicit receiver takes no argument number. Incomplete matches report the first missing case in declaration order.
 
+The compiler offers [hints](../compiler/host_hints.slop) for common mistakes and can use names and types from your program to suggest a fix. The [tests](test_hints.py) compile the corrected examples. Tools should rely on `code` and the other JSON fields because the wording can change.
+
 The low eight bits of a `usize` entry point result become the exit status. Generic `Result[T,E]`, callbacks, effects and owned buffers are available in ordinary programs. Compiler mode has a narrower language and extra trusted primitives. It supports bitwise operations as well as wrapping and saturating arithmetic on `usize`. Fallible arithmetic is available only in ordinary programs. See the [native card](../design/card.md#native-compiler) for working syntax.
 
 ## Runtime checks
