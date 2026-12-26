@@ -94,7 +94,7 @@ class ScanIfChecks:
             (self.tree / name).mkdir()
         (self.tree / "skip/ok").touch()
         (self.tree / "sub/drop").touch()
-        (self.tree / "sub" / os.fsdecode(b"ok\xff")).write_bytes(b"raw\x00")
+        (self.tree / "sub" / ("ok漢" if sys.platform == "darwin" else os.fsdecode(b"ok\xff"))).write_bytes(b"raw\x00")
         for i in range(80):
             (self.tree / f"ok{i}").write_bytes(b"x" * (i % 5))
             (self.tree / f"drop{i}").touch()

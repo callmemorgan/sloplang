@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import sys
 import unittest
 
 from bootstrap.sources import compiler_path
@@ -148,7 +149,8 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(list(folder.iterdir()), [record])
 
     def test_literal_dash_byte_paths_and_errors(self):
-        for path in (b"-", b"raw\xff", b"a" * 255):
+        raw = "raw漢".encode() if sys.platform == "darwin" else b"raw\xff"
+        for path in (b"-", raw, b"a" * 255):
             self.assertEqual(self.save(path), b"saved\n")
             self.assertEqual((self.work / os.fsdecode(path)).read_bytes(), b"new")
         for path, code in [(b"", errno.EINVAL), (b"bad\0tail", errno.EINVAL),

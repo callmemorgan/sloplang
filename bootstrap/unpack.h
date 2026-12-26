@@ -42,6 +42,10 @@ static inline void *slop_codec(bool gzip) {
     const char *name = gzip ? "libz.so.1" : "libzstd.so.1";
 #endif
     void *lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#if defined(__APPLE__) && defined(__aarch64__)
+    // The default dyld search omits Homebrew's Apple Silicon prefix.
+    if (!lib && !gzip) lib = dlopen("/opt/homebrew/opt/zstd/lib/libzstd.1.dylib", RTLD_NOW | RTLD_LOCAL);
+#endif
     require(lib != NULL, gzip ? "gzip decoder unavailable" : "zstd decoder unavailable");
     return lib;
 }

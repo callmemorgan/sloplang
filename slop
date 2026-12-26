@@ -203,14 +203,37 @@ test_tools() {
     cc=$(program "${CC:-cc}") || return 1
     compiler=$(program "$SLOP_TEST_COMPILER") || return 1
     # An update can replace one of these without a new C compiler.
-    as=$(program "$("$cc" -print-prog-name=as)") && ld=$(program "$("$cc" -print-prog-name=ld)") || return 1
+    assembler=$("$cc" -print-prog-name=as) || return 1
+    if [ "$(uname -s)" = Darwin ] && [ "$assembler" = "$(xcrun --find as)" ]; then
+        # Apple's as can be a script that delegates to the selected Clang.
+        as=$assembler
+    else
+        as=$(program "$assembler") || return 1
+    fi
+    ld=$(program "$("$cc" -print-prog-name=ld)") || return 1
     set -- "$cc" "$as" "$ld"
     file=$("$cc" -print-prog-name=cc1)
     if [ -f "$file" ]; then set -- "$@" "$file"; fi
     # Clang keeps its code generator in a library. That can be too large to read
     # for every run, so its size and times have to do.
-    libraries=$(ldd "$@" 2>/dev/null | sed -n 's|^.* => /|/|; s|^[^/]*\(/.*\) (0x.*|\1|p' | sort -u |
+    if [ "$(uname -s)" = Darwin ]; then
+        # System libraries live in the dyld shared cache. Record the OS
+        # build and selected SDK, plus any libraries outside that cache.
+        linked=$(otool -L "$cc") || return 1
+        libraries=$(sw_vers -buildVersion && xcrun --show-sdk-path && xcrun --show-sdk-build-version &&
+            stat -L -f '%N %i %z %Fm %Fc' "$(xcrun --find clang)" &&
+            printf '%s\n' "$linked" | sed -n 's/^[[:space:]]*\(.*\) (compatibility version .*/\1/p' |
+            while IFS= read -r lib; do
+                case $lib in
+                    (/System/*|/usr/lib/*) ;;
+                    (/*) stat -L -f '%N %i %z %Fm %Fc' "$lib" || exit 1 ;;
+                    (*) exit 1 ;;
+                esac
+            done) || return 1
+    else
+        libraries=$(ldd "$@" 2>/dev/null | sed -n 's|^.* => /|/|; s|^[^/]*\(/.*\) (0x.*|\1|p' | sort -u |
         tr '\n' '\0' | xargs -0 -r stat -L -c '%n %i %s %y %z' 2>/dev/null) || return 1
+    fi
     for file in "$("$cc" -print-file-name=libc.so.6)" "$("$cc" -print-file-name=libm.so.6)"; do
         if [ -f "$file" ]; then set -- "$@" "$file"; fi
     done
@@ -228,7 +251,7 @@ test_tools() {
     fi
     # Look at the links and at the files behind them. A file that was moved away
     # and back keeps its contents and its time, but not the time of its status.
-    sums=$(hash "$@" 2>/dev/null) && changed=$(find "$@" -cnewer "$work/+start" && find -L "$@" -cnewer "$work/+start") &&
+    sums=$(hash "$@" 2>/dev/null) && changed=$("$SLOP_TEST_FIND" "$@" -cnewer "$work/+start" && "$SLOP_TEST_FIND" -L "$@" -cnewer "$work/+start") &&
         [ -z "$changed" ] || return 1
     about=$({
         # Only the last part of each name, because the launcher can be called by several paths.
@@ -341,7 +364,10 @@ case $asked in
                 esac
                 above=${above%/*}
             done
-            if [ -n "$above" ]; then others=$(cd "$above" 2>/dev/null && grep -rlwF --include='*.slop' --exclude-dir='.?*' -e "$name" . 2>/dev/null) || :; fi
+            if [ -n "$above" ]; then
+                others=$(cd "$above" 2>/dev/null && find . -type d -name '.?*' -prune -o \
+                    -type f -name '*.slop' -exec grep -lwF -e "$name" {} + 2>/dev/null) || :
+            fi
             case $others in *"
 "*)
                 printf '%s\n' "slop focus: this only lists callers in that file, and other files mention $name too. For the whole project, run slop refs FILE --symbol $name --callers" >&2 ;;
@@ -396,7 +422,14 @@ case $asked in
         policy=$(test_policy "$@")
         # A private staging folder holds only this run's successful tickets.
         # The shared store is opened by descriptor in lab/proof_cache.py.
-        if [ -n "$policy" ] && [ "${SLOP_CACHE_MAX_GB-}" != 0 ] && [ "$(uname -s)" = Linux ]; then
+        case $(uname -s) in
+            Linux) ;;
+            Darwin) if ! find /dev/null -maxdepth 0 -printf '' 2>/dev/null; then
+                SLOP_TEST_FIND=$(command -v gfind) || SLOP_TEST_FIND=''
+            fi ;;
+            *) SLOP_TEST_FIND='' ;;
+        esac
+        if [ -n "$policy" ] && [ "${SLOP_CACHE_MAX_GB-}" != 0 ] && [ -n "$SLOP_TEST_FIND" ]; then
             : > "$work/+start"
             find_python
             if SLOP_TEST_PYTHON=$(program "$python") &&
@@ -665,11 +698,17 @@ trap 'exit 143' TERM
 # Some shells hard-code ignored INT and QUIT for asynchronous commands,
 # even after trap resets. Where GNU env is available, restore just the
 # signals the caller left at their defaults. Probe in the foreground.
-restore='' theirs=''
+restore='' theirs='' signal_perl=''
 env_path=$(command -v env) || :
-if signals=$(LC_ALL=C env --list-signal-handling /bin/sh -c : 2>&1); then
+if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v genv >/dev/null; then env_path=$(command -v genv); fi
+if signals=$(LC_ALL=C "$env_path" --list-signal-handling /bin/sh -c : 2>&1); then
     case $signals in *'INT '*) ;; *) restore=INT ;; esac
     case $signals in *'QUIT '*) ;; *) restore=${restore:+$restore,}QUIT ;; esac
+elif [ "$(uname -s 2>/dev/null)" = Darwin ] && [ -x /usr/bin/perl ]; then
+    # Stock macOS env lacks --default-signal. Its system Perl can read
+    # inherited dispositions before sh ignores INT and QUIT for a child.
+    signal_perl=/usr/bin/perl
+    restore=$(PERL5OPT= "$signal_perl" -f -e 'print join ",", grep { $SIG{$_} ne "IGNORE" } qw(INT QUIT)')
 elif [ -z "${BASH_VERSION-}" ]; then
     # A shell that cannot reset these signals must still be able to stop
     # the job on cancellation. Retain the original TERM fallback.
@@ -681,6 +720,13 @@ start_child() {
         trap - INT QUIT
         if [ -n "$theirs" ]; then their_paths; fi
         if [ -n "$restore" ]; then
+            if [ -n "$signal_perl" ]; then
+                PERL5OPT= exec "$signal_perl" -f -e '
+                    $SIG{$_} = "DEFAULT" for split /,/, shift;
+                    exec {$ARGV[0]} @ARGV;
+                    exit 127;
+                ' -- "$restore" "$@"
+            fi
             # Keep executable paths containing '=' out of env's assignments.
             exec "$env_path" "--default-signal=$restore" /bin/sh -c 'exec "$@"' slop-child "$@"
         fi

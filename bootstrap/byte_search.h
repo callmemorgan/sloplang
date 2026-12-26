@@ -444,6 +444,9 @@ static inline size_t slop_ere_copy_span(Bytes source) {
 
 typedef struct SlopPattern {
     regex_t regex;
+#ifdef __APPLE__
+    bool fold_references;
+#endif
     bool refers;  // Has something like \1. An escaped backslash before a digit counts too.
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
     size_t copy_span;
@@ -655,7 +658,9 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
 #ifdef __APPLE__
         // Darwin rejects an empty ERE. Zero repetitions match at every
         // offset without introducing a capture or anchoring the match.
-        int rc = regcomp(&p->regex, source.len ? text : "x{0}", REG_EXTENDED | (fold ? REG_ICASE : 0));
+        // REG_ENHANCED supplies word boundaries and ERE backreferences.
+        int rc = regcomp(&p->regex, source.len ? text : "x{0}",
+                         REG_EXTENDED | REG_ENHANCED | (fold ? REG_ICASE : 0));
 #else
         int rc = regcomp(&p->regex, text, REG_EXTENDED | (fold ? REG_ICASE : 0));
 #endif
@@ -670,6 +675,11 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
         p->references = references;
         for (size_t i = 1; i < source.len && !p->refers; ++i)
             p->refers = source.data[i-1] == '\\' && source.data[i] >= '1' && source.data[i] <= '9';
+#ifdef __APPLE__
+        // Darwin applies REG_ICASE to the group but compares its reference
+        // byte for byte. Fold the subject without changing any offsets.
+        p->fold_references = fold && p->refers;
+#endif
 #if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
         p->copy_span = slop_ere_copy_span(source);
 #endif
@@ -793,6 +803,9 @@ static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool termina
     require(memchr(s.data + from, 0, s.len - from) == NULL,
             "binary regex subjects require REG_STARTEND");
 #endif
+#ifdef __APPLE__
+    if (p->fold_references) copy_input = true;
+#endif
     regmatch_t local[SLOP_CAPTURE_SLOTS];
     regmatch_t *matches = count <= SLOP_CAPTURE_SLOTS ? local :
                           slop_zero_array(count, sizeof *matches);
@@ -808,6 +821,11 @@ static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool termina
             copy = malloc(add(n, 1));
             require(copy != NULL, "out of memory");
             if (n) memcpy(copy, subject, n);
+#ifdef __APPLE__
+            if (p->fold_references) {
+                for (size_t i = 0; i < n; ++i) copy[i] = (char)slop_fold_ascii((uint8_t)copy[i]);
+            }
+#endif
             copy[n] = 0;
             subject = copy;
         }

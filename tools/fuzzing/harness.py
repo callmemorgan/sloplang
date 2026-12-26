@@ -22,6 +22,7 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -46,6 +47,32 @@ OUTPUT = 8 << 20
 TOO_MUCH = f"it wrote more than {OUTPUT >> 20} MiB"
 # The limit for one input counts processor time, up to this many times as long on the clock.
 PATIENCE = 20
+
+# Darwin has no prlimit. Set the limits in a fresh interpreter before
+# exec, without running Python in the forked child of a threaded caller.
+DARWIN_LAUNCH = """
+import os, resource, sys
+for limit, size in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, int(sys.argv[2])),
+                    (resource.RLIMIT_CPU, int(sys.argv[3]))):
+    soft, hard = resource.getrlimit(limit)
+    size = min(size, hard) if hard != resource.RLIM_INFINITY else size
+    resource.setrlimit(limit, (min(size, soft) if soft != resource.RLIM_INFINITY else size, size))
+os.execv(sys.argv[1], [sys.argv[1]])
+"""
+
+
+def darwin_usage(pid):
+    """Return resident bytes and CPU seconds from Darwin's proc_taskinfo."""
+    import ctypes
+    lib = ctypes.CDLL(None)
+    # PROC_PIDTASKINFO begins with virtual size, resident size and user
+    # and system times in Mach ticks. The entire structure is 96 bytes.
+    info = (ctypes.c_uint64 * 12)()
+    scale = (ctypes.c_uint32 * 2)()
+    if (lib.proc_pidinfo(pid, 4, 0, info, ctypes.sizeof(info)) != ctypes.sizeof(info)
+            or lib.mach_timebase_info(scale) or not scale[1]):
+        return None
+    return info[1], (info[2] + info[3]) * scale[0] / scale[1] / 1e9
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,18 +523,25 @@ class Harness:
 
     # Running
 
-    def start(self):
+    def start(self, inputs):
         self.errors = tempfile.TemporaryFile(dir=self.work.name)
+        command = [self.binary]
+        if sys.platform == "darwin":
+            cores = (os.cpu_count() or 1) if "parallel" in self.effects else 1
+            seconds = math.ceil(inputs * self.timeout * cores) + 1
+            command = [sys.executable, "-I", "-S", "-c", DARWIN_LAUNCH, self.binary, str(OUTPUT), str(seconds)]
         self.process = subprocess.Popen(
-            [self.binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, cwd=self.work.name,
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, cwd=self.work.name,
             env={"PATH": "/nonexistent", "LC_ALL": "C"}, start_new_session=True, bufsize=0)
+        self.inbox, self.allowance, self.answered = bytearray(), 0, 0
+        if sys.platform == "darwin":
+            return
         # It is still waiting for its first request. Leave no core file after a crash, and
         # turn runaway growth into an error message.
         for limit, size in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_AS, MEMORY), (resource.RLIMIT_FSIZE, OUTPUT)):
             most = resource.getrlimit(limit)[1]
             size = size if most == resource.RLIM_INFINITY else min(size, most)
             resource.prlimit(self.process.pid, limit, (size, size))
-        self.inbox, self.allowance, self.answered = bytearray(), 0, 0
 
     def allow(self, inputs):
         """Let the program use enough processor time for some more inputs.
@@ -574,9 +608,13 @@ class Harness:
         frames = [b"%d " % which + b"".join(write_value(self.program, values[name], ty)
                                             for name, ty in fn.params.items()) for values in inputs]
         body = b"%d %s %d " % (len(self.mark), self.mark, len(frames)) + b"".join(frames)
+        # Darwin can set the CPU budget only at launch, once per batch.
+        if sys.platform == "darwin":
+            self.stop()
         if self.process is None:
-            self.start()
-        self.allow(len(inputs))
+            self.start(len(inputs))
+        if sys.platform != "darwin":
+            self.allow(len(inputs))
         try:
             # The harness reads all of a request before it answers, so this can't block for good.
             self.process.stdin.write(b"%012d" % len(body))
@@ -607,6 +645,14 @@ class Harness:
             if left <= 0:
                 self.stop()
                 return Undecided(f"it took longer than {self.timeout * 1000:g} ms")
+            if sys.platform == "darwin":
+                # RLIMIT_AS is not enforced here. Sample resident memory
+                # even when a computation produces no output at all.
+                usage = darwin_usage(self.process.pid)
+                if usage and usage[0] > MEMORY:
+                    self.stop()
+                    return Undecided("out of memory")
+                left = min(left, 0.02)
             if not select.select([self.process.stdout], [], [], left)[0]:
                 continue
             part = os.read(self.process.stdout.fileno(), 1 << 16)
@@ -620,6 +666,9 @@ class Harness:
 
     def spent(self):
         """The processor time that the program has used so far, in seconds."""
+        if sys.platform == "darwin":
+            usage = darwin_usage(self.process.pid)
+            return usage[1] if usage else time.monotonic()
         try:
             # This is how Linux numbers the clock of another process.
             return time.clock_gettime((~self.process.pid << 3) | 2)
@@ -659,6 +708,8 @@ class Harness:
         """Work out why the program stopped."""
         self.process.wait()
         code, text = self.stop()
+        if code == -signal.SIGXFSZ or (sys.platform == "darwin" and code == 2 and len(text) >= OUTPUT):
+            return Undecided(TOO_MUCH)
         text = text.decode(errors="replace")
         # The function may have written part of a line before the message.
         _, found, reason = text.rpartition(PREFIX)
@@ -667,8 +718,6 @@ class Harness:
             return Undecided(reason) if reason in RESOURCES else Stopped(reason)
         if code == -signal.SIGXCPU:
             return Undecided(f"it took longer than {self.timeout * 1000:g} ms")
-        if code == -signal.SIGXFSZ:
-            return Undecided(TOO_MUCH)
         if code == -signal.SIGKILL:
             # This tool didn't send it, and a Slop program can't.
             return Undecided("the system stopped it, probably because memory ran out")

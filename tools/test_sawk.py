@@ -1,5 +1,6 @@
 """Exercise the Slop AWK subset without a host awk or downloaded executable."""
 
+import math
 import os
 from pathlib import Path
 import random
@@ -10,6 +11,10 @@ import tempfile
 import unittest
 
 from tools.app_test import AppTests
+
+
+# The sign of infinity minus infinity depends on the processor.
+NAN = b"-nan" if math.copysign(1, math.inf - math.inf) < 0 else b"+nan"
 
 
 class AwkTests(AppTests):
@@ -1083,7 +1088,7 @@ class AwkTests(AppTests):
         }'''
         self.assertEqual(
             self.invoke(prog),
-            b"0|0|0|0|-42|42|-nan|+inf\n"
+            b"0|0|0|0|-42|42|" + NAN + b"|+inf\n"
             b"-inf|-9223372036854775808|9223372036854774784|9223372036854775808\n"
             b"[-0007][7    ][+7][ 7][][-0012]\n"
             b"7|0|0\n",
@@ -2354,7 +2359,7 @@ class AwkTests(AppTests):
         # 6. printf edge cases: %010d on inf/nan, %#.0x/%#.0X on 0, %#.0o on 0, %#.4o on 1.
         self.assertEqual(
             self.invoke(r'BEGIN{printf "[%010d][%010d][%010d]\n", -log(0), log(0), 1e999-1e999}'),
-            b"[      +inf][      -inf][      -nan]\n",
+            b"[      +inf][      -inf][      " + NAN + b"]\n",
         )
         self.assertEqual(
             self.invoke(r'BEGIN{printf "[%#.0x][%#.0X][%#.0o][%#.4o][%#.4o][%#o]\n", 0, 0, 0, 1, 0, 0}'),

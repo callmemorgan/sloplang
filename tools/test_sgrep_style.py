@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import sys
 
 from tools.app_test import AppTests
 
@@ -223,7 +224,7 @@ class GrepStyleTests(AppTests):
         self.assertEqual(self.invoke(*opts, "--path-separator", "|", "-l", "cat", "a"),
                          link(top + b"/a/b", b"a|b") + b"\n")
         for name, target in ((b"50% #1?.txt", b"50%25%20%231%3F.txt"), (b"\x1b\x07\xc2\x9c", b"%1B%07%C2%9C"),
-                             (b"\xff~-_", b"%FF~-_")):
+                             (("漢~-_".encode(), b"%E6%BC%A2~-_") if sys.platform == "darwin" else (b"\xff~-_", b"%FF~-_"))):
             with self.subTest(name=name):
                 (self.root / os.fsdecode(name)).write_bytes(b"cat\n")
                 self.assertEqual(self.invoke(*opts, "-l", "cat", name), link(top + b"/" + target, name) + b"\n")

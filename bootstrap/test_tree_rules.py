@@ -61,7 +61,7 @@ class RuleChecks:
         build_c(cls.exe, code)
 
     def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def put(self, name, data=b"x"):
         path = self.work / name
@@ -396,7 +396,7 @@ class UnreadRuleTests(unittest.TestCase):
         build_c(cls.exe, subprocess.check_output([ROOT / "build/slopc", "--file", source], timeout=10))
 
     def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def put(self, name, data=b"x"):
         path = self.work / name

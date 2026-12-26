@@ -488,7 +488,7 @@ class ParallelTests(AppTests):
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"one\ntwo\n", b""))
 
     def test_xargs_exit_codes_and_paths(self):
-        self.invoke("--xargs", "/bin/false", data=b"x", status=123)
+        self.invoke("--xargs", "/usr/bin/false", data=b"x", status=123)
         self.invoke("--xargs", "-n1", sys.executable, "-S", "-c", "raise SystemExit(255)",
                     data=b"x y", status=124, errors=True)
         self.invoke("--xargs", *self.worker, data=b"signal", status=125, errors=True)

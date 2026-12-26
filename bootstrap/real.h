@@ -7,6 +7,12 @@
 #pragma GCC target("sse2,fpmath=sse")
 #endif
 
+// A multiply and an add round separately. Apple Clang can otherwise
+// contract them on ARM64 in some builds but not in instrumented ones.
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+
 // Ordinary Slop programs use the startup C locale and round-to-nearest.
 #include <float.h>
 #include <math.h>

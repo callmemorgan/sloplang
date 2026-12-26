@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
@@ -805,7 +806,8 @@ class SimTests(unittest.TestCase):
             with self.subTest(fact):
                 run = subprocess.run([program, fact], capture_output=True, text=True)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
-        run = subprocess.run(["bash", "-c", 'ulimit -v 100000; "$0" "old versions"', program], capture_output=True, text=True)
+        limit = "" if sys.platform == "darwin" else "ulimit -v 100000; "
+        run = subprocess.run(["bash", "-c", limit + '"$0" "old versions"', program], capture_output=True, text=True)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "0\n1000000\n", ""))
         run = subprocess.run([program, "forever"], capture_output=True, text=True)
         self.assertEqual((run.returncode, run.stderr),

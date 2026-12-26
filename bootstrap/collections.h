@@ -54,7 +54,14 @@ _Static_assert(SLOP_HEAP_WORDS > 0 && SLOP_HEAP_WORDS <= PTRDIFF_MAX / sizeof(Sl
 #if defined(SLOP_NUMBERED_KEYS) && defined(__linux__) && defined(__LP64__) && defined(_GNU_SOURCE)
 #include <sys/mman.h>
 #define SLOP_KEY_SPACE ((size_t)1 << 36)
-#if defined(SLOP_HEAP_BASE) && defined(MFD_CLOEXEC)
+// Cross headers can define MFD_CLOEXEC even when the selected glibc
+// predates the memfd_create wrapper. Keep the ordinary private heap.
+#ifdef __GLIBC_PREREQ
+#define SLOP_HAVE_MEMFD_CREATE __GLIBC_PREREQ(2, 27)
+#else
+#define SLOP_HAVE_MEMFD_CREATE 1
+#endif
+#if defined(SLOP_HEAP_BASE) && defined(MFD_CLOEXEC) && SLOP_HAVE_MEMFD_CREATE
 #define SLOP_SHARING
 static void slop_share_close(bool ok);
 #endif

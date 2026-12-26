@@ -104,7 +104,9 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
 
         saving = []
-        if state or package in STATES:
+        if state and sys.platform != "linux":
+            raise ValueError("saved heap state requires 64-bit Linux")
+        if state or (package in STATES and sys.platform == "linux"):
             switch, names = state or STATES[package]
             saving = [f'-DSLOP_SAVED_STATE="{switch}"', '-DSLOP_STATE_ENV="' + "".join(name + "\\0" for name in names) + '"',
                      "-DSLOP_KEY_BASE=((uintptr_t)1<<42)"]
@@ -114,7 +116,7 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             # processor can. Go and JavaScript on x86-64 round twice.
             subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
                             "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", *saving,
-                            "-fstack-clash-protection", "-fPIE", "-pie",
+                            *([] if sys.platform == "darwin" else ["-fstack-clash-protection", "-fPIE", "-pie"]),
                             "-pthread", code, "-lm", "-o", target], check=True)
             check_frames(target.parent)
 

@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import tempfile
 from typing import NamedTuple
+import sys
 import unittest
 
 
@@ -1113,7 +1114,8 @@ client 1  next  |--|  2
 
     def limited(self, calls, *more, service="register", seconds=10, megabytes=100):
         """What the player prints with little memory and some seconds on the processor. Most of these need less than one."""
-        command = f'ulimit -t {seconds}; ulimit -v {megabytes * 1024}; exec "$0"'
+        memory = "" if sys.platform == "darwin" else f"ulimit -v {megabytes * 1024}; "
+        command = f'ulimit -t {seconds}; {memory}exec "$0"'
         run = subprocess.run(["sh", "-c", command, self.player], input=commands(calls, *more, service=service).encode(), capture_output=True, timeout=100)
         self.assertEqual((run.returncode, run.stderr.decode()), (0, ""))
         return run.stdout.decode()

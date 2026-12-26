@@ -180,6 +180,7 @@ class BuildTests(unittest.TestCase):
     def test_text_without_layout_still_runs(self):
         tokens.check("decimal_parse", 5)
 
+    @unittest.skipIf(sys.platform == "darwin", "the measurement driver uses Linux perf_event_open")
     def test_native_builds_agree_without_allocating(self):
         # Virtual machines often don't allow instruction counts. Everything else has to work there too.
         result = native.measure("decimal_parse", ("slop", "rust-checked", "cpp-checked"), runs=2, counted=False)
@@ -189,6 +190,7 @@ class BuildTests(unittest.TestCase):
                 if row["instructions"]:
                     self.assertGreater(row["instructions"][0], 100000, build)
 
+    @unittest.skipIf(sys.platform == "darwin", "the measurement driver uses Linux perf_event_open")
     def test_a_measurement_stops_without_instruction_counts(self):
         with tempfile.TemporaryDirectory() as work:
             block = Path(work) / "block.so"
@@ -202,6 +204,7 @@ class BuildTests(unittest.TestCase):
             row = json.loads(done.stdout)
             self.assertEqual((row["instructions"], row["cycles"], row["allocations"]), (None, None, 0))
 
+    @unittest.skipIf(sys.platform == "darwin", "the measurement driver uses Linux perf_event_open")
     def test_memory_is_exact(self):
         with tempfile.TemporaryDirectory() as work:
             helper, program = Path(work) / "footprint", Path(work) / "program"
@@ -220,16 +223,19 @@ class BuildTests(unittest.TestCase):
                 self.assertLessEqual(row["memory"], row["peak"])
                 self.assertGreater(row["start"], 2048)
 
+    @unittest.skipIf(sys.platform == "darwin", "the trial runner uses Linux prlimit")
     def test_scenario_feedback_comes_from_the_failure(self):
         messages = edits.exchange("plus_sign", "slop")
         self.assertIn("expected", messages["feedback"])
         self.assertTrue(messages["repair"])
 
+    @unittest.skipIf(sys.platform == "darwin", "the trial runner uses Linux prlimit")
     def test_a_refused_reply_leaves_the_program_alone(self):
         script = edits.load("plus_sign")["go"]
         turns = trials.play("plus_sign", "go", ["No idea.", script["edit"], script["repair"]])
         self.assertEqual([outcome for outcome, _ in turns], ["refused", "test", "passed"])
 
+    @unittest.skipIf(sys.platform == "darwin", "the trial runner uses Linux prlimit")
     def test_a_hard_task_can_be_done_and_starts_out_wrong(self):
         self.assertGreater(hard.check("merge_bug", "slop", 10, 1), 20)
         self.assertEqual(trials.play("merge_bug", "slop", [hard.load("merge_bug").SOLUTION["slop"]]), [("passed", "")])
@@ -430,6 +436,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(report.gains(rows, "many", "few"), {"A": [50.0, 50.0, 50.0], "both": [50.0, 50.0, 50.0]})
         self.assertEqual(report.gains(rows, "few", "many")["A"][0], -50.0)
 
+    @unittest.skipIf(sys.platform == "darwin", "the trial runner uses Linux prlimit")
     def test_an_agent_can_write_and_run_tests(self):
         project = desk.Desk(projects.names()[0], "slop")
         self.assertEqual(project.run(["test"]), "Unknown command: test\n")
@@ -489,6 +496,7 @@ class ProjectTests(unittest.TestCase):
         listed = [json.loads(line)["name"] for line in (suite.HERE / "cards/mcp.md").read_text().splitlines() if line.startswith("{")]
         self.assertEqual(listed, list(desk.SERVED))
 
+    @unittest.skipIf(sys.platform == "darwin", "the trial runner uses Linux prlimit")
     def test_a_slip_in_an_edit_does_not_use_up_a_submission(self):
         task = projects.names()[0]
         solution = projects.load(task).SOLUTION["slop"].lstrip("\n")

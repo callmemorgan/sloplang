@@ -2104,9 +2104,11 @@ class Server:
             # Whoever closed the input can still wait for the answers. Without a reader, there's nobody to work for.
             self.waiting.put(None)
             reader = select.poll()
-            reader.register(self.output, 0)
+            # Darwin reports a closed pipe only when polling for writes.
+            reader.register(self.output, select.POLLOUT)
             while not self.done.wait(.2):
-                if reader.poll(0):
+                if any(event & (select.POLLERR | select.POLLHUP | select.POLLNVAL)
+                       for _, event in reader.poll(0)):
                     break
         except BrokenPipeError:
             pass

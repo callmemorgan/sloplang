@@ -87,6 +87,10 @@ static inline bool slop_pcre_open(void) {
     const char *name = "libpcre2-8.so.0";
 #endif
     slop_pcre.lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (!slop_pcre.lib)
+        slop_pcre.lib = dlopen("/opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!slop_pcre.lib) return false;
 #define SLOP_PCRE_LOAD(member, required) do { \
     void *address = dlsym(slop_pcre.lib, "pcre2_" #member "_8"); \
@@ -244,9 +248,13 @@ static inline bool slop_pcre_utf8(Bytes s, size_t lo, size_t hi) {
     return lo + sl_utf8_error(window) >= hi;
 }
 
-// The last byte of every newline that PCRE2 can be told to recognize.
-static inline bool slop_pcre_newline(uint8_t c) {
-    return !c || (c >= '\n' && c <= '\r') || c == 0x85 || c == 0xa8 || c == 0xa9;
+// A UTF-8 continuation byte alone does not identify a newline. Treating
+// every é as U+2029 forces the interpreter to rescan long runs of text.
+static inline bool slop_pcre_newline(Bytes s, size_t end) {
+    uint8_t c = s.data[end-1];
+    return !c || (c >= '\n' && c <= '\r') ||
+           (c == 0x85 && end >= 2 && s.data[end-2] == 0xc2) ||
+           ((c == 0xa8 || c == 0xa9) && end >= 3 && s.data[end-2] == 0x80 && s.data[end-3] == 0xe2);
 }
 
 // On every call the interpreter checks UTF-8 from the search offset to the
@@ -268,7 +276,7 @@ static inline int slop_pcre_interpret(const SlopPcreCode *code, Bytes s, size_t 
         // Multiline ^ never matches at the end of a prefix, and PCRE2 does not
         // report that as partial. Stop where ^ cannot match in the subject.
         while (end > from && ((s.data[end] & 0xc0u) == 0x80u ||
-                              slop_pcre_newline(s.data[end-1]))) --end;
+                              slop_pcre_newline(s, end))) --end;
         // A full search is cheap here. Its check ends at the malformed byte.
         if (sl_utf8_error((Bytes){s.data + from, end - from}) != end - from) break;
         int rc = slop_pcre.match(code, s.data, end, from, PARTIAL_HARD, data, NULL);

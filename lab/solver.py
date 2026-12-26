@@ -22,7 +22,7 @@ class Finder:
 
             def exec_module(module):
                 # A folder can be searchable but not readable. Linux can still open that kind.
-                here = os.open(".", getattr(os, "O_PATH", os.O_RDONLY))
+                here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
                 hidden = {name: os.environ.pop(name) for name in ("PATH", "PYTHONPATH") if name in os.environ}
                 try:
                     os.chdir(ROOT)

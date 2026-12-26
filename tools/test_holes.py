@@ -543,6 +543,7 @@ class HoleTests(unittest.TestCase):
                    "main.slop": "use lib.s.{all_of,count}\nfn f()->usize = {\n  let s=all_of()\n  _\n}\n"},
                   "s.len", "s[_].n", "count(s)", "f()")
 
+    @unittest.skipIf(sys.platform == "darwin", "requires non-UTF-8 filenames")
     def test_a_file_name_that_is_not_text(self):
         name = os.fsdecode(b"caf\xe9.slop")
         self.fits("fn f(n:usize)->usize = _\n", "n", "f(_)", first=name)

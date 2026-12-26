@@ -8,6 +8,7 @@ import shlex
 import struct
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
@@ -111,7 +112,11 @@ static void reference(Bytes pattern, bool fold, Bytes s, size_t from) {
     memcpy(expr, pattern.data, pattern.len);
     expr[pattern.len] = 0;
     regex_t re;
-    if (regcomp(&re, expr, REG_EXTENDED | (fold ? REG_ICASE : 0))) abort();
+    int options = REG_EXTENDED | (fold ? REG_ICASE : 0);
+#ifdef __APPLE__
+    options |= REG_ENHANCED;
+#endif
+    if (regcomp(&re, expr, options)) abort();
     char *text = malloc(s.len + 1);
     memcpy(text, s.data, s.len);
     text[s.len] = 0;
@@ -362,7 +367,7 @@ class SearchRuntimeTests(unittest.TestCase):
     def sanitized(self):
         try:
             return self.build("asan", "-DSEARCH_GNU", "-O1", "-g", "-fno-omit-frame-pointer",
-                              "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie")
+                              "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *(() if sys.platform == "darwin" else ("-no-pie",)))
         except subprocess.CalledProcessError:
             self.skipTest("no address sanitizer for this C compiler")
 
@@ -700,12 +705,13 @@ class SearchRuntimeTests(unittest.TestCase):
     def test_pcre_find_all_bounds_repeated_utf8_checks(self):
         size = 512 * 1024
         exe = self.build("plain", "-DSEARCH_GNU")
-        out = subprocess.check_output([exe, "work", "pcre", str(size)], timeout=30)
-        if out.strip() == b"nopcre":
-            self.skipTest("no PCRE2-8 library for this C target")
-        count, _, _, validated = map(int, out.split())
-        self.assertEqual(count, (size + 999) // 1000)
-        self.assertLessEqual(validated, size * 3)
+        for engine in (exe, self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT")):
+            out = subprocess.check_output([engine, "work", "pcre", str(size)], timeout=30)
+            if out.strip() == b"nopcre":
+                self.skipTest("no PCRE2-8 library for this C target")
+            count, _, _, validated = map(int, out.split())
+            self.assertEqual(count, (size + 999) // 1000)
+            self.assertLessEqual(validated, size * 3)
         # Lookahead always runs on the interpreter.
         self.require_malformed_search(exe)
         size = 64 * 1024

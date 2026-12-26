@@ -17,17 +17,23 @@
 _Static_assert(SLOP_RECURSION_LIMIT > 0, "SLOP_RECURSION_LIMIT must be positive");
 static SLOP_STACK_LOCAL size_t slop_stack_depth;
 
-#if defined(__linux__) && defined(_GNU_SOURCE) && (defined(__GNUC__) || defined(__clang__))
+#if (defined(__APPLE__) || (defined(__linux__) && defined(_GNU_SOURCE))) && (defined(__GNUC__) || defined(__clang__))
 #include <pthread.h>
 
 // The frame limit alone is insufficient for large frames or small stacks.
-// Cache each downward-growing Linux stack's lower bound. In addition to
+// Cache each downward-growing stack's lower bound. In addition to
 // diagnostic space, reserve the largest step seen in this chain. This
 // helps with repeated large frames, but cannot predict the first one.
 static _Thread_local uintptr_t slop_stack_floor;
 static _Thread_local uintptr_t slop_previous_frame, slop_largest_step;
 __attribute__((noinline, cold)) static void slop_find_stack_floor(void) {
     slop_stack_floor = 1;
+#ifdef __APPLE__
+    uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    size_t size = pthread_get_stacksize_np(pthread_self());
+    if (size && top >= size)
+        slop_stack_floor = top - size + (size < 262144 ? size / 4 : 65536);
+#else
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
         void *base;
@@ -36,6 +42,7 @@ __attribute__((noinline, cold)) static void slop_find_stack_floor(void) {
             slop_stack_floor = (uintptr_t)base + (size < 262144 ? size / 4 : 65536);
         pthread_attr_destroy(&attr);
     }
+#endif
 }
 // This must be below the caller's locals even if its wrapper was inlined.
 // Reading the stack pointer avoids a call. Elsewhere, use a new frame.

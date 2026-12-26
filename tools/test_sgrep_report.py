@@ -133,12 +133,13 @@ class SearchReportTests(AppTests):
             self.assertEqual(self.stats("water", data=data, status=1), [0, 0, 0, 1, 0, len(data)])
 
     def test_invalid_utf8_is_base64_per_field(self):
-        path = b"sample-\xfe"
+        path = ("sample-漢".encode() if sys.platform == "darwin" else b"sample-\xfe")
         data = b"skip\nbad \xff flag\x83\n"
         self.write(path, data)
         docs, _ = self.events("flag", path)
         hit = docs[1]["data"]
-        self.assertEqual(hit["path"], {"bytes": base64.b64encode(path).decode()})
+        expected = {"text": path.decode()} if sys.platform == "darwin" else {"bytes": base64.b64encode(path).decode()}
+        self.assertEqual(hit["path"], expected)
         self.assertEqual(hit["lines"], {"bytes": base64.b64encode(data[5:]).decode()})
         self.assertEqual(hit["submatches"], [{"match": {"text": "flag"}, "start": 6, "end": 10}])
 

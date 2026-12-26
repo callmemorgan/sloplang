@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import sys
 import unittest
 
 from tools.app_test import AppTests
@@ -224,9 +225,10 @@ class FinderTests(FinderCase):
     def test_color_preserves_path_bytes(self):
         self.put("école")
         self.assertEqual(self.run_finder("-calways", "^.", "tree"), "tree/\x1b[1;32mé\x1b[0mcole\n".encode())
-        self.put(os.fsdecode(b"bad\xff\n.txt"))
+        marker = "漢".encode() if sys.platform == "darwin" else b"\xff"
+        self.put(os.fsdecode(b"bad" + marker + b"\n.txt"))
         self.assertEqual(self.run_finder("-calways", "-0", "bad", "tree"),
-                         b"tree/\x1b[1;32mbad\x1b[0m\xff\n.txt\0")
+                         b"tree/\x1b[1;32mbad\x1b[0m" + marker + b"\n.txt\0")
 
     def test_color_environment_on_pipes(self):
         self.put("sun")
@@ -369,8 +371,9 @@ class FinderTests(FinderCase):
         self.check_names(self.WIDE_NAMES, [("^[é日]$", ["é", "日"]), ("^[^é]$", ["a", "É", "日"]), ("^[à-ü]$", ["é"])], "-s")
         self.check_names([], [("^é", ["é", "É", "éa"]), ("^(x|é).?$", ["é", "É", "éa", "x日"]), ("^[é]$", ["é", "É"])], "-i")
         # PCRE2 gives up on the last name, which is not valid UTF-8.
-        name = os.fsdecode(b"\xc3\xa9" * 60 + b"\xff.")
-        self.check_names([name], [("(é|.)*[xy]$", []), (r"^\wé{9}", [name])])
+        if sys.platform != "darwin":
+            name = os.fsdecode(b"\xc3\xa9" * 60 + b"\xff.")
+            self.check_names([name], [("(é|.)*[xy]$", []), (r"^\wé{9}", [name])])
         self.check_problems([("(é.{0,200}){0,200}", "regular expression too complex")])
 
     def test_translated_patterns_agree_on_case_paths_and_color(self):
@@ -514,8 +517,9 @@ class FinderTests(FinderCase):
         self.put("résumé1.unsafe")
         self.check_lines([r"tree/résumé[1].*\E.txt"], "-Fi", r"résumé[1].*\E", "tree")
         self.check_lines([], "-Fs", r"RÉSUMÉ[1].*\E", "tree")
-        self.put(os.fsdecode(b"item-\xff.TXT"))
-        self.assertEqual(self.run_finder("-Fi", b"\xff.txt", "tree"), b"tree/item-\xff.TXT\n")
+        if sys.platform != "darwin":
+            self.put(os.fsdecode(b"item-\xff.TXT"))
+            self.assertEqual(self.run_finder("-Fi", b"\xff.txt", "tree"), b"tree/item-\xff.TXT\n")
 
     def test_optional_unicode_literal_folding_and_highlight(self):
         # A statically linked build without PCRE2 retains its byte matcher.
@@ -532,7 +536,7 @@ class FinderTests(FinderCase):
         self.assertEqual(self.run_finder("-calways", "Knot", "tree"), b"tree/\x1b[1;32mKnot\x1b[0m\n")
 
     def test_nul_records_preserve_name_bytes(self):
-        path = b"tree/path [\xff]\nwith spaces.rs"
+        path = ("tree/path [漢]\nwith spaces.rs".encode() if sys.platform == "darwin" else b"tree/path [\xff]\nwith spaces.rs")
         self.put(os.fsdecode(path[5:]))
         self.assertEqual(self.run_finder("-0", "-g", "*.rs"), b"./" + path + b"\0")
         self.assertEqual(self.run_finder("-0", "-tf", "", "tree"), path + b"\0")

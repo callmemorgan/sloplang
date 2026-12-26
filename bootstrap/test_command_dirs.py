@@ -75,7 +75,8 @@ parent = Path(sys.argv[1])
 assert sys.argv[2:] == ["literal $HOME * ; two words"]
 assert os.getcwd() == os.environ['PWD']
 assert os.environ.get('SLOP_TEST_KEEP') == 'yes'
-assert os.path.samefile('/proc/%d/cwd' % os.getppid(), parent)
+if sys.platform.startswith("linux"):
+    assert os.path.samefile('/proc/%d/cwd' % os.getppid(), parent)
 name = Path.cwd().name
 if name in ('workspace first', 'workspace second'):
     # Neither command can succeed if the batch runs sequentially.
@@ -153,7 +154,7 @@ class CommandDirectories(unittest.TestCase):
         alias.symlink_to(child)
         self.assertEqual(self.run_in(alias.name, "@parent", mode="one", ms=0),
                          b"exit 0\na $ * ; b/\na $ * ; b!\nexit 0\nparent/\nparent!\n")
-        raw = self.work / os.fsdecode(b"directory-\xff")
+        raw = self.work / ("directory-漢" if sys.platform == "darwin" else os.fsdecode(b"directory-\xff"))
         raw.mkdir()
         (raw / "value.txt").write_bytes(b"raw")
         self.assertEqual(self.run_in(raw), b"exit 0\nraw/\nraw!\n")

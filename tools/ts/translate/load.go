@@ -155,7 +155,8 @@ func load(dir, overlay string, patterns ...string) (*program, error) {
 	args := append([]string{"list", "-deps", "-tags=math_big_pure_go,purego", "-json=ImportPath,Dir,GoFiles,EmbedFiles,Imports,ImportMap,Module"}, patterns...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=mips64le")
+	// Inspect the same pure Go target on every host. Darwin has no mips64le port.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=mips64le")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {

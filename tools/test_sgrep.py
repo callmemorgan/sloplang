@@ -10,6 +10,7 @@ import select
 import socket
 import subprocess
 import tempfile
+import sys
 import unittest
 
 from tools.app_test import AppTests
@@ -19,7 +20,7 @@ class GrepTests(AppTests):
     name = "grep"
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def write(self, name, data):
         path = self.root / name
@@ -29,7 +30,10 @@ class GrepTests(AppTests):
 
     def invoke(self, *args, data=b"", status=0, limit=None):
         # A limit is a resource and how much of it the search may use.
-        cap = limit and (lambda: resource.setrlimit(limit[0], (limit[1], limit[1])))
+        cap = None
+        if limit and not (sys.platform == "darwin" and limit[0] == resource.RLIMIT_AS):
+            def cap():
+                resource.setrlimit(limit[0], (limit[1], limit[1]))
         proc = subprocess.run([self.exe, *args], cwd=self.root, input=data,
                               capture_output=True, timeout=60 if limit else 10, preexec_fn=cap)
         self.assertEqual(proc.returncode, status, (args, proc.stderr, proc.stdout[:100]))
@@ -88,7 +92,7 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("--files", "d"), b"d/reg\n")
         with socket.socket(socket.AF_UNIX) as sock:
             sock.bind(str(self.root / "sock"))
-            error = b"sgrep: sock: " + os.fsencode(os.strerror(errno.ENXIO)) + b"\n"
+            error = b"sgrep: sock: " + os.fsencode(os.strerror(errno.EOPNOTSUPP if sys.platform == "darwin" else errno.ENXIO)) + b"\n"
             for flags, err in (((), error), (("--no-messages",), b"")):
                 run = subprocess.run([self.exe, *flags, "foo", "d/reg", "sock"], cwd=self.root,
                                      input=b"", capture_output=True, timeout=5)
@@ -1497,6 +1501,7 @@ class GrepTests(AppTests):
                 err = b"" if "--no-messages" in flags else b"sgrep: d/broken.txt: " + missing + b"\n"
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (2, out, err))
 
+    @unittest.skipIf(sys.platform == "darwin", "needs an enforced address-space limit")
     def test_a_file_too_large_for_memory_does_not_end_the_search(self):
         self.write("a", b"foo a\n")
         self.write("z", b"foo z\n")

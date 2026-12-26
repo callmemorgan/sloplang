@@ -236,9 +236,18 @@ func empty(x any) bool {
 func files() {
 	const name = "library-test.tmp"
 	when := time.Unix(1234567890, 12003000)
-	fmt.Println(os.WriteFile(name, []byte("text"), 0o644), os.Chtimes(name, time.Time{}, when))
+	// The translated os package uses Linux procfs and GNU touch for
+	// process metadata and nanosecond timestamps.
+	portable := len(os.Args) == 2 && os.Args[1] == "--portable"
+	fmt.Println(os.WriteFile(name, []byte("text"), 0o644))
+	if !portable {
+		fmt.Println(os.Chtimes(name, time.Time{}, when))
+	}
 	s, err := os.Stat(name)
-	fmt.Println(err, s.Size(), s.ModTime().Equal(when), s.ModTime().Before(when.Add(1)))
+	fmt.Println(err, s.Size())
+	if !portable {
+		fmt.Println(s.ModTime().Equal(when), s.ModTime().Before(when.Add(1)))
+	}
 	_, err = os.ReadDir(name)
 	fmt.Println(err, os.MkdirAll(name+"/deep", 0o755))
 	f, err := os.Open(name)
@@ -284,6 +293,9 @@ func files() {
 	}
 	fmt.Println()
 
+	if portable {
+		return
+	}
 	for _, name := range []string{"SLOP_EMPTY", "SLOP_MISSING", "PATH"} {
 		s, ok := os.LookupEnv(name)
 		fmt.Print(s != "", ok, slices.Contains(os.Environ(), name+"="+s), " ")
@@ -437,7 +449,9 @@ func main() {
 	fmt.Println(near, err)
 	zero := 0.0
 	fmt.Println(1/zero, -1/zero, zero/zero, 1/-(1/(1/zero)))
+	fmt.Println("# exp log pow")
 	fmt.Println(math.Exp(0.5), math.Exp(-745), math.Log(1.3), math.Pow(3.7, 1.3))
+	fmt.Println("# formatting")
 	f := 2.5
 	f--
 	f++

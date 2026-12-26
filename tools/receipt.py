@@ -28,13 +28,14 @@ UNUSED = "this program never uses it, so no proof looked at it"
 
 class Receipt:
     def __init__(self, args):
-        if not os.path.isfile(args.file):
-            raise Problem("usage", f"{args.file} is not a file" if os.path.exists(args.file) else f"cannot find {args.file}")
         self.args, self.file = args, os.path.realpath(args.file)
         try:
+            os.fsencode(args.file).decode()
             os.fsencode(self.file).decode()
         except UnicodeDecodeError:
             raise Problem("usage", f"the name of {os.fsencode(args.file).decode(errors='replace')} is not UTF-8") from None
+        if not os.path.isfile(args.file):
+            raise Problem("usage", f"{args.file} is not a file" if os.path.exists(args.file) else f"cannot find {args.file}")
         self.library = cover.library(args.std_root) + os.sep
         # slop changes also compares the functions of a library that is part of the project.
         self.hidden = "\0" if getattr(args, "library", False) else self.library

@@ -1,6 +1,7 @@
 """Translated Go programs print what Go prints."""
 
 import contextlib
+import math
 import os
 import pathlib
 import re
@@ -170,6 +171,7 @@ def by_heading(output):
 class TranslateTests(unittest.TestCase):
     def check(self, name, module=SOURCE, package=None):
         package = package or f"./testdata/{name}"
+        args = ["--portable"] if name == "library" and sys.platform == "darwin" else []
         variables = {**os.environ, "SLOP_EMPTY": ""}
         with tempfile.TemporaryDirectory() as temp:
             built = pathlib.Path(temp) / name
@@ -178,8 +180,8 @@ class TranslateTests(unittest.TestCase):
             self.assertIn("Verified std.bounds.fits_range", report)
             self.assertIn("std.offsets", report)
             self.assertIn("Other modules use --no-verify", report)
-            got = subprocess.run([built], capture_output=True, timeout=60, env=variables, preexec_fn=translate.deep_stack)
-        want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True, env=variables)
+            got = subprocess.run([built, *args], capture_output=True, timeout=60, env=variables, preexec_fn=translate.deep_stack)
+        want = subprocess.run(["go", "run", package, *args], cwd=module, capture_output=True, check=True, env=variables)
         self.assertEqual(got.stderr, want.stderr)
         self.assertEqual(got.returncode, 0)
         self.assertGreater(len(want.stdout), 200)
@@ -187,7 +189,12 @@ class TranslateTests(unittest.TestCase):
         self.assertEqual(list(got), list(want))
         for name in want:
             with self.subTest(name):
-                self.assertEqual(got[name], want[name])
+                if name == "exp log pow" and sys.platform == "darwin":
+                    # Go's ARM64 math routines and libSystem can differ by one ulp.
+                    for a, b in zip(got[name].split(), want[name].split(), strict=True):
+                        self.assertAlmostEqual(float(a), float(b), delta=math.ulp(float(b)))
+                else:
+                    self.assertEqual(got[name], want[name])
 
     def test_language(self):
         self.check("basics")
@@ -369,13 +376,14 @@ class TranslateTests(unittest.TestCase):
                 answers.seek(0)
                 done = subprocess.run([trial], cwd=trial.parent, stdin=answers, capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
             self.assertEqual(done.stdout, b"name? hi Ada\nmore? bye 100000 <nil> 104096\n")
-            # Go opens the file behind /dev/stdout again, which empties it.
+            # Darwin duplicates the open descriptor. Linux reopens and truncates it.
             with open(trial.parent / "log", "ab+") as log:
                 log.write(b"lost ")
                 log.flush()
                 done = subprocess.run([trial, "/dev/stdout", "write"], stdout=log, stderr=subprocess.PIPE, timeout=60, preexec_fn=translate.deep_stack)
                 log.seek(0)
-                self.assertEqual((log.read(), done.stderr), (b"kept", b"<nil>\n"))
+                expected = b"lost lostkept" if sys.platform == "darwin" else b"kept"
+                self.assertEqual((log.read(), done.stderr), (expected, b"<nil>\n"))
             self.panics_in_order(trial)
 
     def test_exit(self):
@@ -545,7 +553,8 @@ class CompareTests(unittest.TestCase):
                 (pathlib.Path(temp) / name).write_text("#!/bin/sh\n" + text + "\n")
                 (pathlib.Path(temp) / name).chmod(0o755)
             for other, bad in (("slow", 0), ("wrong", 1)):
-                done = subprocess.run(["python3", race.__file__, "--runs=2", "--memory", f"--tool=one=HOW=x {temp}/quick",
+                memory = ["--memory"] if sys.platform == "linux" else []
+                done = subprocess.run(["python3", race.__file__, "--runs=2", *memory, f"--tool=one=HOW=x {temp}/quick",
                                        f"--tool=two={temp}/{other}", temp], capture_output=True, text=True)
                 self.assertEqual((done.returncode, done.stderr), (bad, ""))
                 self.assertEqual(done.stdout.count("two disagrees with one"), bad)

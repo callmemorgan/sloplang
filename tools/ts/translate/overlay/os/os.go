@@ -159,7 +159,7 @@ func (f *File) next(b []byte) (n int, err error) {
 	for n < len(b) {
 		s := nextInput(len(b) - n)
 		n += copy(b[n:], s)
-		if s == "" || n < len(b) && !isFile(statMode(f.name)) {
+		if s == "" || n < len(b) && !isFile(statMode("/dev/fd/0")) {
 			break
 		}
 	}
@@ -176,11 +176,13 @@ func isFile(mode int) bool { return mode&0o170000 == 0o100000 }
 
 func (f *File) Seek(offset int64, whence int) (int64, error) {
 	if f.fd == 0 && !f.read {
-		mode := statMode(f.name)
+		mode := statMode("/dev/fd/0")
 		if mode == 0 || RealPath(f.name) == DevNull {
 			return 0, nil // There is nothing to read, and so only one place to be.
 		} else if !isFile(mode) {
 			return 0, &PathError{Op: "seek", Path: f.name, Err: syscall.ESPIPE}
+		} else if whence == io.SeekCurrent && offset == 0 {
+			return int64(f.at), nil
 		}
 	}
 	if err := f.load(); err != nil {
@@ -605,13 +607,15 @@ func replaceOpen(path, name string, data []byte) error {
 func WriteFile(path string, data []byte, perm FileMode) error {
 	switch path {
 	case Stdout.name, "/dev/fd/1", "/proc/self/fd/1":
-		if !isFile(statMode("/dev/fd/1")) {
+		// A Darwin /dev/fd entry duplicates the descriptor, including its
+		// current offset. A Linux procfs link reopens the underlying file.
+		if isFile(linkMode("/dev/fd/1")) || !isFile(statMode("/dev/fd/1")) {
 			writeOut(string(data))
 			return nil
 		}
 		return replaceOpen("/dev/fd/1", path, data)
 	case Stderr.name, "/dev/fd/2", "/proc/self/fd/2":
-		if !isFile(statMode("/dev/fd/2")) {
+		if isFile(linkMode("/dev/fd/2")) || !isFile(statMode("/dev/fd/2")) {
 			writeErr(string(data))
 			return nil
 		}

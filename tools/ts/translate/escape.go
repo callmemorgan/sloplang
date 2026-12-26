@@ -41,7 +41,7 @@ func findEscapes(p *program, dir string, patterns ...string) (*escapes, error) {
 	args := append([]string{"build", "-overlay", plain, "-o", os.DevNull, "-tags=math_big_pure_go,purego", "-gcflags=all=-m -l"}, patterns...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=mips64le")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=mips64le")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("go build: %v\n%s", err, out[max(0, len(out)-2000):])

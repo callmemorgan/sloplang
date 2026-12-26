@@ -70,6 +70,9 @@ def finish_helpers(root):
 
 
 def running(pid):
+    if sys.platform == "darwin":
+        result = subprocess.run(["ps", "-p", str(int(pid)), "-o", "state="], capture_output=True)
+        return bool(result.stdout.strip()) and not result.stdout.lstrip().startswith(b"Z")
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except (FileNotFoundError, ProcessLookupError):
@@ -143,7 +146,7 @@ fn drive(p:Pool,mode:Bytes)->Result[Unit,usize] = {
   }
   if mode=="quiet" {
     let mut cmd=Vec[Bytes]()
-    cmd.push("/bin/true")
+    cmd.push("/usr/bin/true")
     for i in 0..96 {
       scratch {
         submit(p,i,cmd,"",5000)?
@@ -299,8 +302,9 @@ elif mode in ("late-output", "late-overflow"):
         os.write(1, b"x")
     else:
         for fd in 1, 2:
-            fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 262144)
-            os.write(fd, b"x"*262144)
+            if hasattr(fcntl, "F_SETPIPE_SZ"):
+                fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 262144)
+            os.write(fd, b"x"*(4096 if sys.platform == "darwin" else 262144))
 elif mode in ("quiet", "quiet-error"):
     os.close(1)
     os.close(2)
@@ -439,7 +443,7 @@ INSPECT = r'''
 import os, stat, sys
 from pathlib import Path
 # The listing holds descriptor 3 itself.
-found = sorted(map(int, os.listdir("/proc/self/fd")))
+found = sorted(map(int, os.listdir("/dev/fd" if sys.platform == "darwin" else "/proc/self/fd")))
 modes = [os.fstat(fd).st_mode for fd in range(3)]
 pipes = {os.fstat(fd).st_ino for fd in (1, 2) if stat.S_ISFIFO(modes[fd])}
 with open(sys.argv[1], "a") as f:
@@ -571,7 +575,9 @@ class PoolTests(unittest.TestCase):
                 (self.root / "started").unlink()
 
     def test_output_written_as_the_job_exits_is_complete(self):
-        self.assertEqual(self.invoke("one", "late-output", exe=self.faults), ["1 exit 0", "262144", "262144"])
+        # Both writes must fit while the dispatcher is waiting for exit.
+        size = "4096" if sys.platform == "darwin" else "262144"
+        self.assertEqual(self.invoke("one", "late-output", exe=self.faults), ["1 exit 0", size, size])
         self.check_reaped(helpers=1)
 
     def test_output_limit_reached_as_the_job_exits_stops_the_helper(self):

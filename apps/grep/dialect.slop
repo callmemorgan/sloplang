@@ -295,6 +295,7 @@ fn normalize(s:Bytes,pcre extended allow_lf multiline dotall bytes:Bool)->Result
     }
     if !extended && !bracket && c==40 && i<s.len && (s[i]==63 || s[i]==42) {
       if !pcre { return Err("PCRE2 is required for this group") }
+      if starts_with(s,i,"?)") || starts_with(s,i,"?-)") { return Err("expected an inline flag") }
       if s[i]==42 || starts_with(s,i,"?<=") || starts_with(s,i,"?<!") ||
           starts_with(s,i,"?=") || starts_with(s,i,"?!") || starts_with(s,i,"?P=") ||
           (i+1<s.len && contains(">|#(R&'",s[i+1])) {

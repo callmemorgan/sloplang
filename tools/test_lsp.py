@@ -1080,7 +1080,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual((one["textDocument"], applied(MAIN, one["edits"])), ({"uri": client.uri("same.slop"), "version": 1}, MAIN.replace("pick", "take")))
 
     def test_strange_names(self):
-        name = os.fsdecode(b"a b%20\xff#\xc3\xa9.slop")
+        name = ("a b%20漢#é.slop" if sys.platform == "darwin" else os.fsdecode(b"a b%20\xff#\xc3\xa9.slop"))
         self.write({name: "fn go()->usize = 1\nfn main()->Unit = print_num(go())\n"})
         client = self.client()
         uri = "file://" + quote(os.fsencode(self.work / name))
@@ -1255,9 +1255,8 @@ class LspTests(unittest.TestCase):
             client.change("main.slop", text, client.version)
             while time.monotonic() < end:
                 for one in (started.read_text().split() if started.exists() else ())[seen:]:
-                    with open(f"/proc/{one}/cmdline", "rb") if os.path.exists(f"/proc/{one}/cmdline") else tempfile.TemporaryFile() as file:
-                        if b"slopc.py" in file.read():
-                            return int(one)
+                    if self.runs(one):
+                        return int(one)
                 time.sleep(.02)
             raise AssertionError("nothing runs")
         return client, running
@@ -1270,12 +1269,12 @@ class LspTests(unittest.TestCase):
         # A new version stops the old check.
         client.change("main.slop", MAIN.replace("double(n)", '"x"'), 3)
         self.assertEqual(len(client.problems("main.slop", 3)), 1)
-        self.assertFalse(os.path.exists(f"/proc/{process}"))
+        self.assertFalse(self.runs(process))
         self.assertNotIn(2, [note["params"].get("version") for note in client.notes])
         client.version = 4
         process = running(MAIN + "// slow again\n")
         self.assertEqual(client.close(), 0)
-        self.assertFalse(os.path.exists(f"/proc/{process}"))
+        self.assertFalse(self.runs(process))
         self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["bin", "project", "slopc.py", "started"])
 
     def test_the_end_in_the_middle_of_something(self):
@@ -1315,6 +1314,9 @@ class LspTests(unittest.TestCase):
                     self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["bin", "project", "slopc.py", "started"])
 
     def runs(self, process):
+        if sys.platform == "darwin":
+            result = subprocess.run(["ps", "-ww", "-p", str(int(process)), "-o", "command="], capture_output=True)
+            return b"slopc.py" in result.stdout
         try:
             return b"slopc.py" in Path(f"/proc/{process}/cmdline").read_bytes()
         except OSError:

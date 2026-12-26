@@ -6,6 +6,7 @@ import random
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -15,7 +16,7 @@ from tools.ts import translate
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / "tools/ts/translate/testdata/state"
 
 
-@unittest.skipUnless(shutil.which("go"), "needs Go")
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("go"), "fixed heap snapshots require Linux and Go")
 class SavedState(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

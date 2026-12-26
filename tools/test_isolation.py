@@ -16,7 +16,7 @@ from importlib.util import cache_from_source
 from py_compile import PycInvalidationMode, compile as compile_python
 from unittest.mock import patch
 
-from lab import test_bundle, test_verified as builds
+from lab import native_proof, test_bundle, test_verified as builds
 from tools.test_runner import install
 
 
@@ -138,7 +138,10 @@ class Isolation(unittest.TestCase):
         (self.project / "main.slop").write_text(SOURCE + "fn more()->Unit = ()\n")
         for command in commands:
             with self.subTest(command=command):
-                self.run_slop(*command, env=ALL)
+                status = int(command[0] == "lib" and not native_proof.supported(64))
+                run = self.run_slop(*command, env=ALL, status=status)
+                if status:
+                    self.assertIn("native libraries require 64-bit Linux on x86-64", run.stderr)
         self.run_slop("fmt", stdin=SOURCE, env=ALL)
         self.run_slop("outline", stdin=SOURCE, env=ALL)
         self.run_slop("mcp", stdin="", env=ALL)

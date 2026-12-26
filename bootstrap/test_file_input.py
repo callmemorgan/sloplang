@@ -82,6 +82,7 @@ fn main(in path:[u8])->Unit = {
             with self.subTest(path=path):
                 self.assertEqual(self.run_program(data=path), f"{code}\nold".encode())
 
+    @unittest.skipIf(sys.platform == "darwin", "needs an enforced address-space limit")
     def test_files_too_large_to_read_are_errors(self):
         self.build("""
 fn main()->Unit = {

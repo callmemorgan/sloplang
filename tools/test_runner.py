@@ -762,7 +762,7 @@ exit 1""")
             "clock": "fn main()->Unit = { if monotonic_ms()>999999999 { print_line(\"\") } }\n",
             "date": "fn helper()->usize = unix_seconds()\nfn main()->Unit = { if helper()==0 { print_line(\"\") } }\n",
             "environment": 'fn main()->Unit = { if env_value("SLOP_NONE")!="" { print_line("") } }\n',
-            "process": 'use std.process.{capture}\nfn main()->Unit = {\n  let mut cmd=Vec[Bytes]()\n  cmd.push("/bin/true")\n'
+            "process": 'use std.process.{capture}\nfn main()->Unit = {\n  let mut cmd=Vec[Bytes]()\n  cmd.push("/usr/bin/true")\n'
                        '  let report=capture(cmd,"")\n}\n',
             "library": "fn main()->Unit = { if pcre_available() && false { print_line(\"\") } }\n",
             "archive": "fn main(in s:[u8])->Unit = { if s.len>0 { print_bytes(unpack(s)) } }\n",
@@ -994,8 +994,8 @@ exit $status""", compiler)
         library = "cp -r project/lib project/library; cp project/good.slop project/library/deep.slop; "
         linked = library + "mv project/lib project/real; ln -s real project/lib"
         root = """mkdir project/sub; mv project/one.slop project/sub; cp -r project/lib project/sub; ln -s project/sub current
-            cp project/good.slop project/lib/deep.slop; sed -i s,one.slop,sub/one.slop, project/tests.tsv"""
-        standard = f"""for v in 1 2; do mkdir v$v; cp -r "{ROOT}/std" v$v; done; ln -s v2 current; sed -i s/lib.deep/std.deep/ project/lib/shared.slop
+            cp project/good.slop project/lib/deep.slop; sed -i.bak s,one.slop,sub/one.slop, project/tests.tsv"""
+        standard = f"""for v in 1 2; do mkdir v$v; cp -r "{ROOT}/std" v$v; done; ln -s v2 current; sed -i.bak s/lib.deep/std.deep/ project/lib/shared.slop
             cp project/good.slop v1/std/deep.slop; cp project/broken.slop v2/std/deep.slop"""
         file, base = "project/lib/deep.slop", "project/broken.slop"
         # Prepare the files, put the good version in place for the build and take it back.
@@ -1176,7 +1176,7 @@ exit $status""", compiler)
                 (tools / "mktemp").write_text(f"""#!/bin/sh
 {shutil.which("mktemp")} "$@"
 echo >> "{self.work}/made"
-if [ "$(wc -l < "{self.work}/made")" = {number} ]; then kill -TERM "$(cat "{self.work}/launcher")"; fi
+if [ "$(wc -l < "{self.work}/made")" -eq {number} ]; then kill -TERM "$(cat "{self.work}/launcher")"; fi
 """)
                 (tools / "mktemp").chmod(0o755)
                 run = subprocess.run(["sh", "-c", f'echo $$ > "{self.work}/launcher"; exec "$@"', "sh", self.launcher, "test",

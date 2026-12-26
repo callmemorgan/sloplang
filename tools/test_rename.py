@@ -1030,6 +1030,7 @@ class CommandTests(unittest.TestCase):
             os.close(broken)
             self.assertEqual(result.returncode, 141)
 
+    @unittest.skipIf(sys.platform == "darwin", "requires non-UTF-8 filenames")
     def test_a_name_that_is_not_text(self):
         name = os.fsencode(self.work) + b"/caf\xe9.slop"
         Path(os.fsdecode(name)).write_text("fn total()->usize = 1\n")

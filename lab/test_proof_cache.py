@@ -26,8 +26,10 @@ EXAMPLES = ROOT / "examples/contracts"
 COMPILER = compiler_path()
 
 
-@unittest.skipUnless(sys.platform.startswith("linux") and Path("/proc/self/maps").is_file(),
-                     "private proof cache requires Linux with procfs")
+PROCFS = sys.platform.startswith("linux") and Path("/proc/self/maps").is_file()
+
+
+@unittest.skipUnless(PROCFS or sys.platform == "darwin", "needs the loaded solver image")
 class ProofCacheTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="proof cache "))).resolve()
@@ -94,6 +96,7 @@ class ProofCacheTests(unittest.TestCase):
             cache.publish(result["functions"])
             return cache.stats(result["functions"])
 
+    @unittest.skipUnless(PROCFS, "Linux mapping identity")
     def test_file_mapping_identity_requires_both_device_and_inode(self):
         # A mapping can report a different device than stat on Btrfs.
         with open(self.entry, "rb") as stream:
@@ -107,6 +110,14 @@ class ProofCacheTests(unittest.TestCase):
             self.assertFalse(proof_cache.mapping_matches(stream, device, b"0"))
 
     def test_changed_or_ambiguous_solver_image_bypasses_cache(self):
+        if sys.platform == "darwin":
+            path, device, inode, boot = proof_cache.darwin_solver_image()
+            self.assertEqual((os.stat(path).st_dev, os.stat(path).st_ino), (device, inode))
+            for dev, ino in ((device, inode + 1), (device + 1, inode)):
+                with patch.object(proof_cache, "darwin_solver_image", return_value=(path, dev, ino, boot)):
+                    with self.assertRaisesRegex(OSError, "Z3 image changed"):
+                        proof_cache.solver_build()
+            return
         first = self.root / "libz3.so"
         first.write_bytes(b"example")
         second = self.root / "libz3.so.2"

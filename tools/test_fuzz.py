@@ -435,7 +435,8 @@ class RefusalTests(FuzzCase):
                         self.assertEqual(fuzz.main([str(path), "--json"]), 2)
                     self.assertIn(f"{value}: ", json.loads(out.getvalue())["functions"][0]["message"])
         # A lower limit than the tool would set
-        run = subprocess.run(["bash", "-c", f"ulimit -v 3000000; ./slop fuzz '{path}'"], capture_output=True, text=True,
+        limit = "ulimit -t 30;" if sys.platform == "darwin" else "ulimit -v 3000000;"
+        run = subprocess.run(["bash", "-c", f"{limit} ./slop fuzz '{path}'"], capture_output=True, text=True,
                              cwd=ROOT, env=dict(os.environ, SLOPC=str(SLOPC)))
         self.assertEqual((run.returncode, run.stderr), (1, ""))
         with mock.patch.object(fuzz.Test, "search", side_effect=ZeroDivisionError("odd")):

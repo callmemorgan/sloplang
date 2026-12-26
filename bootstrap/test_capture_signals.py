@@ -8,9 +8,11 @@ import signal
 import subprocess
 import tempfile
 import time
+import sys
 import unittest
 
 from bootstrap.sources import compiler_path
+from bootstrap.test_process_pool import running
 from bootstrap.test_file_input import ROOT, build_c
 
 
@@ -118,16 +120,37 @@ class CaptureSignals(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        program = PROGRAM
+        if sys.platform == "darwin":
+            program = PROGRAM.partition("  let status=read_file")[0] + "}\n"
         unit = subprocess.run([SLOPC, "--root", ROOT, "--std-root", STD,
                                "--file", ROOT / "examples/hello.slop", "--overlay-stdin"],
-                              input=PROGRAM.encode(), capture_output=True, timeout=30)
+                              input=program.encode(), capture_output=True, timeout=30)
         if unit.returncode:
             raise RuntimeError(unit.stderr.decode())
         cls.bin = cls.dir / "program"
-        build_c(cls.bin, unit.stdout)
-        cls.wait_failure = cls.dir / "wait_failure"
-        build_c(cls.wait_failure, WAIT_FAILURE + unit.stdout)
         cls.source = unit.stdout
+        if sys.platform == "darwin":
+            # Darwin has no /proc/self/status. Ask the running test program
+            # for the same two masks using sigaction, including in a child.
+            cls.source = b"#define main fixture_main\n" + cls.source + rb"""
+#undef main
+int main(int argc, char **argv) {
+    int rc = argc == 1 ? 0 : fixture_main(argc, argv);
+    unsigned ignored = 0, caught = 0;
+    for (int sig = 1; sig < NSIG; ++sig) {
+        struct sigaction action;
+        if (sigaction(sig, NULL, &action)) continue;
+        if (action.sa_handler == SIG_IGN) ignored |= 1u << (sig-1);
+        else if (action.sa_handler != SIG_DFL) caught |= 1u << (sig-1);
+    }
+    printf("SigIgn: %x\nSigCgt: %x\n", ignored, caught);
+    return rc;
+}
+"""
+        build_c(cls.bin, cls.source)
+        cls.wait_failure = cls.dir / "wait_failure"
+        build_c(cls.wait_failure, WAIT_FAILURE + cls.source)
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -162,7 +185,7 @@ class CaptureSignals(unittest.TestCase):
                 self.assertEqual(strip_mask(out), b"exit 3\nout0err0exit 3\nout1err1")
                 # The inherited disposition is back once the capture ends.
                 self.assertEqual(bool(ignored_mask(out) & bit(signal.SIGCHLD)), bool(ignore))
-                rc, out, err = self.run_program("one", 1, 0, "/bin/true", ignore=ignore)
+                rc, out, err = self.run_program("one", 1, 0, "/usr/bin/true", ignore=ignore)
                 self.assertEqual((rc, strip_mask(out), err), (0, b"exit 0\n", b""))
 
     def test_no_child_wait_flag_is_suspended_and_restored(self):
@@ -181,7 +204,7 @@ __attribute__((constructor)) static void enable_auto_reap(void) {
 ''')
         for mode in ("one", "many"):
             with self.subTest(mode=mode):
-                rc, out, err = self.run_program(mode, 2, 5000, "/bin/true", exe=program)
+                rc, out, err = self.run_program(mode, 2, 5000, "/usr/bin/true", exe=program)
                 self.assertEqual((rc, err), (0, b""))
                 head = b"reports 2\n" if mode == "many" else b""
                 self.assertEqual(strip_mask(out), head + b"exit 0\nexit 0\n")
@@ -211,7 +234,7 @@ __attribute__((constructor)) static void enable_notifications(void) {
 ''')
         for mode in ("one", "many"):
             with self.subTest(mode=mode):
-                rc, out, err = self.run_program(mode, 2, 5000, "/bin/true", exe=program)
+                rc, out, err = self.run_program(mode, 2, 5000, "/usr/bin/true", exe=program)
                 self.assertEqual((rc, err), (0, b""))
                 head = b"reports 2\n" if mode == "many" else b""
                 self.assertEqual(strip_mask(out), head + b"exit 0\nexit 0\n")
@@ -246,13 +269,7 @@ __attribute__((constructor)) static void enable_notifications(void) {
         # wait for may take a moment to disappear after the program returns.
         for pid in map(int, pidfile.read_text().split()):
             until = time.monotonic() + 5
-            while True:
-                try:
-                    stat = Path(f"/proc/{pid}/stat").read_text()
-                except (FileNotFoundError, ProcessLookupError):
-                    break
-                if stat.rsplit(")", 1)[1].split()[0] in ("Z", "X"):
-                    break
+            while running(pid):
                 self.assertLess(time.monotonic(), until, f"process {pid} survived")
                 time.sleep(0.01)
 
@@ -275,7 +292,7 @@ __attribute__((constructor)) static void enable_notifications(void) {
     def test_no_handler_is_left_before_the_first_command_or_after_the_last(self):
         for mode, count in (("one", 0), ("one", 1), ("many", 0), ("many", 1)):
             with self.subTest(mode=mode, count=count):
-                rc, out, err = self.run_program(mode, count, 0, "/bin/true")
+                rc, out, err = self.run_program(mode, count, 0, "/usr/bin/true")
                 self.assertEqual((rc, err), (0, b""))
                 caught = ignored_mask(out, b"SigCgt:")
                 self.assertEqual([sig for sig in (*CANCEL, *FATAL, signal.SIGPIPE) if caught & bit(sig)], [])
@@ -328,8 +345,8 @@ __attribute__((constructor)) static void use_alarm(void) {
         for mode in ("one", "many"):
             for ignore in ((), (signal.SIGHUP, signal.SIGINT)):
                 with self.subTest(mode=mode, ignore=ignore):
-                    rc, out, err = self.run_program(mode, 1, 0, grep, "^SigIgn:", "/proc/self/status",
-                                                    ignore=ignore)
+                    command = (self.bin,) if sys.platform == "darwin" else (grep, "^SigIgn:", "/proc/self/status")
+                    rc, out, err = self.run_program(mode, 1, 0, *command, ignore=ignore)
                     self.assertEqual((rc, err), (0, b""))
                     child = ignored_mask(strip_mask(out))
                     for sig in CANCEL:

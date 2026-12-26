@@ -1,4 +1,4 @@
-"""Disposable, private records shared by worktrees on the same Linux host.
+"""Disposable, private records shared by worktrees on the same host.
 
 Only trust the owner. Checksums catch damage, not a forged verdict.
 See design/shared-cache.md for the inputs and the publication protocol.
@@ -20,7 +20,8 @@ from contextlib import contextmanager, suppress
 from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
-if sys.platform.startswith("linux"):
+SUPPORTED = sys.platform.startswith("linux") or sys.platform == "darwin"
+if SUPPORTED:
     import fcntl
 
 CACHE_FORMAT = b"SlopB01\n"
@@ -114,12 +115,46 @@ def mapping_matches(stream, device, inode):
     return False
 
 
-def solver_build(store=None):
-    # The Python bindings can load a different shared library from the one
-    # in their package. Pin the actual local build without reading its many
-    # megabytes on each hit. If its identity is unclear, bypass the cache.
-    import z3
-    version = z3.get_full_version()
+def darwin_solver_image():
+    """Match the loaded Mach-O header to the file the kernel actually mapped."""
+    lib = ctypes.CDLL(None)
+    try:
+        name = lib._dyld_get_image_name
+        header = lib._dyld_get_image_header
+        count_images = lib._dyld_image_count
+        proc_info = lib.proc_pidinfo
+        sysctl = lib.sysctlbyname
+    except AttributeError as exc:
+        raise OSError("cannot inspect loaded images") from exc
+    name.restype = ctypes.c_char_p
+    header.restype = ctypes.c_void_p
+    count = count_images()
+    images = []
+    for index in range(count):
+        path = name(index)
+        if path and re.fullmatch(rb"libz3(?:\.[0-9]+)*\.dylib", os.path.basename(path)):
+            images.append((path, header(index)))
+    if len(images) != 1 or count != count_images():
+        raise OSError("cannot identify the loaded Z3 image")
+    path, address = images[0]
+    if not address or not os.path.isabs(path):
+        raise OSError("missing Z3 image")
+    # sys/proc_info.h, PROC_PIDREGIONPATHINFO. The 64-bit Darwin layout
+    # ends proc_regioninfo with address and size, followed by vinfo_stat.
+    region = ctypes.create_string_buffer(1272)
+    if proc_info(os.getpid(), 8, ctypes.c_uint64(address), region, len(region)) != len(region):
+        raise OSError("cannot inspect the mapped Z3 image")
+    start, size, device, inode = struct.unpack_from("=80xQQI4xQ", region)
+    if not start <= address < start + size or not inode:
+        raise OSError("unidentified Z3 mapping")
+    boot = ctypes.create_string_buffer(64)
+    n = ctypes.c_size_t(len(boot))
+    if sysctl(b"kern.bootsessionuuid", boot, ctypes.byref(n), None, 0) or not boot.value:
+        raise OSError("cannot identify this boot")
+    return path, device, inode, boot.value.decode("ascii")
+
+
+def linux_solver_image():
     images = set()
     for line in Path("/proc/self/maps").read_bytes().splitlines():
         fields = line.split(None, 5)
@@ -128,16 +163,30 @@ def solver_build(store=None):
     if len(images) != 1:
         raise OSError("cannot identify the loaded Z3 image")
     dev, ino, path = images.pop()
+    device = os.makedev(*(int(n, 16) for n in dev.split(b":")))
+    return path, device, int(ino), Path("/proc/sys/kernel/random/boot_id").read_text(), (dev, ino)
+
+
+def solver_build(store=None):
+    # The Python bindings can load a different shared library from the one
+    # in their package. Pin the actual local build without reading its many
+    # megabytes on each hit. If its identity is unclear, bypass the cache.
+    import z3
+    version = z3.get_full_version()
+    if sys.platform == "darwin":
+        path, device, inode, boot = darwin_solver_image()
+        mapping = None
+    else:
+        path, device, inode, boot, mapping = linux_solver_image()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         meta = os.fstat(fd)
-        device = os.makedev(*(int(n, 16) for n in dev.split(b":")))
-        if (not stat.S_ISREG(meta.st_mode) or not meta.st_size or meta.st_ino != int(ino) or
-                (meta.st_dev != device and not mapping_matches(stream, dev, ino))):
+        if (not stat.S_ISREG(meta.st_mode) or not meta.st_size or meta.st_ino != inode or
+                (meta.st_dev != device and (mapping is None or not mapping_matches(stream, *mapping)))):
             raise OSError("Z3 image changed")
         # Separate venvs can install identical libraries at different inodes.
         # Memoize the bytes' digest only for this boot and unchanged open image.
-        key = fingerprint("image", Path("/proc/sys/kernel/random/boot_id").read_text(), identity(meta))
+        key = fingerprint("image", boot, identity(meta))
         value = None
         if store:
             with suppress(ValueError):
@@ -253,11 +302,18 @@ class BlobStore:
     def __init__(self, path):
         self.fd = self.guard = None
         self.limit = int(float(os.environ.get("SLOP_CACHE_MAX_GB", "1")) * (1 << 30))
-        if not sys.platform.startswith("linux") or self.limit <= 0:
+        if not SUPPORTED or self.limit <= 0:
             raise OSError("cache disabled")
         self.fd = open_directory(path)
         try:
-            self.guard = self.open(LOCK, os.O_RDWR | os.O_CREAT)
+            try:
+                self.guard = self.open(LOCK, os.O_RDWR | os.O_CREAT)
+            except FileNotFoundError:
+                # Concurrent creators on APFS can see ENOENT after another
+                # writer wins. Open only an existing, checked lock on retry.
+                if sys.platform != "darwin":
+                    raise
+                self.guard = self.open(LOCK, os.O_RDWR)
         except BaseException:
             self.close()
             raise

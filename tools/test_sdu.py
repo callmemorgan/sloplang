@@ -312,7 +312,7 @@ class DiskUsageTests(DiskUsageCase):
                 (self.work / "t" / name / f"to-{other}").symlink_to(f"../{other}")
         rows = subprocess.check_output(
             [self.exe, "-sbL", "-j32", "t"], cwd=self.work, timeout=20, env={**os.environ, "MALLOC_ARENA_MAX": "1"},
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)))
+            preexec_fn=None if sys.platform == "darwin" else lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)))
         self.assertEqual(rows, b"100\tt\n")
 
     def test_dangling_links_are_counted_without_charging_bytes(self):
@@ -520,7 +520,7 @@ class DiskUsageTests(DiskUsageCase):
         self.assertEqual(self.invoke("-0", "--top=0", "short", "alias"), b"short\0")
         self.assertEqual(self.invoke("-0l", "--top=0", "short", "alias"), b"short\0alias\0")
         self.put("first/entry", b"one")
-        raw = b"second\n\xff"
+        raw = b"second\n" + ("λ".encode() if sys.platform == "darwin" else b"\xff")
         os.mkdir(os.path.join(os.fsencode(self.work), raw))
         for opts in (("-d0",), ("--top=0",), ("-E", "*")):
             self.assertEqual(self.invoke("--print0", *opts, "first", raw), b"first\0" + raw + b"\0")
@@ -569,7 +569,8 @@ class DiskUsageTests(DiskUsageCase):
         self.assertGreaterEqual(report["scan_ms"], 0)
 
     def test_control_bytes_in_terminal_views_and_lossless_nul_output(self):
-        name = b"line\n\t\x1b\x7f\xff"
+        # APFS rejects malformed UTF-8 in path components.
+        name = b"line\n\t\x1b\x7f" + ("\ufffd".encode() if sys.platform == "darwin" else b"\xff")
         with open(os.path.join(os.fsencode(self.work), name), "wb") as stream:
             stream.write(b"x")
         text = self.invoke("-a", ".").decode()

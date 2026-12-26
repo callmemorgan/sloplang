@@ -12,7 +12,7 @@ from bootstrap.sources import compiler_path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORDS = 1 << 20
-FIXED = (f"-DSLOP_HEAP_WORDS={WORDS}", "-fPIE", "-pie")
+FIXED = (f"-DSLOP_HEAP_WORDS={WORDS}", "-fPIE") + (() if sys.platform == "darwin" else ("-pie",))
 WALK = """
 type G = {h:WordHeap}
 fn put(self:G,i v:usize)->Unit = heap_set(self.h,i,v)

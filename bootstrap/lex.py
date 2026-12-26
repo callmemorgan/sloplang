@@ -36,8 +36,13 @@ def build(c_source):
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "slop-lex"
         cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-x", "c",
-                        "-", "-o", exe], text=True, input=c_source, check=True)
+        # Successful builds must leave stderr free for the JSON diagnostic.
+        try:
+            subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-x", "c",
+                            "-", "-o", exe], text=True, input=c_source, stderr=subprocess.PIPE, check=True)
+        except subprocess.CalledProcessError as error:
+            sys.stderr.write(error.stderr)
+            raise
         yield exe
 
 

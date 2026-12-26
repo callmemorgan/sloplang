@@ -5,10 +5,21 @@
 // means MissingPath, but a missing /proc after that is an inspection error.
 enum { SLOP_MISSING = 1, SLOP_WRONG_KIND = 2, SLOP_INSPECT_ERROR = 3 };
 
-#if defined(__linux__) && defined(O_PATH)
+#if defined(__APPLE__) && defined(O_SYMLINK) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 130000
+#define SLOP_DARWIN_LINKS
+#endif
+
+#if (defined(__linux__) && defined(O_PATH)) || defined(SLOP_DARWIN_LINKS)
 static inline int slop_pin_at(int dir, const char *name, int flags) {
     int child;
+#ifdef SLOP_DARWIN_LINKS
+    // O_EVTONLY opens a vnode for inspection. Only the final component
+    // may be a symlink, and freadlink reads that same descriptor.
+    flags |= O_EVTONLY | O_CLOEXEC | O_NONBLOCK | (flags & O_DIRECTORY ? O_NOFOLLOW : O_SYMLINK);
+    do { child = openat(dir, name, flags); }
+#else
     do { child = openat(dir, name, O_PATH | O_NOFOLLOW | O_CLOEXEC | flags); }
+#endif
     while (child < 0 && errno == EINTR);
     return child;
 }
@@ -52,6 +63,7 @@ static inline int slop_inspect_path(Bytes path, size_t *kind) {
     return dir;
 }
 
+#ifndef SLOP_DARWIN_LINKS
 // Reopen the pinned object through Linux procfs. Never look up the
 // supplied name again, even if its directory entry has since changed.
 static inline int slop_inspect_reader(int pin, const struct stat *entry) {
@@ -71,6 +83,7 @@ static inline int slop_inspect_reader(int pin, const struct stat *entry) {
     errno = error;
     return -1;
 }
+#endif
 
 static inline int slop_inspect_target(int pin, Bytes *target) {
     // readlinkat never appends NUL. A full buffer might be truncated,
@@ -79,7 +92,16 @@ static inline int slop_inspect_target(int pin, Bytes *target) {
         uint8_t *data = malloc(cap);
         if (!data) return ENOMEM;
         ssize_t n;
+#ifdef SLOP_DARWIN_LINKS
+        if (__builtin_available(macOS 13.0, *)) {
+            do { n = freadlink(pin, (char *)data, cap); } while (n < 0 && errno == EINTR);
+        } else {
+            free(data);
+            return ENOTSUP;
+        }
+#else
         do { n = readlinkat(pin, "", (char *)data, cap); } while (n < 0 && errno == EINTR);
+#endif
         if (n >= 0 && (size_t)n < cap) {
             *target = slop_keep_input(data, (size_t)n, false);
             return 0;
@@ -94,16 +116,27 @@ static inline int slop_inspect_target(int pin, Bytes *target) {
 
 static inline int slop_inspect(Bytes path, Words status, Input input, Bytes *target) {
     size_t kind = SLOP_INSPECT_ERROR;
-#if defined(__linux__) && defined(O_PATH)
+#if (defined(__linux__) && defined(O_PATH)) || defined(SLOP_DARWIN_LINKS)
+#ifdef SLOP_DARWIN_LINKS
+    // There is no equivalent of reopening a pinned regular file via procfs.
+    if (input) {
+        sl_word_set(status, 0, kind);
+        sl_word_set(status, 1, ENOTSUP);
+        return ENOTSUP;
+    }
+#endif
     int pin = slop_inspect_path(path, &kind);
     int error = pin < 0 ? errno : 0;
     if (pin >= 0) {
         struct stat entry;
         if (fstat(pin, &entry) < 0) error = errno;
+#ifndef SLOP_DARWIN_LINKS
         else if (input && S_ISREG(entry.st_mode)) {
             input->fd = slop_inspect_reader(pin, &entry);
             if (input->fd < 0) error = errno;
-        } else if (target && S_ISLNK(entry.st_mode)) {
+        }
+#endif
+        else if (target && S_ISLNK(entry.st_mode)) {
             error = slop_inspect_target(pin, target);
         } else {
             kind = SLOP_WRONG_KIND;

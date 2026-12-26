@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from lab import bundle, certificates, test_byte_contracts as binary, test_linked_memory as linked
-from lab import test_verified as builds, verified
+from lab import native_proof, test_verified as builds, verified
 from lab.test_bundle import BundleCase
 from tools import verify, wasm
 
@@ -353,7 +353,7 @@ class Libraries(BundleCase):
     def test_a_native_library_still_takes_numbers_only(self):
         for route in ((), ("--no-z3",)):
             error = self.slop("lib", BUFFERS, "--export", "fill", *route, "-o", self.work / "fill.so", status=1).stderr
-            self.assertIn(b"fill needs scalar values", error)
+            self.assertIn(b"fill needs scalar values" if native_proof.supported(64) else b"native libraries require", error)
 
     def test_each_contract_allows_one_outcome(self):
         for file, name in ((SEARCH, "first_line"), (BUFFERS, "copy")):

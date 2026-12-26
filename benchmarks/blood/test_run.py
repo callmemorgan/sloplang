@@ -109,6 +109,7 @@ class RunnerTests(unittest.TestCase):
         mounts = {cmd[i + 2] for i, item in enumerate(cmd) if item == "--ro-bind"}
         self.assertEqual(mounts, {"/bin", "/data", *("/suite/benchmarks/blood/" + f for f in files)})
 
+    @unittest.skipIf(sys.platform == "darwin", "requires Linux memfd_create and splice")
     def test_large_stdin_can_overlap_output_and_close_early(self):
         content = bytes(range(256)) * 4096
         (self.root / "input").write_bytes(content)
@@ -150,6 +151,7 @@ class RunnerTests(unittest.TestCase):
         self.assertNotEqual(search(first + second + other[:-1]), expected)
         self.assertEqual(run.normalized(other + first, "exact", tool="grep"), other + first)
 
+    @unittest.skipIf(sys.platform == "darwin", "requires Linux memfd_create and splice")
     def test_negative_case_compares_diagnostics_except_the_program_prefix(self):
         for name in ("small", "holdout"):
             (self.root / name).mkdir()
@@ -223,12 +225,14 @@ class RunnerTests(unittest.TestCase):
             too_large = run.observation(case, sys.executable, self.root, capture=capture, limit=4096)
             self.assertEqual(too_large["error"], "output limit")
 
+    @unittest.skipIf(sys.platform == "darwin", "requires Linux memfd_create and splice")
     def test_timeout_also_bounds_a_process_that_closes_its_pipes(self):
         case = Case("fd", "blocked", ("-I", "-c", "import os,time;os.close(1);os.close(2);time.sleep(10)"))
         for capture in (True, False):
             result = run.observation(case, sys.executable, self.root, capture=capture, timeout=.1)
             self.assertEqual(result["error"], "timeout")
 
+    @unittest.skipIf(sys.platform == "darwin", "requires Linux memfd_create and splice")
     def test_transient_same_length_corruption_in_a_real_pipe(self):
         for label in ("small", "holdout", "large"):
             (self.root / label).mkdir()
@@ -255,6 +259,7 @@ print('bogus' if bad else 'valid')
         self.assertEqual(bad["stdout_sha256"], sha256(b"bogus\n").hexdigest())
         self.assertEqual(run.observation(case, self.root / "sgrep", self.root / "large", capture=True), expected)
 
+    @unittest.skipIf(sys.platform == "darwin", "requires Linux memfd_create and splice")
     def test_timed_normalization_and_hashing_start_after_the_clock_stops(self):
         case = Case("grep", "ordered", ("-I", "-S", "-c", r"print('z:1\na:2\nz:0')"), True, "lines")
         clock = run.perf_counter_ns

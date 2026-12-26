@@ -121,7 +121,15 @@ pub fn normalize_regex(pat:Bytes)->Bytes = {
     at_atom_start=false
     continue
    }
-   if special(x) || x==66 || x==60 || x==62 || x==96 || x==39 {
+   // A record is one regex subject. GNU awk's start and end escapes
+   // have the same boundaries as ^ and $ here.
+   if x==96 || x==39 {
+    vec_push(mut out,if x==96 then 94 else 36)
+    i=i+2
+    at_atom_start=false
+    continue
+   }
+   if special(x) || x==66 || x==60 || x==62 {
     vec_push(mut out,92)
     vec_push(mut out,x)
     i=i+2

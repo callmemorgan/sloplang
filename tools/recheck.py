@@ -7,7 +7,6 @@ Use --benchmark to compare one new edit per function against fresh processes.
 """
 
 import argparse
-from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -212,8 +211,14 @@ class Session:
                     raise SessionError(f"unexpected session shutdown (exit {child.returncode})")
         finally:
             if child.returncode is None:
-                with suppress(ProcessLookupError):
+                try:
                     os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin can return EPERM for an already exited child.
+                    if child.poll() is None:
+                        raise
                 child.wait()
             for stream in (child.stdin, child.stdout, child.stderr):
                 stream.close()

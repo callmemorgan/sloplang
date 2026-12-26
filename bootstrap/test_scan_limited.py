@@ -167,7 +167,7 @@ class LimitedChecks:
     def test_folds_keep_groups_and_sort_only_when_requested(self):
         files = {f"tree/item-{i}".encode(): b"x" * (i % 7) for i in range(101)}
         files.update({b"tree/sub/a": b"quiet", b"tree/sub/B": b"hi", b"tree/sub-z": b"!",
-                      b"tree/Z": b"z" * 75000, b"tree/\xff": b"a\0\xfe", b"tree/A": b""})
+                      b"tree/Z": b"z" * 75000, ("tree/漢".encode() if sys.platform == "darwin" else b"tree/\xff"): b"a\0\xfe", b"tree/A": b""})
         (self.tree / "sub").mkdir()
         for name, data in files.items():
             (self.work / os.fsdecode(name)).write_bytes(data)

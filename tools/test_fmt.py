@@ -530,6 +530,8 @@ fn f(a:T)->Unit = {
         broken = subprocess.run(command, cwd=self.folder, env=env, stdout=writer, stderr=subprocess.PIPE, timeout=30)
         os.close(writer)
         self.assertEqual((broken.returncode, broken.stderr), (141, b""))
+        if not os.path.exists("/dev/full"):
+            return
         with open("/dev/full", "wb") as full:
             result = subprocess.run(command, cwd=self.folder, env=env, stdout=full, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual((result.returncode, result.stderr),

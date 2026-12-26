@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import sys
 import unittest
 
 from tools.app_test import AppTests, ROOT
@@ -147,7 +148,7 @@ class DiffTests(AppTests):
     def test_patch_finds_files_with_unusual_names(self):
         # Patch and Git read C escapes in a quoted name, not JSON escapes.
         (self.root / "new").mkdir()
-        for name in (b"c\x01d", b"tab\there", b'a "b" \\c', b"long name \xff", b"\x7f\x1b[0m", "é ü".encode()):
+        for name in (b"c\x01d", b"tab\there", b'a "b" \\c', ("long name 漢".encode() if sys.platform == "darwin" else b"long name \xff"), b"\x7f\x1b[0m", "é ü".encode()):
             path = os.path.join(os.fsencode(self.root), name)
             other = b"new/" + name
             Path(os.fsdecode(os.path.join(os.fsencode(self.root), other))).write_bytes(b"two\n")

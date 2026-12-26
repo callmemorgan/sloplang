@@ -183,7 +183,7 @@ class FocusNamesTests(unittest.TestCase):
     def test_seen_with_odd_names(self):
         """An import can have several lines, and the name of a file can have any bytes."""
         self.write({"main.slop": MAIN.replace("{double,", "{double,\n  ")})
-        odd = os.fsdecode(b"caf\xe9\n.slop")
+        odd = ("café\n.slop" if sys.platform == "darwin" else os.fsdecode(b"caf\xe9\n.slop"))
         self.write({odd: "type Cup = {n:usize}\nfn cup(c:Cup)->usize = c.n\n"})
         seen = self.outside / "seen"
         for name in ("pick", "cup"):

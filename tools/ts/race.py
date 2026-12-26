@@ -12,7 +12,7 @@ COMMAND is split like a shell command and can start with settings:
 
     --tool "slop=TS_LIBS=/path/to/libs build/tsc" --tool "one=./tsgo --singleThreaded"
 
---memory adds one more run of each tool that samples its memory. Pages shared
+On Linux, --memory adds one more run of each tool that samples its memory. Pages shared
 between processes count once.
 """
 import argparse
@@ -23,6 +23,7 @@ import resource
 import shlex
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -108,10 +109,15 @@ def main():
     parser.add_argument("project", nargs="+", type=pathlib.Path)
     args = parser.parse_args()
     failed = False
-    share = busy()
-    print(f"{os.cpu_count()} hardware threads, {share:.0%} busy before the first run")
-    if share > 0.05:
-        print("other work is running, so these times can be too high")
+    if sys.platform == "linux":
+        share = busy()
+        print(f"{os.cpu_count()} hardware threads, {share:.0%} busy before the first run")
+        if share > 0.05:
+            print("other work is running, so these times can be too high")
+    elif args.memory:
+        parser.error("--memory needs Linux procfs to count shared pages once")
+    else:
+        print(f"{os.cpu_count()} hardware threads")
     for project in args.project:
         runs = {tool[0]: [] for tool in args.tool}
         first, odd = None, set()

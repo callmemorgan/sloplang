@@ -94,7 +94,7 @@ class PortableJsonTests(JsonCase):
             "a(?=b)", "a++", "a{1}+", "a+??", r"\p{L}", r"(a)*\1", r"(?:b|(a))\1", r"\u0061", r"a\v", r"[\D]", r"\x00", "(", ")", "[a",
             "*a", "^*", "a\\", "[a\\", "[[:a")])
         self.check_matches((("ab", "a b", "x", None),))
-        for pattern, message in ((r"\p{L}", b"sjq: test: this escape needs PCRE2\n"), ("(", b"sjq: test: Unmatched (")):
+        for pattern, message in ((r"\p{L}", b"sjq: test: this escape needs PCRE2\n"), ("(", b"sjq: test: parentheses not balanced" if sys.platform == "darwin" else b"sjq: test: Unmatched (")):
             with self.subTest(pattern=pattern):
                 result = subprocess.run([self.exe, f"test({json.dumps(pattern)})"], input=b'"a"', capture_output=True, timeout=10)
                 self.assertTrue(result.stderr.startswith(message), result.stderr)

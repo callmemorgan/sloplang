@@ -113,6 +113,24 @@ def compile_program(code, *args, error=False):
 
 
 class InspectTypes(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "pinned links")
+    def test_read_link_pins_each_component(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        demo = root / "demo"
+        build_c(demo, compile_program(CLI))
+        (root / "dir").mkdir()
+        (root / "alias").symlink_to("dir")
+        link = root / "dir/link"
+        for size in (255, 256, 257, 512):
+            target = b"a" * size
+            os.symlink(target, link)
+            self.assertEqual(subprocess.check_output([demo, "link", link], timeout=10), target)
+            link.unlink()
+        link.symlink_to("missing")
+        result = subprocess.run([demo, "link", root / "alias/link"], capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertTrue(result.stderr.startswith(b"wrong kind "), result.stderr)
+
     def test_effects_target_and_cursor_lifetime(self):
         for function, kind in (("open_regular", "Input"), ("read_link", "Bytes")):
             src = ("use std.inspect.{InspectError," + function + "}\n"

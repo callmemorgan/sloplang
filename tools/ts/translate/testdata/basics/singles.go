@@ -46,7 +46,8 @@ func singles() {
 		c := a
 		c -= b
 		c++
-		steps = bits(steps, a+b, a*b, a/b, -c, a*b+c)
+		// Require two roundings even when Go can fuse multiply and add.
+		steps = bits(steps, a+b, a*b, a/b, -c, float32(a*b)+c)
 
 		n := r.Uint64() >> r.Intn(64)
 		if i%3 == 0 {

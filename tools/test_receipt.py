@@ -250,6 +250,8 @@ fn main()->Unit = {
         self.assertEqual(len(result["modules"]), 1)
 
     def test_inputs_without_a_result(self):
+        # The final comparison must depend on the loop. An optimizer can
+        # discard it if the remainder is compared with a larger constant.
         result = self.receipt("""fn slow(n:usize)->usize !{}
   ensures out==0
 = {
@@ -258,7 +260,7 @@ fn main()->Unit = {
   let mut sum=0
   while i<top decreases top-i { sum=(sum*31+i)%1000003
     i=i+1 }
-  if sum==1000004 then 1 else 0
+  if n==7 && sum==1 then 1 else 0
 }
 fn huge(b:Bool)->usize !{}
   requires b && !b
@@ -448,8 +450,9 @@ fn main()->Unit = {
         done = subprocess.run([ROOT / "slop", "receipt", "--skip", "inputs", "--", "-dash.slop"], cwd=self.work, text=True, capture_output=True, check=False)
         self.assertEqual((done.returncode, done.stderr, done.stdout.split("\n")[0]), (0, "", "-dash.slop: no check failed"))
         name = os.fsencode(self.work) + b"/bad\xff.slop"
-        with open(name, "w") as file:
-            file.write("fn main()->Unit = ()\n")
+        if sys.platform != "darwin":  # APFS cannot store a non-UTF-8 name.
+            with open(name, "w") as file:
+                file.write("fn main()->Unit = ()\n")
         done = subprocess.run([ROOT / "slop", "receipt", name], capture_output=True, check=False)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (2, b"", f"slop receipt: the name of {self.work}/bad\ufffd.slop is not UTF-8\n".encode()))
         done = subprocess.run(["sh", "-c", f"exec '{ROOT}/slop' receipt main.slop --json >&-"], cwd=self.work, capture_output=True, check=False)

@@ -154,16 +154,20 @@ fn main(in src:[u8])->Unit = match pattern(src,false) {
 }
 """
         a = b"a" * 40
-        choices = b"|".join([b"x{100}(y)?z*"] * 1000)
+        # Darwin's TRE expands long optional runs and has a smaller
+        # compiled-pattern limit. It also requires grouped repetitions.
+        darwin = sys.platform == "darwin"
+        choices = b"|".join([b"x{100}(y)?z*"] * (100 if darwin else 1000))
+        classes = 1000 if darwin else 5000
         accepted = (
-            (b"^a{0,200}$", a), (b"a?" * 4000, a), (b"(" * 1000 + b"a" + b")" * 1000, a),
-            (b"^((a{1,9}){1,9}){1,9}$", a), (b"^a{2}{4}{5}$", a),
+            (b"^a{0,200}$", a), (b"a?" * (300 if darwin else 4000), a), (b"(" * 1000 + b"a" + b")" * 1000, a),
+            (b"^((a{1,9}){1,9}){1,9}$", a), (b"^((a{2}){4}){5}$" if darwin else b"^a{2}{4}{5}$", a),
             # Alternatives do not add up. sgrep wraps a long list for -x and -w.
             (choices, b"x" * 100), (b"^(" + choices + b"|a+)$", a),
             (b"(" + choices + b"|a{40})([^[:alnum:]_]|$)", a),
             # None of these characters is an operator.
             (rb"\(\*" * 5000, b"(*" * 5000), (b"[](?+*{|]" * 5000, b"(" * 5000),
-            (b"[^](?+*{|]" * 5000, b"b" * 5000), (b"[[:alpha:](*{]" * 5000, b"b" * 5000),
+            (b"[^](?+*{|]" * 5000, b"b" * 5000), (b"[[:alpha:](*{]" * classes, b"b" * classes),
         )
         # Other libraries stop at 255 copies and lack these collating forms.
         if os.sysconf("SC_RE_DUP_MAX") >= 30000:
