@@ -478,7 +478,7 @@ fn main()->Unit = {
                 self.assertEqual(code.count(b'"requires clause"'), tested)
                 self.assertNotIn(b"slop_proved_", code)
 
-    def test_a_proved_loop_still_shows_its_progress(self):
+    def test_a_proved_loop_drops_its_progress_check(self):
         text = """fn skip(in a:[u8],from:usize)->usize requires from<=a.len ensures from<=out && out<=a.len = {
   let mut i=from
   while i<a.len && a[i]==32 invariant from<=i && i<=a.len decreases a.len-i { i=i+1 }
@@ -495,27 +495,30 @@ fn exact(n:usize)->usize ensures out==n = {
   while k!=n invariant k<=n decreases n-k { k=k+1 }
   k
 }
+fn stuck(n:usize)->usize = {
+  let mut k=0
+  while k<n decreases n-k { if k==2 { k=k } else { k=k+1 } }
+  k
+}
 """
-        text += SHOW.format('skip("  x",0)+10*skip("  ",1)+100*meet(9,4)+1000*meet(3,8)+10000*exact(5)')
-        self.assertEqual(self.compare(text), (0, b"53422\n", b""))
-        self.assertEqual(self.states(text), dict(skip="tested", meet="removed", exact="removed"))
+        text += SHOW.format('skip("  x",0)+10*skip("  ",1)+100*meet(9,4)+1000*meet(3,8)+10000*exact(5)+stuck(2)')
+        self.assertEqual(self.compare(text), (0, b"53424\n", b""))
+        self.assertEqual(self.states(text), dict(skip="tested", meet="removed", exact="removed", stuck="loop_decrease"))
         code = one_version(self.prepare()[0])
-        # Skip has this check with and without its other checks. The limit in meet moves, so its check looks different.
-        for line, count in ((b"progress(v_a.len, before, v_i);\n", 2), (b"progress(v_n, before, v_k);\n", 1),
-                            (b"size_t before = sub(v_hi, v_lo);\n", 1)):
-            self.assertEqual(code.count(line), count, line)
-        # Stand in for a wrong proof. The loop may not run forever, not even past its limit.
-        stuck, passed = b"loop measure did not decrease", b"subtraction underflow"
-        for right, wrong, reason in ((b"v_i = add(v_i, ((size_t)1));", b"v_i = v_i;", stuck),
-                                     (b"v_i = add(v_i, ((size_t)1));", b"v_i = 0;", stuck),
-                                     (b"v_k = add(v_k, ((size_t)1));", b"v_k = add(v_k, ((size_t)2));", passed)):
-            broken = code.replace(right, wrong)
-            self.assertNotEqual(broken, code)
-            subprocess.run(["cc", "-std=c11", "-O2", "-pthread", "-I", builds.ROOT / "bootstrap", "-x", "c", "-", "-lm",
-                            "-o", self.output], input=broken, check=True, timeout=60)
-            ran = subprocess.run([self.output], capture_output=True, timeout=5)
-            self.assertEqual(ran.returncode, 2)
-            self.assertIn(reason, ran.stderr)
+        # Proved versions of skip, meet, and exact drop their progress checks;
+        # the checked fallback of skip (for callers breaking from<=a.len) and unproved `stuck` keep theirs.
+        self.assertEqual(code.count(b"progress(v_a.len, before, v_i);\n"), 1)
+        self.assertEqual(code.count(b"progress(v_n, before, v_k);\n"), 1)  # only `stuck`, not `exact`
+        self.assertEqual(code.count(b"size_t before = sub(v_hi, v_lo);\n"), 0)
+        # --keep-checks keeps every progress check.
+        kept = one_version(self.prepare(keep=True)[0])
+        self.assertEqual(kept.count(b"progress(v_a.len, before, v_i);\n"), 1)
+        self.assertEqual(kept.count(b"progress(v_n, before, v_k);\n"), 2)
+        self.assertEqual(kept.count(b"size_t before = sub(v_hi, v_lo);\n"), 1)
+        # An unproved loop that fails to decrease still traps at runtime!
+        status, out, error = self.compare(text.replace("stuck(2)", "stuck(4)"))
+        self.assertEqual((status, out), (2, b""))
+        self.assertIn(b"loop measure did not decrease", error)
 
     def test_a_type_named_like_a_function(self):
         text = """type slop_body_0_grow = {n:u8}
@@ -1166,6 +1169,195 @@ sys.exit(verified.main())
         b.write_bytes(bytes(500) + bytes([1]) * 517)
         ran = subprocess.run([self.output, a, b], capture_output=True, timeout=5)
         self.assertEqual((ran.returncode, ran.stdout), (1, b"517\n"))
+
+    def test_per_check_partial_elision_and_sequence_point_soundness(self):
+        # One safe check (a/2 + 1) is elided while an overflowing check (b + 1) is kept and still traps.
+        text = """fn mixed(a b:u8)->u8 = {
+  let safe=a/2+1
+  let risky=b+1
+  if safe<100 then safe+1 else risky
+}
+""" + self.calls("mixed(10,20)", "mixed(250,255)")
+        code, report = self.prepare(text)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["mixed"]["arithmetic"], {"sites": 2, "kept": 1, "overflow_checks": "partial"})
+        self.assertEqual(self.compare(text)[:2], (2, b"7\n"))
+        self.assertIn(b"addition overflow", self.compare(text)[2])
+
+        # Surviving statement-level check guards subsequent code.
+        seq = """fn chained(x:u8)->u8 = {
+  let y=x+2
+  let z=x+1
+  if y>z then z else 0
+}
+""" + self.calls("chained(10)", "chained(254)")
+        _, report = self.prepare(seq)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        # x+2 is kept (traps on 254/255); x+1 is proved from the surviving statement check on x+2.
+        self.assertEqual(rows["chained"]["arithmetic"], {"sites": 1, "kept": 1, "overflow_checks": "partial"})
+        self.assertEqual(self.compare(seq)[:2], (2, b"11\n"))
+        self.assertIn(b"addition overflow", self.compare(seq)[2])
+
+        # CRITICAL C11 soundness: unsequenced sibling operands in one expression must NOT assume each other's checks!
+        # In (x+2) + (10 / (x+1)), C may evaluate the right operand first; eliding x+1 would turn overflow into div-by-zero!
+        unseq = """fn pair_sum(x:u8)->u8 = (x+2)+(10/(x+1))
+fn inc(x:u8)->u8 = x+1
+fn call_unseq(x:u8)->u8 = inc(x)+(x+1)
+""" + self.calls("pair_sum(255)", "call_unseq(255)")
+        code, report = self.prepare(unseq)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        # Both inner x+2 and x+1 in pair_sum MUST remain checked (only the outer sum is provably <= 255 after both finish).
+        self.assertIn(b"slop_int_u8_add(v_x, ((uint8_t){2}))", code)
+        self.assertEqual(code.count(b"slop_int_u8_add(v_x, ((uint8_t){1}))"), 3)
+        self.assertEqual(rows["call_unseq"]["arithmetic"]["overflow_checks"], "kept")
+        self.assertEqual(self.compare(unseq)[0], 2)
+
+    def test_houdini_mut_alloc_summaries_and_soundness_guards(self):
+        # Houdini + mut state + Union-tag callee summary + Vec[Record] + Result[Unit, E]
+        text = """type Tok = Word | End
+type Pair = {k:u32,v:u32}
+type Bad = Oops
+fn step(src:Bytes,mut at:usize)->Result[Tok,Bad] = {
+  if at<src.len {
+    at=at+1
+    return Ok(Word)
+  }
+  Ok(End)
+}
+fn scan(src:Bytes)->Result[usize,Bad] = {
+  let mut at=0
+  let mut n=0
+  while true decreases src.len-at {
+    match step(src,mut at)? {
+      Word => { n=n+1 },
+      End => { break }
+    }
+  }
+  Ok(n)
+}
+fn fill(n:usize)->Vec[Pair] = {
+  let mut out=Vec[Pair]()
+  for i in 0..n { out.push(Pair(u32(i),u32(i))) }
+  move(out)
+}
+fn check_ok(in ps:[Pair])->Result[Unit,Bad] = {
+  if ps.len==0 { return Err(Oops) }
+  let last=ps[ps.len-1]
+  if last.k==0 then Ok() else Ok()
+}
+""" + """fn main()->Unit = {
+  let ps=fill(3)
+  let r=match scan("abc") { Ok(n) => n, Err(e) => 99 }
+  let u=match check_ok(ps) { Ok => 1, Err(e) => 0 }
+  print_num(r+u)
+}
+"""
+        code, report = self.prepare(text)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["step"]["verification"], "source")
+        self.assertEqual(rows["scan"]["verification"], "source")
+        self.assertEqual(rows["scan"]["arithmetic"]["overflow_checks"], "removed")
+        self.assertEqual(rows["check_ok"]["arithmetic"]["overflow_checks"], "removed")
+        # Both `while` progress check in `scan` and `ps.len-1` in `check_ok` dropped.
+        self.assertNotIn(b"progress(", code)
+        self.assertEqual(self.compare(text), (0, b"4\n", b""))
+
+        # CRITICAL: test_writes while loop that undoes progress must NEVER assume the second loop_decrease check
+        # or drop its progress check! (Note: spin(3) loops forever even with runtime progress checks because the
+        # test resets k before `before = n-k`, so call spin(0) at runtime and assert the C keeps progress + checks.)
+        undo = """fn reset(mut k:usize)->Bool = {
+  k=0
+  true
+}
+fn spin(n:usize,x:u8)->u8 = {
+  let mut k=0
+  while reset(mut k) && k<n decreases n-k { k=k+1 }
+  x+1
+}
+""" + SHOW.format("widen(spin(0,255))")
+        code, report = self.prepare(undo)
+        self.assertIn(b"progress(", code)
+        self.assertIn(b"slop_int_u8_add(v_x, ((uint8_t){1}))", code)
+        status, out, error = self.compare(undo)
+        self.assertEqual((status, out), (2, b""))
+        self.assertIn(b"addition overflow", error)
+
+        # CRITICAL: A failed `prove` statement must NEVER be assumed by SafetyCheck!
+        bad_prove = """fn lie(x:u8)->u8 = {
+  prove x<10
+  x+1
+}
+""" + SHOW.format("widen(lie(255))")
+        code, report = self.prepare(bad_prove)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["lie"]["arithmetic"]["overflow_checks"], "kept")
+        self.assertEqual(self.compare(bad_prove)[0], 2)
+        self.assertIn(b"addition overflow", self.compare(bad_prove)[2])
+
+        # CRITICAL: Callee summary relying on a private `where` record rule is invalidated by settle when a builder is unproved!
+        bad_rule = """type Digit = private {n:u8} where n<10
+fn make_bad(n:u8)->Digit = Digit(n)
+fn read_digit(d:Digit)->u8 = d.n
+fn use_digit(n:u8)->u8 = read_digit(make_bad(n))+200
+""" + SHOW.format("widen(use_digit(200))")
+        code, report = self.prepare(bad_rule)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["use_digit"]["arithmetic"]["overflow_checks"], "kept")
+        self.assertEqual(self.compare(bad_rule)[0], 2)
+        self.assertIn(b"addition overflow", self.compare(bad_rule)[2])
+
+        # CRITICAL: Determinism across PYTHONHASHSEED=0..3 with Houdini + summaries + partial elision.
+        self.source.write_text(text)
+        reports = set()
+        self.env["PYTHON"] = builds.open_python(self.work)
+        for seed in range(4):
+            self.env["PYTHONHASHSEED"] = str(seed)
+            reports.add(self.call("check", "--partial", "--json", self.source).stdout)
+        self.assertEqual(len(reports), 1)
+
+        # CRITICAL (review Finding #1): Ill-formed handwritten loop invariant (div-by-0 / OOB / byte out-of-range)
+        # must NOT be accepted by Houdini or promoted to `verification: "source"`.
+        for bad_inv in (
+            """fn bad_div(x y k:usize)->usize = {
+  let mut i=0
+  while i<k invariant x/y==x/y && i<=k decreases k-i { i=i+1 }
+  i
+}
+""" + SHOW.format("bad_div(4,2,3)"),
+            """fn bad_oob(in a:[u8],k:usize)->usize = {
+  let mut i=0
+  while i<k invariant (a.len==0 ==> a[0]<256) && i<=k decreases k-i { i=i+1 }
+  i
+}
+""" + SHOW.format('bad_oob("",0)'),
+            """fn bad_byte(x k:usize)->usize = {
+  let mut i=0
+  while i<k invariant byte(x).len==1 && i<=k decreases k-i { i=i+1 }
+  i
+}
+""" + SHOW.format("bad_byte(65,2)"),
+        ):
+            with self.subTest(bad_inv=bad_inv.splitlines()[0]):
+                _, rep = self.prepare(bad_inv)
+                fn_row = next(r for r in rep["functions"] if r["file"] == str(self.source) and r["name"] != "main")
+                self.assertEqual(fn_row["verification"], "disabled")
+
+        # CRITICAL (review Finding #2): Transitive Vec-using callee summary propagates storage metadata & _Static_assert.
+        trans_vec = """fn bump(mut a:usize)->Unit = {
+  let mut v=Vec[u8]()
+  v.push(1)
+  if a<v.len { a=a+1 }
+}
+fn caller(a:usize)->usize = {
+  let mut x=a
+  bump(mut x)
+  x-a
+}
+""" + SHOW.format("caller(0)")
+        code, rep = self.prepare(trans_vec)
+        self.assertEqual(rep["storage"], {"runtime_helpers_sha256": prove_vector.HELPERS})
+        self.assertIn(b"PTRDIFF_MAX == SIZE_MAX/2", code)
+        self.assertEqual(self.compare(trans_vec), (0, b"1\n", b""))
 
 
 if __name__ == "__main__":

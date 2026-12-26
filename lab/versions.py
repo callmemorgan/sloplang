@@ -6,7 +6,7 @@ from .induction import PROOF_ONLY
 
 # The compiler puts all parameters on the first line of a function.
 HEADER = re.compile(rb"\w+ (.*?)\b(slop_\w+)\((.*)\) \{\n")
-PARAMETER = re.compile(rb"\bv_\w+(?=,|$)")
+PARAMETER = re.compile(rb"\b(?:v|slot)_\w+(?=,|$)")
 INDEX = re.compile(rb"\b(?:at\(|SL_VEC_AT\(\w+, )(v_\w+)")
 CUT = re.compile(rb"^\w+ (v_\w+) = .*\b(?:slop_vec_)?slice\(", re.M)
 # A string can hold text that looks like a call.
@@ -150,7 +150,7 @@ def cheap(code, functions):
     """Name the functions that take next to no time. They have no loop or recursion and need no cleaning up."""
     rest = {name: calls(body) for name, body in BUILDER.findall(code)}
     rest.update((b"sl_" + symbol(name), calls(function.split(b"\n", 1)[1])) for (_, name), function in functions
-                if not LOOP.search(function))
+                if not ANY_LOOP.search(function))
     found = set()
     while more := {name for name, called in rest.items()
                    if name not in found and all(other in found or CHEAP.fullmatch(other) for other in called)}:
@@ -158,7 +158,7 @@ def cheap(code, functions):
     return found
 
 
-def for_avx2(function, quick):
+def for_avx2(function, quick, *, original=None):
     """Return the function and a copy of it for processors with AVX2.
 
     A function without effects can always start over. Before a long loop, it
@@ -166,7 +166,21 @@ def for_avx2(function, quick):
     call functions in `quick`. Any other function decides when it starts.
     """
     wide = copy(function, b"slop_avx2_", b"SLOP_AVX2")
-    start, loop = function.index(b"\n") + 1, LOOP.search(function)
+    start = function.index(b"\n") + 1
+    first_any = ANY_LOOP.search(function)
+    loop = LOOP.search(function)
+    if (original is not None and first_any and first_any[0].startswith(b"while ")
+            and (loop is None or first_any.start() < loop.start())):
+        orig = LOOP.search(original)
+        if orig and orig.group(2):
+            passes, measure = orig.group(2), orig.group(3)
+            if first_any[0] == b"while " + passes + b" {":
+                if all(name in quick or CHEAP.fullmatch(name)
+                       for name in calls(function[start:first_any.end()]) + calls(measure)):
+                    test = passes + b" && " + (b"SLOP_LONG_LOOP(%s)" % measure)
+                    pos = first_any.start()
+                    return function[:pos] + when_avx2(b"if (%s) %s\n" % (test, enter(wide))) + function[pos:], wide
+                return function[:start] + when_avx2(b"if (slop_avx2) %s\n" % enter(wide)) + function[start:], wide
     test = b"slop_avx2"
     if loop and all(name in quick or CHEAP.fullmatch(name) for name in calls(function[start:loop.end()])):
         i, passes, measure, inner = loop.groups()

@@ -2024,7 +2024,7 @@ class Check:
         # The native driver reads the input before calling the body.
         # Calls in the body must still have a supported contract or model.
         allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
-        if self.program.storage:
+        if self.program.storage or self.program.data["target"] is None:
             allowed.add("alloc")
         if f.symbol in self.program.dispatchers:
             allowed.update(("alloc", "parallel"))

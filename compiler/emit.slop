@@ -114,6 +114,9 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
 // $0..$2 select children, $* expands a list, $m reads a loop's measure
 // and $T/$i emit a C type and temporary.
 fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
+ let site_start=code_render_begin(id,fmt)
+ let mut m_start=0
+ let mut m_end=0
  let mut start=0
  let mut i=0
  while i<fmt.len decreases fmt.len-i {
@@ -121,6 +124,7 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
    write(fmt[start..i])
    i=i+1
    let key=fmt[i..i+1]
+   m_start=code_slot(key,m_start)
    if key=="*" then {
     let k=node_kind(id)
     let first=if k==KBlock || k==KRangeLoop || k==KLoop then statement_start(id) else 1
@@ -135,11 +139,13 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
    } else if key=="m" then operand(id,after_invariants(id,1))
    else if key=="i" then temp(id)
    else operand(id,widen(fmt[i])-48)
+   m_end=code_slot(key,m_end)
    start=i+1
   }
   i=i+1
  }
  write(fmt[start..i])
+ code_render_end(id,fmt,site_start,m_start,m_end)
 }
 
 fn operation(in self:Compiler,id:usize,k:NodeKind)->Bytes = {

@@ -582,6 +582,13 @@ ty_OutputOffset f_end;
 } ty_Definition;
 SL_LOCAL ty_Definition sl_Definition(ty_NodeId v_node, ty_OutputOffset v_start, ty_OutputOffset v_end) { return (ty_Definition){v_node, v_start, v_end}; }
 typedef struct {
+size_t f_kind;
+ty_NodeId f_node;
+ty_OutputOffset f_start;
+ty_OutputOffset f_end;
+} ty_CheckSite;
+SL_LOCAL ty_CheckSite sl_CheckSite(size_t v_kind, ty_NodeId v_node, ty_OutputOffset v_start, ty_OutputOffset v_end) { return (ty_CheckSite){v_kind, v_node, v_start, v_end}; }
+typedef struct {
 Bytes f_path;
 Bytes f_source;
 Bytes f_disk;
@@ -645,6 +652,7 @@ SlopVec f_definitions;
 size_t f_code_prefix;
 size_t f_code_end;
 SlopVec f_code_parts;
+SlopVec f_code_sites;
 SlopVec f_templates;
 SlopVec f_uses;
 SlopVec f_arguments;
@@ -703,6 +711,7 @@ slop_vec_drop(&state->f_signatures);
 slop_vec_drop(&state->f_parameters);
 slop_vec_drop(&state->f_definitions);
 slop_vec_drop(&state->f_code_parts);
+slop_vec_drop(&state->f_code_sites);
 slop_vec_drop(&state->f_templates);
 slop_vec_drop(&state->f_uses);
 slop_vec_drop(&state->f_arguments);
@@ -1339,6 +1348,10 @@ static size_t sl_code_offset(const Compiler * v_self);
 static void sl_code_preamble(Compiler * v_self);
 static void sl_code_complete(Compiler * v_self);
 static void sl_code_part(Compiler * v_self, size_t v_d, size_t v_start);
+static size_t sl_code_slot(const Compiler * v_self, Bytes v_key, size_t v_previous);
+static size_t sl_code_render_begin(const Compiler * v_self, size_t v_id, Bytes v_fmt);
+static void sl_push_site(Compiler * v_self, size_t v_kind, size_t v_node, size_t v_start, size_t v_end);
+static void sl_code_render_end(Compiler * v_self, size_t v_id, Bytes v_fmt, size_t v_start, size_t v_m_start, size_t v_m_end);
 static void sl_write_module_map(const Compiler * v_self, Buffer v_dst);
 static void sl_mapped_program(Compiler * v_self);
 static ty_Lookahead sl_scan_one(Bytes v_src, size_t v_start, bool v_newline);
@@ -5646,9 +5659,15 @@ static void sl_render(Compiler * v_self, size_t v_id, Bytes v_fmt) {
 (void)v_self;
 (void)v_id;
 (void)v_fmt;
-ty_Type t_146;
-size_t t_219;
+ty_Type t_170;
+size_t t_243;
 {
+size_t v_site_start = sl_code_render_begin(v_self, v_id, v_fmt);
+(void)v_site_start;
+size_t v_m_start = ((size_t)0);
+(void)v_m_start;
+size_t v_m_end = ((size_t)0);
+(void)v_m_end;
 size_t v_start = ((size_t)0);
 (void)v_start;
 size_t v_i = ((size_t)0);
@@ -5661,6 +5680,7 @@ sl_write(v_self, slice(v_fmt, v_start, v_i));
 v_i = add(v_i, ((size_t)1));
 Bytes v_key = slice(v_fmt, v_i, add(v_i, ((size_t)1)));
 (void)v_key;
+v_m_start = sl_code_slot(v_self, v_key, v_m_start);
 if (equal(v_key, SL_BYTES("*"))) {
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
@@ -5674,7 +5694,7 @@ if (equal(v_key, SL_BYTES("\077"))) {
 {
 size_t v_test = sl_child(v_self, v_id, ((size_t)0));
 (void)v_test;
-if (((sl_is_kind(v_self, v_test, sl_KCompare()) && (t_146 = sl_inferred_type(v_self, sl_child(v_self, v_test, ((size_t)0))), (!eq_Type(t_146, sl_TBytes())))) && (!sl_needs_steps(v_self, v_test)))) {
+if (((sl_is_kind(v_self, v_test, sl_KCompare()) && (t_170 = sl_inferred_type(v_self, sl_child(v_self, v_test, ((size_t)0))), (!eq_Type(t_170, sl_TBytes())))) && (!sl_needs_steps(v_self, v_test)))) {
 sl_operand(v_self, v_id, ((size_t)0));
 } else {
 sl_render(v_self, v_id, SL_BYTES("($0)"));
@@ -5692,12 +5712,13 @@ sl_operand(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1)));
 if (equal(v_key, SL_BYTES("i"))) {
 sl_temp(v_self, v_id);
 } else {
-sl_operand(v_self, v_id, (t_219 = sl_widen(at(v_fmt, v_i)), sub(t_219, ((size_t)48))));
+sl_operand(v_self, v_id, (t_243 = sl_widen(at(v_fmt, v_i)), sub(t_243, ((size_t)48))));
 }
 }
 }
 }
 }
+v_m_end = sl_code_slot(v_self, v_key, v_m_end);
 v_start = add(v_i, ((size_t)1));
 }
 }
@@ -5705,6 +5726,7 @@ v_i = add(v_i, ((size_t)1));
 progress(v_fmt.len, before, v_i);
 }
 sl_write(v_self, slice(v_fmt, v_start, v_i));
+sl_code_render_end(v_self, v_id, v_fmt, v_site_start, v_m_start, v_m_end);
 }
 }
 static Bytes sl_operation(const Compiler * v_self, size_t v_id, ty_NodeKind v_k) {
@@ -22006,6 +22028,118 @@ SL_VEC_PUSH(ty_Definition, &v_self->f_code_parts, ((t_36 = sl_NodeId(v_d), t_40 
 }
 }
 }
+static size_t sl_code_slot(const Compiler * v_self, Bytes v_key, size_t v_previous) {
+(void)v_self;
+(void)v_key;
+(void)v_previous;
+return (((v_self->f_config).f_module_map && equal(v_key, SL_BYTES("m"))) ? sl_buf_size(v_self->f_output) : v_previous);
+}
+static size_t sl_code_render_begin(const Compiler * v_self, size_t v_id, Bytes v_fmt) {
+(void)v_self;
+(void)v_id;
+(void)v_fmt;
+return ((v_self->f_config).f_module_map ? sl_buf_size(v_self->f_output) : ((size_t)0));
+}
+static void sl_push_site(Compiler * v_self, size_t v_kind, size_t v_node, size_t v_start, size_t v_end) {
+(void)v_self;
+(void)v_kind;
+(void)v_node;
+(void)v_start;
+(void)v_end;
+ty_NodeId t_22;
+ty_OutputOffset t_26;
+SL_VEC_PUSH(ty_CheckSite, &v_self->f_code_sites, ((t_22 = sl_NodeId(v_node), t_26 = sl_OutputOffset(v_start), sl_CheckSite(v_kind, t_22, t_26, sl_OutputOffset(v_end)))));
+}
+static void sl_code_render_end(Compiler * v_self, size_t v_id, Bytes v_fmt, size_t v_start, size_t v_m_start, size_t v_m_end) {
+(void)v_self;
+(void)v_id;
+(void)v_fmt;
+(void)v_start;
+(void)v_m_start;
+(void)v_m_end;
+Bytes t_143;
+size_t t_205;
+size_t t_255;
+size_t t_260;
+size_t t_325;
+size_t t_414;
+{
+if ((v_self->f_config).f_module_map) {
+{
+size_t v_end = sl_buf_size(v_self->f_output);
+(void)v_end;
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+if (((eq_NodeKind(v_k, sl_KAdd())) && sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("add(")))) {
+sl_push_site(v_self, ((size_t)1), v_id, v_start, add(v_start, ((size_t)3)));
+} else {
+if (((eq_NodeKind(v_k, sl_KSub())) && sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("sub(")))) {
+sl_push_site(v_self, ((size_t)1), v_id, v_start, add(v_start, ((size_t)3)));
+} else {
+if (((eq_NodeKind(v_k, sl_KBinary())) && sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("sl_mul(")))) {
+sl_push_site(v_self, ((size_t)1), v_id, v_start, add(v_start, ((size_t)6)));
+} else {
+if (((((eq_NodeKind(v_k, sl_KAdd())) || (eq_NodeKind(v_k, sl_KSub()))) || ((eq_NodeKind(v_k, sl_KBinary())) && (t_143 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_143, SL_BYTES("*"))))) && ((sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("_add(")) || sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("_sub("))) || sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("_mul("))))) {
+{
+size_t v_prefix = add(((size_t)9), (sl_type_key(sl_inferred_type(v_self, v_id))).len);
+(void)v_prefix;
+if (v_start>=v_prefix) {
+{
+(t_205 = sub(v_start, v_prefix), sl_push_site(v_self, ((size_t)1), v_id, t_205, add(v_start, ((size_t)4))));
+}
+}
+}
+} else {
+if (((eq_NodeKind(v_k, sl_KLoop())) && sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("while $\077 {\nsize_t before = $m;\n")))) {
+{
+if (((v_m_start>=((size_t)16)) && (v_m_end>=v_m_start))) {
+{
+(t_255 = sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1))), t_260 = sub(v_m_start, ((size_t)16)), sl_push_site(v_self, ((size_t)2), t_255, t_260, add(v_m_end, ((size_t)2))));
+}
+}
+}
+} else {
+if (((eq_NodeKind(v_k, sl_KLoop())) && sl_starts_with(v_fmt, ((size_t)0), SL_BYTES("before = $m;\n}\n")))) {
+{
+size_t v_measure = sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1)));
+(void)v_measure;
+if ((((!sl_needs_steps(v_self, v_measure)) && (v_m_start>=((size_t)26))) && (v_m_end>=v_m_start))) {
+{
+(t_325 = sub(v_m_start, ((size_t)26)), sl_push_site(v_self, ((size_t)2), v_measure, t_325, add(v_m_end, ((size_t)4))));
+}
+}
+}
+} else {
+if (equal(v_fmt, SL_BYTES("progress($0, before, $1);\n}\n"))) {
+{
+if (v_end>=add(v_start, ((size_t)2))) {
+{
+sl_push_site(v_self, ((size_t)3), v_id, v_start, sub(v_end, ((size_t)2)));
+}
+}
+}
+} else {
+if (((eq_NodeKind(v_k, sl_KLoop())) && ((equal(v_fmt, SL_BYTES("require($m < before, \"loop measure did not decrease\");\n}\n")) || equal(v_fmt, SL_BYTES("SL_PROGRESS_PROVEN(before, $m);\n}\n"))) || equal(v_fmt, SL_BYTES("SL_RISE_PROVEN(before, $m);\n}\n"))))) {
+{
+if (v_end>=add(v_start, ((size_t)2))) {
+{
+(t_414 = sl_child(v_self, v_id, sl_after_invariants(v_self, v_id, ((size_t)1))), sl_push_site(v_self, ((size_t)3), t_414, v_start, sub(v_end, ((size_t)2))));
+}
+}
+}
+} else {
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
 static void sl_write_module_map(const Compiler * v_self, Buffer v_dst) {
 (void)v_self;
 (void)v_dst;
@@ -22037,6 +22171,25 @@ sl_driver_number(v_dst, SL_BYTES(","), (v_part.f_end).f_raw);
 sl_buf_append(v_dst, SL_BYTES("]"));
 }}
 (t_147 = (v_pos==v_self->f_code_end), sl_ensure(t_147, SL_BYTES("incomplete module map")));
+sl_buf_append(v_dst, SL_BYTES("],\"sites\":["));
+{
+size_t v_i = ((size_t)0);
+size_t stop = (v_self->f_code_sites).len;
+for (; v_i < stop; ++v_i) {
+ty_CheckSite v_site = SL_VEC_AT(ty_CheckSite, v_self->f_code_sites, (v_i));
+(void)v_site;
+if (v_i!=((size_t)0)) {
+{
+sl_buf_append(v_dst, SL_BYTES(","));
+}
+}
+sl_driver_number(v_dst, SL_BYTES("["), v_site.f_kind);
+sl_driver_number(v_dst, SL_BYTES(","), sl_source_start(v_self, (v_site.f_node).f_raw));
+sl_driver_number(v_dst, SL_BYTES(","), sl_source_end(v_self, (v_site.f_node).f_raw));
+sl_driver_number(v_dst, SL_BYTES(","), (v_site.f_start).f_raw);
+sl_driver_number(v_dst, SL_BYTES(","), (v_site.f_end).f_raw);
+sl_buf_append(v_dst, SL_BYTES("]"));
+}}
 sl_buf_append(v_dst, SL_BYTES("]}"));
 }
 }

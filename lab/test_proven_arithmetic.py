@@ -192,6 +192,30 @@ fn main()->usize !{}
         for field in ("c_sha256", "arithmetic", "executable_sha256"):
             self.assertEqual(reports[0][field], fresh[field])
 
+    def test_verified_command_drops_proved_while_loop_progress(self):
+        text = """fn count_down(n:usize)->usize !{}
+  ensures out==n
+= {
+  let mut k=0
+  while k<n invariant k<=n decreases n-k { k=k+1 }
+  k
+}
+fn main()->usize !{}
+  ensures out==0
+= if count_down(7)==7 then 0 else 1
+"""
+        removed, report = self.released(text)
+        kept, _ = self.released(text, "--keep-checks")
+        self.assertEqual(report["arithmetic"]["overflow_checks"], "removed")
+        self.assertNotIn("progress(", removed)
+        self.assertNotIn("size_t before = ", removed)
+        self.assertIn("progress(", kept)
+        self.assertIn("size_t before = ", kept)
+        # Both builds produce identical behavior.
+        for code in (removed, kept):
+            self.execute(code, "int main(void) { return sl_0_count_down(7) == 7 ? 0 : 1; }\n")
+
+
 
 if __name__ == "__main__":
     unittest.main()

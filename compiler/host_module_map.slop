@@ -21,6 +21,52 @@ fn code_part(mut self:Compiler,d start:usize)->Unit = {
  }
 }
 
+fn code_slot(in self:Compiler,key:Bytes,previous:usize)->usize =
+ if self.config.module_map && key=="m" then buf_size(self.output) else previous
+
+fn code_render_begin(in self:Compiler,id:usize,fmt:Bytes)->usize =
+ if self.config.module_map then buf_size(self.output) else 0
+
+fn push_site(mut self:Compiler,kind node start end:usize)->Unit =
+ self.code_sites.push(CheckSite(kind,NodeId(node),OutputOffset(start),OutputOffset(end)))
+
+// Record exact C byte ranges for runtime check sites without altering the C.
+// Kind 1: checked arithmetic (+, -, *). Kind 2: while-loop entry measure.
+// Kind 3: while-loop trailing progress check.
+fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start m_start m_end:usize)->Unit = {
+ if self.config.module_map {
+  let end=buf_size(self.output)
+  let k=node_kind(id)
+  if k==KAdd && starts_with(fmt,0,"add(") then push_site(1,id,start,start+3)
+  else if k==KSub && starts_with(fmt,0,"sub(") then push_site(1,id,start,start+3)
+  else if k==KBinary && starts_with(fmt,0,"sl_mul(") then push_site(1,id,start,start+6)
+  else if (k==KAdd || k==KSub || (k==KBinary && spelling(id,1)=="*")) &&
+     (starts_with(fmt,0,"_add(") || starts_with(fmt,0,"_sub(") || starts_with(fmt,0,"_mul(")) then {
+   let prefix=9+type_key(inferred_type(id)).len
+   if start>=prefix { push_site(1,id,start-prefix,start+4) }
+  }
+  else if k==KLoop && starts_with(fmt,0,"while $? {\nsize_t before = $m;\n") then {
+   if m_start>=16 && m_end>=m_start {
+    push_site(2,child(id,after_invariants(id,1)),m_start-16,m_end+2)
+   }
+  }
+  else if k==KLoop && starts_with(fmt,0,"before = $m;\n}\n") then {
+   let measure=child(id,after_invariants(id,1))
+   if !needs_steps(measure) && m_start>=26 && m_end>=m_start {
+    push_site(2,measure,m_start-26,m_end+4)
+   }
+  }
+  else if fmt=="progress($0, before, $1);\n}\n" then {
+   if end>=start+2 { push_site(3,id,start,end-2) }
+  }
+  else if k==KLoop && (fmt=="require($m < before, \"loop measure did not decrease\");\n}\n" ||
+     fmt=="SL_PROGRESS_PROVEN(before, $m);\n}\n" || fmt=="SL_RISE_PROVEN(before, $m);\n}\n") then {
+   if end>=start+2 { push_site(3,child(id,after_invariants(id,1)),start,end-2) }
+  }
+  else ()
+ }
+}
+
 fn write_module_map(in self:Compiler,dst:Buffer)->Unit = {
  driver_number(dst,",\"module_map\":{\"version\":1,\"prefix\":",self.code_prefix)
  driver_number(dst,",\"end\":",self.code_end)
@@ -37,6 +83,17 @@ fn write_module_map(in self:Compiler,dst:Buffer)->Unit = {
   buf_append(dst,"]")
  }
  ensure(pos==self.code_end,"incomplete module map")
+ buf_append(dst,"],\"sites\":[")
+ for i in 0..self.code_sites.len {
+  let site=self.code_sites[i]
+  if i!=0 { buf_append(dst,",") }
+  driver_number(dst,"[",site.kind)
+  driver_number(dst,",",source_start(site.node.raw))
+  driver_number(dst,",",source_end(site.node.raw))
+  driver_number(dst,",",site.start.raw)
+  driver_number(dst,",",site.end.raw)
+  buf_append(dst,"]")
+ }
  buf_append(dst,"]}")
 }
 
