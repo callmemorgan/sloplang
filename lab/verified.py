@@ -159,11 +159,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
         report = program.verify(cache, executable=not library, library=library, target=target)
     except Rejected as exc:
         confirm(command, revision)
-        failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
-        failure.writes = any((fn.name, program.paths[fn.file], mode) ==
-                             (exc.diagnostic.get("function"), exc.diagnostic.get("file"), "exclusive_slice")
-                             for fn in program.functions.values() for _, _, mode in fn.params)
-        raise failure from exc
+        raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     except unknown as exc:
         raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
 
@@ -450,26 +446,11 @@ def run(args):
         print("standalone" if entry is not None else "hosted", sha256(payload).hexdigest())
 
 
-def diagnose(error, as_json, *, allow_skip=True, partial=True, no_verify=True):
-    """Suggest only the verification options that work with this command."""
+def diagnose(error, as_json):
     if as_json:
         print(json.dumps(error.fields), file=sys.stderr)
     else:
         human(explain(error.fields), sys.stderr)
-        if (allow_skip and (partial or no_verify) and error.fields.get("category") == "proof"
-                and not error.fields["code"].startswith("code_")):
-            if not partial:
-                advice = "Use --no-verify to skip the proof."
-            elif getattr(error, "writes", False):
-                # --partial never proves a function that writes to a slice.
-                advice = "--partial builds this function with all its checks and proves the others if it can."
-                if no_verify:
-                    advice += " --no-verify skips every proof."
-            elif no_verify:
-                advice = "Build with --partial to prove what Slop can, or use --no-verify to skip the proof."
-            else:
-                advice = "Build with --partial to prove what Slop can."
-            print("Verification failed. " + advice, file=sys.stderr)
     return error.status
 
 
@@ -543,9 +524,7 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    required = (args.proof or args.no_z3 or args.partial or args.module_proofs or args.recheck
-                or args.require_code_proof or args.baseline or args.library or args.hosted or args.outcomes)
-    return diagnose(error, args.json, allow_skip=not required, partial=not args.cache_dir, no_verify=not args.keep_checks)
+    return diagnose(error, args.json)
 
 
 if __name__ == "__main__":

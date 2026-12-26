@@ -108,12 +108,12 @@ def main():
                        output=args.output, recheck=args.recheck, proof=args.proof, no_z3=args.no_z3)
         verified.human(verified.describe(report, args.json), sys.stdout)
     except verified.Failure as exc:
-        return verified.diagnose(exc, args.json, allow_skip=False)
+        return verified.diagnose(exc, args.json)
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         return verified.diagnose(verified.Failure("code_input", f"cannot check this library. {exc}", 2),
-                                 args.json, allow_skip=False)
+                                 args.json)
     return 0
 
 

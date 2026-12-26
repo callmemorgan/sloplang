@@ -55,6 +55,20 @@ class ProofPolicy(unittest.TestCase):
         self.assertFalse((self.work / "invoked").exists())
         self.assertEqual(self.output.read_bytes(), b"previous")
 
+    def test_a_failed_proof_never_suggests_skipping_it(self):
+        self.source.write_text(BAD)
+        suite = self.work / "cases.tsv"
+        suite.write_text(f"sample\t{self.source.name}\t\t\t\t1\n")
+        for args in [("check", self.source), ("build", self.source, "-o", self.output),
+                     ("run", self.source), ("test", "--suite", suite, "--root", "."),
+                     ("wasm", self.source, "-o", self.output)]:
+            with self.subTest(command=args[0]):
+                failed = self.call(*args, status=2 if args[0] == "test" else 1)
+                report = failed.stdout + failed.stderr
+                self.assertIn(b"the result can violate the postcondition", report)
+                self.assertNotRegex(report, b"--no-verify|--partial")
+        self.assertFalse(self.output.exists())
+
     def test_no_solver_means_no_verified_build(self):
         self.env.update(PYTHON="/missing", CC=self.script("refuse", "touch invoked; exit 75"))
         for args in [("check",), ("run",), ("build", "-o", self.output)]:

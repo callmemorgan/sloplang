@@ -1,8 +1,6 @@
 """A function that writes into its caller's slice, proved with Z3 and without it."""
 
-from contextlib import redirect_stderr
 import copy
-from io import StringIO
 import json
 import os
 import subprocess
@@ -415,24 +413,8 @@ class WritableSlices(unittest.TestCase):
         self.assertTrue(focus.focus_proof.explain(error.fields).startswith(
             f"{self.entry}:{error.fields['line']}:{error.fields['column']} first_line — cannot certify question "))
 
-    def test_the_hint_says_what_partial_does_with_a_function_that_writes(self):
-        def advice(source, **options):
-            with self.assertRaises(verified.Failure) as caught:
-                verified.build_unit(self.unit(source), library=True)
-            with redirect_stderr(StringIO()) as shown:
-                self.assertEqual(verified.diagnose(caught.exception, False, **options), 1)
-            return shown.getvalue().splitlines()[-1]
-
+    def test_a_failed_write_proof_does_not_suggest_skipping_it(self):
         wrong = CLOSE.replace("dst.len-1,0", "dst.len,0")
-        self.assertEqual(advice(wrong), "Verification failed. --partial builds this function with all its checks and proves the "
-                                        "others if it can. --no-verify skips every proof.")
-        self.assertEqual(advice(wrong, partial=False), "Verification failed. Use --no-verify to skip the proof.")
-        other = "pub fn add(a b:u8)->u8 ensures out==a+b = a+b\n"
-        self.assertIn("Build with --partial", advice(other))
-        # Another function in the file can write to one.
-        self.assertIn("Build with --partial", advice(other+CLOSE.replace("pub fn", "fn")))
-
-        # The hint names only what the command can do.
         program = ("fn add(a b:u8)->usize !{} ensures out==usize(a)+usize(b) = usize(a)+usize(b)\n" + wrong.replace("pub fn", "fn") +
                    "fn main()->Unit !{state,io,alloc} ensures stdout==old(stdout) = {\n let mut v=Vec[u8]()\n v.push(1)\n v.push(2)\n"
                    " close(mut v[0..add(1,0)])\n}\n")
@@ -444,19 +426,14 @@ class WritableSlices(unittest.TestCase):
             self.assertEqual(run.returncode, status, run.stderr)
             return (run.stdout + run.stderr).decode()
 
-        self.assertIn("\nVerification failed. --partial builds this function", slop("check"))
+        cache = str(self.entry.parent / "proof-cache")
+        for args in [("check",), ("wasm",), ("check", "--library", "close"), ("check", "--outcomes"),
+                     ("run", "--hosted"), ("check", "--cache-dir", cache, "--keep-checks"),
+                     ("check", "--cache-dir", cache), ("check", "--keep-checks")]:
+            with self.subTest(args=args):
+                self.assertNotRegex(slop(*args), "--partial|--no-verify")
         self.assertIn("1 of 3 functions proved", slop("check", "--partial", status=0))
         self.assertIn("vector index out of range", slop("run", "--partial", status=2))
-        self.assertTrue(slop("wasm").endswith("\nVerification failed. Use --no-verify to skip the proof.\n"))
-        self.assertNotIn("Verification failed", slop("check", "--library", "close"))
-        self.assertNotIn("Verification failed", slop("check", "--outcomes"))
-        self.assertNotIn("Verification failed", slop("run", "--hosted"))
-        cache = str(self.entry.parent / "proof-cache")
-        self.assertNotIn("Verification failed", slop("check", "--cache-dir", cache, "--keep-checks"))
-        self.assertTrue(slop("check", "--cache-dir", cache).endswith("Verification failed. Use --no-verify to skip the proof.\n"))
-        checked = slop("check", "--keep-checks")
-        self.assertIn("Verification failed. --partial builds this function", checked)
-        self.assertNotIn("--no-verify", checked)
 
     def test_old_never_reads_an_owner_that_moved_away(self):
         source = """pub fn f(mut dst:[u8])->Unit !{state,alloc}

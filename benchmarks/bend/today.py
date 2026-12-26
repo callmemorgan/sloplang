@@ -97,10 +97,11 @@ LINES = """fn visit(unused:usize,part:Bytes,base:usize)->usize = {
 fn main(in src:[u8])->usize
 = if arg(0)=="loop" then visit(0,src,0) else sum_chunks(src,10,parse_num(arg(0)),0,visit)
 """
-PICK = """pub type Color = Red | Green | Blue
+COLORS = """pub type Color = Red | Green | Blue
 pub type Maybe = Nothing | Just(Color)
 
-pub fn pick()->Maybe !{}
+"""
+PICK = COLORS + """pub fn pick()->Maybe !{}
   ensures match out { Just(Red) => true, Nothing => false }
 = Just(Green)
 """
@@ -240,9 +241,17 @@ def lost_output(work):
 
 
 def constructor_name(work):
-    done = check(work, "pick", PICK)
-    passed, refused = says(done, VERIFIED, 0), says(done, "pick.slop:")
-    return answer([done], passed and f"{passed}. The contract names Just(Red) and the code returns Just(Green)", "Red" in refused and refused)
+    code = COLORS + """pub fn is_red(value:Maybe)->Bool !{}
+  ensures out==(match value { Just(c) => true, Nothing => false })
+= match value { Just(Red) => true, Nothing => false }
+"""
+    examples = [check(work, "pick", PICK), check(work, "is_red", code)]
+    for done in examples:
+        if passed := says(done, VERIFIED, 0):
+            return True, f"{passed}. Just(Red) also accepts Just(Green)"
+        if not says(done, "Just(x) => match x { Red =>"):
+            raise Unexpected(done)
+    return False, says(examples[0], "Just(Red)")
 
 
 def silent_contract(work):
@@ -269,7 +278,10 @@ def swapped_bits(work):
 
 
 def way_around(work):
-    done = check(work, "bank", BANK.replace("if n<=limit() then n else limit()", "n"))
+    # The old --library diagnostic omitted the advice. Use a plain executable.
+    file = work / "wrong.slop"
+    file.write_text("fn main()->usize ensures out==0 = 1\n")
+    done = ask(work, "check", file)
     broken, advice = says(done, "the result can violate the postcondition"), says(done, "--no-verify") or says(done, "--partial")
     return answer([done], broken and advice, broken if not advice else "")
 

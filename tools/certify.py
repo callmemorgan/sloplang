@@ -79,10 +79,10 @@ def main():
             print(f"{label} {cert['format']} · {cert['witnesses']} witnesses · "
                   f"{cert['refutations']} refutations · {cert['solver_queries']} solver queries")
     except verified.Failure as exc:
-        return verified.diagnose(exc, args.json, allow_skip=False)
+        return verified.diagnose(exc, args.json)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         return verified.diagnose(verified.Failure("certificate_input", f"cannot check this certificate. {exc}", 2),
-                                 args.json, allow_skip=False)
+                                 args.json)
     return 0
 
 

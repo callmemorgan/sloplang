@@ -408,7 +408,7 @@ def job(args, folder):
             raise
         failed = (exc if isinstance(exc, verified.Failure) else
                   verified.Failure("bundle_input", f"cannot check this library. {exc}", 2))
-        return verified.diagnose(failed, args.json, allow_skip=False)
+        return verified.diagnose(failed, args.json)
     report = {"file": str(args.file), **report}
     if args.json:
         print(json.dumps(report))
@@ -464,14 +464,14 @@ def main():
     try:
         status, parts = limits.run(partial(job, args), args.max_seconds, args.max_memory)
     except limits.Exceeded as exc:
-        return verified.diagnose(unfinished(exc.kind, args), args.json, allow_skip=False)
+        return verified.diagnose(unfinished(exc.kind, args), args.json)
     except limits.Stopped as exc:
         return verified.diagnose(verified.Failure(
             "verify_stopped", f"the check stopped before it could finish ({exc}). Slop neither accepted nor refused "
-            "this file", 2), args.json, allow_skip=False)
+            "this file", 2), args.json)
     except OSError as exc:
         return verified.diagnose(verified.Failure("bundle_input", f"cannot check this library. {exc}", 2),
-                                 args.json, allow_skip=False)
+                                 args.json)
     stream = sys.stderr if status else sys.stdout
     for part in parts:
         stream.buffer.write(part)

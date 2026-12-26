@@ -291,8 +291,12 @@ class ProbeTests(unittest.TestCase):
                     self.assertRaises(today.Unexpected, today.probe, "B11")
         for advice, state in (("Use --no-verify", "open"), ("Use --partial", "open"), ("", "closed")):
             told = Ran(1, f"the result can violate the postcondition\n{advice}")
-            with self.subTest(advice), mock.patch.object(today, "check", lambda *a: told):
+            with self.subTest(advice), mock.patch.object(today, "ask", lambda *a: told):
                 self.assertEqual(today.probe("B14")[0], state)
+
+    def test_payload_patterns_and_proof_failures(self):
+        names = ["B10", "B14"]
+        self.assertEqual(self.states(names), dict.fromkeys(names, "closed"))
 
     def test_every_probe_has_an_answer(self):
         states = self.states(list(today.PROBES))
