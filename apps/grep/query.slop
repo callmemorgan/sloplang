@@ -206,53 +206,27 @@ fn contains_folded(q:Query,s:Bytes)->Bool !{} = {
   !is_ascii(s) && regex_test(q.expr,s)
 }
 
-// Search the remaining alternatives in bounded windows. A term may start
-// at the window's last byte and finish in the next one. Limit each search
-// to starts which can still beat the earliest candidate we already have.
-fn folded_tail(terms data:Bytes,from:usize)->usize !{} = {
-  if terms.len==0 { return data.len }
-  if terms.len==1+widen(terms[0]) { return find_ascii_fold(data,from,terms[1..terms.len]) }
-  let mut pos = from
-  while pos<data.len decreases data.len-pos {
-    let stop = if data.len-pos>512 then pos+512 else data.len
-    let mut best = stop
-    let mut i = 0
-    while i<terms.len && best>pos decreases terms.len-i {
-      let size = widen(terms[i])
-      let end = i+1+size
-      let reach = if data.len-best>=size then best+size-1 else data.len
-      let hit = find_ascii_fold(data[0..reach],pos,terms[i+1..end])
-      if hit<best { best=hit }
-      i = end
-    }
-    if best<stop { return best }
-    pos = stop
-  }
-  data.len
-}
-
-// The caller isolates Unicode records and handles inversion. Merge the
-// next hits from two searches, advancing only past the matching record.
-// A rare or absent term never rescans a file for each frequent match.
-pub fn count_folded(set:LiteralSet,data:Bytes,delim:u8,limit:usize)->usize !{} = {
+// Merge the next ASCII hit of each alternative. A record consumes every
+// hit it contains. Keep later hits (and misses) so a frequent term never
+// makes a rare one scan the rest of the subject again.
+pub fn find_folded(set:LiteralSet,data:Bytes,from:usize,mut ahead:Vec[usize])->usize = {
   let terms = set.terms
-  let end = 1+widen(terms[0])
-  let first = terms[1..end]
-  let rest = terms[end..terms.len]
-  let mut pos = 0
-  let mut hits = 0
-  let mut a = 0
-  let mut b = 0
-  while pos<data.len && hits<limit decreases data.len-pos {
-    if pos==0 || a<pos { a=find_ascii_fold(data,pos,first) }
-    if pos==0 || b<pos { b=folded_tail(rest,data,pos) }
-    let hit = if a<b then a else b
-    if hit==data.len { break }
-    hits = hits+1
-    let last = find_byte(data,hit,delim)
-    pos = if last==data.len then last else last+1
+  let mut best = data.len
+  let mut i = 0
+  let mut k = 0
+  while i<terms.len && best>from decreases terms.len-i {
+    let end = i+1+widen(terms[i])
+    if k==ahead.len || ahead[k]<from {
+      let hit = find_ascii_fold(data,from,terms[i+1..end])
+      // A hit at the start wins immediately and is already consumed.
+      if hit==from { return hit }
+      if k==ahead.len then ahead.push(hit) else ahead.set(k,hit)
+    }
+    if ahead[k]<best { best=ahead[k] }
+    k = k+1
+    i = end
   }
-  hits
+  best
 }
 
 pub fn find_set(set:LiteralSet,s:Bytes,from:usize)->usize !{} = {

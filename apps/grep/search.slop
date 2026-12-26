@@ -1,5 +1,5 @@
 use apps.grep.options.{Args,on,text_opt}
-use apps.grep.query.{Query,Hit,next_hit,following,next_row,selected,find_literal,find_set,for_text,sequence_hit,count_folded,part}
+use apps.grep.query.{Query,Hit,next_hit,following,next_row,selected,find_literal,find_set,for_text,sequence_hit,find_folded,part}
 use apps.grep.render.{Format,Extent,expansion,plain,render,rendered_size,render_hits,render_limited,measure,replaced,show_copy,Rewrite,measure_replacement,show_replacement}
 use apps.grep.style.{blanks,path_text,field_number,paint,reset_color,match_color}
 
@@ -141,11 +141,8 @@ fn record_start(data:Bytes,at:usize,delim:u8)->usize !{} = {
 
 // For sparse literal searches, find the hit before locating either line
 // boundary. -c never needs the beginning. -l needs neither boundary.
-fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit prior_lines:usize)->usize = {
+fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit prior_lines:usize,mut ahead:Vec[usize])->usize = {
   let f = job.style
-  if !emit && !job.q.literal && job.q.literals.folded {
-    return count_folded(job.q.literals,data,f.delim,limit)
-  }
   if !emit && job.count && !job.quiet && !job.names && !job.missing && limit==usize_max() &&
       job.q.literals.terms.len==0 && job.q.literals.leads.len>0 && job.q.literals.leads.len<=16 {
     return count_class(data,job.q.literals.leads,f.delim)
@@ -163,6 +160,7 @@ fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit prior_lines:usize)->
       tail = h.end
     } else {
       i = if job.q.literal then find_literal(data,pos,job.q.prefix,job.q.fold)
+        else if job.q.literals.folded then find_folded(job.q.literals,data,pos,mut ahead)
         else find_set(job.q.literals,data,pos)
       tail = if i<data.len && job.q.literal then i+job.q.prefix.len else i
     }
@@ -195,14 +193,15 @@ fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit prior_lines:usize)->
 // Partition the input at record boundaries. A non-ASCII byte only sends
 // its own record to Unicode matching. Classify a block while it is still
 // close to the search cursor, so long ASCII files need no separate pass.
-fn folded_lines(job:Search,path data:Bytes,emit:Bool)->usize = {
+pub fn folded_lines(job:Search,path data:Bytes,emit:Bool,max prior_lines:usize)->usize = {
   let f = job.style
   let stop = job.quiet || job.names || job.missing
   let mut pos = 0
   let mut limit = 0
   let mut hits = 0
-  let mut line = 0
-  while pos<data.len && hits<job.max decreases data.len-pos {
+  let mut line = prior_lines
+  let mut ahead = Vec[usize]()
+  while pos<data.len && hits<max decreases data.len-pos {
     if pos==limit {
       let cut = if data.len-pos>65536 then find_byte(data,pos+65536,f.delim) else data.len
       limit = if cut==data.len then cut else cut+1
@@ -210,8 +209,9 @@ fn folded_lines(job:Search,path data:Bytes,emit:Bool)->usize = {
     let high = find_non_ascii(data[0..limit],pos)
     let start = if high==limit then high else record_start(data,high,f.delim)
     if start>pos {
-      hits = hits+literal_lines(job,path,data[pos..start],emit,job.max-hits,line)
-      if hits==job.max || (stop && hits>0) { break }
+      ahead.clear()
+      hits = hits+literal_lines(job,path,data[pos..start],emit,max-hits,line,mut ahead)
+      if start==data.len || hits==max || (stop && hits>0) { break }
       if emit && f.numbered { line=line+count_byte(data[pos..start],f.delim) }
     }
     if high==limit {
@@ -240,8 +240,9 @@ fn folded_lines(job:Search,path data:Bytes,emit:Bool)->usize = {
 }
 
 fn simple_lines(job:Search,path data:Bytes,emit invert_count ascii:Bool)->usize = {
-  let hits = if !ascii && (job.q.fold || job.q.word || job.q.literals.folded) && job.q.pcre then folded_lines(job,path,data,emit)
-    else literal_lines(job,path,data,emit,job.max,0)
+  let mut ahead = Vec[usize]()
+  let hits = if !ascii && (job.q.fold || job.q.word || job.q.literals.folded) && job.q.pcre then folded_lines(job,path,data,emit,job.max,0)
+    else literal_lines(job,path,data,emit,job.max,0,mut ahead)
   if !invert_count { return hits }
   let delim = job.style.delim
   let tail = if data.len>0 && data[data.len-1]!=delim then 1 else 0
@@ -860,10 +861,10 @@ fn for_subject(job:Search,data:Bytes)->Search !{} = {
     job.count,job.total,job.zero,job.text,job.binary,job.packed)
 }
 
-fn simple_mode(job:Search,emit invert_count:Bool)->Bool !{} = {
+pub fn simple_mode(job:Search,emit invert_count:Bool)->Bool !{} = {
   let f = job.style
   let plain = ((job.q.literal || job.q.sequence.len>0) && job.q.prefix.len>0 && !contains(job.q.prefix,f.delim)) ||
-    job.q.literals.leads.len>0 || (job.q.literals.folded && !emit && job.count)
+    job.q.literals.leads.len>0 || job.q.literals.folded
   plain && (!job.q.word || job.q.literal) && (!job.q.invert || invert_count) && !job.total && !f.crlf &&
     (!emit || (!f.color && !f.column && !f.byte && !f.only && !f.vim && f.format.trim.len==0 && !f.heading &&
       !f.format.replace && f.format.limit==0 && !job.pass && job.before==0 && job.after==0))

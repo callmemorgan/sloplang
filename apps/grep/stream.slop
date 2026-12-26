@@ -2,7 +2,7 @@
 // stop after the last one wanted. Other searches read the whole subject.
 use apps.grep.query.{Hit,selected,for_text,next_hit}
 use apps.grep.render.{plain,render_hits}
-use apps.grep.search.{Search,Style,final_crlf,line_text,row_prefix,unmark,notice,heading,search_decoded}
+use apps.grep.search.{Search,Style,final_crlf,line_text,row_prefix,unmark,notice,heading,search_decoded,simple_mode,folded_lines}
 use std.encoding.{decode,utf16_marked}
 
 // Does the search only ask if any line matches?
@@ -17,6 +17,11 @@ pub fn streamable(job:Search)->Bool = {
 
 fn rows(job:Search,path data:Bytes,lines base limit:usize,flush:Bool)->usize = {
   if job.quiet { return if search_decoded(job,path,data,true,false) then 1 else 0 }
+  // The caller already joined split records. Search the block as a file
+  // unless the user requested a flush after each line.
+  if !flush && job.q.literals.folded && job.q.pcre && simple_mode(job,true,false) {
+    return folded_lines(job,path,data,true,limit,lines)
+  }
   let f = job.style
   let mut hits = 0
   let mut pos = 0

@@ -915,6 +915,30 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-iwo", "red|pep", data=data), b"RED\nred\n")
         self.assertEqual(self.invoke("-ilo", "other|alpine", data=b"\0alpine\n"), b"<stdin>\n")
 
+    def test_folded_set_searches_complete_records_in_files_and_pipes(self):
+        self.require_pcre()
+        # A later alternative can occur first. Hits on the same record
+        # count once, and a hit at the start may leave other terms unseen.
+        rows = [b"x" * 65533 + b"PEAR", b"apple APPLES pear", b"miss", b"apple",
+                "Kite".encode(), b"APPLE", b"Pear", b"z" * 71000 + b"GRAPE"]
+        keep = [1, 2, 4, 5, 6, 7, 8]
+        for sep, flags in ((b"\n", ()), (b"\0", ("--null-data",))):
+            data = sep.join(rows)
+            self.write("fruit", data)
+            numbered = [str(n).encode() + b":" + rows[n - 1] + sep for n in keep]
+            for pats in (("-i", "-e", "apple", "-e", "pear", "-e", "kite", "-e", "grape"),
+                         ("-S", "apple|pear|kite|grape|plum|apples|mango|fig")):
+                with self.subTest(sep=sep, pats=pats):
+                    for paths in ((), ("fruit",)):
+                        self.assertEqual(self.invoke("-n", *flags, *pats, *paths, data=data),
+                                         b"".join(numbered))
+                        self.assertEqual(self.invoke("-nm6", *flags, *pats, *paths, data=data),
+                                         b"".join(numbered[:6]))
+                    self.assertEqual(self.invoke("-c", *flags, *pats, "fruit"), b"7" + sep)
+                    self.assertEqual(self.invoke("-vc", *flags, *pats, "fruit"), b"1" + sep)
+        self.assertEqual(self.invoke("-Fin", "-e", "a|B", "-e", "p.ear", data=b"pear\na\nA|b\np.EAR"),
+                         b"3:A|b\n4:p.EAR\n")
+
     def test_mixed_utf8_file_lists_preserve_unicode_folding_and_word_boundaries(self):
         self.require_pcre()
         self.write("logs/.hidden", "Key listed\n".encode())
