@@ -37,7 +37,10 @@ class HoleTests(unittest.TestCase):
             path.write_text(text)
         args = SimpleNamespace(**{"file": str(self.work / first), "root": None, "std_root": None, "all": False, **options})
         rows = holes.holes(args)["holes"]
-        self.assertNotIn("zq", json.dumps([[row["type"], row["fits"], row["blocked"], row["names"]] for row in rows]))
+        # A related diagnostic can name a file in a temporary folder that happens to contain "zq".
+        prefix = json.dumps(str(self.work) + os.sep)[1:-1]
+        details = json.dumps([[row["type"], row["fits"], row["blocked"], row["names"]] for row in rows])
+        self.assertNotIn("zq", details.replace(prefix, ""))
         return rows
 
     def types(self, source, *types):

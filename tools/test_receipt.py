@@ -458,6 +458,27 @@ fn main()->Unit = {
         done = run()
         self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function one\n"))
 
+    def test_a_signal_delivered_to_a_worker(self):
+        """Only the main thread can run the handler, even when a worker gets the signal."""
+        (self.work / "main.slop").write_text("fn main()->Unit = ()\n")
+        script = f"""
+import signal, sys, threading, time
+sys.path.insert(0, {str(ROOT / "tools")!r})
+import receipt
+
+def blocked(self):
+    time.sleep(.1)
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+    while not self.commands.stopped:
+        time.sleep(.01)
+
+receipt.Receipt.run_inputs = blocked
+sys.exit(receipt.main())
+"""
+        done = subprocess.run([sys.executable, "-c", script, "main.slop", "--skip", "proof"],
+                              cwd=self.work, capture_output=True, timeout=10)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (143, b"", b""))
+
     def test_a_signal_stops_every_check(self):
         """The proof, the test and the generated inputs all run when only the tool itself gets the signal."""
         source = """use std.fs.{replace_durable}
@@ -475,22 +496,34 @@ fn main()->Unit = {
   print_num(slow(1))
 }
 """
-        temporary, ready = self.work / "tmp", self.work / "ready"
-        temporary.mkdir()
         (self.work / "main.slop").write_text(source)
-        (self.work / "tests.tsv").write_text(f"t\t{self.work}/main.slop\t\t\t\t0\t{ready}\n")
         for number, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
             with self.subTest(number=number):
-                process = subprocess.Popen([sys.executable, ROOT / "tools/receipt.py", "main.slop", "--suite", "tests.tsv",
-                                            "--timeout", "90000"], cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           env=dict(os.environ, TMPDIR=str(temporary)), preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-                while not ready.exists() and process.poll() is None:
-                    time.sleep(.02)
-                process.send_signal(number)
-                output, errors = process.communicate(timeout=30)
-                self.assertEqual((process.returncode, output, errors), (code, b"", b""))
-                self.assertEqual(list(temporary.iterdir()), [])
-                ready.unlink()
+                temporary, ready = self.work / number.name, self.work / f"ready-{number.name}"
+                temporary.mkdir()
+                (self.work / "tests.tsv").write_text(f"t\t{self.work}/main.slop\t\t\t\t0\t{ready}\n")
+                command = [sys.executable, ROOT / "tools/receipt.py", "main.slop", "--suite", "tests.tsv", "--timeout", "90000"]
+                with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      env=dict(os.environ, TMPDIR=str(temporary)), start_new_session=True,
+                                      preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) as process:
+                    try:
+                        deadline = time.monotonic() + 30
+                        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                            time.sleep(.02)
+                        self.assertTrue(ready.exists())
+                        process.send_signal(number)
+                        output, errors = process.communicate(timeout=30)
+                        self.assertEqual((process.returncode, output, errors), (code, b"", b""))
+                        self.assertEqual(list(temporary.iterdir()), [])
+                    finally:
+                        ready.unlink(missing_ok=True)
+                        if process.poll() is None:
+                            # Only on failure, stop the other commands ourselves.
+                            os.killpg(process.pid, signal.SIGTERM)
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
 
 
 if __name__ == "__main__":

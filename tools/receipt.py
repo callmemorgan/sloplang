@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from hashlib import sha256
 import json
 import os
@@ -346,7 +346,12 @@ class Receipt:
                     if check in skipped:
                         self.record(check, "skipped", skipped[check])
                     else:
-                        getattr(self, check)(running[check].result())
+                        # A signal delivered to a worker needn't wake the main thread.
+                        # Give Python a chance to run its handler even if the check hangs.
+                        future = running[check]
+                        while not future.done():
+                            wait([future], timeout=.1)
+                        getattr(self, check)(future.result())
             except BaseException:
                 self.commands.stop()
                 raise
