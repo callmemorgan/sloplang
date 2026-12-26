@@ -343,6 +343,7 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   // lines match. PCRE2 is far slower on malformed text, so a block stops there.
   // The line where a block stops, even halfway, is always tested on its own.
   let mut stop = 0
+  let mut retry = 0
   let mut left = 0
   let mut right = 0
   let mut n = 0
@@ -352,10 +353,16 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut hits = 0
   let mut count = 0
   while pos<data.len decreases data.len-pos {
-    let idle = q.scan && n-last>=16
+    let mut idle = q.scan && n-last>=16 && n>=retry
     if idle && pos>=stop {
       let most = if data.len-pos>16384 then pos+16384 else data.len
       stop = pos+utf8_error(data[pos..most])
+      // In a file with a bad byte on nearly every line, looking ahead
+      // would just make a second search of the same line each time.
+      if stop<most && stop-pos<256 {
+        retry = n+64
+        idle = false
+      }
     }
     if after==0 && (skip || idle) {
       // Cache the next candidate for each literal so repeated hits in
