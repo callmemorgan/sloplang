@@ -1,7 +1,7 @@
-use apps.grep.sequence.{Scan,sequence,sequence_end}
+use apps.grep.sequence.{Scan,sequence,sequence_end,after_class}
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,class_body,inline_flags,open_group,blank}
-use apps.grep.terms.{Mode,term_tree,term_hit}
+use apps.grep.terms.{Mode,term_tree,term_hit,valid_edges}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern,byte_pattern}
 use std.result.{map_error}
@@ -9,7 +9,7 @@ use std.result.{map_error}
 // Keep a required literal when possible, so that a fast byte
 // search can skip whole lines before asking the regex engine for a match.
 pub type LiteralSet = {terms:Bytes,leads:Bytes,folded:Bool}
-pub type Query = {literal:Bool,prefix:Bytes,alternate:Bytes,expr:Pattern,word:Bool,invert:Bool,empty:Bool,multiline:Bool,shift:usize,behind:Bool,fold:Bool,pcre:Bool,ascii_only:Bool,initial:Bool,literals:LiteralSet,sequence:Bytes,tree:Bytes,scan:Bool}
+pub type Query = {literal:Bool,prefix:Bytes,alternate:Bytes,expr:Pattern,word:Bool,invert:Bool,empty:Bool,multiline:Bool,shift:usize,behind:Bool,fold:Bool,pcre:Bool,ascii_only:Bool,initial:Bool,literals:LiteralSet,sequence:Bytes,tree:Bytes,scan:Bool,unicode_word:Bool}
 pub type Hit = {found:Bool,start:usize,end:usize,from:usize}
 
 // A top-level literal run in a concatenation has to occur somewhere on
@@ -144,6 +144,17 @@ fn first_literal(s:Bytes)->Bytes !{} = {
 fn literal_set(exprs:WordMap,fixed fold:Bool)->LiteralSet !{alloc,state} = {
   let none = LiteralSet("","",false)
   let n = map_len(exprs)
+  // For a single plain class the leading bytes are the complete terms.
+  // Keep ranges, escapes and nested syntax with the regex engine.
+  if !fixed && !fold && n==1 {
+    let s=map_key(exprs,0)
+    if s.len>2 && s[0]==91 && s[s.len-1]==93 && is_ascii(s) {
+      let chars=s[1..s.len-1]
+      if chars.len<=128 && find_any(chars,0,"^-[]\\\n\r")==chars.len && !contains(chars,0) {
+        return LiteralSet("",chars,false)
+      }
+    }
+  }
   let minimum = if fold then 1 else 3
   if n>8 || (n<minimum && (fixed || n!=1 || !contains(map_key(exprs,0),124))) { return none }
   let mut terms = byte_vec()
@@ -246,6 +257,7 @@ pub fn count_folded(set:LiteralSet,data:Bytes,delim:u8,limit:usize)->usize !{} =
 
 pub fn find_set(set:LiteralSet,s:Bytes,from:usize)->usize !{} = {
   let terms = set.terms
+  if terms.len==0 { return find_any(s,from,set.leads) }
   let mut pos = from
   while pos<s.len decreases s.len-pos {
     let hit = find_any(s,pos,set.leads)
@@ -534,7 +546,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   // fall back to the already-validated regex.
   let program = if wide || word || whole || fold || fixed then ""
     else if anchor.len>0 then sequence(term,anchor.len+5)
-    else if initial then sequence(term,head.len) else ""
+    else if initial then sequence(term,head.len) else after_class(term,prefix)
   let restricted = !pcre && !bytes && (fold || word || (!literal && alternate.len==0 && tree.len==0 && size>0))
   // Can one search of a block of lines find the next line with a match? Leave
   // out repeats, since (x+)+: can run out of steps on a line without a colon.
@@ -542,7 +554,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   let scan = wide && !multiline && size==1 && !word && !whole && !on(opts,"v") && prefix.len==0 && tree.len==0 &&
     find_any(term,0,"^$*+{")==term.len
   Ok(Query(literal,prefix,alternate,compiled,word && tree.len==0 && (literal || alternate.len>0 || !pcre),on(opts,"v"),
-    size==0,multiline,if (whole || word) && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program,tree,scan))
+    size==0,multiline,if (whole || word) && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program,tree,scan,word && pcre && !bytes && !extended))
 }
 
 // Fast literal rules use byte comparisons on ASCII only. For non-ASCII
@@ -551,7 +563,7 @@ pub fn for_text(q:Query,s:Bytes)->Query !{} = {
   if q.pcre && (q.fold || q.word) && !is_ascii(s) {
     let required = if q.word && !q.fold && q.alternate.len==0 then q.prefix else ""
     let literals = if q.literals.folded then q.literals else LiteralSet("","",false)
-    return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"","",false)
+    return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"","",false,q.unicode_word)
   }
   q
 }
@@ -566,17 +578,22 @@ pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} =
   // The next match may reuse some or all of the preceding match as a
   // left guard. Its body must still begin at or after the search offset.
   let mut pos = if !behind then from else if from>=prefix.len then from-prefix.len else 0
+  let width = if code[0]==132 then widen(code[1]) else 0
+  let program = if width>0 then code[2..code.len] else code
+  if width>s.len-pos { return Hit(false,s.len,s.len,from) }
+  pos = pos+width
   let mut scan = Scan(0,0,0,0)
   while pos<s.len decreases s.len-pos {
-    let start = find_bytes(s,pos,prefix)
-    if start==s.len { break }
-    let body = start+prefix.len
-    scan = sequence_end(code,s,body,scan)
+    let marker = find_bytes(s,pos,prefix)
+    if marker==s.len { break }
+    let start = marker-width
+    let body = if width>0 then start else start+prefix.len
+    scan = sequence_end(program,s,body,scan)
     if scan.end!=usize_max() {
       let first = if behind then body else start
       return Hit(true,first,scan.end,first)
     }
-    pos = start+1
+    pos = marker+1
   }
   Hit(false,s.len,s.len,from)
 }
@@ -585,7 +602,7 @@ pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} =
 // referring to the same hit must see the same subject and starting point.
 pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
   if q.sequence.len>0 { return sequence_hit(q.prefix,q.sequence,q.behind,s,from) }
-  if q.tree.len>0 { return term_hit(q.tree,q.expr,s,from) }
+  if q.tree.len>0 { return term_hit(q.tree,q.expr,s,from,q.unicode_word) }
   if q.empty { return Hit(false,s.len,s.len,from) }
   let mut pos = from
   while pos<=s.len decreases s.len-pos {
@@ -607,7 +624,8 @@ pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
     if i==usize_max() || (literal && i==s.len && q.prefix.len!=0) { break }
     let end = if literal then i+(if right then q.alternate.len else q.prefix.len)
       else regex_capture_end(q.expr,s,pos,q.shift)
-    if !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end]))) {
+    let boundary = !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end])))
+    if boundary && (!q.unicode_word || valid_edges(s,i,end)) {
       return Hit(true,i,end,pos)
     }
     if i==s.len { break }
@@ -655,7 +673,7 @@ pub fn selected(q:Query,s:Bytes)->Bool !{} = {
     let found = has_word(s,a,q.fold) || (b.len>0 && has_word(s,b,false))
     return found!=q.invert
   }
-  let matched = if q.word || q.behind || q.sequence.len>0 || q.tree.len>0 then next_hit(q,s,0).found
+  let matched = if q.word || q.unicode_word || q.behind || q.sequence.len>0 || q.tree.len>0 then next_hit(q,s,0).found
     else if q.literals.folded then contains_folded(q,s)
     else if q.literals.terms.len!=0 then find_set(q.literals,s,0)<s.len
     else if q.alternate.len>0 then find_bytes(s,0,q.prefix)<s.len || find_bytes(s,0,q.alternate)<s.len

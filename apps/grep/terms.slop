@@ -169,26 +169,44 @@ fn after_text(text s:Bytes,start:usize,m:Mode)->usize !{} = {
 
 fn continued(c:u8)->Bool !{} = c>=128 && c<192
 
-// Is there a word character just before or after pos? Beyond ASCII, let the
-// engine test one whole character. Malformed text is never part of a word.
-fn word_before(expr:Pattern,s:Bytes,pos:usize,unicode:Bool)->Bool !{} = {
-  if pos==0 { return false }
-  if s[pos-1]<128 { return part(s[pos-1]) }
+// A Unicode word boundary needs a complete character on either side of
+// the match, unless that side is the beginning or end of the record.
+fn before_start(s:Bytes,pos:usize)->usize !{} = {
   let mut start = pos-1
   while start>0 && continued(s[start]) && pos-start<4 decreases start { start=start-1 }
-  unicode && utf8_error(s[start..pos])==pos-start && regex_test(expr,s[start..pos])
+  start
 }
 
-fn word_after(expr:Pattern,s:Bytes,pos:usize,unicode:Bool)->Bool !{} = {
+fn char_size(c:u8)->usize !{} = if c<224 then 2 else if c<240 then 3 else 4
+
+pub fn valid_edges(s:Bytes,start end:usize)->Bool !{} = {
+  if start>0 && s[start-1]>=128 {
+    let first=before_start(s,start)
+    if utf8_error(s[first..start])!=start-first { return false }
+  }
+  if end==s.len || s[end]<128 { return true }
+  let n=char_size(s[end])
+  n<=s.len-end && utf8_error(s[end..end+n])==n
+}
+
+// A word character or an invalid sequence blocks the boundary.
+fn word_before(expr:Pattern,s:Bytes,pos:usize,unicode strict:Bool)->Bool !{} = {
+  if pos==0 { return false }
+  if s[pos-1]<128 { return part(s[pos-1]) }
+  let start = before_start(s,pos)
+  unicode && (if utf8_error(s[start..pos])!=pos-start then strict else regex_test(expr,s[start..pos]))
+}
+
+fn word_after(expr:Pattern,s:Bytes,pos:usize,unicode strict:Bool)->Bool !{} = {
   if pos==s.len { return false }
   let c = s[pos]
   if c<128 { return part(c) }
-  let size = if c<224 then 2 else if c<240 then 3 else 4
-  unicode && s.len-pos>=size && utf8_error(s[pos..pos+size])==size && regex_test(expr,s[pos..pos+size])
+  let size = char_size(c)
+  unicode && (if s.len-pos<size || utf8_error(s[pos..pos+size])!=size then strict else regex_test(expr,s[pos..pos+size]))
 }
 
 // The end of the match that starts here, or usize_max().
-fn term_end(t:Bytes,expr:Pattern,s:Bytes,start:usize,m:Mode,empty:Bool)->usize !{} = {
+fn term_end(t:Bytes,expr:Pattern,s:Bytes,start:usize,m:Mode,empty strict:Bool)->usize !{} = {
   let records = number(t,257)
   let labels = number(t,261)
   let mut node = records
@@ -209,7 +227,7 @@ fn term_end(t:Bytes,expr:Pattern,s:Bytes,start:usize,m:Mode,empty:Bool)->usize !
       pos = after_text(t[at..at+number(t,node+8)],s,pos,m)
       if pos==usize_max() { break }
     }
-    if term!=0 && term<best && (!m.whole || pos==s.len) && (!m.word || !word_after(expr,s,pos,m.unicode)) {
+    if term!=0 && term<best && (!m.whole || pos==s.len) && (!m.word || !word_after(expr,s,pos,m.unicode,strict)) {
       best = term
       found = pos
     }
@@ -223,7 +241,7 @@ fn term_end(t:Bytes,expr:Pattern,s:Bytes,start:usize,m:Mode,empty:Bool)->usize !
   found
 }
 
-pub fn term_hit(t:Bytes,expr:Pattern,s:Bytes,from:usize)->Hit !{} = {
+pub fn term_hit(t:Bytes,expr:Pattern,s:Bytes,from:usize,strict:Bool)->Hit !{} = {
   let flags = widen(t[256])
   let m = Mode(flags%2==1,flags/2%2==1,flags/4%2==1,flags>=8)
   // An empty term can match before any character.
@@ -236,8 +254,8 @@ pub fn term_hit(t:Bytes,expr:Pattern,s:Bytes,from:usize)->Hit !{} = {
     }
     if m.whole && pos>0 { break }
     let inside = m.unicode && pos<s.len && continued(s[pos])
-    if !inside && (!m.word || !word_before(expr,s,pos,m.unicode)) {
-      let end = term_end(t,expr,s,pos,m,empty)
+    if !inside && (!m.word || !word_before(expr,s,pos,m.unicode,strict)) {
+      let end = term_end(t,expr,s,pos,m,empty,strict)
       if end!=usize_max() { return Hit(true,pos,end,pos) }
     }
     pos = pos+1

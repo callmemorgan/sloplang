@@ -3,6 +3,8 @@
 // match themselves. Opcodes 128/129 encode a class table or a single range,
 // with repeat count zero meaning one or more. 130 checks a final lookahead
 // without consuming it. 131 compares a whole run of literal bytes.
+// A header of 132 and a width puts that many bytes of the match before
+// the literal used to find candidates.
 use apps.grep.dialect.{metacharacters}
 
 fn atom(c:u8)->Bool !{} = c>=32 && c<127 && !contains("[\\]-^",c)
@@ -58,7 +60,11 @@ pub fn sequence(expr:Bytes,start:usize)->Bytes !{alloc,state} = {
         i = i+1
         // A greedy run may need to backtrack into the next atom or
         // lookahead. Leave ambiguous boundaries to the regex engine.
-        if i<s.len && (contains(metacharacters(),s[i]) || word_get(set,widen(s[i]))!=0) { return "" }
+        if i<s.len {
+          let escaped = s[i]==92 && i+1<s.len && contains(metacharacters(),s[i+1])
+          if !escaped && contains(metacharacters(),s[i]) { return "" }
+          if word_get(set,widen(if escaped then s[i+1] else s[i]))!=0 { return "" }
+        }
         if i==s.len && guard.len>0 && word_get(set,widen(guard[0]))!=0 { return "" }
       }
       let range = end-begin==1 || (end-begin==3 && s[begin+1]==45)
@@ -92,6 +98,24 @@ pub fn sequence(expr:Bytes,start:usize)->Bytes !{alloc,state} = {
     vec_extend(mut program,guard)
   }
   vec_bytes(program)
+}
+
+// A fixed number of class members before a literal still leaves only
+// one possible start for each occurrence. Check the full sequence there.
+pub fn after_class(expr literal:Bytes)->Bytes !{alloc,state} = {
+  if literal.len==0 || !starts_with(expr,0,"[") { return "" }
+  let code = sequence(expr,0)
+  if code.len==0 || (code[0]!=128 && code[0]!=129) || code[1]==0 { return "" }
+  let next = if code[0]==128 then 130 else 4
+  if next==code.len { return "" }
+  if code[next]==131 then {
+    if literal.len!=widen(code[next+1]) || !starts_with(code,next+2,literal) { return "" }
+  } else if literal.len!=1 || code[next]!=literal[0] { return "" }
+  let mut encoded = byte_vec()
+  vec_push(mut encoded,132)
+  vec_push(mut encoded,code[1])
+  vec_extend(mut encoded,code)
+  vec_bytes(encoded)
 }
 
 // Wherever an open run is entered, it ends at the same byte and the rest

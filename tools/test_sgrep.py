@@ -930,6 +930,19 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke(*flags, "-l", "key", "logs"), b"logs/.hidden\n")
         self.assertEqual(self.invoke(*flags, "-lw", "word", "logs", status=1), b"")
 
+    def test_unicode_word_boundaries_need_a_complete_neighbor(self):
+        self.require_pcre()
+        data = b"let\x80\n\x80let\nlet\xc3\n\xff let \xff\nlet\xef\xbf\xbd\nlet\xff let\n"
+        expected = b"4:\xff let \xff\n5:let\xef\xbf\xbd\n6:let\xff let\n"
+        tree = "|".join(["let"] + [f"term{i}" for i in range(60)])
+        for pattern in ("let", "let|abc", "l[e]t", tree):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.invoke("-wn", pattern, data=data), expected)
+                self.assertEqual(self.invoke("-wic", pattern, data=data), b"3\n")
+                self.assertEqual(self.invoke("-wo", pattern, data=data), b"let\n" * 3)
+                self.assertEqual(self.invoke("-w", "--no-unicode", pattern, data=data), data)
+                self.assertEqual(self.invoke("-Pw", pattern, data=data), data)
+
     def test_folded_lines_isolate_unicode_records_even_across_blocks(self):
         self.require_pcre()
         pad = b"only\n" * 13107
@@ -943,6 +956,10 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-im2", "key", "mixed"), first + second)
         self.assertEqual(self.invoke("-ic", "key", "mixed"), b"4\n")
         self.assertEqual(self.invoke("-icv", "key", "mixed"), b"13108\n")
+        self.assertEqual(self.invoke("-iwn", "key", "mixed"),
+                         b"13108:" + first + b"13109:" + second + b"13111:kEy\n13112:" + last + b"\n")
+        self.assertEqual(self.invoke("-inm2", "--field-match-separator", "::", "key", "mixed"),
+                         b"13108::" + first + b"13109::" + second)
         self.write("records", b"skip\0" + "Key\0".encode() + b"KEY\0skip")
         self.assertEqual(self.invoke("--null-data", "-i", "key", "records"), "Key\0KEY\0".encode())
 
@@ -1018,6 +1035,46 @@ class GrepTests(AppTests):
                 with self.subTest(path=path, mode=mode):
                     self.assertEqual(self.invoke(mode, "-n", r"key=[0-9]{3}", path),
                                      b"12001:key=123\n12002:key=456\n")
+
+    def test_plain_class_counts_across_blocks_and_records(self):
+        # Exercise every position of the delimiter in a 64-byte block,
+        # adjacent delimiters, matches on both sides of a block boundary,
+        # long misses and an unfinished final record.
+        rows = [b"x" * (63 + i % 2) + (b"a" if i % 3 else b".") for i in range(128)]
+        rows += [b"", b"b" * 193, b"", b"." * 256, b"a" + b"." * 190 + b"e", b"xy", b""] * 13
+        rows += [b"\xffqq", b"..o"]
+        for delim, flags in [(b"\n", ()), (b"\0", ("--null-data",))]:
+            data = delim.join(rows)
+            for chars in (b"a", b"aeiou", b"0123456789abcdef", b"0123456789abcdefg"):
+                expr = "[" + chars.decode() + "]"
+                hits = [i for i, row in enumerate(rows, 1) if any(c in chars for c in row)]
+                with self.subTest(expr=expr, delim=delim):
+                    self.assertEqual(self.invoke("-c", *flags, expr, data=data), str(len(hits)).encode() + delim)
+                    self.assertEqual(self.invoke("-vc", *flags, expr, data=data), str(len(rows) - len(hits)).encode() + delim)
+                    self.assertEqual(self.invoke("-cm2", *flags, expr, data=data), b"2" + delim)
+                    self.assertEqual(self.invoke("-n", *flags, expr, data=data),
+                                     b"".join(str(i).encode() + b":" + rows[i-1] + delim for i in hits))
+            self.assertEqual(self.invoke("-vc", *flags, "[ab]", data=delim * 128), b"128" + delim)
+        self.assertEqual(self.invoke("-c", "[a-z]", data=b"b\nx\nz\n1\n"), b"3\n")
+        self.assertEqual(self.invoke("-c", r"[a\t]", data=b"t\n\t\na\n"), b"2\n")
+
+    def test_numbered_matches_near_the_end_of_long_records(self):
+        rows = [b"." * size + b"hit" for size in (*range(150), 4096, 70001)]
+        for delim, flags in [(b"\n", ()), (b"\0", ("--null-data",))]:
+            data = (delim + b"miss" + delim).join(rows)
+            expected = b"".join(str(i*2+1).encode() + b":" + row + delim for i, row in enumerate(rows))
+            self.assertEqual(self.invoke("-n", *flags, "hit", data=data), expected)
+            self.assertEqual(self.invoke("-n", *flags, "hi[t]", data=data), expected)
+
+    def test_fixed_class_before_a_required_literal(self):
+        data = b"-12-34\n2024-01-02 2025-02-03\n1234-56\n-78\n12021-09-30"
+        expr = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+        self.assertEqual(self.invoke("-n", expr, data=data), b"2:2024-01-02 2025-02-03\n5:12021-09-30\n")
+        self.assertEqual(self.invoke("-o", expr, data=data), b"2024-01-02\n2025-02-03\n2021-09-30\n")
+        self.assertEqual(self.invoke("-c", expr, data=data), b"2\n")
+        self.assertEqual(self.invoke("-on", "[ab]{2}word", data=b"word\nbaawordabword"), b"2:aaword\n2:abword\n")
+        self.assertEqual(self.invoke("-o", "[a]{2}a", data=b"aaaaaa"), b"aaa\naaa\n")
+        self.assertEqual(self.invoke("-o", r"id_[a.]+\.", data=b"id_a.. id_a."), b"id_a..\nid_a.\n")
 
     def test_character_classes_and_shared_prefixes(self):
         data = b"aaab42; aab7; aab19;\naab012;\naab7;\n"
