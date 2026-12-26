@@ -2,7 +2,7 @@
 // before reading any input files. Fields initially share the input and
 // switch to a mutable snapshot on the first write.
 use apps.awk.reader.{Reader,reader,assign,failed,argument,assignment,intern}
-use apps.awk.plan.{parse,readonly,unsupported_var}
+use apps.awk.plan.{parse,readonly,unsupported_var,reserved_keyword}
 use apps.awk.run.{run}
 
 fn assignable(name:Bytes)->Bool = {
@@ -10,6 +10,10 @@ fn assignable(name:Bytes)->Bool = {
  if bad.len!=0 {
   err_bytes("sawk: ")
   err_line(bad)
+  return false
+ }
+ if reserved_keyword(name) || name=="getline" {
+  err_line("sawk: reserved keyword cannot be assigned")
   return false
  }
  if readonly(name) {

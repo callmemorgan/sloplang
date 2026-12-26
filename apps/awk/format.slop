@@ -1,6 +1,15 @@
-use apps.awk.directive.{Spec,mode_code,mode_bytes,spec_flags,append_padded_buf_raw}
+use apps.awk.directive.{Spec,mode_code,mode_bytes,spec_flags,append_padded_buf_raw,apply_alt_float}
 use apps.awk.state.{State,Value,as_num,as_text}
-use apps.awk.values.{numeric_text,byte_code,append_num}
+use apps.awk.values.{numeric_text,byte_code,append_num,scalar_text}
+
+fn upper_ascii(s:Bytes)->Bytes !{alloc,state} = {
+ let mut out=byte_vec()
+ for i in 0..s.len {
+  let c=s[i]
+  vec_push(mut out,if c>=97 && c<=122 then narrow(widen(c)-32) else c)
+ }
+ vec_bytes(out)
+}
 
 fn radix(n base:usize,upper:Bool)->Bytes !{alloc,state} = {
  let digits=if upper then "0123456789ABCDEF" else "0123456789abcdef"
@@ -26,9 +35,8 @@ fn character(v:Value)->Bytes = {
 }
 
 fn signed_digits(scratch:Buffer,n:f64)->Bytes = {
- if n>=real_bits(0,1138753536) { return "9223372036854775807" }
- if n<=real_bits(0,3286237184) { return "-9223372036854775808" }
- if n==real(0) || !real_finite(n) { return "0" }
+ if !real_finite(n) { return scalar_text(n) }
+ if n==real(0) { return "0" }
  let neg=n<real(0)
  let mag=if neg then -n else n
  if real_fits(mag) {
@@ -53,15 +61,12 @@ fn num_digits(n:usize)->usize !{} = {
 // Fast zero-allocation integer formatting straight into `output` for %d/%i.
 pub fn append_signed_fast(output:Buffer,x:f64,width_req digits flags:usize)->Unit = {
  let n=real_trunc(x)
- let capped_pos=n>=real_bits(0,1138753536)
- let capped_neg=n<=real_bits(0,3286237184)
- if capped_pos || capped_neg {
-  let txt=if capped_pos then "9223372036854775807" else "-9223372036854775808"
-  append_padded_buf_raw(output,4,width_req,digits,flags,txt)
+ if !real_finite(n) {
+  append_padded_buf_raw(output,2,width_req,digits,flags,scalar_text(n))
   return ()
  }
- let neg=n<real(0) && n!=real(0) && real_finite(n)
- let mag=if n==real(0) || !real_finite(n) then real(0) else if neg then -n else n
+ let neg=n<real(0) && n!=real(0)
+ let mag=if n==real(0) then real(0) else if neg then -n else n
  if !real_fits(mag) {
   append_padded_buf_raw(output,4,width_req,digits,flags,real_format(n,"f",0))
   return ()
@@ -122,12 +127,23 @@ pub fn append_converted_raw(s:State,output:Buffer,code width_req digits flags:us
  }
  let x=as_num(v)
  if code>=10 {
-  append_padded_buf_raw(output,code,width_req,digits,flags,real_format(x,mode_bytes(code),if precise then digits else 6))
+  let raw=real_format(x,mode_bytes(code),if precise then digits else 6)
+  let txt=if ((flags/32)%2)!=0 then apply_alt_float(raw,code,digits,precise) else raw
+  append_padded_buf_raw(output,code,width_req,digits,flags,txt)
   return Ok(0)
  }
  let n=real_trunc(x)
+ if !real_finite(n) {
+  let txt=if code==9 then upper_ascii(scalar_text(x)) else scalar_text(x)
+  append_padded_buf_raw(output,2,width_req,digits,flags,txt)
+  return Ok(0)
+ }
  let magnitude=if n<real(0) then -n else n
- if !real_fits(magnitude) { return Err("unsigned printf argument out of range") }
+ if !real_fits(magnitude) {
+  let txt=real_format(x,"g",6)
+  append_padded_buf_raw(output,2,width_req,digits,flags,txt)
+  return Ok(0)
+ }
  let word=real_uint(magnitude)
  let unsigned=if n<real(0) then usize_max()-(word-1) else word
  let txt=if code==6 then number_text(unsigned) else radix(unsigned,if code==7 then 8 else 16,code==9)
@@ -145,12 +161,18 @@ pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
  if mode=="c" { return Ok(character(v)) }
  let x=as_num(v)
  if contains("fFeEgG",mode[0]) {
-  return Ok(real_format(x,mode,if spec.precise then spec.digits else 6))
+  let raw=real_format(x,mode,if spec.precise then spec.digits else 6)
+  return Ok(if spec.alternate then apply_alt_float(raw,mode_code(mode[0]),spec.digits,spec.precise) else raw)
  }
  let n=real_trunc(x)
  if mode=="d" || mode=="i" { return Ok(signed_digits(s.scratch,n)) }
+ if !real_finite(n) {
+  return Ok(if mode=="X" then upper_ascii(scalar_text(x)) else scalar_text(x))
+ }
  let magnitude=if n<real(0) then -n else n
- if !real_fits(magnitude) { return Err("unsigned printf argument out of range") }
+ if !real_fits(magnitude) {
+  return Ok(real_format(x,"g",6))
+ }
  let word=real_uint(magnitude)
  let unsigned=if n<real(0) then usize_max()-(word-1) else word
  if mode=="u" then Ok(number_text(unsigned))

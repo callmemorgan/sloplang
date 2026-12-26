@@ -98,12 +98,27 @@ pub fn op_cos()->usize !{} = 89
 pub fn op_atan2()->usize !{} = 90
 pub fn op_rand()->usize !{} = 91
 pub fn op_srand()->usize !{} = 92
+pub fn op_nextfile()->usize !{} = 93
 
 pub fn unsupported_var(name:Bytes)->Bytes !{} = {
  if name=="RS" { return "RS is unsupported; records are separated by newlines" }
  if name=="ARGV" { return "ARGV is unsupported" }
  if name=="ARGC" { return "ARGC is unsupported" }
  if name=="ENVIRON" { return "ENVIRON is unsupported" }
+ if name=="IGNORECASE" { return "IGNORECASE is unsupported" }
+ if name=="FPAT" { return "FPAT is unsupported" }
+ if name=="FIELDWIDTHS" { return "FIELDWIDTHS is unsupported" }
+ if name=="PROCINFO" { return "PROCINFO is unsupported" }
+ if name=="RT" { return "RT is unsupported" }
+ if name=="ARGIND" { return "ARGIND is unsupported" }
+ if name=="ERRNO" { return "ERRNO is unsupported" }
+ if name=="BINMODE" { return "BINMODE is unsupported" }
+ if name=="LINT" { return "LINT is unsupported" }
+ if name=="PREC" { return "PREC is unsupported" }
+ if name=="ROUNDMODE" { return "ROUNDMODE is unsupported" }
+ if name=="TEXTDOMAIN" { return "TEXTDOMAIN is unsupported" }
+ if name=="FUNCTAB" { return "FUNCTAB is unsupported" }
+ if name=="SYMTAB" { return "SYMTAB is unsupported" }
  ""
 }
 
@@ -245,11 +260,12 @@ fn param_node_at(g:Program,fn_id idx:usize)->usize = {
  cur
 }
 
-fn reserved_keyword(name:Bytes)->Bool !{} =
+pub fn reserved_keyword(name:Bytes)->Bool !{} =
  name=="if" || name=="else" || name=="do" || name=="while" || name=="for" ||
- name=="in" || name=="break" || name=="continue" || name=="next" ||
- name=="function" || name=="exit" || name=="return" || name=="delete" ||
- name=="print" || name=="printf"
+ name=="in" || name=="break" || name=="continue" || name=="next" || name=="nextfile" ||
+ name=="function" || name=="func" || name=="exit" || name=="return" || name=="delete" ||
+ name=="print" || name=="printf" || name=="BEGIN" || name=="END" ||
+ name=="BEGINFILE" || name=="ENDFILE"
 
 fn scalar_id(g:Program,name:Bytes)->usize = {
  let pn=formal_node(g,name)
@@ -359,9 +375,8 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
   }
  }
  let is_user=map_has(g.functions,name)
- let reserved=" if else do while for in break continue next function exit return delete print printf getline BEGIN END "
  let is_fwd=!is_user && !builtin_name(name) && identifier(name) &&
-  find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))==reserved.len
+  !reserved_keyword(name) && name!="getline"
  let is_callee=is_user || is_fwd
  let fn_id=if is_user then map_get(g.functions,name) else 0
  if !eat(p,")") {
@@ -500,7 +515,19 @@ fn primary(g:Program,depth:usize)->usize = {
   return x
  }
  if t=="$" {
-  if eat(p,"-") { fail(p,"negative field index") }
+  if eat(p,"-") {
+   let index=if failed(p) then 0 else primary(g,depth+1)
+   let child_op=node_op(g.nodes,index)
+   if child_op==9 || child_op==10 {
+    if (child_op==9 && node_c(g.nodes,index)==1 && node_b(g.nodes,index)==0) ||
+       (child_op==10 && real_bits(node_b(g.nodes,index),node_c(g.nodes,index))==real(0)) {
+     return field_node(g,index)
+    }
+    fail(p,"negative field index")
+    return 0
+   }
+   return field_node(g,build(g,33,index,0,0))
+  }
   let index=if failed(p) then 0 else primary(g,depth+1)
   let child_op=node_op(g.nodes,index)
   if child_op==9 || child_op==10 {
@@ -574,8 +601,8 @@ fn precedence(t:Bytes)->usize =
  else if t=="*" || t=="/" || t=="%" then 8
  else if t=="^" then 10
  else if t=="++" || t=="--" then 11
- else if t=="$" || t=="(" || starts_with(t,0,"\"") || numeric_token(t) ||
-  (identifier(t) && t!="END" && t!="BEGIN" && t!="else" && t!="in") then 6
+ else if t=="$" || t=="(" || t=="!" || starts_with(t,0,"\"") || numeric_token(t) ||
+  (identifier(t) && !reserved_keyword(t)) then 6
  else 0
 
 // Assignment groups right to left. Adjacent terms concatenate.
@@ -611,9 +638,11 @@ fn rest(g:Program,start limit depth:usize,printing:Bool)->usize = {
    let no=expression(g,0,depth+chain+1,printing)
    return build(g,46,id,yes,no)
   }
-  let power=precedence(t)
-  if power<=limit { break }
   let id_op=node_op(g.nodes,id)
+  let raw_power=precedence(t)
+  let is_lval=is_var_op(id_op) || id_op==7 || id_op==8
+  let power=if raw_power==11 && !is_lval then 6 else raw_power
+  if power<=limit { break }
   if numeric_token(t) && (id_op==9 || id_op==10) && src[word_get(p.state,0)]==46 {
    fail(p,"invalid number")
    break
@@ -784,7 +813,7 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
    fail(p,bad)
    return 0
   }
-  if !identifier(t) || readonly(t) || builtin_name(t) || map_has(g.functions,t) {
+  if !identifier(t) || reserved_keyword(t) || readonly(t) || builtin_name(t) || map_has(g.functions,t) {
    fail(p,"expected array or array element")
    return 0
   }
@@ -805,6 +834,11 @@ fn statement(g:Program,records:Bool,depth:usize)->usize = {
   if word_get(p.state,5)!=0 then fail(p,"next inside function")
   else if !records { fail(p,"next outside record rule") }
   return build(g,74,0,0,0)
+ }
+ if eat(p,"nextfile") {
+  if word_get(p.state,5)!=0 then fail(p,"nextfile inside function")
+  else if !records { fail(p,"nextfile outside record rule") }
+  return build(g,93,0,0,0)
  }
  if eat(p,"print") { return print_stmt(g,false,depth) }
  if eat(p,"printf") { return print_stmt(g,true,depth) }
@@ -863,9 +897,8 @@ fn definition(g:Program)->Unit = {
   fail(p,bad_name)
   return ()
  }
- let reserved=" if else do while for in break continue next function exit return delete print printf getline "
  if !identifier(name) || builtin_name(name) || map_has(g.functions,name) ||
-    find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))!=reserved.len {
+    reserved_keyword(name) || name=="getline" {
   fail(p,"invalid or duplicate function name")
   return ()
  }
@@ -881,7 +914,7 @@ fn definition(g:Program)->Unit = {
     fail(p,bad)
     break
    }
-   if !identifier(param) || readonly(param) || formal(g,param)!=0 {
+   if !identifier(param) || reserved_keyword(param) || readonly(param) || formal(g,param)!=0 {
     fail(p,"invalid or duplicate parameter")
     break
    }

@@ -1,6 +1,6 @@
 use apps.awk.plan.{Program,Node,node,symbol,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_cmp_op}
 use apps.awk.reader.{digits,failed}
-use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,changed_fs,refresh_fs,reset_fields,edited,read_field_bytes,make_frame,opt_fs,opt_ofs,opt_ors,failed_state}
+use apps.awk.state.{State,Frame,Row,blank,source,numeric,as_num,as_text,load,load_val,store,store_num,slot,ofs,ors,current_fs,changed_fs,refresh_fs,reset_fields,edited,read_field_bytes,make_frame,opt_fs,opt_ofs,opt_ors,failed_state,skip_file}
 use apps.awk.columns.{line_end,column_span}
 use apps.awk.fields.{Separator,plain_field,field,pair,space_end,skip_space,first_cell,cell,record_field}
 use apps.awk.eval.{eval,execute,condition,exiting,relates_op}
@@ -483,17 +483,17 @@ fn has(s pattern:Bytes)->Bool = pattern.len==0 || find_bytes(s,0,pattern)<s.len
 // Precompute the accepted comparison outcomes before the scan. Short
 // digit strings need no floating conversion, and a nonnumeric field
 // compares lexically to the canonical spelling of the right operand.
-pub type Relation = {less:Bool,equal:Bool,greater:Bool}
+pub type Relation = {less:Bool,equal:Bool,greater:Bool,unordered:Bool}
 
-pub fn relation(op:usize)->Relation !{} = Relation(relates_op(0,op),relates_op(1,op),relates_op(2,op))
+pub fn relation(op:usize)->Relation !{} = Relation(relates_op(0,op),relates_op(1,op),relates_op(2,op),relates_op(3,op))
 
 pub fn integer_match(s digits:Bytes,n:usize,rule:Relation)->Bool = {
  let v=small_uint(s)
  if v!=usize_max() {
   return if v<n then rule.less else if v>n then rule.greater else rule.equal
  }
- let order=if numeric_text(s) then compare_num(parse_real(s),real(n)) else compare_bytes(s,digits)
- if order==0 then rule.less else if order==2 then rule.greater else rule.equal
+ let order=if numeric_text(s) then compare_num(read_number(s),real(n)) else compare_bytes(s,digits)
+ if order==0 then rule.less else if order==2 then rule.greater else if order==1 then rule.equal else rule.unordered
 }
 
 pub fn length_match(len n:usize,rule:Relation)->Bool !{} =
@@ -789,7 +789,7 @@ pub fn scan_prefilter(g:Program,s:State,ranges:Words,rp:RangePlan,prior:Row,src:
  let mut dirty_fields=false
  reset_fields(s)
  let len=src.len
- while pos<len && !failed_state(s.p_state) && !exiting(s) decreases len-pos {
+ while pos<len && !failed_state(s.p_state) && !exiting(s) && !skip_file(s) decreases len-pos {
   if !in_range && !dense {
    let hit=find_bytes(src,pos,lit)
    if hit==len {

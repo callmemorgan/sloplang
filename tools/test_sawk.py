@@ -695,8 +695,10 @@ class AwkTests(AppTests):
         self.assertEqual(self.invoke(script, data=b"1e20 blue\n-1e20 red\n3.25 blue\n"),
                          b"1024 -4 0.5 512\n+inf -inf 0 1e-10 100000000000000000000\n"
                          b"3.25 100000000000000000000 -100000000000000000000\n")
-        self.assertEqual(self.invoke('{s+=$1} END {print s}', data=b"1e300\n1e300\n"),
-                         b"2.00000000000000010500952051041e+300\n")
+        self.assertEqual(
+            self.invoke('{s+=$1} END {print s}', data=b"1e300\n1e300\n"),
+            b"2000000000000000105009520510408840497408937162216318309831708231023604915977816391572742750160895728087408887665767756353885046470720861151289584369573413965696774401853151607475660467589576180118737906469941599890162238077935281760149305485560284989158517577640113685676231338944392773730918801080320\n",
+        )
 
     def test_printf_owned_output_and_sprintf(self):
         program = r'''BEGIN {
@@ -1081,8 +1083,8 @@ class AwkTests(AppTests):
         }'''
         self.assertEqual(
             self.invoke(prog),
-            b"0|0|0|0|-42|42|0|9223372036854775807\n"
-            b"-9223372036854775808|-9223372036854775808|9223372036854774784|9223372036854775807\n"
+            b"0|0|0|0|-42|42|-nan|+inf\n"
+            b"-inf|-9223372036854775808|9223372036854774784|9223372036854775808\n"
             b"[-0007][7    ][+7][ 7][][-0012]\n"
             b"7|0|0\n",
         )
@@ -1308,9 +1310,14 @@ class AwkTests(AppTests):
             b"1 PY foo.bar 7 foo\n2 NONE Makefile 8 Mak\n3 ENV  0 \n4 NONE  0 \n5  a 1 a\n",
         )
         # Streaming printf in eval.slop still evaluates extra args (Bug 8) and rolls back errors.
-        for prog in (r'{ s += $1; printf "%d\n", $1, $1/$2 }', r'{ printf "%u\n", $1 }'):
-            with self.subTest(prog=prog):
-                self.assertEqual(self.invoke(prog, data=b"1e40 0\n", status=2), b"")
+        self.assertEqual(
+            self.invoke(r'{ s += $1; printf "%d\n", $1, $1/$2 }', data=b"1e40 0\n", status=2),
+            b"",
+        )
+        self.assertEqual(
+            self.invoke(r'{ printf "%u\n", $1 }', data=b"1e40 0\n"),
+            b"1e+40\n",
+        )
 
     def test_vm_sub_zero_len_and_nested_side_effects(self):
         # Bug 1: Zero-length literal regexes must never use replace_literal in VM.
@@ -1580,7 +1587,7 @@ class AwkTests(AppTests):
                 'END { print r + 0, NR }',
                 data=b"x\nstart\nskip\nend\nstop\nafter\n",
             ),
-            b"0.33 \n0.33 \n3 5\n",
+            b"0.33 -\n0.33 -\n3 5\n",
         )
         # Conjunction prefilter (/^pub fn / && length($0) > 10).
         self.assertEqual(
@@ -2122,6 +2129,260 @@ class AwkTests(AppTests):
             self.invoke('BEGIN { srand(-0.0); printf "%g\\n", srand(1) }'),
             b"0\n",
         )
+
+    def test_m8_nextfile_and_rejected_keywords_and_vars(self):
+        # Single-file stdin nextfile (VM).
+        self.assertEqual(
+            self.invoke('{ print $1; nextfile } END { print NR, FNR, FILENAME, "[" $0 "]" }',
+                        data=b"a\nb\nc\n"),
+            b"a\n1 1 - [a]\n",
+        )
+        # Multi-file nextfile across VM, getline/run_cursor, prefilter, and guarded batch.
+        with tempfile.TemporaryDirectory() as d:
+            f1 = Path(d) / "f1.txt"
+            f2 = Path(d) / "f2.txt"
+            f1.write_bytes(b"a\nb\nc\n")
+            f2.write_bytes(b"d\ne\n")
+            self.assertEqual(
+                self.invoke(
+                    '{ print FILENAME, NR, FNR, $1; if (FNR == 2) nextfile } '
+                    'END { print "E", NR, FNR, FILENAME, "[" $0 "]" }',
+                    str(f1), str(f2),
+                ),
+                f"{f1} 1 1 a\n{f1} 2 2 b\n{f2} 3 1 d\n{f2} 4 2 e\nE 4 2 {f2} [e]\n".encode(),
+            )
+            self.assertEqual(
+                self.invoke(
+                    '{ print FILENAME, NR, FNR, $1; if (FNR == 1) { r = getline x; print "G", r, x, NR, FNR; nextfile } } '
+                    'END { print "E", NR, FNR, FILENAME, "[" $0 "]" }',
+                    str(f1), str(f2),
+                ),
+                f"{f1} 1 1 a\nG 1 b 2 2\n{f2} 3 1 d\nG 1 e 4 2\nE 4 2 {f2} [d]\n".encode(),
+            )
+            f1.write_bytes(b"no\nhit1\nhit2\n")
+            f2.write_bytes(b"x\nhit3\nhit4\n")
+            self.assertEqual(
+                self.invoke(
+                    '/^hit/ { print FILENAME, NR, FNR, $0; nextfile } '
+                    'END { print "E", NR, FNR, FILENAME }',
+                    str(f1), str(f2),
+                ),
+                f"{f1} 2 2 hit1\n{f2} 4 2 hit3\nE 4 2 {f2}\n".encode(),
+            )
+        self.assertEqual(
+            self.invoke('NR == 1 { print FILENAME, NR, $0; nextfile } END { print "E", NR, FNR }',
+                        data=b"a\nb\nc\n"),
+            b"- 1 a\nE 1 1\n",
+        )
+        # Rejected nextfile placements, reserved keywords, and unsupported gawk variables.
+        for bad in (
+            "BEGIN { nextfile }",
+            "END { nextfile }",
+            "function f() { nextfile } { f() }",
+            "BEGIN = 1",
+            "END = 1",
+            "BEGINFILE { print }",
+            "ENDFILE { print }",
+            "func f() { return 1 }",
+            "function BEGIN() { return 1 }",
+            "function nextfile() { return 1 }",
+            'BEGIN { IGNORECASE = 1; print ("a" ~ /A/) }',
+            'BEGIN { FPAT = "[^,]+" }',
+            'BEGIN { FIELDWIDTHS = "1 2" }',
+            'BEGIN { print PROCINFO["version"] }',
+            "BEGIN { print RT, ARGIND, ERRNO, BINMODE, LINT, PREC, ROUNDMODE, TEXTDOMAIN }",
+            "BEGIN { print length(FUNCTAB), length(SYMTAB) }",
+        ):
+            with self.subTest(bad=bad):
+                p = subprocess.run([self.exe, bad], input=b"x\n", capture_output=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout), (2, b""))
+
+    def test_m8_typed_fields_and_sub_past_nf(self):
+        # Full 53-bit numeric precision on $k in both VM and eval paths.
+        self.assertEqual(
+            self.invoke('{$2=$2*1.1; s+=$2} END{printf "%.2f\\n", s}', data=b"a 1234567\n"),
+            b"1358023.70\n",
+        )
+        self.assertEqual(
+            self.invoke('{getline x; $2=$1*1; s+=$2} END{printf "%.2f\\n", s}',
+                        data=b"1234567.25\nign\n2\nign2\n"),
+            b"1234569.25\n",
+        )
+        # $k prints with OFMT while $0 uses CONVFMT (set before assignment).
+        self.assertEqual(
+            self.invoke('BEGIN{OFMT="%.2f"; CONVFMT="%.3f"} {$2=1.23456789; print $2, "["$0"]"}',
+                        data=b"a b\n"),
+            b"1.23 [a 1.235]\n",
+        )
+        # String typing on $k / $0 after string assignment or sub/gsub.
+        self.assertEqual(
+            self.invoke('{$1="7"; print ($1>50), ($0>50)}', data=b"1\n"),
+            b"1 1\n",
+        )
+        self.assertEqual(
+            self.invoke('{sub(/%/,"",$1); print ($1>9), ($1>50), $1}', data=b"50%\n7%\n"),
+            b"0 0 50\n0 1 7\n",
+        )
+        self.assertEqual(
+            self.invoke('{sub(/%/,"",$0); print ($0>50), ($1>50), $0}', data=b"7%\n"),
+            b"1 0 7\n",
+        )
+        self.assertEqual(
+            self.invoke('{getline x; sub(/%/,"",$1); print ($1>9), ($1>50), $1}',
+                        data=b"50%\nign\n7%\nign2\n"),
+            b"0 0 50\n0 1 7\n",
+        )
+        self.assertEqual(
+            self.invoke('{$0=1.23456789; print ($0==1.23456789), $0, $1}', data=b"a\n"),
+            b"1 1.23457 1.23457\n",
+        )
+        # 0-match sub/gsub on $k beyond NF extends NF with strnum "" without rebuilding $0.
+        self.assertEqual(
+            self.invoke('{n=gsub(/z/,"",$4); print n, NF, "["$0"]", ($3==0), ($3==""), ($4==0), ($4=="")}',
+                        data=b"a   b\n"),
+            b"0 4 [a   b] 0 1 0 1\n",
+        )
+        self.assertEqual(
+            self.invoke('{getline x; n=gsub(/z/,"",$4); print n, NF, "["$0"]", ($3==0), ($3==""), ($4==0), ($4=="")}',
+                        data=b"a   b\nign\n"),
+            b"0 4 [a   b] 0 1 0 1\n",
+        )
+
+    def test_m8_regex_normalization_split_and_newline_ws(self):
+        cases = [
+            (r'{gsub(/[\[\]]/,""); print}', b"[a]\n", b"a\n"),
+            (r'/[\]]/', b"a]b\nc\n", b"a]b\n"),
+            (r'/[\-]/', b"a-b\nc\n", b"a-b\n"),
+            (r'/[\.]/', b"a.b\naxb\n", b"a.b\n"),
+            (r'/[\^]/', b"a^b\na\\b\nc\n", b"a^b\n"),
+            (r'/[\$]/', b"a$b\nc\n", b"a$b\n"),
+            (r'/[\(\)]/', b"(a)\nb\n", b"(a)\n"),
+            (r'/[\001-\037]/', b"\x01\n\x1b\nA\n", b"\x01\n\x1b\n"),
+            (r'/[\d]/', b"d\n1\n\\\n", b"d\n"),
+            (r'/[\w]/', b"w\na\n\\\n", b"w\n"),
+            (r'/[\]-a]/', b"]\n^\n_\na\nb\n", b"]\n^\n_\na\n"),
+            (r'/\x41/', b"A\nB\n", b"A\n"),
+            (r'/\x2e/', b"a.b\naxb\n", b"a.b\n"),
+            (r'/\101/', b"A\nB\n", b"A\n"),
+            (r'/\033/', b"\x1b[31m\nplain\n", b"\x1b[31m\n"),
+            (r'/^\w+$/', b"abc_1\na-b\n", b"abc_1\n"),
+            (r'/a\sb/', b"a b\na\tb\nasb\n", b"a b\na\tb\n"),
+            (r'/{/', b"{\na\n", b"{\n"),
+            (r'/{$/', b"{\n{a\n", b"{\n"),
+            (r'/\${/', b"${\na\n", b"${\n"),
+            (r'/{[^}]*}/', b"{abc}\nabc\n", b"{abc}\n"),
+            (r'{print gsub("{","<")}', b"{a{b}\n", b"2\n"),
+            (r'{sub("^[\\t]+",""); print}', b"\tx\n\ty\n", b"x\ny\n"),
+            (r'BEGIN{print split("ab",p,//)}', b"", b"2\n"),
+            (r'{getline x; print split("ab",p,//)}', b"1\n2\n", b"2\n"),
+            (r'BEGIN{print split("a\nb\tc",p)}', b"", b"3\n"),
+            (r'BEGIN{$0="\na\nb\tc\n"; print NF, $1, $2, $3}', b"", b"3 a b c\n"),
+        ]
+        for prog, inp, want in cases:
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=inp), want)
+
+    def test_m8_printf_huge_numbers_inf_nan_and_parser(self):
+        self.assertEqual(
+            self.invoke(r'BEGIN{printf "%ld %lu %hd %lx %lX %lo %lf %lg\n", 5, 6, 7, 255, 255, 9, 1.5, 2.5}'),
+            b"5 6 7 ff FF 11 1.500000 2.5\n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN{printf "%d %i %d %u %x %X %o %x\n", 2^63, 1e19, -1e19, 1e20, 1e20, 1e20, 1e20, -1}'),
+            b"9223372036854775808 10000000000000000000 -10000000000000000000 1e+20 1e+20 1e+20 1e+20 ffffffffffffffff\n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN{printf "%#g|%#.0f|%#.3g|%#f|%#.0e|%#G|%#g\n", 1, 2, 1.5, 3, 100000, 1e6, 0}'),
+            b"1.00000|2.|1.50|3.000000|1.e+05|1.00000E+06|0.00000\n",
+        )
+        self.assertEqual(
+            self.invoke('BEGIN{print 1e31, -1e31}'),
+            b"9999999999999999635896294965248 -9999999999999999635896294965248\n",
+        )
+        self.assertEqual(
+            self.invoke('$1 > 100 { print "GT", $1 } $1 < 10 { print "LT", $1 }',
+                        data=b"+inf\n-inf\ninf\n+nan\n-nan\nnan\n"),
+            b"GT +inf\nLT -inf\nGT inf\nGT nan\n",
+        )
+        self.assertEqual(
+            self.invoke('{print $1+0, ($1>100), ($1<10), ($1==$1)}',
+                        data=b"+inf\n-inf\n+nan\n-nan\ninf\nnan\n"),
+            b"+inf 1 0 1\n-inf 0 1 1\n+nan 0 0 0\n-nan 0 0 0\n0 1 0 1\n0 1 0 1\n",
+        )
+        self.assertEqual(self.invoke('BEGIN{print "a" !0, "b" !1}'), b"a1 b0\n")
+        self.assertEqual(self.invoke('{print NR "-" ++c[$1]}', data=b"a\nb\na\n"), b"1-1\n2-1\n3-2\n")
+        self.assertEqual(self.invoke('{print $-0, $-0.0}', data=b"a b\n"), b"a b a b\n")
+        self.assertEqual(self.invoke('{print $-1}', data=b"a\n", status=2), b"")
+        self.assertEqual(self.invoke('{print NR++}', data=b"a\n", status=2), b"")
+
+    def test_m8_concat_memory_regression(self):
+        self.assertEqual(
+            self.invoke('BEGIN{for(i=0;i<16000;i++)s=s "abcdefghij"; print length(s)}'),
+            b"160000\n",
+        )
+
+    def test_m8_review_regressions(self):
+        # 1. fast.slop integer_match NaN ordering (==, !=, <=, >=, <, >).
+        self.assertEqual(self.invoke("$1 == 5", data=b"+nan\n-nan\n5\n"), b"5\n")
+        self.assertEqual(self.invoke("$1 != 5", data=b"+nan\n-nan\n5\n"), b"+nan\n-nan\n")
+        self.assertEqual(self.invoke("$1 <= 5", data=b"+nan\n-nan\n5\n"), b"5\n")
+        self.assertEqual(self.invoke("$1 >= 5", data=b"+nan\n-nan\n5\n"), b"5\n")
+        # 2, 3, 4. normalize_regex bracket edge cases, escaped ranges, and NUL rejection.
+        cases = [
+            (r'/[\^\-]/', b"a\n-\n^\n", b"-\n^\n"),
+            (r'/[\-\^]/', b"a\n-\n^\n", b"-\n^\n"),
+            (r'/[\--0]/', b",\n-\n.\n/\n0\n1\n", b"-\n.\n/\n0\n"),
+            (r'/[A-\]]/', b"@\nA\nB\nZ\n[\n\\\n]\n^\n-\n", b"A\nB\nZ\n[\n\\\n]\n"),
+            (r'/[\]-\]]/', b"\\\n]\n^\n-\n", b"]\n"),
+            (r'/[[\:]/', b"[\n:\na\n", b"[\n:\n"),
+            (r'/[\[\:]/', b"[\n:\na\n", b"[\n:\n"),
+            (r'/[\[\.]/', b"[\n.\na\n", b"[\n.\n"),
+            (r'/[\[\=]/', b"[\n=\na\n", b"[\n=\n"),
+            (r'/[^[\:]]/', b"[\n:\na\na]\n", b"a]\n"),
+        ]
+        for prog, inp, want in cases:
+            with self.subTest(prog=prog):
+                self.assertEqual(self.invoke(prog, data=inp), want)
+        for bad_re in (r'/[a-\]]/', r'/[\x00]/', r'/[\000]/', r'/[\0]/', r'/[\400]/', r'/\x00/'):
+            with self.subTest(bad_re=bad_re):
+                self.assertEqual(self.invoke(bad_re, data=b"04x\\\n", status=2), b"")
+        # 5. -v and positional assignments reject reserved keywords.
+        for kw in ("BEGIN", "END", "BEGINFILE", "ENDFILE", "func", "nextfile", "if", "getline"):
+            with self.subTest(kw=kw):
+                self.assertEqual(self.invoke("-v", f"{kw}=1", "{print}", data=b"x\n", status=2), b"")
+                self.assertEqual(self.invoke("{print}", f"{kw}=1", data=b"x\n", status=2), b"")
+        # 6. printf edge cases: %010d on inf/nan, %#.0x/%#.0X on 0, %#.0o on 0, %#.4o on 1.
+        self.assertEqual(
+            self.invoke(r'BEGIN{printf "[%010d][%010d][%010d]\n", -log(0), log(0), 1e999-1e999}'),
+            b"[      +inf][      -inf][      -nan]\n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN{printf "[%#.0x][%#.0X][%#.0o][%#.4o][%#.4o][%#o]\n", 0, 0, 0, 1, 0, 0}'),
+            b"[][][0][0001][0000][0]\n",
+        )
+        self.assertEqual(
+            self.invoke(r'BEGIN{f="[%010d][%#.0x][%#.0o][%#.4o]\n"; printf f, -log(0), 0, 0, 1}'),
+            b"[      +inf][][0][0001]\n",
+        )
+        # 7. Lazy CONVFMT rebuild for numeric fields and dirty-record extend_fields rebuild.
+        self.assertEqual(
+            self.invoke('{$1+=0.25; CONVFMT="%.3f"; print $0}', data=b"0 1\n"),
+            b"0.250 1\n",
+        )
+        self.assertEqual(
+            self.invoke('{$2=$2; gsub(/z/,"",$5); print NF, "["$0"]"}', data=b"a   b\n"),
+            b"5 [a b   ]\n",
+        )
+        self.assertEqual(
+            self.invoke('{getline x; $2=$2; gsub(/z/,"",$5); print NF, "["$0"]"}',
+                        data=b"a   b\nign\n"),
+            b"5 [a b   ]\n",
+        )
+        # 8. $-x and $-(x) at runtime (x==0 yields $0; x==1 fails; literal $-1 fails at parse).
+        self.assertEqual(self.invoke("{x=0; print $-x, $-(x)}", data=b"a b\n"), b"a b a b\n")
+        self.assertEqual(self.invoke("{x=1; print $-x}", data=b"a b\n", status=2), b"")
+        self.assertEqual(self.invoke("{getline g; x=0; print $-x, $-(x)}", data=b"a b\nign\n"), b"a b a b\n")
+        self.assertEqual(self.invoke("{getline g; x=1; print $-x}", data=b"a b\nign\n", status=2), b"")
 
 
 if __name__ == "__main__":

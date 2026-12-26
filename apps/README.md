@@ -259,4 +259,4 @@ With a one-byte separator such as `-F,`, short programs [find columns](awk/colum
 - `a[i,j]` joins its parts with `SUBSEP` (ASCII 28 by default). Use `(i,j) in a` to check membership. A `for (k in a)` loop reads each key as a string.
 - `NR`, `FNR`, `NF`, and `FILENAME` are read-only in this subset, including through `-v` and assignments between input files.
 - Functions that call `exit` must be called in statement position. The tool rejects `next` inside a function and supports read-only `getline` on the current input.
-- Limits reads to specified input files and stdin. Shell commands, output redirection, `ARGV`, `ARGC`, `ENVIRON` and custom record separators aren't supported.
+- Limits reads to specified input files and stdin. Shell commands, output redirection, `ARGV`, `ARGC`, `ENVIRON`, `RS` and GNU awk extensions such as `IGNORECASE`, `FPAT`, `FIELDWIDTHS` and `BEGINFILE` aren't supported.

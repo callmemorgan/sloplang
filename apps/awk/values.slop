@@ -12,15 +12,45 @@ pub fn small_uint(s:Bytes)->usize !{} = {
  n
 }
 
+fn lower_ascii(c:u8)->u8 !{} =
+ if c>=65 && c<=90 then narrow(widen(c)+32) else c
+
+// Recognize signed +inf/-inf/+nan/-nan (case-insensitive, optional whitespace),
+// matching gawk where bare "inf"/"nan" and "infinity" remain non-numeric.
+fn special_real_code(s:Bytes)->usize !{} = {
+ let mut i=0
+ while i<s.len && (s[i]==32 || (s[i]>=9 && s[i]<=13)) decreases s.len-i { i=i+1 }
+ if s.len-i<4 { return 0 }
+ let sign=s[i]
+ if sign!=43 && sign!=45 { return 0 }
+ let c1=lower_ascii(s[i+1])
+ let c2=lower_ascii(s[i+2])
+ let c3=lower_ascii(s[i+3])
+ let is_inf=c1==105 && c2==110 && c3==102
+ let is_nan=c1==110 && c2==97 && c3==110
+ if !is_inf && !is_nan { return 0 }
+ let mut j=i+4
+ while j<s.len && (s[j]==32 || (s[j]>=9 && s[j]<=13)) decreases s.len-j { j=j+1 }
+ if j!=s.len { return 0 }
+ if is_inf then (if sign==43 then 1 else 2) else (if sign==43 then 3 else 4)
+}
+
 pub fn read_number(s:Bytes)->f64 !{} = {
  let n=small_uint(s)
- if n==usize_max() then parse_real(s) else real(n)
+ if n!=usize_max() { return real(n) }
+ let sp=special_real_code(s)
+ if sp==1 { return real_bits(0,2146435072) }
+ if sp==2 { return real_bits(0,4293918720) }
+ if sp==3 { return real_bits(0,2146959360) }
+ if sp==4 { return real_bits(0,4294443008) }
+ parse_real(s)
 }
 
 pub fn numeric_text(s:Bytes)->Bool !{} = {
  if small_uint(s)!=usize_max() { return true }
  let end=real_end(s)
- end!=0 && skip_any(s,end," \t\r\n")==s.len
+ if end!=0 && skip_any(s,end," \t\r\n")==s.len { return true }
+ special_real_code(s)!=0
 }
 
 // Codes 0, 1, 2 and 3 denote less, equal, greater and unordered.
@@ -49,7 +79,7 @@ pub fn scalar_text(v:f64)->Bytes !{alloc} = {
  }
  if real_trunc(v)==v {
   if real_fits(v) { return number_text(real_uint(v)) }
-  return real_format(v,"g",30)
+  return real_format(v,"f",0)
  }
  real_format(v,"g",6)
 }

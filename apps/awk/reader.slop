@@ -1,3 +1,5 @@
+use apps.awk.pattern.{normalize_regex}
+
 // One cursor and one string pool for the program. Zero in bindings means
 // an unset variable, so IDs start at one.
 pub type Reader = {src:Bytes,state:Words,pool:WordMap,bindings:WordMap,posix:Bool}
@@ -176,7 +178,7 @@ pub fn pattern_body(p:Reader)->Bytes = {
  let end=quoted_end(p,s,start)
  if failed(p) { return "" }
  word_set(p.state,0,end)
- let re=unescape(s[start+1..end-1],true)
+ let re=normalize_regex(unescape(s[start+1..end-1],true))
  let issue=regex_error(re,false)
  if issue.len!=0 { fail(p,issue) }
  re

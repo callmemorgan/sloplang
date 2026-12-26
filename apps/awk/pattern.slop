@@ -7,6 +7,299 @@ pub type Prefilter = {mode:usize,lit:Bytes}
 
 fn special(c:u8)->Bool !{} = contains("[]$^.*+?(){}|\\",c)
 
+type Esc = {byte:usize,next:usize,ok:Bool}
+
+fn hex_digit(c:u8)->usize !{} = {
+ if c>=48 && c<=57 { return widen(c)-48 }
+ if c>=65 && c<=70 { return widen(c)-55 }
+ if c>=97 && c<=102 { return widen(c)-87 }
+ 16
+}
+
+// Decode AWK escape sequences starting right after '\'.
+fn decode_escape(pat:Bytes,start:usize)->Esc !{} = {
+ if start>=pat.len { return Esc(0,start,false) }
+ let x=pat[start]
+ if x==97 { return Esc(7,start+1,true) }
+ if x==98 { return Esc(8,start+1,true) }
+ if x==102 { return Esc(12,start+1,true) }
+ if x==110 { return Esc(10,start+1,true) }
+ if x==114 { return Esc(13,start+1,true) }
+ if x==116 { return Esc(9,start+1,true) }
+ if x==118 { return Esc(11,start+1,true) }
+ if x==120 {
+  let mut j=start+1
+  let mut val=0
+  for k in 0..2 {
+   if j>=pat.len { break }
+   let d=hex_digit(pat[j])
+   if d==16 { break }
+   val=val*16+d
+   j=j+1
+  }
+  if j==start+1 { return Esc(120,start+1,true) }
+  return Esc(val%256,j,true)
+ }
+ if x>=48 && x<=55 {
+  let mut j=start
+  let mut val=0
+  for k in 0..3 {
+   if j>=pat.len { break }
+   let c=pat[j]
+   if c<48 || c>55 { break }
+   val=val*8+(widen(c)-48)
+   j=j+1
+  }
+  return Esc(val%256,j,true)
+ }
+ Esc(0,start,false)
+}
+
+// Return index after '}' if pat[start..] starts a valid POSIX interval
+// {m}, {m,}, or {m,n} (digits only). Otherwise return 0.
+fn interval_end(pat:Bytes,start:usize)->usize !{} = {
+ let mut j=start
+ while j<pat.len && pat[j]>=48 && pat[j]<=57 decreases pat.len-j { j=j+1 }
+ if j==start || j>=pat.len { return 0 }
+ if pat[j]==125 { return j+1 }
+ if pat[j]!=44 { return 0 }
+ j=j+1
+ while j<pat.len && pat[j]>=48 && pat[j]<=57 decreases pat.len-j { j=j+1 }
+ if j<pat.len && pat[j]==125 then j+1 else 0
+}
+
+// Normalize AWK regex syntax (escapes outside and inside [...], \w, \s,
+// bare '{') to POSIX ERE syntax accepted by libc regcomp.
+pub fn normalize_regex(pat:Bytes)->Bytes = {
+ if pat.len==0 || find_any(pat,0,"\\{[")==pat.len { return pat }
+ let mut out=byte_vec()
+ let mut i=0
+ let mut at_atom_start=true
+ while i<pat.len decreases pat.len-i {
+  let c=pat[i]
+  if c==92 {
+   if i+1>=pat.len {
+    vec_push(mut out,92)
+    i=i+1
+    at_atom_start=false
+    continue
+   }
+   let x=pat[i+1]
+   if x==119 {
+    vec_extend(mut out,"[[:alnum:]_]")
+    i=i+2
+    at_atom_start=false
+    continue
+   }
+   if x==115 {
+    vec_extend(mut out,"[ \t\n\r")
+    vec_push(mut out,12)
+    vec_push(mut out,11)
+    vec_push(mut out,93)
+    i=i+2
+    at_atom_start=false
+    continue
+   }
+   if x==47 {
+    vec_push(mut out,47)
+    i=i+2
+    at_atom_start=false
+    continue
+   }
+   if special(x) {
+    vec_push(mut out,92)
+    vec_push(mut out,x)
+    i=i+2
+    at_atom_start=false
+    continue
+   }
+   let esc=decode_escape(pat,i+1)
+   if esc.ok {
+    if esc.byte==0 { return "[[:nul:]]" }
+    let b=narrow(esc.byte)
+    if special(b) { vec_push(mut out,92) }
+    vec_push(mut out,b)
+    i=esc.next
+    at_atom_start=false
+    continue
+   }
+   vec_push(mut out,x)
+   i=i+2
+   at_atom_start=false
+   continue
+  }
+  if c==123 {
+   let end=if at_atom_start then 0 else interval_end(pat,i+1)
+   if end!=0 {
+    vec_extend(mut out,pat[i..end])
+    i=end
+   } else {
+    vec_push(mut out,92)
+    vec_push(mut out,123)
+    i=i+1
+   }
+   at_atom_start=false
+   continue
+  }
+  if c==91 {
+   let open_pos=i
+   i=i+1
+   let mut negated=false
+   if i<pat.len && pat[i]==94 {
+    negated=true
+    i=i+1
+   }
+   let present=words(256)
+   let mut classes=byte_vec()
+   let mut first=true
+   let mut closed=false
+   while i<pat.len decreases pat.len-i {
+    let bc=pat[i]
+    if bc==93 && !first {
+     i=i+1
+     closed=true
+     break
+    }
+    first=false
+    if bc==91 && i+1<pat.len && contains(":.=",pat[i+1]) {
+     let delim=pat[i+1]
+     let mut j=i+2
+     let mut found=false
+     while j+1<pat.len decreases pat.len-j {
+      if pat[j]==delim && pat[j+1]==93 {
+       found=true
+       break
+      }
+      j=j+1
+     }
+     if found {
+      vec_extend(mut classes,pat[i..j+2])
+      i=j+2
+      continue
+     }
+    }
+    let mut val=widen(bc)
+    let mut next_i=i+1
+    if bc==92 && i+1<pat.len {
+     let esc=decode_escape(pat,i+1)
+     if esc.ok {
+      if esc.byte==0 { return "[[:nul:]]" }
+      val=esc.byte
+      next_i=esc.next
+     } else {
+      val=widen(pat[i+1])
+      next_i=i+2
+     }
+    }
+    i=next_i
+    // Only an unescaped '-' followed by a non-closing atom starts a range.
+    let is_range=i<pat.len && pat[i]==45 && i+1<pat.len && pat[i+1]!=93 &&
+     !(pat[i+1]==91 && i+2<pat.len && contains(":.=",pat[i+2]))
+    if is_range {
+     i=i+1
+     let ec=pat[i]
+     let mut hi=widen(ec)
+     let mut end_i=i+1
+     if ec==92 && i+1<pat.len {
+      let esc2=decode_escape(pat,i+1)
+      if esc2.ok {
+       if esc2.byte==0 { return "[[:nul:]]" }
+       hi=esc2.byte
+       end_i=esc2.next
+      } else {
+       hi=widen(pat[i+1])
+       end_i=i+2
+      }
+     }
+     if val>hi { return "[z-a]" }
+     for b in val..hi+1 { word_set(present,b,1) }
+     i=end_i
+    } else {
+     word_set(present,val,1)
+    }
+   }
+   if !closed {
+    vec_extend(mut out,pat[open_pos..pat.len])
+    break
+   }
+   let have_rbr=word_get(present,93)!=0
+   let have_lbr=word_get(present,91)!=0
+   let have_caret=word_get(present,94)!=0
+   let have_dash=word_get(present,45)!=0
+   let mut has_other=false
+   for b in 1..256 {
+    if b!=45 && b!=91 && b!=93 && b!=94 && word_get(present,b)!=0 {
+     has_other=true
+     break
+    }
+   }
+   if !negated && !have_rbr && !have_lbr && !have_dash && vec_len(classes)==0 && !has_other && have_caret {
+    vec_push(mut out,92)
+    vec_push(mut out,94)
+   } else {
+    vec_push(mut out,91)
+    if negated { vec_push(mut out,94) }
+    let mut emitted=false
+    if have_rbr {
+     vec_push(mut out,93)
+     emitted=true
+    }
+    if vec_len(classes)!=0 {
+     vec_extend(mut out,vec_bytes(classes))
+     emitted=true
+    }
+    let mut b=1
+    while b<256 decreases 256-b {
+     if b==45 || b==91 || b==93 || b==94 || word_get(present,b)==0 {
+      b=b+1
+      continue
+     }
+     let start=b
+     while b+1<256 && b+1!=45 && b+1!=91 && b+1!=93 && b+1!=94 && word_get(present,b+1)!=0 decreases 256-b {
+      b=b+1
+     }
+     let run_len=b-start+1
+     if run_len==1 {
+      vec_push(mut out,narrow(start))
+     } else if run_len==2 {
+      vec_push(mut out,narrow(start))
+      vec_push(mut out,narrow(b))
+     } else {
+      vec_push(mut out,narrow(start))
+      vec_push(mut out,45)
+      vec_push(mut out,narrow(b))
+     }
+     emitted=true
+     b=b+1
+    }
+    let mut wrote_lbr=false
+    let mut wrote_dash=false
+    if have_caret {
+     if !negated && !emitted {
+      if have_lbr {
+       vec_push(mut out,91)
+       wrote_lbr=true
+      } else if have_dash {
+       vec_push(mut out,45)
+       wrote_dash=true
+      }
+     }
+     vec_push(mut out,94)
+    }
+    if have_lbr && !wrote_lbr { vec_push(mut out,91) }
+    if have_dash && !wrote_dash { vec_push(mut out,45) }
+    vec_push(mut out,93)
+   }
+   at_atom_start=false
+   continue
+  }
+  vec_push(mut out,c)
+  at_atom_start=c==40 || c==124 || c==94
+  i=i+1
+ }
+ vec_bytes(out)
+}
+
 fn suffix_char(pattern:Bytes)->Literal = {
  let n=pattern.len
  let mut c=narrow(0)

@@ -12,15 +12,27 @@ pub fn file_number(s:State)->usize !{state} = word_get(s.cursor.meta,7)
 
 pub fn filename(s:State)->Bytes = {
  let id=word_get(s.cursor.meta,3)
- if id==0 then "" else arg(id-1)
+ if id!=0 then arg(id-1)
+ else if word_get(s.cursor.meta,2)!=0 then "-"
+ else ""
+}
+
+pub fn skip_current_file(s:State)->Unit = {
+ let c=s.cursor
+ let m=c.meta
+ word_set(m,1,0)
+ word_set(m,4,0)
+ word_set(m,5,0)
+ buf_clear(c.carry)
+ word_set(s.control,32,0)
 }
 
 pub fn begin_input(s:State,first:usize)->Unit = word_set(s.cursor.meta,0,first)
 
 fn io_failure(s:State)->Unit = {
- let path=filename(s)
- if path.len!=0 {
-  err_bytes(path)
+ let id=word_get(s.cursor.meta,3)
+ if id!=0 {
+  err_bytes(arg(id-1))
   err_bytes(": ")
  }
  err_line(error_text(input_error(s.cursor.handle)))

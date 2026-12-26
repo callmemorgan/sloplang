@@ -1,4 +1,5 @@
 use apps.awk.columns.{column_span}
+use apps.awk.pattern.{normalize_regex}
 
 // Slice the original record. A plain separator preserves empty fields, while
 // a single space means runs of horizontal whitespace with trimmed ends.
@@ -6,7 +7,7 @@ pub type Separator = {spaces:Bool,one:Bool,c:u8,many:Bool,re:Pattern}
 
 pub fn separator(s:Bytes)->Separator =
  Separator(s==" ",s.len==1,if s.len==1 then s[0] else narrow(0),
-  s.len>1,regex_compile(if s.len>1 then s else "",false))
+  s.len>1,regex_compile(if s.len>1 then normalize_regex(s) else "",false))
 
 pub fn fs_mode_of(fs:Separator)->usize !{} =
  if fs.spaces then 1 else if fs.one then 2 else if fs.many then 3 else 0
@@ -18,6 +19,14 @@ pub fn skip_space(s:Bytes,start:usize)->usize = {
 }
 
 pub fn space_end(s:Bytes,start:usize)->usize = find_any(s,start," \t")
+
+pub fn skip_ws(s:Bytes,start:usize)->usize = {
+ let mut pos=start
+ while pos<s.len && (s[pos]==32 || s[pos]==9 || s[pos]==10) decreases s.len-pos { pos=pos+1 }
+ pos
+}
+
+pub fn ws_end(s:Bytes,start:usize)->usize = find_any(s,start," \t\n")
 
 pub fn plain_field(s:Bytes,spaces:Bool,c:u8,n:usize)->Bytes = {
  if n==0 { return s }
@@ -87,14 +96,14 @@ pub fn field(s:Bytes,fs:Separator,n:usize)->Bytes = {
 pub type Cell = {text:Bytes,next:usize}
 
 pub fn first_cell(s:Bytes,fs:Separator)->usize = {
- let start=if fs.spaces then skip_space(s,0) else 0
+ let start=if fs.spaces then skip_ws(s,0) else 0
  if start==s.len then s.len+1 else start
 }
 
 pub fn cell(s:Bytes,fs:Separator,start:usize)->Cell = {
  if fs.spaces {
-  let end=space_end(s,start)
-  let next=skip_space(s,end)
+  let end=ws_end(s,start)
+  let next=skip_ws(s,end)
   return Cell(s[start..end],if next==s.len then next+1 else next)
  }
  if fs.one {

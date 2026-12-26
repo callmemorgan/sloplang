@@ -991,24 +991,26 @@ pub fn run_for_loop(f:Frame,for_id:usize,init_val bound_init:f64,
     word_set(vars,ti+1,real_lo(nxt))
     word_set(vars,ti+2,real_hi(nxt))
    } else if op==11 { // CONCAT_CV
-    buf_clear(scratch)
-    buf_append(scratch,symbol_of(pool,b))
-    if c==usize_max() then {
-     if ctr>=real(0) && real_fits(ctr) && real_trunc(ctr)==ctr then append_num(scratch,real_uint(ctr))
-     else buf_append(scratch,as_text(s,numeric(ctr)))
-    } else {
-     let ci=c*3
-     let ck=word_get(vars,ci)
-     if ck==3 then {
-      let cv=real_bits(word_get(vars,ci+1),word_get(vars,ci+2))
-      if cv>=real(0) && real_fits(cv) && real_trunc(cv)==cv then append_num(scratch,real_uint(cv))
-      else buf_append(scratch,as_text(s,numeric(cv)))
-     } else if ck!=0 && ck!=5 {
-      text_append(scratch,values,c)
+    scratch {
+     buf_clear(scratch)
+     buf_append(scratch,symbol_of(pool,b))
+     if c==usize_max() then {
+      if ctr>=real(0) && real_fits(ctr) && real_trunc(ctr)==ctr then append_num(scratch,real_uint(ctr))
+      else buf_append(scratch,as_text(s,numeric(ctr)))
+     } else {
+      let ci=c*3
+      let ck=word_get(vars,ci)
+      if ck==3 then {
+       let cv=real_bits(word_get(vars,ci+1),word_get(vars,ci+2))
+       if cv>=real(0) && real_fits(cv) && real_trunc(cv)==cv then append_num(scratch,real_uint(cv))
+       else buf_append(scratch,as_text(s,numeric(cv)))
+      } else if ck!=0 && ck!=5 {
+       text_append(scratch,values,c)
+      }
      }
+     word_set(vars,a*3,1)
+     text_set(values,a,buf_bytes(scratch))
     }
-    word_set(vars,a*3,1)
-    text_set(values,a,buf_bytes(scratch))
    } else if op==12 { // LEN_VAR
     let mut vlen=0
     if b==usize_max() then {

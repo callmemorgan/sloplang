@@ -2,8 +2,8 @@ use apps.awk.reader.{failed,begin_execution}
 use apps.awk.batch.{Batch,Action,compile_batch,no_batch,batch_is_guarded,batch_rows}
 use apps.awk.vm.{Vm,compile_vm,compile_vm_block,no_vm,vm_rows,vm_exec_block}
 use apps.awk.plan.{Program,first_rule,node,node_op,node_a,node_b,node_c,node_tail}
-use apps.awk.input.{read_chunk,reads,pull,queued,buffered,begin_input,filename,record_number,file_number}
-use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load_val,current_fs,changed_fs,refresh_fs,reset_fields,final_fields,edited,flush,make_frame,failed_state}
+use apps.awk.input.{read_chunk,reads,pull,queued,buffered,begin_input,filename,record_number,file_number,skip_current_file}
+use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load_val,current_fs,changed_fs,refresh_fs,reset_fields,final_fields,edited,flush,make_frame,failed_state,skip_file,clear_skip_file}
 use apps.awk.eval.{Flow,execute,interrupted,exiting,condition,relates_op}
 use apps.awk.fields.{field}
 use apps.awk.fast.{Scan,RangePlan,compile_scan,compile_prefilter,no_range,compile_test,scan,scan_prefilter,guard,string_match,relation,integer_match,length_match,by_number}
@@ -61,7 +61,7 @@ fn rules(g:Program,ranges:Words,f:Frame,start:usize)->Unit = {
 
 fn run_selected(g:Program,f:Frame,id:usize)->Bool = {
  let flow=execute(f,id)
- exiting(f.s) || failed_state(f.s.p_state)
+ exiting(f.s) || failed_state(f.s.p_state) || skip_file(f.s)
 }
 
 fn records(g:Program,ranges:Words,s:State,plan:Scan,batch:Batch,prior:Row,src:Bytes)->Row = {
@@ -83,7 +83,7 @@ fn records(g:Program,ranges:Words,s:State,plan:Scan,batch:Batch,prior:Row,src:By
  let mut row=prior
  let mut pos=0
  let mut fs=refresh_fs(s)
- while pos<src.len && !failed_state(s.p_state) && !exiting(s) decreases src.len-pos {
+ while pos<src.len && !failed_state(s.p_state) && !exiting(s) && !skip_file(s) decreases src.len-pos {
   let end=find_byte(src,pos,10)
   reset_fields(s)
   let line=src[pos..end]
@@ -132,7 +132,7 @@ fn process(g:Program,ranges:Words,s:State,plan:Scan,initial:Row,input:Bytes,pipe
  let mut pos=0
  let mut remaining=usize_max()
  let mut done=false
- while !done && !failed_state(s.p_state) && !exiting(s) decreases remaining {
+ while !done && !failed_state(s.p_state) && !exiting(s) && !skip_file(s) decreases remaining {
   remaining=remaining-1
   scratch {
    let mut row=Row("",initial.file,nr,fnr)
@@ -157,7 +157,9 @@ fn process(g:Program,ranges:Words,s:State,plan:Scan,initial:Row,input:Bytes,pipe
      }
      let last=rfind_byte(chunk,chunk.len,10)
      let end=if last==chunk.len then start else last+1
-     if end>start { row=dispatch(g,ranges,s,plan,rplan,batch,vm,row,chunk[start..end]) }
+     if end>start && !skip_file(s) && !failed_state(s.p_state) && !exiting(s) {
+      row=dispatch(g,ranges,s,plan,rplan,batch,vm,row,chunk[start..end])
+     }
      if end<chunk.len { vec_extend(mut carry,chunk[end..chunk.len]) }
     }
    } else {
@@ -219,6 +221,10 @@ fn run_cursor(g:Program,ranges:Words,s:State,first:usize)->usize = {
     }
     let f=make_frame(s,last,filename(s),record_number(s),file_number(s),fs)
     rules(g,ranges,f,start)
+    if skip_file(s) {
+     skip_current_file(s)
+     break
+    }
     if exiting(s) || failed_state(s.p_state) { break }
    }
    if seen { text_set(keep,0,last) }
@@ -262,7 +268,8 @@ pub fn run(g:Program,first:usize)->usize = {
    let name=if stdin then "-" else arg(i)
    if apply_assignment(s,name) { continue }
    files=files+1
-   file=if stdin then "" else name
+   file=if stdin then "-" else name
+   clear_skip_file(s)
    let pipe=name=="-"
    scratch {
     let plan=compile_scan(g,s,nr)

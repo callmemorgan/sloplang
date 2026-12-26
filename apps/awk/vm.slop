@@ -5,12 +5,12 @@ use apps.awk.format.{append_converted_raw}
 use apps.awk.plan.{Program,node,symbol_of,first_rule,node_op,node_a,node_b,node_c,node_tail,is_inc_op,is_assign_op}
 use apps.awk.fast.{RangePlan,no_range,phase,column,body}
 use apps.awk.loop.{compile_for}
-use apps.awk.fields.{Separator,space_end,skip_space,first_cell,cell,record_field}
-use apps.awk.pattern.{Literal,analyze,extract_prefilter,locate_literal,extent}
+use apps.awk.fields.{Separator,space_end,skip_space,skip_ws,ws_end,first_cell,cell,record_field}
+use apps.awk.pattern.{Literal,analyze,extract_prefilter,locate_literal,extent,normalize_regex}
 use apps.awk.reader.{intern}
 use apps.awk.eval.{relates_op,replace_literal}
 use apps.awk.values.{read_number,numeric_text,scalar_text,append_num,byte_code,compare_num}
-use apps.awk.state.{State,Row,Value,blank,string,source,numeric,as_text,compare,load_val,store_plain,store_num,lookup,slot,present,revive_slot,erase,clear_array,array_length,alloc_arr_owner,release_arr_owner,edited,current_fs,refresh_fs,ofs,ors,reset_fields,sync,posix_mode,fail_state,failed_state,opt_rstart,opt_rlength}
+use apps.awk.state.{State,Row,Value,blank,string,source,numeric,as_text,compare,load_val,store_plain,store_num,lookup,slot,present,revive_slot,erase,clear_array,array_length,alloc_arr_owner,release_arr_owner,edited,current_fs,refresh_fs,ofs,ors,reset_fields,sync,posix_mode,fail_state,failed_state,opt_rstart,opt_rlength,set_field_meta}
 
 // Compact flat 6-word register bytecode VM for general per-record rule bodies
 // and BEGIN/END blocks. Instruction layout: [op, a, b, c, lo, hi], up to 128 regs.
@@ -204,10 +204,11 @@ fn split_sep_info(g:Program,sep_node:usize)->usize = {
   let sep=symbol_of(g.p.pool,node_a(nodes,sep_node))
   if sep.len==0 { return 258 }
   if sep.len==1 { return if sep[0]==32 then 257 else widen(sep[0]) }
-  if regex_error(sep,false).len!=0 { return usize_max() }
+  if regex_error(normalize_regex(sep),false).len!=0 { return usize_max() }
   return 259
  }
  if sop==12 {
+  if symbol_of(g.p.pool,node_a(nodes,sep_node)).len==0 { return 258 }
   let mode=node_b(nodes,sep_node)
   if mode==1 {
    let st=symbol_of(g.p.pool,node_c(nodes,sep_node))
@@ -613,7 +614,7 @@ fn collect_stmt(c:Ctx,id depth:usize)->Unit = {
   }
   return ()
  }
- if op==74 {
+ if op==74 || op==93 {
   if word_get(c.cs,7)!=0 { fail_c(c.cs) }
   return ()
  }
@@ -1776,6 +1777,10 @@ fn compile_stmt(c:Ctx,id depth:usize)->Unit = {
  }
  if op==74 {
   let x=emit(c.code,45,0,0,0,0,0)
+  return ()
+ }
+ if op==93 {
+  let x=emit(c.code,91,0,0,0,0,0)
   return ()
  }
  if op==71 {
@@ -3039,6 +3044,17 @@ fn split_slot(s:State,arr_id base count:usize)->usize = {
  slot(s,arr_id,number_text(count))
 }
 
+fn set_fv(fv_k fv_lo fv_hi:Words,idx k lo hi:usize)->Unit = {
+ while word_len(fv_k)<=idx decreases idx+1-word_len(fv_k) {
+  word_push(fv_k,2)
+  word_push(fv_lo,0)
+  word_push(fv_hi,0)
+ }
+ word_set(fv_k,idx,k)
+ word_set(fv_lo,idx,lo)
+ word_set(fv_hi,idx,hi)
+}
+
 fn read_field_vm(src:Bytes,ls le:usize,fs:Separator,spans scan_st:Words,fvals rec_strs:Strings,idx:usize)->Bytes = {
  if word_get(scan_st,3)!=0 {
   if idx==0 { return text_get(rec_strs,0) }
@@ -3054,15 +3070,17 @@ fn read_field_vm(src:Bytes,ls le:usize,fs:Separator,spans scan_st:Words,fvals re
  src[word_get(spans,si)..word_get(spans,si+1)]
 }
 
-fn write_field_vm(src:Bytes,ls le:usize,fs:Separator,between:Bytes,spans scan_st:Words,fvals rec_strs:Strings,scratch:Buffer,idx:usize,txt:Bytes)->Unit = {
+fn write_field_vm(src:Bytes,ls le:usize,fs:Separator,between:Bytes,spans scan_st fv_k fv_lo fv_hi:Words,fvals rec_strs:Strings,scratch:Buffer,idx vk vlo vhi:usize,txt:Bytes)->Unit = {
  if idx==0 {
   text_set(rec_strs,0,txt)
+  set_fv(fv_k,fv_lo,fv_hi,0,vk,vlo,vhi)
   let mut cnt=0
   let mut p=first_cell(txt,fs)
   while p<=txt.len decreases txt.len+1-p {
    cnt=cnt+1
    let part=cell(txt,fs,p)
    text_set(fvals,cnt,part.text)
+   set_fv(fv_k,fv_lo,fv_hi,cnt,2,0,0)
    p=part.next
   }
   word_set(scan_st,0,cnt)
@@ -3077,32 +3095,82 @@ fn write_field_vm(src:Bytes,ls le:usize,fs:Separator,between:Bytes,spans scan_st
    split_spans_resume(src,ls,le,fs,spans,scan_st,usize_max())
    cnt=word_get(scan_st,0)
   }
+  set_fv(fv_k,fv_lo,fv_hi,0,2,0,0)
   for fi in 1..cnt+1 {
    let si=fi*2
    text_set(fvals,fi,src[word_get(spans,si)..word_get(spans,si+1)])
+   set_fv(fv_k,fv_lo,fv_hi,fi,2,0,0)
   }
   word_set(scan_st,3,1)
  }
  if idx>cnt {
-  for fi in cnt+1..idx { text_set(fvals,fi,"") }
+  for fi in cnt+1..idx {
+   text_set(fvals,fi,"")
+   set_fv(fv_k,fv_lo,fv_hi,fi,2,0,0)
+  }
   cnt=idx
   word_set(scan_st,0,cnt)
  }
  text_set(fvals,idx,txt)
+ set_fv(fv_k,fv_lo,fv_hi,idx,vk,vlo,vhi)
  buf_clear(scratch)
  for fi in 1..cnt+1 {
   if fi>1 { buf_append(scratch,between) }
   text_append(scratch,fvals,fi)
  }
  text_set(rec_strs,0,buf_bytes(scratch))
+ set_fv(fv_k,fv_lo,fv_hi,0,1,0,0)
  word_set(scan_st,4,1)
 }
 
-fn flush_vm_fields(s:State,scan_st:Words,fvals rec_strs:Strings,is_block dirty_fields:Bool)->Unit = {
+fn extend_field_vm(src:Bytes,ls le:usize,fs:Separator,between:Bytes,spans scan_st fv_k fv_lo fv_hi:Words,fvals rec_strs:Strings,scratch:Buffer,idx:usize)->Bool = {
+ if idx==0 { return false }
+ let was_edited=word_get(scan_st,3)!=0
+ let mut cnt=word_get(scan_st,0)
+ if !was_edited {
+  if word_get(scan_st,2)==0 {
+   split_spans_resume(src,ls,le,fs,spans,scan_st,usize_max())
+   cnt=word_get(scan_st,0)
+  }
+  if idx<=cnt { return false }
+  text_set(rec_strs,0,src[ls..le])
+  set_fv(fv_k,fv_lo,fv_hi,0,2,0,0)
+  for fi in 1..cnt+1 {
+   let si=fi*2
+   text_set(fvals,fi,src[word_get(spans,si)..word_get(spans,si+1)])
+   set_fv(fv_k,fv_lo,fv_hi,fi,2,0,0)
+  }
+  word_set(scan_st,3,1)
+ }
+ if idx<=cnt { return false }
+ for fi in cnt+1..idx+1 {
+  text_set(fvals,fi,"")
+  set_fv(fv_k,fv_lo,fv_hi,fi,2,0,0)
+ }
+ word_set(scan_st,0,idx)
+ word_set(scan_st,2,1)
+ word_set(scan_st,4,1)
+ if was_edited {
+  buf_clear(scratch)
+  for fi in 1..idx+1 {
+   if fi>1 { buf_append(scratch,between) }
+   text_append(scratch,fvals,fi)
+  }
+  text_set(rec_strs,0,buf_bytes(scratch))
+  set_fv(fv_k,fv_lo,fv_hi,0,1,0,0)
+ }
+ true
+}
+
+fn flush_vm_fields(s:State,scan_st fv_k fv_lo fv_hi:Words,fvals rec_strs:Strings,is_block dirty_fields:Bool)->Unit = {
  if word_get(scan_st,4)!=0 {
   let cnt=word_get(scan_st,0)
   text_set(s.fields,0,text_get(rec_strs,0))
-  for fi in 1..cnt+1 { text_set(s.fields,fi,text_get(fvals,fi)) }
+  set_field_meta(s.field_vals,0,word_get(fv_k,0),word_get(fv_lo,0),word_get(fv_hi,0))
+  for fi in 1..cnt+1 {
+   text_set(s.fields,fi,text_get(fvals,fi))
+   set_field_meta(s.field_vals,fi,word_get(fv_k,fi),word_get(fv_lo,fi),word_get(fv_hi,fi))
+  }
   word_set(s.control,1,cnt+1)
  } else if !is_block && dirty_fields {
   reset_fields(s)
@@ -3176,16 +3244,35 @@ fn replace_re_vm(buf:Buffer,s:Bytes,re:Pattern,by:Bytes,all posix:Bool)->usize =
  count
 }
 
-fn load_field_str_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st:Words,fvals rec_strs:Strings,
+fn load_field_str_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st fv_k fv_lo fv_hi:Words,fvals rec_strs:Strings,
  rk roff rlen:Words,rs:Strings,a b c max_col:usize,has_dyn edited_rec:Bool,fcount0:usize)->usize = {
  if b==0 {
-  if edited_rec then set_str(rk,roff,rlen,rs,a,2,text_get(rec_strs,0))
-  else set_sl(rk,roff,rlen,a,2,ls,le-ls)
+  if edited_rec then {
+   let fk=word_get(fv_k,0)
+   if fk==3 then {
+    word_set(rk,a,3)
+    word_set(roff,a,word_get(fv_lo,0))
+    word_set(rlen,a,word_get(fv_hi,0))
+   } else if fk==0 then {
+    word_set(rk,a,0)
+    word_set(roff,a,usize_max())
+   } else set_str(rk,roff,rlen,rs,a,fk,text_get(rec_strs,0))
+  } else set_sl(rk,roff,rlen,a,2,ls,le-ls)
   word_set(scan_st,2,if edited_rec || ls==le then 1 else 0)
   return fcount0
  }
  if edited_rec {
-  set_str(rk,roff,rlen,rs,a,2,if b<=fcount0 then text_get(fvals,b) else "")
+  if b<=fcount0 {
+   let fk=word_get(fv_k,b)
+   if fk==3 then {
+    word_set(rk,a,3)
+    word_set(roff,a,word_get(fv_lo,b))
+    word_set(rlen,a,word_get(fv_hi,b))
+   } else if fk==0 then {
+    word_set(rk,a,0)
+    word_set(roff,a,usize_max())
+   } else { set_str(rk,roff,rlen,rs,a,fk,text_get(fvals,b)) }
+  } else { set_str(rk,roff,rlen,rs,a,2,"") }
   word_set(scan_st,2,1)
   return fcount0
  }
@@ -3219,15 +3306,31 @@ fn load_field_str_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st:Words,fv
  fcount
 }
 
-fn load_field_num_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st:Words,fvals rec_strs:Strings,
+fn load_field_num_slow(src:Bytes,ls le:usize,fs:Separator,spans scan_st fv_k fv_lo fv_hi:Words,fvals rec_strs:Strings,
  rk roff rlen:Words,a b c max_col:usize,has_dyn edited_rec:Bool,fcount0:usize)->usize = {
  if b==0 {
-  set_num(rk,roff,rlen,a,read_number(if edited_rec then text_get(rec_strs,0) else src[ls..le]))
+  if edited_rec then {
+   let fk=word_get(fv_k,0)
+   if fk==3 then {
+    word_set(rk,a,3)
+    word_set(roff,a,word_get(fv_lo,0))
+    word_set(rlen,a,word_get(fv_hi,0))
+   } else if fk==0 then set_num(rk,roff,rlen,a,real(0))
+   else set_num(rk,roff,rlen,a,read_number(text_get(rec_strs,0)))
+  } else set_num(rk,roff,rlen,a,read_number(src[ls..le]))
   word_set(scan_st,2,if edited_rec || ls==le then 1 else 0)
   return fcount0
  }
  if edited_rec {
-  set_num(rk,roff,rlen,a,if b<=fcount0 then read_number(text_get(fvals,b)) else real(0))
+  if b<=fcount0 {
+   let fk=word_get(fv_k,b)
+   if fk==3 then {
+    word_set(rk,a,3)
+    word_set(roff,a,word_get(fv_lo,b))
+    word_set(rlen,a,word_get(fv_hi,b))
+   } else if fk==0 then { set_num(rk,roff,rlen,a,real(0)) }
+   else { set_num(rk,roff,rlen,a,read_number(text_get(fvals,b))) }
+  } else { set_num(rk,roff,rlen,a,real(0)) }
   word_set(scan_st,2,1)
   return fcount0
  }
@@ -3380,6 +3483,9 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
  let fi_rem=words(if vm.n_for_in>0 then vm.n_for_in else 1)
  let fvals=strings()
  let rec_strs=strings()
+ let fv_k=words(4)
+ let fv_lo=words(4)
+ let fv_hi=words(4)
  let scan_st=words(5)
  let mut pos=0
  let mut nr=prior.nr
@@ -3456,7 +3562,15 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     scan_done=true
     edited_rec=true
     text_set(rec_strs,0,text_get(s.fields,0))
-    for fi in 1..fcount+1 { text_set(fvals,fi,text_get(s.fields,fi)) }
+    let sfv=s.field_vals
+    if 2<word_len(sfv) then set_fv(fv_k,fv_lo,fv_hi,0,word_get(sfv,0),word_get(sfv,1),word_get(sfv,2))
+    else set_fv(fv_k,fv_lo,fv_hi,0,2,0,0)
+    for fi in 1..fcount+1 {
+     text_set(fvals,fi,text_get(s.fields,fi))
+     let at=fi*3
+     if at+2<word_len(sfv) then set_fv(fv_k,fv_lo,fv_hi,fi,word_get(sfv,at),word_get(sfv,at+1),word_get(sfv,at+2))
+     else set_fv(fv_k,fv_lo,fv_hi,fi,2,0,0)
+    }
     word_set(scan_st,0,fcount)
     word_set(scan_st,1,0)
     word_set(scan_st,2,1)
@@ -3570,7 +3684,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
       set_sl(rk,roff,rlen,a,2,fs0,word_get(spans,si+1)-fs0)
      } else { set_str(rk,roff,rlen,rs,a,2,"") }
     } else {
-     fcount=load_field_str_slow(src,ls,le,fs,spans,scan_st,fvals,rec_strs,rk,roff,rlen,rs,a,b,c,max_col,has_dyn,edited_rec,fcount)
+     fcount=load_field_str_slow(src,ls,le,fs,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,rk,roff,rlen,rs,a,b,c,max_col,has_dyn,edited_rec,fcount)
      scan_done=word_get(scan_st,2)!=0
     }
    } else if op==7 {
@@ -3585,7 +3699,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
       set_num(rk,roff,rlen,a,read_number(src[word_get(spans,si)..word_get(spans,si+1)]))
      } else { set_num(rk,roff,rlen,a,real(0)) }
     } else {
-     fcount=load_field_num_slow(src,ls,le,fs,spans,scan_st,fvals,rec_strs,rk,roff,rlen,a,b,c,max_col,has_dyn,edited_rec,fcount)
+     fcount=load_field_num_slow(src,ls,le,fs,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,rk,roff,rlen,a,b,c,max_col,has_dyn,edited_rec,fcount)
      scan_done=word_get(scan_st,2)!=0
     }
    } else if op==47 || op==48 {
@@ -3593,14 +3707,30 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if !real_fits(idx_r) || idx_r<real(0) || idx_r>real(1048576) {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"field index out of range")
      return Row(last,prior.file,nr,fnr)
     }
     let idx=real_uint(idx_r)
     if edited_rec {
-     let fv_txt=if idx==0 then text_get(rec_strs,0) else if idx<=fcount then text_get(fvals,idx) else ""
-     if op==47 then set_str(rk,roff,rlen,rs,a,2,fv_txt) else set_num(rk,roff,rlen,a,read_number(fv_txt))
+     if idx<=fcount {
+      let fk=word_get(fv_k,idx)
+      if fk==3 then {
+       word_set(rk,a,3)
+       word_set(roff,a,word_get(fv_lo,idx))
+       word_set(rlen,a,word_get(fv_hi,idx))
+      } else if fk==0 then {
+       if op==47 then {
+        word_set(rk,a,0)
+        word_set(roff,a,usize_max())
+       } else set_num(rk,roff,rlen,a,real(0))
+      } else {
+       let fv_txt=if idx==0 then text_get(rec_strs,0) else text_get(fvals,idx)
+       if op==47 then set_str(rk,roff,rlen,rs,a,fk,fv_txt) else set_num(rk,roff,rlen,a,read_number(fv_txt))
+      }
+     } else {
+      if op==47 then set_str(rk,roff,rlen,rs,a,2,"") else set_num(rk,roff,rlen,a,real(0))
+     }
     } else if idx==0 {
      if op==47 then set_sl(rk,roff,rlen,a,2,ls,le-ls)
      else set_num(rk,roff,rlen,a,read_number(last))
@@ -3829,7 +3959,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if (hi==2 || hi==3) && y==real(0) {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"division by zero")
      return Row(last,prior.file,nr,fnr)
     }
@@ -3925,7 +4055,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if (op==16 || op==17) && y==real(0) {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"division by zero")
      return Row(last,prior.file,nr,fnr)
     }
@@ -3942,7 +4072,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if ord!=(if c!=0 then 0 else 2) {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"loop counter did not advance")
      return Row(last,prior.file,nr,fnr)
     }
@@ -3951,18 +4081,20 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if compare_num(reg_num(src,rk,roff,rlen,rs,a),after_b)==(if c!=0 then 0 else 2) {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"loop bound moved away from the counter")
      return Row(last,prior.file,nr,fnr)
     }
     set_num(rk,roff,rlen,a,after_b)
    } else if op==60 {
-    buf_clear(s.scratch)
-    for i in 0..c {
-     if i!=0 { buf_append(s.scratch,subsep) }
-     buf_append(s.scratch,reg_text(src,rk,roff,rlen,rs,word_get(args,b+i)))
+    scratch {
+     buf_clear(s.scratch)
+     for i in 0..c {
+      if i!=0 { buf_append(s.scratch,subsep) }
+      buf_append(s.scratch,reg_text(src,rk,roff,rlen,rs,word_get(args,b+i)))
+     }
+     set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
     }
-    set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
    } else if op==61 || op==62 {
     let pid=if op==61 then b else a
     let rx=if op==61 then c else b
@@ -4003,7 +4135,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     let txt=if b==usize_max() then (if edited_rec then text_get(rec_strs,0) else last) else reg_text(src,rk,roff,rlen,rs,b)
     let dp=reg_text(src,rk,roff,rlen,rs,c)
     if !dyn_re_set || dp!=dyn_re_key {
-     match pattern(dp,false) {
+     match pattern(normalize_regex(dp),false) {
       Ok(re) => {
        dyn_re=re
        dyn_re_key=dp
@@ -4012,7 +4144,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
       Err(reason) => {
        unwind_owned(s,owned_base)
        flush_scalars(s,src,vm,rk,roff,rlen,rs)
-       flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+       flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
        fail_state(s.p_state,reason)
        return Row(last,prior.file,nr,fnr)
       }
@@ -4081,87 +4213,91 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     let start=c-1
     let mut off=start+1
     let mut ai=0
-    buf_clear(s.scratch)
-    for si in 0..word_get(specs,start) {
-     let sc=word_get(specs,off)
-     let mut sa=word_get(specs,off+1)
-     let mut sb=word_get(specs,off+2)
-     let mut sf=word_get(specs,off+3)
-     off=off+4
-     if sc==0 { buf_append(s.scratch,fmt[sa..sb]) }
-     else {
-      if ((sf/64)%2)!=0 {
-       if ai==lo {
-        unwind_owned(s,owned_base)
-        flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-        fail_state(s.p_state,"missing printf argument")
-        return Row(last,prior.file,nr,fnr)
-       }
-       let wr=reg_num(src,rk,roff,rlen,rs,word_get(args,hi+ai))
-       ai=ai+1
-       match resolve_width_star(wr,sf) {
-        Ok(nw) => {
-         sa=nw
-         sf=resolve_width_flags(wr,sf)
-        },
-        Err(reason) => {
-         unwind_owned(s,owned_base)
-         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-         fail_state(s.p_state,reason)
-         return Row(last,prior.file,nr,fnr)
-        }
-       }
-      }
-      if ((sf/128)%2)!=0 {
-       if ai==lo {
-        unwind_owned(s,owned_base)
-        flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-        fail_state(s.p_state,"missing printf argument")
-        return Row(last,prior.file,nr,fnr)
-       }
-       let dr=reg_num(src,rk,roff,rlen,rs,word_get(args,hi+ai))
-       ai=ai+1
-       match resolve_prec_star(dr) {
-        Ok(nd) => {
-         sb=nd
-         sf=resolve_prec_flags(dr,sf)
-        },
-        Err(reason) => {
-         unwind_owned(s,owned_base)
-         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-         fail_state(s.p_state,reason)
-         return Row(last,prior.file,nr,fnr)
-        }
-       }
-      }
-      if sc==1 { buf_push(s.scratch,37) }
+    let mut failed_fmt=false
+    scratch {
+     buf_clear(s.scratch)
+     for si in 0..word_get(specs,start) {
+      let sc=word_get(specs,off)
+      let mut sa=word_get(specs,off+1)
+      let mut sb=word_get(specs,off+2)
+      let mut sf=word_get(specs,off+3)
+      off=off+4
+      if sc==0 { buf_append(s.scratch,fmt[sa..sb]) }
       else {
-       if ai==lo {
-        unwind_owned(s,owned_base)
-        flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-        fail_state(s.p_state,"missing printf argument")
-        return Row(last,prior.file,nr,fnr)
-       }
-       match append_converted_raw(s,s.scratch,sc,sa,sb,sf,reg_val(src,rk,roff,rlen,rs,word_get(args,hi+ai))) {
-        Ok(ok) => (),
-        Err(reason) => {
-         unwind_owned(s,owned_base)
-         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-         fail_state(s.p_state,reason)
-         return Row(last,prior.file,nr,fnr)
+       if ((sf/64)%2)!=0 {
+        if ai==lo {
+         buf_clear(s.scratch)
+         buf_append(s.scratch,"missing printf argument")
+         failed_fmt=true
+         break
+        }
+        let wr=reg_num(src,rk,roff,rlen,rs,word_get(args,hi+ai))
+        ai=ai+1
+        match resolve_width_star(wr,sf) {
+         Ok(nw) => {
+          sa=nw
+          sf=resolve_width_flags(wr,sf)
+         },
+         Err(reason) => {
+          buf_clear(s.scratch)
+          buf_append(s.scratch,reason)
+          failed_fmt=true
+          break
+         }
         }
        }
-       ai=ai+1
+       if ((sf/128)%2)!=0 {
+        if ai==lo {
+         buf_clear(s.scratch)
+         buf_append(s.scratch,"missing printf argument")
+         failed_fmt=true
+         break
+        }
+        let dr=reg_num(src,rk,roff,rlen,rs,word_get(args,hi+ai))
+        ai=ai+1
+        match resolve_prec_star(dr) {
+         Ok(nd) => {
+          sb=nd
+          sf=resolve_prec_flags(dr,sf)
+         },
+         Err(reason) => {
+          buf_clear(s.scratch)
+          buf_append(s.scratch,reason)
+          failed_fmt=true
+          break
+         }
+        }
+       }
+       if sc==1 { buf_push(s.scratch,37) }
+       else {
+        if ai==lo {
+         buf_clear(s.scratch)
+         buf_append(s.scratch,"missing printf argument")
+         failed_fmt=true
+         break
+        }
+        match append_converted_raw(s,s.scratch,sc,sa,sb,sf,reg_val(src,rk,roff,rlen,rs,word_get(args,hi+ai))) {
+         Ok(ok) => (),
+         Err(reason) => {
+          buf_clear(s.scratch)
+          buf_append(s.scratch,reason)
+          failed_fmt=true
+          break
+         }
+        }
+        ai=ai+1
+       }
       }
      }
+     if !failed_fmt { set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch)) }
     }
-    set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
+    if failed_fmt {
+     unwind_owned(s,owned_base)
+     flush_scalars(s,src,vm,rk,roff,rlen,rs)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
+     fail_state(s.p_state,buf_bytes(s.scratch))
+     return Row(last,prior.file,nr,fnr)
+    }
    } else if op==31 {
     let owner=if hi!=0 then word_get(arr_owners,b) else b
     let text=reg_text(src,rk,roff,rlen,rs,c)
@@ -4193,15 +4329,15 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      let mut count=0
      if sm==2 || (sm==1 && fs.spaces) {
       let tlen=text.len
-      let mut sp=skip_space(text,0)
+      let mut sp=skip_ws(text,0)
       while sp<tlen decreases tlen-sp {
-       let stop=space_end(text,sp)
+       let stop=ws_end(text,sp)
        count=count+1
        store_plain(vars,values,split_slot(s,owner,base,count),source(text[sp..stop]))
-       sp=skip_space(text,stop)
+       sp=skip_ws(text,stop)
       }
      } else {
-      let sfs=if sm==1 then fs else if sm==4 then Separator(false,false,0,false,empty_re) else Separator(false,false,0,true,regex_compile(symbol_of(pool,word_get(vm.pat_syms,lo/8)),false))
+      let sfs=if sm==1 then fs else if sm==4 then Separator(false,false,0,false,empty_re) else Separator(false,false,0,true,regex_compile(normalize_regex(symbol_of(pool,word_get(vm.pat_syms,lo/8))),false))
       let mut i=first_cell(text,sfs)
       while i<=text.len decreases text.len+1-i {
        count=count+1
@@ -4237,89 +4373,53 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      word_set(roff,a,usize_max())
     } else { set_str(rk,roff,rlen,rs,a,sk,text_get(values,sid)) }
    } else if op==33 {
-    let ch=narrow(b)
-    let by=symbol_of(pool,c)
-    let ao=word_get(roff,a)
-    let ak=word_get(rk,a)
-    let mut changed=0
-    if by.len==0 && ak!=3 && ak!=0 && ao!=usize_max() {
-     let al=word_get(rlen,a)
-     let at=rfind_byte(src[ao..ao+al],al,ch)
-     if at!=al {
-      set_sl(rk,roff,rlen,a,1,ao,at)
-      changed=1
-     }
-    } else {
-     let text=reg_text(src,rk,roff,rlen,rs,a)
-     let at=rfind_byte(text,text.len,ch)
-     if at!=text.len {
-      changed=1
-      if by.len==0 { set_str(rk,roff,rlen,rs,a,1,text[0..at]) }
-      else {
+    scratch {
+     let ch=narrow(b)
+     let by=symbol_of(pool,c)
+     let ao=word_get(roff,a)
+     let ak=word_get(rk,a)
+     let mut changed=0
+     if by.len==0 && ak!=3 && ak!=0 && ao!=usize_max() {
+      let al=word_get(rlen,a)
+      let at=rfind_byte(src[ao..ao+al],al,ch)
+      if at!=al {
+       set_sl(rk,roff,rlen,a,1,ao,at)
+       changed=1
+      }
+     } else {
+      let text=reg_text(src,rk,roff,rlen,rs,a)
+      let at=rfind_byte(text,text.len,ch)
+      if at!=text.len {
+       changed=1
        buf_clear(s.scratch)
-       let nch=replace_literal(s.scratch,text,Literal(6,ch_byte(ch)),by,false,posix)
+       if by.len==0 { buf_append(s.scratch,text[0..at]) }
+       else {
+        let nch=replace_literal(s.scratch,text,Literal(6,ch_byte(ch)),by,false,posix)
+       }
        set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
       }
      }
+     if lo!=usize_max() { set_num(rk,roff,rlen,lo,real(changed)) }
     }
-    if lo!=usize_max() { set_num(rk,roff,rlen,lo,real(changed)) }
    } else if op==34 || op==35 {
-    let text=reg_text(src,rk,roff,rlen,rs,a)
-    buf_clear(s.scratch)
-    let f=if op==34 then hi else lo
-    let changed=if op==34 then replace_literal(s.scratch,text,Literal(lo,symbol_of(pool,b)),symbol_of(pool,c),(f%2)!=0,posix)
-     else replace_re_vm(s.scratch,text,regex_compile(symbol_of(pool,word_get(vm.pat_syms,b)),false),symbol_of(pool,c),(f%2)!=0,posix)
-    if changed!=0 { set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch)) }
-    if f>=2 { set_num(rk,roff,rlen,f/2-1,real(changed)) }
+    scratch {
+     let text=reg_text(src,rk,roff,rlen,rs,a)
+     buf_clear(s.scratch)
+     let f=if op==34 then hi else lo
+     let changed=if op==34 then replace_literal(s.scratch,text,Literal(lo,symbol_of(pool,b)),symbol_of(pool,c),(f%2)!=0,posix)
+      else replace_re_vm(s.scratch,text,regex_compile(symbol_of(pool,word_get(vm.pat_syms,b)),false),symbol_of(pool,c),(f%2)!=0,posix)
+     if changed!=0 { set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch)) }
+     if f>=2 { set_num(rk,roff,rlen,f/2-1,real(changed)) }
+    }
    } else if op==78 {
     let all=(lo%2)!=0
     let pat_is_lit=(lo/2)%2!=0
     let tgt_kind=(lo/4)%4
     let dst_enc=lo/16
-    let by=reg_text(src,rk,roff,rlen,rs,b)
-    let mut sid=0
-    let mut fidx=0
-    let mut s_txt=""
-    if tgt_kind==0 {
-     s_txt=reg_text(src,rk,roff,rlen,rs,c)
-    } else if tgt_kind==1 || tgt_kind==3 {
-     let owner=if tgt_kind==3 then word_get(arr_owners,c) else c
-     sid=dyn_arr_slot(s,owner,src,rk,roff,rlen,rs,hi,true)
-     let si=sid*3
-     let sk=word_get(vars,si)
-     s_txt=if sk==3 then scalar_text(real_bits(word_get(vars,si+1),word_get(vars,si+2)))
-      else if sk==0 || sk==5 || sk==7 then "" else text_get(values,sid)
-    } else {
-     if c==usize_max() { fidx=hi }
-     else {
-      let idx_r=real_trunc(reg_num(src,rk,roff,rlen,rs,c))
-      if !real_fits(idx_r) || idx_r<real(0) || idx_r>real(1048576) {
-       unwind_owned(s,owned_base)
-       flush_scalars(s,src,vm,rk,roff,rlen,rs)
-       flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
-       fail_state(s.p_state,"field index out of range")
-       return Row(last,prior.file,nr,fnr)
-      }
-      fidx=real_uint(idx_r)
-     }
-     s_txt=read_field_vm(src,ls,le,fs,spans,scan_st,fvals,rec_strs,fidx)
-     fcount=word_get(scan_st,0)
-     scan_done=word_get(scan_st,2)!=0
-    }
-    buf_clear(s.scratch)
-    let mut changed=0
-    if pat_is_lit {
-     let lm=word_get(vm.pat_lmode,a)
-     let lt=if lm!=0 then symbol_of(pool,word_get(vm.pat_lsym,a)) else ""
-     if lm!=0 && extent(Literal(lm,lt))!=0 {
-      changed=replace_literal(s.scratch,s_txt,Literal(lm,lt),by,all,posix)
-     } else {
-      changed=replace_re_vm(s.scratch,s_txt,regex_compile(symbol_of(pool,word_get(vm.pat_syms,a)),false),by,all,posix)
-     }
-    } else {
+    if !pat_is_lit {
      let dp=reg_text(src,rk,roff,rlen,rs,a)
      if !dyn_re_set || dp!=dyn_re_key {
-      match pattern(dp,false) {
+      match pattern(normalize_regex(dp),false) {
        Ok(re) => {
         dyn_re=re
         dyn_re_key=dp
@@ -4328,56 +4428,113 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
        Err(reason) => {
         unwind_owned(s,owned_base)
         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+        flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
         fail_state(s.p_state,reason)
         return Row(last,prior.file,nr,fnr)
        }
       }
      }
-     changed=replace_re_vm(s.scratch,s_txt,dyn_re,by,all,posix)
     }
-    if changed!=0 {
-     let res_txt=buf_bytes(s.scratch)
+    let mut fidx=0
+    if tgt_kind==2 {
+     if c==usize_max() { fidx=hi }
+     else {
+      let idx_r=real_trunc(reg_num(src,rk,roff,rlen,rs,c))
+      if !real_fits(idx_r) || idx_r<real(0) || idx_r>real(1048576) {
+       unwind_owned(s,owned_base)
+       flush_scalars(s,src,vm,rk,roff,rlen,rs)
+       flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
+       fail_state(s.p_state,"field index out of range")
+       return Row(last,prior.file,nr,fnr)
+      }
+      fidx=real_uint(idx_r)
+     }
+    }
+    let mut wrote_rec=false
+    scratch {
+     let by=reg_text(src,rk,roff,rlen,rs,b)
+     let mut sid=0
+     let mut s_txt=""
      if tgt_kind==0 {
-      set_str(rk,roff,rlen,rs,c,1,res_txt)
+      s_txt=reg_text(src,rk,roff,rlen,rs,c)
      } else if tgt_kind==1 || tgt_kind==3 {
-      store_plain(vars,values,sid,string(res_txt))
+      let owner=if tgt_kind==3 then word_get(arr_owners,c) else c
+      sid=dyn_arr_slot(s,owner,src,rk,roff,rlen,rs,hi,true)
+      let si=sid*3
+      let sk=word_get(vars,si)
+      s_txt=if sk==3 then scalar_text(real_bits(word_get(vars,si+1),word_get(vars,si+2)))
+       else if sk==0 || sk==5 || sk==7 then "" else text_get(values,sid)
      } else {
-      write_field_vm(src,ls,le,fs,between,spans,scan_st,fvals,rec_strs,s.scratch,fidx,res_txt)
+      s_txt=read_field_vm(src,ls,le,fs,spans,scan_st,fvals,rec_strs,fidx)
       fcount=word_get(scan_st,0)
-      scan_done=true
-      edited_rec=true
-      last=text_get(rec_strs,0)
+      scan_done=word_get(scan_st,2)!=0
      }
-    }
-    if dst_enc!=0 { set_num(rk,roff,rlen,dst_enc-1,real(changed)) }
-   } else if op==36 || op==37 {
-    let lower=op==37
-    let bo=word_get(roff,b)
-    let bk=word_get(rk,b)
-    let bl=word_get(rlen,b)
-    let is_sl=bk!=3 && bk!=0 && bo!=usize_max()
-    let text=if is_sl then src[bo..bo+bl] else reg_text(src,rk,roff,rlen,rs,b)
-    let mut fc=text.len
-    for i in 0..text.len {
-     let ch=text[i]
-     if (lower && ch>=65 && ch<=90) || (!lower && ch>=97 && ch<=122) {
-      fc=i
-      break
-     }
-    }
-    if fc==text.len {
-     if is_sl { set_sl(rk,roff,rlen,a,1,bo,bl) } else { set_str(rk,roff,rlen,rs,a,1,text) }
-    } else {
      buf_clear(s.scratch)
-     if fc!=0 { buf_append(s.scratch,text[0..fc]) }
-     for i in fc..text.len {
-      let ch=text[i]
-      if lower && ch>=65 && ch<=90 then buf_push(s.scratch,narrow(widen(ch)+32))
-      else if !lower && ch>=97 && ch<=122 then buf_push(s.scratch,narrow(widen(ch)-32))
-      else buf_push(s.scratch,ch)
+     let mut changed=0
+     if pat_is_lit {
+      let lm=word_get(vm.pat_lmode,a)
+      let lt=if lm!=0 then symbol_of(pool,word_get(vm.pat_lsym,a)) else ""
+      if lm!=0 && extent(Literal(lm,lt))!=0 {
+       changed=replace_literal(s.scratch,s_txt,Literal(lm,lt),by,all,posix)
+      } else {
+       changed=replace_re_vm(s.scratch,s_txt,regex_compile(symbol_of(pool,word_get(vm.pat_syms,a)),false),by,all,posix)
+      }
+     } else {
+      changed=replace_re_vm(s.scratch,s_txt,dyn_re,by,all,posix)
      }
-     set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
+     if changed!=0 {
+      let res_txt=buf_bytes(s.scratch)
+      if tgt_kind==0 {
+       set_str(rk,roff,rlen,rs,c,1,res_txt)
+      } else if tgt_kind==1 || tgt_kind==3 {
+       store_plain(vars,values,sid,string(res_txt))
+      } else {
+       write_field_vm(src,ls,le,fs,between,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,s.scratch,fidx,1,0,0,res_txt)
+       fcount=word_get(scan_st,0)
+       scan_done=true
+       edited_rec=true
+       wrote_rec=true
+      }
+     } else if tgt_kind==2 && fidx>0 {
+      if extend_field_vm(src,ls,le,fs,between,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,s.scratch,fidx) {
+       fcount=word_get(scan_st,0)
+       scan_done=true
+       edited_rec=true
+       wrote_rec=true
+      }
+     }
+     if dst_enc!=0 { set_num(rk,roff,rlen,dst_enc-1,real(changed)) }
+    }
+    if wrote_rec { last=text_get(rec_strs,0) }
+   } else if op==36 || op==37 {
+    scratch {
+     let lower=op==37
+     let bo=word_get(roff,b)
+     let bk=word_get(rk,b)
+     let bl=word_get(rlen,b)
+     let is_sl=bk!=3 && bk!=0 && bo!=usize_max()
+     let text=if is_sl then src[bo..bo+bl] else reg_text(src,rk,roff,rlen,rs,b)
+     let mut fc=text.len
+     for i in 0..text.len {
+      let ch=text[i]
+      if (lower && ch>=65 && ch<=90) || (!lower && ch>=97 && ch<=122) {
+       fc=i
+       break
+      }
+     }
+     if fc==text.len {
+      if is_sl { set_sl(rk,roff,rlen,a,1,bo,bl) } else { set_str(rk,roff,rlen,rs,a,1,text) }
+     } else {
+      buf_clear(s.scratch)
+      if fc!=0 { buf_append(s.scratch,text[0..fc]) }
+      for i in fc..text.len {
+       let ch=text[i]
+       if lower && ch>=65 && ch<=90 then buf_push(s.scratch,narrow(widen(ch)+32))
+       else if !lower && ch>=97 && ch<=122 then buf_push(s.scratch,narrow(widen(ch)-32))
+       else buf_push(s.scratch,ch)
+      }
+      set_str(rk,roff,rlen,rs,a,1,buf_bytes(s.scratch))
+     }
     }
    } else if op==38 {
     let bo=word_get(roff,b)
@@ -4419,7 +4576,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
         buf_truncate(buf,mark)
         unwind_owned(s,owned_base)
         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+        flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
         fail_state(s.p_state,"missing printf argument")
         return Row(last,prior.file,nr,fnr)
        }
@@ -4434,7 +4591,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
          buf_truncate(buf,mark)
          unwind_owned(s,owned_base)
          flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+         flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
          fail_state(s.p_state,reason)
          return Row(last,prior.file,nr,fnr)
         }
@@ -4445,7 +4602,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
         buf_truncate(buf,mark)
         unwind_owned(s,owned_base)
         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+        flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
         fail_state(s.p_state,"missing printf argument")
         return Row(last,prior.file,nr,fnr)
        }
@@ -4460,7 +4617,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
          buf_truncate(buf,mark)
          unwind_owned(s,owned_base)
          flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+         flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
          fail_state(s.p_state,reason)
          return Row(last,prior.file,nr,fnr)
         }
@@ -4472,7 +4629,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
         buf_truncate(buf,mark)
         unwind_owned(s,owned_base)
         flush_scalars(s,src,vm,rk,roff,rlen,rs)
-        flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+        flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
         fail_state(s.p_state,"missing printf argument")
         return Row(last,prior.file,nr,fnr)
        }
@@ -4482,7 +4639,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
          buf_truncate(buf,mark)
          unwind_owned(s,owned_base)
          flush_scalars(s,src,vm,rk,roff,rlen,rs)
-         flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+         flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
          fail_state(s.p_state,reason)
          return Row(last,prior.file,nr,fnr)
         }
@@ -4492,7 +4649,8 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      }
     }
     sync(s)
-   } else if op==41 { set_str(rk,roff,rlen,rs,a,1,join_bytes(reg_text(src,rk,roff,rlen,rs,b),reg_text(src,rk,roff,rlen,rs,c)))
+   } else if op==41 {
+    scratch { set_str(rk,roff,rlen,rs,a,1,join_bytes(reg_text(src,rk,roff,rlen,rs,b),reg_text(src,rk,roff,rlen,rs,c))) }
    } else if op==42 {
     let k=word_get(rk,a)
     if k==3 {
@@ -4504,7 +4662,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
       Err(reason) => {
        unwind_owned(s,owned_base)
        flush_scalars(s,src,vm,rk,roff,rlen,rs)
-       flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+       flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
        fail_state(s.p_state,reason)
        return Row(last,prior.file,nr,fnr)
       }
@@ -4518,7 +4676,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if call_any_expr!=0 || c!=0 {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"exit requires a statement call")
      return Row(last,prior.file,nr,fnr)
     }
@@ -4528,9 +4686,15 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     } else if word_get(s.control,0)==0 { word_set(s.control,0,1) }
     unwind_owned(s,owned_base)
     flush_scalars(s,src,vm,rk,roff,rlen,rs)
-    flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+    flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
     return Row(last,prior.file,nr,fnr)
    } else if op==45 { break
+   } else if op==91 {
+    unwind_owned(s,owned_base)
+    flush_scalars(s,src,vm,rk,roff,rlen,rs)
+    flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
+    word_set(s.control,32,1)
+    return Row(last,prior.file,nr,fnr)
    } else if op==80 { set_num(rk,roff,rlen,a,awk_sqrt(reg_num(src,rk,roff,rlen,rs,b)))
    } else if op==81 { set_num(rk,roff,rlen,a,awk_exp(reg_num(src,rk,roff,rlen,rs,b)))
    } else if op==82 { set_num(rk,roff,rlen,a,awk_log(reg_num(src,rk,roff,rlen,rs,b)))
@@ -4554,7 +4718,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
     if call_depth>=4096 {
      unwind_owned(s,owned_base)
      flush_scalars(s,src,vm,rk,roff,rlen,rs)
-     flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+     flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
      fail_state(s.p_state,"function call nesting limit")
      return Row(last,prior.file,nr,fnr)
     }
@@ -4787,14 +4951,20 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
      if !real_fits(idx_r) || idx_r<real(0) || idx_r>real(1048576) {
       unwind_owned(s,owned_base)
       flush_scalars(s,src,vm,rk,roff,rlen,rs)
-      flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+      flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
       fail_state(s.p_state,"field index out of range")
       return Row(last,prior.file,nr,fnr)
      }
      idx=real_uint(idx_r)
     }
-    let wtxt=reg_text(src,rk,roff,rlen,rs,c)
-    write_field_vm(src,ls,le,fs,between,spans,scan_st,fvals,rec_strs,s.scratch,idx,wtxt)
+    scratch {
+     let ck=word_get(rk,c)
+     let clo=if ck==3 then word_get(roff,c) else 0
+     let chi=if ck==3 then word_get(rlen,c) else 0
+     let wtxt=if ck==3 then as_text(s,numeric(real_bits(clo,chi)))
+      else if ck==0 then "" else reg_text(src,rk,roff,rlen,rs,c)
+     write_field_vm(src,ls,le,fs,between,spans,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,s.scratch,idx,ck,clo,chi,wtxt)
+    }
     fcount=word_get(scan_st,0)
     scan_done=true
     edited_rec=true
@@ -4805,7 +4975,7 @@ fn vm_exec(g:Program,s:State,vm:Vm,ranges:Words,rplan:RangePlan,prior:Row,src:By
   if has_pref && pref_has_end { in_range=word_get(ranges,pref_rule_id)!=0 }
  }
  flush_scalars(s,src,vm,rk,roff,rlen,rs)
- flush_vm_fields(s,scan_st,fvals,rec_strs,is_block,dirty_fields)
+ flush_vm_fields(s,scan_st,fv_k,fv_lo,fv_hi,fvals,rec_strs,is_block,dirty_fields)
  Row(last,prior.file,nr,fnr)
 }
 
