@@ -29,7 +29,7 @@ from unittest import mock
 from benchmarks.instructions import measure
 from bootstrap.sources import compiler_path
 from lab import contracts, evaluate
-from lab.focus_proof import Failure, native
+from lab.focus_proof import Failure, explain, native
 from lab.induction import loop_parts
 from lab.verified import command_for
 
@@ -272,19 +272,39 @@ def names(pool):
 
 def helpers(pool):
     """Take an expression out of a Slop program. Does the caller's proof survive, and does it notice a mistake?"""
-    header, jobs, rows = re.compile(r"^(fn \w+\(.*\)->\w+ !\{\}) = (.*)$", re.M), [], {}
+    header, jobs, rows = re.compile(r"^(fn (\w+)\(.*\)->\w+ !\{\}) = (.*)$", re.M), [], {}
     for name, item in tomllib.loads((FOLDER / "helpers.toml").read_text()).items():
         file = FOLDER / name / f"{name}.slop" if name in TASKS else EXAMPLES / f"{name}.slop"
         text = file.read_text()
         private = change(text, item.get("edit") or edit_of(name, kind="extract a helper"))
         stored = change(text, item["lambda"])
-        for kind, new in {"private function": private, "with ensures out==BODY": header.sub(r"\1\n  ensures out==(\2)\n= \2", private),
-                          "stored function": stored, "with a mistake": change(stored, item["wrong"])}.items():
-            jobs.append((name, kind, count(bare(new)) - count(bare(text)), pool.submit(slop_check, file, new)))
-    for name, kind, tokens, job in jobs:
+        match = header.search(private)
+        helper, body = match[2], match[3]
+        variants = {"private function": private, "with ensures out==BODY": header.sub(r"\1\n  ensures out==(\3)\n= \3", private),
+                    "stored function": stored, "with a mistake": change(stored, item["wrong"])}
+        bound = item.get("bound")
+        if bound:
+            variants["with both clauses"] = variants["with ensures out==BODY"].replace(
+                match[1], match[1] + f"\n  requires {bound}")
+        else:
+            variants["wrong private function"] = change(private, item["private_wrong"])
+        for kind, new in variants.items():
+            jobs.append((name, kind, helper, bound, body, count(bare(new)) - count(bare(text)), pool.submit(slop_check, file, new)))
+    for name, kind, helper, bound, body, tokens, job in jobs:
         ran = job.result()
         rows.setdefault(name, {})[kind] = {"passes": ran.status == 0, "tokens added": tokens}
+        if kind == "private function" and bound:
+            if ran.status != 1 or f"requires {bound} to {helper}" not in ran.output:
+                raise ValueError(f"{name}: expected a bound for {helper}\n{ran.output}")
+        elif kind == "wrong private function":
+            if ran.status != 1 or not re.search(r"(?m)^\w+\(\w+=", ran.output) or f" {helper} —" in ran.output:
+                raise ValueError(f"{name}: expected a counterexample in the caller of {helper}\n{ran.output}")
+        elif kind in ("private function", "with both clauses") or kind == "with ensures out==BODY" and not bound:
+            if ran.status or "verified source" not in ran.output:
+                raise ValueError(f"{name}: expected a proof using {helper}\n{ran.output}")
         why = " / ".join(ran.output.splitlines()[:4]) if ran.status else ""
+        if kind == "private function":
+            why = ran.output.splitlines()[-1] if bound else f"{helper} proves the caller without ensures out==({body})"
         print(f"{name:13}{kind:24}{'breaks' if ran.status else 'passes'} {tokens:+4} tokens  {why:.230}")
     return rows
 
@@ -326,18 +346,26 @@ def shown(pool):
 
     def fine(program, fn, inputs):
         try:
-            return evaluate.permits(program, fn, inputs, evaluate.call(program, fn, inputs))
+            return "satisfied" if evaluate.permits(program, fn, inputs, evaluate.call(program, fn, inputs)) else "violated"
         except evaluate.Stopped:
-            return False
+            return "stopped"
+    messages = {"satisfied": "keeps its promise on this input", "violated": "breaks its promise on this input",
+                "stopped": "stops on this input"}
     rows, slowest = Counter(), 0
     jobs = [(name, group, item) for name in TASKS for group in ("bug", "edit") for item in spec_of(name)[group]]
     for (name, group, item), (info, program) in zip(jobs, pool.map(one, jobs)):
         if "inputs" not in info:
+            if group == "bug" or item["name"] == "other side of equals" or item["kind"] == "extract a helper" and info:
+                raise ValueError(f"{name} {item['name']}: unexpected verdict {info}")
             continue
         fn = next(fn for fn in program.functions.values() if fn.name == name)
         start = thread_time()
-        words = f"{group}, the run {'keeps' if fine(program, fn, info['inputs']) else 'breaks'} the promise"
+        verdict = fine(program, fn, info["inputs"])
         slowest = max(slowest, thread_time() - start)
+        if ((verdict == "satisfied") != (group == "edit") or info.get("execution", {}).get("status") != verdict
+                or messages[verdict] not in explain(info)):
+            raise ValueError(f"{name} {item['name']}: expected {verdict}, got {info}")
+        words = f"{group}, the run {'keeps' if verdict == 'satisfied' else 'breaks'} the promise"
         if heads := info.get("loop_heads"):
             states, want = [], {key: plain(value) for key, value in heads[0]["values"].items()}
             with mock.patch.object(evaluate.Body, "loop", loop):

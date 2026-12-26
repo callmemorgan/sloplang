@@ -2,9 +2,11 @@
 # edit makes it a private function without a contract. The first four programs
 # are tasks, which have this edit in their own file. The others are examples in
 # examples/contracts. lambda makes it a stored function, also without a contract.
-# wrong plants a mistake in that function.
+# wrong changes the stored function. private_wrong changes the extracted helper.
+# bound is the missing precondition for a helper that can overflow.
 
 [clamp]
+private_wrong = ['if x>hi then hi else x', 'if x>hi then x else hi']
 lambda = ['pub fn clamp(', '''type Pick = static fn(u32,u32)->u32 !{}
 
 pub fn clamp(''', '= if x<lo then lo else if x>hi then hi else x', '''= {
@@ -14,6 +16,7 @@ pub fn clamp(''', '= if x<lo then lo else if x>hi then hi else x', '''= {
 wrong = ['if a>b then b else a', 'if a>b then a else b']
 
 [find]
+private_wrong = ['a==b', 'a>=b']
 lambda = ['pub fn find(', '''type Test = static fn(u32,u32)->Bool !{}
 
 pub fn find(''', '  for i in', '''  let same:Test = |a b| a==b
@@ -21,6 +24,7 @@ pub fn find(''', '  for i in', '''  let same:Test = |a b| a==b
 wrong = ['|a b| a==b', '|a b| a>=b']
 
 [sorted]
+private_wrong = ['a<=b', 'a<b']
 lambda = ['pub fn sorted(', '''type Test = static fn(u32,u32)->Bool !{}
 
 pub fn sorted(''', '  for i in', '''  let in_order:Test = |a b| a<=b
@@ -28,6 +32,7 @@ pub fn sorted(''', '  for i in', '''  let in_order:Test = |a b| a<=b
 wrong = ['|a b| a<=b', '|a b| a<b']
 
 [largest]
+private_wrong = ['if b>a then b else a', 'if b>a then a else b']
 lambda = ['pub fn largest(', '''type Pick = static fn(u32,u32)->u32 !{}
 
 pub fn largest(''', '  let mut best', '''  let larger:Pick = |a b| if b>a then b else a
@@ -35,6 +40,7 @@ pub fn largest(''', '  let mut best', '''  let larger:Pick = |a b| if b>a then b
 wrong = ['if b>a then b else a', 'if b>a then a else b']
 
 [newline]
+private_wrong = ['a==b', 'a>=b']
 edit = ['if src[i]==needle', 'if same(src[i],needle)', 'fn main(', '''fn same(a b:u8)->Bool !{} = a==b
 
 fn main(''']
@@ -45,6 +51,7 @@ pub fn locate(''', '  for i in', '''  let same:Test = |a b| a==b
 wrong = ['|a b| a==b', '|a b| a>=b']
 
 [differences]
+private_wrong = ['if a<b then a else b', 'if a<b then b else a']
 edit = ['let shared=if a.len<b.len then a.len else b.len', 'let shared=shorter(a.len,b.len)', '// Count the positions where', '''fn shorter(a b:usize)->usize !{} = if a<b then a else b
 
 // Count the positions where''']
@@ -55,6 +62,7 @@ lambda = ['// Count the positions where', '''type Pick = static fn(usize,usize)-
 wrong = ['if x<y then x else y', 'if x<y then y else x']
 
 [batches]
+bound = "n<=usize.max-3"
 edit = ['count = count+3', 'count = add_box(count)', 'fn main()', '''fn add_box(n:usize)->usize !{} = n+3
 
 fn main()''']
@@ -65,6 +73,7 @@ fn packed(''', '  let mut count', '''  let add_box:Add = |n| n+3
 wrong = ['|n| n+3', '|n| n+2']
 
 [lower_bound]
+bound = "lo<=hi"
 edit = ['let mid=lo+(hi-lo)/2', 'let mid=middle(lo,hi)', 'fn main()', '''fn middle(lo hi:usize)->usize !{} = lo+(hi-lo)/2
 
 fn main()''']

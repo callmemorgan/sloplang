@@ -190,7 +190,7 @@ def doubted_input(work):
     real = ask(work, "fuzz", work / "find.slop", "find", "--input", "{" + re.sub(r"(\w+)=", r'"\1":', call[1]) + "}")
     broken, doubt = says(real, "this ensures clause is false"), says(done, "An actual run might never reach it")
     return answer([done, real], broken and doubt and f"{call[0]}: {doubt} With fuzz: {broken}",
-                  broken and not doubt and says(done, "the result can violate the postcondition"))
+                  broken and not doubt and says(done, "The program breaks its promise on this input."))
 
 
 def guide(work):

@@ -241,6 +241,42 @@ class FocusProofTests(unittest.TestCase):
         self.assertEqual(err["contract_file"], str(self.root / "accounts.slop"))
         self.assertGreater(err["arguments"]["dst"] + err["arguments"]["n"], 2**32 - 1)
 
+    def test_a_private_choice_can_explain_its_caller(self):
+        helper = "fn smaller(a b:u8)->u8 !{} = if a<b then a else b\n"
+        caller = "fn f(x y:u8)->u8 ensures out<=x && out<=y = smaller(x,y)\n"
+        for route in ((), ("--no-z3",)):
+            self.entry.write_text(helper+caller)
+            self.query("f", *route)
+            self.entry.write_text(helper.replace("a<b", "a>b")+caller)
+            wrong = self.query("f", *route, expect=1)
+            self.assertEqual((wrong["function"], wrong["execution"]["status"]), ("f", "violated"))
+        for other in ("pub "+helper, helper.replace(" = ", " ensures out<=a = "),
+                      helper.replace(" = ", " requires true = ")):
+            with self.subTest(other):
+                issue = self.check(other+caller, code="postcondition")
+                self.assertEqual(issue["execution"]["status"], "satisfied")
+                self.assertEqual(issue["contract_calls"], ["smaller"])
+
+    def test_a_private_helper_with_a_loop_needs_a_contract(self):
+        source = """fn helper(n:u8)->u8 = {
+  for i in 0..1 { }
+  n
+}
+fn f(n:u8)->u8 ensures out==n = helper(n)
+"""
+        error = self.check(source, code="postcondition")
+        self.assertEqual(error["missing_contracts"], ["helper"])
+        self.assertIn(b"private helper helper has no ensures clause", self.query("f", expect=1, as_json=False))
+
+    def test_helper_arithmetic_suggests_a_bound_on_its_parameters(self):
+        for expr, bound in (("a+3", "a<=u8.max-3"), ("a+(b-a)/2", "a<=b")):
+            helper = f"fn g(a b:u8)->u8 = {expr}\n"
+            caller = f"fn f(a b:u8)->u8 requires {bound} ensures out==({expr}) = g(a,b)"
+            failure = self.check(helper+caller, code="out_of_range")
+            self.assertEqual(failure["execution"]["status"], "stopped")
+            self.assertIn(f"requires {bound}", failure["help"])
+            self.check(helper.replace(" = ", f" requires {bound} ensures out==({expr}) = ")+caller)
+
     def test_abstract_result_is_never_reported_as_an_observed_failure(self):
         code = """fn identity(x:u32)->u32 ensures out <= x = x
 fn f(n:u32)->u32 ensures out == n = identity(n)

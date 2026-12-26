@@ -240,7 +240,7 @@ pub fn first_above(in xs:[u32],limit:u32)->usize !{}
 
 - Numbers in a contract are mathematical integers. `a+b` never overflows there, and `u32` mixes with `usize`. Operators such as `+%` and `-|` work only in a body, so write `(a+b)%256` for a `u8` that wraps. In a body, Slop proves that no `+ - *`, conversion, index, division or `pop` can stop the program and that every loop's measure falls.
 - In `ensures`, `out` is the result, with `out.len`, `out[i]` or `out.field` for its parts. `old(x)` reads a parameter's value before the call. Use `old(xs[i])` instead of `old(xs)[i]`, and `old(a)+old(b)` instead of `old(a+b)`. Inside `old`, locals can appear only in the index, with their current value. For a loop index, write `prove xs[i]==old(xs[i])`.
-- A caller knows only what `ensures` says. A private helper can leave it out, but then its callers learn nothing except the result's type.
+- A caller relies on `ensures`. For a private helper with no contract, Slop can also use a simple comparison or choice between scalar values.
 - `main` and every `pub` function have to promise something about the result and each `mut` parameter. A promise that every result would keep is refused there. In a private function it passes with the note `Safety only`. `main` can't have a `requires`, so test the input in its body. A type in a `pub` signature has to be `pub` as well.
 - A clause has to be defined for every result and every new value of a `mut` parameter, even one that the body never produces. So check a length first, in the same clause: `ensures out<xs.len && xs[out]==key`. An earlier `requires` can guard a later one.
 
@@ -448,7 +448,8 @@ app.slop:6:21 count — operation can leave the usize range
 count(xs=[0, 0])
   → value=18446744073709551616
 Loop at byte 75 admits {"n": 18446744073709551615, "i": 1}
-The invariant allows this state. An actual run might never reach it.
+The program keeps its promise on this input.
+Check the loop invariant. It may allow states the program never reaches.
 ```
 
 Here the loop counts in `n` without an invariant, so `n` could be anything. `invariant n<=i` rules that out.

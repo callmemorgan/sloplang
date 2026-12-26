@@ -860,6 +860,24 @@ def call(program, fn, inputs, *, steps=STEPS):
         return {name: run.encode(value) for name, value in outputs.items()}
 
 
+def example(program, fn, inputs, *, steps=20_000):
+    """Check the shown input independently of the proof's symbolic loop and call results."""
+    try:
+        if not admits(program, fn, inputs, steps=steps):
+            return {"status": "unknown", "detail": "the input does not meet the precondition"}
+        try:
+            outcome = call(program, fn, inputs, steps=steps)
+        except Stopped as error:
+            return {"status": "stopped", "detail": str(error)[:160]}
+        if not permits(program, fn, inputs, outcome, steps=steps):
+            return {"status": "violated"}
+        return {"status": "satisfied" if fn.post else "finished"}
+    except (ValueError, ArithmeticError, RecursionError, KeyError, IndexError, TypeError, AttributeError) as error:
+        # The evaluator may not support this body, or the contract may
+        # itself be undefined. Keep the original diagnostic either way.
+        return {"status": "unknown", "detail": str(error)[:160]}
+
+
 def meaning(program, fn, inputs, *, steps=STEPS):
     """The value of a call in a contract for a function that calls itself."""
     with limits():

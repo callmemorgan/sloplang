@@ -448,7 +448,8 @@ class ProofCache:
             self.interfaces[name] = fingerprint(
                 "signature", fn.file, fn.public, fn.effects, fn.template, fn.substitution,
                 [term(n, source) for n in fn.node.args[:-1]],
-                self.bodies[name] if name in program.static.expressions or name in program.definitions else None)
+                self.bodies[name] if (name in program.static.expressions or name in program.static.helpers
+                                      or name in program.definitions) else None)
         # Equation dependencies are acyclic, even in recursive programs.
         for name in program.equations.order:
             deps = program.equations.header[name]

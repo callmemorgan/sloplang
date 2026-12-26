@@ -68,12 +68,25 @@ def scalar_expression(fn, bounds):
     return True
 
 
+def private_expression(fn, bounds):
+    """A comparison or choice with no calls, effects, checks or local state."""
+    if (fn.public or fn.template or fn.pre or fn.post or fn.measures or fn.effects
+            or fn.body.kind not in ("compare", "branch", "both", "either", "negate")
+            or fn.symbol.startswith("0L")):
+        return False
+    scalar = {"Bool", *bounds}
+    return (fn.result in scalar and all(ty in scalar and mode == "values" for _, ty, mode in fn.params)
+            and all(part.kind in ("NAME", "NUMBER", "CMP", "number", "yes", "no", "variable",
+                                  "negate", "both", "either", "compare", "branch")
+                    for part in preorder(fn.body)))
+
+
 def substitute(check, fn, args):
     # The proof of this provider checked its body on its whole domain.
     # Simultaneous substitution preserves reads even for swapped arguments.
     if fn.symbol not in check.program.equations.checked:
         check.unsupported(fn.node, "an unchecked function expression")
-    body = check.program.bodies[fn.symbol]
+    body = check.program.equation(fn)  # A cached helper has a verdict but no expression yet.
     ops = check.ops
     check.substituted = True
     result = ops.substitute(body.changes["out"], *((v, args[k]) for k, v in body.inputs.items()))
@@ -97,6 +110,7 @@ class Registry:
     def __init__(self, program, types):
         self.types = types
         self.expressions = {n for n, fn in program.functions.items() if scalar_expression(fn, program.bounds)}
+        self.helpers = {n for n, fn in program.functions.items() if private_expression(fn, program.bounds)}
         self.sites = {}
         self.targets = {}
         self.names = {}

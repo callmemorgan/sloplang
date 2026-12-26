@@ -211,6 +211,23 @@ fn main()->usize ensures out==0 =
         self.check("fn f()->usize ensures out==1 = { let mut x=1\n for i in 0..4 { x=2 }\n x }",
                    code="postcondition")
 
+    def test_running_a_loop_witness_never_reverses_the_proof(self):
+        source = """fn f(n:usize)->usize requires n<100 ensures out==n = {
+ let mut x=0
+ for i in 0..n { x=x+1 }
+ x
+}"""
+        issue = self.check(source, code="out_of_range")
+        self.assertEqual((issue["witness"], issue["execution"]["status"]), ("induction", "satisfied"))
+        message = self.query("f", expect=1, as_json=False)
+        self.assertIn(b"keeps its promise on this input", message)
+        self.assertIn(b"Check the loop invariant", message)
+        stopped = self.check(source.replace("x=x+1", "x=x-1"), code="out_of_range")
+        self.assertEqual(stopped["execution"]["status"], "stopped")
+        large = self.check(source.replace("n<100", "n==1000000"), code="out_of_range")
+        self.assertEqual(large["execution"]["status"], "unknown")
+        self.assertIn("too long", large["execution"]["detail"])
+
     def test_a_skipped_loop_says_nothing_about_its_path(self):
         # With n==0 the endpoints are -1, which no counter can equal.
         skipped = """fn f(n:usize)->usize ensures out==42 = {

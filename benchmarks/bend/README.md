@@ -66,7 +66,9 @@ We planted four bugs in each task. We also made 32 edits that don't change the r
 
 <!-- end edits -->
 
-The more careful Bend proofs take about 100 more tokens per task, from 173 fewer to 560 more. The totals depend on which edits we picked, so don't read them as a rate. The two languages fail in opposite places. Bend looks inside a function that a proof mentions but knows no arithmetic. Slop knows arithmetic but doesn't look inside a call. A proof can't fix a bad promise in either language. One of our first Bend laws also made a promise when the lower limit was above the upper one, which no valid program could meet. Slop proved a wrong `insert` against the first promise that we wrote for it. Both promises are fixed here.
+The more careful Bend proofs take about 100 more tokens per task, from 173 fewer to 560 more. The totals depend on which edits we picked, so don't read them as a rate. The two languages fail in opposite places. Bend looks inside a function that a proof mentions but knows no arithmetic. Slop knew arithmetic but relied on a helper's contract. A proof can't fix a bad promise in either language. One of our first Bend laws also made a promise when the lower limit was above the upper one, which no valid program could meet. Slop proved a wrong `insert` against the first promise that we wrote for it. Both promises are fixed here.
+
+Since that comparison, Slop can use a private helper's comparison or choice directly. Run `python3 -m benchmarks.bend.pairs_checks helpers shown` to check the current behavior. Six of the eight extracted helpers now work without a contract. Both remaining helpers need a bound on their inputs, and the message suggests one. The command also checks that Slop reports what happens on each input it shows for the 32 planted bugs.
 
 ## Recursive definitions
 

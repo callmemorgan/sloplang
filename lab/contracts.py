@@ -611,7 +611,17 @@ class Program:
             if check.words.sets:
                 self.bodies[fn.symbol] = None  # Its inputs are bits. A caller cannot replace those. See equation.
             return report
-        return self.decide(fn, prove)
+        try:
+            return self.decide(fn, prove)
+        except Rejected as error:
+            # Only after the proof has failed. Never use a concrete run to
+            # discharge an obligation, or to explain another function's error.
+            info = error.diagnostic
+            if ("inputs" in info and info.get("function") == fn.name and info.get("file") == self.paths[fn.file]
+                    and info.get("witness") in ("induction", "contract", "input", "count")):
+                from . import evaluate
+                info["execution"] = evaluate.example(self, fn, info["inputs"])
+            raise
 
     def decide(self, fn, ask):
         """Ask one question about a function. If it uses a bit at a computed position, try the rules in bit_sets.py."""
@@ -1304,7 +1314,28 @@ class Check:
         self.polarity = None
 
     def reject(self, node, code, message, **extra):
+        if code == "out_of_range" and (hint := self.parameter_bound(node)):
+            extra["help"] = f"If all callers meet this bound, add requires {hint} to {self.fn.name}."
         self.program.reject(self.fn, node, code, message, **extra)
+
+    def parameter_bound(self, node):
+        """A bound on an unsigned helper's own inputs that would make this operation safe."""
+        f = self.fn
+        if (f.public or f.symbol == "main" or f.pre or f.post or f.template or f.symbol.startswith("0L")
+                or node.kind not in ("add", "sub") or not node.ty.startswith("u")):
+            return None
+        names = {name for name, ty, mode in f.params if ty == node.ty and mode == "values"}
+        left, right = node.args
+        if left.kind != "variable" or left.args[0].text not in names:
+            return None
+        a = left.args[0].text
+        if right.kind == "variable" and right.args[0].text in names:
+            b = right.args[0].text
+        elif right.kind == "number":
+            b = right.args[0].text
+        else:
+            return None
+        return f"{b}<={a}" if node.kind == "sub" else f"{a}<={node.ty}.max-{b}"
 
     def unsupported(self, node, feature):
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
@@ -1929,11 +1960,15 @@ class Check:
             extra["outcome"] = values(model, outcome)
         # A callee's contract can allow more than its particular body does.
         # Never present arbitrary allowed outputs as observed executions.
-        abstract = [call.target.name for call in self.calls if values(model, call.guard)]
+        active = [call.target for call in self.calls if values(model, call.guard)]
         heads = [{"start": loop.start, "values": values(model, state)}
                  for guard, loop, state in self.heads if values(model, guard)]
-        if abstract:
-            extra["contract_calls"] = abstract
+        if active:
+            extra["contract_calls"] = [target.name for target in active]
+            missing = [target.name for target in active if not target.public and not target.post
+                       and target.symbol not in self.program.definitions]
+            if missing:
+                extra["missing_contracts"] = list(dict.fromkeys(missing))
         summaries = [name for path, name in self.reductions if values(model, path)]
         losses = [{"worker": name, "unconfirmed_from": values(model, start)}
                   for path, name, start in self.losses if values(model, path)]
@@ -1954,7 +1989,7 @@ class Check:
         elif self.counts.used and not self.program.replaying:
             # Local witnesses already checked all prefix counts exactly.
             witness = "count"
-        elif abstract:
+        elif active:
             extra["replay"] = Replay(self.program, model, self.words).explain(self.initial, self.calls, condition)
             witness = "contract"
         return dict(inputs=values(model, self.initial), witness=witness, **extra)
@@ -3300,8 +3335,8 @@ class Check:
         self.preconditions(node, target, actual, path)
 
         self.induction_call(node, target, actual, path)
-        if target.symbol in self.program.static.expressions:
-            # A closed scalar lambda has no abstract output to replay.
+        if target.symbol in self.program.static.expressions or target.symbol in self.program.static.helpers:
+            # A proved scalar expression has no abstract output to replay.
             return static_calls.substitute(self, target, actual)
 
         # Only these slots may change. Native checking has already established

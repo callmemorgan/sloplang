@@ -237,6 +237,22 @@ fn example(in xs:[Span])->u32
         helper.write_text(source.replace("u32", "u64"))
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_private_comparisons_are_part_of_the_callers_cache_key(self):
+        source = """fn same(a b:u8)->Bool !{} = a==b
+fn example(x:u8)->Bool ensures out==(x==3) = same(x,3)
+"""
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        # Rebuild an expression when the caller changes but the helper is cached.
+        self.entry.write_text(source.replace("same(x,3)", "same(3,x)"))
+        self.assertEqual(self.paired()["reused"], 1)
+        self.entry.write_text(source.replace("a==b", "a!=b"))
+        failure = self.paired(code="postcondition")
+        self.assertEqual((failure["function"], failure["execution"]["status"]), ("example", "violated"))
+        self.entry.write_text(source.replace("a==b", "{ a==b }"))
+        self.assertEqual(self.paired(code="postcondition")["missing_contracts"], ["same"])
+
     def test_a_cached_helper_explains_a_failure_about_bits(self):
         # The proof that fails uses the rules in bit_sets.py. The helper can only be proved without them.
         self.name = "f"

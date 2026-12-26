@@ -413,7 +413,8 @@ def explain(info):
             sliced = any(isinstance(v, dict) and v.keys() == {"len", "default", "items"} for v in state.values())
             lines.append(f'Loop at byte {head["start"]} admits ' +
                          (show_outcomes(state, source) if sliced else json.dumps(state)))
-        lines.append("The invariant allows this state. An actual run might never reach it.")
+        if info.get("execution", {}).get("status", "unknown") == "unknown":
+            lines.append("The invariant allows this state. An actual run might never reach it.")
     if info.get("code") in ("code_loop", "code_unknown"):
         # Every check of linked code comes after the proof of its source.
         lines.append("The source proof passed. Only the check of the compiled code gave up.")
@@ -439,6 +440,21 @@ def explain(info):
         if difference := replay.get("difference"):
             lines.append(f'{difference["callee"]} allowed {json.dumps(difference["allowed"])}'
                          f' but computes {json.dumps(difference["computed"])} for this input.')
+    if run := info.get("execution"):
+        status = run["status"]
+        if status == "stopped":
+            lines.append("The program stops on this input: " + printable(run["detail"]))
+        elif status == "violated":
+            lines.append("The program breaks its promise on this input.")
+        elif status in ("satisfied", "finished"):
+            lines.append("The program keeps its promise on this input." if status == "satisfied"
+                         else "The program finishes on this input.")
+            if info.get("loop_heads"):
+                lines.append("Check the loop invariant. It may allow states the program never reaches.")
+        else:
+            lines.append("Could not check the run on this input: " + printable(run["detail"]))
+    for helper in info.get("missing_contracts", []):
+        lines.append(f"The private helper {helper} has no ensures clause. Say what it returns.")
     if info.get("code") == "live_view":
         lines += [f'{note["file"]}:{note["line"]}:{note["column"]} {note["message"]}' for note in info.get("related", ()) if "file" in note]
     if info.get("help"):
