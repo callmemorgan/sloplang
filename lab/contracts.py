@@ -1566,9 +1566,10 @@ class Check:
                     if kind == "refutation":
                         self.program.retry_routes.add("local_ranges")
                         result = self.ops.unsat
-                    elif kind == "witness" and existence_only:
-                        # A kernel witness establishes existence. Callers such
-                        # as the exit status checker need the actual Z3 model.
+                    elif kind == "witness" and existence_only and (evidence is None or evidence.ranges):
+                        # A range witness establishes existence. Scalar and
+                        # lowered slice certificates need a model to fill in
+                        # their variables, just like the exit status checker.
                         if evidence is not None:
                             self.certify(evidence.record, site, question, found)
                         self.program.retry_routes.add("local_ranges")

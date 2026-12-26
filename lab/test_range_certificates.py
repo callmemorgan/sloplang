@@ -532,6 +532,22 @@ class RangeCertificates(unittest.TestCase):
                 self.denied("postcondition")
                 self.assertEqual(self.output.read_bytes(), prior)
 
+    def test_a_local_witness_can_be_saved_and_replayed_in_the_range_format(self):
+        self.source.write_text("pub fn f(in xs:[u32])->Bool !{}\n"
+                               " ensures out==all(0,xs.len,|i| xs[i]==0)\n"
+                               "= { for i in 0..xs.len invariant all(0,i,|j| xs[j]==0) {\n"
+                               " if xs[i]!=0 { return false }\n }\n true\n}")
+        possible = contracts.Check.possible
+
+        def local(check, *args, **options):
+            with patch.object(z3.Solver, "check", return_value=z3.unknown):
+                return possible(check, *args, **options)
+
+        with patch.object(contracts.Check, "possible", local), patch.object(
+                certificates, "answer", wraps=certificates.answer) as search:
+            self.both()
+            search.assert_called_once()
+
     def test_bounded_diagnostic_search_can_only_reject(self):
         prove = contracts.Check.prove
 
