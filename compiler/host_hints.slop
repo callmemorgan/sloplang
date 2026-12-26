@@ -822,6 +822,7 @@ fn mode_hint(in self:Compiler,g:usize)->Bytes = {
  if module_count()==0 && !known_type(head) && !(original(head)=="Result" && arity(ref)==3) then unknown_hint(head)
  else if original(ref)==original(head) && (t==TNamed("Vec") || template_type(text(head))!=0) then bare_text(ref)
  else if compiler_mode() then "unsupported parameter type or mode"
+ else if k==KShared && t==TBytes then sentence("Bytes needs no in. ",plain,sentence(" or in ",names_text(g),":[u8]"))
  else if k==KValues && owner(t) then sentence(kind," owns its storage, so say how the function uses it. ",mode_text(g,kind))
  else if owner_result(t) then "a Result that owns its storage cannot be a parameter. Match it first and pass what Ok holds"
  else if t==TUnit then sentence("Unit has no value to pass. Leave out ",names_text(g),"")

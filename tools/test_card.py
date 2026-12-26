@@ -67,7 +67,7 @@ class CardTests(unittest.TestCase):
                 ("fn f(c:Bool)->usize = {\n", "let x = if c { 1 } else { 2 }\nx", "let x=if c then 1 else 2\nx"),
                 ("fn f(mut xs:Vec[u8])->Unit = {\n", "xs[0]=1", "xs.set(0,1)"),
                 (pair + "fn f(mut p:P)->Unit = {\n", "p.x=1", "p=P(1,p.y)"),
-                ("fn f(mut xs:Vec[u8])->Unit = {\n", "xs.set(0,xs[0]+1)", "let v=xs[0]\nxs.set(0,v+1)"),
+                ("fn f(mut xs:Vec[u8])->Unit = {\n", "xs[0]=xs[0]+1", "xs.set(0,xs[0]+1)"),
                 ("fn g(mut xs:Vec[u8],n:usize)->Unit = xs.clear()\nfn f(mut xs:Vec[u8])->Unit = {\n", "g(mut xs,xs.len)",
                  "let n=xs.len\ng(mut xs,n)"),
                 ("fn f(m:usize)->usize = {\nlet mut n=m\n", "n += 1\nn", "n=n+1\nn"),

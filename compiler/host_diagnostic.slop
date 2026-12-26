@@ -244,6 +244,27 @@ fn latest(s words:Bytes)->Bytes = {
  found
 }
 
+// The parser saw a colon followed by [ where a type name should be.
+// Quote the names in this group and the element type when both are short.
+fn slice_mode_hint(before rest:Bytes)->Bytes = {
+ let mut start=before.len-1
+ while start>0 && !contains("(,",before[start-1]) decreases start { start=start-1 }
+ let names=before[start..before.len-1]
+ let stop=value_end(rest,0)
+ let exact=names.len>0 && names.len<=48 && one_line(names) && look(rest,1).kind=="Name" &&
+  stop<=48 && ends_with(rest[0..stop],"]") && one_line(rest[0..stop])
+ let group=if exact then sentence(names[look(names,0).start..names.len],":",rest[0..stop]) else "xs:[T]"
+ sentence("Write in ",group,sentence(" to read elements or mut ",group," to write them"))
+}
+
+fn in_argument_hint(rest:Bytes)->Bytes = {
+ let arg=look(rest,2)
+ let stop=value_end(rest,arg.start)
+ let text=rest[arg.start..stop]
+ if text=="" || text.len>48 || !one_line(text) then "Leave out in at the call. It belongs on the parameter"
+ else sentence("Write ",text," here. Only the parameter needs in")
+}
+
 // Explain what habits from other languages lead to. before ends where the
 // last accepted token ends. gap separates it from found, where rest starts.
 // found is empty at the end of the file. A wrong hint is worse than none.
@@ -259,6 +280,8 @@ fn syntax_hint(before gap rest expected found:Bytes)->Bytes = {
  else if left!="" then left
  else if found==")" && (expected=="newline or }" || expected=="fn or type" || listed(" then else decreases { = .. ",expected)) then
   "This ) has no open ("
+ else if expected=="expression" && found=="in" && (ends_with(before,"(") || ends_with(before,",")) then in_argument_hint(rest)
+ else if expected=="identifier" && found=="[" && ends_with(before,":") && latest(before," fn let ")=="fn" then slice_mode_hint(before,rest)
  else if expected=="expression" then expression_hint(before,word,found,fresh,starts_with(rest,0,"fn") && ends_line(gap))
  else if expected=="fn or type" then outside_hint(before,gap,word,found,fresh)
  else if expected=="newline or }" then leftover_hint(before,gap,word,found,fresh)
@@ -381,7 +404,6 @@ fn name_hint(before word found:Bytes)->Bytes = {
  else if found=="fn" && ty then "Declare the type of a function first, as in type F = fn(usize)->usize !{}"
  else if (found=="(" && (ty || listed(" let mut for ",word))) || (digit(first_byte(found)) && ends_with(before,".")) then
   "Slop has no tuples, so use a record"
- else if found=="[" && ends_with(before,":") && latest(before," fn let ")=="fn" then "Write in xs:[T] to read elements or mut xs:[T] to write them"
  else if found=="[" && ends_with(before,"->") then "A result owns its elements, as in ->Vec[T]"
  else if found==")" && ends_with(before,"(") && latest(before," type fn ")=="type" then "Leave out () after a case without a value"
  else if (digit(first_byte(found)) || listed(" - true false ",found) || first_byte(found)==34) &&

@@ -521,16 +521,15 @@ fn main()->Unit = {
 """
         for call in (
             "both(t,mut t.ids)", "reverse(mut t,t.ids)", "pair(mut t.ids,mut t.ids)",
-            "t.ids.push(t.ids[0])", "t.ids.push(first(t.ids))", "t.ids.push(t.ids.pop())",
-            "t.ids.set(t.ids.len-1,1)", "let x = t.ids[t.ids.pop()]",
+            "t.ids.push(t.ids.pop())", "t.ids.set(t.ids.len-1,t.ids.pop())", "let x = t.ids[t.ids.pop()]",
             "append(mut t.ids,size(t))", "add(mut t,t.ids[0])", "see(t.ids,Ok(t.ids.clear()))",
         ):
             with self.subTest(call=call):
                 # Change just one root to prove both places are valid.
                 self.generate(prefix + call.replace("t.", "other.", 1) + "\n}")
                 self.reject(prefix, call, "\n}", code="loan_conflict")
-        self.reject(FACTORIES + LOANS + MAIN + "fn bad(mut self:Table)->Unit = ",
-                    "self.ids.push(size())", code="loan_conflict")
+        self.generate(FACTORIES + LOANS + MAIN + "fn good(mut self:Table)->Unit = self.ids.push(size())")
+        self.generate(prefix + "t.ids.push(t.ids[0])\n t.ids.push(first(t.ids))\n t.ids.set(t.ids.len-1,1)\n}")
 
     def test_nested_view_protects_the_field_and_its_ancestors(self):
         prefix = FACTORIES + LOANS + """

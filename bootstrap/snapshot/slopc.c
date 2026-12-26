@@ -949,6 +949,8 @@ static uint8_t sl_first_byte(Bytes v_s);
 static Bytes sl_last_word(Bytes v_s);
 static bool sl_listed(Bytes v_words, Bytes v_word);
 static Bytes sl_latest(Bytes v_s, Bytes v_words);
+static Bytes sl_slice_mode_hint(Bytes v_before, Bytes v_rest);
+static Bytes sl_in_argument_hint(Bytes v_rest);
 static Bytes sl_syntax_hint(Bytes v_before, Bytes v_gap, Bytes v_rest, Bytes v_expected, Bytes v_found);
 static bool sl_ends_line(Bytes v_gap);
 static bool sl_in_type(Bytes v_before);
@@ -1621,7 +1623,7 @@ static bool sl_indexed_path(const Compiler * v_self, size_t v_id);
 static size_t sl_loan_source(const Compiler * v_self, size_t v_id);
 static Bytes sl_place_root(const Compiler * v_self, size_t v_id);
 static bool sl_overlaps(const Compiler * v_self, size_t v_left, size_t v_right);
-static size_t sl_conflict(const Compiler * v_self, size_t v_loan, size_t v_id, bool v_length);
+static size_t sl_conflict(const Compiler * v_self, size_t v_loan, size_t v_id, bool v_reads);
 static void sl_check_disjoint(Compiler * v_self, size_t v_call, size_t v_slot, size_t v_loan);
 static void sl_write_place(Compiler * v_self, size_t v_id);
 static void sl_write_path(Compiler * v_self, size_t v_id);
@@ -7055,28 +7057,27 @@ bool t_489;
 bool t_519;
 size_t t_535;
 size_t t_550;
-bool t_647;
-Bytes t_578;
-size_t t_620;
-size_t t_639;
-size_t t_660;
-size_t t_670;
-ty_Type t_674;
-size_t t_704;
-size_t t_739;
-size_t t_753;
-bool t_814;
-size_t t_823;
-bool t_897;
-size_t t_873;
-ty_Type t_881;
-size_t t_892;
-bool t_919;
-size_t t_914;
-bool t_945;
-Bytes t_941;
-size_t t_938;
-size_t t_955;
+Bytes t_577;
+size_t t_619;
+size_t t_638;
+size_t t_665;
+size_t t_675;
+ty_Type t_679;
+size_t t_709;
+size_t t_744;
+size_t t_758;
+bool t_819;
+size_t t_828;
+bool t_902;
+size_t t_878;
+ty_Type t_886;
+size_t t_897;
+bool t_924;
+size_t t_919;
+bool t_950;
+Bytes t_946;
+size_t t_943;
+size_t t_960;
 {
 Bytes v_name = sl_spelling(v_self, v_d, ((size_t)0));
 (void)v_name;
@@ -7165,17 +7166,21 @@ sl_error_at(v_self, v_g, (t_550 = sl_child(v_self, v_d, ((size_t)4)), sl_effect_
 }
 }
 } else {
-(t_647 = (((eq_NodeKind(v_mode, sl_KValues())) || ((eq_NodeKind(v_mode, sl_KBorrowed())) && ((t_578 = sl_text(v_self, v_ref), equal(t_578, SL_BYTES("u8"))) || ((!sl_compiler_mode(v_self)) && (!sl_resource(sl_type_at(v_self, v_ref))))))) || (((eq_NodeKind(v_mode, sl_KShared())) && (!sl_compiler_mode(v_self))) && ((sl_owner_pattern(v_self, v_d, v_ref) || (t_620 = sl_formal(v_self, v_d, sl_text(v_self, v_ref)), (t_620!=((size_t)0)))) || (sl_is_kind(v_self, v_ref, sl_KTypeApply()) && (t_639 = sl_template_type(v_self, sl_spelling(v_self, v_ref, ((size_t)0))), (t_639!=((size_t)0))))))), sl_need(v_self, t_647, v_g, SL_BYTES("unsupported parameter type or mode")));
+if ((!(((eq_NodeKind(v_mode, sl_KValues())) || ((eq_NodeKind(v_mode, sl_KBorrowed())) && ((t_577 = sl_text(v_self, v_ref), equal(t_577, SL_BYTES("u8"))) || ((!sl_compiler_mode(v_self)) && (!sl_resource(sl_type_at(v_self, v_ref))))))) || (((eq_NodeKind(v_mode, sl_KShared())) && (!sl_compiler_mode(v_self))) && ((sl_owner_pattern(v_self, v_d, v_ref) || (t_619 = sl_formal(v_self, v_d, sl_text(v_self, v_ref)), (t_619!=((size_t)0)))) || (sl_is_kind(v_self, v_ref, sl_KTypeApply()) && (t_638 = sl_template_type(v_self, sl_spelling(v_self, v_ref, ((size_t)0))), (t_638!=((size_t)0))))))))) {
+{
+sl_error_at(v_self, v_g, sl_mode_hint(v_self, v_g));
+}
+}
 }
 {
 size_t v_j = ((size_t)0);
-size_t stop = (t_660 = sl_arity(v_self, v_g), sub(t_660, ((size_t)1)));
+size_t stop = (t_665 = sl_arity(v_self, v_g), sub(t_665, ((size_t)1)));
 for (; v_j < stop; ++v_j) {
-(t_670 = sl_child(v_self, v_g, v_j), t_674 = sl_TNamed(SL_BYTES("_")), sl_bind(v_self, t_670, t_674, false, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
+(t_675 = sl_child(v_self, v_g, v_j), t_679 = sl_TNamed(SL_BYTES("_")), sl_bind(v_self, t_675, t_679, false, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
 }}
 }}
 sl_rewind_locals(v_self, v_base);
-(t_704 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_704, true, false, true));
+(t_709 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_709, true, false, true));
 }
 } else {
 if (eq_NodeKind(v_k, sl_KCallback())) {
@@ -7186,9 +7191,9 @@ size_t v_args = sl_child(v_self, v_d, ((size_t)2));
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_args);
 for (; v_i < stop; ++v_i) {
-(t_739 = sl_child(v_self, v_args, v_i), sl_validate_pattern(v_self, v_d, t_739, false, false, false));
+(t_744 = sl_child(v_self, v_args, v_i), sl_validate_pattern(v_self, v_d, t_744, false, false, false));
 }}
-(t_753 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_753, true, false, false));
+(t_758 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_758, true, false, false));
 sl_register_effects(v_self, sl_child(v_self, v_d, ((size_t)4)));
 if (sl_wasm_mode(v_self)) {
 {
@@ -7208,8 +7213,8 @@ Bytes v_key = sl_spelling(v_self, v_item, ((size_t)0));
 (void)v_key;
 if (eq_NodeKind(v_k, sl_KTags())) {
 {
-(t_814 = sl_is_kind(v_self, v_item, sl_KVariant()), sl_need(v_self, t_814, v_item, SL_BYTES("expected a variant")));
-if (t_823 = sl_arity(v_self, v_item), (t_823>((size_t)2))) {
+(t_819 = sl_is_kind(v_self, v_item, sl_KVariant()), sl_need(v_self, t_819, v_item, SL_BYTES("expected a variant")));
+if (t_828 = sl_arity(v_self, v_item), (t_828>((size_t)2))) {
 {
 sl_error_at(v_self, v_item, sl_crowded_hint(v_self, v_d, v_item));
 }
@@ -7219,18 +7224,18 @@ if ((((!sl_nominal_name(v_self, sl_parse_type(v_key))) || sl_parallel_fold(v_key
 sl_taken(v_self, v_item, v_key, SL_BYTES("name"));
 }
 }
-(t_897 = (((t_873 = sl_callable_template(v_self, v_key), (t_873==v_d)) && (t_881 = sl_return_type(v_self, v_key), (eq_Type(t_881, sl_TUnknown())))) && (t_892 = sl_type_id(v_self, sl_parse_type(v_key)), (t_892==((size_t)0)))), sl_need(v_self, t_897, v_item, SL_BYTES("duplicate constructor")));
+(t_902 = (((t_878 = sl_callable_template(v_self, v_key), (t_878==v_d)) && (t_886 = sl_return_type(v_self, v_key), (eq_Type(t_886, sl_TUnknown())))) && (t_897 = sl_type_id(v_self, sl_parse_type(v_key)), (t_897==((size_t)0)))), sl_need(v_self, t_902, v_item, SL_BYTES("duplicate constructor")));
 }
 } else {
-(t_919 = (sl_is_kind(v_self, v_item, sl_KFieldDecl()) && (t_914 = sl_arity(v_self, v_item), (t_914==((size_t)2)))), sl_need(v_self, t_919, v_item, SL_BYTES("expected a plain record field")));
+(t_924 = (sl_is_kind(v_self, v_item, sl_KFieldDecl()) && (t_919 = sl_arity(v_self, v_item), (t_919==((size_t)2)))), sl_need(v_self, t_924, v_item, SL_BYTES("expected a plain record field")));
 }
 {
 size_t v_j = ((size_t)2);
 size_t stop = v_i;
 for (; v_j < stop; ++v_j) {
-(t_945 = (t_941 = (t_938 = sl_child(v_self, v_d, v_j), sl_spelling(v_self, t_938, ((size_t)0))), !equal(t_941, v_key)), sl_need(v_self, t_945, v_item, SL_BYTES("duplicate generic member")));
+(t_950 = (t_946 = (t_943 = sl_child(v_self, v_d, v_j), sl_spelling(v_self, t_943, ((size_t)0))), !equal(t_946, v_key)), sl_need(v_self, t_950, v_item, SL_BYTES("duplicate generic member")));
 }}
-if (t_955 = sl_arity(v_self, v_item), (t_955==((size_t)2))) {
+if (t_960 = sl_arity(v_self, v_item), (t_960==((size_t)2))) {
 {
 size_t v_ref = sl_child(v_self, v_item, ((size_t)1));
 (void)v_ref;
@@ -9577,20 +9582,56 @@ progress(v_s.len, before, v_t.f_start);
 }
 return v_found;
 }
+static Bytes sl_slice_mode_hint(Bytes v_before, Bytes v_rest) {
+(void)v_before;
+(void)v_rest;
+Bytes t_92;
+Bytes t_111;
+Bytes t_142;
+size_t t_138;
+size_t v_start = sub(v_before.len, ((size_t)1));
+(void)v_start;
+while (((v_start>((size_t)0)) && (!sl_contains(SL_BYTES("(,"), at(v_before, sub(v_start, ((size_t)1))))))) {
+size_t before = v_start;
+v_start = sub(v_start, ((size_t)1));
+require(v_start < before, "loop measure did not decrease");
+}
+Bytes v_names = slice(v_before, v_start, sub(v_before.len, ((size_t)1)));
+(void)v_names;
+size_t v_stop = sl_value_end(v_rest, ((size_t)0));
+(void)v_stop;
+bool v_exact = (((((((v_names.len>((size_t)0)) && (v_names.len<=((size_t)48))) && sl_one_line(v_names)) && (t_92 = (sl_look(v_rest, ((size_t)1))).f_kind, equal(t_92, SL_BYTES("Name")))) && (v_stop<=((size_t)48))) && (t_111 = slice(v_rest, ((size_t)0), v_stop), sl_ends_with(t_111, SL_BYTES("]")))) && sl_one_line(slice(v_rest, ((size_t)0), v_stop)));
+(void)v_exact;
+Bytes v_group = (v_exact ? (t_142 = (t_138 = (sl_look(v_names, ((size_t)0))).f_start, slice(v_names, t_138, v_names.len)), sl_sentence(t_142, SL_BYTES(":"), slice(v_rest, ((size_t)0), v_stop))) : SL_BYTES("xs:[T]"));
+(void)v_group;
+return sl_sentence(SL_BYTES("Write in "), v_group, sl_sentence(SL_BYTES(" to read elements or mut "), v_group, SL_BYTES(" to write them")));
+}
+static Bytes sl_in_argument_hint(Bytes v_rest) {
+(void)v_rest;
+size_t t_27;
+ty_Lookahead v_arg = sl_look(v_rest, ((size_t)2));
+(void)v_arg;
+size_t v_stop = sl_value_end(v_rest, v_arg.f_start);
+(void)v_stop;
+Bytes v_text = (t_27 = v_arg.f_start, slice(v_rest, t_27, v_stop));
+(void)v_text;
+return (((equal(v_text, SL_BYTES("")) || (v_text.len>((size_t)48))) || (!sl_one_line(v_text))) ? SL_BYTES("Leave out in at the call. It belongs on the parameter") : sl_sentence(SL_BYTES("Write "), v_text, SL_BYTES(" here. Only the parameter needs in")));
+}
 static Bytes sl_syntax_hint(Bytes v_before, Bytes v_gap, Bytes v_rest, Bytes v_expected, Bytes v_found) {
 (void)v_before;
 (void)v_gap;
 (void)v_rest;
 (void)v_expected;
 (void)v_found;
-Bytes t_508;
+Bytes t_221;
+Bytes t_576;
 Bytes v_word = sl_last_word(v_before);
 (void)v_word;
 bool v_fresh = ((equal(v_before, SL_BYTES("")) || sl_contains(v_gap, ((size_t)10))) || sl_contains(v_gap, ((size_t)13)));
 (void)v_fresh;
 Bytes v_left = (sl_listed(SL_BYTES(" ) ] } else "), v_expected) ? sl_leftover_hint(v_before, v_gap, v_word, v_found, v_fresh) : SL_BYTES(""));
 (void)v_left;
-return ((sl_ends_with(v_before, SL_BYTES(",")) && sl_listed(SL_BYTES(" ) ] } "), v_found)) ? SL_BYTES("Leave out the comma after the last item") : ((sl_starts_with(v_rest, ((size_t)0), SL_BYTES("/*")) || sl_starts_with(v_rest, ((size_t)0), SL_BYTES("--"))) ? SL_BYTES("A comment starts with //") : (equal(v_expected, SL_BYTES(".")) ? SL_BYTES("Name what you import, as in use std.option.{Option}") : (sl_starts_with(v_rest, ((size_t)0), SL_BYTES("::")) ? SL_BYTES("Write a case without its type, as in Circle(3)") : ((equal(v_found, SL_BYTES("<")) && !equal(v_expected, SL_BYTES("expression"))) ? SL_BYTES("Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T") : (!equal(v_left, SL_BYTES("")) ? v_left : ((equal(v_found, SL_BYTES(")")) && ((equal(v_expected, SL_BYTES("newline or }")) || equal(v_expected, SL_BYTES("fn or type"))) || sl_listed(SL_BYTES(" then else decreases { = .. "), v_expected))) ? SL_BYTES("This ) has no open (") : (equal(v_expected, SL_BYTES("expression")) ? sl_expression_hint(v_before, v_word, v_found, v_fresh, (sl_starts_with(v_rest, ((size_t)0), SL_BYTES("fn")) && sl_ends_line(v_gap))) : (equal(v_expected, SL_BYTES("fn or type")) ? sl_outside_hint(v_before, v_gap, v_word, v_found, v_fresh) : (equal(v_expected, SL_BYTES("newline or }")) ? sl_leftover_hint(v_before, v_gap, v_word, v_found, v_fresh) : (equal(v_expected, SL_BYTES("identifier")) ? sl_name_hint(v_before, v_word, v_found) : (equal(v_expected, SL_BYTES("=")) ? sl_equals_hint(v_before, v_gap, v_word, v_found, v_fresh) : ((((equal(v_expected, SL_BYTES("{")) || equal(v_expected, SL_BYTES("decreases"))) || equal(v_expected, SL_BYTES("then"))) || equal(v_expected, SL_BYTES(".."))) ? sl_flow_hint(v_before, v_gap, v_word, v_expected, v_found, v_fresh) : (equal(v_expected, SL_BYTES("block or if")) ? SL_BYTES("Write else { ... }, or if c then a else b for a value") : (equal(v_expected, SL_BYTES("else")) ? SL_BYTES("An if with then gives a value, so it needs else. Write if c { ... } for a statement") : (equal(v_expected, SL_BYTES("->")) ? SL_BYTES("Every function names its result type, such as ->Unit") : (equal(v_expected, SL_BYTES("!")) ? SL_BYTES("A function type names its effects, as in type F = fn(usize)->usize !{}") : (equal(v_expected, SL_BYTES(":")) ? (equal(v_found, SL_BYTES(",")) ? SL_BYTES("Put spaces between parameters of one type, as in a b:usize") : SL_BYTES("The type follows a colon, as in n:usize")) : (equal(v_expected, SL_BYTES("=>")) ? sl_arm_hint(v_found) : (equal(v_expected, SL_BYTES(")")) ? (equal(v_found, SL_BYTES("(")) ? sl_nested_hint(v_before, v_word) : ((v_fresh && sl_listed(SL_BYTES(" let return while for break continue fn type } = requires ensures decreases invariant "), v_found)) ? SL_BYTES("The line above may need its closing )") : ((equal(v_found, SL_BYTES("=")) && sl_in_type(v_before)) ? SL_BYTES("A parameter has no default value") : ((equal(v_found, SL_BYTES(":")) || equal(v_found, SL_BYTES("="))) ? SL_BYTES("Pass arguments by position, as in f(1,2), and compare with ==") : (((sl_letter(sl_first_byte(v_found)) || sl_digit(sl_first_byte(v_found))) && (!v_fresh)) ? SL_BYTES("Put a comma between two items") : SL_BYTES("")))))) : ((equal(v_expected, SL_BYTES("|")) && equal(v_found, SL_BYTES(":"))) ? SL_BYTES("A lambda leaves out types, as in |x| x+1") : ((equal(v_expected, SL_BYTES("|")) && equal(v_found, SL_BYTES(","))) ? SL_BYTES("Put spaces between the names, as in |a b| a+b") : ((equal(v_expected, SL_BYTES("]")) && equal(v_found, SL_BYTES(":"))) ? SL_BYTES("Write a range as xs[lo..hi]") : (((equal(v_expected, SL_BYTES("}")) && equal(v_found, SL_BYTES("="))) && (t_508 = sl_latest(v_before, SL_BYTES(" match type use ")), equal(t_508, SL_BYTES("match")))) ? SL_BYTES("Put an assignment in braces, as in { n=1 }") : SL_BYTES("")))))))))))))))))))))))));
+return ((sl_ends_with(v_before, SL_BYTES(",")) && sl_listed(SL_BYTES(" ) ] } "), v_found)) ? SL_BYTES("Leave out the comma after the last item") : ((sl_starts_with(v_rest, ((size_t)0), SL_BYTES("/*")) || sl_starts_with(v_rest, ((size_t)0), SL_BYTES("--"))) ? SL_BYTES("A comment starts with //") : (equal(v_expected, SL_BYTES(".")) ? SL_BYTES("Name what you import, as in use std.option.{Option}") : (sl_starts_with(v_rest, ((size_t)0), SL_BYTES("::")) ? SL_BYTES("Write a case without its type, as in Circle(3)") : ((equal(v_found, SL_BYTES("<")) && !equal(v_expected, SL_BYTES("expression"))) ? SL_BYTES("Type parameters stand in brackets, as in Vec[u32] or fn f[T](x:T)->T") : (!equal(v_left, SL_BYTES("")) ? v_left : ((equal(v_found, SL_BYTES(")")) && ((equal(v_expected, SL_BYTES("newline or }")) || equal(v_expected, SL_BYTES("fn or type"))) || sl_listed(SL_BYTES(" then else decreases { = .. "), v_expected))) ? SL_BYTES("This ) has no open (") : (((equal(v_expected, SL_BYTES("expression")) && equal(v_found, SL_BYTES("in"))) && (sl_ends_with(v_before, SL_BYTES("(")) || sl_ends_with(v_before, SL_BYTES(",")))) ? sl_in_argument_hint(v_rest) : ((((equal(v_expected, SL_BYTES("identifier")) && equal(v_found, SL_BYTES("["))) && sl_ends_with(v_before, SL_BYTES(":"))) && (t_221 = sl_latest(v_before, SL_BYTES(" fn let ")), equal(t_221, SL_BYTES("fn")))) ? sl_slice_mode_hint(v_before, v_rest) : (equal(v_expected, SL_BYTES("expression")) ? sl_expression_hint(v_before, v_word, v_found, v_fresh, (sl_starts_with(v_rest, ((size_t)0), SL_BYTES("fn")) && sl_ends_line(v_gap))) : (equal(v_expected, SL_BYTES("fn or type")) ? sl_outside_hint(v_before, v_gap, v_word, v_found, v_fresh) : (equal(v_expected, SL_BYTES("newline or }")) ? sl_leftover_hint(v_before, v_gap, v_word, v_found, v_fresh) : (equal(v_expected, SL_BYTES("identifier")) ? sl_name_hint(v_before, v_word, v_found) : (equal(v_expected, SL_BYTES("=")) ? sl_equals_hint(v_before, v_gap, v_word, v_found, v_fresh) : ((((equal(v_expected, SL_BYTES("{")) || equal(v_expected, SL_BYTES("decreases"))) || equal(v_expected, SL_BYTES("then"))) || equal(v_expected, SL_BYTES(".."))) ? sl_flow_hint(v_before, v_gap, v_word, v_expected, v_found, v_fresh) : (equal(v_expected, SL_BYTES("block or if")) ? SL_BYTES("Write else { ... }, or if c then a else b for a value") : (equal(v_expected, SL_BYTES("else")) ? SL_BYTES("An if with then gives a value, so it needs else. Write if c { ... } for a statement") : (equal(v_expected, SL_BYTES("->")) ? SL_BYTES("Every function names its result type, such as ->Unit") : (equal(v_expected, SL_BYTES("!")) ? SL_BYTES("A function type names its effects, as in type F = fn(usize)->usize !{}") : (equal(v_expected, SL_BYTES(":")) ? (equal(v_found, SL_BYTES(",")) ? SL_BYTES("Put spaces between parameters of one type, as in a b:usize") : SL_BYTES("The type follows a colon, as in n:usize")) : (equal(v_expected, SL_BYTES("=>")) ? sl_arm_hint(v_found) : (equal(v_expected, SL_BYTES(")")) ? (equal(v_found, SL_BYTES("(")) ? sl_nested_hint(v_before, v_word) : ((v_fresh && sl_listed(SL_BYTES(" let return while for break continue fn type } = requires ensures decreases invariant "), v_found)) ? SL_BYTES("The line above may need its closing )") : ((equal(v_found, SL_BYTES("=")) && sl_in_type(v_before)) ? SL_BYTES("A parameter has no default value") : ((equal(v_found, SL_BYTES(":")) || equal(v_found, SL_BYTES("="))) ? SL_BYTES("Pass arguments by position, as in f(1,2), and compare with ==") : (((sl_letter(sl_first_byte(v_found)) || sl_digit(sl_first_byte(v_found))) && (!v_fresh)) ? SL_BYTES("Put a comma between two items") : SL_BYTES("")))))) : ((equal(v_expected, SL_BYTES("|")) && equal(v_found, SL_BYTES(":"))) ? SL_BYTES("A lambda leaves out types, as in |x| x+1") : ((equal(v_expected, SL_BYTES("|")) && equal(v_found, SL_BYTES(","))) ? SL_BYTES("Put spaces between the names, as in |a b| a+b") : ((equal(v_expected, SL_BYTES("]")) && equal(v_found, SL_BYTES(":"))) ? SL_BYTES("Write a range as xs[lo..hi]") : (((equal(v_expected, SL_BYTES("}")) && equal(v_found, SL_BYTES("="))) && (t_576 = sl_latest(v_before, SL_BYTES(" match type use ")), equal(t_576, SL_BYTES("match")))) ? SL_BYTES("Put an assignment in braces, as in { n=1 }") : SL_BYTES("")))))))))))))))))))))))))));
 }
 static bool sl_ends_line(Bytes v_gap) {
 (void)v_gap;
@@ -9664,13 +9705,12 @@ static Bytes sl_name_hint(Bytes v_before, Bytes v_word, Bytes v_found) {
 (void)v_before;
 (void)v_word;
 (void)v_found;
-Bytes t_107;
-Bytes t_148;
-uint8_t t_172;
-Bytes t_204;
+Bytes t_122;
+uint8_t t_146;
+Bytes t_178;
 bool v_ty = ((sl_ends_with(v_before, SL_BYTES(":")) || sl_ends_with(v_before, SL_BYTES("->"))) || sl_ends_with(v_before, SL_BYTES("[")));
 (void)v_ty;
-return (equal(v_found, SL_BYTES("mut")) ? SL_BYTES("mut stands before the name of a parameter, as in mut xs:Vec[u8]") : (equal(v_found, SL_BYTES("&")) ? SL_BYTES("Slop has no reference types. Write in xs:[T] to read and mut xs:Vec[T] to change") : ((equal(v_found, SL_BYTES("fn")) && v_ty) ? SL_BYTES("Declare the type of a function first, as in type F = fn(usize)->usize !{}") : (((equal(v_found, SL_BYTES("(")) && (v_ty || sl_listed(SL_BYTES(" let mut for "), v_word))) || (sl_digit(sl_first_byte(v_found)) && sl_ends_with(v_before, SL_BYTES(".")))) ? SL_BYTES("Slop has no tuples, so use a record") : (((equal(v_found, SL_BYTES("[")) && sl_ends_with(v_before, SL_BYTES(":"))) && (t_107 = sl_latest(v_before, SL_BYTES(" fn let ")), equal(t_107, SL_BYTES("fn")))) ? SL_BYTES("Write in xs:[T] to read elements or mut xs:[T] to write them") : ((equal(v_found, SL_BYTES("[")) && sl_ends_with(v_before, SL_BYTES("->"))) ? SL_BYTES("A result owns its elements, as in ->Vec[T]") : (((equal(v_found, SL_BYTES(")")) && sl_ends_with(v_before, SL_BYTES("("))) && (t_148 = sl_latest(v_before, SL_BYTES(" type fn ")), equal(t_148, SL_BYTES("type")))) ? SL_BYTES("Leave out () after a case without a value") : ((((((sl_digit(sl_first_byte(v_found)) || sl_listed(SL_BYTES(" - true false "), v_found)) || (t_172 = sl_first_byte(v_found), (t_172==((size_t)34)))) && (v_before.len>((size_t)0))) && sl_contains(SL_BYTES("{,|("), at(v_before, sub(v_before.len, ((size_t)1))))) && (t_204 = sl_latest(v_before, SL_BYTES(" match type fn use ")), equal(t_204, SL_BYTES("match")))) ? SL_BYTES("A match takes a union, Option or Result. Use if for numbers, Bool and Bytes") : SL_BYTES("")))))))));
+return (equal(v_found, SL_BYTES("mut")) ? SL_BYTES("mut stands before the name of a parameter, as in mut xs:Vec[u8]") : (equal(v_found, SL_BYTES("&")) ? SL_BYTES("Slop has no reference types. Write in xs:[T] to read and mut xs:Vec[T] to change") : ((equal(v_found, SL_BYTES("fn")) && v_ty) ? SL_BYTES("Declare the type of a function first, as in type F = fn(usize)->usize !{}") : (((equal(v_found, SL_BYTES("(")) && (v_ty || sl_listed(SL_BYTES(" let mut for "), v_word))) || (sl_digit(sl_first_byte(v_found)) && sl_ends_with(v_before, SL_BYTES(".")))) ? SL_BYTES("Slop has no tuples, so use a record") : ((equal(v_found, SL_BYTES("[")) && sl_ends_with(v_before, SL_BYTES("->"))) ? SL_BYTES("A result owns its elements, as in ->Vec[T]") : (((equal(v_found, SL_BYTES(")")) && sl_ends_with(v_before, SL_BYTES("("))) && (t_122 = sl_latest(v_before, SL_BYTES(" type fn ")), equal(t_122, SL_BYTES("type")))) ? SL_BYTES("Leave out () after a case without a value") : ((((((sl_digit(sl_first_byte(v_found)) || sl_listed(SL_BYTES(" - true false "), v_found)) || (t_146 = sl_first_byte(v_found), (t_146==((size_t)34)))) && (v_before.len>((size_t)0))) && sl_contains(SL_BYTES("{,|("), at(v_before, sub(v_before.len, ((size_t)1))))) && (t_178 = sl_latest(v_before, SL_BYTES(" match type fn use ")), equal(t_178, SL_BYTES("match")))) ? SL_BYTES("A match takes a union, Option or Result. Use if for numbers, Bool and Bytes") : SL_BYTES(""))))))));
 }
 static Bytes sl_equals_hint(Bytes v_before, Bytes v_gap, Bytes v_word, Bytes v_found, bool v_fresh) {
 (void)v_before;
@@ -19879,9 +19919,10 @@ Bytes t_120;
 size_t t_128;
 Bytes t_143;
 size_t t_163;
-Bytes t_219;
-Bytes t_243;
+Bytes t_202;
 Bytes t_248;
+Bytes t_272;
+Bytes t_277;
 size_t v_ref = sl_child(v_self, v_g, (t_16 = sl_arity(v_self, v_g), sub(t_16, ((size_t)1))));
 (void)v_ref;
 size_t v_head = (sl_is_kind(v_self, v_ref, sl_KTypeApply()) ? sl_child(v_self, v_ref, ((size_t)0)) : v_ref);
@@ -19898,7 +19939,7 @@ bool v_slice = ((eq_NodeKind(v_k, sl_KBorrowed())) || (eq_NodeKind(v_k, sl_KExcl
 (void)v_slice;
 bool v_handle = ((t_94 = sl_callback_id(v_self, v_t), (t_94!=((size_t)0))) || sl_resource(v_t));
 (void)v_handle;
-return ((((t_106 = sl_module_count(v_self), (t_106==((size_t)0))) && (!sl_known_type(v_self, v_head))) && (!((t_120 = sl_original(v_self, v_head), equal(t_120, SL_BYTES("Result"))) && (t_128 = sl_arity(v_self, v_ref), (t_128==((size_t)3)))))) ? sl_unknown_hint(v_self, v_head) : (((t_143 = sl_original(v_self, v_ref), equal(t_143, sl_original(v_self, v_head))) && ((eq_Type(v_t, sl_TNamed(SL_BYTES("Vec")))) || (t_163 = sl_template_type(v_self, sl_text(v_self, v_head)), (t_163!=((size_t)0))))) ? sl_bare_text(v_self, v_ref) : (sl_compiler_mode(v_self) ? SL_BYTES("unsupported parameter type or mode") : (((eq_NodeKind(v_k, sl_KValues())) && sl_owner(v_self, v_t)) ? sl_sentence(v_kind, SL_BYTES(" owns its storage, so say how the function uses it. "), sl_mode_text(v_self, v_g, v_kind)) : (sl_owner_result(v_self, v_t) ? SL_BYTES("a Result that owns its storage cannot be a parameter. Match it first and pass what Ok holds") : ((eq_Type(v_t, sl_TUnit())) ? (t_219 = sl_names_text(v_self, v_g), sl_sentence(SL_BYTES("Unit has no value to pass. Leave out "), t_219, SL_BYTES(""))) : ((v_slice && sl_owner(v_self, v_t)) ? (t_243 = ((eq_NodeKind(v_k, sl_KBorrowed())) ? SL_BYTES("in ") : SL_BYTES("mut ")), sl_sentence(SL_BYTES("a slice cannot hold owners. Write "), t_243, (t_248 = sl_names_text(v_self, v_g), sl_sentence(t_248, SL_BYTES(":Vec["), sl_join_bytes(v_kind, SL_BYTES("]")))))) : (((!v_slice) && (v_handle || ((eq_NodeKind(v_k, sl_KShared())) && sl_value_type(v_self, v_t)))) ? sl_sentence(v_kind, SL_BYTES(" needs no mode, because a copy costs little. "), v_plain) : SL_BYTES("unsupported parameter type or mode")))))))));
+return ((((t_106 = sl_module_count(v_self), (t_106==((size_t)0))) && (!sl_known_type(v_self, v_head))) && (!((t_120 = sl_original(v_self, v_head), equal(t_120, SL_BYTES("Result"))) && (t_128 = sl_arity(v_self, v_ref), (t_128==((size_t)3)))))) ? sl_unknown_hint(v_self, v_head) : (((t_143 = sl_original(v_self, v_ref), equal(t_143, sl_original(v_self, v_head))) && ((eq_Type(v_t, sl_TNamed(SL_BYTES("Vec")))) || (t_163 = sl_template_type(v_self, sl_text(v_self, v_head)), (t_163!=((size_t)0))))) ? sl_bare_text(v_self, v_ref) : (sl_compiler_mode(v_self) ? SL_BYTES("unsupported parameter type or mode") : (((eq_NodeKind(v_k, sl_KShared())) && (eq_Type(v_t, sl_TBytes()))) ? sl_sentence(SL_BYTES("Bytes needs no in. "), v_plain, (t_202 = sl_names_text(v_self, v_g), sl_sentence(SL_BYTES(" or in "), t_202, SL_BYTES(":[u8]")))) : (((eq_NodeKind(v_k, sl_KValues())) && sl_owner(v_self, v_t)) ? sl_sentence(v_kind, SL_BYTES(" owns its storage, so say how the function uses it. "), sl_mode_text(v_self, v_g, v_kind)) : (sl_owner_result(v_self, v_t) ? SL_BYTES("a Result that owns its storage cannot be a parameter. Match it first and pass what Ok holds") : ((eq_Type(v_t, sl_TUnit())) ? (t_248 = sl_names_text(v_self, v_g), sl_sentence(SL_BYTES("Unit has no value to pass. Leave out "), t_248, SL_BYTES(""))) : ((v_slice && sl_owner(v_self, v_t)) ? (t_272 = ((eq_NodeKind(v_k, sl_KBorrowed())) ? SL_BYTES("in ") : SL_BYTES("mut ")), sl_sentence(SL_BYTES("a slice cannot hold owners. Write "), t_272, (t_277 = sl_names_text(v_self, v_g), sl_sentence(t_277, SL_BYTES(":Vec["), sl_join_bytes(v_kind, SL_BYTES("]")))))) : (((!v_slice) && (v_handle || ((eq_NodeKind(v_k, sl_KShared())) && sl_value_type(v_self, v_t)))) ? sl_sentence(v_kind, SL_BYTES(" needs no mode, because a copy costs little. "), v_plain) : SL_BYTES("unsupported parameter type or mode"))))))))));
 }
 static Bytes sl_bare_text(const Compiler * v_self, size_t v_ref) {
 (void)v_self;
@@ -28745,22 +28786,22 @@ v_same = false;
 }}
 return v_same;
 }
-static size_t sl_conflict(const Compiler * v_self, size_t v_loan, size_t v_id, bool v_length) {
+static size_t sl_conflict(const Compiler * v_self, size_t v_loan, size_t v_id, bool v_reads) {
 (void)v_self;
 (void)v_loan;
 (void)v_id;
-(void)v_length;
+(void)v_reads;
 size_t t_26;
-Bytes t_125;
-size_t t_137;
-size_t t_174;
+Bytes t_175;
+size_t t_187;
+size_t t_226;
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
 size_t v_found = ((size_t)0);
 (void)v_found;
 if (t_26 = sl_path_parts(v_self, v_id), (t_26>((size_t)0))) {
 {
-if ((sl_overlaps(v_self, v_loan, v_id) && (!(v_length && (eq_NodeKind(v_k, sl_KLength())))))) {
+if ((((!v_reads) || (eq_NodeKind(v_k, sl_KBorrowMut()))) && sl_overlaps(v_self, v_loan, v_id))) {
 {
 v_found = v_id;
 }
@@ -28772,14 +28813,26 @@ Bytes v_name = sl_place_root(v_self, v_loan);
 (void)v_name;
 bool v_overlap = false;
 (void)v_overlap;
-if ((((eq_NodeKind(v_k, sl_KSlice())) || (eq_NodeKind(v_k, sl_KIndex()))) || (eq_NodeKind(v_k, sl_KAssign())))) {
+if (((eq_NodeKind(v_k, sl_KAssign())) || ((!v_reads) && ((eq_NodeKind(v_k, sl_KSlice())) || (eq_NodeKind(v_k, sl_KIndex())))))) {
 {
 v_overlap = equal(v_name, sl_spelling(v_self, v_id, ((size_t)0)));
 }
 } else {
-if ((((((eq_NodeKind(v_k, sl_KCall())) && equal(v_name, SL_BYTES("self"))) && (!sl_parallel_fold(sl_spelling(v_self, v_id, ((size_t)0))))) && (t_125 = sl_spelling(v_self, v_id, ((size_t)0)), !equal(t_125, SL_BYTES("move")))) && (!(t_137 = sl_child(v_self, v_id, ((size_t)0)), sl_is_fact(v_self, t_137, sl_ResultCall()))))) {
+if ((v_reads && sl_mutating_method(v_self, v_id))) {
+{
+v_overlap = sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)0)));
+}
+} else {
+if ((v_reads && sl_named_call(v_self, v_id, SL_BYTES("move")))) {
+{
+v_overlap = sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)1)));
+}
+} else {
+if (((((((!v_reads) && (eq_NodeKind(v_k, sl_KCall()))) && equal(v_name, SL_BYTES("self"))) && (!sl_parallel_fold(sl_spelling(v_self, v_id, ((size_t)0))))) && (t_175 = sl_spelling(v_self, v_id, ((size_t)0)), !equal(t_175, SL_BYTES("move")))) && (!(t_187 = sl_child(v_self, v_id, ((size_t)0)), sl_is_fact(v_self, t_187, sl_ResultCall()))))) {
 {
 v_overlap = sl_uses_receiver(v_self, v_id);
+}
+}
 }
 }
 }
@@ -28789,7 +28842,7 @@ size_t stop = sl_arity(v_self, v_id);
 for (; v_i < stop; ++v_i) {
 if (v_found==((size_t)0)) {
 {
-v_found = (t_174 = sl_child(v_self, v_id, v_i), sl_conflict(v_self, v_loan, t_174, v_length));
+v_found = (t_226 = sl_child(v_self, v_id, v_i), sl_conflict(v_self, v_loan, t_226, v_reads));
 }
 }
 }}
@@ -28807,9 +28860,12 @@ static void sl_check_disjoint(Compiler * v_self, size_t v_call, size_t v_slot, s
 (void)v_call;
 (void)v_slot;
 (void)v_loan;
-size_t t_20;
 {
-size_t v_found = (t_20 = sl_child(v_self, v_call, v_slot), sl_conflict(v_self, v_loan, t_20, (sl_mutating_method(v_self, v_call) && sl_slice_loan(sl_inferred_type(v_self, v_loan)))));
+size_t v_arg = sl_child(v_self, v_call, v_slot);
+(void)v_arg;
+bool v_reads = ((sl_mutating_method(v_self, v_call) && (!sl_compiler_mode(v_self))) && sl_value_type(v_self, sl_inferred_type(v_self, v_arg)));
+(void)v_reads;
+size_t v_found = sl_conflict(v_self, v_loan, v_arg, v_reads);
 (void)v_found;
 if (v_found!=((size_t)0)) {
 {

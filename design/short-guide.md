@@ -1,19 +1,19 @@
 # Slop in one document
 
-Slop looks like Rust but has far fewer forms. Use only those you find here or in the program you're changing. A function can carry a contract, and `slop check` proves that its body keeps it for every input. The second half is about [proofs](#contracts).
+Use only the forms here or in the program you're changing. `slop check` [proves](#contracts) each function keeps its contract for every permitted input.
 
 | Command | What it does |
 | --- | --- |
 | `slop check app.slop` | Proves every function in a program. Nothing runs |
-| `slop check --library area shapes.slop` | The same for a file without `main`. Name one of its `pub` functions |
-| `slop run --no-verify app.slop -- ARG...` | Runs a program without proofs. Types, ownership and effects are still checked |
+| `slop check --library area shapes.slop` | Checks a library. Name a `pub` function |
+| `slop run --no-verify app.slop -- ARG...` | Runs without proofs. Still checks types, ownership and effects |
 | `slop wasm grid.slop --library clear --export step` | Proves and builds a [WebAssembly library](#webassembly-libraries) |
-| `slop build app.slop -o app` | Proves and builds a program. `--no-verify` works here, too |
-| `slop fuzz shapes.slop area --runs 100` | Tests contracts on generated inputs, even where proofs don't reach |
-| `slop holes app.slop` | Shows the type and the names that fit where you wrote `_` for an unfinished expression |
-| `slop focus area next_line` | Prints functions or types from your files or the standard library, with the types, signatures and contracts that they use |
+| `slop build app.slop -o app` | Proves and builds. Also accepts `--no-verify` |
+| `slop fuzz shapes.slop area --runs 100` | Tests contracts on generated inputs |
+| `slop holes app.slop` | Shows types and names that fit each `_` |
+| `slop focus area next_line` | Prints functions or types and their dependencies, including standard library code |
 | `slop fmt app.slop` | Formats a file |
-| `slop changes HEAD --strict` | Compares your work with a commit. Refuses a weaker promise or a new effect |
+| `slop changes HEAD --strict` | Rejects weaker promises or new effects since a commit |
 
 ## Habits that fail
 
@@ -22,7 +22,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
 | `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
 | `xs[i].x = v` | `let p=xs[i]`, next line `xs.set(i,P(v,p.y))` |
-| `xs.set(i,xs[i]+1)`, `xs.set(xs.len-1,v)` on a vector, `f(mut xs,xs.len)` | Read first with `let v=xs[i]`, then call `xs.set(i,v+1)`. Only a writable slice can read its own length in `set`, as in `xs.set(xs.len-1,v)`. |
+| `f(mut xs,xs.len)` | `let n=xs.len`, then `f(mut xs,n)` |
 | `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
 | `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
 | `'a'`, `0x41`, `1_000`, `1u32` | `97`, `65`, `1000`, `let n:u32=1` |
@@ -31,7 +31,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `_ => 0` | Name every variant |
 | `if let Some(x)=o {` | `match o { Some(x) => ..., None => () }` |
 | `f(x);`, `xs.pop();` when a value comes back | `let ignored=xs.pop()` |
-| a second `let x` | A new name. No name may repeat one that is still visible, not even `_`, a payload in a nested `match` or a lambda parameter |
+| a second `let x` | Use a fresh name, even for `_`, a payload or a lambda parameter |
 | tuples, constants, methods, overloads, nested functions | Records, `fn limit()->usize = 64`, `f(p)`, one top-level function per name |
 | `min(a,b)`, `x.abs()` | `if a<b then a else b`, `if x<0 then -x else x` |
 
@@ -46,7 +46,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 
 `fn area(w h:u32)->u64 = u64(w)*u64(h)`
 
-Always write the result type (`->Unit` for none) and `=`, even before `{`. Parameters that share a type are separated by spaces.
+Write the result type (`->Unit` for none) and `=`, even before `{`. Separate names of the same type with spaces.
 
 | Parameter | Use for | Call |
 | --- | --- | --- |
@@ -56,9 +56,9 @@ Always write the result type (`->Unit` for none) and `=`, even before `{`. Param
 | `mut n:T`, `mut xs:Vec[T]` | Changing the caller's `let mut` variable, `mut` parameter or a field of one | `f(mut n)`, `f(mut p.x)` |
 | `mut xs:[T]` | Replacing entries in all or part of a `Vec` of plain elements with `xs.set(i,v)`. The length stays | `f(mut xs)`, `f(mut xs[lo..hi])` |
 
-`xs:Vec[T]` and `in n:usize` are errors. Name a new `Vec` before lending it: `let v=make()`, then `f(v)`, never `f(make())`.
+Write `s:Bytes`, `n:usize` and `in xs:Vec[T]`. Leave out `in` at the call. Name a new vector with `let v=make()`, then lend it with `f(v)`.
 
-A row such as `!{alloc,state}` after the result type names a function's effects, including those of the functions that it calls. Creating or growing a `Vec` or building text has `alloc` and `state`. Changing a `Vec` or a `mut` parameter has `state`, printing has `io` and a `main` with `src` has `alloc`. `!{}` means none. After `missing effect`, delete the row there and in every caller that has one. New functions can leave it out. A row that names too much can fail the check.
+An optional effect row after the result type includes effects from called functions. Creating or growing a vector or building text needs `!{alloc,state}`. Changes to vectors or `mut` parameters need `state`, printing needs `io`, and `main` with `src` needs `alloc`. Write `!{}` for none. Extra effects can fail too. For `missing effect`, drop the row on that function and its callers.
 
 More than 512 active recursive calls stop the program, so visit a sequence in a loop.
 
@@ -143,7 +143,9 @@ fn half(n:u32)->Option[u32] = if n%2==0 then Some(n/2) else None
 
 ## Vec
 
-`let mut xs=Vec[u32]()`, `xs.push(v)`, `let last=xs.pop()`, `xs.set(i,v)`, `xs.clear()`, `xs.len`, `xs[i]`. That is all: no literal, `insert`, `sort` or `is_empty`. A bad index or an empty `pop` stops the program.
+`let mut xs=Vec[u32]()`, `xs.push(v)`, `let last=xs.pop()`, `xs.set(i,v)`, `xs.clear()`, `xs.len`, `xs[i]`. No literal, `insert`, `sort` or `is_empty`. A bad index or empty `pop` stops the program.
+
+`xs.set(i,xs[i]+1)` and `xs.push(xs[0])` read before writing. Plain arguments cannot change or move `xs`, so `xs.push(xs.pop())` fails.
 
 ```slop
 // This promises only the length, not the order or the values.
@@ -157,8 +159,7 @@ fn sort(mut xs:Vec[u32])->Unit !{state}
     while j>0 && xs[j-1]>x
       invariant j<=i && xs.len==old(xs.len)
       decreases j {
-      let y=xs[j-1]
-      xs.set(j,y)
+      xs.set(j,xs[j-1])
       j=j-1
     }
     xs.set(j,x)
@@ -166,11 +167,11 @@ fn sort(mut xs:Vec[u32])->Unit !{state}
 }
 ```
 
-- Ranges need both ends: `xs[1..xs.len]`. `let part=xs[0..2]` blocks writes to `xs` until the last use of `part`. A loop that uses a `part` from outside can't write to `xs` at all. A slice cannot be returned or stored.
-- A `Vec`, or a record with one, has one owner. Hand it over with `move`: `move(xs)` as the result, `Ok(move(xs))`, `rows.push(move(row))`, `Bag(move(xs),0)`. A new one needs no `move`: `rows.push(Vec[u32]())`. Except to return it, move it in the block that declared it. `if c then move(xs) else ...` fails: write `if c { return move(xs) }`.
-- You cannot assign to an owner, so `xs=ys` and `bag=Bag(...)` fail. Use `xs.clear()` or declare it inside the loop. Change a plain field through a function: `fn add(mut n:usize,by:usize)->Unit = { n=n+by }`, then `add(mut bag.n,1)`.
-- Unpack a result with `let mut xs=read(s)?` or `match read(s) { Ok(xs) => ..., Err(e) => ... }`, where `xs` is read-only. `let xs=match ...` cannot produce an owner.
-- Nested: `g[r][c]`, `g[r].push(v)`, `g[r].set(c,v)`, `g[r].len`. No `let row=g[r]` or `f(mut g[r])`. Field: `bag.items.push(v)`.
+- Give both bounds, as in `xs[1..xs.len]`. A slice cannot be stored or returned. `let part=xs[0..2]` blocks writes to `xs` until the last use of `part`, including any loop that reads it.
+- Transfer an owner (a vector or record holding one) with `move(xs)`, `Ok(move(xs))`, `rows.push(move(row))` or `Bag(move(xs),0)`. Move in the declaring block unless returning. Write `if c { return move(xs) }`. Fresh owners need no `move`, as in `rows.push(Vec[u32]())`.
+- Owners cannot be reassigned. Use `xs.clear()` or declare inside the loop. To change a plain field on an owner, define `fn add(mut n:usize,by:usize)->Unit = { n=n+by }` and call `add(mut bag.n,1)`.
+- Unpack a `Result` with `let mut xs=read(s)?` or `match read(s) { Ok(xs) => ..., Err(e) => ... }` (read-only). A match cannot produce an owner.
+- Use `g[r][c]`, `g[r].push(v)`, `g[r].set(c,v)`, `g[r].len` and `bag.items.push(v)`. No `let row=g[r]` or `f(mut g[r])`.
 
 ## Bytes and output
 
@@ -421,8 +422,8 @@ fn greet(name:Bytes)->Unit !{io}
 }
 ```
 
-- A `private` record can only be built in the file that declares it. Its `where` clause is a rule about the fields that can't call your functions. Every place that builds one has to meet the rule, and every function that receives one can rely on it. It holds plain fields only. To change one, assign a whole new record.
-- A function that prints has to promise something about `stdout` or `stderr`, the bytes that this call has written. `concat` joins bytes, `byte(c)` is a single one and `decimal(n)` has the digits of a number. A loop that prints needs an invariant such as `stdout==src[0..i]`. Without one, the checker forgets all earlier output.
+- Only the declaring file can build a `private` record. Its fields must be plain. Every construction must satisfy `where`, so functions receiving one can rely on it. The rule cannot call your functions. Replace the whole record to change it.
+- Printing requires a promise about the bytes written to `stdout` or `stderr`. Use `concat` to join bytes, `byte(c)` for one byte and `decimal(n)` for digits. Without a loop invariant like `stdout==src[0..i]`, the checker forgets earlier output.
 
 ## What proofs don't cover
 

@@ -215,9 +215,9 @@ fn main()->Unit = match read_all() {
             ("let w=m.view()\nlet x=w[0]", None),
             ("let x=see(m[0],m[1].pop())", "loan_conflict"),
             ("borrow(m[0],mut m)", "loan_conflict"),
-            ("m[0].push(m[1][0])", "loan_conflict"),
+            ("m[0].push(m[1].pop())", "loan_conflict"),
             ("let x=m[0][m[1].pop()]", "loan_conflict"),
-            ("m[0].set(m[0].len,1)", "loan_conflict"),
+            ("m[0].set(m[0].len,m[0].pop())", "loan_conflict"),
             ("let x=m[false][0]", None),
             ("let x=m[0][false]", None),
             ("let x=m[0][0][0]", None),
@@ -226,6 +226,7 @@ fn main()->Unit = match read_all() {
         ):
             with self.subTest(bad=bad):
                 self.reject(prefix + bad + "\n}", code)
+        self.compile(prefix + "m[0].push(m[1][0])\n m[0].set(m[0].len-1,1)\n}")
         for write in ("m.push(row(1))", "m[1].clear()", "let x=move(m)"):
             with self.subTest(after_last_read=write):
                 self.compile(prefix + "let v=m[0].view()\nprint_num(v[0])\n" + write + "\n}")

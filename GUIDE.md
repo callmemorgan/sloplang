@@ -2333,7 +2333,7 @@ The body writes one byte at a time with `dst.set(i,c)`:
   src.len
 ```
 
-The second invariant covers every byte of `dst`, even the ones the loop hasn't reached yet. Most loops that write need an invariant like this. To change a byte in place, read it first, as in `let b=dst[i]`. Then write it with `dst.set(i,b+1)`. The [language card](design/card.md#writable-slices) lists the rules for `set` and for lending a slice. The [verification notes](design/verification.md#writable-slices) say more about these proofs.
+The second invariant covers every byte of `dst`, even the ones the loop hasn't reached yet. Most loops that write need an invariant like this. To change a byte in place, write `dst.set(i,dst[i]+1)`. The read finishes before the write. The [language card](design/card.md#writable-slices) lists the rules for `set` and for lending a slice. The [verification notes](design/verification.md#writable-slices) say more about these proofs.
 
 ```sh
 ./slop wasm examples/contracts/byte_search.slop --library first_line --no-z3 -o build/line.wasm

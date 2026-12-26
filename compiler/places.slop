@@ -110,21 +110,26 @@ fn overlaps(in self:Compiler,left right:usize)->Bool = {
  same
 }
 
-// Find the first access that meets the loan, or 0. Nothing can change the
-// length of a writable slice, so an argument of its own set may read it.
-fn conflict(in self:Compiler,loan id:usize,length:Bool)->usize = {
+// A call takes its loans through the last argument. In contrast, set and
+// push receive a copy of the new element before the helper writes or grows
+// the array. Their plain arguments may read the receiver, but no nested
+// write or transfer may invalidate it (including an indexed slot).
+fn conflict(in self:Compiler,loan id:usize,reads:Bool)->usize = {
  let k=node_kind(id)
  let mut found=0
  if path_parts(id)>0 then {
-  if overlaps(loan,id) && !(length && k==KLength) { found=id }
+  if (!reads || k==KBorrowMut) && overlaps(loan,id) { found=id }
  } else {
   let name=place_root(loan)
   let mut overlap=false
-  if k==KSlice || k==KIndex || k==KAssign then { overlap=name==spelling(id,0) }
-  else if k==KCall && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
+  if k==KAssign || (!reads && (k==KSlice || k==KIndex)) then { overlap=name==spelling(id,0) }
+  else if reads && mutating_method(id) then { overlap=overlaps(loan,child(id,0)) }
+  else if reads && named_call(id,"move") then { overlap=overlaps(loan,child(id,1)) }
+  // An ordinary program must pass mut self explicitly.
+  else if !reads && k==KCall && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
           !is_fact(child(id,0),ResultCall) { overlap=uses_receiver(id) }
   for i in 0..arity(id) {
-   if found==0 { found=conflict(loan,child(id,i),length) }
+   if found==0 { found=conflict(loan,child(id,i),reads) }
   }
   if found==0 && overlap { found=id }
  }
@@ -132,7 +137,9 @@ fn conflict(in self:Compiler,loan id:usize,length:Bool)->usize = {
 }
 
 fn check_disjoint(mut self:Compiler,call slot loan:usize)->Unit = {
- let found=conflict(loan,child(call,slot),mutating_method(call) && slice_loan(inferred_type(loan)))
+ let arg=child(call,slot)
+ let reads=mutating_method(call) && !compiler_mode() && value_type(inferred_type(arg))
+ let found=conflict(loan,arg,reads)
  if found!=0 { loan_issue(call,slot,loan,found) }
 }
 

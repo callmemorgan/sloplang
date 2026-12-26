@@ -243,12 +243,13 @@ class HoleTests(unittest.TestCase):
 
     def test_advice_about_a_call_never_quotes_a_stand_in(self):
         start = "fix this first: overlapping access to a mutable argument. v is already lent"
-        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.set(0,v[_])\n}\n", start, 2)
-        self.refuse("fn f(mut v:Vec[u8])->Unit = v.set(0,v[_])\n", start, 1)
-        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.set(_,v[0])\n}\n",
-                    start + ". Bind the arguments with let from left to right, then make the call", 2)
-        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.push(v[0])\n  print_num(_)\n}\n",
-                    start + ". Write let x=v[0] first, then v.push(x)", 2)
+        put = "fn put(mut xs:Vec[u8],i:usize,x:u8)->Unit = xs.set(i,x)\n"
+        self.refuse(put + "fn f(mut v:Vec[u8])->Unit = {\n  put(mut v,0,v[_])\n}\n", start, 3)
+        self.refuse(put + "fn f(mut v:Vec[u8])->Unit = put(mut v,0,v[_])\n", start, 2)
+        self.refuse(put + "fn f(mut v:Vec[u8])->Unit = {\n  put(mut v,_,v[0])\n}\n",
+                    start + ". Bind the arguments with let from left to right, then make the call", 3)
+        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.push(v.pop())\n  print_num(_)\n}\n",
+                    start + ". Write let x=v.pop() first, then v.push(x)", 2)
 
     def test_an_owner_inside_a_result(self):
         self.fits("fn f()->Result[Vec[Bytes],Bytes] = {\n  let mut v=Vec[Bytes]()\n  v.push(\"a\")\n  Ok(_)\n}\n",

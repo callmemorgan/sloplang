@@ -216,7 +216,7 @@ print_num(right.len+left.len)
     def test_only_named_views_get_notes(self):
         for invalid, code in [
             ("let y=move(xs)\nxs.push(4)", "use_after_move"),
-            ("xs.push(xs[0])", "loan_conflict"),
+            ("xs.push(xs.pop())", "loan_conflict"),
             ("let v=xs.view()\nprint_num(v[false])", "type_mismatch"),
         ]:
             with self.subTest(code=code):

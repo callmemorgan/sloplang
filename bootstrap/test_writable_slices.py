@@ -215,6 +215,7 @@ fn show_all(mut d:[u8])->Unit = {
 SIGNATURES = """type Pair = {left:Vec[u32],right:Vec[u32]}
 type Spot = {x:usize,y:usize}
 fn take(mut xs:[u32])->Unit = ()
+fn store[T:Copy](mut xs:[T],i:usize,x:T)->Unit = xs.set(i,x)
 fn two(mut xs ys:[u32])->Unit = ()
 fn after(mut xs:[u32],in ys:[u32])->Unit = ()
 fn before(in ys:[u32],mut xs:[u32])->Unit = ()
@@ -300,6 +301,40 @@ class WritableSlices(unittest.TestCase):
         run = subprocess.run([self.build(source, *SANITIZERS), *args], capture_output=True, timeout=30)
         self.assertEqual((run.returncode, run.stderr), (0, b""))
         return run.stdout.decode().splitlines()
+
+    def test_reads_before_replacement_and_growth_match_a_list(self):
+        # Repeated growth moves the array under ASan. Every push must have
+        # copied its argument by the time the allocator sees the old array.
+        source = """fn step(mut v:[usize],i j:usize)->Unit = v.set(i,v[j]+1)
+fn main()->Unit = {
+ let mut v=Vec[usize]()
+ v.push(1)
+ for k in 0..argc()/3 {
+  let op=parse_num(arg(k*3))
+  let i=parse_num(arg(k*3+1))
+  let j=parse_num(arg(k*3+2))
+  if op==0 then v.push(v[i]) else if op==1 then v.set(i,v[i]+1)
+  else if op==2 then step(mut v,i,j) else v.set(v.len-1,v[j])
+  print_num(v[i])
+ }
+ for i in 0..v.len { print_num(v[i]) }
+}
+"""
+        rng = random.Random(603)
+        args, expected, items = [], [], [1]
+        for _ in range(1600):
+            op, i, j = rng.randrange(4), rng.randrange(len(items)), rng.randrange(len(items))
+            args.extend(map(str, (op, i, j)))
+            if op == 0:
+                items.append(items[i])
+            elif op == 1:
+                items[i] += 1
+            elif op == 2:
+                items[i] = items[j]+1
+            else:
+                items[-1] = items[j]
+            expected.append(items[i])
+        self.assertEqual(list(map(int, self.outputs(source, *args))), expected + items)
 
     def test_random_programs_match_a_list_and_stop_at_the_same_call(self):
         rng = random.Random(35)
@@ -496,30 +531,35 @@ fn main()->Unit = {
             # An empty slice has no last element, so the final call stops.
             self.assertEqual((run.returncode, run.stdout.split()), (2, [b"%d" % x for x in row]))
             self.assertIn(b"subtraction underflow", run.stderr)
-        # Any other storage can grow while its arguments run, and a call can do anything with a loan.
+        # Plain arguments can read the receiver before the method writes.
         for body in ("mut v:Vec[u32])->Unit = v.set(v.len-1,0)", "mut p:Pair)->Unit = p.left.set(p.left.len-1,0)",
                      "mut v:Vec[u32])->Unit = v.set(0,u32(v.len))", "mut v:Vec[Vec[u32]])->Unit = v[0].set(v[0].len-1,0)",
-                     "mut b:Raw)->Unit = b.data.set(b.data.len-1,0)", "mut v:[u32])->u32 = put(mut v,u32(v.len))",
-                     "mut v:[u32])->Unit = v.set(v.len-1,v[0])", "mut v:[u32])->Unit = v.set(0,put(mut v,u32(v.len)))"):
+                     "mut b:Raw)->Unit = b.data.set(b.data.len-1,0)", "mut v:[u32])->Unit = v.set(v.len-1,v[0])",
+                     "mut v:Vec[Spot])->Unit = v.set(0,Spot(v[0].x,1))", "mut p:Pair)->Unit = p.left.push(p.left[0])"):
+            self.compile("type Raw = {data:ByteVec}\n" + SIGNATURES + f"fn f({body}{MAIN}")
+        for body in ("mut v:[u32])->u32 = put(mut v,u32(v.len))", "mut v:[u32])->Unit = v.set(0,put(mut v,u32(v.len)))",
+                     "mut p:Pair)->Unit = p.left.push(grow(mut p.left))",
+                     "mut v:Vec[u32])->Unit = v.set(usize(grow(mut v)),v[0])",
+                     "mut v:Vec[u32])->Unit = v.push(if false then v.pop() else v[0])"):
             self.reject("type Raw = {data:ByteVec}\n" + SIGNATURES + f"fn f({body}{MAIN}", "overlapping access", "loan_conflict")
 
     def test_a_conflict_shows_the_line_to_write_first(self):
         start = "overlapping access to a mutable argument. "
         for params, call, owner, advice in (
-                ("mut v:[u32],k:u32", "v.set(1,v[0]+%k)", "v", "let x=v[0]+%k first, then v.set(1,x)"),
-                ("mut v:Vec[u32]", "v.set(v.len-1,1)", "v", "let x=v.len-1 first, then v.set(x,1)"),
-                ("mut p:Pair", "p.left.push(p.left[0])", "p.left", "let x=p.left[0] first, then p.left.push(x)"),
+                ("mut v:[u32],k:u32", "store(mut v,1,v[0]+%k)", "v", "let x=v[0]+%k first, then store(mut v,1,x)"),
+                ("mut v:Vec[u32]", "store(mut v,v.len-1,1)", "v", "let x=v.len-1 first, then store(mut v,x,1)"),
+                ("mut p:Pair", "p.left.push(p.left.pop())", "p.left", "let x=p.left.pop() first, then p.left.push(x)"),
                 ("mut v:Vec[u32]", "v.push(v.pop())", "v", "let x=v.pop() first, then v.push(x)"),
                 # The new name must be free in the whole function, even if the call doesn't use it.
-                ("mut v:[u32],x:u32", "v.set(0,v[1]+x)", "v", "let y=v[1]+x first, then v.set(0,y)"),
-                ("mut v:[u32],x:usize", "v.set(1,v[0])", "v", "let y=v[0] first, then v.set(1,y)"),
-                ("mut v:[u32],x y value:u32", "v.set(0,v[1])", "v", "let value2=v[1] first, then v.set(0,value2)"),
+                ("mut v:[u32],x:u32", "store(mut v,0,v[1]+x)", "v", "let y=v[1]+x first, then store(mut v,0,y)"),
+                ("mut v:[u32],x:usize", "store(mut v,1,v[0])", "v", "let y=v[0] first, then store(mut v,1,y)"),
+                ("mut v:[u32],x y value:u32", "store(mut v,0,v[1])", "v", "let value2=v[1] first, then store(mut v,0,value2)"),
                 # A literal takes its type from the call.
-                ("mut v:[u32]", "v.set(0,if v[1]==0 then 1 else 2)", "v",
-                 "let x:u32=if v[1]==0 then 1 else 2 first, then v.set(0,x)"),
-                ("mut v:[usize]", "v.set(0,if v[1]==0 then 1 else 2)", "v", "let x=if v[1]==0 then 1 else 2 first, then v.set(0,x)"),
-                ("mut v:[u32]", "v.set(0,if v[1]==0 then v[2] else 2)", "v",
-                 "let x=if v[1]==0 then v[2] else 2 first, then v.set(0,x)")):
+                ("mut v:[u32]", "store(mut v,0,if v[1]==0 then 1 else 2)", "v",
+                 "let x:u32=if v[1]==0 then 1 else 2 first, then store(mut v,0,x)"),
+                ("mut v:[usize]", "store(mut v,0,if v[1]==0 then 1 else 2)", "v", "let x=if v[1]==0 then 1 else 2 first, then store(mut v,0,x)"),
+                ("mut v:[u32]", "store(mut v,0,if v[1]==0 then v[2] else 2)", "v",
+                 "let x=if v[1]==0 then v[2] else 2 first, then store(mut v,0,x)")):
             with self.subTest(call=call):
                 source = SIGNATURES + f"fn f({params})->Unit = {{\n CALL\n}}{MAIN}"
                 issue = self.reject(source.replace("CALL", call), "", "loan_conflict")
@@ -529,8 +569,8 @@ fn main()->Unit = {
         for params, call, owner, advice in (
                 ("mut v:[u32]", "two(mut v,mut v)", "v", ""), ("mut v:[u32]", "after(mut v,v)", "v", ""),
                 ("mut p:Pair", "two(mut p.left,mut p.left)", "p.left", ""),
-                ("mut v:Vec[Spot]", "v.set(0,Spot(v[0].x,1))", "v", ". Bind this argument with let before the call"),
-                ("mut v:[u32]", "v.set(0,\n  v[1])", "v", ". Bind this argument with let before the call")):
+                ("mut v:Vec[Spot]", "store(mut v,0,Spot(v[0].x,1))", "v", ". Bind this argument with let before the call"),
+                ("mut v:[u32]", "store(mut v,0,\n  v[1])", "v", ". Bind this argument with let before the call")):
             with self.subTest(call=call):
                 source = SIGNATURES + f"fn f({params})->Unit = CALL{MAIN}"
                 issue = self.reject(source.replace("CALL", f"{{\n {call}\n}}"), "", "loan_conflict")
@@ -544,8 +584,8 @@ fn main()->Unit = {
         self.assertEqual(self.reject(source, "", "loan_conflict")["message"], start + "v is already lent")
 
     def test_the_advice_takes_a_name_that_is_free(self):
-        source = SIGNATURES + "fn f(mut v:[u32])->Unit = {\n v.set(0,v[1])\n v.set(1,v[2])\n if v[0]>1 { let value=3\n }\n v.set(2,v[0])\n}" + MAIN
-        for name, line, then in (("x", "v[1]", "v.set(0,x)"), ("y", "v[2]", "v.set(1,y)"), ("value2", "v[0]", "v.set(2,value2)")):
+        source = SIGNATURES + "fn f(mut v:[u32])->Unit = {\n store(mut v,0,v[1])\n store(mut v,1,v[2])\n if v[0]>1 { let value=3\n }\n store(mut v,2,v[0])\n}" + MAIN
+        for name, line, then in (("x", "v[1]", "store(mut v,0,x)"), ("y", "v[2]", "store(mut v,1,y)"), ("value2", "v[0]", "store(mut v,2,value2)")):
             message = self.reject(source, "", "loan_conflict")["message"]
             self.assertTrue(message.endswith(f". Write let {name}={line} first, then {then}"), message)
             source = source.replace(then.replace(name, line), f"let {name}={line}\n {then}")
@@ -555,24 +595,24 @@ fn main()->Unit = {
 fn run(go:Go)->Unit = ()
 fn f(x:usize)->Unit = run(|i| {
  let mut q=Vec[usize]()
- q.push(q.len)
+ q.push(q.pop())
  i
 })
 """ + MAIN
-        self.reject(source, ". Write let y=q.len first, then q.push(y)", "loan_conflict")
-        self.compile(source.replace("q.push(q.len)", "let y=q.len\n q.push(y)"))
+        self.reject(source, ". Write let y=q.pop() first, then q.push(y)", "loan_conflict")
+        self.compile(source.replace("q.push(q.pop())", "let y=q.pop()\n q.push(y)"))
 
         # The lambda may also follow the conflicting call.
         source = """type Step = fn(usize)->usize !{}
 fn apply(x:usize,f:Step)->usize = f(x)
 fn main()->usize = {
  let mut v=Vec[usize]()
- v.push(v.len)
+ v.push(v.pop())
  apply(0,|x| x)
 }
 """
-        self.reject(source, ". Write let y=v.len first, then v.push(y)", "loan_conflict")
-        self.compile(source.replace("v.push(v.len)", "let y=v.len\n v.push(y)"))
+        self.reject(source, ". Write let y=v.pop() first, then v.push(y)", "loan_conflict")
+        self.compile(source.replace("v.push(v.pop())", "let y=v.pop()\n v.push(y)"))
 
     def test_the_advice_never_changes_what_a_program_does(self):
         """Follow the advice word for word and compare the output with arguments that run from left to right."""
@@ -612,22 +652,15 @@ fn mix(mut v:[usize],n x:usize)->usize = {
         rows = (
             # An earlier argument changes or prints something, or could do that.
             ("n=put(mut v,bump(mut n),v[n])", order, "let a=bump(mut n)\n let b=v[n]\n n=put(mut v,a,b)", "1 2 3 2"),
-            ("v.set(bump(mut n),v[n])", order, "let a=bump(mut n)\n let b=v[n]\n v.set(a,b)", "1 2 3 1"),
-            ("v.set(show(n),v[show(1)])", order, "let a=show(n)\n let b=v[show(1)]\n v.set(a,b)", "0 1 2 2 3 0"),
-            ("v.set(later(n),v[n])", order, "let a=later(n)\n let b=v[n]\n v.set(a,b)", "1 1 3 0"),
             ("n=bump(mut n) |> join(mut v,v[n])", order, "let a=bump(mut n)\n let b=v[n]\n n=a |> join(mut v,b)", "12 2 3 1"),
             # An argument that changes n can't move ahead of one that reads it.
             ("n=mix(mut v,n,v[bump(mut n)])", order, "let a=n\n let b=v[bump(mut n)]\n n=mix(mut v,a,b)", "2 2 3 0"),
             ("n=mix(mut v[n..3],0,v[bump(mut n)])", "", None, None),
-            ("rows[bump(mut n)].push(rows[n].len)", "", None, None),
+            ("rows[bump(mut n)].push(rows[n].pop())", "", None, None),
             ("n=bump(mut n)+put(mut v,2,v[n])", "", None, None),
             ("n=join(bump(mut n),mut w,put(mut v,2,v[n]))", "", None, None),
-            # An effect-free call or arithmetic operation can still fail before the read.
-            ("v.set(next(n),v[n])", order, "let a=next(n)\n let b=v[n]\n v.set(a,b)", "1 1 3 0"),
-            ("v.set(v.len-1,v[0])", order, "let a=v.len-1\n let b=v[0]\n v.set(a,b)", "1 2 1 0"),
             # Nothing here can notice the let.
             ("n=n+put(mut v,2,v[n])", ". Write let x=v[n] first, then put(mut v,2,x)", None, "1 2 1 1"),
-            ("v.set(2,v[bump(mut n)])", ". Write let x=v[bump(mut n)] first, then v.set(2,x)", None, "1 2 2 1"),
             ("n=n |> join(mut v,v[1])", ". Write let x=v[1] first, then n |> join(mut v,x)", None, "2 2 3 0"),
             # A let would run too early, too often or too rarely.
             ("while k>0 && step(mut v,v[1]) decreases k { k=k-1 }", "", None, None),
@@ -638,16 +671,26 @@ fn mix(mut v:[usize],n x:usize)->usize = {
             ("if bump(mut n)>5 { n=9 } else if step(mut v,v[n]) { n=8 }", "", None, None),
             ("n=if bump(mut n)>5 then 0 else put(mut v,0,v[n])", "", None, None),
             ("if step(mut v,v[1]) && n==0 { n=9 }", ". Write let x=v[1] first, then step(mut v,x)", None, "5 3 3 9"),
-            ("while k>0 decreases k {\n k=k-1\n v.set(k,v[n])\n }", ". Write let x=v[n] first, then v.set(k,x)", None, "1 1 1 0"),
-            # The branches and the arms of a match need braces before a let can go there.
-            ("if bump(mut n)>5 then v.set(0,v[n+3]) else v.set(0,v[n+1])", here + ". Write let x=v[n+3] first, then v.set(0,x)",
-             "if bump(mut n)>5 then {\n let x=v[n+3]\n v.set(0,x)\n } else {\n let x=v[n+1]\n v.set(0,x)\n }", "3 2 3 1"),
+            # The arms of a match need braces before a let can go there.
             ("n=match pick(bump(mut n)) { Some(i) => put(mut v,i,v[n+i]), None => 7 }",
              here + ". Write let x=v[n+i] first, then put(mut v,i,x)",
              "n=match pick(bump(mut n)) { Some(i) => {\n let x=v[n+i]\n put(mut v,i,x)\n }, None => 7 }", "1 3 3 3"),
         )
         frame = "fn f{}(mut v w:[usize],mut rows:Vec[Vec[usize]],mut n:usize)->Unit = {{\n let mut k=3\n {}\n}}\n"
         fixed, expected = [], []
+        # Methods take plain arguments before the write. They keep the same
+        # left-to-right order without an explicit let, even inside a branch.
+        for line, output in (
+                ("v.set(bump(mut n),v[n])", "1 2 3 1"),
+                ("v.set(show(n),v[show(1)])", "0 1 2 2 3 0"),
+                ("v.set(later(n),v[n])", "1 1 3 0"),
+                ("v.set(next(n),v[n])", "1 1 3 0"),
+                ("v.set(v.len-1,v[0])", "1 2 1 0"),
+                ("v.set(2,v[bump(mut n)])", "1 2 2 1"),
+                ("while k>0 decreases k {\n k=k-1\n v.set(k,v[n])\n }", "1 1 1 0"),
+                ("if bump(mut n)>5 then v.set(0,v[n+3]) else v.set(0,v[n+1])", "3 2 3 1")):
+            fixed.append(frame.format(len(fixed), line))
+            expected += [*output.split(), "-"]
         for line, advice, right, output in rows:
             with self.subTest(line=line):
                 message = self.reject(prefix + frame.format(0, line) + MAIN, "", "loan_conflict")["message"]
@@ -715,7 +758,7 @@ fn mix(mut v:[usize],n x:usize)->usize = {
 
     def test_a_named_view_blocks_every_write_before_its_last_read(self):
         for mode in ("[u32]", "Vec[u32]"):
-            for write in ("v.set(0,1)", "take(mut v)", "take(mut v[1..2])", "let n=put(mut v,1)"):
+            for write in ("v.set(0,1)", "v.set(0,v[0]+1)", "take(mut v)", "take(mut v[1..2])", "let n=put(mut v,1)"):
                 for view in ("v[0..1]", "v[0..1][0..1]"):
                     head = SIGNATURES + f"fn f(mut v:{mode})->Unit = {{\n let w={view}\n"
                     source = head + f" {write}\n let m=w.len\n}}" + MAIN

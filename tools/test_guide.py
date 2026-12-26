@@ -20,7 +20,7 @@ GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 GUIDE = (ROOT / "design/short-guide.md").read_text()
 EXAMPLES = re.findall(r"^```slop\n(.*?)^```", GUIDE, re.M | re.S)
-LIMIT = 8_200
+LIMIT = 8_000
 MAIN = "fn main()->Unit = ()\n"
 # A library needs a public function that promises something.
 ANSWER = "\npub fn answer()->usize !{}\n  ensures out==0\n= 0\n"
@@ -67,6 +67,7 @@ fn nothing(lo hi:usize)->Unit = {
 }
 fn plain[T](x:T)->Option[T] = Some(x)
 fn slice[T](in xs:[T])->usize = xs.len
+fn length[T](in xs:Vec[T])->usize = xs.len
 fn nested[T](in g:Vec[Vec[T]])->usize = g.len
 fn record(in r:R)->usize = r.rows.len
 fn bytes(in b:Vec[u8])->usize = b.len
@@ -161,11 +162,14 @@ fn vectors(mut bag:Bag,mut n:usize,i lo hi:usize)->Bag = {
   add(mut bag.n,1)
   Bag(move(xs),0)
 }
+fn truncate(mut xs:Vec[u32],n:usize)->Unit = if n==0 { xs.clear() }
 fn write_last(mut xs:[u32],v:u32)->Unit = xs.set(xs.len-1,v)
 fn items(mut bag:Bag,i:usize,c:Bool)->Vec[u32] = {
   let mut xs=make()
   let v=xs[i]
   xs.set(i,v+1)
+  let n=xs.len
+  truncate(mut xs,n)
   xs.push(v)
   bag.items.push(v)
   let last=xs.pop()
@@ -268,6 +272,14 @@ fn swap(mut a b x:u32)->Unit !{state}
   b=saved
   prove a+b==total
 }
+fn increment(mut xs:[u8],i:usize)->Unit !{state}
+  requires i<xs.len && xs[i]<255
+  ensures xs[i]==old(xs[i])+1
+= xs.set(i,xs[i]+1)
+fn duplicate(mut xs:Vec[u8])->Unit !{alloc,state}
+  requires xs.len>0 && xs.len<1024
+  ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==old(xs[0])
+= xs.push(xs[0])
 fn keep(condition:Bool,n:usize,mut xs:Vec[u32])->Unit !{state}
   requires condition && n<=xs.len
   ensures xs.len==old(xs.len) && all(0,xs.len,|i| xs[i]==old(xs[i]))
@@ -378,8 +390,7 @@ let x=if c { 1 } else { 2 }              Write if c then 1 else 2
 xs[i] = v                                write an element with xs.set
 p.x = v                                  read-only
 xs[i].x = v                              fields and slices are read-only
-xs.set(i,xs[i]+1)                        overlapping access
-xs.set(xs.len-1,v)                       overlapping access
+xs.push(xs.pop())                        overlapping access
 let y=put(mut xs,xs.len)                 overlapping access
 n += 1                                   Write n=n\+1
 let y=x as u32                           as in u32\(x\)$

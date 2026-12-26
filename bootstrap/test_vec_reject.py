@@ -174,10 +174,12 @@ let mut other = Vec[NodeId]()
 other.push(NodeId(0))
 other.push(NodeId(1))
 """
+        for read in ("ids.push(ids[0])", "ids.push(first(ids))", "ids.set(ids.len-1,NodeId(2))",
+                     "ids.set(0,if false then ids[0] else NodeId(1))"):
+            self.control(prefix + read + "\n}")
         for call in (
             "both(ids,mut ids)", "reverse(mut ids,ids)", "pair(mut ids,mut ids)",
-            "ids.push(ids[0])", "ids.push(first(ids))", "ids.push(ids.pop())",
-            "ids.set(ids.len-1,NodeId(2))", "ids.set(0,if false then ids[0] else NodeId(1))",
+            "ids.push(ids.pop())", "ids.set(ids.len-1,ids.pop())",
             "let x = ids[ids.pop().raw]", "let x = ids[if true then 0 else ids.pop().raw]",
             "append(mut ids,first(ids))", "watch(ids,ids.pop())",
             "observe(ids,Ok(ids.clear()))",
@@ -192,9 +194,10 @@ other.push(NodeId(1))
 fn size(in self:Vec[NodeId])->usize = self.len
 fn see(in self:Vec[NodeId],x:NodeId)->Unit = ()
 fn bad(mut self other:Vec[NodeId])->Unit = """
-        for body in ("see(self.pop())", "self.set(size(),NodeId(1))"):
+        self.control(prefix + "self.set(size(),NodeId(1))")
+        for body in ("see(self.pop())", "self.set(size(),self.pop())"):
             with self.subTest(body=body):
-                self.control(prefix + body.replace("self", "other"))
+                self.control(prefix + body.replace("self", "other", 1))
                 self.reject(prefix, body, code="loan_conflict")
 
     def test_return_and_try_preserve_the_exact_owner_type(self):

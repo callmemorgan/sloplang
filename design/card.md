@@ -16,7 +16,7 @@ Slop looks like Rust but has far fewer forms. Use only those on this card or in 
 | --- | --- |
 | `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
 | `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
-| `xs.set(i,xs[i]+1)`, `f(mut xs,xs.len)` | Read into a variable first, as in `let v=xs[i]` then `xs.set(i,v+1)` |
+| `f(mut xs,xs.len)` | Save `let n=xs.len`, then call `f(mut xs,n)` |
 | `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
 | `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
 | `'a'`, `0x41`, `1_000`, `1u32` | `97`, `65`, `1000`, `let n:u32=1` |
@@ -358,7 +358,9 @@ Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(
 
 Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
 
-Two loans of the same owner in one call are an error, even when their ranges don't overlap. Pass the slice once with two indices, as in `swap(mut xs,i,j)`. To copy an element, read it first with `let x=xs[j]` and then call `xs.set(i,x)`. Because a writable slice has a fixed length, `xs.set(xs.len-1,x)` works whenever the slice is nonempty. For a `Vec[T]`, read its length before calling `set`.
+A writable loan prevents another loan of the same owner in the same call, even when their ranges don't overlap. Pass the slice once with two indices, as in `swap(mut xs,i,j)`.
+
+On vectors and writable slices, `xs.set(i,xs[i]+1)` reads the old value before writing. You can also write `xs.set(xs.len-1,xs[0])` or append a copy with `xs.push(xs[0])` on a nonempty vector. Plain arguments may read the receiver but cannot change or move it. For example, `xs.push(xs.pop())` is an error.
 
 You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
 
