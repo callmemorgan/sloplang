@@ -247,7 +247,8 @@ fn main()->Unit = {
             ('let later = move(xs)\n put(mut xs,"x",9)', "use_after_move", "mut xs"),
             ('let w = xs.entries.view()\n put(mut xs,"x",1)\n print_num(w.len)', "live_view", "mut xs"),
             ('put(mut xs,"x",size(xs))', "loan_conflict", "xs"),
-            ('let v = byte_vec()\n let w = vec_view(v)\n put(mut xs,w,3)', "compile", "w"),
+            ('let v = byte_vec()\n let w = vec_view(v)\n put(mut xs,w,3)', "byte_loan", "w"),
+            ('let w = Vec[u8]()\n put(mut xs,w,3)', "byte_loan", "w"),
             ('scratch { put(mut xs,number_text(8),4) }', "compile", "mut xs"),
             ('scratch { put_by(mut ys,7,number_text(8),by_usize) }', "compile", "mut ys"),
         ]:
@@ -260,6 +261,10 @@ fn main()->Unit = {
                 self.assertEqual(issue["file"], str(INVENTORY))
                 self.assertEqual(issue["start"], source.rindex(span.encode()))
                 self.assertEqual(source[issue["start"]:issue["end"]], span.encode())
+                if code == "byte_loan":
+                    self.assertIn("vec_bytes(w)", issue["message"])
+                    fixed = compile_map(source.replace(b"mut xs,w,3", b"mut xs,vec_bytes(w),3"))
+                    self.assertEqual((fixed.returncode, fixed.stderr), (0, b""))
                 if body.startswith("scratch"):
                     self.assertIn("scratch value cannot escape", issue["message"])
         # The write is fine after the last read of the view.
