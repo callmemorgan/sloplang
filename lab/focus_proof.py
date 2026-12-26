@@ -383,6 +383,9 @@ def explain(info):
         lines.append(quoted(info["goal"]))
         if info.get("detail") and info.get("code") != "unknown":
             lines.append(f'No example: {info["detail"]}')
+    if lost := info.get("lost_promise"):
+        lines.append("Your contract also requires")
+        lines.append(quoted(lost))
     for key in ("inputs", "arguments"):
         if info.get(key):
             owner = info["function"] if key == "inputs" else info["callee"]
@@ -421,7 +424,8 @@ def explain(info):
     if info.get("witness") == "contract" and compared:
         replay = info["replay"]
         # The reader of a library holds someone else's code to their own contract.
-        code, wanted, given = (("This library", "Your contract", "its own contract") if "expected_file" in info else
+        code, wanted, given = (("This program" if "expected_folder" in info else "This library",
+                                "Your contract", "its own contract") if "expected_file" in info else
                                ("Your code", "The baseline", "the new contract"))
         if "computed" in replay:
             lines.append(f'{code} gives {show_outcomes(replay["computed"], source)} here. ' + (

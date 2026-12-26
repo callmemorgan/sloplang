@@ -298,10 +298,16 @@ def way_around(work):
 
 def own_promises(work):
     """A reader writes down by hand what a program has to promise. This list forgot to ask for anything."""
-    (work / "mine.slop").write_text("pub fn payout(n:u32)->u32 !{} = 0\n")
-    done = check(work, "bank", BANK, "--baseline", work / "mine.slop")
-    passed, note = says(done, "Keeps every promise of 1 function", 0), says(done, "The baseline promised nothing", 0)
-    return answer([done], passed and note and f"{passed}. {note}", says(done, "mine.slop"))
+    folder = work / "mine"
+    folder.mkdir()
+    wanted = folder / "bank.slop"
+    wanted.write_text("pub fn payout(n:u32)->u32 !{} ensures out<=500 = 0\n")
+    valid = check(work, "bank", BANK, "--expect", folder)
+    if not says(valid, "Keeps your promises for 1 function", 0):
+        raise Unexpected(valid)
+    wanted.write_text("pub fn payout(n:u32)->u32 !{} = 0\n")
+    empty = check(work, "bank", BANK, "--expect", folder)
+    return answer([empty], says(empty, VERIFIED, 0), says(empty, "allows every result"))
 
 
 PROBES = {"B1": recursive_contract, "B2": sharper_promise, "B3": doubted_input, "B4": guide, "B5": own_search,

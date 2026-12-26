@@ -295,7 +295,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(today.probe("B14")[0], state)
 
     def test_closed_safety_probes(self):
-        names = ["B3", "B6", "B10", "B11", "B12", "B14"]
+        names = ["B3", "B6", "B10", "B11", "B12", "B14", "B15"]
         self.assertEqual(self.states(names), dict.fromkeys(names, "closed"))
 
     def test_every_probe_has_an_answer(self):

@@ -1214,5 +1214,110 @@ class CommandTests(unittest.TestCase):
         self.assertIn("old version.slop", info["message"])
 
 
+class ReaderTests(unittest.TestCase):
+    """slop check --expect DIR FILE"""
+    invoke = builds.VerifiedBuild.invoke
+
+    def setUp(self):
+        builds.VerifiedBuild.setUp(self)
+        self.folder = self.work / "my promises"
+        self.folder.mkdir()
+        self.module, self.wanted = self.work / "bank.slop", self.folder / "bank.slop"
+        self.source.write_text("use bank.{keep}\nfn main()->usize ensures out==0 = usize(keep(0))\n")
+        self.module.write_text(KEEP)
+        self.wanted.write_text(KEEP.replace(" = n", " = 0"))
+
+    def check(self, *options, status=0, entry=None):
+        run = self.invoke("check", "--expect", self.folder, *options, status=status, entry=entry)
+        return json.loads(run.stderr if status else run.stdout)
+
+    def test_imports_laws_and_filler_bodies(self):
+        law = self.folder / "laws.slop"
+        both = "use bank.{keep}\npub fn twice(n:u8)->Bool !{} ensures out = keep(keep(n))==n\n"
+        law.write_text(both)
+        self.assertEqual(self.check()["expected"]["laws"], ["twice"])
+        self.module.write_text(KEEP + "fn twice(n:u8)->Bool ensures out = true\n")
+        law.write_text(both.replace("==n", "==0"))
+        error = self.check(status=1)
+        self.assertEqual(error["function"], "twice")
+        self.assertGreater(error["inputs"]["n"], 0)
+        self.assertNotIn("execution", error)
+        law.write_text(both.replace("ensures out", "ensures out==out"))
+        self.assertEqual(self.check(status=1)["code"], "expected_law")
+
+    def test_a_law_cannot_trust_an_unproved_body(self):
+        (self.folder / "laws.slop").write_text(
+            "use bank.{keep}\npub fn law(n:u8)->Bool ensures out = wish(keep(n))\n"
+            "fn wish(n:u8)->Bool ensures out = false\n")
+        self.assertEqual(self.check(status=1)["code"], "unchecked_law_call")
+
+    def test_promises_must_say_something(self):
+        for clause in ("", " ensures out==out"):
+            self.wanted.write_text(f"pub fn keep(n:u8)->u8{clause} = 0\n")
+            self.assertEqual(self.check(status=1)["code"], "vacuous_postcondition")
+        self.wanted.unlink()
+        self.assertEqual(self.check(status=2)["code"], "empty_baseline")
+
+    def test_check_imported_unused_and_missing_modules(self):
+        self.source.write_text("fn main()->Unit = ()\n")
+        self.assertEqual(self.check()["expected"]["unused"], ["bank.slop"])
+        self.module.write_text(LESS)
+        lost = self.check(status=1)
+        self.assertEqual((lost["code"], lost["goal"]), ("weaker_postcondition", "ensures out==n"))
+        self.assertLess(lost["outcome"]["out"], lost["inputs"]["n"])
+        self.module.unlink()
+        self.assertEqual(self.check(status=1)["code"], "removed_module")
+
+    def test_refused_even_when_an_empty_clause_is_the_first_error(self):
+        self.module.write_text(LESS.replace("ensures", "ensures out==out ensures"))
+        error = self.check(status=1)
+        self.assertEqual((error["code"], error["lost_promise"]), ("empty_clause", "ensures out==n"))
+        self.assertLess(error["outcome"]["out"], error["inputs"]["n"])
+        self.wanted.write_text(LESS)
+        self.assertNotIn("lost_promise", self.check(status=1))
+
+    def test_cannot_take_helpers_from_the_program(self):
+        self.wanted.write_text("use limits.{limit}\npub fn keep(n:u8)->u8 ensures out<=limit() = 0\n")
+        helper = self.work / "limits.slop"
+        helper.write_text("pub fn limit()->u8 ensures out==255 = 255\n")
+        self.assertIn("module not found", self.check("--root", self.work, status=1)["message"])
+        link = self.folder / "limits.slop"
+        link.symlink_to(helper)
+        self.assertEqual(self.check(status=2)["code"], "expected_path")
+        link.unlink()
+        link.hardlink_to(helper)
+        self.assertEqual(self.check(status=2)["code"], "expected_path")
+
+    def test_nested_module_and_parameters_named_by_position(self):
+        for root in (self.work, self.folder):
+            (root / "geo").mkdir()
+            (root / "bank.slop").rename(root / "geo/bank.slop")
+        self.source.write_text(self.source.read_text().replace("use bank", "use geo.bank"))
+        (self.folder / "geo/bank.slop").write_text(KEEP.replace("(n:", "(x:").replace("==n = n", "==x = 0"))
+        self.assertEqual(self.check("--root", self.work)["expected"]["functions"][0]["name"], "keep")
+
+    def test_data_module_and_narrower_type(self):
+        self.source.write_text("use bank.{read}\nfn main()->Unit = ()\n")
+        for root in (self.folder, self.work):
+            (root / "types.slop").write_text("pub type Size = private {n:u8}\n")
+            (root / "bank.slop").write_text("use types.{Size}\npub fn read(s:Size)->u8 ensures out==s.n = s.n\n")
+        self.assertEqual(len(self.check()["expected"]["modules"]), 2)
+        (self.work / "types.slop").write_text("pub type Size = private {n:u8} where n<10\n")
+        self.assertGreaterEqual(self.check(status=1)["inputs"]["n"], 10)
+
+    def test_hidden_or_generic_promises_are_not_silently_skipped(self):
+        self.wanted.write_text(KEEP.replace("pub ", "") + "pub fn second()->u8 ensures out==0 = 0\n")
+        self.assertEqual(self.check(status=1)["code"], "private_expectation")
+        self.wanted.write_text(KEEP + "pub fn second[T](x:T)->T = x\n")
+        self.assertEqual(self.check(status=2)["code"], "expected_generic")
+
+    def test_requires_full_check(self):
+        for options in (("--no-z3",), ("--partial",), ("--no-verify",), ("--baseline", self.wanted),
+                        ("--expect", self.folder)):
+            run = subprocess.run([builds.SLOP, "check", "--expect", self.folder, *options, self.source],
+                                 cwd=self.work, env=self.env, capture_output=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

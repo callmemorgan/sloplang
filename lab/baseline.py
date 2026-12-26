@@ -482,15 +482,15 @@ def narrower(now, then):
     return any(a and a != b for a, b in zip(now, then))
 
 
-def counterpart(types, base):
+def counterpart(types, base, file=0):
     """Find the function a client reaches under the same name, for the same type arguments."""
     new, old = types.new, types.old
-    found = [f for f in new.functions.values() if not f.file and f.base == base.base]
+    found = [f for f in new.functions.values() if f.file == file and f.base == base.base]
     name = base.node.args[0]
     if not any(f.public or f.symbol == "main" for f in found):
         old.reject(base, name, "removed_function",
                    f"{base.base} is no longer public" if found else f"the new version has no {base.base}")
-    now, then, site = bounds(new, 0, base.base), bounds(old, 0, base.base), found[0].node.args[0]
+    now, then, site = bounds(new, file, base.base), bounds(old, base.file, base.base), found[0].node.args[0]
     change = (f"takes {count(len(now), 'type argument')} instead of {len(then)}" if len(now) != len(then) else
               "now accepts fewer types" if narrower(now, then) else None)
     if change:

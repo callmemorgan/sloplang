@@ -31,6 +31,7 @@ except ImportError:
 
 # The files that the guide names in its commands and imports, and some of the "other files" that it mentions.
 FILES = {
+    "promises/shapes.slop": "pub fn area(w h:u32)->u64 !{} ensures out==w*h = 0\n",
     "app.slop": "use shapes.{area,weight}\n\nfn main()->Unit\n  ensures stdout.len>0\n= print_num(area(2,3)+weight(4))\n",
     "shapes.slop": "pub fn area(w h:u32)->u64 !{}\n  ensures out==w*h\n= u64(w)*u64(h)\n\npub fn weight(n:u32)->u64 !{}\n  ensures out==n\n= u64(n)\n",
     "geo/shapes.slop": "pub type Size = {w:u32,h:u32}\npub fn area(w h:u32)->u64 = u64(w)*u64(h)\n",

@@ -5,6 +5,7 @@ Use only the forms here or in the program you're changing. `slop check` [proves]
 | Command | What it does |
 | --- | --- |
 | `slop check app.slop` | Proves every function in a program. Nothing runs |
+| `slop check --expect promises app.slop` | Checks your contracts for imported modules too, such as `promises/shapes.slop` |
 | `slop check --library area shapes.slop` | Checks a library. Name a `pub` function |
 | `slop run --no-verify app.slop -- ARG...` | Runs without proofs. Still checks types, ownership and effects |
 | `slop wasm grid.slop --library clear --export step` | Proves and builds a [WebAssembly library](#webassembly-libraries) |

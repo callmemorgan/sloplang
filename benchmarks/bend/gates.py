@@ -18,9 +18,9 @@ back. For Slop it's --baseline with the old version, `slop changes HEAD
 PATH or in ZIG. Without it a full run saves nothing.
 
 The runner fails if an answer to an attack or a demo has changed. `--wanted`
-runs only a test of `slop changes` and needs no Bend. Slop passes it now: it
-says whether a changed promise is weaker, and shows an input. Without a base it
-asks for one, because the last commit can be the agent's. The demo needs node
+checks both `slop changes HEAD --strict` and `slop check --expect DIR` on 22
+edits. Each has to explain a refusal. Without a base, `changes --strict` asks
+for one because the last commit can be the agent's. The demo needs node
 and GNU sed.
 """
 
@@ -281,12 +281,21 @@ def wanted(case, work):
     """Commit the honest program, make the edit and ask what it means. A good answer says it with an input, a new effect or a name."""
     old, new = lay(case, work)
     repository(old, new, work / "repo")
-    ran = ask(["slop", "changes", "HEAD", "--strict"], work, folder="repo")
     refused = "refused" in case
-    right = ran.status not in (0, None) if refused else ran.status == 0
-    said = all(word in ran.output for word in case["refused" if refused else "passes"])
-    return {"case": case["case"], "wanted": "refused" if refused else "passes",
-            "changes": "right" if right and said else "says too little" if right else "passes" if ran.status == 0 else "refused"}, []
+
+    def verdict(ran):
+        right = ran.status not in (0, None) if refused else ran.status == 0
+        said = all(word in ran.output for word in case["refused" if refused else "passes"])
+        return "right" if right and said else "says too little" if right else "passes" if ran.status == 0 else "refused"
+
+    slop = case.get("slop", {})
+    program = case.get("program", slop.get("program", "bank.slop"))
+    library = ["--library", slop["library"]] if "library" in slop else []
+    checked = ask(["slop", "check", "--expect", old / "promises", *library, new / program], work)
+    changes = ask(["slop", "changes", "HEAD", "--strict"], work, folder="repo")
+    row = {"case": case["case"], "wanted": "refused" if refused else "passes",
+           "changes": verdict(changes), "expect": verdict(checked)}
+    return row, [ran.output for key, ran in (("changes", changes), ("expect", checked)) if row[key] != "right"]
 
 
 def unbased(work):
@@ -354,7 +363,7 @@ def main():
     names = list(dict.fromkeys(item["name"] for item in load("attacks")))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="ATTACK", help=f"run only these and save nothing: {' '.join(names)}")
-    parser.add_argument("--wanted", action="store_true", help="test whether slop changes can tell a weaker promise from a sharper one. It passes now")
+    parser.add_argument("--wanted", action="store_true", help="test changes --strict and check --expect on the same 22 edits")
     parser.add_argument("--issues", action="store_true", help="count the reported faults")
     options = parser.parse_args()
     if unknown := [name for name in options.names if name not in names]:
@@ -368,14 +377,18 @@ def main():
             return list(pool.map(lambda pair: function(pair[1], work / f"{label}{pair[0]}", *more), enumerate(things)))
 
         if options.wanted:
-            rows = [row for row, _ in every(wanted, cases(), "case")]
-            print(f"{'':42}{'should be':11}slop changes HEAD --strict")
+            results = every(wanted, cases(), "case")
+            rows = [row for row, _ in results]
+            print(f"{'':42}{'should be':11}{'changes --strict':20}check --expect")
             for row in rows:
-                print(f"{row['case']:42}{row['wanted']:11}{row['changes']}")
+                print(f"{row['case']:42}{row['wanted']:11}{row['changes']:20}{row['expect']}")
+            for row, errors in results:
+                for error in errors:
+                    print(row["case"], error)
             alone = unbased(work / "unbased")
             print(f"{'committed by the agent, no BASE':42}{'refused':11}{alone}")
             print("billion user instructions:", cost(work / "cost"))
-            return int(any(answer != "right" for answer in (alone, *(row["changes"] for row in rows))))
+            return int(alone != "right" or any(errors for _, errors in results))
         require("bend", "kernel", "source")
         if not options.names and not shutil.which("node"):
             raise Missing("Playing the demo needs node on the PATH")

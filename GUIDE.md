@@ -1787,6 +1787,40 @@ Some contracts leave a choice on purpose. A retry policy might promise only the 
 
 You can ask before you write the code. Give the function a placeholder body such as `0` and add `--outcomes` to `focus --prove`. [Focus answers](tools/focus.md#see-what-a-contract-leaves-open) even when the body fails its proof. It also tells you if no result could meet the contract for the input that failed.
 
+## Check a program against your own promises
+
+Suppose `app/main.slop` imports `app/bank.slop`. Keep your contracts outside the author's checkout, in a folder only you can change. Mirror the module paths under that folder. To check what the bank pays, write `promises/bank.slop` like this.
+
+```slop
+pub fn payout(n:u32)->u32 !{}
+  ensures out<=500
+  ensures n<=500 ==> out==n
+= 0
+```
+
+The `0` is a placeholder. Slop checks that the author's code meets its own contracts, then proves those contracts imply yours. If the author's contract allows a payout of 1,000, Slop can show a request for which that payout is legal, even if today's code never pays that much.
+
+You can also keep laws about several calls in `promises/laws.slop`. Here, applying the limit again must leave the first payout unchanged.
+
+```slop
+use bank.{payout}
+
+pub fn twice(n:u32)->Bool !{}
+  ensures out
+= {
+  let paid=payout(n)
+  payout(paid)==paid
+}
+```
+
+```sh
+./slop check --expect promises app/main.slop
+```
+
+Slop proves the body of each law from **your** contracts. Make each law a pure Boolean function with `ensures out` that calls the public functions you specified directly. Keep all the modules your contracts and laws import in your folder, including any standard library modules. Slop refuses symbolic links, hard links, empty lists and contracts that allow every result. Use concrete functions and keep the default Z3 check. To check a library, add `--library NAME`.
+
+Include only the public functions and `main` that you care about. Give each a contract and a body that type-checks. If the program stops importing a module you named, Slop checks it separately and tells you. Checking a module alone can't prove that the program uses it. Give `main` its own promise about the output if that matters to you.
+
 ## Keep the promises of an older version
 
 A proof checks the code against the contract it has now. If the same edit also relaxed the contract, the proof still passes. Compare with an older version to catch that. This command compares the weakened search from the last section with the original:

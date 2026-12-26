@@ -137,12 +137,12 @@ def target_checks(program, report):
     return check
 
 
-def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False):
+def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False, on_reject=None):
     # Programmatic callers can need every checked equation immediately.
     # Opt in only when the caller can reconstruct equations on demand.
     if reuse and cache is None and evidence is None:
         with ProofCache(cache_directory(), command[0]) as shared:
-            return prove_unit(command, shared, library=library)
+            return prove_unit(command, shared, library=library, on_reject=on_reject)
     unknown = solver_errors(evidence is not None and evidence.uses_kernel)
     from lab.contracts import Program, Rejected, solver_problem
 
@@ -163,6 +163,8 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
         report = program.verify(cache, executable=not library, library=library, target=target)
     except Rejected as exc:
         confirm(command, revision)
+        if on_reject is not None:
+            on_reject(program, exc.diagnostic)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     except unknown as exc:
         raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
@@ -258,6 +260,12 @@ def describe(report, as_json):
     if (takers := report.get("open_to_functions")) and "executable_proof" not in report:
         summary += (f'\nThe proof of {", ".join(takers)} covers only the functions stored in these files. '
                     "Check it together with any file that passes another one")
+    if expected := report.get("expected"):
+        summary += f'\nKeeps your promises for {count(len(expected["functions"]), "function")} in {expected["folder"]}'
+        if expected["laws"]:
+            summary += "\nProved your laws: " + ", ".join(expected["laws"])
+        if expected["unused"]:
+            summary += "\nChecked separately because the program does not import: " + ", ".join(expected["unused"])
     if baseline := report.get("baseline"):
         kept = baseline["functions"]
         summary += f'\nKeeps every promise of {count(len(kept), "function")} in {baseline["baseline_file"]}'
@@ -350,11 +358,15 @@ def confirm_proof(report):
 def whole_program(args, command):
     stats = None
     library = args.library is not None
+    reader = None
+    if args.expect:
+        from lab.expectations import Reader
+        reader = Reader(args)
     if args.proof is not None or args.no_z3:
         code, report, program = build_unit(command, library=library, proof=args.proof, no_z3=args.no_z3)
     else:
         with ProofCache(cache_directory(args.cache_dir), args.compiler) as cache:
-            code, report, program = prove_unit(command, cache, library=library)
+            code, report, program = prove_unit(command, cache, library=library, on_reject=reader.explain if reader else None)
             if args.cache_stats:
                 stats = cache.stats(report["functions"])
     if args.outcomes:
@@ -364,6 +376,8 @@ def whole_program(args, command):
                                   if fn.post or fn.symbol in program.definitions]
         else:
             report["outcomes"] = outcomes.review(program)
+    if reader:
+        report["expected"] = reader.review(program)
     if args.baseline:
         from lab import baseline
         report["baseline"] = baseline.review(program, args.compiler, args.project, args.baseline,
@@ -500,6 +514,7 @@ def main():
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--library", metavar="NAME")
     parser.add_argument("--outcomes", nargs="?", const="public", choices=("all", "public"))
+    parser.add_argument("--expect", type=Path, metavar="DIR")
     parser.add_argument("--baseline", metavar="FILE")
     parser.add_argument("--baseline-root", metavar="DIR")
     parser.add_argument("--cache-dir")
@@ -521,6 +536,8 @@ def main():
         parser.error("rechecking a saved executable uses check mode")
     if (args.library or args.outcomes or args.baseline) and (args.mode != "check" or args.partial or args.module_proofs):
         parser.error("--library, --outcomes and --baseline apply to check")
+    if args.expect and (args.mode != "check" or args.baseline or args.partial or args.module_proofs or args.no_z3 or args.proof):
+        parser.error("--expect needs a full source check with Z3 and no --baseline")
     if args.baseline_root and not args.baseline:
         parser.error("--baseline-root needs --baseline")
     if args.library and (args.library == "main" or args.recheck or args.keep_checks):
