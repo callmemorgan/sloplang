@@ -19,6 +19,8 @@ OTHERS = {"sgrep": ("rg", "grep"), "sfd": ("fd", "find"), "sdu": ("du",), "sjq":
           "scsv": ("gawk --csv", "python csv"), "sdiff": ("diff",), "sparallel": ("parallel", "xargs"), "sts": ("TypeScript's Go code",)}
 # GNU parallel's Perl crashes after each of these jobs on the computer that measured them, and the count includes that.
 CRASHES = {("parallel", "B 1,000 jobs through pipes")}
+# These versions gave sawk missing features and left its work the same, so the table of changes leaves them out.
+SAME_WORK = {"d756c578", "4d925dbd"}
 SETS = {"B": "second", "C": "third", "D": "fourth"}
 NAMES = {"gawk, LC_ALL=C": "`gawk` with `LC_ALL=C`", "python csv": "Python's `csv`", "TypeScript's Go code": "TypeScript's Go code"}
 
@@ -66,8 +68,8 @@ def averages(saved):
 
 def changes(saved):
     """Compare each version on each set. Bold means that the version was not tuned with that set in view."""
-    versions = [*saved["earlier"], None]
-    commits = [version["commit"] if version else saved["commit"] for version in versions]
+    versions = [(i, version) for i, version in enumerate([*saved["earlier"], None]) if not version or version["commit"] not in SAME_WORK]
+    commits = [version["commit"] if version else saved["commit"] for _, version in versions]
     lines = ["| Tool | Next to | Commands | " + " | ".join(f"`{commit}`" for commit in commits) + " |", "| --- | --- | --- |" + " ---: |" * len(versions)]
     for app in APPS:
         if NEW[app] == "B":
@@ -75,7 +77,7 @@ def changes(saved):
         other = OTHERS[app][-1] if app in ("scsv", "sparallel") else OTHERS[app][0]
         for part in PARTS[1:PARTS.index(NEW[app]) + 1]:
             cells = []
-            for i, version in enumerate(versions):
+            for i, version in versions:
                 text = mean(ratios(saved, app, other, part, version), spread=False)
                 cells.append(f"**{text}**" if part >= NEW[app] or i < PARTS.index(part) else text)
             lines.append(f"| `{app}` | {code(other)} | {SETS[part]} set | {' | '.join(cells)} |")

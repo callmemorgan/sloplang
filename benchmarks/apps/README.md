@@ -2,7 +2,7 @@
 
 Slop comes with [command-line tools](../../apps/README.md) that do the same jobs as `rg`, `fd`, `du`, `jq`, `gawk` and others. This page counts what both sides need for 127 commands. It also shows how big the tools are, what it costs to start them, and what it costs to check and build them.
 
-These numbers are from [`4d925dbd`](https://github.com/callmemorgan/sloplang/commit/4d925dbd). We didn't measure run times, because the computer was busy. Work, size and build cost answer different questions, so don't add them up.
+These numbers are from [`149c3e31`](https://github.com/callmemorgan/sloplang/commit/149c3e31). We didn't measure run times, because the computer was busy. Work, size and build cost answer different questions, so don't add them up.
 
 ## In short
 
@@ -17,7 +17,7 @@ Each number is the geometric mean of Slop's instructions divided by the other pr
 | `sfd` | `find` | **0.25×** (0.19× to 0.43×, 3) |  |
 | `sdu` | `du` | **0.53×** (0.06× to 1.31×, 6) | **0.54×** (0.08× to 1.03×, 5) |
 | `sjq` | `jq` | **0.19×** (0.11× to 0.52×, 6) | **0.19×** (0.15× to 0.21×, 5) |
-| `sawk` | `gawk` with `LC_ALL=C` | **0.72×** (0.45× to 1.35×, 5) | **0.20×** (0.06× to 0.40×, 17) |
+| `sawk` | `gawk` with `LC_ALL=C` | **0.76×** (0.45× to 1.52×, 5) | **0.20×** (0.06× to 0.42×, 17) |
 | `scsv` | `gawk --csv` |  | **0.19×** (0.05× to 0.33×, 5) |
 | `scsv` | Python's `csv` | **0.09×** (0.02× to 0.17×, 6) | **0.06×** (0.003× to 0.18×, 6) |
 | `sdiff` | `diff` | **0.55×** (0.31× to 0.71×, 6) | **0.55×** (0.35× to 0.71×, 6) |
@@ -28,7 +28,7 @@ Each number is the geometric mean of Slop's instructions divided by the other pr
 
 - **`sfd`, `scsv` and `sjq`** need a fraction of the instructions, even on new commands. `sdu` and `sdiff` need a bit more than half.
 - **`sgrep`** needs a quarter less than `rg` on new commands, but more on two of the six.
-- **`sawk`** needs about 30% less than `gawk` on new commands, but more on one of the five. On known ones, it needs only a fifth of `gawk`'s instructions.
+- **`sawk`** needs about a quarter less than `gawk` on new commands, but more on one of the five. On known ones, it needs only a fifth of `gawk`'s instructions.
 - **`sparallel` and `sts`** are close to `xargs` and to TypeScript's own Go code.
 - **`sfd` and `sdu`** spend most of their CPU time in the kernel, reading folders. These counts leave the kernel out, so the total work differs much less than the ratios suggest. The system calls in the tables below are a better guide there. The same goes for most folder searches with `sgrep`.
 
@@ -39,25 +39,25 @@ Each time we list where the tools lose, someone tunes them with that list in vie
 Read each row from left to right. A bold ratio means the tool hadn't been tuned with those commands in view yet. Those bold numbers show what tuning did for everyone else's commands.
 
 <!-- changes -->
-| Tool | Next to | Commands | `6b7f3853` | `1398623c` | `a540523a` | `eb6024c4` | `d756c578` | `4d925dbd` |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sgrep` | `rg` | second set | **1.70×** | 0.63× | 0.64× | 0.64× | 0.64× | 0.64× |
-| `sgrep` | `rg` | third set | **1.03×** | **1.05×** | 0.79× | 0.79× | 0.79× | 0.79× |
-| `sgrep` | `rg` | fourth set | **0.98×** | **0.74×** | **0.74×** | **0.73×** | **0.73×** | **0.73×** |
-| `sawk` | `gawk` with `LC_ALL=C` | second set | **1.34×** | 0.28× | 0.21× | 0.20× | 0.19× | 0.19× |
-| `sawk` | `gawk` with `LC_ALL=C` | third set | **1.22×** | **0.75×** | 0.26× | 0.24× | 0.24× | 0.25× |
-| `sawk` | `gawk` with `LC_ALL=C` | fourth set | **1.96×** | **0.96×** | **0.97×** | **0.71×** | **0.72×** | **0.72×** |
-| `scsv` | Python's `csv` | second set | **0.11×** | 0.06× | 0.06× | 0.06× | 0.06× | 0.06× |
-| `scsv` | Python's `csv` | third set | **0.15×** | **0.09×** | **0.09×** | **0.09×** | **0.09×** | **0.09×** |
-| `sdiff` | `diff` | second set | **1.65×** | 0.59× | 0.59× | 0.55× | 0.55× | 0.55× |
-| `sdiff` | `diff` | third set | **0.88×** | **0.58×** | **0.58×** | **0.55×** | **0.55×** | **0.55×** |
-| `sparallel` | `xargs` | second set | **2.13×** | 0.99× | 0.99× | 0.97× | 0.97× | 0.97× |
-| `sparallel` | `xargs` | third set | **1.33×** | **1.13×** | 0.97× | 0.97× | 0.97× | 0.97× |
-| `sparallel` | `xargs` | fourth set | **1.12×** | **1.03×** | **0.96×** | **0.95×** | **0.95×** | **0.95×** |
+| Tool | Next to | Commands | `6b7f3853` | `1398623c` | `a540523a` | `eb6024c4` | `149c3e31` |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `sgrep` | `rg` | second set | **1.70×** | 0.63× | 0.64× | 0.64× | 0.64× |
+| `sgrep` | `rg` | third set | **1.03×** | **1.05×** | 0.79× | 0.79× | 0.79× |
+| `sgrep` | `rg` | fourth set | **0.98×** | **0.74×** | **0.74×** | **0.73×** | **0.73×** |
+| `sawk` | `gawk` with `LC_ALL=C` | second set | **1.34×** | 0.28× | 0.21× | 0.20× | 0.20× |
+| `sawk` | `gawk` with `LC_ALL=C` | third set | **1.22×** | **0.75×** | 0.26× | 0.24× | 0.25× |
+| `sawk` | `gawk` with `LC_ALL=C` | fourth set | **1.96×** | **0.96×** | **0.97×** | **0.71×** | **0.76×** |
+| `scsv` | Python's `csv` | second set | **0.11×** | 0.06× | 0.06× | 0.06× | 0.06× |
+| `scsv` | Python's `csv` | third set | **0.15×** | **0.09×** | **0.09×** | **0.09×** | **0.09×** |
+| `sdiff` | `diff` | second set | **1.65×** | 0.59× | 0.59× | 0.55× | 0.55× |
+| `sdiff` | `diff` | third set | **0.88×** | **0.58×** | **0.58×** | **0.55×** | **0.55×** |
+| `sparallel` | `xargs` | second set | **2.13×** | 0.99× | 0.99× | 0.97× | 0.97× |
+| `sparallel` | `xargs` | third set | **1.33×** | **1.13×** | 0.97× | 0.97× | 0.97× |
+| `sparallel` | `xargs` | fourth set | **1.12×** | **1.03×** | **0.96×** | **0.95×** | **0.95×** |
 <!-- end changes -->
 
 - **`sdiff` and `scsv`** were tuned once, and unseen commands gained too.
-- **`sawk`** needed about 40% to 50% fewer instructions on unseen commands after its first round. The second round cut the third set from 0.75× to 0.26×, but did nothing for the fourth. For the third round (`eb6024c4`), the authors wrote their own test programs without reading the fourth set. That worked: the fourth set dropped from 0.97× to 0.71×. The next two rounds (`d756c578` and `4d925dbd`) added missing language features and left it at 0.72×. All these changes have a price: since `6b7f3853`, `sawk` has grown from 4,024 to 13,770 lines.
+- **`sawk`** needed about 40% to 50% fewer instructions on unseen commands after its first round. The second round cut the third set from 0.75× to 0.26×, but did nothing for the fourth. For the third round (`eb6024c4`), the authors wrote their own test programs without reading the fourth set. That worked: the fourth set dropped from 0.97× to 0.71×. Later, `sawk` gained missing language features and many fixes for wrong answers. That came at a cost: the fourth set is now at 0.76×, and since `6b7f3853`, `sawk` has grown from 4,024 to 14,882 lines.
 - **`sgrep`** is the other way around. Its first round did nothing for the third set, but helped the fourth. The second round fixed one costly search in the third set and changed nothing else.
 - **`sparallel`** gained on every set in its first round. The second round only helps commands that don't set a batch size, but it helps them in both the third set and the unseen fourth.
 - **The `eb6024c4` column** also shows a small gain for tools whose code didn't change, such as `sdiff`. Seven of the nine no longer load the math library, so they need fewer instructions to start.
@@ -65,7 +65,7 @@ Read each row from left to right. A bold ratio means the tool hadn't been tuned 
 ## How we measured
 
 - **Four sets of commands.** The first set has the 25 timed commands and data from our [comparison with Blood](../blood/README.md). `sgrep`, `sfd`, `sdu`, `sjq` and `sawk` were tuned on them. The second set has 54 commands, six per tool, on files from this repository and TypeScript, chosen by someone who knew the tools. The third set has 30 commands for the five tools tuned after the second, and the fourth has 18 for the three tuned after the third. The authors of those last two sets, both AI agents, saw only the help texts and input files. Each set was fixed before we counted anything in it.
-- **One command left out.** Until `eb6024c4`, `sawk` refused the last `sawk` program in the fourth set because it couldn't empty a whole array with `delete seen`. We told the authors about that, so the program is no longer unseen. The table shows it, but the averages leave it out. With it, `sawk` would be at 0.67× instead of 0.72×.
+- **One command left out.** Until `eb6024c4`, `sawk` refused the last `sawk` program in the fourth set because it couldn't empty a whole array with `delete seen`. We told the authors about that, so the program is no longer unseen. The table shows it, but the averages leave it out. With it, `sawk` would be at 0.71× instead of 0.76×.
 - **The same answers.** We checked the output of every counted run. Tools that walk folders in parallel don't promise an order, so we sort their lines first. `sdiff` and GNU `diff` sometimes choose different hunks, so we check that each patch turns the old file into the new one. For the three `parse and bind` commands of `sts`, we only compare the number of bytes read.
 - **One difference.** `sawk` works on bytes, while `gawk` counts characters in a UTF-8 locale. Because of that, two commands give different answers and are left out of the averages. With `LC_ALL=C`, `gawk` also works on bytes and every answer matches, so that row is the fair one.
 - **Counts** cover user space in all processes and threads. The tables show the median of three runs, or five for `sgrep`, `sfd`, `sdu` and `sts`. Runs of the same command differ by up to 3% for the Slop tools, 10% for `fd` and 13% for the Go programs.
@@ -103,16 +103,16 @@ Each pair puts Slop's number first. A bold ratio means Slop needs more. "One wor
 | `sjq` projection | 725 | `jq` 3,511 | 0.21× |  | 91 / 5,934 | 1% / 3% | 23 / 4 |
 | `sjq` compact | 817 | `jq` 4,347 | 0.19× |  | 379 / 10,505 | 6% / 3% | 23 / 4 |
 | `sjq` from-entries | 12.0 | `jq` 78.0 | 0.15× |  | 72 / 297 | 21% / 37% | 4 / 9 |
-| `sawk` sum | 92.6 | `gawk` 2,919 | 0.03× |  | 59 / 13,761 | 14% / 3% | 56 / 4 |
-| `sawk` sum | 92.6 | `gawk` with `LC_ALL=C` 1,164 | 0.08× |  | 59 / 13,829 | 14% / 8% | 56 / 4 |
-| `sawk` first-field | 134 | `gawk` 774 | 0.17× |  | 97 / 14,876 | 7% / 10% | 56 / 4 |
-| `sawk` first-field | 134 | `gawk` with `LC_ALL=C` 775 | 0.17× |  | 97 / 14,944 | 7% / 4% | 56 / 4 |
-| `sawk` count-keys | 221 | `gawk` 824 | 0.27× |  | 59 / 13,761 | 5% / 8% | 56 / 4 |
-| `sawk` count-keys | 221 | `gawk` with `LC_ALL=C` 824 | 0.27× |  | 59 / 13,829 | 5% / 7% | 56 / 4 |
-| `sawk` regex-filter | 253 | `gawk` 2,283 | 0.11× |  | 74 / 14,133 | 7% / 4% | 56 / 4 |
-| `sawk` regex-filter | 253 | `gawk` with `LC_ALL=C` 2,102 | 0.12× |  | 74 / 14,201 | 7% / 3% | 56 / 4 |
-| `sawk` fields | 290 | `gawk` 1,408 | 0.21× |  | 164 / 17,007 | 12% / 10% | 56 / 4 |
-| `sawk` fields | 290 | `gawk` with `LC_ALL=C` 1,409 | 0.21× |  | 164 / 17,075 | 12% / 12% | 56 / 4 |
+| `sawk` sum | 91.9 | `gawk` 2,919 | 0.03× |  | 59 / 13,761 | 7% / 3% | 56 / 4 |
+| `sawk` sum | 91.9 | `gawk` with `LC_ALL=C` 1,164 | 0.08× |  | 59 / 13,829 | 7% / 7% | 56 / 4 |
+| `sawk` first-field | 135 | `gawk` 774 | 0.17× |  | 97 / 14,876 | 0% / 8% | 56 / 4 |
+| `sawk` first-field | 135 | `gawk` with `LC_ALL=C` 775 | 0.17× |  | 97 / 14,944 | 0% / 11% | 56 / 4 |
+| `sawk` count-keys | 224 | `gawk` 824 | 0.27× |  | 59 / 13,761 | 8% / 5% | 56 / 4 |
+| `sawk` count-keys | 224 | `gawk` with `LC_ALL=C` 824 | 0.27× |  | 59 / 13,829 | 8% / 8% | 56 / 4 |
+| `sawk` regex-filter | 253 | `gawk` 2,283 | 0.11× |  | 74 / 14,133 | 4% / 3% | 56 / 4 |
+| `sawk` regex-filter | 253 | `gawk` with `LC_ALL=C` 2,102 | 0.12× |  | 74 / 14,201 | 4% / 5% | 56 / 4 |
+| `sawk` fields | 291 | `gawk` 1,408 | 0.21× |  | 164 / 17,007 | 6% / 10% | 56 / 4 |
+| `sawk` fields | 291 | `gawk` with `LC_ALL=C` 1,409 | 0.21× |  | 164 / 17,075 | 6% / 7% | 56 / 4 |
 <!-- end tuned -->
 
 ## Second set
@@ -151,18 +151,18 @@ These commands are still new to `sfd`, `sdu`, `sjq` and `sts`. The other five to
 | `sjq` filter and reshape | 1,554 | `jq` 6,562 | 0.24× |  | 76 / 12,626 | 2% / 4% | 50 / 4 |
 | `sjq` group and count | 4,809 | `jq` 9,200 | 0.52× |  | 109 / 15,320 | 7% / 14% | 368 / 431 |
 | `sjq` add up | 956 | `jq` 7,367 | 0.13× |  | 59 / 15,293 | 1% / 18% | 50 / 406 |
-| `sawk` add up by key | 144 | `gawk` 3,178 | 0.05× |  | 59 / 3,367 | 10% / 1% | 15 / 4 |
-| `sawk` add up by key | 144 | `gawk` with `LC_ALL=C` 826 | 0.17× |  | 59 / 3,435 | 10% / 3% | 15 / 4 |
-| `sawk` count every word | 1,120 | `gawk` 2,856 | 0.39× |  | 254 / 5,984 | 13% / 5% | 83 / 101 |
-| `sawk` count every word | 1,120 | `gawk` with `LC_ALL=C` 2,856 | 0.39× |  | 254 / 6,051 | 13% / 7% | 83 / 101 |
-| `sawk` long lines | 34.3 | `gawk` 612 (another answer) | 0.06× |  | 62 / 3,890 | 4% / 5% | 18 / 5 |
-| `sawk` long lines | 34.3 | `gawk` with `LC_ALL=C` 345 | 0.10× |  | 62 / 3,957 | 4% / 4% | 18 / 4 |
-| `sawk` match and replace | 21.5 | `gawk` 319 | 0.07× |  | 63 / 3,881 | 55% / 1% | 18 / 4 |
-| `sawk` match and replace | 21.5 | `gawk` with `LC_ALL=C` 298 | 0.07× |  | 63 / 3,949 | 55% / 5% | 18 / 4 |
-| `sawk` format columns | 328 | `gawk` 3,656 | 0.09× |  | 81 / 3,973 | 0% / 2% | 16 / 4 |
-| `sawk` format columns | 328 | `gawk` with `LC_ALL=C` 976 | 0.34× |  | 81 / 4,041 | 0% / 8% | 16 / 4 |
-| `sawk` change text | 344 | `gawk` 1,825 (another answer) | 0.19× |  | 86 / 4,634 | 4% / 4% | 18 / 4 |
-| `sawk` change text | 344 | `gawk` with `LC_ALL=C` 1,080 | 0.32× |  | 86 / 4,702 | 4% / 1% | 18 / 4 |
+| `sawk` add up by key | 147 | `gawk` 3,178 | 0.05× |  | 59 / 3,367 | 10% / 1% | 15 / 4 |
+| `sawk` add up by key | 147 | `gawk` with `LC_ALL=C` 826 | 0.18× |  | 59 / 3,435 | 10% / 2% | 15 / 4 |
+| `sawk` count every word | 1,200 | `gawk` 2,856 | 0.42× |  | 192 / 5,984 | 12% / 7% | 80 / 101 |
+| `sawk` count every word | 1,200 | `gawk` with `LC_ALL=C` 2,856 | 0.42× |  | 192 / 6,051 | 12% / 5% | 80 / 101 |
+| `sawk` long lines | 34.7 | `gawk` 612 (another answer) | 0.06× |  | 62 / 3,890 | 9% / 2% | 18 / 5 |
+| `sawk` long lines | 34.7 | `gawk` with `LC_ALL=C` 345 | 0.10× |  | 62 / 3,957 | 9% / 7% | 18 / 4 |
+| `sawk` match and replace | 22.4 | `gawk` 319 | 0.07× |  | 65 / 3,881 | 35% / 3% | 18 / 5 |
+| `sawk` match and replace | 22.4 | `gawk` with `LC_ALL=C` 298 | 0.08× |  | 65 / 3,949 | 35% / 10% | 18 / 4 |
+| `sawk` format columns | 344 | `gawk` 3,656 | 0.09× |  | 81 / 3,973 | 7% / 1% | 16 / 4 |
+| `sawk` format columns | 344 | `gawk` with `LC_ALL=C` 976 | 0.35× |  | 81 / 4,041 | 7% / 5% | 16 / 4 |
+| `sawk` change text | 343 | `gawk` 1,825 (another answer) | 0.19× |  | 86 / 4,634 | 6% / 3% | 18 / 5 |
+| `sawk` change text | 343 | `gawk` with `LC_ALL=C` 1,080 | 0.32× |  | 86 / 4,702 | 6% / 2% | 18 / 4 |
 | `scsv` count | 130 | `gawk --csv` 395 | 0.33× |  | 463 / 6,958 | 31% / 11% | 2 / 5 |
 | `scsv` count | 130 | Python's `csv` 1,937 | 0.07× |  | 463 / 3,873 | 31% / 4% | 2 / 10 |
 | `scsv` two plain columns | 493 | `gawk --csv` 1,964 | 0.25× |  | 631 / 9,657 | 6% / 7% | 2 / 5 |
@@ -207,12 +207,12 @@ These commands are still new to `scsv` and `sdiff`.
 | `sgrep` extract item URLs from a large access log | 333 | `rg` 1,850 | 0.18× | 0.21× | 1,519 / 1,449 | 11% / 7% | 57 / 58 |
 | `sgrep` count the word return in each .slop file | 9.1 | `rg` 21.7 | 0.42× | 0.38× | 4,536 / 6,423 | 83% / 68% | 4 / 7 |
 | `sgrep` find todo or fixme in the tree, any case | 55.0 | `rg` 50.4 | **1.09×** | **1.03×** | 10,787 / 12,721 | 71% / 62% | 12 / 8 |
-| `sawk` average size of long Python lines | 232 | `gawk` with `LC_ALL=C` 806 | 0.29× |  | 59 / 3,435 | 0% / 3% | 15 / 4 |
-| `sawk` list big files as tab-separated columns | 2.7 | `gawk` with `LC_ALL=C` 6.7 | 0.40× |  | 59 / 242 | 0% / 25% | 3 / 4 |
-| `sawk` min, mean and max latency per HTTP status | 1,171 | `gawk` with `LC_ALL=C` 2,973 | 0.39× |  | 59 / 13,829 | 2% / 2% | 56 / 4 |
-| `sawk` print shell code blocks from the docs | 17.3 | `gawk` with `LC_ALL=C` 276 | 0.06× |  | 60 / 3,945 | 23% / 4% | 18 / 4 |
-| `sawk` split file names into stem and extension | 6.0 | `gawk` with `LC_ALL=C` 18.0 | 0.34× |  | 62 / 244 | 0% / 36% | 3 / 4 |
-| `sawk` count failed requests with a script file | 266 | `gawk` with `LC_ALL=C` 1,172 | 0.23× |  | 64 / 13,837 | 6% / 6% | 56 / 4 |
+| `sawk` average size of long Python lines | 233 | `gawk` with `LC_ALL=C` 806 | 0.29× |  | 59 / 3,435 | 6% / 3% | 15 / 4 |
+| `sawk` list big files as tab-separated columns | 2.8 | `gawk` with `LC_ALL=C` 6.7 | 0.42× |  | 59 / 242 | 0% / 58% | 3 / 4 |
+| `sawk` min, mean and max latency per HTTP status | 1,220 | `gawk` with `LC_ALL=C` 2,973 | 0.41× |  | 59 / 13,829 | 3% / 1% | 56 / 4 |
+| `sawk` print shell code blocks from the docs | 17.8 | `gawk` with `LC_ALL=C` 276 | 0.06× |  | 61 / 3,945 | 26% / 2% | 18 / 4 |
+| `sawk` split file names into stem and extension | 6.4 | `gawk` with `LC_ALL=C` 18.0 | 0.36× |  | 62 / 244 | 0% / 0% | 3 / 4 |
+| `sawk` count failed requests with a script file | 262 | `gawk` with `LC_ALL=C` 1,172 | 0.22× |  | 64 / 13,837 | 10% / 5% | 56 / 4 |
 | `scsv` drop the text column | 571 | Python's `csv` 4,247 | 0.13× |  | 646 / 3,902 | 13% / 3% | 2 / 9 |
 | `scsv` turn a headerless TSV into reordered CSV | 646 | Python's `csv` 3,846 | 0.17× |  | 425 / 2,109 | 7% / 2% | 2 / 10 |
 | `scsv` reorder columns of CSV from stdin | 1,186 | Python's `csv` 8,256 | 0.14× |  | 1,736 / 7,340 | 13% / 2% | 2 / 9 |
@@ -246,12 +246,12 @@ These commands are new to all three tools. The counts for `sparallel` and `xargs
 | `sgrep` pull the host names out of every URL in a big file | 10.4 | `rg` 8.0 | **1.31×** | **1.29×** | 727 / 162 | 36% / 45% | 18 / 20 |
 | `sgrep` show type declarations with the lines around them | 12.5 | `rg` 24.3 | 0.51× | 0.51× | 61 / 171 | 20% / 32% | 4 / 7 |
 | `sgrep` find one client's requests in a large log | 50.9 | `rg` 27.7 | **1.83×** | **1.83×** | 49 / 163 | 11% / 28% | 55 / 58 |
-| `sawk` print a numbered range of lines and stop | 253 | `gawk` with `LC_ALL=C` 187 | **1.35×** |  | 61 / 2,281 | 3% / 11% | 11 / 4 |
-| `sawk` remove duplicate lines, keeping the first of each | 276 | `gawk` with `LC_ALL=C` 614 | 0.45× |  | 296 / 7,760 | 20% / 18% | 58 / 77 |
-| `sawk` report changed, added and removed files between two listings | 18.2 | `gawk` with `LC_ALL=C` 21.4 | 0.85× |  | 76 / 272 | 0% / 34% | 4 / 5 |
-| `sawk` tabulate log levels against status codes | 208 | `gawk` with `LC_ALL=C` 310 | 0.67× |  | 61 / 861 | 8% / 4% | 6 / 4 |
-| `sawk` build a table of contents from Markdown headings | 3.8 | `gawk` with `LC_ALL=C` 7.0 | 0.55× |  | 60 / 267 | 0% / 33% | 3 / 4 |
-| `sawk` summarise distinct clients and slow requests per block of log lines | 2,808 | `gawk` with `LC_ALL=C` 5,955 | 0.47× |  | 74 / 13,863 | 0% / 2% | 57 / 8 |
+| `sawk` print a numbered range of lines and stop | 283 | `gawk` with `LC_ALL=C` 187 | **1.52×** |  | 59 / 2,281 | 0% / 11% | 11 / 4 |
+| `sawk` remove duplicate lines, keeping the first of each | 276 | `gawk` with `LC_ALL=C` 614 | 0.45× |  | 296 / 7,760 | 20% / 23% | 58 / 77 |
+| `sawk` report changed, added and removed files between two listings | 19.4 | `gawk` with `LC_ALL=C` 21.4 | 0.91× |  | 78 / 272 | 0% / 30% | 4 / 5 |
+| `sawk` tabulate log levels against status codes | 217 | `gawk` with `LC_ALL=C` 310 | 0.70× |  | 60 / 861 | 0% / 2% | 5 / 4 |
+| `sawk` build a table of contents from Markdown headings | 4.1 | `gawk` with `LC_ALL=C` 7.0 | 0.58× |  | 60 / 267 | 2% / 28% | 3 / 4 |
+| `sawk` summarise distinct clients and slow requests per block of log lines | 3,025 | `gawk` with `LC_ALL=C` 5,955 | 0.51× |  | 77 / 13,863 | 2% / 1% | 57 / 8 |
 | `sparallel` checksum every listed file, four jobs at a time | 113 | `xargs` 113 | 0.99× |  | 28,840 / 23,072 | 64% / 69% | 5 / 5 |
 | `sparallel` check that each listed file exists | 292 | `xargs` 288 | **1.01×** |  | 157,208 / 132,716 | 30% / 36% | 2 / 2 |
 | `sparallel` count the lines of all listed files in one batch | 5.4 | `xargs` 6.6 | 0.82× |  | 12,309 / 7,389 | 60% / 84% | 3 / 3 |
@@ -266,14 +266,11 @@ GNU `parallel` runs each job through a shell, and that shell work is part of its
 
 ## Where the tools lose
 
-- **`sawk`** needs 1.35 times as many instructions as `gawk` to print a range of lines by number.
-- **`sawk` gives some wrong answers.** Five AI agents compared it with `gawk` on about 2,800 small programs. These are the differences that matter most:
-  - A number stored in a field keeps only six digits if it has a fraction, so `{ $2 = $2 * 1.1; s += $2 }` adds up rounded numbers.
-  - A backslash inside brackets isn't treated as an escape, so `[\[\]]` doesn't match brackets.
-  - `nextfile` does nothing.
-  - After `sub` or `gsub` changes a field, `sawk` still compares it as a number. `gawk` compares it as text.
-- **`sawk` refuses some common programs.** It stops with an error on things like a plain `{` in a pattern such as `/{/`, `print NR "-" ++n`, `printf` with `%ld`, and programs that change `NF` or use `ARGC`, `ARGV` or `ENVIRON`.
-- **`sawk` uses a lot of memory for long strings.** It keeps every step when a program builds a string piece by piece. Joining 1,575 file names takes 175 MiB, while `gawk` needs 4.
+- **`sawk`** needs 1.5 times as many instructions as `gawk` to print a range of lines by number.
+- **`sawk` copies long text too often.** When a program adds two or more pieces to text at once, as in `s = s i "\n"`, every step copies the whole thing. After 40,000 steps, that's 26 times as many instructions as `gawk` needs.
+- **`sawk` keeps the memory of deleted array elements.** Storing and deleting 1,000 characters 100,000 times uses 120 MiB, while `gawk` needs 4.
+- **`sawk` doesn't support all of AWK.** It stops with an error if a program changes `NF` or `RS`, uses `ARGC`, `ARGV` or `ENVIRON`, writes to files, or runs other commands.
+- **`sawk` gives different answers in rare cases.** AI agents compared it with `gawk` on tens of thousands of small programs. The wrong answers they found in common programs are fixed, but some rare differences remain. For example, `sawk` keeps the backslash in `-v 're=a\.b'`, reads `010` as 10 instead of 8, and works out the `n++` in `a[n++] = n` first.
 - **`sgrep`** needs 1.8 times as many instructions as `rg` to find one client in a 56 MB log where few lines match. It also needs more to print part of each match, show the lines around a match, and count the lines that don't match.
 - **`sparallel --xargs`** needs 1.4 to 1.6 times as many instructions as `xargs` when each job gets one word.
 - **`sts`** needs up to 1.2 times as many instructions as the Go code to parse and bind files. Describing them needs about the same.
@@ -295,8 +292,8 @@ Every program does the smallest useful job here: an empty file, an empty folder 
 | &nbsp;&nbsp;`du` | 142 | 0 | 323 | 2,376 | 260 |
 | **`sjq`** | 479 | 0 | 246 | 2,856 | 564 |
 | &nbsp;&nbsp;`jq` | 25 | 1,123 | 5,214 | 4,052 | 1,448 |
-| **`sawk`** | 839 | 0 | 333 | 3,156 | 836 |
-| &nbsp;&nbsp;`gawk` | 1,425 | 2,598 | 2,478 | 4,280 | 996 |
+| **`sawk`** | 883 | 0 | 333 | 3,264 | 908 |
+| &nbsp;&nbsp;`gawk` | 1,425 | 2,598 | 2,478 | 4,332 | 1,500 |
 | **`scsv`** | 102 | 0 | 120 | 2,060 | 204 |
 | &nbsp;&nbsp;`gawk --csv` | 1,425 | 2,598 | 2,486 | 4,264 | 992 |
 | &nbsp;&nbsp;Python's `csv` | 6,420 | 0 | 41,195 | 8,896 | 2,416 |
@@ -310,7 +307,7 @@ Every program does the smallest useful job here: an empty file, an empty folder 
 <!-- end start -->
 
 - **Start.** Every tool needs fewer instructions than the programs next to it. `sts` needs the most of the nine, because it builds its tables of keywords and identifier characters first.
-- **Size.** The tools are 102 to 839 KiB. GNU `du`, `diff` and `xargs` are smaller.
+- **Size.** The tools are 102 to 883 KiB. GNU `du`, `diff` and `xargs` are smaller.
 - **Libraries.** `sgrep`, `sfd`, `sjq` and `sawk` load PCRE2, another 1,022 KiB, only when a pattern needs it. That isn't in the table.
 - **`fd`** uses an allocator that reserves memory for many threads, and this computer hands out huge pages. With `-j1` it keeps 17 MB instead of 115 MB, so don't take the larger number as its normal use.
 - **`parallel`** is a Perl script. Its size leaves out Perl.
@@ -322,15 +319,15 @@ These are millions of instructions for everything a command starts. Checking wit
 <!-- build -->
 | Tool | Lines | Files | `slop check --no-verify` | `slop build --no-verify`, GCC | The same with Clang | `slop check --partial` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sgrep` | 5,593 | 25 | 392 | 44,840 | 17,412 | 7,950 |
-| `sfd` | 2,606 | 13 | 184 | 21,530 | 9,499 | 5,380 |
-| `sdu` | 2,449 | 17 | 159 | 16,247 | 8,486 | 3,270 |
-| `sjq` | 6,344 | 21 | 453 | 38,160 | 15,465 | 5,556 |
-| `sawk` | 13,770 | 20 | 983 | 70,546 | 30,394 | 10,673 |
-| `scsv` | 833 | 8 | 74.5 | 8,416 | 3,324 | 7,783 |
-| `sdiff` | 2,178 | 16 | 137 | 11,296 | 6,088 | 2,385 |
-| `sparallel` | 1,243 | 11 | 90.2 | 9,577 | 3,978 | 1,947 |
-| `sts` | 8,418 | 15 | 756 | 47,037 | 21,200 | 12,560 |
+| `sgrep` | 5,593 | 25 | 392 | 44,842 | 17,414 | 7,950 |
+| `sfd` | 2,606 | 13 | 184 | 21,530 | 9,499 | 5,375 |
+| `sdu` | 2,449 | 17 | 159 | 16,249 | 8,486 | 3,270 |
+| `sjq` | 6,344 | 21 | 453 | 38,160 | 15,468 | 5,553 |
+| `sawk` | 14,882 | 20 | 1,050 | 75,351 | 32,748 | 11,617 |
+| `scsv` | 833 | 8 | 74.5 | 8,416 | 3,324 | 7,786 |
+| `sdiff` | 2,178 | 16 | 137 | 11,297 | 6,086 | 2,384 |
+| `sparallel` | 1,243 | 11 | 90.2 | 9,577 | 3,976 | 1,946 |
+| `sts` | 8,418 | 15 | 756 | 47,033 | 21,200 | 12,561 |
 <!-- end build -->
 
 `--partial` proves the functions it can and leaves the rest unproved. It finishes for all nine tools, but proves few functions, such as 8 of 44 in `scsv` and 13 of 322 in `sgrep`.
