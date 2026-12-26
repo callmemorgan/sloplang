@@ -526,7 +526,7 @@ tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    tools.test_cli tools.test_isolation tools.test_fmt tools.test_rename tools.test_refs tools.test_guide tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
 	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
-	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
+	    tools.test_focus_options tools.test_native_focus tools.test_focus_goldens tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
 	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card tools.test_unused tools.test_arena
 
