@@ -468,6 +468,230 @@ process.exitCode = wasi.start(new WebAssembly.Instance(mod, {wasi_snapshot_previ
                     "fn f(mut self:[u32])->u32 = g(put(mut self,1))" + MAIN, "overlapping access", "loan_conflict")
         self.compile(SIGNATURES + "fn f(mut p:Pair)->Unit = two(mut p.left,mut p.right[0..p.right.len])" + MAIN)
 
+    def test_set_can_read_the_length_of_its_own_slice(self):
+        # Slop reads the length, then runs both arguments from left to right.
+        source = """fn next(mut n:usize)->usize = {
+ n=n+1
+ n
+}
+fn mix(mut xs:[u32],mut n:usize)->Unit = xs.set(xs.len-next(mut n),u32(next(mut n)*100+xs.len))
+fn close(mut self:[u32])->Unit = self.set(self.len-1,u32(self.len))
+fn main()->Unit = {
+ let mut v=Vec[u32]()
+ for i in 0..5 { v.push(1) }
+ let mut n=parse_num(arg(0))
+ mix(mut v[1..5],mut n)
+ close(mut v[0..2])
+ for i in 0..v.len { print_num(v[i]) }
+ close(mut v[n..n])
+}
+"""
+        code = self.compile(source).decode()
+        # The index is stored before the value runs, so the arguments keep their order.
+        self.assertRegex(code, r"\((t_\d+) = sub\(v_self\.len, \(\(size_t\)1\)\), SL_SLICE_SET\(uint32_t, slot_self, \(\1\), ")
+        self.assertRegex(code, r"\((t_\d+) = sub\(v_xs\.len, sl_0_next\(&v_n\)\), SL_SLICE_SET\(uint32_t, slot_xs, \(\1\), ")
+        exe = self.build(source, *SANITIZERS)
+        for n, row in ((0, [1, 2, 1, 1, 204]), (1, [1, 2, 1, 304, 1]), (2, [1, 2, 404, 1, 1])):
+            run = subprocess.run([exe, str(n)], capture_output=True, timeout=10)
+            # An empty slice has no last element, so the final call stops.
+            self.assertEqual((run.returncode, run.stdout.split()), (2, [b"%d" % x for x in row]))
+            self.assertIn(b"subtraction underflow", run.stderr)
+        # Any other storage can grow while its arguments run, and a call can do anything with a loan.
+        for body in ("mut v:Vec[u32])->Unit = v.set(v.len-1,0)", "mut p:Pair)->Unit = p.left.set(p.left.len-1,0)",
+                     "mut v:Vec[u32])->Unit = v.set(0,u32(v.len))", "mut v:Vec[Vec[u32]])->Unit = v[0].set(v[0].len-1,0)",
+                     "mut b:Raw)->Unit = b.data.set(b.data.len-1,0)", "mut v:[u32])->u32 = put(mut v,u32(v.len))",
+                     "mut v:[u32])->Unit = v.set(v.len-1,v[0])", "mut v:[u32])->Unit = v.set(0,put(mut v,u32(v.len)))"):
+            self.reject("type Raw = {data:ByteVec}\n" + SIGNATURES + f"fn f({body}{MAIN}", "overlapping access", "loan_conflict")
+
+    def test_a_conflict_shows_the_line_to_write_first(self):
+        start = "overlapping access to a mutable argument. "
+        for params, call, owner, advice in (
+                ("mut v:[u32],k:u32", "v.set(1,v[0]+%k)", "v", "let x=v[0]+%k first, then v.set(1,x)"),
+                ("mut v:Vec[u32]", "v.set(v.len-1,1)", "v", "let x=v.len-1 first, then v.set(x,1)"),
+                ("mut p:Pair", "p.left.push(p.left[0])", "p.left", "let x=p.left[0] first, then p.left.push(x)"),
+                ("mut v:Vec[u32]", "v.push(v.pop())", "v", "let x=v.pop() first, then v.push(x)"),
+                # The new name must be free in the whole function, even if the call doesn't use it.
+                ("mut v:[u32],x:u32", "v.set(0,v[1]+x)", "v", "let y=v[1]+x first, then v.set(0,y)"),
+                ("mut v:[u32],x:usize", "v.set(1,v[0])", "v", "let y=v[0] first, then v.set(1,y)"),
+                ("mut v:[u32],x y value:u32", "v.set(0,v[1])", "v", "let value2=v[1] first, then v.set(0,value2)"),
+                # A literal takes its type from the call.
+                ("mut v:[u32]", "v.set(0,if v[1]==0 then 1 else 2)", "v",
+                 "let x:u32=if v[1]==0 then 1 else 2 first, then v.set(0,x)"),
+                ("mut v:[usize]", "v.set(0,if v[1]==0 then 1 else 2)", "v", "let x=if v[1]==0 then 1 else 2 first, then v.set(0,x)"),
+                ("mut v:[u32]", "v.set(0,if v[1]==0 then v[2] else 2)", "v",
+                 "let x=if v[1]==0 then v[2] else 2 first, then v.set(0,x)")):
+            with self.subTest(call=call):
+                source = SIGNATURES + f"fn f({params})->Unit = {{\n CALL\n}}{MAIN}"
+                issue = self.reject(source.replace("CALL", call), "", "loan_conflict")
+                self.assertEqual(issue["message"], f"{start}{owner} is already lent. Write {advice}")
+                first, then = advice.split(" first, then ")
+                self.compile(source.replace("CALL", f"{first}\n {'let n=' * call.startswith('let')}{then}"))
+        for params, call, owner, advice in (
+                ("mut v:[u32]", "two(mut v,mut v)", "v", ""), ("mut v:[u32]", "after(mut v,v)", "v", ""),
+                ("mut p:Pair", "two(mut p.left,mut p.left)", "p.left", ""),
+                ("mut v:Vec[Spot]", "v.set(0,Spot(v[0].x,1))", "v", ". Bind this argument with let before the call"),
+                ("mut v:[u32]", "v.set(0,\n  v[1])", "v", ". Bind this argument with let before the call")):
+            with self.subTest(call=call):
+                source = SIGNATURES + f"fn f({params})->Unit = CALL{MAIN}"
+                issue = self.reject(source.replace("CALL", f"{{\n {call}\n}}"), "", "loan_conflict")
+                self.assertEqual(issue["message"], f"{start}{owner} is already lent{advice}")
+                # A function without braces has no place for a let yet.
+                issue = self.reject(source.replace("CALL", call), "", "loan_conflict")
+                self.assertEqual(issue["message"], f"{start}{owner} is already lent{'. Use a block here' * bool(advice)}{advice}")
+
+        # Checking the range can fail before the read. Do not reverse them.
+        source = SIGNATURES + "fn f(mut v:[u32])->u32 = put(mut v[0..2],v[3])" + MAIN
+        self.assertEqual(self.reject(source, "", "loan_conflict")["message"], start + "v is already lent")
+
+    def test_the_advice_takes_a_name_that_is_free(self):
+        source = SIGNATURES + "fn f(mut v:[u32])->Unit = {\n v.set(0,v[1])\n v.set(1,v[2])\n if v[0]>1 { let value=3\n }\n v.set(2,v[0])\n}" + MAIN
+        for name, line, then in (("x", "v[1]", "v.set(0,x)"), ("y", "v[2]", "v.set(1,y)"), ("value2", "v[0]", "v.set(2,value2)")):
+            message = self.reject(source, "", "loan_conflict")["message"]
+            self.assertTrue(message.endswith(f". Write let {name}={line} first, then {then}"), message)
+            source = source.replace(then.replace(name, line), f"let {name}={line}\n {then}")
+        self.compile(source)
+        # A lambda can't reuse a name of the function around it either.
+        source = """type Go = fn(usize)->usize !{alloc,state}
+fn run(go:Go)->Unit = ()
+fn f(x:usize)->Unit = run(|i| {
+ let mut q=Vec[usize]()
+ q.push(q.len)
+ i
+})
+""" + MAIN
+        self.reject(source, ". Write let y=q.len first, then q.push(y)", "loan_conflict")
+        self.compile(source.replace("q.push(q.len)", "let y=q.len\n q.push(y)"))
+
+        # The lambda may also follow the conflicting call.
+        source = """type Step = fn(usize)->usize !{}
+fn apply(x:usize,f:Step)->usize = f(x)
+fn main()->usize = {
+ let mut v=Vec[usize]()
+ v.push(v.len)
+ apply(0,|x| x)
+}
+"""
+        self.reject(source, ". Write let y=v.len first, then v.push(y)", "loan_conflict")
+        self.compile(source.replace("v.push(v.len)", "let y=v.len\n v.push(y)"))
+
+    def test_the_advice_never_changes_what_a_program_does(self):
+        """Follow the advice word for word and compare the output with arguments that run from left to right."""
+        prefix = """type Maybe = Some(usize) | None
+fn bump(mut n:usize)->usize = {
+ n=n+1
+ n
+}
+fn show(n:usize)->usize = {
+ print_num(n)
+ n
+}
+fn next(n:usize)->usize !{} = n+1
+fn later(n:usize)->usize = n+1
+fn pick(n:usize)->Maybe = if n>1 then None else Some(n)
+fn put(mut v:[usize],i x:usize)->usize = {
+ v.set(i,x)
+ x
+}
+fn step(mut v:[usize],x:usize)->Bool = {
+ v.set(0,v.len+x)
+ v.set(1,x+1)
+ true
+}
+fn join(x:usize,mut v:[usize],y:usize)->usize = {
+ v.set(0,x*10+y)
+ x
+}
+fn mix(mut v:[usize],n x:usize)->usize = {
+ v.set(n,x)
+ n
+}
+"""
+        order = ". Bind the arguments with let from left to right, then make the call"
+        here = ". Use a block here"
+        # The rows start with v=[1,2,3] and n=0. Each gives the line, the advice, the corrected line and the output.
+        rows = (
+            # An earlier argument changes or prints something, or could do that.
+            ("n=put(mut v,bump(mut n),v[n])", order, "let a=bump(mut n)\n let b=v[n]\n n=put(mut v,a,b)", "1 2 3 2"),
+            ("v.set(bump(mut n),v[n])", order, "let a=bump(mut n)\n let b=v[n]\n v.set(a,b)", "1 2 3 1"),
+            ("v.set(show(n),v[show(1)])", order, "let a=show(n)\n let b=v[show(1)]\n v.set(a,b)", "0 1 2 2 3 0"),
+            ("v.set(later(n),v[n])", order, "let a=later(n)\n let b=v[n]\n v.set(a,b)", "1 1 3 0"),
+            ("n=bump(mut n) |> join(mut v,v[n])", order, "let a=bump(mut n)\n let b=v[n]\n n=a |> join(mut v,b)", "12 2 3 1"),
+            # An argument that changes n can't move ahead of one that reads it.
+            ("n=mix(mut v,n,v[bump(mut n)])", order, "let a=n\n let b=v[bump(mut n)]\n n=mix(mut v,a,b)", "2 2 3 0"),
+            ("n=mix(mut v[n..3],0,v[bump(mut n)])", "", None, None),
+            ("rows[bump(mut n)].push(rows[n].len)", "", None, None),
+            ("n=bump(mut n)+put(mut v,2,v[n])", "", None, None),
+            ("n=join(bump(mut n),mut w,put(mut v,2,v[n]))", "", None, None),
+            # An effect-free call or arithmetic operation can still fail before the read.
+            ("v.set(next(n),v[n])", order, "let a=next(n)\n let b=v[n]\n v.set(a,b)", "1 1 3 0"),
+            ("v.set(v.len-1,v[0])", order, "let a=v.len-1\n let b=v[0]\n v.set(a,b)", "1 2 1 0"),
+            # Nothing here can notice the let.
+            ("n=n+put(mut v,2,v[n])", ". Write let x=v[n] first, then put(mut v,2,x)", None, "1 2 1 1"),
+            ("v.set(2,v[bump(mut n)])", ". Write let x=v[bump(mut n)] first, then v.set(2,x)", None, "1 2 2 1"),
+            ("n=n |> join(mut v,v[1])", ". Write let x=v[1] first, then n |> join(mut v,x)", None, "2 2 3 0"),
+            # A let would run too early, too often or too rarely.
+            ("while k>0 && step(mut v,v[1]) decreases k { k=k-1 }", "", None, None),
+            ("while step(mut v,v[1]) && k>0 decreases k { k=k-1 }", "", None, None),
+            ("for i in 0..put(mut v,0,v[1]) { n=n+1 }", "", None, None),
+            ("if n<v.len && step(mut v,v[n]) { n=9 }", "", None, None),
+            ("if n>v.len || step(mut v,v[n]) { n=9 }", "", None, None),
+            ("if bump(mut n)>5 { n=9 } else if step(mut v,v[n]) { n=8 }", "", None, None),
+            ("n=if bump(mut n)>5 then 0 else put(mut v,0,v[n])", "", None, None),
+            ("if step(mut v,v[1]) && n==0 { n=9 }", ". Write let x=v[1] first, then step(mut v,x)", None, "5 3 3 9"),
+            ("while k>0 decreases k {\n k=k-1\n v.set(k,v[n])\n }", ". Write let x=v[n] first, then v.set(k,x)", None, "1 1 1 0"),
+            # The branches and the arms of a match need braces before a let can go there.
+            ("if bump(mut n)>5 then v.set(0,v[n+3]) else v.set(0,v[n+1])", here + ". Write let x=v[n+3] first, then v.set(0,x)",
+             "if bump(mut n)>5 then {\n let x=v[n+3]\n v.set(0,x)\n } else {\n let x=v[n+1]\n v.set(0,x)\n }", "3 2 3 1"),
+            ("n=match pick(bump(mut n)) { Some(i) => put(mut v,i,v[n+i]), None => 7 }",
+             here + ". Write let x=v[n+i] first, then put(mut v,i,x)",
+             "n=match pick(bump(mut n)) { Some(i) => {\n let x=v[n+i]\n put(mut v,i,x)\n }, None => 7 }", "1 3 3 3"),
+        )
+        frame = "fn f{}(mut v w:[usize],mut rows:Vec[Vec[usize]],mut n:usize)->Unit = {{\n let mut k=3\n {}\n}}\n"
+        fixed, expected = [], []
+        for line, advice, right, output in rows:
+            with self.subTest(line=line):
+                message = self.reject(prefix + frame.format(0, line) + MAIN, "", "loan_conflict")["message"]
+                self.assertEqual(message.partition(" is already lent")[2], advice)
+                if output is None:
+                    continue
+                if right is None:
+                    value, then = re.fullmatch(r"\. Write let x=(.*) first, then (.*)", advice).groups()
+                    call = re.sub(r"\bx\b", lambda _: value, then)
+                    start = line[:line.index(call)].rfind("\n")+1
+                    right = f"{line[:start]}let x={value}\n {line[start:].replace(call, then)}"
+                fixed.append(frame.format(len(fixed), right))
+                expected += [*output.split(), "-"]
+        calls = "".join(f""" {{
+  let mut v=Vec[usize]()
+  let mut w=Vec[usize]()
+  let mut rows=Vec[Vec[usize]]()
+  for i in 1..4 {{ v.push(i) }}
+  for i in 1..4 {{ w.push(i) }}
+  let mut n=0
+  f{k}(mut v,mut w,mut rows,mut n)
+  for i in 0..3 {{ print_num(v[i]) }}
+  print_num(n)
+  print_line("-")
+ }}
+""" for k in range(len(fixed)))
+        self.assertEqual(self.outputs(prefix + "".join(fixed) + f"fn main()->Unit = {{\n{calls}}}\n"), expected)
+
+    def test_bytes_and_byte_vectors_say_how_to_write_and_measure_them(self):
+        for params in ("in d:[u8]", "mut d:Bytes", "d:Bytes"):
+            issue = self.reject(f"fn f({params})->Unit = d.set(0,1){MAIN}", "")
+            self.assertEqual(issue["message"], "the bytes of d are read-only. A parameter mut d:[u8] can change them")
+        self.compile("fn f(mut d:[u8])->Unit = d.set(0,1)" + MAIN)
+        # No parameter can help a local, the input of main or a lambda.
+        for source in ('fn main()->Unit = {\n let d="abc"\n d.set(0,1)\n}', "fn main(in d:[u8])->Unit = d.set(0,1)",
+                       "fn f(s:Bytes)->Unit = {\n let d=s[0..2]\n d.set(0,1)\n}" + MAIN,
+                       "type Go = fn(Bytes)->usize !{}\nfn run(go:Go)->Unit = ()\nfn f()->Unit = run(|d| {\n d.set(0,1)\n 1\n})" + MAIN):
+            self.assertEqual(self.reject(source, "")["message"], "the bytes of d are read-only. Copy them into a Vec[u8] to change them")
+        self.compile("fn main(in d:[u8])->Unit = {\n let mut c=Vec[u8]()\n for i in 0..d.len { c.push(d[i]) }\n c.set(0,1)\n}")
+        for use in ("fill(mut b[1..b.len],1)", "print_num(b.len)"):
+            source = HELPERS + f"fn f(mut b:ByteVec)->Unit = {use}{MAIN}"
+            self.assertEqual(self.reject(source, "")["message"], "use vec_len to get the length of a ByteVec")
+            self.compile(source.replace("b.len", "vec_len(b)"))
+
     def test_no_two_arguments_reach_the_same_storage(self):
         # Proofs rely on this, also for calls from files that nobody verified.
         # Each way to pass an owner meets each other way in both orders.
@@ -502,7 +726,8 @@ process.exitCode = wasi.start(new WebAssembly.Instance(mod, {wasi_snapshot_previ
 
     def test_a_function_that_keeps_nothing_can_read_the_bytes(self):
         self.assertEqual(self.outputs(READS), ["abaaa", "200", "10", "bba", "17", "", "2baaa", "bba", "0"])
-        kept = "this function could keep bytes that change after the call"
+        kept = ("this function could keep bytes that change after the call. It has to return Unit, a number, a Bool or a vector "
+                "of these. Its other parameters can have these types or be Bytes, but not mut Bytes")
         for callee, call in (
                 ("->Bytes = xs", "print_line(g(d))"), ("->Result[Unit,Bytes] = Err(xs)", "let r=g(d)"),
                 ("->Box = Box(xs)", "let r=g(d)"), ("->Box = Box(xs)", "let r=Box(d)"),

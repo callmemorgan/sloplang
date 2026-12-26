@@ -1,11 +1,16 @@
 """A function that writes into its caller's slice, proved with Z3 and without it."""
 
+from contextlib import redirect_stderr
 import copy
+from io import StringIO
 import json
+import os
+import subprocess
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from lab import baseline, evaluate, exact_result, outcomes, test_focus_proof as focus, verified
+from lab import baseline, evaluate, exact_result, outcomes, test_focus_proof as focus, test_verified as builds, verified
 from lab.certificates import Evidence
 from lab.contracts import Program, Rejected, Slice
 
@@ -199,7 +204,51 @@ INNER = """pub fn inner(mut a:[u8],mut b:[u8])->Unit !{state}
  b.set(1,0)
 }
 """
-RIGHT = (INNER, BYTES, LINE, MIDDLE, SPLIT, EXCHANGE, RECURSE, UNTIL, MARK, STEP, READ, VECTOR, EARLY)
+
+CLOSE = """pub fn close(mut dst:[u8])->Unit !{state}
+ requires dst.len>0
+ ensures all(0,dst.len,|i| dst[i]==(if i==dst.len-1 then 0 else old(dst[i])))
+= dst.set(dst.len-1,0)
+"""
+# In old(dst[i]) a loop index, a match variable and out have their current value.
+FIND = """fn seek(mut dst:[u8],x:u8)->Result[usize,usize] !{state}
+ ensures match out {
+  Ok(k)=>k<dst.len && old(dst[k])==x && dst[k]==0 && all(0,dst.len,|i| i!=k ==> dst[i]==old(dst[i])),
+  Err(k)=>k==dst.len && all(0,k,|i| dst[i]==old(dst[i]) && dst[i]!=x)}
+= {
+ for i in 0..dst.len
+  invariant all(0,dst.len,|k| dst[k]==old(dst[k])) && all(0,i,|k| dst[k]!=x)
+ {
+  let b=dst[i]
+  prove b==old(dst[i])
+  if b==x {
+   dst.set(i,0)
+   prove old(dst[i])==x && dst[i]==0
+   return Ok(i)
+  }
+ }
+ Err(dst.len)
+}
+pub fn find(mut dst:[u8],x:u8)->usize !{state}
+ ensures out<=dst.len && (out<dst.len ==> old(dst[out])==x && dst[out]==0)
+ ensures all(0,dst.len,|i| i!=out ==> dst[i]==old(dst[i]))
+= match seek(mut dst,x) { Ok(k) => k, Err(k) => k }
+"""
+# A parameter in the index keeps its value from before the call.
+TAKE = """pub fn take(mut dst:[u8],mut at:usize)->u8 !{state}
+ requires at<dst.len
+ ensures at==old(at)+1 && out==old(dst[at]) && dst[old(at)]==0
+ ensures all(0,dst.len,|i| i!=old(at) ==> dst[i]==old(dst[i]))
+= {
+ let b=dst[at]
+ dst.set(at,0)
+ at=at+1
+ prove b==old(dst[at])
+ b
+}
+"""
+
+RIGHT = (INNER, BYTES, LINE, MIDDLE, SPLIT, EXCHANGE, RECURSE, UNTIL, MARK, STEP, READ, VECTOR, EARLY, CLOSE, FIND, TAKE)
 # The source, one edit and the error that the edit has to cause.
 WRONG = (
     (INNER, "b.set(1,0)", "b.set(1,1)", "postcondition"),
@@ -236,6 +285,16 @@ WRONG = (
     (VECTOR, "fill(mut page.items,0)", "fill(mut page.spare,0)", "invariant_step"),
     (VECTOR, "requires n>0", "requires true", "postcondition"),
     (BYTES, "concat(old(dst)", "concat(dst", "postcondition"),
+    (CLOSE, "dst.set(dst.len-1", "dst.set(dst.len", "out_of_bounds"),
+    (CLOSE, " requires dst.len>0\n", "", "out_of_range"),
+    (CLOSE, "i==dst.len-1 then", "i==dst.len-2 then", "postcondition"),
+    (FIND, "prove old(dst[i])==x", "prove old(dst[i])==0", "assertion"),
+    (FIND, "prove old(dst[i])==x", "prove dst[i]==old(dst[i])", "assertion"),
+    (FIND, "Ok(k)=>k<dst.len && old(dst[k])==x", "Ok(k)=>k<dst.len && old(dst[k])==0", "postcondition"),
+    (FIND, "(out<dst.len ==> old(dst[out])==x && dst[out]==0)", "old(dst[out])==x", "contract_bounds"),
+    (FIND, "old(dst[out])==x", "old(dst[out])==dst[out]", "postcondition"),
+    (TAKE, "prove b==old(dst[at])", "let k=at\n prove b==old(dst[k])", "contract_bounds"),
+    (TAKE, "prove b==old(dst[at])", "prove b==old(dst[at-1])", "contract_bounds"),
 )
 HELPERS = """fn copy(in src:[u16],mut dst:[u16])->Unit !{state} requires src.len==dst.len
  ensures all(0,dst.len,|i| dst[i]==src[i])
@@ -307,6 +366,119 @@ class WritableSlices(unittest.TestCase):
                         after_call = evaluate.call(program, fn, issue["inputs"])
                         self.assertFalse(evaluate.permits(program, fn, issue["inputs"], after_call))
 
+    def test_old_reads_a_cell_at_a_later_name(self):
+        # The index of an all reaches the same cell.
+        self.verify(FIND.replace("prove b==old(dst[i])", "prove all(i,i+1,|k| old(dst[k])==old(dst[i])) && old(dst[i])==b"))
+        for claim, name in (("old(i)==i", "i"), ("old(b)==b", "b"), ("old(w[0])==b", "w"), ("old(w.len)==1", "w")):
+            source = FIND.replace("prove b==old(dst[i])", f"if b==x {{\n   let w=dst[i..i+1]\n   prove {claim}\n  }}")
+            for issue in self.verify(source, "unknown_name"):
+                self.assertEqual(issue["message"], f"{name} did not exist when the function began")
+        for issue in self.verify(FIND.replace("prove b==old(dst[i])", "prove b==old(dst[j])"), "unknown_name"):
+            self.assertEqual(issue["message"], "unknown name j")
+
+    def test_the_evaluator_gives_later_names_the_same_value(self):
+        def cells(items):
+            return {"len": len(items), "default": 0, "items": [[i, x] for i, x in enumerate(items) if x]}
+
+        program, _ = self.load(FIND)
+        fn, take = program.functions["0_find"], self.load(TAKE)[0]
+        for items in ([], [3], [1, 2], [2, 3, 3]):
+            inputs = {"dst": cells(items), "x": 3}
+            found = evaluate.call(program, fn, inputs)
+            at = items.index(3) if 3 in items else len(items)
+            self.assertEqual(found["out"], at)
+            for other in range(len(items)+1):
+                self.assertEqual(evaluate.permits(program, fn, inputs, dict(found, out=other)), other == at, (items, other))
+        for at in range(3):
+            # The final value of at is one more. The index still means the first one.
+            inputs = {"dst": cells([5, 6, 7]), "at": at}
+            found = evaluate.call(take, take.functions["0_take"], inputs)
+            self.assertEqual((found["out"], found["at"]), (5+at, at+1))
+            self.assertTrue(evaluate.permits(take, take.functions["0_take"], inputs, found))
+            self.assertFalse(evaluate.permits(take, take.functions["0_take"], inputs, dict(found, out=6+at)))
+
+    def test_an_open_question_points_at_its_line(self):
+        self.entry.write_text(LINE)
+        command, error = self.unit(LINE), None
+        for work in (300_000, 100_000, 30_000):
+            with patch("lab.certificates.MAX_WORK", work), self.assertRaises(verified.Failure) as caught:
+                verified.build_unit(command, library=True, no_z3=True)
+            error = caught.exception
+            if "question" in str(error):
+                break
+        self.assertRegex(str(error), r"\Acannot certify question \d+ in first_line\. .*exceeds the work limit\Z")
+        self.assertEqual((error.fields["code"], error.fields["function"], error.fields["file"]),
+                         ("certificate_open", "first_line", str(self.entry)))
+        text = LINE.encode()[error.fields["start"]:error.fields["end"]].decode()
+        self.assertIn(text, LINE)
+        self.assertEqual(LINE.encode()[:error.fields["start"]].count(b"\n")+1, error.fields["line"])
+        self.assertTrue(focus.focus_proof.explain(error.fields).startswith(
+            f"{self.entry}:{error.fields['line']}:{error.fields['column']} first_line — cannot certify question "))
+
+    def test_the_hint_says_what_partial_does_with_a_function_that_writes(self):
+        def advice(source, **options):
+            with self.assertRaises(verified.Failure) as caught:
+                verified.build_unit(self.unit(source), library=True)
+            with redirect_stderr(StringIO()) as shown:
+                self.assertEqual(verified.diagnose(caught.exception, False, **options), 1)
+            return shown.getvalue().splitlines()[-1]
+
+        wrong = CLOSE.replace("dst.len-1,0", "dst.len,0")
+        self.assertEqual(advice(wrong), "Verification failed. --partial builds this function with all its checks and proves the "
+                                        "others if it can. --no-verify skips every proof.")
+        self.assertEqual(advice(wrong, partial=False), "Verification failed. Use --no-verify to skip the proof.")
+        other = "pub fn add(a b:u8)->u8 ensures out==a+b = a+b\n"
+        self.assertIn("Build with --partial", advice(other))
+        # Another function in the file can write to one.
+        self.assertIn("Build with --partial", advice(other+CLOSE.replace("pub fn", "fn")))
+
+        # The hint names only what the command can do.
+        program = ("fn add(a b:u8)->usize !{} ensures out==usize(a)+usize(b) = usize(a)+usize(b)\n" + wrong.replace("pub fn", "fn") +
+                   "fn main()->Unit !{state,io,alloc} ensures stdout==old(stdout) = {\n let mut v=Vec[u8]()\n v.push(1)\n v.push(2)\n"
+                   " close(mut v[0..add(1,0)])\n}\n")
+        self.entry.write_text(program)
+
+        def slop(*args, status=1):
+            run = subprocess.run([builds.SLOP, *args, self.entry], capture_output=True, timeout=180, cwd=self.entry.parent,
+                                 env={**os.environ, "SLOPC": str(focus.SLOPC)})
+            self.assertEqual(run.returncode, status, run.stderr)
+            return (run.stdout + run.stderr).decode()
+
+        self.assertIn("\nVerification failed. --partial builds this function", slop("check"))
+        self.assertIn("1 of 3 functions proved", slop("check", "--partial", status=0))
+        self.assertIn("vector index out of range", slop("run", "--partial", status=2))
+        self.assertTrue(slop("wasm").endswith("\nVerification failed. Use --no-verify to skip the proof.\n"))
+        self.assertNotIn("Verification failed", slop("check", "--library", "close"))
+        self.assertNotIn("Verification failed", slop("check", "--outcomes"))
+        self.assertNotIn("Verification failed", slop("run", "--hosted"))
+        cache = str(self.entry.parent / "proof-cache")
+        self.assertNotIn("Verification failed", slop("check", "--cache-dir", cache, "--keep-checks"))
+        self.assertTrue(slop("check", "--cache-dir", cache).endswith("Verification failed. Use --no-verify to skip the proof.\n"))
+        checked = slop("check", "--keep-checks")
+        self.assertIn("Verification failed. --partial builds this function", checked)
+        self.assertNotIn("--no-verify", checked)
+
+    def test_old_never_reads_an_owner_that_moved_away(self):
+        source = """pub fn f(mut dst:[u8])->Unit !{state,alloc}
+ requires dst.len==5
+ ensures all(0,dst.len,|i| dst[i]==old(dst[i]))
+= {
+ let mut v=Vec[usize]()
+ v.push(3)
+ let mut w=move(v)
+ prove old(dst[w[0]])==dst[3] && w.len==1
+ w.set(0,4)
+ prove old(dst[w[0]])==dst[4]
+}
+"""
+        self.verify(source)
+        self.verify(source.replace("==dst[4]", "==dst[3]"), "assertion")
+        for claim in ("old(dst[v[0]])==dst[3]", "old(dst[v.len])==dst[1]", "old(dst[usize(old(dst[v[0]]))])==dst[3]",
+                      "all(0,1,|i| old(dst[v[i]])==dst[3])"):
+            for place in ("old(dst[w[0]])==dst[3] && w.len==1", "old(dst[w[0]])==dst[4]"):
+                with self.subTest(claim=claim, place=place):
+                    self.verify(source.replace(place, claim), "use_after_move")
+
     def test_an_error_shows_the_buffer_before_and_after(self):
         for issue in self.verify(MIDDLE.replace("all(b,dst.len", "all(a,dst.len"), "postcondition"):
             before, after = issue["inputs"]["dst"], issue["outcome"]["dst"]
@@ -330,6 +502,10 @@ class WritableSlices(unittest.TestCase):
                                      ("copy(x,mut y)", "x", "y", "loan_conflict"),
                                      ("copy(x[0..x.len],mut y)", "x", "y", "loan_conflict"),
                                      ("let w=x[0..2]\n y.set(0,1)\n prove w[0]==x[0]", "x", "y", "live_view"),
+                                     # old reads entry storage, but a local index still needs a live view.
+                                     ("let w=x[0..2]\n y.set(0,1)\n prove old(z[w.len])==z[2]", "x", "y", "live_view"),
+                                     ("let w=x[0..2]\n for i in 0..2 {\n prove old(z[w.len])==z[2]\n y.set(i,1)\n }",
+                                      "x", "y", "live_view"),
                                      # A view of a view borrows from the first owner.
                                      ("let w=x[0..2]\n let u=w[0..1]\n y.set(0,1)\n prove u[0]==x[0]", "x", "y", "live_view"),
                                      ("let w=x[0..x.len]\n let u=w[0..w.len]\n copy(u,mut y)", "x", "y", "loan_conflict"),

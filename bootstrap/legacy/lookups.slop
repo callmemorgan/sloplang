@@ -153,6 +153,10 @@ fn lend_hint(in self:Compiler,id:usize,message:Bytes)->Bytes = message
 fn store_hint(in self:Compiler,id:usize)->Bytes = "fields and slices are read-only"
 fn effect_hint(in self:Compiler,row d actual bit:usize)->Bytes = "missing effect"
 
+fn loan_issue(mut self:Compiler,call slot loan at:usize)->Unit =
+ report(source_span(NodeId(at)),"loan_conflict","overlapping access to a mutable argument","",place_root(loan),"",0)
+fn read_only_issue(mut self:Compiler,receiver:usize)->Unit = error_at(receiver,"these bytes are read-only")
+
 // Compiler mode returns Unit from every function with a writable context.
 fn slot_result(in self:Compiler)->Bool = false
 fn set_slot_result(mut self:Compiler,on:Bool)->Unit = ()

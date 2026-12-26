@@ -304,12 +304,16 @@ fn read(xs:Vec[u32],n:usize)->u32 = 1
   EXPR
 }
 """
-        for expr in ("two(mut a,a)", "two(mut a,bump(mut a,1))", "two(mut p.x,swap(mut p,1))",
-                     "swap(mut p,p.x)", "u32(s[at(mut s)])", "u32(s[at(mut s)..2].len)", "xs[grow(mut xs)]",
-                     "read(xs,grow(mut xs))", "{ xs.push(u32(grow(mut xs)))\n 1 }"):
+        for expr, advice in (
+                ("two(mut a,a)", ". a is already lent. Write let x=a first, then two(mut a,x)"),
+                ("two(mut a,bump(mut a,1))", ". a is already lent. Write let x=bump(mut a,1) first, then two(mut a,x)"),
+                ("two(mut p.x,swap(mut p,1))", ". p.x is already lent. Write let y=swap(mut p,1) first, then two(mut p.x,y)"),
+                ("swap(mut p,p.x)", ". p is already lent. Write let y=p.x first, then swap(mut p,y)"),
+                ("u32(s[at(mut s)])", ""), ("u32(s[at(mut s)..2].len)", ""), ("xs[grow(mut xs)]", ""),
+                ("read(xs,grow(mut xs))", ""), ("{ xs.push(u32(grow(mut xs)))\n 1 }", None)):
             with self.subTest(expr=expr):
                 self.reject(prefix + body.replace("EXPR", expr) + MAIN,
-                            message=None if "{" in expr else "overlapping access to a mutable argument")
+                            message=None if advice is None else "overlapping access to a mutable argument" + advice)
         for expr in ("two(mut a,bump(mut p.x,1))", "two(mut p.x,bump(mut p.y,1))", "mix(bump(mut a,1),a,swap(mut p,a))"):
             with self.subTest(expr=expr):
                 self.generated(prefix + body.replace("EXPR", expr) + MAIN)

@@ -358,11 +358,11 @@ Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(
 
 Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
 
-Two loans of one owner in the same call are an error, even if their ranges do not overlap. Pass the slice once with two indices, as in `swap(mut xs,i,j)`. Read a value first if a later argument needs it, as in `let x=xs[j]` followed by `xs.set(i,x)`.
+Two loans of the same owner in one call are an error, even when their ranges don't overlap. Pass the slice once with two indices, as in `swap(mut xs,i,j)`. To copy an element, read it first with `let x=xs[j]` and then call `xs.set(i,x)`. Because a writable slice has a fixed length, `xs.set(xs.len-1,x)` works whenever the slice is nonempty. For a `Vec[T]`, read its length before calling `set`.
 
 You can pass a writable slice to `in xs:[T]`, or lend a range of it. A `mut dst:[u8]` can also go to a parameter of type `Bytes` or `in src:[u8]`, as in `print_line(dst)`. The bytes may change after the call, so Slop allows this only if the callee has no way to keep them. Its result has to be `Unit`, a number, a `Bool` or a vector of these. Its other parameters can have the same types or be `Bytes`, but a `mut` parameter can't be `Bytes`.
 
-A contract can say what every element holds after the call. In `ensures`, `dst[i]` is the final element and `old(dst[i])` is the one before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other elements, use `--no-verify`.
+In `ensures`, `dst[i]` is the element after the call, and `old(dst[i])` is the element before it. The index can refer to a name introduced later, such as a loop variable or `out`, and that name takes its current value. A parameter in the index keeps its value from before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other element types, use `--no-verify`.
 
 ### Filter and fold a vector
 

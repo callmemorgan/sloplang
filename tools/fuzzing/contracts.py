@@ -6,7 +6,7 @@ contract. It never counts as true or false.
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import operator
 import sys
@@ -261,8 +261,8 @@ class Contracts:
 
     on_length = on_project = on_field
 
-    def on_index(self, node, scope, hint):
-        base, at = self.value(node.args[0], scope), self.integer(node.args[1], scope)
+    def on_index(self, node, scope, hint, later=None):
+        base, at = self.value(node.args[0], scope), self.integer(node.args[1], later or scope)
         if not isinstance(base, (bytes, tuple)):
             raise Unsupported(f"can't index {node.args[0].text[:60]!r} in a contract")
         if not 0 <= at < len(base):
@@ -477,6 +477,10 @@ class Contracts:
         if name == "old" and len(args) == 1:
             if scope.old is None:
                 raise Unsupported("old only has a meaning in an ensures clause")
+            if args[0].kind in ("index", "slot_index"):
+                # A name that came later, such as out, has only its current value.
+                later = replace(scope, values=scope.values | scope.old.values, old=None)
+                return self.on_index(args[0], scope.old, hint, later)
             return self.value(args[0], scope.old, hint)
         if name == "all":
             return self.every(node, args, scope)

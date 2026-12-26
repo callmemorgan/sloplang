@@ -262,8 +262,9 @@ class Libraries(BundleCase):
         self.certified(BUFFERS, *NAMES)
         text = self.verify(self.output).stdout.decode()
         for part in ("  WebAssembly (i32, i32, i32) -> ()\n", "  The contract settles every byte of left and right.\n",
-                     "A call that breaks a requires clause of copy can trap, return a wrong result or leave any bytes in its mut "
-                     "slices. It still finishes", "\nfn upper(c:u8)->u8 !{}\n"):
+                     # copy returns nothing, so no result can be wrong.
+                     "A call that breaks a requires clause of copy can trap or leave any bytes in its mut slices. It still finishes",
+                     "\nfn upper(c:u8)->u8 !{}\n"):
             self.assertIn(part, text)
         rows = self.report()["exports"]
         self.assertEqual([row["writable"] for row in rows],
@@ -276,7 +277,7 @@ class Libraries(BundleCase):
         words = self.slop("wasm", BUFFERS, "--library", NAMES[0], *more, "-o", plain).stdout.decode()
         self.assertEqual(plain.read_bytes(), bundle.split(self.output.read_bytes())[0])
         for part in ("Writes stay inside the mut slices passed to copy, fill,", "A mut slice that overlaps another slice stops the call",
-                     "of copy can stop, return a wrong result or leave wrong bytes in its mut slices."):
+                     "of copy can stop or leave wrong bytes in its mut slices.", " · slice contents and bounds\n"):
             self.assertIn(part, words)
 
     def test_counts_of_neighbours_carry_their_proof(self):
@@ -313,6 +314,17 @@ class Libraries(BundleCase):
             run = self.slop("wasm", source, "--library", "life_step", "--no-z3", "-o", self.output, status=1)
             self.assertFalse(self.output.exists())
             self.assertIn(b"life", run.stderr)
+
+    def test_a_broken_promise_can_spoil_a_result_too(self):
+        source = self.work / "put.slop"
+        source.write_text("pub fn put(mut dst:[u8],i:usize,x:u8)->u8 !{state}\n  requires i<dst.len\n"
+                          "  ensures out==old(dst[i]) && all(0,dst.len,|j| dst[j]==(if j==i then x else old(dst[j])))\n"
+                          "= {\n  let b=dst[i]\n  dst.set(i,x)\n  b\n}\n")
+        self.certified(source, "put")
+        self.assertIn("A call that breaks a requires clause of put can trap, return a wrong result or leave any bytes in its mut "
+                      "slices. It still finishes", self.verify(self.output).stdout.decode())
+        words = self.slop("wasm", source, "--library", "put", "--no-z3", "-o", self.output).stdout.decode()
+        self.assertIn("of put can stop, return a wrong result or leave wrong bytes in its mut slices.", words)
 
     def test_the_report_says_which_bytes_a_contract_means_even_without_old(self):
         self.certified(BUFFERS, "fill")

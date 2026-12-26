@@ -303,6 +303,7 @@ def check(raw, compiler, expected=None, folder=None):
     reads, writes = (any(row[k] for row in exports) for k in ("slices", "writable"))
     promised = [row["name"] for row in exports if row["requires"]]
     spoiled = any(row["writable"] for row in exports if row["requires"])
+    returns = any(row["results"] for row in exports if row["requires"])
     certificate = dict(source["certificate"], sha256=sha256(carried.certificate).hexdigest(),
                        bytes=len(carried.certificate))
     report = {
@@ -323,7 +324,7 @@ def check(raw, compiler, expected=None, folder=None):
              "reason." if writes else
              "traps if a slice reaches past the end of memory, and for no other reason." if reads else "never traps."),
             *([f"A call that breaks a requires clause of {', '.join(promised)} can trap" +
-               (", return a wrong result or leave any bytes in its mut slices. " if spoiled else
+               ((", return a wrong result" if returns else "") + " or leave any bytes in its mut slices. " if spoiled else
                 " or return a wrong result. ") +
                "It still finishes, and the rest of this list holds for it."] if promised else []),
             *(["A slice is two words, the address of its first byte and its length. A call reads only the bytes "

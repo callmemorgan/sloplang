@@ -204,6 +204,27 @@ pub fn f(mut dst:[u8])->u8 !{state}
   ensures dst.len<=2147483647
 = {}
 """),
+    # set reads the length of its own slice, and old(dst[out]) reads the entry byte at the result.
+    ("last_byte", None, "", """pub fn f(mut dst:[u8])->usize !{state}
+  requires dst.len>0
+  ensures out==dst.len-1 && all(0,dst.len,|j| dst[j]==(if j==out then old(dst[out])%2 else old(dst[j])))
+= {
+  let last=dst[dst.len-1]
+  dst.set(dst.len-1,last%2)
+  dst.len-1
+}
+"""),
+    ("old_at_the_index", None, "", """pub fn f(mut dst:[u8])->Unit !{state}
+  ensures all(0,dst.len,|j| dst[j]==(if old(dst[j])==7 then 0 else old(dst[j])))
+= {
+  for i in 0..dst.len
+    invariant all(0,i,|j| dst[j]==(if old(dst[j])==7 then 0 else old(dst[j])))
+    invariant all(i,dst.len,|j| dst[j]==old(dst[j]))
+    invariant i<dst.len ==> dst[i]==old(dst[i]) {
+    if dst[i]==7 { dst.set(i,0) }
+  }
+}
+"""),
 
     # The contract has to settle every byte.
     ("rest_left_open", "code_result", "settles the result and every byte of dst",
@@ -237,7 +258,7 @@ pub fn f(mut dst:[u8])->u8 !{state}
 """),
 
     # What a writable slice can't do.
-    ("writes_to_in", "compile", "", """pub fn f(in dst:[u8])->Unit !{state}
+    ("writes_to_in", "compile", "the bytes of dst are read-only", """pub fn f(in dst:[u8])->Unit !{state}
   ensures all(0,dst.len,|j| dst[j]==0)
 = dst.set(0,0)
 """),

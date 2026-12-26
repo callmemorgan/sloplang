@@ -22,7 +22,7 @@ Slop looks like Rust but has far fewer forms. Use only those you find here or in
 | `let x = if c { 1 } else { 2 };` | `let x=if c then 1 else 2` |
 | `xs[i] = v`, `p.x = v` | `xs.set(i,v)`, `p=P(v,p.y)` |
 | `xs[i].x = v` | `let p=xs[i]`, next line `xs.set(i,P(v,p.y))` |
-| `xs.set(i,xs[i]+1)`, `xs.set(xs.len-1,v)`, `f(mut xs,xs.len)` | A call that writes `xs` can't read it in its arguments. Read first: `let v=xs[i]`, next line `xs.set(i,v+1)` |
+| `xs.set(i,xs[i]+1)`, `xs.set(xs.len-1,v)` on a vector, `f(mut xs,xs.len)` | Read first with `let v=xs[i]`, then call `xs.set(i,v+1)`. Only a writable slice can read its own length in `set`, as in `xs.set(xs.len-1,v)`. |
 | `n += 1`, `x as u32` | `n=n+1`, `u32(x)` |
 | `xs.len()`, `&xs`, `&mut xs` | `xs.len`, `xs`, `mut xs` |
 | `'a'`, `0x41`, `1_000`, `1u32` | `97`, `65`, `1000`, `let n:u32=1` |
@@ -238,7 +238,7 @@ pub fn first_above(in xs:[u32],limit:u32)->usize !{}
 `requires` states what a caller has to make true, `ensures` what the function promises. The clauses go before `=`, one per line, and both can repeat. `slop check` proves each body for every permitted input and each call against the callee's `requires`. The running program doesn't check contracts, so a caller without a proof has to check a `requires` itself.
 
 - Numbers in a contract are mathematical integers. `a+b` never overflows there, and `u32` mixes with `usize`. Operators such as `+%` and `-|` work only in a body, so write `(a+b)%256` for a `u8` that wraps. In a body, Slop proves that no `+ - *`, conversion, index, division or `pop` can stop the program and that every loop's measure falls.
-- In `ensures`, `out` is the result. Write `out.len`, `out[i]` or `out.field` for its parts. `old(x)` is the value of a `mut` parameter before the call. Write `old(xs[i])`, not `old(xs)[i]`, and `old(a)+old(b)`, not `old(a+b)`. `old` can't read a local, so for a loop's `i` write `all(i,i+1,|k| xs[k]==old(xs[k]))`.
+- In `ensures`, `out` is the result, with `out.len`, `out[i]` or `out.field` for its parts. `old(x)` reads a parameter's value before the call. Use `old(xs[i])` instead of `old(xs)[i]`, and `old(a)+old(b)` instead of `old(a+b)`. Inside `old`, locals can appear only in the index, with their current value. For a loop index, write `prove xs[i]==old(xs[i])`.
 - A caller knows only what `ensures` says. A private helper can leave it out, but then its callers learn nothing except the result's type.
 - `main` and every `pub` function have to promise something about the result and each `mut` parameter. A promise that every result would keep is refused there. In a private function it passes with the note `Safety only`. `main` can't have a `requires`, so test the input in its body. A type in a `pub` signature has to be `pub` as well.
 - A clause has to be defined for every result and every new value of a `mut` parameter, even one that the body never produces. So check a length first, in the same clause: `ensures out<xs.len && xs[out]==key`. An earlier `requires` can guard a later one.

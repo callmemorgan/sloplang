@@ -196,6 +196,8 @@ class FailureTests(FuzzCase):
         ("a swap that forgets", "fn f(mut a b:[u16])->Unit !{state}\n  requires a.len==b.len\n"
          "  ensures all(0,a.len,|i| a[i]==old(b[i]) && b[i]==old(a[i]))\n= {\n"
          "  for i in 0..a.len { a.set(i,b[i])\n  b.set(i,a[i]) }\n}\n", "ensures", {"a": [0], "b": [1]}),
+        ("an old cell at the result", "fn f(mut dst:[u8])->usize !{state}\n  requires dst.len>0\n"
+         "  ensures out<dst.len && old(dst[out])==dst[out]\n= {\n  dst.set(dst.len-1,7)\n  dst.len-1\n}\n", "ensures", {"dst": [0]}),
         ("two equal items", "type R = {k:u16,v:Bytes}\nfn f(in rows:Vec[R])->Bool !{}\n"
          "  ensures out==!all(0,rows.len,|i| all(0,i,|j| rows[j].k!=rows[i].k))\n= {\n"
          "  for i in 1..rows.len { if rows[i-1].k==rows[i].k { return true } }\n  false\n}\n", "ensures",

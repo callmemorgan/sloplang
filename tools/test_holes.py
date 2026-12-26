@@ -82,6 +82,9 @@ class HoleTests(unittest.TestCase):
             ("fn g()->Result[u8,Bytes] = Ok(1)\nfn f()->Result[u8,Bytes] = { let n=_?\n  let m=g()?\n  Ok(n+m) }\n", "Result[u8,Bytes]"),
             ("fn f(in v:[usize])->usize = v[0] |> twice(|x| _)\nfn twice(n:usize,go:F)->usize = go(n)\ntype F = fn(usize)->usize !{}\n", "usize"),
             ("fn f(mut v:Vec[usize])->Unit = ()\nfn g()->Unit = f(mut _)\n", "Vec[usize]"),
+            ("fn f(mut v:[usize])->Unit = ()\nfn g()->Unit = f(mut _)\n", "mut [usize]"),
+            ("fn f[T:Copy](x:T,mut v:[T])->Unit = ()\nfn g()->Unit = u8(1) |> f(mut _)\n", "mut [u8]"),
+            ("fn f(self:u8,in v:[u16],mut w:[u16])->Unit = ()\nfn g(self:u8)->Unit = f(_,mut _)\n", "Vec[u16]", "mut [u16]"),
             ("fn main()->Unit = { let x=_\n  print_num(x)\n  print_line(_) }\n", "integer", "Bytes"),
             ("fn f()->Unit = { scratch {\n  let x=\"ab\"\n  print_line(_)\n} }\n", "Bytes"),
         ):
@@ -234,6 +237,15 @@ class HoleTests(unittest.TestCase):
         reason = "nothing calls f with a known type yet, and it does not work with every type: "
         self.refuse("fn f[T](x:T,n:usize)->usize = {\n  let k:usize=_\n  x\n}\n", reason + "type mismatch, expected usize but found T", 3)
         self.refuse("fn f[T](x:T)->usize = x.size+_\n", reason + "expected a record", 1)
+
+    def test_advice_about_a_call_never_quotes_a_stand_in(self):
+        start = "fix this first: overlapping access to a mutable argument. v is already lent"
+        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.set(0,v[_])\n}\n", start, 2)
+        self.refuse("fn f(mut v:Vec[u8])->Unit = v.set(0,v[_])\n", start, 1)
+        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.set(_,v[0])\n}\n",
+                    start + ". Bind the arguments with let from left to right, then make the call", 2)
+        self.refuse("fn f(mut v:Vec[u8])->Unit = {\n  v.push(v[0])\n  print_num(_)\n}\n",
+                    start + ". Write let x=v[0] first, then v.push(x)", 2)
 
     def test_an_owner_inside_a_result(self):
         self.fits("fn f()->Result[Vec[Bytes],Bytes] = {\n  let mut v=Vec[Bytes]()\n  v.push(\"a\")\n  Ok(_)\n}\n",

@@ -69,6 +69,7 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
  let bytes=field && t==TByteVec
  need(!function_field(t,name),id,"bind the stored function to a local before calling it")
+ if !field && t==TBytes && name=="set" { read_only_issue(receiver) }
  if !vector(t) && !bytes && !slice {
   error_at(receiver,method_text(id,t,if field then "non-vector fields are read-only"
    else if vector_view(t) then "a read-only slice cannot change" else "expected a named Vec owner"))
@@ -247,7 +248,7 @@ fn keeps_no_bytes(in self:Compiler,decl:Option[NodeId],name:Bytes)->Bool = {
 
 fn check_written_bytes(mut self:Compiler,id:usize,decl:Option[NodeId],name:Bytes,index:usize)->Unit = {
  if !keeps_no_bytes(decl,name) {
-  report(source_span(NodeId(id)),"byte_loan","this function could keep bytes that change after the call",
+  report(source_span(NodeId(id)),"byte_loan","this function could keep bytes that change after the call. It has to return Unit, a number, a Bool or a vector of these. Its other parameters can have these types or be Bytes, but not mut Bytes",
    "Bytes",diagnostic_type(TSliceLoan("0Vu8")),name,index)
  }
  check_slice_argument(id,TUnknown,name,index)

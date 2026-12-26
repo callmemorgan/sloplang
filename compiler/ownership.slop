@@ -287,7 +287,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if implicit { forbid_access(arg,0,DuringCall) }
    let range=lent_range(arg)
    if range || is_kind(arg,KBorrowMut) then {
-    for j in i+1..arity(id) { check_disjoint(if range then child(arg,0) else arg,child(id,j)) }
+    for j in i+1..arity(id) { check_disjoint(id,j,if range then child(arg,0) else arg) }
    } else if vector_view(inferred_type(arg)) then {
     for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
    } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
@@ -296,7 +296,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    }
   }
  } else if mutating_method(id) then {
-  for i in 2..arity(id) { check_disjoint(child(id,0),child(id,i)) }
+  for i in 2..arity(id) { check_disjoint(id,i,child(id,0)) }
  } else if k==KSlice && (vector_view(inferred_type(id)) || !compiler_mode()) then {
   let source=view_source(id)
   forbid_access(child(id,1),source,DuringCall)

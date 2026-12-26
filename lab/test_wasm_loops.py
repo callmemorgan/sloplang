@@ -305,9 +305,12 @@ class Loops(Checks):
         wrong = printed(WRONG["the next position"])
         self.assertRegex(wrong, call)
         self.assertNotIn("could not rule out", wrong)
+        gave_up = "\nThe source proof passed. Only the check of the compiled code gave up.\n"
+        self.assertNotIn(gave_up, wrong)
         late = printed(FIRST.replace(MORE, f"{MORE} get 3; i32.const 8; i32.ge_u; if; get 1; return; end;"))
         self.assertIn("\nSlop could not rule out this state at the start of an iteration. "
                       "An actual run might never reach it.\n", late)
+        self.assertIn(gave_up, late)
         self.assertNotRegex(late, call)
 
     def test_a_mistaken_search_proves_nothing(self):

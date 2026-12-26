@@ -199,7 +199,9 @@ class Finder:
         text = self.place.sub("", text)
         for name, formal in self.opaque.items():
             text = re.sub(rf"\b{name}\b", formal.name, text)
-        return re.sub(rf"\b{self.any}\d+p\b", "_", text)
+        text = re.sub(rf"\b{self.any}\d+p\b", "_", text)
+        # Advice about a call can quote the stand-in of a hole.
+        return re.split(r"(?:\. Use a block here)?\. Write let ", text)[0] if self.any in text else text
 
     # Compiling
 
@@ -927,6 +929,23 @@ class Finder:
         line, column = module.position(offset)
         return {"file": module.path, "line": line, "column": column, "start": offset}
 
+    def lent(self, hole):
+        """Tell whether a hole stands for a place that a call borrows as a writable slice."""
+        for node in walk(hole.owner.node.kids[-1]):
+            if node.kind not in ("call", "pipe"):
+                continue
+            piped = node.kind == "pipe"
+            head, given = node.kids[piped], [*node.kids[:piped], *node.kids[1 + piped:]]
+            item = self.module.table[(head.kids[0] if head.kids else head).index]
+            if isinstance(item, Binding) and item.kind == "function":
+                groups = item.node.kids[2 if item.formals else 1].kids
+                # The compiler can add self in front.
+                modes = [group.kind for group in groups for _ in group.kids[:-1]][-len(given):]
+                if any(mode == "exclusive_slice" and part.kind == "borrow_mut" and part.kids[0] is hole.leaf
+                       for mode, part in zip(modes, given)):
+                    return True
+        return False
+
     def describe(self, index):
         hole, state = self.holes[index], self.state
         found, blocked = self.fits(index)
@@ -934,7 +953,8 @@ class Finder:
         used = {leaf.text for leaf in self.module.names} | {*self.module.types, *self.module.values}
         foreign = {item.name: self.sources[item.module.path] for item in self.foreign(type) if not self.brings(item) & used}
         type = self.known(state, type)
-        return {**self.where(hole.leaf.start), "end": hole.leaf.end, "function": hole.owner.name, "type": type and self.spell(type),
+        return {**self.where(hole.leaf.start), "end": hole.leaf.end, "function": hole.owner.name,
+                "type": type and (f"mut [{self.spell(element(type))}]" if self.lent(hole) else self.spell(type)),
                 "assumed": state.assumed[index], "use": type and use and self.where(use[1], use[0]), "effects": hole.effects,
                 "fits": found, "blocked": blocked, "unchecked": self.left,
                 "imports": [{"name": name, "from": place} for name, place in foreign.items()],

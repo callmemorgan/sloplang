@@ -128,7 +128,7 @@ fn check_slot(mut self:Compiler,id:usize)->Unit = {
 // Reads through self, including ones inside helpers, remain legal.
 fn check_table_index(mut self:Compiler,table id:usize)->Unit = {
  if is_kind(id,KMethod) && is_kind(child(id,0),KField) {
-  check_disjoint(table,child(id,0))
+  check_disjoint(id,0,table)
  }
  for i in 0..arity(id) { check_table_index(table,child(id,i)) }
 }

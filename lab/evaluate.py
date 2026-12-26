@@ -312,12 +312,12 @@ class Frame:
             raise Unsupported(f"unknown name {node.text}")
         return self.env[node.text]
 
-    def read(self, node):
+    def read(self, node, index=None):
         base, *bounds = node.args
         cells = self.name(base) if base.kind == "NAME" else self.expr(base)
         if not isinstance(cells, Cells):
             raise Unsupported("indexing a value other than a vector or slice")
-        lo, *end = [self.expect(int, part) for part in bounds]
+        lo, *end = [(index or self).expect(int, part) for part in bounds]
         hi = end[0] if end else lo+1
         if not 0 <= lo <= hi <= len(cells):
             # A slot_index reads any base as a vector, even a slice of a byte string.
@@ -761,7 +761,11 @@ class Clause(Frame):
         if id(node) in program.equations.choices:
             return self.apply(self.name(head).label, args)
         if name == "old" and len(args) == 1 and self.old is not None:
-            return Clause(run, self.scope, self.old).expr(args[0])
+            before = Clause(run, self.scope, self.old)
+            if args[0].kind in ("index", "slot_index"):
+                # A name that came later, such as out, has only its current value.
+                return before.read(args[0], Clause(run, self.scope, self.env | self.old))
+            return before.expr(args[0])
         if name == "all" and len(args) == 3 and args[2].kind == "lambda" and len(args[2].args) == 2:
             index, claim = args[2].args
             places = range(self.expect(int, args[0]), self.expect(int, args[1]))

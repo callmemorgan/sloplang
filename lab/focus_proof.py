@@ -413,6 +413,9 @@ def explain(info):
             lines.append(f'Loop at byte {head["start"]} admits ' +
                          (show_outcomes(state, source) if sliced else json.dumps(state)))
         lines.append("The invariant allows this state. An actual run might never reach it.")
+    if info.get("code") in ("code_loop", "code_unknown"):
+        # Every check of linked code comes after the proof of its source.
+        lines.append("The source proof passed. Only the check of the compiled code gave up.")
     if info.get("witness") == "contract" and compared:
         replay = info["replay"]
         # The reader of a library holds someone else's code to their own contract.

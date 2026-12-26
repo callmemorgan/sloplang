@@ -110,20 +110,30 @@ fn overlaps(in self:Compiler,left right:usize)->Bool = {
  same
 }
 
-fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
+// Find the first access that meets the loan, or 0. Nothing can change the
+// length of a writable slice, so an argument of its own set may read it.
+fn conflict(in self:Compiler,loan id:usize,length:Bool)->usize = {
  let k=node_kind(id)
- let mut overlap=false
- if path_parts(id)>0 then { overlap=overlaps(loan,id) }
- else {
+ let mut found=0
+ if path_parts(id)>0 then {
+  if overlaps(loan,id) && !(length && k==KLength) { found=id }
+ } else {
   let name=place_root(loan)
+  let mut overlap=false
   if k==KSlice || k==KIndex || k==KAssign then { overlap=name==spelling(id,0) }
   else if k==KCall && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
           !is_fact(child(id,0),ResultCall) { overlap=uses_receiver(id) }
-  for i in 0..arity(id) { check_disjoint(loan,child(id,i)) }
+  for i in 0..arity(id) {
+   if found==0 { found=conflict(loan,child(id,i),length) }
+  }
+  if found==0 && overlap { found=id }
  }
- if overlap {
-  report(source_span(NodeId(id)),"loan_conflict","overlapping access to a mutable argument","",place_root(loan),"",0)
- }
+ found
+}
+
+fn check_disjoint(mut self:Compiler,call slot loan:usize)->Unit = {
+ let found=conflict(loan,child(call,slot),mutating_method(call) && slice_loan(inferred_type(loan)))
+ if found!=0 { loan_issue(call,slot,loan,found) }
 }
 
 fn write_place(mut self:Compiler,id:usize)->Unit =

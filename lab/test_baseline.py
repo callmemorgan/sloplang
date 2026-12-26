@@ -959,9 +959,9 @@ class DecisionTests(Versions):
                             info = exc.fields if isinstance(exc, focus_proof.Failure) else exc.diagnostic
                             seen.add(info["code"])
                             self.assertIn("baseline_file", info)
+                            self.assertIn("line", info)
                             # Only the first question about an old invariant names no clause.
                             if "question 1 in Size" not in info["message"]:
-                                self.assertIn("line", info)
                                 self.assertIn("goal" if info["code"] == verdict else "detail", info)
                 self.assertEqual(seen, {"unknown", verdict})
 

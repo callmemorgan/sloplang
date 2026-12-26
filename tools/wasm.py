@@ -340,7 +340,7 @@ def main():
                 print("The code may use the first 64 KiB of the module's memory as its stack. Put your bytes after that")
     except verified.Failure as exc:
         strict = args.library or args.export or args.recheck or args.require_code_proof or args.proof or args.no_z3
-        return verified.diagnose(exc, args.json, allow_skip=not strict)
+        return verified.diagnose(exc, args.json, allow_skip=not strict, partial=False)
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:

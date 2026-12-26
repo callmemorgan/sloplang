@@ -477,18 +477,20 @@ class Program:
     def source(self, fn, node):
         return self.sources[fn.file][node.start:node.end].decode()
 
-    def reject(self, fn, node, code, message, **extra):
+    def place(self, fn, node):
         lo, hi = node.start, node.end
         prefix = self.sources[fn.file][:lo]
         line = 1 + prefix.count(b"\n") + prefix.count(b"\r") - prefix.count(b"\r\n")
         col = lo - max(prefix.rfind(b"\n"), prefix.rfind(b"\r"))
-        info = dict(category="proof", code=code, message=message, function=fn.name,
-                    file=self.paths[fn.file], start=lo, end=hi, file_span=[lo, hi],
-                    line=line, column=col, revision=self.data["revision"], **extra)
+        info = dict(function=fn.name, file=self.paths[fn.file], start=lo, end=hi, file_span=[lo, hi],
+                    line=line, column=col, revision=self.data["revision"])
         base, end = self.data["body"]
         if any(fn is target for target in self.targets) and base <= lo <= hi <= end:
             info["body"] = [lo - base, hi - base]
-        raise Rejected(shown(info))
+        return info
+
+    def reject(self, fn, node, code, message, **extra):
+        raise Rejected(shown(dict(category="proof", code=code, message=message, **self.place(fn, node), **extra)))
 
     def check_invariants(self):
         # An inconsistent refinement must never supply a false assumption,
@@ -1389,6 +1391,16 @@ class Check:
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
 
+    def certify(self, step, site, *rest, **options):
+        """Take one step of a certificate. A question that stays open names its place in the source."""
+        from .certificates import Failure
+        try:
+            return step(self.fn, site, *rest, **options)
+        except Failure as exc:
+            if exc.fields["code"] == "certificate_open":
+                exc.fields = {**exc.fields, **self.program.place(self.fn, site or self.fn.node)}
+            raise
+
     def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False):
         # A smaller counterexample after an established failure is only
         # for display. Do not spend proof resources on optional queries.
@@ -1396,7 +1408,7 @@ class Check:
         if evidence is not None:
             question = (*self.facts, test, *assumptions)
             if evidence.uses_kernel:
-                return evidence.decide(self.fn, site, question)
+                return self.certify(evidence.decide, site, question)
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
         solver = self.solver
@@ -1464,7 +1476,7 @@ class Check:
                 result = self.ops.unsat
             elif kind == "witness" and not defer_failure:
                 if evidence is not None:
-                    evidence.record(self.fn, site, question, found)
+                    self.certify(evidence.record, site, question, found)
                 return True  # Such a question only asks if a case exists.
         model = solver.model() if result == self.ops.sat else None
         if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
@@ -1492,7 +1504,7 @@ class Check:
                 model, result, reason = None, self.ops.unknown, "it depends on a product of too many unknowns"
         if model is not None:
             if evidence is not None and not defer_failure:
-                if not evidence.record(self.fn, site, question, model):
+                if not self.certify(evidence.record, site, question, model):
                     # A checked refutation can rule out an abstract count.
                     return None
             elif not diagnostic and self.counts.used:
@@ -1508,12 +1520,12 @@ class Check:
                     self.reject(site, "unknown", "could not validate a byte count witness", detail=str(exc))
                 if not possible:
                     if evidence is not None:
-                        evidence.record(self.fn, site, question, None)
+                        self.certify(evidence.record, site, question, None)
                     return None
             return model
         if result == self.ops.unsat:
             if evidence is not None:
-                evidence.record(self.fn, site, question, None)
+                self.certify(evidence.record, site, question, None)
             return None
         if site is not None or evidence is not None:
             # Finding a counterexample can be expensive with an arbitrary
@@ -1608,7 +1620,7 @@ class Check:
         if self.program.evidence is not None:
             # Only this path rejects a satisfying assignment. Try recording
             # the small example, but always report the original violation.
-            self.program.evidence.record(self.fn, node, (*self.facts, violation), model, failure=True)
+            self.certify(self.program.evidence.record, node, (*self.facts, violation), model, failure=True)
         try:
             extra.update(self.counterexample(model, condition, args, outcome))
         except ValueError as exc:
@@ -1630,13 +1642,13 @@ class Check:
         try:
             for question in questions:
                 if evidence.uses_kernel:
-                    failed = evidence.decide(self.fn, node, question) is not None
-                elif not evidence.refute(self.fn, node, question):
+                    failed = self.certify(evidence.decide, node, question) is not None
+                elif not self.certify(evidence.refute, node, question):
                     *facts, goal = self.terms(question)
                     evidence.probe()
                     failed = not instances.impossible(self.ops, facts, goal, OPTIONS["rlimit"])
                     if not failed:
-                        evidence.record(self.fn, node, question, None)
+                        self.certify(evidence.record, node, question, None)
                 if failed:
                     break
             else:
@@ -2463,13 +2475,18 @@ class Check:
             if old is None:
                 self.reject(node, "old_outside_ensures", "old needs an ensures clause, loop invariant or proof statement")
             place = a[1]
-            if place.kind in ("index", "slot_index"):
-                base = place.args[0]
-                if base.kind != "NAME":
-                    self.path(base)
-            else:
-                self.path(place)
-            return self.expr(place, old, None, logic=logic)
+            indexed = place.kind in ("index", "slot_index")
+            base = place.args[0] if indexed else place
+            root = base.text if base.kind == "NAME" else self.path(base)[0]
+            if root in env and root not in old:
+                self.reject(place, "unknown_name", f"{root} did not exist when the function began")
+            if not indexed:
+                return self.expr(place, old, None, logic=logic)
+            view = self.field(old, base) if base.kind == "NAME" else self.expr(base, old, None, logic=logic)
+            # The contents and each parameter in the index have their entry value.
+            # A name that came later has only a current one.
+            index = self.expr(place.args[1], {**env, **old}, None, logic=logic)
+            return self.access(place, view, [self.integer(index, place.args[1])], None, logic)
         if k in ("call", "implicit_call", "method") and path is not None:
             return self.call(node, env, path)
         if k in ("ok", "err") and path is not None:

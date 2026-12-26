@@ -52,24 +52,28 @@ def operation(node):
 def profile(functions, bounds, records, results, static_types=()):
     elements = {elt for fields in records.values() for ty in fields.values() if (elt := element(ty))}
     elements.update(elt for fields in results.values() for ty in fields if (elt := element(ty)))
-    operations = set()
+    operations, owned = set(), bool(elements)
     for fn in functions:
+        slices = {name for name, _, mode in fn.params if mode == "exclusive_slice"}
         # Writable slices use the vector helpers for their bounds and stores.
         elements.update(ty for _, ty, mode in fn.params
                         if mode == "exclusive_slice" or mode == "borrowed" and ty in static_types)
         for ty in (fn.result, *(ty for _, ty, _ in fn.params)):
             if item := element(ty):
                 elements.add(item)
+                owned = True
         for n in preorder(fn.body):
             op = operation(n)
             if op:
                 operations.add(op)
+                owned = owned or op != "set" or n.args[0].args[0].text not in slices
             # The native type key of a named subrange also starts with
             # 0V. It borrows existing elements. An actual vector owner
             # or operation elsewhere still selects the storage model.
             if op or (n.kind in BINDINGS and n.args[-1].kind != "slice"):
                 if item := element(n.ty):
                     elements.add(item)
+                    owned = True
                 if n.kind == "method" and (item := element(n.args[0].ty)):
                     elements.add(item)
     if not elements and not operations:
@@ -81,6 +85,8 @@ def profile(functions, bounds, records, results, static_types=()):
               "requires_successful_allocation": bool(operations & {"push", "extend", "snapshot"})}
     if stored:
         report["function_elements"] = stored
+    if not owned:
+        report["slices_only"] = True
     if "snapshot" in operations:
         report["snapshot_limit"] = snapshot_limit(bounds)
     return report

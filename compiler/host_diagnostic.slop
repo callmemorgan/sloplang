@@ -619,6 +619,178 @@ fn protected_place(in self:Compiler,loan:usize)->Bytes = {
  buf_take_bytes(dst)
 }
 
+fn uses_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let mut found=arity(id)==0 && original(id)==name
+ for i in 0..arity(id) { found=found || uses_name(child(id,i),name) }
+ found
+}
+
+// A generic function has a copy for each type and a lambda has one of its
+// own. All of them keep the span of the text that they came from.
+fn surrounds(in self:Compiler,d id:usize)->Bool =
+ is_kind(d,KFunction) && cached(d)=="" && module_of(d)==module_of(id) &&
+ source_start(d)<=source_start(id) && source_end(id)<=source_end(d)
+
+// A local can't reuse a name that is still in scope. Pick one that the
+// whole function never uses.
+fn free_name(in self:Compiler,id:usize)->Bytes = {
+ let program=root()
+ let mut name="x"
+ let mut tries=0
+ let mut taken=true
+ while taken && tries<=self.nodes.len decreases self.nodes.len+1-tries {
+  taken=false
+  for i in 0..arity(program) {
+   let d=child(program,i)
+   taken=taken || (surrounds(d,id) && says(original(d),name))
+  }
+  tries=tries+1
+  if taken {
+   name=if tries==1 then "y" else if tries==2 then "value" else join_bytes("value",number_text(tries-1))
+  }
+ }
+ name
+}
+
+fn lends_place(in self:Compiler,id i:usize)->Bool =
+ is_kind(child(id,i),KBorrowMut) || lent_range(child(id,i)) || (i==0 && (is_kind(id,KMethod) || is_kind(id,KStore)))
+
+// Report whether moved means the same if it runs before operand i of a node.
+fn keeps_order(in self:Compiler,id i moved:usize)->Bool = {
+ let n=child(id,i)
+ let k=node_kind(n)
+ let t=inferred_type(n)
+ // A call without effects or a checked subtraction could still fail.
+ // Leave such operands in their original order, even before a plain read.
+ if lends_place(id,i) then path_parts(n)>0
+ else k==KName || k==KTypeApply || k==KCmp || k==KOp || k==KNumber || k==KReal || k==KString || k==KYes || k==KNo ||
+  (k==KVariable && (!value_type(t) || (scalar(t) && !writes_name(moved,spelling(n,0)))))
+}
+
+fn order_kept(in self:Compiler,id slot moved:usize)->Bool = {
+ let mut kept=true
+ for i in 0..slot { kept=kept && keeps_order(id,i,moved) }
+ kept
+}
+
+// A let in front of a call has to run exactly as often as the call and has
+// to come after everything else that the call comes after.
+type LetPlace = Elsewhere | NoPlace | Ahead | InBlock | OwnLine
+
+fn let_place(in self:Compiler,id call moved:usize)->LetPlace = {
+ let mut found=if id==call then Ahead else Elsewhere
+ if found==Elsewhere {
+  for i in 0..arity(id) {
+   if found==Elsewhere {
+    found=let_place(child(id,i),call,moved)
+    if found==Ahead { found=place_ahead(id,i,moved) }
+   }
+  }
+ }
+ found
+}
+
+// A block can replace an arm or the branch of a statement. The test of a
+// loop runs again in each round, and the right side of && might never run.
+fn place_ahead(in self:Compiler,id i moved:usize)->LetPlace = {
+ let k=node_kind(id)
+ let n=child(id,i)
+ let branch=k==KArm || (k==KBranch && i>0)
+ if k==KBlock || k==KScratch then OwnLine
+ else if k==KLoop || k==KRangeLoop then (if i>=statement_start(id) then OwnLine else NoPlace)
+ else if branch then
+  (if is_kind(n,KBranch) || is_kind(n,KMatch) || (k==KBranch && inferred_type(id)!=TUnknown) then NoPlace else InBlock)
+ else if ((k==KBoth || k==KEither) && i>0) || proof_only(k) || !order_kept(id,i,moved) then NoPlace
+ else Ahead
+}
+
+fn place_for(in self:Compiler,call moved:usize)->LetPlace = {
+ let program=root()
+ let mut found=Elsewhere
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if found==Elsewhere && surrounds(d,call) { found=let_place(child(d,arity(d)-1),call,moved) }
+ }
+ if found==Ahead then InBlock else found
+}
+
+// A let before the call takes a plain argument out of the loan. Show both
+// lines, but only if they mean the same as the call. A literal takes its
+// type from the call, so the let has to name it.
+fn loan_issue(mut self:Compiler,call slot loan at:usize)->Unit = {
+ let dst=buffer()
+ buf_append(dst,"overlapping access to a mutable argument. ")
+ buf_append(dst,protected_place(loan))
+ buf_append(dst," is already lent")
+ let arg=child(call,slot)
+ let t=inferred_type(arg)
+ if !is_kind(arg,KBorrowMut) && t!=TUnit && value_type(t) && !resource(t) {
+  let mut fixed=true
+  for i in 0..slot { fixed=fixed && (!lends_place(call,i) || path_parts(child(call,i))>0) }
+  let alone=order_kept(call,slot,arg)
+  let place=if alone then place_for(call,arg) else if fixed then place_for(call,call) else NoPlace
+  if place==InBlock { buf_append(dst,". Use a block here") }
+  if place==InBlock || place==OwnLine {
+   if alone then advise_let(dst,call,arg)
+   else buf_append(dst,". Bind the arguments with let from left to right, then make the call")
+  }
+ }
+ report(source_span(NodeId(at)),"loan_conflict",buf_take_bytes(dst),"",place_root(loan),"",0)
+}
+
+fn advise_let(in self:Compiler,dst:Buffer,call arg:usize)->Unit = {
+ let t=inferred_type(arg)
+ let src=original(call)
+ let base=source_start(call)
+ let plain=scalar(t) && src.len<=80 && one_line(src) && source_start(arg)>=base && source_end(arg)<=source_end(call)
+ if plain then {
+  let lo=source_start(arg)-base
+  let hi=source_end(arg)-base
+  let name=free_name(call)
+  buf_append(dst,". Write let ")
+  buf_append(dst,name)
+  if arithmetic_type(t) && t!=TUsize && (is_kind(arg,KMatch) || priority(arg)!=0) {
+   buf_append(dst,":")
+   buf_append(dst,type_key(t))
+  }
+  buf_append(dst,"=")
+  buf_append(dst,src[lo..hi])
+  buf_append(dst," first, then ")
+  buf_append(dst,src[0..lo])
+  buf_append(dst,name)
+  buf_append(dst,src[hi..src.len])
+ } else buf_append(dst,". Bind this argument with let before the call")
+}
+
+// main can only read its input, and a lambda can't take a writable slice.
+fn could_write(in self:Compiler,receiver:usize)->Bool = {
+ let program=root()
+ let mut found=false
+ let mut fixed=false
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if surrounds(d,receiver) {
+   found=found || uses_name(child(d,1),spelling(receiver,0))
+   fixed=fixed || spelling(d,0)=="main" || lambda_function(d)
+  }
+ }
+ found && !fixed
+}
+
+fn read_only_issue(mut self:Compiler,receiver:usize)->Unit = {
+ let name=spelling(receiver,0)
+ let dst=buffer()
+ buf_append(dst,"the bytes of ")
+ buf_append(dst,name)
+ buf_append(dst," are read-only. ")
+ if could_write(receiver) then {
+  buf_append(dst,"A parameter mut ")
+  buf_append(dst,name)
+  buf_append(dst,":[u8] can change them")
+ } else buf_append(dst,"Copy them into a Vec[u8] to change them")
+ error_at(receiver,buf_take_bytes(dst))
+}
+
 fn note_position(dst:Buffer,path:Bytes,pos:SourcePosition)->Unit = {
  buf_append(dst,if path=="" then "<stdin>" else path)
  driver_number(dst,":",pos.line)

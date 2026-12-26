@@ -105,9 +105,17 @@ def names_after(node):
                 yield from path[:1]
 
 
+def old_index(node):
+    """Return the index in old(xs[i]). It is the only part of old(...) that can use a name that came later."""
+    return [cell.args[1] for cell in node.args[1:] if cell.kind in ("index", "slot_index")]
+
+
 def reads_in(node):
     """List every name that a node or anything in it reads."""
-    if not (node.kind == "call" and node.args[0].text == "old"):
+    if node.kind == "call" and node.args[0].text == "old":
+        for index in old_index(node):
+            yield from reads_in(index)
+    else:
         yield from names_in(node)
         for child in node.args:
             yield from reads_in(child)
@@ -128,6 +136,8 @@ def check_views(program, fn):
     def visit(node, views, stale):
         kind, args = node.kind, node.args
         if kind == "call" and args[0].text == "old":
+            for index in old_index(node):
+                visit(index, views, stale)
             return
         refuse(names_in(node), views, stale)
         if kind in ("branch", "match"):
@@ -191,8 +201,10 @@ def check(program):
 
     def reads(node, scope):
         # A logical expression observes names but never moves or borrows
-        # storage. old(...) refers to the function's entry snapshot.
+        # storage. An index inside old(...) can still read a local name.
         if node.kind == "call" and node.args[0].text == "old":
+            for part in old_index(node):
+                reads(part, scope)
             return
         if node.kind in ("variable", "field", "length", "index", "slice") and node.args[0].kind == "NAME":
             owner = node.args[0].text

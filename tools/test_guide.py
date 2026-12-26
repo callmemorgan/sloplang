@@ -161,6 +161,7 @@ fn vectors(mut bag:Bag,mut n:usize,i lo hi:usize)->Bag = {
   add(mut bag.n,1)
   Bag(move(xs),0)
 }
+fn write_last(mut xs:[u32],v:u32)->Unit = xs.set(xs.len-1,v)
 fn items(mut bag:Bag,i:usize,c:Bool)->Vec[u32] = {
   let mut xs=make()
   let v=xs[i]
@@ -273,7 +274,7 @@ fn keep(condition:Bool,n:usize,mut xs:Vec[u32])->Unit !{state}
 = {
   prove condition
   for i in 0..n
-    invariant condition { prove all(i,i+1,|k| xs[k]==old(xs[k])) }
+    invariant condition { prove xs[i]==old(xs[i]) }
 }
 fn exchange(mut xs:Vec[u32],a b:usize)->Unit !{state}
   requires a<xs.len && b<xs.len
@@ -426,7 +427,7 @@ pub fn f(n:f64)->Unit\n  ensures n==n\n= ()  type f64 in this profile
 pub fn f(in xs:[Bool])->usize\n  ensures out==xs.len\n= xs.len  element Bool in this profile
 pub fn f(mut a b:u32)->Unit\n  ensures a==old(a+b)\n= ()  expected a variable
 pub fn f(mut xs:Vec[u32],i:usize)->Unit\n  ensures old(xs)[i]==1\n= ()  :3:18 expected = here, found \[$
-pub fn f(mut xs:Vec[u32])->Unit\n  ensures xs.len==old(xs.len)\n= {\n  for i in 0..xs.len { prove xs[i]==old(xs[i]) }\n}  unknown name i$
+pub fn f(mut xs:Vec[u32])->Unit\n  ensures xs.len==old(xs.len)\n= {\n  for i in 0..xs.len { prove old(i)==i }\n}  i did not exist when the function began$
 pub fn f(s:Bytes)->usize\n  requires count_byte(s,10)==0\n  ensures out==0\n= 0  count_byte in a precondition
 pub fn f(s:Bytes)->usize\n  ensures out==count_byte(s,10)\n= count_byte(s,10)  call to count_byte
 pub fn f(a b:Bytes)->Unit\n  requires a==b\n  ensures count_byte(a,10)==count_byte(b,10)\n= ()  violate the postcondition$
