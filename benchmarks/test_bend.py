@@ -294,8 +294,8 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(advice), mock.patch.object(today, "ask", lambda *a: told):
                 self.assertEqual(today.probe("B14")[0], state)
 
-    def test_payload_patterns_and_proof_failures(self):
-        names = ["B10", "B14"]
+    def test_closed_safety_probes(self):
+        names = ["B10", "B12", "B14"]
         self.assertEqual(self.states(names), dict.fromkeys(names, "closed"))
 
     def test_every_probe_has_an_answer(self):

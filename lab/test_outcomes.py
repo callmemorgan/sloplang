@@ -415,7 +415,7 @@ fn stored(b:Bool)->Step !{} ensures out==(if b then up else down) = if b then up
         # The body runs, but its result is too much work to check. The proof has just accepted it.
         source = """pub fn three(n:usize)->usize !{}
   requires n>=2000000
-  ensures all(0,n,|i| i<n) && out<=7
+  ensures all(0,n,|i| i+out<n+8) && out<=7
 = 3
 """
         for program in self.programs(source, "three"):
@@ -573,7 +573,7 @@ class Commands(unittest.TestCase):
         # Z3 may describe a long result by a rule and never list its bytes.
         self.source.write_text("""pub fn pick(src:Bytes)->Bytes !{}
   requires src.len==4096
-  ensures out.len==4096 && all(0,4096,|i| out[i]>=0)
+  ensures out.len==4096 && all(0,4096,|i| out[i]<=src[i])
 = src
 """)
         for route in ((), ("--no-z3",)):

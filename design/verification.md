@@ -126,6 +126,10 @@ For each return value, writable argument or written stream that needs a contract
 
 For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both clauses hold for any bytes on stdout when the exit status is zero. Slop rejects this with `vacuous_output`. [A swap](../examples/contracts/swap.slop) that promises only the new left value gets `vacuous_postcondition` for the right argument. One clause can cover two writable arguments if it relates them, such as `ensures left==right`. The length of a [writable slice](#writable-slices) never changes, so a clause about its length alone promises nothing.
 
+With Z3, Slop also checks each `ensures` clause and each side of a top-level `&&` on its own. For example, `requires n<10` makes `ensures n>=10 ==> out==0` true for every result. Slop rejects the empty clause even when another clause pins down the result. A promise like `stdout==""` still counts because it rules out printing, even if the current body prints nothing.
+
+This extra check has its own solver and a smaller budget. If the solver can't decide, Slop leaves that clause alone. It also skips lemmas, generic functions (a clause may matter for only some types) and proofs without Z3. The ordinary checks of the whole contract still apply.
+
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
 ## What a contract leaves open

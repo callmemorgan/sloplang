@@ -150,7 +150,7 @@ fn main()->Unit = {
         for d in (-128, -7, -2, 1, 2, 7, 127):
             for op, logical in (("/", "trunc_div"), ("%", "trunc_rem")):
                 self.check(f"fn f(x:i8)->i8 ensures out=={logical}(x,{d}) = x {op} {d}")
-        self.check("fn f()->i8 ensures -7/3 == -3 && -7%3 == 2 && out == -2 = -7/3")
+        self.check("fn f()->i8 ensures out-1 == -7/3 && -out == -7%3 && out == -2 = -7/3")
         self.check("fn f()->i8 ensures out == -1 = -7%3")
         for expr in ("x/3", "x%3"):
             issue = self.check(f"fn f(x:i8)->i8 ensures out=={expr} = {expr}", code="postcondition")

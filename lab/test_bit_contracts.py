@@ -249,7 +249,7 @@ fn main()->Unit = { let g:Step=same }
  0
 }""")
         # The index of a range is a usize, in a contract as in a loop.
-        self.check("""fn f(n:u8)->usize requires n<20 ensures out==0 && all(0,n,|i| i<<4==16*i) = {
+        self.check("""fn f(n:u8)->usize requires n<20 ensures out==0 && all(0,n,|i| i<<4==16*i+out) = {
  for i in 0..usize(n) invariant i<<4==16*i { prove i<<4==16*i }
  0
 }""")

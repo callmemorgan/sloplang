@@ -185,7 +185,7 @@ class DivisionCertificates(unittest.TestCase):
         self.both("fn f(x y:u8)->u8 requires y==0 || x<=255/y ensures out==x*y = x*y")
         self.both("fn f(in s:[i32],n:i32)->i32 requires s.len>0 requires s[0]>0 "
                   "ensures out==trunc_div(n,s[0]) = n/s[0]")
-        self.both("fn f(x:Bytes)->u8 ensures out==0 && all(0,x.len,|i| x[i]==0 || 0/x[i]==0) = 0")
+        self.both("fn f(x:Bytes)->u8 ensures out==0 && all(0,x.len,|i| x[i]==0 || 0/x[i]==out) = 0")
         for condition, diagnostic in (("x<=255/y || y==0", "zero_divisor"),
                                       ("y!=0", "out_of_range")):
             self.source.write_text(f"fn f(x y:u8)->u8 requires {condition} ensures out==x*y = x*y"+MAIN)

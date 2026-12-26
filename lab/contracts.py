@@ -209,6 +209,15 @@ class Node:
             yield from item.calls(providers)
 
 
+def conjuncts(node, term):
+    """Pair each top-level part of a promise with the term we already built for it."""
+    if node.kind == "both":
+        for side, child in zip(node.args, term.children(), strict=True):
+            yield from conjuncts(side, child)
+    else:
+        yield node, term
+
+
 def checked_arithmetic(body):
     """Runtime +, - and * that stop on overflow, including loop measures."""
     for node in preorder(body):
@@ -1924,7 +1933,10 @@ class Check:
                 possible[name] = self.final(ty, mode, self.initial[name], f.node.args[1])
         if f.result != "Unit":
             possible["out"] = self.fresh(f.result, f.node.args[2])
-        self.add_streams(f, possible, f.node)
+        # Consider other possible bodies here. A promise of silence rules out
+        # printing even if the current body never writes to that stream.
+        for stream in self.streams:
+            possible[stream] = self.trace(f.node)
         return possible
 
     def verify(self):
@@ -1965,10 +1977,13 @@ class Check:
         possible = self.outcome()
         if self.program.definitions:
             self.tables.spare = definitions.unknowns(self, possible)-definitions.unknowns(self, self.initial)
-        contract = self.ops.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
+        promises = [self.predicate(c, possible, self.initial, check_reads=True) for c in f.post]
+        contract = self.ops.And(*promises)
         # A lemma has no outputs. Its claim about inputs must be proved
         # below, using any intermediate steps in the body.
-        vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and not self.restricts(contract, possible)
+        check_contract = bool(f.post) and f.symbol not in self.program.equations.lemmas
+        vacuous = check_contract and not self.restricts(contract, possible)
+        empty = self.empty_clause(promises) if check_contract and not vacuous else None
 
         self.default = possible.get("out")
         env = self.initial.copy()
@@ -1996,6 +2011,10 @@ class Check:
                            f"the steps of {f.name} do not lead to the limits that Slop expected", outcome=changes)
             self.obligations += definitions.learn(self, d)
         self.check_output_coverage(possible, contract, after, exits)
+        # Give a broken promise or an unconstrained output priority.
+        if empty is not None:
+            self.reject(empty, "empty_clause", "this clause is true for every well-typed result",
+                        goal=self.program.source(f, empty))
         # A build can drop these overflow checks. Do not infer a range proof
         # from the absence of an error in code that this walk never visited.
         for site in checked_arithmetic(f.body):
@@ -2032,10 +2051,35 @@ class Check:
         return definitions.example(self, f.post[0], broken, lambda: broken(self, possible),
                                    "found no short example that this contract rules out")
 
+    def empty_clause(self, promises):
+        """Look for a tautology under the input and type constraints alone."""
+        # A generic clause can rule out a result at one type but not another.
+        # Certificate replay uses no Z3 and keeps the whole-contract check.
+        if self.fn.template or self.solver is None:
+            return None
+        parts = [part for clause, term in zip(self.fn.post, promises)
+                 for part in conjuncts(clause.args[0], term)]
+        if len(parts) < 2:
+            return None
+        # An optional diagnostic must not consume the proof's budget or
+        # change the names (and witnesses) Z3 picks for later questions.
+        context = self.ops.Context()
+        solver = self.ops.SolverFor(self.program.logic, ctx=context)
+        solver.set(**{**OPTIONS, "rlimit": OPTIONS["rlimit"] // 5})
+        solver.add(*(fact.translate(context) for fact in self.facts))
+        tests = [self.ops.Not(term.translate(context)) for _, term in parts]
+        # One outcome can often break all the clauses at once. An unknown
+        # answer never justifies rejecting one.
+        if self.check(solver, *tests) != self.ops.sat:
+            for (node, _), test in zip(parts, tests):
+                if self.check(solver, test) == self.ops.unsat:
+                    return node
+        return None
+
     def check_output_coverage(self, possible, contract, actual, exits):
         f = self.fn
         writes = self.program.output.writes[f.symbol]
-        if not writes and f.symbol not in self.program.check_slots:
+        if not self.streams and f.symbol not in self.program.check_slots:
             return
 
         counted = any(definitions.uses(self.program, c) for c in (*f.pre, *f.post))

@@ -296,7 +296,7 @@ fn say(n:u8)->Unit
 = print_num(n)
 // Its signature rules out any output, even though its contract mentions some.
 fn quiet(n:u8)->u8 !{}
-  ensures out==n && stdout==stdout
+  ensures out==n && stdout.len<=1
 = n
 fn double(n:u8)->Even
   requires n<128

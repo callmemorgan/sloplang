@@ -56,7 +56,7 @@ class ExactResults(ExportFixture, unittest.TestCase):
                 self.assertEqual(row["result_check"], how)
 
     def test_a_conditional_or_self_reference_cannot_stand_in_for_a_definition(self):
-        for clause in ("out<=1", "out==0 || out==1", "out==out ensures out<=1",
+        for clause in ("out<=1", "out==0 || out==1", "out==(if out<=1 then out else 0) ensures out<=1",
                        "out==(if x==9 then out else 0)", "x==9 || out==0"):
             for spec in self.specs(WEAK.replace("out<=1", clause)):
                 right = wasm.module(b"\x41\x00", name="pick")
@@ -71,10 +71,10 @@ class ExactResults(ExportFixture, unittest.TestCase):
                 self.assertEqual(issue["inputs"], {"x": 9})
                 self.assertEqual(issue["outcome"], {"source": 0, "out": 1})
 
-    def test_a_range_that_always_holds_cannot_settle_the_result(self):
-        # Each range has an index that describes a text. It says nothing about the result.
+    def test_a_range_that_allows_several_values_cannot_settle_the_result(self):
+        # The text claim holds at every index. Both 3 and 5 meet the bound.
         for claim in ("contains(byte(i),i)", 'starts_with(concat("a",byte(i)),1,byte(i))', "i>0 || contains(decimal(i),48)"):
-            for spec in self.specs(f"pub fn pick()->u8 !{{}} ensures out<10 && all(0,10,|i| {claim}) = 5\n"):
+            for spec in self.specs(f"pub fn pick()->u8 !{{}} ensures out<10 && all(0,10,|i| out<=i+5 && ({claim})) = 5\n"):
                 with self.subTest(claim=claim):
                     right, wrong = (wasm.module(bytes((0x41, n)), name="pick", inputs=b"") for n in (5, 3))
                     row = wasm_proof.validate(right, spec)["functions"][-1]

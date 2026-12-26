@@ -103,8 +103,11 @@ fn main()->Unit = {{
                     length = (2**(bits - 1) - 1) // width
                     data = self.export(f"""fn f(in xs:[{ty}],i:usize)->{ty}
  requires i<xs.len
- ensures xs.len<={length} && {ty}.min<=out<={ty}.max && out==xs[i]
-= xs[i..xs.len][0]
+ ensures out==xs[i]
+= {{
+ prove xs.len<={length} && {ty}.min<=xs[i]<={ty}.max
+ xs[i..xs.len][0]
+}}
 """)
                     program = contracts.Program(dict(data, usize_bits=bits))
                     self.assertEqual(program.verify()["functions"][0]["guarantee"], "contract")
@@ -141,7 +144,7 @@ fn main()->Unit = {{
     def test_subranges_share_cells_and_adjust_coordinates(self):
         source = """fn f(in xs:[u32],i j:usize)->u32
  requires i<j && j<=xs.len
- ensures out==xs[i] && xs[i..j].len==j-i
+ ensures out==xs[i] && out+xs[i..j].len==xs[i]+j-i
 = {
  let sub=xs[i..j]
  sub[0..sub.len][0]

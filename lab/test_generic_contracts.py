@@ -76,6 +76,14 @@ class GenericContracts(unittest.TestCase):
 """
         self.assertEqual(self.native(source, main), b"empty\n65535\n4294967295\n")
 
+    def test_a_sign_clause_counts_even_when_one_instance_is_unsigned(self):
+        source = """fn copy[T:Copy](n:T)->T ensures out==n && (n<0 ==> out<0) = n
+fn small(n:u8)->u8 ensures out==n = copy(n)
+fn signed(n:i8)->i8 ensures out==n = copy(n)
+"""
+        self.entry.write_text(source)
+        self.assertCountEqual(self.query("copy")["instances"], ["copy[u8]", "copy[i8]"])
+
     def test_the_same_edit_can_pass_one_instance_and_fail_another(self):
         source = NEXT.read_text()
         short = source.split("fn next32")[0]

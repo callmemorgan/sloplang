@@ -131,7 +131,7 @@ fn f(in xs:[u8],h:usize)->Bool requires h==8 && xs.len==4
 }"""
         self.check(source)
         self.check(source.replace("prove x==saved", "prove x==step(x)"), code="precondition")
-        quantified = NEXT+"""fn f(n:u8)->u8 ensures all(0,n,|i| step(i)==i+1) && out==n = n"""
+        quantified = NEXT+"""fn f(n:u8)->u8 ensures all(0,n,|i| step(i)<=out) && out==n = n"""
         self.check(quantified)
         self.check(quantified.replace("all(0,n,", "all(0,n+1,"), code="precondition")
         loop = """fn fits(i n:usize)->Bool ensures out==(i<=n) = i<=n
@@ -215,12 +215,12 @@ fn f(n:u8)->u8 requires n==99 ensures out==n = { let r=R(n)
                    "fn g(n:u8)->u8 = trailing_zeros(n)\nfn f()->Unit ensures trailing_zeros(u64(1))==0 = ()",
                    code="operator_shadow")
         never = "fn contains(a:Bytes,b:u8)->Bool ensures out==false = false\n"
-        self.check(never+'fn f()->Bool ensures !contains("a",97) ensures !out = contains("a",97)\n')
+        self.check(never+'fn f()->Bool ensures out==contains("a",97) ensures !out = contains("a",97)\n')
         self.check(never+'fn f()->Bool ensures contains("a",97) = true\n', code="postcondition")
         self.check(never+'fn f()->Bool ensures out = contains("a",97)\n', code="postcondition")
         self.check('fn count_byte(a:Bytes,b:u8)->usize ensures out==3 = 3\nfn f()->Unit ensures count_byte("a",97)==1 = ()\n',
                    code="operator_shadow")
-        self.check("type byte = {n:u8}\nfn f(n:u8)->u8 ensures out==n && byte(n)!=byte(300) = n\n")
+        self.check("type byte = {n:u8}\nfn f(n:u8)->u8 ensures out==n = { prove byte(n)!=byte(300)\n n }\n")
         # The name is fine if no contract beside it uses the operator, and so is mentioning it.
         (self.root/"round.slop").write_text("pub fn round(n:u8)->u8 ensures out==trunc_div(n,1) = n\n")
         self.check(up+"fn f(n:u8)->u8 ensures out==n = n\n")

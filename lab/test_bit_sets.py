@@ -376,7 +376,7 @@ WHOLE = (
     ("~(a|b)", "out==~a&~b", ("out==~a|~b", "out!=0")),
     ("a^b", "out^b==a && (out==0)==(a==b)", ("out^b==b", "(out==0)==(a==0)")),
     ("a<<1>>1", "out==a&~(u64(1)<<63)", ("out==a",)),
-    ("a", "trailing_zeros(out)<=64 && (trailing_zeros(out)==64)==(a==0)", ("trailing_zeros(out)<64", "out==b")),
+    ("a", "trailing_zeros(out)<=trailing_zeros(a) && (trailing_zeros(out)==64)==(a==0)", ("trailing_zeros(out)<64", "out==b")),
     ("a>>n", "trailing_zeros(u64(1)<<n)==n", ("trailing_zeros(u64(1)<<n)==n+1", "trailing_zeros(out)==n")),
     ("a", "a==0 || a>>trailing_zeros(a) & 1 == 1", ("a>>(trailing_zeros(a)%64) & 1 == 1",)),
     ("a|b", "trailing_zeros(out)<=trailing_zeros(a)", ("trailing_zeros(out)==trailing_zeros(a)",)),
@@ -500,10 +500,10 @@ class Programs(unittest.TestCase):
         self.holds(shape.format("a==0 || trailing_zeros(a-1)<=64", "a"))
         for body, truth, lies in WHOLE:
             # A claim about some range asks for the same rules.
-            also = " && all(0,64,|k| u64(1)<<k!=0)"
-            self.holds(shape.format(truth+also, body))
+            checked = "{ prove all(0,64,|k| u64(1)<<k!=0)\n " + body + " }"
+            self.holds(shape.format(truth, checked))
             for lie in lies:
-                self.fails(shape.format(lie+also, body))
+                self.fails(shape.format(lie, checked))
 
     def test_trailing_zeros_takes_one_word_in_a_contract(self):
         for args in ("", "a,a"):
@@ -538,7 +538,7 @@ pub fn f(x:u64,n:usize)->u64 !{}
                                               "a & 32 != 0 && a & 64 != 0"))[1]["code"], ("postcondition", "unknown"))
         self.assertIsNotNone(self.query(shape.format("ensures all(0,64,|k| trailing_zeros(a>>k)==trailing_zeros(a))",
                                                      "true"))[1])
-        self.holds(shape.format("ensures all(0,64,|k| trailing_zeros(u64(1)<<k)==k)", "true"))
+        self.holds(shape.format("ensures out==all(0,64,|k| trailing_zeros(u64(1)<<k)==k)", "true"))
 
     def test_loops_that_visit_marks_and_their_wrong_versions(self):
         self.source.write_text(VISITS)

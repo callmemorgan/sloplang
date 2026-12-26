@@ -438,7 +438,7 @@ class Programs(unittest.TestCase):
         self.assertGreater(error["inputs"]["xs"]["len"], 2)
 
     def test_the_answer_does_not_depend_on_earlier_functions(self):
-        other = SWAP.replace("pub fn swap_bytes", "fn again").replace("n&255\n", "n&255 && out==out\n")
+        other = SWAP.replace("pub fn swap_bytes", "fn again").replace("n&255\n", "n&255 && (n==0 ==> out==0)\n")
         alone = self.prove(SWAP)["functions"]
         self.assertEqual(self.prove(other+SWAP)["functions"][-1:], alone)
 

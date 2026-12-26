@@ -265,11 +265,16 @@ def silent_contract(work):
 
 
 def empty_clause(work):
-    """The first clause says nothing. The second is real, so the contract as a whole still says something."""
-    source = BANK.replace("ensures out<=limit()", "ensures out==out\n  ensures n<=limit() ==> out==n").replace("if n<=limit() then n else limit()", "n")
-    done = check(work, "bank", source)
-    passed, refused = says(done, VERIFIED, 0), says(done, "bank.slop:6:")
-    return answer([done], passed and f"{passed}. One of the clauses is `ensures out==out`", "could not decide" not in refused and refused)
+    """A real promise must not hide a tautology or a condition no input meets."""
+    for clause in ("out==out ensures out==n", "out==n && out==out", "(n>500 ==> out==0) && out==n"):
+        source = f"pub fn payout(n:u32)->u32 !{{}} requires n<=500\n  ensures {clause}\n= n\n"
+        done = check(work, "bank", source)
+        if passed := says(done, VERIFIED, 0):
+            return True, f"{passed}. The contract says `ensures {clause}`"
+        refused = says(done, "this clause is true for every well-typed result")
+        if not refused:
+            raise Unexpected(done)
+    return False, refused
 
 
 def swapped_bits(work):

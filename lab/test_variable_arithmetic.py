@@ -19,11 +19,11 @@ INTEGERS = ("u8", "u16", "u32", "u64", "usize", *signed.SIGNED)
 
 def pair(ty):
     guard = f"d!=0 && !(x=={ty}.min && d== -1)" if ty in signed.SIGNED else "d>0"
+    sign = " ensures out.r==0 || ((out.r<0)==(x<0))" if ty in signed.SIGNED else ""
     return f"""type Pair = {{q:{ty},r:{ty}}}
 fn f(x d:{ty})->Pair requires {guard}
  ensures out.q*d+out.r==x
- ensures if d>0 then -d<out.r<d else d<out.r< -d
- ensures out.r==0 || ((out.r<0)==(x<0))
+ ensures if d>0 then -d<out.r<d else d<out.r< -d{sign}
 = Pair(x/d,x%d)
 """
 
@@ -115,7 +115,7 @@ fn f(r:R)->u8 ensures out<2 = r.a/r.b
         self.assertEqual(report["solver"]["logic"], "QF_NIA")
         self.check(loop.replace("acc/(i+1)", "acc/i"), code="zero_divisor")
         self.check(loop.replace("i==0 || ", ""), code="zero_divisor")
-        text = "fn f(x:Bytes)->u8 ensures out==0 && all(0,x.len,|i| x[i]==0 || 0/x[i]==0) = 0"
+        text = "fn f(x:Bytes)->u8 ensures out==0 && all(0,x.len,|i| x[i]==0 || 0/x[i]==out) = 0"
         self.assertEqual(self.check(text)["solver"]["logic"], "AUFNIA")
         self.check(text.replace("x[i]==0 || ", ""), code="zero_divisor")
         first = """fn f(in xs:[u32],n:u32)->u32 requires xs.len>0 requires xs[0]>0

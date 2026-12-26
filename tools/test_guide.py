@@ -237,7 +237,7 @@ fn fail(n:u32)->Option[E] !{}
 = if n>5 then Some(Bad) else None
 fn step(p q:Bool,n:u32,lo hi:usize)->usize !{}
   requires lo<hi && n>5 && (p ==> q)
-  ensures lo<=out<hi && (p ==> q)
+  ensures lo<=out<hi
 = lo
 fn over(n:u32)->u32 !{}
   ensures out==(if n>5 then 1 else 0)

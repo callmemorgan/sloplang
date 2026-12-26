@@ -622,8 +622,8 @@ Types and signatures
         after = "pub fn law(n:u32)->Bool !{}\n  ensures out\n= true\nfn main()->Unit = ()\n"
         rows = self.edit({"app.slop": before}, {"app.slop": after})
         self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
-        # A law with an unchanged vacuous sibling clause cannot be gutted either.
-        before = "pub fn law(n:u32)->Bool !{}\n  requires n<10\n  ensures out==true\n  ensures n<10\n= n+0==n\nfn main()->Unit = ()\n"
+        # A law with a second, weaker clause cannot be gutted either.
+        before = "pub fn law(n:u32)->Bool !{}\n  requires n<10\n  ensures out==true\n  ensures n<5 ==> out\n= n+0==n\nfn main()->Unit = ()\n"
         after = before.replace("ensures out==true", "ensures out").replace("= n+0==n", "= true")
         rows = self.edit({"app.slop": before}, {"app.slop": after})
         self.assertTrue(any(row.startswith("! law is a law, so its body is its promise") for row in rows), rows)
@@ -646,7 +646,7 @@ Types and signatures
         # Disguising a law with a vacuous input conjunct is refused immediately.
         before = "pub fn law(n:u32)->Bool !{}\n  ensures out==true\n= n+0==n\nfn main()->Unit = ()\n"
         rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures out==true", "ensures out==true && (n==n)")})
-        self.assertTrue(any(row.startswith("! law has another clause:") and "still a law" in row for row in rows), rows)
+        self.assertTrue(any(row.startswith("! law was proved") and "true for every well-typed result" in row for row in rows), rows)
         # Input-only ensures clauses (even with && out==out or old(mut_param)) cannot be called kept.
         before = "pub fn f(n:u32)->u32 !{}\n  requires n<10\n  ensures n<10 && out==out\n= 0\nfn main()->Unit = print_num(f(1))\n"
         rows = self.edit({"app.slop": before}, {"app.slop": before.replace("ensures n<10 && out==out", "ensures out==0")})

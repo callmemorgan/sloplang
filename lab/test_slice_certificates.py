@@ -135,8 +135,9 @@ class CertifiedSlices(unittest.TestCase):
                 with self.subTest(element=ty, target=target):
                     self.source.write_text(f"""pub fn f(in xs:[{ty}],i:usize)->{ty}
  requires i<xs.len
- ensures out==xs[i] && {ty}.min<=out<={ty}.max
+ ensures out==xs[i]
 = {{
+ prove {ty}.min<=xs[i]<={ty}.max
  let tail=xs[i..xs.len]
  tail[0]
 }}

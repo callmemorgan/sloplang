@@ -210,7 +210,7 @@ pub fn value(x:i32)->i32 ensures out==neg(0,x) = 0
 """
         old = source+"pub fn use_count()->usize ensures out==count(2) = 2\n"
         new = (source.replace("+1", "+2")+source.replace("pub fn count", "fn copy").replace("count(n-1)", "copy(n-1)")+
-               "pub fn use_count()->usize ensures out==copy(2) && count(0)==0 = 2\n")
+               "pub fn use_count()->usize ensures out==copy(2) && out>count(0) = 2\n")
         for no_z3 in (False, True):
             row = self.compare(old, old, no_z3)["functions"][0]
             self.assertNotIn("warning", row)

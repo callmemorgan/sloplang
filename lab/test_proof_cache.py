@@ -882,7 +882,7 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
         self.assertFalse(self.directory.exists())
 
     def test_textual_proof_decisions_survive_trivia_removal(self):
-        source = "fn example(n:u8)->u8 ensures out==n && all(n+0,n + 0,|i| i<n) = n"
+        source = "fn example(n:u8)->u8 ensures out==n = { prove all(n+0,n + 0,|i| i<n)\n n }"
         self.entry.write_text(source)
         self.assertTrue(self.paired()["stored"])
         self.entry.write_text("// moved\n" + source.replace("n + 0", "n+0"))

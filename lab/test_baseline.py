@@ -428,7 +428,8 @@ class PromiseTests(Versions):
                     body = f'{{\n  {writer}("{text}")\n  n\n}}' if text else "n"
                     # Slop cannot prove an effect that nothing describes. The baseline is never proved.
                     effects = "io" if side or claim != "true" else ""
-                    texts[side] += f"pub fn {name}(n:u8)->u8 !{{{effects}}} ensures out==n && {claim} = {body}\n"
+                    output = "" if claim == "true" else f" && {claim}"
+                    texts[side] += f"pub fn {name}(n:u8)->u8 !{{{effects}}} ensures out==n{output} = {body}\n"
         for local, programs in self.routes(*texts):
             for name, stream, (claim, allowed, text), (prior, promised, _) in cases:
                 with self.subTest(local=local, stream=stream, new=claim, text=text, old=prior):

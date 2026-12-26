@@ -421,11 +421,11 @@ class RangeCertificates(unittest.TestCase):
 
     def test_nested_bounds_including_empty_ranges_and_symbolic_indices(self):
         for source in (
-             "fn f(n:usize)->usize ensures out==n && all(0,n,|i| all(i,n,|j| i<=j)) = n",
+             "fn f(n:usize)->usize ensures out==n && all(0,n,|i| all(i,n,|j| i<=j && j<out)) = n",
              "fn f(n:usize)->usize requires !all(0,n,|i| i!=1000000) ensures out>1000000 = n",
              """fn f(in xs:[u16],n:usize)->usize
  requires n<=xs.len
- ensures out==n && all(0,n,|i| xs[i]==xs[0..n][i]) = n""",
+ ensures out==n && all(0,n,|i| i<out && xs[i]==xs[0..n][i]) = n""",
              """fn f(in xs:[i32],j:usize)->i32
  requires xs.len>1000000 && j==1000000
  requires all(0,xs.len,|i| xs[i]<0) && xs[j]== -2

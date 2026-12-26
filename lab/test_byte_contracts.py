@@ -115,7 +115,7 @@ int main(void) {
                 self.check(source)
                 self.check(source.replace("xs[i]!=0", "xs[i]==0"), code="invariant_step")
                 self.check(source.replace("xs[j]==0", "xs[j+1]==0", 1), code="contract_bounds")
-        self.check("fn f(x:usize)->usize ensures all(0,x,|i| all(i,x,|j| i<=j)) && out==x = x")
+        self.check("fn f(x:usize)->usize ensures all(0,x,|i| all(i,x,|j| i<=j && j<out)) && out==x = x")
 
     def test_quantifiers_are_total_and_cannot_capture_an_existing_name(self):
         def test(goal, code=None):

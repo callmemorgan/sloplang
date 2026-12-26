@@ -146,6 +146,55 @@ int main(void) {
                        input=harness, timeout=25, check=True)
         subprocess.run([self.output], timeout=5, check=True)
 
+    def test_each_postcondition_must_rule_out_a_result(self):
+        signature = "pub fn same(n:u8)->u8 requires n<10\n"
+        for clauses, empty in (
+            ("ensures out==out\n ensures out==n", "out==out"),
+            ("ensures out==n\n ensures out<=u8.max", "out<=u8.max"),
+            ("ensures (out==n && (n>=10 ==> out==0))", "n>=10 ==> out==0"),
+            ("ensures (out==out && out==n) && out<10", "out==out"),
+            ("ensures out==n && (out<10 && n<10)", "n<10"),
+        ):
+            with self.subTest(clauses=clauses):
+                source = signature + " " + clauses + "\n= n\n"
+                issue = self.issue(source, "empty_clause", "check", "--library", "same")
+                self.assertEqual(issue["goal"].strip("()"), empty)
+                self.assertEqual(source[issue["start"]:issue["end"]], issue["goal"])
+
+        # Each side rules out a result on its own, even though the two
+        # conditions can't both be false for the same input.
+        self.source.write_text(signature + " ensures (n==0 ==> out==0) && (n!=0 ==> out==n) = n\n")
+        self.invoke("check", "--library", "same")
+        wrong = signature + " ensures out==out && out==n = 0\n"
+        self.issue(wrong, "postcondition", "check", "--library", "same")
+
+    def test_a_clause_check_leaves_later_counterexamples_alone(self):
+        self.source.write_text("""fn first(n:u8)->u8 ensures out<=n && out>=n = n
+fn broken(n:u8)->u8 ensures out==n = 0
+fn main()->Unit = ()
+""")
+
+        def diagnostic():
+            with self.assertRaises(verified.Failure) as caught:
+                verified.prove(self.proof_command())
+            issue = caught.exception.fields
+            self.assertEqual((issue["function"], issue["code"]), ("broken", "postcondition"))
+            return issue
+
+        with patch.object(contracts.Check, "empty_clause", return_value=None):
+            before = diagnostic()
+        self.assertEqual(diagnostic(), before)
+
+    def test_promising_silence_is_meaningful_even_for_a_quiet_body(self):
+        quiet = 'pub fn quiet(n:u8)->u8 !{io} ensures out==n && stdout=="" = n\n'
+        self.source.write_text(quiet)
+        self.invoke("check", "--library", "quiet")
+        self.issue(quiet.replace('stdout==""', "stdout==stdout"), "empty_clause", "check", "--library", "quiet")
+        self.issue(quiet.replace("= n\n", '= { print_line("x")\n n }\n'), "postcondition", "check", "--library", "quiet")
+        self.source.write_text('fn main()->Unit !{io} ensures stdout=="" = ()\n')
+        report = json.loads(self.invoke().stdout)
+        self.assertEqual(report["functions"][0]["guarantee"], "contract")
+
     def test_no_link_or_run_on_a_failed_proof(self):
         self.output.write_bytes(b"previous")
         self.env["CC"] = self.script("forbidden cc", 'touch invoked; exit 9')

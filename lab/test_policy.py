@@ -219,7 +219,7 @@ class ProofPolicy(unittest.TestCase):
         self.assertEqual(json.loads(failed.stderr)["code"], "postcondition")
 
     def test_wasm_proof_and_revision_are_target_specific(self):
-        self.source.write_text("fn main()->usize ensures usize.max == 4294967295 && out == 0 = 0")
+        self.source.write_text("fn main()->usize ensures out == usize.max - 4294967295 = 0")
         command = verified.command_for(COMPILER, builds.ROOT, self.source)
         native = verified.native(command)
         _, proof = verified.prove([*command, "--target", "wasm32-wasi"])
