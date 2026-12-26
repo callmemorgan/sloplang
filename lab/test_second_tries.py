@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import random
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -324,6 +326,12 @@ class Budget(unittest.TestCase):
         self.assertEqual(asked, [10_000, 10_000, 20_000])
 
     def test_running_out_of_memory_leaves_the_question_open(self):
+        # Z3's memory ceiling applies to the entire process. Start with
+        # no solver contexts or allocations left over from earlier tests.
+        script = "from lab.test_second_tries import Budget\nBudget().check_memory_limit()"
+        subprocess.run([sys.executable, "-c", script], cwd=focus.ROOT, check=True, timeout=90)
+
+    def check_memory_limit(self):
         try:
             z3.set_param("memory_max_size", 200)
             answer, model, _, reason = answers(*self.endless(), limit=100_000_000, way=second_tries.by_places)
