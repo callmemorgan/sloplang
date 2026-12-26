@@ -503,17 +503,17 @@ tests-runtime:
 tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    tools.test_cli tools.test_isolation tools.test_fmt tools.test_rename tools.test_refs tools.test_guide tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
-	    tools.test_tree_library \
 	    tools.test_wasm tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
 	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card
 
+# CI only lets this group mount folders, as test_sdu and test_tree_library do.
 tests-apps:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    tools.test_sgrep tools.test_sgrep_dialect tools.test_sgrep_report tools.test_sgrep_style \
 	    tools.test_sgrep_types tools.test_sfd tools.test_sdu tools.test_sjq tools.test_sawk tools.test_scsv \
-	    tools.test_sdiff tools.test_sparallel benchmarks.blood.test_campaign benchmarks.blood.test_memory \
+	    tools.test_sdiff tools.test_sparallel tools.test_tree_library benchmarks.blood.test_campaign benchmarks.blood.test_memory \
 	    benchmarks.blood.test_options benchmarks.blood.test_run benchmarks.blood.test_saved \
 	    benchmarks.blood.test_series benchmarks.test_baseline benchmarks.test_guided benchmarks.test_kernels \
 	    benchmarks.test_apps benchmarks.test_bend benchmarks.test_trials benchmarks.verified_python.test_verify lab.test_slop lab.test_tokens
