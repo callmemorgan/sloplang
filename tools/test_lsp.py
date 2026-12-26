@@ -173,7 +173,12 @@ class Client:
 
     def kill(self):
         if self.process.poll() is None:
-            self.process.kill()
+            # Give the server a chance to stop any commands that a failed test left running.
+            self.process.terminate()
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
         self.process.wait()
         self.process.stdin.close()
         self.process.stdout.close()
@@ -272,6 +277,24 @@ class LspTests(unittest.TestCase):
         client.change("compiler/part.slop", "fn go(x:Type->Type = x\n", 2)
         self.assertEqual(client.problems("compiler/part.slop", 2)[0][2], 1)
         self.assertIn("built into one unit", client.ask("textDocument/prepareRename", {"textDocument": {"uri": client.uri("compiler/part.slop")}, "position": {"line": 0, "character": 3}})["message"] + "built into one unit")
+
+    def test_unchanged_declarations_after_an_edit(self):
+        generic = "pub fn first[T](a b:T)->T = a\n"
+        name, client = "lib/math.slop", self.client()
+        client.open(name, MATH + generic)
+        self.assertEqual(client.problems(name)[0][:3], (5, 7, 4))
+        # Inserting a line moves the hint. The unchanged caller must be checked against a changed signature.
+        moved = "// More\n" + MATH.replace("x:usize", "x y:usize") + generic
+        client.change(name, moved, 2)
+        self.assertEqual(client.problems(name, 2)[0][:3], (6, 7, 4))
+        self.assertEqual(client.problems("main.slop", None, bool)[0][:3], (3, 12, 1))
+        # The bytes of the declaration itself can stay the same when its visibility changes.
+        client.change(name, MATH.replace("pub fn", "fn") + generic, 3)
+        client.problems(name, 3)
+        self.assertIn("private", client.problems("main.slop", None, lambda rows: any("private" in row["message"] for row in rows))[0][3])
+        client.change(name, MATH, 4)
+        self.assertEqual(client.problems(name, 4), [])
+        self.assertEqual(client.problems("main.slop", None, lambda rows: not rows), [])
 
     def test_a_mistake_in_the_library(self):
         # Slop's library is right, so what's wrong is the type that this program uses it with.
@@ -1087,6 +1110,10 @@ class LspTests(unittest.TestCase):
             end(client)
             self.assertEqual(client.process.wait(60), 1)
         client = self.client()
+        client.process.stdout.close()
+        client.request("textDocument/documentSymbol", client.at("main.slop", "pick"))
+        self.assertEqual(client.process.wait(20), 1)
+        client = self.client()
         client.problems("main.slop") if client.open("main.slop") else None
         client.process.send_signal(signal.SIGTERM)
         self.assertEqual(client.process.wait(60), 143)
@@ -1133,7 +1160,25 @@ class LspTests(unittest.TestCase):
             client.tell(method, params)
         self.assertEqual(len(client.ask("textDocument/documentSymbol", client.at("main.slop", "u"))), 3)
         for method in lsp_server.ANSWERS:
-            self.assertIn("code", client.ask(method, {"textDocument": {"uri": ["x"]}, "position": 5}))
+            for uri in (["x"], {"name": "x"}):
+                self.assertEqual(client.ask(method, {"textDocument": {"uri": uri}, "position": 5})["code"], -32602)
+
+    def test_invalid_versions_are_unknown(self):
+        client = self.client()
+        client.open("main.slop", version=True)
+        self.assertEqual(client.problems("main.slop", None), [])
+        client.change("main.slop", MAIN.replace("double(n)", '"x"'), False)
+        self.assertEqual(len(client.problems("main.slop", None, bool)), 1)
+        client.change("main.slop", MAIN, "2")
+        self.assertEqual(client.problems("main.slop", None, lambda rows: not rows), [])
+        edits = client.ask("textDocument/rename", client.at("main.slop", "pick", newName="choose"))
+        self.assertIsNone(edits["documentChanges"][0]["textDocument"]["version"])
+
+    def test_rename_error_with_cr_line_endings(self):
+        self.write({"cr.slop": "pub fn a()->usize = 1\rpub fn b()->usize = (\r"})
+        client = self.client()
+        error = client.ask("textDocument/rename", client.at("cr.slop", "a()", newName="z"))
+        self.assertTrue(error["message"].startswith("cr.slop:3:1: expected expression"), error)
 
     def test_opened_again(self):
         client, text = self.client(), MAIN.replace("double(n)", '"x"')
@@ -1177,7 +1222,24 @@ class LspTests(unittest.TestCase):
             editor.kill()
         self.assertEqual(client.process.wait(30), 1)
 
-    def slow(self, *options):
+    def test_a_completion_after_the_editor_is_gone(self):
+        with subprocess.Popen(["sleep", "600"]) as editor:
+            client, _ = self.slow(more={"processId": editor.pid})
+            self.write({"slopc.py": FOREVER.replace('if "--json" in sys.argv', 'if "--overlay-stdin" in sys.argv')}, self.outside)
+            client.open("main.slop", MAIN.replace("double(n)", "_") + "// slow\n")
+            client.request("textDocument/completion", client.at("main.slop", "_,"))
+            started = self.outside / "started"
+            end = time.monotonic() + 30
+            while time.monotonic() < end and not (started.exists() and started.read_text().strip()):
+                time.sleep(.05)
+            calls = started.read_text().split()
+            self.assertTrue(any(map(self.runs, calls)))
+            # The server, its pipes and its compiler still exist after this.
+            editor.kill()
+        self.assertEqual(client.process.wait(20), 1)
+        self.assertFalse(any(map(self.runs, calls)))
+
+    def slow(self, *options, **kwargs):
         """A compiler that never finishes with a file that says slow."""
         self.write({"slopc.py": FOREVER}, self.outside)
         fake = self.outside / "bin/slopc"
@@ -1185,7 +1247,7 @@ class LspTests(unittest.TestCase):
         fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.outside}/slopc.py" "$@"\n')
         fake.chmod(0o755)
         started = self.outside / "started"
-        client = self.client("--std-root", str(ROOT / "std"), *options, SLOPC=str(fake), REAL=str(COMPILER), STARTED=str(started))
+        client = self.client("--std-root", str(ROOT / "std"), *options, SLOPC=str(fake), REAL=str(COMPILER), STARTED=str(started), **kwargs)
 
         def running(text):
             """Wait until it compiles something."""
@@ -1305,6 +1367,14 @@ class LspTests(unittest.TestCase):
 
         file = names.File("x", b"a\n\nbc\r\nd")
         self.assertEqual([file.position(one) for one in (0, 1, 2, 3, 5, 7, 8)], [(1, 1), (1, 2), (2, 1), (3, 1), (3, 3), (4, 1), (4, 2)])
+
+    def test_unreadable_bytes_keep_their_offsets(self):
+        source = b"\xfe\xfe\xc3\n\xc3\xa9\r\n"
+        lines = Lines(source)
+        for byte in (0, 1, 2, 3, 4, 6, 8):
+            self.assertEqual(lines.offset(lines.place(byte, "utf-16"), "utf-16"), byte)
+        self.assertEqual(lsp_server.column(b"\xff\xff", 1, "utf-16"), 1)
+        self.assertEqual(lsp_server.edited(source, [((0, 2), (0, 4), b"")], "utf-16"), b"\xfe\xfe\n\xc3\xa9\r\n")
 
     def test_many_edits_at_once(self):
         choose = random.Random(7)

@@ -55,7 +55,7 @@ Everything works on the text in your editor, saved or not. If you change a signa
 
 A syntax error doesn't stop the rest. Until you fix it, hover, definitions, references and the outline use the last version of that file that could be read, and point at the right place in your new text. Rename and format wait, because they change the text that's there now.
 
-A check starts 0.2 seconds after you stop typing. If you type again, it stops. Other requests don't wait for a check to finish.
+Slop waits 0.1 seconds after a single edit. If you make another change while a check is waiting or running, Slop cancels that check and waits 0.2 seconds after your last change. Other requests don't wait for a check to finish.
 
 ### Contracts
 
@@ -109,18 +109,23 @@ The server keeps a copy of the project's `.slop` files in a temporary folder and
 
 ## How fast it is
 
-These are medians on a busy computer, for a project with 27 files and 9,700 lines. Each one was measured right after an edit.
+We changed a number in the body of `lookup` in [`apps/json/eval.slop`](../apps/json/eval.slop) 32 times, sometimes swapping in a Boolean to trigger a type error. We ran both servers on the same busy machine and alternated which one went first. Both versions reported the same mistakes for every edit.
+
+| 27 files, 9,675 lines | Before | Now |
+| --- | ---: | ---: |
+| Median time from an edit to the answer, including the pause | 444 ms | 338 ms |
+| Server memory after 32 edits, before going idle | 316 MiB | 98 MiB |
+
+The compiler still checks the programs that use the file. Slop reuses what it already knows about declarations whose text hasn't changed, even if they moved to a different line. It also releases the two copies used for each comparison as soon as the check finishes.
+
+In a separate session on the same project, we added a comment before each round of editor requests. The first check took 0.50 seconds. The table below shows the median times across 25 rounds, with a rename in the first eight. The slowest request took 0.56 seconds.
 
 | Request | Time |
 | --- | ---: |
-| Mistakes after an edit, including the 0.2-second pause | 0.43 s |
-| Hover | 0.14 s |
-| Go to definition | 0.004 s |
-| Find references | 0.07 s |
-| Outline | 0.004 s |
-| Format | 0.01 s |
-| Rename | 0.56 s |
-
-An answer can take longer if a check is compiling a program at that moment. The slowest one here took 0.8 seconds.
-
-The first check reads the whole project. It took 0.7 seconds here, and 3.6 seconds for all 404 Slop files in this repository. The server used 150 MB of memory for the smaller project and 420 MB for the repository.
+| Mistakes after an edit, including the pause | 282 ms |
+| Hover | 111 ms |
+| Go to definition | 5 ms |
+| Find references | 56 ms |
+| Outline | 5 ms |
+| Format | 10 ms |
+| Rename | 467 ms |

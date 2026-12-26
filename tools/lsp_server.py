@@ -4,6 +4,7 @@ import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
 import contextlib
+from copy import copy
 import ctypes
 import difflib
 import gc
@@ -20,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote_to_bytes
 
+import changes
 import cover
 from cover import Commands
 from edits import above
@@ -33,8 +35,8 @@ import receipt
 import refs
 from rename import choose, joined, load, permit, repository, spelling
 
-# How long to wait after a change before checking, in seconds. Somebody who types would only stop the check again.
-PAUSE = .2
+# Check a single edit promptly. Give a burst of keystrokes more time to settle.
+PAUSE, TYPING = .1, .2
 # The longest header of a message, the most suggestions for a hole, and after how many answers to look for garbage.
 HEADER, FITS, SWEEP = 4096, 200, 40
 # How often to look whether the copy of a project is still there, in seconds.
@@ -76,7 +78,7 @@ class Lines:
     def place(self, offset, unit):
         line = bisect_right(self.starts, offset) - 1
         text = self.source[self.starts[line]:offset]
-        return {"line": line, "character": len(text) if unit == "utf-8" or text.isascii() else width(text.decode(errors="replace"), unit)}
+        return {"line": line, "character": len(text) if unit == "utf-8" or text.isascii() else width(text.decode(errors="surrogateescape"), unit)}
 
     def offset(self, place, unit):
         """The byte at a position. A line or a column that doesn't exist means the nearest one that does."""
@@ -106,11 +108,12 @@ def column(line, character, unit):
         while 0 < character < len(line) and line[character] & 0xC0 == 0x80:
             character -= 1
         return character
-    shown, count = line.decode(errors="replace"), 0
+    # An unreadable byte on disk still occupies just one byte when we turn a position back into an offset.
+    shown, count = line.decode(errors="surrogateescape"), 0
     for index, one in enumerate(shown):
         count += width(one, unit)
         if count > character:
-            return len(shown[:index].encode())
+            return len(shown[:index].encode(errors="surrogateescape"))
     return len(line)
 
 
@@ -301,7 +304,8 @@ class Document:
     """One version of an open file. Only its path can change, because a link can lead somewhere else later."""
 
     def __init__(self, uri, path, version, source, opened, older=()):
-        self.uri, self.path, self.version, self.source, self.opened = uri, path, version, source, opened
+        self.uri, self.path, self.source, self.opened = uri, path, source, opened
+        self.version = version if type(version) is int else None
         # The versions before this one that nobody has read yet.
         self.older = older
 
@@ -410,6 +414,32 @@ class View(Project):
     def basis(self):
         """What a proof depends on."""
         return dict(self.have), self.now[True], self.info
+
+    def reuse(self, path, source):
+        """Keep the comparison data of intact declarations, even if an edit moved them to another line.
+
+        The compiler still parses the entire file and checks all its callers. Only the words and shapes
+        that slop changes collects for each declaration are independent of its surroundings.
+        """
+        old = self.good.get(path)
+        name = os.path.relpath(path, self.disk.root)
+        if old is None or old == source or (name, source) in self.items or (name, old) not in self.items:
+            return
+        rows = self.declarations(self.copied(path), source)
+        if isinstance(rows, str):
+            return
+        known = {(item.public, old[item.node.start:item.node.end]): item for item in self.items[name, old]}
+        file, items = names.File(name, source), []
+        for row in rows:
+            node = row.node
+            previous = known.get((row.public, source[node.start:node.end]))
+            if previous is None:
+                items.append(changes.Item(name, file, node, row.public))
+            else:
+                item = copy(previous)
+                item.node, item.line = node, file.position(node.start)[0]
+                items.append(item)
+        self.items[name, source] = items
 
     def link(self, folder):
         """Another copy, for a command that needs it to stay the same. New versions of a file don't change it, because they're new files."""
@@ -631,6 +661,7 @@ class Server(mcp_server.Server):
         # Every question starts with the project of its file.
         super().__init__(None, input, output)
         self.folder, self.args = folder, args
+        self.disconnected = False
         self.state, self.left, self.unit, self.client = "new", 1, "utf-16", {}
         # The folders in the editor as it spells them, and where links lead from there now.
         self.folders, self.real = [os.path.abspath(args.root)] if args.root else [], []
@@ -665,6 +696,10 @@ class Server(mcp_server.Server):
             yield from self.decoded(body)
             if self.state == "gone":
                 return
+        if self.alone():
+            # Pipes inherited by another process don't mean that the editor can still use a pending answer.
+            self.notice("exit", {})
+            return
         # Whoever only closes the input can still wait for answers, but not for a check.
         self.disturb(None)
 
@@ -892,6 +927,8 @@ class Server(mcp_server.Server):
         with self.lock:
             self.edits += 1
             self.failures = 0
+            if wait == PAUSE and (self.due is not None or self.checking):
+                wait = TYPING
             self.due = None if wait is None else time.monotonic() + wait
             if self.checking:
                 self.checking.stop()
@@ -1014,7 +1051,7 @@ class Server(mcp_server.Server):
         if not skip:
             try:
                 self.refresh(documents)
-                if document := documents.pop(asked(params, "textDocument", "uri"), None):
+                if document := documents.pop(member(params, "textDocument", "uri"), None):
                     # If the same file is open twice, this is the one that the question is about.
                     documents[document.uri] = document
                 result = ANSWERS[method](self, params, documents)
@@ -1040,7 +1077,8 @@ class Server(mcp_server.Server):
             else:
                 self.reply(id, result)
         except (OSError, ValueError):
-            # The editor is gone.
+            # Wake the reader too. A closed pipe is an editor disconnect, even if we noticed it while answering.
+            self.disconnected = True
             os.kill(os.getpid(), signal.SIGTERM)
         self.answered += 1
         if self.answered > SWEEP:
@@ -1058,7 +1096,8 @@ class Server(mcp_server.Server):
         if problem.module and problem.start is not None:
             view = next((view for view in self.views.values() if problem.module.path.startswith(view.root + os.sep)), None)
             if view:
-                message = f"{view.label(problem.module.path)}:{'%d:%d' % problem.module.position(problem.start)}: {message}"
+                place = Lines(problem.module.source).place(problem.start, self.unit)
+                message = f"{view.label(problem.module.path)}:{place['line'] + 1}:{place['character'] + 1}: {message}"
         return message
 
     def cancel(self, id):
@@ -1574,18 +1613,26 @@ class Server(mcp_server.Server):
             row, rows = self.mistake(lines[path], *mistake), found.setdefault(self.uri(os.path.join(root, path)), [])
             if row not in rows:
                 rows.append(row)
-        for path, source in [*view.now[False].items(), *view.now[True].items()]:
+        # The compiler reads the external library. Parse its declarations only when a question needs them.
+        for path, source in view.now[False].items():
             if source not in view.trees:
                 # In a big project this takes seconds, but only once.
                 view.declarations(path, source)
                 step()
         # Questions that come while there's a syntax error need these.
+        for path, source in contents.items():
+            view.reuse(path, source)
         self.readable(view, documents, contents)
         edited, inside = ({below(path, root) for path in files if not limited(view, path)} for files in (contents, self.own(view, contents)))
         # The copy doesn't have the text of these.
         others = {below(one.path, root) for one in documents.values() if one.path and one.path not in contents}
         # As if the open files were new, so that everything that uses them is worth checking. In a project inside of this one, imports start somewhere else.
-        problems, unchecked, _ = tools.compiled(tools.changing(), {path: entry for path, entry in now.items() if path not in edited}, now, False, lambda path: self.home(os.path.join(root, path)) == root)
+        work = tools.changing()
+        try:
+            problems, unchecked, _ = tools.compiled(work, {path: entry for path, entry in now.items() if path not in edited}, now, False, lambda path: self.home(os.path.join(root, path)) == root)
+        finally:
+            # Both copies point back at the comparison. Don't keep every edited tree until the editor falls quiet.
+            work.old = work.new = None
         for row in problems:
             file = os.path.join(view.root, row["file"])
             if below(file, view.root) is None or row["file"] in others:
@@ -1731,7 +1778,7 @@ def main():
     if not (begun := mcp_server.begin(parser, "slop lsp")):
         return 2
     args, input, output = begun
-    code = 0
+    code, server = 0, None
     try:
         cover.handle_signals()
         with cover.temporary(".slop-lsp.", ignore_cleanup_errors=True) as folder:
@@ -1739,7 +1786,7 @@ def main():
             server.run()
             code = server.left
     except SystemExit as stop:
-        code = stop.code
+        code = server.left if server and server.disconnected and stop.code == 128 + signal.SIGTERM else stop.code
     os._exit(code)
 
 
