@@ -1098,8 +1098,7 @@ class Changes:
                                   + [place for place in extra if place[0] in receipt.source.modules])]
         commands = cover.Commands()
         self.receipts.append(SimpleNamespace(commands=commands))
-        python = [sys.executable, "-E", *(["-s"] if os.environ.get("PYTHONUSERBASE") else []), *(["-B"] if sys.dont_write_bytecode else [])]
-        done = commands.run([*python, str(cover.ROOT / "lab/changed_contracts.py")], str(cover.ROOT), input=json.dumps(request).encode())
+        done = commands.run([*cover.PYTHON, str(cover.ROOT / "lab/changed_contracts.py")], str(cover.ROOT), input=json.dumps(request).encode())
         try:
             data = json.loads(done.stdout)
             return (data["answers"], data["laws"]) if laws else (data, [])
