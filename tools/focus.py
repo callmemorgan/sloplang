@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from bootstrap.sources import BUILTINS, CORE, HOST, HOST_RECEIVERS, compiler_path, compiler_source
+from bootstrap.sources import BUILTINS, COMPILER_SERVICES, CORE, HOST, HOST_RECEIVERS, compiler_path, compiler_source
 from tools.diagnostics import Diagnostic, edit_error, locate, native
 
 
@@ -335,7 +335,7 @@ class Program:
         self.entry_path = None
         self.std_path = Path(std_root).absolute() if std_root is not None else None
         self.std_root = None
-        self.abi = BUILTINS if file is not None else BUILTINS | HOST
+        self.abi = BUILTINS if file is not None else BUILTINS | COMPILER_SERVICES | HOST
         self.modules = {}
         if file is None:
             self.flags = ["--compiler"]

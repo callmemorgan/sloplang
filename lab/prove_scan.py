@@ -183,6 +183,7 @@ def prelude_signatures(functions):
     match functions.get("prelude"):
         case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
               ("block", *common,
+               ("branch", ("call", "compiler_mode"), ("block", *compiler)),
                ("branch", ("both", ("both", ("call", "compiler_mode"), ("call", "has_request")),
                            ("compare", ("call", "type_id", ("call", "TNamed", ("string", '"CompilerState"'))),
                             "!=", ("number", "0"))),
@@ -215,7 +216,8 @@ def prelude_signatures(functions):
             ("call", "service", ("add", var("mask"), ("number", str(NATIVE_BIT))), *strings)):
         raise ValueError("unsupported native registration")
     signatures = []
-    for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy),
+    for scope, sites in (("core", core), ("common", common), ("compiler", compiler),
+                         ("host", host), ("legacy", legacy),
                          ("library", library_sites(functions))):
         bindings = {}
         for site in sites:

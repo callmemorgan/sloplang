@@ -358,7 +358,7 @@ static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, boo
     if (p->kind == PT_DIR && (w->pool->flags & PT_FOLLOW)) {
         for (PtItem *q = p; q->depth;) {
             q = q->parent;
-            if (q->stat->dev == s.st_dev && q->stat->inode == s.st_ino) {
+            if (q->stat->dev == (uintmax_t)s.st_dev && q->stat->inode == s.st_ino) {
                 pt_error(p, ELOOP);
                 break;
             }
@@ -405,7 +405,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
     else if (limited) {
         // The path may have changed between enumeration and open. Don't
         // attribute a replacement's bytes to the original file.
-        if (s.st_dev != limited->stat->dev || s.st_ino != limited->stat->inode) *error = EAGAIN;
+        if ((uintmax_t)s.st_dev != limited->stat->dev || s.st_ino != limited->stat->inode) *error = EAGAIN;
         else pt_metadata(limited, &s);
     }
     if (!*error && limit == SIZE_MAX && (uintmax_t)s.st_size >= SIZE_MAX) *error = EOVERFLOW;

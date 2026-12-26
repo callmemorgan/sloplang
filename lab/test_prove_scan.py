@@ -162,6 +162,9 @@ class ScanProof(unittest.TestCase):
             (b'type_id(TNamed("CompilerState"))!=0', b'type_id(TRecordLoan("CompilerState"))!=0',
              "unsupported prelude"),
             (b'compiler_mode() && has_request() &&', b'compiler_mode() &&', "unsupported prelude"),
+            (b'if compiler_mode() { provide("Bytes","","compiler_image")',
+             b'if true { provide("Bytes","","compiler_image")', "unsupported prelude"),
+            (b'"compiler_image"', b'"compiler_image contains"', "contains declaration"),
             (b'provide(result,args,names)', b'provide(result,names,args)', "service registration"),
             (b'service(mask+1024,result,args,names)', b'service(mask+1024,names,args,result)',
              "native registration"),
@@ -216,6 +219,8 @@ class ScanProof(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
         name = b"x" * 200
+        changed = self.source.replace(b'"compiler_image"', b'"' + name + b'"', 1)
+        self.assertEqual(scan.verify(changed)["longest_provide_input"], len(name))
         changed = self.source.replace(b'"proc_batch_in"', b'"' + name + b'"', 1)
         self.assertEqual(scan.verify(changed)["longest_provide_input"], len(b"0N_") + len(name))
 

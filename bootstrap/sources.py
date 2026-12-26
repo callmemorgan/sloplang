@@ -378,6 +378,7 @@ RECEIVERS = {"contains", "starts_with", *CURSOR, *COMPILER}
 
 # The live compiler defines the old CURSOR and COMPILER operations in Slop.
 # Keep the older dictionaries above only for the frozen first-build checks.
+COMPILER_SERVICES = {"compiler_image": ([], "Bytes")}
 HOST = {
     "ensure": (["Bool", "Bytes"], "Unit"),
     "reject": ([], "Unit"),

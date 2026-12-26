@@ -553,7 +553,7 @@ int main(int argc, char **argv) {
     def test_primitive_signatures(self):
         from bootstrap.compiler import bridge_source
         from bootstrap.seed import TYPES
-        from bootstrap.sources import (BUILTINS, COMPILER, CORE, CURSOR, HOST, HOST_RECEIVERS,
+        from bootstrap.sources import (BUILTINS, COMPILER, COMPILER_SERVICES, CORE, CURSOR, HOST, HOST_RECEIVERS,
                                        NATIVE_ONLY, RECEIVERS, SYSTEM)
         from tools.focus import declarations
 
@@ -578,7 +578,7 @@ int main(int argc, char **argv) {
             "add_parameter": (["mut Compiler", "Type"], "Unit"),
         }
         self.assertTrue(replaced <= COMPILER.keys())
-        live = {k: v for k, v in expected.items() if k not in replaced} | HOST | typed
+        live = {k: v for k, v in expected.items() if k not in replaced} | COMPILER_SERVICES | HOST | typed
         for source, routine in ((bridge_source().encode(), "prelude"), (self.source, "prelude"),
                                 (self.source, "host_services"), (self.source, "core_services"),
                                 (self.source, "library_services")):
@@ -625,7 +625,8 @@ int main(int argc, char **argv) {
                 self.assertFalse(slop_names.intersection(replaced))
                 self.assertFalse((COMPILER.keys() - replaced | CURSOR.keys() | typed.keys()) - slop_names)
             else:
-                surface = expected if source == self.source else {k: v for k, v in expected.items() if k not in SYSTEM}
+                surface = (expected | COMPILER_SERVICES if source == self.source else
+                           {k: v for k, v in expected.items() if k not in SYSTEM})
                 self.assertEqual(found, surface)
                 self.assertEqual(receivers, RECEIVERS)
 
