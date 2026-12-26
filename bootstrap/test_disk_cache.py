@@ -383,6 +383,23 @@ fn main()->Unit = relay()
         self.assertEqual(self.paired(source=cycle)["reused"], 2)
         self.assertEqual(self.paired(source=plain)["reused"], 2)
 
+    def test_a_cached_path_can_start_or_stop_returning_to_a_callback(self):
+        plain = b"""type Step = fn(usize)->usize !{}
+fn invoke(f:Step,n:usize)->usize = f(n)
+fn relay(n:usize)->usize = start(n)
+fn leaf(n:usize)->usize = n
+fn start(n:usize)->usize = if n==0 then 0 else 1+invoke(leaf,n-1)
+fn main()->usize = start(5)
+"""
+        cycle = plain.replace(b"invoke(leaf,", b"invoke(relay,")
+        for i, source in enumerate((plain, cycle, plain)):
+            with self.subTest(edit=i):
+                meta = self.paired(source=source)
+                if i:
+                    self.assertGreaterEqual(meta["reused"], 3)
+                code = self.invoke(source=source).stdout
+                self.assertEqual(b"recursion limit exceeded in invoke" in code, source == cycle)
+
     def test_compare_helpers_and_discovered_generic_instances(self):
         src = b"""type Pair = {n:usize}
 fn eq(a b:Pair)->Bool = a==b

@@ -472,7 +472,7 @@ fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
  }
  functions(true)
  if !compiler {
-  emit_guards(file)
+  emit_guards(file,driver)
   emit_adapters()
   emit_visitors(file)
  }

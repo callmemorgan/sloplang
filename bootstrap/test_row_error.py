@@ -94,18 +94,13 @@ fn main()->Unit = ()
             with self.subTest(mode=label):
                 self.assertEqual(self.run_checked(self.traced(source), 1), LINES)
 
-    def test_only_the_callback_version_needs_a_second_guarded_entry(self):
+    def test_none_of_the_three_versions_can_reenter_the_fold(self):
         exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "limited"
         for label, source in row_spellings().items():
             with self.subTest(mode=label):
                 generated = self.compile(source)
-                self.assertIn(b"recursion limit exceeded in try_fold_at", generated)
+                self.assertNotIn(b"slop_stack_enter(", generated)
                 build_c(exe, b"#define SLOP_RECURSION_LIMIT 1\n" + generated)
                 result = subprocess.run([exe], capture_output=True, timeout=10)
-                if label == "map_error":
-                    self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertEqual(result.stderr, b"Slop runtime error: recursion limit exceeded in map_error\n")
-                    self.assertFalse(result.stdout)
-                else:
-                    self.assertEqual((result.returncode, result.stderr), (0, b""))
-                    self.assertEqual(result.stdout.decode().splitlines(), LINES)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(result.stdout.decode().splitlines(), LINES)

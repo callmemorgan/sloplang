@@ -30,7 +30,7 @@ These are medians in milliseconds from nine trials on a Ryzen 9 9900X3D, pinned 
 | Clang | 16,777,216 | Sum | 16.755 | 17.284 | 17.119 | 17.031 |
 | Clang | 16,777,216 | Overflow | 16.663 | 17.306 | 17.115 | 17.072 |
 
-For the larger input all four returned 1,192,505,072 on success and row 16,777,212 on failure. Peak RSS across these sum runs ranged from about 3,000 to 3,200 KiB, including the input batch and driver. With GCC, the pipeline executable's `.text` section was 2,556 bytes, against 2,124 for the Slop loop, 2,017 for C++ and 2,031 for Rust. These sizes include the driver. The pipeline includes the [indirect call guard](../../bootstrap/README.md#runtime-checks). The workload fits a particular memory and branch pattern, so these rankings may differ on other data or hardware.
+For the larger input all four returned 1,192,505,072 on success and row 16,777,212 on failure. Peak RSS across these sum runs ranged from about 3,000 to 3,200 KiB, including the input batch and driver. With GCC, the pipeline executable's `.text` section was 2,556 bytes, against 2,124 for the Slop loop, 2,017 for C++ and 2,031 for Rust. These sizes include the driver. The compiler used for this measurement included an [indirect call guard](../../bootstrap/README.md#runtime-checks) in the pipeline. The workload fits a particular memory and branch pattern, so these rankings may differ on other data or hardware.
 
 ## Allocation checks
 
@@ -70,7 +70,7 @@ Each build selected 1,786,570 of the 16,777,216 rows. The sum was 1,092,862,823.
 | GCC 16.2.1 | 19.451 | 19.319 | 19.381 | 19.346 | 2,908 / 2,188 |
 | Clang 23.1.7 | 37.187 | 37.674 | 37.272 | 37.548 | 2,789 / 2,360 |
 
-These are medians over 12 trials on the same model of processor, pinned to logical CPU 4, using `-O3`. Code size includes the driver. The callback version also includes the indirect call guard. The close timings within each build are specific to this workload. The two compilers produced substantially different timings on the same input.
+These are medians over 12 trials on the same model of processor, pinned to logical CPU 4, using `-O3`. Code size includes the driver. The callback version in this measurement also included the indirect call guard. The close timings within each build are specific to this workload. The two compilers produced substantially different timings on the same input.
 
 ### Three token measures at M13
 
@@ -138,7 +138,7 @@ All four implementations selected 1,786,570 of 16,777,216 rows. They returned 1,
 | Clang overflow, ms | 39.822 | 37.783 | 37.510 | 37.514 |
 | Clang `.text` bytes | 2,869 | 2,692 | 2,789 | 2,360 |
 
-These are medians over 12 trials at `-O3`, pinned to logical CPU 4 on the same host. Code sizes include the driver. The `match` and guard versions ran close to the loop on this data. The `map_error` version took longer with both compilers. The generated C enters a [stack guard](../../bootstrap/README.md#runtime-checks) for `map_error` on each selected row, even when the addition succeeds. The error callback itself runs only on failure. The measurements include other code generation differences too.
+These are medians over 12 trials at `-O3`, pinned to logical CPU 4 on the same host. Code sizes include the driver. The `match` and guard versions ran close to the loop on this data. The `map_error` version took longer with both compilers. In this measurement, the generated C entered a [stack guard](../../bootstrap/README.md#runtime-checks) for `map_error` on each selected row, even when the addition succeeded. The error callback itself runs only on failure. The measurements include other code generation differences too.
 
 ### Three token measures at M15
 
@@ -183,7 +183,7 @@ These medians cover 20 trials of 16,777,216 input rows on a Ryzen 9 9900X3D, pin
 | Clang overflow, ms | 37.496 | 38.643 | 37.542 | 37.410 |
 | Clang `.text` bytes | 2,644 | 2,853 | 2,644 | 2,360 |
 
-The fold still checks its stack budget. Only `map_error` takes another guarded entry on each selected row. Its callback runs only on failure. The [one-entry test](../../bootstrap/test_row_error.py) checks this distinction. The [library helper](../../std/stream.slop) evaluates both arguments in order and constructs the wrapper only on error. Timing differences also depend on the compiler and the input.
+The compiler used for these measurements checked the stack budget on entry to the fold and again on each call to `map_error`. The current compiler can rule out recursion in all three versions, so it skips both checks. The [one-entry test](../../bootstrap/test_row_error.py) checks all three versions with the recursion limit set to one. The error callback runs only on failure. The [library helper](../../std/stream.slop) evaluates both arguments in order and constructs the wrapper only on error. Timing differences also depend on the compiler and the input.
 
 **Whole source.** The Slop compiler and handwritten C stayed unchanged. The separate stream module grew from 321 to 405 tokens on `o200k_base` and from 322 to 408 on `cl100k_base`.
 

@@ -123,6 +123,10 @@ def target_checks(program, report):
             check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
                       '"proof worker layout mismatch");\n')
     if "recursion_limit" in report:
+        # The proof reserves space for every indirect call. In a closed
+        # program the compiler may have ruled out every cycle and omitted
+        # the header that defines the limit.
+        check += '#include "recursion.h"\n'
         limit = report["recursion_limit"]
         check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'
     return check

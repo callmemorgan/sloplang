@@ -16,7 +16,7 @@ fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
 fn prepare_bodies(mut self:Compiler,program:usize)->Unit = entry_point(program)
 
 // This intermediate bootstrap compiler only builds the live compiler.
-fn emit_guards(mut self:Compiler,file:usize)->Unit =
+fn emit_guards(mut self:Compiler,file:usize,closed:Bool)->Unit =
  error_at(file,"use the live compiler for ordinary programs")
 
 // The v4 bridge predates usize_max. Its 32-bit layout limit is INT32_MAX / 4.

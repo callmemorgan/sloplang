@@ -179,13 +179,25 @@ fn main()->Unit !{io} ensures stdout=="AAA" = {
         self.assertEqual(r["frames_per_group"], 128)
         self.verify(RECURSION.replace("left-1", "left"), "recursive_decrease")
         self.verify(RECURSION.replace("127", "128"), "recursion_limit", target="wasm32-wasi")
-        # The caller now has its own runtime guard too.
+        # The verifier also budgets a frame for the acyclic caller.
         changed = RECURSION.replace("= if down(Node(down),127)==127 then 0 else 1",
                                     "= { let f:Walk=down\n if f(Node(down),127)==127 then 0 else 1 }")
         r = self.verify(changed, "recursion_limit", target="wasm32-wasi")
         self.assertEqual((r["frames"], r["outcome"]["rank"]), (127, 127))
         _, safe = self.verify(changed.replace("127", "126"), target="wasm32-wasi")
         self.assertEqual(safe["frames_per_group"], 127)
+
+    def test_an_acyclic_executable_and_an_open_library(self):
+        code, report = self.verify(MAPPERS)
+        self.assertNotIn(b"slop_stack_enter(", code)
+        self.assertIn(b"SLOP_RECURSION_LIMIT >= 512", code)
+        self.assertEqual(report["recursion_limit"], 512)
+        self.entry.write_text("""pub type Step = static fn(u8)->u8 !{}
+pub fn apply(f:Step,n:u8)->u8 !{} ensures out==f(n) = f(n)
+""")
+        command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry, subject="apply")
+        library = verified.native([*command, "--proof-library"])["candidate_c"]
+        self.assertIn("recursion limit exceeded in apply", library)
 
     def test_anonymous_function_safety_and_parallel_substitution(self):
         self.native(MAPPERS)
@@ -430,7 +442,7 @@ fn main()->usize ensures out==1 = {
                     self.assertEqual(induction.frame_allowance(g, recursive, sites, limit), allowed,
                                      (mask, sites, limit))
 
-    def test_acyclic_invokers_consume_one_frame_each(self):
+    def test_the_proof_still_budgets_one_frame_per_acyclic_invoker(self):
         def chain(n):
             source = "".join(f"""type F{i} = static fn(u8)->u8 !{{}}
 fn relay{i}(n:u8)->u8 ensures out==n = {{

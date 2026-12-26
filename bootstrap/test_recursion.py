@@ -135,6 +135,56 @@ fn main()->Unit = {
             with self.subTest(mode=mode):
                 self.check([*command, mode, "1"], output)
                 self.check([*command, mode, "10000000"], error=name)
+        # Only the invoker counts, even though relay and via are also on the cycle.
+        self.check([*command, "callback", "4"], b"4\n")
+        self.check([*command, "callback", "5"], error="invoke")
+
+    def test_only_the_invoker_that_can_be_reentered_counts(self):
+        source = b"""type Step = fn(usize)->usize !{}
+fn outside(f:Step,n:usize)->usize = f(n)
+fn inside(f:Step,n:usize)->usize = f(n)
+fn walk(n:usize)->usize = if n==0 then 0 else 1+inside(walk,n-1)
+fn main()->Unit = print_num(outside(walk,parse_num(arg(0))))
+"""
+        code = self.generated(source)
+        self.assertEqual(code.count(b"slop_stack_enter("), 1)
+        self.assertIn(b"recursion limit exceeded in inside", code)
+        command = self.native(source, limit=3)
+        self.check([*command, "3"], b"3\n")
+        self.check([*command, "4"], error="inside")
+
+    def test_a_captured_lambda_can_close_a_cycle_across_callback_types(self):
+        source = b"""type First = fn(usize)->usize !{}
+type Second = fn(usize)->usize !{}
+fn first(f:First,n:usize)->usize = f(n)
+fn second(f:Second,n:usize)->usize = f(n)
+fn back(n:usize)->usize = {
+  let inc=1
+  if n==0 then 0 else first(|k| inc+second(back,k),n-1)
+}
+fn main()->Unit = print_num(back(parse_num(arg(0))))
+"""
+        code = self.generated(source)
+        self.assertEqual(code.count(b"slop_stack_enter("), 2)
+        self.assertIn(b"recursion limit exceeded in first", code)
+        self.assertIn(b"recursion limit exceeded in second", code)
+        command = self.native(source, limit=4)
+        self.check([*command, "2"], b"2\n")
+        self.check([*command, "3"], error="first")
+
+    def test_an_acyclic_callback_can_be_forwarded_to_a_captured_lambda(self):
+        source = b"""type Step[T] = fn(T)->T !{}
+fn invoke[T](x:T,f:Step[T])->T = f(x)
+fn relay[T](x:T,f:Step[T])->T = invoke(x,f)
+fn twice(x:usize)->usize = x*2
+fn main()->Unit = {
+  let inc=parse_num(arg(0))
+  print_num(relay(3,|n| n+inc))
+  print_num(relay(4,twice))
+}
+"""
+        self.assertNotIn(b"slop_stack_enter(", self.generated(source))
+        self.check([*self.native(source, limit=1), "2"], b"5\n8\n")
 
     def test_return_try_and_fallthrough_restore_depth(self):
         command = self.native(b"""

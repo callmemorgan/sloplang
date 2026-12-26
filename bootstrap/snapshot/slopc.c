@@ -1218,10 +1218,13 @@ static Bytes sl_cached(const Compiler * v_self, size_t v_id);
 static ty_CallEdges sl_call_edges(size_t v_n);
 static void sl_add_edge(ty_CallEdges v_graph, size_t v_from, size_t v_to);
 static void sl_finish_order(ty_CallEdges v_graph, Words v_seen, Words v_stack, Words v_order, size_t v_start);
-static Words sl_recursive_functions(const Compiler * v_self, size_t v_file);
+static ty_CallEdges sl_copy_heads(ty_CallEdges v_graph);
+static void sl_mark_cycles(ty_CallEdges v_graph, ty_CallEdges v_reverse, Words v_guarded);
+static void sl_connect_providers(const Compiler * v_self, size_t v_file, Words v_indices, ty_CallEdges v_graph, ty_CallEdges v_reverse);
+static Words sl_recursive_functions(const Compiler * v_self, size_t v_file, bool v_closed);
 static void sl_recursion_wrapper(Compiler * v_self, size_t v_id);
 static void sl_forward_args(Compiler * v_self, size_t v_params, bool v_declare_types);
-static void sl_emit_guards(Compiler * v_self, size_t v_file);
+static void sl_emit_guards(Compiler * v_self, size_t v_file, bool v_closed);
 static bool sl_slot_result(const Compiler * v_self);
 static void sl_set_slot_result(Compiler * v_self, bool v_on);
 static bool sl_stream_consumer(const Compiler * v_self, size_t v_id, size_t v_params);
@@ -6181,8 +6184,8 @@ static void sl_emit_translation(Compiler * v_self, bool v_driver) {
 (void)v_driver;
 size_t t_21;
 ty_Type t_52;
-size_t t_169;
-ty_Type t_179;
+size_t t_171;
+ty_Type t_181;
 {
 bool v_compiler = sl_compiler_mode(v_self);
 (void)v_compiler;
@@ -6240,7 +6243,7 @@ sl_code_part(v_self, v_d, v_start);
 sl_functions(v_self, true);
 if ((!v_compiler)) {
 {
-sl_emit_guards(v_self, v_file);
+sl_emit_guards(v_self, v_file, v_driver);
 sl_emit_adapters(v_self);
 sl_emit_visitors(v_self, v_file);
 }
@@ -6252,9 +6255,9 @@ sl_write(v_self, SL_BYTES("#include \"compile_driver.c\"\n"));
 } else {
 if (v_driver) {
 {
-bool v_input = (t_169 = sl_arg_count(v_self, SL_BYTES("main")), (t_169==((size_t)1)));
+bool v_input = (t_171 = sl_arg_count(v_self, SL_BYTES("main")), (t_171==((size_t)1)));
 (void)v_input;
-bool v_unit = (t_179 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_179, sl_TUnit())));
+bool v_unit = (t_181 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_181, sl_TUnit())));
 (void)v_unit;
 if (v_input) {
 {
@@ -20118,18 +20121,133 @@ require(v_fuel < before, "loop measure did not decrease");
 }
 }
 }
-static Words sl_recursive_functions(const Compiler * v_self, size_t v_file) {
+static ty_CallEdges sl_copy_heads(ty_CallEdges v_graph) {
+(void)v_graph;
+Words t_30;
+Words t_41;
+Words v_heads = sl_words(sl_word_len(v_graph.f_heads));
+(void)v_heads;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_word_len(v_heads);
+for (; v_i < stop; ++v_i) {
+sl_word_set(v_heads, v_i, (t_30 = v_graph.f_heads, sl_word_get(t_30, v_i)));
+}}
+return (t_41 = v_graph.f_links, sl_CallEdges(v_heads, t_41, v_graph.f_targets));
+}
+static void sl_mark_cycles(ty_CallEdges v_graph, ty_CallEdges v_reverse, Words v_guarded) {
+(void)v_graph;
+(void)v_reverse;
+(void)v_guarded;
+size_t t_44;
+size_t t_79;
+size_t t_99;
+size_t t_125;
+size_t t_145;
+{
+size_t v_n = sl_word_len(v_guarded);
+(void)v_n;
+Words v_seen = sl_words(v_n);
+(void)v_seen;
+Words v_stack = sl_words(((size_t)0));
+(void)v_stack;
+Words v_order = sl_words(((size_t)0));
+(void)v_order;
+{
+size_t v_i = ((size_t)1);
+size_t stop = v_n;
+for (; v_i < stop; ++v_i) {
+if (t_44 = sl_word_get(v_seen, v_i), (t_44==((size_t)0))) {
+{
+sl_finish_order(v_graph, v_seen, v_stack, v_order, v_i);
+}
+}
+}}
+Words v_marked = sl_words(v_n);
+(void)v_marked;
+Words v_component = sl_words(((size_t)0));
+(void)v_component;
+while (t_79 = sl_word_len(v_order), (t_79>((size_t)0))) {
+size_t before = sl_word_len(v_order);
+size_t v_id = sl_word_pop(v_order);
+(void)v_id;
+if (t_99 = sl_word_get(v_marked, v_id), (t_99==((size_t)0))) {
+{
+sl_word_truncate(v_component, ((size_t)0));
+sl_finish_order(v_reverse, v_marked, v_stack, v_component, v_id);
+if (t_125 = sl_word_len(v_component), (t_125>((size_t)1))) {
+{
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_word_len(v_component);
+for (; v_i < stop; ++v_i) {
+(t_145 = sl_word_get(v_component, v_i), sl_word_set(v_guarded, t_145, ((size_t)1)));
+}}
+}
+}
+}
+}
+require(sl_word_len(v_order) < before, "loop measure did not decrease");
+}
+}
+}
+static void sl_connect_providers(const Compiler * v_self, size_t v_file, Words v_indices, ty_CallEdges v_graph, ty_CallEdges v_reverse) {
 (void)v_self;
 (void)v_file;
-size_t t_13;
-size_t t_104;
-size_t t_119;
-size_t t_231;
-size_t t_266;
-size_t t_286;
-size_t t_312;
-size_t t_332;
-size_t v_n = (t_13 = sl_arity(v_self, v_file), add(t_13, ((size_t)1)));
+(void)v_indices;
+(void)v_graph;
+(void)v_reverse;
+size_t t_41;
+size_t t_56;
+bool t_111;
+{
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_file);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_file, v_i);
+(void)v_d;
+if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+{
+{
+size_t v_j = (t_41 = sl_signature_end(v_self, v_d), add(t_41, ((size_t)1)));
+size_t stop = v_d;
+for (; v_j < stop; ++v_j) {
+if ((sl_is_kind(v_self, v_j, sl_KVariable()) && (t_56 = sl_checked_node(v_self, v_j), (t_56==v_j)))) {
+{
+size_t v_target = sl_number_of(v_self, sl_child(v_self, v_j, ((size_t)0)));
+(void)v_target;
+if (v_target!=((size_t)0)) {
+{
+size_t v_from = sl_word_get(v_indices, sl_callback_id(v_self, sl_inferred_type(v_self, v_j)));
+(void)v_from;
+size_t v_to = sl_word_get(v_indices, v_target);
+(void)v_to;
+(t_111 = ((v_from!=((size_t)0)) && (v_to!=((size_t)0))), sl_ensure(t_111, SL_BYTES("missing callback provider")));
+sl_add_edge(v_graph, v_from, v_to);
+sl_add_edge(v_reverse, v_to, v_from);
+}
+}
+}
+}
+}}
+}
+}
+}}
+}
+}
+static Words sl_recursive_functions(const Compiler * v_self, size_t v_file, bool v_closed) {
+(void)v_self;
+(void)v_file;
+(void)v_closed;
+size_t t_16;
+size_t t_123;
+size_t t_138;
+ty_CallEdges t_253;
+ty_CallEdges t_257;
+size_t t_295;
+size_t t_305;
+size_t v_n = (t_16 = sl_arity(v_self, v_file), add(t_16, ((size_t)1)));
 (void)v_n;
 Words v_indices = sl_words((v_self->f_nodes).len);
 (void)v_indices;
@@ -20139,13 +20257,17 @@ ty_CallEdges v_reverse = sl_call_edges(v_n);
 (void)v_reverse;
 Words v_guarded = sl_words(v_n);
 (void)v_guarded;
+Words v_invokes = sl_words(v_n);
+(void)v_invokes;
+bool v_indirect = false;
+(void)v_indirect;
 {
 size_t v_i = ((size_t)1);
 size_t stop = v_n;
 for (; v_i < stop; ++v_i) {
 size_t v_d = sl_child(v_self, v_file, sub(v_i, ((size_t)1)));
 (void)v_d;
-if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+if ((sl_is_kind(v_self, v_d, sl_KFunction()) || sl_is_kind(v_self, v_d, sl_KCallback()))) {
 {
 sl_word_set(v_indices, v_d, v_i);
 }
@@ -20160,10 +20282,10 @@ size_t v_d = sl_child(v_self, v_file, sub(v_i, ((size_t)1)));
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
 {
-size_t v_j = (t_104 = sl_signature_end(v_self, v_d), add(t_104, ((size_t)1)));
+size_t v_j = (t_123 = sl_signature_end(v_self, v_d), add(t_123, ((size_t)1)));
 size_t stop = v_d;
 for (; v_j < stop; ++v_j) {
-if ((sl_is_kind(v_self, v_j, sl_KCall()) && (t_119 = sl_checked_node(v_self, v_j), (t_119==v_j)))) {
+if ((sl_is_kind(v_self, v_j, sl_KCall()) && (t_138 = sl_checked_node(v_self, v_j), (t_138==v_j)))) {
 {
 size_t v_target = sl_number_of(v_self, sl_child(v_self, v_j, ((size_t)0)));
 (void)v_target;
@@ -20171,7 +20293,19 @@ if (v_target!=((size_t)0)) {
 {
 size_t v_next = sl_word_get(v_indices, v_target);
 (void)v_next;
-if (((v_next==v_i) || sl_is_kind(v_self, v_target, sl_KCallback()))) {
+if (sl_is_kind(v_self, v_target, sl_KCallback())) {
+{
+if ((!v_closed)) {
+sl_word_set(v_guarded, v_i, ((size_t)1));
+} else {
+{
+v_indirect = true;
+sl_word_set(v_invokes, v_i, ((size_t)1));
+}
+}
+}
+}
+if (v_next==v_i) {
 sl_word_set(v_guarded, v_i, ((size_t)1));
 } else {
 if (v_next!=((size_t)0)) {
@@ -20189,47 +20323,26 @@ sl_add_edge(v_reverse, v_next, v_i);
 }
 }
 }}
-Words v_seen = sl_words(v_n);
-(void)v_seen;
-Words v_stack = sl_words(((size_t)0));
-(void)v_stack;
-Words v_order = sl_words(((size_t)0));
-(void)v_order;
+if (v_indirect) {
+{
+(t_253 = sl_copy_heads(v_graph), t_257 = sl_copy_heads(v_reverse), sl_mark_cycles(t_253, t_257, v_guarded));
+sl_connect_providers(v_self, v_file, v_indices, v_graph, v_reverse);
+Words v_cyclic = sl_words(v_n);
+(void)v_cyclic;
+sl_mark_cycles(v_graph, v_reverse, v_cyclic);
 {
 size_t v_i = ((size_t)1);
 size_t stop = v_n;
 for (; v_i < stop; ++v_i) {
-if (t_231 = sl_word_get(v_seen, v_i), (t_231==((size_t)0))) {
+if (((t_295 = sl_word_get(v_invokes, v_i), (t_295!=((size_t)0))) && (t_305 = sl_word_get(v_cyclic, v_i), (t_305!=((size_t)0))))) {
 {
-sl_finish_order(v_graph, v_seen, v_stack, v_order, v_i);
+sl_word_set(v_guarded, v_i, ((size_t)1));
 }
 }
 }}
-Words v_marked = sl_words(v_n);
-(void)v_marked;
-Words v_component = sl_words(((size_t)0));
-(void)v_component;
-while (t_266 = sl_word_len(v_order), (t_266>((size_t)0))) {
-size_t before = sl_word_len(v_order);
-size_t v_id = sl_word_pop(v_order);
-(void)v_id;
-if (t_286 = sl_word_get(v_marked, v_id), (t_286==((size_t)0))) {
-{
-sl_word_truncate(v_component, ((size_t)0));
-sl_finish_order(v_reverse, v_marked, v_stack, v_component, v_id);
-if (t_312 = sl_word_len(v_component), (t_312>((size_t)1))) {
-{
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_word_len(v_component);
-for (; v_i < stop; ++v_i) {
-(t_332 = sl_word_get(v_component, v_i), sl_word_set(v_guarded, t_332, ((size_t)1)));
-}}
 }
-}
-}
-}
-require(sl_word_len(v_order) < before, "loop measure did not decrease");
+} else {
+sl_mark_cycles(v_graph, v_reverse, v_guarded);
 }
 return v_guarded;
 }
@@ -20313,12 +20426,13 @@ sl_write(v_self, sl_spelling(v_self, v_group, v_j));
 }}
 }
 }
-static void sl_emit_guards(Compiler * v_self, size_t v_file) {
+static void sl_emit_guards(Compiler * v_self, size_t v_file, bool v_closed) {
 (void)v_self;
 (void)v_file;
-size_t t_51;
+(void)v_closed;
+size_t t_56;
 {
-Words v_guarded = sl_recursive_functions(v_self, v_file);
+Words v_guarded = sl_recursive_functions(v_self, v_file, v_closed);
 (void)v_guarded;
 bool v_header = false;
 (void)v_header;
@@ -20332,7 +20446,7 @@ if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
 size_t v_start = sl_code_offset(v_self);
 (void)v_start;
-if (t_51 = sl_word_get(v_guarded, SL_NEXT_PROVEN(v_i, ((size_t)1))), (t_51==((size_t)0))) {
+if (t_56 = sl_word_get(v_guarded, SL_NEXT_PROVEN(v_i, ((size_t)1))), (t_56==((size_t)0))) {
 sl_render(v_self, v_d, SL_BYTES("#define slop_body_$0 sl_$0\n"));
 } else {
 {

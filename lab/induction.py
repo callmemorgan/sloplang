@@ -58,8 +58,8 @@ def proof_order(graph):
 def frame_allowance(graph, recursive, invokers, limit):
     """Largest uniform rank budget after charging indirect call wrappers.
 
-    The runtime guards every function with an indirect call, even those
-    outside any cycle. A wrapper inside a recursive component already
+    Reserve a frame even if code generation can rule out a cycle through
+    an indirect call. A wrapper inside a recursive component already
     counts against that component's bound. Only nested groups add up.
     """
     groups = {s: recursive.get(s, (s,)) for s in graph}
