@@ -1,6 +1,6 @@
 # Testing Slop programs
 
-After [`make check`](../README.md#build-and-run), the [test runner](test.slop) calls `./slop build` for each selected program. Test builds verify by default. Run `./slop test --suite examples/contracts/tests.tsv --root examples/contracts` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The broader [example suite](../examples/tests.tsv) uses features outside the proof rules. Pass `--no-verify` to run it with the C toolchain alone. Only run suites you trust. There is no security sandbox.
+After [`make check`](../README.md#build-and-run), the [test runner](test.slop) calls `./slop build` for each selected program that needs to run. Test builds verify by default. Run `./slop test --suite examples/contracts/tests.tsv --root examples/contracts` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The broader [example suite](../examples/tests.tsv) uses features outside the proof rules. Pass `--no-verify` to run it with the C toolchain alone. Only run suites you trust. There is no security sandbox.
 
 ```sh
 ./slop test --list
@@ -37,28 +37,24 @@ To see which branches your tests run, use [`slop cover`](cover.md).
 
 ## Skip unchanged tests
 
-If a test passed and nothing it depends on has changed, the next run skips it.
+Slop can reuse a passing test across worktrees when its checked effect row is empty and its inputs are deterministic. For example, run this command twice in a row on Linux with Python and Z3 installed. On the second run, `increment` can reuse its earlier pass. `echo` reads and writes bytes, so it runs every time.
 
 ```text
-$ ./slop test --no-verify --suite build/tests.tsv --root .
-PASS hello  unchanged
-PASS port  unchanged
-2/2 passed, 2 unchanged
+$ ./slop test --suite examples/contracts/tests.tsv --root examples/contracts increment echo
+PASS increment  unchanged
+PASS echo
+2/2 passed, 1 unchanged
 ```
 
-Edit a file, and only the tests that import it run again. A test also runs again if you change its row in the suite, the timeout or the kind of proof. Any edit to Slop or its verifier reruns every test, and so does a new version of Python, Z3 or the C toolchain. So does changing the number of processors or setting a new limit on memory, stack, processor time or processes.
+Each lookup asks the compiler to resolve imports and check effects again. To be safe, the runner checks every function in the unit, including unused helpers. If any function has an effect such as `io`, `state`, `alloc`, `args` or `parallel`, the test runs. PCRE2 and `unpack` can load system libraries, so programs that use them run every time too.
 
-Some tests always run. The compiler knows which services a program can use, so Slop never skips one that can reach files, other programs, the clock or environment variables. Two of the [contract examples](../examples/contracts/tests.tsv) can read the clock, for instance. PCRE2 functions and `unpack` load a system library, so programs that use them always run too. The same goes for a test that uses workers and expects an error, since two workers can fail in either order. A failed test always runs again, and so does one that needed a retry to pass.
+[The cache key](../design/shared-cache.md) includes the checked definitions and their contracts, the generated C, target, tools, proof mode, test name, arguments, stdin, expected outputs, exit status and timeout. Editing a helper can change the result even if its contract stays the same. Comments and line shifts usually leave the key unchanged. Reverting an edit can bring back an earlier pass.
 
-If Slop can't tell whether its tools are still the same, it runs every test and saves no results. This happens when `CC`, `SLOPC` or `PYTHON` names a script, when an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` is set or when a tool changes during the run. A file size limit also turns skipping off. Skipping works only on Linux. Programs with more than about 150 KB of source always run because the compiler's description of them is too long for the runner.
+Pass `--all` to force a fresh run. Before the build starts, a forced run replaces any earlier pass for the same key with a pending record. Only a test that passes on its first try can save a new pass. The runner checks files, links and tools around the build and drops the result if anything changed. A newer run can take over a pending record, so an older pass can't hide a newer failure. Prebuilt programs (`--built`) always run.
 
-Pass `--all` to run every test. The release checks do. `--built` never skips a test, because nothing says what a prebuilt program was built from.
+The runner needs Linux and Python to reuse results. You can still run unverified tests without Python. A test also runs if the runner can't identify the tools, if the compiler's description is too large for the runner to capture, or if the store is unavailable. Using a script as a tool, setting a file size limit or setting an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` can also turn reuse off.
 
-The runner keeps its records in Slop's own `build/tests` directory for 30 days. Each record holds [a copy of the source files](saved_passes.slop) and the settings, and the runner compares all of them before skipping a test. You can delete the directory whenever no tests are running.
-
-A crash or power failure never makes the runner skip a test after it has reported a failure. [A simulation](saved_passes_test.slop) stops it at every step of saving or removing a result and cuts the power. The runner needs to remove the old result when a test fails. If it can't, for example because the disk is broken, it prints a warning such as `cannot remove the saved result of hello`. Pass `--all` to the next run in that case.
-
-You can edit files while the tests run. If a file, folder or link on the path to the source is changed or swapped, even if it's put back, the runner doesn't save a result for the tests that use it. It can't detect a mount or a folder that is put back and then gets another new file. Changing a folder's permissions during a run only makes the tests run again.
+The [shared store](../design/shared-cache.md#where-the-records-live) holds keys and small status records. Source snapshots stay in memory. The runner ignores old records in `build/tests`. Keep the store in a private directory outside any checkout, and share it only with worktrees and tools you trust. Set `SLOP_CACHE_MAX_GB=0` to turn the store off.
 
 ## Isolated workers
 
@@ -140,7 +136,7 @@ Slop can't test a function in a few cases:
 
 ## Simulate crashes
 
-[`std.sim`](../std/sim.slop) simulates a computer for [tests that crash a program](../GUIDE.md#crash-a-program-in-a-test). It uses only memory, so `./slop test` can [skip such a test](#skip-unchanged-tests) until something changes and `./slop fuzz` can run it.
+[`std.sim`](../std/sim.slop) simulates a computer for [tests that crash a program](../GUIDE.md#crash-a-program-in-a-test). It keeps the simulated disk in memory, and you can run it with `./slop fuzz`. Tests that use state or allocation [always run](#skip-unchanged-tests).
 
 [The tests](test_sim.py) compare it with a real disk. They stop the real `replace_durable` before each of its steps or make that step fail, then check that the reply and the files left behind are the same. They also stop [the real job runner](../examples/jobs.slop) at each of the 36 steps of its saves and start it again. The commands run the same number of times as in the simulation and the record matches. We can't cut the power in a test, so the rules for power failures come from how journaling file systems such as ext4 and XFS work.
 

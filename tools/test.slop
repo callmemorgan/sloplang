@@ -1,19 +1,18 @@
 // Each case names a trusted Slop program. The suite is data, with no shell
 // expansion, interpolation or default acceptance of an unexpected exit.
-use std.files.{Disk,load,save}
 use std.fs.{replace_durable}
 use std.io.{read,FileError}
 use std.process.{Status,Report,Batch,batch,capture_for,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
 use std.utf8.{feed_utf8,finish_utf8,utf8_check}
-use tools.saved_passes.{Left,field,unchanged,add_paths,forget,list_files,record_name,same_files,steady}
+use tools.saved_passes.{field,unchanged,add_paths,list_files,same_files,ticket}
 
-type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
+type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize,memo:Bytes}
 type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize,policy:Bytes,all:Bool}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Bytes =
-  "usage: slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs.\nA test that passed is skipped until something it depends on changes. Use --all to run every test."
+  "usage: slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs.\nOnly passing tests with no effects can be skipped. Use --all to run every test."
 
 fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut file="examples/tests.tsv"
@@ -179,7 +178,7 @@ fn load_suite(opts:Options,names:WordMap,mut cases:Vec[Case],mut arguments:Vec[B
         Ok(parts) => {
           let first=arguments.len
           for a in 6..parts.len { arguments.push(parts[a]) }
-          let item=Case(parts[0],parts[1],parts[2],parts[3],parts[4],parse_num(parts[5]),first,arguments.len)
+          let item=Case(parts[0],parts[1],parts[2],parts[3],parts[4],parse_num(parts[5]),first,arguments.len,"")
           if map_has(seen,item.name) {
             problem=join_bytes("duplicate test ",item.name)
             return ()
@@ -359,38 +358,14 @@ fn settings(opts:Options,item:Case,in arguments:Vec[Bytes])->Bytes = {
   let dst=buffer()
   field(dst,env_value("SLOP_TEST_TOOLS"))
   field(dst,opts.policy)
-  field(dst,opts.root)
-  field(dst,real_path(opts.root))
-  field(dst,opts.standard)
-  field(dst,library(opts))
   field(dst,number_text(opts.timeout))
   field(dst,item.name)
-  field(dst,item.source)
   field(dst,item.input)
   field(dst,item.output)
   field(dst,item.errors)
   field(dst,number_text(item.code))
   for i in item.first..item.end { field(dst,arguments[i]) }
   buf_take_bytes(dst)
-}
-
-fn record_file(opts:Options,item:Case)->Bytes = {
-  let key=buffer()
-  field(key,real_path(opts.file))
-  field(key,opts.policy)
-  field(key,item.name)
-  record_name(buf_take_bytes(key))
-}
-
-fn stored(name:Bytes)->Bytes = join_bytes(env_value("SLOP_TEST_STORE"),join_bytes("/",name))
-
-// Skip a test if its last run passed and nothing it depends on has changed.
-fn skippable(opts:Options,item:Case,in arguments:Vec[Bytes])->Bool = {
-  if opts.all || opts.built!="" || env_value("SLOP_TEST_TOOLS")=="" { return false }
-  match read(stored(record_file(opts,item))) {
-    Ok(record) => unchanged(record,settings(opts,item,arguments)),
-    Err(e) => false
-  }
 }
 
 // The compiler uses the std directory next to its own build directory.
@@ -407,7 +382,8 @@ fn query(opts:Options,mode:Bytes,in cases:Vec[Case],in slots:Vec[usize])->Vec[Re
   for k in 0..slots.len {
     let mut command=Vec[Bytes]()
     command.push(env_value("SLOP_TEST_COMPILER"))
-    command.push(mode)
+    command.push("--module-map")
+    if mode=="tree" { command.push("--proof-tree") }
     command.push("--json")
     command.push("--no-verify")
     command.push("--file")
@@ -423,32 +399,59 @@ fn query(opts:Options,mode:Bytes,in cases:Vec[Case],in slots:Vec[usize])->Vec[Re
   run_batch(queries,60000)
 }
 
-// Before building a test, note the files it is about to be built from. There
-// is no note for a test that can read a file, the clock or the environment.
+// The checked tree contains the closed effect row, the resolved calls and
+// all imported definitions. Pair each snapshot with its exact suite inputs.
+fn lookup(opts:Options,in cases:Vec[Case],in arguments:Vec[Bytes],first count:usize,replies:Strings)->Unit = {
+  let mut slots=Vec[usize]()
+  for j in 0..count { slots.push(first+j) }
+  let maps=query(opts,"tree",cases,slots)
+  let input=buffer()
+  for j in 0..count {
+    field(input,settings(opts,cases[first+j],arguments))
+    field(input,if maps[j].status==Exited(0) then maps[j].stdout else "")
+  }
+  let mut command=Vec[Bytes]()
+  command.push(env_value("SLOP_TEST_PYTHON"))
+  command.push("-I")
+  command.push("-S")
+  command.push(env_value("SLOP_TEST_HELPER"))
+  command.push(if opts.all then "force" else "lookup")
+  let reply=capture_for(command,buf_take_bytes(input),60000)
+  if reply.status!=Exited(0) || reply.stderr!="" || reply.stdout.len!=160*count { return () }
+  for j in 0..count {
+    text_set(replies,first+j,ticket(reply.stdout[160*j..160*(j+1)]))
+  }
+}
+
+// Bind a pending pass to the exact snapshot seen at lookup. Check the
+// revision after the first look at file identities, including symlink paths.
 fn note_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[Bytes])->Unit = {
   let mut slots=Vec[usize]()
-  for j in 0..window.count { slots.push(window.first+j) }
-  let maps=query(opts,"--module-map",cases,slots)
+  for i in window.first..window.first+window.count {
+    if cases[i].memo!="" { slots.push(i) }
+  }
+  if slots.len==0 { return () }
+  let maps=query(opts,"files",cases,slots)
   let mut noted=Vec[usize]()
-  for j in 0..window.count {
-    let item=cases[window.first+j]
+  for j in 0..slots.len {
+    let item=cases[slots[j]]
     if maps[j].status!=Exited(0) { continue }
     let note=list_files(settings(opts,item,arguments),item.source,real_path(opts.root),library(opts),maps[j].stdout)
     if note!="" {
-      text_set(window.notes,j,note)
-      noted.push(window.first+j)
+      text_set(window.notes,slots[j]-window.first,note)
+      noted.push(slots[j])
     }
   }
+  if noted.len==0 { return () }
   let looks=look(opts,window,noted)
-  for k in 0..noted.len { text_set(window.looks,noted[k]-window.first,looks[k].stdout) }
-  // Ask for the effects after noting the files, so that they belong to the
-  // contents in the note unless a file changes. Then nothing is saved.
-  let effects=query(opts,"--index",cases,noted)
+  let after=query(opts,"files",cases,noted)
   for k in 0..noted.len {
     let item=cases[noted[k]]
-    if effects[k].status!=Exited(0) || !steady(effects[k].stdout,real_path(item.source),item.code==0 && item.errors=="") {
-      text_set(window.notes,noted[k]-window.first,"")
-    }
+    let j=noted[k]-window.first
+    let prefix=join_bytes("{\"verification\":\"disabled\",\"revision\":\"",join_bytes(item.memo[96..160],"\""))
+    if looks[k].status==Exited(0) && after[k].status==Exited(0) && starts_with(after[k].stdout,0,prefix) then {
+      text_set(window.looks,j,looks[k].stdout)
+    } else { text_set(window.notes,j,"") }
   }
 }
 
@@ -469,48 +472,25 @@ fn look(opts:Options,window:Window,in slots:Vec[usize])->Vec[Report] = {
   run_batch(searches,60000)
 }
 
-fn remove(find path:Bytes)->Unit = {
-  let mut command=Vec[Bytes]()
-  command.push(find)
-  command.push(path)
-  command.push("-maxdepth")
-  command.push("0")
-  command.push("!")
-  command.push("-type")
-  command.push("d")
-  command.push("-delete")
-  let report=capture_for(command,"",60000)
-}
-
-fn report_failure(opts:Options,item:Case)->Unit = {
-  let find=env_value("SLOP_TEST_FIND")
-  match forget(Disk(""),stored(record_file(opts,item)),|disk path| remove(find,path),load,save) {
-    Nothing => (),
-    Unsure => err_line(join_bytes("cannot be sure that this saved result is gone: ",item.name)),
-    Everything => err_line(join_bytes("cannot remove the saved result of ",item.name))
-  }
-}
-
 // Save each first-time pass if its files are still the ones in the note. The
 // contents count too, because a file on another computer follows its own clock.
 // The launcher adds these records to the others after checking the tools again.
 fn save_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[Bytes])->Unit = {
   let mut slots=Vec[usize]()
   for j in 0..window.count {
-    if word_get(window.statuses,j)!=0 || word_get(window.attempts,j)>1 then report_failure(opts,cases[window.first+j])
-    else {
+    if word_get(window.statuses,j)==0 && word_get(window.attempts,j)==1 {
       // Read the files between the two looks. If both see the same, so did the build.
       let note=text_get(window.notes,j)
       if note!="" && unchanged(note,settings(opts,cases[window.first+j],arguments)) { slots.push(window.first+j) }
     }
   }
+  if slots.len==0 { return () }
   let looks=look(opts,window,slots)
   for k in 0..slots.len {
     let item=cases[slots[k]]
-    let note=text_get(window.notes,slots[k]-window.first)
     let before=text_get(window.looks,slots[k]-window.first)
     if looks[k].status==Exited(0) && same_files(before,looks[k].stdout) {
-      match replace_durable(join_bytes(env_value("SLOP_TEST_NEW"),join_bytes("/",record_file(opts,item))),note) {
+      match replace_durable(join_bytes(env_value("SLOP_TEST_NEW"),join_bytes("/",item.memo[0..96])),"") {
         Ok => (),
         Err(e) => err_line(join_bytes("cannot save the result of ",item.name))
       }
@@ -589,7 +569,7 @@ fn run_window(opts:Options,in cases:Vec[Case],in arguments:Vec[Bytes],safe:WordM
     scratch { again=execute_window(opts,window,cases,arguments,safe,n) }
     if !again { break }
   }
-  if opts.built=="" && env_value("SLOP_TEST_STORE")!="" { scratch { save_window(opts,window,cases,arguments) } }
+  if opts.built=="" && env_value("SLOP_TEST_TOOLS")!="" { scratch { save_window(opts,window,cases,arguments) } }
   let mut passed=0
   let mut status=0
   for j in 0..count {
@@ -629,17 +609,27 @@ fn run_suite(opts:Options,names safe:WordMap)->usize = {
     err_line("use ./slop test or pass --no-verify --built DIR")
     return 2
   }
+  let replies=strings()
+  if opts.built=="" && env_value("SLOP_TEST_TOOLS")!="" {
+    let mut offset=0
+    while offset<cases.len decreases cases.len-offset {
+      let n=if cases.len-offset<32 then cases.len-offset else 32
+      scratch { lookup(opts,cases,arguments,offset,n,replies) }
+      offset=offset+n
+    }
+  }
   // Leave out the skipped tests first, so that the others can fill each window.
   let mut active=Vec[Case]()
   let heads=strings()
   let line=buffer()
   for i in 0..cases.len {
-    let mut skip=false
-    scratch { skip=skippable(opts,cases[i],arguments) }
-    if skip then buf_append(line,join_bytes("PASS ",join_bytes(cases[i].name,"  unchanged\n")))
+    let memo=text_get(replies,i)
+    if !opts.all && memo=="+" then buf_append(line,join_bytes("PASS ",join_bytes(cases[i].name,"  unchanged\n")))
     else {
       text_set(heads,active.len,buf_take_bytes(line))
-      active.push(cases[i])
+      let item=cases[i]
+      active.push(Case(item.name,item.source,item.input,item.output,item.errors,item.code,item.first,item.end,
+                       if memo.len==160 then memo else ""))
     }
   }
   let skipped=cases.len-active.len

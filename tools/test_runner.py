@@ -5,6 +5,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -21,7 +22,7 @@ REAL_CC = shutil.which("cc")
 
 
 def setUpModule():
-    """Use a copy of the launcher, because the runner saves results next to its compiler."""
+    """Use a copy so that tests can replace tools without disturbing the checkout."""
     global SLOP
     folder = tempfile.TemporaryDirectory(prefix="slop copy ")
     unittest.addModuleCleanup(folder.cleanup)
@@ -440,14 +441,14 @@ class UnchangedTests(unittest.TestCase):
     """A test that passed runs again only after something it depends on has changed."""
 
     PROGRAMS = {
-        "one.slop": "use lib.shared.{word}\nfn main()->Unit = print_line(word())\n",
-        "two.slop": "// use lib.other.{none} to unpack pcre_available()\nuse // odd } but valid\n  lib . shared.{ word,\n second }\n"
-                    "fn main()->Unit = print_line(join_bytes(word(),second()))\n",
-        "alone.slop": "fn main(in s:[u8])->Unit = print_bytes(s)\n",
-        "lib/shared.slop": "use lib.deep.{deep}\npub fn word()->Bytes = deep()\npub fn second()->Bytes = \"!\"\n",
-        "lib/deep.slop": "pub fn deep()->Bytes = \"hi\"\n",
+        "one.slop": 'use lib.shared.{word}\nfn main()->usize = if word()=="hi" then 0 else 1\n',
+        "two.slop": '// use lib.other.{none} to unpack pcre_available()\nuse // odd } but valid\n  lib . shared.{ word,\n second }\n'
+                    'fn main()->usize = if word()=="hi" && second()=="!" then 0 else 1\n',
+        "alone.slop": "fn main()->usize = 0\n",
+        "lib/shared.slop": 'use lib.deep.{deep}\npub fn word()->Bytes = deep()\npub fn second()->Bytes = "!"\n',
+        "lib/deep.slop": 'pub fn deep()->Bytes = "hi"\n',
     }
-    SUITE = "one\tone.slop\t\thi\\n\t\t0\ntwo\ttwo.slop\t\thi!\\n\t\t0\nalone\talone.slop\tabc\tabc\t\t0\n"
+    SUITE = "one\tone.slop\t\t\t\t0\ntwo\ttwo.slop\t\t\t\t0\nalone\talone.slop\tabc\t\t\t0\n"
 
     # Each of these can lead the tools to files that nobody has listed.
     LOOKUPS = ("CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS",
@@ -468,7 +469,9 @@ class UnchangedTests(unittest.TestCase):
         compiler = self.slop / "build/slopc"
         real = compiler.rename(self.work / "slopc")
         self.tool("compiler", f'exec "{real}" --std-root "{ROOT}/std" "$@"', compiler)
-        self.env = dict(os.environ, TMPDIR=str(self.tmp), PYTHON=sys.executable, CC=str(self.cc))
+        self.store = self.work / "shared"
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), PYTHON=sys.executable, CC=str(self.cc),
+                        SLOP_CACHE_DIR=str(self.store))
         for name in ("SLOPC", *self.LOOKUPS):
             self.env.pop(name, None)
         for name, text in self.PROGRAMS.items():
@@ -510,15 +513,16 @@ class UnchangedTests(unittest.TestCase):
         self.assertEqual(run.stdout.splitlines()[-1], f"{passed}/{len({line[1] for line in lines})} passed" + (
             f", {len(skipped)} unchanged" if skipped else ""))
         if not ran:
-            self.assertFalse(self.log.exists(), "nothing may be launched")
+            # Hits still ask the native compiler for the current effect row.
+            self.assertNotIn("cc", self.log.read_text().splitlines() if self.log.exists() else [])
         return run.stdout
 
     def stand_in(self, script):
         """Let the C compiler do something else, except when it describes itself."""
-        self.tool("cc", f'case $1 in --version|-print-*) exec {REAL_CC} "$@" ;; esac\n{script}', self.cc)
+        self.tool("cc", f'case $1 in --version) echo "${{CC_VERSION-1}}"; exit ;; -print-*) exec {REAL_CC} "$@" ;; esac\n{script}', self.cc)
 
     def records(self):
-        return [path for path in (self.slop / "build/tests").iterdir() if path.stat().st_size]
+        return [p for p in self.store.glob("slop-test-*.cache") if p.is_file() and p.read_bytes()[-17:-16] == b"+"]
 
     def test_nothing_runs_twice_without_a_change(self):
         first = self.run_suite(ran="one two alone")
@@ -547,7 +551,8 @@ class UnchangedTests(unittest.TestCase):
     def test_skipped_tests_leave_no_worker_idle(self):
         self.run_suite(ran="one two alone")
         for name in ("one", "alone"):
-            self.change(self.project / f"{name}.slop")
+            path = self.project / f"{name}.slop"
+            path.write_text(path.read_text().replace(" 0", " (0+0)"))
         # Each build waits for the other one.
         self.stand_in(f"""echo >> "{self.work}/started"
 for i in $(seq 100); do
@@ -559,7 +564,8 @@ exit 1""")
         (self.work / "started").unlink()
         self.assertEqual(self.run_suite("--jobs", "2", ran="one two alone"), "PASS one\nPASS two\nPASS alone\n3/3 passed\n")
         for name in ("one", "alone"):
-            self.change(self.project / f"{name}.slop")
+            path = self.project / f"{name}.slop"
+            path.write_text(path.read_text().replace("(0+0)", "(0+0+0)"))
         (self.work / "started").unlink()
         self.assertEqual(self.run_suite("--jobs", "2", ran="one alone"),
                          "PASS one\nPASS two  unchanged\nPASS alone\n3/3 passed, 1 unchanged\n")
@@ -571,12 +577,14 @@ exit 1""")
             for jobs in ("1", "3"):
                 with self.subTest(name=name, jobs=jobs):
                     path = self.project / name
-                    path.write_text(path.read_text() + "// changed\n")
+                    before = path.read_text()
+                    path.write_text("// moved\n\n" + before)
+                    self.run_suite("--jobs", jobs, ran="")
+                    path.write_text(before + f"\nfn extra{jobs}()->usize = {jobs}\n")
                     self.run_suite("--jobs", jobs, ran=ran)
                     self.run_suite("--jobs", jobs, ran="")
-        # Going back to an older version isn't the version that passed last.
-        path.write_text(path.read_text().replace("// changed\n", ""))
-        self.run_suite(ran="alone")
+                    path.write_text(before)
+                    self.run_suite(ran="")
 
     def test_a_helper_that_breaks_a_test_is_noticed(self):
         self.run_suite(ran="one two alone")
@@ -588,27 +596,24 @@ exit 1""")
                 for _ in range(2):
                     self.assertIn(f"{word} one", self.run_suite(ran="one two", status=status))
                 deep.write_text(good)
-                self.run_suite(ran="one two")
+                self.run_suite(ran="")
         deep.unlink()
         self.run_suite(ran="one two", status=2)
 
     def test_the_settings_of_a_test_count(self):
         self.run_suite(ran="one two alone")
-        for old, new, status in (("abc\tabc", "abd\tabd", 0), ("abd\t\t0\n", "abd\t\t0\tan argument\n", 0),
-                                 ("0\tan argument", "3\tan argument", 1), ("3\tan argument", "0\tan argument", 0),
-                                 ("abd\t\t0", "abc\t\t0", 1), ("abc\t\t0", "abd\tnoise\t0", 1), ("abd\tnoise", "abd\t", 0),
-                                 ("abd\tabd", "abe\tabd", 1), ("abe\tabd", "abd\tabd", 0), ("abd\t\t0", "abd\tnoise\t0", 1),
-                                 ("abd\tnoise", "abd\t", 0)):
-            with self.subTest(new=new):
-                self.suite.write_text(self.suite.read_text().replace(old, new))
+        for fields, status in (("abd\t\t\t0", 0), ("abd\t\t\t0\tan argument", 0),
+                               ("abd\t\t\t3\tan argument", 1), ("abd\tabc\t\t0", 1),
+                               ("abd\t\tnoise\t0", 1), ("abd\t\t\t0\ta\tb", 0)):
+            with self.subTest(fields):
+                self.suite.write_text(self.SUITE.replace("abc\t\t\t0", fields))
                 self.run_suite(ran="alone", status=status)
                 self.run_suite(ran="alone" if status else "", status=status)
         self.run_suite("--timeout", "9000", ran="one two alone")
         self.run_suite("--timeout", "9000", ran="")
-        # The same row can name another program.
-        (self.project / "other.slop").write_text("fn main()->Unit = print_line(\"ho\")\n")
+        (self.project / "other.slop").write_text("fn main()->usize = 7\n")
         self.suite.write_text(self.SUITE)
-        self.run_suite(ran="one two alone")
+        self.run_suite(ran="")
         self.suite.write_text(self.SUITE.replace("one\tone.slop", "one\tother.slop"))
         self.run_suite(ran="one", status=1)
 
@@ -619,12 +624,11 @@ exit 1""")
         (inner / "lib/deep.slop").write_text('pub fn deep()->Bytes = "ho"\n')
         shutil.copy(self.project / "one.slop", inner)
         (inner / "inner").symlink_to(".")
-        self.suite.write_text("one\tinner/one.slop\t\thi\\n\t\t0\n")
+        self.suite.write_text("one\tinner/one.slop\t\t\t\t0\n")
         self.run_suite(ran="one")
         self.root = inner
         self.run_suite(ran="one", status=1)
         self.root = "."
-        self.run_suite(ran="one")
         self.run_suite(ran="")
         self.run_suite(ran="one", status=1, folder=inner)
         self.assertIn("FAIL", self.run_suite(ran="one", status=1, folder=inner))
@@ -643,7 +647,7 @@ exit 1""")
         os.utime(self.cc, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.run_suite(ran="one two alone")
         self.run_suite(ran="one two alone", env={"CC_VERSION": "2"})
-        self.run_suite(ran="one two alone")
+        self.run_suite(ran="")
         self.run_suite(ran="one two alone", limits="ulimit -s 4096")
         self.run_suite(ran="", limits="ulimit -s 4096; ulimit -c 0; ulimit -n 200")
         # Clang's code generator is a library. The new one here differs only in its time.
@@ -668,7 +672,7 @@ exit 1""")
                 self.run_suite(ran="", env=path)
                 self.change(self.work / name)
                 self.run_suite(ran="one two alone", env=path)
-        # A program with workers can divide its work by the number of processors.
+        # The host processor count is part of the tool profile.
         self.tool("getconf", "echo 1000")
         self.run_suite(ran="one two alone", env=path)
 
@@ -749,6 +753,11 @@ exit 1""")
     def test_a_program_that_reaches_outside_always_runs(self):
         (self.project / "note.txt").write_text("a")
         programs = {
+            "io": "fn main()->Unit !{io} = ()",
+            "alloc": "fn main()->Unit !{alloc} = ()",
+            "state": "fn main()->Unit !{state} = ()",
+            "args": "fn main()->Unit = { if argc()>0 { return () } }",
+            "dynamic": "fn main()->Unit = { if pcre_available() { return () } }",
             "files": 'use std.io.{read}\nfn main()->Unit = match read("note.txt") {\n  Ok(data) => (),\n  Err(e) => ()\n}\n',
             "clock": "fn main()->Unit = { if monotonic_ms()>999999999 { print_line(\"\") } }\n",
             "date": "fn helper()->usize = unix_seconds()\nfn main()->Unit = { if helper()==0 { print_line(\"\") } }\n",
@@ -776,22 +785,22 @@ exit 1""")
         self.run_suite(ran="")
         shared.unlink()
         shared.symlink_to("second.slop")
-        self.run_suite(ran="one two")
+        self.run_suite(ran="")
         (self.project / "one.slop").rename(self.project / "real.slop")
         (self.project / "one.slop").symlink_to("real.slop")
-        self.run_suite(ran="one")
         self.run_suite(ran="")
 
     def test_a_moved_link_to_a_whole_folder_counts(self):
         """The same names can lead to another root, library or compiler."""
-        (self.project / "option.slop").write_text(
-            "use std.option.{Option,unwrap_or}\nuse lib.shared.{word}\nfn main()->Unit = print_line(unwrap_or(Some(word()),\"\"))\n")
-        self.suite.write_text("option\toption.slop\t\thi\\n\t\t0\n")
+        (self.project / "option.slop").write_text("use std.choice.{value}\nfn main()->usize = value()\n")
+        self.suite.write_text("option\toption.slop\t\t\t\t0\n")
         for number in "12":
             # Any name will do for the compiler.
             (self.work / f"release{number}/build").mkdir(parents=True)
             shutil.copy2(self.work / "slopc", self.work / f"release{number}/build/slop-new")
-            shutil.copytree(ROOT / "std", self.work / f"release{number}/std")
+            std = self.work / f"release{number}/std"
+            std.mkdir()
+            (std / "choice.slop").write_text(f"pub fn value()->usize = {number}-{number}\n")
         link = self.work / "release"
         for flags, env in ((["--std-root", link / "std"], {"SLOPC": str(self.work / "slopc")}),
                            ([], {"SLOPC": str(link / "build/slop-new")})):
@@ -801,29 +810,29 @@ exit 1""")
                     link.symlink_to(f"release{number}")
                     self.run_suite(*flags, ran="option", env=env)
                     self.run_suite(*flags, ran="", env=env)
-                    self.change(link / "std/option.slop")
-                    self.run_suite(*flags, ran="option", env=env)
+                    self.change(link / "std/choice.slop")
+                    self.run_suite(*flags, ran="", env=env)
         # The program lies under both roots.
         shutil.copytree(self.project, self.work / "copy")
         shutil.move(self.work / "copy", self.project / "sub")
-        self.suite.write_text("one\tsub/one.slop\t\thi\\n\t\t0\n")
+        self.suite.write_text("one\tsub/one.slop\t\t\t\t0\n")
         self.root = self.work / "root"
         for target in (self.project, self.project / "sub"):
             with self.subTest(target.name):
                 self.root.unlink(missing_ok=True)
                 self.root.symlink_to(target)
-                self.run_suite(ran="one")
+                self.run_suite(ran="one" if target == self.project else "")
                 self.run_suite(ran="")
 
     def test_the_reader_of_imports_agrees_with_the_compiler(self):
         """A link that only one import mentions may move, however the imports are written."""
         (self.project / "lib/a.slop").write_text(
-            "use lib.b.{g}\nuse lib.c.{h}\npub fn f()->Bytes = join_bytes(g(),h())\n")
-        (self.project / "lib/b.slop").write_text('pub fn g()->Bytes = "1"\n')
-        (self.project / "lib/c.slop").write_text('pub fn h()->Bytes = "1"\n')
+            "use lib.b.{g}\nuse lib.c.{h}\npub fn f()->Bytes = if g()==h() then g() else h()\n")
+        (self.project / "lib/b.slop").write_text('pub fn g()->Bytes = "1"\npub fn k()->Bytes = "1"\n')
+        (self.project / "lib/c.slop").write_text('pub fn h()->Bytes = "1"\npub fn k()->Bytes = "1"\n')
         (self.project / "std.slop").write_text('pub fn own()->Bytes = ""\n')
         alias = self.project / "lib/alias.slop"
-        main = "fn main()->Unit = print_line(k())\n"
+        main = "fn main()->usize = if k()==\"1\" then 0 else 1\n"
         texts = {
             "return": "use lib.a.{f}\n// note\ruse lib.alias.{k}\n",
             "brace": "use lib.a.{f // the } of it\n}\nuse lib.alias.{k}\n",
@@ -833,14 +842,11 @@ exit 1""")
         for name, text in texts.items():
             # One file ends without a line break.
             (self.project / f"{name}.slop").write_text(text + (main.rstrip() if name == "spread" else main), newline="")
-        self.suite.write_text("".join(f"{name}\t{name}.slop\t\t1\\n\t\t0\n" for name in texts))
-        for number in "bcb":
+        self.suite.write_text("".join(f"{name}\t{name}.slop\t\t\t\t0\n" for name in texts))
+        for i, number in enumerate("bcb"):
             alias.unlink(missing_ok=True)
-            other = "g" if number == "b" else "h"
-            path = self.project / f"lib/{number}.slop"
-            path.write_text(f'pub fn {other}()->Bytes = "1"\npub fn k()->Bytes = "1"\n')
-            alias.symlink_to(path.name)
-            self.run_suite(ran=" ".join(texts))
+            alias.symlink_to(f"{number}.slop")
+            self.run_suite(ran=" ".join(texts) if i < 2 else "")
             self.run_suite(ran="")
 
     def test_a_module_list_that_differs_from_the_imports_saves_nothing(self):
@@ -864,11 +870,11 @@ exit 1""")
         self.suite.write_text("count\tcount.slop\ta\\nb\\n\t2\\n\t\t0\n"
                               "race\trace.slop\ta\\nb\\n\t\tSlop runtime error: stop\\n\t2\n")
         self.run_suite(ran="count race")
-        self.run_suite(ran="race")
+        self.run_suite(ran="count race")
 
     def test_only_a_first_time_pass_is_saved(self):
         # The first run of this program ends before its answer. Only a retry passes.
-        (self.project / "flaky.slop").write_text("fn main()->Unit = print_line(\"ok\")\n")
+        (self.project / "flaky.slop").write_text("fn main()->Unit = ()\n")
         self.suite.write_text("flaky\tflaky.slop\t\tok\\n\t\t0\n")
         self.stand_in(f"""while [ "$#" -gt 1 ]; do shift; done
 printf '#!/bin/sh\\nif mkdir "{self.work}/seen" 2>/dev/null; then kill -KILL $$; fi\\necho ok\\n' > "$1"
@@ -877,14 +883,12 @@ chmod +x "$1" """)
         self.assertEqual(self.records(), [])
         self.run_suite("--retry-safe", "flaky", ran="flaky")
         self.run_suite(ran="")
-        # A failure with the same files has to take the old result away, even in a run that can't skip.
-        for env in ({}, {"CPATH": "/none"}):
-            with self.subTest(env=env):
-                (self.work / "seen").rmdir()
-                self.assertIn("CRASH flaky", self.run_suite("--all", ran="flaky", status=1, env=env))
-                self.assertEqual(self.records(), [])
-                self.run_suite(ran="flaky")
-                self.run_suite(ran="")
+        # A forced failure must retire the previous pass for that key.
+        (self.work / "seen").rmdir()
+        self.assertIn("CRASH flaky", self.run_suite("--all", ran="flaky", status=1))
+        self.assertEqual(self.records(), [])
+        self.run_suite(ran="flaky")
+        self.run_suite(ran="")
 
     def test_the_clock_does_not_hide_an_edit(self):
         """After somebody sets the clock back, a new edit looks older than the start of the run."""
@@ -921,26 +925,29 @@ exit $status""", compiler)
         self.assertEqual(len(self.records()), 1)
         self.run_suite("one", ran="", env=env)
 
-    def test_a_failure_removes_a_record_that_cannot_be_replaced(self):
-        """A link stands for a full disk here. Neither lets the runner replace the record."""
+    def test_a_failure_never_replaces_an_untrusted_path(self):
         self.run_suite("one", ran="one")
         record, = self.records()
+        saved = self.work / "outside"
+        record.rename(saved)
+        original = saved.read_bytes()
         self.stand_in("exit 1")
-        for keep in (False, True):
-            with self.subTest(keep=keep):
-                if keep:
-                    # Not even find can remove a folder.
-                    record.unlink()
-                    record.mkdir()
+        for kind in ("symlink", "hardlink", "fifo", "directory"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    record.symlink_to(saved)
+                elif kind == "hardlink":
+                    record.hardlink_to(saved)
+                elif kind == "fifo":
+                    os.mkfifo(record, 0o600)
                 else:
-                    record.rename(self.work / "record")
-                    record.symlink_to(self.work / "record")
-                run = subprocess.run([self.launcher, "test", "--no-verify", "--all", "--suite", self.suite, "one"], cwd=self.project,
-                                     env=self.env, capture_output=True, text=True, timeout=60)
-                self.assertEqual((run.returncode, run.stderr), (2, "cannot remove the saved result of one\n" if keep else ""))
-                if not keep:
-                    self.assertEqual((record.is_symlink(), record.read_bytes()), (False, b""))
-                    self.assertNotEqual((self.work / "record").read_bytes(), b"")
+                    record.mkdir()
+                self.run_suite("one", ran="one", status=2)
+                self.assertEqual(saved.read_bytes(), original)
+                if kind == "directory":
+                    record.rmdir()
+                else:
+                    record.unlink()
 
     def test_no_crash_or_power_failure_hides_a_failed_test(self):
         """Simulate them at every step. Then break the code and check that the simulation notices."""
@@ -1086,7 +1093,7 @@ cat "{self.work}/broken" > "{deep}"
                      f'touch -r "{shared}" "{self.work}/time"; echo "// edited" >> "{shared}"; touch -r "{self.work}/time" "{shared}"'):
             for change in ("", self.PROGRAMS["lib/shared.slop"]):
                 with self.subTest(edit, change=change):
-                    shutil.rmtree(self.slop / "build/tests", ignore_errors=True)
+                    shutil.rmtree(self.store, ignore_errors=True)
                     shared.write_text(self.PROGRAMS["lib/shared.slop"])
                     self.stand_in(f"{edit}\n{plain}")
                     self.run_suite("one", ran="one")
@@ -1103,7 +1110,7 @@ cat "{self.work}/broken" > "{deep}"
         self.stand_in(plain)
         self.run_suite("alone", ran="")
         shared.write_text(self.PROGRAMS["lib/shared.slop"])
-        self.run_suite("two", ran="")
+        self.run_suite("two", ran="two")
         # Somebody undoes a change while the compiler reads the file and then takes that back.
         real = f'"{self.work}/slopc" --std-root "{ROOT}/std" "$@"'
         broken = good.replace("hi", "BROKEN")
@@ -1120,12 +1127,13 @@ exit $status""", compiler)
         self.run_suite("one", ran="one")
         self.tool("compiler", f"exec {real}", compiler)
         self.run_suite("one", ran="one", status=1)
+        shutil.rmtree(self.store, ignore_errors=True)
         # A new helper reads the clock, but only after the compiler was asked about that.
         deep.write_text(good)
         (self.work / "clock").write_text("pub fn deep()->Bytes = if unix_seconds()>0 then \"hi\" else \"\"\n")
         self.tool("compiler", f"""{real}
 status=$?
-case "$*" in *--index*) cat "{self.work}/clock" > "{deep}" ;; esac
+case "$*" in *--proof-tree*) cat "{self.work}/clock" > "{deep}" ;; esac
 exit $status""", compiler)
         self.run_suite("one", ran="one")
         self.tool("compiler", f"exec {real}", compiler)
@@ -1133,39 +1141,28 @@ exit $status""", compiler)
         self.run_suite("one", ran="one")
 
     def test_damaged_records_and_a_missing_folder_only_cost_time(self):
-        self.run_suite(ran="one two alone")
-        whole = {path: path.read_bytes() for path in self.records()}
-        self.assertEqual(len(whole), 3)
-        path = next(path for path, data in whole.items() if b"alone.slop" in data)
-        data = whole[path]
-        self.assertTrue(data.endswith(b"3:end"))
-        for bad in (b"", b"9", b"999999999999:", data[:-1], data[:-5], data[:-5] + b"3:END", data[:len(data) // 2], data + b"0:", data + b"x",
-                    data.replace(b"print_bytes", b"print_bytez"), b"5:hello" + data, bytes(300)):
+        self.run_suite("alone", ran="alone")
+        path, = self.records()
+        data = path.read_bytes()
+        self.assertNotIn(b"alone.slop", data)
+        self.assertNotIn(b"fn main", data)
+        for bad in (b"", b"9", data[:-1], data[:-1] + bytes([data[-1] ^ 1]), data + b"x", bytes(300)):
             with self.subTest(bad=bad[:20], size=len(bad)):
                 path.write_bytes(bad)
-                self.run_suite(ran="alone")
-                self.assertEqual(path.read_bytes(), data)
-        shutil.rmtree(self.slop / "build/tests")
+                self.run_suite("alone", ran="alone")
+                self.run_suite("alone", ran="")
+        shutil.rmtree(self.store)
         self.run_suite(ran="one two alone")
         self.run_suite(ran="")
-        # Without a way to change the results, a failure can't take one away.
-        if os.geteuid():
-            store = self.slop / "build/tests"
-            store.chmod(0o555)
-            self.run_suite(ran="one two alone")
-            self.stand_in("exit 1")
-            run = subprocess.run([self.slop / "slop", "test", "--no-verify", "--suite", self.suite, "one"], cwd=self.project,
-                                 env=self.env, capture_output=True, text=True, timeout=60)
-            self.assertEqual((run.returncode, run.stderr), (2, "cannot remove the saved result of one\n"))
-            store.chmod(0o755)
-        # Somebody removes the folder during the run.
-        self.stand_in(f'rm -rf "{self.slop}/build/tests"\nexec {REAL_CC} "$@"')
-        run = subprocess.run([self.slop / "slop", "test", "--no-verify", "--suite", self.suite, "one"], cwd=self.project,
-                             env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual((run.returncode, run.stderr), (0, "cannot save the result of one\n"))
-        # Without a place to save results, every test runs.
+        self.store.chmod(0o755)
+        self.run_suite(ran="one two alone")
+        self.store.chmod(0o700)
+        self.stand_in(f'rm -rf "{self.store}"\nexec {REAL_CC} "$@"')
+        self.run_suite("--all", "one", ran="one")
+        self.assertEqual(self.records(), [])
+        shutil.rmtree(self.store, ignore_errors=True)
+        self.store.touch()
         self.stand_in(f'exec {REAL_CC} "$@"')
-        (self.slop / "build/tests").write_text("")
         self.run_suite(ran="one two alone")
         self.run_suite(ran="one two alone")
 
@@ -1195,19 +1192,18 @@ if [ "$(wc -l < "{self.work}/made")" = {number} ]; then kill -TERM "$(cat "{self
                            env=self.env, capture_output=True, timeout=60)
         self.assertFalse((self.slop / "build/tests").exists())
 
-    def test_old_records_expire(self):
-        self.run_suite(ran="one two alone")
-        month = 31 * 24 * 3600
-        store = self.slop / "build/tests"
-        for name in ("mine/1", ".new.left/1", "notes"):
-            (store / name).parent.mkdir(exist_ok=True)
-            (store / name).write_text("text")
-        for path in store.rglob("*"):
-            os.utime(path, (path.stat().st_atime, path.stat().st_mtime - month))
-        self.run_suite(ran="one two alone")
-        # Other files aren't the runner's to remove.
-        self.assertEqual(sorted(path.name for path in store.iterdir() if not path.name.isdecimal()), ["mine", "notes"])
-        self.assertTrue((store / "mine/1").exists())
+    def test_old_in_tree_records_have_no_authority(self):
+        self.run_suite("one", ran="one")
+        legacy = self.slop / "build/tests"
+        self.store.rename(legacy)
+        (legacy / "notes").write_text("keep")
+        self.run_suite("one", ran="one")
+        self.run_suite("one", ran="")
+        self.assertEqual((legacy / "notes").read_text(), "keep")
+        (self.project / ".git").mkdir()
+        for _ in range(2):
+            self.run_suite("one", ran="one", env={"SLOP_CACHE_DIR": str(self.project / "cache")})
+        self.assertFalse((self.project / "cache").exists())
 
     def test_a_verified_test_depends_on_the_verifier(self):
         """Skip a verified test only while the verifier is the same, and never because it passed unverified."""
@@ -1221,12 +1217,12 @@ if [ "$(wc -l < "{self.work}/made")" = {number} ]; then kill -TERM "$(cat "{self
         shutil.copytree(ROOT / "tools", self.slop / "tools", ignore=shutil.ignore_patterns("test_*", "__pycache__", "ts"))
         self.run_suite("--jobs", "2", ran="increment echo")
         self.run_suite("--jobs", "2", ran="increment echo", policy=None)
-        self.run_suite(ran="", policy="--verify")
+        self.run_suite(ran="echo", policy="--verify")
         # The name of the checkout doesn't matter.
         self.slop = self.slop.rename(self.work / "test_slop")
         self.launcher = self.slop / "slop"
-        self.run_suite("--jobs", "2", ran="increment echo", policy=None)
-        self.run_suite(ran="", policy=None)
+        self.run_suite("--jobs", "2", ran="echo", policy=None)
+        self.run_suite(ran="echo", policy=None)
         self.change(self.slop / "lab/contracts.py")
         self.run_suite("--jobs", "2", ran="increment echo", policy=None)
         # Another version of Python or Z3 can come to another result.
@@ -1242,7 +1238,58 @@ exec "{sys.executable}" "$@" """)
         self.run_suite("--jobs", "2", "--no-z3", ran="increment echo", policy=None)
         source = self.project / "increment.slop"
         source.write_text(source.read_text().replace("add_one(41)", "add_one(255)"))
-        self.assertIn("ERROR increment", self.run_suite(ran="increment", policy=None, status=2))
+        self.assertIn("ERROR increment", self.run_suite(ran="increment echo", policy=None, status=2))
+
+    def test_pure_passes_match_cold_runs_across_random_edits(self):
+        """Exercise the real CLI twice per edit, including a fresh compiler snapshot on a hit."""
+        rng = random.Random(90210)
+        trees = [self.project, self.work / "other"]
+        shutil.copytree(self.project, trees[1])
+        modes = ["pure", "state", "file", "environment"]
+        hits = 0
+        failures = set()
+        for step in range(64):
+            # Repeat each mode across two roots, changing only the external inputs.
+            if step % 2 == 0:
+                mode = modes[step // 2] if step < 8 else rng.choice(modes)
+                result = rng.randrange(2) if step >= 8 else 0
+                variant = rng.choice(("value()", "value()+0"))
+            root = trees[step % 2]
+            suite = root / "probe.tsv"
+            suite.write_text("probe\tmain.slop\t\t\t\t0\n")
+            (root / "main.slop").write_text("use lib.shared.{relay}\nfn main()->usize = relay()\n")
+            (root / "lib/shared.slop").write_text(
+                f"use lib.deep.{{value}}\npub fn relay()->usize = {variant}\n")
+            source = {
+                "pure": f"pub fn value()->usize !{{}} ensures out<=1 = {result}",
+                "state": f"pub fn value()->usize !{{state}} = {result}",
+                "file": 'use std.io.{read}\npub fn value()->usize = match read("input") { '
+                        'Ok(s) => if s=="ok" then 0 else 1, Err(e) => 1 }',
+                "environment": 'pub fn value()->usize = if env_value("SLOP_PROBE")=="ok" then 0 else 1',
+            }[mode]
+            (root / "lib/deep.slop").write_text(f"// edit {step}\n" + "\n" * rng.randrange(5) + source + "\n")
+            external = "bad" if step % 2 else "ok"
+            (root / "input").write_text(external)
+            env = self.env | {"SLOP_PROBE": external}
+            command = [self.launcher, "test", "--no-verify", "--suite", suite, "--root", root]
+            cold = subprocess.run(command, cwd=root, capture_output=True, timeout=30,
+                                  env=env | {"SLOP_CACHE_MAX_GB": "0"})
+            warm = subprocess.run(command, cwd=root, capture_output=True, timeout=30, env=env)
+            with self.subTest(step=step, mode=mode):
+                expected = step % 2 if mode in ("file", "environment") else result
+                self.assertEqual(cold.returncode, expected, cold.stdout)
+                if expected:
+                    failures.add(mode)
+                if b"unchanged" in warm.stdout:
+                    hits += 1
+                    self.assertEqual((mode, expected), ("pure", 0))
+                if step == 1:
+                    self.assertIn(b"unchanged", warm.stdout)
+                normalized = warm.stdout.replace(b"  unchanged", b"").replace(b", 1 unchanged", b"")
+                self.assertEqual((warm.returncode, normalized, warm.stderr),
+                                 (cold.returncode, cold.stdout, cold.stderr))
+        self.assertGreater(hits, 2)
+        self.assertEqual(failures, set(modes))
 
     def test_the_launcher_lists_every_file_that_a_verified_build_opens(self):
         hook = self.work / "hook.py"

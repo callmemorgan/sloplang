@@ -194,7 +194,7 @@ test_tools() {
     # These can lead a tool to files that aren't listed here.
     for name in CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS \
         LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_RUN_PATH GNUTARGET GLIBC_TUNABLES \
-        DEPENDENCIES_OUTPUT SUNPRO_DEPENDENCIES PYTHONPATH PYTHONHOME; do
+        DEPENDENCIES_OUTPUT SUNPRO_DEPENDENCIES PYTHONPATH PYTHONHOME Z3_LIBRARY_PATH; do
         eval "value=\${$name+set}"
         [ -z "$value" ] || return 1
     done
@@ -215,14 +215,16 @@ test_tools() {
         if [ -f "$file" ]; then set -- "$@" "$file"; fi
     done
     set -- "$@" "$root/slop" "$root/build/slop-test" "$compiler" "$root/tools/command.ld" "$root"/bootstrap/*.h
+    set -- "$@" "$SLOP_TEST_PYTHON"
     python=''
     if [ "$policy" = --verify ]; then
         find_python
-        file=$(program "$python") || return 1
-        set -- "$@" "$file" "$root"/compiler/*.slop
+        set -- "$@" "$root"/compiler/*.slop
         for source in "$root"/lab/*.py; do
             case ${source##*/} in test_*) ;; *) set -- "$@" "$source" ;; esac
         done
+    else
+        set -- "$@" "$SLOP_TEST_HELPER" "$root/lab/proof_cache.py"
     fi
     # Look at the links and at the files behind them. A file that was moved away
     # and back keeps its contents and its time, but not the time of its status.
@@ -380,29 +382,29 @@ case $asked in
         case ${1-} in -h|--help) exec "$runner" "$@" ;; esac
         work=''
         child=''
-        SLOP_TEST_NEW=''
         # Set these first, so that a signal at any moment leaves no folder behind.
-        trap 'rm -rf -- ${work:+"$work"} ${SLOP_TEST_NEW:+"$SLOP_TEST_NEW"}' EXIT
+        trap 'rm -rf -- ${work:+"$work"}' EXIT
         trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 130' HUP INT TERM
         work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
         SLOP_TEST_COMPILER=${SLOPC:-$root/build/slopc}
         SLOP_TEST_COMPILER=$(command -v "$SLOP_TEST_COMPILER" || printf '%s\n' "$SLOP_TEST_COMPILER")
         SLOP_TEST_FIND=$(command -v find) || SLOP_TEST_FIND=''
-        SLOP_TEST_STORE=''
+        SLOP_TEST_NEW=''
         SLOP_TEST_TOOLS=''
+        SLOP_TEST_PYTHON=''
+        SLOP_TEST_HELPER="$root/lab/saved_passes.py"
         policy=$(test_policy "$@")
-        # Slop's own file service, which writes the results, needs Linux.
-        if [ -n "$policy" ] && [ "$(uname -s)" = Linux ]; then
-            SLOP_TEST_STORE=$root/build/tests
-            # Each program lies next to this file, but no test can have this name.
+        # A private staging folder holds only this run's successful tickets.
+        # The shared store is opened by descriptor in lab/proof_cache.py.
+        if [ -n "$policy" ] && [ "${SLOP_CACHE_MAX_GB-}" != 0 ] && [ "$(uname -s)" = Linux ]; then
             : > "$work/+start"
-            if mkdir -p "$SLOP_TEST_STORE" 2>/dev/null && SLOP_TEST_NEW=$(mktemp -d "$SLOP_TEST_STORE/.new.XXXXXXXX" 2>/dev/null); then
-                find "$SLOP_TEST_STORE/." -maxdepth 1 -name '[0-9]*' -type f -mtime +30 -exec rm -f {} + 2>/dev/null || :
-                find "$SLOP_TEST_STORE/." -maxdepth 1 -name '.new.*' -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || :
+            find_python
+            if SLOP_TEST_PYTHON=$(program "$python") &&
+               SLOP_TEST_NEW=$(mktemp -d "$work/+passes.XXXXXXXX" 2>/dev/null); then
                 SLOP_TEST_TOOLS=$(test_tools) || SLOP_TEST_TOOLS=''
             fi
         fi
-        export SLOP_TEST_COMPILER SLOP_TEST_FIND SLOP_TEST_STORE SLOP_TEST_NEW SLOP_TEST_TOOLS
+        export SLOP_TEST_COMPILER SLOP_TEST_FIND SLOP_TEST_PYTHON SLOP_TEST_HELPER SLOP_TEST_NEW SLOP_TEST_TOOLS
         # Each build starts this script again.
         (their_paths; export SLOP_TEST_WORK="$work" SLOP_TEST_DRIVER="$root/slop"; exec "$runner" "$@") </dev/null &
         child=$!
@@ -411,10 +413,7 @@ case $asked in
         child=''
         # A tool that changed in the meantime may have built some of the tests.
         if [ -n "$SLOP_TEST_TOOLS" ] && [ -n "$(ls "$SLOP_TEST_NEW" 2>/dev/null)" ] && [ "$(test_tools)" = "$SLOP_TEST_TOOLS" ]; then
-            for file in "$SLOP_TEST_NEW"/*; do
-                # Another run may have finished the same test since this one started.
-                if ! [ "$SLOP_TEST_STORE/${file##*/}" -nt "$work/+start" ]; then mv -f "$file" "$SLOP_TEST_STORE" || :; fi
-            done
+            "$SLOP_TEST_PYTHON" -I -S "$SLOP_TEST_HELPER" publish </dev/null 2>/dev/null || :
         fi
         exit "$status" ;;
     wasm|lib|certify|verify|fmt|fuzz|rename|holes|cover|receipt|changes|refs|mcp|lsp)
