@@ -1929,7 +1929,7 @@ class Server:
             # A call of the session before can still be running.
             self.waiting.put((None, None, None))
             self.reply(id, {"protocolVersion": wanted if wanted in VERSIONS else VERSIONS[0], "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "slop", "title": "Slop", "version": "0.1.0"}, "instructions": INSTRUCTIONS})
+                            "serverInfo": {"name": "slop", "title": "Slop", "version": "0.2.0"}, "instructions": INSTRUCTIONS})
         elif method == "ping":
             self.reply(id, {})
         elif method == "tools/list":

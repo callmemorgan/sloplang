@@ -277,7 +277,7 @@ asked=${1-}
 case $asked in
     -h|--help|help) print_help; exit 0 ;;
     guide) [ "$#" -eq 1 ] || usage; exec cat -- "$root/design/short-guide.md" ;;
-    --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.1.0'; exit 0 ;;
+    --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.2.0'; exit 0 ;;
     focus)
         shift
         case ${1-} in -h|--help) print_help; exit 0 ;; '') fail 'Write the name of a function or type. For every option, run slop focus --help.' ;; esac

@@ -66,7 +66,7 @@ class CliTests(unittest.TestCase):
         self.env.update(PATH="", SLOPC="/no-compiler", CC="/no-cc")
         result = subprocess.run([script, "--version"], cwd=self.work, env=self.env,
                                 capture_output=True, timeout=5, check=True)
-        self.assertEqual(result.stdout, b"slop 0.1.0\n")
+        self.assertEqual(result.stdout, b"slop 0.2.0\n")
         self.assertFalse(result.stderr)
         self.assertFalse((self.work / "build").exists())
         self.invoke("--version", "unexpected", status=2)
