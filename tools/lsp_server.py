@@ -782,7 +782,7 @@ class Server(mcp_server.Server):
             if not self.folders and isinstance(params.get("rootPath"), str) and os.path.isdir(params["rootPath"]):
                 self.folders.append(os.path.abspath(params["rootPath"]))
         self.contracts = self.contracts or asked(params, "initializationOptions", "contracts") is True
-        return {"serverInfo": {"name": "slop", "version": "0.2.0"}, "capabilities": {
+        return {"serverInfo": {"name": "slop", "version": "0.3.0"}, "capabilities": {
             "positionEncoding": self.unit, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": False}},
             "hoverProvider": True, "definitionProvider": True, "referencesProvider": True, "documentSymbolProvider": True, "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True} if self.client["prepare"] else True, "completionProvider": {"triggerCharacters": ["_"]},

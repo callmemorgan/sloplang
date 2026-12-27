@@ -4,6 +4,17 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 ## Unreleased on `main`
 
+No changes since `v0.3.0` yet.
+
+[Compare `v0.3.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.3.0...main)
+
+## v0.3.0
+
+The [third public release](https://github.com/callmemorgan/sloplang/releases/tag/v0.3.0) at tag `v0.3.0` (`slop 0.3.0`, 24 commits after `v0.2.0`) introduces a native proof kernel written in Slop (`build/slop-verify`), Apple Silicon ARM64 Mach-O machine-code proofs, installable toolchains and reproducible release archives (`make install` / `make dist`), and upgrade tooling (`slop migrate`, `tools/api_diff.py`, `UPGRADE.md`). It also adds owning tagged unions, compile-time linear staged files (`NewFile`), stack-pointer recursion guards on Linux and macOS, clearer compiler diagnostics, pinned macOS 13+ regular-file reads, faster native Focus digests and shared proof caching, composed self-certified Wasm libraries (`--certified --component`), owned-vector record update proofs (`owned_rows.slop`), broader `--partial` check removal, `slop receipt` contradiction revocation, and the first multi-vendor cold-start blind trials.
+
+[Read the guide at v0.3.0](https://github.com/callmemorgan/sloplang/blob/v0.3.0/GUIDE.md) · [Upgrade from v0.2.0](https://github.com/callmemorgan/sloplang/blob/v0.3.0/UPGRADE.md) · [Compare `v0.2.0` with `v0.3.0`](https://github.com/callmemorgan/sloplang/compare/v0.2.0...v0.3.0)
+
+- **Refresh kernel `--partial` benchmarks and harden tooling after adversarial audits.** Re-measured the 20 kernels on `57902d6b`: `--partial` now proves 31 of 162 functions (up from 21) and drops 314 of 364 checked sites (up from 312), while average instruction ratios stay unchanged to three decimal places (`--no-verify` remains separate). Two independent audits found no soundness holes; follow-up fixes aligned native kernel integer limits and cut-0 work accounting with Python and Lean, added `RLIMIT_STACK` sizing for musl stack guards, separated fuzz/receipt resource-limit exit codes from user `assert` messages, hardened test-runner verdict parsing against Unicode line separators and ANSI control bytes, made cross-file `slop migrate` renames atomic, and resolved temporary paths passed to `build/slop-verify` on macOS.
 - **[Install Slop](docs/development.md#install-slop-outside-a-checkout)** with `make install PREFIX=...`, or run `make dist` to build a lean source archive and a prebuilt toolchain for the current host. `make check-dist` unpacks and tests both.
 - **[Check linked ARM64 instructions on Apple Silicon Macs](docs/libraries.md#check-a-native-executable).** Slop now checks the Mach-O entry point of closed commands and the exported functions of scalar libraries. Rechecking reads the file directly without running it or calling a C compiler.
 - **[Review an upgrade](UPGRADE.md).** Run `./slop migrate --from 0.2.0 --to 0.3.0 src` to find code that needs a look. The [0.3.0 rules](releases/migrations/to-0.3.0.json) leave files untouched. Use [`tools/api_diff.py`](docs/development.md#compare-two-releases) to compare public standard library signatures, contracts, and CLI options across releases.
@@ -20,8 +31,6 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 - **[Reuse proofs faster](design/shared-cache.md).** The [shared cache](lab/shared_cache.py) no longer scans the entire store on every write. A scalar caller now gets the same counterexample even if Slop skips a cached helper or Python’s garbage collector frees an earlier proof.
 - **[Withdraw a contradicted proof](tools/receipt.md).** When a generated input contradicts a proof for the same function instance, `slop receipt` marks the proof check as failed and reports `contradiction`. If `slop check --no-z3` hits its search limit, it shows the clause it couldn’t prove.
 - **[Run cold-start blind trials across vendors](benchmarks/trials/multivendor/README.md).** The first results cover `gpt-6.3-astra` at medium effort on Slop `v0.2.0`. The report keeps trial results separate from whole-source counts, language-only comparisons, and scripted editing costs.
-
-[Compare `v0.2.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.2.0...main)
 
 ## v0.2.0
 

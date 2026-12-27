@@ -24,7 +24,7 @@ python3 -m venv .venv
 
 **Verification is on by default.** The [proof rules](design/verification.md#what-focus-proves-today) only cover part of the language today. When a program goes outside them, pass `--partial` to [prove the functions it can](docs/verification.md#speed-up-one-part-of-a-program), or `--no-verify` to skip proofs while keeping the compiler's type, ownership, and effect checks.
 
-> These docs follow `main`. The latest release is [v0.2.0](https://github.com/callmemorgan/sloplang/releases/tag/v0.2.0) (`slop 0.2.0`). See [what changed](CHANGELOG.md) or read the [tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.2.0/GUIDE.md).
+> These docs follow `main`. The latest release is [v0.3.0](https://github.com/callmemorgan/sloplang/releases/tag/v0.3.0) (`slop 0.3.0`). See [what changed](CHANGELOG.md) or read the [tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.3.0/GUIDE.md).
 
 To use Slop outside this checkout, [install it](docs/development.md#install-slop-outside-a-checkout) with `make install PREFIX="$HOME/.local"` or [build release archives](docs/development.md#build-release-archives) with `make dist`. If you’re upgrading from v0.2.0, [run `slop migrate`](UPGRADE.md) to find code to review.
 

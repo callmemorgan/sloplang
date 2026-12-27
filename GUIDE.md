@@ -19,7 +19,7 @@ python3 -m venv .venv
 
 `make check` builds the compiler, compares two successive generations of C, and runs the [example suite](examples/tests.tsv) along with the outline and Focus checks. The final command verifies [the greeting](examples/contracts/README.md#prove-what-a-program-prints) and prints `Hello from Slop!`. To explore further, run `./slop --help` for the available commands or `./slop guide` for [the language in one document](design/short-guide.md).
 
-If you checked out a release tag, follow the guide that came with it—the [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.2.0`.
+If you checked out a release tag, follow the guide that came with it—the [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.3.0`.
 
 ### Apple Silicon
 
