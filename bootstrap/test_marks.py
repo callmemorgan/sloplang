@@ -2,8 +2,12 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
