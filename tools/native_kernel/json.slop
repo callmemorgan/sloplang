@@ -11,6 +11,8 @@ pub type JField = {key:Bytes,val:usize}
 pub type JsonDoc = {vals:Vec[JVal],items:Vec[usize],fields:Vec[JField],root:usize}
 
 fn max_json_depth()->usize = 256
+// Match CPython's default decimal conversion limit, independent of the proof arithmetic bound.
+fn max_json_digits()->usize = 4300
 
 fn is_ws(c:u8)->Bool = c==32 || c==9 || c==10 || c==13
 
@@ -133,8 +135,10 @@ fn parse_number(src:Bytes,mut at:usize,mut pool:BigPool,big_cache:WordMap)->Resu
       return Err("leading zero in integer")
     }
   } else if first>=49 && first<=57 {
+    let digits_start=at
     at=at+1
     while at<src.len && src[at]>=48 && src[at]<=57 decreases src.len-at {
+      if at-digits_start>=max_json_digits() { return Err("too many digits in JSON integer") }
       at=at+1
     }
   } else {

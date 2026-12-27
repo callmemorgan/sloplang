@@ -249,6 +249,20 @@ class NativeKernelBase(unittest.TestCase):
 
 
 class FixedCasesParityTests(NativeKernelBase):
+    def test_zero_cut_elimination_budget(self):
+        # x <= 0, y >= 1, y <= x. The left branch eliminates x using
+        # the cut row, whose explicit zero constant still costs one unit.
+        nodes = [["Int", "x"], ["Int", "y"], ["int", 0], ["int", 1],
+                 ["<=", 0, 2], [">=", 1, 3], ["<=", 1, 0], ["and", 4, 5, 6]]
+        refutation = ["cut", 1, 0, [[2, 1, 2], [3, 4, 1]], [[0, 3, 1]]]
+        cases = []
+        for checker in ("scalar", "slices", "model", "operand", "linked"):
+            for budget, expected in ((71, "reject"), (72, "accept")):
+                case = {"checker": checker, "nodes": nodes, "refutation": refutation, "budget": budget}
+                self.assertEqual(python_decide(case), expected, case)
+                cases.append(case)
+        self.assert_parity(cases, label="zero cut")
+
     def test_all_lean_reference_cases_match_100_percent(self):
         cases = json.loads(CASES_JSON.read_bytes())["questions"]
         with tempfile.TemporaryDirectory(prefix="slop-cases-") as tmp:
@@ -822,6 +836,15 @@ class SavedProofsParityTests(NativeKernelBase):
 
 
 class CertificateSchemaAndFuzzTests(NativeKernelBase):
+    def test_parse_cert_integer_digit_limit_excludes_sign(self):
+        for sign in (b"", b"-"):
+            for digits, status in ((4300, 0), (4301, 1)):
+                with self.subTest(sign=sign, digits=digits):
+                    blob = (b'{"unit":{"n":' + sign + b"9" * digits +
+                            b'},"questions":[{"question":"a","witness":[]}]}')
+                    ran = subprocess.run([self._binary, "--parse-cert", "-"], input=blob, capture_output=True)
+                    self.assertEqual(ran.returncode, status, ran.stderr)
+
     def test_parse_cert_matches_python_certificates_parse(self):
         with tempfile.TemporaryDirectory(prefix="slop-cert-parse-") as tmp:
             work = Path(tmp)

@@ -1819,7 +1819,11 @@ fn p_refute_rows(mut st:ProblemState,mut bp:BigPool,in init_rows:Vec[FSpan],in d
           let kn=j_num(doc,doc.items[sp.start+2])?
           let k=num_check(bp,kn)?
           use_budget(mut budget,init_rows.len+1)?
-          let cut=form_var_const(mut st.fp,var,num_one(),num_neg(mut bp,k))
+          // Python and Lean keep both cut terms even at k=0. Work is charged by row length.
+          let start=st.fp.entries.len
+          st.fp.entries.push(TermEntry(var,num_one()))
+          st.fp.entries.push(TermEntry(0,num_neg(mut bp,k)))
+          let cut=FSpan(start,2)
           let opp_cut=form_opposite(mut st.fp,mut bp,cut)?
 
           let mut left_rows=Vec[FSpan]()

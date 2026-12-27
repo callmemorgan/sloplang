@@ -77,8 +77,14 @@ fn read_regular_lstat(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,
     return Err(if strict_regular then "expected a regular certificate file" else "cannot read input file")
   }
   let check=words(4)
-  if stat_path(path,check)!=0 || (word_get(check,0) & 61440)!=32768 {
+  if stat_path(path,check)!=0 {
     return Err(if strict_regular then "expected a regular certificate file" else "cannot read input file")
+  }
+  // stat_path exposes mode, size and both parts of mtime, but no device or inode.
+  // These checks can detect changes without guaranteeing descriptor identity.
+  if buf_size(dst)!=word_get(info,1) { return Err("input file changed during read") }
+  for i in 0..4 {
+    if word_get(check,i)!=word_get(info,i) { return Err("input file changed during read") }
   }
   Ok(buf_take_bytes(dst))
 }
@@ -91,8 +97,7 @@ fn read_input(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,Bytes] =
       TooLarge(p) => Err("certificate exceeds the size limit"),
       ReadFailed(ie) => match ie {
         InspectFailed(fe) => {
-          // On macOS/Darwin, std.inspect.read_regular returns ENOTSUP (45; 95 on Linux).
-          // Fall back to lstat + bounded read while keeping regular-file and symlink rejection intact.
+          // Use the fallback only when pinned reads are unsupported (ENOTSUP on Darwin or Linux).
           if fe.code==45 || fe.code==95 {
             return read_regular_lstat(path,limit,strict_regular)
           }

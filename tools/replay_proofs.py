@@ -194,10 +194,12 @@ def replay_native(proof, sources, bits, compiler, verifier):
     with tempfile.TemporaryDirectory(prefix="slop-native-replay-") as work:
         q_path = Path(work, "questions.json")
         q_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="ascii")
-        checked = subprocess.run([str(verifier), "--cert", str(proof), "--questions", str(q_path)],
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        # The recorder used each evidence kind to choose the next question.
+        # Check those exact bytes even if the proof path changes temporarily.
+        checked = subprocess.run([str(verifier), "--cert", "-", "--questions", str(q_path)],
+                                 input=data, capture_output=True)
     if checked.returncode:
-        detail = checked.stderr.strip() or "native proof kernel rejected the certificate"
+        detail = checked.stderr.decode(errors="replace").strip() or "native proof kernel rejected the certificate"
         return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}"
     try:
         if certificates.read(proof) != data:

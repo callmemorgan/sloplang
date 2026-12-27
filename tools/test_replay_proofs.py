@@ -152,6 +152,31 @@ class NativeKernelReplayTests(unittest.TestCase):
             extra=("--verifier", str(self.verifier)),
         )
 
+    def test_native_kernel_checks_the_bytes_used_to_record_questions(self):
+        proof = self.work/"area-wasm.proof"
+        _, sources = replay_proofs.find(self.work)
+        original = proof.read_bytes()
+        doc = json.loads(original)
+        row = next(row for row in doc["questions"] if "witness" in row)
+        row["refutation"] = row.pop("witness")
+        swapped = json.dumps(doc).encode()
+        run = subprocess.run
+
+        # Swap the evidence kind only while the native checker runs, so
+        # comparing the file before and after replay cannot see the change.
+        def swap_during_check(command, **kwargs):
+            if "--cert" not in command:
+                return run(command, **kwargs)
+            proof.write_bytes(swapped)
+            try:
+                return run(command, **kwargs)
+            finally:
+                proof.write_bytes(original)
+
+        with mock.patch.object(subprocess, "run", side_effect=swap_during_check):
+            result = replay_proofs.replay(proof, sources, 64, verifier=self.verifier)
+        self.assertEqual(result, ("", ""))
+
     def test_native_kernel_rejects_forged_refutation_corrupted_witness_schema_and_symlink(self):
         # 1. Forged empty refutation (valid JSON, valid unit, valid question hashes -> caught by slop-verify!)
         area = self.work/"area-wasm.proof"
