@@ -527,7 +527,7 @@ tests-tools: build/slop-fmt
 	    tools.test_cli tools.test_isolation tools.test_fmt tools.test_rename tools.test_refs tools.test_guide tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
 	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_focus_goldens tools.test_generic_focus tools.test_callback_focus \
-	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
+	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs tools.test_distribution \
 	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card tools.test_unused tools.test_arena tools.test_native_kernel
 
 # CI only lets this group mount folders, as test_sdu and test_tree_library do.
@@ -688,6 +688,24 @@ ifeq ($(origin VERIFY):$(VERIFY),command line:0)
 else
 	@SLOPC="$(SLOPC)" PYTHON="$(PYTHON)" ./slop run --verify "$(FILE)" $(RUN_ROOT)
 endif
+
+PREFIX ?= /usr/local
+.PHONY: install dist check-dist
+# Release binaries must not require the build machine's CPU features.
+install dist: APPFLAGS = -O2
+ifeq ($(shell uname -s 2>/dev/null),Darwin)
+# Keep the temporary file's process ID out of the Mach-O UUID and signature.
+install dist: LDFLAGS += -Wl,-reproducible,-final_output,$(@F)
+endif
+install dist: selfhost build/slop-test build/slop-outline build/slop-fmt apps
+install:
+	$(PYTHON) -I -S tools/distribute.py install --prefix "$(PREFIX)" --destdir "$(DESTDIR)" $(APPS)
+
+dist:
+	$(PYTHON) -I -S tools/distribute.py dist $(APPS)
+
+check-dist: dist
+	SLOP_DIST="$(CURDIR)/build/dist" $(PYTHON) -m unittest tools.test_distribution
 
 clean:
 	rm -rf build

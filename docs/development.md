@@ -4,6 +4,27 @@ Set up Python, Z3, and optional Zig dependencies to run the full test suites, be
 
 [Contributing](../CONTRIBUTING.md) · [Compiler bootstrap](../bootstrap/README.md) · [Verification guide](verification.md) · [Language guide](../GUIDE.md)
 
+## Install Slop outside a checkout
+
+With Python 3.11 or later, GNU Make, and a C11 compiler, run these commands from the source directory.
+
+```sh
+make install PREFIX="$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The default prefix is `/usr/local`. To stage a package, use `make install DESTDIR="$PWD/build/stage" PREFIX=/usr`. Keep `bin/` and `lib/slop/` together when moving an install. Slop locates its own `std/` and runtime headers from there.
+
+The install includes all eight command-line tools, the formatter, the test runner, and the proof checker. The host supplies Python, Z3, Zig, and the C toolchain. For [default verification](verification.md#verify-a-program-before-you-run-it), install `lab/verification-requirements.txt` in a virtual environment and set `PYTHON` to that interpreter’s absolute path. To try a supported proof without Z3, run `slop run --no-z3 examples/contracts/hello.slop`.
+
+## Build release archives
+
+Run `make dist` to write a source tarball, a prebuilt tarball for the current OS and CPU, and `SHA256SUMS` under `build/dist/`. Both archives skip benchmarks, caches, and local virtual environments.
+
+The source tarball includes the checked C seed. Unpack it and run `make install`, or unpack the prebuilt archive and add its `bin/` directory to `PATH`. Run `make check-dist` to test both archives outside the checkout.
+
+Archive timestamps default to zero. Set `SOURCE_DATE_EPOCH` to use a fixed timestamp. For byte-identical prebuilt archives, use the same toolchain, target, and flags.
+
 ## Development setup
 
 Install Python 3.11 or later and the development dependencies for the lab, reference compilers, and benchmarks. This also installs the solver used for normal builds.

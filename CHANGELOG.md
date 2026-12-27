@@ -4,6 +4,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 ## Unreleased on `main`
 
+- **[Install Slop](docs/development.md#install-slop-outside-a-checkout)** with `make install PREFIX=...`, or run `make dist` to build a lean source archive and a prebuilt toolchain for the current host. `make check-dist` unpacks and tests both.
 - **[Check linked ARM64 instructions on Apple Silicon Macs](docs/libraries.md#check-a-native-executable).** Slop now checks the Mach-O entry point of closed commands and the exported functions of scalar libraries. Rechecking reads the file directly without running it or calling a C compiler.
 
 [Compare `v0.2.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.2.0...main)
