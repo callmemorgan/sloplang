@@ -240,6 +240,43 @@ fn loop(mut n:usize)->Unit = { while n>0 decreases n { n=n-1 } }
         self.tool("--apply", shipped=True)
         self.assertEqual(self.source.read_text(), before)
 
+    def test_staged_file_notes_find_calls_even_when_an_early_return_leaves_the_file_open(self):
+        before = """use std.fs.{create_new,write_chunk,cancel_new}
+use std.io.{FileError}
+fn save()->Result[Unit,FileError] = {
+  let file=create_new("out")?
+  write_chunk(file,"data")?
+  cancel_new(file)
+}
+"""
+        self.source.write_text(before)
+        data = json.loads(self.tool("--json", "--check", shipped=True, status=1))
+        self.assertEqual([(n["line"], n["symbol"]) for n in data["notes"]],
+                         [(1, "std.fs.create_new"), (1, "std.fs.write_chunk"),
+                          (4, "std.fs.create_new"), (5, "std.fs.write_chunk")])
+        create, write = data["notes"][-2:]
+        self.assertIn("NewFile", create["message"])
+        self.assertIn("finish_new", create["hint"])
+        self.assertIn("cancel_new", create["hint"])
+        self.assertIn("borrow", write["message"])
+        self.assertIn("in file:NewFile", write["hint"])
+        self.assertEqual(data["edits"], [])
+        self.tool("--apply", shipped=True)
+        self.assertEqual(self.source.read_text(), before)
+
+    def test_staged_file_notes_ignore_other_modules_with_the_same_names(self):
+        self.write("other.slop", "pub fn create_new()->usize = 1\npub fn write_chunk(n:usize)->usize = n\n")
+        self.source.write_text("use other.{create_new,write_chunk}\nfn main()->usize = write_chunk(create_new())\n")
+        self.assertEqual(self.tool("--check", shipped=True), "")
+
+    def test_upgrade_example_passes_the_compiler_ownership_checks(self):
+        example = (ROOT/"UPGRADE.md").read_text().partition("```slop\n")[2].partition("```")[0]
+        self.assertIn("write_chunk(", example)
+        self.source.write_text(example)
+        result = subprocess.run([COMPILER, "--no-verify", "--file", self.source], cwd=self.work, env=self.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_git_guard_for_index_and_worktree_and_only_changed_targets(self):
         self.git("init", "-q")
         self.git("add", ".")

@@ -23,7 +23,8 @@ NATIVE = ("slopc", "slop-test", "slop-outline", "slop-fmt")
 # The verifier checks digests of compiler sources and runtime headers. Focus
 # also reads the compiler sources. Keep these next to the matching compiler.
 RUNTIME = (
-    "slop", "LICENSE", "THIRD_PARTY_NOTICES.md", "design/short-guide.md",
+    "slop", "LICENSE", "THIRD_PARTY_NOTICES.md", "UPGRADE.md", "design/short-guide.md",
+    "releases/migrations/*.json",
     "compiler/*.slop", "std/*.slop", "bootstrap/*.h", "bootstrap/compile_driver.c",
     "bootstrap/sources.py", "tools/*.ld", "tools/*.py", "tools/fuzzing/*.py",
     "lab/*.py", "lab/*.lark", "lab/*requirements.txt",

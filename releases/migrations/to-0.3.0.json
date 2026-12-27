@@ -14,6 +14,18 @@
       "symbol": "@contract",
       "message": "If a generated input contradicts a proof, slop receipt now marks the proof as failed.",
       "hint": "Check for the contradiction verdict before relying on a function's proof."
+    },
+    {
+      "kind": "note",
+      "symbol": "std.fs.create_new",
+      "message": "Handle the Result from create_new. A successful call gives you ownership of a NewFile.",
+      "hint": "On every path, call finish_new or cancel_new, or transfer ownership. Stop using the old name after closing or transferring the file."
+    },
+    {
+      "kind": "note",
+      "symbol": "std.fs.write_chunk",
+      "message": "write_chunk now borrows the file. Keep calling write_chunk(file,data).",
+      "hint": "Use in file:NewFile in helpers that only write, and handle write errors so the owner can cancel the file before returning."
     }
   ]
 }

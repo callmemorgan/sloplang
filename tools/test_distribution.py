@@ -43,6 +43,12 @@ class Distribution(unittest.TestCase):
         self.assertEqual((moved/"bin/slopc").resolve(), moved/release.LIB/"build/slopc")
         self.assertEqual(self.command(moved, "slop", "--version"), subprocess.check_output([ROOT/"slop", "--version"]))
         self.assertEqual(self.command(moved, "slop", "guide"), (ROOT/"design/short-guide.md").read_bytes())
+        self.assertEqual((moved/release.LIB/"UPGRADE.md").read_bytes(), (ROOT/"UPGRADE.md").read_bytes())
+        migration = json.loads(self.command(moved, "slop", "migrate", "--from", "0.2.0", "--to", "0.3.0",
+                                            "--json", "main.slop"))
+        self.assertEqual([(note["path"], note["symbol"]) for note in migration["notes"]], [("main.slop", "@contract")])
+        self.assertEqual(migration["edits"], [])
+        self.assertEqual((self.project/"main.slop").read_text(), PROGRAM)
         self.assertIn(b'#include "runtime.h"', self.command(moved, "slopc", "--no-verify", "--file", "main.slop"))
         self.assertIn(b"fits_range", self.command(moved, "slop", "focus", "main", "--file", "main.slop"))
         self.command(moved, "slop", "run", "--no-verify", "main.slop")
@@ -107,6 +113,9 @@ class Distribution(unittest.TestCase):
                     self.assertFalse({"benchmarks", ".git", ".venv", "__pycache__", ".."} & set(parts))
                     self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 123))
                     files.add("/".join(parts[1:]))
+            prefix = "" if name == source else "lib/slop/"
+            self.assertIn(prefix+"UPGRADE.md", files)
+            self.assertIn(prefix+"releases/migrations/to-0.3.0.json", files)
             if name == source:
                 self.assertFalse(any(s.startswith("build/") for s in files))
                 self.assertTrue({"slop", "Makefile", "bootstrap/snapshot/slopc.c",
