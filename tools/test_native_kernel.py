@@ -164,7 +164,7 @@ def shared_native_binary() -> Path:
     if _SHARED_BINARY is None:
         _SHARED_BUILD_DIR = tempfile.TemporaryDirectory(prefix="slop-native-kernel-")
         atexit.register(_SHARED_BUILD_DIR.cleanup)
-        _SHARED_BINARY = build_native_verifier(Path(_SHARED_BUILD_DIR.name), sanitize=False)
+        _SHARED_BINARY = build_native_verifier(Path(_SHARED_BUILD_DIR.name).resolve(), sanitize=False)
     return _SHARED_BINARY
 
 
@@ -238,7 +238,7 @@ class NativeKernelBase(unittest.TestCase):
 
     def assert_parity(self, cases: list, *, label: str = ""):
         with tempfile.TemporaryDirectory(prefix="slop-parity-") as tmp:
-            native = run_native_batch(self._binary, cases, Path(tmp))
+            native = run_native_batch(self._binary, cases, Path(tmp).resolve())
         for i, (case, got) in enumerate(zip(cases, native, strict=True)):
             want = python_decide(case)
             self.assertEqual(
@@ -266,7 +266,7 @@ class FixedCasesParityTests(NativeKernelBase):
     def test_all_lean_reference_cases_match_100_percent(self):
         cases = json.loads(CASES_JSON.read_bytes())["questions"]
         with tempfile.TemporaryDirectory(prefix="slop-cases-") as tmp:
-            native = run_native_batch(self._binary, cases, Path(tmp))
+            native = run_native_batch(self._binary, cases, Path(tmp).resolve())
         self.assertEqual(len(native), len(cases))
         for i, (case, got) in enumerate(zip(cases, native, strict=True), 1):
             py = python_decide(case)
@@ -696,7 +696,7 @@ class SavedProofsParityTests(NativeKernelBase):
         self.assertGreaterEqual(len(extracted), 50)
 
         with tempfile.TemporaryDirectory(prefix="slop-saved-") as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             # 1. Verify ALL questions of ALL saved proofs in batch mode!
             batch_files = []
             total_questions = 0
@@ -847,7 +847,7 @@ class CertificateSchemaAndFuzzTests(NativeKernelBase):
 
     def test_parse_cert_matches_python_certificates_parse(self):
         with tempfile.TemporaryDirectory(prefix="slop-cert-parse-") as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             valid_cert = ROOT / "examples/contracts/increment.proof"
             r_ok = subprocess.run([str(self._binary), "--parse-cert", str(valid_cert)], capture_output=True, text=True)
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
@@ -1044,7 +1044,7 @@ class CertificateSchemaAndFuzzTests(NativeKernelBase):
 class SanitizerCleanTests(unittest.TestCase):
     def test_asan_ubsan_lsan_clean_across_cases_saved_proofs_and_fuzz(self):
         with tempfile.TemporaryDirectory(prefix="slop-san-") as tmp:
-            work = Path(tmp)
+            work = Path(tmp).resolve()
             san_bin = build_native_verifier(work, sanitize=True)
             asan_opts = "detect_leaks=1:halt_on_error=1:abort_on_error=1" if sys.platform == "linux" else "halt_on_error=1:abort_on_error=1"
             san_env = {

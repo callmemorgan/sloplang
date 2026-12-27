@@ -23,7 +23,7 @@ class ReplayTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.work = Path(temp.name)
+        self.work = Path(temp.name).resolve()
         for name in ("area.slop", "area-wasm.proof", "max_index.slop", "max_index-wasm.proof"):
             shutil.copy(EXAMPLES/name, self.work)
 
@@ -119,7 +119,7 @@ class NativeKernelReplayTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.work = Path(temp.name)
+        self.work = Path(temp.name).resolve()
         for name in ("area.slop", "area-wasm.proof", "max_index.slop", "max_index-wasm.proof"):
             shutil.copy(EXAMPLES/name, self.work)
 
@@ -142,6 +142,17 @@ class NativeKernelReplayTests(unittest.TestCase):
             0, "Replayed 2 saved proofs with the native kernel. 0 failed.",
             extra=("--jobs", "2"),
             env_extra={"SLOP_VERIFY": str(self.verifier)},
+        )
+
+    def test_native_kernel_replays_when_tmpdir_contains_a_symlink(self):
+        real_tmp = self.work/"real-tmp"
+        real_tmp.mkdir()
+        link_tmp = self.work/"link-tmp"
+        link_tmp.symlink_to(real_tmp)
+        self.replay_native(
+            0, "Replayed 2 saved proofs with the native kernel. 0 failed.",
+            extra=("--verifier", str(self.verifier), "--jobs", "1"),
+            env_extra={"TMPDIR": str(link_tmp)},
         )
 
     def test_native_kernel_skips_other_word_size(self):

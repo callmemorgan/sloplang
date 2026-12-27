@@ -161,7 +161,7 @@ def replay_native(proof, sources, bits, compiler, verifier):
         return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}"
     payload = {"unit": recorder.document["unit"], "questions": recorder.asked}
     with tempfile.TemporaryDirectory(prefix="slop-native-replay-") as work:
-        q_path = Path(work, "questions.json")
+        q_path = Path(work).resolve() / "questions.json"
         q_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="ascii")
         # The recorder used each evidence kind to choose the next question.
         # Check those exact bytes even if the proof path changes temporarily.
