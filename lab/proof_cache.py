@@ -6,32 +6,17 @@ See design/shared-cache.md for the inputs and the publication protocol.
 
 import ctypes
 import hashlib
-import json
-import mmap
 import os
 import re
-import secrets
 import shutil
 import stat
 import struct
 import sys
-import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
-SUPPORTED = sys.platform.startswith("linux") or sys.platform == "darwin"
-if SUPPORTED:
-    import fcntl
-
-CACHE_FORMAT = b"SlopB01\n"
-HASH_DOMAIN = "sloplang.shared.v1"
-HEADER = struct.Struct(">8s32s32s")
 VERDICT = struct.Struct(">IB")  # obligation count, vacuous postcondition
-LOCK = ".slop-store.lock"
-NAME = r"slop-(?:proof|solver|test)-[0-9a-f]{64}\.cache"
-BLOB_NAME = re.compile(NAME)
-TEMP_NAME = re.compile(rf"\.{NAME}\.[0-9a-f]{{20}}")
 
 
 def identity(meta):
@@ -42,10 +27,15 @@ def verifier():
     """Identify every Python file that a proof can use, including the bindings of Z3."""
     # A list of the modules in use would go stale. Take all but the tests.
     solver = find_spec("z3")
-    folders = [Path(__file__).parent, *map(Path, solver and solver.submodule_search_locations or ())]
+    folders = [os.path.dirname(__file__), *(solver and solver.submodule_search_locations or ())]
+    files = {}
     try:
-        return {path: identity(path.stat()) for folder in folders for path in sorted(folder.glob("[!.]*.py"))
-                if not path.name.startswith("test_")}
+        for folder in folders:
+            with os.scandir(folder) as entries:
+                for item in sorted(entries, key=lambda entry: entry.name):
+                    if item.name.endswith(".py") and not item.name.startswith((".", "test_")):
+                        files[item.path] = identity(item.stat())
+        return files
     except OSError:
         return None
 
@@ -54,6 +44,11 @@ def verifier():
 # takes any others from the new version. Record the files before Python
 # reads them. Compare them again before trusting or saving a result.
 LOADED = verifier()
+
+if __package__:
+    from .shared_cache import BlobStore, HEADER, LOCK, cache_directory, fingerprint
+else:
+    from shared_cache import BlobStore, HEADER, LOCK, cache_directory, fingerprint
 
 
 def unchanged():
@@ -74,16 +69,6 @@ def stale_bytecode(path, meta):
     return header[4:] == current and written < meta.st_mtime_ns
 
 
-def fingerprint(domain, *parts):
-    """Length-prefix even the domain. JSON distinguishes types and nested lists."""
-    h = hashlib.blake2s()
-    for part in (HASH_DOMAIN, CACHE_FORMAT.hex(), domain, *parts):
-        data = json.dumps(part, ensure_ascii=True, separators=(",", ":")).encode()
-        h.update(struct.pack(">Q", len(data)))
-        h.update(data)
-    return h.hexdigest()
-
-
 def term(node, source):
     # Program.declares also sees unused declarations outside the proof
     # tree. Record negative lookups as well as successful ones. Keep the
@@ -102,6 +87,7 @@ def term(node, source):
 
 
 def mapping_matches(stream, device, inode):
+    import mmap
     # On Btrfs a subvolume can have a different stat device from the
     # filesystem identifier in /proc/self/maps. Check a one-page mapping
     # of this open file in the same namespace as the loaded image.
@@ -167,11 +153,12 @@ def linux_solver_image():
     return path, device, int(ino), Path("/proc/sys/kernel/random/boot_id").read_text(), (dev, ino)
 
 
-def solver_build(store=None):
+def solver_build(store=None, z3=None):
     # The Python bindings can load a different shared library from the one
     # in their package. Pin the actual local build without reading its many
     # megabytes on each hit. If its identity is unclear, bypass the cache.
-    import z3
+    if z3 is None:
+        import z3
     version = z3.get_full_version()
     if sys.platform == "darwin":
         path, device, inode, boot = darwin_solver_image()
@@ -186,13 +173,13 @@ def solver_build(store=None):
             raise OSError("Z3 image changed")
         # Separate venvs can install identical libraries at different inodes.
         # Memoize the bytes' digest only for this boot and unchanged open image.
-        key = fingerprint("image", boot, identity(meta))
+        key = fingerprint("image-sha256", boot, identity(meta))
         value = None
         if store:
             with suppress(ValueError):
                 value = store.read("solver", key, 32)
         if value is None:
-            value = hashlib.file_digest(stream, "blake2s").digest()
+            value = hashlib.file_digest(stream, "sha256").digest()
             if identity(os.fstat(fd)) != identity(meta):
                 raise OSError("Z3 image changed")
             if store:
@@ -202,21 +189,25 @@ def solver_build(store=None):
 
 def profile(compiler, program, solver, store, target):
     """Inputs common to all functions, including record layout in field order."""
-    import z3
+    z3 = program.ops
 
     exe = shutil.which(compiler)
     if not exe or not solver:
         raise OSError("expected an identifiable compiler and a Z3 proof")
-    if LOADED is None or Path(z3.__file__) not in LOADED:
+    if LOADED is None or z3.__file__ not in LOADED:
         raise OSError("cannot identify the verifier")
     with open(exe, "rb") as stream:
-        compiler_digest = hashlib.file_digest(stream, "blake2s").hexdigest()
+        compiler_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     implementation = []
     for path in LOADED:
-        with path.open("rb") as stream:
-            implementation.append((path.parent.name, path.name, hashlib.file_digest(stream, "blake2s").hexdigest()))
-            if stale_bytecode(path, os.fstat(stream.fileno())):
+        with open(path, "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if stale_bytecode(path, meta):
                 raise OSError("Python may be running an older verifier")
+            # Avoid allocating a large file_digest buffer for every small module.
+            digest = (hashlib.sha256(stream.read()) if meta.st_size <= 256*1024
+                      else hashlib.file_digest(stream, "sha256"))
+            implementation.append((*path.rsplit(os.sep, 2)[-2:], digest.hexdigest()))
     if not unchanged():
         raise OSError("the verifier changed after it was loaded")
     verifier_digest = fingerprint("verifier", implementation, sys.version, sys.flags.optimize)
@@ -226,7 +217,7 @@ def profile(compiler, program, solver, store, target):
     layouts = [(name, record.file, record.private, term(record.node, program.sources[record.file]))
                for name, record in program.layouts.items()]
     data = program.data
-    return fingerprint("proof-context", compiler_digest, verifier_digest, "z3", solver_build(store), solver,
+    return fingerprint("proof-context-sha256", compiler_digest, verifier_digest, "z3", solver_build(store, z3), solver,
                        sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
                        target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
                        len(program.sources), layouts, sorted(set(program.recursive.values())),
@@ -238,226 +229,6 @@ def profile(compiler, program, solver, store, target):
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node, b"")) for name, node in program.markers.items()])
-
-
-def cache_directory(directory=None):
-    if directory is not None:
-        return Path(directory)
-    if "SLOP_CACHE_DIR" in os.environ:
-        path = Path(os.environ["SLOP_CACHE_DIR"])
-        return path if path.is_absolute() else None
-    base = Path(os.environ.get("XDG_CACHE_HOME", ""))
-    if not base.is_absolute():
-        base = Path(os.environ.get("HOME", "")) / ".cache"
-    return base / "sloplang/v1" if base.is_absolute() else None
-
-
-def private(meta):
-    return meta.st_uid == os.geteuid() and not meta.st_mode & 0o077
-
-
-def private_file(meta):
-    return stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and private(meta)
-
-
-def check_directory(fd):
-    meta = os.fstat(fd)
-    if (meta.st_uid not in (0, os.geteuid()) or
-            meta.st_mode & 0o022 and not meta.st_mode & stat.S_ISVTX):
-        raise OSError("unsafe cache parent")
-    try:
-        os.stat(".git", dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    raise OSError("cache in a checkout")
-
-
-def open_directory(path):
-    # No resolve()/open() race and no mkdir through a symlink, even if
-    # only an ancestor of the configured path is a link.
-    if not path.is_absolute() or ".." in path.parts or ".git" in path.parts:
-        raise OSError("expected a cache outside a checkout")
-    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-    fd = os.open("/", flags)
-    try:
-        check_directory(fd)
-        for part in path.parts[1:]:
-            with suppress(FileExistsError):
-                os.mkdir(part, mode=0o700, dir_fd=fd)
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-            check_directory(fd)
-        if not private(os.fstat(fd)):
-            raise OSError("expected a private directory")
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-class BlobStore:
-    """The only files read here have small, fixed-size payloads."""
-
-    def __init__(self, path):
-        self.fd = self.guard = None
-        self.limit = int(float(os.environ.get("SLOP_CACHE_MAX_GB", "1")) * (1 << 30))
-        if not SUPPORTED or self.limit <= 0:
-            raise OSError("cache disabled")
-        self.fd = open_directory(path)
-        try:
-            try:
-                self.guard = self.open(LOCK, os.O_RDWR | os.O_CREAT)
-            except FileNotFoundError:
-                # Concurrent creators on APFS can see ENOENT after another
-                # writer wins. Open only an existing, checked lock on retry.
-                if sys.platform != "darwin":
-                    raise
-                self.guard = self.open(LOCK, os.O_RDWR)
-        except BaseException:
-            self.close()
-            raise
-
-    def close(self):
-        for fd in (self.guard, self.fd):
-            if fd is not None:
-                os.close(fd)
-        self.guard = self.fd = None
-
-    def open(self, name, flags=os.O_RDONLY):
-        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=self.fd)
-        try:
-            self.check(fd, name)
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
-
-    def check(self, fd, name):
-        meta = os.fstat(fd)
-        if not private_file(meta) or not os.path.samestat(meta, os.stat(name, dir_fd=self.fd, follow_symlinks=False)):
-            raise OSError("expected a private regular file")
-        return meta
-
-    @contextmanager
-    def exclusive(self):
-        # Never sleep on another writer's solver or on a stranded lock.
-        deadline = time.monotonic() + 0.25
-        while True:
-            self.check(self.guard, LOCK)
-            try:
-                fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.005)
-        try:
-            self.check(self.guard, LOCK)
-            yield
-        finally:
-            fcntl.flock(self.guard, fcntl.LOCK_UN)
-
-    @staticmethod
-    def name(kind, key):
-        name = f"slop-{kind}-{key}.cache"
-        if not BLOB_NAME.fullmatch(name):
-            raise ValueError("invalid cache key")
-        return name
-
-    @staticmethod
-    def checksum(kind, key, payload):
-        return bytes.fromhex(fingerprint("record", kind, key, payload.hex()))
-
-    def read(self, kind, key, size):
-        name = self.name(kind, key)
-        try:
-            fd = self.open(name)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(fd, "rb") as stream:
-            length = HEADER.size + size
-            if os.fstat(fd).st_size != length:
-                raise ValueError("wrong record size")
-            data = stream.read(length + 1)
-            if len(data) != length:
-                raise ValueError("incomplete record")
-            magic, saved, checksum = HEADER.unpack_from(data)
-            payload = data[HEADER.size:]
-            if magic != CACHE_FORMAT or saved.hex() != key or checksum != self.checksum(kind, key, payload):
-                raise ValueError("corrupt record")
-            self.check(fd, name)
-            with suppress(OSError):
-                os.utime(fd)
-            return payload
-
-    def replace(self, name, data):
-        tmp = f".{name}.{secrets.token_hex(10)}"
-        fd = self.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with os.fdopen(fd, "wb", closefd=False) as stream:
-                stream.write(data)
-            if self.check(fd, tmp).st_size != len(data):
-                raise OSError("incomplete write")
-            with suppress(FileNotFoundError):
-                if not private_file(os.stat(name, dir_fd=self.fd, follow_symlinks=False)):
-                    raise OSError("unsafe destination")
-            os.replace(tmp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-        finally:
-            with suppress(OSError):
-                self.check(fd, tmp)
-                os.unlink(tmp, dir_fd=self.fd)
-            os.close(fd)
-
-    def discard(self, name, meta):
-        fd = self.open(name)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if identity(self.check(fd, name)) == identity(meta):
-                os.unlink(name, dir_fd=self.fd)
-                return True
-            return False
-        finally:
-            os.close(fd)
-
-    def trim(self):
-        cutoff = time.time() - 86400
-        total = 0
-        candidates = []
-        # On Btrfs, rewind the directory fd to see the blobs just published.
-        os.lseek(self.fd, 0, os.SEEK_SET)
-        with os.scandir(self.fd) as items:
-            for item in items:
-                blob = BLOB_NAME.fullmatch(item.name)
-                if not blob and not TEMP_NAME.fullmatch(item.name):
-                    continue
-                with suppress(OSError):
-                    meta = item.stat(follow_symlinks=False)
-                    if not private_file(meta):
-                        continue
-                    if blob:
-                        cost = max(meta.st_size, meta.st_blocks * 512)
-                        total += cost
-                        candidates.append((meta.st_mtime_ns, item.name, cost, meta))
-                    elif meta.st_mtime <= cutoff:
-                        self.discard(item.name, meta)
-        if total > self.limit:
-            for _, name, cost, meta in sorted(candidates):
-                with suppress(OSError):
-                    if self.discard(name, meta):
-                        total -= cost
-                        if total <= self.limit:
-                            break
-
-    def publish(self, entries):
-        with self.exclusive():
-            try:
-                for kind, key, payload in entries:
-                    header = HEADER.pack(CACHE_FORMAT, bytes.fromhex(key), self.checksum(kind, key, payload))
-                    self.replace(self.name(kind, key), header + payload)
-            finally:
-                self.trim()
 
 
 class ProofCache:

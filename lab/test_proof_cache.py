@@ -1,6 +1,7 @@
 """Cross-process proof reuse must agree with a full proof, including diagnostics."""
 
 import ast
+import gc
 import json
 import mmap
 import os
@@ -19,7 +20,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import certificates, contracts, focus_proof, proof_cache, verified
+from lab import certificates, contracts, focus_proof, proof_cache, shared_cache, verified
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/contracts"
@@ -685,7 +686,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.assertTrue(self.solve(data)["stored"])
         package = Path(z3.__file__).parent
         for name in ("__init__.py", "z3core.py", "z3consts.py"):
-            changed = {**proof_cache.LOADED, package / name: None}
+            changed = {**proof_cache.LOADED, str(package / name): None}
             with self.subTest(name=name), patch.object(proof_cache, "verifier", return_value=changed):
                 self.assertEqual(self.solve(data)["cache"], "bypass")
         with patch.object(z3, "__file__", str(self.root / "z3/__init__.py")):
@@ -715,7 +716,7 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
             if path in seen:
                 continue
             seen.add(path)
-            self.assertIn(path, proof_cache.LOADED)
+            self.assertIn(str(path), proof_cache.LOADED)
             for node in ast.walk(ast.parse(path.read_bytes())):
                 if isinstance(node, ast.Import):
                     names = [item.name for item in node.names]
@@ -1024,6 +1025,135 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
         self.assertEqual([path.exists() for path in paths], [True, False, True])
         self.assertEqual(alias.read_bytes(), b"keep")
 
+    def test_usage_hint_only_saves_scans_and_a_damaged_hint_is_ignored(self):
+        attributes = {}
+
+        def save(fd, name, data):
+            attributes[name] = data
+
+        def read(fd, name):
+            return attributes.get(name, b"")
+
+        store = shared_cache.BlobStore(self.directory)
+        self.addCleanup(store.close)
+        keys = [shared_cache.fingerprint("sample", i) for i in range(5)]
+        with (patch.object(os, "getxattr", read, create=True), patch.object(os, "setxattr", save, create=True),
+              patch.object(store, "trim", wraps=store.trim) as scan):
+            store.publish([("proof", keys[0], b"pass")])
+            store.publish([("proof", keys[1], b"pass")])
+            self.assertEqual(scan.call_count, 1)
+            attributes[shared_cache.USAGE] = bytes(40)
+            store.publish([("proof", keys[2], b"pass")])
+            self.assertEqual(scan.call_count, 2)
+            # An older writer knows nothing about the hint.
+            other = self.directory / "other"
+            other.write_bytes(b"keep")
+            store.publish([("proof", keys[3], b"pass")])
+            self.assertEqual(scan.call_count, 3)
+            store.limit = 1
+            store.publish([("proof", keys[4], b"pass")])
+            self.assertEqual(scan.call_count, 4)
+            self.assertEqual(self.artifacts(), {})
+            self.assertEqual(other.read_bytes(), b"keep")
+
+    def test_collecting_a_checked_helper_cannot_change_the_caller_witness(self):
+        self.helper.write_text("""pub fn copy(x:u32)->u32 requires x<10 ensures out>=x
+= if x==0 then 0 else x
+""")
+        source = """use accounts.{copy}
+fn relay(x:u32)->u32 requires x<6 ensures out>=x = copy(x)
+fn main()->usize ensures out>=1 = usize(relay(1))
+"""
+        self.entry.write_text(source)
+        command = verified.command_for(self.compiler, ROOT, self.entry)
+        prove = contracts.Program.prove
+
+        def collect(program, fn):
+            if fn.name == "relay":
+                gc.collect()
+            return prove(program, fn)
+
+        def witness(cache):
+            with (patch.object(z3.z3, "_main_ctx", None), patch.object(contracts.Program, "prove", collect),
+                  self.assertRaises(verified.Failure) as caught):
+                verified.prove_unit(command, cache, lazy=True)
+            self.assertEqual(caught.exception.fields["code"], "postcondition")
+            return caught.exception.fields
+
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            verified.prove_unit(command, cache, lazy=True)
+            self.entry.write_text(source.replace("out>=x", "out==x"))
+            self.assertEqual(witness(None), witness(cache))
+            self.assertTrue(cache.entries[0][1])
+
+    def test_repeated_reads_preserve_the_full_question_and_witness(self):
+        from lab import solver_terms
+
+        source = """pub fn at(s:Bytes,i:usize)->usize !{}
+  ensures out==(if i<s.len then widen(s[i]) else 0)
+= if i<s.len then widen(s[i]) else 0
+pub fn same(s:Bytes,i:usize)->Bool !{}
+  requires i<s.len
+  ensures out==(at(s,i)==at(s,i) && at(s,i)==widen(s[i]))
+= at(s,i)==widen(s[i])
+"""
+        command = verified.command_for(self.compiler, ROOT, self.entry, subject="same")
+
+        def check(cache):
+            with patch.object(z3.z3, "_main_ctx", None):
+                try:
+                    return verified.prove_unit(command, cache, library=True, lazy=cache is not None)[:2]
+                except verified.Failure as error:
+                    return None, error.fields
+
+        self.entry.write_text(source)
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            cold = check(None)
+            self.assertIsNotNone(cold[0], cold[1])
+            with patch.object(solver_terms, "Terms", wraps=solver_terms.Terms) as make:
+                self.assertEqual(check(cache), cold)
+                self.assertEqual(make.call_count, 2)
+                self.assertEqual(check(cache), cold)
+                self.assertEqual(make.call_count, 2)
+            for edit, code in (("at(s,i)!=widen(s[i])", "postcondition"),
+                               ("at(s,i)==widen(s[i+1])", "out_of_bounds")):
+                self.entry.write_text(source.replace("= at(s,i)==widen(s[i])", "= "+edit))
+                cold = check(None)
+                self.assertEqual(cold[1]["code"], code)
+                self.assertEqual(check(cache), cold)
+                self.assertTrue(cache.entries[0][1])
+
+    def test_a_plain_check_only_loads_bindings_when_needed(self):
+        # Inspect imports in a new process. Most tests already imported Z3.
+        self.entry.write_bytes((EXAMPLES / "increment.slop").read_bytes())
+        script = """import sys
+from lab import verified, contracts, solver
+available = solver.bundled(contracts.MEMORY, verified.solver_errors) is not None
+status = verified.main()
+print(available, 'z3' in sys.modules, file=sys.stderr)
+sys.exit(status)
+"""
+
+        def run(status=0, **extra):
+            env = dict(os.environ, SLOP_CACHE_DIR=str(self.directory), **extra)
+            result = subprocess.run([sys.executable, "-E", "-c", script, self.compiler, ROOT, "check",
+                                     "--file", self.entry, "--json"], env=env, cwd=ROOT,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, status, result.stderr)
+            return result.stdout, result.stderr.splitlines()
+
+        cold, first = run()
+        warm, second = run()
+        self.assertEqual(cold, warm)
+        self.assertEqual(first[-1].split()[-1], "True")
+        self.assertIn(second[-1], ("True False", "False True"))
+        # Custom library search paths use the regular loader even on hits.
+        self.assertEqual(run(Z3_LIBRARY_PATH="")[1][-1], "False True")
+        self.entry.write_text(self.entry.read_text().replace("= n+1\n", "= n\n"))
+        _, bad = run(status=1)
+        self.assertEqual(json.loads(bad[0])["code"], "postcondition")
+        self.assertEqual(bad[-1].split()[-1], "True")
+
     def test_auto_store_across_commands_and_certificate_bypass(self):
         self.entry.write_bytes((EXAMPLES / "increment.slop").read_bytes())
         env = dict(os.environ, SLOPC=str(self.compiler), PYTHON=sys.executable, SLOP_CACHE_DIR=str(self.directory))
@@ -1064,7 +1194,7 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
                 # Each CLI process starts with its own default Z3 context. A
                 # shared one lets the first run affect the second witness.
                 with patch.object(z3.z3, "_main_ctx", None):
-                    code, report = verified.prove(command, cache)
+                    code, report, _ = verified.prove_unit(command, cache, lazy=cache is not None)
                 return 0, report, code
             except verified.Failure as error:
                 return error.status, error.fields, b""

@@ -251,7 +251,7 @@ test_tools() {
             case ${source##*/} in test_*) ;; *) set -- "$@" "$source" ;; esac
         done
     else
-        set -- "$@" "$SLOP_TEST_HELPER" "$root/lab/proof_cache.py"
+        set -- "$@" "$SLOP_TEST_HELPER" "$root/lab/proof_cache.py" "$root/lab/shared_cache.py"
     fi
     # Look at the links and at the files behind them. A file that was moved away
     # and back keeps its contents and its time, but not the time of its status.
@@ -425,7 +425,7 @@ case $asked in
         SLOP_TEST_HELPER="$root/lab/saved_passes.py"
         policy=$(test_policy "$@")
         # A private staging folder holds only this run's successful tickets.
-        # The shared store is opened by descriptor in lab/proof_cache.py.
+        # The shared store is opened by descriptor in lab/shared_cache.py.
         case $(uname -s) in
             Linux) ;;
             Darwin) if ! find /dev/null -maxdepth 0 -printf '' 2>/dev/null; then

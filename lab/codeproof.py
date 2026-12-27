@@ -6,7 +6,7 @@ from functools import cached_property
 import re
 
 if __package__:
-    from . import instances, linked_memory, replay_terms
+    from . import instances, replay_terms
     from .contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
     from .focus_proof import Failure
     from .induction import loops
@@ -293,6 +293,7 @@ class Obligation:
     unrolled = False  # Whether the compiler wrote out an inner loop.
 
     def __init__(self, spec, name, pages=(1, PAGE)):
+        from . import linked_memory
         self.ops = spec.program.ops
         self.spec = spec
         self.name = name
@@ -447,6 +448,7 @@ class Obligation:
 
     def unknown_memory(self):
         """Any contents of the writable slices, such as at the top of a loop that writes."""
+        from . import linked_memory
         found = []
         for region in self.outputs.values():
             self.arbitrary_memories += 1
@@ -943,6 +945,7 @@ class Obligation:
         return memory, self.region(address, size, guard, self.outputs.values())
 
     def word(self, address, size, guard, memory):
+        from . import linked_memory
         ops = self.ops
         memory, region = self.source(address, size, guard, memory)
         while isinstance(memory, linked_memory.Stored) and (
@@ -983,6 +986,7 @@ class Obligation:
         return self.stored(address, size, value, guard, memory)
 
     def stored(self, address, size, value, guard, memory):
+        from . import linked_memory
         return linked_memory.Stored(memory, self.target(address, size, guard), address, value,
                                     linked_memory.split(self, value, size))
 
@@ -994,6 +998,7 @@ class Obligation:
         return self.filled(start, length, value, guard, memory)
 
     def filled(self, start, length, value, guard, memory):
+        from . import linked_memory
         byte = self.simplify(value % 256)
         return linked_memory.Filled(memory, self.target(start, length, guard), start, length, lambda address: byte)
 
@@ -1007,6 +1012,7 @@ class Obligation:
         return self.moved(target, source, length, guard, memory)
 
     def moved(self, target, source, length, guard, memory):
+        from . import linked_memory
         before = linked_memory.View(*self.source(source, length, guard, memory))
         return linked_memory.Filled(memory, self.target(target, length, guard), target, length,
                                     lambda address: before[source+(address-target)])

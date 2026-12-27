@@ -212,7 +212,8 @@ class Expressions:
         if k == "branch" and len(a) == 3:
             test = self.boolean(evaluate(a[0]), a[0])
             yes = evaluate(a[1], test, expected)
-            no = evaluate(a[2], self.ops.Not(test), expected)
+            guard = self.ops.Not(test) if path is not None or logic is not None else None
+            no = evaluate(a[2], guard, expected)
             tagged = (isinstance(yes, (Option, Union, data_types.Product, static_calls.Reference))
                       and type(yes) is type(no) and yes.ty == no.ty)
             binary = isinstance(yes, Slice) and isinstance(no, Slice) and yes.element == no.element == "u8"
@@ -222,7 +223,9 @@ class Expressions:
             return merge(self.ops, test, yes, no)
         if k in ("both", "either"):
             left = self.boolean(evaluate(a[0]), a[0])
-            guard = left if k == "both" else self.ops.Not(left)
+            guard = left
+            if k == "either" and (path is not None or logic is not None):
+                guard = self.ops.Not(left)
             right = self.boolean(evaluate(a[1], guard), a[1])
             return self.ops.And(left, right) if k == "both" else self.ops.Or(left, right)
 
@@ -252,6 +255,7 @@ class Expressions:
             if op not in ARITHMETIC:
                 self.unsupported(node, f"operator {op}")
             value = (self.divide(node, op, left, right, path, logic) if op in ("/", "%")
+                     else self.ops.arithmetic(op, left, right) if hasattr(self.ops, "arithmetic")
                      else ARITHMETIC[op](left, right))
             if policy is not None:
                 value = self.explicit_integer(node, policy, value)
@@ -498,29 +502,34 @@ class Expressions:
     def access(self, node, base, bounds, path, logic):
         if not isinstance(base, Slice):
             self.unsupported(node, "indexing a value other than a vector or slice")
-        length = base.length
         if node.kind == "slice":
             lo, hi = bounds
-            safe = self.ops.And(0 <= lo, lo <= hi, hi <= length)
-            detail = {"lower": lo, "upper": hi, "length": length}
-            message = "slice bounds may violate 0 <= lower <= upper <= length"
         else:
             i, = bounds
-            safe = self.ops.And(0 <= i, i < length)
-            detail = {"index": i, "length": length}
-            message = "index may be outside the slice"
-        if path is not None:
-            self.prove(self.ops.Implies(self.active(path), safe), node, "out_of_bounds", message, outcome=detail)
-        elif logic is not None:
-            self.prove(self.ops.Implies(logic, safe), node, "contract_bounds",
-                       f"contract is undefined because the {message}", outcome=detail)
+        # A substitution reuses the declaration's definedness proof. Only
+        # construct the bounds question when we are going to ask it.
+        if path is not None or logic is not None:
+            length = base.length
+            if node.kind == "slice":
+                safe = self.ops.And(0 <= lo, lo <= hi, hi <= length)
+                detail = {"lower": lo, "upper": hi, "length": length}
+                message = "slice bounds may violate 0 <= lower <= upper <= length"
+            else:
+                safe = self.ops.And(0 <= i, i < length)
+                detail = {"index": i, "length": length}
+                message = "index may be outside the slice"
+            if path is not None:
+                self.prove(self.ops.Implies(self.active(path), safe), node, "out_of_bounds", message, outcome=detail)
+            else:
+                self.prove(self.ops.Implies(logic, safe), node, "contract_bounds",
+                           f"contract is undefined because the {message}", outcome=detail)
         if node.kind == "slice":
             return Slice(base.element, base.data, base.start + lo, hi - lo, base.reads, labels=base.labels)
         # Each observed cell has the element type's range. Unobserved
         # cells can always be filled with zero. Never assume index safety.
-        position = base.start + i
+        position = self.ops.arithmetic("+", base.start, i) if hasattr(self.ops, "arithmetic") else base.start + i
         base.reads.append(position)
-        value = base.data[position]
+        value = self.ops.read_cell(base.data, position) if hasattr(self.ops, "read_cell") else base.data[position]
         if not self.program.quantified and not base.labels:
             lo, hi = self.program.bounds[base.element]
             self.add(lo <= value, value <= hi)

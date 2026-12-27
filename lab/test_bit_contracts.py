@@ -30,6 +30,57 @@ def evaluate(nodes, **env):
 
 
 class BitRules(unittest.TestCase):
+    def test_typed_constructors_match_z3_without_changing_its_wrappers(self):
+        from lab.solver_terms import Terms
+
+        original = z3.And, z3.IntVal, z3.ArithRef.__add__, z3.ArithRef.is_int
+        ops = Terms()
+
+        x, y = ops.Int("x"), ops.Int("y")
+        cells = ops.Array("cells", ops.IntSort(), ops.IntSort())
+        flags = ops.Array("flags", ops.IntSort(), ops.BoolSort())
+        for value in (y, ops.IntVal(-3), ops.IntVal(0), ops.IntVal(2**64), ops.IntVal("33")):
+            for op in "+-*":
+                for a, b in ((x, value), (value, x)):
+                    fast = ops.arithmetic(op, a, b)
+                    ordinary = contracts.ARITHMETIC[op](a, b)
+                    self.assertIs(type(fast), type(ordinary))
+                    self.assertTrue(fast.eq(ordinary))
+                    self.assertTrue((cells[x] == fast).eq(cells[x] == ordinary))
+
+        def expressions(make):
+            p, q = x == 0, y < 0
+            yield from (make.Not(p), make.Implies(p, q), make.If(q, x, cells[y]),
+                        make.If(p, p, q), make.And(), make.Or(), make.And(p, q), make.Or([p, q, p]),
+                        make.And(p, True), make.If(p, x, 2), make.If(p, x, z3.Real("r")),
+                        make.If(p, make.Lambda(x, x+1), make.Lambda(x, x-1)),
+                        make.If(p, make.ForAll(x, p), q))
+
+        for fast, ordinary in zip(expressions(ops), expressions(z3), strict=True):
+            self.assertIs(type(fast), type(ordinary))
+            self.assertTrue(fast.eq(ordinary), (fast.sexpr(), ordinary.sexpr()))
+        for array in (cells, flags, ops.K(ops.IntSort(), ops.IntVal(0))):
+            result = ops.read_cell(array, x)
+            self.assertIs(type(result), type(array[x]))
+            self.assertTrue(result.eq(array[x]))
+        # merge() can elide a choice only for two references to the same
+        # binding. A repeated expression must still get a fresh wrapper.
+        for make in (lambda: ops.IntVal(0), lambda: ops.arithmetic("+", x, y),
+                     lambda: ops.read_cell(cells, x), lambda: ops.And(x == 0, y == 0)):
+            a, b = make(), make()
+            self.assertIsNot(a, b)
+            self.assertTrue(a.eq(b))
+            self.assertTrue(contracts.merge(ops, x < y, a, b).eq(z3.If(x < y, a, b)))
+        words = bit_logic.Words(ops)
+        for test in contracts.COMPARE.values():
+            for a, b in ((x, ops.IntVal(1)), (ops.IntVal(1), x), (cells[x], y)):
+                self.assertTrue(words.compare(test, a, b).eq(test(a, b)))
+        for value in (x, ops.IntVal(2**64), z3.Real("r"), flags[y], True, 0):
+            self.assertEqual(ops.is_int(value), z3.is_int(value))
+        self.assertEqual(original, (z3.And, z3.IntVal, z3.ArithRef.__add__, z3.ArithRef.is_int))
+        with self.assertRaises(z3.Z3Exception):
+            ops.arithmetic("+", x, ops.Int("y", z3.Context()))
+
     def test_all_operands_at_small_widths_and_representative_real_words(self):
         # Use widths small enough to enumerate every signed and unsigned
         # operand. At machine widths exercise both ends and the sign bit.

@@ -346,7 +346,7 @@ class Record(TypeDeclaration):
 
 
 class Program:
-    def __init__(self, data, *, evidence=None):
+    def __init__(self, data, *, evidence=None, operations=None, terms=None):
         # Use the same contract and control-flow rules for both paths.
         # Only expression construction and the source of answers change.
         self.evidence = evidence
@@ -355,11 +355,12 @@ class Program:
         self.replaying = evidence is not None and evidence.uses_kernel
         if self.replaying:
             from . import replay_terms as operations
-        else:
+        elif operations is None:
             import z3 as operations
             # Nested products can use up all memory long before they reach the step limit.
             operations.set_param("memory_max_size", MEMORY)
         self.ops = operations
+        self.new_terms = terms
         self.retry_routes = set()
         self.retry_steps = {}
         self.local_retries = set()
@@ -1323,15 +1324,19 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
 
     def __init__(self, program, fn):
         self.program = program
-        self.ops = program.ops
+        # Keep memoized terms local to a function with its own solver context.
+        # In a shared context even allocation order can change a witness.
+        self.ops = program.new_terms() if getattr(program, "new_terms", None) and program.quantified else program.ops
         self.fn = fn
         self.strong_progress = False
         self.scope = fn
         self.streams = program.output.used[fn.symbol] if isinstance(fn, Function) else ()
         # A cache hit skips earlier declarations. Keep their allocation
-        # order out of array solving so cold and warm witnesses agree.
+        # order out of array and caller proofs so cold and warm witnesses
+        # agree. Even collecting a checked helper can change a scalar model.
         # Only the solver needs this context. Replay shares the outer one.
-        separate = program.logic != LOGIC or program.specialized or program.unions
+        separate = (program.logic != LOGIC or program.specialized or program.unions or
+                    (type(self) is Check and program.evidence is None and program.runtime_calls.get(fn.symbol)))
         self.context = self.ops.Context() if separate and not program.replaying else None
         self.facts = []
         self.solver = None

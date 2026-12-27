@@ -15,9 +15,8 @@ if not __package__:
 # Load the proof cache before anything else that a proof uses.
 from lab.focus_proof import (Failure, ProofCache, assumptions, count, explain, human, native, permitted,
                              proof_counts, question_count)
-from lab import certificates
 from lab.proof_cache import cache_directory
-from lab.solver import ignored
+from lab.solver import bundled, ignored
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
@@ -83,7 +82,7 @@ def prove(command, cache=None):
     return code, report
 
 
-def solver_errors(no_z3):
+def solver_errors(no_z3=False):
     """What Z3 can raise during a proof. A proof without Z3 must not load it."""
     if no_z3:
         return ()
@@ -141,19 +140,26 @@ def target_checks(program, report):
     return check
 
 
-def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False, on_reject=None):
+def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False, on_reject=None, lazy=False):
     # Programmatic callers can need every checked equation immediately.
     # Opt in only when the caller can reconstruct equations on demand.
     if reuse and cache is None and evidence is None:
         with ProofCache(cache_directory(), command[0]) as shared:
             return prove_unit(command, shared, library=library, on_reject=on_reject)
-    unknown = solver_errors(evidence is not None and evidence.uses_kernel)
-    from lab.contracts import Program, Rejected, solver_problem
+    from lab.contracts import MEMORY, Program, Rejected, solver_problem
+    deferred = bundled(MEMORY, solver_errors) if lazy and cache is not None and evidence is None else None
+    unknown = () if deferred else solver_errors(evidence is not None and evidence.uses_kernel)
+
+    def terms():
+        if deferred:
+            deferred.bindings()
+        from lab.solver_terms import Terms
+        return Terms()
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
     data = native([*command, "--proof-library" if library else "--proof-unit"])
-    program = Program(data, evidence=evidence)
+    program = Program(data, evidence=evidence, operations=deferred, terms=terms if lazy and evidence is None else None)
     if data["edits"] or program.paths[0] != os.path.realpath(command[command.index("--file")+1]):
         raise Failure("stale_context", "expected the unmodified entry source")
     candidate = data.pop("candidate_c")
@@ -170,7 +176,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
         if on_reject is not None:
             on_reject(program, exc.diagnostic)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
-    except unknown as exc:
+    except (deferred.errors if deferred else unknown) as exc:
         raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
 
     confirm(command, revision, storage=report.get("storage"), output=report.get("output"),
@@ -312,6 +318,7 @@ def check_linked(command, report, executable, entry):
 
 def replay_generated(command, report, evidence, *, library=False):
     """Regenerate every question from the sources before publishing proof or code."""
+    from lab import certificates
     data = evidence.serialize()
     confirm(command, report["revision"])
     result = prove_unit(command, library=library, evidence=certificates.Evidence(data))
@@ -330,6 +337,7 @@ def build_unit(command, *, library=False, proof=None, no_z3=False, reuse=False):
         return replay_unit(command, proof, library=library)
     if not no_z3:
         return prove_unit(command, library=library, reuse=reuse)
+    from lab import certificates
     evidence = certificates.Evidence(no_z3=True)
     _, initial, _ = prove_unit(command, library=library, evidence=evidence)
     data, (code, report, program) = replay_generated(command, initial, evidence, library=library)
@@ -339,6 +347,7 @@ def build_unit(command, *, library=False, proof=None, no_z3=False, reuse=False):
 
 
 def replay_unit(command, proof, *, library=False):
+    from lab import certificates
     data = certificates.read(proof)
     code, report, program = prove_unit(command, library=library, evidence=certificates.Evidence(data))
     report["certificate"].update(path=str(proof), sha256=sha256(data).hexdigest(), bytes=len(data))
@@ -351,6 +360,7 @@ def confirm_proof(report):
     proof = report.get("certificate")
     if not proof or "path" not in proof:
         return
+    from lab import certificates
     try:
         data = certificates.read(Path(proof["path"]))
     except (OSError, Failure) as exc:
@@ -370,7 +380,9 @@ def whole_program(args, command):
         code, report, program = build_unit(command, library=library, proof=args.proof, no_z3=args.no_z3)
     else:
         with ProofCache(cache_directory(args.cache_dir), args.compiler) as cache:
-            code, report, program = prove_unit(command, cache, library=library, on_reject=reader.explain if reader else None)
+            lazy = args.mode == "check" and not (args.recheck or args.outcomes or args.expect or args.baseline)
+            code, report, program = prove_unit(command, cache, library=library, on_reject=reader.explain if reader else None,
+                                               lazy=lazy)
             if args.cache_stats:
                 stats = cache.stats(report["functions"])
     if args.outcomes:

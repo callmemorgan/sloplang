@@ -236,6 +236,7 @@ class Words:
 
     def __init__(self, ops):
         self.ops = ops
+        self.comparison = getattr(ops, "comparison", None)
         self.known = {}
         self.tables = {}
         self.shared = {}
@@ -246,7 +247,7 @@ class Words:
         return self.ops.And(lo <= x, x <= hi)
 
     def compare(self, test, x, y):
-        return test(x, y)
+        return self.comparison(test, x, y) if self.comparison else test(x, y)
 
     def listed(self, i, start, end, claim):
         """What all(start,end,|i| claim) means without a quantifier, or None to keep the quantifier."""

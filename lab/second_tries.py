@@ -4,11 +4,9 @@ Another way of asking can settle a question in fewer steps than the first
 try took. The retries share a fresh context and a fixed step allowance.
 """
 
-from functools import reduce
+from functools import cache, reduce
 from itertools import islice, product
 import operator
-
-import z3
 
 
 # What all ways together can take in one function, as a multiple of the budget of
@@ -23,16 +21,27 @@ PLACES, READS, CHOICES = 4, 16, 64
 # search and the other ways do better there.
 WIDEST, PRODUCT = 200, 24
 
-ORDERS = {z3.Z3_OP_LE: operator.le, z3.Z3_OP_LT: operator.lt, z3.Z3_OP_GE: operator.ge, z3.Z3_OP_GT: operator.gt}
 OPPOSITE = {operator.le: operator.gt, operator.lt: operator.ge, operator.ge: operator.lt, operator.gt: operator.le}
 MIRROR = {operator.le: operator.ge, operator.lt: operator.gt, operator.ge: operator.le, operator.gt: operator.lt,
           operator.eq: operator.eq}
-# These mean the same for integers and for words that are wide enough. Words here have a sign.
-SAME = {**ORDERS, z3.Z3_OP_AND: z3.And, z3.Z3_OP_OR: z3.Or, z3.Z3_OP_NOT: z3.Not, z3.Z3_OP_IMPLIES: z3.Implies,
-        z3.Z3_OP_XOR: z3.Xor, z3.Z3_OP_ITE: z3.If, z3.Z3_OP_DISTINCT: z3.Distinct, z3.Z3_OP_EQ: operator.eq,
-        z3.Z3_OP_UMINUS: operator.neg, z3.Z3_OP_ADD: lambda *x: reduce(operator.add, x),
-        z3.Z3_OP_SUB: lambda *x: reduce(operator.sub, x), z3.Z3_OP_MUL: lambda *x: reduce(operator.mul, x),
-        z3.Z3_OP_SELECT: z3.Select, z3.Z3_OP_STORE: z3.Store}
+
+
+@cache
+def comparison_operations():
+    import z3
+    return {z3.Z3_OP_LE: operator.le, z3.Z3_OP_LT: operator.lt, z3.Z3_OP_GE: operator.ge, z3.Z3_OP_GT: operator.gt}
+
+
+@cache
+def word_operations():
+    # These mean the same for integers and for words that are wide enough. Words here have a sign.
+    import z3
+    return {**comparison_operations(), z3.Z3_OP_AND: z3.And, z3.Z3_OP_OR: z3.Or,
+            z3.Z3_OP_NOT: z3.Not, z3.Z3_OP_IMPLIES: z3.Implies,
+            z3.Z3_OP_XOR: z3.Xor, z3.Z3_OP_ITE: z3.If, z3.Z3_OP_DISTINCT: z3.Distinct, z3.Z3_OP_EQ: operator.eq,
+            z3.Z3_OP_UMINUS: operator.neg, z3.Z3_OP_ADD: lambda *x: reduce(operator.add, x),
+            z3.Z3_OP_SUB: lambda *x: reduce(operator.sub, x), z3.Z3_OP_MUL: lambda *x: reduce(operator.mul, x),
+            z3.Z3_OP_SELECT: z3.Select, z3.Z3_OP_STORE: z3.Store}
 
 
 def settings(memory):
@@ -42,6 +51,7 @@ def settings(memory):
 
 def conjuncts(facts):
     """Take facts apart into claims that all have to hold."""
+    import z3
     found, todo = [], list(reversed(facts))
     while todo:
         fact = todo.pop()
@@ -61,6 +71,7 @@ def conjuncts(facts):
 
 def pieces(fact):
     """Each part of a term once, without what is inside a range."""
+    import z3
     todo, seen = [fact], set()
     while todo:
         node = todo.pop()
@@ -71,16 +82,19 @@ def pieces(fact):
 
 
 def quantified(fact):
+    import z3
     return any(z3.is_quantifier(piece) for piece in pieces(fact))
 
 
 def reads(fact):
     """The index of every read outside a range."""
+    import z3
     return [piece.arg(1) for piece in pieces(fact) if z3.is_select(piece)]
 
 
 def fits(pattern, term, found):
     """Compare two indices piece by piece. Note what each variable of a range stands for."""
+    import z3
     if z3.is_var(pattern):
         return found.setdefault(z3.get_var_index(pattern), term).eq(term)
     if pattern.eq(term):
@@ -103,6 +117,7 @@ class Names:
     def fresh(self, sort, prefix):
         # FreshConst uses the new context's counter. A translated declaration
         # can already have the same name and sort as its next choice.
+        import z3
         while True:
             name = z3.FreshConst(sort, prefix)
             if name.get_id() not in self.used:
@@ -111,6 +126,7 @@ class Names:
 
 def opened(fact, places, holds=True, names=None):
     """Name the index where a claim about a range has to fail. Add each name to places."""
+    import z3
     if names is None:
         names = Names([fact])
     if not holds and z3.is_eq(fact) and z3.is_bool(fact.arg(0)):
@@ -150,6 +166,7 @@ def choices(fact, places, seen):
 
 def placed(fact, places, seen, holds=True):
     """What a fact about ranges says at these places and reads. Each result follows from the fact."""
+    import z3
     if z3.is_quantifier(fact) and fact.is_forall() and holds:
         # Bound the enumeration itself, even when most choices are duplicates.
         sorts = [fact.var_sort(i) for i in reversed(range(fact.num_vars()))]
@@ -168,7 +185,7 @@ def placed(fact, places, seen, holds=True):
     elif z3.is_not(fact):
         yield from map(z3.Not, placed(fact.arg(0), places, seen, not holds))
     elif z3.is_and(fact) or z3.is_or(fact) or z3.is_implies(fact):
-        make = SAME[fact.decl().kind()]
+        make = word_operations()[fact.decl().kind()]
         inner = fact.children()
         for i, part in enumerate(inner):
             if quantified(part):
@@ -178,12 +195,13 @@ def placed(fact, places, seen, holds=True):
 
 def bound(fact):
     """Read a comparison as a name, an order and the term that limits it, from both sides."""
+    import z3
     denied = z3.is_not(fact)
     if denied:
         fact = fact.arg(0)
     if not z3.is_app(fact) or fact.num_args() != 2 or not z3.is_int(fact.arg(0)):
         return
-    order = operator.eq if z3.is_eq(fact) and not denied else ORDERS.get(fact.decl().kind())
+    order = operator.eq if z3.is_eq(fact) and not denied else comparison_operations().get(fact.decl().kind())
     if order is None:
         return
     if denied:
@@ -195,6 +213,7 @@ def bound(fact):
 
 def constant(node):
     """Is this a number or a choice between numbers?"""
+    import z3
     while z3.is_app_of(node, z3.Z3_OP_ITE) and z3.is_int_value(node.arg(1)):
         node = node.arg(2)
     return z3.is_int_value(node)
@@ -237,6 +256,7 @@ class Words:
 
     def read_limits(self):
         """Find the smallest and largest value of each integer and of the cells in each array."""
+        import z3
         orders = []
         for fact in self.facts:
             if z3.is_quantifier(fact) and fact.is_forall() and fact.num_vars() == 1:
@@ -272,6 +292,7 @@ class Words:
 
     def visit(self, root, known, make):
         """Work through a term without recursion and visit each shared part once."""
+        import z3
         todo = [root]
         while todo:
             node = todo[-1]
@@ -288,6 +309,8 @@ class Words:
 
     def taken(self, node):
         """The parts that this choice can give. A shift by n asks if n is 0, then if it is 1 and so on."""
+        import z3
+
         def tested(node):
             """The two sides of a test for one number."""
             test = node.arg(0) if node.decl().kind() == z3.Z3_OP_ITE else None
@@ -310,6 +333,7 @@ class Words:
 
     def span(self, node):
         """The smallest and largest value of an integer or of the cells in an array. Nothing else has any."""
+        import z3
         kind = node.decl().kind()
         spans = [self.spans[part.get_id()] for part in node.children()]
         if z3.is_bv(node):
@@ -323,7 +347,7 @@ class Words:
             if kind == z3.Z3_OP_XOR and len(parts) != 2:
                 raise Unfit  # The Z3 Python constructor takes two operands.
             # Two arrays can differ in a cell that no word can name.
-            if any(map(z3.is_array, parts)) or kind not in SAME and not all(map(z3.is_bv, parts)):
+            if any(map(z3.is_array, parts)) or kind not in word_operations() and not all(map(z3.is_bv, parts)):
                 raise Unfit
             return None
         if z3.is_int_value(node):
@@ -362,9 +386,11 @@ class Words:
         return low, high
 
     def number(self, n):
+        import z3
         return z3.BitVecVal(n, self.width, ctx=self.ctx)
 
     def term(self, node):
+        import z3
         kind = node.decl().kind()
         if z3.is_int_value(node):
             return self.number(node.as_long())
@@ -387,7 +413,7 @@ class Words:
             return (self.each(right, lambda n: self.divide(low, remainder, x, n)) if constant(right) else
                     self.divide(low, remainder, x, d))
         if parts:
-            word = SAME.get(kind, node.decl())(*parts)
+            word = word_operations().get(kind, node.decl())(*parts)
         elif z3.is_bool(node):
             return node
         else:
@@ -403,6 +429,7 @@ class Words:
 
     def each(self, node, make):
         """Work with every number that a choice can give. A shift by n is a choice between powers of two."""
+        import z3
         if z3.is_int_value(node):
             return make(node.as_long())
         test, part, rest = node.children()
@@ -410,6 +437,7 @@ class Words:
 
     def divide(self, low, remainder, x, d):
         """Round down, as the integers do here. Only a branch that is never taken can divide by zero or less."""
+        import z3
         if isinstance(d, int):
             if d <= 0:
                 return self.number(0)
@@ -423,6 +451,7 @@ class Words:
 
     def example(self, model):
         """What the integers, Booleans and cells that the question names are in a model over words."""
+        import z3
         for node, word in self.names:
             if not z3.is_array(node):
                 yield node == model.eval(word, model_completion=True).as_signed_long()
@@ -433,6 +462,7 @@ class Words:
 
 def over_words(facts, points, logic, limit):
     """Search for bits instead of numbers. This settles most claims about bit operations."""
+    import z3
     try:
         words = Words([*facts, *points])
     except Unfit:
@@ -458,6 +488,7 @@ def by_claims(facts, points, logic, limit, places=()):
     Forgetting how it got that value can only add models. A refutation still
     proves the claim. A satisfying assignment tells us nothing.
     """
+    import z3
     if not any(map(quantified, points)):
         return z3.unknown, None
     rows = [*facts, *points]
@@ -488,6 +519,7 @@ def by_places(facts, points, logic, limit):
     This is quick, and it ends early once nothing new turns up. It can rule
     out every example but never confirm one that involves a range.
     """
+    import z3
     solver = z3.SimpleSolver(ctx=facts[0].ctx)
     solver.set(auto_config=False, mbqi=False, pull_nested_quantifiers=True)
     return run(solver, [*facts, *points], limit)
@@ -495,15 +527,18 @@ def by_places(facts, points, logic, limit):
 
 def restart(facts, points, logic, limit, seed):
     """Try another fixed search order before changing the shape of the question."""
+    import z3
     return run(z3.SolverFor(logic, ctx=facts[0].ctx), facts, limit, seed=seed)
 
 
 def for_logic(facts, points, logic, limit):
     """Ask the full question again with the original seed and a larger limit."""
+    import z3
     return run(z3.SolverFor(logic, ctx=facts[0].ctx), facts, limit)
 
 
 def run(solver, facts, limit, *, seed=0):
+    import z3
     if limit <= 0:
         return z3.unknown, None
     solver.set(rlimit=limit, random_seed=seed)
@@ -514,6 +549,7 @@ def run(solver, facts, limit, *, seed=0):
 
 def steps(context):
     """Everything that Z3 did in this context so far. Every computer gets the same number."""
+    import z3
     solver = z3.SimpleSolver(ctx=context)
     solver.check()
     return solver.statistics().get_key_value("rlimit count")
@@ -527,6 +563,7 @@ WAYS = (restart, 1), (by_claims, 1), (over_words, 30), (by_places, 30), (for_log
 
 def ask(facts, logic, limit, allowance, note=None):
     """Return an answer, an example for it, the steps that it took and why there is none."""
+    import z3
     if allowance <= 0:
         return z3.unknown, None, 0, "function"
     if not WAYS:

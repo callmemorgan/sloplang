@@ -6,11 +6,26 @@ own folder and hides both while the package loads. Run this file to print the
 versions of Python and Z3, since both can change the result of a proof.
 """
 
-from importlib.machinery import PathFinder
+from contextlib import contextmanager
+from importlib.machinery import PathFinder, SourceFileLoader
 import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+@contextmanager
+def loading():
+    # A folder can be searchable but not readable. Linux can still open that kind.
+    here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
+    hidden = {name: os.environ.pop(name) for name in ("PATH", "PYTHONPATH") if name in os.environ}
+    try:
+        os.chdir(ROOT)
+        yield
+    finally:
+        os.environ.update(hidden)
+        os.fchdir(here)
+        os.close(here)
 
 
 class Finder:
@@ -21,22 +36,84 @@ class Finder:
             load = spec.loader.exec_module
 
             def exec_module(module):
-                # A folder can be searchable but not readable. Linux can still open that kind.
-                here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
-                hidden = {name: os.environ.pop(name) for name in ("PATH", "PYTHONPATH") if name in os.environ}
-                try:
-                    os.chdir(ROOT)
+                with loading():
                     load(module)
-                finally:
-                    os.environ.update(hidden)
-                    os.fchdir(here)
-                    os.close(here)
 
             spec.loader.exec_module = exec_module
         return spec
 
 
 sys.meta_path.insert(0, Finder)
+
+
+def bundled(memory, load):
+    """Open the pinned Linux wheel's library for a plain check.
+
+    A hit still needs the actual loaded image and both version strings.
+    For any other installation leave library selection entirely to Z3Py.
+    """
+    import builtins
+    import ctypes
+    from pathlib import Path
+    if (not sys.platform.startswith("linux") or "z3" in sys.modules or not sys.flags.ignore_environment
+            or hasattr(builtins, "Z3_LIB_DIRS") or "Z3_LIBRARY_PATH" in os.environ):
+        return None
+    spec = PathFinder.find_spec("z3")
+    if not spec or not isinstance(spec.loader, SourceFileLoader) or not spec.origin:
+        return None
+    package = Path(spec.origin).parent
+    name = "libz3.so.5.5"
+    image = package / "lib" / name
+    try:
+        if (not package.is_absolute() or not package.is_relative_to(sys.prefix)
+                or package.name != "z3" or package.parent.name != "site-packages"
+                or image.resolve(strict=True) != image or not image.is_file()
+                or (Path(ROOT) / name).exists() or (package / name).exists()):
+            return None
+        with loading():
+            lib = ctypes.CDLL(str(image))
+            parts = [ctypes.c_uint() for _ in range(4)]
+            lib.Z3_get_version.argtypes = [ctypes.POINTER(ctypes.c_uint)] * 4
+            lib.Z3_get_version.restype = None
+            lib.Z3_get_version(*(ctypes.byref(x) for x in parts))
+            lib.Z3_get_full_version.argtypes = []
+            lib.Z3_get_full_version.restype = ctypes.c_char_p
+            full = lib.Z3_get_full_version().decode("ascii")
+        return Deferred(spec.origin, lib, ".".join(str(x.value) for x in parts[:3]), full, memory, load)
+    except (OSError, AttributeError, UnicodeError):
+        return None
+
+
+class Deferred:
+    """Defer the Python wrappers until the first expression needs building."""
+
+    def __init__(self, source, library, version, full, memory, load):
+        self.__file__, self.library = source, library
+        self.version, self.full = version, full
+        self.memory, self.load = memory, load
+        self.terms = None
+        self.errors = ()
+
+    def get_version_string(self):
+        return self.version
+
+    def get_full_version(self):
+        return self.full
+
+    def bindings(self):
+        if self.terms is None:
+            self.errors = self.load()
+            import z3
+            if (z3.__file__, z3.get_version_string(), z3.get_full_version()) != (self.__file__, self.version, self.full):
+                raise z3.Z3Exception("Z3 changed while loading the solver")
+            z3.set_param("memory_max_size", self.memory)
+            self.terms = z3
+        return self.terms
+
+    def __getattr__(self, name):
+        value = getattr(self.bindings(), name)
+        setattr(self, name, value)
+        return value
 
 
 def ignored():
