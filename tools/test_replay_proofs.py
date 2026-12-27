@@ -8,8 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+from lab import count_kernel, division_kernel, integer_kernel, product_kernel, range_kernel, slice_terms
 from tools import replay_proofs
+from tools.test_native_kernel import shared_native_binary
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +109,163 @@ class ReplayTests(unittest.TestCase):
 
     def test_a_missing_compiler_is_an_error(self):
         self.replay(2, "cannot use this compiler", compiler=self.work/"missing")
+
+
+class NativeKernelReplayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.verifier = shared_native_binary()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        for name in ("area.slop", "area-wasm.proof", "max_index.slop", "max_index-wasm.proof"):
+            shutil.copy(EXAMPLES/name, self.work)
+
+    def replay_native(self, status, *expected, extra=(), env_extra=None):
+        env = {**os.environ, "SLOPC": str(os.environ.get("SLOPC", ROOT/"build/slopc"))}
+        if env_extra:
+            env.update(env_extra)
+        cmd = [sys.executable, "-I", "-S", ROOT/"tools/replay_proofs.py", "--native-kernel", *extra, self.work]
+        ran = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, status, ran.stdout+ran.stderr)
+        for text in expected:
+            self.assertIn(text, ran.stdout+ran.stderr)
+
+    def test_native_kernel_replays_program_and_library_single_and_parallel(self):
+        self.replay_native(
+            0, "Replayed 2 saved proofs with the native kernel. 0 failed.",
+            extra=("--verifier", str(self.verifier), "--jobs", "1"),
+        )
+        self.replay_native(
+            0, "Replayed 2 saved proofs with the native kernel. 0 failed.",
+            extra=("--jobs", "2"),
+            env_extra={"SLOP_VERIFY": str(self.verifier)},
+        )
+
+    def test_native_kernel_skips_other_word_size(self):
+        for name in ("utf8.slop", "utf8-32.proof", "utf8-64.proof"):
+            shutil.copy(ROOT/"apps/ts"/name, self.work)
+        self.replay_native(
+            0, "-bit compiler.", "Replayed 3 saved proofs with the native kernel. 0 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+
+    def test_native_kernel_rejects_forged_refutation_corrupted_witness_schema_and_symlink(self):
+        # 1. Forged empty refutation (valid JSON, valid unit, valid question hashes -> caught by slop-verify!)
+        area = self.work/"area-wasm.proof"
+        orig_area = area.read_bytes()
+        doc = json.loads(orig_area)
+        for row in doc["questions"]:
+            if "refutation" in row:
+                row["refutation"] = []
+                break
+        area.write_text(json.dumps(doc, separators=(",", ":")))
+        self.replay_native(
+            1, "area-wasm.proof: ", "invalid evidence for question",
+            "Replayed 1 saved proofs with the native kernel. 1 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+        area.write_bytes(orig_area)
+
+        # 2. Corrupted witness (valid JSON, valid unit, valid question hashes -> caught by slop-verify!)
+        doc = json.loads(orig_area)
+        for row in doc["questions"]:
+            if "witness" in row:
+                row["witness"] = [True]
+                break
+        area.write_text(json.dumps(doc, separators=(",", ":")))
+        self.replay_native(
+            1, "area-wasm.proof: ", "invalid evidence for question",
+            "Replayed 1 saved proofs with the native kernel. 1 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+        area.write_bytes(orig_area)
+
+        # 3. Duplicate key in JSON (rejected by slop-verify --parse-cert!)
+        text = orig_area.decode("ascii").rstrip()
+        dup = text[:-1] + ',"unit":' + json.dumps(json.loads(orig_area)["unit"], separators=(",", ":")) + "}\n"
+        area.write_text(dup)
+        self.replay_native(
+            1, "area-wasm.proof: ", "duplicate certificate field", "1 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+        area.write_bytes(orig_area)
+
+        # 4. Floating-point value in JSON (rejected by slop-verify --parse-cert!)
+        doc = json.loads(orig_area)
+        for row in doc["questions"]:
+            if "witness" in row:
+                row["witness"] = [1.5]
+                break
+        area.write_text(json.dumps(doc, separators=(",", ":")))
+        self.replay_native(
+            1, "area-wasm.proof: ", "expected an integer in the certificate", "1 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+        area.write_bytes(orig_area)
+
+        # 5. Symlink pointing to a valid certificate (rejected by slop-verify --parse-cert!)
+        target_copy = self.work/"real.data"
+        target_copy.write_bytes(orig_area)
+        area.unlink()
+        area.symlink_to(target_copy)
+        self.replay_native(
+            1, "area-wasm.proof: ", "expected a regular certificate file", "1 failed.",
+            extra=("--verifier", str(self.verifier)),
+        )
+
+    def test_native_kernel_never_invokes_python_kernel_checkers(self):
+        # Cover all 4 saved-proof checkers (scalar products/divisions, slices, ranges + model, counts).
+        _, sources = replay_proofs.find(EXAMPLES)
+        selected = [
+            EXAMPLES/name for name in (
+                "area-wasm.proof",
+                "split-wasm.proof",
+                "window-wasm.proof",
+                "countdown-wasm.proof",
+                "trees-wasm.proof",
+            )
+        ]
+        compiler = Path(os.environ.get("SLOPC", ROOT/"build/slopc"))
+        bits = replay_proofs.word_size(compiler)
+
+        def forbid(*args, **kwargs):
+            raise AssertionError("Python proof kernel must not be invoked under --native-kernel")
+
+        with (
+            mock.patch.object(integer_kernel, "evaluate", side_effect=forbid),
+            mock.patch.object(integer_kernel, "Problem", side_effect=forbid),
+            mock.patch.object(product_kernel, "ModelProblem", side_effect=forbid),
+            mock.patch.object(product_kernel, "Problem", side_effect=forbid),
+            mock.patch.object(division_kernel, "Problem", side_effect=forbid),
+            mock.patch.object(division_kernel, "InstructionProblem", side_effect=forbid),
+            mock.patch.object(slice_terms, "lower", side_effect=forbid),
+            mock.patch.object(range_kernel, "check", side_effect=forbid),
+            mock.patch.object(range_kernel, "Ground", side_effect=forbid),
+            mock.patch.object(count_kernel, "free", side_effect=forbid),
+            mock.patch.object(count_kernel, "actual", side_effect=forbid),
+            mock.patch.object(count_kernel, "reduced", side_effect=forbid),
+        ):
+            for proof in selected:
+                left_out, problem = replay_proofs.replay(
+                    proof, sources, bits, compiler=compiler, verifier=self.verifier,
+                )
+                self.assertEqual((left_out, problem), ("", ""), f"{proof.name} failed: {left_out} {problem}")
+
+    def test_native_kernel_cli_argument_errors(self):
+        self.replay_native(
+            2, "cannot use native proof kernel", "make build/slop-verify",
+            extra=("--verifier", str(self.work/"missing-verifier")),
+        )
+        env = {**os.environ, "SLOPC": str(os.environ.get("SLOPC", ROOT/"build/slopc"))}
+        ran = subprocess.run(
+            [sys.executable, "-I", "-S", ROOT/"tools/replay_proofs.py", "--verifier", str(self.verifier), self.work],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(ran.returncode, 2)
+        self.assertIn("--verifier requires --native-kernel", ran.stderr)
 
 
 if __name__ == "__main__":

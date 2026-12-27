@@ -38,7 +38,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) $(STACK_FLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o
 
-.PHONY: all bootstrap selfhost check check-focus check-unused check-arena check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-unused check-arena check-cache check-proofs check-verified check-certificate check-native-kernel check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-ts-maps prove-bounds prove-successor prove-progress prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
@@ -265,6 +265,22 @@ check-certificate: ready
 	$(PYTHON) -I -S tools/certify.py apps/ts/utf8.slop --library char_at \
 	    --recheck "$$work/reader.proof"
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/replay_proofs.py
+
+# Build the standalone native Slop proof kernel and replay saved proofs through it.
+NATIVE_KERNEL_SOURCES := $(sort $(wildcard tools/native_kernel/*.slop))
+build/slop-verify: CPPFLAGS += -DSLOP_RECURSION_LIMIT=16384
+build/slop-verify: $(NATIVE_KERNEL_SOURCES) | ready
+	@set -eu; tmp=$@.$$$$; \
+	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
+	"$(SLOPC)" --root . --file tools/native_kernel/main.slop > "$$tmp.c"; \
+	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
+	mv "$$tmp.bin" "$@"
+
+check-native-kernel: build/slop-verify
+	SLOPC="$(SLOPC)" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --native-kernel
+	@if [ -x build/slopc32 ]; then \
+	    SLOPC="build/slopc32" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --native-kernel apps/ts; \
+	fi
 
 # Check the proof of the kernel's rules in proofs/kernel. Then let the proved
 # checker decide every saved proof again. Both need the pinned Lean release.

@@ -789,6 +789,37 @@ class SavedProofsParityTests(NativeKernelBase):
                     )
                     self.assertEqual(r.returncode, 1, f"{rel} mutation {tag} unexpectedly accepted")
 
+    def test_replay_proofs_cli_native_kernel_replays_all_saved_proofs(self):
+        env64 = {**os.environ, "SLOPC": str(SLOPC)}
+        ran64 = subprocess.run(
+            [
+                sys.executable, "-I", "-S", str(ROOT / "tools/replay_proofs.py"),
+                "--native-kernel", "--verifier", str(self._binary), str(ROOT),
+            ],
+            env=env64,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        self.assertEqual(ran64.returncode, 0, ran64.stdout + ran64.stderr)
+        self.assertIn("with the native kernel. 0 failed.", ran64.stdout)
+
+        slopc32 = shared_slopc32()
+        if slopc32 is not None:
+            env32 = {**os.environ, "SLOPC": str(slopc32)}
+            ran32 = subprocess.run(
+                [
+                    sys.executable, "-I", "-S", str(ROOT / "tools/replay_proofs.py"),
+                    "--native-kernel", "--verifier", str(self._binary), str(ROOT / "apps/ts"),
+                ],
+                env=env32,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(ran32.returncode, 0, ran32.stdout + ran32.stderr)
+            self.assertIn("Replayed 1 saved proofs with the native kernel. 0 failed.", ran32.stdout)
+
 
 class CertificateSchemaAndFuzzTests(NativeKernelBase):
     def test_parse_cert_matches_python_certificates_parse(self):

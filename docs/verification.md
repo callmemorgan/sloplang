@@ -262,6 +262,28 @@ The Lean proof covers the checker's rules, not the Python code run by `./slop ch
 
 On a 64-bit computer, the one saved proof for 32-bit computers is skipped; to include it, install a 32-bit C library and run `make build/slopc32` first. On other systems, [install Lean](https://lean-lang.org/install/) yourself and run only `make check-kernel-proof` (it stops if the version doesn't match).
 
+## Replay saved proofs with the native Slop kernel
+
+You can also check saved proof certificates with a standalone proof kernel written in Slop itself ([tools/native_kernel/](../tools/native_kernel/main.slop)), compiled offline with `build/slopc` and a C11 compiler—no Python or Z3 required.
+
+```sh
+make build/slop-verify
+make check-native-kernel
+```
+
+`make build/slop-verify` builds the native verifier binary. `make check-native-kernel` runs `tools/replay_proofs.py --native-kernel` across the saved proofs for the current word size (and also checks `apps/ts/utf8-32.proof` if `build/slopc32` is present).
+
+In `--native-kernel` mode, none of the six Python proof-kernel modules (`lab/*_kernel.py`, `lab/slice_terms.py`) run. Instead, `build/slop-verify` reads the raw `.proof` file directly from disk, enforces the regular-file and 8 MiB limits, parses strict integer-only UTF-8 JSON (rejecting duplicate keys), checks the certificate schema, `unit` descriptor, and question hashes, and verifies every witness and refutation natively within the 20,000,000 work budget and 2,048-bit integer limit.
+
+What stays in the Trusted Computing Base: replaying from Slop source (`tools/replay_proofs.py --native-kernel`) still trusts `slopc`, the C toolchain, and the Python source-rule and encoder pipeline in `lab/` to rebuild the `unit` descriptor and questions from your source files. Once you have a trusted questions file, the standalone binary checks certificates without Python at all:
+
+```sh
+build/slop-verify --parse-cert examples/contracts/increment.proof
+build/slop-verify --cert PROOF.proof --questions QUESTIONS.json
+```
+
+Across all 52 saved proofs (2,079 questions covering both 32-bit and 64-bit targets, `-O2` on Linux x86-64), native Slop kernel replay takes 281 ms vs 2,236 ms in Python (`7.95x` faster wall time) and runs 1.68B vs 16.52B user-space instructions (`9.83x` fewer instructions).
+
 ## Check the contract suite without Z3
 
 From the repository root, run the [contract suite](../examples/contracts/tests.tsv) with the native compiler and Python 3.11 or later.

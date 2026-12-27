@@ -2,7 +2,7 @@
 
 A saved proof is a file from anywhere. Slop trusts none of it. It rebuilds every question from the source. A small checker then reads the file's evidence and decides whether it settles the question. That checker is the proof kernel. It decides every question behind `--no-z3`, `--proof` and `./slop verify`. The much larger code that builds the questions [isn't part of it](#what-it-leaves-to-others).
 
-This page describes each of its rules and says why the rule is right. The kernel is six Python files in `lab/`. The rules also have a [machine-checked proof in Lean](../proofs/kernel/README.md), for a second checker that follows the Python one rule by rule. The [table near the end](#every-rule-and-its-theorem) names the Python function and the Lean theorem for each rule.
+This page walks through each rule and explains why it holds. The reference kernel lives in six Python files under `lab/`. A standalone native Slop implementation in [tools/native_kernel/](../tools/native_kernel/main.slop) compiles offline to `build/slop-verify` and follows the same rules and numbering without Python. The rules also have a [machine-checked proof in Lean](../proofs/kernel/README.md) for a third checker that follows them rule by rule. The [table near the end](#every-rule-and-its-theorem) lists the Python function and Lean theorem for each rule.
 
 1. [What the kernel promises](#what-the-kernel-promises)
 2. [What it leaves to others](#what-it-leaves-to-others)
@@ -57,12 +57,15 @@ A finished refutation shows that no assignment can do that. So `M` cannot exist.
 | Models of the runtime, such as [prove_vector.py](../lab/prove_vector.py) | **Trusted.** They restate C helpers as arithmetic. |
 | The encoder in [replay_terms.py](../lab/replay_terms.py) | **Trusted.** It turns facts into nodes. |
 | Replay in [certificates.py](../lab/certificates.py) and [verified.py](../lab/verified.py) | **Trusted.** It asks for evidence in order and rejects missing or extra rows. |
-| **The kernel:** [integer](../lab/integer_kernel.py), [product](../lab/product_kernel.py), [division](../lab/division_kernel.py), [slices](../lab/slice_terms.py), [ranges](../lab/range_kernel.py) and [counts](../lab/count_kernel.py) | **Trusted.** This page. About 1,600 lines with comments. |
-| Python and its standard library | **Trusted.** |
+| **The Python kernel:** [integer](../lab/integer_kernel.py), [product](../lab/product_kernel.py), [division](../lab/division_kernel.py), [slices](../lab/slice_terms.py), [ranges](../lab/range_kernel.py) and [counts](../lab/count_kernel.py) | **Trusted** in the default Python replay path. This page. About 1,600 lines with comments. |
+| **The native Slop kernel:** [tools/native_kernel/](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted** under `--native-kernel` and `make check-native-kernel`. Standalone compiled Slop binary (no Python needed) covering certificate parsing, schema and budget checks, exact 2,048-bit integer arithmetic, and all six checkers. |
+| Python and its standard library | **Trusted** for rebuilding source questions (and for checking evidence unless using `build/slop-verify` or `--native-kernel`). |
 | The search in `integer_search.py`, `local_ranges.py`, `range_search.py` and others | **Never trusted.** It proposes evidence. |
 | The certificate file | **Never trusted.** |
 
 Everything that the search proposes goes back through the kernel, which builds its tables again from the question.
+
+Using `build/slop-verify` takes Python, its JSON parser, and the six Python kernel files out of certificate parsing and proof checking. Given a certificate and a trusted question list, `build/slop-verify --cert PROOF --questions QUESTIONS.json` runs as a standalone native binary with no Python dependency. When replaying from Slop source (`tools/replay_proofs.py --native-kernel` or `make check-native-kernel`), `slopc`, the C toolchain, and the Python source-rule and encoder code (`lab/contracts.py`, `lab/replay_terms.py`, `lab/verified.py`) remain trusted because they rebuild the `unit` descriptor and questions from the source files.
 
 ## The certificate file
 
@@ -449,8 +452,8 @@ Rewriting machine words as integers happens before the kernel, in [machine_words
 
 A certificate names clauses, atoms and rows by number. Changing the order in which the kernel creates them breaks every saved proof, even if the change is right.
 
-1. Change the Python kernel and this page.
-2. Update the checker in `proofs/kernel` to match. It must number everything the same way.
+1. Update the Python kernel, the native Slop kernel in `tools/native_kernel/`, and this page.
+2. Update the checker in `proofs/kernel` to match. All three checkers must number everything the same way.
 3. Repair the proof. If it can't be repaired, the rule may be wrong.
-4. Add a good and a bad example to [cases.json](../proofs/kernel/cases.json) if no saved proof uses the rule. Both checkers have to agree on it. The cases there use the same numbers as a certificate. If the order changes, update their evidence by hand. `lab.test_integer_kernel` names each case with a different answer. A bad case can also start failing for a different reason than the one it names, so check those too.
-5. Run `make check-kernel-proof` and `make check-certificate`.
+4. Add a good and a bad example to [cases.json](../proofs/kernel/cases.json) if no saved proof uses the rule. All three checkers have to agree on it. The cases there use the same numbers as a certificate, so if the order changes, update their evidence by hand. `lab.test_integer_kernel` names each case with a different answer. A bad case can also start failing for a different reason than the one it names, so check those too.
+5. Run `make check-kernel-proof`, `make check-native-kernel`, `make check-certificate`, and `python3 -m unittest tools.test_native_kernel`.
