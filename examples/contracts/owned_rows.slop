@@ -1,0 +1,23 @@
+pub type Row = {x:u32,y:u32}
+pub type Table = {rows:Vec[Row],edits:usize}
+
+pub fn edit(mut table:Table,i:usize,v:u32)->Unit !{state}
+  requires i<table.rows.len && table.edits<usize.max
+  ensures table.edits==old(table.edits)+1 && table.rows.len==old(table.rows.len) &&
+    all(0,table.rows.len,|j| table.rows[j].x==(if j==i then v else old(table.rows[j].x)) &&
+                             table.rows[j].y==old(table.rows[j].y))
+= {
+  table.rows[i].x=v
+  table.edits=table.edits+1
+}
+
+fn main()->usize ensures out==0 = {
+  let mut t=Table(Vec[Row](),0)
+  t.rows.push(Row(1,2))
+  t.rows.push(Row(3,4))
+  let saved=t.rows[1]
+  edit(mut t,1,42)
+  let next=move(t)
+  if next.edits==1 && next.rows[0].x==1 && next.rows[1].x==42 &&
+     next.rows[1].y==4 && saved.x==3 then 0 else 1
+}

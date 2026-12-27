@@ -149,6 +149,21 @@ RIGHT = (
 class LoanCheck(unittest.TestCase):
     setUp = focus.FocusProofTests.setUp
 
+    def test_a_pending_record_field_store_freezes_the_vector(self):
+        self.entry.write_text("""pub type P = {x:u32}
+fn value(mut v:Vec[P])->u32 = { v.clear()
+  5 }
+pub fn f(mut xs ys:Vec[P])->Unit = { xs[0].x=value(mut ys) }
+""")
+        data = focus_proof.native([focus.SLOPC, "--project", focus.ROOT, "--focus", "f", "--json",
+                                   "--file", self.entry, "--proof-library"])
+        loan_check.check(Program(data))
+        body = next(item["node"][-1] for item in data["definitions"] if item["node"][5][4] == "0_f")
+        rename("ys", "xs")(body)
+        with self.assertRaises(Rejected) as caught:
+            loan_check.check(Program(data))
+        self.assertEqual(caught.exception.diagnostic["code"], "loan_conflict")
+
     def tree(self, body):
         self.entry.write_text(SOURCE.replace("BODY", body))
         return focus_proof.native([str(focus.SLOPC), "--project", str(focus.ROOT), "--focus", "f", "--json",

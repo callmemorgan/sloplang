@@ -1,5 +1,7 @@
 """Track branches, returns, loop invariants and progress through a function body."""
 
+from dataclasses import replace
+
 
 class ControlFlow:
     def looks_known(self, name, payload, logical):
@@ -151,6 +153,35 @@ class ControlFlow:
                     if mode == "exclusive_slice":
                         yield id(arg.args[0] if self.lends_range(arg, mode) else arg)
 
+    def store_path(self, target):
+        """A field of an indexed record changes the vector's contents but never its length."""
+        slot, fields = storage.indexed_field(target)
+        if slot is None:
+            return self.path(target), None, ()
+        base = slot.args[0]
+        place = [base.text] if base.kind == "NAME" else self.path(base)
+        return place, slot, fields
+
+    def store(self, node, env, path):
+        target, rhs = node.args
+        place, slot, fields = self.store_path(target)
+        if slot is None:
+            update(env, place, self.expr(rhs, env, path))
+            return
+        view = self.place(env, place)
+        if (not fields or not isinstance(view, Slice) or view.fixed
+                or not isinstance(view.data, storage.Columns)):
+            self.unsupported(target, "a field store outside a vector of plain records")
+        # The native code takes a checked slot address before the RHS. An
+        # early return from either expression therefore sees the old row.
+        index = self.integer(self.expr(slot.args[1], env, path), slot.args[1])
+        self.access(slot, view, [index], path, None)
+        value = self.expr(rhs, env, path)
+        if self.place(env, place) is not view:
+            self.unsupported(target, "a change to a vector with a pending field store")
+        data = storage.store_field(self.ops, view.data, view.start + index, fields, value)
+        update(env, place, replace(view, data=data))
+
     def loop_head(self, body, env, first):
         # Native checking forbids shadowing. Preserve the frame, including
         # untouched siblings of a field which is written or lent via mut.
@@ -167,7 +198,9 @@ class ControlFlow:
                 elif part.kind == "assign":
                     place = [part.args[0].text]
                 elif part.kind == "store":
-                    place = self.path(part.args[0])
+                    place, slot, _ = self.store_path(part.args[0])
+                    if slot is not None:
+                        lent.add(id(part))
                 elif part.kind == "borrow_mut":
                     place = self.path(part)
                 else:
@@ -401,7 +434,7 @@ class ControlFlow:
             if node.kind in ("mutable", "typed_mutable"):
                 self.locals[node.args[0].text] = node.ty
         elif node.kind == "store":
-            update(env, self.path(node.args[0]), self.expr(node.args[1], env, path))
+            self.store(node, env, path)
         elif node.kind == "indirect_call":
             static_calls.invoke(self, node, env, path, merge)
         elif node.kind in ("call", "implicit_call", "method"):

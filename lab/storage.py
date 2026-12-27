@@ -4,9 +4,11 @@ from dataclasses import dataclass, replace
 
 if __package__:
     from .data_types import Product
+    from .focus_proof import Failure
     from .induction import preorder
 else:
     from data_types import Product
+    from focus_proof import Failure
     from induction import preorder
 
 
@@ -16,6 +18,27 @@ else:
 BYTE_OPS = {"vec_push": "push", "vec_clear": "clear", "vec_extend": "extend",
             "vec_len": "len", "vec_view": "view", "view_bytes": "snapshot", "vec_bytes": "snapshot"}
 BINDINGS = {"bind", "typed_bind", "mutable", "typed_mutable"}
+
+
+@dataclass(frozen=True)
+class Handle:
+    """Only the type is known. A copied arena handle need not be independent."""
+    ty: str
+
+
+HANDLES = {ty: Handle(ty) for ty in ("Buffer", "Words", "WordMap", "Strings", "Pattern", "PathTree")}
+CONSTRUCTORS = {"buffer": "Buffer", "words": "Words", "word_map": "WordMap", "strings": "Strings"}
+
+
+def indexed_field(node):
+    """Split a single indexed projection such as table.rows[i].point.x at its slot."""
+    fields = []
+    while node.kind == "project":
+        node, field = node.args
+        fields.append(field)
+    if node.kind in ("index", "slot_index"):
+        return node, fields[::-1]
+    return None, ()
 
 
 def element(ty):
@@ -106,6 +129,15 @@ def store(ops, data, index, value):
     return map_arrays(write, data, value)
 
 
+def store_field(ops, data, index, fields, value):
+    """Only the selected field changes. Retain the exact arrays of every sibling."""
+    if not fields:
+        return store(ops, data, index, value)
+    name = fields[0].text
+    changed = store_field(ops, data.arrays[name], index, fields[1:], value)
+    return replace(data, arrays=data.arrays | {name: changed})
+
+
 def snapshot_limit(bounds):
     # The C driver asserts the sizes of ptrdiff_t and SlByteBlock. Small
     # snapshots use a 16 KiB block and always fit the checked targets.
@@ -125,10 +157,42 @@ def operation(node):
     return None
 
 
+def cleanup_fields(records):
+    """Discover owners inside records independently of declaration order."""
+    owners = set()
+    while True:
+        more = {ty for ty, fields in records.items() if ty not in owners
+                and any(element(t) or t in owners for t in fields.values())}
+        if not more:
+            break
+        owners.update(more)
+    return {ty: [key for key, t in reversed(fields.items()) if element(t) or t in owners]
+            for ty, fields in records.items() if ty in owners}
+
+
+def check_cleanup(records, code):
+    """Match the generated destructors and moves. Focus may have only a source tree."""
+    if code is None:
+        return
+    for ty, keys in cleanup_fields(records).items():
+        start = f"\nSL_LOCAL void drop_{ty}(ty_{ty} *v) {{\n"
+        body = start
+        for key in keys:
+            t = records[ty][key]
+            drop = "slop_drop_vec" if t == "ByteVec" else "slop_vec_drop" if element(t) else f"drop_{t}"
+            body += f"{drop}(&v->f_{key});\n"
+        body += ("}\n"
+                 f"SL_LOCAL void slop_elem_drop_{ty}(void *data, size_t i) {{ drop_{ty}(&((ty_{ty} *)data)[i]); }}\n"
+                 f"SL_LOCAL ty_{ty} take_{ty}(ty_{ty} *v) {{ ty_{ty} moved = *v; *v = (ty_{ty}){{0}}; return moved; }}\n")
+        if code.count(start) != 1 or body not in code:
+            raise Failure("storage_model", f"the generated cleanup or move for {ty} differs from its owner fields")
+
+
 def profile(functions, bounds, records, results, static_types=()):
     elements = {elt for fields in records.values() for ty in fields.values() if (elt := element(ty))}
     elements.update(elt for fields in results.values() for ty in fields if (elt := element(ty)))
     operations, owned = set(), bool(elements)
+    handles = {ty for fields in records.values() for ty in fields.values() if ty in HANDLES}
     for fn in functions:
         slices = {name for name, _, mode in fn.params if mode == "exclusive_slice"}
         # Writable slices use the vector helpers for their bounds and stores.
@@ -139,6 +203,11 @@ def profile(functions, bounds, records, results, static_types=()):
                 elements.add(item)
                 owned = True
         for n in preorder(fn.body):
+            if n.kind == "store" and indexed_field(n.args[0])[0] is not None:
+                operations.add("store_field")
+            if n.kind == "call" and n.args[0].text in CONSTRUCTORS:
+                handles.add(n.ty)
+                operations.add("arena")
             op = operation(n)
             if op:
                 operations.add(op)
@@ -164,7 +233,12 @@ def profile(functions, bounds, records, results, static_types=()):
         report["element_limits"].update({k: bounds["isize"][1] // size for k, size in widths.items()})
     if stored:
         report["function_elements"] = stored
-    if not owned:
+    if handles:
+        report["opaque_handles"] = sorted(handles)
+        report["requires_successful_allocation"] |= "arena" in operations
+    if cleanup := cleanup_fields(records):
+        report["cleanup_fields"] = cleanup
+    if not owned and "arena" not in operations:
         report["slices_only"] = True
     if "snapshot" in operations:
         report["snapshot_limit"] = snapshot_limit(bounds)
@@ -186,6 +260,19 @@ def verify_model(bits, evidence=None, *, lent=False):
     return {"runtime_helpers_sha256": prove_vector.HELPERS, "arithmetic_checks": len(goals)}
 
 
+def verify_transfers(report, bits, evidence):
+    """Extend the runtime proof where the source needs the new storage rules."""
+    if not report.get("cleanup_fields") and not {"store_field", "extend", "snapshot", "arena"} & set(report["operations"]):
+        return
+    if __package__:
+        from . import prove_vector
+    else:
+        import prove_vector
+    goals = prove_vector.transfers(bits, evidence)
+    report["transfer_checks"] = len(goals)
+    report["arithmetic_checks"] += len(goals)
+
+
 def extend(ops, data, length, view):
     """Overwrite just the appended region, including nonzero source offsets."""
     if view.literal is not None and len(view.literal) <= 128:
@@ -205,6 +292,11 @@ def change(ops, view, op, args, guard, prove, node, limits):
     if op in ("push", "extend"):
         extra = ops.IntVal(1) if op == "push" else args[0].length
         maximum = limits[view.element]
+        # An empty descriptor may have no allocation yet. Its first
+        # allocation asks for at least sixteen slots, even for one push.
+        if maximum < 16:
+            prove(ops.Implies(guard, ops.Or(size > 0, extra == 0)), node, "initial_capacity",
+                  "the first allocation may exceed the target allocation limit")
         prove(ops.Implies(guard, size + extra <= maximum), node, "storage_limit",
               "the vector may exceed the target allocation limit",
               outcome={"length": size, "additional": extra, "limit": ops.IntVal(maximum)})

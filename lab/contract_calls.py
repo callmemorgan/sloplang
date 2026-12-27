@@ -142,6 +142,8 @@ class Calls:
             return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
+        if symbol in storage.CONSTRUCTORS:
+            return self.arena_handle(node, args, env, path)
         if symbol == "usize_max":
             return self.ops.IntVal(self.program.bounds["usize"][1])
         if symbol == "assert":
@@ -241,6 +243,19 @@ class Calls:
                 self.unsupported(node, "a write to an argument that is already lent")
         # Arguments run first. A ? in any of them can skip this call.
         return self.invoke(node, target, actual, writes, env, self.active(path))
+
+    def arena_handle(self, node, args, env, path):
+        """An arena owns these allocations. An owning record copies only the handle."""
+        symbol = node.args[0].text
+        if node.ty != storage.CONSTRUCTORS[symbol] or len(args) != int(symbol == "words"):
+            self.unsupported(node, "a mismatched handle constructor")
+        if args:
+            count = self.integer(self.expr(args[0], env, path), args[0])
+            limit = storage.limit(self.program.bounds, "usize")
+            self.prove(self.ops.Implies(self.active(path), count <= limit), node, "storage_limit",
+                       "the word array may exceed the target allocation limit",
+                       outcome={"length": count, "limit": self.ops.IntVal(limit)})
+        return storage.HANDLES[node.ty]
 
     @staticmethod
     def place(env, path):

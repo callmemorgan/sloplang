@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 
 if __package__:
     from .induction import PROOF_ONLY
-    from .storage import BINDINGS, element, operation
+    from .storage import BINDINGS, element, indexed_field, operation
 else:
     from induction import PROOF_ONLY
-    from storage import BINDINGS, element, operation
+    from storage import BINDINGS, element, indexed_field, operation
 
 
 WRITES = ("exclusive", "exclusive_slice")
@@ -68,7 +68,8 @@ def written(program, node):
     if kind == "assign":
         return (node.args[0].text,), False
     if kind == "store":
-        return place(node.args[0]), False
+        slot, _ = indexed_field(node.args[0])
+        return place(slot or node.args[0]), False
     if kind == "borrow_mut" or kind == "method" and operation(node) != "view":
         return place(node), False
     return (), False
@@ -108,7 +109,7 @@ def names_after(node):
 
 def old_index(node):
     """Return the index in old(xs[i]). It is the only part of old(...) that can use a name that came later."""
-    return [cell.args[1] for cell in node.args[1:] if cell.kind in ("index", "slot_index")]
+    return [slot.args[1] for cell in node.args[1:] if (slot := indexed_field(cell)[0]) is not None]
 
 
 def reads_in(node):
@@ -266,6 +267,10 @@ def check(program):
             # The proof looks at the owner first, and C may evaluate the index first. A view has its own rule.
             if any(overlaps(place(node), p) for operand in a[1:] for p in writes_in(program, operand)):
                 program.reject(fn, node, "loan_conflict", "overlapping access to a mutable argument")
+        if k == "store":
+            slot, _ = indexed_field(a[0])
+            if slot and any(overlaps(place(slot), p) for p in writes_in(program, a[1])):
+                program.reject(fn, node, "loan_conflict", "the value could invalidate the destination slot")
         if k in ("call", "implicit_call", "indirect_call"):
             separate(node, scope)
             passing(node, scope)

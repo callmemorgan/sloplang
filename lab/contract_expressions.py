@@ -182,14 +182,17 @@ class Expressions:
                 return self.divide(node, a[0].text, left, right, None, logic)
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
-            place, base, indexed = self._old_place(node, env, old)
+            place, base, indexed, fields = self._old_place(node, env, old)
             if not indexed:
                 return self.expr(place, old, None, logic=logic)
             view = self.field(old, base) if base.kind == "NAME" else self.expr(base, old, None, logic=logic)
             # The contents and each parameter in the index have their entry value.
             # A name that came later has only a current one.
             index = self.expr(place.args[1], {**env, **old}, None, logic=logic)
-            return self.access(place, view, [self.integer(index, place.args[1])], None, logic)
+            value = self.access(place, view, [self.integer(index, place.args[1])], None, logic)
+            for field in fields:
+                value = self.field(value, field)
+            return value
 
         if k in ("call", "implicit_call", "method") and path is not None:
             return self.call(node, env, path)
@@ -296,6 +299,7 @@ class Expressions:
 
     def _check_type(self, node):
         if (node.ty and node.ty not in ("Bool", "Unit", "Bytes", "ByteVec", "ByteView")
+                and node.ty not in storage.HANDLES
                 and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options and node.ty not in self.program.unions
@@ -372,13 +376,14 @@ class Expressions:
     def _old_place(self, node, env, old):
         if old is None:
             self.reject(node, "old_outside_ensures", "old needs an ensures clause, loop invariant or proof statement")
-        place = node.args[1]
-        indexed = place.kind in ("index", "slot_index")
+        slot, fields = storage.indexed_field(node.args[1])
+        place = slot or node.args[1]
+        indexed = slot is not None
         base = place.args[0] if indexed else place
         root = base.text if base.kind == "NAME" else self.path(base)[0]
         if root in env and root not in old:
             self.reject(place, "unknown_name", f"{root} did not exist when the function began")
-        return place, base, indexed
+        return place, base, indexed, fields
 
     def _comparison_order(self, a, env, path):
         if path is None and len(a) == 3 and a[1].text in ("==", "!=") and a[0].kind in ("variable", "call"):
@@ -576,7 +581,7 @@ class Expressions:
 
 # Load the shared types after the class so either module can be imported first.
 if __package__:
-    from . import (bit_logic, byte_logic, data_types, definitions, output_logic, proof_calls, static_calls)
+    from . import (bit_logic, byte_logic, data_types, definitions, output_logic, proof_calls, static_calls, storage)
     from .contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
                             SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
     from .induction import PROOF_ONLY
@@ -588,6 +593,7 @@ else:
     import output_logic
     import proof_calls
     import static_calls
+    import storage
     from contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
                            SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
     from induction import PROOF_ONLY

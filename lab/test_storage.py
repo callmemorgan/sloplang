@@ -10,7 +10,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.test_file_input import build_c
-from lab import (contracts, focus_proof, instances, prove_vector, second_tries,
+from lab import (contracts, focus_proof, instances, prove_vector, second_tries, storage,
                  test_focus_proof as focus, test_induction as induction, verified)
 from lab.test_slice_contracts import unpack
 
@@ -82,6 +82,27 @@ def tree_nodes(node):
     for child in node[5:]:
         if isinstance(child, list):
             yield from tree_nodes(child)
+
+
+MIXED = """type P = {x:u32,y:u32}
+type Inner = {rows:Vec[P],seen:WordMap,tag:ByteVec}
+type Packet = {count:usize,t:Inner,log:ByteVec}
+fn main()->usize ensures out==0 = {
+  let mut p=Packet(0,Inner(Vec[P](),word_map(),byte_vec()),byte_vec())
+  p.t.rows.push(P(2,3))
+  p.t.tag.push(65)
+  p.log.push(42)
+  let saved=p.t.rows[0]
+  let snapshot=vec_bytes(p.t.tag)
+  p.t.rows[0].x=5
+  p.t.tag.clear()
+  p.count=usize(p.t.rows[0].x)
+  p.t.seen=word_map()
+  let q=move(p)
+  if q.count==5 && q.t.rows[0].y==3 && saved.x==2 &&
+     snapshot=="A" && q.t.tag.len==0 && q.log[0]==42 then 0 else 1
+}
+"""
 
 
 class StorageTests(unittest.TestCase):
@@ -223,6 +244,65 @@ int main(void) {
         self.assertEqual(result["storage"]["lexical_checks"]["moves"], 1)
         self.verify(TABLE.replace("table.vals.set(0,10)", "table.vals.set(1,10)"), "out_of_bounds")
         self.verify(TABLE.replace("view[0]==10", "view[0]==42"), "postcondition")
+
+    def test_mixed_owners_drop_in_reverse_without_freeing_handles(self):
+        code, report = self.verify(MIXED)
+        self.trace(code, 3)
+        self.native(MIXED)
+        info = report["storage"]
+        self.assertEqual(info["opaque_handles"], ["WordMap"])
+        self.assertEqual(info["cleanup_fields"], {"0_Inner": ["tag", "rows"], "0_Packet": ["log", "t"]})
+        self.assertGreater(info["transfer_checks"], 0)
+        self.verify(MIXED.replace("saved.x==2", "saved.x==5"), "postcondition")
+        self.verify(MIXED.replace("q.count==5", "q.count==4"), "postcondition")
+        # Changing a generated helper must fail even with an unchanged tree.
+        command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry)
+        data = focus_proof.native([*command, "--proof-unit"])
+        for old, new in (("slop_drop_vec(&v->f_tag);", "slop_drop_vec(&v->f_seen);"),
+                         ("drop_0_Inner(&v->f_t);", ""), ("*v = (ty_0_Packet){0};", "")):
+            changed = data["candidate_c"].replace(old, new)
+            self.assertNotEqual(changed, data["candidate_c"])
+            with self.assertRaises(verified.Failure) as error:
+                contracts.Program(dict(data, candidate_c=changed))
+            self.assertEqual(error.exception.fields["code"], "storage_model")
+
+    def test_handles_give_no_numeric_or_alias_facts(self):
+        source = """type Item = {data:Vec[u8],cache:WordMap}
+fn f(in t:Item)->usize ensures out<10 = t.data.len
+"""
+        problem = self.check(source, code="postcondition")
+        self.assertEqual(problem["inputs"]["t"]["cache"], {"opaque": "WordMap"})
+        self.check(source.replace("out<10", "out==t.cache"), code="contract_type")
+        self.check(source.replace("out<10", "t.cache==t.cache"), code="contract_type")
+        self.check(source.replace("t.data.len", "map_get(t.cache,\"q\")"), code="unsupported_proof")
+
+    def test_first_allocation_must_fit_sixteen_elements(self):
+        # Model a slot so wide that the target cannot allocate the first block.
+        zero = z3.IntVal(0)
+        view = contracts.Slice("u8", z3.K(z3.IntSort(), zero), zero, zero, [])
+        for limit in (15, 16):
+            failed = []
+
+            def check(claim, node, code, message, **kwargs):
+                if not z3.is_true(z3.simplify(claim)):
+                    failed.append(code)
+
+            storage.change(z3, view, "push", [zero], True, check, None, {"u8": limit})
+            self.assertEqual(failed, ["initial_capacity"] if limit < 16 else [])
+            failed.clear()
+            storage.change(z3, view, "extend", [view], True, check, None, {"u8": limit})
+            self.assertFalse(failed)
+
+    def test_words_allocation_limit_uses_the_target_width(self):
+        source = """fn f(n:usize)->usize requires n<=isize.max/WIDTH ensures out==n = {
+  let a=words(n)
+  n
+}
+fn main()->Unit = ()
+"""
+        for target, width in (("native", 8), ("wasm32-wasi", 4)):
+            self.verify(source.replace("WIDTH", str(width)), target=target)
+            self.verify(source.replace("WIDTH", str(width // 2)), "storage_limit", target=target)
 
     def test_clear_replace_pop_and_branch_updates(self):
         source = """fn f(mut xs:Vec[i16],n:i16,keep:Bool)->Unit

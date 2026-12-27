@@ -38,9 +38,11 @@ class ProductBounds(unittest.TestCase):
             with patch.object(prove_range.Proof, "prove", collect):
                 prove_vector.byte_arithmetic()
                 prove_vector.check_width(bits)
+                prove_vector.transfers(bits)
             prove_vector.byte_arithmetic(Questions())
             prove_vector.check_width(bits, Questions())
-            self.assertEqual(len(local), 50)
+            prove_vector.transfers(bits, Questions())
+            self.assertEqual(len(local), 66)
             self.assertEqual(local, original)
 
     def test_distributivity_strict_bounds_and_signs(self):
@@ -103,6 +105,20 @@ class VectorCertificates(unittest.TestCase):
                 self.assertEqual(replay["certificate"]["solver_queries"], 0)
                 self.assertEqual(replay["storage"], made["storage"])
                 self.assertEqual(replay["functions"], made["functions"])
+
+    def test_field_write_and_cleanup_model_replays_and_rejects_a_different_transfer(self):
+        self.source.write_text(storage.MIXED)
+        for target in ("native", WASI):
+            made = certify.certify(self.source, compiler=builds.COMPILER, output=self.proof, no_z3=True, target=target)
+            self.assertEqual(made["certificate"]["model_questions"], 2*made["storage"]["arithmetic_checks"])
+            self.assertGreater(made["storage"]["transfer_checks"], 0)
+            def check():
+                return certify.certify(self.source, compiler=builds.COMPILER, target=target, recheck=self.proof)
+            self.assertEqual(check()["certificate"]["solver_queries"], 0)
+            with patch.object(prove_vector, "copy_index", lambda i, n, first: first+i-n+1):
+                with self.assertRaises(verified.Failure) as error:
+                    check()
+                self.assertEqual(error.exception.fields["code"], "certificate_invalid")
 
     def test_model_replay_needs_no_search_and_rejects_source_or_model_changes(self):
         def check():

@@ -4,7 +4,7 @@ These walkthroughs show how to prove specific patterns in Slop — arithmetic, b
 
 See the [verification guide](../../docs/verification.md) for the core workflow, `--no-z3`, `--partial`, and certificate commands, [docs/libraries.md](../../docs/libraries.md) for standalone native and WebAssembly libraries, and [examples/README.md](../README.md) for the full list of runnable examples.
 
-[Arithmetic & offsets](#arithmetic-ranges-and-offsets) · [Flags, cursors & state](#bit-flags-cursors-state-and-helpers) · [Slices, lemmas & search](#slices-lemmas-and-binary-search) · [Stored functions](#stored-functions) · [Loops & recursion](#loops-recursion-and-recursive-contracts) · [Generics, vectors, output & parallelism](#generics-vectors-output-and-parallelism) · [Saved proofs & TypeScript reader](#saved-proofs-and-the-typescript-reader) · [Certified libraries](#combine-two-certified-libraries)
+[Arithmetic & offsets](#arithmetic-ranges-and-offsets) · [Flags, cursors & state](#bit-flags-cursors-state-and-helpers) · [Slices, lemmas & search](#slices-lemmas-and-binary-search) · [Stored functions](#stored-functions) · [Loops & recursion](#loops-recursion-and-recursive-contracts) · [Generics, vectors, output & parallelism](#generics-vectors-output-and-parallelism) · [Saved proofs & TypeScript reader](#saved-proofs-and-the-typescript-reader) · [Certified libraries](#combine-two-certified-libraries) · [Owned vectors](#update-a-field-in-an-owned-vector)
 
 ---
 
@@ -1026,3 +1026,16 @@ The second build needs the same Slop sources that went into the first library. I
 You can copy just `pair.wasm` to another computer with Slop. The last command checks both libraries offline—without Zig, Z3, or the original sources—and prints each library’s SHA-256 digest and verified exports. To require your exact copy of the first library, add `--component build/digit.wasm` to `./slop verify build/pair.wasm`. A digest identifies the file. It doesn’t tell you who made it.
 
 For now, you can supply one standalone certified library without recursive or generic functions, and neither library can use callbacks.
+
+## Update a field in an owned vector
+
+[`edit`](owned_rows.slop) writes `table.rows[i].x=v` and increments the edit count. Its caller has to prove that the row exists and that the counter has room. The contract guarantees that the length, every other row, and the selected row’s `y` stay the same. The example also saves a copy of the row before the edit and checks that it still holds its original value after the table moves.
+
+```sh
+./slop run examples/contracts/owned_rows.slop --no-z3
+./slop check examples/contracts/owned_rows.slop --no-z3 --json
+```
+
+Look for `storage.cleanup_fields` in the JSON report to see which fields Slop expects each record to release. Slop checks the generated helpers that move owning records and release their fields in reverse order. Shared arena handles stay with the arena. The proof tracks their types but makes no promises about their contents. It still assumes allocations succeed and the C runtime’s memory operations behave normally.
+
+To measure `--partial` across the 48 programs from the original roadmap, run `python3 -m lab.contract_coverage` with Z3 installed. It counts imported functions each time a program includes them. The `checks` totals count original check sites, leaving out extra copies generated for other processors or conditional fast paths. A function can have some checks removed and still lack a proof for the rest of its body.

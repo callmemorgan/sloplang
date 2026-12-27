@@ -121,6 +121,77 @@ class RecordSlices(test_definitions.Prover):
                 self.assertEqual((again, replay["functions"]), (code, report["functions"]))
                 self.assertEqual(replay["certificate"]["solver_queries"], 0)
 
+    def test_indexed_store_preserves_other_slots_fields_and_copies(self):
+        source = """pub type P = {x:u32,y:u32}
+pub type Row = {p:P,ready:Bool}
+pub fn put(mut xs:Vec[Row],i:usize,v:u32)->Unit
+  requires i<xs.len
+  ensures xs.len==old(xs.len) &&
+    all(0,xs.len,|j| xs[j].p.x==(if i==j then v else old(xs[j].p.x)) &&
+                           xs[j].p.y==old(xs[j]).p.y && xs[j].ready==old(xs[j].ready))
+= { xs[i].p.x=v }
+"""
+        self.replay(source)
+        self.replay(source, target="wasm32-wasi")
+        single = """pub type P = {x:u32,y:u32}
+pub fn put(mut xs:Vec[P],v:u32)->Unit
+  requires xs.len==1
+  ensures xs.len==1 && xs[0].x==v && xs[0].y==old(xs[0].y)
+= { xs[0].x=v }
+"""
+        for local in (False, True):
+            self.refuse(single.replace("xs[0].x=v", "xs[1].x=v"), "out_of_bounds", no_z3=local)
+            wrong = self.refuse(single.replace("xs[0].x=v", "xs[0].y=v"), "postcondition", no_z3=local)
+            self.assertEqual(wrong.fields["execution"]["status"], "violated")
+        program = self.prove(source)[2]
+        row = {"p": {"x": 7, "y": 11}, "ready": True}
+        inputs = {"xs": {"len": 3, "default": row, "items": []}, "i": 1, "v": 99}
+        result = evaluate.call(program, program.targets[0], inputs)
+        self.assertEqual(unpack(result["xs"]), [row, {"p": {"x": 99, "y": 11}, "ready": True}, row])
+        self.assertTrue(evaluate.permits(program, program.targets[0], inputs, result))
+
+    def test_indexed_store_loop_has_a_fixed_length_and_an_inductive_frame(self):
+        source = """pub type P = {x:u32,y:u32}
+pub fn put(mut xs:Vec[P],v:u32)->Unit
+  ensures xs.len==old(xs.len) &&
+    all(0,xs.len,|j| xs[j].x==v && xs[j].y==old(xs[j].y))
+= {
+  for i in 0..xs.len
+    invariant all(0,i,|j| xs[j].x==v)
+    invariant all(0,xs.len,|j| xs[j].y==old(xs[j].y)) {
+    xs[i].x=v
+  }
+}
+"""
+        self.replay(source)
+        self.refuse(source.replace("xs[i].x=v", "xs[i].y=v"), "invariant_step")
+        # A push invalidates the fixed-length frame even alongside a field store.
+        changed = source.replace("xs[i].x=v", "xs[i].x=v\n    xs.push(P(v,v))")
+        self.refuse(changed)
+
+    def test_fallible_value_leaves_the_slot_untouched_on_error(self):
+        source = """pub type P = {x:u32,y:u32}
+fn get(ok:Bool)->Result[u32,u8]
+  ensures match out { Ok(x) => ok && x==5, Err(e) => !ok && e==2 }
+= if ok then Ok(5) else Err(2)
+
+pub fn put(mut xs:Vec[P],ok:Bool)->Result[u32,u8]
+  requires xs.len==1
+  ensures xs.len==1 && xs[0].y==old(xs[0].y) && xs[0].x==(if ok then 5 else old(xs[0].x))
+  ensures match out { Ok(x) => ok && x==5, Err(e) => !ok && e==2 }
+= {
+  xs[0].x=get(ok)?
+  Ok(xs[0].x)
+}
+"""
+        self.replay(source)
+        program = self.prove(source)[2]
+        for ok in (False, True):
+            inputs = {"xs": {"len": 1, "default": {"x": 4, "y": 9}, "items": []}, "ok": ok}
+            result = evaluate.call(program, program.targets[0], inputs)
+            self.assertEqual(unpack(result["xs"]), [{"x": 5 if ok else 4, "y": 9}])
+            self.assertTrue(evaluate.permits(program, program.targets[0], inputs, result))
+
     def test_merge_ranges(self):
         code, report, _ = self.prove(MERGE_RANGES)
         self.assertEqual(report["storage"]["record_widths"], {"0_Span": 8})

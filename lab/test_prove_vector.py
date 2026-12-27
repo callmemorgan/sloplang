@@ -61,6 +61,20 @@ class VectorProof(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason + ".*counterexample"):
                     vector.range_arithmetic()
 
+    def test_transfer_proofs_detect_corruption_and_double_release(self):
+        for name, change, reason in (
+            ("replace_cell", lambda ops, i, at, before, value: value, "live prefix"),
+            ("replace_cell", lambda ops, i, at, before, value: before, "selected field"),
+            ("copy_index", lambda i, length, first: i-length, "matching source byte"),
+            ("after_drop", lambda n: n, "remaining suffix"),
+            ("take", lambda ops, allocated, owner: (allocated, allocated), "only release"),
+            ("take", lambda ops, allocated, owner: (0, allocated), "arena"),
+        ):
+            for bits in (32, 64):
+                with self.subTest(name=name, bits=bits), patch.object(vector, name, change):
+                    with self.assertRaisesRegex(ValueError, reason + ".*counterexample"):
+                        vector.transfers(bits)
+
     def test_modified_c_needs_review(self):
         original = Path.read_bytes
         for file, before, after in (
@@ -77,6 +91,8 @@ class VectorProof(unittest.TestCase):
             ("vector.h", b"slop_vec_index(slice.len, index)", b"index"),
             ("runtime.h", b"SIZE_MAX - b", b"SIZE_MAX"),
             ("collections.h", b"PTRDIFF_MAX / width / 2", b"PTRDIFF_MAX / width"),
+            ("collections.h", b"count <= PTRDIFF_MAX / width", b"count < PTRDIFF_MAX / width"),
+            ("collections.h", b"slop_zero_array(n, sizeof *v->data)", b"slop_zero_array(n, 1)"),
         ):
             def edited(path):
                 data = original(path)

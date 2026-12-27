@@ -54,6 +54,20 @@ RUNTIME_CHECKS = frozenset({"out_of_range", "out_of_bounds", "zero_divisor",
                             "shift_count", "empty_pop", "storage_limit"})
 ARITH_OPS = frozenset({"+", "-", "*"})
 
+# These primitives take their arguments by value. They can change the
+# contents behind an arena handle, never a vector descriptor or a caller's
+# plain fields. Draw a fresh result on *each* read, even through aliases.
+# Keep every check in the helper and never infer a full proof from it.
+OPAQUE_CALLS = frozenset("""
+    buf_push buf_truncate buf_append buf_clear buf_size buf_bytes buf_take_bytes
+    word_len word_get word_set word_push word_pop word_truncate
+    map_len map_get map_has map_put map_add map_number map_key
+    text_set text_get text_append text_length
+    tree_len tree_kind tree_parent tree_depth tree_error tree_size
+    regex_test regex_start regex_end regex_capture_start regex_capture_end glob_test
+    number_text error_text join_bytes parse_num utf8_error real_end compare_bytes find_ascii_fold
+""".split())
+
 
 def names(parts):
     """Every resolved name and type, in a fixed order.
@@ -160,7 +174,7 @@ class Tree:
         """Skip a function that has nothing to gain or that no proof of a single function covers."""
         if (symbol not in checked and symbol not in self.whiles
                 and symbol not in self.bound and not self.claims(symbol)):
-            raise Unproved("nothing_to_prove", "no contract and no overflow check")
+            raise Unproved("nothing_to_prove", "no contract or supported check to prove")
         if symbol in cycles:
             raise Unproved("recursive_call", "a recursive function needs a proof of the whole program")
         if used := [self.name(name) for name in names(stated(self.functions[symbol])) if name in self.callers[name]]:
@@ -967,6 +981,16 @@ class SafetyCheck(Check):
             return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
+        if symbol in storage.CONSTRUCTORS:
+            return self.arena_handle(node, args, env, path)
+        if symbol in OPAQUE_CALLS:
+            if node.kind != "call" or node.ty not in ("usize", "Bool", "Unit", "Bytes", "i32", "i64"):
+                self.unsupported(node, "this runtime call")
+            self._eval_unsequenced([lambda a=arg: self.expr(a, env, path) for arg in args])
+            self._local_kept += 1
+            if not self._probing:
+                self.kept_obligations.add((node.start, node.end, "runtime_call"))
+            return self.fresh(node.ty, node)
         if symbol == "usize_max":
             return self.ops.IntVal(self.program.bounds["usize"][1])
         if symbol == "assert":
@@ -1127,8 +1151,8 @@ class SafetyCheck(Check):
                     place = [part.args[0].text]
                     is_set_only = False
                 elif part.kind == "store":
-                    place = self.path(part.args[0])
-                    is_set_only = False
+                    place, slot, _ = self.store_path(part.args[0])
+                    is_set_only = slot is not None
                 elif part.kind == "borrow_mut":
                     place = self.path(part)
                     is_set_only = id(part) in lent
@@ -1885,11 +1909,14 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                 and sum(1 for _ in walk(tree.functions[sym])) <= LONGEST
                 and bool(tree.callers[sym] - {sym}))
         }
+    # Bounds, pop, set and division checks are useful proof targets in
+    # their own right even when there isn't a single overflow check.
+    candidates = set(checked).union(elidable)
     for symbol in order:
         has_callers = bool(tree.callers[symbol] - {symbol})
         tracks = eligible_callees & set(tree.mentions[symbol]) if not no_z3 else ()
         try:
-            tree.screen(symbol, cycles, checked)
+            tree.screen(symbol, cycles, candidates)
             proofs[symbol] = attempt(tree.unit(symbol, proofs), symbol, no_z3, model)
         except Unproved as exc:
             reasons[symbol] = exc.reason
@@ -2121,6 +2148,38 @@ def second_versions(tree, proofs, holding, released, useful, tests):
     return second, tested
 
 
+def check_counts(grouped, proven, loops, after, second, arithmetic, keep):
+    """Count each original C site once, excluding conditional and AVX2 copies."""
+    kinds = {proven_arithmetic.SITE_LOOP_AFTER: "progress", proven_arithmetic.SITE_INDEX: "index",
+             proven_arithmetic.SITE_SLICE: "slice", proven_arithmetic.SITE_SET: "set",
+             proven_arithmetic.SITE_POP: "pop", proven_arithmetic.SITE_DIVREM: "divrem"}
+    counts = {"overflow": {"total": arithmetic["total"], "removed": 0 if keep else arithmetic["sites"]}}
+    counts.update({k: {"total": 0, "removed": 0} for k in kinds.values()})
+    for key, sites in grouped.items():
+        paired = defaultdict(int)
+        for kind, start, end, *_ in sites:
+            if kind == proven_arithmetic.SITE_LOOP_BEFORE:
+                paired[start, end] += 1
+            elif kind == proven_arithmetic.SITE_LOOP_AFTER:
+                paired[start, end] -= 1
+        for kind, start, end, *_ in sites:
+            if kind not in kinds:
+                continue
+            row = counts[kinds[kind]]
+            row["total"] += 1
+            if keep or key in second:
+                continue
+            span = start, end
+            if kind == proven_arithmetic.SITE_LOOP_AFTER:
+                allowed = loops.get(key, ())
+                drop = paired[span] == 0 and (allowed is True or span in allowed or span in after.get(key, ()))
+            else:
+                allowed = proven.get(key, {}).get(kind, ())
+                drop = allowed is True or span in allowed
+            row["removed"] += int(drop)
+    return counts
+
+
 def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     app = module_proofs.application(compiler, file, root, std_root, tree=True)
     code = app["candidate_c"].encode()
@@ -2128,6 +2187,11 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     parts = app["module_map"]["parts"]
     site_map = app["module_map"].get("sites", ())
     tree = Tree(app)
+    # The individual proof inputs below have no C. Check the shared
+    # destructors once against the full set of resolved record layouts.
+    records = {symbol: {f[5][4]: f[6][4] for f in item["node"][6:] if f[0] == "field_decl"}
+               for symbol, item in tree.items.items() if item["node"][0] == "record"}
+    storage.check_cleanup(records, app["candidate_c"])
     slots = {(tree.items[symbol]["file"], f"slop_body_{symbol}".encode()): symbol for symbol in tree.functions}
     found_bodies = list(proven_arithmetic.bodies(code, parts))
     bodies = [(name, code[first:last]) for name, first, last in found_bodies]
@@ -2284,6 +2348,8 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
                            for m in app["modules"]],
                   arithmetic={**arithmetic, "total": total},
                   application_sha256=module_proofs.fingerprint(app), c_sha256=sha256(code).hexdigest())
+    report["checks"] = check_counts(grouped_sites, proven_sites, progress_loops, progress_after_loops,
+                                    {names_by_symbol[s] for s in second}, report["arithmetic"], keep)
     if not no_z3:
         import z3
         report["solver"] = settings(z3)

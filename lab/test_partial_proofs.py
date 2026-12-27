@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from lab import certificates, module_proofs, partial_proofs as partial, prove_vector, test_module_proofs as module_tests
+from lab import certificates, contract_coverage, module_proofs, partial_proofs as partial, prove_vector
+from lab import test_module_proofs as module_tests
 from lab import test_policy as policy, test_verified as builds, verified
 from lab.test_versions import one_version
 
@@ -1169,6 +1170,93 @@ sys.exit(verified.main())
         b.write_bytes(bytes(500) + bytes([1]) * 517)
         ran = subprocess.run([self.output, a, b], capture_output=True, timeout=5)
         self.assertEqual((ran.returncode, ran.stdout), (1, b"517\n"))
+
+    def test_coverage_sums_each_program_and_keeps_partial_sites_separate(self):
+        paths = [builds.ROOT / folder / (name + ".slop")
+                 for folder, names in contract_coverage.PROGRAMS.items() for name in names.split()]
+        self.assertEqual(len(set(paths)), 48)
+        self.assertTrue(all(path.is_file() for path in paths))
+        one = {"functions": 2, "proved": 1, "safety_only": 1, "checks": {"index": {"total": 3, "removed": 2}}}
+        two = {"functions": 1, "proved": 0, "safety_only": 0, "checks": {"index": {"total": 4, "removed": 1}}}
+        self.assertEqual(contract_coverage.summarize({"a": one, "b": two}),
+                         {"programs": 2, "functions": 3, "proved": 1, "safety_only": 1,
+                          "removed": 3, "total": 7, "checks": {"index": {"total": 7, "removed": 3}}})
+
+    def test_index_only_helpers_and_site_counts_on_both_proof_routes(self):
+        source = """fn head(s:Bytes)->u8 = if s.len==0 then 0 else s[0]
+fn raw(s:Bytes,k:usize)->u8 = s[k]
+fn main()->Unit = print_num(widen(head("abc")))
+"""
+        for local in (True, False):
+            code, checked = self.prepare(source, no_z3=local)
+            rows = {row["name"]: row for row in checked["functions"]}
+            self.assertEqual(rows["head"]["guarantee"], "safety_only")
+            self.assertEqual(rows["raw"]["verification"], "disabled")
+            self.assertEqual(checked["checks"]["index"], {"total": 2, "removed": 1})
+            self.assertIn(b"SL_AT_PROVEN(v_s,", code)
+            self.assertIn(b"at(v_s, v_k)", code)
+            _, kept = self.prepare(keep=True, no_z3=local)
+            self.assertEqual(kept["checks"]["index"], {"total": 2, "removed": 0})
+            self.assertFalse(any(counts["removed"] for counts in kept["checks"].values()))
+
+    def test_handle_reads_are_fresh_and_keep_their_own_checks(self):
+        text = """fn bump(xs:Words,n:usize)->usize = {
+  let x=word_get(xs,0)
+  let safe=n/2+1
+  x+safe
+}
+fn main()->Unit = {
+  let xs=words(1)
+  print_num(bump(xs,10))
+  word_set(xs,0,usize_max())
+  print_num(bump(xs,10))
+}
+"""
+        code, report = self.prepare(text)
+        self.assertEqual(report["checks"]["overflow"], {"total": 2, "removed": 1})
+        self.assertEqual(report["functions"][0]["verification"], "disabled")
+        self.assertIn(b"sl_word_get(", code)
+        status, output, err = self.compare(text)
+        self.assertEqual((status, output), (2, b"6\n"))
+        self.assertIn(b"addition overflow", err)
+        # A mutable alias can invalidate the first observation.
+        alias = """fn read(a b:Buffer)->usize = {
+  if buf_size(a)==0 { return 0 }
+  buf_clear(b)
+  buf_size(a)-1
+}
+fn main()->Unit = {
+  let buf=buffer()
+  buf_push(buf,1)
+  print_num(read(buf,buf))
+}
+"""
+        _, report = self.prepare(alias)
+        self.assertEqual(report["checks"]["overflow"], {"total": 1, "removed": 0})
+        status, _, err = self.compare(alias)
+        self.assertEqual(status, 2)
+        self.assertIn(b"subtraction", err)
+
+    def test_record_write_keeps_the_slot_check_and_proves_the_later_read(self):
+        text = """type Row = {x:u8,y:u8}
+fn put(mut rows:Vec[Row],i:usize)->usize = {
+  rows[i].x=1
+  widen(rows[i].x)+1
+}
+fn main()->Unit = {
+  let mut rows=Vec[Row]()
+  rows.push(Row(2,3))
+  print_num(put(mut rows,0))
+  print_num(put(mut rows,1))
+}
+"""
+        code, report = self.prepare(text)
+        self.assertIn(b"SL_VEC_SLOT(", code)
+        self.assertIn(b"SL_VEC_AT_PROVEN(", code)
+        self.assertEqual(report["checks"]["index"], {"total": 1, "removed": 1})
+        status, output, err = self.compare(text)
+        self.assertEqual((status, output), (2, b"2\n"))
+        self.assertIn(b"vector index out of range", err)
 
     def test_per_check_partial_elision_and_sequence_point_soundness(self):
         # One safe check (a/2 + 1) is elided while an overflowing check (b + 1) is kept and still traps.

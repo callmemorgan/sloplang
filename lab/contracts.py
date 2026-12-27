@@ -465,6 +465,7 @@ class Program:
         self.writable_slices = any(mode == "exclusive_slice" for f in self.functions.values()
                                    for _, _, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results, function_types)
+        storage.check_cleanup(self.records, data.get("candidate_c"))
         self.static = static_calls.Registry(self, function_types)
         self.output = output_logic.Effects(self.functions, self.static.targets)
         # Count resolved source calls once, including named chunk workers.
@@ -575,6 +576,7 @@ class Program:
             self.storage["lexical_checks"] = loan_check.check(self)
             try:
                 self.storage.update(model(self.data["usize_bits"], self.evidence, lent=self.writable_slices))
+                storage.verify_transfers(self.storage, self.data["usize_bits"], self.evidence)
             except (OSError, ValueError) as exc:
                 f = next(iter(self.targets or self.functions.values()))
                 self.reject(f, f.node.args[0], "storage_model", str(exc))
@@ -1031,6 +1033,8 @@ def values(model, value):
         return {"Some": values(model, value.payload)} if values(model, value.present) else "None"
     if isinstance(value, Slice):
         return value.describe(model)
+    if isinstance(value, storage.Handle):
+        return {"opaque": value.ty}
     if isinstance(value, Marker):
         return "Overflow"
     if isinstance(value, Outcome):

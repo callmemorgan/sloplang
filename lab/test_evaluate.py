@@ -15,7 +15,7 @@ import unittest
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import byte_logic, contracts, definitions, evaluate, static_calls
+from lab import byte_logic, contracts, definitions, evaluate, static_calls, storage
 from lab.data_types import Product
 from lab.focus_proof import native
 from lab.induction import preorder
@@ -677,6 +677,11 @@ def symbolic(check, ty, value):
     if kind := evaluate.element(ty):
         if kind == "u8":
             return check.literal(bytes(cells(value)))
+        if kind in program.records:
+            data = check.columns(kind, site, empty=True)
+            for i, cell in enumerate(cells(value)):
+                data = storage.store(ops, data, ops.IntVal(i), symbolic(check, kind, cell))
+            return contracts.Slice(kind, data, ops.IntVal(0), ops.IntVal(value["len"]), [])
         labels = check.element_labels(kind, site)
         data = ops.K(ops.IntSort(), ops.IntVal(0))
         for i, cell in enumerate(cells(value)):

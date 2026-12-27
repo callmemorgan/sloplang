@@ -124,6 +124,10 @@ class SymbolicValues:
             env[stream] = self.trace(site) if stream in effects.writes[fn.symbol] else self.literal(b"")
 
     def fresh(self, ty, site):
+        if ty in storage.HANDLES:
+            # A handle carries no logical state or identity. No proof can
+            # infer what a second read through an alias would see.
+            return storage.HANDLES[ty]
         if ty == "Bytes":
             return self.borrowed("u8", site)
         if item := storage.element(ty):

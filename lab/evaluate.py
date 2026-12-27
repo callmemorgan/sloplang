@@ -18,7 +18,7 @@ import math
 import operator
 import sys
 
-from . import bit_logic, chunk_logic, output_logic, proof_calls, storage
+from . import bit_logic, chunk_logic, loan_check, output_logic, proof_calls, storage
 from .byte_logic import MARKS, decode_literal
 from .contracts import COMPARE, SLICE_ELEMENTS, WRITABLE, Check, update
 from .data_types import Product, cases
@@ -408,6 +408,17 @@ class Body(Frame):
         elif k in storage.BINDINGS or k == "assign":
             # No live name can be shadowed, so one table serves every block.
             self.env[a[0].text] = self.expr(a[-1])
+        elif k == "store":
+            slot, fields = storage.indexed_field(a[0])
+            if slot is None:
+                update(self.env, loan_check.place(a[0]), self.expr(a[1]))
+            else:
+                base, index = slot.args
+                cells = self.name(base) if base.kind == "NAME" else self.expr(base)
+                i = self.expect(int, index)
+                if not 0 <= i < len(cells):
+                    self.fault("vector index out of range")
+                update(cells, [i, *(field.text for field in fields)], self.expr(a[1]))
         elif k in ("loop", "range_loop"):
             self.loop(node)
         elif k not in PROOF_ONLY:
@@ -781,9 +792,15 @@ class Clause(Frame):
             return self.apply(self.name(head).label, args)
         if name == "old" and len(args) == 1 and self.old is not None:
             before = Clause(run, self.scope, self.old)
-            if args[0].kind in ("index", "slot_index"):
+            slot, fields = storage.indexed_field(args[0])
+            if slot is not None:
                 # A name that came later, such as out, has only its current value.
-                return before.read(args[0], Clause(run, self.scope, self.env | self.old))
+                value = before.read(slot, Clause(run, self.scope, self.env | self.old))
+                for field in fields:
+                    if not isinstance(value, Product) or field.text not in value:
+                        raise Unsupported(f"unknown field {field.text}")
+                    value = value[field.text]
+                return value
             return before.expr(args[0])
         if name == "all" and len(args) == 3 and args[2].kind == "lambda" and len(args[2].args) == 2:
             index, claim = args[2].args

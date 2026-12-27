@@ -13,7 +13,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "391c98a758452023fb87c6e93ab68042efef421b4043baeb80ab47fc8822babf"
+HELPERS = "4ead3db70fb83e9f920e615a5aa089d500c0cb99635f24daee06f0f247adf0cc"
 
 
 def source_digest():
@@ -33,6 +33,13 @@ def source_digest():
     code += function("collections.h", b"static inline Bytes slop_copy_bytes_in(")
     code += function("collections.h", b"static inline Bytes slop_copy_bytes(")
     code += function("collections.h", b"static void *slop_grow_array(")
+    for signature in (b"static inline void *slop_zero_array(", b"static inline Words sl_words(",
+                      b"static inline Strings sl_strings(", b"static inline Buffer slop_buffer_in(",
+                      b"static inline WordMap slop_word_map_in("):
+        code += function("collections.h", signature)
+    for signature in (b"static inline Buffer sl_buffer(", b"static inline WordMap sl_word_map("):
+        line, = (line for line in read("collections.h").splitlines() if line.startswith(signature))
+        code += line
     code += function("runtime.h", b"static inline size_t add(")
     code += function("runtime.h", b"static inline void require(")
     return sha256(code).hexdigest()
@@ -109,6 +116,65 @@ def last(length):
 def after_drop(length):
     # slop_vec_reset decrements before dispatching the element destructor.
     return length - 1
+
+
+def replace_cell(ops, i, at, before, value):
+    return ops.If(i == at, value, before)
+
+
+def copy_index(i, length, first):
+    return first + (i - length)
+
+
+def take(ops, allocated, owner):
+    """Outstanding allocations on the source and destination after one field moves."""
+    transferred = ops.If(owner, allocated, 0)
+    return allocated - transferred, transferred
+
+
+def transfers(bits, evidence=None):
+    """Follow one arbitrary element and one allocation across a change in ownership.
+
+    An allocation is counted once even if a handle to it is copied many
+    times. The arena retains its own allocation when an enclosing record
+    moves. The allocator and the C primitives themselves remain trusted.
+    """
+    ops, p = model("vector", "QF_LIA", evidence)
+    limit = 2**(bits - 1) - 1
+    n, cap, i, at, old, value = ops.Ints("length capacity index at old value")
+    live = ops.And(0 <= i, i < n, n <= cap, cap <= limit)
+    grown = growth(ops, cap, n+1, ops.IntVal(limit))
+    p.prove("growth and append preserve the live prefix", ops.And(live, n == cap, n < limit),
+            ops.And(i < grown, grown <= limit, replace_cell(ops, i, n, old, value) == old))
+    p.prove("replacement changes only the selected field slot", ops.And(live, 0 <= at, at < n),
+            ops.And(ops.Implies(at == i, replace_cell(ops, i, at, old, value) == value),
+                    ops.Implies(at != i, replace_cell(ops, i, at, old, value) == old)))
+    first, end = ops.Ints("first end")
+    extent = n + (end - first)
+    source = copy_index(i, n, first)
+    p.prove("extension copies the matching source byte",
+            ops.And(0 <= n, 0 <= first, end <= limit, n <= i, i < extent, extent <= limit),
+            ops.And(first <= source, source < end, source - first == i - n))
+    p.prove("extension cannot overwrite a prefix byte", ops.And(live, 0 <= first, first <= end, extent <= limit),
+            ops.And(i < extent, copy_index(i, n, first) < first))
+    # Reverse cleanup visits each live slot once. Earlier pops have already
+    # transferred the tail, even though the old bytes may still be present.
+    retired = ops.Int("retired")
+    drop = after_drop(n - retired)
+    p.prove("cleanup visits exactly the remaining suffix in reverse",
+            ops.And(live, 0 <= retired, retired < n),
+            ops.And(0 <= drop, drop < n, (i == drop) == (retired == n-1-i)))
+    remaining = last(n) - retired
+    p.prove("a popped slot is outside subsequent cleanup",
+            ops.And(1 < n, n <= limit, 0 <= retired, retired < n-1),
+            ops.And(last(n) == n-1, 0 <= after_drop(remaining), after_drop(remaining) < last(n)))
+    allocated, owns = ops.Ints("allocated owns")
+    source, dest = take(ops, allocated, owns == 1)
+    p.prove("owner move transfers the only release", ops.And(0 <= allocated, allocated <= 1, owns == 1),
+            ops.And(source == 0, dest == allocated, source + dest == allocated))
+    p.prove("a shared handle leaves the release with its arena", ops.And(allocated == 1, owns == 0),
+            ops.And(source == 1, dest == 0))
+    return p.goals
 
 
 def check_width(bits, evidence=None):
@@ -195,7 +261,9 @@ def verify():
         raise ValueError("review changed vector helpers and their model")
     return {
         "proved": "Vec storage arithmetic model", "runtime_helpers_sha256": HELPERS,
-        "byte_goals": byte_arithmetic(), "range_goals": range_arithmetic(), "checks": {bits: check_width(bits) for bits in (32, 64)},
+        "byte_goals": byte_arithmetic(), "range_goals": range_arithmetic(),
+        "transfer_goals": {bits: transfers(bits) for bits in (32, 64)},
+        "checks": {bits: check_width(bits) for bits in (32, 64)},
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_LIA", "QF_NIA"], **OPTIONS},
         "requires": "0 <= len <= cap <= PTRDIFF_MAX / sizeof(T) and a valid element type",
         "assumes": ["the hand translation and Z3", "matching size_t and ptrdiff_t widths",
