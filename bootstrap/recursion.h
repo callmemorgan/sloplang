@@ -1,6 +1,15 @@
 #ifndef SLOP_RECURSION_H
 #define SLOP_RECURSION_H
 
+#ifdef SLOP_RECURSION_EXIT
+#include "fuzz_limits.h"
+static inline void slop_require_stack(bool ok, const char *message) {
+    if (!ok) slop_fail_limit(SLOP_RECURSION_EXIT, message);
+}
+#else
+#define slop_require_stack require
+#endif
+
 // WASI has one execution thread and no pthread stack bounds. Keep its
 // counted entries, including when cross-compiling on a supported host.
 #if defined(__wasi__) || defined(SLOP_WASM_TARGET)
@@ -10,6 +19,11 @@
 #endif
 #elif (defined(__APPLE__) || (defined(__linux__) && defined(_GNU_SOURCE))) && (defined(__GNUC__) || defined(__clang__))
 #include <pthread.h>
+#if defined(__linux__) && !defined(__GLIBC__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 // A frame may be in use before its check runs. Native builds limit each
 // frame to 256 KiB and normally leave twice that for the step and diagnostic.
@@ -42,13 +56,25 @@ __attribute__((noinline, cold)) static void slop_stack_check(uintptr_t here, con
         pthread_attr_destroy(&attr);
         require(status == 0 && size, message);
         low = (uintptr_t)base;
+#ifndef __GLIBC__
+        // musl reports the mapped part of the main stack. Only that stack
+        // grows down to RLIMIT_STACK. A worker has a fixed pthread mapping.
+        struct rlimit limit;
+        if (syscall(SYS_gettid) == getpid() && getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur > size) {
+            size_t full = limit.rlim_cur < SLOP_STACK_MOST ? (size_t)limit.rlim_cur : SLOP_STACK_MOST;
+            if (full > size && full - size <= low) {
+                low -= full - size;
+                size = full;
+            }
+        }
+#endif
 #endif
         require(here >= low && here - low < size, message);
         low += size / 4 < SLOP_STACK_RESERVE ? size / 4 : SLOP_STACK_RESERVE;
         if (here > SLOP_STACK_MOST && low < here - SLOP_STACK_MOST) low = here - SLOP_STACK_MOST;
         slop_stack_limit = low;
     }
-    require(here > slop_stack_limit, message);
+    slop_require_stack(here > slop_stack_limit, message);
 }
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__)
@@ -87,7 +113,7 @@ static inline void slop_stack_enter(const char *message) {
     if (__builtin_expect(here <= slop_stack_limit, 0)) slop_stack_check(here, message);
 #endif
 #ifdef SLOP_RECURSION_LIMIT
-    require(slop_stack_depth < SLOP_RECURSION_LIMIT, message);
+    slop_require_stack(slop_stack_depth < SLOP_RECURSION_LIMIT, message);
     ++slop_stack_depth;
 #endif
 }
@@ -102,4 +128,5 @@ static inline void slop_stack_leave(void) {
 #endif
 }
 #undef SLOP_STACK_LOCAL
+#undef slop_require_stack
 #endif

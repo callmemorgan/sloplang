@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
+from lab.focus_proof import printable  # noqa: E402
 from tools.fuzzing import harness, inputs  # noqa: E402
 from tools.fuzzing.contracts import OPERATORS, Contracts, Undefined, after, entry, equation  # noqa: E402
 from tools.fuzzing.harness import Stopped, Undecided  # noqa: E402
@@ -177,7 +178,8 @@ class Test:
             raise TooLong(result.reason)
         if isinstance(result, Stopped):
             # A message can quote the input, and "bad row 17" is the same failure as "bad row 3".
-            return Failure(("stopped", re.sub(r"\d+", "#", result.reason)), f"the program stopped: {result.reason}")
+            kind = "recursion" if result.recursion else "stopped"
+            return Failure((kind, re.sub(r"\d+", "#", result.reason)), f"the program stopped: {result.reason}")
         outcome = result.outcome
         for name, ty in [("out", self.fn.result), *((n, self.fn.params[n]) for n in self.fn.writable)]:
             if name not in outcome:
@@ -391,6 +393,8 @@ def nearby(path):
 def describe(program, fn, values, failure):
     """The parts of a report about one failing input."""
     report = {"input": written(fn, values), "code": failure.key[0], "message": failure.message}
+    if failure.key[0] == "recursion":
+        report.update(code="stopped", limit="recursion")
     if failure.clause is not None:
         module = next(m for m in program.modules.values() if failure.clause in walk(m.tree))
         line, column = module.position(failure.clause)
@@ -408,7 +412,7 @@ def describe(program, fn, values, failure):
 
 def lines_for(fn, values, failure, report, whole):
     """Describe a failure. Shorten long output unless the whole report is about one chosen input."""
-    yield f"  {failure.message}"
+    yield f"  {printable(failure.message)}"
     if clause := report.get("clause"):
         yield f"    {clause['text']}"
         yield f"    {clause['file']}:{clause['line']}:{clause['column']}"
@@ -425,7 +429,7 @@ def lines_for(fn, values, failure, report, whole):
     for name in ("stdout", "stderr") if whole else ():
         if text := report.get("outcome", {}).get(name):
             yield f"  {name}:"
-            yield from (f"    {line}" for line in text.splitlines())
+            yield from (f"    {printable(line)}" for line in text.removesuffix("\n").split("\n"))
 
 
 def test(program, name, options):
@@ -592,7 +596,7 @@ def main(arguments=None):
         # A failure outranks a function that couldn't be tested.
         status = code if code == 1 or status == 0 else status
     if options.json:
-        print(json.dumps({"evidence": "tests", "proof": False, "functions": reports}, ensure_ascii=False))
+        print(json.dumps({"evidence": "tests", "proof": False, "functions": reports}))
     return status
 
 

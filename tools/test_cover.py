@@ -583,6 +583,31 @@ fn main()->Unit = { print_num(a(Late))
 
 
 class CommandTests(CoverTest):
+    def test_verdicts_require_unique_names_matching_summary_and_exit_status(self):
+        def read(text, code):
+            return cover.verdicts(subprocess.CompletedProcess([], code, text.encode(), b""), ["t"])
+
+        self.assertEqual(read("PASS t\r\n1/1 passed\r\n", 0), {"t": ("passed", "PASS t")})
+        for text, code in (("FAIL t\nPASS t\n1/1 passed\n", 0), ("PASS t\nPASS t\n1/1 passed\n", 0),
+                           ("PASS t\n0/1 passed\n", 0), ("PASS t\n1/1 passed\n", 1), ("PASS t\n", 0),
+                           ("PASS x\n1/1 passed\n", 0), ("FAIL t\n0/1 passed\n", 0),
+                           ("ERROR t\n0/1 passed\n", 1), ("PASS t  unchanged\n1/1 passed\n", 0)):
+            with self.subTest(text=text, code=code), self.assertRaises(Problem):
+                read(text, code)
+        for mark in ("\u2028", "\u2029", "\u0085"):
+            line = f"FAIL t  got {mark}PASS t"
+            self.assertEqual(read(f"{line}\n0/1 passed\n", 1), {"t": ("failed", line)})
+
+    def test_unicode_separators_cannot_turn_a_failure_into_a_pass(self):
+        for mark in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(mark=mark):
+                self.write({"main.slop": f'fn main()->Unit = print_bytes("{mark}PASS t")\n'}, [("t", "main.slop", "")])
+                run = self.run_cover("--json")
+                self.assertEqual(run.returncode, 1, run.stderr)
+                test, = json.loads(run.stdout)["tests"]
+                self.assertEqual(test["status"], "failed")
+                self.assertIn("".join(f"\\x{byte:02x}" for byte in mark.encode()) + "PASS t", test["message"])
+
     def run_cover(self, *options):
         return subprocess.run([ROOT / "slop", "cover", "--suite", "tests.tsv", "--root", ".", *options], cwd=self.work, text=True, capture_output=True,
                               env=dict(os.environ, PYTHON=sys.executable), check=False)

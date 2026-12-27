@@ -208,6 +208,36 @@ fn field(old:Row)->u32 = old.math.plus
                 self.assertEqual(report["edits"], [])
                 self.assertEqual(len(report["notes"]), 1)
 
+    def test_a_collision_in_one_client_keeps_the_declaration_and_all_uses(self):
+        self.spec([{"kind": "rename", "from": "lib.inc", "to": "lib.size"}])
+        library = self.write("lib.slop", "pub fn inc(n:usize)->usize = n+1\n")
+        main = self.write("main.slop", "use lib.{inc}\nfn size()->usize = 1\nfn main()->usize = inc(size())\n")
+        client = self.write("a.slop", "use lib.{inc}\nfn more()->usize = inc(1)\n")
+        original = {path: path.read_bytes() for path in (library, main, client)}
+        for options, status in (((), 0), (("--check",), 1), (("--apply",), 0)):
+            report = json.loads(self.tool("--json", *options, status=status))
+            self.assertFalse(report["applied"])
+            self.assertEqual(report["edits"], [])
+            self.assertEqual([(row["path"], row["line"]) for row in report["notes"]],
+                             [("a.slop", 1), ("a.slop", 2), ("lib.slop", 1), ("main.slop", 1), ("main.slop", 3)])
+            for row in report["notes"]:
+                self.assertIn("size is already in use", row["message"])
+                if row["path"] != "main.slop":
+                    self.assertIn("main.slop", row["message"])
+        self.assertEqual({path: path.read_bytes() for path in original}, original)
+        run = subprocess.run([COMPILER, "--no-verify", "--file", main], cwd=self.work, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_a_refused_replacement_leaves_other_rules_independent(self):
+        self.spec([REPLACE, RENAME])
+        good = self.write("a.slop", "use math.{less}\nfn f()->Bool = less(1,2)\n")
+        bad = self.write("z.slop", "use math.{less}\nfn f()->Bool = less(1+1,2)\n")
+        original = [path.read_bytes() for path in (good, bad)]
+        report = json.loads(self.tool("--apply", "--json"))
+        self.assertEqual({row["path"] for row in report["notes"]}, {"a.slop", "z.slop"})
+        self.assertEqual([path.read_bytes() for path in (good, bad)], original)
+        self.assertEqual(self.source.read_text(), SOURCE.replace("plus", "add"))
+
     def test_notes_have_locations_and_exclude_comments_strings_and_parameters(self):
         self.spec([NOTE, {"kind": "note", "symbol": "@match", "message": "Review the cases."}])
         self.source.write_text(SOURCE + """// match

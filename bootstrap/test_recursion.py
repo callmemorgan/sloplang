@@ -3,12 +3,15 @@
 import io
 import json
 import os
+import platform
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
@@ -74,6 +77,17 @@ class RecursionTests(unittest.TestCase):
         self.check([*command, "100000"], b"100000\n", stack=8 << 20)
         self.check([*command, "10000000"], error="down")
 
+    @unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64" and shutil.which(ZIG),
+                         "requires Zig on x86-64 Linux")
+    def test_musl_main_stack_grows_beyond_its_initial_mapping(self):
+        self.enterContext(patch.dict(os.environ, CC=shlex.join([ZIG, "cc", "-target", "x86_64-linux-musl"])))
+        command = self.native(DOWN, None, "-O2", "-fno-optimize-sibling-calls")
+        self.check([*command, "10"], b"10\n", stack=256 << 10)
+        self.check([*command, "100000"], b"100000\n", stack=8 << 20)
+        self.check([*command, "10000000"], error="down", stack=8 << 20)
+        self.check([*command, "100000"], error="down", stack=256 << 10)
+        self.runaway_worker()
+
     def test_native_tail_calls_on_main_and_workers(self):
         # Run the real launcher so a missing optimization flag is visible.
         source = self.work / "tail.slop"
@@ -89,6 +103,9 @@ class RecursionTests(unittest.TestCase):
                 self.check([exe, "1"], data=data, error=name)
 
     def test_worker_discovers_its_own_stack_after_main(self):
+        self.runaway_worker()
+
+    def runaway_worker(self):
         # The caller can claim the first chunk itself. Force this runaway
         # call onto another thread after main has cached its own limit.
         program = b"fn spin()->usize = spin()\nfn main()->usize = spin()"

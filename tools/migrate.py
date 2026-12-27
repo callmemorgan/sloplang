@@ -263,19 +263,16 @@ def propose(module, rule, sites):
             if module.source[start:end] != text]
 
 
-def migrate(compiler, path, source, steps, trees=None):
-    """Each rule sees the result of earlier rules. Edits in the report are
-    replayable in order, with byte ranges relative to that point in the file.
-    Files that share their imports can share `trees` too."""
-    root = rename.repository(path)
-    program = names.Program(compiler, root, str(ROOT / "std"), trees=trees)
+def migrate(before, sources, steps):
+    """Plan one rule across the whole project before changing any file.
+    Each rule resolves imports against the resulting in-memory sources.
+    All files and both passes share the syntax trees cached by before."""
+    after, resolved = sources.copy(), {}
     edits, notes = [], []
-    module = original = parse(program, path, source)
-    resolved = False
 
-    def note(site, message, hint=None):
+    def note(module, site, message, hint=None):
         line, column = module.position(site.start)
-        row = dict(path=rename.shown(path), start=site.start, end=site.end, line=line, column=column,
+        row = dict(path=rename.shown(module.path), start=site.start, end=site.end, line=line, column=column,
                    symbol=symbol, message=message)
         if hint:
             row["hint"] = hint
@@ -284,35 +281,53 @@ def migrate(compiler, path, source, steps, trees=None):
     for step in steps:
         for rule in step["rules"]:
             symbol = rule.get("symbol") or rule["from"]
-            if symbol in CONSTRUCTS:
-                for site in constructs(module, symbol):
-                    note(site, rule["message"], rule.get("hint"))
+            affected, planned, conflicts = {}, {}, {}
+            for path, source in after.items():
+                if symbol in CONSTRUCTS:
+                    module = parse(before, path, source)
+                    for site in constructs(module, symbol):
+                        note(module, site, rule["message"], rule.get("hint"))
+                    continue
+                if path not in resolved:
+                    program = names.Program(before.compiler, rename.repository(path), before.std, overlay=after, trees=before.trees)
+                    resolved[path] = program, resolve(program, parse(program, path, source))
+                program, module = resolved[path]
+                sites = sorted(occurrences(program, module, symbol), key=lambda site: site[0].start)
+                if not sites:
+                    continue
+                if rule["kind"] == "note":
+                    for site, _, _ in sites:
+                        note(module, site, rule["message"], rule.get("hint"))
+                    continue
+                affected[path] = sites
+                try:
+                    planned[path] = propose(module, rule, sites)
+                except ValueError as error:
+                    conflicts[path] = str(error)
+
+            if conflicts:
+                blocker = next(iter(conflicts))
+                for path, sites in affected.items():
+                    reason = conflicts.get(path) or f"{rename.shown(blocker)}: {conflicts[blocker]}"
+                    message = f"Cannot change {symbol} to {rule['to']} automatically ({reason})."
+                    # A local refusal already covers the whole import. For a
+                    # cross-file rule show every site that must move together.
+                    for site, _, _ in sites if len(affected) > 1 else sites[:1]:
+                        note(resolved[path][1], site, message)
                 continue
-            if not resolved:
-                program.overlay = {path: source}
-                program.modules = {}
-                module = resolve(program, module)
-                resolved = True
-            sites = sorted(occurrences(program, module, symbol), key=lambda site: site[0].start)
-            if not sites:
-                continue
-            if rule["kind"] == "note":
-                for site, _, _ in sites:
-                    note(site, rule["message"], rule.get("hint"))
-                continue
-            try:
-                changes = propose(module, rule, sites)
-            except ValueError as error:
-                note(sites[0][0], f"Cannot change {symbol} to {rule['to']} automatically ({error}).")
-                continue
-            for start, end, text in changes:
-                edits.append(dict(path=rename.shown(path), start=start, end=end,
-                                  before=source[start:end].decode(), after=text.decode()))
-                source = source[:start] + text + source[end:]
-            module = parse(program, path, source)
-            resolved = False
-    notes.sort(key=lambda n: (n["start"], n["symbol"]))
-    return original, source, edits, notes
+
+            for path, changes in planned.items():
+                source = after[path]
+                for start, end, text in changes:
+                    edits.append(dict(path=rename.shown(path), start=start, end=end,
+                                      before=source[start:end].decode(), after=text.decode()))
+                    source = source[:start] + text + source[end:]
+                before.tree(source, path)
+                after[path] = source
+            if planned:
+                resolved.clear()
+    notes.sort(key=lambda n: (n["path"], n["start"], n["symbol"]))
+    return after, edits, notes
 
 
 def clean(path):
@@ -331,7 +346,7 @@ def run(args):
     steps = chain(args.rules, args.start, args.to)
     compiler = os.getenv("SLOPC") or ROOT / "build/slopc"
     before = names.Program(compiler, os.getcwd(), str(ROOT / "std"))
-    changed, edits, notes = {}, [], []
+    sources = {}
 
     # Let the compiler reject keywords even when no file uses the rule.
     words = {part for step in steps for rule in step["rules"] for key in ("from", "to", "symbol")
@@ -350,14 +365,16 @@ def run(args):
         source = Path(path).read_bytes()
         if not names.QUOTED.sub(lambda m: b"" if m[0].startswith(b"//") else m[0], source).strip():
             continue
-        original, after, changes, found = migrate(compiler, path, source, steps, before.trees)
-        notes.extend(found)
-        if after != source:
-            if migrate(compiler, path, after, steps, before.trees)[1] != after:
-                raise ValueError(f"rules would change {file} again on a second run")
-            before.modules[path] = original
-            changed[path] = after
-            edits.extend(changes)
+        before.modules[path] = parse(before, path, source)
+        sources[path] = source
+
+    after, edits, notes = migrate(before, sources, steps)
+    changed = {path: text for path, text in after.items() if text != sources[path]}
+    if changed:
+        again, _, _ = migrate(before, after, steps)
+        for path, text in again.items():
+            if text != after[path]:
+                raise ValueError(f"rules would change {rename.shown(path)} again on a second run")
 
     if args.apply and changed:
         if not args.allow_dirty:

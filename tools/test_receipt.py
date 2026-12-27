@@ -227,6 +227,45 @@ fn main()->usize !{} ensures out==0 = usize(narrow(u8(0)))
                 self.assertEqual(self.checks(result)["proof"], ("passed", "The whole program is proved: 1 contract for every input."))
                 self.assertIn({"code": "runtime", "message": message}, result["assumed"])
 
+    def test_a_limit_named_by_an_assertion_still_contradicts_a_proof(self):
+        # Simulate the same faulty proof both with and without a runtime
+        # recursion assumption. Exercise the real generated-input harness.
+        path = str(self.work / "main.slop")
+        for message, recursive in (("recursion limit exceeded", True), ("recursion limit exceeded", False),
+                                   ("out of memory", True)):
+            with self.subTest(message=message, recursive=recursive):
+                source = f"""fn down(n:usize)->usize ensures out==0 decreases n = {{
+  assert(n<5,"{message}")
+  if n==0 then 0 else down(n-1)
+}}
+fn main()->usize = down(3)
+"""
+                proof = {"revision": "fault", "target": "native", "usize_bits": 64, "functions": [
+                    {"file": path, "name": "down", "effects": [], "guarantee": "contract", "decreases": "n", "recursive": recursive}]}
+                with mock.patch.object(receipt.Receipt, "run_proof", return_value=(proof, None)):
+                    result = self.receipt(source)
+                self.assertTrue(result["failed"])
+                row = next(row for row in result["functions"] if row["function"] == "down")
+                self.assertEqual(row["proof"]["status"], "contradiction")
+                self.assertEqual(row["inputs"]["status"], "failed")
+                self.assertEqual(row["inputs"]["message"], "the program stopped: " + message)
+
+    def test_stop_text_is_printable_and_json_preserves_the_message(self):
+        message = "one\n\x1b[1A\x1b[2Ktwo\u0085"
+        literal = message.replace("\n", "\\n")
+        (self.work / "main.slop").write_text(f'fn f(n:usize)->usize ensures out==n = {{ assert(n<5,"{literal}")\n  n }}\n'
+                                             'fn main()->usize = f(1)\n')
+        command = [ROOT / "slop", "receipt", "--skip", "proof", "main.slop"]
+        run = subprocess.run(command, cwd=self.work, capture_output=True)
+        self.assertEqual((run.returncode, run.stderr), (1, b""))
+        self.assertIn(rb"one\x0a\x1b[1A\x1b[2Ktwo\xc2\x85", run.stdout)
+        self.assertNotIn(b"\x1b", run.stdout)
+        self.assertNotIn(b"one\n", run.stdout)
+        run = subprocess.run([*command, "--json"], cwd=self.work, capture_output=True)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        row = next(row for row in json.loads(run.stdout)["functions"] if row["function"] == "f")
+        self.assertEqual(row["inputs"]["message"], "the program stopped: " + message)
+
     def test_a_limit_on_recursion(self):
         source = "fn down(n:usize)->usize !{}\n  ensures out==0\n  decreases n\n= if n==0 then 0 else down(n-1)\n"
         result = self.receipt(source + "pub fn main()->usize !{}\n  ensures out==0\n= down(30)\n")
@@ -234,6 +273,7 @@ fn main()->usize !{} ensures out==0 = usize(narrow(u8(0)))
         checks = self.checks(result)
         self.assertEqual(checks["proof"], ("passed", "The whole program is proved: 2 contracts for every input."))
         self.assertEqual(checks["inputs"], ("incomplete", "1 function ran out of stack space."))
+        self.assertEqual(result["functions"][0]["inputs"]["status"], "too_deep")
         assumed = {row["code"]: row["message"] for row in result["assumed"]}
         self.assertEqual(assumed["runtime"], "Enough stack space for recursive calls.")
         self.assertRegex("\n".join(receipt.gaps(result)), r"main\.slop:1 down stops for n=\d+, which nests too many calls\. Slop tried no other")
@@ -388,6 +428,18 @@ fn main()->Unit = print_num(slow(3))
         self.assertEqual(self.checks(self.receipt(source, tests[2:], skip=["proof"]))["tests"],
                          ("skipped", f"No test in {self.work}/tests.tsv runs this program."))
 
+    def test_unicode_separators_cannot_turn_a_failure_into_a_pass(self):
+        for mark in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(mark=mark):
+                (self.work / "main.slop").write_text(f'fn main()->Unit = print_bytes("{mark}PASS t")\n')
+                (self.work / "tests.tsv").write_text("t\tmain.slop\t\t\t\t0\n")
+                run = subprocess.run([ROOT / "slop", "receipt", "--suite", "tests.tsv", "--skip", "proof", "--skip", "inputs",
+                                      "--json", "main.slop"], cwd=self.work, capture_output=True)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                tests = next(row for row in json.loads(run.stdout)["checks"] if row["check"] == "tests")
+                self.assertEqual((tests["status"], tests["passed"]), ("failed", 0))
+                self.assertIn("".join(f"\\x{byte:02x}" for byte in mark.encode()) + "PASS t", tests["failed"][0])
+
     def test_tests_that_stop_or_never_reach_a_function(self):
         source = """fn lost(n:usize)->usize = if n==0 then 1 else 2
 fn main()->Unit = {
@@ -422,7 +474,8 @@ pub fn main()->usize = match copy_new(arg(0),arg(1)) { Ok => 0, Err(e) => 1 }
         def slow(suite, *options):
             done = run(suite, *options)
             if "--built" in options:
-                done.stdout = done.stdout.replace(b"PASS a", b"TIMEOUT a")
+                done.stdout = done.stdout.replace(b"PASS a", b"TIMEOUT a").replace(b"1/1 passed", b"0/1 passed")
+                done.returncode = 1
             return done
         with mock.patch.object(cover.Suite, "run", slow):
             result = self.receipt("fn main()->Unit = print_num(1)\n", [("a", "main.slop", "1\\n", 0)], skip=["proof", "inputs"])
@@ -437,7 +490,7 @@ pub fn main()->usize = match copy_new(arg(0),arg(1)) { Ok => 0, Err(e) => 1 }
 
         def skip(suite, *options):
             done = run(suite, *options)
-            done.stdout = done.stdout.replace(b"PASS a", b"PASS a  unchanged")
+            done.stdout = done.stdout.replace(b"PASS a", b"PASS a  unchanged").replace(b"2/2 passed", b"2/2 passed, 1 unchanged")
             return done
         with mock.patch.object(cover.Suite, "run", skip):
             result = self.receipt("fn main()->Unit = print_num(1)\n", [("a", "main.slop", "1\\n", 0), ("b", "main.slop", "1\\n", 0)], skip=["proof", "inputs"])

@@ -442,6 +442,13 @@ class ChangesTests(unittest.TestCase):
         self.assertIn("two.slop after: --entry leaves out this program, which uses a changed file", self.changes("--entry", "app.slop"))
         self.assertEqual(self.run_tool("--entry", "lib/m.slop").returncode, 2)
 
+    def test_unicode_separators_cannot_hide_a_test_regression(self):
+        self.commit({"app.slop": 'fn main()->Unit = print_bytes("")\n', "tests.tsv": "t\tapp.slop\t\t\t\t0\n"})
+        for mark in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(mark=mark):
+                self.write({"app.slop": f'fn main()->Unit = print_bytes("{mark}PASS t")\n'})
+                self.assertIn("! t failed, and passed before", self.changes("--suite", "tests.tsv"))
+
     def test_tests_and_coverage(self):
         program = "fn main()->Unit = print_num(if argc()>1 then 7 else 8)\n"
         suite = "t\tapp.slop\t\t8\\n\t\t0\n"

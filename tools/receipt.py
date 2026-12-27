@@ -16,7 +16,7 @@ from names import Binding, File, Problem, Program
 from rename import ROOT, complain, deliver, shown
 
 sys.path.append(str(ROOT))
-from lab.focus_proof import assumptions, permitted, show_argument  # noqa: E402
+from lab.focus_proof import assumptions, permitted, printable, show_argument  # noqa: E402
 
 CHECKS = ("proof", "tests", "inputs")
 # How many branches that no test runs to list.
@@ -288,9 +288,7 @@ class Receipt:
         if not names:
             return names, None, None
         done = suite.run(*self.folders, *suite.options, *names)
-        lines = {found[2]: line for line in done.stdout.decode(errors="replace").splitlines() if (found := cover.VERDICT.match(line))}
-        if len(lines) != len(names):
-            raise Problem("run", (done.stderr or done.stdout).decode(errors="replace").strip())
+        lines = {name: line for name, (_, line) in cover.verdicts(done, names).items()}
         return names, lines, cover.cover(self.options(tests=names), self.commands)
 
     def tests(self, results):
@@ -339,7 +337,7 @@ class Receipt:
             instance = self.proved_instances.get(name)
             if instance is None:
                 outside.append(name)
-            elif instance.get("decreases") and row.get("code") == "stopped" and "recursion limit exceeded" in row["message"]:
+            elif instance.get("decreases") and row.get("limit") == "recursion":
                 # A definition used only in contracts has no runtime calls
                 # in the program. Fuzz can still call it directly.
                 limits.append(name)
@@ -369,7 +367,7 @@ class Receipt:
         problem = next((row["message"] for row in rows if "function" not in row), "")
         rows = [row for row in rows if "function" in row]
         for row in rows:
-            if row["status"] == "failed" and "recursion limit exceeded" in row["message"] and \
+            if row["status"] == "failed" and row.get("limit") == "recursion" and \
                     (self.file, row["function"].partition("[")[0]) in self.recursive:
                 # The proof already assumes that this doesn't happen.
                 row["status"] = "too_deep"
@@ -490,7 +488,7 @@ def failures(result):
         if proof.get("status") == "refuted":
             yield f"{place(row)}: {explained(proof)}"
         if inputs.get("status") == "failed":
-            yield f"{place(row)}: {inputs['message']}{given(inputs['input'])}"
+            yield f"{place(row)}: {printable(inputs['message'])}{given(inputs['input'])}"
     for check in result["checks"]:
         yield from check.get("failed", ())
 

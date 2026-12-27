@@ -103,7 +103,8 @@ def questions(proof, sources, compilers):
 def ask(files):
     """Return the proved checker's answers for each file of questions. A missing answer is an error."""
     status, out, err = run(CHECKER, *files)
-    *lines, summary = out.splitlines() or [""]
+    # A file name in an answer can contain Unicode line separators.
+    *lines, summary = out.removesuffix("\n").split("\n")
     answers = []
     for path in files:
         count = len(json.loads(path.read_bytes())["questions"])

@@ -4,7 +4,6 @@ use std.fs.{replace_durable}
 use std.io.{read}
 use std.process.{Status,Report,batch,capture_for,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
-use std.utf8.{feed_utf8,finish_utf8,utf8_check}
 use tools.saved_passes.{field,unchanged,add_paths,list_files,same_files,ticket}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize,memo:Bytes}
@@ -199,14 +198,8 @@ fn load_suite(opts:Options,names:WordMap,mut cases:Vec[Case],mut arguments:Vec[B
   if cases.len==0 { problem="empty suite" }
 }
 
-fn valid_utf8(s:Bytes)->Bool = {
-  let mut state=utf8_check()
-  feed_utf8(mut state,s)
-  match finish_utf8(state) { Ok(count) => true, Err(e) => false }
-}
-
 // The rest of a line, spelled like a cell of a suite. It can be binary or
-// very long, so escape what isn't text and stop a little after the difference.
+// very long. Escape even UTF-8 line separators so a difference stays on one line.
 fn append_line(dst:Buffer,s:Bytes,first at:usize)->Unit = {
   if first==s.len {
     buf_append(dst,"nothing")
@@ -218,7 +211,6 @@ fn append_line(dst:Buffer,s:Bytes,first at:usize)->Unit = {
   // Don't cut a character in two.
   while end<line && end>at && s[end]>=128 && s[end]<192 decreases end { end=end-1 }
   let shown=s[first..end]
-  let readable=valid_utf8(shown)
   let hex="0123456789abcdef"
   buf_push(dst,34)
   for i in 0..shown.len {
@@ -226,7 +218,7 @@ fn append_line(dst:Buffer,s:Bytes,first at:usize)->Unit = {
     if c==9 || c==10 || c==13 || c==92 then {
       buf_push(dst,92)
       buf_push(dst,if c==9 then 116 else if c==10 then 110 else if c==13 then 114 else 92)
-    } else if c<32 || c==127 || c>127 && !readable then {
+    } else if c<32 || c>=127 then {
       buf_append(dst,"\\x")
       buf_push(dst,hex[widen(c)/16])
       buf_push(dst,hex[widen(c)%16])

@@ -10,7 +10,7 @@ own output can be told apart. So does a function that can run only once in a
 process, such as one that makes a word heap.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import count
 import json
 import math
@@ -31,10 +31,8 @@ from .values import Case, Record, UNIT, bits, from_bits
 
 
 PREFIX = "Slop runtime error: "
-# The runtime's own messages about the size of the input or the computer. They say nothing
-# about the function. An assertion can use the same prefix, so compare the whole message.
-RESOURCES = ("out of memory", "byte allocation too large", "byte string too large", "collection too large",
-             "text too large", "map too large", "cannot reserve the word heap")
+# The harness owns main and returns zero. Assertions always exit with 2.
+RECURSION_EXIT, RESOURCE_EXIT = 80, 81
 # A random input must never reach the file system, another program or the clock.
 # The compiler checks this, because each generated caller declares these effects.
 SAFE = ("alloc", "state")
@@ -87,6 +85,7 @@ class Stopped:
     """The program stopped. The reason is its own message, or the signal that ended it."""
 
     reason: str
+    recursion: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +93,7 @@ class Undecided:
     """The run hit a limit of time or memory. That is no verdict on the function."""
 
     reason: str
+    resource: bool = field(default=False, compare=False)
 
 
 class Writer:
@@ -483,6 +483,27 @@ class Harness:
         except ValueError:
             raise Rejected(run.stderr.decode(errors="replace").strip()[:2000]) from None
 
+    def runtime(self):
+        """Instrument private headers only. The proof models pin the originals byte for byte."""
+        headers = self.program.project / "bootstrap"
+        work = Path(self.work.name)
+        runtime = (headers / "runtime.h").read_bytes().replace(b"\r\n", b"\n")
+        guard = b"static inline void require(bool ok, const char *reason) {\n    if (!ok) slop_fail_check(reason);"
+        if runtime.count(guard) != 1:
+            raise Rejected("cannot find the runtime check for generated inputs")
+        checked = b'#include "fuzz_limits.h"\n' + guard.replace(b"slop_fail_check", b"slop_fail_requirement")
+        (work / "runtime.h").write_bytes(runtime.replace(guard, checked))
+        # The generated core uses the assertion helper for its own byte limit.
+        # Route just the literal check through require. Quoted includes find
+        # core.h beside byte_search.h, which in turn lives beside system.h.
+        core, count = re.subn(rb'sl_core_require\((\w+), SL_BYTES\("byte string too large"\)\)',
+                              rb'require(\1, "byte string too large")', (headers / "core.h").read_bytes())
+        if count != 1:
+            raise Rejected("cannot find the byte string limit for generated inputs")
+        (work / "core.h").write_bytes(core)
+        for name in ("system.h", "byte_search.h"):
+            (work / name).write_bytes((headers / name).read_bytes())
+
     def build(self):
         code, problem = self.translate()
         while problem and problem.get("code") == "missing_effect" and problem["expected"] in ON_REQUEST and (
@@ -498,10 +519,13 @@ class Harness:
             raise Unsupported("rename the parameter out, because a test uses that name for the result")
         self.alone = self.writes
         self.binary = Path(self.work.name) / "program"
+        self.runtime()
         cc = os.path.abspath(self.cc) if os.sep in self.cc else self.cc
         try:
-            # A compiler that reads standard input prefers a runtime.h in the current folder to Slop's own.
-            run = subprocess.run([cc, "-std=c11", "-O1", "-pthread", "-I", self.program.project / "bootstrap",
+            # Search our private headers first, even for compilers that don't
+            # search the current directory when reading C from standard input.
+            run = subprocess.run([cc, "-std=c11", "-O1", "-pthread", f"-DSLOP_RECURSION_EXIT={RECURSION_EXIT}",
+                                  f"-DSLOP_RESOURCE_EXIT={RESOURCE_EXIT}", "-I", ".", "-I", self.program.project / "bootstrap",
                                   "-x", "c", "-", "-lm", "-o", self.binary], input=code, capture_output=True,
                                  check=False, cwd=self.work.name, env=dict(os.environ, TMPDIR=self.work.name))
         except OSError as exc:
@@ -586,7 +610,7 @@ class Harness:
         while at < len(inputs):
             for result in self.batch(inputs[at:at+1 if self.alone else at+256], which):
                 stopped = isinstance(result, Stopped)
-                if self.answered and not self.alone and (stopped or result in map(Undecided, RESOURCES)):
+                if self.answered and not self.alone and (stopped or isinstance(result, Undecided) and result.resource):
                     # Earlier calls in the same process may have caused this, so try it in a new one.
                     first, = self.batch([inputs[at]], which)
                     self.stop()
@@ -651,7 +675,7 @@ class Harness:
                 usage = darwin_usage(self.process.pid)
                 if usage and usage[0] > MEMORY:
                     self.stop()
-                    return Undecided("out of memory")
+                    return Undecided("out of memory", resource=True)
                 left = min(left, 0.02)
             if not select.select([self.process.stdout], [], [], left)[0]:
                 continue
@@ -713,9 +737,9 @@ class Harness:
         text = text.decode(errors="replace")
         # The function may have written part of a line before the message.
         _, found, reason = text.rpartition(PREFIX)
-        if code == 2 and found:
-            reason = reason.rstrip("\n")
-            return Undecided(reason) if reason in RESOURCES else Stopped(reason)
+        if code in (RESOURCE_EXIT, RECURSION_EXIT) or code == 2 and found:
+            reason = reason.removesuffix("\n") if found else f"exit status {code}"
+            return Undecided(reason, resource=True) if code == RESOURCE_EXIT else Stopped(reason, recursion=code == RECURSION_EXIT)
         if code == -signal.SIGXCPU:
             return Undecided(f"it took longer than {self.timeout * 1000:g} ms")
         if code == -signal.SIGKILL:

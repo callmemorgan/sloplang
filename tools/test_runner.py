@@ -172,7 +172,7 @@ fn main(in s:[u8])->usize = {
             # A long line is cut on both sides, but never inside a character.
             "long": (b"a" * 90 + b"b" * 90, b"a" * 90 + b"c" * 90, 'byte 90 expected 98, got 99: line 1 expected ..."%s"..., got ..."%s"...' % ("a" * 40 + "b" * 40, "a" * 40 + "c" * 40)),
             "marks": (("\N{EURO SIGN}" * 30 + "x" + "\N{EURO SIGN}" * 30).encode(), ("\N{EURO SIGN}" * 30 + "y").encode(),
-                      'byte 90 expected 120, got 121: line 1 expected ..."%s"..., got ..."%s"' % ("\N{EURO SIGN}" * 13 + "x" + "\N{EURO SIGN}" * 13, "\N{EURO SIGN}" * 13 + "y")),
+                      'byte 90 expected 120, got 121: line 1 expected ..."%s"..., got ..."%s"' % (r"\xe2\x82\xac" * 13 + "x" + r"\xe2\x82\xac" * 13, r"\xe2\x82\xac" * 13 + "y")),
         }
         escaped = {name: "".join(f"\\x{byte:02x}" for byte in wanted) for name, (wanted, _, _) in cases.items()}
         self.suite.write_text("".join(f"{name}\tx\t\t{text}\t\t0\n" for name, text in escaped.items()))
@@ -180,6 +180,16 @@ fn main(in s:[u8])->usize = {
             (self.root / f"{name}.out").write_bytes(found)
             self.write(name, f"cat {shlex.quote(str(self.root / name))}.out")
         self.assertEqual(self.invoke(status=1).stdout.decode().splitlines(), [*(f"FAIL {name}  stdout {told}" for name, (_, _, told) in cases.items()), f"0/{len(cases)} passed"])
+
+    def test_unicode_separators_stay_in_the_mismatch(self):
+        self.suite.write_text("t\tx\t\t\t\t0\n")
+        for mark in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(mark=mark):
+                self.write("t", f"printf '{mark}PASS t'")
+                output = self.invoke(status=1).stdout.decode("ascii")
+                escaped = "".join(f"\\x{byte:02x}" for byte in mark.encode())
+                self.assertIn(f'got "{escaped}PASS t"\n0/1 passed\n', output)
+                self.assertEqual(len(output.splitlines()), 2)
 
     def test_build_or_launch_error_is_distinct_from_failed_test(self):
         self.suite.write_text("missing\tnot-there.slop\t\t\t\t127\n")

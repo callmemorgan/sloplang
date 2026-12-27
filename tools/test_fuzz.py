@@ -325,6 +325,29 @@ class FailureTests(FuzzCase):
         self.assertEqual(first, second)
         self.assertNotEqual(first["inputs"], other["inputs"])
 
+    def test_assertion_messages_do_not_identify_a_runtime_limit(self):
+        for message in ("out of memory", "recursion limit exceeded", "collection too large"):
+            with self.subTest(message=message):
+                source = f'fn f(n:usize)->usize ensures out==n = {{ assert(n<5,"{message}")\n  n }}\n'
+                path = self.write(source)
+                self.assertIn("f: FAILED", self.fuzz(path, status=1).stdout)
+                row, = self.report(path, status=1)
+                self.assertEqual((row["status"], row["code"], row["input"]), ("failed", "stopped", {"n": 5}))
+                self.assertNotIn("limit", row)
+
+    def test_stop_text_is_printable_and_json_preserves_the_message(self):
+        message = "one\n\x1b[1A\x1b[2Ktwo\u2028"
+        literal = message.replace("\n", "\\n")
+        path = self.write(f'fn f(n:usize)->Unit = assert(n<5,"{literal}")\n')
+        args = (path, "f", "--input", '{"n":5}')
+        run = self.fuzz(*args, status=1)
+        self.assertEqual(run.stderr, "")
+        self.assertIn(r"one\x0a\x1b[1A\x1b[2Ktwo\xe2\x80\xa8", run.stdout)
+        self.assertNotIn("\x1b", run.stdout)
+        self.assertNotIn("one\n", run.stdout)
+        row, = self.report(*args, status=1)
+        self.assertEqual(row["message"], "the program stopped: " + message)
+
     def test_limits_are_no_verdict(self):
         slow = "fn f(n:usize)->usize !{}\n  ensures out==n\n= {\n  let mut i=0\n  while i<n decreases n-i { i=i+1 }\n  i\n}\n"
         # The C compiler can remove a loop this simple, so make each step depend on the last one.
@@ -639,6 +662,20 @@ fn count[T:Copy](in xs:[T],in s:[u8])->usize = xs.len*1000+s.len
         with Harness(program, [program.function("f")], timeout=20_000) as harness:
             result, = harness.run([{"n": 1}])
         self.assertEqual(result, Undecided("out of memory"))
+
+    def test_assertions_can_quote_any_runtime_limit(self):
+        program = self.program("fn f(s:Bytes)->Unit = assert(false,s)\n")
+        messages = ("out of memory", "byte allocation too large", "byte string too large", "collection too large",
+                    "text too large", "map too large", "cannot reserve the word heap", "recursion limit exceeded in f")
+        with Harness(program, [program.function("f")]) as harness:
+            results = harness.run([{"s": message.encode()} for message in messages])
+        self.assertEqual(results, [Stopped(message) for message in messages])
+
+    def test_a_real_collection_limit_is_not_an_assertion(self):
+        program = self.program("fn f(n:usize)->usize = heap_len(word_heap(n))\n")
+        with Harness(program, [program.function("f")]) as harness:
+            result = harness.fresh({"n": (1 << 64) - 1})
+        self.assertEqual(result, Undecided("collection too large"))
 
     def test_too_much_output_is_undecided(self):
         flood = ("fn f(n:u8)->Unit = {\n  let mut b=byte_vec()\n  for i in 0..100000 { vec_push(mut b,65) }\n  let s=vec_bytes(b)\n"

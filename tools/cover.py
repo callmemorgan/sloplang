@@ -25,7 +25,7 @@ BUILDERS = 4
 PYTHON = [sys.executable, "-E", "-s", *(["-B"] if sys.dont_write_bytecode else [])]
 STATUS = {"PASS": "passed", "FAIL": "failed", "CRASH": "crashed", "TIMEOUT": "timed out"}
 ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|.)")
-VERDICT = re.compile(r"(PASS|FAIL|CRASH|TIMEOUT|OUTPUT LIMIT|ERROR) ([\w.-]+)")
+VERDICT = re.compile(r"(PASS|FAIL|CRASH|TIMEOUT|OUTPUT LIMIT|ERROR) ([\w.-]+)(?:  .*)?", re.ASCII)
 FUNCTION = re.compile(rb"^SL_LOCAL [^\n;]*\) \{\n.*?(?=^SL_LOCAL |^int main\()", re.M | re.S)
 # Nothing in these runs.
 UNUSED = CLAUSES | {"ghost"}
@@ -58,6 +58,25 @@ static inline void slop_cover_hit(size_t n) {
 }
 static inline bool slop_cover_test(size_t n, bool yes) { slop_cover_hit(n + !yes); return yes; }
 """
+
+
+def verdicts(result, names):
+    """Read one verdict per requested test. Only LF starts another record."""
+    output = result.stdout.decode(errors="replace").removesuffix("\n")
+    *lines, summary = (line.removesuffix("\r") for line in output.split("\n"))
+    status = {}
+    for line in lines:
+        match = VERDICT.fullmatch(line)
+        if not match or match[2] in status:
+            raise Problem("run", "the test runner returned inconsistent results")
+        status[match[2]] = STATUS.get(match[1], match[1].lower()), line
+    passed = sum(state == "passed" for state, _ in status.values())
+    unchanged = sum(line == f"PASS {name}  unchanged" for name, (_, line) in status.items())
+    expected = f"{passed}/{len(names)} passed" + (f", {unchanged} unchanged" if unchanged else "")
+    code = 2 if any(state == "error" for state, _ in status.values()) else int(passed < len(names))
+    if status.keys() != set(names) or summary != expected or result.returncode != code:
+        raise Problem("run", result.stderr.decode(errors="replace").strip() or "the test runner returned inconsistent results")
+    return status
 
 
 def declared(root):
@@ -544,11 +563,7 @@ class Suite:
                     pool.shutdown(cancel_futures=True)
                     raise
             result = self.run("--built", os.path.join(folder, "built"), *self.options, *self.tests)
-            output = result.stdout.decode(errors="replace")
-            status = {found[2]: (STATUS.get(found[1], found[1].lower()), line)
-                      for line in output.splitlines() if (found := VERDICT.match(line))}
-            if set(status) != set(self.tests):
-                raise Problem("run", (result.stderr.decode(errors="replace") or output).strip() or "the test runner stopped")
+            status = verdicts(result, self.tests)
             branches, unknown = {}, set()
             for (build, found), names in zip(builds, programs.values()):
                 known = {branch.key for branch in found.values()}

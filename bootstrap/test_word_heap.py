@@ -85,6 +85,12 @@ class WordHeapTests(unittest.TestCase):
         exe = self.native("fn main()->Unit = {\n  let h=word_heap(0)\n  print_num(heap_len(h))\n  print_num(heap_get(h,0))\n}\n")
         self.assertEqual(self.run_tool(exe), (2, "0\n", "Slop runtime error: word index out of range\n"))
 
+    def test_resource_checks_keep_the_normal_runtime_status_and_message(self):
+        exe = self.native('fn main()->Unit = {\n  assert(argc()==0,"collection too large")\n'
+                          '  print_num(heap_len(word_heap(usize_max())))\n}\n')
+        for args in ((), ("assert",)):
+            self.assertEqual(self.run_tool(exe, *args), (2, "", "Slop runtime error: collection too large\n"))
+
     @unittest.skipUnless(sys.platform == "linux" and sys.maxsize > 1 << 32, "needs 64-bit Linux")
     def test_a_known_address_needs_the_length_of_the_build(self):
         exe = self.native(WALK, "-DSLOP_HEAP_WORDS=4096", "-fPIE", "-pie")
