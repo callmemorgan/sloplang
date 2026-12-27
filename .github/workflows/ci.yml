@@ -64,28 +64,6 @@ jobs:
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
 
-  macos-15:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Bootstrap on Apple Silicon and check the seed, examples and tools
-        run: |
-          test "$(uname -m)" = arm64
-          make -s bootstrap verify-seed check check-apps CFLAGS=-O1 APPFLAGS=-O0
-      - name: Check worker messages, symlink handling and bounded regex searches
-        run: |
-          python3 -m unittest \
-            bootstrap.test_workers.WorkerTests.test_fragmented_stream_keeps_publication_and_ack_separate \
-            bootstrap.test_workers.WorkerTests.test_out_of_order_results_are_committed_in_order \
-            bootstrap.test_inspect.InspectTypes.test_read_link_pins_each_component \
-            bootstrap.test_search_runtime.SearchRuntimeTests.test_bounded_regex_matches_whole_subject_search \
-            2>&1 | tee tests.log
-      - name: Fail if a test was skipped
-        run: "! grep 'skipped=' tests.log"
-
   verified:
     name: ${{ matrix.group }}
     runs-on: ubuntu-24.04

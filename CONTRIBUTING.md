@@ -16,7 +16,7 @@ In [design/roadmap.md](design/roadmap.md), keep milestone IDs stable even when p
 
 ## CI and checks
 
-[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that touches more than documentation. Edits to [design/short-guide.md](design/short-guide.md) also trigger CI because `tools.test_guide` tests its examples. A separate `macos-15` job smoke-tests Apple Silicon builds along with key worker, link, and regex cases.
+[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that touches more than documentation. Edits to [design/short-guide.md](design/short-guide.md) also trigger CI because `tools.test_guide` tests its examples. A separate [`macos-15` workflow](.github/workflows/macos.yml) smoke-tests Apple Silicon weekly, on `v*` release tags, and on manual dispatch, checking builds along with key worker, link, and regex cases.
 
 - The main build job rebuilds Slop, checks the examples and CLI tools, and runs translated Go smoke tests ([tools/ts/translate/README.md](tools/ts/translate/README.md#check-it)).
 - Each group in `make check-verified` and `make check-tests` runs as its own job.

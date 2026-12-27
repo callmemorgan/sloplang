@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAB = ROOT / "lab"
 MAKEFILE = (ROOT / "Makefile").read_text().replace("\\\n", " ")
 WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M).replace("\\\n", " ")
+MACOS_WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/macos.yml").read_text(), flags=re.M).replace("\\\n", " ")
 GROUPS = " ".join(re.findall(r"^(?:check-verified:|TESTS :=) (.+)$", MAKEFILE, re.M)).split()
 MACOS_CASES = [
     "bootstrap.test_workers.WorkerTests.test_fragmented_stream_keeps_publication_and_ack_separate",
@@ -34,7 +35,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("check-unused", [word for cmd in commands for word in shlex.split(cmd, comments=True)])
 
     def test_apple_silicon_smoke_job(self):
-        job = WORKFLOW.partition("\n  macos-15:\n")[2].partition("\n\n")[0]
+        self.assertNotIn("\n  macos-15:\n", WORKFLOW)
+        for trigger in ("schedule:", "cron:", "tags:", "'v*'", "workflow_dispatch:"):
+            self.assertIn(trigger, MACOS_WORKFLOW)
+        job = MACOS_WORKFLOW.partition("\n  macos-15:\n")[2].partition("\n\n")[0]
         job = " ".join(job.split())
         for command in ("runs-on: macos-15", 'test "$(uname -m)" = arm64',
                         "make -s bootstrap verify-seed check check-apps CFLAGS=-O1 APPFLAGS=-O0",
@@ -65,8 +69,8 @@ class WorkflowTests(unittest.TestCase):
         found = [".".join(path.relative_to(ROOT).with_suffix("").parts)
                  for folder in ("bootstrap", "benchmarks", "lab", "tools")
                  for path in (ROOT / folder).rglob("test_*.py")]
-        # The Mac smoke job repeats individual cases. Each full module still runs once.
-        self.assertCountEqual(run, found + MACOS_CASES)
+        # Each full test module runs once in the main Linux CI workflow.
+        self.assertCountEqual(run, found)
 
     def test_every_proof_has_a_test(self):
         tests = "\n".join(path.read_text() for path in LAB.glob("test_*.py"))
