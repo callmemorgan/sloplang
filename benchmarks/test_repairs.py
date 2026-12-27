@@ -116,7 +116,7 @@ class BehaviorTests(RepairFixture):
             "check_call": "receiver type mismatch",
             "quoted_text": r"got b'#\nA>=?7!?\n'",
             "provide": "translate program exited 2: bootstrap failure: loop measure did not decrease",
-            "check_match": "non-exhaustive match (missing Pending)' with exit 1, got exit 0",
+            "check_match": r"non-exhaustive match (missing Pending)\n  fn show(reply:Reply)->Unit = match reply {' with exit 1, got exit 0",
         }
         for i, (name, *_) in enumerate(repairs.SUITES["v2"]):
             with self.subTest(name=name):
@@ -153,9 +153,9 @@ class BehaviorTests(RepairFixture):
             ("power", 'if at("|>") then 2', 'if at("|>") then 3', "unexpected syntax tree"),
             ("power", 'if at("|>") then 2', 'if at("|>") && line_break() then 2', "candidate parser exited 1"),
             ("check_call", "same_type(expected,read_type(receiver))", "same_type(read_type(expected),read_type(receiver))",
-             "receiver type mismatch (expected mut Parser, got in Parser)' with exit 1, got exit 0"),
+             "receiver type mismatch (self for advance, expected mut Parser, got in Parser)"),
             ("check_call", "same_type(expected,read_type(receiver))", 'same_type(expected,TParserIn) || same_type(expected,TCompilerIn)',
-             "receiver type mismatch (expected in Parser, got mut Compiler)' with exit 1, got exit 0"),
+             "receiver type mismatch (self for at, expected in Parser, got mut Compiler)"),
             ("quoted_text", "s[i]==63", "(s[i]>=62 && s[i]<=63)", "unchanged punctuation"),
             ("check_match", "covered!=arity(d)", "covered<4", "non-exhaustive match"),
         ]:
@@ -165,6 +165,8 @@ class BehaviorTests(RepairFixture):
                 reason = behavior.check_behavior(self.program, c, [name])
                 self.assertIsNotNone(reason)
                 self.assertIn(expected, reason)
+                if name == "check_call":
+                    self.assertIn("' with exit 1, got exit 0", reason)
 
     def test_short_octal_escape_is_allowed_before_a_non_digit(self):
         body = replace_once(self.program.body("quoted_text"), [

@@ -106,14 +106,18 @@ class Probes:
         source = self.program.data
         c = _success(compile_self(source), "translate compiler")
         _build(self.directory, "rebuilt", c)
-        for extra, call, types in (
-            (b"fn bad(in self:Parser)->Unit = advance()", b"advance()", "expected mut Parser, got in Parser"),
-            (b'fn bad(in self:Compiler)->Unit = write("x")', b'write("x")', "expected mut Compiler, got in Compiler"),
-            (b'fn bad(mut self:Compiler)->Unit = if at("x") then () else ()', b'at("x")', "expected in Parser, got mut Compiler"),
+        for extra, call, types, signature in (
+            (b"fn bad(in self:Parser)->Unit = advance()", b"advance()", "expected mut Parser, got in Parser",
+             "fn advance(mut self:Parser)->Unit"),
+            (b'fn bad(in self:Compiler)->Unit = write("x")', b'write("x")', "expected mut Compiler, got in Compiler",
+             "fn write(mut self:Compiler,text:Bytes)->Unit"),
+            (b'fn bad(mut self:Compiler)->Unit = if at("x") then () else ()', b'at("x")', "expected in Parser, got mut Compiler",
+             "fn at(in self:Parser,s:Bytes)->Bool"),
         ):
             bad = source + b"\n" + extra
+            name = call.partition(b"(")[0].decode()
             _reject(compile_self(bad), "compile", bad, call,
-                    f"receiver type mismatch ({types})")
+                    f"receiver type mismatch (self for {name}, {types})\n  {signature}\n  {extra.decode()}")
 
     def quoted_text(self):
         # Under C11 trigraph replacement, a raw ??= becomes a single #.
@@ -136,7 +140,8 @@ class Probes:
         bad = replace_once(source, [",\n  " + arm, ""]).encode()
         start = bad.index(b"match reply")
         span = bad[start:bad.index(b"}", start)+1]
-        _reject(self.translate(bad), "compile", bad, span, "non-exhaustive match (missing Pending)")
+        _reject(self.translate(bad), "compile", bad, span,
+                "non-exhaustive match (missing Pending)\n  fn show(reply:Reply)->Unit = match reply {")
         duplicate = "Ok(x) => print_num(x)"
         bad = replace_once(source, [arm, duplicate]).encode()
         _reject(self.translate(bad), "compile", bad, duplicate.encode(), "duplicate match arm")
@@ -146,7 +151,7 @@ class Probes:
         self.execute(prefix + b"match B { B | A | D | C => print_num(1) }", b"1\n")
         partial = b"match B { B | A | D => () }"
         _reject(self.translate(prefix + partial), "compile", prefix + partial, partial,
-                "non-exhaustive match (missing C)")
+                "non-exhaustive match (missing C)\n  fn main()->Unit = match B { B | A | D => () }")
 
 
 def check_behavior(program, c, cases):
