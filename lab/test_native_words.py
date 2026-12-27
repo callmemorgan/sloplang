@@ -406,7 +406,7 @@ def evaluate(nodes, columns, count):
     return results[-1]
 
 
-@unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required to run the same instructions")
+@unittest.skipUnless(native_proof.linux_x86_64(), "Linux x86-64 required to run the same instructions")
 class ProcessorTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))

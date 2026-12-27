@@ -54,7 +54,7 @@ class NativePolicy(unittest.TestCase):
             self.assertEqual(json.loads(error.stderr)["code"], "code_profile")
         self.assertFalse((self.work/"invoked").exists())
         self.assertFalse(native.supported(32))
-        with patch.object(native.sys, "platform", "darwin"):
+        with patch.object(native.sys, "platform", "unsupported"):
             self.assertFalse(native.supported(64))
 
     def test_a_changed_proof_record_cannot_lower_the_guarantee(self):
@@ -69,7 +69,7 @@ cp "$TMPDIR/verification.json" "$TMPDIR/prepared"
         self.assertEqual(self.output.read_bytes(), b"last good")
 
 
-@unittest.skipUnless(native.supported(64), "Linux x86-64 required for an executable proof")
+@unittest.skipUnless(native.supported(64), "native code proof required")
 class NativeCommands(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     script = builds.VerifiedBuild.script
@@ -95,12 +95,18 @@ class NativeCommands(unittest.TestCase):
                 self.assertEqual(report["executable_proof"]["exit_status"], value % 256)
                 result = subprocess.run([self.output], capture_output=True, timeout=5)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (value % 256, b"", b""))
-        pos = raw.index(b"\xbf\xff\x00\x00\x00", native.START) + 1
+        if native.apple_arm64():
+            from lab import macho_library
+            pos, _ = macho_library.bodies(raw)
+        else:
+            pos = raw.index(b"\xbf\xff\x00\x00\x00", native.START) + 1
         for status in range(256):
-            image = changed(raw, pos, bytes([status]))
+            load = (0x52800000 | status << 5).to_bytes(4, "little") if native.apple_arm64() else bytes([status])
+            image = changed(raw, pos, load)
             self.assertEqual(native.validate(image, status)["exit_status"], status)
             self.refused(image, (status+1) % 256, "code_mismatch")
 
+    @unittest.skipUnless(native.linux_x86_64(), "Linux x86-64 required")
     def test_reused_syscall_number_needs_an_initialized_register(self):
         load = bytes.fromhex("b8 e7 00 00 00")
         copy = bytes.fromhex("48 89 c7")
@@ -129,6 +135,7 @@ class NativeCommands(unittest.TestCase):
         self.assertEqual(json.loads(self.call(*args, status=1).stderr)["code"], "postcondition")
         self.assertFalse((self.work/"invoked").exists())
 
+    @unittest.skipUnless(native.linux_x86_64(), "Linux x86-64 required")
     def test_load_commands_and_every_instruction_byte_matter(self):
         self.build(37)
         image = self.output.read_bytes()
@@ -207,6 +214,7 @@ chmod +x "$last"
         self.assertEqual(subprocess.check_output([self.output]), b"")
 
     @unittest.skipUnless(shutil.which("clang"), "Clang required")
+    @unittest.skipUnless(native.linux_x86_64(), "Linux x86-64 required")
     def test_two_compilers_and_optional_control_flow_markers(self):
         for cc in ("cc", "clang"):
             self.env["CC"] = self.script("wrapper", f'exec {cc} -fcf-protection=branch "$@"')

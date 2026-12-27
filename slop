@@ -768,7 +768,11 @@ if [ "$proof_driver" = yes ]; then
 else
     compile_source prepare > "$program.c"
 fi
-if [ "$link" = standalone ]; then
+if [ "$link" = standalone ] && [ "$(uname -s)" = Darwin ]; then
+    TMPDIR=$work ZIG_LOCAL_CACHE_DIR=$zig_cache run_child "${CC:-cc}" -std=c11 -O3 -I "$root/bootstrap" \
+        -fno-stack-protector -fno-asynchronous-unwind-tables -Wl,-e,_slop_entry,-dead_strip,-no_compact_unwind \
+        "$program.c" -o "$program" </dev/null
+elif [ "$link" = standalone ]; then
     TMPDIR=$work ZIG_LOCAL_CACHE_DIR=$zig_cache run_child "${CC:-cc}" -std=c11 -O3 -pthread -I "$root/bootstrap" \
         -ffunction-sections -fdata-sections -nostdlib -static -s -Wl,--gc-sections,--build-id=none \
         -Xlinker -T -Xlinker "$root/tools/command.ld" "$program.c" -o "$program" </dev/null

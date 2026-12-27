@@ -84,7 +84,8 @@ class VerifiedBuild(unittest.TestCase):
         self.assertNotIn("executable_proof", check)
         if native_proof.supported(build["usize_bits"]):
             proof = build.pop("executable_proof")
-            self.assertEqual((proof["format"], proof["exit_status"]), ("linux-x86_64", 0))
+            target = "macos-arm64" if native_proof.apple_arm64() else "linux-x86_64"
+            self.assertEqual((proof["format"], proof["exit_status"]), (target, 0))
         self.assertEqual(check, build)
         self.assertEqual(subprocess.check_output([self.output]), b"")
         self.source.write_text("fn main()->usize ensures out == 17 = 17")

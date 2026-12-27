@@ -1,4 +1,4 @@
-"""Build or recheck a verified Slop shared library for Linux x86-64."""
+"""Build or recheck a verified Slop shared library on Linux x86-64 or macOS arm64."""
 
 import argparse
 from hashlib import sha256
@@ -20,6 +20,12 @@ from lab import verified
 def wrappers(code, spec):
     from lab import elf_library, native_proof, x86_proof
 
+    if native_proof.apple_arm64():
+        # Use Clang's overflow builtins for arm64. The portable signed
+        # multiply checks can leave out-of-line calls to division helpers.
+        # Keep the trap-only runtime and the same checked Slop definitions.
+        code = code.replace(b'#include "integers.h"\n', b'#undef SLOP_VERIFIED_LIBRARY\n'
+                            b'#include "integers.h"\n#define SLOP_VERIFIED_LIBRARY 1\n')
     lines = []
     for name, fn in spec.exports.items():
         inputs, (width,) = spec.signature(name)
@@ -33,14 +39,19 @@ def wrappers(code, spec):
             + ("\n".join(lines) + "\n").encode())
 
 
-def validate(command, report, spec, path):
-    from lab import native_proof, x86_proof
+def validate(command, report, spec, path, *, destination=None):
+    from lab import native_proof
 
     verified.confirm(command, report["revision"])
     if not path.is_file() or path.is_symlink() or path.stat().st_size > native_proof.MAX_SIZE:
         raise verified.Failure("code_format", "expected a regular library file of at most 1 MiB")
     raw = path.read_bytes()
-    report["executable_proof"] = x86_proof.validate(raw, spec)
+    if native_proof.apple_arm64():
+        from lab import arm64_proof
+        report["executable_proof"] = arm64_proof.validate(raw, spec, filename=os.fsencode((destination or path).name))
+    else:
+        from lab import x86_proof
+        report["executable_proof"] = x86_proof.validate(raw, spec)
     verified.confirm(command, report["revision"], storage=report.get("storage"),
                      output=report.get("output"), parallel=report.get("parallel"))
     if path.is_symlink() or path.read_bytes() != raw:
@@ -60,7 +71,7 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
     from lab import codeproof, native_proof
 
     if not native_proof.supported(report["usize_bits"]):
-        raise verified.Failure("code_profile", "native libraries require 64-bit Linux on x86-64")
+        raise verified.Failure("code_profile", "native libraries require Linux x86-64 or macOS arm64")
     spec = codeproof.library_profile(program, names)
     report["artifact"] = "shared_library"
     if recheck is not None:
@@ -75,15 +86,24 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
     code = wrappers(code, spec)
     report["c_sha256"] = sha256(code).hexdigest()
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-lib-") as tmp:
-        candidate, unit = Path(tmp) / "library.so", Path(tmp) / "library.c"
+        apple = native_proof.apple_arm64()
+        candidate = Path(tmp) / ("library.dylib" if apple else "library.so")
+        unit = Path(tmp) / "library.c"
         # For standard input a compiler prefers a system.h in the current directory over the trusted one.
         unit.write_bytes(code)
-        subprocess.run([cc or os.environ.get("CC", "cc"), "-std=c11", "-O3", "-fPIC", "-shared",
-                        "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables",
-                        "-nostdlib", "-s", "-Wl,--hash-style=sysv,--gc-sections,--build-id=none,-z,defs,-e,0",
-                        "-Xlinker", "-T", "-Xlinker", ROOT / "tools/library.ld", "-I", ROOT / "bootstrap",
+        if apple:
+            # Prefer integer divide instructions and keep each function self-contained.
+            flags = ["-Oz", "-mno-outline", "-dynamiclib", "-fno-stack-protector",
+                     "-Wl,-dead_strip,-no_compact_unwind",
+                     "-Xlinker", "-install_name", "-Xlinker", "@loader_path/" + output.name]
+        else:
+            flags = ["-O3", "-fPIC", "-shared", "-ffunction-sections", "-fdata-sections",
+                     "-nostdlib", "-s", "-Wl,--hash-style=sysv,--gc-sections,--build-id=none,-z,defs,-e,0",
+                     "-Xlinker", "-T", "-Xlinker", ROOT / "tools/library.ld"]
+        subprocess.run([cc or os.environ.get("CC", "cc"), "-std=c11", *flags,
+                        "-fno-asynchronous-unwind-tables", "-I", ROOT / "bootstrap",
                         unit, "-o", candidate], stdin=subprocess.DEVNULL, check=True)
-        validate(command, report, spec, candidate)
+        validate(command, report, spec, candidate, destination=output)
         verified.check_destination(report, output)
         os.replace(candidate, output)
     return report

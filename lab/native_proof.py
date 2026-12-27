@@ -1,4 +1,4 @@
-"""Validate a freestanding native command without loading it or reading symbols."""
+"""Validate a linked native command without loading or executing it."""
 
 import os
 import struct
@@ -20,9 +20,16 @@ FORMAT = "linux-x86_64"
 EXIT_GROUP = 231
 
 
+def linux_x86_64():
+    return sys.platform.startswith("linux") and os.uname().machine in ("x86_64", "amd64")
+
+
+def apple_arm64():
+    return sys.platform == "darwin" and os.uname().machine == "arm64"
+
+
 def supported(bits):
-    return (bits == 64 and sys.platform.startswith("linux") and
-            os.uname().machine in ("x86_64", "amd64"))
+    return bits == 64 and (linux_x86_64() or apple_arm64())
 
 
 def standalone(program):
@@ -33,7 +40,7 @@ def select(program, *, required=False):
     """Return the expected byte and its source justification."""
     if not supported(program.data["usize_bits"]):
         if required:
-            fail("code_profile", "native code proofs currently require 64-bit Linux on x86-64")
+            fail("code_profile", "native code proofs require Linux x86-64 or macOS arm64")
         return None
     spec = profile(program, required=required)
     return None if spec is None else (spec.status, spec.exit_check)
@@ -56,6 +63,9 @@ def command(code, entry):
     # surviving trap or helper call still fails instruction validation.
     code = b"#define SLOP_VERIFIED_COMMAND 1\n" + inline_functions(code)
     evaluate = "sl_main(); size_t status = 0;" if entry.result == "Unit" else "size_t status = sl_main() % 256u;"
+    if apple_arm64():
+        # LC_MAIN calls this function directly. The linker discards the hosted main.
+        return code + ("\nint slop_entry(void) { " + evaluate + " return (int)status; }\n").encode()
     return code + ("""
 #if !defined(__linux__) || !defined(__x86_64__) || defined(__ILP32__)
 #error "native code proof requires Linux x86-64"
@@ -91,6 +101,9 @@ def instructions(data):
 
 def validate(data, expected):
     """Prove a concrete trace from a completely unknown initial register file."""
+    if apple_arm64():
+        from .arm64_proof import command
+        return command(data, expected)
     code = instructions(data)
     pos = steps = 0
     registers = {}

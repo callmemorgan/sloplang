@@ -8,7 +8,7 @@ Build standalone executables, native shared libraries, and WebAssembly modules w
 
 ## Check a native executable
 
-On Linux x86-64, try checking the final machine instructions of [service.slop](../examples/contracts/service.slop):
+On Linux x86-64 or an Apple Silicon Mac, try checking the final machine instructions of [service.slop](../examples/contracts/service.slop).
 
 ```sh
 ./slop build examples/contracts/service.slop --require-code-proof -o build/service
@@ -16,6 +16,8 @@ On Linux x86-64, try checking the final machine instructions of [service.slop](.
 ```
 
 Both commands should report a verified exit status of zero. The second command verifies the current source again and checks the saved executable without running it. Add `--json` and look for `executable_proof` to see what the checker established.
+
+On Apple Silicon Macs, Slop checks the linked ARM64 instructions of closed commands and scalar libraries. The checker follows the Mach-O entry point or exported functions and rejects unsupported instructions or layouts. It assumes the system loader and `libSystem` behave normally, and it does not verify the macOS code signature.
 
 Slop automatically checks the executable for [eligible commands](../design/verification.md#native-command-proofs)—programs that may update local variables, take no input, have no external effects, and finish with a single proved exit status, using only the small set of linked instructions the checker understands. Pass `--require-code-proof` to `build` or `run` to reject a program that would get only a source proof.
 
@@ -25,7 +27,7 @@ If you need the C runtime (for example, to run a sanitizer), pass `--hosted` to 
 
 The contract `ensures out<3` allows 0, 1, or 2, yet for a [closed command](../design/verification.md#native-command-proofs) Slop can still prove the exact status your program returns by deriving that value from the Slop body before inspecting the executable.
 
-On Linux x86-64, build a command that returns 1. Then change its answer to 2 and recheck the old executable.
+Build a command that returns 1. Then change its answer to 2 and recheck the old executable.
 
 ```sh
 mkdir -p build
@@ -47,19 +49,28 @@ Add `--json` to either build and look for `"exit_check": "body"` under `executab
 
 ## Build a verified native library
 
-You can use a Slop function from C or Python without writing a `main`. On Linux x86-64, build the [status filter](../examples/contracts/validated.slop) and check the saved library.
+You can use a Slop function from C or Python without writing a `main`. Build the [status filter](../examples/contracts/validated.slop) and check the saved library. On Apple Silicon Macs, keep the library's original filename when rechecking it. The checker compares the filename against the dylib's install name.
+
+```sh
+./slop lib examples/contracts/validated.slop --export selected -o build/filter.dylib
+./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.dylib
+```
+
+On Linux x86-64, use these commands.
 
 ```sh
 ./slop lib examples/contracts/validated.slop --export selected -o build/filter.so
 ./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.so
 ```
 
-Both commands prove the Slop source and verify that the linked function meets its contract and returns the same value as the source for every `u32` input. The second command reads the file without loading it or calling a C compiler. To use the library you just built, call `slop_export_selected` with the [documented C types](../design/verification.md#native-library-proofs).
+On either platform, both commands prove the Slop source and verify that the linked function meets its contract and returns the same value as the source for every `u32` input. The second command reads the file without loading it or calling a C compiler. To use the library you just built, call `slop_export_selected` with the [documented C types](../design/verification.md#native-library-proofs).
 
 ```python
 from ctypes import CDLL, c_uint32
+import sys
 
-selected = CDLL("./build/filter.so").slop_export_selected
+path = "./build/filter.dylib" if sys.platform == "darwin" else "./build/filter.so"
+selected = CDLL(path).slop_export_selected
 selected.argtypes = [c_uint32]
 selected.restype = c_uint32
 print([selected(n) for n in (499, 500, 599, 600)])

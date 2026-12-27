@@ -81,7 +81,7 @@ class LibraryPolicy(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"previous")
 
 
-@unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required for Slop shared libraries")
+@unittest.skipUnless(native_proof.supported(64), "native library proof required")
 class LibraryBuilds(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = policy.ProofPolicy.call
@@ -205,6 +205,7 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
                 self.build(names=names)
             self.assertEqual(issue.exception.fields["code"], "code_export")
 
+    @unittest.skipUnless(native_proof.linux_x86_64(), "ELF required")
     def test_reject_mapping_and_symbol_table_changes(self):
         self.build()
         spec = codeproof.library_profile(unit()[2], ["selected"])
@@ -227,6 +228,7 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
             self.denied(data[:n], spec)
         self.denied(data+bytes(native_proof.MAX_SIZE), spec)
 
+    @unittest.skipUnless(native_proof.linux_x86_64(), "ELF required")
     def test_section_headers_cannot_show_a_linker_another_library(self):
         # "cc caller.c ./filter.so" follows these headers. The loader never reads them.
         self.build()
@@ -300,14 +302,16 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
         self.assertEqual(issue.exception.fields["code"], "source_output")
         self.output.unlink()
         self.build(self.source)
-        real = x86_proof.validate
+        from lab import arm64_proof
+        checker = arm64_proof if native_proof.apple_arm64() else x86_proof
+        real = checker.validate
 
-        def change(data, spec):
-            proof = real(data,spec)
+        def change(data, spec, **kwargs):
+            proof = real(data, spec, **kwargs)
             self.output.write_bytes(data+b"extra")
             return proof
 
-        with patch.object(x86_proof,"validate",change), self.assertRaises(verified.Failure) as failure:
+        with patch.object(checker, "validate", change), self.assertRaises(verified.Failure) as failure:
             library.build(self.source, ["selected"], compiler=builds.COMPILER, recheck=self.output)
         self.assertEqual(failure.exception.fields["code"], "stale_context")
 
