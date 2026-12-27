@@ -1,6 +1,7 @@
 """Proofs and runtime comparisons for owned storage, loans and growth."""
 
 from copy import deepcopy
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -123,6 +124,16 @@ class StorageTests(unittest.TestCase):
             balance += 1 if line == b"vec alloc" else -1
             self.assertGreaterEqual(balance, 0)
         self.assertEqual((balance, run.stderr.count(b"vec alloc")), (0, allocations))
+
+    def test_owned_rows_example_with_both_provers(self):
+        # The contract suite manifest also selects the measured build-cost cohort.
+        source = focus.EXAMPLES / "contracts/owned_rows.slop"
+        env = dict(os.environ, SLOPC=str(focus.SLOPC), PYTHON=sys.executable)
+        for flags in ((), ("--no-z3",)):
+            with self.subTest(flags=flags):
+                run = subprocess.run([focus.LAUNCHER, "run", source, *flags], env=env,
+                                     capture_output=True, timeout=30)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
 
     def test_quantified_append_transfer_and_lexical_view(self):
         code, report = self.verify(COUNTDOWN)

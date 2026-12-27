@@ -4,10 +4,8 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import subprocess
-import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,10 +22,9 @@ PROGRAMS = {
 
 
 def measure(path):
-    # A fresh process gives every command its own solver limits.
+    # Use the launcher's Python selection and isolation, with fresh solver limits per program.
     run = subprocess.run([ROOT/"slop", "check", "--partial", "--json", "--root", ".", path],
-                         cwd=ROOT, stdout=subprocess.PIPE, check=True,
-                         env=dict(os.environ, PYTHON=sys.executable, PYTHONHASHSEED="0"))
+                         cwd=ROOT, stdout=subprocess.PIPE, check=True)
     report = json.loads(run.stdout)
     functions = report["functions"]
     proved = [row for row in functions if row["verification"] == "source"]
