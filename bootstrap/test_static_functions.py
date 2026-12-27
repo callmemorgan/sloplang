@@ -155,7 +155,7 @@ fn down(n:Node,left:usize)->usize = {
 fn main()->Unit = print_num(down(Node(down),DEPTH))
 """
         self.assertEqual(self.run_program(source.replace("DEPTH", "100")), b"100\n")
-        self.check_traps([("down(Node(down),100000)", "recursion limit exceeded")],
+        self.check_traps([("down(Node(down),100000000)", "recursion limit exceeded")],
                          source[:source.index("fn main")])
 
     def test_the_source_of_a_lambda_never_becomes_c(self):

@@ -50,7 +50,7 @@ class RecordChecks:
                 result = self.compile(prefix + case, *flags)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, b"")
-                self.assertRegex(result.stderr, rb"^(syntax|compile) \d+ \d+ .+\n?$")
+                self.assertRegex(result.stderr, rb"^(syntax|compile) \d+ \d+ .+(?:\n  .+){0,2}\n$")
 
     def test_forward_records_and_value_semantics(self):
         self.check_program("""

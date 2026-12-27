@@ -1211,8 +1211,8 @@ pub fn g(b:Bool)->Bool
   ensures all(0,3,never(b,1)) && out==b
 = b
 
-=== runs fails
-// The definition itself runs, too deep for a long list.
+=== runs proves
+// The definition itself runs. Native proofs assume enough stack for it.
 fn yes(in votes:[u8],n:usize)->usize
   requires n<=votes.len
   ensures out<=n

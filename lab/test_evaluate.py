@@ -824,11 +824,11 @@ class Bodies(Programs):
             stopped += result.returncode == 2
             self.agree(program, text, result.returncode, result.stdout, result.stderr, steps=5_000_000)
         self.assertEqual(stopped, 15)
-        # The binary counts only the calls of recursive functions. Every run
-        # that it stops for having too many is refused here.
+        # The example evaluator has its own work budget, independent of the
+        # native stack. It can decline an example the binary completes.
         deep = subprocess.run([binary], input=b"\x08"*512, capture_output=True)
-        self.assertEqual((deep.returncode, deep.stderr), (2, STOPPED+b"recursion limit exceeded in depth\n"))
-        self.refused("too many active calls", self.agree, program, b"\x08"*512, 2, b"", deep.stderr)
+        self.assertEqual((deep.returncode, deep.stdout, deep.stderr), (52, b"512\n", b""))
+        self.refused("too many active calls", self.agree, program, b"\x08"*512, deep.returncode, deep.stdout, deep.stderr)
 
     def test_arithmetic_at_the_limits_of_every_type(self):
         program, binary = self.build(arithmetic())

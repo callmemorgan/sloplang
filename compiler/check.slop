@@ -155,6 +155,9 @@ fn call_form(expected given:usize)->CallForm =
  else if expected>0 && given==expected-1 then InsertSelf
  else BadArity
 
+fn wrong_arity(mut self:Compiler,id:usize,name:Bytes)->Unit =
+ report(source_span(NodeId(id)),"compile","wrong number of arguments","","",name,0)
+
 fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  let id=site.node.raw
  let name=text(site.callee.raw)
@@ -172,7 +175,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   InsertSelf => {
    let receiver=binding_type("self")
    let expected=argument_type(name,0)
-   need(receiver!=TUnknown && has_self(name),id,"wrong number of arguments")
+   if receiver==TUnknown || !has_self(name) { wrong_arity(id,name) }
    need(!mutable_arg(decl,0),id,"write mut self explicitly")
    need(callback_id(expected)==0,id,"pass a callback explicitly")
    if !(same_type(expected,receiver) || same_type(expected,read_type(receiver))) {
@@ -181,7 +184,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
    }
    skip=1
   },
-  BadArity => error_at(id,"wrong number of arguments")
+  BadArity => wrong_arity(id,name)
  }
  // Point at the argument as written, even if self was inserted.
  let constructor=same_type(parse_type(name),result) && record_owner(result)

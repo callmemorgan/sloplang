@@ -374,7 +374,7 @@ def explain(info):
     named = name and (info.get("witness") == "executable" or compared) and info["message"].startswith(name+" ")
     head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
-    if info.get("category") == "compile":
+    if info.get("category") == "compile" or "source_line" in info:
         lines[0] += details(info)
     if info.get("goal"):
         contract = info.get("contract_file")
@@ -529,6 +529,8 @@ def proof_counts(rows):
 
 
 def assumptions(report):
+    if report.get("requires_sufficient_stack"):
+        yield "Assumes enough stack space for recursive calls"
     if report.get("storage", {}).get("requires_successful_allocation"):
         yield "Assumes allocation succeeds"
     if "input" in report:

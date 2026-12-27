@@ -242,6 +242,8 @@ fn move_hint(in self:Compiler,value:usize)->Bytes = {
  let t=read_type(ty)
  if name!="" && owner(t) then join_bytes(name,if ty!=t then lent_text(value,name,t) else owned_text(value,name))
  else if name!="" && slice_loan(ty) then join_bytes(name,lent_text(value,name,TVector(type_key(t))))
+ else if is_kind(value,KSlice) && is_kind(child(value,0),KName) then
+  sentence(snippet(value)," borrows from ",join_bytes(original(child(value,0)),". Copy the elements into a new vector to return them."))
  else if is_kind(value,KBranch) then "an if cannot hand over storage. Declare one vector with let mut and fill it in each branch"
  else if is_kind(value,KCall) && return_type(spelling(value,0))!=TUnknown then
   sentence(callee_text(value)," returns ",join_bytes(short_type(return_type(spelling(value,0))),", but a new vector or another owner is needed here"))

@@ -42,8 +42,15 @@ class DiagnosticTests(unittest.TestCase):
             place = f"line {line}, column {column}: "
         told = ""
         if category == "compile" and "expected" in details:
-            told = (f" (missing {details['missing']})" if "missing" in details else
-                    f" (expected {details['expected']}, got {details['actual']})")
+            who = (f"argument {details['argument']} of {details['callee']}, " if "argument" in details else
+                   f"self for {details['callee']}, " if "receiver" in details else "")
+            told = (f" (missing {', '.join(details['missing_cases'])})" if "missing" in details else
+                    f" ({who}expected {details['expected']}, got {details['actual']})")
+        if "signature" in details:
+            told += "\n  " + details["signature"]
+        if category == "compile" and ("expected" in details or "signature" in details):
+            details["source_line"] = source[:start].split(b"\n")[-1].decode() + source[start:].splitlines()[0].decode()
+            told += "\n  " + details["source_line"]
         self.assertEqual(plain.stderr, f"{category} {start} {end} {place}{message}{told}\n".encode())
         # The tree driver may already have streamed records before a parse error.
         if "--tree" not in flags:
@@ -71,12 +78,12 @@ class DiagnosticTests(unittest.TestCase):
         self.check_error(source, '"茶"'.encode(), "type mismatch",
                          code="type_mismatch", expected="usize", actual="Bytes")
 
-    def test_first_missing_case_in_declaration_order(self):
+    def test_all_missing_cases_in_declaration_order(self):
         match = b"match Ok { Done => 1, Ok => 0 }"
         source = (b"type Reply = Ok | Pending(usize) | Done | Error\r\n"
                   b"fn main()->usize = " + match + b"\r\n")
         self.check_error(source, match, "non-exhaustive match", code="missing_case",
-                         expected="Pending", missing="Pending")
+                         expected="Pending", missing="Pending", missing_cases=["Pending", "Error"])
 
     def test_argument_number_counts_only_written_arguments(self):
         for args, number in [(b'self,true,"x"', 2), (b'true,"x"', 1)]:
@@ -85,16 +92,45 @@ class DiagnosticTests(unittest.TestCase):
                           b"fn test(self:Bytes)->Bool = starts_with(" + args + b")")
                 self.check_error(source, b"true", "type mismatch", code="argument_type",
                                  expected="usize", actual="Bool", callee="starts_with",
-                                 argument=number)
+                                 argument=number, signature="starts_with(self:Bytes,usize,Bytes)->Bool")
+
+    def test_user_signature_at_a_bad_call(self):
+        declaration = "fn plus(x y:usize)->usize"
+        head = (declaration + " = x+y\nfn main()->usize = ").encode()
+        self.check_error(head + b"plus(1)", b"plus(1)", "wrong number of arguments",
+                         code="compile", callee="plus", signature=declaration)
+        self.check_error(head + b"plus(1,false)", b"false", "type mismatch",
+                         code="argument_type", expected="usize", actual="Bool", argument=2,
+                         callee="plus", signature=declaration)
+
+    def test_signatures_cover_generic_calls_callbacks_conversions_and_multiline_headers(self):
+        for source, signature in (
+                ("fn f[T](v:T,x:Bool)->T = v\nfn main()->usize = f(1)", "fn f[T](v:T,x:Bool)->T"),
+                ("type Step = fn(u8)->u8 !{}\nfn f(g:Step)->u8 = g(1,2)\nfn main()->Unit=()", "type Step = fn(u8)->u8 !{}"),
+                ("fn main()->Unit = print_num(false)", "print_num(integer)->Unit"),
+                ("fn main()->usize = usize(false)", "usize(integer)->usize"),
+                ("fn f(x:usize, // \x1b[2J\n y:Bool)->usize = x\nfn main()->usize = f(1,4)", "fn f(x:usize, y:Bool)->usize")):
+            with self.subTest(source=source):
+                error = compile_source(source.encode(), "--json")
+                self.assertEqual(json.loads(error.stderr)["signature"], signature)
+                plain = compile_source(source.encode())
+                self.assertIn(signature.encode(), plain.stderr)
+                self.assertNotIn(b"\x1b", plain.stderr)
+
+    def test_keep_terminal_controls_and_very_long_lines_out_of_quotes(self):
+        for tail in (b" // \x1b[2J", b" // " + b"x" * 5000):
+            source = b"fn main()->usize = true" + tail
+            self.assertNotIn("source_line", json.loads(compile_source(source, "--json").stderr))
+            self.assertNotIn(tail, compile_source(source).stderr)
 
     def test_receiver_mode_mismatch(self):
         source = compiler_source().encode() + b"\nfn bad(in self:Parser)->Unit = "
         self.check_error(source + b"advance()", b"advance()", "receiver type mismatch", "--compiler",
                          code="receiver_type", expected="mut Parser", actual="in Parser",
-                         callee="advance", receiver="self")
+                         callee="advance", receiver="self", signature="fn advance(mut self:Parser)->Unit")
         self.check_error(source + b"advance(self)", b"self", "type mismatch", "--compiler",
                          code="argument_type", expected="mut Parser", actual="in Parser",
-                         callee="advance", argument=1)
+                         callee="advance", argument=1, signature="fn advance(mut self:Parser)->Unit")
 
     def test_invalid_source(self):
         self.check_error(PREFIX + b"// \xe2\x82!", b"\xe2\x82", "invalid UTF-8",

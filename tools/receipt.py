@@ -64,7 +64,7 @@ class Receipt:
         self.intended = set()
         # Changes asks only about changed contracts, after it pairs declarations.
         self.review = getattr(args, "review", True)
-        # Functions whose proof only covers a limited number of nested calls.
+        # Functions whose proof assumes enough stack for recursive calls.
         self.recursive = set()
         self.proved = set()
         # Fuzz tries one concrete instance in the entry file. A proof of
@@ -252,12 +252,6 @@ class Receipt:
             line = line.removeprefix("Assumes ")
             self.assume("runtime", line[0].upper() + line[1:] + ".")
         self.recursive = {(row["file"], row["name"].partition("[")[0]) for row in result["functions"] if row.get("recursive")}
-        if self.recursive:
-            # Functions that call themselves in separate groups share the whole limit.
-            names, limit = sorted(name for _, name in self.recursive), result["frames_per_group"]
-            self.assume("recursion", f"{listed(names)} can nest up to {limit} calls. A deeper call stops the program, "
-                        "and the proof doesn't cover it.", limit=limit,
-                        functions=[{"function": name, "file": file, "line": self.lines.get((file, name))} for file, name in sorted(self.recursive)])
         if count["proved"] or count["safe"]:
             tools = f"Slop's compiler, verifier and runtime, {f'Z3 {z3}, ' if z3 else ''}the C compiler and the system it runs on"
             self.assume("trusted", f"The proofs are for {result['usize_bits']}-bit computers. They trust {tools}.")
@@ -397,7 +391,7 @@ class Receipt:
         else:
             message = f"Nothing could be tried: {problem}." if problem else "No function could be tried."
         if deep:
-            message += f" {number(len(deep), 'function')} reached the recursion limit that the proof assumes."
+            message += f" {number(len(deep), 'function')} ran out of stack space."
         self.record("inputs", "failed" if failed else "passed" if tried else "incomplete" if deep else "skipped", message.strip(),
                     untested=[{"function": row["function"], "message": row["message"]} for row in rows if row["status"] == "not_tested"])
 

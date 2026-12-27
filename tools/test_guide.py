@@ -454,7 +454,7 @@ pub fn f(s:Bytes)->Unit\n  requires !contains(s,10)\n  ensures count_byte(s,10)=
 pub fn f(n:u8)->u8\n  ensures out==n\n= {\n  for i in 1..0\n    invariant i<1 { }\n  n\n}  may fail on entry$
 pub fn f(n:u8)->Unit\n  ensures stdout!=""\n= {\n  print_num(n)\n  for i in 0..9 { print_num(n) }\n}  violate the postcondition$
 pub fn f(n:u8)->Unit\n  ensures n==n\n= print_num(n)  written to stdout with an ensures
-pub fn f(n:u16)->Bool\n  ensures out\n  decreases n\n= n==0 || f(n-1)  below 512
+pub fn f(n:u16)->Bool\n  ensures out\n  decreases n\n= n==0 || f(n)  must decrease
 fn same[T](in xs:[T])->Unit !{}\n  ensures xs.len>=0\n= ()\npub fn f(in xs:[u8])->Unit\n  ensures xs.len>=0\n= { prove same(xs) }  needs a concrete call
 type Day = private {n:u8} where ok(n)\nfn ok(n:u8)->Bool\n  ensures out==(n<9)\n= n<9\npub fn f(n:u8)->u8\n  ensures out==n\n= n  calls inside a contract
 """

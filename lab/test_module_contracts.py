@@ -65,9 +65,10 @@ class ModuleContracts(unittest.TestCase):
             self.put(name, source)
         cache = self.root / "cache"
         for source in (BOTH, BOTH.replace("use a.{even}\nuse b.{odd}", "use b.{odd}\nuse a.{even}")):
-            for target, limit in (("native", 512), ("wasm32-wasi", 128)):
+            for target, limit in (("native", None), ("wasm32-wasi", 128)):
                 _, result = self.verify(source, target=target, cache=cache)
-                self.assertEqual(result["frames_per_group"], limit)
+                self.assertEqual(result.get("frames_per_group"), limit)
+                self.assertEqual(result.get("requires_sufficient_stack", False), target == "native")
                 self.assertEqual(result["calls"], 4)
                 self.assertEqual({r["name"] for r in result["functions"] if r.get("recursive")}, {"even", "odd"})
                 self.assertEqual(len(result["modules"]), 3)
@@ -152,7 +153,7 @@ pub fn g(x:u8)->u8 ensures out==base(x) = base(x)
         for target in ("native", "wasm32-wasi"):
             _, r = self.verify(TREES, target=target)
             self.assertEqual(len(r["modules"]), 3)
-            self.assertEqual((r["calls"], r["frames_per_group"]), (4, 512 if target == "native" else 128))
+            self.assertEqual((r["calls"], r.get("frames_per_group")), (4, None if target == "native" else 128))
         for name, path, before, after, code in (
                 ("tree", tree, "next=at+1", "next=at", "recursive_decrease"),
                 ("tree", tree, "if leaves>0", "if leaves>=0", "postcondition"),

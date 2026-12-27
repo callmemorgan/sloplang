@@ -292,7 +292,7 @@ fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
  let mut count=0
  for i in 0..arity(params) { count=count+(arity(child(params,i))-1) }
  let skip=given<count && given==count-1 && spelling(child(params,0),0)=="self"
- need(given==count || skip,site,"wrong number of arguments")
+ if given!=count && !skip { wrong_arity(site,spelling(d,0)) }
  if want!=TUnknown { infer_pattern(site,child(d,3),want,site) }
  if skip && binding_type("self")!=TUnknown {
   let g=child(params,0)

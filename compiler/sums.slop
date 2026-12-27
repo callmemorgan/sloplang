@@ -159,14 +159,7 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
   } else check_body(arm_body(arm),result)
   rewind_locals(base)
  }
- if covered!=arity(d) {
-  for i in 1..arity(d) {
-   let name=variant_name(d,i)
-   if claim_case(cases,name)!=0 {
-    missing_case(NodeId(id),NodeId(d),ChildIndex(i))
-   }
-  }
- }
+ if covered!=arity(d) { missing_cases(NodeId(id),NodeId(d),cases) }
  if local {
   need(yields,id,"match expression needs a value on at least one path")
   annotate(id,output)

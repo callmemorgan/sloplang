@@ -65,7 +65,7 @@ fn check_integer_argument(mut self:Compiler,arg:usize,name:Bytes)->Unit = {
 
 fn check_conversion(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,0)
- need(arity(id)==2,id,"wrong number of arguments")
+ if arity(id)!=2 { wrong_arity(id,name) }
  check_integer_argument(child(id,1),name)
  set_receiver(id,false)
  annotate(id,parse_type(name))

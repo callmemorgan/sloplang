@@ -20,6 +20,9 @@ APPFLAGS ?= -O3 -march=native
 # would warn on targets where it has no probes. Clear this for a compiler that
 # doesn't know the flags.
 PROBES = -fstack-clash-protection -Wno-unused-command-line-argument
+# A guarded call must consume stack, and no single frame can consume the
+# whole reserve before the next guard runs (see bootstrap/recursion.h).
+STACK_FLAGS = -fno-optimize-sibling-calls -Wframe-larger-than=262144 -DSLOP_CHECK_FRAMES
 # As in the launcher, only load libm on Linux if the program uses it.
 ifeq ($(shell uname -s 2>/dev/null),Linux)
 MATH_LIB = -Wl,--as-needed -lm
@@ -33,7 +36,7 @@ FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 # Refresh can put the staged runtime first on the include path.
-NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o
+NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) $(STACK_FLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o
 
 .PHONY: all bootstrap selfhost check check-focus check-unused check-arena check-cache check-proofs check-verified check-certificate check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
@@ -398,9 +401,6 @@ build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
 	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" $@
 
-# Accept every program that the compiler does. Its parser stops at a few
-# hundred nested expressions.
-build/slop-fmt: CPPFLAGS += -DSLOP_RECURSION_LIMIT=100000
 build/slop-fmt: compiler/tokenizer.slop tools/fmt.slop | ready
 	@set -eu; tmp=build/fmt.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
@@ -622,14 +622,11 @@ check-apps: apps
 	    'affected main  effects [] -> ["io"]' | cmp - "$$work/symbols"
 	@echo 'All $(words $(APPS)) Slop tools passed. The two failed requests took 190 ms in total.'
 
-# The TypeScript parser nests deeper than the default recursion limit. The
-# runtime still stops before the stack runs out.
 # Replay the proofs for every requested build, even after a compiler change.
 .PHONY: build/sts
-build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
 build/sts: apps/sts.slop apps/ts/modules.json tools/ts/compile.py | ready
 	@SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py --no-verify --build \
-	    $(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB)
+	    $(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) $(STACK_FLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB)
 
 # Some apps have contracts. `make verified-data` proves them, not this build.
 TRANSLATE = "$(SLOPC)" --root . --no-verify --file "$<"
@@ -637,7 +634,7 @@ $(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	$(TRANSLATE) > "$$tmp.c"; \
-	$(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o "$$tmp.bin" < "$$tmp.c"; \
+	$(CC) -std=c11 $(CPPFLAGS) $(PROBES) $(APPFLAGS) $(STACK_FLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" "$@"
 
 # Network access is opt-in. Ordinary builds and tests need no Blood binaries.

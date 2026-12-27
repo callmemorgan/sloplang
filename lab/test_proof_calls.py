@@ -338,7 +338,8 @@ fn f(x:usize)->usize ensures out==down(x) = x
 fn main()->usize ensures out==0 = if f(4)==4 then 0 else 1
 """
         _, report = self.verify(source)
-        self.assertEqual(report["frames_per_group"], report["recursion_limit"])
+        self.assertNotIn("frames_per_group", report)
+        self.assertTrue(report["requires_sufficient_stack"])
         self.assertEqual(next(row for row in report["functions"] if row["name"]=="f")["calls"], 0)
         self.verify(source.replace("down(x-1)", "down(x)"), "recursive_decrease")
         self.verify(source.replace("ensures out==x = x", "ensures out==down(x) = x"), "unsupported_proof")

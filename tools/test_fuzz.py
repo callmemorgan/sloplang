@@ -879,16 +879,13 @@ class ExampleTests(FuzzCase):
 
         def check(label, program, name):
             if label == "parcels.total":
-                # Only contracts call this helper. Asking the fuzzer to run it as code
-                # introduces the native stack limit. Check both sides of that limit.
-                for size, expected in ((511, 0), (512, 1)):
+                # Only contracts call this helper. Running it as native code
+                # now works on both sides of the old depth limit.
+                for size in (511, 512):
                     options = fuzz.parser().parse_args([str(program.path), "--json", "--input",
                                                         json.dumps({"weights": [0] * size})])
                     report, status = fuzz.test(program, name, options)
-                    self.assertEqual(status, expected, report)
-                    if expected:
-                        self.assertEqual(report["code"], "stopped")
-                        self.assertIn("recursion limit exceeded in total", report["message"])
+                    self.assertEqual(status, 0, report)
                 return
             options = fuzz.parser().parse_args([str(program.path), "--json", "--runs", "100"])
             try:

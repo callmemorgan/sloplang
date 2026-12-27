@@ -42,7 +42,7 @@ class GenericChecks:
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"^compile \d+ \d+ .+\n?$")
+        self.assertRegex(result.stderr, rb"^compile \d+ \d+ .+(?:\n  .+){0,2}\n$")
         if reason:
             self.assertIn(reason, result.stderr)
 

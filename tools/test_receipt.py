@@ -233,17 +233,17 @@ fn main()->usize !{} ensures out==0 = usize(narrow(u8(0)))
         self.assertFalse(result["failed"])
         checks = self.checks(result)
         self.assertEqual(checks["proof"], ("passed", "The whole program is proved: 2 contracts for every input."))
-        self.assertEqual(checks["inputs"], ("incomplete", "1 function reached the recursion limit that the proof assumes."))
+        self.assertEqual(checks["inputs"], ("incomplete", "1 function ran out of stack space."))
         assumed = {row["code"]: row["message"] for row in result["assumed"]}
-        self.assertEqual(assumed["recursion"], "down can nest up to 512 calls. A deeper call stops the program, and the proof doesn't cover it.")
+        self.assertEqual(assumed["runtime"], "Enough stack space for recursive calls.")
         self.assertRegex("\n".join(receipt.gaps(result)), r"main\.slop:1 down stops for n=\d+, which nests too many calls\. Slop tried no other")
         # Without a proof, nothing says that the limit is fine.
         result = self.receipt(source + "fn main()->Unit = print_num(down(argc()))\n")
         self.assertEqual(self.checks(result)["inputs"], ("failed", "1 function failed."))
 
     def test_a_function_that_only_contracts_use(self):
-        """Nothing runs it, so its recursion has no limit."""
-        result = self.receipt("fn tens(n:usize)->usize !{}\n  requires n<=1000\n  decreases n\n= if n==0 then 0 else tens(n-1)+10\n\n"
+        """Only fuzz calls it directly. Give it a rank beyond even a 1 GiB stack."""
+        result = self.receipt("fn tens(n:usize)->usize !{}\n  requires n<=100000000\n  decreases n\n= if n==0 then 0 else tens(n-1)+10\n\n"
                               "fn main()->usize !{}\n  ensures out==tens(2)\n= 20\n")
         self.assertEqual([(row["function"], row["proof"]["status"]) for row in result["functions"]], [("tens", "safe"), ("main", "proved")])
         self.assertEqual(self.checks(result)["proof"], ("passed", "The proof does not cover the recursion limit when a generated input calls tens directly."))

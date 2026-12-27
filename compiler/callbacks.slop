@@ -60,7 +60,9 @@ fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
 fn check_callback(mut self:Compiler,id d:usize)->Unit = {
  let params=child(d,1)
  let site=child(id,0)
- need(arity(id)==arity(params)+1,id,"wrong number of callback arguments")
+ if arity(id)!=arity(params)+1 {
+  report(source_span(NodeId(id)),"compile","wrong number of callback arguments","","",text(site),0)
+ }
  for i in 0..arity(params) {
   check_as(child(id,i+1),child_type(params,i),text(site),i+1)
  }

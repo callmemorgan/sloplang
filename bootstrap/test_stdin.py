@@ -92,6 +92,8 @@ fn main(in src:[u8])->Unit = {
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b"")
                 self.assertIn(b"input too large", result.stderr)
+                self.assertIn(b"stdin_chunk", result.stderr)
+                self.assertEqual(b"16 MiB" in result.stderr, limit is None)
 
     def test_read_error_precedes_main(self):
         self.build('fn main(in s:[u8])->usize = { print_line("started")\n0 }')

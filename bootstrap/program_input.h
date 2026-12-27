@@ -18,7 +18,9 @@ static void slop_release_entry(void) {
 
 static inline Bytes slop_entry_input(void) {
     require(atexit(slop_release_entry) == 0, "cannot register input cleanup");
-    Bytes source = read_stdin(SLOP_STDIN_LIMIT);
+    Bytes source = read_stdin_checked(SLOP_STDIN_LIMIT, SLOP_STDIN_LIMIT == 16u * 1024u * 1024u
+        ? "input too large: main(in src:[u8]) reads up to 16 MiB. Use stdin_chunk to read larger inputs."
+        : "input too large. Use stdin_chunk to read larger inputs.");
     slop_entry_storage = source.data;
     return source;
 }

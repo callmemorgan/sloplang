@@ -119,8 +119,12 @@ class CountCertificates(unittest.TestCase):
                 made = certify.certify(TREES, compiler=builds.COMPILER, output=self.proof,
                                        no_z3=local, target=target)
                 self.assertEqual(made["certificate"]["format"], certificates.COUNT_FORMAT)
-                self.assertEqual(made["obligations"], 50)
-                self.assertEqual(made["certificate"]["questions"], 60)
+                # WASI additionally bounds the initial rank at each public
+                # entry (tree, pair) and in main's call to tree.
+                bounds = 3 if target == WASI else 0
+                self.assertEqual(made["obligations"], 47 + bounds)
+                self.assertEqual(made["certificate"]["questions"], 57 + bounds)
+                self.assertEqual(made.get("requires_sufficient_stack", False), target == "native")
                 self.assertEqual(len(made["modules"]), 3)
                 doc = json.loads(self.proof.read_bytes())
                 questions = [(row["question"], "witness" in row) for row in doc["questions"]]

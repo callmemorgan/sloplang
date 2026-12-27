@@ -190,8 +190,8 @@ fn main()->Unit !{io} ensures stdout=="AAA" = {
     def test_an_acyclic_executable_and_an_open_library(self):
         code, report = self.verify(MAPPERS)
         self.assertNotIn(b"slop_stack_enter(", code)
-        self.assertIn(b"SLOP_RECURSION_LIMIT >= 512", code)
-        self.assertEqual(report["recursion_limit"], 512)
+        self.assertNotIn(b"SLOP_RECURSION_LIMIT", code)
+        self.assertNotIn("recursion_limit", report)
         self.entry.write_text("""pub type Step = static fn(u8)->u8 !{}
 pub fn apply(f:Step,n:u8)->u8 !{} ensures out==f(n) = f(n)
 """)

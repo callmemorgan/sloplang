@@ -127,6 +127,10 @@ def target_checks(program, report):
         if "supervision" in report["parallel"]:
             check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
                       '"proof worker layout mismatch");\n')
+    if report.get("requires_sufficient_stack"):
+        # A native proof checked descent without a ceiling on the initial
+        # rank. Don't let a counted runtime impose an unproved ceiling.
+        check += '#include "recursion.h"\n#ifdef SLOP_RECURSION_LIMIT\n#error "proof recursion limit mismatch"\n#endif\n'
     if "recursion_limit" in report:
         # The proof reserves space for every indirect call. In a closed
         # program the compiler may have ruled out every cycle and omitted

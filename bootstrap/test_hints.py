@@ -508,10 +508,36 @@ class HintTests(unittest.TestCase):
 
     def test_plain_text_names_the_types(self):
         source = "fn main()->Unit = print_line(3+f())\nfn f()->usize = 1"
-        self.assertIn("type mismatch (expected Bytes, got usize)", self.run_file(source).stderr)
+        self.assertIn("type mismatch (argument 1 of print_line, expected Bytes, got usize)", self.run_file(source).stderr)
         self.assertEqual(json.loads(self.run_file(source, "--json").stderr)["message"], "type mismatch")
         source = "type E = A | B\nfn f(e:E)->usize = match e { A => 1 }" + MAIN
-        self.assertRegex(self.run_file(source).stderr, r"\(missing \S*B\)$")
+        self.assertRegex(self.run_file(source).stderr, r"\(missing \S*B\)\n  fn f")
+
+    def test_ownership_messages_name_the_variable_with_or_without_proofs(self):
+        cases = (
+            ("row", "fn main()->Unit = {\n let row=Vec[u8]()\n let moved=move(row)\n print_num(row.len)\n}"),
+            ("xs", "fn f(in xs:Vec[u32])->Unit = { let mut copy=xs }" + MAIN),
+            ("xs", "fn f(mut xs:Vec[u32])->Unit = {\n let pair=xs[0..2]\n xs.set(2,pair[0]+pair[1])\n}" + MAIN),
+            ("xs", "fn f(in xs:[u32])->[u32] = xs[0..2]" + MAIN),
+            ("xs", "fn f(in xs:[u32])->Vec[u32] = xs[0..2]" + MAIN),
+            ("limit", "type Test = static fn(u32)->Bool !{}\nfn keep(limit:u32)->Test = |n| n>=limit" + MAIN),
+        )
+        for name, source in cases:
+            self.path.write_text(source)
+            for flags in ([], ["--no-verify"]):
+                with self.subTest(source=source, flags=flags):
+                    result = self.slop("check", *flags, self.path)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertRegex(result.stderr, rf"\b{name}\b")
+
+    def test_check_shows_the_signature_and_source_line_from_the_right_file(self):
+        (self.work / "helper.slop").write_text("pub fn first(in xs:[u8])->u8 = xs[0]\n")
+        self.path.write_text("use helper.{first}\nfn main()->Unit = print_num(first(false))\n")
+        for flags in ([], ["--no-verify"]):
+            result = self.slop("check", *flags, self.path)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("pub fn first(in xs:[u8])->u8", result.stderr)
+            self.assertIn("fn main()->Unit = print_num(first(false))", result.stderr)
 
     def test_imported_files(self):
         """The words come from the file with the mistake, as that file writes them."""

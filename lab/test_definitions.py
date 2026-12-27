@@ -64,8 +64,6 @@ MESSAGES = {
     "k_front": ("unsupported_proof", "yes takes the first element off votes. Take the last one off, as in "
                 "yes(votes[0..votes.len-1]). Then a loop from the front can prove it"),
     "shape": ("contract_type", "expected all(lo,hi,|i| condition)"),
-    "runs": ("recursion_limit", "yes needs an initial rank below 512 for this target. Compute it with a loop in a second "
-             "function that promises out==yes(..)"),
     "trap_measure": ("unsupported_proof", "f cannot use itself in its own contract. Make its body say what it means, as in "
                      "if n==0 then 0 else f(n-1)+1. Then move this code to a second function that promises out==f(..)"),
     "startbind": ("unsupported_proof", "cannot prove total of a slice that starts at an index of all(..) in this profile"),
@@ -198,7 +196,7 @@ pub fn value(x:i32)->i32 ensures out==neg(0,x) = 0
 
     def test_too_long_to_compute_is_not_a_confirmed_example(self):
         for no_z3 in (False, True):
-            failure = self.refuse(PROGRAMS["runs"][1], "recursion_limit", no_z3=no_z3)
+            failure = self.refuse(PROGRAMS["runs"][1], "recursion_limit", no_z3=no_z3, target="wasm32-wasi")
             self.assertNotIn("inputs", failure.fields)
             self.assertIn("evaluating a recursive call", failure.fields["detail"])
 

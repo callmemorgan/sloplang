@@ -10,6 +10,16 @@
 #endif
 #endif
 
+// GCC requires the threshold in the diagnostic name. Clang takes it
+// from the command line. Leave unrelated warnings at their usual level.
+#ifdef SLOP_CHECK_FRAMES
+#ifdef __clang__
+#pragma clang diagnostic error "-Wframe-larger-than"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic error "-Wframe-larger-than=262144"
+#endif
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -154,7 +164,7 @@ static inline size_t sl_rem(size_t a, size_t b) {
 
 // The buffer always has a valid base, including for empty input. At the
 // limit, read one byte to distinguish an exact fit from a truncated stream.
-static inline Bytes read_stdin(size_t limit) {
+static inline Bytes read_stdin_checked(size_t limit, const char *too_large) {
     slop_parent_only();
     if (limit > (size_t)PTRDIFF_MAX) limit = (size_t)PTRDIFF_MAX;
     size_t len = 0, capacity = limit < 4096 ? limit : 4096;
@@ -164,7 +174,7 @@ static inline Bytes read_stdin(size_t limit) {
         if (len == limit) {
             if (fgetc(stdin) != EOF) {
                 free(data);
-                require(false, "input too large");
+                require(false, too_large);
             }
             break;
         }
@@ -184,6 +194,10 @@ static inline Bytes read_stdin(size_t limit) {
         require(false, "input error");
     }
     return (Bytes){data, len};
+}
+
+static inline Bytes read_stdin(size_t limit) {
+    return read_stdin_checked(limit, "input too large");
 }
 
 // Return the first invalid byte range, or the length on success. The caller

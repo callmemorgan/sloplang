@@ -379,31 +379,42 @@ fn f(n:usize)->usize requires n<=10 ensures out==n = {
         self.verify(PARITY.replace("decreases n", "", 1), "recursive_call")
         self.native(PARITY)
 
-    def test_frame_limits_are_for_executable_entries_only(self):
-        for target, limit in [("native", 512), ("wasm32-wasi", 128)]:
-            def source(value):
-                return DOWN + f"fn main()->usize ensures out=={value} = down({value})"
-            code, report = self.verify(source(limit-1), target=target)
-            self.assertEqual(report["frames_per_group"], limit)
-            self.assertIn(f"SLOP_RECURSION_LIMIT >= {limit}".encode(), code)
-            issue = self.verify(source(limit), "recursion_limit", target=target)
-            self.assertEqual(issue["outcome"]["rank"], limit)
-            exposed = "pub " + source(1)
-            self.verify(exposed, "recursion_limit", target=target)
-            self.verify(exposed.replace("ensures out == n", f"requires n<{limit} ensures out == n"),
-                        target=target)
-        self.check(source(9999), "main")
-        self.native(source(511), 255)
+    def test_native_recursion_checks_descent_and_assumes_available_stack(self):
+        source = DOWN.replace("down", "deep") + "fn main()->usize ensures out==0 = deep(100000)-100000"
+        code, report = self.verify(source)
+        self.assertTrue(report["requires_sufficient_stack"])
+        self.assertNotIn("frames_per_group", report)
+        self.assertNotIn("recursion_limit", report)
+        self.assertIn("Assumes enough stack space for recursive calls", verified.describe(report, False))
+        self.assertIn(b"slop_stack_enter(", code)
+        self.native(source)
+        self.verify("pub " + source)
+        self.verify(source.replace("deep(n-1)", "deep(n)"), "recursive_decrease")
+        self.verify(source.replace("decreases n", ""), "recursive_call")
 
-    def test_nested_groups_share_the_available_frames(self):
+    def test_wasi_frame_limits_are_for_executable_entries_only(self):
+        def source(value):
+            return DOWN + f"fn main()->usize ensures out=={value} = down({value})"
+        code, report = self.verify(source(127), target="wasm32-wasi")
+        self.assertEqual(report["frames_per_group"], 128)
+        self.assertNotIn("requires_sufficient_stack", report)
+        self.assertIn(b"SLOP_RECURSION_LIMIT >= 128", code)
+        issue = self.verify(source(128), "recursion_limit", target="wasm32-wasi")
+        self.assertEqual(issue["outcome"]["rank"], 128)
+        exposed = "pub " + source(1)
+        self.verify(exposed, "recursion_limit", target="wasm32-wasi")
+        self.verify(exposed.replace("ensures out == n", "requires n<128 ensures out == n"), target="wasm32-wasi")
+        self.check(source(9999), "main")
+
+    def test_nested_groups_share_the_available_wasi_frames(self):
         both = DOWN + """
 fn outer(n:usize)->usize ensures out==n decreases n =
  if n==0 then down(0) else 1+outer(n-1)
-fn main()->usize ensures out==255 = outer(255)"""
-        _, result = self.verify(both)
-        self.assertEqual(result["frames_per_group"], 256)
-        self.verify(both.replace("255", "256"), "recursion_limit")
-        self.verify(both, "recursion_limit", target="wasm32-wasi")
+fn main()->usize ensures out==63 = outer(63)"""
+        _, result = self.verify(both, target="wasm32-wasi")
+        self.assertEqual(result["frames_per_group"], 64)
+        self.verify(both.replace("63", "64"), "recursion_limit", target="wasm32-wasi")
+        self.verify(both.replace("63", "100000"))
 
     def test_a_new_cycle_invalidates_an_unchanged_caller(self):
         cache = self.root / "cache"

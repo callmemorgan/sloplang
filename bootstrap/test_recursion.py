@@ -44,15 +44,18 @@ class RecursionTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return result.stdout
 
-    def native(self, source, limit=None, optimization="-O2", *flags):
+    def native(self, source, limit=None, optimization="-O2", *flags, harness=b""):
         exe = self.work / "program"
+        code = self.generated(source)
+        if harness:
+            code = b"#define main generated_main\n" + code + b"\n#undef main\n" + harness
         cc = shlex.split(os.environ.get("CC", "cc"))
         if limit is not None:
             cc.append(f"-DSLOP_RECURSION_LIMIT={limit}")
         cc += flags
         subprocess.run([*cc, "-std=c11", optimization, "-Wall", "-Wextra", "-Werror", "-pedantic",
                         "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       cwd=self.work, input=self.generated(source), check=True, timeout=60)
+                       cwd=self.work, input=code, check=True, timeout=60)
         return [exe]
 
     def check(self, command, output=b"", *, error=None, data=b"", stack=None):
@@ -73,8 +76,71 @@ class RecursionTests(unittest.TestCase):
     def test_native_boundary_and_deep_non_tail_recursion(self):
         command = self.native(DOWN)
         self.check([*command, "511"], b"511\n")
-        self.check([*command, "512"], error="down")
+        self.check([*command, "100000"], b"100000\n", stack=8 << 20)
         self.check([*command, "10000000"], error="down")
+
+    def test_native_tail_calls_on_main_and_workers(self):
+        # Run the real launcher so a missing optimization flag is visible.
+        source = self.work / "tail.slop"
+        exe = self.work / "tail"
+        for program, name, data in (
+                (b"fn spin()->usize = spin()\nfn main()->usize = spin()", "spin", b""),
+                (WORKERS.replace(b"walk(data,n-1)", b"walk(data,n)").replace(b"else 7)", b"else 0)"),
+                 "walk", (b"x" * (256 * 1024 - 1) + b"\n") * 12)):
+            with self.subTest(function=name):
+                source.write_bytes(program)
+                subprocess.run([ROOT / "slop", "build", "--no-verify", source, "-o", exe],
+                               env=dict(os.environ, SLOPC=str(SLOPC)), cwd=self.work, check=True, timeout=60)
+                self.check([exe, "1"], data=data, error=name)
+
+    def test_worker_discovers_its_own_stack_after_main(self):
+        # The caller can claim the first chunk itself. Force this runaway
+        # call onto another thread after main has cached its own limit.
+        program = b"fn spin()->usize = spin()\nfn main()->usize = spin()"
+        command = self.native(program, harness=b"""
+static void *run(void *arg) {
+    (void)sl_spin();
+    return arg;
+}
+int main(int argc, char **argv) {
+    slop_program_init(argc, argv);
+    slop_stack_enter("main");
+    slop_stack_leave();
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, run, NULL)) return 1;
+    return pthread_join(worker, NULL);
+}
+""")
+        self.check(command, error="spin")
+
+    def test_native_build_refuses_an_oversized_frame(self):
+        # Inject one non-leaf function into the launcher's C translation.
+        # An external call keeps the whole array live and out of the red zone.
+        entry = self.work / "large.slop"
+        entry.write_text("fn main()->Unit = ()\n")
+        compiler = self.work / "cc"
+        compiler.write_text("""#!/bin/sh
+for source; do
+    case "$source" in
+        *.c) cat >> "$source" <<'C'
+void too_large(void) {
+    char frame[262145];
+    if (fgets(frame, sizeof frame, stdin)) puts(frame);
+}
+C
+    esac
+done
+exec "$REAL_CC" "$@"
+""")
+        compiler.chmod(0o755)
+        exe = self.work / "large"
+        result = subprocess.run([ROOT / "slop", "build", "--no-verify", entry, "-o", exe],
+                                env=dict(os.environ, SLOPC=str(SLOPC), CC=str(compiler), REAL_CC=os.getenv("CC", "cc")),
+                                cwd=self.work, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"frame", result.stderr)
+        self.assertIn(b"262144", result.stderr)
+        self.assertFalse(exe.exists())
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux stack bounds")
     def test_small_stack_stops_before_the_configured_depth_limit(self):
@@ -100,7 +166,7 @@ class RecursionTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux stack bounds")
     def test_one_comparison_uses_the_stack_of_each_worker(self):
-        command = self.native(WORKERS, 1, "-O0", "-DSLOP_RECURSION_BY_STACK")
+        command = self.native(WORKERS, optimization="-O0")
         data = (b"x" * (256 * 1024 - 1) + b"\n") * 12
         # The limit of the process sets the size of each worker's stack. Without
         # one, glibc gives a worker only 2 MiB.

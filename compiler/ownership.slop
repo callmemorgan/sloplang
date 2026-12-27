@@ -18,7 +18,9 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   need(arity(value)==2 && is_kind(child(value,1),KVariable),value,"move requires an owner name")
   let arg=child(value,1)
   let t=binding_type(spelling(arg,0))
-  need(t!=TByteLoan && !vector_loan(t) && !record_loan(t) && !slice_loan(t),value,"cannot move a borrowed owner")
+  if t==TByteLoan || vector_loan(t) || record_loan(t) || slice_loan(t) {
+   report(source_span(NodeId(value)),"compile","cannot move a borrowed owner","",spelling(arg,0),"",0)
+  }
   need(owner(t),arg,"move requires an owner")
   check(arg,t)
   annotate(value,t)
@@ -139,7 +141,9 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
     let prior=child(scope,i)
     if is_binding(node_kind(prior)) && owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) { same=true }
    }
-   need(same,expr,"move requires an owner from this block")
+   if !same {
+    report(source_span(NodeId(expr)),"compile","move requires an owner from this block","",spelling(source,0),"",0)
+   }
   }
   if !is_kind(site,KReturn) || !binds_name(site,spelling(source,0)) {
    for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,AfterMove) }

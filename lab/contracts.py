@@ -758,11 +758,11 @@ class Program:
         if self.unused:
             graph = {s: tuple(t for t in calls if t not in self.unused) for s, calls in graph.items() if s not in self.unused}
             _, _, layers = proof_order(graph)
-        limit = 128 if target == "wasm32-wasi" else 512
-        # A group consumes one guarded frame per call, down to rank zero.
-        # Reserve disjoint allowances for nested groups on a single stack.
-        self.frame_budget = limit // layers if deployed and layers else 0
-        if deployed and self.static.sites:
+        # Native calls check available stack space. Only WASI counts frames
+        # and needs disjoint allowances for nested recursive groups.
+        limit = 128 if deployed and target == "wasm32-wasi" else 0
+        self.frame_budget = limit // layers if layers else 0
+        if limit and self.static.sites:
             available = frame_allowance(graph, self.recursive, self.static.sites, limit)
             if not available:
                 caller, sites = next(iter(self.static.sites.items()))
@@ -777,7 +777,7 @@ class Program:
             if name in self.recursive:
                 if not fn.measures:
                     self.reject(fn, fn.node.args[0], "recursive_call", "recursive functions need a decreases clause")
-                if deployed and not self.frame_budget and name not in self.unused:
+                if limit and not self.frame_budget and name not in self.unused:
                     self.reject(fn, fn.measures[0], "recursion_limit", "too many nested recursive groups")
         if cache is not None:
             cache.prepare(self, solver)
@@ -813,7 +813,8 @@ class Program:
             "obligations": sum(row["obligations"] for row in reports),
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
-            **({"recursion_limit": limit} if deployed and (self.frame_budget or self.static.sites) else {}),
+            **({"requires_sufficient_stack": True} if deployed and not limit and layers else {}),
+            **({"recursion_limit": limit} if limit and (self.frame_budget or self.static.sites) else {}),
             **({"frames_per_group": self.frame_budget} if self.frame_budget else {}),
             **({"solver": solver} if solver else {}),
             **({"retry_routes": sorted(self.retry_routes)} if self.retry_routes else {}),

@@ -42,8 +42,12 @@ fn code_render_end(mut self:Compiler,id:usize,fmt:Bytes,start:usize)->Unit = ()
 fn code_site(mut self:Compiler,kind node start end:usize)->Unit = ()
 fn resolve_filter(mut self:Compiler,id params:usize)->Unit = error_at(id,"use the live compiler for filters")
 fn resolve_library_call(mut self:Compiler,node:usize)->Unit = error_at(node,"unknown function")
-fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit =
- report(source_span(site),"missing_case","non-exhaustive match",variant_name(decl.raw,index.raw),"","",0)
+fn missing_cases(mut self:Compiler,site decl:NodeId,cases:MatchCases)->Unit = {
+ for i in 1..arity(decl.raw) {
+  let name=variant_name(decl.raw,i)
+  if claim_case(cases,name)!=0 { report(source_span(site),"missing_case","non-exhaustive match",name,"","",0) }
+ }
+}
 fn core_mode(in self:Compiler)->Bool = false
 fn contracts_allowed(in self:Compiler)->Bool = false
 fn proven_progress(in self:Compiler,id measure:usize)->Bool = false

@@ -60,7 +60,7 @@ Write `s:Bytes`, `n:usize` and `in xs:Vec[T]`. Leave out `in` at the call. Name 
 
 An optional effect row after the result type includes effects from called functions. Creating or growing a vector or building text needs `!{alloc,state}`. Changes to vectors or `mut` parameters need `state`, printing needs `io`, and `main` with `src` needs `alloc`. Write `!{}` for none. Extra effects can fail too. For `missing effect`, drop the row on that function and its callers.
 
-More than 512 active recursive calls stop the program, so visit a sequence in a loop.
+On Linux and macOS, recursive calls check how much stack space is left. WASI allows 128 active calls.
 
 ## Conditions and loops
 
@@ -388,7 +388,7 @@ fn odd(n:u8)->Bool !{}
 = if n==0 then false else even(n-1)
 ```
 
-Write `decreases n` as the last line before `=`. The measure must never be negative, and every recursive call has to make it smaller. Then the proof can use the promise of the inner call. A measure that can reach 512 is refused.
+Write `decreases n` as the last line before `=`. The measure must never be negative, and every recursive call has to make it smaller. Then the proof can use the promise of the inner call. A native proof assumes enough stack space for recursive calls.
 
 ## Bits, rules and output in proofs
 

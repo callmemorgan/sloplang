@@ -137,24 +137,20 @@ fn main(in s:[u8])->usize ensures out==0 = if sum_chunks(s,10,0,10,visit)==s.len
         self.entry.write_text(source)
         return self.query("main", expect=1)
 
-    def test_recursive_visitor_requires_a_bounded_initial_stack(self):
+    def test_recursive_visitor_assumes_available_stack(self):
         source = """fn down(k:usize)->usize ensures out==0 decreases k = if k==0 then 0 else down(k-1)
 fn visit(ctx:usize,part:Bytes,offset:usize)->usize ensures out==0 = down(ctx)
 fn main()->usize ensures out==0 = sum_chunks("a",10,3,512,visit)
 """
-        self.verify(source, "recursion_limit")
-        # The helper accepts arbitrary ctx. Its frame bound must be
-        # established by the worker itself, independent of the current job.
-        self.verify(source.replace(",512,", ",511,"), "recursion_limit")
-        self.verify(source.replace(",512,", ",511,").replace(
-            "ensures out==0 = down(ctx)", "requires ctx<512 ensures out==0 = down(ctx)"))
+        self.assertTrue(self.verify(source)[1]["requires_sufficient_stack"])
+        self.verify(source.replace("down(k-1)", "down(k)"), "recursive_decrease")
         recursive = """fn visit(ctx:usize,part:Bytes,offset:usize)->usize
  ensures out==0 decreases ctx
 = if ctx==0 then 0 else visit(ctx-1,part,offset)
 fn main()->usize ensures out==0 = sum_chunks("a",10,3,512,visit)
 """
-        self.verify(recursive, "recursion_limit")
-        self.verify(recursive.replace(",512,", ",511,"))
+        self.assertTrue(self.verify(recursive)[1]["requires_sufficient_stack"])
+        self.verify(recursive.replace("visit(ctx-1", "visit(ctx"), "recursive_decrease")
 
     def test_counting_every_subrange_including_nonzero_offsets(self):
         source = COUNT.split("fn main")[0] + """fn f(in s:[u8],i:usize)->usize

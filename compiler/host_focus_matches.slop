@@ -8,12 +8,39 @@ fn selected_sum(in self:Compiler,decl:NodeId)->Bool =
  if self.match_subject.raw==0 then is_kind(decl.raw,KTypeApply)
  else decl==self.match_subject || template_of(decl.raw)==self.match_subject.raw
 
-fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit = {
- let name=variant_name(decl.raw,index.raw)
- if self.config.query.matches && selected_sum(decl) then {
-  let label=if is_kind(decl.raw,KTypeApply) then name else original(child(child(decl.raw,index.raw),0))
-  self.omissions.push(MissingArm(site,label))
- } else report(source_span(site),"missing_case","non-exhaustive match",name,"","",0)
+// Keep the first missing case in the original JSON fields. Report all
+// omissions in declaration order, including cases in shared arms.
+fn missing_cases(mut self:Compiler,site decl:NodeId,cases:WordMap)->Unit = {
+ let query=self.config.query.matches && selected_sum(decl)
+ let names=buffer()
+ let mut first=""
+ for i in 1..arity(decl.raw) {
+  let name=variant_name(decl.raw,i)
+  if map_get(cases,name)!=0 {
+   if query then {
+    let label=if is_kind(decl.raw,KTypeApply) then name else original(child(child(decl.raw,i),0))
+    self.omissions.push(MissingArm(site,label))
+   } else {
+    let label=display_name(name)
+    if first=="" then { first=label } else buf_append(names,", ")
+    if self.config.json then json_string(names,label) else buf_append(names,label)
+   }
+  }
+ }
+ if !query {
+  let span=source_span(site)
+  select_source(span.file.raw)
+  let dst=begin_diagnostic("compile",span.start.raw,span.end.raw,"missing_case","non-exhaustive match")
+  if self.config.json then {
+   json_detail(dst,"expected",first)
+   json_detail(dst,"missing",first)
+   buf_append(dst,",\"missing_cases\":[")
+   buf_append(dst,buf_bytes(names))
+   buf_append(dst,"]")
+  } else buf_append(dst,sentence(" (missing ",buf_bytes(names),")"))
+  diagnostic_context(dst,"",diagnostic_line(node_source(span.file.raw),span.start.raw))
+  finish_diagnostic(dst)
+ }
 }
 
 fn focus_site(in self:Compiler,dst:Buffer,first:WordMap,fn_id site:NodeId,number:usize)->Unit = {

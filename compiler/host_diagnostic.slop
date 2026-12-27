@@ -500,10 +500,13 @@ fn syntax_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)-
  else {
   let dst=begin_diagnostic(category,start,end,"",place_text(start,text))
   if self.config.json && category=="syntax" { json_detail(dst,"expected",message) }
+  let src=self.input
+  if category=="syntax" && message=="identifier" && src[start..end]=="[" && ends_with(src[0..self.last_end],"->") {
+   diagnostic_context(dst,"",diagnostic_line(src,start))
+  }
   let edge=self.replacement_end.raw
   if self.editing && category=="syntax" && start>=edge && end>edge {
    self.boundary_issue=buf_bytes(dst)
-   let src=self.input
    self.input=src[self.edit_outer.raw..edge]
    self.stack.clear()
    parse_input()
@@ -597,6 +600,77 @@ fn effect_path(in self:Compiler,dst:Buffer,label:Bytes)->Unit = if self.via_path
  } else buf_append(dst,if self.via_truncated then " -> ...)" else ")")
 }
 
+// Keep quotes short and on one line. A comment or string in the source
+// must never send terminal controls to the reader.
+fn diagnostic_line(src:Bytes,at:usize)->Bytes = {
+ let mut lo=at
+ while lo>0 && at-lo<160 && !contains("\r\n",src[lo-1]) decreases lo { lo=lo-1 }
+ let mut hi=at
+ while hi<src.len && hi-lo<=160 && !contains("\r\n",src[hi]) decreases src.len-hi { hi=hi+1 }
+ let line=src[skip_any(src[0..hi],lo," \t")..hi]
+ if hi-lo>160 || at-lo==160 || !one_line(line) || contains(line,127) then "" else line
+}
+
+// Keep parameter names and modes, even when the declaration wraps.
+// Comments between tokens never become part of a printed signature.
+fn diagnostic_header(in self:Compiler,d:usize)->Bytes = {
+ let src=node_source(module_of(d))
+ let result=if generic(d) then 3 else 2
+ let last=if (is_kind(d,KCallback) || arity(d)>result+2) && is_kind(child(d,result+1),KEffects) then result+1 else result
+ let header=src[outer_start(d)..source_end(child(d,last))]
+ let dst=buffer()
+ let mut i=0
+ while i<header.len && buf_size(dst)<160 decreases header.len-i {
+  let t=look(header,i)
+  if t.start!=i { buf_append(dst," ") }
+  buf_append(dst,header[t.start..t.end])
+  i=t.end
+ }
+ if buf_size(dst)>160 || i<header.len then "" else buf_take_bytes(dst)
+}
+
+fn diagnostic_signature(in self:Compiler,name:Bytes)->Bytes = {
+ let known=declaration_id(name,false)
+ let d=if known==0 then callable_template(name) else known
+ let callback=callback_id(binding_type(name))
+ let mut label=""
+ if d!=0 && is_kind(d,KFunction) && !lambda_function(d) then { label=diagnostic_header(d) }
+ else if callback!=0 then { label=diagnostic_header(callback) }
+ else if !compiler_mode() && integer_primitive(name) then {
+  label=sentence(name,"(integer)->",if integer_output(name) then "Unit" else name)
+ } else if return_type(name)!=TUnknown {
+  let dst=buffer()
+  buf_append(dst,display_name(name))
+  buf_append(dst,"(")
+  if has_self(name) { buf_append(dst,"self:") }
+  let mut i=0
+  while i<arg_count(name) && buf_size(dst)<160 decreases arg_count(name)-i {
+   if i!=0 { buf_append(dst,",") }
+   buf_append(dst,display_name(diagnostic_type(argument_type(name,i))))
+   i=i+1
+  }
+  buf_append(dst,")->")
+  buf_append(dst,display_name(diagnostic_type(return_type(name))))
+  if buf_size(dst)<=160 { label=buf_take_bytes(dst) }
+ }
+ label
+}
+
+fn diagnostic_context(in self:Compiler,dst:Buffer,signature line:Bytes)->Unit = {
+ if self.config.json then {
+  json_detail(dst,"signature",signature)
+  json_detail(dst,"source_line",line)
+ } else {
+  if signature!="" { diagnostic_quote(dst,signature) }
+  if line!="" { diagnostic_quote(dst,line) }
+ }
+}
+
+fn diagnostic_quote(dst:Buffer,line:Bytes)->Unit = {
+ buf_append(dst,"\n  ")
+ buf_append(dst,line)
+}
+
 fn problem(mut self:Compiler,file start end:usize,code message expected actual callee:Bytes,argument:usize)->Unit = {
  ensure(if module_count()>0 then file<module_count() else file==0,"invalid diagnostic file")
  let src=node_source(file)
@@ -605,24 +679,37 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
  let want=display_name(expected)
  let got=display_name(actual)
  let target=display_name(callee)
+ // Keep the diagnostic code stable for errors that predate named details.
+ let named=code=="compile" && got!="" && want==""
+ let call=(code=="compile" && target!="") || code=="argument_type" || code=="receiver_type" || code=="borrow_mode"
  let dst=begin_diagnostic("compile",start,end,code,message)
  if self.config.json {
   json_detail(dst,"expected",want)
   json_detail(dst,"actual",got)
   json_detail(dst,"callee",target)
   if argument>0 { driver_number(dst,",\"argument\":",argument) }
-  if code=="missing_case" { json_detail(dst,"missing",want) }
   if code=="receiver_type" { json_detail(dst,"receiver","self") }
- } else if want!="" && self.via_path.len==0 && !explains(message) {
-  buf_append(dst,if code=="missing_case" then " (missing " else " (expected ")
-  buf_append(dst,want)
-  if got!="" {
-   buf_append(dst,", got ")
-   buf_append(dst,got)
+ } else if self.via_path.len==0 && !explains(message) {
+  if code=="use_after_move" then buf_append(dst,sentence(" of '",got,"'"))
+  else if code=="lambda_capture" || code=="loan_conflict" || named then
+   buf_append(dst,sentence(" ('",if code=="lambda_capture" then target else got,"')"))
+  else if want!="" {
+   buf_append(dst," (")
+   if argument>0 then {
+    driver_number(dst,"argument ",argument)
+    buf_append(dst,sentence(" of ",target,", "))
+   } else if code=="receiver_type" { buf_append(dst,sentence("self for ",target,", ")) }
+   buf_append(dst,"expected ")
+   buf_append(dst,want)
+   if got!="" { buf_append(dst,join_bytes(", got ",got)) }
+   buf_append(dst,")")
   }
-  buf_append(dst,")")
  }
  effect_path(dst,if explains(message) then "" else if code=="missing_effect" then want else got)
+ if !explains(message) && (call || code=="type_mismatch" || code=="use_after_move" || code=="loan_conflict" || code=="lambda_capture" || named) {
+  let signature=if call && callee!="" then diagnostic_signature(callee) else ""
+  diagnostic_context(dst,signature,diagnostic_line(src,start))
+ }
  finish_diagnostic(dst)
 }
 
