@@ -1,0 +1,1915 @@
+// Unified proof-kernel Problem engine covering all four clause-building levels:
+//   LLinear      -> integer_kernel.Problem
+//   LModel       -> product_kernel.ModelProblem
+//   LSource      -> division_kernel.Problem (extends product_kernel.Problem)
+//   LInstruction -> division_kernel.InstructionProblem
+//
+// Preserves exact variable, atom, clause, bound, product, choice, division,
+// and derived-row ordering so every certificate index matches Python and Lean.
+
+use std.option.{Option}
+use tools.native_kernel.ast.{Node,NodeList,j_arr,j_num,j_usize,max_depth,max_nodes,max_rows}
+use tools.native_kernel.bigint.{BigPool,Fail,Num,buf_push_usize,num_add_bounded,num_append_key,num_check,num_cmp,num_eq,num_is_neg,num_is_pos,num_is_zero,num_mul,num_mul_bounded,num_neg,num_neg_one,num_one,num_sign,num_to_usize,num_trunc_div,num_zero}
+use tools.native_kernel.form.{FSpan,FormPool,TermEntry,form_append_sorted_key,form_coef_of,form_const,form_const_of,form_eliminate,form_empty,form_eq,form_impossible,form_is_const,form_linear,form_neg,form_normalize,form_opposite,form_pool,form_var,form_var_coeff,form_var_const,form_var_count}
+use tools.native_kernel.json.{JSpan,JVal,JsonDoc}
+
+pub type Level = LLinear | LModel | LSource | LInstruction
+
+fn level_rank(lv:Level)->usize = match lv {
+  LLinear => 0,
+  LModel => 1,
+  LSource => 2,
+  LInstruction => 3
+}
+
+pub fn use_budget(mut budget:i64,n:usize)->Result[Unit,Fail] = {
+  let cost=i64(n)
+  if budget<cost {
+    budget=-1
+    return Err(Fail)
+  }
+  budget=budget-cost
+  Ok()
+}
+
+pub type CSpan = {start:usize,len:usize}
+type Term = TForm(FSpan) | TLit(i64)
+pub type ChoiceRec = {var:usize,test:i64,yes:FSpan,no:FSpan}
+pub type ProdRec = {x:usize,y:usize,var:usize}
+pub type DivRec = {signed:Bool,a:FSpan,d:FSpan,q:FSpan,r:FSpan}
+
+pub type ProblemState = {
+  level:Level,
+  atoms:usize,
+  variables:usize,
+  fp:FormPool,
+  clauses:Vec[CSpan],
+  clause_lits:Vec[i64],
+  bounds_atom:Vec[usize],
+  bounds_form:Vec[FSpan],
+  bound_of:Vec[usize],
+  predicates:WordMap,
+  quot_map:WordMap,
+  quot_q:Vec[FSpan],
+  quot_r:Vec[FSpan],
+  products:Vec[ProdRec],
+  prod_map:WordMap,
+  choices:Vec[ChoiceRec],
+  choice_of:Vec[usize],
+  divisions:Vec[DivRec],
+  div_map:WordMap,
+  key_buf:Buffer
+}
+
+fn new_problem(level:Level)->ProblemState = {
+  let mut bound_of=Vec[usize]()
+  bound_of.push(0)
+  bound_of.push(0)
+  let mut choice_of=Vec[usize]()
+  choice_of.push(0)
+  let mut clauses=Vec[CSpan]()
+  let mut clause_lits=Vec[i64]()
+  clause_lits.push(1)
+  clauses.push(CSpan(0,1))
+  ProblemState(
+    level,1,0,form_pool(),move(clauses),move(clause_lits),
+    Vec[usize](),Vec[FSpan](),move(bound_of),word_map(),
+    word_map(),Vec[FSpan](),Vec[FSpan](),
+    Vec[ProdRec](),word_map(),
+    Vec[ChoiceRec](),move(choice_of),
+    Vec[DivRec](),word_map(),buffer()
+  )
+}
+
+fn lit_atom(lit:i64)->usize = usize(if lit<0 then -lit else lit)
+
+fn encode_lit(lit:i64)->usize = {
+  let a=lit_atom(lit)
+  if lit>0 then a*2 else a*2+1
+}
+
+fn decode_lit(code:usize)->i64 = {
+  let a=i64(code/2)
+  if code%2==0 then a else -a
+}
+
+fn new_atom(mut st:ProblemState)->i64 = {
+  st.atoms=st.atoms+1
+  st.bound_of.push(0)
+  i64(st.atoms)
+}
+
+fn new_var(mut st:ProblemState)->usize = {
+  st.variables=st.variables+1
+  st.choice_of.push(0)
+  st.variables
+}
+
+fn push_unique_lit(mut lits:Vec[i64],start:usize,lit:i64)->Unit = {
+  for j in start..lits.len {
+    if lits[j]==lit { return () }
+  }
+  lits.push(lit)
+}
+
+fn add_clause(mut st:ProblemState,in lits:Vec[i64])->Result[Unit,Fail] = {
+  if st.clauses.len>=max_rows() { return Err(Fail) }
+  let start=st.clause_lits.len
+  for i in 0..lits.len {
+    push_unique_lit(mut st.clause_lits,start,lits[i])
+  }
+  st.clauses.push(CSpan(start,st.clause_lits.len-start))
+  Ok()
+}
+
+fn add_clause1(mut st:ProblemState,a:i64)->Result[Unit,Fail] = {
+  if st.clauses.len>=max_rows() { return Err(Fail) }
+  let start=st.clause_lits.len
+  st.clause_lits.push(a)
+  st.clauses.push(CSpan(start,1))
+  Ok()
+}
+
+fn add_clause2(mut st:ProblemState,a b:i64)->Result[Unit,Fail] = {
+  if st.clauses.len>=max_rows() { return Err(Fail) }
+  let start=st.clause_lits.len
+  st.clause_lits.push(a)
+  if b!=a { st.clause_lits.push(b) }
+  st.clauses.push(CSpan(start,st.clause_lits.len-start))
+  Ok()
+}
+
+fn p_both(mut st:ProblemState,in args:Vec[i64])->Result[i64,Fail] = {
+  let mut uniq=Vec[i64]()
+  for i in 0..args.len {
+    let lit=args[i]
+    if lit==-1 { return Ok(-1) }
+    if lit==1 { continue }
+    let mut dup=false
+    for j in 0..uniq.len {
+      if uniq[j]==-lit { return Ok(-1) }
+      if uniq[j]==lit {
+        dup=true
+        break
+      }
+    }
+    if !dup { uniq.push(lit) }
+  }
+  if uniq.len==0 { return Ok(1) }
+  if uniq.len==1 { return Ok(uniq[0]) }
+  // Sort ascending by signed literal value (exact match to Python sorted(literals)).
+  for i in 1..uniq.len {
+    let cur=uniq[i]
+    let mut j=i
+    while j>0 && uniq[j-1]>cur decreases j {
+      uniq.set(j,uniq[j-1])
+      j=j-1
+    }
+    uniq.set(j,cur)
+  }
+  let r=new_atom(mut st)
+  for i in 0..uniq.len {
+    add_clause2(mut st,-r,uniq[i])?
+  }
+  let mut back=Vec[i64]()
+  back.push(r)
+  for i in 0..uniq.len { back.push(-uniq[i]) }
+  add_clause(mut st,back)?
+  Ok(r)
+}
+
+fn p_either(mut st:ProblemState,in args:Vec[i64])->Result[i64,Fail] = {
+  let mut negs=Vec[i64]()
+  for i in 0..args.len { negs.push(-args[i]) }
+  let res=p_both(mut st,negs)?
+  Ok(-res)
+}
+
+fn p_either2(mut st:ProblemState,a b:i64)->Result[i64,Fail] = {
+  let mut args=Vec[i64]()
+  args.push(a)
+  args.push(b)
+  p_either(mut st,args)
+}
+
+fn p_both2(mut st:ProblemState,a b:i64)->Result[i64,Fail] = {
+  let mut args=Vec[i64]()
+  args.push(a)
+  args.push(b)
+  p_both(mut st,args)
+}
+
+fn p_le(mut st:ProblemState,mut bp:BigPool,a b:FSpan)->Result[i64,Fail] = {
+  let diff=form_linear(mut st.fp,mut bp,a,b,num_one(),num_neg_one())?
+  let row=form_normalize(mut st.fp,mut bp,diff)?
+  if row.len==0 { return Ok(1) }
+  if row.len==1 && st.fp.entries[row.start].var==0 {
+    return Ok(if form_impossible(st.fp,bp,row) then -1 else 1)
+  }
+  buf_clear(st.key_buf)
+  form_append_sorted_key(st.fp,mut bp,row,false,false,st.key_buf)
+  let rkey=buf_bytes(st.key_buf)
+  if map_has(st.predicates,rkey) {
+    return Ok(decode_lit(map_get(st.predicates,rkey)))
+  }
+  let atom=new_atom(mut st)
+  let au=usize(atom)
+  let bidx=st.bounds_atom.len
+  st.bounds_atom.push(au)
+  st.bounds_form.push(row)
+  st.bound_of.set(au,bidx+1)
+  map_put(st.predicates,rkey,encode_lit(atom))
+  let opp=form_opposite(mut st.fp,mut bp,row)?
+  buf_clear(st.key_buf)
+  form_append_sorted_key(st.fp,mut bp,opp,false,false,st.key_buf)
+  let okey=buf_bytes(st.key_buf)
+  map_put(st.predicates,okey,encode_lit(-atom))
+  Ok(atom)
+}
+
+fn p_imply(mut st:ProblemState,in guards:Vec[i64],in claims:Vec[i64])->Result[Unit,Fail] = {
+  for i in 0..guards.len {
+    if guards[i]==-1 { return Ok() }
+  }
+  for ci in 0..claims.len {
+    let claim=claims[ci]
+    if claim==1 { continue }
+    if st.clauses.len>=max_rows() { return Err(Fail) }
+    let start=st.clause_lits.len
+    for gi in 0..guards.len {
+      if guards[gi]!=1 { push_unique_lit(mut st.clause_lits,start,-guards[gi]) }
+    }
+    push_unique_lit(mut st.clause_lits,start,claim)
+    st.clauses.push(CSpan(start,st.clause_lits.len-start))
+  }
+  Ok()
+}
+
+fn p_imply1(mut st:ProblemState,in guards:Vec[i64],claim:i64)->Result[Unit,Fail] = {
+  if claim==1 { return Ok() }
+  for i in 0..guards.len {
+    if guards[i]==-1 { return Ok() }
+  }
+  if st.clauses.len>=max_rows() { return Err(Fail) }
+  let start=st.clause_lits.len
+  for gi in 0..guards.len {
+    if guards[gi]!=1 { push_unique_lit(mut st.clause_lits,start,-guards[gi]) }
+  }
+  push_unique_lit(mut st.clause_lits,start,claim)
+  st.clauses.push(CSpan(start,st.clause_lits.len-start))
+  Ok()
+}
+
+// Product expansion (matches product_kernel.ModelProblem.expand).
+// Returns Option[FSpan]: None only when create==false and a monomial is missing.
+fn p_expand(mut st:ProblemState,mut bp:BigPool,left right:FSpan,create:Bool,mut budget:i64)->Result[Option[FSpan],Fail] = {
+  use_budget(mut budget,1+left.len*right.len)?
+  let mut out=Vec[TermEntry]()
+  for i in 0..left.len {
+    let lx=st.fp.entries[left.start+i]
+    for j in 0..right.len {
+      let ry=st.fp.entries[right.start+j]
+      let mut k:usize=0
+      if lx.var!=0 && ry.var!=0 {
+        let lo=if lx.var<ry.var then lx.var else ry.var
+        let hi=if lx.var<ry.var then ry.var else lx.var
+        buf_clear(st.key_buf)
+        buf_push_usize(st.key_buf,lo)
+        buf_push_usize(st.key_buf,hi)
+        let pkey=buf_bytes(st.key_buf)
+        if map_has(st.prod_map,pkey) {
+          k=map_get(st.prod_map,pkey)
+        } else {
+          if !create { return Ok(None) }
+          if st.products.len>=max_nodes() { return Err(Fail) }
+          k=new_var(mut st)
+          st.products.push(ProdRec(lo,hi,k))
+          map_put(st.prod_map,pkey,k)
+        }
+      } else {
+        k=if lx.var!=0 then lx.var else ry.var
+      }
+      let prod=num_mul(mut bp,lx.coeff,ry.coeff)
+      let mut found=false
+      let mut pos:usize=0
+      for idx in 0..out.len {
+        if out[idx].var==k {
+          found=true
+          pos=idx
+          break
+        }
+      }
+      if found {
+        let sum=num_add_bounded(mut bp,out[pos].coeff,prod)?
+        out.set(pos,TermEntry(k,sum))
+      } else {
+        let checked=num_check(bp,prod)?
+        out.push(TermEntry(k,checked))
+      }
+    }
+  }
+  let start=st.fp.entries.len
+  for idx in 0..out.len {
+    if !num_is_zero(out[idx].coeff) { st.fp.entries.push(out[idx]) }
+  }
+  Ok(Some(FSpan(start,st.fp.entries.len-start)))
+}
+
+fn p_floor_rules(mut st:ProblemState,mut bp:BigPool,a d q r difference:FSpan)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  let one=form_const(mut st.fp,bp,num_one())?
+  let pos=-p_le(mut st,mut bp,d,empty)?
+  let nonneg=p_le(mut st,mut bp,empty,a)?
+
+  let mut g1=Vec[i64]()
+  g1.push(pos)
+  let mut c1=Vec[i64]()
+  c1.push(p_le(mut st,mut bp,difference,r)?)
+  c1.push(p_le(mut st,mut bp,r,difference)?)
+  c1.push(p_le(mut st,mut bp,empty,r)?)
+  c1.push(-p_le(mut st,mut bp,d,r)?)
+  p_imply(mut st,g1,c1)?
+
+  let mut g2=Vec[i64]()
+  g2.push(pos)
+  g2.push(nonneg)
+  let mut c2=Vec[i64]()
+  c2.push(p_le(mut st,mut bp,empty,q)?)
+  c2.push(p_le(mut st,mut bp,q,a)?)
+  c2.push(p_le(mut st,mut bp,r,a)?)
+  p_imply(mut st,g2,c2)?
+
+  let mut g3=Vec[i64]()
+  g3.push(pos)
+  g3.push(-nonneg)
+  let mut c3=Vec[i64]()
+  c3.push(p_le(mut st,mut bp,a,q)?)
+  c3.push(-p_le(mut st,mut bp,empty,q)?)
+  p_imply(mut st,g3,c3)?
+
+  let mut g4=Vec[i64]()
+  g4.push(pos)
+  g4.push(p_le(mut st,mut bp,d,one)?)
+  let mut c4=Vec[i64]()
+  c4.push(p_le(mut st,mut bp,q,a)?)
+  c4.push(p_le(mut st,mut bp,a,q)?)
+  c4.push(p_le(mut st,mut bp,r,empty)?)
+  p_imply(mut st,g4,c4)?
+
+  let mut g5=Vec[i64]()
+  g5.push(pos)
+  g5.push(nonneg)
+  g5.push(-p_le(mut st,mut bp,d,a)?)
+  let mut c5=Vec[i64]()
+  c5.push(p_le(mut st,mut bp,q,empty)?)
+  c5.push(p_le(mut st,mut bp,a,r)?)
+  p_imply(mut st,g5,c5)?
+
+  let mut g6=Vec[i64]()
+  g6.push(nonneg)
+  g6.push(-p_le(mut st,mut bp,d,one)?)
+  let two_q=form_linear(mut st.fp,mut bp,q,empty,Small(2),num_one())?
+  let l6=p_le(mut st,mut bp,two_q,a)?
+  p_imply1(mut st,g6,l6)?
+  Ok()
+}
+
+fn p_truncate_case(mut st:ProblemState,mut bp:BigPool,sign:i64,x y quotient remainder:FSpan)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  let one=form_const(mut st.fp,bp,num_one())?
+  let valid=-p_le(mut st,mut bp,y,empty)?
+
+  let mut g1=Vec[i64]()
+  g1.push(sign)
+  g1.push(valid)
+  let mut c1=Vec[i64]()
+  c1.push(p_le(mut st,mut bp,empty,quotient)?)
+  c1.push(p_le(mut st,mut bp,quotient,x)?)
+  c1.push(p_le(mut st,mut bp,empty,remainder)?)
+  c1.push(p_le(mut st,mut bp,remainder,x)?)
+  c1.push(-p_le(mut st,mut bp,y,remainder)?)
+  p_imply(mut st,g1,c1)?
+
+  let unit=p_le(mut st,mut bp,y,one)?
+  let mut g2=Vec[i64]()
+  g2.push(sign)
+  g2.push(valid)
+  g2.push(unit)
+  let mut c2=Vec[i64]()
+  c2.push(p_le(mut st,mut bp,x,quotient)?)
+  c2.push(p_le(mut st,mut bp,remainder,empty)?)
+  p_imply(mut st,g2,c2)?
+
+  let mut g3=Vec[i64]()
+  g3.push(sign)
+  g3.push(valid)
+  g3.push(-unit)
+  g3.push(-p_le(mut st,mut bp,x,empty)?)
+  let l3=-p_le(mut st,mut bp,x,quotient)?
+  p_imply1(mut st,g3,l3)?
+
+  let mut g4=Vec[i64]()
+  g4.push(sign)
+  g4.push(valid)
+  g4.push(-p_le(mut st,mut bp,y,x)?)
+  let mut c4=Vec[i64]()
+  c4.push(p_le(mut st,mut bp,quotient,empty)?)
+  c4.push(p_le(mut st,mut bp,x,remainder)?)
+  p_imply(mut st,g4,c4)?
+  Ok()
+}
+
+fn p_truncate_rules(mut st:ProblemState,mut bp:BigPool,a d q r:FSpan)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  let neg_a=form_neg(mut st.fp,mut bp,a)?
+  let neg_d=form_neg(mut st.fp,mut bp,d)?
+  let neg_q=form_neg(mut st.fp,mut bp,q)?
+  let neg_r=form_neg(mut st.fp,mut bp,r)?
+
+  let sign_pos=p_le(mut st,mut bp,empty,a)?
+  p_truncate_case(mut st,mut bp,sign_pos,a,d,q,r)?
+  p_truncate_case(mut st,mut bp,sign_pos,a,neg_d,neg_q,r)?
+
+  let sign_neg=-p_le(mut st,mut bp,empty,a)?
+  p_truncate_case(mut st,mut bp,sign_neg,neg_a,d,neg_q,neg_r)?
+  p_truncate_case(mut st,mut bp,sign_neg,neg_a,neg_d,q,neg_r)?
+  Ok()
+}
+
+fn div_key(mut st:ProblemState,mut bp:BigPool,signed:Bool,a d:FSpan)->Bytes = {
+  buf_clear(st.key_buf)
+  buf_push(st.key_buf,if signed then 1 else 0)
+  form_append_sorted_key(st.fp,mut bp,a,false,false,st.key_buf)
+  form_append_sorted_key(st.fp,mut bp,d,false,false,st.key_buf)
+  buf_bytes(st.key_buf)
+}
+
+fn p_floor_by_const(mut st:ProblemState,mut bp:BigPool,a:FSpan,n:Num,want_mod:Bool)->Result[FSpan,Fail] = {
+  buf_clear(st.key_buf)
+  form_append_sorted_key(st.fp,mut bp,a,false,false,st.key_buf)
+  num_append_key(bp,n,st.key_buf)
+  let qkey=buf_bytes(st.key_buf)
+  if map_has(st.quot_map,qkey) {
+    let idx=map_get(st.quot_map,qkey)
+    return Ok(if want_mod then st.quot_r[idx] else st.quot_q[idx])
+  }
+  let qv=new_var(mut st)
+  let q=form_var(mut st.fp,qv)
+  let neg_n=num_neg(mut bp,n)
+  let r=form_linear(mut st.fp,mut bp,a,q,num_one(),neg_n)?
+  let empty=form_empty()
+  let l_lo=p_le(mut st,mut bp,empty,r)?
+  add_clause1(mut st,l_lo)?
+  let n_minus_1=num_add_bounded(mut bp,n,num_neg_one())?
+  let upper=form_const(mut st.fp,bp,n_minus_1)?
+  let l_hi=p_le(mut st,mut bp,r,upper)?
+  add_clause1(mut st,l_hi)?
+  let idx=st.quot_q.len
+  st.quot_q.push(q)
+  st.quot_r.push(r)
+  map_put(st.quot_map,qkey,idx)
+  Ok(if want_mod then r else q)
+}
+
+fn p_divide(mut st:ProblemState,mut bp:BigPool,a d:FSpan,signed want_mod:Bool,mut budget:i64)->Result[FSpan,Fail] = {
+  let rank=level_rank(st.level)
+  if form_is_const(st.fp,d) {
+    let n=form_const_of(st.fp,d)
+    if !signed && num_is_pos(bp,n) {
+      return p_floor_by_const(mut st,mut bp,a,n,want_mod)
+    }
+    if rank<2 { return Err(Fail) }
+    if signed && !num_is_zero(n) && form_is_const(st.fp,a) {
+      let av=form_const_of(st.fp,a)
+      let tv=num_trunc_div(mut bp,av,n)
+      return form_const(mut st.fp,bp,tv)
+    }
+    if num_is_zero(n) || (num_is_neg(bp,n) && !signed) {
+      let fv=new_var(mut st)
+      return Ok(form_var(mut st.fp,fv))
+    }
+  } else {
+    if rank<2 { return Err(Fail) }
+  }
+  let dkey=div_key(mut st,mut bp,signed,a,d)
+  if map_has(st.div_map,dkey) {
+    let idx=map_get(st.div_map,dkey)
+    return Ok(if want_mod then st.divisions[idx].r else st.divisions[idx].q)
+  }
+  let qv=new_var(mut st)
+  let q=form_var(mut st.fp,qv)
+  let qd=match p_expand(mut st,mut bp,q,d,true,mut budget)? {
+    Some(f) => f,
+    None => { return Err(Fail) }
+  }
+  let diff=form_linear(mut st.fp,mut bp,a,qd,num_one(),num_neg_one())?
+  let mut r=diff
+  if signed {
+    p_truncate_rules(mut st,mut bp,a,d,q,diff)?
+  } else {
+    let rv=new_var(mut st)
+    r=form_var(mut st.fp,rv)
+    p_floor_rules(mut st,mut bp,a,d,q,r,diff)?
+  }
+  let idx=st.divisions.len
+  st.divisions.push(DivRec(signed,a,d,q,r))
+  map_put(st.div_map,dkey,idx)
+
+  let okey=div_key(mut st,mut bp,!signed,a,d)
+  if map_has(st.div_map,okey) {
+    let oidx=map_get(st.div_map,okey)
+    let oq=st.divisions[oidx].q
+    let or_=st.divisions[oidx].r
+    let empty=form_empty()
+    let mut guards=Vec[i64]()
+    guards.push(p_le(mut st,mut bp,empty,a)?)
+    guards.push(-p_le(mut st,mut bp,d,empty)?)
+    let mut cq=Vec[i64]()
+    cq.push(p_le(mut st,mut bp,q,oq)?)
+    cq.push(p_le(mut st,mut bp,oq,q)?)
+    p_imply(mut st,guards,cq)?
+    let mut cr=Vec[i64]()
+    cr.push(p_le(mut st,mut bp,r,or_)?)
+    cr.push(p_le(mut st,mut bp,or_,r)?)
+    p_imply(mut st,guards,cr)?
+  }
+  Ok(if want_mod then r else q)
+}
+
+fn term_form(t:Term)->Result[FSpan,Fail] = match t {
+  TForm(f) => Ok(f),
+  TLit(l) => Err(Fail)
+}
+
+fn term_lit(t:Term)->Result[i64,Fail] = match t {
+  TLit(l) => Ok(l),
+  TForm(f) => Err(Fail)
+}
+
+// Unit propagation (and branch product rows / corners below the root).
+type PropOut = {ok:Bool,fixed:Vec[u8],rows:Vec[FSpan]}
+
+type LimitsTable = {
+  vars:Vec[usize],
+  signs:Vec[i32],
+  rows:Vec[FSpan],
+  slot_of:Vec[usize]
+}
+
+fn limits_new(nv:usize)->LimitsTable = {
+  let mut slot_of=Vec[usize]()
+  for i in 0..(nv+1)*2 { slot_of.push(0) }
+  LimitsTable(Vec[usize](),Vec[i32](),Vec[FSpan](),move(slot_of))
+}
+
+fn limit_slot(v:usize,sign:i32)->usize = v*2+(if sign>0 then 1 else 0)
+
+fn limits_has(in lim:LimitsTable,v:usize,sign:i32)->Bool =
+  lim.slot_of[limit_slot(v,sign)]!=0
+
+fn limits_get(in lim:LimitsTable,v:usize,sign:i32)->FSpan =
+  lim.rows[lim.slot_of[limit_slot(v,sign)]-1]
+
+fn limits_update(mut lim:LimitsTable,in fp:FormPool,in bp:BigPool,v:usize,sign:i32,row:FSpan)->Bool = {
+  let sl=limit_slot(v,sign)
+  let cur=lim.slot_of[sl]
+  if cur==0 {
+    let idx=lim.rows.len
+    lim.vars.push(v)
+    lim.signs.push(sign)
+    lim.rows.push(row)
+    lim.slot_of.set(sl,idx+1)
+    return true
+  }
+  let old_c=form_const_of(fp,lim.rows[cur-1])
+  let new_c=form_const_of(fp,row)
+  if num_cmp(bp,new_c,old_c)>0 {
+    lim.rows.set(cur-1,row)
+    return true
+  }
+  false
+}
+
+fn p_corners(mut st:ProblemState,mut bp:BigPool,mut lim:LimitsTable,mut budget:i64,mut out:Vec[FSpan])->Result[Unit,Fail] = {
+  for pi in 0..st.products.len {
+    use_budget(mut budget,8)?
+    let pr=st.products[pi]
+    if limits_has(lim,pr.x,-1) && limits_has(lim,pr.x,1) &&
+       limits_has(lim,pr.y,-1) && limits_has(lim,pr.y,1) {
+      let xlo=form_const_of(st.fp,limits_get(lim,pr.x,-1))
+      let xhi=num_neg(mut bp,form_const_of(st.fp,limits_get(lim,pr.x,1)))
+      let ylo=form_const_of(st.fp,limits_get(lim,pr.y,-1))
+      let yhi=num_neg(mut bp,form_const_of(st.fp,limits_get(lim,pr.y,1)))
+      let v1=num_mul_bounded(mut bp,xlo,ylo)?
+      let v2=num_mul_bounded(mut bp,xlo,yhi)?
+      let v3=num_mul_bounded(mut bp,xhi,ylo)?
+      let v4=num_mul_bounded(mut bp,xhi,yhi)?
+      let mut lo=v1
+      if num_cmp(bp,v2,lo)<0 { lo=v2 }
+      if num_cmp(bp,v3,lo)<0 { lo=v3 }
+      if num_cmp(bp,v4,lo)<0 { lo=v4 }
+      let mut hi=v1
+      if num_cmp(bp,v2,hi)>0 { hi=v2 }
+      if num_cmp(bp,v3,hi)>0 { hi=v3 }
+      if num_cmp(bp,v4,hi)>0 { hi=v4 }
+      if pr.x==pr.y && num_is_neg(bp,lo) { lo=num_zero() }
+      let neg_hi=num_neg(mut bp,hi)
+
+      // sign = -1, c = lo
+      let mut add_lo=false
+      if !limits_has(lim,pr.var,-1) {
+        add_lo=true
+      } else {
+        let prev=form_const_of(st.fp,limits_get(lim,pr.var,-1))
+        if num_cmp(bp,prev,lo)<0 { add_lo=true }
+      }
+      if add_lo {
+        let row=form_var_const(mut st.fp,pr.var,num_neg_one(),lo)
+        let ig=limits_update(mut lim,st.fp,bp,pr.var,-1,row)
+        out.push(row)
+      }
+      // sign = 1, c = -hi
+      let mut add_hi=false
+      if !limits_has(lim,pr.var,1) {
+        add_hi=true
+      } else {
+        let prev=form_const_of(st.fp,limits_get(lim,pr.var,1))
+        if num_cmp(bp,prev,neg_hi)<0 { add_hi=true }
+      }
+      if add_hi {
+        let row=form_var_const(mut st.fp,pr.var,num_one(),neg_hi)
+        let ig=limits_update(mut lim,st.fp,bp,pr.var,1,row)
+        out.push(row)
+      }
+    }
+  }
+  Ok()
+}
+
+fn fixed_has(in fixed:Vec[u8],lit:i64)->Bool = {
+  let a=lit_atom(lit)
+  let want:u8=if lit>0 then 1 else 2
+  fixed[a]==want
+}
+
+fn fixed_set(mut fixed:Vec[u8],lit:i64)->Unit = {
+  let a=lit_atom(lit)
+  fixed.set(a,if lit>0 then 1 else 2)
+}
+
+fn p_selected(mut st:ProblemState,in bp:BigPool,in fixed:Vec[u8],start_x:usize,mut budget:i64)->Result[FSpan,Fail] = {
+  let mut x=start_x
+  for step in 0..st.variables+1 {
+    let cid=st.choice_of[x]
+    if cid==0 { break }
+    use_budget(mut budget,1)?
+    let ch=st.choices[cid-1]
+    let pos_active=fixed_has(fixed,ch.test)
+    let neg_active=fixed_has(fixed,-ch.test)
+    if !pos_active && !neg_active { break }
+    let arm=if pos_active then ch.yes else ch.no
+    if arm.len!=1 { return Ok(arm) }
+    let e=st.fp.entries[arm.start]
+    if !num_eq(bp,e.coeff,num_one()) || e.var==0 || e.var>=x { return Ok(arm) }
+    x=e.var
+  }
+  Ok(form_var(mut st.fp,x))
+}
+
+fn p_propagate(mut st:ProblemState,mut bp:BigPool,in init_fixed:Vec[u8],has_assumed:Bool,mut budget:i64)->Result[PropOut,Fail] = {
+  let mut fixed=Vec[u8]()
+  for i in 0..init_fixed.len { fixed.push(init_fixed[i]) }
+  for pass in 0..st.atoms+4 {
+    let mut changed=false
+    for ci in 0..st.clauses.len {
+      let sp=st.clauses[ci]
+      use_budget(mut budget,1+sp.len)?
+      let mut satisfied=false
+      let mut rem_count:usize=0
+      let mut rem_lit:i64=0
+      for k in 0..sp.len {
+        let lit=st.clause_lits[sp.start+k]
+        if fixed_has(fixed,lit) {
+          satisfied=true
+          break
+        }
+        if !fixed_has(fixed,-lit) {
+          rem_count=rem_count+1
+          rem_lit=lit
+        }
+      }
+      if satisfied { continue }
+      if rem_count==0 {
+        return Ok(PropOut(false,move(fixed),Vec[FSpan]()))
+      }
+      if rem_count==1 {
+        fixed_set(mut fixed,rem_lit)
+        changed=true
+      }
+    }
+    if !changed { break }
+  }
+  let mut rows=Vec[FSpan]()
+  for bi in 0..st.bounds_atom.len {
+    let a=st.bounds_atom[bi]
+    let st_a=fixed[a]
+    if st_a==1 {
+      rows.push(st.bounds_form[bi])
+    } else if st_a==2 {
+      let bf=st.bounds_form[bi]
+      rows.push(form_opposite(mut st.fp,mut bp,bf)?)
+    }
+  }
+  if level_rank(st.level)>=2 && has_assumed && st.products.len>0 {
+    let mut lim=limits_new(st.variables)
+    for ri in 0..rows.len {
+      let row=rows[ri]
+      use_budget(mut budget,1+row.len)?
+      if form_var_count(st.fp,row)==1 {
+        let mut xv:usize=0
+        let mut xs:i32=0
+        for ei in 0..row.len {
+          let e=st.fp.entries[row.start+ei]
+          if e.var!=0 {
+            xv=e.var
+            xs=num_sign(bp,e.coeff)
+          }
+        }
+        let ig=limits_update(mut lim,st.fp,bp,xv,xs,row)
+      }
+    }
+    for pi in 0..st.products.len {
+      let pr=st.products[pi]
+      if st.choice_of[pr.x]!=0 || st.choice_of[pr.y]!=0 {
+        let sx=p_selected(mut st,bp,fixed,pr.x,mut budget)?
+        let sy=p_selected(mut st,bp,fixed,pr.y,mut budget)?
+        match p_expand(mut st,mut bp,sx,sy,false,mut budget)? {
+          Some(res) => {
+            let zf=form_var(mut st.fp,pr.var)
+            let diff=form_linear(mut st.fp,mut bp,res,zf,num_one(),num_neg_one())?
+            if diff.len>0 {
+              rows.push(diff)
+              rows.push(form_neg(mut st.fp,mut bp,diff)?)
+            }
+          },
+          None => ()
+        }
+      }
+    }
+    p_corners(mut st,mut bp,mut lim,mut budget,mut rows)?
+  }
+  Ok(PropOut(true,move(fixed),move(rows)))
+}
+
+// Strengthening (Model, Source, Instruction).
+fn shape_key(mut st:ProblemState,mut bp:BigPool,f:FSpan,flip_sign:Bool,mut budget:i64)->Result[Bytes,Fail] = {
+  use_budget(mut budget,1+f.len)?
+  buf_clear(st.key_buf)
+  form_append_sorted_key(st.fp,mut bp,f,flip_sign,true,st.key_buf)
+  Ok(buf_bytes(st.key_buf))
+}
+
+fn remember_bound(mut st:ProblemState,mut bp:BigPool,row:FSpan,bmap:WordMap,mut bvals:Vec[Num],mut budget:i64)->Result[Unit,Fail] = {
+  let sk=shape_key(mut st,mut bp,row,false,mut budget)?
+  let upper=num_neg(mut bp,form_const_of(st.fp,row))
+  if map_has(bmap,sk) {
+    let idx=map_get(bmap,sk)
+    if num_cmp(bp,upper,bvals[idx])<0 { bvals.set(idx,upper) }
+  } else {
+    let idx=bvals.len
+    bvals.push(upper)
+    map_put(bmap,sk,idx)
+  }
+  Ok()
+}
+
+fn arm_upper(mut st:ProblemState,mut bp:BigPool,term:FSpan,flip:Bool,guard:i64,bmap:WordMap,in bvals:Vec[Num],mut budget:i64)->Result[Option[Num],Fail] = {
+  let target=shape_key(mut st,mut bp,term,flip,mut budget)?
+  let empty_shape=form_is_const(st.fp,term)
+  let mut has_b=false
+  let mut bound=num_zero()
+  if empty_shape {
+    has_b=true
+    bound=num_zero()
+  } else if map_has(bmap,target) {
+    has_b=true
+    bound=bvals[map_get(bmap,target)]
+  }
+  let ga=lit_atom(guard)
+  let bidx=st.bound_of[ga]
+  if bidx!=0 {
+    let mut prem=st.bounds_form[bidx-1]
+    if guard<0 { prem=form_opposite(mut st.fp,mut bp,prem)? }
+    let pk=shape_key(mut st,mut bp,prem,false,mut budget)?
+    if pk==target {
+      let n=num_neg(mut bp,form_const_of(st.fp,prem))
+      if !has_b || num_cmp(bp,n,bound)<0 {
+        has_b=true
+        bound=n
+      }
+    }
+  }
+  if !has_b { return Ok(None) }
+  let c=form_const_of(st.fp,term)
+  let sc=if flip then num_neg(mut bp,c) else c
+  let total=num_add_bounded(mut bp,bound,sc)?
+  Ok(Some(total))
+}
+
+fn p_choice_bounds(mut st:ProblemState,mut bp:BigPool,in rows:Vec[FSpan],mut budget:i64,mut extra:Vec[FSpan])->Result[Unit,Fail] = {
+  let bmap=word_map()
+  let mut bvals=Vec[Num]()
+  for ri in 0..rows.len {
+    remember_bound(mut st,mut bp,rows[ri],bmap,mut bvals,mut budget)?
+  }
+  let empty=form_empty()
+  for ci in 0..st.choices.len {
+    let ch=st.choices[ci]
+    // sign = +1, then sign = -1
+    for si in 0..2 {
+      let flip=si==1
+      let ua=arm_upper(mut st,mut bp,ch.yes,flip,ch.test,bmap,bvals,mut budget)?
+      let ub=arm_upper(mut st,mut bp,ch.no,flip,-ch.test,bmap,bvals,mut budget)?
+      match ua {
+        Some(va) => match ub {
+          Some(vb) => {
+            let limit=if num_cmp(bp,va,vb)>=0 then va else vb
+            let coeff=if flip then num_neg_one() else num_one()
+            let row=form_var_const(mut st.fp,ch.var,coeff,num_neg(mut bp,limit))
+            remember_bound(mut st,mut bp,row,bmap,mut bvals,mut budget)?
+            let lc=p_le(mut st,mut bp,row,empty)?
+            add_clause1(mut st,lc)?
+            extra.push(row)
+          },
+          None => ()
+        },
+        None => ()
+      }
+    }
+  }
+  Ok()
+}
+
+fn uf_root(in parent:Vec[usize],start:usize,mut budget:i64)->Result[usize,Fail] = {
+  let mut x=start
+  for step in 0..parent.len {
+    let p=parent[x]
+    if p==0 { break }
+    use_budget(mut budget,1)?
+    x=p
+  }
+  Ok(x)
+}
+
+fn p_equal_products(mut st:ProblemState,mut bp:BigPool,in rows:Vec[FSpan],mut budget:i64)->Result[Unit,Fail] = {
+  let mut parent=Vec[usize]()
+  for i in 0..st.variables+1 { parent.push(0) }
+  let edges=word_map()
+  for ri in 0..rows.len {
+    let row=rows[ri]
+    if row.len==2 {
+      let e0=st.fp.entries[row.start]
+      let e1=st.fp.entries[row.start+1]
+      if e0.var!=0 && e1.var!=0 {
+        let mut x:usize=0
+        let mut y:usize=0
+        let mut ok=false
+        if num_eq(bp,e0.coeff,num_neg_one()) && num_eq(bp,e1.coeff,num_one()) {
+          x=e0.var
+          y=e1.var
+          ok=true
+        } else if num_eq(bp,e0.coeff,num_one()) && num_eq(bp,e1.coeff,num_neg_one()) {
+          x=e1.var
+          y=e0.var
+          ok=true
+        }
+        if ok {
+          buf_clear(st.key_buf)
+          buf_push_usize(st.key_buf,y)
+          buf_push_usize(st.key_buf,x)
+          let rev_key=buf_bytes(st.key_buf)
+          if map_has(edges,rev_key) {
+            let rx=uf_root(parent,x,mut budget)?
+            let ry=uf_root(parent,y,mut budget)?
+            if rx!=ry {
+              let hi=if rx>ry then rx else ry
+              let lo=if rx<ry then rx else ry
+              parent.set(hi,lo)
+            }
+          }
+          buf_clear(st.key_buf)
+          buf_push_usize(st.key_buf,x)
+          buf_push_usize(st.key_buf,y)
+          map_put(edges,buf_bytes(st.key_buf),1)
+        }
+      }
+    }
+  }
+  let same=word_map()
+  for pi in 0..st.products.len {
+    let pr=st.products[pi]
+    let rx=uf_root(parent,pr.x,mut budget)?
+    let ry=uf_root(parent,pr.y,mut budget)?
+    let lo=if rx<ry then rx else ry
+    let hi=if rx<ry then ry else rx
+    buf_clear(st.key_buf)
+    buf_push_usize(st.key_buf,lo)
+    buf_push_usize(st.key_buf,hi)
+    let key=buf_bytes(st.key_buf)
+    if map_has(same,key) {
+      let other=map_get(same,key)
+      if other!=pr.var {
+        let fv=form_var(mut st.fp,pr.var)
+        let fo=form_var(mut st.fp,other)
+        let l1=p_le(mut st,mut bp,fv,fo)?
+        add_clause1(mut st,l1)?
+        let l2=p_le(mut st,mut bp,fo,fv)?
+        add_clause1(mut st,l2)?
+      }
+    } else {
+      map_put(same,key,pr.var)
+    }
+  }
+  Ok()
+}
+
+type PairRow = {row:FSpan,x:usize,y:usize}
+
+fn p_tighten(mut st:ProblemState,mut bp:BigPool,in rows:Vec[FSpan],mut budget:i64,mut out:Vec[FSpan])->Result[Unit,Fail] = {
+  let mut lim=limits_new(st.variables)
+  let mut pairs=Vec[PairRow]()
+  for ri in 0..rows.len {
+    let row=rows[ri]
+    let mut k1:usize=0
+    let mut k2:usize=0
+    let mut s1:i32=0
+    let mut vc:usize=0
+    for ei in 0..row.len {
+      let e=st.fp.entries[row.start+ei]
+      if e.var!=0 {
+        vc=vc+1
+        if vc==1 {
+          k1=e.var
+          s1=num_sign(bp,e.coeff)
+        } else if vc==2 {
+          k2=e.var
+        }
+      }
+    }
+    use_budget(mut budget,1+vc)?
+    if vc==1 {
+      let ig=limits_update(mut lim,st.fp,bp,k1,s1,row)
+    } else if vc==2 {
+      let lo=if k1<k2 then k1 else k2
+      let hi=if k1<k2 then k2 else k1
+      pairs.push(PairRow(row,lo,hi))
+    }
+  }
+  let mut orig_rows=Vec[FSpan]()
+  for i in 0..lim.rows.len { orig_rows.push(lim.rows[i]) }
+  let orig_count=lim.rows.len
+
+  for round in 0..4 {
+    let mut changed=false
+    for pi in 0..pairs.len {
+      let pr=pairs[pi]
+      for side in 0..2 {
+        use_budget(mut budget,4)?
+        let keep=if side==0 then pr.x else pr.y
+        let drop=if side==0 then pr.y else pr.x
+        let dcoef=form_coef_of(st.fp,pr.row,drop)
+        let need_sign:i32=if num_is_pos(bp,dcoef) then -1 else 1
+        if limits_has(lim,drop,need_sign) {
+          let other=limits_get(lim,drop,need_sign)
+          let res=form_eliminate(mut st.fp,mut bp,pr.row,other,drop)?
+          let ksign=num_sign(bp,form_coef_of(st.fp,res,keep))
+          if limits_update(mut lim,st.fp,bp,keep,ksign,res) { changed=true }
+        }
+      }
+    }
+    if !changed { break }
+  }
+
+  let mut corner_rows=Vec[FSpan]()
+  p_corners(mut st,mut bp,mut lim,mut budget,mut corner_rows)?
+  let empty=form_empty()
+  for ci in 0..corner_rows.len {
+    let lc=p_le(mut st,mut bp,corner_rows[ci],empty)?
+    add_clause1(mut st,lc)?
+  }
+
+  let mut is_factor=Vec[Bool]()
+  for i in 0..st.variables+1 { is_factor.push(false) }
+  for pi in 0..st.products.len {
+    is_factor.set(st.products[pi].x,true)
+    is_factor.set(st.products[pi].y,true)
+  }
+  for i in 0..lim.rows.len {
+    let v=lim.vars[i]
+    if is_factor[v] {
+      let changed_row=if i>=orig_count then true else !form_eq(st.fp,bp,orig_rows[i],lim.rows[i])
+      if changed_row { out.push(lim.rows[i]) }
+    }
+  }
+  Ok()
+}
+
+fn p_signs(mut st:ProblemState,mut bp:BigPool,in rows:Vec[FSpan],mut budget:i64)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  for i in 0..rows.len {
+    for j in i..rows.len {
+      match p_expand(mut st,mut bp,rows[i],rows[j],false,mut budget)? {
+        Some(prod) => {
+          if prod.len>0 {
+            let lp=p_le(mut st,mut bp,empty,prod)?
+            add_clause1(mut st,lp)?
+          }
+        },
+        None => ()
+      }
+    }
+  }
+  Ok()
+}
+
+fn p_link(mut st:ProblemState,valid small fits:i64)->Result[Unit,Fail] = {
+  let mut g1=Vec[i64]()
+  g1.push(valid)
+  g1.push(small)
+  p_imply1(mut st,g1,fits)?
+  let mut g2=Vec[i64]()
+  g2.push(valid)
+  g2.push(fits)
+  p_imply1(mut st,g2,small)?
+  Ok()
+}
+
+fn p_link_quotients(mut st:ProblemState,mut bp:BigPool,mut budget:i64)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  let one=form_const(mut st.fp,bp,num_one())?
+  for di in 0..st.divisions.len {
+    let dv=st.divisions[di]
+    if dv.signed || dv.d.len!=1 { continue }
+    let de=st.fp.entries[dv.d.start]
+    if de.var==0 || !num_eq(bp,de.coeff,num_one()) { continue }
+    let index=de.var
+    let valid=-p_le(mut st,mut bp,dv.d,empty)?
+    let mut lim_q=Vec[FSpan]()
+    let mut lim_a=Vec[FSpan]()
+    lim_q.push(dv.q)
+    lim_a.push(dv.a)
+    if num_eq(bp,form_coef_of(st.fp,dv.a,index),num_neg_one()) {
+      let top=form_linear(mut st.fp,mut bp,dv.a,dv.d,num_one(),num_one())?
+      let limit=form_linear(mut st.fp,mut bp,dv.q,one,num_one(),num_one())?
+      lim_q.push(limit)
+      lim_a.push(top)
+      let okey=div_key(mut st,mut bp,false,top,dv.d)
+      if map_has(st.div_map,okey) {
+        let oidx=map_get(st.div_map,okey)
+        let oq=st.divisions[oidx].q
+        let or_=st.divisions[oidx].r
+        let mut gv=Vec[i64]()
+        gv.push(valid)
+        let mut cq=Vec[i64]()
+        cq.push(p_le(mut st,mut bp,limit,oq)?)
+        cq.push(p_le(mut st,mut bp,oq,limit)?)
+        p_imply(mut st,gv,cq)?
+        let mut cr=Vec[i64]()
+        cr.push(p_le(mut st,mut bp,dv.r,or_)?)
+        cr.push(p_le(mut st,mut bp,or_,dv.r)?)
+        p_imply(mut st,gv,cr)?
+      }
+    }
+    for pi in 0..st.products.len {
+      use_budget(mut budget,1)?
+      let pr=st.products[pi]
+      if pr.x!=index && pr.y!=index { continue }
+      let xv=if pr.x==index then pr.y else pr.x
+      let xf=form_var(mut st.fp,xv)
+      if form_eq(st.fp,bp,xf,dv.q) { continue }
+      let rf=form_var(mut st.fp,pr.var)
+      for li in 0..lim_q.len {
+        let small=p_le(mut st,mut bp,xf,lim_q[li])?
+        let fits=p_le(mut st,mut bp,rf,lim_a[li])?
+        p_link(mut st,valid,small,fits)?
+      }
+    }
+  }
+  Ok()
+}
+
+fn p_instruction_strengthen(mut st:ProblemState,mut bp:BigPool,mut budget:i64)->Result[Unit,Fail] = {
+  let empty=form_empty()
+  for pi in 0..st.products.len {
+    use_budget(mut budget,4)?
+    let pr=st.products[pi]
+    let yf=form_var(mut st.fp,pr.y)
+    for si in 0..2 {
+      let sc=if si==0 then num_neg_one() else num_one()
+      let xf=form_var_coeff(mut st.fp,pr.x,sc)
+      let rf=form_var_coeff(mut st.fp,pr.var,sc)
+      let a=p_le(mut st,mut bp,empty,xf)?
+      let mut g1=Vec[i64]()
+      g1.push(a)
+      g1.push(p_le(mut st,mut bp,empty,yf)?)
+      let c1=p_le(mut st,mut bp,empty,rf)?
+      p_imply1(mut st,g1,c1)?
+      let mut g2=Vec[i64]()
+      g2.push(a)
+      g2.push(p_le(mut st,mut bp,yf,empty)?)
+      let c2=p_le(mut st,mut bp,rf,empty)?
+      p_imply1(mut st,g2,c2)?
+    }
+  }
+  for di in 0..st.divisions.len {
+    let dv=st.divisions[di]
+    if dv.d.len!=1 { continue }
+    let de=st.fp.entries[dv.d.start]
+    if de.var==0 { continue }
+    let is_pos_one=num_eq(bp,de.coeff,num_one())
+    let is_neg_one=num_eq(bp,de.coeff,num_neg_one())
+    if !is_pos_one && !is_neg_one { continue }
+    let index=de.var
+    if dv.signed && is_pos_one {
+      // signed_limits
+      for pi in 0..st.products.len {
+        use_budget(mut budget,1)?
+        let pr=st.products[pi]
+        if pr.x!=index && pr.y!=index { continue }
+        let xv=if pr.x==index then pr.y else pr.x
+        let xf=form_var(mut st.fp,xv)
+        if form_eq(st.fp,bp,xf,dv.q) { continue }
+        let pf=form_var(mut st.fp,pr.var)
+        let nonneg=p_le(mut st,mut bp,empty,dv.a)?
+        let neg_d=form_neg(mut st.fp,mut bp,dv.d)?
+        for dsi in 0..2 {
+          let positive=dsi==0
+          let div_form=if positive then dv.d else neg_d
+          let valid=-p_le(mut st,mut bp,div_form,empty)?
+          for nsi in 0..2 {
+            let plus=nsi==0
+            let sign=if plus then nonneg else -nonneg
+            let mut limit:i64=0
+            if plus==positive { limit=p_le(mut st,mut bp,xf,dv.q)? }
+            else { limit=p_le(mut st,mut bp,dv.q,xf)? }
+            let mut fits:i64=0
+            if plus { fits=p_le(mut st,mut bp,pf,dv.a)? }
+            else { fits=p_le(mut st,mut bp,dv.a,pf)? }
+            let mut g1=Vec[i64]()
+            g1.push(valid)
+            g1.push(sign)
+            g1.push(limit)
+            p_imply1(mut st,g1,fits)?
+            let mut g2=Vec[i64]()
+            g2.push(valid)
+            g2.push(sign)
+            g2.push(fits)
+            p_imply1(mut st,g2,limit)?
+          }
+        }
+      }
+    } else if !dv.signed {
+      // magnitude_limits
+      let factor:i64=if is_pos_one then 1 else -1
+      let positive=-p_le(mut st,mut bp,dv.d,empty)?
+      let mut g0=Vec[i64]()
+      g0.push(positive)
+      g0.push(p_le(mut st,mut bp,dv.d,dv.a)?)
+      let c0=-p_le(mut st,mut bp,dv.q,empty)?
+      p_imply1(mut st,g0,c0)?
+      for pi in 0..st.products.len {
+        use_budget(mut budget,1)?
+        let pr=st.products[pi]
+        if pr.x!=index && pr.y!=index { continue }
+        let xv=if pr.x==index then pr.y else pr.x
+        let xf_pos=form_var(mut st.fp,xv)
+        if form_eq(st.fp,bp,dv.q,xf_pos) { continue }
+        for si in 0..2 {
+          let s:i64=if si==0 then -1 else 1
+          if s==1 && factor==1 { continue }
+          let xf=form_var_coeff(mut st.fp,xv,Small(s))
+          let rf=form_var_coeff(mut st.fp,pr.var,Small(s*factor))
+          let limit=p_le(mut st,mut bp,xf,dv.q)?
+          let fits=p_le(mut st,mut bp,rf,dv.a)?
+          p_link(mut st,positive,limit,fits)?
+        }
+      }
+    }
+  }
+  Ok()
+}
+
+fn p_strengthen(mut st:ProblemState,mut bp:BigPool,in init_rows:Vec[FSpan],mut budget:i64)->Result[Unit,Fail] = {
+  let rank=level_rank(st.level)
+  if rank==1 {
+    return p_signs(mut st,mut bp,init_rows,mut budget)
+  }
+  let mut rows=Vec[FSpan]()
+  for i in 0..init_rows.len { rows.push(init_rows[i]) }
+  if st.choices.len>0 {
+    p_choice_bounds(mut st,mut bp,init_rows,mut budget,mut rows)?
+  }
+  let empty=form_empty()
+  for pi in 0..st.products.len {
+    let pr=st.products[pi]
+    if pr.x==pr.y {
+      let sq=form_var(mut st.fp,pr.var)
+      let xneg=form_var_coeff(mut st.fp,pr.x,num_neg_one())
+      let xpos=form_var(mut st.fp,pr.x)
+      let ls1=p_le(mut st,mut bp,xneg,sq)?
+      add_clause1(mut st,ls1)?
+      let ls2=p_le(mut st,mut bp,empty,sq)?
+      add_clause1(mut st,ls2)?
+      let ls3=p_le(mut st,mut bp,xpos,sq)?
+      add_clause1(mut st,ls3)?
+    }
+  }
+  p_equal_products(mut st,mut bp,rows,mut budget)?
+  let mut all_rows=Vec[FSpan]()
+  for i in 0..rows.len { all_rows.push(rows[i]) }
+  p_tighten(mut st,mut bp,rows,mut budget,mut all_rows)?
+  p_signs(mut st,mut bp,all_rows,mut budget)?
+  p_link_quotients(mut st,mut bp,mut budget)?
+  if rank>=3 {
+    p_instruction_strengthen(mut st,mut bp,mut budget)?
+  }
+  Ok()
+}
+
+pub fn build_problem(level:Level,in nl:NodeList,mut bp:BigPool,mut budget:i64)->Result[ProblemState,Fail] = {
+  let n=nl.nodes.len
+  if n==0 || n>max_nodes() { return Err(Fail) }
+  let mut st=new_problem(level)
+  let mut terms=Vec[Term]()
+  for at in 0..n {
+    let term=match nl.nodes[at] {
+      NInt(v) => TForm(form_const(mut st.fp,bp,v)?),
+      NBool(b) => TLit(if b then 1 else -1),
+      NIVar(sym) => {
+        let nv=new_var(mut st)
+        TForm(form_var(mut st.fp,nv))
+      },
+      NBVar(sym) => TLit(new_atom(mut st)),
+      NNot(p) => TLit(-term_lit(terms[p])?),
+      NAnd(sp) => {
+        let mut ls=Vec[i64]()
+        for j in 0..sp.len { ls.push(term_lit(terms[nl.kids[sp.start+j]])?) }
+        TLit(p_both(mut st,ls)?)
+      },
+      NOr(sp) => {
+        let mut ls=Vec[i64]()
+        for j in 0..sp.len { ls.push(term_lit(terms[nl.kids[sp.start+j]])?) }
+        TLit(p_either(mut st,ls)?)
+      },
+      NImp(pr) => {
+        let p=term_lit(terms[pr.a])?
+        let q=term_lit(terms[pr.b])?
+        TLit(p_either2(mut st,-p,q)?)
+      },
+      NIf(tr) => {
+        let test=term_lit(terms[tr.a])?
+        match terms[tr.b] {
+          TLit(la) => {
+            let lb=term_lit(terms[tr.c])?
+            let mut rlit:i64=0
+            if test==1 || la==lb { rlit=la }
+            else if test==-1 { rlit=lb }
+            else {
+              let e1=p_either2(mut st,-test,la)?
+              let e2=p_either2(mut st,test,lb)?
+              rlit=p_both2(mut st,e1,e2)?
+            }
+            TLit(rlit)
+          },
+          TForm(fa) => {
+            let fb=term_form(terms[tr.c])?
+            let mut rform=fa
+            if test==-1 { rform=fb }
+            else if test==1 || form_eq(st.fp,bp,fa,fb) { rform=fa }
+            else {
+              let v=new_var(mut st)
+              let res=form_var(mut st.fp,v)
+              let c1=p_le(mut st,mut bp,res,fa)?
+              add_clause2(mut st,-test,c1)?
+              let c2=p_le(mut st,mut bp,fa,res)?
+              add_clause2(mut st,-test,c2)?
+              let c3=p_le(mut st,mut bp,res,fb)?
+              add_clause2(mut st,test,c3)?
+              let c4=p_le(mut st,mut bp,fb,res)?
+              add_clause2(mut st,test,c4)?
+              if level_rank(level)>=2 {
+                let cid=st.choices.len
+                st.choices.push(ChoiceRec(v,test,fa,fb))
+                st.choice_of.set(v,cid+1)
+              }
+              rform=res
+            }
+            TForm(rform)
+          }
+        }
+      },
+      NNeg(a) => TForm(form_neg(mut st.fp,mut bp,term_form(terms[a])?)?),
+      NEq(pr) => match terms[pr.a] {
+        TLit(la) => {
+          let lb=term_lit(terms[pr.b])?
+          let e1=p_either2(mut st,-la,lb)?
+          let e2=p_either2(mut st,la,-lb)?
+          TLit(p_both2(mut st,e1,e2)?)
+        },
+        TForm(fa) => {
+          let fb=term_form(terms[pr.b])?
+          let l1=p_le(mut st,mut bp,fa,fb)?
+          let l2=p_le(mut st,mut bp,fb,fa)?
+          TLit(p_both2(mut st,l1,l2)?)
+        }
+      },
+      NNe(pr) => match terms[pr.a] {
+        TLit(la) => {
+          let lb=term_lit(terms[pr.b])?
+          let e1=p_either2(mut st,-la,lb)?
+          let e2=p_either2(mut st,la,-lb)?
+          TLit(-p_both2(mut st,e1,e2)?)
+        },
+        TForm(fa) => {
+          let fb=term_form(terms[pr.b])?
+          let l1=p_le(mut st,mut bp,fa,fb)?
+          let l2=p_le(mut st,mut bp,fb,fa)?
+          TLit(-p_both2(mut st,l1,l2)?)
+        }
+      },
+      NLe(pr) => TLit(p_le(mut st,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?)?),
+      NGe(pr) => TLit(p_le(mut st,mut bp,term_form(terms[pr.b])?,term_form(terms[pr.a])?)?),
+      NLt(pr) => TLit(-p_le(mut st,mut bp,term_form(terms[pr.b])?,term_form(terms[pr.a])?)?),
+      NGt(pr) => TLit(-p_le(mut st,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?)?),
+      NAdd(pr) => TForm(form_linear(mut st.fp,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?,num_one(),num_one())?),
+      NSub(pr) => TForm(form_linear(mut st.fp,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?,num_one(),num_neg_one())?),
+      NMul(pr) => {
+        let fa=term_form(terms[pr.a])?
+        let fb=term_form(terms[pr.b])?
+        let ac=form_is_const(st.fp,fa)
+        let bc=form_is_const(st.fp,fb)
+        let mut rform=form_empty()
+        if !ac && !bc {
+          if level_rank(level)==0 { return Err(Fail) }
+          match p_expand(mut st,mut bp,fa,fb,true,mut budget)? {
+            Some(prod) => { rform=prod },
+            None => { return Err(Fail) }
+          }
+        } else {
+          let lhs=if ac then fb else fa
+          let rhs=if ac then fa else fb
+          let k=form_const_of(st.fp,rhs)
+          rform=form_linear(mut st.fp,mut bp,lhs,form_empty(),k,num_one())?
+        }
+        TForm(rform)
+      },
+      NDiv(pr) => TForm(p_divide(mut st,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?,false,false,mut budget)?),
+      NMod(pr) => TForm(p_divide(mut st,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?,false,true,mut budget)?),
+      NQuot(pr) => TForm(p_divide(mut st,mut bp,term_form(terms[pr.a])?,term_form(terms[pr.b])?,true,false,mut budget)?),
+      NBound(v) => { return Err(Fail) },
+      NArray(v) => { return Err(Fail) },
+      NRead(v) => { return Err(Fail) },
+      NFill(v) => { return Err(Fail) },
+      NStore(v) => { return Err(Fail) },
+      NArrayIf(v) => { return Err(Fail) },
+      NLam(v) => { return Err(Fail) },
+      NSelect(v) => { return Err(Fail) },
+      NPrefix(v) => { return Err(Fail) },
+      NForall(v) => { return Err(Fail) }
+    }
+    terms.push(term)
+  }
+  add_clause1(mut st,term_lit(terms[n-1])?)?
+  if level_rank(level)>=1 && st.products.len>0 {
+    let mut empty_fixed=Vec[u8]()
+    for i in 0..st.atoms+1 { empty_fixed.push(0) }
+    let prop=p_propagate(mut st,mut bp,empty_fixed,false,mut budget)?
+    if prop.ok {
+      p_strengthen(mut st,mut bp,prop.rows,mut budget)?
+    }
+  }
+  Ok(move(st))
+}
+
+// Ordered products (product_kernel.Problem.ordered_products).
+type OrderEdge = {hi:usize,gap:Num,next:usize}
+type GroupPartner = {other:usize,prod:usize,next:usize}
+
+type UnitOrder = {lo:usize,gap:Num,hi:usize}
+
+fn parse_unit_order(in fp:FormPool,in bp:BigPool,row:FSpan)->Option[UnitOrder] = {
+  let mut lo:usize=0
+  let mut hi:usize=0
+  let mut gap=num_zero()
+  for i in 0..row.len {
+    let e=fp.entries[row.start+i]
+    if e.var==0 {
+      gap=e.coeff
+    } else if num_eq(bp,e.coeff,num_one()) && lo==0 {
+      lo=e.var
+    } else if num_eq(bp,e.coeff,num_neg_one()) && hi==0 {
+      hi=e.var
+    } else {
+      return None
+    }
+  }
+  if lo!=0 || hi!=0 then Some(UnitOrder(lo,gap,hi)) else None
+}
+
+type EdgeGraph = {
+  nv:usize,
+  active_sources:usize,
+  head:Vec[usize],
+  tail:Vec[usize],
+  edges:Vec[OrderEdge]
+}
+
+fn edge_graph_new(nv:usize)->EdgeGraph = {
+  let mut head=Vec[usize]()
+  let mut tail=Vec[usize]()
+  for i in 0..nv+1 {
+    head.push(0)
+    tail.push(0)
+  }
+  EdgeGraph(nv,0,move(head),move(tail),Vec[OrderEdge]())
+}
+
+fn edge_graph_add(mut g:EdgeGraph,in bp:BigPool,lo hi:usize,gap:Num)->Unit = {
+  let mut cur=g.head[lo]
+  for step in 0..usize_max() {
+    if cur==0 { break }
+    let ei=cur-1
+    if g.edges[ei].hi==hi {
+      if num_cmp(bp,gap,g.edges[ei].gap)>0 {
+        g.edges.set(ei,OrderEdge(hi,gap,g.edges[ei].next))
+      }
+      return ()
+    }
+    cur=g.edges[ei].next
+  }
+  let nid=g.edges.len
+  g.edges.push(OrderEdge(hi,gap,0))
+  if g.head[lo]==0 {
+    g.active_sources=g.active_sources+1
+    g.head.set(lo,nid+1)
+    g.tail.set(lo,nid+1)
+  } else {
+    let pt=g.tail[lo]-1
+    let pe=g.edges[pt]
+    g.edges.set(pt,OrderEdge(pe.hi,pe.gap,nid+1))
+    g.tail.set(lo,nid+1)
+  }
+}
+
+fn edge_graph_weight(in g:EdgeGraph,lo hi:usize)->Option[Num] = {
+  let mut cur=g.head[lo]
+  for step in 0..usize_max() {
+    if cur==0 { break }
+    let ei=cur-1
+    if g.edges[ei].hi==hi { return Some(g.edges[ei].gap) }
+    cur=g.edges[ei].next
+  }
+  None
+}
+
+type ReachState = {has:Vec[Bool],dist:Vec[Num]}
+
+fn graph_bounds(in g:EdgeGraph,mut bp:BigPool,start:usize,mut budget:i64)->Result[ReachState,Fail] = {
+  let n=g.nv+1
+  let mut has=Vec[Bool]()
+  let mut dist=Vec[Num]()
+  for i in 0..n {
+    has.push(false)
+    dist.push(num_zero())
+  }
+  has.set(start,true)
+  dist.set(start,num_zero())
+  let mut todo_v=Vec[usize]()
+  let mut todo_d=Vec[Num]()
+  todo_v.push(start)
+  todo_d.push(num_zero())
+
+  for pass in 0..g.active_sources {
+    if todo_v.len==0 { break }
+    let mut next_v=Vec[usize]()
+    let mut next_d=Vec[Num]()
+    let mut next_slot=Vec[usize]()
+    for i in 0..n { next_slot.push(0) }
+    for ti in 0..todo_v.len {
+      let x=todo_v[ti]
+      let offset=todo_d[ti]
+      let mut cur=g.head[x]
+      for step in 0..usize_max() {
+        if cur==0 { break }
+        let e=g.edges[cur-1]
+        use_budget(mut budget,1)?
+        let d=num_add_bounded(mut bp,offset,e.gap)?
+        if !has[e.hi] || num_cmp(bp,d,dist[e.hi])>0 {
+          has.set(e.hi,true)
+          dist.set(e.hi,d)
+          let sl=next_slot[e.hi]
+          if sl==0 {
+            let idx=next_v.len
+            next_v.push(e.hi)
+            next_d.push(d)
+            next_slot.set(e.hi,idx+1)
+          } else {
+            next_d.set(sl-1,d)
+          }
+        }
+        cur=e.next
+      }
+    }
+    todo_v.clear()
+    todo_d.clear()
+    for ni in 0..next_v.len {
+      todo_v.push(next_v[ni])
+      todo_d.push(next_d[ni])
+    }
+  }
+  Ok(ReachState(move(has),move(dist)))
+}
+
+fn p_ordered_products(mut st:ProblemState,mut bp:BigPool,in rows:Vec[FSpan],mut budget:i64,mut extra:Vec[FSpan])->Result[Unit,Fail] = {
+  if st.products.len<2 { return Ok() }
+  let mut g=edge_graph_new(st.variables)
+  for ri in 0..rows.len {
+    let row=rows[ri]
+    use_budget(mut budget,1+row.len)?
+    match parse_unit_order(st.fp,bp,row) {
+      Some(uo) => edge_graph_add(mut g,bp,uo.lo,uo.hi,uo.gap),
+      None => ()
+    }
+  }
+  // Build factor groups in exact product creation order.
+  let nv=st.variables
+  let mut group_order=Vec[usize]()
+  let mut g_head=Vec[usize]()
+  let mut g_tail=Vec[usize]()
+  let mut g_count=Vec[usize]()
+  for i in 0..nv+1 {
+    g_head.push(0)
+    g_tail.push(0)
+    g_count.push(0)
+  }
+  let mut partners=Vec[GroupPartner]()
+  for pi in 0..st.products.len {
+    use_budget(mut budget,2)?
+    let pr=st.products[pi]
+    for side in 0..2 {
+      let fac=if side==0 then pr.x else pr.y
+      let oth=if side==0 then pr.y else pr.x
+      if g_head[fac]==0 { group_order.push(fac) }
+      // Check if oth already in group fac.
+      let mut found=false
+      let mut cur=g_head[fac]
+      for step in 0..usize_max() {
+        if cur==0 { break }
+        let idx=cur-1
+        if partners[idx].other==oth {
+          partners.set(idx,GroupPartner(oth,pr.var,partners[idx].next))
+          found=true
+          break
+        }
+        cur=partners[idx].next
+      }
+      if !found {
+        let nid=partners.len
+        partners.push(GroupPartner(oth,pr.var,0))
+        if g_head[fac]==0 {
+          g_head.set(fac,nid+1)
+          g_tail.set(fac,nid+1)
+        } else {
+          let pt=g_tail[fac]-1
+          let pp=partners[pt]
+          partners.set(pt,GroupPartner(pp.other,pp.prod,nid+1))
+          g_tail.set(fac,nid+1)
+        }
+        g_count.set(fac,g_count[fac]+1)
+      }
+    }
+  }
+
+  let lower=graph_bounds(g,mut bp,0,mut budget)?
+  for gi in 0..group_order.len {
+    let factor=group_order[gi]
+    if g_count[factor]<2 { continue }
+    let mut sign:i32=0
+    if lower.has[factor] && !num_is_neg(bp,lower.dist[factor]) {
+      sign=1
+    } else {
+      let rf=graph_bounds(g,mut bp,factor,mut budget)?
+      if rf.has[0] && !num_is_neg(bp,rf.dist[0]) { sign=-1 }
+    }
+    if sign==0 { continue }
+
+    // Map other -> product for this factor for O(1) lookup.
+    let mut prod_of=Vec[usize]()
+    for i in 0..nv+1 { prod_of.push(0) }
+    let mut cur_p=g_head[factor]
+    for step in 0..usize_max() {
+      if cur_p==0 { break }
+      let gp=partners[cur_p-1]
+      prod_of.set(gp.other,gp.prod)
+      cur_p=gp.next
+    }
+
+    let mut cur_x=g_head[factor]
+    for sx in 0..usize_max() {
+      if cur_x==0 { break }
+      let gpx=partners[cur_x-1]
+      let x=gpx.other
+      let left=gpx.prod
+      let reach_x=graph_bounds(g,mut bp,x,mut budget)?
+      // Iterate y in sorted ascending order 0..nv (matches sorted(bounds(x).items())).
+      for y in 0..nv+1 {
+        if !reach_x.has[y] { continue }
+        use_budget(mut budget,1)?
+        let gap=reach_x.dist[y]
+        if num_is_neg(bp,gap) || y==x || prod_of[y]==0 { continue }
+        let right=prod_of[y]
+        let lo=if sign==1 then left else right
+        let hi=if sign==1 then right else left
+        if num_is_zero(gap) {
+          match edge_graph_weight(g,lo,hi) {
+            Some(eg) => { if !num_is_neg(bp,eg) { continue } },
+            None => ()
+          }
+        }
+        if rows.len+extra.len>=max_rows() { return Err(Fail) }
+        let start=st.fp.entries.len
+        st.fp.entries.push(TermEntry(lo,num_one()))
+        st.fp.entries.push(TermEntry(hi,num_neg_one()))
+        if !num_is_zero(gap) {
+          let fc=if sign==1 then gap else num_neg(mut bp,gap)
+          st.fp.entries.push(TermEntry(factor,fc))
+        }
+        extra.push(FSpan(start,st.fp.entries.len-start))
+      }
+      cur_x=gpx.next
+    }
+  }
+  Ok()
+}
+
+// Subset of clauses (range_kernel "clauses").
+pub fn p_subset(mut st:ProblemState,in bp:BigPool,in doc:JsonDoc,vid:usize)->Result[Unit,Fail] = {
+  let sp=j_arr(doc,vid)?
+  if sp.len==0 || sp.len>st.clauses.len { return Err(Fail) }
+  let mut kept=Vec[CSpan]()
+  let mut prev:usize=0
+  for i in 0..sp.len {
+    let idx=j_usize(doc,bp,doc.items[sp.start+i])?
+    if i==0 {
+      if idx!=0 { return Err(Fail) }
+    } else {
+      if idx<=prev { return Err(Fail) }
+    }
+    if idx>=st.clauses.len { return Err(Fail) }
+    kept.push(st.clauses[idx])
+    prev=idx
+  }
+  st.clauses.clear()
+  for i in 0..kept.len { st.clauses.push(kept[i]) }
+  Ok()
+}
+
+// Learned arithmetic conflict (range_kernel "conflicts").
+pub fn p_conflict(mut st:ProblemState,mut bp:BigPool,in doc:JsonDoc,item_id:usize,mut budget:i64)->Result[Unit,Fail] = {
+  let sp=j_arr(doc,item_id)?
+  if sp.len!=2 { return Err(Fail) }
+  let lsp=j_arr(doc,doc.items[sp.start])?
+  if lsp.len==0 || lsp.len>st.bounds_atom.len { return Err(Fail) }
+  let mut rows=Vec[FSpan]()
+  let mut neg_lits=Vec[i64]()
+  let mut seen=Vec[Bool]()
+  for i in 0..st.atoms+1 { seen.push(false) }
+  for i in 0..lsp.len {
+    let n=j_num(doc,doc.items[lsp.start+i])?
+    let lit=match n {
+      Small(v) => v,
+      Big(id) => { return Err(Fail) },
+      Oversized => { return Err(Fail) }
+    }
+    if lit==0 { return Err(Fail) }
+    let a=lit_atom(lit)
+    if a>st.atoms || st.bound_of[a]==0 || seen[a] { return Err(Fail) }
+    seen.set(a,true)
+    let row=st.bounds_form[st.bound_of[a]-1]
+    use_budget(mut budget,1+row.len)?
+    if lit>0 { rows.push(row) }
+    else { rows.push(form_opposite(mut st.fp,mut bp,row)?) }
+    neg_lits.push(-lit)
+  }
+  p_refute_rows(mut st,mut bp,rows,doc,doc.items[sp.start+1],mut budget,0,true)?
+  add_clause(mut st,neg_lits)
+}
+
+// Resolution refutation (integer_kernel.Problem.resolve).
+fn p_resolve(in st:ProblemState,in bp:BigPool,in doc:JsonDoc,sp:JSpan,mut budget:i64)->Result[Unit,Fail] = {
+  let nsteps=sp.len-1
+  if nsteps==0 || st.clauses.len+nsteps>max_rows() { return Err(Fail) }
+  let mut cls=Vec[CSpan]()
+  let mut lits=Vec[i64]()
+  for i in 0..st.clause_lits.len { lits.push(st.clause_lits[i]) }
+  for i in 0..st.clauses.len { cls.push(st.clauses[i]) }
+
+  let mut marks=Vec[u8]()
+  for i in 0..st.atoms+1 { marks.push(0) }
+
+  for s in 0..nsteps {
+    let step_sp=j_arr(doc,doc.items[sp.start+1+s])?
+    if step_sp.len!=3 { return Err(Fail) }
+    let ci=j_usize(doc,bp,doc.items[step_sp.start])?
+    let cj=j_usize(doc,bp,doc.items[step_sp.start+1])?
+    let pn=j_num(doc,doc.items[step_sp.start+2])?
+    let pivot=match pn {
+      Small(v) => v,
+      Big(id) => { return Err(Fail) },
+      Oversized => { return Err(Fail) }
+    }
+    if ci>=cls.len || cj>=cls.len || ci==cj { return Err(Fail) }
+    let left=cls[ci]
+    let right=cls[cj]
+    use_budget(mut budget,1+left.len+right.len)?
+    if pivot==0 { return Err(Fail) }
+    let pa=lit_atom(pivot)
+    if pa==0 || pa>st.atoms { return Err(Fail) }
+
+    let mut has_pos=false
+    for k in 0..left.len {
+      if lits[left.start+k]==pivot {
+        has_pos=true
+        break
+      }
+    }
+    if !has_pos { return Err(Fail) }
+    let mut has_neg=false
+    for k in 0..right.len {
+      if lits[right.start+k]==-pivot {
+        has_neg=true
+        break
+      }
+    }
+    if !has_neg { return Err(Fail) }
+
+    let start=lits.len
+    let mut taut=false
+    for k in 0..left.len {
+      let lit=lits[left.start+k]
+      if lit==pivot { continue }
+      let a=lit_atom(lit)
+      let want:u8=if lit>0 then 1 else 2
+      if marks[a]==0 {
+        marks.set(a,want)
+        lits.push(lit)
+      } else if marks[a]!=want {
+        taut=true
+      }
+    }
+    for k in 0..right.len {
+      let lit=lits[right.start+k]
+      if lit==-pivot { continue }
+      let a=lit_atom(lit)
+      let want:u8=if lit>0 then 1 else 2
+      if marks[a]==0 {
+        marks.set(a,want)
+        lits.push(lit)
+      } else if marks[a]!=want {
+        taut=true
+      }
+    }
+    // Clear marks.
+    for k in start..lits.len { marks.set(lit_atom(lits[k]),0) }
+    if taut { return Err(Fail) }
+    let rlen=lits.len-start
+    cls.push(CSpan(start,rlen))
+    if rlen==0 && s+1!=nsteps { return Err(Fail) }
+  }
+  if cls[cls.len-1].len!=0 { return Err(Fail) }
+  Ok()
+}
+
+// Arithmetic contradiction tree: ordered, cut, and combine steps.
+fn p_refute_rows(mut st:ProblemState,mut bp:BigPool,in init_rows:Vec[FSpan],in doc:JsonDoc,steps_id:usize,mut budget:i64,depth:usize,allow_ordered:Bool)->Result[Unit,Fail] = {
+  if depth>max_depth() { return Err(Fail) }
+  let sp=j_arr(doc,steps_id)?
+  if sp.len>0 {
+    match doc.vals[doc.items[sp.start]] {
+      JStr(tag) => {
+        if tag=="ordered" {
+          if !allow_ordered || level_rank(st.level)<2 || sp.len!=2 { return Err(Fail) }
+          let mut extra=Vec[FSpan]()
+          p_ordered_products(mut st,mut bp,init_rows,mut budget,mut extra)?
+          if extra.len==0 { return Err(Fail) }
+          let mut extended=Vec[FSpan]()
+          for i in 0..init_rows.len { extended.push(init_rows[i]) }
+          for i in 0..extra.len { extended.push(extra[i]) }
+          return p_refute_rows(mut st,mut bp,extended,doc,doc.items[sp.start+1],mut budget,depth,false)
+        }
+        if tag=="cut" {
+          if sp.len!=5 { return Err(Fail) }
+          let vn=j_num(doc,doc.items[sp.start+1])?
+          let vc=num_check(bp,vn)?
+          let var=match num_to_usize(bp,vc) {
+            Some(u) => u,
+            None => { return Err(Fail) }
+          }
+          if var==0 || var>st.variables { return Err(Fail) }
+          let kn=j_num(doc,doc.items[sp.start+2])?
+          let k=num_check(bp,kn)?
+          use_budget(mut budget,init_rows.len+1)?
+          let cut=form_var_const(mut st.fp,var,num_one(),num_neg(mut bp,k))
+          let opp_cut=form_opposite(mut st.fp,mut bp,cut)?
+
+          let mut left_rows=Vec[FSpan]()
+          for i in 0..init_rows.len { left_rows.push(init_rows[i]) }
+          left_rows.push(cut)
+          p_refute_rows(mut st,mut bp,left_rows,doc,doc.items[sp.start+3],mut budget,depth+1,true)?
+
+          let mut right_rows=Vec[FSpan]()
+          for i in 0..init_rows.len { right_rows.push(init_rows[i]) }
+          right_rows.push(opp_cut)
+          p_refute_rows(mut st,mut bp,right_rows,doc,doc.items[sp.start+4],mut budget,depth+1,true)?
+          return Ok()
+        }
+        return Err(Fail)
+      },
+      JNull => (),
+      JBool(vb) => (),
+      JNum(vn) => (),
+      JArr(va) => (),
+      JObj(vo) => ()
+    }
+  }
+  let mut rows=Vec[FSpan]()
+  for i in 0..init_rows.len { rows.push(init_rows[i]) }
+  for s in 0..sp.len {
+    let step_sp=j_arr(doc,doc.items[sp.start+s])?
+    if step_sp.len!=3 { return Err(Fail) }
+    let ci=j_usize(doc,bp,doc.items[step_sp.start])?
+    let cj=j_usize(doc,bp,doc.items[step_sp.start+1])?
+    let var=j_usize(doc,bp,doc.items[step_sp.start+2])?
+    if ci>=rows.len || cj>=rows.len || rows.len>=max_rows() { return Err(Fail) }
+    use_budget(mut budget,1+rows[ci].len+rows[cj].len)?
+    let combined=form_eliminate(mut st.fp,mut bp,rows[ci],rows[cj],var)?
+    rows.push(combined)
+  }
+  if rows.len==0 || !form_impossible(st.fp,bp,rows[rows.len-1]) { return Err(Fail) }
+  Ok()
+}
+
+fn p_refute_tree(mut st:ProblemState,mut bp:BigPool,in doc:JsonDoc,steps_id:usize,in fixed:Vec[u8],has_assumed:Bool,depth:usize,mut budget:i64)->Result[Unit,Fail] = {
+  if depth>max_depth() { return Err(Fail) }
+  let sp=j_arr(doc,steps_id)?
+  if depth==0 && !has_assumed && sp.len>0 {
+    match doc.vals[doc.items[sp.start]] {
+      JStr(tag) => {
+        if tag=="resolve" { return p_resolve(st,bp,doc,sp,mut budget) }
+      },
+      JNull => (),
+      JBool(vb) => (),
+      JNum(vn) => (),
+      JArr(va) => (),
+      JObj(vo) => ()
+    }
+  }
+  let prop=p_propagate(mut st,mut bp,fixed,has_assumed,mut budget)?
+  if !prop.ok {
+    return if sp.len==0 then Ok() else Err(Fail)
+  }
+  if sp.len>0 {
+    match doc.vals[doc.items[sp.start]] {
+      JNum(an) => {
+        if sp.len!=3 { return Err(Fail) }
+        let atom=match num_to_usize(bp,an) {
+          Some(u) => u,
+          None => { return Err(Fail) }
+        }
+        if atom<=1 || atom>st.atoms || prop.fixed[atom]!=0 { return Err(Fail) }
+        let mut f_yes=Vec[u8]()
+        for i in 0..prop.fixed.len { f_yes.push(prop.fixed[i]) }
+        f_yes.set(atom,1)
+        p_refute_tree(mut st,mut bp,doc,doc.items[sp.start+1],f_yes,true,depth+1,mut budget)?
+
+        let mut f_no=Vec[u8]()
+        for i in 0..prop.fixed.len { f_no.push(prop.fixed[i]) }
+        f_no.set(atom,2)
+        p_refute_tree(mut st,mut bp,doc,doc.items[sp.start+2],f_no,true,depth+1,mut budget)?
+        return Ok()
+      },
+      JNull => (),
+      JBool(vb) => (),
+      JStr(vs) => (),
+      JArr(va) => (),
+      JObj(vo) => ()
+    }
+  }
+  p_refute_rows(mut st,mut bp,prop.rows,doc,steps_id,mut budget,depth,true)
+}
+
+pub fn p_refute(mut st:ProblemState,mut bp:BigPool,in doc:JsonDoc,steps_id:usize,mut budget:i64)->Result[Unit,Fail] = {
+  let mut empty_fixed=Vec[u8]()
+  for i in 0..st.atoms+1 { empty_fixed.push(0) }
+  p_refute_tree(mut st,mut bp,doc,steps_id,empty_fixed,false,0,mut budget)
+}

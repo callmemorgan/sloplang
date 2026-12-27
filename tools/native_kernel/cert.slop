@@ -1,0 +1,302 @@
+// Top-level question dispatcher and strict certificate schema validator
+// (matching lab/certificates.py and proofs/kernel/Kernel/Check.lean).
+
+use std.option.{Option}
+use tools.native_kernel.ast.{NodeList,evaluate_witness,j_str,lower_reads,parse_nodes,well_formed}
+use tools.native_kernel.bigint.{BigPool,Fail,big_pool_copy,num_to_i64}
+use tools.native_kernel.json.{JSpan,JVal,JsonDoc,json_eq,obj_get}
+use tools.native_kernel.problem.{Level,build_problem,p_refute,use_budget}
+use tools.native_kernel.ranges.{check_ranges}
+
+pub fn max_cert_size()->usize = 8388608
+pub fn max_cert_questions()->usize = 8192
+pub fn default_question_work()->i64 = 2000000
+pub fn default_cert_work()->i64 = 20000000
+
+pub type Checker = CScalar | CSlices | CRanges | CModel | COperand | CLinked
+
+pub fn parse_checker(name:Bytes)->Option[Checker] =
+  if name=="scalar" then Some(CScalar)
+  else if name=="slices" then Some(CSlices)
+  else if name=="ranges" then Some(CRanges)
+  else if name=="model" then Some(CModel)
+  else if name=="operand" then Some(COperand)
+  else if name=="linked" then Some(CLinked)
+  else None
+
+fn check_parsed(checker:Checker,in nodes:NodeList,in doc:JsonDoc,ev_id:usize,witness:Bool,mut bp:BigPool,mut budget:i64)->Result[Unit,Fail] =
+  match checker {
+    CRanges => check_ranges(nodes,doc,ev_id,mut bp,mut budget,witness),
+    CScalar => {
+      let sorts=well_formed(nodes)?
+      if witness { return evaluate_witness(nodes,doc,ev_id,mut bp) }
+      let mut prob=build_problem(LSource,nodes,mut bp,mut budget)?
+      p_refute(mut prob,mut bp,doc,ev_id,mut budget)
+    },
+    CModel => {
+      let sorts=well_formed(nodes)?
+      if witness { return evaluate_witness(nodes,doc,ev_id,mut bp) }
+      let mut prob=build_problem(LModel,nodes,mut bp,mut budget)?
+      p_refute(mut prob,mut bp,doc,ev_id,mut budget)
+    },
+    CSlices => {
+      let sorts=well_formed(nodes)?
+      let lowered=lower_reads(nodes,mut bp,doc,false,0)?
+      if witness { return evaluate_witness(lowered,doc,ev_id,mut bp) }
+      let mut prob=build_problem(LSource,lowered,mut bp,mut budget)?
+      p_refute(mut prob,mut bp,doc,ev_id,mut budget)
+    },
+    COperand => {
+      if witness { return Err(Fail) }
+      let sorts=well_formed(nodes)?
+      let lowered=lower_reads(nodes,mut bp,doc,false,0)?
+      let mut prob=build_problem(LLinear,lowered,mut bp,mut budget)?
+      p_refute(mut prob,mut bp,doc,ev_id,mut budget)
+    },
+    CLinked => {
+      if witness { return Err(Fail) }
+      let sorts=well_formed(nodes)?
+      let lowered=lower_reads(nodes,mut bp,doc,false,0)?
+      let mut prob=build_problem(LInstruction,lowered,mut bp,mut budget)?
+      p_refute(mut prob,mut bp,doc,ev_id,mut budget)
+    }
+  }
+
+pub fn check_one(checker:Checker,in doc:JsonDoc,nodes_id ev_id:usize,witness:Bool,mut bp:BigPool,mut budget:i64,charge_nodes:Bool)->Result[Unit,Fail] = {
+  let nodes=parse_nodes(doc,bp,nodes_id)?
+  if charge_nodes { use_budget(mut budget,nodes.nodes.len)? }
+  check_parsed(checker,nodes,doc,ev_id,witness,mut bp,mut budget)
+}
+
+// Decide a single question object from a question-batch JSON file:
+// {"checker": ..., "nodes": [...], "witness"|"refutation": ..., optional "budget": N}
+pub fn decide_question_obj(in doc:JsonDoc,q_id:usize,mut bp:BigPool,mut shared_budget:i64,use_shared:Bool)->Bool = {
+  let checker_id=match obj_get(doc,q_id,"checker") {
+    Some(id) => id,
+    None => { return false }
+  }
+  let checker_str=match j_str(doc,checker_id) {
+    Ok(s) => s,
+    Err(e) => { return false }
+  }
+  let checker=match parse_checker(checker_str) {
+    Some(c) => c,
+    None => { return false }
+  }
+  let nodes_id=match obj_get(doc,q_id,"nodes") {
+    Some(id) => id,
+    None => { return false }
+  }
+  let w_opt=obj_get(doc,q_id,"witness")
+  let r_opt=obj_get(doc,q_id,"refutation")
+  let mut witness=false
+  let mut ev_id:usize=0
+  match w_opt {
+    Some(wid) => match r_opt {
+      Some(rid) => { return false },
+      None => {
+        witness=true
+        ev_id=wid
+      }
+    },
+    None => match r_opt {
+      Some(rid) => {
+        witness=false
+        ev_id=rid
+      },
+      None => { return false }
+    }
+  }
+  if use_shared {
+    return match check_one(checker,doc,nodes_id,ev_id,witness,mut bp,mut shared_budget,true) {
+      Ok() => true,
+      Err(e) => false
+    }
+  }
+  let mut q_budget=shared_budget
+  match obj_get(doc,q_id,"budget") {
+    Some(bid) => match doc.vals[bid] {
+      JNum(n) => match num_to_i64(bp,n) {
+        Some(v) => {
+          if v<0 { return false }
+          q_budget=v
+        },
+        None => { return false }
+      },
+      JNull => { return false },
+      JBool(vb) => { return false },
+      JStr(vs) => { return false },
+      JArr(va) => { return false },
+      JObj(vo) => { return false }
+    },
+    None => ()
+  }
+  match check_one(checker,doc,nodes_id,ev_id,witness,mut bp,mut q_budget,false) {
+    Ok() => true,
+    Err(e) => false
+  }
+}
+
+// Strict certificate JSON schema validation matching lab/certificates.py parse().
+pub type CertInfo = {unit_id:usize,questions:JSpan}
+
+pub fn validate_certificate_doc(in doc:JsonDoc)->Result[CertInfo,Bytes] = {
+  let root_sp=match doc.vals[doc.root] {
+    JObj(sp) => sp,
+    JNull => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JBool(vb) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JNum(vn) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JStr(vs) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JArr(va) => { return Err("expected a bounded list of certified questions and one unit descriptor") }
+  }
+  if root_sp.len!=2 {
+    return Err("expected a bounded list of certified questions and one unit descriptor")
+  }
+  let unit_id=match obj_get(doc,doc.root,"unit") {
+    Some(id) => id,
+    None => { return Err("expected a bounded list of certified questions and one unit descriptor") }
+  }
+  match doc.vals[unit_id] {
+    JObj(usp) => (),
+    JNull => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JBool(vb) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JNum(vn) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JStr(vs) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JArr(va) => { return Err("expected a bounded list of certified questions and one unit descriptor") }
+  }
+  let q_id=match obj_get(doc,doc.root,"questions") {
+    Some(id) => id,
+    None => { return Err("expected a bounded list of certified questions and one unit descriptor") }
+  }
+  let qsp=match doc.vals[q_id] {
+    JArr(sp) => sp,
+    JNull => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JBool(vb) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JNum(vn) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JStr(vs) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
+    JObj(vo) => { return Err("expected a bounded list of certified questions and one unit descriptor") }
+  }
+  if qsp.len==0 || qsp.len>max_cert_questions() {
+    return Err("expected a bounded list of certified questions and one unit descriptor")
+  }
+  for i in 0..qsp.len {
+    let row_id=doc.items[qsp.start+i]
+    let rsp=match doc.vals[row_id] {
+      JObj(sp) => sp,
+      JNull => { return Err("expected one witness or refutation for each question") },
+      JBool(vb) => { return Err("expected one witness or refutation for each question") },
+      JNum(vn) => { return Err("expected one witness or refutation for each question") },
+      JStr(vs) => { return Err("expected one witness or refutation for each question") },
+      JArr(va) => { return Err("expected one witness or refutation for each question") }
+    }
+    if rsp.len!=2 { return Err("expected one witness or refutation for each question") }
+    let hash_id=match obj_get(doc,row_id,"question") {
+      Some(id) => id,
+      None => { return Err("expected one witness or refutation for each question") }
+    }
+    match doc.vals[hash_id] {
+      JStr(hs) => (),
+      JNull => { return Err("expected one witness or refutation for each question") },
+      JBool(vb) => { return Err("expected one witness or refutation for each question") },
+      JNum(vn) => { return Err("expected one witness or refutation for each question") },
+      JArr(va) => { return Err("expected one witness or refutation for each question") },
+      JObj(vo) => { return Err("expected one witness or refutation for each question") }
+    }
+    let has_w=match obj_get(doc,row_id,"witness") { Some(x) => true, None => false }
+    let has_r=match obj_get(doc,row_id,"refutation") { Some(x) => true, None => false }
+    if has_w==has_r { return Err("expected one witness or refutation for each question") }
+  }
+  Ok(CertInfo(unit_id,qsp))
+}
+
+fn verify_cert_row(checker:Checker,in cert_doc:JsonDoc,in q_doc:JsonDoc,in shared_bp:BigPool,nodes_id ev_id:usize,witness:Bool,mut budget:i64)->Result[Unit,Fail] = {
+  let nodes=parse_nodes(q_doc,shared_bp,nodes_id)?
+  use_budget(mut budget,nodes.nodes.len)?
+  let mut row_bp=big_pool_copy(shared_bp)
+  check_parsed(checker,nodes,cert_doc,ev_id,witness,mut row_bp,mut budget)
+}
+
+// Verify an untrusted certificate document against a trusted questions document.
+// Both documents MUST have been parsed into the same `shared_bp` BigPool!
+pub fn verify_cert_against_questions(in cert_doc:JsonDoc,in q_doc:JsonDoc,in shared_bp:BigPool,mut budget:i64)->Result[usize,Bytes] = {
+  let info=validate_certificate_doc(cert_doc)?
+  match obj_get(q_doc,q_doc.root,"unit") {
+    Some(exp_unit) => {
+      if !json_eq(cert_doc,shared_bp,info.unit_id,q_doc,shared_bp,exp_unit) {
+        return Err("the certificate does not match these sources, entry point or target")
+      }
+    },
+    None => ()
+  }
+  let q_arr_id=match obj_get(q_doc,q_doc.root,"questions") {
+    Some(id) => id,
+    None => { return Err("questions file missing questions array") }
+  }
+  let qsp=match q_doc.vals[q_arr_id] {
+    JArr(sp) => sp,
+    JNull => { return Err("questions file missing questions array") },
+    JBool(vb) => { return Err("questions file missing questions array") },
+    JNum(vn) => { return Err("questions file missing questions array") },
+    JStr(vs) => { return Err("questions file missing questions array") },
+    JObj(vo) => { return Err("questions file missing questions array") }
+  }
+  if qsp.len!=info.questions.len {
+    return Err("the certificate includes missing or unused questions")
+  }
+  for i in 0..qsp.len {
+    let q_row=q_doc.items[qsp.start+i]
+    let c_row=cert_doc.items[info.questions.start+i]
+    match obj_get(q_doc,q_row,"question") {
+      Some(exp_hash_id) => {
+        let got_hash_id=match obj_get(cert_doc,c_row,"question") {
+          Some(id) => id,
+          None => { return Err("missing question hash") }
+        }
+        if !json_eq(cert_doc,shared_bp,got_hash_id,q_doc,shared_bp,exp_hash_id) {
+          return Err("question digest mismatch")
+        }
+      },
+      None => ()
+    }
+    let checker_id=match obj_get(q_doc,q_row,"checker") {
+      Some(id) => id,
+      None => { return Err("missing checker") }
+    }
+    let checker_str=match j_str(q_doc,checker_id) {
+      Ok(s) => s,
+      Err(e) => { return Err("invalid checker") }
+    }
+    let checker=match parse_checker(checker_str) {
+      Some(c) => c,
+      None => { return Err("unknown checker") }
+    }
+    let nodes_id=match obj_get(q_doc,q_row,"nodes") {
+      Some(id) => id,
+      None => { return Err("missing nodes") }
+    }
+    let mut witness=false
+    let mut ev_id:usize=0
+    match obj_get(cert_doc,c_row,"witness") {
+      Some(wid) => {
+        witness=true
+        ev_id=wid
+      },
+      None => match obj_get(cert_doc,c_row,"refutation") {
+        Some(rid) => {
+          witness=false
+          ev_id=rid
+        },
+        None => { return Err("missing evidence") }
+      }
+    }
+    let mut ok=false
+    scratch {
+      match verify_cert_row(checker,cert_doc,q_doc,shared_bp,nodes_id,ev_id,witness,mut budget) {
+        Ok() => { ok=true },
+        Err(e) => { ok=false }
+      }
+    }
+    if !ok { return Err("invalid evidence for question") }
+  }
+  Ok(qsp.len)
+}

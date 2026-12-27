@@ -1,0 +1,1057 @@
+// Question AST, well-formedness checker, scalar witness evaluator, and
+// slice read lowering (matching lab/integer_kernel.py and lab/slice_terms.py).
+
+use std.option.{Option}
+use tools.native_kernel.bigint.{BigPool,Fail,Num,buf_push_usize,num_add_bounded,num_append_key,num_check,num_cmp,num_eq,num_floor_div,num_floor_mod,num_is_neg,num_is_pos,num_is_zero,num_mul_bounded,num_neg,num_sub_bounded,num_to_usize,num_trunc_div,num_zero}
+use tools.native_kernel.json.{JSpan,JVal,JsonDoc}
+
+pub fn max_nodes()->usize = 4096
+pub fn max_rows()->usize = 8192
+pub fn max_depth()->usize = 128
+
+pub type NSpan = {start:usize,len:usize}
+pub type NPair = {a:usize,b:usize}
+pub type NTriple = {a:usize,b:usize,c:usize}
+pub type NReadArg = {arr:Bytes,idx:usize}
+
+pub type SymName = SrcName(Bytes) | ClaimSym(usize) | FreshSym(usize) | CountSym(usize) | CellSym(usize)
+
+pub type Node =
+  NInt(Num)
+  | NBool(Bool)
+  | NIVar(SymName)
+  | NBVar(SymName)
+  | NBound(usize)
+  | NArray(Bytes)
+  | NAnd(NSpan)
+  | NOr(NSpan)
+  | NNot(usize)
+  | NImp(NPair)
+  | NIf(NTriple)
+  | NEq(NPair)
+  | NNe(NPair)
+  | NLe(NPair)
+  | NLt(NPair)
+  | NGe(NPair)
+  | NGt(NPair)
+  | NNeg(usize)
+  | NAdd(NPair)
+  | NSub(NPair)
+  | NMul(NPair)
+  | NDiv(NPair)
+  | NMod(NPair)
+  | NQuot(NPair)
+  | NRead(NReadArg)
+  | NFill(usize)
+  | NStore(NTriple)
+  | NArrayIf(NTriple)
+  | NLam(usize)
+  | NSelect(NPair)
+  | NPrefix(NTriple)
+  | NForall(usize)
+
+pub type NodeList = {nodes:Vec[Node],kids:Vec[usize]}
+pub type Sort = SInt | SBool | SArray
+
+pub fn j_usize(in doc:JsonDoc,in pool:BigPool,vid:usize)->Result[usize,Fail] = match doc.vals[vid] {
+  JNum(n) => match num_to_usize(pool,n) {
+    Some(u) => Ok(u),
+    None => Err(Fail)
+  },
+  JNull => Err(Fail),
+  JBool(vb) => Err(Fail),
+  JStr(vs) => Err(Fail),
+  JArr(va) => Err(Fail),
+  JObj(vo) => Err(Fail)
+}
+
+pub fn j_str(in doc:JsonDoc,vid:usize)->Result[Bytes,Fail] = match doc.vals[vid] {
+  JStr(s) => Ok(s),
+  JNull => Err(Fail),
+  JBool(vb) => Err(Fail),
+  JNum(vn) => Err(Fail),
+  JArr(va) => Err(Fail),
+  JObj(vo) => Err(Fail)
+}
+
+pub fn j_arr(in doc:JsonDoc,vid:usize)->Result[JSpan,Fail] = match doc.vals[vid] {
+  JArr(sp) => Ok(sp),
+  JNull => Err(Fail),
+  JBool(vb) => Err(Fail),
+  JNum(vn) => Err(Fail),
+  JStr(vs) => Err(Fail),
+  JObj(vo) => Err(Fail)
+}
+
+pub fn j_num(in doc:JsonDoc,vid:usize)->Result[Num,Fail] = match doc.vals[vid] {
+  JNum(n) => Ok(n),
+  JNull => Err(Fail),
+  JBool(vb) => Err(Fail),
+  JStr(vs) => Err(Fail),
+  JArr(va) => Err(Fail),
+  JObj(vo) => Err(Fail)
+}
+
+pub fn j_bool(in doc:JsonDoc,vid:usize)->Result[Bool,Fail] = match doc.vals[vid] {
+  JBool(b) => Ok(b),
+  JNull => Err(Fail),
+  JNum(vn) => Err(Fail),
+  JStr(vs) => Err(Fail),
+  JArr(va) => Err(Fail),
+  JObj(vo) => Err(Fail)
+}
+
+fn parse_one_node(in doc:JsonDoc,in pool:BigPool,vid:usize,mut kids:Vec[usize])->Result[Node,Fail] = {
+  let sp=j_arr(doc,vid)?
+  if sp.len==0 { return Err(Fail) }
+  let op=j_str(doc,doc.items[sp.start])?
+  if op=="int" {
+    if sp.len!=2 { return Err(Fail) }
+    return Ok(NInt(j_num(doc,doc.items[sp.start+1])?))
+  }
+  if op=="bool" {
+    if sp.len!=2 { return Err(Fail) }
+    return Ok(NBool(j_bool(doc,doc.items[sp.start+1])?))
+  }
+  if op=="Int" {
+    if sp.len!=2 { return Err(Fail) }
+    return Ok(NIVar(SrcName(j_str(doc,doc.items[sp.start+1])?)))
+  }
+  if op=="Bool" {
+    if sp.len!=2 { return Err(Fail) }
+    return Ok(NBVar(SrcName(j_str(doc,doc.items[sp.start+1])?)))
+  }
+  if op=="array" {
+    if sp.len!=2 { return Err(Fail) }
+    return Ok(NArray(j_str(doc,doc.items[sp.start+1])?))
+  }
+  if op=="bound" {
+    if sp.len!=2 { return Err(Fail) }
+    let n=j_num(doc,doc.items[sp.start+1])?
+    if num_is_neg(pool,n) { return Err(Fail) }
+    let idx=match num_to_usize(pool,n) {
+      Some(k) => if k<max_nodes() then k else max_nodes(),
+      None => { return Err(Fail) }
+    }
+    return Ok(NBound(idx))
+  }
+  if op=="read" {
+    if sp.len!=3 { return Err(Fail) }
+    let arr=j_str(doc,doc.items[sp.start+1])?
+    let idx=j_usize(doc,pool,doc.items[sp.start+2])?
+    return Ok(NRead(NReadArg(arr,idx)))
+  }
+  if op=="and" || op=="or" {
+    let kstart=kids.len
+    for i in 1..sp.len {
+      let c=j_usize(doc,pool,doc.items[sp.start+i])?
+      kids.push(c)
+    }
+    let span=NSpan(kstart,sp.len-1)
+    return Ok(if op=="and" then NAnd(span) else NOr(span))
+  }
+  if op=="not" || op=="neg" || op=="fill" || op=="lambda" || op=="forall" {
+    if sp.len!=2 { return Err(Fail) }
+    let a=j_usize(doc,pool,doc.items[sp.start+1])?
+    if op=="not" { return Ok(NNot(a)) }
+    if op=="neg" { return Ok(NNeg(a)) }
+    if op=="fill" { return Ok(NFill(a)) }
+    if op=="lambda" { return Ok(NLam(a)) }
+    return Ok(NForall(a))
+  }
+  if op=="if" || op=="store" || op=="array_if" || op=="prefix" {
+    if sp.len!=4 { return Err(Fail) }
+    let a=j_usize(doc,pool,doc.items[sp.start+1])?
+    let b=j_usize(doc,pool,doc.items[sp.start+2])?
+    let c=j_usize(doc,pool,doc.items[sp.start+3])?
+    let t=NTriple(a,b,c)
+    if op=="if" { return Ok(NIf(t)) }
+    if op=="store" { return Ok(NStore(t)) }
+    if op=="array_if" { return Ok(NArrayIf(t)) }
+    return Ok(NPrefix(t))
+  }
+  if sp.len==3 {
+    let a=j_usize(doc,pool,doc.items[sp.start+1])?
+    let b=j_usize(doc,pool,doc.items[sp.start+2])?
+    let p=NPair(a,b)
+    if op=="=>" { return Ok(NImp(p)) }
+    if op=="=" { return Ok(NEq(p)) }
+    if op=="!=" { return Ok(NNe(p)) }
+    if op=="<=" { return Ok(NLe(p)) }
+    if op=="<" { return Ok(NLt(p)) }
+    if op==">=" { return Ok(NGe(p)) }
+    if op==">" { return Ok(NGt(p)) }
+    if op=="+" { return Ok(NAdd(p)) }
+    if op=="-" { return Ok(NSub(p)) }
+    if op=="*" { return Ok(NMul(p)) }
+    if op=="div" { return Ok(NDiv(p)) }
+    if op=="mod" { return Ok(NMod(p)) }
+    if op=="quot" { return Ok(NQuot(p)) }
+    if op=="select" { return Ok(NSelect(p)) }
+  }
+  Err(Fail)
+}
+
+pub fn parse_nodes(in doc:JsonDoc,in pool:BigPool,vid:usize)->Result[NodeList,Fail] = {
+  let sp=j_arr(doc,vid)?
+  if sp.len==0 || sp.len>max_nodes() { return Err(Fail) }
+  let mut nodes=Vec[Node]()
+  let mut kids=Vec[usize]()
+  for i in 0..sp.len {
+    let nd=parse_one_node(doc,pool,doc.items[sp.start+i],mut kids)?
+    nodes.push(nd)
+  }
+  Ok(NodeList(move(nodes),move(kids)))
+}
+
+fn max_u(a b:usize)->usize = if a>b then a else b
+
+fn check_child(in sorts:Vec[Sort],in unbound:Vec[usize],at idx:usize,want:Sort,mut depth:usize)->Result[Unit,Fail] = {
+  if idx>=at || sorts[idx]!=want { return Err(Fail) }
+  depth=max_u(depth,unbound[idx])
+  Ok()
+}
+
+pub fn well_formed(in nl:NodeList)->Result[Vec[Sort],Fail] = {
+  let n=nl.nodes.len
+  if n==0 || n>max_nodes() { return Err(Fail) }
+  let mut sorts=Vec[Sort]()
+  let mut unbound=Vec[usize]()
+  let seen_int=word_map()
+  let seen_bool=word_map()
+  for at in 0..n {
+    let mut depth:usize=0
+    let sort=match nl.nodes[at] {
+      NInt(v) => SInt,
+      NBool(v) => SBool,
+      NIVar(sym) => match sym {
+        SrcName(name) => {
+          if map_has(seen_int,name) { return Err(Fail) }
+          map_put(seen_int,name,1)
+          SInt
+        },
+        ClaimSym(id) => { return Err(Fail) },
+        FreshSym(id) => { return Err(Fail) },
+        CountSym(id) => { return Err(Fail) },
+        CellSym(id) => { return Err(Fail) }
+      },
+      NBVar(sym) => match sym {
+        SrcName(name) => {
+          if map_has(seen_bool,name) { return Err(Fail) }
+          map_put(seen_bool,name,1)
+          SBool
+        },
+        ClaimSym(id) => { return Err(Fail) },
+        FreshSym(id) => { return Err(Fail) },
+        CountSym(id) => { return Err(Fail) },
+        CellSym(id) => { return Err(Fail) }
+      },
+      NBound(k) => {
+        depth=k+1
+        SInt
+      },
+      NArray(name) => SArray,
+      NAnd(sp) => {
+        for j in 0..sp.len { check_child(sorts,unbound,at,nl.kids[sp.start+j],SBool,mut depth)? }
+        SBool
+      },
+      NOr(sp) => {
+        for j in 0..sp.len { check_child(sorts,unbound,at,nl.kids[sp.start+j],SBool,mut depth)? }
+        SBool
+      },
+      NNot(p) => {
+        check_child(sorts,unbound,at,p,SBool,mut depth)?
+        SBool
+      },
+      NImp(pr) => {
+        check_child(sorts,unbound,at,pr.a,SBool,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SBool,mut depth)?
+        SBool
+      },
+      NIf(tr) => {
+        check_child(sorts,unbound,at,tr.a,SBool,mut depth)?
+        if tr.b>=at || tr.c>=at { return Err(Fail) }
+        let sb=sorts[tr.b]
+        if sb==SArray || sb!=sorts[tr.c] { return Err(Fail) }
+        depth=max_u(depth,max_u(unbound[tr.b],unbound[tr.c]))
+        sb
+      },
+      NEq(pr) => {
+        if pr.a>=at || pr.b>=at { return Err(Fail) }
+        let sa=sorts[pr.a]
+        if sa==SArray || sa!=sorts[pr.b] { return Err(Fail) }
+        depth=max_u(depth,max_u(unbound[pr.a],unbound[pr.b]))
+        SBool
+      },
+      NNe(pr) => {
+        if pr.a>=at || pr.b>=at { return Err(Fail) }
+        let sa=sorts[pr.a]
+        if sa==SArray || sa!=sorts[pr.b] { return Err(Fail) }
+        depth=max_u(depth,max_u(unbound[pr.a],unbound[pr.b]))
+        SBool
+      },
+      NLe(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SBool
+      },
+      NLt(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SBool
+      },
+      NGe(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SBool
+      },
+      NGt(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SBool
+      },
+      NNeg(a) => {
+        check_child(sorts,unbound,at,a,SInt,mut depth)?
+        SInt
+      },
+      NAdd(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NSub(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NMul(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NDiv(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NMod(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NQuot(pr) => {
+        check_child(sorts,unbound,at,pr.a,SInt,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NRead(ra) => {
+        check_child(sorts,unbound,at,ra.idx,SInt,mut depth)?
+        SInt
+      },
+      NFill(a) => {
+        check_child(sorts,unbound,at,a,SInt,mut depth)?
+        SArray
+      },
+      NStore(tr) => {
+        check_child(sorts,unbound,at,tr.a,SArray,mut depth)?
+        check_child(sorts,unbound,at,tr.b,SInt,mut depth)?
+        check_child(sorts,unbound,at,tr.c,SInt,mut depth)?
+        SArray
+      },
+      NArrayIf(tr) => {
+        check_child(sorts,unbound,at,tr.a,SBool,mut depth)?
+        check_child(sorts,unbound,at,tr.b,SArray,mut depth)?
+        check_child(sorts,unbound,at,tr.c,SArray,mut depth)?
+        SArray
+      },
+      NLam(a) => {
+        check_child(sorts,unbound,at,a,SInt,mut depth)?
+        if depth>0 { depth=depth-1 }
+        SArray
+      },
+      NSelect(pr) => {
+        check_child(sorts,unbound,at,pr.a,SArray,mut depth)?
+        check_child(sorts,unbound,at,pr.b,SInt,mut depth)?
+        SInt
+      },
+      NPrefix(tr) => {
+        check_child(sorts,unbound,at,tr.a,SArray,mut depth)?
+        check_child(sorts,unbound,at,tr.b,SInt,mut depth)?
+        check_child(sorts,unbound,at,tr.c,SInt,mut depth)?
+        SInt
+      },
+      NForall(p) => {
+        check_child(sorts,unbound,at,p,SBool,mut depth)?
+        if depth>0 { depth=depth-1 }
+        SBool
+      }
+    }
+    sorts.push(sort)
+    unbound.push(depth)
+  }
+  if sorts[n-1]!=SBool || unbound[n-1]!=0 { return Err(Fail) }
+  Ok(move(sorts))
+}
+
+// Scalar witness evaluation (matches integer_kernel.values_of / evaluate).
+pub type EvalVal = EUndef | EInt(Num) | EBool(Bool)
+
+pub fn eval_node(in nl:NodeList,in vals:Vec[EvalVal],at:usize,mut pool:BigPool)->Result[EvalVal,Fail] =
+  match nl.nodes[at] {
+    NInt(v) => Ok(EInt(num_check(pool,v)?)),
+    NBool(b) => Ok(EBool(b)),
+    NAnd(sp) => {
+      let mut has_undef=false
+      for j in 0..sp.len {
+        match vals[nl.kids[sp.start+j]] {
+          EBool(b) => { if !b { return Ok(EBool(false)) } },
+          EUndef => { has_undef=true },
+          EInt(v) => { return Err(Fail) }
+        }
+      }
+      Ok(if has_undef then EUndef else EBool(true))
+    },
+    NOr(sp) => {
+      let mut has_undef=false
+      for j in 0..sp.len {
+        match vals[nl.kids[sp.start+j]] {
+          EBool(b) => { if b { return Ok(EBool(true)) } },
+          EUndef => { has_undef=true },
+          EInt(v) => { return Err(Fail) }
+        }
+      }
+      Ok(if has_undef then EUndef else EBool(false))
+    },
+    NNot(p) => match vals[p] {
+      EUndef => Ok(EUndef),
+      EBool(b) => Ok(EBool(!b)),
+      EInt(v) => Err(Fail)
+    },
+    NImp(pr) => match vals[pr.a] {
+      EBool(pa) => {
+        if !pa { return Ok(EBool(true)) }
+        match vals[pr.b] {
+          EBool(pb) => Ok(EBool(pb)),
+          EUndef => Ok(EUndef),
+          EInt(v) => Err(Fail)
+        }
+      },
+      EUndef => match vals[pr.b] {
+        EBool(pb) => Ok(if pb then EBool(true) else EUndef),
+        EUndef => Ok(EUndef),
+        EInt(v) => Err(Fail)
+      },
+      EInt(v) => Err(Fail)
+    },
+    NIf(tr) => match vals[tr.a] {
+      EUndef => Ok(EUndef),
+      EBool(cond) => Ok(if cond then vals[tr.b] else vals[tr.c]),
+      EInt(v) => Err(Fail)
+    },
+    NEq(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(num_eq(pool,a,b))),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EBool(b) => Ok(EBool(a==b)),
+        EInt(b) => Err(Fail)
+      }
+    },
+    NNe(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(!num_eq(pool,a,b))),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EBool(b) => Ok(EBool(a!=b)),
+        EInt(b) => Err(Fail)
+      }
+    },
+    NLe(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(num_cmp(pool,a,b)<=0)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NLt(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(num_cmp(pool,a,b)<0)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NGe(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(num_cmp(pool,a,b)>=0)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NGt(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EBool(num_cmp(pool,a,b)>0)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NNeg(a) => match vals[a] {
+      EUndef => Ok(EUndef),
+      EInt(v) => {
+        let nv=num_neg(mut pool,v)
+        Ok(EInt(num_check(pool,nv)?))
+      },
+      EBool(b) => Err(Fail)
+    },
+    NAdd(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EInt(num_add_bounded(mut pool,a,b)?)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NSub(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EInt(num_sub_bounded(mut pool,a,b)?)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NMul(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => Ok(EInt(num_mul_bounded(mut pool,a,b)?)),
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NDiv(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => {
+          if !num_is_pos(pool,b) { return Ok(EUndef) }
+          let q=num_floor_div(mut pool,a,b)
+          Ok(EInt(num_check(pool,q)?))
+        },
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NMod(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => {
+          if !num_is_pos(pool,b) { return Ok(EUndef) }
+          let rem=num_floor_mod(mut pool,a,b)
+          Ok(EInt(num_check(pool,rem)?))
+        },
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NQuot(pr) => match vals[pr.a] {
+      EUndef => Ok(EUndef),
+      EInt(a) => match vals[pr.b] {
+        EUndef => Ok(EUndef),
+        EInt(b) => {
+          if num_is_zero(b) { return Ok(EUndef) }
+          let q=num_trunc_div(mut pool,a,b)
+          Ok(EInt(num_check(pool,q)?))
+        },
+        EBool(b) => Err(Fail)
+      },
+      EBool(a) => Err(Fail)
+    },
+    NIVar(s) => Err(Fail),
+    NBVar(s) => Err(Fail),
+    NBound(k) => Err(Fail),
+    NArray(s) => Err(Fail),
+    NRead(r) => Err(Fail),
+    NFill(a) => Err(Fail),
+    NStore(t) => Err(Fail),
+    NArrayIf(t) => Err(Fail),
+    NLam(a) => Err(Fail),
+    NSelect(p) => Err(Fail),
+    NPrefix(t) => Err(Fail),
+    NForall(p) => Err(Fail)
+  }
+
+pub fn evaluate_witness(in nl:NodeList,in doc:JsonDoc,wit_id:usize,mut pool:BigPool)->Result[Unit,Fail] = {
+  let wsp=j_arr(doc,wit_id)?
+  let mut vals=Vec[EvalVal]()
+  let mut used:usize=0
+  for at in 0..nl.nodes.len {
+    let ev=match nl.nodes[at] {
+      NIVar(sym) => {
+        if used>=wsp.len { return Err(Fail) }
+        let n=j_num(doc,doc.items[wsp.start+used])?
+        used=used+1
+        EInt(num_check(pool,n)?)
+      },
+      NBVar(sym) => {
+        if used>=wsp.len { return Err(Fail) }
+        let b=j_bool(doc,doc.items[wsp.start+used])?
+        used=used+1
+        EBool(b)
+      },
+      NInt(v) => eval_node(nl,vals,at,mut pool)?,
+      NBool(v) => eval_node(nl,vals,at,mut pool)?,
+      NAnd(v) => eval_node(nl,vals,at,mut pool)?,
+      NOr(v) => eval_node(nl,vals,at,mut pool)?,
+      NNot(v) => eval_node(nl,vals,at,mut pool)?,
+      NImp(v) => eval_node(nl,vals,at,mut pool)?,
+      NIf(v) => eval_node(nl,vals,at,mut pool)?,
+      NEq(v) => eval_node(nl,vals,at,mut pool)?,
+      NNe(v) => eval_node(nl,vals,at,mut pool)?,
+      NLe(v) => eval_node(nl,vals,at,mut pool)?,
+      NLt(v) => eval_node(nl,vals,at,mut pool)?,
+      NGe(v) => eval_node(nl,vals,at,mut pool)?,
+      NGt(v) => eval_node(nl,vals,at,mut pool)?,
+      NNeg(v) => eval_node(nl,vals,at,mut pool)?,
+      NAdd(v) => eval_node(nl,vals,at,mut pool)?,
+      NSub(v) => eval_node(nl,vals,at,mut pool)?,
+      NMul(v) => eval_node(nl,vals,at,mut pool)?,
+      NDiv(v) => eval_node(nl,vals,at,mut pool)?,
+      NMod(v) => eval_node(nl,vals,at,mut pool)?,
+      NQuot(v) => eval_node(nl,vals,at,mut pool)?,
+      NBound(v) => { return Err(Fail) },
+      NArray(v) => { return Err(Fail) },
+      NRead(v) => { return Err(Fail) },
+      NFill(v) => { return Err(Fail) },
+      NStore(v) => { return Err(Fail) },
+      NArrayIf(v) => { return Err(Fail) },
+      NLam(v) => { return Err(Fail) },
+      NSelect(v) => { return Err(Fail) },
+      NPrefix(v) => { return Err(Fail) },
+      NForall(v) => { return Err(Fail) }
+    }
+    vals.push(ev)
+  }
+  if used!=wsp.len { return Err(Fail) }
+  match vals[vals.len-1] {
+    EBool(ok) => if ok then Ok() else Err(Fail),
+    EInt(v) => Err(Fail),
+    EUndef => Err(Fail)
+  }
+}
+
+// Slice read lowering (matches lab/slice_terms.py).
+type Addr = {has_base:Bool,base:usize,delta:Num}
+
+fn address(in nl:NodeList,idx:usize,mut pool:BigPool)->Addr = match nl.nodes[idx] {
+  NInt(n) => Addr(false,0,n),
+  NAdd(pr) => match nl.nodes[pr.b] {
+    NInt(n) => Addr(true,pr.a,n),
+    NBool(v) => address_add_left(nl,idx,pr),
+    NIVar(v) => address_add_left(nl,idx,pr),
+    NBVar(v) => address_add_left(nl,idx,pr),
+    NBound(v) => address_add_left(nl,idx,pr),
+    NArray(v) => address_add_left(nl,idx,pr),
+    NAnd(v) => address_add_left(nl,idx,pr),
+    NOr(v) => address_add_left(nl,idx,pr),
+    NNot(v) => address_add_left(nl,idx,pr),
+    NImp(v) => address_add_left(nl,idx,pr),
+    NIf(v) => address_add_left(nl,idx,pr),
+    NEq(v) => address_add_left(nl,idx,pr),
+    NNe(v) => address_add_left(nl,idx,pr),
+    NLe(v) => address_add_left(nl,idx,pr),
+    NLt(v) => address_add_left(nl,idx,pr),
+    NGe(v) => address_add_left(nl,idx,pr),
+    NGt(v) => address_add_left(nl,idx,pr),
+    NNeg(v) => address_add_left(nl,idx,pr),
+    NAdd(v) => address_add_left(nl,idx,pr),
+    NSub(v) => address_add_left(nl,idx,pr),
+    NMul(v) => address_add_left(nl,idx,pr),
+    NDiv(v) => address_add_left(nl,idx,pr),
+    NMod(v) => address_add_left(nl,idx,pr),
+    NQuot(v) => address_add_left(nl,idx,pr),
+    NRead(v) => address_add_left(nl,idx,pr),
+    NFill(v) => address_add_left(nl,idx,pr),
+    NStore(v) => address_add_left(nl,idx,pr),
+    NArrayIf(v) => address_add_left(nl,idx,pr),
+    NLam(v) => address_add_left(nl,idx,pr),
+    NSelect(v) => address_add_left(nl,idx,pr),
+    NPrefix(v) => address_add_left(nl,idx,pr),
+    NForall(v) => address_add_left(nl,idx,pr)
+  },
+  NSub(pr) => match nl.nodes[pr.b] {
+    NInt(n) => Addr(true,pr.a,num_neg(mut pool,n)),
+    NBool(v) => Addr(true,idx,num_zero()),
+    NIVar(v) => Addr(true,idx,num_zero()),
+    NBVar(v) => Addr(true,idx,num_zero()),
+    NBound(v) => Addr(true,idx,num_zero()),
+    NArray(v) => Addr(true,idx,num_zero()),
+    NAnd(v) => Addr(true,idx,num_zero()),
+    NOr(v) => Addr(true,idx,num_zero()),
+    NNot(v) => Addr(true,idx,num_zero()),
+    NImp(v) => Addr(true,idx,num_zero()),
+    NIf(v) => Addr(true,idx,num_zero()),
+    NEq(v) => Addr(true,idx,num_zero()),
+    NNe(v) => Addr(true,idx,num_zero()),
+    NLe(v) => Addr(true,idx,num_zero()),
+    NLt(v) => Addr(true,idx,num_zero()),
+    NGe(v) => Addr(true,idx,num_zero()),
+    NGt(v) => Addr(true,idx,num_zero()),
+    NNeg(v) => Addr(true,idx,num_zero()),
+    NAdd(v) => Addr(true,idx,num_zero()),
+    NSub(v) => Addr(true,idx,num_zero()),
+    NMul(v) => Addr(true,idx,num_zero()),
+    NDiv(v) => Addr(true,idx,num_zero()),
+    NMod(v) => Addr(true,idx,num_zero()),
+    NQuot(v) => Addr(true,idx,num_zero()),
+    NRead(v) => Addr(true,idx,num_zero()),
+    NFill(v) => Addr(true,idx,num_zero()),
+    NStore(v) => Addr(true,idx,num_zero()),
+    NArrayIf(v) => Addr(true,idx,num_zero()),
+    NLam(v) => Addr(true,idx,num_zero()),
+    NSelect(v) => Addr(true,idx,num_zero()),
+    NPrefix(v) => Addr(true,idx,num_zero()),
+    NForall(v) => Addr(true,idx,num_zero())
+  },
+  NBool(v) => Addr(true,idx,num_zero()),
+  NIVar(v) => Addr(true,idx,num_zero()),
+  NBVar(v) => Addr(true,idx,num_zero()),
+  NBound(v) => Addr(true,idx,num_zero()),
+  NArray(v) => Addr(true,idx,num_zero()),
+  NAnd(v) => Addr(true,idx,num_zero()),
+  NOr(v) => Addr(true,idx,num_zero()),
+  NNot(v) => Addr(true,idx,num_zero()),
+  NImp(v) => Addr(true,idx,num_zero()),
+  NIf(v) => Addr(true,idx,num_zero()),
+  NEq(v) => Addr(true,idx,num_zero()),
+  NNe(v) => Addr(true,idx,num_zero()),
+  NLe(v) => Addr(true,idx,num_zero()),
+  NLt(v) => Addr(true,idx,num_zero()),
+  NGe(v) => Addr(true,idx,num_zero()),
+  NGt(v) => Addr(true,idx,num_zero()),
+  NNeg(v) => Addr(true,idx,num_zero()),
+  NMul(v) => Addr(true,idx,num_zero()),
+  NDiv(v) => Addr(true,idx,num_zero()),
+  NMod(v) => Addr(true,idx,num_zero()),
+  NQuot(v) => Addr(true,idx,num_zero()),
+  NRead(v) => Addr(true,idx,num_zero()),
+  NFill(v) => Addr(true,idx,num_zero()),
+  NStore(v) => Addr(true,idx,num_zero()),
+  NArrayIf(v) => Addr(true,idx,num_zero()),
+  NLam(v) => Addr(true,idx,num_zero()),
+  NSelect(v) => Addr(true,idx,num_zero()),
+  NPrefix(v) => Addr(true,idx,num_zero()),
+  NForall(v) => Addr(true,idx,num_zero())
+}
+
+fn address_add_left(in nl:NodeList,idx:usize,pr:NPair)->Addr = match nl.nodes[pr.a] {
+  NInt(n) => Addr(true,pr.b,n),
+  NBool(v) => Addr(true,idx,num_zero()),
+  NIVar(v) => Addr(true,idx,num_zero()),
+  NBVar(v) => Addr(true,idx,num_zero()),
+  NBound(v) => Addr(true,idx,num_zero()),
+  NArray(v) => Addr(true,idx,num_zero()),
+  NAnd(v) => Addr(true,idx,num_zero()),
+  NOr(v) => Addr(true,idx,num_zero()),
+  NNot(v) => Addr(true,idx,num_zero()),
+  NImp(v) => Addr(true,idx,num_zero()),
+  NIf(v) => Addr(true,idx,num_zero()),
+  NEq(v) => Addr(true,idx,num_zero()),
+  NNe(v) => Addr(true,idx,num_zero()),
+  NLe(v) => Addr(true,idx,num_zero()),
+  NLt(v) => Addr(true,idx,num_zero()),
+  NGe(v) => Addr(true,idx,num_zero()),
+  NGt(v) => Addr(true,idx,num_zero()),
+  NNeg(v) => Addr(true,idx,num_zero()),
+  NAdd(v) => Addr(true,idx,num_zero()),
+  NSub(v) => Addr(true,idx,num_zero()),
+  NMul(v) => Addr(true,idx,num_zero()),
+  NDiv(v) => Addr(true,idx,num_zero()),
+  NMod(v) => Addr(true,idx,num_zero()),
+  NQuot(v) => Addr(true,idx,num_zero()),
+  NRead(v) => Addr(true,idx,num_zero()),
+  NFill(v) => Addr(true,idx,num_zero()),
+  NStore(v) => Addr(true,idx,num_zero()),
+  NArrayIf(v) => Addr(true,idx,num_zero()),
+  NLam(v) => Addr(true,idx,num_zero()),
+  NSelect(v) => Addr(true,idx,num_zero()),
+  NPrefix(v) => Addr(true,idx,num_zero()),
+  NForall(v) => Addr(true,idx,num_zero())
+}
+
+// Insertion-ordered grouping for all_pairs: array -> base -> offset -> cells.
+// Links are 1-based (0 means empty).
+type ArrSlot = {head_base:usize,tail_base:usize}
+type BaseSlot = {has_base:Bool,base:usize,next_base:usize,head_off:usize,tail_off:usize}
+type OffSlot = {next_off:usize,head_cell:usize,tail_cell:usize}
+type CellSlot = {read_node:usize,next_cell:usize}
+
+fn collect_all_pairs(in nl:NodeList,mut pool:BigPool,mut out_a:Vec[usize],mut out_b:Vec[usize])->Unit = {
+  let arr_map=word_map()
+  let base_map=word_map()
+  let off_map=word_map()
+  let mut arrs=Vec[ArrSlot]()
+  let mut bases=Vec[BaseSlot]()
+  let mut offs=Vec[OffSlot]()
+  let mut cells=Vec[CellSlot]()
+  let key_buf=buffer()
+
+  for value in 0..nl.nodes.len {
+    match nl.nodes[value] {
+      NRead(ra) => {
+        let mut arr_id:usize=0
+        if map_has(arr_map,ra.arr) {
+          arr_id=map_get(arr_map,ra.arr)
+        } else {
+          arr_id=arrs.len
+          arrs.push(ArrSlot(0,0))
+          map_put(arr_map,ra.arr,arr_id)
+        }
+        let addr=address(nl,ra.idx,mut pool)
+        buf_clear(key_buf)
+        buf_push_usize(key_buf,arr_id)
+        buf_push(key_buf,if addr.has_base then 1 else 0)
+        buf_push_usize(key_buf,addr.base)
+        let bkey=buf_bytes(key_buf)
+        let has_b=map_has(base_map,bkey)
+        let my_base_id=if has_b then map_get(base_map,bkey) else usize_max()
+
+        // Emit pairs with all earlier reads of this array in exact insertion order.
+        let mut cur_b=arrs[arr_id].head_base
+        for sb in 0..usize_max() {
+          if cur_b==0 { break }
+          let bi=cur_b-1
+          if bi==my_base_id {
+            buf_clear(key_buf)
+            buf_push_usize(key_buf,bi)
+            num_append_key(pool,addr.delta,key_buf)
+            let okey=buf_bytes(key_buf)
+            if map_has(off_map,okey) {
+              let oi=map_get(off_map,okey)
+              let mut cc=offs[oi].head_cell
+              for sc in 0..usize_max() {
+                if cc==0 { break }
+                let ci=cc-1
+                out_a.push(cells[ci].read_node)
+                out_b.push(value)
+                cc=cells[ci].next_cell
+              }
+            }
+          } else {
+            let mut cur_o=bases[bi].head_off
+            for so in 0..usize_max() {
+              if cur_o==0 { break }
+              let oi=cur_o-1
+              let mut cc=offs[oi].head_cell
+              for sc in 0..usize_max() {
+                if cc==0 { break }
+                let ci=cc-1
+                out_a.push(cells[ci].read_node)
+                out_b.push(value)
+                cc=cells[ci].next_cell
+              }
+              cur_o=offs[oi].next_off
+            }
+          }
+          cur_b=bases[bi].next_base
+        }
+
+        // Insert this read into the group.
+        let mut bi:usize=0
+        if has_b {
+          bi=my_base_id
+        } else {
+          bi=bases.len
+          bases.push(BaseSlot(addr.has_base,addr.base,0,0,0))
+          map_put(base_map,bkey,bi)
+          let prev_tail=arrs[arr_id].tail_base
+          if prev_tail==0 {
+            arrs.set(arr_id,ArrSlot(bi+1,bi+1))
+          } else {
+            let pt=bases[prev_tail-1]
+            bases.set(prev_tail-1,BaseSlot(pt.has_base,pt.base,bi+1,pt.head_off,pt.tail_off))
+            arrs.set(arr_id,ArrSlot(arrs[arr_id].head_base,bi+1))
+          }
+        }
+        buf_clear(key_buf)
+        buf_push_usize(key_buf,bi)
+        num_append_key(pool,addr.delta,key_buf)
+        let okey=buf_bytes(key_buf)
+        let mut oi:usize=0
+        if map_has(off_map,okey) {
+          oi=map_get(off_map,okey)
+        } else {
+          oi=offs.len
+          offs.push(OffSlot(0,0,0))
+          map_put(off_map,okey,oi)
+          let bs=bases[bi]
+          if bs.tail_off==0 {
+            bases.set(bi,BaseSlot(bs.has_base,bs.base,bs.next_base,oi+1,oi+1))
+          } else {
+            let po=offs[bs.tail_off-1]
+            offs.set(bs.tail_off-1,OffSlot(oi+1,po.head_cell,po.tail_cell))
+            bases.set(bi,BaseSlot(bs.has_base,bs.base,bs.next_base,bs.head_off,oi+1))
+          }
+        }
+        let ci=cells.len
+        cells.push(CellSlot(value,0))
+        let os=offs[oi]
+        if os.tail_cell==0 {
+          offs.set(oi,OffSlot(os.next_off,ci+1,ci+1))
+        } else {
+          let pc=cells[os.tail_cell-1]
+          cells.set(os.tail_cell-1,CellSlot(pc.read_node,ci+1))
+          offs.set(oi,OffSlot(os.next_off,os.head_cell,ci+1))
+        }
+      },
+      NInt(v) => (),
+      NBool(v) => (),
+      NIVar(v) => (),
+      NBVar(v) => (),
+      NBound(v) => (),
+      NArray(v) => (),
+      NAnd(v) => (),
+      NOr(v) => (),
+      NNot(v) => (),
+      NImp(v) => (),
+      NIf(v) => (),
+      NEq(v) => (),
+      NNe(v) => (),
+      NLe(v) => (),
+      NLt(v) => (),
+      NGe(v) => (),
+      NGt(v) => (),
+      NNeg(v) => (),
+      NAdd(v) => (),
+      NSub(v) => (),
+      NMul(v) => (),
+      NDiv(v) => (),
+      NMod(v) => (),
+      NQuot(v) => (),
+      NFill(v) => (),
+      NStore(v) => (),
+      NArrayIf(v) => (),
+      NLam(v) => (),
+      NSelect(v) => (),
+      NPrefix(v) => (),
+      NForall(v) => ()
+    }
+  }
+}
+
+fn read_info(in nl:NodeList,idx:usize)->Option[NReadArg] = match nl.nodes[idx] {
+  NRead(ra) => Some(ra),
+  NInt(v) => None,
+  NBool(v) => None,
+  NIVar(v) => None,
+  NBVar(v) => None,
+  NBound(v) => None,
+  NArray(v) => None,
+  NAnd(v) => None,
+  NOr(v) => None,
+  NNot(v) => None,
+  NImp(v) => None,
+  NIf(v) => None,
+  NEq(v) => None,
+  NNe(v) => None,
+  NLe(v) => None,
+  NLt(v) => None,
+  NGe(v) => None,
+  NGt(v) => None,
+  NNeg(v) => None,
+  NAdd(v) => None,
+  NSub(v) => None,
+  NMul(v) => None,
+  NDiv(v) => None,
+  NMod(v) => None,
+  NQuot(v) => None,
+  NFill(v) => None,
+  NStore(v) => None,
+  NArrayIf(v) => None,
+  NLam(v) => None,
+  NSelect(v) => None,
+  NPrefix(v) => None,
+  NForall(v) => None
+}
+
+pub fn lower_reads(in nl:NodeList,mut pool:BigPool,in doc:JsonDoc,has_pairs:Bool,pairs_id:usize)->Result[NodeList,Fail] = {
+  let n=nl.nodes.len
+  if n==0 || n>max_nodes() { return Err(Fail) }
+  let mut out_nodes=Vec[Node]()
+  let mut out_kids=Vec[usize]()
+  for k in 0..nl.kids.len { out_kids.push(nl.kids[k]) }
+  for i in 0..n {
+    match read_info(nl,i) {
+      Some(ra) => out_nodes.push(NIVar(CellSym(i))),
+      None => out_nodes.push(nl.nodes[i])
+    }
+  }
+  let mut pairs_a=Vec[usize]()
+  let mut pairs_b=Vec[usize]()
+  if has_pairs {
+    let psp=j_arr(doc,pairs_id)?
+    let mut prev_set=false
+    let mut prev_a:usize=0
+    let mut prev_b:usize=0
+    for pi in 0..psp.len {
+      let item=j_arr(doc,doc.items[psp.start+pi])?
+      if item.len!=2 { return Err(Fail) }
+      let a=j_usize(doc,pool,doc.items[item.start])?
+      let b=j_usize(doc,pool,doc.items[item.start+1])?
+      if prev_set && (a<prev_a || (a==prev_a && b<=prev_b)) { return Err(Fail) }
+      prev_set=true
+      prev_a=a
+      prev_b=b
+      pairs_a.push(a)
+      pairs_b.push(b)
+    }
+  } else {
+    collect_all_pairs(nl,mut pool,mut pairs_a,mut pairs_b)
+  }
+
+  let mut conds=Vec[usize]()
+  for p in 0..pairs_a.len {
+    let a=pairs_a[p]
+    let b=pairs_b[p]
+    if a>=b || b>=n { return Err(Fail) }
+    let ra=match read_info(nl,a) {
+      Some(v) => v,
+      None => { return Err(Fail) }
+    }
+    let rb=match read_info(nl,b) {
+      Some(v) => v,
+      None => { return Err(Fail) }
+    }
+    if ra.arr!=rb.arr { return Err(Fail) }
+    if out_nodes.len+4>max_nodes() { return Err(Fail) }
+    let pos=out_nodes.len
+    out_nodes.push(NEq(NPair(rb.idx,ra.idx)))
+    out_nodes.push(NEq(NPair(b,a)))
+    out_nodes.push(NImp(NPair(pos,pos+1)))
+    conds.push(pos+2)
+  }
+  if conds.len>0 {
+    let kstart=out_kids.len
+    out_kids.push(n-1)
+    for c in 0..conds.len { out_kids.push(conds[c]) }
+    out_nodes.push(NAnd(NSpan(kstart,conds.len+1)))
+  }
+  Ok(NodeList(move(out_nodes),move(out_kids)))
+}

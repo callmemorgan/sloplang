@@ -1,0 +1,424 @@
+// Strict, integer-only RFC 8259 JSON parser for proof certificates and question batches.
+// Rejects malformed UTF-8, duplicate object keys, floating-point or non-integer
+// numbers, NaN/Infinity constants, trailing data, and excessive nesting depth.
+
+use std.option.{Option}
+use tools.native_kernel.bigint.{BigPool,Num,num_parse_decimal}
+
+pub type JSpan = {start:usize,len:usize}
+pub type JVal = JNull | JBool(Bool) | JNum(Num) | JStr(Bytes) | JArr(JSpan) | JObj(JSpan)
+pub type JField = {key:Bytes,val:usize}
+pub type JsonDoc = {vals:Vec[JVal],items:Vec[usize],fields:Vec[JField],root:usize}
+
+fn max_json_depth()->usize = 256
+
+fn is_ws(c:u8)->Bool = c==32 || c==9 || c==10 || c==13
+
+fn skip_ws(src:Bytes,mut at:usize)->Unit = {
+  while at<src.len && is_ws(src[at]) decreases src.len-at { at=at+1 }
+}
+
+fn hex_val(c:u8)->Option[u32] =
+  if c>=48 && c<=57 then Some(u32(c-48))
+  else if c>=65 && c<=70 then Some(u32(c-55))
+  else if c>=97 && c<=102 then Some(u32(c-87))
+  else None
+
+fn parse_hex4(src:Bytes,mut at:usize)->Result[u32,Bytes] = {
+  if src.len-at<4 { return Err("short unicode escape") }
+  let mut code:u32=0
+  for k in 0..4 {
+    let d=match hex_val(src[at+k]) {
+      Some(v) => v,
+      None => { return Err("invalid hex escape") }
+    }
+    code=(code << 4) | d
+  }
+  at=at+4
+  Ok(code)
+}
+
+fn push_utf8(dst:Buffer,cp:u32)->Unit = {
+  if cp<128 {
+    buf_push(dst,u8(cp))
+  } else if cp<2048 {
+    buf_push(dst,u8(192 | (cp >> 6)))
+    buf_push(dst,u8(128 | (cp & 63)))
+  } else if cp<65536 {
+    buf_push(dst,u8(224 | (cp >> 12)))
+    buf_push(dst,u8(128 | ((cp >> 6) & 63)))
+    buf_push(dst,u8(128 | (cp & 63)))
+  } else {
+    buf_push(dst,u8(240 | (cp >> 18)))
+    buf_push(dst,u8(128 | ((cp >> 12) & 63)))
+    buf_push(dst,u8(128 | ((cp >> 6) & 63)))
+    buf_push(dst,u8(128 | (cp & 63)))
+  }
+}
+
+fn parse_string(src:Bytes,mut at:usize)->Result[Bytes,Bytes] = {
+  if at>=src.len || src[at]!=34 { return Err("expected string") }
+  at=at+1
+  let start=at
+  let mut fast=true
+  while at<src.len decreases src.len-at {
+    let c=src[at]
+    if c==34 {
+      let out=src[start..at]
+      at=at+1
+      return Ok(out)
+    }
+    if c==92 || c<32 {
+      fast=false
+      break
+    }
+    at=at+1
+  }
+  if fast { return Err("unterminated string") }
+  let dst=buffer()
+  buf_append(dst,src[start..at])
+  while at<src.len decreases src.len-at {
+    let c=src[at]
+    if c==34 {
+      at=at+1
+      return Ok(buf_take_bytes(dst))
+    }
+    if c<32 { return Err("unescaped control character in string") }
+    if c!=92 {
+      buf_push(dst,c)
+      at=at+1
+      continue
+    }
+    at=at+1
+    if at>=src.len { return Err("unterminated escape") }
+    let esc=src[at]
+    at=at+1
+    if esc==34 || esc==92 || esc==47 { buf_push(dst,esc) }
+    else if esc==98 { buf_push(dst,8) }
+    else if esc==102 { buf_push(dst,12) }
+    else if esc==110 { buf_push(dst,10) }
+    else if esc==114 { buf_push(dst,13) }
+    else if esc==116 { buf_push(dst,9) }
+    else if esc==117 {
+      let code=parse_hex4(src,mut at)?
+      if code>=55296 && code<=56319 {
+        if src.len-at<2 || src[at]!=92 || src[at+1]!=117 {
+          return Err("unpaired high surrogate")
+        }
+        at=at+2
+        let low=parse_hex4(src,mut at)?
+        if low<56320 || low>57343 { return Err("invalid low surrogate") }
+        let cp=65536+((code-55296) << 10)+(low-56320)
+        push_utf8(dst,cp)
+      } else if code>=56320 && code<=57343 {
+        return Err("unpaired low surrogate")
+      } else {
+        push_utf8(dst,code)
+      }
+    } else {
+      return Err("invalid string escape")
+    }
+  }
+  Err("unterminated string")
+}
+
+fn parse_number(src:Bytes,mut at:usize,mut pool:BigPool,big_cache:WordMap)->Result[Num,Bytes] = {
+  let start=at
+  if at<src.len && src[at]==45 { at=at+1 }
+  if at>=src.len { return Err("expected integer") }
+  let first=src[at]
+  if first==48 {
+    at=at+1
+    if at<src.len && src[at]>=48 && src[at]<=57 {
+      return Err("leading zero in integer")
+    }
+  } else if first>=49 && first<=57 {
+    at=at+1
+    while at<src.len && src[at]>=48 && src[at]<=57 decreases src.len-at {
+      at=at+1
+    }
+  } else {
+    return Err("expected integer")
+  }
+  if at<src.len && (src[at]==46 || src[at]==101 || src[at]==69) {
+    return Err("expected an integer in the certificate")
+  }
+  let slice=src[start..at]
+  if slice.len<=18 {
+    return Ok(num_parse_decimal(mut pool,slice))
+  }
+  if map_has(big_cache,slice) {
+    let enc=map_get(big_cache,slice)
+    return Ok(if enc==0 then Oversized else Big(enc-1))
+  }
+  let n=num_parse_decimal(mut pool,slice)
+  match n {
+    Small(v) => Ok(Small(v)),
+    Big(id) => {
+      map_put(big_cache,slice,id+1)
+      Ok(Big(id))
+    },
+    Oversized => {
+      map_put(big_cache,slice,0)
+      Ok(Oversized)
+    }
+  }
+}
+
+fn has_field_key(in fields:Vec[JField],key:Bytes)->Bool = {
+  for i in 0..fields.len {
+    if fields[i].key==key { return true }
+  }
+  false
+}
+
+fn parse_object_large(src:Bytes,mut at:usize,depth:usize,mut doc:JsonDoc,mut pool:BigPool,big_cache:WordMap,mut local_fields:Vec[JField])->Result[Unit,Bytes] = {
+  let seen=word_map()
+  for fi in 0..local_fields.len { map_put(seen,local_fields[fi].key,1) }
+  for step in 0..usize_max() {
+    skip_ws(src,mut at)
+    let key=parse_string(src,mut at)?
+    if map_has(seen,key) { return Err("duplicate certificate field") }
+    map_put(seen,key,1)
+    skip_ws(src,mut at)
+    if at>=src.len || src[at]!=58 { return Err("expected colon") }
+    at=at+1
+    let vid=parse_value(src,mut at,depth+1,mut doc,mut pool,big_cache)?
+    local_fields.push(JField(key,vid))
+    skip_ws(src,mut at)
+    if at>=src.len { return Err("unterminated object") }
+    if src[at]==125 {
+      at=at+1
+      return Ok()
+    }
+    if src[at]!=44 { return Err("expected comma or closing brace") }
+    at=at+1
+  }
+  Err("unterminated object")
+}
+
+fn parse_value(src:Bytes,mut at:usize,depth:usize,mut doc:JsonDoc,mut pool:BigPool,big_cache:WordMap)->Result[usize,Bytes] = {
+  if depth>max_json_depth() { return Err("json nesting exceeds depth limit") }
+  skip_ws(src,mut at)
+  if at>=src.len { return Err("unexpected end of json") }
+  let c=src[at]
+  if c==123 {
+    at=at+1
+    skip_ws(src,mut at)
+    let mut local_fields=Vec[JField]()
+    if at<src.len && src[at]==125 {
+      at=at+1
+      let id=doc.vals.len
+      doc.vals.push(JObj(JSpan(doc.fields.len,0)))
+      return Ok(id)
+    }
+    for step in 0..usize_max() {
+      skip_ws(src,mut at)
+      let key=parse_string(src,mut at)?
+      if has_field_key(local_fields,key) { return Err("duplicate certificate field") }
+      skip_ws(src,mut at)
+      if at>=src.len || src[at]!=58 { return Err("expected colon") }
+      at=at+1
+      let vid=parse_value(src,mut at,depth+1,mut doc,mut pool,big_cache)?
+      local_fields.push(JField(key,vid))
+      skip_ws(src,mut at)
+      if at>=src.len { return Err("unterminated object") }
+      if src[at]==125 {
+        at=at+1
+        break
+      }
+      if src[at]!=44 { return Err("expected comma or closing brace") }
+      at=at+1
+      if local_fields.len==32 {
+        parse_object_large(src,mut at,depth,mut doc,mut pool,big_cache,mut local_fields)?
+        break
+      }
+    }
+    let fstart=doc.fields.len
+    for i in 0..local_fields.len { doc.fields.push(local_fields[i]) }
+    let id=doc.vals.len
+    doc.vals.push(JObj(JSpan(fstart,local_fields.len)))
+    return Ok(id)
+  }
+  if c==91 {
+    at=at+1
+    skip_ws(src,mut at)
+    let mut local_items=Vec[usize]()
+    if at<src.len && src[at]==93 {
+      at=at+1
+      let id=doc.vals.len
+      doc.vals.push(JArr(JSpan(doc.items.len,0)))
+      return Ok(id)
+    }
+    for step in 0..usize_max() {
+      let vid=parse_value(src,mut at,depth+1,mut doc,mut pool,big_cache)?
+      local_items.push(vid)
+      skip_ws(src,mut at)
+      if at>=src.len { return Err("unterminated array") }
+      if src[at]==93 {
+        at=at+1
+        break
+      }
+      if src[at]!=44 { return Err("expected comma or closing bracket") }
+      at=at+1
+    }
+    let istart=doc.items.len
+    for i in 0..local_items.len { doc.items.push(local_items[i]) }
+    let id=doc.vals.len
+    doc.vals.push(JArr(JSpan(istart,local_items.len)))
+    return Ok(id)
+  }
+  if c==34 {
+    let s=parse_string(src,mut at)?
+    let id=doc.vals.len
+    doc.vals.push(JStr(s))
+    return Ok(id)
+  }
+  if c==116 {
+    if !starts_with(src,at,"true") { return Err("invalid token") }
+    at=at+4
+    let id=doc.vals.len
+    doc.vals.push(JBool(true))
+    return Ok(id)
+  }
+  if c==102 {
+    if !starts_with(src,at,"false") { return Err("invalid token") }
+    at=at+5
+    let id=doc.vals.len
+    doc.vals.push(JBool(false))
+    return Ok(id)
+  }
+  if c==110 {
+    if !starts_with(src,at,"null") { return Err("invalid token") }
+    at=at+4
+    let id=doc.vals.len
+    doc.vals.push(JNull)
+    return Ok(id)
+  }
+  if c==45 || (c>=48 && c<=57) {
+    let n=parse_number(src,mut at,mut pool,big_cache)?
+    let id=doc.vals.len
+    doc.vals.push(JNum(n))
+    return Ok(id)
+  }
+  Err("unexpected character in json")
+}
+
+pub fn parse_json(src:Bytes,mut pool:BigPool)->Result[JsonDoc,Bytes] = {
+  if utf8_error(src)!=src.len { return Err("invalid utf-8 in json") }
+  let mut doc=JsonDoc(Vec[JVal](),Vec[usize](),Vec[JField](),0)
+  let big_cache=word_map()
+  let mut at:usize=0
+  let root=parse_value(src,mut at,0,mut doc,mut pool,big_cache)?
+  skip_ws(src,mut at)
+  if at!=src.len { return Err("trailing bytes after json") }
+  doc.root=root
+  Ok(move(doc))
+}
+
+pub fn obj_get(in doc:JsonDoc,obj_id:usize,key:Bytes)->Option[usize] = match doc.vals[obj_id] {
+  JObj(span) => {
+    for i in 0..span.len {
+      let f=doc.fields[span.start+i]
+      if f.key==key { return Some(f.val) }
+    }
+    None
+  },
+  JNull => None,
+  JBool(vb) => None,
+  JNum(vn) => None,
+  JStr(vs) => None,
+  JArr(va) => None
+}
+
+fn num_eq_cross(in pa:BigPool,na:Num,in pb:BigPool,nb:Num)->Bool = match na {
+  Small(va) => match nb {
+    Small(vb) => va==vb,
+    Big(ib) => false,
+    Oversized => false
+  },
+  Big(ia) => match nb {
+    Small(vb) => false,
+    Big(ib) => {
+      let ra=pa.refs[ia]
+      let rb=pb.refs[ib]
+      if ra.neg!=rb.neg || ra.len!=rb.len { return false }
+      for i in 0..ra.len {
+        if pa.limbs[ra.start+i]!=pb.limbs[rb.start+i] { return false }
+      }
+      true
+    },
+    Oversized => false
+  },
+  Oversized => false
+}
+
+pub fn json_eq(in da:JsonDoc,in pa:BigPool,a:usize,in db:JsonDoc,in pb:BigPool,b:usize)->Bool =
+  match da.vals[a] {
+    JNull => match db.vals[b] {
+      JNull => true,
+      JBool(vb) => false,
+      JNum(vn) => false,
+      JStr(vs) => false,
+      JArr(va) => false,
+      JObj(vo) => false
+    },
+    JBool(ba) => match db.vals[b] {
+      JBool(bb) => ba==bb,
+      JNull => false,
+      JNum(vn) => false,
+      JStr(vs) => false,
+      JArr(va) => false,
+      JObj(vo) => false
+    },
+    JNum(na) => match db.vals[b] {
+      JNum(nb) => num_eq_cross(pa,na,pb,nb),
+      JNull => false,
+      JBool(vb) => false,
+      JStr(vs) => false,
+      JArr(va) => false,
+      JObj(vo) => false
+    },
+    JStr(sa) => match db.vals[b] {
+      JStr(sb) => sa==sb,
+      JNull => false,
+      JBool(vb) => false,
+      JNum(vn) => false,
+      JArr(va) => false,
+      JObj(vo) => false
+    },
+    JArr(sa) => match db.vals[b] {
+      JArr(sb) => {
+        if sa.len!=sb.len { return false }
+        for i in 0..sa.len {
+          if !json_eq(da,pa,da.items[sa.start+i],db,pb,db.items[sb.start+i]) { return false }
+        }
+        true
+      },
+      JNull => false,
+      JBool(vb) => false,
+      JNum(vn) => false,
+      JStr(vs) => false,
+      JObj(vo) => false
+    },
+    JObj(sa) => match db.vals[b] {
+      JObj(sb) => {
+        if sa.len!=sb.len { return false }
+        for i in 0..sa.len {
+          let f=da.fields[sa.start+i]
+          match obj_get(db,b,f.key) {
+            Some(vb) => {
+              if !json_eq(da,pa,f.val,db,pb,vb) { return false }
+            },
+            None => { return false }
+          }
+        }
+        true
+      },
+      JNull => false,
+      JBool(vb) => false,
+      JNum(vn) => false,
+      JStr(vs) => false,
+      JArr(va) => false
+    }
+  }

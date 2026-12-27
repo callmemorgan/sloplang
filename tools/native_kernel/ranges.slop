@@ -1,0 +1,1474 @@
+// Range instantiation, computed-array lowering, and byte-count rules
+// (matching lab/range_kernel.py and lab/count_kernel.py).
+
+use tools.native_kernel.ast.{EvalVal,NPair,NReadArg,NSpan,NTriple,Node,NodeList,SymName,eval_node,j_arr,j_bool,j_num,j_str,j_usize,lower_reads,max_nodes,max_rows,well_formed}
+use tools.native_kernel.bigint.{BigPool,Fail,Num,buf_push_usize,num_append_key,num_check,num_cmp,num_eq,num_from_i64,num_is_neg,num_neg,num_one,num_zero}
+use tools.native_kernel.json.{JVal,JsonDoc}
+use tools.native_kernel.problem.{Level,build_problem,p_conflict,p_refute,p_subset,use_budget}
+
+fn max_instances()->usize = 512
+fn max_cells()->usize = 256
+fn max_binders()->usize = 16
+fn max_count_span()->usize = 8
+fn max_computed()->i64 = 128
+fn max_ground_depth()->usize = 4096
+
+type FixedInputs = {
+  has_fixed:Bool,
+  int_map:WordMap,
+  int_vals:Vec[Num],
+  bool_map:WordMap,
+  bool_vals:Vec[Bool],
+  arr_map:WordMap,
+  arr_defs:Vec[Num],
+  arr_spans:Vec[NSpan],
+  cell_idx:Vec[Num],
+  cell_val:Vec[Num]
+}
+
+fn empty_fixed()->FixedInputs = FixedInputs(
+  false,word_map(),Vec[Num](),word_map(),Vec[Bool](),
+  word_map(),Vec[Num](),Vec[NSpan](),Vec[Num](),Vec[Num]()
+)
+
+fn parse_fixed_values(in src:NodeList,in doc:JsonDoc,values_id:usize,in bp:BigPool)->Result[FixedInputs,Fail] = {
+  let seen_int=word_map()
+  let seen_bool=word_map()
+  let seen_arr=word_map()
+  let mut kinds=Vec[u8]()
+  let mut names=Vec[Bytes]()
+  for i in 0..src.nodes.len {
+    match src.nodes[i] {
+      NIVar(sym) => match sym {
+        SrcName(name) => {
+          if !map_has(seen_int,name) {
+            map_put(seen_int,name,1)
+            kinds.push(0)
+            names.push(name)
+          }
+        },
+        ClaimSym(id) => (),
+        FreshSym(id) => (),
+        CountSym(id) => (),
+        CellSym(id) => ()
+      },
+      NBVar(sym) => match sym {
+        SrcName(name) => {
+          if !map_has(seen_bool,name) {
+            map_put(seen_bool,name,1)
+            kinds.push(1)
+            names.push(name)
+          }
+        },
+        ClaimSym(id) => (),
+        FreshSym(id) => (),
+        CountSym(id) => (),
+        CellSym(id) => ()
+      },
+      NRead(ra) => {
+        if !map_has(seen_arr,ra.arr) {
+          map_put(seen_arr,ra.arr,1)
+          kinds.push(2)
+          names.push(ra.arr)
+        }
+      },
+      NArray(name) => {
+        if !map_has(seen_arr,name) {
+          map_put(seen_arr,name,1)
+          kinds.push(2)
+          names.push(name)
+        }
+      },
+      NInt(v) => (),
+      NBool(v) => (),
+      NBound(v) => (),
+      NAnd(v) => (),
+      NOr(v) => (),
+      NNot(v) => (),
+      NImp(v) => (),
+      NIf(v) => (),
+      NEq(v) => (),
+      NNe(v) => (),
+      NLe(v) => (),
+      NLt(v) => (),
+      NGe(v) => (),
+      NGt(v) => (),
+      NNeg(v) => (),
+      NAdd(v) => (),
+      NSub(v) => (),
+      NMul(v) => (),
+      NDiv(v) => (),
+      NMod(v) => (),
+      NQuot(v) => (),
+      NFill(v) => (),
+      NStore(v) => (),
+      NArrayIf(v) => (),
+      NLam(v) => (),
+      NSelect(v) => (),
+      NPrefix(v) => (),
+      NForall(v) => ()
+    }
+  }
+  let vsp=j_arr(doc,values_id)?
+  if vsp.len!=kinds.len { return Err(Fail) }
+  let int_map=word_map()
+  let mut int_vals=Vec[Num]()
+  let bool_map=word_map()
+  let mut bool_vals=Vec[Bool]()
+  let arr_map=word_map()
+  let mut arr_defs=Vec[Num]()
+  let mut arr_spans=Vec[NSpan]()
+  let mut cell_idx=Vec[Num]()
+  let mut cell_val=Vec[Num]()
+
+  for k in 0..kinds.len {
+    let vid=doc.items[vsp.start+k]
+    let name=names[k]
+    if kinds[k]==0 {
+      let n=num_check(bp,j_num(doc,vid)?)?
+      let idx=int_vals.len
+      int_vals.push(n)
+      map_put(int_map,name,idx)
+    } else if kinds[k]==1 {
+      let b=j_bool(doc,vid)?
+      let idx=bool_vals.len
+      bool_vals.push(b)
+      map_put(bool_map,name,idx)
+    } else {
+      let asp=j_arr(doc,vid)?
+      if asp.len!=2 { return Err(Fail) }
+      let def_n=num_check(bp,j_num(doc,doc.items[asp.start])?)?
+      let csp=j_arr(doc,doc.items[asp.start+1])?
+      if csp.len>max_cells() { return Err(Fail) }
+      let cstart=cell_idx.len
+      let mut prev_set=false
+      let mut prev_i=num_zero()
+      for ci in 0..csp.len {
+        let psp=j_arr(doc,doc.items[csp.start+ci])?
+        if psp.len!=2 { return Err(Fail) }
+        let idx_n=num_check(bp,j_num(doc,doc.items[psp.start])?)?
+        let val_n=num_check(bp,j_num(doc,doc.items[psp.start+1])?)?
+        if prev_set && num_cmp(bp,idx_n,prev_i)<=0 { return Err(Fail) }
+        prev_set=true
+        prev_i=idx_n
+        cell_idx.push(idx_n)
+        cell_val.push(val_n)
+      }
+      let aid=arr_defs.len
+      arr_defs.push(def_n)
+      arr_spans.push(NSpan(cstart,csp.len))
+      map_put(arr_map,name,aid)
+    }
+  }
+  Ok(FixedInputs(
+    true,int_map,move(int_vals),bool_map,move(bool_vals),
+    arr_map,move(arr_defs),move(arr_spans),move(cell_idx),move(cell_val)
+  ))
+}
+
+fn load_fixed(in src:NodeList,in doc:JsonDoc,witness:Bool,values_id:usize,in bp:BigPool)->Result[FixedInputs,Fail] = {
+  if witness { return parse_fixed_values(src,doc,values_id,bp) }
+  Ok(empty_fixed())
+}
+
+type ClaimRec = {body:usize,scope:NSpan}
+type CountPos = {end_node:usize,val_node:usize,next:usize}
+
+type GroundState = {
+  nodes:Vec[Node],
+  kids:Vec[usize],
+  is_int:Vec[Bool],
+  ids:WordMap,
+  visit_memo:WordMap,
+  select_memo:WordMap,
+  prefix_memo:WordMap,
+  endpoint_memo:WordMap,
+  ep_vals:Vec[EvalVal],
+  claims_map:WordMap,
+  claims:Vec[ClaimRec],
+  scope_pool:Vec[usize],
+  count_groups:WordMap,
+  cg_head:Vec[usize],
+  cg_tail:Vec[usize],
+  count_pos:Vec[CountPos],
+  rules:Vec[usize],
+  seen_actions:WordMap,
+  action_count:usize,
+  count_span:usize,
+  root:usize,
+  key_buf:Buffer
+}
+
+fn new_ground(count_span:usize)->GroundState = GroundState(
+  Vec[Node](),Vec[usize](),Vec[Bool](),
+  word_map(),word_map(),word_map(),word_map(),word_map(),Vec[EvalVal](),
+  word_map(),Vec[ClaimRec](),Vec[usize](),
+  word_map(),Vec[usize](),Vec[usize](),Vec[CountPos](),
+  Vec[usize](),word_map(),0,count_span,0,buffer()
+)
+
+fn push_scope(mut g:GroundState,head:usize,rest:NSpan)->NSpan = {
+  let start=g.scope_pool.len
+  g.scope_pool.push(head)
+  for i in 0..rest.len { g.scope_pool.push(g.scope_pool[rest.start+i]) }
+  NSpan(start,rest.len+1)
+}
+
+fn append_scope_key(in g:GroundState,scope:NSpan,dst:Buffer)->Unit = {
+  buf_push_usize(dst,scope.len)
+  for i in 0..scope.len { buf_push_usize(dst,g.scope_pool[scope.start+i]) }
+}
+
+fn append_sym_key(sym:SymName,dst:Buffer)->Unit = match sym {
+  SrcName(s) => {
+    buf_push(dst,0)
+    buf_push_usize(dst,s.len)
+    buf_append(dst,s)
+  },
+  ClaimSym(id) => {
+    buf_push(dst,1)
+    buf_push_usize(dst,id)
+  },
+  FreshSym(id) => {
+    buf_push(dst,2)
+    buf_push_usize(dst,id)
+  },
+  CountSym(id) => {
+    buf_push(dst,3)
+    buf_push_usize(dst,id)
+  },
+  CellSym(id) => {
+    buf_push(dst,4)
+    buf_push_usize(dst,id)
+  }
+}
+
+fn g_put_node(mut g:GroundState,in bp:BigPool,nd:Node,nargs:usize,mut budget:i64)->Result[usize,Fail] = {
+  use_budget(mut budget,1+nargs)?
+  buf_clear(g.key_buf)
+  let mut node_is_int=false
+  match nd {
+    NInt(n) => {
+      buf_push(g.key_buf,0)
+      num_append_key(bp,n,g.key_buf)
+      node_is_int=true
+    },
+    NBool(b) => {
+      buf_push(g.key_buf,1)
+      buf_push(g.key_buf,if b then 1 else 0)
+    },
+    NIVar(sym) => {
+      buf_push(g.key_buf,2)
+      append_sym_key(sym,g.key_buf)
+      node_is_int=true
+    },
+    NBVar(sym) => {
+      buf_push(g.key_buf,3)
+      append_sym_key(sym,g.key_buf)
+    },
+    NAnd(sp) => {
+      buf_push(g.key_buf,4)
+      buf_push_usize(g.key_buf,sp.len)
+      for i in 0..sp.len { buf_push_usize(g.key_buf,g.kids[sp.start+i]) }
+    },
+    NOr(sp) => {
+      buf_push(g.key_buf,5)
+      buf_push_usize(g.key_buf,sp.len)
+      for i in 0..sp.len { buf_push_usize(g.key_buf,g.kids[sp.start+i]) }
+    },
+    NNot(p) => {
+      buf_push(g.key_buf,6)
+      buf_push_usize(g.key_buf,p)
+    },
+    NImp(pr) => {
+      buf_push(g.key_buf,7)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NIf(tr) => {
+      buf_push(g.key_buf,8)
+      buf_push_usize(g.key_buf,tr.a)
+      buf_push_usize(g.key_buf,tr.b)
+      buf_push_usize(g.key_buf,tr.c)
+      node_is_int=g.is_int[tr.b]
+    },
+    NEq(pr) => {
+      buf_push(g.key_buf,9)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NNe(pr) => {
+      buf_push(g.key_buf,10)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NLe(pr) => {
+      buf_push(g.key_buf,11)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NLt(pr) => {
+      buf_push(g.key_buf,12)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NGe(pr) => {
+      buf_push(g.key_buf,13)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NGt(pr) => {
+      buf_push(g.key_buf,14)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+    },
+    NNeg(a) => {
+      buf_push(g.key_buf,15)
+      buf_push_usize(g.key_buf,a)
+      node_is_int=true
+    },
+    NAdd(pr) => {
+      buf_push(g.key_buf,16)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NSub(pr) => {
+      buf_push(g.key_buf,17)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NMul(pr) => {
+      buf_push(g.key_buf,18)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NDiv(pr) => {
+      buf_push(g.key_buf,19)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NMod(pr) => {
+      buf_push(g.key_buf,20)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NQuot(pr) => {
+      buf_push(g.key_buf,21)
+      buf_push_usize(g.key_buf,pr.a)
+      buf_push_usize(g.key_buf,pr.b)
+      node_is_int=true
+    },
+    NRead(ra) => {
+      buf_push(g.key_buf,22)
+      buf_push_usize(g.key_buf,ra.arr.len)
+      buf_append(g.key_buf,ra.arr)
+      buf_push_usize(g.key_buf,ra.idx)
+      node_is_int=true
+    },
+    NBound(v) => { return Err(Fail) },
+    NArray(v) => { return Err(Fail) },
+    NFill(v) => { return Err(Fail) },
+    NStore(v) => { return Err(Fail) },
+    NArrayIf(v) => { return Err(Fail) },
+    NLam(v) => { return Err(Fail) },
+    NSelect(v) => { return Err(Fail) },
+    NPrefix(v) => { return Err(Fail) },
+    NForall(v) => { return Err(Fail) }
+  }
+  let key=buf_bytes(g.key_buf)
+  if map_has(g.ids,key) {
+    return Ok(map_get(g.ids,key))
+  }
+  if g.nodes.len>=max_nodes() { return Err(Fail) }
+  let pos=g.nodes.len
+  g.nodes.push(nd)
+  g.is_int.push(node_is_int)
+  map_put(g.ids,key,pos)
+  Ok(pos)
+}
+
+fn g_put_int(mut g:GroundState,in bp:BigPool,n:Num,mut budget:i64)->Result[usize,Fail] =
+  g_put_node(mut g,bp,NInt(n),1,mut budget)
+
+fn g_put_and_vec(mut g:GroundState,in bp:BigPool,in args:Vec[usize],is_or:Bool,mut budget:i64)->Result[usize,Fail] = {
+  let start=g.kids.len
+  for i in 0..args.len { g.kids.push(args[i]) }
+  let sp=NSpan(start,args.len)
+  let nd=if is_or then NOr(sp) else NAnd(sp)
+  g_put_node(mut g,bp,nd,args.len,mut budget)
+}
+
+fn g_read(in fixed:FixedInputs,mut g:GroundState,in bp:BigPool,arr:Bytes,index:usize,mut budget:i64)->Result[usize,Fail] = {
+  if !fixed.has_fixed {
+    return g_put_node(mut g,bp,NRead(NReadArg(arr,index)),2,mut budget)
+  }
+  if !map_has(fixed.arr_map,arr) { return Err(Fail) }
+  let aid=map_get(fixed.arr_map,arr)
+  let def_n=fixed.arr_defs[aid]
+  let csp=fixed.arr_spans[aid]
+  let mut result=g_put_int(mut g,bp,def_n,mut budget)?
+  for k in 0..csp.len {
+    let ci=fixed.cell_idx[csp.start+k]
+    let cv=fixed.cell_val[csp.start+k]
+    let ci_node=g_put_int(mut g,bp,ci,mut budget)?
+    let cond=g_put_node(mut g,bp,NGe(NPair(index,ci_node)),2,mut budget)?
+    let cv_node=g_put_int(mut g,bp,cv,mut budget)?
+    result=g_put_node(mut g,bp,NIf(NTriple(cond,cv_node,result)),3,mut budget)?
+  }
+  Ok(result)
+}
+
+// Evaluate a ground node endpoint containing no unfixed symbols (count_kernel.endpoint).
+fn g_endpoint(mut g:GroundState,mut bp:BigPool,index:usize,depth:usize,mut budget:i64)->Result[EvalVal,Fail] = {
+  if depth>max_ground_depth() { return Err(Fail) }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,index)
+  let key=buf_bytes(g.key_buf)
+  if map_has(g.endpoint_memo,key) {
+    return Ok(g.ep_vals[map_get(g.endpoint_memo,key)])
+  }
+  let nd=g.nodes[index]
+  let val=match nd {
+    NInt(n) => {
+      use_budget(mut budget,2)?
+      EInt(n)
+    },
+    NBool(b) => {
+      use_budget(mut budget,2)?
+      EBool(b)
+    },
+    NIVar(s) => {
+      use_budget(mut budget,2)?
+      return Err(Fail)
+    },
+    NBVar(s) => {
+      use_budget(mut budget,2)?
+      return Err(Fail)
+    },
+    NRead(r) => {
+      use_budget(mut budget,3)?
+      return Err(Fail)
+    },
+    NAnd(sp) => {
+      use_budget(mut budget,1+sp.len)?
+      let mut tmp_nodes=Vec[Node]()
+      let mut tmp_kids=Vec[usize]()
+      let mut tmp_vals=Vec[EvalVal]()
+      for k in 0..sp.len {
+        let kid=g.kids[sp.start+k]
+        let ev=g_endpoint(mut g,mut bp,kid,depth+1,mut budget)?
+        tmp_nodes.push(NInt(num_zero()))
+        tmp_vals.push(ev)
+        tmp_kids.push(k)
+      }
+      let at=tmp_nodes.len
+      tmp_nodes.push(NAnd(NSpan(0,sp.len)))
+      let nl=NodeList(move(tmp_nodes),move(tmp_kids))
+      let res=eval_node(nl,tmp_vals,at,mut bp)?
+      if res==EUndef { return Err(Fail) }
+      res
+    },
+    NOr(sp) => {
+      use_budget(mut budget,1+sp.len)?
+      let mut tmp_nodes=Vec[Node]()
+      let mut tmp_kids=Vec[usize]()
+      let mut tmp_vals=Vec[EvalVal]()
+      for k in 0..sp.len {
+        let kid=g.kids[sp.start+k]
+        let ev=g_endpoint(mut g,mut bp,kid,depth+1,mut budget)?
+        tmp_nodes.push(NInt(num_zero()))
+        tmp_vals.push(ev)
+        tmp_kids.push(k)
+      }
+      let at=tmp_nodes.len
+      tmp_nodes.push(NOr(NSpan(0,sp.len)))
+      let nl=NodeList(move(tmp_nodes),move(tmp_kids))
+      let res=eval_node(nl,tmp_vals,at,mut bp)?
+      if res==EUndef { return Err(Fail) }
+      res
+    },
+    NNot(p) => {
+      use_budget(mut budget,2)?
+      let e0=g_endpoint(mut g,mut bp,p,depth+1,mut budget)?
+      eval_unary_ep(NNot(0),e0,mut bp)?
+    },
+    NNeg(a) => {
+      use_budget(mut budget,2)?
+      let e0=g_endpoint(mut g,mut bp,a,depth+1,mut budget)?
+      eval_unary_ep(NNeg(0),e0,mut bp)?
+    },
+    NIf(tr) => {
+      use_budget(mut budget,4)?
+      let e0=g_endpoint(mut g,mut bp,tr.a,depth+1,mut budget)?
+      let e1=g_endpoint(mut g,mut bp,tr.b,depth+1,mut budget)?
+      let e2=g_endpoint(mut g,mut bp,tr.c,depth+1,mut budget)?
+      let mut tn=Vec[Node]()
+      let mut tv=Vec[EvalVal]()
+      tn.push(NInt(num_zero()))
+      tn.push(NInt(num_zero()))
+      tn.push(NInt(num_zero()))
+      tv.push(e0)
+      tv.push(e1)
+      tv.push(e2)
+      tn.push(NIf(NTriple(0,1,2)))
+      let nl=NodeList(move(tn),Vec[usize]())
+      let res=eval_node(nl,tv,3,mut bp)?
+      if res==EUndef { return Err(Fail) }
+      res
+    },
+    NImp(pr) => eval_binary_ep(mut g,mut bp,NImp(NPair(0,1)),pr,depth,mut budget)?,
+    NEq(pr) => eval_binary_ep(mut g,mut bp,NEq(NPair(0,1)),pr,depth,mut budget)?,
+    NNe(pr) => eval_binary_ep(mut g,mut bp,NNe(NPair(0,1)),pr,depth,mut budget)?,
+    NLe(pr) => eval_binary_ep(mut g,mut bp,NLe(NPair(0,1)),pr,depth,mut budget)?,
+    NLt(pr) => eval_binary_ep(mut g,mut bp,NLt(NPair(0,1)),pr,depth,mut budget)?,
+    NGe(pr) => eval_binary_ep(mut g,mut bp,NGe(NPair(0,1)),pr,depth,mut budget)?,
+    NGt(pr) => eval_binary_ep(mut g,mut bp,NGt(NPair(0,1)),pr,depth,mut budget)?,
+    NAdd(pr) => eval_binary_ep(mut g,mut bp,NAdd(NPair(0,1)),pr,depth,mut budget)?,
+    NSub(pr) => eval_binary_ep(mut g,mut bp,NSub(NPair(0,1)),pr,depth,mut budget)?,
+    NMul(pr) => eval_binary_ep(mut g,mut bp,NMul(NPair(0,1)),pr,depth,mut budget)?,
+    NDiv(pr) => eval_binary_ep(mut g,mut bp,NDiv(NPair(0,1)),pr,depth,mut budget)?,
+    NMod(pr) => eval_binary_ep(mut g,mut bp,NMod(NPair(0,1)),pr,depth,mut budget)?,
+    NQuot(pr) => eval_binary_ep(mut g,mut bp,NQuot(NPair(0,1)),pr,depth,mut budget)?,
+    NBound(v) => { return Err(Fail) },
+    NArray(v) => { return Err(Fail) },
+    NFill(v) => { return Err(Fail) },
+    NStore(v) => { return Err(Fail) },
+    NArrayIf(v) => { return Err(Fail) },
+    NLam(v) => { return Err(Fail) },
+    NSelect(v) => { return Err(Fail) },
+    NPrefix(v) => { return Err(Fail) },
+    NForall(v) => { return Err(Fail) }
+  }
+  let idx=g.ep_vals.len
+  g.ep_vals.push(val)
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,index)
+  map_put(g.endpoint_memo,buf_bytes(g.key_buf),idx)
+  Ok(val)
+}
+
+fn eval_unary_ep(op_node:Node,e0:EvalVal,mut bp:BigPool)->Result[EvalVal,Fail] = {
+  let mut tn=Vec[Node]()
+  let mut tv=Vec[EvalVal]()
+  tn.push(NInt(num_zero()))
+  tv.push(e0)
+  tn.push(op_node)
+  let nl=NodeList(move(tn),Vec[usize]())
+  let res=eval_node(nl,tv,1,mut bp)?
+  if res==EUndef { return Err(Fail) }
+  Ok(res)
+}
+
+fn eval_binary_ep(mut g:GroundState,mut bp:BigPool,op_node:Node,pr:NPair,depth:usize,mut budget:i64)->Result[EvalVal,Fail] = {
+  use_budget(mut budget,3)?
+  let e0=g_endpoint(mut g,mut bp,pr.a,depth+1,mut budget)?
+  let e1=g_endpoint(mut g,mut bp,pr.b,depth+1,mut budget)?
+  let mut tn=Vec[Node]()
+  let mut tv=Vec[EvalVal]()
+  tn.push(NInt(num_zero()))
+  tn.push(NInt(num_zero()))
+  tv.push(e0)
+  tv.push(e1)
+  tn.push(op_node)
+  let nl=NodeList(move(tn),Vec[usize]())
+  let res=eval_node(nl,tv,2,mut bp)?
+  if res==EUndef { return Err(Fail) }
+  Ok(res)
+}
+
+fn g_matches(mut g:GroundState,in bp:BigPool,byte value amount zero:usize,mut budget:i64)->Result[usize,Fail] = {
+  let eq=g_put_node(mut g,bp,NEq(NPair(value,byte)),2,mut budget)?
+  g_put_node(mut g,bp,NIf(NTriple(eq,amount,zero)),3,mut budget)
+}
+
+// count_kernel.actual (for witnesses with fixed inputs).
+fn g_count_actual(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source byte end:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  let zero=g_put_int(mut g,bp,num_zero(),mut budget)?
+  match src.nodes[source] {
+    NArray(name) => {
+      if !map_has(fixed.arr_map,name) { return Err(Fail) }
+      let aid=map_get(fixed.arr_map,name)
+      let def_n=fixed.arr_defs[aid]
+      let csp=fixed.arr_spans[aid]
+      let mut last=g_put_int(mut g,bp,def_n,mut budget)?
+      let mut total=g_matches(mut g,bp,byte,last,end,zero,mut budget)?
+      for k in 0..csp.len {
+        let b=fixed.cell_idx[csp.start+k]
+        let v=fixed.cell_val[csp.start+k]
+        let start=g_put_int(mut g,bp,b,mut budget)?
+        let cond=g_put_node(mut g,bp,NGt(NPair(end,start)),2,mut budget)?
+        let sub_es=g_put_node(mut g,bp,NSub(NPair(end,start)),2,mut budget)?
+        let len1=g_put_node(mut g,bp,NIf(NTriple(cond,sub_es,zero)),3,mut budget)?
+        let neg_b=num_neg(mut bp,b)
+        let adj=if num_is_neg(bp,neg_b) then num_zero() else neg_b
+        let adj_node=g_put_int(mut g,bp,adj,mut budget)?
+        let length=g_put_node(mut g,bp,NSub(NPair(len1,adj_node)),2,mut budget)?
+        let value=g_put_int(mut g,bp,v,mut budget)?
+        let m_last=g_matches(mut g,bp,byte,last,length,zero,mut budget)?
+        let t1=g_put_node(mut g,bp,NSub(NPair(total,m_last)),2,mut budget)?
+        let m_val=g_matches(mut g,bp,byte,value,length,zero,mut budget)?
+        total=g_put_node(mut g,bp,NAdd(NPair(t1,m_val)),2,mut budget)?
+        last=value
+      }
+      Ok(total)
+    },
+    NFill(x) => {
+      let xv=g_visit(src,fixed,mut g,mut bp,x,scope,depth+1,mut budget)?
+      g_matches(mut g,bp,byte,xv,end,zero,mut budget)
+    },
+    NStore(tr) => {
+      let index=g_visit(src,fixed,mut g,mut bp,tr.b,scope,depth+1,mut budget)?
+      let one=g_put_int(mut g,bp,num_one(),mut budget)?
+      let c1=g_put_node(mut g,bp,NGt(NPair(end,index)),2,mut budget)?
+      let i1=g_put_node(mut g,bp,NIf(NTriple(c1,one,zero)),3,mut budget)?
+      let c2=g_put_node(mut g,bp,NGt(NPair(zero,index)),2,mut budget)?
+      let i2=g_put_node(mut g,bp,NIf(NTriple(c2,one,zero)),3,mut budget)?
+      let length=g_put_node(mut g,bp,NSub(NPair(i1,i2)),2,mut budget)?
+      let prior=g_prefix(src,fixed,mut g,mut bp,tr.a,byte,end,scope,depth+1,mut budget)?
+      let old_cell=g_select(src,fixed,mut g,mut bp,tr.a,index,scope,depth+1,mut budget)?
+      let removed=g_matches(mut g,bp,byte,old_cell,length,zero,mut budget)?
+      let rest=g_put_node(mut g,bp,NSub(NPair(prior,removed)),2,mut budget)?
+      let new_val=g_visit(src,fixed,mut g,mut bp,tr.c,scope,depth+1,mut budget)?
+      let added=g_matches(mut g,bp,byte,new_val,length,zero,mut budget)?
+      g_put_node(mut g,bp,NAdd(NPair(rest,added)),2,mut budget)
+    },
+    NArrayIf(tr) => {
+      let test=g_visit(src,fixed,mut g,mut bp,tr.a,scope,depth+1,mut budget)?
+      let yes=g_prefix(src,fixed,mut g,mut bp,tr.b,byte,end,scope,depth+1,mut budget)?
+      let no=g_prefix(src,fixed,mut g,mut bp,tr.c,byte,end,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NIf(NTriple(test,yes,no)),3,mut budget)
+    },
+    NLam(body) => {
+      let ev=g_endpoint(mut g,mut bp,end,depth+1,mut budget)?
+      let n=match ev {
+        EInt(nv) => match nv {
+          Small(i) => i,
+          Big(id) => { return Err(Fail) },
+          Oversized => { return Err(Fail) }
+        },
+        EBool(vb) => { return Err(Fail) },
+        EUndef => { return Err(Fail) }
+      }
+      let mag=if n<0 then -n else n
+      if mag>max_computed() { return Err(Fail) }
+      let lo:i64=if n<0 then n else 0
+      let hi:i64=if n>0 then n else 0
+      let count=usize(hi-lo)
+      let mut total=zero
+      for step in 0..count {
+        let i_val=num_from_i64(mut bp,lo+i64(step))
+        let i_node=g_put_int(mut g,bp,i_val,mut budget)?
+        let item=g_select(src,fixed,mut g,mut bp,source,i_node,scope,depth+1,mut budget)?
+        let one=g_put_int(mut g,bp,num_one(),mut budget)?
+        let m=g_matches(mut g,bp,byte,item,one,zero,mut budget)?
+        total=g_put_node(mut g,bp,NAdd(NPair(total,m)),2,mut budget)?
+      }
+      if n<0 { return g_put_node(mut g,bp,NNeg(total),1,mut budget) }
+      Ok(total)
+    },
+    NInt(v) => Err(Fail),
+    NBool(v) => Err(Fail),
+    NIVar(v) => Err(Fail),
+    NBVar(v) => Err(Fail),
+    NBound(v) => Err(Fail),
+    NAnd(v) => Err(Fail),
+    NOr(v) => Err(Fail),
+    NNot(v) => Err(Fail),
+    NImp(v) => Err(Fail),
+    NIf(v) => Err(Fail),
+    NEq(v) => Err(Fail),
+    NNe(v) => Err(Fail),
+    NLe(v) => Err(Fail),
+    NLt(v) => Err(Fail),
+    NGe(v) => Err(Fail),
+    NGt(v) => Err(Fail),
+    NNeg(v) => Err(Fail),
+    NAdd(v) => Err(Fail),
+    NSub(v) => Err(Fail),
+    NMul(v) => Err(Fail),
+    NDiv(v) => Err(Fail),
+    NMod(v) => Err(Fail),
+    NQuot(v) => Err(Fail),
+    NRead(v) => Err(Fail),
+    NSelect(v) => Err(Fail),
+    NPrefix(v) => Err(Fail),
+    NForall(v) => Err(Fail)
+  }
+}
+
+fn g_count_increments(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source byte origin length amount zero one:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[Unit,Fail] = {
+  let mut total=zero
+  for i in 0..g.count_span {
+    let mut index=origin
+    if i>0 {
+      let iv=num_from_i64(mut bp,i64(i))
+      let i_node=g_put_int(mut g,bp,iv,mut budget)?
+      index=g_put_node(mut g,bp,NAdd(NPair(origin,i_node)),2,mut budget)?
+    }
+    let cell=g_select(src,fixed,mut g,mut bp,source,index,scope,depth+1,mut budget)?
+    let hit=g_put_node(mut g,bp,NEq(NPair(cell,byte)),2,mut budget)?
+    let step=g_put_node(mut g,bp,NIf(NTriple(hit,one,zero)),3,mut budget)?
+    total=g_put_node(mut g,bp,NAdd(NPair(total,step)),2,mut budget)?
+    let kv=num_from_i64(mut bp,i64(i+1))
+    let k_node=g_put_int(mut g,bp,kv,mut budget)?
+    let test=g_put_node(mut g,bp,NEq(NPair(length,k_node)),2,mut budget)?
+    let eq_amt=g_put_node(mut g,bp,NEq(NPair(amount,total)),2,mut budget)?
+    let rule=g_put_node(mut g,bp,NImp(NPair(test,eq_amt)),2,mut budget)?
+    g.rules.push(rule)
+  }
+  Ok()
+}
+
+// count_kernel.free (for refutations).
+fn g_count_free(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source byte end:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  let zero=g_put_int(mut g,bp,num_zero(),mut budget)?
+  if end==zero { return Ok(zero) }
+  let sym=CountSym(g.nodes.len)
+  let value=g_put_node(mut g,bp,NIVar(sym),1,mut budget)?
+
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  buf_push_usize(g.key_buf,byte)
+  let gkey=buf_bytes(g.key_buf)
+
+  let mut prior_ends=Vec[usize]()
+  let mut prior_vals=Vec[usize]()
+  let mut gid:usize=0
+  if map_has(g.count_groups,gkey) {
+    gid=map_get(g.count_groups,gkey)
+    let mut cur=g.cg_head[gid]
+    for step in 0..usize_max() {
+      if cur==0 { break }
+      let cp=g.count_pos[cur-1]
+      prior_ends.push(cp.end_node)
+      prior_vals.push(cp.val_node)
+      cur=cp.next
+    }
+  } else {
+    gid=g.cg_head.len
+    let zpos=g.count_pos.len
+    g.count_pos.push(CountPos(zero,zero,0))
+    g.cg_head.push(zpos+1)
+    g.cg_tail.push(zpos+1)
+    map_put(g.count_groups,gkey,gid)
+    prior_ends.push(zero)
+    prior_vals.push(zero)
+  }
+  let npos=g.count_pos.len
+  g.count_pos.push(CountPos(end,value,0))
+  let pt=g.cg_tail[gid]-1
+  let prev=g.count_pos[pt]
+  g.count_pos.set(pt,CountPos(prev.end_node,prev.val_node,npos+1))
+  g.cg_tail.set(gid,npos+1)
+
+  if g.count_span==0 { return Ok(value) }
+  let one=g_put_int(mut g,bp,num_one(),mut budget)?
+  for pi in 0..prior_ends.len {
+    let at_node=prior_ends[pi]
+    let prior=prior_vals[pi]
+    let delta=g_put_node(mut g,bp,NSub(NPair(end,at_node)),2,mut budget)?
+    let change=g_put_node(mut g,bp,NSub(NPair(value,prior)),2,mut budget)?
+
+    let ge_d=g_put_node(mut g,bp,NGe(NPair(delta,zero)),2,mut budget)?
+    let ge_c=g_put_node(mut g,bp,NGe(NPair(change,zero)),2,mut budget)?
+    let le_cd=g_put_node(mut g,bp,NLe(NPair(change,delta)),2,mut budget)?
+    let mut a1=Vec[usize]()
+    a1.push(ge_c)
+    a1.push(le_cd)
+    let conj1=g_put_and_vec(mut g,bp,a1,false,mut budget)?
+    let r1=g_put_node(mut g,bp,NImp(NPair(ge_d,conj1)),2,mut budget)?
+
+    let lt_d=g_put_node(mut g,bp,NLt(NPair(delta,zero)),2,mut budget)?
+    let ge_cd=g_put_node(mut g,bp,NGe(NPair(change,delta)),2,mut budget)?
+    let le_c=g_put_node(mut g,bp,NLe(NPair(change,zero)),2,mut budget)?
+    let mut a2=Vec[usize]()
+    a2.push(ge_cd)
+    a2.push(le_c)
+    let conj2=g_put_and_vec(mut g,bp,a2,false,mut budget)?
+    let r2=g_put_node(mut g,bp,NImp(NPair(lt_d,conj2)),2,mut budget)?
+
+    g.rules.push(r1)
+    g.rules.push(r2)
+
+    // Evaluate neg(delta) and neg(change) BEFORE increments(at, delta), matching Python & Lean.
+    let neg_delta=g_put_node(mut g,bp,NNeg(delta),1,mut budget)?
+    let neg_change=g_put_node(mut g,bp,NNeg(change),1,mut budget)?
+    g_count_increments(src,fixed,mut g,mut bp,source,byte,at_node,delta,change,zero,one,scope,depth,mut budget)?
+    g_count_increments(src,fixed,mut g,mut bp,source,byte,end,neg_delta,neg_change,zero,one,scope,depth,mut budget)?
+  }
+  Ok(value)
+}
+
+fn node_is_int_lit(in g:GroundState,in bp:BigPool,idx:usize,want:i64)->Bool = match g.nodes[idx] {
+  NInt(n) => num_eq(bp,n,Small(want)),
+  NBool(v) => false,
+  NIVar(v) => false,
+  NBVar(v) => false,
+  NBound(v) => false,
+  NArray(v) => false,
+  NAnd(v) => false,
+  NOr(v) => false,
+  NNot(v) => false,
+  NImp(v) => false,
+  NIf(v) => false,
+  NEq(v) => false,
+  NNe(v) => false,
+  NLe(v) => false,
+  NLt(v) => false,
+  NGe(v) => false,
+  NGt(v) => false,
+  NNeg(v) => false,
+  NAdd(v) => false,
+  NSub(v) => false,
+  NMul(v) => false,
+  NDiv(v) => false,
+  NMod(v) => false,
+  NQuot(v) => false,
+  NRead(v) => false,
+  NFill(v) => false,
+  NStore(v) => false,
+  NArrayIf(v) => false,
+  NLam(v) => false,
+  NSelect(v) => false,
+  NPrefix(v) => false,
+  NForall(v) => false
+}
+
+// count_kernel.reduced (for refutations).
+fn g_count_reduced(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source byte end:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  match g.nodes[end] {
+    NIf(tr) => {
+      let yes=g_prefix(src,fixed,mut g,mut bp,source,byte,tr.b,scope,depth+1,mut budget)?
+      let no=g_prefix(src,fixed,mut g,mut bp,source,byte,tr.c,scope,depth+1,mut budget)?
+      return g_put_node(mut g,bp,NIf(NTriple(tr.a,yes,no)),3,mut budget)
+    },
+    NAdd(pr) => {
+      let a=pr.a
+      let b=pr.b
+      match g.nodes[b] {
+        NSub(ypr) => {
+          if a==ypr.b {
+            return g_prefix(src,fixed,mut g,mut bp,source,byte,ypr.a,scope,depth+1,mut budget)
+          }
+          match g.nodes[a] {
+            NAdd(xpr) => {
+              if xpr.b==ypr.b {
+                let sum=g_put_node(mut g,bp,NAdd(NPair(xpr.a,ypr.a)),2,mut budget)?
+                return g_prefix(src,fixed,mut g,mut bp,source,byte,sum,scope,depth+1,mut budget)
+              }
+            },
+            NInt(v) => (),
+            NBool(v) => (),
+            NIVar(v) => (),
+            NBVar(v) => (),
+            NBound(v) => (),
+            NArray(v) => (),
+            NAnd(v) => (),
+            NOr(v) => (),
+            NNot(v) => (),
+            NImp(v) => (),
+            NIf(v) => (),
+            NEq(v) => (),
+            NNe(v) => (),
+            NLe(v) => (),
+            NLt(v) => (),
+            NGe(v) => (),
+            NGt(v) => (),
+            NNeg(v) => (),
+            NSub(v) => (),
+            NMul(v) => (),
+            NDiv(v) => (),
+            NMod(v) => (),
+            NQuot(v) => (),
+            NRead(v) => (),
+            NFill(v) => (),
+            NStore(v) => (),
+            NArrayIf(v) => (),
+            NLam(v) => (),
+            NSelect(v) => (),
+            NPrefix(v) => (),
+            NForall(v) => ()
+          }
+        },
+        NIf(ytr) => {
+          let ay=g_put_node(mut g,bp,NAdd(NPair(a,ytr.b)),2,mut budget)?
+          let py=g_prefix(src,fixed,mut g,mut bp,source,byte,ay,scope,depth+1,mut budget)?
+          let az=g_put_node(mut g,bp,NAdd(NPair(a,ytr.c)),2,mut budget)?
+          let pz=g_prefix(src,fixed,mut g,mut bp,source,byte,az,scope,depth+1,mut budget)?
+          return g_put_node(mut g,bp,NIf(NTriple(ytr.a,py,pz)),3,mut budget)
+        },
+        NAdd(ypr) => {
+          if node_is_int_lit(g,bp,ypr.b,1) {
+            let ay=g_put_node(mut g,bp,NAdd(NPair(a,ypr.a)),2,mut budget)?
+            let carry=g_put_node(mut g,bp,NAdd(NPair(ay,ypr.b)),2,mut budget)?
+            return g_prefix(src,fixed,mut g,mut bp,source,byte,carry,scope,depth+1,mut budget)
+          }
+        },
+        NInt(yn) => {
+          if num_eq(bp,yn,Small(0)) {
+            return g_prefix(src,fixed,mut g,mut bp,source,byte,a,scope,depth+1,mut budget)
+          }
+          if num_eq(bp,yn,Small(1)) {
+            let item=g_select(src,fixed,mut g,mut bp,source,a,scope,depth+1,mut budget)?
+            let prev=g_prefix(src,fixed,mut g,mut bp,source,byte,a,scope,depth+1,mut budget)?
+            let eq=g_put_node(mut g,bp,NEq(NPair(item,byte)),2,mut budget)?
+            let zero=g_put_int(mut g,bp,num_zero(),mut budget)?
+            let inc=g_put_node(mut g,bp,NIf(NTriple(eq,b,zero)),3,mut budget)?
+            return g_put_node(mut g,bp,NAdd(NPair(prev,inc)),2,mut budget)
+          }
+        },
+        NBool(v) => (),
+        NIVar(v) => (),
+        NBVar(v) => (),
+        NBound(v) => (),
+        NArray(v) => (),
+        NAnd(v) => (),
+        NOr(v) => (),
+        NNot(v) => (),
+        NImp(v) => (),
+        NEq(v) => (),
+        NNe(v) => (),
+        NLe(v) => (),
+        NLt(v) => (),
+        NGe(v) => (),
+        NGt(v) => (),
+        NNeg(v) => (),
+        NMul(v) => (),
+        NDiv(v) => (),
+        NMod(v) => (),
+        NQuot(v) => (),
+        NRead(v) => (),
+        NFill(v) => (),
+        NStore(v) => (),
+        NArrayIf(v) => (),
+        NLam(v) => (),
+        NSelect(v) => (),
+        NPrefix(v) => (),
+        NForall(v) => ()
+      }
+    },
+    NInt(v) => (),
+    NBool(v) => (),
+    NIVar(v) => (),
+    NBVar(v) => (),
+    NBound(v) => (),
+    NArray(v) => (),
+    NAnd(v) => (),
+    NOr(v) => (),
+    NNot(v) => (),
+    NImp(v) => (),
+    NEq(v) => (),
+    NNe(v) => (),
+    NLe(v) => (),
+    NLt(v) => (),
+    NGe(v) => (),
+    NGt(v) => (),
+    NNeg(v) => (),
+    NSub(v) => (),
+    NMul(v) => (),
+    NDiv(v) => (),
+    NMod(v) => (),
+    NQuot(v) => (),
+    NRead(v) => (),
+    NFill(v) => (),
+    NStore(v) => (),
+    NArrayIf(v) => (),
+    NLam(v) => (),
+    NSelect(v) => (),
+    NPrefix(v) => (),
+    NForall(v) => ()
+  }
+  g_count_free(src,fixed,mut g,mut bp,source,byte,end,scope,depth,mut budget)
+}
+
+fn g_prefix(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source byte end:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  if depth>max_ground_depth() { return Err(Fail) }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  buf_push_usize(g.key_buf,byte)
+  buf_push_usize(g.key_buf,end)
+  let pkey=buf_bytes(g.key_buf)
+  if map_has(g.prefix_memo,pkey) {
+    return Ok(map_get(g.prefix_memo,pkey))
+  }
+  use_budget(mut budget,1)?
+  let mut res:usize=0
+  if fixed.has_fixed {
+    res=g_count_actual(src,fixed,mut g,mut bp,source,byte,end,scope,depth,mut budget)?
+  } else {
+    res=g_count_reduced(src,fixed,mut g,mut bp,source,byte,end,scope,depth,mut budget)?
+  }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  buf_push_usize(g.key_buf,byte)
+  buf_push_usize(g.key_buf,end)
+  map_put(g.prefix_memo,buf_bytes(g.key_buf),res)
+  Ok(res)
+}
+
+fn g_select(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source index:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  if depth>max_ground_depth() { return Err(Fail) }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  buf_push_usize(g.key_buf,index)
+  let skey=buf_bytes(g.key_buf)
+  if map_has(g.select_memo,skey) {
+    return Ok(map_get(g.select_memo,skey))
+  }
+  use_budget(mut budget,1)?
+  let pos=match src.nodes[source] {
+    NArray(name) => g_read(fixed,mut g,bp,name,index,mut budget)?,
+    NLam(body) => {
+      if scope.len>=max_binders() { return Err(Fail) }
+      let next_scope=push_scope(mut g,index,scope)
+      g_visit(src,fixed,mut g,mut bp,body,next_scope,depth+1,mut budget)?
+    },
+    NFill(x) => g_visit(src,fixed,mut g,mut bp,x,scope,depth+1,mut budget)?,
+    NStore(tr) => {
+      let at_node=g_visit(src,fixed,mut g,mut bp,tr.b,scope,depth+1,mut budget)?
+      let cond=g_put_node(mut g,bp,NEq(NPair(index,at_node)),2,mut budget)?
+      let val=g_visit(src,fixed,mut g,mut bp,tr.c,scope,depth+1,mut budget)?
+      let prior=g_select(src,fixed,mut g,mut bp,tr.a,index,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NIf(NTriple(cond,val,prior)),3,mut budget)?
+    },
+    NArrayIf(tr) => {
+      let test=g_visit(src,fixed,mut g,mut bp,tr.a,scope,depth+1,mut budget)?
+      let yes=g_select(src,fixed,mut g,mut bp,tr.b,index,scope,depth+1,mut budget)?
+      let no=g_select(src,fixed,mut g,mut bp,tr.c,index,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NIf(NTriple(test,yes,no)),3,mut budget)?
+    },
+    NInt(v) => { return Err(Fail) },
+    NBool(v) => { return Err(Fail) },
+    NIVar(v) => { return Err(Fail) },
+    NBVar(v) => { return Err(Fail) },
+    NBound(v) => { return Err(Fail) },
+    NAnd(v) => { return Err(Fail) },
+    NOr(v) => { return Err(Fail) },
+    NNot(v) => { return Err(Fail) },
+    NImp(v) => { return Err(Fail) },
+    NIf(v) => { return Err(Fail) },
+    NEq(v) => { return Err(Fail) },
+    NNe(v) => { return Err(Fail) },
+    NLe(v) => { return Err(Fail) },
+    NLt(v) => { return Err(Fail) },
+    NGe(v) => { return Err(Fail) },
+    NGt(v) => { return Err(Fail) },
+    NNeg(v) => { return Err(Fail) },
+    NAdd(v) => { return Err(Fail) },
+    NSub(v) => { return Err(Fail) },
+    NMul(v) => { return Err(Fail) },
+    NDiv(v) => { return Err(Fail) },
+    NMod(v) => { return Err(Fail) },
+    NQuot(v) => { return Err(Fail) },
+    NRead(v) => { return Err(Fail) },
+    NSelect(v) => { return Err(Fail) },
+    NPrefix(v) => { return Err(Fail) },
+    NForall(v) => { return Err(Fail) }
+  }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  buf_push_usize(g.key_buf,index)
+  map_put(g.select_memo,buf_bytes(g.key_buf),pos)
+  Ok(pos)
+}
+
+fn g_visit_bin(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,pr:NPair,scope:NSpan,depth:usize,mut budget:i64)->Result[NPair,Fail] = {
+  let ga=g_visit(src,fixed,mut g,mut bp,pr.a,scope,depth+1,mut budget)?
+  let gb=g_visit(src,fixed,mut g,mut bp,pr.b,scope,depth+1,mut budget)?
+  Ok(NPair(ga,gb))
+}
+
+fn g_visit(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,source:usize,scope:NSpan,depth:usize,mut budget:i64)->Result[usize,Fail] = {
+  if depth>max_ground_depth() { return Err(Fail) }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  let vkey=buf_bytes(g.key_buf)
+  if map_has(g.visit_memo,vkey) {
+    return Ok(map_get(g.visit_memo,vkey))
+  }
+  use_budget(mut budget,1)?
+  let pos=match src.nodes[source] {
+    NBound(k) => {
+      if k>=scope.len { return Err(Fail) }
+      g.scope_pool[scope.start+k]
+    },
+    NForall(body) => {
+      if scope.len>=max_binders() { return Err(Fail) }
+      let cid=g.claims.len
+      let q=g_put_node(mut g,bp,NBVar(ClaimSym(cid)),1,mut budget)?
+      g.claims.push(ClaimRec(body,scope))
+      buf_clear(g.key_buf)
+      buf_push_usize(g.key_buf,q)
+      map_put(g.claims_map,buf_bytes(g.key_buf),cid)
+      q
+    },
+    NRead(ra) => {
+      let gi=g_visit(src,fixed,mut g,mut bp,ra.idx,scope,depth+1,mut budget)?
+      g_read(fixed,mut g,bp,ra.arr,gi,mut budget)?
+    },
+    NSelect(pr) => {
+      let gi=g_visit(src,fixed,mut g,mut bp,pr.b,scope,depth+1,mut budget)?
+      g_select(src,fixed,mut g,mut bp,pr.a,gi,scope,depth+1,mut budget)?
+    },
+    NPrefix(tr) => {
+      let gb=g_visit(src,fixed,mut g,mut bp,tr.b,scope,depth+1,mut budget)?
+      let ge=g_visit(src,fixed,mut g,mut bp,tr.c,scope,depth+1,mut budget)?
+      g_prefix(src,fixed,mut g,mut bp,tr.a,gb,ge,scope,depth+1,mut budget)?
+    },
+    NIVar(sym) => match sym {
+      SrcName(name) => {
+        let mut rpos:usize=0
+        if fixed.has_fixed {
+          if !map_has(fixed.int_map,name) { return Err(Fail) }
+          let v=fixed.int_vals[map_get(fixed.int_map,name)]
+          rpos=g_put_int(mut g,bp,v,mut budget)?
+        } else {
+          rpos=g_put_node(mut g,bp,NIVar(SrcName(name)),1,mut budget)?
+        }
+        rpos
+      },
+      ClaimSym(id) => { return Err(Fail) },
+      FreshSym(id) => { return Err(Fail) },
+      CountSym(id) => { return Err(Fail) },
+      CellSym(id) => { return Err(Fail) }
+    },
+    NBVar(sym) => match sym {
+      SrcName(name) => {
+        let mut rpos:usize=0
+        if fixed.has_fixed {
+          if !map_has(fixed.bool_map,name) { return Err(Fail) }
+          let v=fixed.bool_vals[map_get(fixed.bool_map,name)]
+          rpos=g_put_node(mut g,bp,NBool(v),1,mut budget)?
+        } else {
+          rpos=g_put_node(mut g,bp,NBVar(SrcName(name)),1,mut budget)?
+        }
+        rpos
+      },
+      ClaimSym(id) => { return Err(Fail) },
+      FreshSym(id) => { return Err(Fail) },
+      CountSym(id) => { return Err(Fail) },
+      CellSym(id) => { return Err(Fail) }
+    },
+    NInt(n) => g_put_int(mut g,bp,n,mut budget)?,
+    NBool(b) => g_put_node(mut g,bp,NBool(b),1,mut budget)?,
+    NAnd(sp) => {
+      let mut args=Vec[usize]()
+      for k in 0..sp.len {
+        args.push(g_visit(src,fixed,mut g,mut bp,src.kids[sp.start+k],scope,depth+1,mut budget)?)
+      }
+      g_put_and_vec(mut g,bp,args,false,mut budget)?
+    },
+    NOr(sp) => {
+      let mut args=Vec[usize]()
+      for k in 0..sp.len {
+        args.push(g_visit(src,fixed,mut g,mut bp,src.kids[sp.start+k],scope,depth+1,mut budget)?)
+      }
+      g_put_and_vec(mut g,bp,args,true,mut budget)?
+    },
+    NNot(p) => {
+      let gp=g_visit(src,fixed,mut g,mut bp,p,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NNot(gp),1,mut budget)?
+    },
+    NNeg(a) => {
+      let ga=g_visit(src,fixed,mut g,mut bp,a,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NNeg(ga),1,mut budget)?
+    },
+    NIf(tr) => {
+      let ga=g_visit(src,fixed,mut g,mut bp,tr.a,scope,depth+1,mut budget)?
+      let gb=g_visit(src,fixed,mut g,mut bp,tr.b,scope,depth+1,mut budget)?
+      let gc=g_visit(src,fixed,mut g,mut bp,tr.c,scope,depth+1,mut budget)?
+      g_put_node(mut g,bp,NIf(NTriple(ga,gb,gc)),3,mut budget)?
+    },
+    NImp(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NImp(vp),2,mut budget)?
+    },
+    NEq(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NEq(vp),2,mut budget)?
+    },
+    NNe(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NNe(vp),2,mut budget)?
+    },
+    NLe(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NLe(vp),2,mut budget)?
+    },
+    NLt(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NLt(vp),2,mut budget)?
+    },
+    NGe(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NGe(vp),2,mut budget)?
+    },
+    NGt(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NGt(vp),2,mut budget)?
+    },
+    NAdd(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NAdd(vp),2,mut budget)?
+    },
+    NSub(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NSub(vp),2,mut budget)?
+    },
+    NMul(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NMul(vp),2,mut budget)?
+    },
+    NDiv(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NDiv(vp),2,mut budget)?
+    },
+    NMod(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NMod(vp),2,mut budget)?
+    },
+    NQuot(pr) => {
+      let vp=g_visit_bin(src,fixed,mut g,mut bp,pr,scope,depth,mut budget)?
+      g_put_node(mut g,bp,NQuot(vp),2,mut budget)?
+    },
+    NArray(v) => { return Err(Fail) },
+    NFill(v) => { return Err(Fail) },
+    NStore(v) => { return Err(Fail) },
+    NArrayIf(v) => { return Err(Fail) },
+    NLam(v) => { return Err(Fail) }
+  }
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,source)
+  append_scope_key(g,scope,g.key_buf)
+  map_put(g.visit_memo,buf_bytes(g.key_buf),pos)
+  Ok(pos)
+}
+
+fn g_instance(in src:NodeList,in fixed:FixedInputs,mut g:GroundState,mut bp:BigPool,in doc:JsonDoc,act_id:usize,mut budget:i64)->Result[Unit,Fail] = {
+  if g.action_count>=max_instances() { return Err(Fail) }
+  let sp=j_arr(doc,act_id)?
+  if sp.len<1 || sp.len>3 { return Err(Fail) }
+  let q=j_usize(doc,bp,doc.items[sp.start])?
+  buf_clear(g.key_buf)
+  buf_push_usize(g.key_buf,q)
+  let qkey=buf_bytes(g.key_buf)
+  if !map_has(g.claims_map,qkey) { return Err(Fail) }
+  let cid=map_get(g.claims_map,qkey)
+  let rec=g.claims[cid]
+
+  if sp.len==1 {
+    buf_clear(g.key_buf)
+    buf_push(g.key_buf,1)
+    buf_push_usize(g.key_buf,q)
+    let akey=buf_bytes(g.key_buf)
+    if map_has(g.seen_actions,akey) { return Err(Fail) }
+    let idx=g_put_node(mut g,bp,NIVar(FreshSym(q)),1,mut budget)?
+    let next_scope=push_scope(mut g,idx,rec.scope)
+    let claim=g_visit(src,fixed,mut g,mut bp,rec.body,next_scope,0,mut budget)?
+    let rule=g_put_node(mut g,bp,NImp(NPair(claim,q)),2,mut budget)?
+    map_put(g.seen_actions,akey,1)
+    g.action_count=g.action_count+1
+    g.rules.push(rule)
+    return Ok()
+  }
+  if sp.len==2 {
+    let t=j_usize(doc,bp,doc.items[sp.start+1])?
+    buf_clear(g.key_buf)
+    buf_push(g.key_buf,2)
+    buf_push_usize(g.key_buf,q)
+    buf_push_usize(g.key_buf,t)
+    let akey=buf_bytes(g.key_buf)
+    if map_has(g.seen_actions,akey) { return Err(Fail) }
+    if t>=g.is_int.len || !g.is_int[t] { return Err(Fail) }
+    let next_scope=push_scope(mut g,t,rec.scope)
+    let claim=g_visit(src,fixed,mut g,mut bp,rec.body,next_scope,0,mut budget)?
+    let rule=g_put_node(mut g,bp,NImp(NPair(q,claim)),2,mut budget)?
+    map_put(g.seen_actions,akey,1)
+    g.action_count=g.action_count+1
+    g.rules.push(rule)
+    return Ok()
+  }
+  // sp.len == 3: [q, "int", n]
+  let tag=j_str(doc,doc.items[sp.start+1])?
+  if tag!="int" { return Err(Fail) }
+  let raw_n=j_num(doc,doc.items[sp.start+2])?
+  buf_clear(g.key_buf)
+  buf_push(g.key_buf,3)
+  buf_push_usize(g.key_buf,q)
+  num_append_key(bp,raw_n,g.key_buf)
+  let akey=buf_bytes(g.key_buf)
+  if map_has(g.seen_actions,akey) { return Err(Fail) }
+  let n=num_check(bp,raw_n)?
+  let idx=g_put_int(mut g,bp,n,mut budget)?
+  if idx>=g.is_int.len || !g.is_int[idx] { return Err(Fail) }
+  let next_scope=push_scope(mut g,idx,rec.scope)
+  let claim=g_visit(src,fixed,mut g,mut bp,rec.body,next_scope,0,mut budget)?
+  let rule=g_put_node(mut g,bp,NImp(NPair(q,claim)),2,mut budget)?
+  map_put(g.seen_actions,akey,1)
+  g.action_count=g.action_count+1
+  g.rules.push(rule)
+  Ok()
+}
+
+fn has_prefix_node(in nl:NodeList)->Bool = {
+  for i in 0..nl.nodes.len {
+    match nl.nodes[i] {
+      NPrefix(tr) => { return true },
+      NInt(v) => (),
+      NBool(v) => (),
+      NIVar(v) => (),
+      NBVar(v) => (),
+      NBound(v) => (),
+      NArray(v) => (),
+      NAnd(v) => (),
+      NOr(v) => (),
+      NNot(v) => (),
+      NImp(v) => (),
+      NIf(v) => (),
+      NEq(v) => (),
+      NNe(v) => (),
+      NLe(v) => (),
+      NLt(v) => (),
+      NGe(v) => (),
+      NGt(v) => (),
+      NNeg(v) => (),
+      NAdd(v) => (),
+      NSub(v) => (),
+      NMul(v) => (),
+      NDiv(v) => (),
+      NMod(v) => (),
+      NQuot(v) => (),
+      NRead(v) => (),
+      NFill(v) => (),
+      NStore(v) => (),
+      NArrayIf(v) => (),
+      NLam(v) => (),
+      NSelect(v) => (),
+      NForall(v) => ()
+    }
+  }
+  false
+}
+
+pub fn check_ranges(in src:NodeList,in doc:JsonDoc,ev_id:usize,mut bp:BigPool,mut budget:i64,witness:Bool)->Result[Unit,Fail] = {
+  let ev_span=match doc.vals[ev_id] {
+    JObj(sp) => sp,
+    JNull => { return Err(Fail) },
+    JBool(vb) => { return Err(Fail) },
+    JNum(vn) => { return Err(Fail) },
+    JStr(vs) => { return Err(Fail) },
+    JArr(va) => { return Err(Fail) }
+  }
+
+  let mut has_inst=false
+  let mut inst_id:usize=0
+  let mut has_steps=false
+  let mut steps_id:usize=0
+  let mut has_values=false
+  let mut values_id:usize=0
+  let mut has_pairs=false
+  let mut pairs_id:usize=0
+  let mut has_span=false
+  let mut count_span:usize=0
+  let mut has_clauses=false
+  let mut clauses_id:usize=0
+  let mut has_conflicts=false
+  let mut conflicts_id:usize=0
+
+  for i in 0..ev_span.len {
+    let f=doc.fields[ev_span.start+i]
+    if f.key=="instances" {
+      has_inst=true
+      inst_id=f.val
+    } else if f.key=="steps" {
+      has_steps=true
+      steps_id=f.val
+    } else if f.key=="values" {
+      if !witness { return Err(Fail) }
+      has_values=true
+      values_id=f.val
+    } else if f.key=="pairs" {
+      if witness { return Err(Fail) }
+      let ignored_p=j_arr(doc,f.val)?
+      has_pairs=true
+      pairs_id=f.val
+    } else if f.key=="count_span" {
+      if witness { return Err(Fail) }
+      let sv=j_usize(doc,bp,f.val)?
+      if sv<1 || sv>max_count_span() || !has_prefix_node(src) { return Err(Fail) }
+      has_span=true
+      count_span=sv
+    } else if f.key=="clauses" {
+      has_clauses=true
+      clauses_id=f.val
+    } else if f.key=="conflicts" {
+      has_conflicts=true
+      conflicts_id=f.val
+    } else {
+      return Err(Fail)
+    }
+  }
+  if !has_inst || !has_steps { return Err(Fail) }
+  if witness && !has_values { return Err(Fail) }
+  if has_conflicts && !has_clauses { return Err(Fail) }
+
+  let inst_sp=j_arr(doc,inst_id)?
+  if witness { let ignored_v=j_arr(doc,values_id)? }
+
+  let sorts=well_formed(src)?
+  let fixed=load_fixed(src,doc,witness,values_id,bp)?
+  let span_val=if has_span then count_span else 0
+  let mut g=new_ground(span_val)
+  let zero=g_put_int(mut g,bp,num_zero(),mut budget)?
+  let root0=g_visit(src,fixed,mut g,mut bp,src.nodes.len-1,NSpan(0,0),0,mut budget)?
+  if fixed.has_fixed {
+    let neg_root=g_put_node(mut g,bp,NNot(root0),1,mut budget)?
+    g.root=neg_root
+  } else {
+    g.root=root0
+  }
+
+  for ai in 0..inst_sp.len {
+    g_instance(src,fixed,mut g,mut bp,doc,doc.items[inst_sp.start+ai],mut budget)?
+  }
+
+  if g.nodes.len+1>max_nodes() { return Err(Fail) }
+  let mut q_nodes=Vec[Node]()
+  let mut q_kids=Vec[usize]()
+  for i in 0..g.nodes.len { q_nodes.push(g.nodes[i]) }
+  for i in 0..g.kids.len { q_kids.push(g.kids[i]) }
+  let rstart=q_kids.len
+  q_kids.push(g.root)
+  for ri in 0..g.rules.len { q_kids.push(g.rules[ri]) }
+  q_nodes.push(NAnd(NSpan(rstart,1+g.rules.len)))
+  let question=NodeList(move(q_nodes),move(q_kids))
+
+  use_budget(mut budget,question.nodes.len)?
+  let lowered=lower_reads(question,mut bp,doc,has_pairs,pairs_id)?
+  use_budget(mut budget,lowered.nodes.len)?
+
+  let mut prob=build_problem(LSource,lowered,mut bp,mut budget)?
+  if has_clauses {
+    p_subset(mut prob,bp,doc,clauses_id)?
+    use_budget(mut budget,prob.clauses.len)?
+  }
+  if has_conflicts {
+    let csp=j_arr(doc,conflicts_id)?
+    if csp.len>max_rows() { return Err(Fail) }
+    for ci in 0..csp.len {
+      p_conflict(mut prob,mut bp,doc,doc.items[csp.start+ci],mut budget)?
+    }
+  }
+  p_refute(mut prob,mut bp,doc,steps_id,mut budget)
+}

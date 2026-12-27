@@ -1,0 +1,283 @@
+// Sparse linear forms over exact 2,048-bit integers (matching lab/integer_kernel.py).
+// Variable 0 is the constant term; variables 1..N are integer unknowns.
+// A row represents `form <= 0`. Insertion order is preserved to keep product
+// variable creation order bit-for-bit identical to Python and Lean.
+
+use tools.native_kernel.bigint.{BigPool,Fail,Num,buf_push_usize,num_abs,num_add,num_append_key,num_ceil_div_pos,num_check,num_cmp,num_eq,num_gcd,num_is_pos,num_is_zero,num_mul,num_neg,num_neg_one,num_one,num_sign,num_trunc_div,num_zero}
+
+pub type TermEntry = {var:usize,coeff:Num}
+pub type FSpan = {start:usize,len:usize}
+pub type FormPool = {entries:Vec[TermEntry]}
+
+pub fn form_pool()->FormPool = FormPool(Vec[TermEntry]())
+pub fn form_empty()->FSpan = FSpan(0,0)
+
+pub fn form_const(mut fp:FormPool,in bp:BigPool,n:Num)->Result[FSpan,Fail] = {
+  let checked=num_check(bp,n)?
+  if num_is_zero(checked) { return Ok(FSpan(0,0)) }
+  let start=fp.entries.len
+  fp.entries.push(TermEntry(0,checked))
+  Ok(FSpan(start,1))
+}
+
+pub fn form_var(mut fp:FormPool,v:usize)->FSpan = {
+  let start=fp.entries.len
+  fp.entries.push(TermEntry(v,num_one()))
+  FSpan(start,1)
+}
+
+pub fn form_var_coeff(mut fp:FormPool,v:usize,c:Num)->FSpan = {
+  if num_is_zero(c) { return FSpan(0,0) }
+  let start=fp.entries.len
+  fp.entries.push(TermEntry(v,c))
+  FSpan(start,1)
+}
+
+pub fn form_var_const(mut fp:FormPool,v:usize,c k:Num)->FSpan = {
+  let start=fp.entries.len
+  if !num_is_zero(c) { fp.entries.push(TermEntry(v,c)) }
+  if !num_is_zero(k) { fp.entries.push(TermEntry(0,k)) }
+  FSpan(start,fp.entries.len-start)
+}
+
+pub fn form_coef_of(in fp:FormPool,f:FSpan,v:usize)->Num = {
+  for i in 0..f.len {
+    let e=fp.entries[f.start+i]
+    if e.var==v { return e.coeff }
+  }
+  num_zero()
+}
+
+pub fn form_const_of(in fp:FormPool,f:FSpan)->Num = form_coef_of(fp,f,0)
+
+pub fn form_is_const(in fp:FormPool,f:FSpan)->Bool = {
+  for i in 0..f.len {
+    if fp.entries[f.start+i].var!=0 { return false }
+  }
+  true
+}
+
+pub fn form_var_count(in fp:FormPool,f:FSpan)->usize = {
+  let mut count:usize=0
+  for i in 0..f.len {
+    if fp.entries[f.start+i].var!=0 { count=count+1 }
+  }
+  count
+}
+
+pub fn form_impossible(in fp:FormPool,in bp:BigPool,f:FSpan)->Bool =
+  f.len==1 && fp.entries[f.start].var==0 && num_is_pos(bp,fp.entries[f.start].coeff)
+
+pub fn form_eq(in fp:FormPool,in bp:BigPool,a b:FSpan)->Bool = {
+  if a.len!=b.len { return false }
+  for i in 0..a.len {
+    let ea=fp.entries[a.start+i]
+    let cb=form_coef_of(fp,b,ea.var)
+    if !num_eq(bp,ea.coeff,cb) { return false }
+  }
+  true
+}
+
+pub fn form_linear(mut fp:FormPool,mut bp:BigPool,a b:FSpan,k m:Num)->Result[FSpan,Fail] = {
+  if b.len==0 {
+    let start=fp.entries.len
+    for i in 0..a.len {
+      let ea=fp.entries[a.start+i]
+      let prod=num_mul(mut bp,k,ea.coeff)
+      let val=num_check(bp,prod)?
+      if !num_is_zero(val) { fp.entries.push(TermEntry(ea.var,val)) }
+    }
+    return Ok(FSpan(start,fp.entries.len-start))
+  }
+  if a.len==0 {
+    let start=fp.entries.len
+    for j in 0..b.len {
+      let eb=fp.entries[b.start+j]
+      let prod=num_mul(mut bp,m,eb.coeff)
+      let val=num_check(bp,prod)?
+      if !num_is_zero(val) { fp.entries.push(TermEntry(eb.var,val)) }
+    }
+    return Ok(FSpan(start,fp.entries.len-start))
+  }
+  if a.len==1 && b.len==1 {
+    let ea=fp.entries[a.start]
+    let eb=fp.entries[b.start]
+    let pa_raw=num_mul(mut bp,k,ea.coeff)
+    let pa=num_check(bp,pa_raw)?
+    let pb_raw=num_mul(mut bp,m,eb.coeff)
+    if !num_is_zero(pa) && ea.var==eb.var {
+      let sum_raw=num_add(mut bp,pa,pb_raw)
+      let sum=num_check(bp,sum_raw)?
+      if num_is_zero(sum) { return Ok(FSpan(0,0)) }
+      let start=fp.entries.len
+      fp.entries.push(TermEntry(ea.var,sum))
+      return Ok(FSpan(start,1))
+    }
+    let pb=num_check(bp,pb_raw)?
+    let start=fp.entries.len
+    if !num_is_zero(pa) { fp.entries.push(TermEntry(ea.var,pa)) }
+    if !num_is_zero(pb) { fp.entries.push(TermEntry(eb.var,pb)) }
+    return Ok(FSpan(start,fp.entries.len-start))
+  }
+  let mut out=Vec[TermEntry]()
+  for i in 0..a.len {
+    let ea=fp.entries[a.start+i]
+    let prod=num_mul(mut bp,k,ea.coeff)
+    let val=num_check(bp,prod)?
+    if !num_is_zero(val) { out.push(TermEntry(ea.var,val)) }
+  }
+  for j in 0..b.len {
+    let eb=fp.entries[b.start+j]
+    let prod=num_mul(mut bp,m,eb.coeff)
+    let mut found=false
+    let mut pos:usize=0
+    for idx in 0..out.len {
+      if out[idx].var==eb.var {
+        found=true
+        pos=idx
+        break
+      }
+    }
+    if found {
+      let sum=num_add(mut bp,out[pos].coeff,prod)
+      let val=num_check(bp,sum)?
+      if num_is_zero(val) {
+        let mut s=pos
+        while s+1<out.len decreases out.len-s {
+          out.set(s,out[s+1])
+          s=s+1
+        }
+        let dropped=out.pop()
+      } else {
+        out.set(pos,TermEntry(eb.var,val))
+      }
+    } else {
+      let val=num_check(bp,prod)?
+      if !num_is_zero(val) { out.push(TermEntry(eb.var,val)) }
+    }
+  }
+  let start=fp.entries.len
+  for r in 0..out.len { fp.entries.push(out[r]) }
+  Ok(FSpan(start,out.len))
+}
+
+pub fn form_neg(mut fp:FormPool,mut bp:BigPool,a:FSpan)->Result[FSpan,Fail] =
+  form_linear(mut fp,mut bp,form_empty(),a,num_one(),num_neg_one())
+
+pub fn form_opposite(mut fp:FormPool,mut bp:BigPool,f:FSpan)->Result[FSpan,Fail] = {
+  let one=form_const(mut fp,bp,num_one())?
+  form_linear(mut fp,mut bp,one,f,num_one(),num_neg_one())
+}
+
+pub fn form_normalize(mut fp:FormPool,mut bp:BigPool,f:FSpan)->Result[FSpan,Fail] = {
+  let mut g=num_zero()
+  for i in 0..f.len {
+    let e=fp.entries[f.start+i]
+    if e.var!=0 {
+      g=num_gcd(mut bp,g,e.coeff)
+      if num_eq(bp,g,num_one()) { break }
+    }
+  }
+  if num_cmp(bp,g,Small(2))<0 { return Ok(f) }
+  let start=fp.entries.len
+  for i in 0..f.len {
+    let e=fp.entries[f.start+i]
+    if e.var!=0 {
+      let q=num_trunc_div(mut bp,e.coeff,g)
+      fp.entries.push(TermEntry(e.var,q))
+    }
+  }
+  let c=form_const_of(fp,f)
+  let offset=num_ceil_div_pos(mut bp,c,g)
+  if !num_is_zero(offset) {
+    let checked=num_check(bp,offset)?
+    fp.entries.push(TermEntry(0,checked))
+  }
+  Ok(FSpan(start,fp.entries.len-start))
+}
+
+pub fn form_eliminate(mut fp:FormPool,mut bp:BigPool,left right:FSpan,v:usize)->Result[FSpan,Fail] = {
+  if v==0 { return Err(Fail) }
+  let a=form_coef_of(fp,left,v)
+  let b=form_coef_of(fp,right,v)
+  let sa=num_sign(bp,a)
+  let sb=num_sign(bp,b)
+  if sa==0 || sb==0 || sa==sb { return Err(Fail) }
+  let g=num_gcd(mut bp,a,b)
+  let abs_b=num_abs(mut bp,b)
+  let abs_a=num_abs(mut bp,a)
+  let ka=num_trunc_div(mut bp,abs_b,g)
+  let mb=num_trunc_div(mut bp,abs_a,g)
+  let combined=form_linear(mut fp,mut bp,left,right,ka,mb)?
+  form_normalize(mut fp,mut bp,combined)
+}
+
+// Appends a canonical sorted binary key of `f` to `dst`.
+// When `flip_sign` is true, coefficients are negated in the key.
+// When `skip_zero` is true, variable 0 (the constant) is excluded.
+pub fn form_append_sorted_key(in fp:FormPool,mut bp:BigPool,f:FSpan,flip_sign skip_zero:Bool,dst:Buffer)->Unit = {
+  if f.len<=3 {
+    let mut n:usize=0
+    let mut e0=TermEntry(0,num_zero())
+    let mut e1=TermEntry(0,num_zero())
+    let mut e2=TermEntry(0,num_zero())
+    for i in 0..f.len {
+      let e=fp.entries[f.start+i]
+      if skip_zero && e.var==0 { continue }
+      let c=if flip_sign then num_neg(mut bp,e.coeff) else e.coeff
+      let te=TermEntry(e.var,c)
+      if n==0 { e0=te } else if n==1 { e1=te } else { e2=te }
+      n=n+1
+    }
+    if n>=2 && e0.var>e1.var {
+      let t=e0
+      e0=e1
+      e1=t
+    }
+    if n==3 && e1.var>e2.var {
+      let t=e1
+      e1=e2
+      e2=t
+    }
+    if n==3 && e0.var>e1.var {
+      let t=e0
+      e0=e1
+      e1=t
+    }
+    buf_push_usize(dst,n)
+    if n>=1 {
+      buf_push_usize(dst,e0.var)
+      num_append_key(bp,e0.coeff,dst)
+    }
+    if n>=2 {
+      buf_push_usize(dst,e1.var)
+      num_append_key(bp,e1.coeff,dst)
+    }
+    if n==3 {
+      buf_push_usize(dst,e2.var)
+      num_append_key(bp,e2.coeff,dst)
+    }
+    return ()
+  }
+  let mut tmp=Vec[TermEntry]()
+  for i in 0..f.len {
+    let e=fp.entries[f.start+i]
+    if skip_zero && e.var==0 { continue }
+    let c=if flip_sign then num_neg(mut bp,e.coeff) else e.coeff
+    tmp.push(TermEntry(e.var,c))
+  }
+  for i in 1..tmp.len {
+    let cur=tmp[i]
+    let mut j=i
+    while j>0 && tmp[j-1].var>cur.var decreases j {
+      tmp.set(j,tmp[j-1])
+      j=j-1
+    }
+    tmp.set(j,cur)
+  }
+  buf_push_usize(dst,tmp.len)
+  for i in 0..tmp.len {
+    buf_push_usize(dst,tmp[i].var)
+    num_append_key(bp,tmp[i].coeff,dst)
+  }
+}

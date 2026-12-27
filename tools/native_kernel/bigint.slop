@@ -1,0 +1,752 @@
+// Exact arbitrary-precision signed integers for the native proof kernel.
+// Values with |n| <= 2^63 - 1 use an inline i64 fast path; larger values use
+// little-endian base-2^32 limb arrays stored in a per-question arena pool.
+// Every accepted kernel integer satisfies bit_length(n) <= 2048 (<= 64 limbs).
+
+use std.arithmetic.{Overflow}
+use std.option.{Option}
+
+pub type Fail = Fail
+pub type Num = Small(i64) | Big(usize) | Oversized
+pub type BigRef = {neg:Bool,start:usize,len:usize}
+pub type BigPool = {refs:Vec[BigRef],limbs:Vec[u32]}
+
+pub fn small_max()->i64 = 9223372036854775807
+pub fn max_limbs()->usize = 64
+fn hard_max_limbs()->usize = 136
+
+pub fn big_pool()->BigPool = BigPool(Vec[BigRef](),Vec[u32]())
+
+pub fn big_pool_copy(in src:BigPool)->BigPool = {
+  let mut refs=Vec[BigRef]()
+  let mut limbs=Vec[u32]()
+  for i in 0..src.refs.len { refs.push(src.refs[i]) }
+  for i in 0..src.limbs.len { limbs.push(src.limbs[i]) }
+  BigPool(move(refs),move(limbs))
+}
+
+pub fn num_zero()->Num = Small(0)
+pub fn num_one()->Num = Small(1)
+pub fn num_neg_one()->Num = Small(-1)
+
+pub fn num_is_zero(n:Num)->Bool = match n {
+  Small(v) => v==0,
+  Big(id) => false,
+  Oversized => false
+}
+
+pub fn num_fits(in p:BigPool,n:Num)->Bool = match n {
+  Small(v) => true,
+  Big(id) => p.refs[id].len<=max_limbs(),
+  Oversized => false
+}
+
+pub fn num_check(in p:BigPool,n:Num)->Result[Num,Fail] =
+  if num_fits(p,n) then Ok(n) else Err(Fail)
+
+pub fn num_from_u64(mut p:BigPool,v:u64,neg:Bool)->Num = {
+  if v==0 { return Small(0) }
+  if v<=u64(small_max()) {
+    let sv=i64(v)
+    return Small(if neg then -sv else sv)
+  }
+  let start=p.limbs.len
+  p.limbs.push(u32(v & 4294967295))
+  p.limbs.push(u32(v >> 32))
+  let id=p.refs.len
+  p.refs.push(BigRef(neg,start,2))
+  Big(id)
+}
+
+pub fn num_from_i64(mut p:BigPool,v:i64)->Num = {
+  let min_val=-9223372036854775807-1
+  if v==min_val { return num_from_u64(mut p,u64(small_max())+1,true) }
+  Small(v)
+}
+
+pub fn num_from_usize(mut p:BigPool,v:usize)->Num = num_from_u64(mut p,u64(v),false)
+
+pub fn num_sign(in p:BigPool,n:Num)->i32 = match n {
+  Small(v) => if v<0 then -1 else if v>0 then 1 else 0,
+  Big(id) => if p.refs[id].neg then -1 else 1,
+  Oversized => 0
+}
+
+pub fn num_is_pos(in p:BigPool,n:Num)->Bool = num_sign(p,n)>0
+pub fn num_is_neg(in p:BigPool,n:Num)->Bool = num_sign(p,n)<0
+
+pub fn num_to_usize(in p:BigPool,n:Num)->Option[usize] = match n {
+  Small(v) => if v>=0 then Some(usize(v)) else None,
+  Big(id) => {
+    let r=p.refs[id]
+    if r.neg || r.len>2 { return None }
+    let v=u64(p.limbs[r.start]) | (u64(p.limbs[r.start+1]) << 32)
+    if v<=u64(usize_max()) then Some(usize(v)) else None
+  },
+  Oversized => None
+}
+
+pub fn num_to_i64(in p:BigPool,n:Num)->Option[i64] = match n {
+  Small(v) => Some(v),
+  Big(id) => {
+    let r=p.refs[id]
+    if r.neg && r.len==2 && p.limbs[r.start]==0 && p.limbs[r.start+1]==2147483648 {
+      return Some(-9223372036854775807-1)
+    }
+    None
+  },
+  Oversized => None
+}
+
+fn trim_limbs(mut ls:Vec[u32])->Unit = {
+  while ls.len>0 && ls[ls.len-1]==0 decreases ls.len {
+    let dropped=ls.pop()
+  }
+}
+
+fn store_limbs(mut p:BigPool,neg:Bool,in ls:Vec[u32])->Num = {
+  let mut n=ls.len
+  while n>0 && ls[n-1]==0 decreases n { n=n-1 }
+  if n==0 { return Small(0) }
+  if n==1 {
+    let sv=i64(ls[0])
+    return Small(if neg then -sv else sv)
+  }
+  if n==2 && ls[1]<2147483648 {
+    let v=u64(ls[0]) | (u64(ls[1]) << 32)
+    let sv=i64(v)
+    return Small(if neg then -sv else sv)
+  }
+  if n>hard_max_limbs() { return Oversized }
+  let start=p.limbs.len
+  for i in 0..n { p.limbs.push(ls[i]) }
+  let id=p.refs.len
+  p.refs.push(BigRef(neg,start,n))
+  Big(id)
+}
+
+fn extract_limbs(in p:BigPool,a:Num,mut out:Vec[u32])->Bool = {
+  out.clear()
+  match a {
+    Small(v) => {
+      if v==0 { return false }
+      let neg=v<0
+      let mag=u64(if neg then -v else v)
+      out.push(u32(mag & 4294967295))
+      let hi=u32(mag >> 32)
+      if hi!=0 { out.push(hi) }
+      neg
+    },
+    Big(id) => {
+      let r=p.refs[id]
+      for i in 0..r.len { out.push(p.limbs[r.start+i]) }
+      r.neg
+    },
+    Oversized => false
+  }
+}
+
+fn mag_cmp(in a:Vec[u32],in b:Vec[u32])->i32 = {
+  if a.len<b.len { return -1 }
+  if a.len>b.len { return 1 }
+  for k in 0..a.len {
+    let i=a.len-1-k
+    if a[i]<b[i] { return -1 }
+    if a[i]>b[i] { return 1 }
+  }
+  0
+}
+
+fn mag_add(in a:Vec[u32],in b:Vec[u32],mut out:Vec[u32])->Unit = {
+  out.clear()
+  let n=if a.len>b.len then a.len else b.len
+  let mut carry:u64=0
+  for i in 0..n {
+    let av=if i<a.len then u64(a[i]) else 0
+    let bv=if i<b.len then u64(b[i]) else 0
+    let sum=av+bv+carry
+    out.push(u32(sum & 4294967295))
+    carry=sum >> 32
+  }
+  if carry!=0 { out.push(u32(carry)) }
+}
+
+// Requires mag_cmp(a,b) >= 0.
+fn mag_sub(in a:Vec[u32],in b:Vec[u32],mut out:Vec[u32])->Unit = {
+  out.clear()
+  let mut borrow:u64=0
+  for i in 0..a.len {
+    let av=u64(a[i])
+    let bv=(if i<b.len then u64(b[i]) else 0)+borrow
+    if av>=bv {
+      out.push(u32(av-bv))
+      borrow=0
+    } else {
+      out.push(u32((av+4294967296)-bv))
+      borrow=1
+    }
+  }
+  trim_limbs(mut out)
+}
+
+// In-place r = r - v, requires mag_cmp(r,v) >= 0.
+fn mag_sub_in_place(mut r:Vec[u32],in v:Vec[u32])->Unit = {
+  let mut borrow:u64=0
+  for i in 0..r.len {
+    let av=u64(r[i])
+    let bv=(if i<v.len then u64(v[i]) else 0)+borrow
+    if av>=bv {
+      r.set(i,u32(av-bv))
+      borrow=0
+    } else {
+      r.set(i,u32((av+4294967296)-bv))
+      borrow=1
+    }
+  }
+  trim_limbs(mut r)
+}
+
+fn mag_add_one(in a:Vec[u32],mut out:Vec[u32])->Unit = {
+  out.clear()
+  let mut carry:u64=1
+  for i in 0..a.len {
+    let sum=u64(a[i])+carry
+    out.push(u32(sum & 4294967295))
+    carry=sum >> 32
+  }
+  if carry!=0 { out.push(u32(carry)) }
+}
+
+fn mag_mul(in a:Vec[u32],in b:Vec[u32],mut out:Vec[u32])->Unit = {
+  out.clear()
+  if a.len==0 || b.len==0 { return () }
+  let total=a.len+b.len
+  for z in 0..total { out.push(0) }
+  for i in 0..a.len {
+    let ai=u64(a[i])
+    let mut carry:u64=0
+    for j in 0..b.len {
+      let prod=ai*u64(b[j])+u64(out[i+j])+carry
+      out.set(i+j,u32(prod & 4294967295))
+      carry=prod >> 32
+    }
+    out.set(i+b.len,u32(carry))
+  }
+  trim_limbs(mut out)
+}
+
+// Exact unsigned division: u = q * v + r with 0 <= r < v. Requires v.len > 0.
+fn mag_divmod(in u:Vec[u32],in v:Vec[u32],mut q:Vec[u32],mut r:Vec[u32])->Unit = {
+  q.clear()
+  r.clear()
+  if u.len==0 { return () }
+  let cmp=mag_cmp(u,v)
+  if cmp<0 {
+    for i in 0..u.len { r.push(u[i]) }
+    return ()
+  }
+  if cmp==0 {
+    q.push(1)
+    return ()
+  }
+  if v.len==1 {
+    let d=u64(v[0])
+    for z in 0..u.len { q.push(0) }
+    let mut rem:u64=0
+    for k in 0..u.len {
+      let i=u.len-1-k
+      let cur=(rem << 32) | u64(u[i])
+      q.set(i,u32(cur/d))
+      rem=cur%d
+    }
+    trim_limbs(mut q)
+    if rem!=0 { r.push(u32(rem)) }
+    return ()
+  }
+  if u.len<=2 {
+    let uu=u64(u[0]) | (if u.len==2 then (u64(u[1]) << 32) else 0)
+    let vv=u64(v[0]) | (u64(v[1]) << 32)
+    let qq=uu/vv
+    let rr=uu%vv
+    if qq!=0 {
+      q.push(u32(qq & 4294967295))
+      let qh=u32(qq >> 32)
+      if qh!=0 { q.push(qh) }
+    }
+    if rr!=0 {
+      r.push(u32(rr & 4294967295))
+      let rh=u32(rr >> 32)
+      if rh!=0 { r.push(rh) }
+    }
+    return ()
+  }
+  for z in 0..u.len { q.push(0) }
+  let top=u[u.len-1]
+  let mut top_bit:usize=31
+  while top_bit>0 && ((top >> u32(top_bit)) & 1)==0 decreases top_bit { top_bit=top_bit-1 }
+  let total_bits=(u.len-1)*32+top_bit+1
+  for step in 0..total_bits {
+    let bit_pos=total_bits-1-step
+    let li=bit_pos/32
+    let bi=u32(bit_pos%32)
+    let in_bit=(u[li] >> bi) & 1
+    let mut carry:u32=in_bit
+    for ri in 0..r.len {
+      let cur=r[ri]
+      let nv=(cur << 1) | carry
+      carry=cur >> 31
+      r.set(ri,nv)
+    }
+    if carry!=0 { r.push(carry) }
+    if mag_cmp(r,v)>=0 {
+      mag_sub_in_place(mut r,v)
+      q.set(li,q[li] | (u32(1) << bi))
+    }
+  }
+  trim_limbs(mut q)
+}
+
+pub fn num_eq(in p:BigPool,a b:Num)->Bool = match a {
+  Small(va) => match b {
+    Small(vb) => va==vb,
+    Big(ib) => false,
+    Oversized => false
+  },
+  Big(ia) => match b {
+    Small(vb) => false,
+    Big(ib) => {
+      let ra=p.refs[ia]
+      let rb=p.refs[ib]
+      if ra.neg!=rb.neg || ra.len!=rb.len { return false }
+      for i in 0..ra.len {
+        if p.limbs[ra.start+i]!=p.limbs[rb.start+i] { return false }
+      }
+      true
+    },
+    Oversized => false
+  },
+  Oversized => false
+}
+
+pub fn num_cmp(in p:BigPool,a b:Num)->i32 = match a {
+  Small(va) => match b {
+    Small(vb) => if va<vb then -1 else if va>vb then 1 else 0,
+    Big(ib) => if p.refs[ib].neg then 1 else -1,
+    Oversized => 0
+  },
+  Big(ia) => match b {
+    Small(vb) => if p.refs[ia].neg then -1 else 1,
+    Big(ib) => {
+      let ra=p.refs[ia]
+      let rb=p.refs[ib]
+      if ra.neg && !rb.neg { return -1 }
+      if !ra.neg && rb.neg { return 1 }
+      let mut mcmp:i32=0
+      if ra.len<rb.len { mcmp=-1 }
+      else if ra.len>rb.len { mcmp=1 }
+      else {
+        for k in 0..ra.len {
+          let i=ra.len-1-k
+          let la=p.limbs[ra.start+i]
+          let lb=p.limbs[rb.start+i]
+          if la<lb {
+            mcmp=-1
+            break
+          }
+          if la>lb {
+            mcmp=1
+            break
+          }
+        }
+      }
+      if ra.neg then -mcmp else mcmp
+    },
+    Oversized => 0
+  },
+  Oversized => 0
+}
+
+pub fn num_neg(mut p:BigPool,a:Num)->Num = match a {
+  Small(v) => Small(-v),
+  Big(id) => {
+    let r=p.refs[id]
+    let nid=p.refs.len
+    p.refs.push(BigRef(!r.neg,r.start,r.len))
+    Big(nid)
+  },
+  Oversized => Oversized
+}
+
+pub fn num_abs(mut p:BigPool,a:Num)->Num = match a {
+  Small(v) => Small(if v<0 then -v else v),
+  Big(id) => {
+    let r=p.refs[id]
+    if !r.neg { return Big(id) }
+    let nid=p.refs.len
+    p.refs.push(BigRef(false,r.start,r.len))
+    Big(nid)
+  },
+  Oversized => Oversized
+}
+
+fn combine_signed(mut p:BigPool,a b:Num,flip_b:Bool)->Num = {
+  if a==Oversized || b==Oversized { return Oversized }
+  let mut la=Vec[u32]()
+  let mut lb=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let nb_raw=extract_limbs(p,b,mut lb)
+  let nb=if flip_b && lb.len>0 then !nb_raw else nb_raw
+  let mut out=Vec[u32]()
+  if na==nb {
+    mag_add(la,lb,mut out)
+    return store_limbs(mut p,na,out)
+  }
+  let cmp=mag_cmp(la,lb)
+  if cmp==0 { return Small(0) }
+  if cmp>0 {
+    mag_sub(la,lb,mut out)
+    return store_limbs(mut p,na,out)
+  }
+  mag_sub(lb,la,mut out)
+  store_limbs(mut p,nb,out)
+}
+
+pub fn num_add(mut p:BigPool,a b:Num)->Num = {
+  match a {
+    Small(va) => match b {
+      Small(vb) => match va +? vb {
+        Ok(sum) => {
+          let min_val=-9223372036854775807-1
+          if sum!=min_val { return Small(sum) }
+        },
+        Err(e) => ()
+      },
+      Big(ib) => (),
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  combine_signed(mut p,a,b,false)
+}
+
+pub fn num_sub(mut p:BigPool,a b:Num)->Num = {
+  match a {
+    Small(va) => match b {
+      Small(vb) => match va -? vb {
+        Ok(diff) => {
+          let min_val=-9223372036854775807-1
+          if diff!=min_val { return Small(diff) }
+        },
+        Err(e) => ()
+      },
+      Big(ib) => (),
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  combine_signed(mut p,a,b,true)
+}
+
+pub fn num_mul(mut p:BigPool,a b:Num)->Num = {
+  if a==Oversized || b==Oversized { return Oversized }
+  match a {
+    Small(va) => match b {
+      Small(vb) => {
+        if va==0 || vb==0 { return Small(0) }
+        match va *? vb {
+          Ok(prod) => {
+            let min_val=-9223372036854775807-1
+            if prod!=min_val { return Small(prod) }
+          },
+          Err(e) => ()
+        }
+      },
+      Big(ib) => { if va==0 { return Small(0) } },
+      Oversized => { return Oversized }
+    },
+    Big(ia) => match b {
+      Small(vb) => { if vb==0 { return Small(0) } },
+      Big(ib) => (),
+      Oversized => { return Oversized }
+    },
+    Oversized => { return Oversized }
+  }
+  let mut la=Vec[u32]()
+  let mut lb=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let nb=extract_limbs(p,b,mut lb)
+  let mut out=Vec[u32]()
+  mag_mul(la,lb,mut out)
+  store_limbs(mut p,na!=nb,out)
+}
+
+pub fn num_add_bounded(mut p:BigPool,a b:Num)->Result[Num,Fail] = {
+  let r=num_add(mut p,a,b)
+  num_check(p,r)
+}
+
+pub fn num_mul_bounded(mut p:BigPool,a b:Num)->Result[Num,Fail] = {
+  let r=num_mul(mut p,a,b)
+  num_check(p,r)
+}
+
+pub fn num_sub_bounded(mut p:BigPool,a b:Num)->Result[Num,Fail] = {
+  let r=num_sub(mut p,a,b)
+  num_check(p,r)
+}
+
+// Requires b != 0.
+pub fn num_trunc_div(mut p:BigPool,a b:Num)->Num = {
+  match a {
+    Small(va) => match b {
+      Small(vb) => { return Small(va/vb) },
+      Big(ib) => { return Small(0) },
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  let mut la=Vec[u32]()
+  let mut lb=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let nb=extract_limbs(p,b,mut lb)
+  let mut q=Vec[u32]()
+  let mut r=Vec[u32]()
+  mag_divmod(la,lb,mut q,mut r)
+  store_limbs(mut p,na!=nb,q)
+}
+
+// Requires b > 0. Matches Python floor division a // b.
+pub fn num_floor_div(mut p:BigPool,a b:Num)->Num = {
+  match a {
+    Small(va) => match b {
+      Small(vb) => {
+        if va>=0 { return Small(va/vb) }
+        let q=va/vb
+        let rem=va%vb
+        return if rem==0 then Small(q) else num_sub(mut p,Small(q),Small(1))
+      },
+      Big(ib) => {
+        if va>=0 { return Small(0) }
+        return Small(-1)
+      },
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  let mut la=Vec[u32]()
+  let mut lb=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let nb=extract_limbs(p,b,mut lb)
+  let mut q=Vec[u32]()
+  let mut r=Vec[u32]()
+  mag_divmod(la,lb,mut q,mut r)
+  if !na || r.len==0 { return store_limbs(mut p,na,q) }
+  let mut q1=Vec[u32]()
+  mag_add_one(q,mut q1)
+  store_limbs(mut p,true,q1)
+}
+
+// Requires b > 0. Matches Python a % b in [0, b-1].
+pub fn num_floor_mod(mut p:BigPool,a b:Num)->Num = {
+  match a {
+    Small(va) => match b {
+      Small(vb) => {
+        let rem=va%vb
+        return Small(if rem<0 then rem+vb else rem)
+      },
+      Big(ib) => {
+        if va>=0 { return Small(va) }
+        return num_add(mut p,b,Small(va))
+      },
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  let mut la=Vec[u32]()
+  let mut lb=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let nb=extract_limbs(p,b,mut lb)
+  let mut q=Vec[u32]()
+  let mut r=Vec[u32]()
+  mag_divmod(la,lb,mut q,mut r)
+  if !na || r.len==0 { return store_limbs(mut p,false,r) }
+  let mut diff=Vec[u32]()
+  mag_sub(lb,r,mut diff)
+  store_limbs(mut p,false,diff)
+}
+
+// Requires g > 0. Computes ceil(a / g) == -((-a) // g).
+pub fn num_ceil_div_pos(mut p:BigPool,a g:Num)->Num = {
+  match a {
+    Small(va) => match g {
+      Small(vg) => {
+        if va<=0 { return Small(va/vg) }
+        let q=va/vg
+        let rem=va%vg
+        return if rem==0 then Small(q) else num_add(mut p,Small(q),Small(1))
+      },
+      Big(ig) => {
+        if va<=0 { return Small(0) }
+        return Small(1)
+      },
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  let mut la=Vec[u32]()
+  let mut lg=Vec[u32]()
+  let na=extract_limbs(p,a,mut la)
+  let ng=extract_limbs(p,g,mut lg)
+  let mut q=Vec[u32]()
+  let mut r=Vec[u32]()
+  mag_divmod(la,lg,mut q,mut r)
+  if na || r.len==0 { return store_limbs(mut p,na,q) }
+  let mut q1=Vec[u32]()
+  mag_add_one(q,mut q1)
+  store_limbs(mut p,false,q1)
+}
+
+fn u64_gcd(a b:u64)->u64 = {
+  let mut x=a
+  let mut y=b
+  for step in 0..200 {
+    if y==0 { break }
+    let t=x%y
+    x=y
+    y=t
+  }
+  x
+}
+
+fn copy_vec(in src:Vec[u32],mut dst:Vec[u32])->Unit = {
+  dst.clear()
+  for i in 0..src.len { dst.push(src[i]) }
+}
+
+pub fn num_gcd(mut p:BigPool,a b:Num)->Num = {
+  if num_is_zero(a) { return num_abs(mut p,b) }
+  if num_is_zero(b) { return num_abs(mut p,a) }
+  match a {
+    Small(va) => match b {
+      Small(vb) => {
+        let ua=u64(if va<0 then -va else va)
+        let ub=u64(if vb<0 then -vb else vb)
+        return Small(i64(u64_gcd(ua,ub)))
+      },
+      Big(ib) => (),
+      Oversized => { return Oversized }
+    },
+    Big(ia) => (),
+    Oversized => { return Oversized }
+  }
+  let mut x=Vec[u32]()
+  let mut y=Vec[u32]()
+  let nx=extract_limbs(p,a,mut x)
+  let ny=extract_limbs(p,b,mut y)
+  let mut q=Vec[u32]()
+  let mut r=Vec[u32]()
+  for step in 0..20000 {
+    if y.len==0 { break }
+    mag_divmod(x,y,mut q,mut r)
+    copy_vec(y,mut x)
+    copy_vec(r,mut y)
+  }
+  store_limbs(mut p,false,x)
+}
+
+fn mul_add_u32(mut ls:Vec[u32],mul add:u64)->Unit = {
+  let mut carry=add
+  for i in 0..ls.len {
+    let cur=u64(ls[i])*mul+carry
+    ls.set(i,u32(cur & 4294967295))
+    carry=cur >> 32
+  }
+  if carry!=0 { ls.push(u32(carry)) }
+}
+
+// Parses a validated JSON integer slice (optional '-', then digits).
+// Marks Oversized if bit_length > 2048 (> 64 limbs).
+pub fn num_parse_decimal(mut p:BigPool,s:Bytes)->Num = {
+  let neg=s.len>0 && s[0]==45
+  let start=if neg then 1 else 0
+  let digits=s.len-start
+  if digits<=18 {
+    let mut v:i64=0
+    for i in start..s.len {
+      v=v*10+i64(s[i]-48)
+    }
+    return Small(if neg then -v else v)
+  }
+  let mut ls=Vec[u32]()
+  let mut pos=start
+  while pos<s.len decreases s.len-pos {
+    let take=if s.len-pos>=9 then 9 else s.len-pos
+    let mut chunk:u64=0
+    let mut mult:u64=1
+    for k in 0..take {
+      chunk=chunk*10+u64(s[pos+k]-48)
+      mult=mult*10
+    }
+    mul_add_u32(mut ls,mult,chunk)
+    if ls.len>max_limbs() { return Oversized }
+    pos=pos+take
+  }
+  store_limbs(mut p,neg,ls)
+}
+
+pub fn buf_push_u32(dst:Buffer,v:u32)->Unit = {
+  buf_push(dst,u8(v & 255))
+  buf_push(dst,u8((v >> 8) & 255))
+  buf_push(dst,u8((v >> 16) & 255))
+  buf_push(dst,u8((v >> 24) & 255))
+}
+
+pub fn buf_push_usize(dst:Buffer,v:usize)->Unit = {
+  let u=u64(v)
+  buf_push_u32(dst,u32(u & 4294967295))
+  buf_push_u32(dst,u32(u >> 32))
+}
+
+pub fn buf_push_i64(dst:Buffer,v:i64)->Unit = {
+  let neg=v<0
+  buf_push(dst,if neg then 1 else 0)
+  let mag=if v==(-9223372036854775807-1) then u64(small_max())+1 else u64(if neg then -v else v)
+  buf_push_u32(dst,u32(mag & 4294967295))
+  buf_push_u32(dst,u32(mag >> 32))
+}
+
+// Appends a canonical, self-delimiting binary representation of `n` to `dst`.
+pub fn num_append_key(in p:BigPool,n:Num,dst:Buffer)->Unit = match n {
+  Small(v) => {
+    if v==0 {
+      buf_push(dst,0)
+      return ()
+    }
+    let neg=v<0
+    let mag=u64(if neg then -v else v)
+    let lo=u32(mag & 4294967295)
+    let hi=u32(mag >> 32)
+    buf_push(dst,if neg then 1 else 2)
+    if hi==0 {
+      buf_push(dst,1)
+      buf_push_u32(dst,lo)
+    } else {
+      buf_push(dst,2)
+      buf_push_u32(dst,lo)
+      buf_push_u32(dst,hi)
+    }
+  },
+  Big(id) => {
+    let r=p.refs[id]
+    buf_push(dst,if r.neg then 1 else 2)
+    buf_push(dst,u8(r.len))
+    for i in 0..r.len { buf_push_u32(dst,p.limbs[r.start+i]) }
+  },
+  Oversized => { buf_push(dst,3) }
+}

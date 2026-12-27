@@ -528,7 +528,7 @@ tests-tools: build/slop-fmt
 	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_focus_goldens tools.test_generic_focus tools.test_callback_focus \
 	    tools.test_records_focus tools.test_callers tools.test_impact tools.test_recheck tools.test_repairs \
-	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card tools.test_unused tools.test_arena
+	    tools.test_view_diagnostics tools.test_replay_32_bit tools.test_card tools.test_unused tools.test_arena tools.test_native_kernel
 
 # CI only lets this group mount folders, as test_sdu and test_tree_library do.
 tests-apps:
