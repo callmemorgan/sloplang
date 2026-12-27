@@ -62,7 +62,7 @@ The [resolver](names.py) finds what every name refers to. After making the chang
 
 Then Slop compares the C generated before and after the rename. If the original C contains the old name and the new name doesn't appear anywhere in the original sources or C, Slop tries replacing one name with the other in both directions. When both results match exactly, those two builds are enough. Otherwise it also compiles with a separate name that doesn't appear in the sources and checks both versions against that build. It always uses this extra check when it needs the compiler to identify a field. For a library without `main`, it adds an empty one to a temporary copy.
 
-A rename doesn't run proofs. A saved certificate is tied to its source, so [make a new one](../GUIDE.md#make-a-proof-without-z3) afterwards.
+A rename doesn't run proofs. A saved certificate is tied to its source, so [make a new one](../docs/verification.md#make-a-proof-without-z3) afterwards.
 
 ## Use it from an editor or agent
 

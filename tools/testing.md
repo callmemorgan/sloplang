@@ -1,6 +1,6 @@
 # Testing Slop programs
 
-After [`make check`](../README.md#build-and-run), the [test runner](test.slop) calls `./slop build` for each selected program that needs to run. Test builds verify by default. Run `./slop test --suite examples/contracts/tests.tsv --root examples/contracts` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The broader [example suite](../examples/tests.tsv) uses features outside the proof rules. Pass `--no-verify` to run it with the C toolchain alone. Only run suites you trust. There is no security sandbox.
+After [`make check`](../README.md#build-and-run), the [test runner](test.slop) calls `./slop build` for each selected program that needs to run. Test builds verify by default. Run `./slop test --suite examples/contracts/tests.tsv --root examples/contracts` after [installing the solver](../docs/verification.md#verify-a-program-before-you-run-it). The broader [example suite](../examples/tests.tsv) uses features outside the proof rules. Pass `--no-verify` to run it with the C toolchain alone. Only run suites you trust. There is no security sandbox.
 
 ```sh
 ./slop test --list
@@ -10,7 +10,7 @@ After [`make check`](../README.md#build-and-run), the [test runner](test.slop) c
 
 The first command lists test names. The second runs two tests and reports elapsed milliseconds for each program, excluding build time. The third runs the full suite with up to four workers.
 
-For cases within the [local proof rules](../GUIDE.md#build-without-z3-or-a-saved-proof), you can build each program with a fresh proof and no Z3 installation. This command should report `2/2 passed`.
+For cases within the [local proof rules](../docs/verification.md#build-without-z3-or-a-saved-proof), you can build each program with a fresh proof and no Z3 installation. This command should report `2/2 passed`.
 
 ```sh
 ./slop test --suite examples/contracts/tests.tsv --root examples/contracts --no-z3 increment lower_bound
@@ -112,7 +112,7 @@ The first report belongs to `left`, even if `right` finishes first. A missing di
 
 ## Test contracts on generated inputs
 
-[`./slop fuzz FILE`](../GUIDE.md#test-a-contract-on-generated-inputs) calls the functions in a file on random inputs and checks their contracts. It works for many functions that the verifier can't handle. It needs Python 3.11 or later, but not Z3.
+[`./slop fuzz FILE`](../docs/simulation.md#test-a-contract-on-generated-inputs) calls the functions in a file on random inputs and checks their contracts. It works for many functions that the verifier can't handle. It needs Python 3.11 or later, but not Z3.
 
 A run that finds nothing is not a proof, and no other command treats it as one. The verifier never reads these results.
 
@@ -138,7 +138,7 @@ Slop can't test a function in a few cases:
 
 ## Simulate crashes
 
-[`std.sim`](../std/sim.slop) simulates a computer for [tests that crash a program](../GUIDE.md#crash-a-program-in-a-test). It keeps the simulated disk in memory, and you can run it with `./slop fuzz`. Tests that use state or allocation [always run](#skip-unchanged-tests).
+[`std.sim`](../std/sim.slop) simulates a computer for [tests that crash a program](../docs/simulation.md#crash-a-program-in-a-test). It keeps the simulated disk in memory, and you can run it with `./slop fuzz`. Tests that use state or allocation [always run](#skip-unchanged-tests).
 
 [The tests](test_sim.py) compare it with a real disk. They stop the real `replace_durable` before each of its steps or make that step fail, then check that the reply and the files left behind are the same. They also stop [the real job runner](../examples/jobs.slop) at each of the 36 steps of its saves and start it again. The commands run the same number of times as in the simulation and the record matches. We can't cut the power in a test, so the rules for power failures come from how journaling file systems such as ext4 and XFS work.
 
@@ -153,7 +153,7 @@ Slop can't test a function in a few cases:
 
 ## Simulate a network
 
-[`std.sim_net`](../std/sim_net.slop) connects up to seven simulated computers for [tests of programs that talk to each other](../GUIDE.md#test-programs-that-talk-to-each-other). Everything in a run follows from its seed and its list of faults. `Fault(what,at,node,to,span,more)` begins at time `at`. All times are in milliseconds.
+[`std.sim_net`](../std/sim_net.slop) connects up to seven simulated computers for [tests of programs that talk to each other](../docs/simulation.md#test-programs-that-talk-to-each-other). Everything in a run follows from its seed and its list of faults. `Fault(what,at,node,to,span,more)` begins at time `at`. All times are in milliseconds.
 
 | Fault | What happens |
 | --- | --- |
@@ -184,7 +184,7 @@ With seed 0, every message takes 1 ms. With other seeds, it takes up to 10 ms, s
 
 ## Check the answers of a service
 
-[`std.linearize`](../std/linearize.slop) decides whether [the answers that several clients got](../GUIDE.md#check-what-several-clients-were-told) can all be right. It tries every order of calls that could matter, so a history with many overlapping calls can take a long time. With 100,000 steps per key, it usually handles a thousand calls from ten clients on one key when every call gets an answer. An unanswered call costs more because it can take effect at any point afterward or never. If one call in ten goes unanswered, a thousand calls from four clients may still fit in that budget while ten clients can exhaust it.
+[`std.linearize`](../std/linearize.slop) decides whether [the answers that several clients got](../docs/simulation.md#check-what-several-clients-were-told) can all be right. It tries every order of calls that could matter, so a history with many overlapping calls can take a long time. With 100,000 steps per key, it usually handles a thousand calls from ten clients on one key when every call gets an answer. An unanswered call costs more because it can take effect at any point afterward or never. If one call in ten goes unanswered, a thousand calls from four clients may still fit in that budget while ten clients can exhaust it.
 
 `explain` tries to leave out calls one by one or in groups. It only sets a call aside if the remaining answers still conflict even when that call can take effect at any time or never. If the search runs out of steps, the diagram may include extra calls. It shows at most 30 calls and says when more may matter.
 
@@ -197,8 +197,8 @@ With seed 0, every message takes 1 ms. With other seeds, it takes up to 10 ms, s
 
 [The replicated key-value store](../examples/replicated_kv_test.slop) uses this to judge its answers. [Its other tests](test_replicated_kv.py) run three real processes, kill them at any moment, lose and repeat their messages and check several clients' answers in the same way. They also plant bugs that real stores have hit, such as reads from an old leader, a lease that trusts the clock, requests applied twice and a log trimmed before its snapshot is safe.
 
-To see a [two-key read](../GUIDE.md#read-two-keys-at-once) overlap a write in the five-server simulation, run `./slop run --no-verify --root . examples/replicated_kv_test.slop -- 5 5`. The test records both values as one answer. The store reads both after the same majority check. In [a regression test with real nodes](test_replicated_kv.py), a planted bug reads the first value before that check and the second afterward. A write commits in between. Both per-key checks pass, but `key_values` rejects the mixed pair. A separate test crashes a node during snapshot saves and checks both values after recovery, before replaying the messages.
+To see a [two-key read](../docs/simulation.md#read-two-keys-at-once) overlap a write in the five-server simulation, run `./slop run --no-verify --root . examples/replicated_kv_test.slop -- 5 5`. The test records both values as one answer. The store reads both after the same majority check. In [a regression test with real nodes](test_replicated_kv.py), a planted bug reads the first value before that check and the second afterward. A write commits in between. Both per-key checks pass, but `key_values` rejects the mixed pair. A separate test crashes a node during snapshot saves and checks both values after recovery, before replaying the messages.
 
-In the [ReadIndex test](test_replicated_kv.py), two clients race to replace the same value with `cas`. After the servers compact the log, restart and elect a new leader, both clients retry their requests and get the same answers. The test checks that 40 reads leave every node's log and snapshot untouched. Another test runs the [stale leader's simplified failure](../GUIDE.md#find-a-stale-read) against both versions of the store. The faulty leader answers from its old state. The fixed one waits for a majority.
+In the [ReadIndex test](test_replicated_kv.py), two clients race to replace the same value with `cas`. After the servers compact the log, restart and elect a new leader, both clients retry their requests and get the same answers. The test checks that 40 reads leave every node's log and snapshot untouched. Another test runs the [stale leader's simplified failure](../docs/simulation.md#find-a-stale-read) against both versions of the store. The faulty leader answers from its old state. The fixed one waits for a majority.
 
-The five-machine runs also [replace a voter](../GUIDE.md#replace-one-voter). Two clients try to replace different nodes while the store processes `cas`, `put2` and `get2`. Both must learn which replacement won, and every server must agree once the faults end. The test checks the map history with `key_values`. The [process tests](test_replicated_kv.py) partition the old leader, promote a spare that needs a snapshot, and stop a server at each step of saving the change. They also check that the spare can't complete a majority before the change, and the retired node can't complete one afterward.
+The five-machine runs also [replace a voter](../docs/simulation.md#replace-one-voter). Two clients try to replace different nodes while the store processes `cas`, `put2` and `get2`. Both must learn which replacement won, and every server must agree once the faults end. The test checks the map history with `key_values`. The [process tests](test_replicated_kv.py) partition the old leader, promote a spare that needs a snapshot, and stop a server at each step of saving the change. They also check that the spare can't complete a majority before the change, and the retired node can't complete one afterward.

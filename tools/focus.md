@@ -174,7 +174,7 @@ Use `--preview --json` to get the exact `edits` and checked `instances`, includi
 
 ## Prove an edit
 
-For the default proof search, run [the development setup](../GUIDE.md#development-setup) first. You can also [prove edits without Z3](#prove-edits-without-z3). The launcher uses `PYTHON` if set, then `.venv/bin/python` in the checkout, then `python3`. Proof checks never emit C or run the edited program.
+For the default proof search, run [the development setup](../docs/development.md#development-setup) first. You can also [prove edits without Z3](#prove-edits-without-z3). The launcher uses `PYTHON` if set, then `.venv/bin/python` in the checkout, then `python3`. Proof checks never emit C or run the edited program.
 
 The [report](../examples/contracts/report.slop) should count only statuses from 500 through 599. See what happens if you forget the upper bound.
 
@@ -206,11 +206,11 @@ For programs within the [local proof rules](../design/verification.md#local-proo
 END
 ```
 
-The opening view reports the starting revision. The first edit rejects a valid second byte. On `E0 A0 80` (U+0800), the edited reader would return U+FFFD and consume just one byte. Look for a `postcondition` error and its [counterexample](../GUIDE.md#read-a-counterexample-without-z3).
+The opening view reports the starting revision. The first edit rejects a valid second byte. On `E0 A0 80` (U+0800), the edited reader would return U+FFFD and consume just one byte. Look for a `postcondition` error and its [counterexample](../docs/verification.md#read-a-counterexample-without-z3).
 
 Each edit starts from the original source. The second edit allows exactly the same byte values as the original, so expect 20 checked functions and 336 obligations. The session can exit successfully even when a proposal fails, so check every reply.
 
-Focus builds a fresh proof in memory and replays it against the same proposed source. The report sets `certificate.scope` to `focus` and `certificate.solver_queries` to zero. You cannot combine `--no-z3` with the proof cache. A draft may still have warnings about weak contracts. A [verified build](../GUIDE.md#build-without-z3-or-a-saved-proof) checks the saved source again and enforces the rules for public functions and entry points.
+Focus builds a fresh proof in memory and replays it against the same proposed source. The report sets `certificate.scope` to `focus` and `certificate.solver_queries` to zero. You cannot combine `--no-z3` with the proof cache. A draft may still have warnings about weak contracts. A [verified build](../docs/verification.md#build-without-z3-or-a-saved-proof) checks the saved source again and enforces the rules for public functions and entry points.
 
 ### Try several edits against one revision
 
@@ -254,7 +254,7 @@ The [proof rules](../design/verification.md#private-record-invariants) explain w
 
 ### Prove a slice read
 
-For byte input, [check a complete search loop](../GUIDE.md#prove-a-search-over-binary-input). Its `all` invariant proves that none of the earlier bytes matched.
+For byte input, [check a complete search loop](../examples/contracts/README.md#prove-a-search-over-binary-input). Its `all` invariant proves that none of the earlier bytes matched.
 
 The [first-element query](../examples/contracts/first.slop) calls [`get`](../examples/contracts/lookup.slop) with index zero. It must return `Ok(xs[0])` for any nonempty input and `Err(0)` for an empty one.
 
@@ -324,7 +324,7 @@ The [echo program](../examples/contracts/echo.slop) calls a helper once per byte
   xs.set(0,n) }' --json
 ```
 
-The first command checks 25 questions about the source and 50 about the [storage model](../design/verification.md#vector-certificates) without Z3. The edit always writes the right value at the end. It also overwrites the first slot. For a nonempty vector whose first value differs from `n`, that breaks [the promise to preserve earlier elements](../GUIDE.md#prove-what-an-append-preserves). Compare `inputs.xs` with `outcome.xs` in the failure report.
+The first command checks 25 questions about the source and 50 about the [storage model](../design/verification.md#vector-certificates) without Z3. The edit always writes the right value at the end. It also overwrites the first slot. For a nonempty vector whose first value differs from `n`, that breaks [the promise to preserve earlier elements](../examples/contracts/README.md#prove-what-an-append-preserves). Compare `inputs.xs` with `outcome.xs` in the failure report.
 
 Try replacing `first=view[0]` with `first=xs.pop()+view[0]` in `main`. The compiler reports [the live view](#find-the-view-blocking-a-write) before any solver query.
 
@@ -430,7 +430,7 @@ Focus still checks the current sources and rejects a stale `--against` revision,
 - On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
 - Focus rechecks the revision before reporting the proof result. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
 
-Start with signed or unsigned integers, Booleans, records and named calls. Slop also checks [loop invariants and recursive calls](../GUIDE.md#prove-a-loop-and-a-recursive-call). Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. With a `main` function, you can [check, build or run the same file](../GUIDE.md#verify-a-program-before-you-run-it) directly, since verification is on by default. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
+Start with signed or unsigned integers, Booleans, records and named calls. Slop also checks [loop invariants and recursive calls](../examples/contracts/README.md#prove-a-loop-and-a-recursive-call). Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. With a `main` function, you can [check, build or run the same file](../docs/verification.md#verify-a-program-before-you-run-it) directly, since verification is on by default. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
 
 ### When a helper promises too little
 
@@ -550,7 +550,7 @@ Get the `revision` from a JSON view and pass it back with `--against` on any edi
 
 The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build. The [view tests](test_view_diagnostics.py) compare terminal and JSON locations and exercise fixes with vector allocation tracing.
 
-Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) checks spans, effects and instance counts against the original files and a separate compiler index. For the [contract examples](../examples/contracts), it compares five views per function. Run `make check-proofs` to check the proofs themselves. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
+Run `make check-focus` with the [development dependencies](../docs/development.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) checks spans, effects and instance counts against the original files and a separate compiler index. For the [contract examples](../examples/contracts), it compares five views per function. Run `make check-proofs` to check the proofs themselves. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
 
 Python Focus gives each compiler request up to 60 seconds through its [diagnostic helper](diagnostics.py). You can change that limit by setting `SLOP_COMPILER_TIMEOUT` to a positive number of seconds. A timeout reports a compiler failure without a source span. For edit sessions, `tools.recheck --timeout` sets a separate deadline for each frame.
 

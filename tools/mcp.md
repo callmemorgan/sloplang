@@ -21,7 +21,7 @@ Many other clients read a JSON file:
 }
 ```
 
-The server works in the folder the client starts it in. Choose another one with `--root DIR`, and another standard library with `--std-root DIR`. It needs Python, and proofs that Slop can't do by itself need [Z3](../GUIDE.md#verification-experiments).
+The server works in the folder the client starts it in. Choose another one with `--root DIR`, and another standard library with `--std-root DIR`. It needs Python, and proofs that Slop can't do by itself need [Z3](../docs/development.md#verification-experiments).
 
 ## What the agent gets
 

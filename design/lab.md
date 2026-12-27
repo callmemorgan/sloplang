@@ -2,13 +2,13 @@
 
 ## What runs today
 
-The original scalar lab uses Python and Z3 to verify small functions. To check a call across modules, try [Focus proofs](../tools/focus.md#prove-an-edit). The two tools have different front ends and revision keys. To use the single-function lab below, install the [development dependencies](../GUIDE.md#development-setup), then run the following from the repository root.
+The original scalar lab uses Python and Z3 to verify small functions. To check a call across modules, try [Focus proofs](../tools/focus.md#prove-an-edit). The two tools have different front ends and revision keys. To use the single-function lab below, install the [development dependencies](../docs/development.md#development-setup), then run the following from the repository root.
 
 ```sh
 .venv/bin/python lab/slop.py examples/mid.slop
 ```
 
-Expect `{"proved": "mid", "obligations": 4}`. [Try two broken solutions](../GUIDE.md#try-a-repair) to see how a counterexample helps with a repair. The remaining `python3` commands on this page assume an active virtual environment. You can also use `.venv/bin/python` explicitly.
+Expect `{"proved": "mid", "obligations": 4}`. [Try two broken solutions](../docs/development.md#try-a-repair) to see how a counterexample helps with a repair. The remaining `python3` commands on this page assume an active virtual environment. You can also use `.venv/bin/python` explicitly.
 
 The [parser](../lab/scalar.lark) and [checker](../lab/slop.py) handle **one function per file**. The [four contract examples](../examples/README.md#verify-a-contract) and the [negative tests](../lab/test_slop.py) are the conformance set. A working C11 `cc` enables the native test. Without it, that test is skipped. The token-counting experiment may download its encoding tables on first run.
 

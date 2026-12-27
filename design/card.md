@@ -130,7 +130,7 @@ The operands of `&`, `|` and `^` must have the same integer type. A shift count 
 
 From tightest to loosest, the order is `~`, then `*`, `+`, the shifts, `&`, `^`, `|` and comparisons. Python and Rust use the same order. In `flags & mask == 0`, the mask applies before the comparison. Go and C group some of these differently, so add parentheses when you copy code from them.
 
-See [the permissions example](../examples/permissions.slop) and [how to prove a change to flags](../GUIDE.md#prove-a-change-to-flags).
+See [the permissions example](../examples/permissions.slop) and [how to prove a change to flags](../examples/contracts/README.md#prove-a-change-to-flags).
 
 ### Tagged unions and records
 
@@ -183,13 +183,13 @@ You can also write `while accept(src,mut at,43) decreases src.len-at { n=n+1 }`.
 
 Every exit from the function updates the caller's variable, including an early `return` and an error passed on by `?`. If you don't need the result, bind it with `let ignored = accept(src,mut at,43)`.
 
-An index or slice bound cannot write to the value being read, so `s[take(mut s)]` is an error. See the [calculator](../examples/calculator.slop) for a longer example. To [prove the reader](../GUIDE.md#prove-a-cursor-update), describe the returned value with `out` and the starting position with `old(at)`.
+An index or slice bound cannot write to the value being read, so `s[take(mut s)]` is an error. See the [calculator](../examples/calculator.slop) for a longer example. To [prove the reader](../examples/contracts/README.md#prove-a-cursor-update), describe the returned value with `out` and the starting position with `old(at)`.
 
 ### Modules and errors
 
 For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its public constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
 
-Modules can import each other, as in [the nested list example](../examples/nested.slop), but not themselves. [The tree reader](../GUIDE.md#prove-recursion-across-files) shows how to prove that calls between two modules terminate.
+Modules can import each other, as in [the nested list example](../examples/nested.slop), but not themselves. [The tree reader](../examples/contracts/README.md#prove-recursion-across-files) shows how to prove that calls between two modules terminate.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}
@@ -289,7 +289,7 @@ A static function captures nothing. You can store one in a record, union, vector
 
 Bind a stored function to a local before you call it. Each call counts every effect listed in the type, because Slop cannot tell which function is inside. Storing a function has no effects. Two function types with the same signature are still different types. Executable code cannot compare functions with `==`.
 
-Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. [Prove a stored call](../GUIDE.md#prove-a-stored-call) by describing the input each function accepts. In a contract, `step==up` tests which declaration `step` refers to. You can also [prove a change to a vector of functions](../GUIDE.md#replace-one-stored-function). [The commands example](../examples/commands.slop) uses a vector of records outside the current proof rules, so run that example with `--no-verify`.
+Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. [Prove a stored call](../examples/contracts/README.md#prove-a-stored-call) by describing the input each function accepts. In a contract, `step==up` tests which declaration `step` refers to. You can also [prove a change to a vector of functions](../examples/contracts/README.md#replace-one-stored-function). [The commands example](../examples/commands.slop) uses a vector of records outside the current proof rules, so run that example with `--no-verify`.
 
 ### Growable vectors
 
@@ -366,7 +366,7 @@ On vectors and writable slices, `xs.set(i,xs[i]+1)` reads the old value before w
 
 You can pass a writable slice to `in xs:[T]` or lend a range of it. A `mut dst:[u8]` can also go to `Bytes` or `in src:[u8]`, as in `print_line(dst)`. When lending bytes, the result may be `Unit`, a number, a `Bool` or a vector of these. Other parameters can use those types, read-only bytes or slices of plain numbers. A `mut s:Bytes` parameter would let the function keep a pointer, so the call needs an explicit copy.
 
-In `ensures`, `dst[i]` is the element after the call, and `old(dst[i])` is the element before it. The index can refer to a name introduced later, such as a loop variable or `out`, and that name takes its current value. A parameter in the index keeps its value from before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../GUIDE.md#write-into-your-callers-buffer). For other element types, use `--no-verify`.
+In `ensures`, `dst[i]` is the element after the call, and `old(dst[i])` is the element before it. The index can refer to a name introduced later, such as a loop variable or `out`, and that name takes its current value. A parameter in the index keeps its value from before the call. [Verification](verification.md#writable-slices) covers slices of integers, and a WebAssembly library can [fill its caller's buffer](../docs/libraries.md#write-into-your-callers-buffer). For other element types, use `--no-verify`.
 
 ### Filter and fold a vector
 
@@ -501,13 +501,13 @@ See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop
 
 ## Contracts over byte sequences
 
-A verified `main(in src:[u8])` can read arbitrary bytes. In a specification or invariant, `all(0,n,|i| src[i]!=10)` means there is no newline before `n`. Prove `n<=src.len` before using that condition. See [the full search proof](../GUIDE.md#prove-a-search-over-binary-input) and [modeled byte operations](verification.md#byte-strings-and-bounded-quantifiers).
+A verified `main(in src:[u8])` can read arbitrary bytes. In a specification or invariant, `all(0,n,|i| src[i]!=10)` means there is no newline before `n`. Prove `n<=src.len` before using that condition. See [the full search proof](../examples/contracts/README.md#prove-a-search-over-binary-input) and [modeled byte operations](verification.md#byte-strings-and-bounded-quantifiers).
 
 ## Proof calls
 
-Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. The helper must be non-generic and return an integer or Boolean. It can take integers, Booleans, `Bytes` and [read-only integer slices](../GUIDE.md#read-a-slice-in-a-proof). The verifier checks its preconditions wherever the equation applies. Try the [page counter](../GUIDE.md#reuse-a-verified-helper).
+Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. The helper must be non-generic and return an integer or Boolean. It can take integers, Booleans, `Bytes` and [read-only integer slices](../examples/contracts/README.md#read-a-slice-in-a-proof). The verifier checks its preconditions wherever the equation applies. Try the [page counter](../examples/contracts/README.md#reuse-a-verified-helper).
 
-For a count, a sum or anything else that builds up, use a [function that calls itself](verification.md#recursive-functions-in-contracts). Its body is its meaning, so it needs no `ensures`. Give it a `decreases` measure and drop the last element at each step, as in `yes(votes[0..votes.len-1])`. The [parcel walkthrough](../GUIDE.md#say-what-a-loop-adds-up) has another example.
+For a count, a sum or anything else that builds up, use a [function that calls itself](verification.md#recursive-functions-in-contracts). Its body is its meaning, so it needs no `ensures`. Give it a `decreases` measure and drop the last element at each step, as in `yes(votes[0..votes.len-1])`. The [parcel walkthrough](../examples/contracts/README.md#say-what-a-loop-adds-up) has another example.
 
 ```slop
 fn yes(in votes:[u8])->usize
@@ -526,11 +526,11 @@ pub fn quorum(in votes:[u8],need:u32)->Bool
 }
 ```
 
-Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma. A lemma is a pure, non-generic `Unit` function with an `ensures` clause. It accepts the same inputs as a proof helper. The [binary search](../GUIDE.md#prove-a-lemma-once) uses one to show that its midpoint stays inside a nonempty range.
+Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma. A lemma is a pure, non-generic `Unit` function with an `ensures` clause. It accepts the same inputs as a proof helper. The [binary search](../examples/contracts/README.md#prove-a-lemma-once) uses one to show that its midpoint stays inside a nonempty range.
 
 ## Focus proofs
 
-Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. Join conditions with `&&`, since `x>=1 & x<=9` is an error. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
+Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../docs/development.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. Join conditions with `&&`, since `x>=1 & x<=9` is an error. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
 
 Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on signed and unsigned integers. [Both factors can vary](verification.md#variable-operands). Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
 
@@ -561,7 +561,7 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 - The lab checks `u32` inputs and a `u32` or `Unit` result. It assumes distinct mutable inputs. Calls, loops and collections are outside this experiment.
 - Contracts use mathematical integers. `out` denotes the result and `old(x)` denotes entry state. Every intermediate in the executed body must fit `u32`.
-- Use `if p then a else b` for a value. A block of assignments to `mut` parameters returns `Unit`. Try [repairing the midpoint](../GUIDE.md#try-a-repair).
+- Use `if p then a else b` for a value. A block of assignments to `mut` parameters returns `Unit`. Try [repairing the midpoint](../docs/development.md#try-a-repair).
 
 ## Proposed syntax
 

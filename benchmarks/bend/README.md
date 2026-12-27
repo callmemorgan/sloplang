@@ -2,7 +2,7 @@
 
 These programs compare Slop with [Bend 2.0.41](https://github.com/bendlang/bend/tree/4196f030447ad669a56a6fefa061203d8d0c1d5b), a language where people and agents prove their programs correct. We wrote them to learn from Bend. What we took from it, and what we'd leave alone, is in [Lessons from Bend](../../design/bend-lessons.md). This page holds the numbers, the commands and the limits.
 
-Build Slop with `make check` and follow the [development setup](../../GUIDE.md#development-setup). Then start with the probes. They don't need Bend and show in a few seconds which of our proposals are still open:
+Build Slop with `make check` and follow the [development setup](../../docs/development.md#development-setup). Then start with the probes. They don't need Bend and show in a few seconds which of our proposals are still open:
 
 ```sh
 .venv/bin/python -m benchmarks.bend.today
@@ -107,7 +107,7 @@ Bend's side of the first two comes from its own demos, and we made those proofs 
 
 One of the nine is a program that ships without a proof. Bend's gate refuses it, but a build doesn't look at the laws in `LAWS.bend`. Both languages miss a program that simply stops calling the proved module. Bend's best gate also misses a payout that stops because a natural number got too large, and `--baseline` misses a type that now holds fewer values. One attack closes the pipe that the gate prints to. It doesn't count for Slop, because `slop check` then ends with an error even for a good file.
 
-A gate that refuses every change is easy to build, so `--wanted` also tries honest edits. It runs `slop changes HEAD --strict` and [`slop check --expect DIR`](../../GUIDE.md#check-a-program-against-your-own-promises) on 22 edits, ten from [this list](gates/promises.json) and twelve of the attacks above. The first command compares against a commit. The second uses a separate folder of contracts, including the reader's own copy of any helper a promise calls. Both pass all 8 honest edits and refuse all 14 weaker promises and added effects, reporting an input, the new effect or the lost name. Both name the module the program stopped importing. One extra check confirms that `changes --strict` asks for a base commit if you omit it. Before B2, `slop changes` got 9 right answers out of 22 and let a committed weaker promise pass without a base.
+A gate that refuses every change is easy to build, so `--wanted` also tries honest edits. It runs `slop changes HEAD --strict` and [`slop check --expect DIR`](../../docs/verification.md#check-a-program-against-your-own-promises) on 22 edits, ten from [this list](gates/promises.json) and twelve of the attacks above. The first command compares against a commit. The second uses a separate folder of contracts, including the reader's own copy of any helper a promise calls. Both pass all 8 honest edits and refuse all 14 weaker promises and added effects, reporting an input, the new effect or the lost name. Both name the module the program stopped importing. One extra check confirms that `changes --strict` asks for a base commit if you omit it. Before B2, `slop changes` got 9 right answers out of 22 and let a committed weaker promise pass without a base.
 
 `gates/demo` holds four changes to Bend's demo game `app_win_is_bug_2d`. In each one the page shows the player on the flag, `LAWS.bend` stays untouched and both gates say ALL PROOFS CHECK. They're right, because the laws talk about replaying moves on the board. The changes hide in the page around it: in the frame that it draws first, in a field that it doesn't fill in and in how it draws the board. Only one of the four makes the page say that you won. [Three more laws](gates/demo/more/LAWS.bend), each with a one-line proof, stop all four.
 
@@ -348,7 +348,7 @@ Bend's README has a chart that compares its checker with Lean, Rocq, Isabelle an
 
 ## Set up Bend
 
-You need Linux on x86-64, Clang, `zstd`, about 3.5 GB of space, mostly for Lean, and the [development setup](../../GUIDE.md#development-setup). These commands put Bend, Lean and Bend's proven checker into `~/.cache/slop-bend`. They check every download against a pinned hash or commit and change nothing else on your computer. Set `BEND_LAB` to use another folder.
+You need Linux on x86-64, Clang, `zstd`, about 3.5 GB of space, mostly for Lean, and the [development setup](../../docs/development.md#development-setup). These commands put Bend, Lean and Bend's proven checker into `~/.cache/slop-bend`. They check every download against a pinned hash or commit and change nothing else on your computer. Set `BEND_LAB` to use another folder.
 
 ```sh
 .venv/bin/python -m benchmarks.bend.toolchain --fetch

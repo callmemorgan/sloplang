@@ -108,7 +108,7 @@ These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplan
 
 **Verification.** `make check-focus` compared five views across 595 compiler functions and 52 functions in the five app entry files. All 3,235 views matched Python Focus byte for byte. For each function, one valid edit and one invalid edit agreed with clean compiler runs on C output or the original diagnostic fields. A separate [incremental session check](../bootstrap/README.md#compiler-edit-sessions) matched fresh builds across the same 647 edits and reused 594 of 595 functions on each compiler edit. Matching C output confirms consistency while leaving compiler correctness unproved.
 
-**Saved repairs.** To replay the six broken compilers from the [pilot](#shorter-syntax-and-compact-focus), run these commands in a checkout of `08c2c91` with the [development dependencies](../GUIDE.md#development-setup) active.
+**Saved repairs.** To replay the six broken compilers from the [pilot](#shorter-syntax-and-compact-focus), run these commands in a checkout of `08c2c91` with the [development dependencies](../docs/development.md#development-setup) active.
 
 ```sh
 make check

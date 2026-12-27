@@ -79,4 +79,4 @@ Recording makes a program slower, so a test close to its time limit may need a l
 
 The report says a branch can't be measured if the compiler doesn't accept the recording call there, or if Slop can't tell which part of the C belongs to a `?`. We haven't run into either in this repository.
 
-A branch that ran isn't necessarily correct. The report only shows what your tests reach, not whether they would notice a mistake there. To check a function against its contract, [verify it](../GUIDE.md#verify-a-program-before-you-run-it) or [test it on generated inputs](testing.md#test-contracts-on-generated-inputs).
+A branch that ran isn't necessarily correct. The report only shows what your tests reach, not whether they would notice a mistake there. To check a function against its contract, [verify it](../docs/verification.md#verify-a-program-before-you-run-it) or [test it on generated inputs](testing.md#test-contracts-on-generated-inputs).

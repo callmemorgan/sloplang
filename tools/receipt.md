@@ -69,8 +69,8 @@ The tests run a normal build and a second one that records branches. A test has 
 - `--skip proof`, `--skip tests` or `--skip inputs` leaves out a check. You can pass this option more than once.
 - `--json` prints one object with the same facts and more details, such as the input for each failure. It also includes the hash of each source file, so you can tell which version the receipt is for. If a file changes during the checks, you get an error instead of a receipt.
 
-You need Python and a C compiler. If Z3 isn't installed, Slop uses its [own prover](../GUIDE.md#build-without-z3-or-a-saved-proof), which can prove less.
+You need Python and a C compiler. If Z3 isn't installed, Slop uses its [own prover](../docs/verification.md#build-without-z3-or-a-saved-proof), which can prove less.
 
 The exit code is 0 if no check failed, even if a check was skipped or a proof is incomplete. Read the receipt before you rely on it. It's 1 if a check failed. It's 2 if there's no receipt, for example because the program doesn't compile or an option is wrong.
 
-A receipt describes what happened on your computer. Someone else can't check it without running the checks again. To give people evidence they can check themselves, [ship a library with its proof](../GUIDE.md#ship-a-library-with-its-proof).
+A receipt describes what happened on your computer. Someone else can't check it without running the checks again. To give people evidence they can check themselves, [ship a library with its proof](../docs/libraries.md#ship-a-library-with-its-proof).

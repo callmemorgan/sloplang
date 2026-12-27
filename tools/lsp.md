@@ -80,7 +80,7 @@ After you save it, the `ensures` line gets an error with an input that breaks it
 the result can violate the postcondition. It fails for x=1
 ```
 
-If Slop can't prove or disprove a contract, it shows a warning. Both go away with the next edit in the project, because they only count for the text that was checked. If the project doesn't compile when you save, the proof starts as soon as it does. Some proofs need [Z3](../GUIDE.md#verification-experiments).
+If Slop can't prove or disprove a contract, it shows a warning. Both go away with the next edit in the project, because they only count for the text that was checked. If the project doesn't compile when you save, the proof starts as soon as it does. Some proofs need [Z3](../docs/development.md#verification-experiments).
 
 A proof covers the file you save and everything in your project that it uses. A generic function can only be proved for the types it's called with, so save a file that calls it.
 

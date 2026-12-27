@@ -1,10 +1,21 @@
 # Proofs and model edits
 
-[Focus](../tools/focus.md#prove-an-edit) can check contracts across functions and modules in a limited subset of Slop. The [original scalar lab](lab.md) checks one function per file. [Separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations.
+This page documents the design, proof rules, trust boundaries, and runtime models behind Slop's verifier. For a task-oriented guide to verifying programs, see [docs/verification.md](../docs/verification.md). For worked examples, see [examples/contracts/README.md](../examples/contracts/README.md). For the original single-function experiment, see [lab.md](lab.md).
 
-## Verified builds
+- [Verified builds and check removal](#verified-builds-and-check-removal)
+- [Contract strength and versioning](#contract-strength-and-versioning)
+- [Source proof certificates and local search](#source-proof-certificates-and-local-search)
+- [Linked-code and binary proofs](#linked-code-and-binary-proofs)
+- [Language features in the verifier](#language-features-in-the-verifier)
+- [Translated Go runtime proofs](#translated-go-runtime-proofs)
+- [Standalone proof jobs and runtime models](#standalone-proof-jobs-and-runtime-models)
+- [Semantics and background](#semantics-and-background)
 
-The [verified build](../GUIDE.md#verify-a-program-before-you-run-it) is the default for `./slop check`, `build`, `run`, `wasm` and programs compiled by `test`. A failed proof stops the command. Pass `--no-verify` to allow a build without a proof, even when a contract is false. Environment settings and cached translations on disk cannot opt out. The [policy tests](../lab/test_policy.py) exercise those boundaries.
+## Verified builds and check removal
+
+### Verified builds
+
+The [verified build](../docs/verification.md#verify-a-program-before-you-run-it) is the default for `./slop check`, `build`, `run`, `wasm` and programs compiled by `test`. A failed proof stops the command. Pass `--no-verify` to allow a build without a proof, even when a contract is false. Environment settings and cached translations on disk cannot opt out. The [policy tests](../lab/test_policy.py) exercise those boundaries.
 
 The verifier checks one executable program at a time. The compiler resolves imports, specializes generic functions and data, checks types and loans, and computes effects once for the candidate. It exports both the proof input and candidate C from that tree. The backend emits only runtime fields and function bodies. A record's `where` clause and function contracts stay in the tree for the verifier.
 
@@ -16,11 +27,11 @@ WebAssembly proof requests use the 32-bit target even on a 64-bit host. The targ
 
 The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no proof claim. An edit checked by Focus without `--prove` carries none either. See [how test builds work](../tools/testing.md).
 
-`./slop fuzz` [tests a contract on generated inputs](../GUIDE.md#test-a-contract-on-generated-inputs) and makes no proof claim. The verifier never reads its results, and its JSON report always says `"proof": false`.
+`./slop fuzz` [tests a contract on generated inputs](../docs/simulation.md#test-a-contract-on-generated-inputs) and makes no proof claim. The verifier never reads its results, and its JSON report always says `"proof": false`.
 
 A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler options `--proof-unit` and `--proof-library` export inputs for these checks. They carry no proof verdict.
 
-### Checking a project you don't trust
+#### Checking a project you don't trust
 
 Use a trusted copy of Slop to run `slop check` on a downloaded project. Slop takes these steps to keep the project separate from the tools that check it.
 
@@ -35,7 +46,7 @@ The commands `run`, `test`, `fuzz`, `cover`, `receipt`, `changes` and `mcp` can 
 
 See the [isolation tests](../tools/test_isolation.py) for the settings and commands covered.
 
-## Dropping overflow checks
+### Dropping overflow checks
 
 A verified native program has a range proof for every `+`, `-` and `*` that would otherwise stop on overflow. The [build driver](../lab/proven_arithmetic.py) uses the runtime's wrapping operations instead. If any such operation in a function has no range proof, the verifier rejects it. That way, a gap in the verifier's walk stops the build.
 
@@ -47,7 +58,7 @@ A verified native command or a `--partial` build also drops a `while` loop's [pr
 
 A proved function can have a `requires` clause, a loop and index checks in its own body or in a function it calls. If that clause [has a quick test](#proving-one-function-at-a-time), the C code tests it at the start, even though every caller has already proved it. That way, the C compiler knows it is true too and can drop index checks. The C code skips that test if the only index checks are for slices the function cuts itself, such as `a[lo..hi]`. The C compiler already knows how long those are.
 
-### Counters in `for` loops
+#### Counters in `for` loops
 
 Some additions can't overflow, no matter what the rest of the program does. The [compiler](../compiler/successor.slop) leaves out the check for these two, even in a program without contracts:
 
@@ -60,7 +71,7 @@ Only the compiler knows this rule. To prove a function with a counter like this,
 
 Every build relies on these rules, so they have a proof of their own. `make prove-successor` [compares them with a reviewed copy](../lab/prove_successor.py) and uses Z3 to prove that the sum fits, for both 32-bit and 64-bit numbers. The [tests](../lab/test_prove_successor.py) also run random loops that compare each counter like this with the number of passes.
 
-### More counters in native builds
+#### More counters in native builds
 
 In ordinary native builds, the [compiler](../compiler/host_counters.slop) also recognizes a counter that can reset to zero or decrease by one. Neither `n=0` nor `n=n-1` raises the counter. Subtraction still checks for underflow. The counter must start at zero and have just one place where it can grow, written `n=n+1`.
 
@@ -68,7 +79,7 @@ For a `while` loop, the measure must have the form `end-i`, with a fixed limit a
 
 `make prove-successor` checks the reviewed rules and verifies the arithmetic at 32 and 64 bits. WebAssembly and builds that use proofs keep the original rules for counted loops. Compile with `-DSLOP_KEEP_CHECKS` to restore the checks.
 
-### Progress in `while` loops
+#### Progress in `while` loops
 
 In `while c decreases m { ... }`, Slop reads `m` each time `c` is true, before the body runs. The first reading can be any `usize`. Each later reading must be smaller, or the program stops with `loop measure did not decrease`. A `continue` goes back to the test. A false test exits without evaluating `m`. For example, `while bits.len%8!=0 decreases 8-bits.len%8 { bits.push(0) }` stops as soon as the length reaches a multiple of eight, without checking the measure again.
 
@@ -80,7 +91,7 @@ When a helper advances the index, the compiler may know only that the index goes
 
 WebAssembly, `--library`, `--module-proofs` and `--keep-checks` keep the runtime progress check. For verified native commands and `--partial` builds, the [module proof driver](../lab/module_proofs.py) still passes `--keep-progress`, so the compiler emits every check and records the exact byte ranges of both arithmetic checks and `while`-loop progress checks in the module map (`sites`). The build driver then drops only the progress checks that the proof rules out. If a loop's measure can still overflow on entry (such as `src.len+1-i`) while the proof shows the comparison with the previous reading can't fail, the build keeps the entry check and drops only the comparison.
 
-### Versions for newer processors
+#### Versions for newer processors
 
 An x86-64 program has to run on any x86-64 processor, so a C compiler normally limits SIMD to 16 bytes at a time. Many processors also have AVX2, which works on 32. Without overflow checks, C compilers can use it for a lot of simple loops. So a build that drops checks [writes an extra version](../lab/versions.py) of some functions for AVX2, and the program picks one while it runs.
 
@@ -90,7 +101,7 @@ The program picks a version just before the first loop. If the processor has AVX
 
 Both versions come from the same C code. Only the instructions the C compiler can use are different. Fused multiply-add stays off because it would round some `f64` results differently. Before `main` starts, a [small header](../bootstrap/versions.h) asks the processor and the operating system if they support AVX2. A build for another kind of processor or without an operating system includes only the usual version. The same goes if the C compiler fails on the AVX2 versions. The build then tries again without them and lets you know. GCC 16 can crash on a few unusual loops. The [tests](../lab/test_versions.py) run both versions of many loops and compare their results.
 
-### In a partly verified program
+#### In a partly verified program
 
 There are two ways to speed up a program that Slop can't prove as a whole. [`--partial`](#proving-one-function-at-a-time) looks for functions that it can prove on their own. `--module-proofs` replays the saved proofs of the libraries you list.
 
@@ -98,13 +109,13 @@ A build with [listed libraries](#check-selected-libraries) drops overflow checks
 
 The report counts the checks removed from the C code. A `while` loop evaluates its measure once on each entry to the body. The report counts each arithmetic check where it appears in the C code. [Simple counters and `i+1`](#counters-in-for-loops) in a `for` loop don't count, because the compiler writes no check for them. `--keep-checks` doesn't add one either. The report for a fully verified program counts each operation in the source once, including these. There, `--keep-checks` checks all of them. With `--partial`, the JSON report has three numbers under `arithmetic`. `sites` counts the checks that were removed, or all of them with `--keep-checks`. `tested` counts the checks that only run after a call breaks a `requires` clause. `total` counts all of them. If calls test the clause to rule out index checks, that function's entry says `"index_checks": "tested"`.
 
-Code without a proof can still call these functions, because every public function in a listed library has to work for any input of the right type. A private record with a `where` rule is safe too. Only the module that defines it can build one, and the proof covers that module. The [tests](../lab/test_module_proofs.py) trigger overflows in the code before and after the proved functions, try to forge a private record, and run both builds of [an example](../GUIDE.md#speed-up-one-part-of-a-program) on the same files.
+Code without a proof can still call these functions, because every public function in a listed library has to work for any input of the right type. A private record with a `where` rule is safe too. Only the module that defines it can build one, and the proof covers that module. The [tests](../lab/test_module_proofs.py) trigger overflows in the code before and after the proved functions, try to forge a private record, and run both builds of [an example](../docs/verification.md#speed-up-one-part-of-a-program) on the same files.
 
 A proof assumes that nothing outside the program changes a slice during a call. If a private record has a `where` rule about bytes it holds, those bytes must stay the same for as long as the program uses the record. Both matter for a file opened with [`mapped`](../std/io.slop). If another process writes to the file, a proved function may return a wrong number where a checked build might have stopped. Reads still stay inside the slice.
 
-### Proving one function at a time
+#### Proving one function at a time
 
-With [`--partial`](../GUIDE.md#speed-up-one-part-of-a-program), the [driver](../lab/partial_proofs.py) gets the C and the [checked syntax tree](../bootstrap/README.md#find-the-source-of-generated-c) of the whole program from one run of the compiler. It then tries to prove each function that has a contract, a `prove` statement or an overflow check, after the functions it mentions. Each proof sees that function's body and the types it uses, but only the headers of the functions it mentions. If a name in a contract could also refer to a type or one of its cases, the proof sees that type too. That way, a contract means the same thing in every proof. A header keeps its contract only if that function already has a proof. A call to any other function can return any value of its type. No proof can be circular. Any function that depends on itself gets no proof, even if the only link is a contract or a `prove` statement.
+With [`--partial`](../docs/verification.md#speed-up-one-part-of-a-program), the [driver](../lab/partial_proofs.py) gets the C and the [checked syntax tree](../bootstrap/README.md#find-the-source-of-generated-c) of the whole program from one run of the compiler. It then tries to prove each function that has a contract, a `prove` statement or an overflow check, after the functions it mentions. Each proof sees that function's body and the types it uses, but only the headers of the functions it mentions. If a name in a contract could also refer to a type or one of its cases, the proof sees that type too. That way, a contract means the same thing in every proof. A header keeps its contract only if that function already has a proof. A call to any other function can return any value of its type. No proof can be circular. Any function that depends on itself gets no proof, even if the only link is a contract or a `prove` statement.
 
 A proof can rely on conditions that other parts of the program have to meet. Slop starts with all the proofs it found and drops any where a condition fails, repeating until nothing changes:
 
@@ -124,7 +135,9 @@ With Z3, if a function has no handwritten contracts or `prove` statements and do
 
 If a proof fails for any reason, including a solver limit, the unproved checks simply stay. Passing `--keep-checks` (or compiling with `-DSLOP_KEEP_CHECKS`) restores every removed check, and WebAssembly, `--library`, and `--module-proofs` keep their checks. The C stays byte-for-byte the same except for the bodies of functions that lose checks, the extra versions and tests, and a few target assertions at the end. As with a list, the driver compares the sources and the C again before and after the C compiler runs. The [tests](../lab/test_partial_proofs.py) break each condition from unproved code, exercise unsequenced operands, mutating loop conditions, and private-callee callers, and confirm that every kept check still stops the program.
 
-## Cover each output
+## Contract strength and versioning
+
+### Cover each output
 
 For each return value, writable argument or written stream that needs a contract, Slop asks whether changing just that output could break the contract. Slop holds the inputs and other outputs fixed, starting from an outcome that meets **all** the clauses together. Changing that one output needs to matter for at least one allowed outcome. The contract can still allow more than one result.
 
@@ -136,7 +149,7 @@ This extra check has its own solver and a smaller budget. If the solver can't de
 
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
-## What a contract leaves open
+### What a contract leaves open
 
 A contract can [cover every output](#cover-each-output) and still allow several results. Add `--outcomes` to `check` or `focus --prove` to [ask whether one input can have two](../lab/outcomes.py). The question takes any arguments that meet the preconditions and any two outcomes that meet the postconditions. An outcome is everything a caller can observe. That includes the return value, the final value of each writable argument and the bytes written to stdout and stderr. The function's body does not matter here, so a draft that prints nothing yet gets the same answer as the finished code. A function can write only to a stream that its contract mentions, and only if its signature allows `io`. Any other stream stays empty.
 
@@ -157,7 +170,7 @@ Some contracts get no answer. A clause that can divide by zero or read past the 
 
 The [tests](../lab/test_outcomes.py) use both routes to ask about choices hidden in an error, a writable argument, written bytes and a string. They also check that Slop never shows an example that the evaluator rejects.
 
-## Comparing two versions
+### Comparing two versions
 
 An edit can weaken a contract and its code together, and the proof still passes. Add `--baseline OLD` to `check` to [compare the contracts of two versions](../lab/baseline.py). The new version needs its own proof first. Slop then takes `main` and each public function in the old entry file and looks for the function with the same name in the new one. Every input that meets the old preconditions must meet the new ones. For those inputs, every outcome that the new postconditions allow must meet the old ones. An outcome covers the same parts as [above](#what-a-contract-leaves-open). The first broken promise ends the check with status 1:
 
@@ -192,17 +205,19 @@ The [tests](../lab/test_baseline.py) generate 100 pairs of small contracts and c
 
 [`slop changes`](../tools/changes.md) uses the same contract comparison across whole projects, covering private functions, imported modules, renamed or moved declarations and `where` clauses on types. It doesn't yet use the rules for [bits at any position](#bits-at-any-position) when comparing contracts, so it can say `Can't tell` for a change that `--baseline` accepts.
 
-## Return values and writes
+### Return values and writes
 
 A call can return a value and change one or more arguments. Each argument runs once, from left to right. Once a call reaches a writable argument, the compiler rejects any later access to an overlapping place during that call. Earlier reads keep their values. The verifier [collects the results](../lab/contracts.py) and applies all the callee's promises together. In those promises, `out` is the returned value and `old(x)` refers to the argument at the start of the call.
 
 Only the selected branch of an expression changes the caller's state. An early return or a failed `?` keeps the writes made so far and skips the remaining operands. The [tests](../lab/test_mut_contracts.py) check that a failed call can update the cursor, that disjoint fields stay independent and that every output of a public function matters to its contract.
 
-[Try a cursor update](../GUIDE.md#prove-a-cursor-update). The [linked code check](#local-state-in-linked-code) covers internal mutation, and a WebAssembly library can also export functions with [writable byte slices](#writing-into-a-slice). It still excludes exported functions with any other writable argument.
+[Try a cursor update](../examples/contracts/README.md#prove-a-cursor-update). The [linked code check](#local-state-in-linked-code) covers internal mutation, and a WebAssembly library can also export functions with [writable byte slices](#writing-into-a-slice). It still excludes exported functions with any other writable argument.
 
-## Source proof certificates
+## Source proof certificates and local search
 
-[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates), [bounded quantifiers](#range-certificates), [immutable byte strings](#byte-certificates), [bits at any position](#bits-at-any-position), [sequential output](#output-certificates), [owned vectors](#vector-certificates), [byte counts](#byte-count-certificates), [products of variables](#product-certificates), [division by a variable](#division-certificates) and [parallel folds](#parallel-certificates). A program that verifies normally can still fail to produce a certificate within the search budget.
+### Source proof certificates
+
+[Save a proof](../docs/verification.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates), [bounded quantifiers](#range-certificates), [immutable byte strings](#byte-certificates), [bits at any position](#bits-at-any-position), [sequential output](#output-certificates), [owned vectors](#vector-certificates), [byte counts](#byte-count-certificates), [products of variables](#product-certificates), [division by a variable](#division-certificates) and [parallel folds](#parallel-certificates). A program that verifies normally can still fail to produce a certificate within the search budget.
 
 The [certificate](../lab/certificates.py) identifies the target, word width, entry point and ordered contents of all modules. It has one entry per question, including queries that do not count as source obligations. When writing a proof with Z3, the [expression reader](../lab/integer_terms.py) takes each question from the verifier. During replay, a [second expression builder](../lab/replay_terms.py) reconstructs the same questions using only Python’s standard library. Both use the same Slop rules for calls, control flow and contracts. The file cannot supply a replacement premise or goal.
 
@@ -215,13 +230,13 @@ Before it looks at any evidence, the checker looks at the [shape of the question
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` first builds and checks native proofs for the filter and the [TypeScript reader](../GUIDE.md#prove-the-typescript-reader-from-source), along with a WebAssembly proof for binary search, all without Z3. It then [replays every saved proof](../tools/replay_proofs.py) in the repository using Python’s isolated mode with site packages disabled. Each proof identifies its sources by content, and the script uses that to locate them. A proof fails if a source has changed or is missing, or if the proof is named after a different file beside it. The script reads the target and any library function from the proof itself. WebAssembly proofs replay on both 32-bit and 64-bit hosts. The script skips native proofs for the other word size and lists them by name. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` first builds and checks native proofs for the filter and the [TypeScript reader](../examples/contracts/README.md#prove-the-typescript-reader-from-source), along with a WebAssembly proof for binary search, all without Z3. It then [replays every saved proof](../tools/replay_proofs.py) in the repository using Python’s isolated mode with site packages disabled. Each proof identifies its sources by content, and the script uses that to locate them. A proof fails if a source has changed or is missing, or if the proof is named after a different file beside it. The script reads the target and any library function from the proof itself. WebAssembly proofs replay on both 32-bit and 64-bit hosts. The script skips native proofs for the other word size and lists them by name. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
-## A proof of the kernel's rules
+### A proof of the kernel's rules
 
 The checker for saved proofs is called the proof kernel. [One page](proof-kernel.md) describes all of its rules and says why each one is right. Those rules now have a [machine-checked proof](../proofs/kernel/README.md) in Lean 4. That proof covers a second checker that follows the Python kernel rule by rule. If that checker accepts a refutation, no assignment makes the question true. If it accepts a witness, some assignment does.
 
-[Run `make check-kernel-proof`](../GUIDE.md#check-the-proof-kernel-itself) to check it all. The target builds the proof with a pinned Lean release and lists its axioms, which are statements a proof assumes. It also checks that the compiled checker runs the code the proof covers. Then it [replays every saved proof](../tools/check_kernel_proof.py) in the repository, writes down each question and has the proved checker decide it again. All answers must be yes. A [fixed set of questions](../proofs/kernel/cases.json) with mostly bad evidence makes sure it can also say no. The [tests](../tools/test_kernel_proof.py) break a rule, leave a gap in the proof, swap the checker's code and damage a certificate. Each time, the target fails.
+[Run `make check-kernel-proof`](../docs/verification.md#check-the-proof-kernel-itself) to check it all. The target builds the proof with a pinned Lean release and lists its axioms, which are statements a proof assumes. It also checks that the compiled checker runs the code the proof covers. Then it [replays every saved proof](../tools/check_kernel_proof.py) in the repository, writes down each question and has the proved checker decide it again. All answers must be yes. A [fixed set of questions](../proofs/kernel/cases.json) with mostly bad evidence makes sure it can also say no. The [tests](../tools/test_kernel_proof.py) break a rule, leave a gap in the proof, swap the checker's code and damage a certificate. Each time, the target fails.
 
 What a reader of a saved proof still trusts:
 
@@ -235,13 +250,13 @@ For the saved proofs in this repository, the proved checker can replace the Pyth
 
 The theorem also covers the extra rules for linked code, but those checks keep no evidence. So only a few fixed questions and the proof connect the two checkers there.
 
-## Local proof search
+### Local proof search
 
-With [`--no-z3` on a build](../GUIDE.md#build-without-z3-or-a-saved-proof), the driver serializes the proof in memory. It asks the compiler for a fresh tree, regenerates the questions and checks every step. It compares the revision, modules, target, word size, function reports, obligation count and generated C digest across the two runs. Only the replayed tree supplies the C code for the build. There is no proof file to keep in sync.
+With [`--no-z3` on a build](../docs/verification.md#build-without-z3-or-a-saved-proof), the driver serializes the proof in memory. It asks the compiler for a fresh tree, regenerates the questions and checks every step. It compares the revision, modules, target, word size, function reports, obligation count and generated C digest across the two runs. Only the replayed tree supplies the C code for the build. There is no proof file to keep in sync.
 
 In the JSON report, `certificate.replayed` is true, `certificate.generator` names the search procedure and `certificate.sha256` identifies the bytes replayed. When you use `--proof FILE`, the report identifies the saved file with `certificate.path`. Both routes keep source checks separate from any [proof of the linked code](#verified-builds).
 
-With [`certify --no-z3`](../GUIDE.md#make-a-proof-without-z3), both proof construction and replay use the [same expression builder](../lab/replay_terms.py). The [search procedure](../lab/integer_search.py) tries small assignments and uses back-substitution to recover values from integer bounds. Rounding can lose a divisibility condition. In that case the search can split a short interval and try each side.
+With [`certify --no-z3`](../docs/verification.md#make-a-proof-without-z3), both proof construction and replay use the [same expression builder](../lab/replay_terms.py). The [search procedure](../lab/integer_search.py) tries small assignments and uses back-substitution to recover values from integer bounds. Rounding can lose a divisibility condition. In that case the search can split a short interval and try each side.
 
 A proposed witness has to satisfy the entire question, including every constraint on reads from the same slice. Failing to find a witness proves nothing. To rule out every possible assignment, the search must produce a refutation that the [checker](../lab/integer_kernel.py) can derive from the original question. Search and replay have separate work limits. If either fails, the driver leaves the previous file in place.
 
@@ -253,9 +268,9 @@ The certificate format is unchanged. In the JSON report, `certificate.generator`
 
 [Focus edits](../tools/focus.md#prove-edits-without-z3) use a separate proof scope. The native compiler supplies the proposed source and checked tree in one snapshot. Focus rebuilds each question from that snapshot for replay, then confirms the on-disk revision, including imports. The proof records `focus` in its unit descriptor. A build rejects that descriptor even if the source, word size and entry point match. [Tests](../lab/test_local_focus.py) cover stale imports, missing evidence and independent edits in a session.
 
-## Counterexamples from local proofs
+### Counterexamples from local proofs
 
-When the checker finds an input that violates an obligation, Slop can [show the failing values](../GUIDE.md#read-a-counterexample-without-z3). The [diagnostic code](../lab/local_witness.py) uses the assignment the checker already accepted. It follows the active variant, restores slice indices and evaluates byte predicates on the complete array. For large slices it shows a default and up to 256 exceptions. If the values do not fit, it marks the contents as symbolic.
+When the checker finds an input that violates an obligation, Slop can [show the failing values](../docs/verification.md#read-a-counterexample-without-z3). The [diagnostic code](../lab/local_witness.py) uses the assignment the checker already accepted. It follows the active variant, restores slice indices and evaluates byte predicates on the complete array. For large slices it shows a default and up to 256 exceptions. If the values do not fit, it marks the contents as symbolic.
 
 Read `witness` in the JSON report to see what the example establishes.
 
@@ -269,9 +284,9 @@ For a contract witness, Slop evaluates the helper equations with the same inputs
 
 This extra work runs only after a failure. If Slop cannot display an example, it keeps the original error. [Replaying a saved certificate](#source-proof-certificates) never starts a new search for diagnostic values.
 
-## Slice certificates
+### Slice certificates
 
-The [window example](../GUIDE.md#replay-a-proof-about-a-slice) uses `slop-slice-1`. It covers read-only slices of signed and unsigned integers in the [slice proof model](#read-only-slice-contracts). The spelling `[u8]` means `Bytes` and uses a separate model. Naming a subrange retains its loan checks and shares the original storage.
+The [window example](../examples/contracts/README.md#replay-a-proof-about-a-slice) uses `slop-slice-1`. It covers read-only slices of signed and unsigned integers in the [slice proof model](#read-only-slice-contracts). The spelling `[u8]` means `Bytes` and uses a separate model. Naming a subrange retains its loan checks and shares the original storage.
 
 Each proof question has a finite number of reads, even when a slice length is symbolic. The [checker](../lab/slice_terms.py) gives each distinct read an integer value. Whenever two reads from the same input could point to the same cell, it requires equal indices to produce equal values. It can skip this check for different constant offsets from the same starting position. Every index includes the starting offsets of its enclosing subranges, and one read can supply the index for another.
 
@@ -279,9 +294,9 @@ Every real array follows these rules. If a witness gives consistent values for t
 
 Both the writer and the reader reconstruct the rules from the program. The certificate binds each question to its original indices and array identities. The expanded question must fit the integer checker's limit of 4,096 nodes. The [tests](../lab/test_slice_certificates.py) cover shared cells, independent slices, both target widths and forged witnesses.
 
-## Range certificates
+### Range certificates
 
-The [first maximum](../GUIDE.md#find-the-first-maximum) example uses `slop-range-1`. It can check `all(lo,hi,|i| P(i))` even when the range length depends on an input. Slop rewrites the range as a condition `B(i)` for any integer `i`. It says that if `lo<=i<hi`, then `P(i)` holds.
+The [first maximum](../examples/contracts/README.md#find-the-first-maximum) example uses `slop-range-1`. It can check `all(lo,hi,|i| P(i))` even when the range length depends on an input. Slop rewrites the range as a condition `B(i)` for any integer `i`. It says that if `lo<=i<hi`, then `P(i)` holds.
 
 The [range checker](../lab/range_kernel.py) gives each universal claim a Boolean `q`. For a nested claim it also tracks which values the surrounding indices have. The [search](../lab/range_search.py) can request two kinds of steps.
 
@@ -294,9 +309,9 @@ To establish that an input exists, the file supplies a complete assignment. Each
 
 The checker allows up to 16 nested indices, 512 steps for instantiating ranges and 256 changes per array witness. The integer and total work limits still apply. An exhausted search leaves the last good proof in place. [Tests](../lab/test_range_certificates.py) compare against direct enumeration, check distinct counterexamples for nested claims and reject a change to the tie rule.
 
-## Byte certificates
+### Byte certificates
 
-[Binary search](../GUIDE.md#build-a-byte-search-without-z3) uses `slop-bytes-1`. A byte string has a length, a starting offset and an array of integers between 0 and 255. The checker uses the [same rules](#byte-strings-and-bounded-quantifiers) as ordinary verification for byte predicates, searches and stdin. The implementations of the runtime primitives and the input driver remain trusted. A caller still needs to supply valid storage, and a program reading stdin still assumes a successful read.
+[Binary search](../examples/contracts/README.md#build-a-byte-search-without-z3) uses `slop-bytes-1`. A byte string has a length, a starting offset and an array of integers between 0 and 255. The checker uses the [same rules](#byte-strings-and-bounded-quantifiers) as ordinary verification for byte predicates, searches and stdin. The implementations of the runtime primitives and the input driver remain trusted. A caller still needs to supply valid storage, and a program reading stdin still assumes a successful read.
 
 Both expression builders preserve reads through choices and updates. Reading a literal at position `i` selects the byte stored at `i`. When a program chooses between two slices, the original branch condition determines which array and offset to use. The [range checker](../lab/range_kernel.py) reconstructs the read before checking the integer steps. A certificate cannot replace the literal or choose a branch.
 
@@ -304,7 +319,7 @@ A case split can involve many comparisons between indices. The [proof writer](..
 
 The writer can also flag a group of integer bounds that cannot hold together, such as `x<=2` and `x>=5`. The [integer checker](../lab/integer_kernel.py) verifies the arithmetic before using that fact in other branches. Each bound must come from the question, with the indicated sign. The checker must still refute every remaining case. [Tests](../lab/test_byte_certificates.py) change the signs, remove evidence, exercise all eight search primitives and compare the compiled binary search to a linear scan.
 
-## Output certificates
+### Output certificates
 
 The [first-line proof](../examples/contracts/first_line-wasm.proof) uses `slop-output-1`. It covers [sequential writes](#output-contracts) and the checks on ordinary byte strings. A program can make separate promises about stdout and stderr. Each helper’s output contributes to its caller’s stream in call order.
 
@@ -314,7 +329,7 @@ The [source rules](../lab/byte_logic.py) can cancel identical prefixes and suffi
 
 [Tests](../lab/test_output_certificates.py) check both sources of proof steps, reject a missing newline and compare the compiled program’s output with the expected bytes. The source proof assumes successful reads, writes and flushing. It trusts the runtime implementations and leaves the linked I/O instructions unchecked.
 
-## Vector certificates
+### Vector certificates
 
 A `slop-vector-1` proof checks [vector contents and bounds](#owned-vectors) and includes the [storage model](../lab/prove_vector.py). It has 25 claims, or 27 if a function takes a [writable slice](#writable-slices). For each claim the checker needs two answers. A witness shows that the premises can hold. A refutation rules out every violation. Both certificate writers use [local search](../lab/integer_search.py) for these questions. Replay checks the evidence without rerunning the search. The report includes these 50 or 54 questions in `certificate.questions` and lists their count separately in `certificate.model_questions`.
 
@@ -322,9 +337,9 @@ Two claims apply only to a writable slice. A range of one stays inside its alloc
 
 The other 21 claims check growth, access, slicing, reset, byte extension and snapshots for the target width. The [tests](../lab/test_vector_certificates.py) reject corrupted evidence and changes to the helpers or their model. Allocation success, the translation of the C helpers into arithmetic and the compiled instructions remain assumptions. The native compiler and the [second ownership check](../lab/loan_check.py) still enforce the loan rules.
 
-## Byte count certificates
+### Byte count certificates
 
-For a byte `c`, let `P(i)` count the copies of `c` before position `i`. Then `count_byte(s[lo..hi],c)` is `P(hi)-P(lo)`. The [tree reader](../GUIDE.md#prove-recursion-across-files) adds the counts for two children and the separator between them. Each shared endpoint cancels. Crossing a single byte adds one exactly when that byte matches `c`.
+For a byte `c`, let `P(i)` count the copies of `c` before position `i`. Then `count_byte(s[lo..hi],c)` is `P(hi)-P(lo)`. The [tree reader](../examples/contracts/README.md#prove-recursion-across-files) adds the counts for two children and the separator between them. Each shared endpoint cancels. Crossing a single byte adds one exactly when that byte matches `c`.
 
 A `slop-count-1` certificate uses two rules for different questions.
 
@@ -335,13 +350,13 @@ This distinction matters even with Z3. Suppose a contract allows any result unle
 
 [Tests](../lab/test_count_certificates.py) cover the two-byte example, changes to saved witnesses, bound indices, nonzero slice offsets, loop invariants and recursion across files. The [search procedure](../lab/local_ranges.py) can try short inputs to find a witness. It discards any proof of impossibility that relied on a search length limit.
 
-## Product certificates
+### Product certificates
 
-In the [area example](../GUIDE.md#prove-a-product-and-a-division), each dimension lies between zero and `2^32-1`. The largest product is `(2^32-1)^2`, which fits in a `u64`. Slop checks the width of each operation, so moving the conversion after the multiplication can fail even though the function returns a `u64`.
+In the [area example](../examples/contracts/README.md#prove-a-product-and-a-division), each dimension lies between zero and `2^32-1`. The largest product is `(2^32-1)^2`, which fits in a `u64`. Slop checks the width of each operation, so moving the conversion after the multiplication can fail even though the function returns a `u64`.
 
 For a `slop-product-1` certificate the [checker](../lab/product_kernel.py) expands products of sums and keeps one integer for each pair of factors. It uses four corner products to bound multiplication over two intervals. It can also combine the signs of inequalities, substitute equal factors and narrow the bounds inside a branch. For example, `i<h` and `j<w` with unsigned indices imply `i*w+j<h*w`. A candidate input must satisfy the original question with every product evaluated exactly. If the bounds are too weak to prove a claim, the checker can still stop with `certificate_open`.
 
-For [a range of elements](../GUIDE.md#convert-element-positions-to-byte-offsets), the first index might be bounded only through the last index. An `ordered` step lets the checker follow a chain such as `first<=last<=count` and compare products that already appear in the question. A nonnegative factor preserves the order and a nonpositive factor reverses it. If the sign is unknown, the checker draws no conclusion.
+For [a range of elements](../examples/contracts/README.md#convert-element-positions-to-byte-offsets), the first index might be bounded only through the last index. An `ordered` step lets the checker follow a chain such as `first<=last<=count` and compare products that already appear in the question. A nonnegative factor preserves the order and a nonpositive factor reverses it. If the sign is unknown, the checker draws no conclusion.
 
 The checker also adds up the gaps between indices. From `first<next<=last<=count`, it gets `first+1<=count`. When `width` is nonnegative, that gives `first*width+width<=count*width`. The whole first element fits, even when its width is zero.
 
@@ -353,9 +368,9 @@ The [tests](../lab/test_product_certificates.py) check ordinary, wrapping, satur
 
 A source certificate covers the chosen arithmetic policy. The [linked check](#linked-integer-checks) also needs to handle the actual instructions. A compiler can still emit instructions outside that profile. For example, the checker rejects a native export that calls a separate multiplication helper.
 
-## Division certificates
+### Division certificates
 
-The [split example](../GUIDE.md#prove-a-product-and-a-division) returns either a pair of integers or a specific error. A `slop-division-1` proof checks that every path reaching `n/d` or `n%d` has a nonzero divisor and a representable quotient. The two error paths skip the arithmetic. Changing the guard can expose a real input that traps.
+The [split example](../examples/contracts/README.md#prove-a-product-and-a-division) returns either a pair of integers or a specific error. A `slop-division-1` proof checks that every path reaching `n/d` or `n%d` has a nonzero divisor and a representable quotient. The two error paths skip the arithmetic. Changing the guard can expose a real input that traps.
 
 The [checker](../lab/division_kernel.py) relates the quotient `q` and remainder `r` by `n == q*d + r`. Signed division rounds toward zero. The magnitude of the remainder is smaller than that of the divisor, and a nonzero remainder has the dividend’s sign. The checker derives these bounds separately for each sign combination. In a contract, `/` and `%` use floor division and require a positive divisor. Use `trunc_div` and `trunc_rem` to specify signed machine results.
 
@@ -365,7 +380,7 @@ One assumption about such terms remains. Equal operands can share one quotient, 
 
 Division can also show that a loop terminates. When a loop runs while `n>0` and updates `n=n/d` with `d>1`, each step cuts `n` to at most half its previous value. With `d==1`, the counter can stay at one forever. The [division tests](../lab/test_division_certificates.py) check both cases.
 
-## Parallel certificates
+### Parallel certificates
 
 For a native `slop-parallel-1` certificate, Slop checks the worker contract for every permitted chunk. The [caller](../lab/chunk_logic.py) needs a separate proof before it can use an exact total such as the number of newline bytes. The same rule applies before it can treat ordered output as a copy of the input. The certificate records those checks alongside the other source obligations.
 
@@ -373,7 +388,7 @@ The [count](../examples/contracts/parallel_count-native.proof) and [echo](../exa
 
 The [tests](../lab/test_parallel_certificates.py) compare the questions at both word widths, interrupt workers before and after acknowledgement and reject damaged proofs before linking. They also check that a runtime change during proof generation leaves the old file intact. The proofs rely on the reviewed models matching the native runtime. They assume valid storage and synchronization, along with successful allocation and I/O where needed. Worker scheduling and eventual completion remain outside these proofs.
 
-## Proofs with many branches
+### Proofs with many branches
 
 In a larger proof such as the [TypeScript UTF-8 reader](../apps/ts/README.md#what-the-reader-proves), these arithmetic contradictions can settle the remaining Boolean cases. In a tree of case splits, the checker requires both branches of every split.
 
@@ -389,21 +404,21 @@ A function with several early returns can build a large conditional expression i
 
 Every case must rule out a counterexample, and an unresolved case still blocks the proof. A [saved proof](../lab/test_range_certificates.py) has to justify the original postcondition in one piece. Replay never relies on the choice of return conditions.
 
-## Builds with a saved proof
+### Builds with a saved proof
 
-[Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.
+[Pass a source certificate](../docs/verification.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.
 
 For a command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. Slop then [checks the body](#native-command-proofs). An inconclusive search still stops the build. Pass `--hosted` for a native build with only a source proof.
 
-## Match generated code to a module
+### Match generated code to a module
 
 A standalone library proof covers the source files checked together. An application that imports the library may use different types, specializations or recursion guards. To compare the two translations, the [native compiler](../bootstrap/README.md#find-the-source-of-generated-c) records which module produced each range of C, including type layouts, declarations, wrappers and function bodies. It reads the offsets directly from the output buffer and leaves the C unchanged.
 
 The compiler checks that the ranges cover all the code between the shared headers and the program driver. A map alone proves no contracts. The compiler and its assignment of ranges to modules remain trusted.
 
-## Check selected libraries
+### Check selected libraries
 
-With [`--no-verify --module-proofs LIST`](../GUIDE.md#check-selected-libraries-in-a-larger-program), the [driver](../lab/module_proofs.py) checks each listed library and its dependencies. It reports source verification for those files and lists every remaining file as unverified. This mode checks neither the application's behavior nor the linked instructions. It cannot satisfy `--require-code-proof` or use a cached translation.
+With [`--no-verify --module-proofs LIST`](../docs/verification.md#check-selected-libraries-in-a-larger-program), the [driver](../lab/module_proofs.py) checks each listed library and its dependencies. It reports source verification for those files and lists every remaining file as unverified. This mode checks neither the application's behavior nor the linked instructions. It cannot satisfy `--require-code-proof` or use a cached translation.
 
 The driver matches the source paths, exact source bytes, target width and shared headers. For each file, it compares every section of C code in order, allowing only the compiler's module numbers to change in qualified names. It then [drops overflow checks](#in-a-partly-verified-program) in the proved functions and leaves the application's own code untouched. A different specialization or a new wrapper can stop the build, even if the change would have been safe. The driver adds the library's C target checks and confirms the proof files, module list, compiler, import graph and generated C again after linking.
 
@@ -411,9 +426,11 @@ A caller outside the proof can import a dependency directly, so **every public f
 
 The [tests](../lab/test_module_proofs.py) change a private helper's C, remove a proof step, give a dependency a public precondition and edit inputs during linking. They also check that an explicitly unverified caller can break its own contract without receiving a verified verdict.
 
-## Exact export results
+## Linked-code and binary proofs
 
-A [native library](#native-library-proofs) or [WebAssembly export](#webassembly-code-proofs) passes only if it returns the same value as the checked Slop function for every argument allowed by the interface. This applies to new builds and to `--recheck`, including builds with a saved proof or `--no-z3`. The [retry example](../GUIDE.md#catch-a-stale-binary-even-when-the-contract-still-holds) shows how a source edit can preserve the contract and still change a result.
+### Exact export results
+
+A [native library](#native-library-proofs) or [WebAssembly export](#webassembly-code-proofs) passes only if it returns the same value as the checked Slop function for every argument allowed by the interface. This applies to new builds and to `--recheck`, including builds with a saved proof or `--no-z3`. The [retry example](../docs/libraries.md#catch-a-stale-binary-even-when-the-contract-still-holds) shows how a source edit can preserve the contract and still change a result.
 
 The [checker](../lab/exact_result.py) first checks the linked result against the declared postconditions. The JSON field `executable_proof.functions[].result_check` records how it establishes agreement with the source.
 
@@ -423,7 +440,7 @@ The [checker](../lab/exact_result.py) first checks the linked result against the
 | `unique_contract` | Two different results cannot satisfy all the clauses for the same input. This handles the [midpoint](../examples/contracts/midpoint.slop), which specifies rounding with inequalities. |
 | `body` | The checker substitutes the actual arguments into the source proof's symbolic result and compares it with the value returned on every reachable instruction path. |
 
-The interface takes scalars and returns one. On WebAssembly it also takes [byte slices](#reading-a-slice), and it can [write into them](#writing-into-a-slice). For a function that writes, only `unique_contract` counts, and it has to determine every byte of each writable slice as well as the result. A clause such as `out==x+1` says nothing about those bytes. Inside the function, the checker follows loop-free calls through records, tagged unions, `Option` and `Result`, including local writes. It gives each call its own bindings and matches records and variants by declaration. The [retry delay](../GUIDE.md#check-a-retry-delay-through-two-helpers) uses a private record, a parser that can fail and an optional delay.
+The interface takes scalars and returns one. On WebAssembly it also takes [byte slices](#reading-a-slice), and it can [write into them](#writing-into-a-slice). For a function that writes, only `unique_contract` counts, and it has to determine every byte of each writable slice as well as the result. A clause such as `out==x+1` says nothing about those bytes. Inside the function, the checker follows loop-free calls through records, tagged unions, `Option` and `Result`, including local writes. It gives each call its own bindings and matches records and variants by declaration. The [retry delay](../examples/contracts/README.md#check-a-retry-delay-through-two-helpers) uses a private record, a parser that can fail and an optional delay.
 
 In the proof, a `None` still has a slot for the missing value. Each call gets a fresh, arbitrary value for every unused slot. Before replacing those placeholders with constants, the checker proves that their values cannot change the final answer for the same inputs. [The tests](../lab/test_structured_results.py) cover a helper whose answer depends on an unresolved value and check that two calls with identical inputs keep those values separate.
 
@@ -431,15 +448,15 @@ Missing equations, unsupported values and exhausted proof budgets can stop the c
 
 The [tests](../lab/test_exact_result.py) check stale code against a fresh source proof, identical results from different instructions, and a mismatch that only appears when a byte argument has nonzero high bits. This proof concerns the observable scalar result. It does not cover timing, allocation, binary provenance or the rest of the caller.
 
-## Linked integer checks
+### Linked integer checks
 
-[Use a saved source proof](../GUIDE.md#check-every-input-without-z3) with `lib` or `wasm`. The driver first checks the source certificate. Then it reads the linked instructions and builds fresh questions about the return values and possible traps. The source certificate cannot answer those questions. In a JSON report, `executable_proof.checker` is `integer_kernel` when this check succeeds.
+[Use a saved source proof](../examples/contracts/README.md#check-every-input-without-z3) with `lib` or `wasm`. The driver first checks the source certificate. Then it reads the linked instructions and builds fresh questions about the return values and possible traps. The source certificate cannot answer those questions. In a JSON report, `executable_proof.checker` is `integer_kernel` when this check succeeds.
 
 The [integer checker](../lab/linked_integer.py) uses the same input widths, instruction models and contracts as the ordinary linked-code checks. Its [search procedure](../lab/integer_search.py) can narrow the range of an intermediate value using known bounds on the operands. Each new bound needs a proof. If the search finds a possible failing input, the checker tests that input against the original question before reporting it. [Tests](../lab/test_linked_proof.py) reject a wrong witness, an invalid derivation and a one-value error in the status filter.
 
 The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
 
-### How the compiler checks a product
+#### How the compiler checks a product
 
 Suppose a function accepts two `u64` dimensions and multiplies them only if both fit in 32 bits. The compiler can replace the two comparisons with `(w | h) < 2^32`. Any high bit set in either dimension survives the OR. The [checker](../lab/machine_words.py) uses this fact only for the value produced by that instruction. A [test](../lab/test_machine_words.py) overwrites part of the register before a second comparison to make sure the old result cannot carry over.
 
@@ -447,7 +464,7 @@ GCC can also widen two unsigned bytes and use signed division to check for overf
 
 The [tests](../lab/test_product_certificates.py) check saturation for `u8`, `u16`, `u32`, `u64` and `usize`. One test changes the machine instruction that selects the maximum from `>` to `>=`. For `1 * 255`, both paths return `255`. Checking a value just inside the limit catches the bug, since the altered function returns `255` for `1 * 254`.
 
-### Signed products in the linked code
+#### Signed products in the linked code
 
 For signed bytes, `16 * -128` is below the minimum. Saturation returns `-128`, wrapping gives `0`, and fallible multiplication reports overflow. A caller can choose its own fallback. The [tests](../lab/test_signed_products.py) check these policies in actual linked functions. They also change a saturation contract to a promise to return zero on overflow. Slop checks the new source, then catches the mismatch when it rechecks the old binary.
 
@@ -459,7 +476,7 @@ The [WebAssembly checker](../lab/wasm_proof.py) can keep paths with different si
 
 During an ordinary build, the [linked checker](../lab/codeproof.py) can prove a product claim by building an integer refutation and checking it independently. The optional JSON field `executable_proof.integer_refutations` counts these checks and any [proofs of uniqueness or independence from unused slots](#exact-export-results) made by the integer checker. Z3 handles the remaining obligations. With `--no-z3` or a saved proof, the integer checker handles every linked obligation. Either way, an unresolved obligation stops the build.
 
-### Checking division by five
+#### Checking division by five
 
 The TypeScript parser stores each list in five words. Its [`list_id` function](../apps/ts/positions.slop) divides the number of words by five to find the next list number. A C compiler can turn this division into a multiplication by a large constant followed by a shift of the upper half of the product.
 
@@ -467,27 +484,27 @@ The [x86-64 checker](../lab/x86_proof.py) tracks both halves of a signed or unsi
 
 Run `make check-ts-positions` on Linux x86-64. It builds a separate shared library from the parser’s position module, proves all eleven exports and rechecks the file without loading it. When the compiler uses this sequence, the [test](../lab/test_linked_proof.py) also flips one bit of the multiplier and requires the check to reject the altered code with a concrete failing input. The instruction proof covers this separate library. The [`sts` build](../apps/ts/README.md#what-the-reader-proves) checks the source proofs and generated C, and it still trusts the C compiler.
 
-For a [signed day count](../GUIDE.md#split-a-signed-day-count), the compiler can multiply by a negative constant and adjust the result using the sign bit. Shifting a word right until only the sign bit remains gives zero or one for a logical shift and zero or minus one for an arithmetic shift. The [instruction tests](../lab/test_machine_words.py) check both operations and the flags they set at all four widths. The [word simplifier](../lab/machine_words.py) keeps small negative multipliers intact. Rewriting them as large positive numbers can make the proof harder even when the low bits match.
+For a [signed day count](../examples/contracts/README.md#split-a-signed-day-count), the compiler can multiply by a negative constant and adjust the result using the sign bit. Shifting a word right until only the sign bit remains gives zero or one for a logical shift and zero or minus one for an arithmetic shift. The [instruction tests](../lab/test_machine_words.py) check both operations and the flags they set at all four widths. The [word simplifier](../lab/machine_words.py) keeps small negative multipliers intact. Rewriting them as large positive numbers can make the proof harder even when the low bits match.
 
-### Ranges in linked code
+#### Ranges in linked code
 
-[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof. The linked checkers cannot accept it because it reads 32-bit integers.
+[Counting complete pairs](../examples/contracts/README.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof. The linked checkers cannot accept it because it reads 32-bit integers.
 
 Without Z3, the [search](../lab/linked_ranges.py) uses integer bounds and Boolean assignments to suggest [range instances](../lab/range_instances.py). The [range checker](../lab/range_kernel.py) has to prove that no failing input exists or verify a complete counterexample. The instructions determine the question. A source proof, an unchecked suggestion or an exhausted search cannot establish the answer.
 
 The [tests](../lab/test_linked_ranges.py) change the instructions to count too many or too few pairs. They also check that a quantified index keeps its own scope when Slop simplifies the low bits of a machine word.
 
-### Checking every input word
+#### Checking every input word
 
-The [average example](../GUIDE.md#check-every-pair-of-indices) accepts two unsigned 32-bit words. Slop checks the output against the contract for every combination, including both input orders and the case where the indices are equal. It also proves that neither subtraction nor addition can reach an overflow trap.
+The [average example](../examples/contracts/README.md#check-every-pair-of-indices) accepts two unsigned 32-bit words. Slop checks the output against the contract for every combination, including both input orders and the case where the indices are equal. It also proves that neither subtraction nor addition can reach an overflow trap.
 
 A narrower argument, such as a byte, still travels in a 32-bit word. The upper 24 bits can have any value. For linear arithmetic, the [checker](../lab/codeproof.py) can represent the word as `lo + 256*hi`, with independent bounds on both parts. The [simplifier](../lab/machine_words.py) uses this identity to remove redundant conversions. A byte read can discard the upper bits. A division or comparison may need the entire word. Counterexamples include both the raw input words and the Slop values they represent.
 
 The [tests](../lab/test_machine_words.py) include a function that returns the right value for all 256 zero-extended bytes and a wrong value when bit 8 is set. The simplifier is part of the trusted instruction model.
 
-## Native command proofs
+### Native command proofs
 
-[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. The JSON field `executable_proof.exit_check` describes how Slop determines the expected status.
+[`build` and `run`](../docs/libraries.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. The JSON field `executable_proof.exit_check` describes how Slop determines the expected status.
 
 | Value | What the checker establishes |
 | --- | --- |
@@ -495,7 +512,7 @@ The [tests](../lab/test_machine_words.py) include a function that returns the ri
 | `unique_contract` | Every result allowed by the postconditions has the same low byte. For example, 1 and 257 both give status 1. |
 | `body` | The contract permits several low bytes. The [source equations](../lab/exact_result.py) determine which one the body returns. |
 
-For [a command with a choice of statuses](../GUIDE.md#check-the-exit-status-when-a-contract-allows-a-choice), Slop substitutes the arguments at each call, including any updates to local state. The integer checker verifies the proposed `usize` result against the closed expression. Slop compares only its low byte with the executable’s exit status. The checker rejects missing equations, unresolved values and exhausted budgets. A plain `check` still verifies only the source.
+For [a command with a choice of statuses](../docs/libraries.md#check-the-exit-status-when-a-contract-allows-a-choice), Slop substitutes the arguments at each call, including any updates to local state. The integer checker verifies the proposed `usize` result against the closed expression. Slop compares only its low byte with the executable’s exit status. The checker rejects missing equations, unresolved values and exhausted budgets. A plain `check` still verifies only the source.
 
 A [cached source verdict](../lab/proof_cache.py) contains no equation. When the exit check needs a cached function, Slop checks that function again on the current tree to reconstruct the equation. With `--cache-stats`, the optional `exit_rechecked` count shows how many cached functions needed this extra check. The [tests](../lab/test_command_result.py) change a helper and leave its contract and caller unchanged.
 
@@ -507,27 +524,27 @@ The proof covers the observable exit of this closed command. It assumes a normal
 
 Outside the supported source profile the standard build verifies the source and uses the C runtime. `--require-code-proof` rejects that case. If a compiler emits instructions the checker cannot validate, the build stops. You can explicitly select `--hosted` for a source-verified build with the normal C runtime. `check --recheck FILE` always requires a code proof and leaves the file alone.
 
-## Local state in linked code
+### Local state in linked code
 
 The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments. An exported function accepts integers and Booleans by value, and a WebAssembly library can also [read](#reading-a-slice) and [write](#writing-into-a-slice) byte slices. The function can update local copies without changing the caller’s memory.
 
 The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers reject every read outside a slice argument and every write outside a writable one. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap, with two exceptions. A call stops if a [slice](#reading-a-slice) reaches outside memory or a [writable slice](#writing-into-a-slice) overlaps another one, and it may stop if the caller breaks a [promise](#promises-from-a-caller).
 
-The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../GUIDE.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
+The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../examples/contracts/README.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
 
 [The tests](../lab/test_local_state.py) tighten the transfer rule from `amount<=src` to `amount<src` in both the contract and implementation. The new source passes. Checking the old library or WebAssembly module against that updated source fails when a positive transfer would leave the debit balance at zero.
 
-## Native library proofs
+### Native library proofs
 
-[Build a shared library](../GUIDE.md#build-a-verified-native-library) on Linux x86-64 with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
+[Build a shared library](../docs/libraries.md#build-a-verified-native-library) on Linux x86-64 with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
 
-### Calling from C
+#### Calling from C
 
 Export one to 64 public, non-generic functions from the entry file. The names must start with an ASCII letter. `main` and `memory` are reserved. Each function must take at most six integers or Booleans by value and return one integer or Boolean. It must handle every input. The same [limits on effects and control flow](#native-command-proofs) apply to each exported function and its callees.
 
 For the example filter, an export named `selected` becomes `uint32_t slop_export_selected(uint32_t)`. Use `uint64_t` for 64-bit integers, including native word types. Use `uint32_t` for everything else. Narrow arguments use their low bits. Signed integers use two's complement, and signed results are sign-extended to the interface width. Any nonzero Boolean input is true. A Boolean result must be zero or one. The JSON report records the symbol name, Slop types and register widths.
 
-### Following a library call
+#### Following a library call
 
 The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
 
@@ -541,21 +558,21 @@ GCC sometimes places an overflow trap outside the function. The reader allows a 
 
 [The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, the platform and either Z3 or the [integer checker](#linked-integer-checks). It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract and [exact result](#exact-export-results). It makes no claim about the rest of the calling program.
 
-## WebAssembly code proofs
+### WebAssembly code proofs
 
 The [launcher](../tools/wasm.py) proves the source first. It also checks the finished WebAssembly module for a command with no arguments, no external effects, no array operations, no loops or recursion and a single proved exit status. The exit status is `main`'s result modulo 256, or zero for `Unit`. WebAssembly uses the same [exit checks](#native-command-proofs) as the native target. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
 
-[Try the server error filter](../GUIDE.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
+[Try the server error filter](../docs/libraries.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
 
-A [WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library) uses `--library NAME` to select its first export. This requires a proof of both the source and the linked code. The source proof covers the entire unit, including any `main` function. The library never runs `main`. A saved certificate must match the `wasm32-wasi` target, the library mode and the first export. Slop checks each requested function in the entry file against the linked module on every build and recheck.
+A [WebAssembly library](../docs/libraries.md#build-a-verified-webassembly-library) uses `--library NAME` to select its first export. This requires a proof of both the source and the linked code. The source proof covers the entire unit, including any `main` function. The library never runs `main`. A saved certificate must match the `wasm32-wasi` target, the library mode and the first export. Slop checks each requested function in the entry file against the linked module on every build and recheck.
 
-### Calling an exported function
+#### Calling an exported function
 
 Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a [byte slice](#reading-a-slice), which can be [writable](#writing-into-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean, or `Unit` if it has a writable slice. A WebAssembly export can have [preconditions](#promises-from-a-caller), but a native one can't. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
 
 Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
 
-### Promises from a caller
+#### Promises from a caller
 
 A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. First, the result and the final bytes of each writable slice meet the contract and match what the source produces. Second, a call with valid slices doesn't trap. The checker proves the rest for every argument:
 
@@ -570,7 +587,7 @@ If the finished code needs the promise to keep a load or store inside a slice or
 
 At least one call must keep the promise with its slices inside memory. A module can declare a memory that is too small for that. Two slices that can't overlap may even need more than the 4 GiB a 32-bit address can reach. Every careful call would then stop, and the proof would say nothing about results. Slop refuses such a library. It also refuses one if it can't find an allowed call. If a library reads slices and its memory can't grow to 4 GiB, the printed result states the limit.
 
-### Reading a slice
+#### Reading a slice
 
 A `[u8]` or `Bytes` argument arrives as two `i32` words: the address of its first byte and its length. The launcher wraps the function in a short range check. It adds both words in 64-bit arithmetic and traps if the slice reaches past the end of memory. The checker does not trust this wrapper. It checks the wrapper's instructions along with the rest.
 
@@ -584,7 +601,7 @@ An `all` range uses indexes, and the instructions use addresses. To connect them
 
 The [tests](../lab/test_wasm_memory.py) shift an address, widen a load, drop a range check and let a 32-bit sum wrap. They also make hundreds of small edits to a working function. Every edited module that the checker accepts has to agree with a real engine at the edges of memory.
 
-### Writing into a slice
+#### Writing into a slice
 
 A `mut dst:[u8]` argument uses the same two words. The [checker](../lab/codeproof.py) adds these rules to the ones above.
 
@@ -600,7 +617,7 @@ If a [loop](#loops-in-linked-code) writes, each writable slice holds unknown byt
 
 The [tests](../lab/test_linked_memory.py) contain correct modules in many shapes and wrong ones that write next to a slice, skip a byte, swap two buffers or compare addresses with sums that wrap. They compare random programs against a real engine across all of memory. [More tests](../lab/test_wasm_writes.py) make 200 small edits to a compiled function, and every edited module that the checker accepts has to agree with the engine. The [example libraries](../lab/test_buffers.py) run through thousands of calls, some of them at the end of a 4 GiB memory. In a JSON report, `writes` counts the instructions that write.
 
-### Loops in linked code
+#### Loops in linked code
 
 A compiler can rename a loop's variables, combine them and move the test to the end. It can also copy a helper's loop into the function that calls it. The source invariant still says what matters, but it no longer matches the instructions. The [checker](../lab/wasm_loops.py) looks for facts that do.
 
@@ -625,7 +642,7 @@ Slop builds these modules without jump tables, which need data in memory. It als
 
 The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper, keep a flag, step through records or compare a slice with part of another. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
 
-### Claims about many neighbours
+#### Claims about many neighbours
 
 In [`life_step`](../examples/contracts/life_step.slop), each cell on the grid depends on eight others. Each neighbour's position depends on a remainder and several tests. A search that checks the whole claim at once tries far too many combinations, so Slop breaks it into smaller claims first.
 
@@ -636,7 +653,7 @@ In [`life_step`](../examples/contracts/life_step.slop), each cell on the grid de
 
 Samples and guesses can't complete a proof because the kernel or Z3 still settles each smaller claim. You do have to trust the code that splits a claim. If a name could mean something else after a split, that code keeps the claim whole. The [tests](../lab/test_smaller_claims.py) build thousands of small random claims, many using one name for two things, and check that a split never loses a failing input. For the grid itself, [Node compares](../lab/test_buffers.py) 2,000 random grids against a plain JavaScript version.
 
-### Built-in searches in linked code
+#### Built-in searches in linked code
 
 Ordinary builds can call `memchr` and `memcmp`. A checked library needs to show what each call does, so Slop compiles comparisons and searches into [plain loops](../bootstrap/wasm_search.h) in the module.
 
@@ -648,9 +665,9 @@ For `find_bytes`, the outer loop tries one starting position after another. The 
 
 The [tests](../lab/test_search_loops.py) compare the Wasm functions running in Node with simple reference implementations. They also check that the verifier rejects incorrect results and requires a proof for every proposed invariant.
 
-### Libraries with their own evidence
+#### Libraries with their own evidence
 
-[`--certified`](../GUIDE.md#ship-a-library-with-its-proof) adds a custom section named `slop.evidence` after the code. It holds one [JSON document](../lab/bundle.py) with the exports, the target, the [source certificate](#source-proof-certificates) and the text of every module the library uses. [`slop verify`](../tools/verify.py) treats all of it as untrusted.
+[`--certified`](../docs/libraries.md#ship-a-library-with-its-proof) adds a custom section named `slop.evidence` after the code. It holds one [JSON document](../lab/bundle.py) with the exports, the target, the [source certificate](#source-proof-certificates) and the text of every module the library uses. [`slop verify`](../tools/verify.py) treats all of it as untrusted.
 
 1. Separate the evidence from the module. The document must use the exact spelling Slop writes, and no other section may follow the code.
 2. Write the carried sources to an empty private directory. The local compiler checks them there. A carried project file can't stand in for `std`.
@@ -675,7 +692,7 @@ A standard module that differs from the reader's copy produces a warning, becaus
 
 The [tests](../lab/test_bundle.py) change each byte of the code and a sample of the bytes in the evidence, one at a time. They also edit the sources, proof, names and code. Slop must either refuse the file or make the same claims about it.
 
-#### Limits on a check
+##### Limits on a check
 
 `slop verify` does all its work in a [child process](../tools/limits.py). The parent only starts it, waits and prints its answer. Three limits apply.
 
@@ -714,7 +731,7 @@ A build checks its own finished file without limits. If that takes more than hal
 
 The [tests](../lab/test_verify_limits.py) reach a limit while reading the evidence, compiling the sources, following a loop and comparing contracts. They also kill the checker and its parent, interrupt a check and pause it.
 
-### What the checker reads
+#### What the checker reads
 
 The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The optional table and stack pointer are inaccessible to the supported instructions. Memory is too, unless the function takes a slice. Only a function with a [writable slice](#writing-into-a-slice) can contain a store.
 
@@ -724,23 +741,25 @@ Compilers often test a byte against a few characters with one shift and a mask. 
 
 `--recheck` reads the saved bytes without executing them. It checks the current contracts, requested interface and [exact return values](#exact-export-results). This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, the proof checker and any solver used. The execution environment must have enough resources to instantiate the module. Checking a command covers its exit status and relies on WASI exit behavior. Each requested export also has a proof of its return value.
 
-## Unsigned 64-bit multiplication
+### Unsigned 64-bit multiplication
 
-The [scale example](../GUIDE.md#check-multiplication-at-the-64-bit-limit) uses the same overflow test in a handwritten check and in the runtime helpers. LLVM can turn the comparison `x <= UINT64_MAX / d` into a double-width multiply. That can require `__multi3`, which the standalone WebAssembly link does not provide.
+The [scale example](../examples/contracts/README.md#check-multiplication-at-the-64-bit-limit) uses the same overflow test in a handwritten check and in the runtime helpers. LLVM can turn the comparison `x <= UINT64_MAX / d` into a double-width multiply. That can require `__multi3`, which the standalone WebAssembly link does not provide.
 
 Let `M = 2^64 - 1`. For `0 < d <= M`, the [runtime](../bootstrap/integers.h) can compute `M/d` as `(M-d)/d + 1`. The subtraction fits. Removing one divisor lowers the quotient by one and leaves the remainder unchanged. Adding one restores the original quotient without overflow. The [arithmetic model](../lab/prove_integers.py) checks these claims. The alternate expression applies only to a known maximum in a standalone WebAssembly build.
 
 The [division checker](../lab/division_kernel.py) uses that identity only for positive divisors. On x86-64, signed and unsigned multiplication produce the same low 64 bits. The [word simplifier](../lab/machine_words.py) can discard a multiple of the modulus when only those bits matter. It must keep the full product when checking overflow. The [tests](../lab/test_product_certificates.py) alter the restored quotient and the comparison in a finished module and verify that each broken variant produces a concrete counterexample.
 
-## Guarded division in linked code
+### Guarded division in linked code
 
-[Try the fallback example](../GUIDE.md#check-a-division-in-the-linked-code). The [checker](../lab/codeproof.py) starts with every possible input word. It follows the branch conditions leading to each division, proves that the operation is safe there and checks the result on every return path. Together those paths must cover all inputs. A trap instruction is only allowed if the checker proves it is unreachable. If the export has a `requires` clause, a call that [breaks it](#promises-from-a-caller) may still reach a trap. A `select` cannot protect a division because both of its operands have already run.
+[Try the fallback example](../examples/contracts/README.md#check-a-division-in-the-linked-code). The [checker](../lab/codeproof.py) starts with every possible input word. It follows the branch conditions leading to each division, proves that the operation is safe there and checks the result on every return path. Together those paths must cover all inputs. A trap instruction is only allowed if the checker proves it is unreachable. If the export has a `requires` clause, a call that [breaks it](#promises-from-a-caller) may still reach a trap. A `select` cannot protect a division because both of its operands have already run.
 
 On x86-64, `div` and `idiv` divide a double-width dividend by a single-width divisor. The quotient must fit even if the program only uses the remainder. The checker tracks both halves of the dividend, including the high byte for an 8-bit divide. In WebAssembly, dividing the minimum signed integer by `-1` traps, and taking the signed remainder for that pair gives zero. Both targets trap on a zero divisor. The [source rule](#variable-operands) still requires the quotient to fit for both operations.
 
 The [tests](../lab/test_code_division.py) remove guards, change return values and exercise all byte pairs plus boundaries at 16, 32 and 64 bits. Both the solver and the [independent checker](../lab/test_division_certificates.py) cover all inputs to the supported exports. For example, a native compiler may use a 32-bit divide when both 64-bit inputs are small. The checker replaces an instruction’s operands with the original inputs only after proving they match for every input reaching that instruction.
 
-## What Focus proves today
+## Language features in the verifier
+
+### What Focus proves today
 
 Run `./slop focus example --file examples/contracts/payment.slop --prove`. The proof covers the two updates inside `transfer`, the conditions under which `pay` calls it and the final balances in `example`. Use [the walkthrough](../tools/focus.md#check-a-payment) to try a failing edit.
 
@@ -775,23 +794,23 @@ If a failure depends on a symbolic call result, Focus [replays that input](../to
 
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
-Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) compares 10,000 variations of a byte rotation with exhaustive input tables. It checks every reported input and outcome with Z3 and again with local proof search. The Z3 run starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+Run `make check-proofs` with the [development dependencies](../docs/development.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) compares 10,000 variations of a byte rotation with exhaustive input tables. It checks every reported input and outcome with Z3 and again with local proof search. The Z3 run starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
 
-## Proof calls
+### Proof calls
 
-The [page counter](../GUIDE.md#reuse-a-verified-helper) uses a checked function in a postcondition. You can also use a helper in `requires`, a function's `decreases` measure, a loop invariant, `ghost` or `prove`. Record invariants still use the built-in contract language. A loop's executable measure follows its own [termination rules](#induction-and-termination).
+The [page counter](../examples/contracts/README.md#reuse-a-verified-helper) uses a checked function in a postcondition. You can also use a helper in `requires`, a function's `decreases` measure, a loop invariant, `ghost` or `prove`. Record invariants still use the built-in contract language. A loop's executable measure follows its own [termination rules](#induction-and-termination).
 
 A helper used as an expression must be a pure, non-generic function that returns an integer or Boolean. It can take integers, Booleans, `Bytes` and read-only integer slices such as `in xs:[i16]`. Write an unconditional equation such as `ensures out==length-1`. Either side can be `out`, and the other side cannot mention `out`. A [function that calls itself](#recursive-functions-in-contracts) needs no equation, because its body is one. Any other helper needs an explicit equation even when inequalities would determine a unique answer. Contract operators such as `all` and `trunc_div` keep their built-in meanings. If a module defines or imports a function, type or case with the same name as a contract operator, its contracts can't use that operator. Otherwise a reader could mistake one for the other.
 
 The [compiler](../compiler/host_focus_proof.slop) resolves the helper in the module that wrote the contract. The [verifier](../lab/proof_calls.py) proves its body before using the equation. At each use, the verifier checks the argument types, integer ranges and preconditions on the paths that reach it. Then it substitutes the arguments into the equation. A proof call emits no runtime instructions. The function's JSON report lists `proof_calls` separately from executable calls.
 
-The [slice example](../GUIDE.md#read-a-slice-in-a-proof) passes a suffix of a byte string. Slop keeps the offset, length and contents at that point in the program. It checks the element type and proves the length fits the target before using the helper's contract. For example, `concat(s,".")` describes one byte more than `s`. Passing it to a helper that takes `Bytes` requires proof that `s.len<usize.max`. The [tests](../lab/test_slice_calls.py) also cover nested ranges, old contents and calls through stored functions.
+The [slice example](../examples/contracts/README.md#read-a-slice-in-a-proof) passes a suffix of a byte string. Slop keeps the offset, length and contents at that point in the program. It checks the element type and proves the length fits the target before using the helper's contract. For example, `concat(s,".")` describes one byte more than `s`. Passing it to a helper that takes `Bytes` requires proof that `s.len<usize.max`. The [tests](../lab/test_slice_calls.py) also cover nested ranges, old contents and calls through stored functions.
 
 A cycle involving a proof call is an error, even if part of the cycle runs at runtime. A recursive implementation with a separate, noncircular contract can still use the ordinary termination rules. Slop allows up to 4,096 proof calls in a single function check, including nested equation expansions and applications of lemmas. [The tests](../lab/test_proof_calls.py) cover short-circuit guards, quantified indices, module names, cache reuse and changed contracts in native and WebAssembly code.
 
-## Recursive functions in contracts
+### Recursive functions in contracts
 
-[Try it on a queue of parcels](../GUIDE.md#say-what-a-loop-adds-up). A contract can use a function that calls itself. The body of that function says what the call means, so you can leave out the equation in `ensures`.
+[Try it on a queue of parcels](../examples/contracts/README.md#say-what-a-loop-adds-up). A contract can use a function that calls itself. The body of that function says what the call means, so you can leave out the equation in `ensures`.
 
 ```slop
 fn total(in weights:[u32])->u64
@@ -842,9 +861,9 @@ There are a few more limits. The index of an `all` can't decide where a slice st
 
 The [tests](../lab/test_definitions.py) prove 37 programs with Z3, 35 of them also without it, and refuse 52 others on both routes. A [second test](../lab/test_definition_facts.py) gives every unknown a random value, fills the tables by running the functions and evaluates every fact that these programs added. It also takes conditions away and checks that a fact turns false.
 
-## Stored functions
+### Stored functions
 
-[Try a stored call](../GUIDE.md#prove-a-stored-call) with two functions that have different preconditions. A `static fn` type has no captured environment. The [compiler](../compiler/host_focus_proof.slop) records the resolved declaration at each function reference and the nominal type at each indirect call. The [verifier](../lab/static_calls.py) collects every function stored under each type in the checked program, including in unused code. Two modules can supply different functions with the same name.
+[Try a stored call](../examples/contracts/README.md#prove-a-stored-call) with two functions that have different preconditions. A `static fn` type has no captured environment. The [compiler](../compiler/host_focus_proof.slop) records the resolved declaration at each function reference and the nominal type at each indirect call. The [verifier](../lab/static_calls.py) collects every function stored under each type in the checked program, including in unused code. Two modules can supply different functions with the same name.
 
 The proof covers this set of possible targets. Adding another assignment anywhere in the program can enlarge the set, so the [cache](#when-a-proof-can-be-reused) includes it. A type used as a function value needs at least one target in the program. If the set is empty, Slop refuses the proof. The JSON report lists each type under `static_functions` with its effects and targets.
 
@@ -856,17 +875,17 @@ A contract such as `ensures out==step(n)` uses each possible target's [checked e
 
 The [tests](../lab/test_static_calls.py) cover stored values in parameters, results, locals, record fields and union payloads. [Vectors of functions](#vectors-of-functions) also have storage and bounds checks. Scoped callbacks and instruction proofs for indirect calls are outside these rules. Eligible source proofs can still [replay without Z3](#source-proof-certificates).
 
-## Lemmas
+### Lemmas
 
-A [lemma](../GUIDE.md#prove-a-lemma-once) states a property of its inputs. Declare a pure, non-generic `Unit` function with at least one `ensures` clause. It accepts the same inputs as a [proof helper](#proof-calls), including read-only slices. It cannot read or write streams, take writable parameters or serve as `main`. Its body can be as short as `()` if the verifier can establish the property directly. Slop still checks every clause, including when no caller uses the lemma.
+A [lemma](../examples/contracts/README.md#prove-a-lemma-once) states a property of its inputs. Declare a pure, non-generic `Unit` function with at least one `ensures` clause. It accepts the same inputs as a [proof helper](#proof-calls), including read-only slices. It cannot read or write streams, take writable parameters or serve as `main`. Its body can be as short as `()` if the verifier can establish the property directly. Slop still checks every clause, including when no caller uses the lemma.
 
 Write `prove name(arguments)` to apply it. Slop checks that at least one valid input satisfies the lemma’s preconditions and proves its body before checking any use. At each `prove` statement, the verifier checks argument types, integer bounds and all preconditions. Once those checks pass, it can use the lemma’s promises for those arguments along that path. The same [cycle rule](#proof-calls) applies. A lemma cannot appear inside an expression or supply a missing output contract.
 
 The verifier reports `guarantee: lemma` for the declaration. Each entry in `proof_calls` has a `kind` of `lemma`, `equation` or `definition`. The statement adds no executable call. Calling the function outside a proof is an ordinary call. The [tests](../lab/test_lemmas.py) cover both cases, rejected claims, changing imports, proof replay and linked code.
 
-## Local proof statements
+### Local proof statements
 
-Write `prove condition` as a statement in a block. The [midpoint example](../GUIDE.md#prove-a-fact-inside-a-function) checks two intermediate bounds before it adds two machine integers. For a direct claim, the condition must be a Boolean expression in the contract language. It can refer to locals, current values and `old(place)` at function entry. The result name `out` belongs to postconditions.
+Write `prove condition` as a statement in a block. The [midpoint example](../docs/verification.md#prove-a-fact-inside-a-function) checks two intermediate bounds before it adds two machine integers. For a direct claim, the condition must be a Boolean expression in the contract language. It can refer to locals, current values and `old(place)` at function entry. The result name `out` belongs to postconditions.
 
 The [verifier](../lab/contracts.py) checks that the expression is defined and true on every path that reaches the statement. A return, a failed `?` or a loop jump can rule out a path. In a loop the claim must hold for any iteration allowed by the invariant and the guard. Once the check succeeds, later steps can use the fact under its original path condition and with the values it described. The fact stays private to the body. A caller still needs an `ensures` clause to rely on a result.
 
@@ -874,25 +893,25 @@ An unproved claim stops verification at the statement. When a counterexample is 
 
 The compiler erases the statement. With `--no-verify`, it skips the proof too. A program that must reject bad input at runtime needs an executable guard.
 
-## Runtime assertions
+### Runtime assertions
 
-[`assert(condition,message)`](../GUIDE.md#keep-a-check-at-runtime) is a built-in function in [Slop’s core library](../std/core.slop). It takes a `Bool` and a `Bytes` value and returns `Unit`. Slop evaluates the condition first, then the message. Both expressions must be safe on the paths that reach them. If a `?` in the message returns early, that path never reaches the assertion.
+[`assert(condition,message)`](../docs/verification.md#keep-a-check-at-runtime) is a built-in function in [Slop’s core library](../std/core.slop). It takes a `Bool` and a `Bytes` value and returns `Unit`. Slop evaluates the condition first, then the message. Both expressions must be safe on the paths that reach them. If a `?` in the message returns early, that path never reaches the assertion.
 
 A verified build proves the condition on every path that reaches the call. Only then can the rest of the function rely on it. A failed proof reports the condition and a counterexample when one is available. The JSON report lists each call’s source range in `runtime_assertions` and each `prove` statement’s range in `assertions`.
 
 With `--no-verify`, a false assertion prints its message and stops the program. The [linked-code checker](#native-command-proofs) accepts a literal message when the rest of the function meets the scalar restrictions. The [same rules about traps](#local-state-in-linked-code) apply to the linked instructions.
 
-## Proof snapshots
+### Proof snapshots
 
-A [`ghost` binding](../GUIDE.md#remember-a-value-for-a-proof) names the value of a contract expression at a particular statement. Slop checks that the expression is defined on every path that reaches it, even if nothing uses the name. A Boolean binding can be false, so write `prove name` when you need to prove that it is true.
+A [`ghost` binding](../examples/contracts/README.md#remember-a-value-for-a-proof) names the value of a contract expression at a particular statement. Slop checks that the expression is defined on every path that reaches it, even if nothing uses the name. A Boolean binding can be false, so write `prove name` when you need to prove that it is true.
 
 Later proof statements and loop invariants in the same scope can read the snapshot. A name declared inside a loop body belongs to that iteration. To refer to the same snapshot in the loop invariant, declare it before the loop. A ghost name cannot reuse the name of an active local, and a later local cannot reuse an active ghost name. Ghost bindings stay out of runtime expressions, function contracts and other functions.
 
 The [tests](../lab/test_ghosts.py) cover a record field changed through a loan, a vector that moves and then changes, and output written before a later print. The verifier keeps the earlier value. The executable allocates no copy, and the snapshot takes no runtime loan. With `--no-verify`, Slop erases the binding and skips the proof. The JSON report lists `ghosts` with their names and source byte ranges.
 
-## Induction and termination
+### Induction and termination
 
-[Try both examples](../GUIDE.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.
+[Try both examples](../examples/contracts/README.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.
 
 1. At entry, prove that each invariant is defined and true. It can mention parameters and locals that are in scope at the loop head. `old(n)` refers to a parameter on entry to the function.
 2. Introduce fresh values of the right types for the places the test or body can change. This includes fields passed through `mut`, writes in nested loops and assignments inside match arms. Keep the other places unchanged. Assume the invariant at this arbitrary loop head.
@@ -915,9 +934,9 @@ The [call graph](../lab/induction.py) groups mutually recursive functions. Each 
 
 The [tests](../lab/test_induction.py) compare 384 loop variants with an independent byte calculation on every permitted input. They check all 512 directed graphs on three functions, change a call to introduce a cycle under a warm cache, and compare compiled code with independent arithmetic for every byte and for item counts from 0 through 4,096.
 
-## Proofs across module cycles
+### Proofs across module cycles
 
-[Two modules can import each other](card.md#modules-and-errors) without any function calling itself. The verifier uses resolved function names to group recursive calls, so entering the same files in another order leaves the termination rules unchanged. The [tree reader](../GUIDE.md#prove-recursion-across-files) checks a recursive group spanning two files.
+[Two modules can import each other](card.md#modules-and-errors) without any function calling itself. The verifier uses resolved function names to group recursive calls, so entering the same files in another order leaves the termination rules unchanged. The [tree reader](../examples/contracts/README.md#prove-recursion-across-files) checks a recursive group spanning two files.
 
 An equation or lemma used in a proof must already be proved. Slop rejects any cycle that includes a proof call, even one that loops back through an executable call. In a circular proof diagnostic, `cycle` and `cycle_files` list the functions and their defining files in the same order. When a recursive call fails to decrease, `file` points to the caller and `contract_file` points to the callee.
 
@@ -925,7 +944,7 @@ If the solver can't decide a claim about byte counts, Slop can look for a counte
 
 The [tests](../lab/test_module_contracts.py) enter a cycle from either file, change a dependency under a warm cache and reject a saved proof after an imported body changes. They also check that changing a transitive equation makes the caller prove its own promise again.
 
-## Read-only slice contracts
+### Read-only slice contracts
 
 [Try the first-element query](../tools/focus.md#prove-a-slice-read). A parameter such as `in xs:[u32]` represents an immutable sequence of unsigned values. Its length can be zero. The verifier assumes valid Slop storage and a signed pointer limit of the native word width, as in the [vector runtime](../bootstrap/collections.h). The length cannot exceed that limit divided by the element size.
 
@@ -937,7 +956,7 @@ After a failure, the verifier tries shorter slices and smaller values. These opt
 
 The slice proof assumes valid input storage and excludes mutation of the backing storage and allocation.
 
-## Writable slices
+### Writable slices
 
 A function with a `mut dst:[T]` parameter [writes into its caller's storage](card.md#writable-slices). Verification covers all integer element types, and each `dst.set(i,x)` must stay in bounds. Inside a loop, `prove dst[i]==old(dst[i])` compares the current element with its value at function entry, using the current loop index `i` for both. Because the length is fixed for the whole call, the contract doesn't need to say it stays the same.
 
@@ -952,9 +971,9 @@ This only works if no other argument in a call reaches the same elements. The [c
 
 A failure shows the slice before and after. The [tests](../lab/test_write_proofs.py) check correct and wrong programs with Z3 and without it. They also edit the checked tree by hand to create overlaps that the compiler would refuse.
 
-## Owned vectors
+### Owned vectors
 
-The [countdown](../examples/contracts/countdown.slop) proves the length and every element of its result for all `u16` inputs. Its loop relies on a helper that appends one number and preserves the entire prefix. The [walkthrough](../GUIDE.md#prove-what-an-append-preserves) shows how to state that guarantee using `old(xs[j])`.
+The [countdown](../examples/contracts/countdown.slop) proves the length and every element of its result for all `u16` inputs. Its loop relies on a helper that appends one number and preserves the entire prefix. The [walkthrough](../examples/contracts/README.md#prove-what-an-append-preserves) shows how to state that guarantee using `old(xs[j])`.
 
 The [storage model](../lab/storage.py) keeps a length and an array for each version of a vector. `push` writes at the old length, `set` replaces a live element, `pop` requires a nonempty vector and `clear` resets the length. A move transfers the contents. A read-only view exposes a range of the current array. A `ByteVec` can append a range with `vec_extend` and return an independent snapshot with `vec_bytes` or `view_bytes`.
 
@@ -964,19 +983,19 @@ The JSON `storage` section lists the operations, element limits and allocation a
 
 **What remains trusted.** The proof assumes valid incoming storage, successful allocation, correct copying and cleanup, and agreement between the model and the C implementation. It covers integer elements, including native word sizes, and static function values. A vector of owners or records still falls outside this profile. [Execution tests](../lab/test_storage.py) check growth boundaries and trace allocations and releases on success, early return and propagated errors. The [report proof](#report-storage-and-cleanup) checks generated cleanup code for one particular program.
 
-### Vectors of functions
+#### Vectors of functions
 
-The [replacement example](../GUIDE.md#replace-one-stored-function) reads a function from a vector, updates one slot and returns the saved function. Old copies keep their meaning even if the vector grows or moves. The same bounds rules apply to borrowed ranges and popped entries.
+The [replacement example](../examples/contracts/README.md#replace-one-stored-function) reads a function from a vector, updates one slot and returns the saved function. Old copies keep their meaning even if the vector grows or moves. The same bounds rules apply to borrowed ranges and popped entries.
 
 The proof numbers the possible targets of a [stored call](#stored-functions) starting from zero, and the model reads each slot modulo the target count. That covers every valid choice and keeps the exact number written by `push` or `set`. The executable stores function pointers. The [build driver](../lab/verified.py) checks that each function pointer type in a vector matches the native word size and has no stricter alignment than a native word. Slop uses that size when it proves an append fits.
 
 The [tests](../lab/test_function_vectors.py) exercise every replacement position for table lengths 1 through 257, check the allocation boundary at both word sizes and reject a write while a borrowed view is live. These checks use the solver. Saved source proofs do not yet cover mutable vectors.
 
-## Byte strings and bounded quantifiers
+### Byte strings and bounded quantifiers
 
 Use the same `Bytes` or `in src:[u8]` spelling in verified and ordinary code. A byte string is an immutable array view with a starting offset and a length that fits in `usize`. The [input driver](../bootstrap/program_input.h) owns stdin storage through the return from `main`. The proof assumes a successful read, valid backing storage and enough memory. The normal 16 MiB input limit and I/O failures remain runtime concerns. A verified report for a program that accepts stdin includes `input.requires_successful_read`.
 
-[The search example](../GUIDE.md#prove-a-search-over-binary-input) uses `all(lo,hi,|i| condition)` in an invariant and a postcondition. It quantifies over mathematical integers with `lo <= i < hi`. An empty or reversed interval makes the expression true. Slop reports `empty_range` for some bounds that always produce an empty interval, such as `all(xs.len,0,|i| condition)` when `xs` is a slice. The binder must be a fresh name. Every access in the condition must be safe throughout the interval. These rules apply to typed integer slices too.
+[The search example](../examples/contracts/README.md#prove-a-search-over-binary-input) uses `all(lo,hi,|i| condition)` in an invariant and a postcondition. It quantifies over mathematical integers with `lo <= i < hi`. An empty or reversed interval makes the expression true. Slop reports `empty_range` for some bounds that always produce an empty interval, such as `all(xs.len,0,|i| condition)` when `xs` is a slice. The binder must be a fresh name. Every access in the condition must be safe throughout the interval. These rules apply to typed integer slices too.
 
 Byte strings compare by length and contents. Slices share their parent's array, including at nonzero offsets. [Literal decoding](../lab/byte_logic.py) follows the Slop tokenizer's five escapes and counts UTF-8 bytes. The native proof input includes the literal spelling, so changing even one byte can invalidate a cached proof.
 
@@ -989,7 +1008,7 @@ The verifier models the following runtime operations from [byte_search.h](../boo
 
 The [tests](../lab/test_byte_contracts.py) compare the compiled Slop search with an independent calculation for every pair of input bytes and every possible search byte. They also test all eight runtime searches on every byte pair at offsets 0, 1 and 2, including examples with empty patterns and reversed limits.
 
-## Output contracts
+### Output contracts
 
 A function's `stdout` and `stderr` start empty. They record the bytes written during that call, including writes from the functions it calls, in order within each stream. A postcondition sees the final bytes. A loop invariant sees the prefix written so far. A return or a propagated error keeps every write that has already happened. These sequences exist only in the proof. Their mathematical lengths can exceed `usize.max` across many writes.
 
@@ -1006,7 +1025,7 @@ The [model](../lab/output_logic.py) covers `print_bytes`, `print_line`, `print_v
 
 **What remains trusted.** The proof assumes sequential execution, successful writes and flushing, and agreement between the modeled operations and the runtime. It makes no claim about interleaving between the two streams, delivery after an I/O error or output from the operating system. A failed write can still stop execution. The [tests](../lab/test_output_contracts.py) include a rejected write on Linux, output on both sides of `?`, binary input and every pair of signed and unsigned byte values printed in decimal.
 
-## Optional results
+### Optional results
 
 [The optional query](../examples/contracts/optional.slop) uses the same declaration as [the library](../std/option.slop), `type Option[T] = None | Some(T)`. The proof module declares the type locally because the library also defines callbacks and functions without proof contracts. The [native exporter](../compiler/host_focus_proof.slop) checks both constructors, their order and the reference to the type parameter. Each specialization keeps its resolved payload and the identity of its defining module.
 
@@ -1020,7 +1039,7 @@ A local binding or reassignment can take its value from a match. Focus merges th
 
 A [match inside another expression](../GUIDE.md#use-a-match-in-an-expression) can have an arm that updates a local. Focus preserves earlier argument values and applies writes only when the corresponding operand runs. [An execution test](../lab/test_option_contracts.py) compares both fields of the resulting record for a missing byte, every present byte and both choices of a Boolean guard.
 
-## User-defined tagged unions
+### User-defined tagged unions
 
 [Classify a reading](../tools/focus.md#prove-a-custom-variant) using two finite types. A `Reading` is `Missing`, `Offline` or `Sample(i16)`. A `Band` has four cases without payloads. The caller `alert` promises to return true exactly when a sample is at least 100.
 
@@ -1032,7 +1051,7 @@ Use comparisons such as `out == High` or `r == Sample(100)` in contracts. A cons
 
 [Tests](../lab/test_union_contracts.py) compare the classifier and alert with native execution on every signed 16-bit reading plus both empty cases. Other checks cover nested results, writes, bounds guarded by the selected case, module identity, and the difference between an allowed witness and an actual result from the callee.
 
-## Generic records and variants
+### Generic records and variants
 
 A [reading](../examples/contracts/readings.slop) carries one sample of type `T` or one of two empty cases. The verifier gets a layout for each concrete use from the compiler. It checks `Reading[u8]` and `Reading[u16]` separately. Adding a caller at another width creates a new proof obligation.
 
@@ -1042,7 +1061,7 @@ In `out == Sample(n)`, the type of `out` selects the constructor. A containing f
 
 Plain records compare field by field. Private constructors stay unavailable in contracts. The [tests](../lab/test_data_contracts.py) cover nested records, imports, cache reuse and a [counter that wraps too early](../tools/focus.md#prove-a-generic-variant). The compiled counters match the expected result for all 256 byte values and all 65,536 unsigned 16-bit values.
 
-## Generic function proofs
+### Generic function proofs
 
 The [generic first-element query](../examples/contracts/generic_first.slop) has one definition and two callers. The verifier checks both `first[u16]` and `first[u32]`. These results cover every valid input for the listed specializations. A different type needs its own check.
 
@@ -1052,7 +1071,7 @@ In a contract, `T.min` and `T.max` give the bounds of the concrete integer type 
 
 [The tests](../lab/test_generic_contracts.py) check inferred and explicit types, calls through another template, mutation, failed edits, effect changes and replay. [The walkthrough](../tools/focus.md#prove-a-generic-function) shows why one successful specialization can leave a bug undetected.
 
-## Explicit arithmetic and propagation
+### Explicit arithmetic and propagation
 
 Use [the native operators](card.md#choose-an-overflow-policy) in a function body. Keep mathematical arithmetic in contracts. For operands of the same integer type, let `v` be the exact mathematical answer and `L` and `H` the smallest and largest representable values.
 
@@ -1064,7 +1083,7 @@ A postfix `?` returns the original error payload, even when the enclosing functi
 
 [Try an edit](../tools/focus.md#prove-an-overflow-policy) that changes the result of an overflowing multiplication. [The tests](../lab/test_integer_contracts.py) also exercise two failing operands, skipped calls, record invariants and a combination of all three policies on every byte input. [Separate arithmetic checks](../bootstrap/README.md#runtime-checks) cover a model of the C helpers. The Focus proof itself stops at the checked Slop bodies.
 
-## Variable operands
+### Variable operands
 
 The [area example](../examples/contracts/area.slop) multiplies two independent dimensions. Widening both first lets the verifier establish the exact result for every pair of `u32` inputs. Ordinary `*` still needs a proof that the product fits in its type. The [explicit policies](#explicit-arithmetic-and-propagation) can describe a product that overflows, even by several multiples of the type's range.
 
@@ -1074,7 +1093,7 @@ The [signed example](../examples/contracts/split.slop) returns a separate error 
 
 Nonlinear queries can hit the solver budget and block the proof. A narrower precondition or a more explicit case split can help, as long as every caller can meet the new requirement.
 
-## When the solver gives up
+### When the solver gives up
 
 Slop measures solver work in Z3 steps, so a busy computer still does the same amount of work even if it takes longer. The first try on each question normally gets 100,000 steps with seed 0. Some checks can also [split a claim across return paths](#proofs-with-many-branches) or look for a small counterexample. If the question stays open, Slop [tries again](../lab/second_tries.py) in a fresh Z3 context.
 
@@ -1096,11 +1115,11 @@ For a source question that stays open, Slop can also try [local proof search](#l
 
 An unresolved source question has code `unknown`. When checking the body, `--json` reports the open `obligation` and suggests a next step in `help`. A `detail` value of `steps`, `memory`, or `function` shows which limit was hit. On a successful check, `retry_routes` lists any retry methods that supplied answers during that run (`z3` or `local_ranges`). The [proof cache](#when-a-proof-can-be-reused) keeps only successful proofs and checks the solver settings before reusing them.
 
-For a worked example, see [how to help Slop prove a claim about multiples](../GUIDE.md#when-the-solver-gives-up). The [tests](../lab/test_second_tries.py) compare random integer expressions with their word forms, check each use of a range fact and exercise the step and memory limits.
+For a worked example, see [how to help Slop prove a claim about multiples](../docs/verification.md#when-the-solver-gives-up). The [tests](../lab/test_second_tries.py) compare random integer expressions with their word forms, check each use of a range fact and exercise the step and memory limits.
 
-## Bitwise operations
+### Bitwise operations
 
-The [flag example](../GUIDE.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. It leaves a contract without types, so the [verifier](../lab/bit_logic.py) works them out by the same rules. It does this once, where the clause is written. A recursive call or a proof call can't change the meaning of a clause later.
+The [flag example](../examples/contracts/README.md#prove-a-change-to-flags) uses the same [bitwise operators](card.md#work-with-bits) in its body and contracts. The compiler supplies the machine type of each operation in the body. It leaves a contract without types, so the [verifier](../lab/bit_logic.py) works them out by the same rules. It does this once, where the clause is written. A recursive call or a proof call can't change the meaning of a clause later.
 
 An operand keeps its own type. This includes a name from a `match`, a `ghost`, a cell of a subrange and the result of a helper. The index of `all` is a `usize`, like the index of a loop. A literal takes its type from its context, as in `out==~0` or `out==(if ready then ~0 else 0)`. If nothing around it has a type, it is a `usize`, or an `i64` if it is negative. The number inside a conversion has no context, so `u8(~0)` asks whether `usize.max` fits in a byte. Write `~u8(0)` to choose eight bits. Slop checks that an integer expression fits the type you name.
 
@@ -1116,7 +1135,7 @@ If the solver cannot decide a scalar question, the verifier can test small concr
 
 The [source tests](../lab/test_bit_contracts.py) check both expression builders, compare small words with direct calculations and try failing edits. The [runtime proof](../lab/prove_integers.py) checks the C helpers against fixed-width bit operations. The separate checks on [linked code](#linked-integer-checks) still depend on the instructions the compiler chooses.
 
-### Bits at any position
+#### Bits at any position
 
 The rules above suit masks that are known in advance. They can't say much about bit `k` of `a|b` if `k` can be any position. So if a function calls `mark_byte`, `mark_any` or `trailing_zeros`, or shifts a `u64` by a computed amount, [other rules](../lab/bit_sets.py) apply to all its `u64` values. The same goes for a function that calls another with one of these operations in its contract, or uses a record with one in its [`where` rule](#private-record-invariants). The other functions in the program keep the ordinary rules.
 
@@ -1128,7 +1147,7 @@ A `u64` that is only known as a number keeps the ordinary rules. That includes a
 
 The [tests](../lab/test_bit_sets.py) compare the value and each bit of every operation with Python's integers, for all pairs of 8-bit words and in random programs with 64-bit words. They also check that a false claim leads to an input that breaks it. The [CSV reader](../apps/csv/window.slop) has a larger example. It finds the ends of fields in 64 bytes at once, and its [proof](../lab/test_csv_window.py) rejects 17 planted mistakes. The proof trusts the C code behind the three operations. [Tests](../bootstrap/test_marks.py) compare it with a loop over single bytes.
 
-## Signed arithmetic
+### Signed arithmetic
 
 [Distance](../examples/contracts/distance.slop) checks two ways a calculation can fail. The difference might overflow. It can also equal `i16.min`, which cannot be negated in `i16`. The contract states the exact mathematical distance on success and when to report an error.
 
@@ -1138,7 +1157,7 @@ In a contract, `/` rounds down and `%` gives a nonnegative remainder. Both requi
 
 The [signed tests](../lab/test_signed_contracts.py) prove the division identity and the remainder's sign and size without using `trunc_div` or `trunc_rem`. They compare native results for all 65,279 valid signed byte pairs and check both overflow traps.
 
-## Private record invariants
+### Private record invariants
 
 In the [status proof](../examples/contracts/status.slop), `where 100 <= code < 600` describes the valid values of a `Status`. The field names are in scope in this clause. First, the verifier checks that the rule can evaluate safely for every possible set of fields. For instance, `where x.len>0 && x[0]==65` checks the length before reading a byte. Swapping those two checks fails on empty input. Focus also checks that at least one value can satisfy each rule, including those on nested fields. An impossible rule or unknown result stops the proof, even for an unused type.
 
@@ -1148,7 +1167,7 @@ For `Result[T,E]`, the verifier tracks which case is active and checks each arm 
 
 Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [tests](../lab/test_invariants.py) compare the executable definitions in the proof files with those in the native example, after removing logical clauses and adjusting the import path. Verified builds check these clauses. The runtime guard remains in the executable code.
 
-## When a proof can be reused
+### When a proof can be reused
 
 Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks and rebuilds the call graph. The cache also tracks groups of recursive functions and their stack allowances. A change that creates a cycle can require a new proof of an unchanged caller.
 
@@ -1163,7 +1182,9 @@ When Focus publishes a proof snapshot, it also tries to clean up private proof t
 
 Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result. The cache stores no [proof certificates](#source-proof-certificates). Leave off `--cache-dir` for a fresh run.
 
-## Heap and stack limits
+## Translated Go runtime proofs
+
+### Heap and stack limits
 
 Suppose a heap has 256 words and the next free word is 192. A request for 64 words fits exactly. A request for 65 fails. Even a request for `usize_max()` must reach the same error without overflowing during the check.
 
@@ -1171,11 +1192,11 @@ Suppose a heap has 256 words and the next free word is 192. A request for 64 wor
 
 Every build with [the Go translator](../tools/ts/translate.py) replays a [64-bit source proof](../tools/ts/translate/bounds-64.proof) without Z3. It [checks the contract](../tools/ts/capacity.py) and [matches the library's C](#check-selected-libraries) to the C in the translated program. A weaker contract stops the build even if it has a valid proof.
 
-[The runtime checks](../GUIDE.md#check-maps-in-a-translated-program) use that contract to prove that `alloc` checks where the available words end and `enter_frame` checks the stack limit. On success each returns the old position and advances it by the requested number of words. On failure, `enter_frame` stops the program with an [assertion](#runtime-assertions) before the position changes, while `alloc` calls `next_part`. `next_part` stops the program too, unless [copies of the program](../bootstrap/README.md#build-one-result-together) are sharing the heap. When they are, it takes a new part of the heap for this copy, and the checks prove that the part is large enough for the request. `leave_frame` restores the saved position.
+[The runtime checks](../docs/development.md#check-maps-in-a-translated-program) use that contract to prove that `alloc` checks where the available words end and `enter_frame` checks the stack limit. On success each returns the old position and advances it by the requested number of words. On failure, `enter_frame` stops the program with an [assertion](#runtime-assertions) before the position changes, while `alloc` calls `next_part`. `next_part` stops the program too, unless [copies of the program](../bootstrap/README.md#build-one-result-together) are sharing the heap. When they are, it takes a new part of the heap for this copy, and the checks prove that the part is large enough for the request. `leave_frame` restores the saved position.
 
 The checks assume that the initial allocation succeeds, the heap and stack do not overlap and callers release frames in order. They trust the reviewed word and assertion helpers, and [the C code](../bootstrap/sharing.h) that gives each copy its own part of the heap. The functions that start and end sharing, `open_heap`, `own_part` and `close_heap`, are reviewed and tested but not proved. They leave open how much memory a program needs and whether every caller requests the right amount.
 
-## Slice offsets in translated programs
+### Slice offsets in translated programs
 
 The Go translator uses [`std.offsets`](../std/offsets.slop) to calculate addresses in bytes or words. Its three public functions accept every value of their input types.
 
@@ -1183,15 +1204,15 @@ The Go translator uses [`std.offsets`](../std/offsets.slop) to calculate address
 - `subspan` checks the capacity. A range can extend beyond the current length, and a third index can lower its new capacity. The proof covers the new start, length and capacity.
 - `has_prefix` checks that the slice is long enough to convert to an array.
 
-The first two functions return an error if the original extent overflows. A zero-width element still needs a valid index. In [the byte-read example](../GUIDE.md#read-a-fixed-width-row), the caller also proves that the extent fits the actual data. The checker can apply scalar product rules inside a proof about a slice. When a proof makes a few reads at computed addresses, the checker keeps the facts showing when two addresses refer to the same cell. Small candidate values can suggest a witness, and any witness must still pass the full array check.
+The first two functions return an error if the original extent overflows. A zero-width element still needs a valid index. In [the byte-read example](../examples/contracts/README.md#read-a-fixed-width-row), the caller also proves that the extent fits the actual data. The checker can apply scalar product rules inside a proof about a slice. When a proof makes a few reads at computed addresses, the checker keeps the facts showing when two addresses refer to the same cell. Small candidate values can suggest a witness, and any witness must still pass the full array check.
 
 Every build replays the [64-bit proof](../tools/ts/translate/offsets-64.proof) and matches the module's generated C. The [translator](../tools/ts/capacity.py) separately checks the public interface and the syntax of the runtime calls. For example, passing capacity instead of length from `item` to `cell` stops the build. To change a body, regenerate the proof with `./slop certify std/offsets.slop --library element_at --no-z3 -o tools/ts/translate/offsets-64.proof` on a 64-bit host. Changes to the public types or contracts need a review of `OFFSETS_INTERFACE` as well.
 
 These checks rely on the caller to supply the right base, size and width for a live allocation. The remaining generated code still uses `--no-verify`. The Go comparison checks appends of zero-size elements at the largest signed length. Growth has proofs of its own for [bytes](#packed-bytes-in-translated-programs) and for [elements that fill whole words](#whole-word-slices-in-translated-programs).
 
-## Packed bytes in translated programs
+### Packed bytes in translated programs
 
-A Go byte slice can start at any address, but the translator stores eight bytes in each 64-bit word. Copying a slice can mean building one word out of two, and writing a byte has to keep the other seven. [The runtime checks](../GUIDE.md#check-maps-in-a-translated-program) cover the Slop functions that do this work.
+A Go byte slice can start at any address, but the translator stores eight bytes in each 64-bit word. Copying a slice can mean building one word out of two, and writing a byte has to keep the other seven. [The runtime checks](../docs/development.md#check-maps-in-a-translated-program) cover the Slop functions that do this work.
 
 The [checker](../lab/ts_bytes.py) first proves that four small functions agree on what the heap holds. `byte_at` reads the byte at an address and `put_byte` changes that byte alone. `eight_at` and `four_at` read bytes from low to high. They touch a second word only when the bytes reach into it, so a read at the very end of the heap stays inside.
 
@@ -1212,7 +1233,7 @@ Each loop needs a proof for one step from any starting point. The finished part 
 
 The proof assumes that the capacity of each slice lies inside a live block, that unused heap words are still zero and that text lives outside the heap. It also assumes that both positions of a swap lie inside the slice and that a slice never grows by a negative count. It does not check whether the generated code that calls these functions meets those assumptions, or how the runtime stores a finished text. The [tests](../lab/test_ts_bytes.py) compile the same functions and run 6,000 random operations. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one that reads an extra word for four bytes at the end of the heap. An earlier version did this and stopped the program.
 
-## Whole-word slices in translated programs
+### Whole-word slices in translated programs
 
 Most Go slices hold numbers, pointers, text or structs. Each element fills one or more 64-bit words, or takes no space at all. The runtime handles all of them with the same functions and passes the width of an element in words. Addresses then depend on a length times a width, and solvers struggle with products of two unknowns.
 
@@ -1231,9 +1252,9 @@ As with bytes, each claim covers every word of the heap. The functions stop a pr
 
 The proof assumes that the capacity of each slice lies inside a live block and that unused heap words are still zero. It also assumes that both positions of a swap lie inside the slice and that a slice never grows by a negative count. Appending single elements calls the proved function to grow the slice, but the translator writes the code that stores those elements, and this proof does not cover that code. The [tests](../lab/test_ts_slices.py) compile the same functions and run 6,000 random operations on elements of zero, one, two and five words. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one whose capacity grows too slowly.
 
-## Map writes in the translated runtime
+### Map writes in the translated runtime
 
-[Run the map checks](../GUIDE.md#check-maps-in-a-translated-program) to verify selected Slop helpers in the [Go translator](../tools/ts/translate/README.md). The [checker](../lab/prove_ts_maps.py) reads the selected definitions from [runtime.slop](../tools/ts/translate/runtime.slop) with Slop’s native parser. It type-checks them together and asks Z3 to find a counterexample to each claim. Each case needs a reachable starting state. An unknown answer or an operation outside the [supported expressions](../lab/ts_heap.py) stops the check.
+[Run the map checks](../docs/development.md#check-maps-in-a-translated-program) to verify selected Slop helpers in the [Go translator](../tools/ts/translate/README.md). The [checker](../lab/prove_ts_maps.py) reads the selected definitions from [runtime.slop](../tools/ts/translate/runtime.slop) with Slop’s native parser. It type-checks them together and asks Z3 to find a counterexample to each claim. Each case needs a reachable starting state. An unknown answer or an operation outside the [supported expressions](../lab/ts_heap.py) stops the check.
 
 A map has an eight-word header, an array of entries and, when it can hold more than eight entries, a lookup table. Every table word holds two 32-bit entry numbers. Zero means an empty slot. Deleted entries also have a separate set of bits.
 
@@ -1250,7 +1271,7 @@ The starting map must have a valid layout. Its blocks must fit in the heap, be d
 
 [Regression tests](../lab/test_prove_ts_maps.py) confirm that the checker catches a missing table guard, a shifted slot offset and the old zero-width calculation. The checks cover these helpers under their stated assumptions. They do not prove that every caller meets those assumptions, that the heap always has room or that the entire translated compiler is correct.
 
-### Map growth and memory reuse
+#### Map growth and memory reuse
 
 When a map fills up, it can remove deleted entries to reuse its current capacity or double that capacity. The [growth checks](../lab/ts_growth.py) follow the Slop code that chooses the new capacity. The first allocation holds two entries. A request above 2³¹ entries stops before allocation. If growth succeeds, at least one entry fits after the live ones.
 
@@ -1260,7 +1281,7 @@ The proof assumes each free block appears once, in the correct list. Free blocks
 
 If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. An [iterator](#map-iteration-after-cleanup) uses those counts to resume at the right position.
 
-### Map lookup and deletion
+#### Map lookup and deletion
 
 Suppose two keys start at the last slot of a table. The first takes that slot and the second wraps around to slot zero. Deleting the first key marks its entry as deleted and leaves its number in place. A search for the second key can still reach slot zero. Writing zero in the last slot instead would stop the search too early.
 
@@ -1276,7 +1297,7 @@ The proof assumes a single writer, unique live keys and a valid starting table. 
 
 The [native test](../lab/test_ts_lookup.py) compares insertions, lookups, deletions and clears with a Python dictionary. It chooses keys that collide at the last slot and checks both the previous value and the number of live entries after each operation.
 
-### Map iteration after cleanup
+#### Map iteration after cleanup
 
 A loop over a map can delete entries and add new ones. When the runtime removes deleted entries to make room, the surviving entries move. If a loop has visited five entries and only three of those survive, its next search should start after the third survivor.
 
@@ -1288,9 +1309,11 @@ The proof assumes the saved position and cleanup record belong to the same map a
 
 The [cursor tests](../lab/test_ts_iteration.py) interleave cleanups of two maps. The [Go comparison](../tools/ts/translate/testdata/basics/main.go) inserts and deletes a temporary key 3,010,000 times inside one iteration. The old recursive walk hit the recursion limit on that example.
 
-## Report storage and cleanup
+## Standalone proof jobs and runtime models
 
-Run `make prove-report` after [setting up the lab](../GUIDE.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The standalone example can still run with `--no-verify`.
+### Report storage and cleanup
+
+Run `make prove-report` after [setting up the lab](../docs/development.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The standalone example can still run with `--no-verify`.
 
 The [reader](../lab/report_flow.py) asks for the generated C and the function index for native and `wasm32-wasi` builds. It recognizes the complete bodies of three specialized consumers and their example caller. Each consumer creates a view in the block around its loop. The only reads through that view are its length and an indexed copy of a request. The callbacks get plain values. The view goes out of scope before a successful return, and the error path returns just a row index.
 
@@ -1313,7 +1336,7 @@ The job checks 36 loop obligations for each native word width (32 and 64 bits) a
 
 [Mutation tests](../lab/test_prove_report.py) rebuild the compiler with the cleanup for `?` removed. The resulting proof fails on an overflow after a successful append. They also test shallow copies, wrong bounds, view escapes and missing caller cleanup. [Native tests](../bootstrap/test_iter.py) trace allocations and exercise both early exits. The [WebAssembly tests](../tools/test_wasm.py) compare execution with native output.
 
-## Checked folds over borrowed slices
+### Checked folds over borrowed slices
 
 Run `make prove-stream` to check [the original sum](../examples/pipeline.slop) and [the version that reports the row](../examples/row_error.slop). Each adds the even elements of a read-only `[u32]` slice. If the exact sum fits, the result is `Ok(sum)`. Otherwise the fold returns `Err` at the first addition that would overflow. The indexed version keeps `Overflow` and the zero-based index in the supplied slice. Odd elements still count toward that index.
 
@@ -1325,7 +1348,7 @@ Z3 checks 12 obligations on the plain fold and 13 on the indexed fold. It repeat
 
 This experiment uses the [integer](../lab/prove_integers.py) and [vector](../lab/prove_vector.py) helper models. It assumes a valid immutable slice, four-byte elements, matching pointer and word widths, and correct tag and payload layouts. It trusts the readers, hand translation, C arithmetic and Z3. It leaves arbitrary callbacks, compilers and machine code unproved. `focus --prove` still excludes loops.
 
-## UTF-8 and text slices
+### UTF-8 and text slices
 
 Run `make prove-text` to check the [UTF-8 reader](../bootstrap/runtime.h) and [text operations](../std/text.slop) in the native and WebAssembly translations of [the example](../examples/text.slop). The [model](../lab/prove_text.py) reads selected comparisons and constants from the C code and checks the rest against a reviewed digest.
 
@@ -1341,7 +1364,7 @@ The same job checks [streaming validation](../std/utf8.slop). The [incremental m
 
 [Execution tests](../bootstrap/test_utf8_stream.py) try all split positions in every scalar, including empty chunks. They feed each two-byte input one byte at a time and compare the result with whole-input validation. They also check errors across a 64 KiB read boundary and counters near `usize_max()`.
 
-## Publishing a new file
+### Publishing a new file
 
 A short write succeeds for only part of the data. If a write accepts 3 bytes out of 10, the next request must start at byte 3. `make prove-copy` checks that step and the decision to publish the finished file. It uses the native translation of [the copy example](../examples/copy_file.slop) and the [Linux output helpers](../bootstrap/file_sink.h).
 
@@ -1359,7 +1382,7 @@ The [tests](../lab/test_prove_copy.py) require counterexamples for 29 changes, i
 
 The proof assumes valid bytes, serialized handle use, normal scope cleanup and a trusted local directory. Reads supply the stream and writes accept the prefix they report. A close consumes its descriptor. The filesystem must honor no-replace renames. Only `EIO` and `EINTR` can hide a successful rename in this model. The checks rely on the translation into solver logic, C and runtime semantics and Z3. Allocation, path lookup, compiler and kernel correctness, termination and power loss stay outside the proof.
 
-## History search and reference counts
+### History search and reference counts
 
 Run `make prove-history` to check the arithmetic behind [`std.history`](../std/history.slop). The [model](../lab/prove_history.py) reads selected comparisons and count changes from Slop and the stamp guard from C. It checks the rest of those definitions against a reviewed digest. Any change outside the recognized expressions needs a fresh review.
 
@@ -1367,7 +1390,7 @@ The 19 checks at each of 32 and 64 bits distinguish a page's inclusive highest k
 
 The model assumes sorted nonempty pages, correct directory boundaries, one link per page per directory, one release per link, serialized publication and valid vector operations. It trusts the hand translation and Z3. The [execution tests](../bootstrap/test_history.py) check how the code builds and retires pages. Directory construction, allocation, destructors and general memory safety remain open proof obligations. The separate `focus --prove` profile rejects opaque records.
 
-## Parallel chunk proofs
+### Parallel chunk proofs
 
 The native [`sum_chunks` runtime](../bootstrap/chunks.h) gives each worker a nonempty part of the input, an absolute byte offset and the same immutable context. A chunk ends immediately after a delimiter at or past 256 KiB, or at the end of the input. Empty input calls no worker and contributes zero. The calling thread participates even if a thread launch fails.
 
@@ -1385,7 +1408,7 @@ The same command runs five more checks at each width for failed visits. They che
 
 **What remains trusted.** The model assumes valid storage, correct synchronization, successful allocation where needed and agreement between the model and the C runtime. It proves safety of claims and publication under those assumptions. It leaves OS scheduling, eventual completion, delivery of bytes and signals, and the implementation of the thread primitives open. WebAssembly builds reject `sum_chunks`.
 
-## Supervised chunk results
+### Supervised chunk results
 
 [`try_sum_chunks`](../bootstrap/supervised_chunks.h) uses the same chunk boundaries and sum rules as [`sum_chunks`](#parallel-chunk-proofs). Each pure worker runs in a separate process with a read-only view of the input. The dispatcher sends the two byte offsets of a chunk and accepts its result in input order. It needs both a matching publication and an acknowledgement. It never sends the same job twice.
 
@@ -1395,7 +1418,7 @@ Run `make prove-receipts` for 32-bit and 64-bit targets. The [model](../lab/prov
 
 The proof assumes the runtime follows the model, including how each slot maps to its submitted range. It also assumes valid storage, successful synchronization and enough memory. It cannot promise that a worker replies, that a blocked process will finish or that the dispatcher survives a crash. WebAssembly builds reject this operation.
 
-## Ordered worker receipts
+### Ordered worker receipts
 
 `make prove-workers` checks the [worker protocol model](../lab/prove_workers.py) on 32-bit and 64-bit targets. It reads selected ticket, sequence, publication and overflow checks from [the C runtime](../bootstrap/workers.h) and [the list consumer](../examples/worker_filter.slop). It checks the rest of those sources and [the Slop library](../std/workers.slop) against a reviewed digest.
 
@@ -1405,7 +1428,9 @@ The model assumes one serial dispatcher, exclusive ownership of each active tick
 
 [The execution tests](../bootstrap/test_workers.py) interrupt real processes before and after publication. A test hook appends and syncs a journal entry after sending a publication, then kills the child before acknowledgement. The dispatcher returns an uncertain receipt. The journal shows one write. This test leaves durable delivery across dispatcher crashes as a separate problem.
 
-## What a contract means
+## Semantics and background
+
+### What a contract means
 
 The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop). Focus also checks the [version with callers](../examples/contracts/payment.slop). The rest of this section describes the broader design, including features outside today's proof profile.
 
@@ -1428,7 +1453,7 @@ Reason about a call as a pure state transformation. At entry call the values `s0
 - A record's `where` clause is a construction and visibility invariant. Open it only under exclusive access. Re-establish it before exposing the record, borrowing the whole record, invoking an observer or leaving via any exit. An error result does not roll back earlier writes. The [meter example](../examples/meter.slop) computes its fallible value before the first write and explicitly promises unchanged state on error.
 - The total proof profile accepts deterministic code with a finite value model, exclusive state, local computation and verified callees. In that profile there is no ambient I/O, allocation, synchronization, suspension, unproved foreign dependency or divergence. The wider language still requires static type, ownership and machine-safety checks. Resource exhaustion and hardware faults are outside the functional theorem.
 
-## Small proof core
+### Small proof core
 
 The following rules describe the proposed verifier. The native [disk cache](../bootstrap/README.md#persistent-native-cache) stores generated C and information for rechecking functions. It stores no proofs.
 
@@ -1478,7 +1503,7 @@ The checker's deterministic policy should pin solver build, target, seed, assert
 
 The trusted base includes the front end, ownership and effect rules, obligation generator and solver. Correct execution also requires correct lowering, backend, target and boundary implementations. For linear integer questions, [certificate replay](#source-proof-certificates) can check the answers independently of the solver. The lab still trusts its encoding. It proves neither the compiler nor general memory safety.
 
-## A model edits one body
+### A model edits one body
 
 An editor can hide most of the program. The checker must still know all of it.
 

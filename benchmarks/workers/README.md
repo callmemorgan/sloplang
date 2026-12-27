@@ -4,7 +4,7 @@
 
 ## Run it locally
 
-Use 64-bit Linux, a C compiler and the [development environment](../../GUIDE.md#development-setup). Run these commands from the repository root. Set `CC=clang` to repeat a comparison with Clang.
+Use 64-bit Linux, a C compiler and the [development environment](../../docs/development.md#development-setup). Run these commands from the repository root. Set `CC=clang` to repeat a comparison with Clang.
 
 ```sh
 make check

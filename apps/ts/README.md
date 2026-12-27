@@ -32,7 +32,7 @@ To check the [saved proof](utf8-64.proof) on a 64-bit target, run this from the 
 ./slop certify apps/ts/utf8.slop --library char_at --recheck apps/ts/utf8-64.proof
 ```
 
-On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../../GUIDE.md#development-setup), try accepting one more leading byte.
+On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../../docs/development.md#development-setup), try accepting one more leading byte.
 
 ```sh
 ./slop focus char_at --file apps/ts/utf8.slop --prove \

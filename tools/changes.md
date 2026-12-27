@@ -87,4 +87,4 @@ Without `--strict`, the exit code is 0 whenever there's a report. It's 2 if ther
 - `--std-root DIR` sets the standard library. If that folder is inside the root, each version uses its own.
 - `--jobs N` runs up to `N` tests at once, and `--timeout MS` stops a test after that many milliseconds.
 
-You need Git and Python. Tests also need a C compiler. If Z3 isn't installed, Slop uses its [own prover](../GUIDE.md#build-without-z3-or-a-saved-proof), which can prove less.
+You need Git and Python. Tests also need a C compiler. If Z3 isn't installed, Slop uses its [own prover](../docs/verification.md#build-without-z3-or-a-saved-proof), which can prove less.

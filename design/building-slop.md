@@ -4,7 +4,7 @@ How do we tell whether a compiler change worked? These engineering notes explain
 
 [Repair tests](#1-check-the-behavior-of-a-repair) · [Diagnostics](#2-give-the-model-one-actionable-error) · [Compiler data](#5-replace-fragile-compiler-representations) · [Focus](#6-run-focus-in-slop) · [Cached builds](#check-a-build-against-a-clean-process) · [Proofs](#prove-a-real-compiler-loop)
 
-Start with [`make check`](../README.md#build-and-run). For the Python checks, install the [development dependencies](../GUIDE.md#development-setup). See the [roadmap](roadmap.md) for open work.
+Start with [`make check`](../README.md#build-and-run). For the Python checks, install the [development dependencies](../docs/development.md#development-setup). See the [roadmap](roadmap.md) for open work.
 
 ## 1. Check the behavior of a repair
 

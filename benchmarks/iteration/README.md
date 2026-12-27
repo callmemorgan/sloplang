@@ -4,7 +4,7 @@ The [report](../../examples/report.slop) reads decoded rows with an unsigned sta
 
 ## Reproduce the comparison
 
-On 64-bit Linux with GCC, G++, Rust, GNU binutils and [the development environment](../../GUIDE.md#development-setup), run these from the repository root.
+On 64-bit Linux with GCC, G++, Rust, GNU binutils and [the development environment](../../docs/development.md#development-setup), run these from the repository root.
 
 ```sh
 make check

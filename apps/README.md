@@ -1,21 +1,23 @@
 # Slop command-line tools
 
-Each command-line tool is an ordinary Slop program. Run `./slop TOOL --help` for its options. The [Blood benchmarks](../benchmarks/blood/README.md) cover selected workflows for the original five tools.
+Each tool is an ordinary Slop program. Run `./slop TOOL --help` for its options. The [Blood benchmarks](../benchmarks/blood/README.md) cover selected workflows for the original five tools, and [benchmarks/apps/README.md](../benchmarks/apps/README.md) compares all tools against standard implementations.
+
+[Build and run](../GUIDE.md#build-and-run) · [csv](#csv) · [diff](#diff) · [parallel and xargs](#parallel-and-xargs) · [grep](#grep) · [fd](#fd) · [du](#du) · [jq](#jq) · [awk](#awk) · [TypeScript front end](ts/README.md)
 
 ## Build and run
 
-These tools run on Linux and [macOS on Apple Silicon](../GUIDE.md#apple-silicon). The initial build needs GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works without Python. Run the checks and build the apps from the repository root.
+These tools run on Linux and [macOS on Apple Silicon](../GUIDE.md#apple-silicon). To build them, you need GNU Make, a C11 `cc`, standard shell tools, and either `sha256sum` or `shasum` — no Python required.
 
 ```sh
 make check
 make apps
 ```
 
-After a compatible build, `./slop` runs the compiled binaries directly without Python or recompilation. Rebuild with `make apps` after changing an app.
+Once you have a compatible build, `./slop` runs the compiled binaries directly without recompiling. Run `make apps` again after editing an app.
 
-### Add up failed requests
+### Quick pipeline example
 
-Try three tools together on a small log. Here, `grep` picks out lines with a 4xx or 5xx status in this exact format, `jq` extracts each duration and `awk` counts and sums the values.
+In this example, `grep` matches 4xx and 5xx lines in this format, `jq` extracts each duration, and `awk` counts and sums them (printing `2 190`):
 
 ```sh
 printf '%s\n' '{"status":503,"ms":137}' '{"status":200,"ms":200}' '{"status":404,"ms":53}' |
@@ -24,17 +26,17 @@ printf '%s\n' '{"status":503,"ms":137}' '{"status":200,"ms":200}' '{"status":404
   ./slop awk '{ sum += $1 } END { print NR, sum }'
 ```
 
-You should see `2 190`. The two failed requests took 190 ms in total. Run `make check-apps` to try this example with `fd` to find the log and `du` to measure its directory. The same command tests the other tools offline.
+Run `make check-apps` to run this pipeline alongside `fd` and `du` and test all eight tools offline.
 
 ### Runtime requirements
 
-A shared C runtime handles memory, byte and regex operations, I/O, file traversal and worker threads. Keep memory-mapped files unchanged while a tool is using them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
+A shared C runtime handles memory, byte and regex operations, I/O, directory traversal, and worker threads. Do not modify memory-mapped files while a tool is reading them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
 
-By default, `grep` and `fd` search all depths. Both accept `--max-depth` with values from 0 through 65534, and `fd --exact-depth` uses the same range.
+By default, `grep` and `fd` search to any depth. Both accept `--max-depth` from `0` through `65534`, and `fd --exact-depth` uses the same range.
 
 ## csv
 
-Use [scsv](scsv.slop) to work with CSV files or a stream. Omit the file or use `-` for stdin. The first record supplies column names unless you pass `-n`.
+[`scsv`](scsv.slop) queries and joins CSV files or stdin (omit the file or pass `-`). The first record supplies the column names unless you pass `-n`.
 
 ```sh
 printf 'id,city\n1,"Portland, OR"\n2,London\n3,London\n' > build/cities.csv
@@ -45,20 +47,17 @@ printf 'id,city\n1,"Portland, OR"\n2,London\n3,London\n' > build/cities.csv
 printf 'id,team\n3,blue\n1,red\n' | ./slop csv join --left id build/cities.csv id -
 ```
 
-- `headers -j` prints just the names. `count` prints the number of data records. The example counts three records, even though one city contains a comma.
-- `select` accepts names, one-based numbers and inclusive ranges like `3-1` or `2-`. Use `'!2,4'` to omit columns. Quote a name inside the selector, as in `'"last, first",id'`, to keep a comma or select a numeric name. Select duplicate names by position.
-- `frequency` writes `field,value,count` for every column or the columns chosen by `-s`. Counts start with the most common value. Use `-a` for the least common first, `-l N` to limit each column and `--no-nulls` to skip empty fields. Ties use byte order.
-- `join KEY LEFT KEY RIGHT` indexes the right input and streams the left. Both keys can list several columns. It prints both rows, including both keys, in left input order. Duplicate matches keep their order from the right input. Use `--left` to keep unmatched left rows with empty right fields. An empty key field prevents a match unless you pass `--nulls`. Only one input can be stdin.
-
-The reader accepts LF, CRLF and CR, skips blank lines and removes an initial UTF-8 byte order mark. Write a single empty field as `""`. To change the input or output delimiter, pass `-d` or `-D` with one byte or `'\t'` for a tab. Both default to a comma. CSV output uses LF.
-
-The [reader](csv/records.slop) marks delimiters, quotes and line ends in blocks of up to 64 bytes. Inside a quoted field it can jump straight to the next quote. [One function](csv/window.slop) then works out which marks end a field. Its contract matches a reader that checks one byte at a time, and `make verified-data` proves it for every input. Tests cover the rest of the reader, including quoted fields that span two reads. The proof covers only that function and its helpers. `make apps` doesn't run proofs. If you build scsv with `./slop build`, pass `--partial` or `--no-verify`.
-
-The reader keeps an unfinished record across reads. If quotes are malformed or field counts differ, scsv prints the record number and exits with status 2. Earlier rows may already be on stdout. Memory use depends on the largest record. Frequency tables also hold distinct values, and joins keep an index of the right input.
+- **Subcommands:**
+  - `headers -j` prints only the column names, and `count` counts data records (3 in the example above, even with a comma inside quotes).
+  - `select` accepts column names, 1-based numbers, inclusive ranges (`3-1`, `2-`), exclusions (`'!2,4'`), and quoted names (`'"last, first",id'`). Select duplicate names by position.
+  - `frequency` outputs `field,value,count` for every column (or only `-s` columns), most common first (`-a` for least common first, `-l N` to cap rows per column, and `--no-nulls` to skip empty fields). Ties are broken in byte order.
+  - `join KEY LEFT KEY RIGHT` indexes the right input and streams the left. Keys can list multiple columns. The output keeps both rows (including both keys) in left-input order and preserves right-input order on duplicate matches. Pass `--left` to keep unmatched left rows with empty right fields. Empty key fields do not match unless you pass `--nulls`, and only one input can be stdin.
+- **Format & limits:** Accepts LF, CRLF, and CR line endings, skips blank lines, strips an initial UTF-8 BOM, and writes LF. Write a single empty field as `""`. Override input and output delimiters with `-d` and `-D` (one byte or `'\t'`). Unfinished records carry across reads. Malformed quotes or mismatched field counts print the record number and exit 2 (earlier rows may already have been written to stdout). Memory use grows with the largest record; `frequency` also holds distinct values, and `join` indexes the right input.
+- **Proof scope:** [csv/records.slop](csv/records.slop) marks delimiters, quotes, and line ends up to 64 bytes at a time, jumping straight to the next quote inside quoted fields. `make verified-data` proves that [csv/window.slop](csv/window.slop) matches a byte-by-byte reader on every input; tests cover the rest. Because `make apps` skips proofs, pass `--partial` or `--no-verify` when building `scsv` with `./slop build`.
 
 ## diff
 
-[`sdiff`](sdiff.slop) compares two files and prints a unified patch. Pass `-` to read one input from stdin. It exits with 0 when the files match, 1 when they differ and 2 on error. Both comparisons below return 1.
+[`sdiff`](sdiff.slop) compares two files and prints a unified patch (`-` reads one input from stdin). It exits `0` when the files are identical, `1` when they differ, and `2` on error.
 
 ```sh
 printf 'red\nblue\n' > build/before
@@ -67,15 +66,13 @@ printf 'red\ngreen\n' > build/after
 ./slop diff --json build/before build/after
 ```
 
-Use `-U N` to set the context size and pass `-L NAME` twice to label the old and new files. A tab ends the file name in a label, and any date or revision after it is printed as is. Use `-q` for a brief report, `-s` to report identical files or `--stat` to count added and removed lines. In patch mode, a NUL byte triggers a binary file notice unless you pass `-a`.
-
-`--json` returns line counts and an ordered list of `edits`. Each edit replaces the original bytes from `start` up to `end`, excluding `end`. Offsets start at zero. Encode `text` as UTF-8 or decode `hex` when a replacement contains invalid UTF-8. Apply edits from last to first so the offsets stay valid. In the example, replacing bytes 4 through 7 with `green` leaves the final newline in place.
-
-The [line comparison](diff/edit.slop) holds both files and uses linear working space. For very different files it can split the search around a shared line. Pass `--minimal` to request a shortest sequence of line insertions and deletions. This can take much longer.
+- **Patch options:** `-U N` sets the context size, and two `-L NAME` flags label the old and new files (text after a tab is printed verbatim). `-q` prints a brief notice, `-s` reports identical files, and `--stat` counts added and removed lines. NUL bytes trigger a binary notice unless you pass `-a`.
+- **JSON output:** `--json` reports line counts and ordered `edits` with 0-based `[start, end)` byte offsets (`text` for UTF-8, or `hex` for invalid UTF-8). Apply edits from last to first so earlier offsets stay valid.
+- **Algorithm:** [diff/edit.slop](diff/edit.slop) holds both files in linear working space and can split very different inputs around a shared line. `--minimal` requests a shortest edit sequence (which can be much slower).
 
 ### Compare Slop programs
 
-Use `--slop` to see which declarations changed and who calls them. Add `--checked` to check both programs and compare their inferred effects. Neither command runs the programs.
+`--slop` lists changed declarations and their direct callers; `--checked` also type-checks both revisions and compares their inferred effects. Neither mode runs the programs.
 
 ```sh
 printf '%s\n' 'fn emit()->Unit = ()' 'fn main()->Unit = emit()' > build/a.slop
@@ -84,21 +81,17 @@ printf '%s\n' 'fn emit()->Unit = print_num(1)' 'fn main()->Unit = emit()' > buil
 ./slop diff --checked --json build/a.slop build/b.slop
 ```
 
-Here `emit` gained the `io` effect. The checked report also marks `main` as `affected` because it calls `emit`, even though its own text stayed the same.
+In this example, `emit` gains the `io` effect, so `main` is marked `affected` even though its text did not change.
 
-- [Focus](../tools/focus.md#export-declarations) matches declarations by name in the two entry files. A rename appears as a removal and an addition. Each report lists direct callers in the same file, including functions that pass a callback or use a constructor.
-- The comparison uses exact source bytes within each declaration. A change to a public function header or a public type counts as a public interface change, including edits to spacing inside the header. Imports, comments between declarations and reordering still appear in the byte diff.
-- With `--json`, the report adds `checked` and `symbols` to the edits. Each changed symbol has a `before` and `after` entry, with `null` for an absent declaration. An empty effects list means the function was checked and has no effects. A `null` value means there is no inferred result.
-- `--checked` implies `--slop` and needs two complete programs. It exits with 1 if an imported change affects a function in the entry file, even if `equal` is true for the file bytes. For drafts, use `--slop` alone. It needs valid syntax and imports and accepts an empty file for additions or removals.
-- `--checked` doesn't prove contracts. It skips them, including contracts in imported modules, and checks types, ownership, and effects instead. The JSON report includes `"verification":"disabled"`. Use `./slop check` to prove a program. A changed contract in either compared file counts as a changed declaration, and as a public interface change if the function is public. Changes to contracts in imported modules are not reported.
-
-Each file uses its own directory for project imports. A revision piped through `-` uses the other file's path. Use `--root DIR` or `--std-root DIR` to override the roots for both revisions. Slop analysis uses the compiler next to `sdiff` or the path in `SLOPC`. Each compiler run has a 60-second deadline and a 1 MiB limit per output stream.
+- Declarations are matched by name via [Focus](../tools/focus.md#export-declarations), so renames appear as a removal and an addition. Direct callers in the same file are listed as well, including callbacks and constructors.
+- Each declaration is compared by its exact source bytes. Edits to a public function header (even spacing) or a public type count as public interface changes. Imports, comments between declarations, and reordering remain in the byte diff.
+- `--json` adds `checked` and `symbols` (`before`/`after`, or `null` when absent; an empty effect list means the symbol was checked and has no effects, while `null` means there is no inferred result).
+- `--checked` implies `--slop`, requires two complete programs, and exits 1 if an imported change affects an entry function even when `equal` is true. It does **not** prove contracts (`"verification":"disabled"`), though contract changes in either compared file still count as changed declarations (and as public interface changes when public). Contract changes in imported modules are not reported; use `./slop check` for proofs.
+- For drafts, use `--slop` on its own (it requires valid syntax and imports, and accepts empty files). Each file uses its own directory for project imports (stdin `-` uses the other file's path), or you can override both with `--root DIR` or `--std-root DIR`. Slop analysis uses the adjacent compiler or `SLOPC`, with a 60-second deadline and a 1 MiB limit per output stream.
 
 ## parallel and xargs
 
-[`sparallel`](sparallel.slop) starts a job for each input line or each item after `:::`. By default, up to four jobs run at once, and the runner prints each job's output together when it finishes. Use `-j N` to set the worker count and `-k` to print results in input order.
-
-Try counting the records in two CSV files at once. The first count should be 2 and the second should be 1. Diff stays silent when the counts match.
+[`sparallel`](sparallel.slop) starts one job per input line or per item after `:::`. Up to 4 jobs run at once by default, printing each job's output together once it finishes (`-j N` sets the worker count, and `-k` preserves input order).
 
 ```sh
 printf 'id,name\n1,Ada\n2,Lin\n' > build/east.csv
@@ -108,7 +101,7 @@ printf '2\n1\n' > build/expected
 ./slop diff build/expected build/counts
 ```
 
-For a stream of filenames, pass `-0` to keep spaces and newlines inside each name. The [same runner](parallel/dispatch.slop) accepts `./slop xargs` or `build/sparallel --xargs`. In this mode, `-P` sets the worker count and `-n` limits the items per command.
+Use `-0` to keep spaces and newlines inside item names. The [same runner](parallel/dispatch.slop) handles `./slop xargs` (`build/sparallel --xargs`), where `-P` sets the worker count and `-n` limits items per command:
 
 ```sh
 printf '%s\0' build/east.csv 'build/west side.csv' |
@@ -117,146 +110,118 @@ printf 'alpha\nbeta\n' | ./slop parallel --pipe -k tr a-z A-Z
 ./slop parallel --dry-run printf '%s\n' '{#} {}' ::: 'two words' 'a;b'
 ```
 
-### Choose how to pass the input
+### Passing input
 
-- Use an executable path or a command on `PATH`. Put runner options before the command. The runner passes literal arguments and never evaluates a shell command string. Only run commands you trust. The children have the same access to files as the caller.
-- With `parallel`, `{}` stands for the item and `{#}` for the job number, starting at 1. Use `-I STRING` to choose a different item marker. If a template argument contains the marker, the runner repeats that argument for each item in the group. Without an item marker, it appends the items. Empty input runs no jobs. A blank item still gets a job. Pass `-r` to `parallel` to skip empty or whitespace-only items, as GNU parallel does. With `--pipe`, `-r` drops blank records. `parallel` supports one `:::` list, and stdin can pass `:::` as an item.
-- Other GNU parallel markers, such as `{.}`, `{/}`, `{%}`, `{1.}`, `{= =}`, an argument starting with `{1}`, and `::::`, stop the run with an error before any job starts. A numbered marker later in an argument, such as `out/{1}.txt`, is passed as plain text. If you need to pass a marker as plain text, use `xargs -I{}` with the items on stdin.
-- `xargs` uses one worker by default and runs `/bin/echo` if you leave out the command. It packs as many items as it can into each command, stopping at 4,096 arguments or 131,072 bytes, whichever comes first. The command itself and any fixed arguments count toward both limits. Use `-n 256` to restore the old grouping. `-I` and `--pipe` still default to one item per job.
-- In `xargs` mode, spaces, tabs and newlines separate words. Quotes and backslashes protect characters. Use `-I STRING` to replace a marker with a literal line. Without the marker, the command runs once per line and ignores the text. Blank lines don't start a job unless you also pass `-d` or `-0`. Empty input runs the command once unless you pass `-r`, `-I` or `--pipe`.
-- `-0` and `-d CHAR` read literal items with a single-byte delimiter. In both modes, `--pipe` sends whole records to the child's stdin, including the original delimiters. It defaults to one record per job. Without `--pipe`, a child reads `/dev/null`.
-- `-n N` groups up to N items. A command can have up to 4,096 arguments and 131,072 bytes, including the program name and each terminating NUL. Use `-s N` for a smaller byte limit. Oversized template expansions fail. A pipe job accepts up to 1 MiB of input.
+- **No shell:** Runner options go before the command. Arguments are passed literally to an executable path or a `PATH` command — never through a shell. Only run trusted commands, because child processes inherit your file access.
+- **`parallel` markers:** `{}` is the current item and `{#}` is the 1-based job number (use `-I STRING` for a custom marker). Arguments containing the marker repeat once per item in a group; without a marker, items append at the end. Empty input runs no jobs, and `-r` skips empty or whitespace-only items (or blank records with `--pipe`). One `:::` list is supported (stdin can still pass `:::` as an item). Unsupported GNU parallel markers (`{.}`, `{/}`, `{%}`, `{1.}`, `{= =}`, arguments starting with `{1}`, and `::::`) fail before launching anything. Use `xargs -I{}` to pass literal marker text. A numbered marker later in an argument (like `out/{1}.txt`) stays literal.
+- **`xargs` grouping:** Defaults to 1 worker and `/bin/echo`, packing up to 4,096 arguments or 131,072 bytes (command and fixed arguments included). Pass `-n 256` for the old grouping; `-I` and `--pipe` still default to one item per job. Words split on spaces, tabs, and newlines with quotes and backslashes; `-I STRING` substitutes a literal line (without it, the command runs once per line and ignores the text). Blank lines are skipped unless `-d` or `-0` is set, and empty input runs once unless `-r`, `-I`, or `--pipe` is set.
+- **Delimiters, pipes & limits:** `-0` and `-d CHAR` read literal items with a single-byte delimiter. `--pipe` sends whole records (with their delimiters) to stdin, up to 1 MiB per job; otherwise stdin is `/dev/null`. `-n N` groups up to `N` items, and `-s N` sets a smaller byte limit (hard limits are 4,096 arguments and 131,072 bytes, including the program name and NULs). Oversized template expansions fail.
 
-### Inspect results and stop on failure
+### Results, cancellation, and exit codes
 
-`--dry-run` prints JSON argument lists without starting children. Use `-t` to trace the same lists on stderr during a run. `--json` writes one JSON object per job with its ID, arguments, status, code, elapsed milliseconds and both output streams. An argument or stream with invalid UTF-8 appears as an object with a `hex` field. With `--json --dry-run`, each preview includes how many bytes would go to stdin.
-
-The [process pool](../bootstrap/README.md#refill-a-process-pool) supports 1 to 32 workers. Both `-j` and `-P` accept 0 for 32. Each job can write up to 1 MiB on each stream. With `-k`, the runner keeps at most twice the worker count in running jobs and results waiting to print. It pauses submission if the next result is slow.
-
-Use `--timeout 500` for a 500 ms deadline per job, or `--timeout 2s` for two seconds. By default, there is no deadline. `--halt` stops new submissions after a failure and lets active jobs finish. `--halt=now` cancels active jobs too. A cancelled or timed-out job may already have changed a file. The runner never retries jobs.
-
-If a job exits by itself, processes it left in the background keep running. The runner doesn't wait for them, and their exit statuses don't count. It also stops reading the job's output at that point, so a background process that prints something later gets `SIGPIPE` and may stop. Redirect its output to a file or `/dev/null`. A timeout, too much output, `--halt=now` or a signal to the runner stops a running job along with everything in its process group. `Ctrl-C` doesn't reach processes left behind by a job that already finished.
-
-`parallel` returns 0 on success, 1 if any job fails and 2 for runner or input errors. In `xargs` mode, ordinary child failures return 123. A child exit of 255 stops new submissions and returns 124. A signal, timeout or capture failure returns 125. Launch failures return 126, or 127 if the executable is missing.
+- **Preview & JSON:** `--dry-run` prints JSON argument lists without launching anything, and `-t` traces them to stderr. `--json` emits one object per job (ID, args, status, code, elapsed ms, stdout, and stderr; invalid UTF-8 uses `{"hex": ...}`). With `--json --dry-run`, previews also include stdin byte counts.
+- **Concurrency & deadlines:** The [process pool](../bootstrap/README.md#refill-a-process-pool) runs 1–32 workers (`-j 0` and `-P 0` both mean 32) and captures up to 1 MiB per stream per job. With `-k`, at most `2 × workers` jobs run or buffer while waiting to print. `--timeout 500` (500 ms) or `--timeout 2s` sets a per-job deadline (default: none). `--halt` stops new submissions on failure, and `--halt=now` also cancels active jobs. Cancelled or timed-out jobs may already have modified files, and jobs are never retried.
+- **Background children:** Processes left behind after a job exits keep running, are not waited on, do not affect exit status, and receive `SIGPIPE` if they later write to closed pipes (redirect them to a file or `/dev/null`). Timeouts, oversized output, `--halt=now`, or signals sent to the runner kill the active job's whole process group — `Ctrl-C` does not reach processes left behind by jobs that have already exited.
+- **Exit codes:** `parallel` returns `0` when all jobs succeed, `1` when a job fails, or `2` on a runner or input error. `xargs` returns `123` on a child failure, `124` when a child exits 255 (stopping new submissions), `125` on a signal, timeout, or capture failure, `126` on a launch failure, or `127` when the executable is missing.
 
 ## grep
 
-[Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.
+[`sgrep`](sgrep.slop) searches files or stdin with case options, globs, context lines, and capture replacement.
 
 ```sh
 ./slop grep -n 'fn ' examples/reply.slop
 printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
-- `-C` sets both context lengths. You can override either side with `-A` or `-B` in any order, including zero. Passing `--passthru` clears those settings.
-- `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
-- Uses PCRE2 (`libpcre2-8.so.0` on Linux or `libpcre2-8.0.dylib` on macOS) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
-- Supports `-z` for compressed inputs through zlib (gzip) and libzstd (Zstandard), with a default decoded limit of 256 MiB per input.
-- If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. An ignore file that can't be read counts as a read error in every mode, including `--files`, `--stats` and `-q`. So does one `grep` can't reach, such as when you can list its folder but not enter it. A `.git` folder that's closed to you isn't an error, since nobody can tell whether it has any rules. With `-q`, a match still exits with status 0 unless you also pass `--stats` or `--json`. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
-- Some generated files, such as `/proc/self/pagemap`, report no size and are practically endless. `grep` stops reading a file without a reported size at 64 MiB and reports `File too large`.
-- Searching a folder skips the file that receives the output, so `./slop grep foo . >> log.txt` doesn't find its own earlier results. Name the file to search it. Another hard link to it, or a link followed with `-L`, is still searched.
-- Pass `--no-mmap` when searching files that may change.
-- `--json` prints events and `--stats` reports search totals. You can style matches and filter with ignore files and file types. With `--color=always`, `--hyperlink-format default` links each path to its absolute `file://` address. Editor formats such as `vscode` aren't supported.
-- `--line-buffered` can print matching lines right away on an open stdin pipe. `-m`, `-q`, `-l` and `--files-without-match` stop reading as soon as the answer is known. Complex searches such as context lines, JSON reports and multiline queries still read the whole input first, and so does `-m` when combined with `-o`, `-c`, `--column`, `-r` or `--heading`.
-- Exits with status 2 if you don't name a path and the filters leave no files to search. It prints a message unless you pass `--no-messages`.
-- A `-g` glob with a slash starts from the working directory, even when you search an absolute path. A glob that matches everything, such as `-g '*'`, also includes hidden and ignored directories like `.git`. Any other glob that matches a hidden or ignored directory won't open it unless you add `--hidden` or `--no-ignore`.
-- `\p{Han}` and other script names match only that script. Use `\p{scx=Han}` to include shared punctuation, or `-P` for PCRE2's default behavior.
-- With `--null-data`, `$` and `-x` match only at the very end of a record, even if that record ends with a newline. Add `-U` to match at each line inside a record. A pattern that can cross a NUL byte, such as `A.B`, can then match across records. `-P` keeps PCRE2's own rule.
-- In a Unicode search, `-w` needs a complete character on each side of a match unless the match reaches the start or end of the record. A malformed byte right next to the match blocks that word boundary. `--no-unicode` checks bytes, and `-P` keeps PCRE2's own rules.
-- `-S` ignores case only if the pattern has a literal character and none of its literals is uppercase. Class names such as `\p{Lu}` don't count. With `-P`, any uppercase letter that isn't right after a backslash counts.
-- With `-L`, a link that leads nowhere is reported unless `-g`, `-t` or `-T` excludes it. With `-U`, `-m` finishes the last selected line and shows every match that ends on it.
-- `--json`, `--stats`, `--sortr` and `--max-depth` search a folder one file at a time. When the files aren't cached, `grep` reads the rest of the folder ahead in parallel. It can't do that with `-j1`, `--ignore-file` or a glob such as `-g 'src/*.slop'`, so those searches can be slower.
-- Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. When a UTF-8 mark comes before valid UTF-8 text, a Latin-1 or Windows-1252 request keeps that text intact. Unicode and regular expression support is incomplete.
-- For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
+- **Regex, Unicode & engines:**
+  - Uses PCRE2 (`libpcre2-8.so.0` on Linux, `libpcre2-8.0.dylib` on macOS) for Unicode, `-P`, and richer patterns, falling back to POSIX regexes (which reject unsupported syntax and can pick shorter `-w` matches, such as `12` in `12.x` for `-w -o '[0-9]+\.?'`).
+  - `\p{Han}` matches only that script; use `\p{scx=Han}` for shared punctuation, or `-P` for PCRE2 defaults.
+  - With Unicode enabled, `-w` requires a complete character on each side (unless at record start or end), so malformed bytes block the boundary. `--no-unicode` checks bytes instead, and `-P` keeps PCRE2 rules.
+  - `-S` ignores case only when the pattern has a literal character and none is uppercase (class names like `\p{Lu}` do not count; with `-P`, any unescaped uppercase letter counts).
+  - With `--null-data`, `$` and `-x` match only at record end (even after a trailing newline). Add `-U` to match each line inside a record; patterns like `A.B` can then cross NUL bytes (`-P` keeps PCRE2 rules).
+  - Supports UTF-16 BOMs as well as explicit UTF-8, UTF-16, and Windows-1252. When a UTF-8 BOM precedes valid UTF-8, Latin-1 and Windows-1252 keep that text intact. Unicode and regex support remain incomplete.
+- **Context, globs & filtering:**
+  - `-C` sets both context sizes, `-A` and `-B` override either side in any order (including `0`), and `--passthru` clears them.
+  - `-g` and `--iglob` support nested and repeated brace groups in rule order. A glob with `/` starts at the working directory even when searching an absolute path. Only match-all globs like `-g '*'` enter hidden or ignored directories; others require `--hidden` or `--no-ignore`.
+  - Searching a directory skips the file receiving stdout (`./slop grep foo . >> log.txt`), though naming it directly, another hard link, or passing `-L` still searches it. With `-L`, dangling links are reported unless excluded by `-g`, `-t`, or `-T`.
+- **Output, streaming & performance:**
+  - Supports `--json` events, `--stats`, styling, ignore files, and file types. `--color=always --hyperlink-format default` links paths via `file://` (editor schemes like `vscode` are not supported).
+  - `--line-buffered` prints matches immediately on an open stdin pipe, and `-m`, `-q`, `-l`, and `--files-without-match` stop early when possible (context lines, JSON, multiline queries, and `-m` with `-o`, `-c`, `--column`, `-r`, or `--heading` still read the whole input first). With `-U`, `-m` finishes the last selected line and prints all matches ending on it.
+  - Filename-only searches use [`probe_files`](../bootstrap/README.md#streams-files-and-workers) to stop after the first complete matching record (UTF-16 and complex cases read in full).
+  - `--json`, `--stats`, `--sortr`, and `--max-depth` search directories one file at a time, reading ahead in parallel when uncached (disabled by `-j1`, `--ignore-file`, or globs like `-g 'src/*.slop'`).
+  - Supports `-z` (gzip via zlib, Zstandard via libzstd) up to 256 MiB decoded per input. Pass `--no-mmap` for files that may change.
+- **Errors & limits:**
+  - Parallel read errors keep matches already found, report one failing path per root, and exit 2. Unreadable or unreachable ignore files count as read errors in every mode (including `--files`, `--stats`, and `-q`), while unreadable `.git` directories do not. With `-q`, a match still exits 0 unless `--stats` or `--json` is passed. `--no-messages` hides the diagnostic, though a missing `-f` pattern file still errors.
+  - Files that report no size (like `/proc/self/pagemap`) stop at 64 MiB with `File too large`.
+  - Exits 2 if no path is named and filters leave no files to search (printing a message unless `--no-messages` is set).
 
 ## fd
 
-[Find files](sfd.slop) with pattern, size, time, symlink and depth filters.
+[`sfd`](sfd.slop) finds files by pattern, size, time, symlink, and depth filters.
 
 ```sh
 ./slop fd -e slop '' examples
 ```
 
-- If a relative result would start with `-`, `fd` keeps a leading `./` even with `--strip-cwd-prefix` enabled. This also applies to paths inside a directory like `-folder` and to `--tracked` results.
-- `--tracked` reads Git index versions 2–4 with SHA-1 or SHA-256 layouts and works in linked worktrees. It follows symlinks to `.git` and the index, and the index must resolve to a regular file. With `--show-errors`, it also reports files that a size, time or type filter couldn't inspect. Those filters leave out deleted files without a message.
-- Smart case checks both the main pattern and every `--and` pattern for literal uppercase ASCII letters. Regex escapes like `\S`, capture names, flags, and `(?x)` comments don't count. A letter written as `\x41` still counts. A capital outside ASCII doesn't count, so with PCRE2 both `É` and `^É` also find `é` unless you add `-s`. An inline flag like `(?i)` still applies to its own pattern.
-- Escapes like `\w`, `\t`, and `\x41` also work inside brackets. Lazy repeats, classes like `\p{L}` and inline flags like `(?x)` need PCRE2, except for `(?i)` at the start. Lookaround, backreferences, nested classes, and class operators like `&&` give an error.
-- `-g` and `-E` accept patterns like `*.{c,h}.{in,out}`. Both `fd` and `grep` reject overly large brace expansions before walking the directory.
-- `fd` can discard impossible basename globs before checking file size metadata. In a regex, a dot, `\D` or a negated set like `[^a]` matches a whole character. Ignoring the case of a letter outside ASCII, or using one in a set like `[é日]`, needs PCRE2. Without it, `fd` matches the bytes of that letter. Unicode behavior still differs on some patterns. For example, `\d` usually finds only ASCII digits.
-- Enforces a 256 MiB limit each for the raw index and expanded names. It checks index length but does not authenticate the checksum.
-- Does not support split or sparse indexes.
-- Clamps pre-1970 timestamps to zero and evaluates relative time cutoffs in seconds.
-- `-t x` selects files with any execute bit set, even if you can't run them.
-- Does not read Git's global excludes file or the global `fd` ignore file.
-- Does not run external commands or provide an `ls` alias.
+- **Paths & `--tracked`:** Relative results starting with `-` keep a leading `./` even with `--strip-cwd-prefix` (including inside `-folder` and `--tracked`). `--tracked` reads Git index versions 2–4 (SHA-1 and SHA-256) in regular or linked worktrees, provided the index resolves to a regular file (split and sparse indexes are not supported). `--show-errors` reports entries that size, time, or type filters could not inspect, while deleted files are skipped silently. Both the raw index and expanded names are capped at 256 MiB each (checked by length, not checksum).
+- **Patterns & smart case:** Smart case checks the main pattern and every `--and` pattern for literal uppercase ASCII letters (ignoring escapes like `\S`, capture names, flags, and `(?x)` comments, though `\x41` still counts). Non-ASCII capitals do not trigger case sensitivity, so with PCRE2 `É` and `^É` also match `é` unless you pass `-s`. Escapes (`\w`, `\t`, `\x41`) work inside brackets. Lazy repeats, `\p{L}`, non-ASCII case folding, non-ASCII bracket sets like `[é日]`, and inline flags other than a leading `(?i)` require PCRE2; lookaround, backreferences, nested classes, and class operators like `&&` produce an error. `\d` usually matches ASCII digits only.
+- **Globs & filters:** `-g` and `-E` support brace patterns like `*.{c,h}.{in,out}` and reject oversized expansions before walking. Impossible basename globs are skipped before calling `stat`. Pre-1970 timestamps clamp to zero, and relative cutoffs are evaluated in seconds. `-t x` matches any file with an execute bit set, even if you cannot run it.
+- **Not supported:** Global Git excludes, global `fd` ignore files, running external commands, and an `ls` alias are not supported.
 
 ## du
 
-[Inspect disk usage](sdu.slop) in read-only mode with support for sparse files, hard links and exclusions. You can read JSON and ncdu v1 archives from files or stdin, and export them to stdout.
+[`sdu`](sdu.slop) measures disk usage (read-only) with support for sparse files, hard links, exclusions, JSON, and ncdu v1 archives.
 
 ```sh
 ./slop du -b -s examples
 ./slop du -o - examples | ./slop du -f - -b -s
 ```
 
-- If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total. A root fails when it can't be measured at all, such as a missing path. A directory that can be measured but not opened keeps its own row and size, and `du` exits with status 1.
-- The last of `-h`, `--si`, `-b`, `-k` and `-m` controls how sizes are printed. `-b` always counts file lengths instead of disk blocks.
-- Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
-- `-E` compares bytes, as `fd` does, so `?` or a set like `[!a]` matches only one byte of a letter such as `é`. Use `*` there instead.
-- With `-L`, `du` lists each directory once, under its first name in path order, even when links give it more than one name. `-E`, `--exclude-caches`, and `-l` still follow every path, so the work can double with each directory that links to the others. In our test of 18 packages where each linked to all earlier ones, any of those options took over 3 seconds and 250 MB. `-L` alone took about 10 ms.
-- With `--exclude-caches`, a cache whose `CACHEDIR.TAG` can't be read stays in the total. `du` names the file and exits with status 1.
-- In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
-- Does not support interactive deletion or `--exclude-kernfs`.
-- Tie order can differ.
-- Subject to the target's `usize` and JSON depth limits.
+- **Units & sorting:** Whichever of `-h`, `--si`, `-b`, `-k`, or `-m` appears last sets the display units; `-b` always counts file lengths rather than disk blocks. With `--tree`, `--sort` orders siblings by size, name, or item count for both live scans and saved archives.
+- **Saved archives (`-f` / `-o`):** `-f` reads a saved scan without touching the paths, and `-E`, `-x`, and `-l` filter on saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` preserves the tree verbatim and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` require a live scan.
+- **Exclusions & symlinks:** `-E` compares raw bytes (so `?` and `[!a]` match one byte of `é`; use `*` instead). With `-L`, each directory is listed once under its first name in path order — however, `-E`, `--exclude-caches`, and `-l` still follow every path (which is exponential on DAGs: in an 18-package mutual-symlink test, those took >3 s and 250 MB vs ~10 ms for `-L` alone). With `--exclude-caches`, an unreadable `CACHEDIR.TAG` keeps the cache in the total, prints the filename, and exits 1.
+- **Errors & limits:** A failing root (such as a missing path) skips only that root, records the error in JSON, excludes it from combined totals, and exits 2. An unreadable but measurable directory keeps its row and size and exits 1. Interactive deletion and `--exclude-kernfs` are not supported, tie order can differ, and results are subject to target `usize` and JSON depth limits.
 
 ## jq
 
-[Filter and reshape JSON](sjq.slop) with projections, arithmetic, sorting, grouping, updates and reductions.
+[`sjq`](sjq.slop) filters and reshapes JSON with projections, arithmetic, sorting, grouping, updates, and reductions.
 
 ```sh
 printf '%s\n' '{"status":503,"path":"/upload"}' | ./slop jq -c 'select(.status >= 400) | {path}'
 printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop jq -c 'isempty(.alerts[])'
 ```
 
-- Supports comments and nonrecursive `def` functions with filter and value parameters.
-- The left side of an assignment can use fields, indexes, `.[]`, `select` and a final slice, but not a comma, `//` or `if`. The right side can give at most one value. Inside a `reduce` step, an object member or an operand, `.[]` and `select` can't appear directly on the left of an assignment, so use `map` there.
-- The second command prints `false`, `true` and `false`. `isempty(filter)` stops after the first result, even when that value is `false` or `null`. Errors before any result still matter.
-- You can put options after the filter or `-f FILE`. Add `--` before any filename or positional argument that starts with a dash.
-- Use `*` to merge objects recursively. When both objects share a key, the right value wins unless both values are objects. Assignment binds more tightly than `//`, so write `.a = (.b // 1)` to assign the fallback.
-- A single-valued object member can use a pipe, as in `{n: .items | length}`. In an update like `.items[]?.count += 1`, `?` skips values you can't iterate over. Errors in later steps still stop the filter.
-- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it makes no difference to this yes-or-no check.
-- With PCRE2, named character classes follow jq 1.8.2 with Oniguruma 6.9.10 (Unicode 16). The `i` flag and inline settings like `(?-i:...)` apply inside brackets, so `test("^[[:upper:]]$"; "i")` matches both `"ss"` and `"ß"`. Outside brackets, `\p{Lu}`, `\p{Ll}` and `\p{Lt}` still check the original case even when `i` is set. Literal text, other Unicode properties and other versions of the regex libraries can still give different results. Large patterns can also hit PCRE2's size limit or Slop's 1 MiB limit on the expanded pattern.
-- When a pattern can match in many ways, both engines can hit their matching limits. For example, with `i`, `^[[:alpha:]]{200}$` can group 220 copies of `s` into single letters or pairs. In that case jq 1.8.2 exits with status 5, while Slop reports a regex runtime error and exits with status 2.
-- Without PCRE2, `test` exits with status 5 for patterns that the system engine would get wrong, and the first line of the error says why. These include the `x` flag, lookaround, possessive repeats such as `a++`, and repeated groups that contain `^`, `$` or `\b`. For text that isn't ASCII, they also include `\w`, `\b`, back references and some uses of the `i` flag.
-- A filter that is too long or nested too deeply exits with status 3 before reading any input. The limits are about 108 `.[]` stages or 54 nested `map` calls.
-- A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
-- Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
-- A `reduce` that adds a new key or appends to an array at every step gets slower as the result grows, because each step copies it. For many distinct keys, `group_by` or `from_entries` is faster. With three or more large variables from different documents, the smallest one is copied for each row that binds another variable.
-- Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
-- Operators can take multiple values on the left, as in `[.[] * 10]`, but only one on the right. Both sides of `//` take one value.
-- `as` binds everything on its left. In `.a, .b as $x | $x + 1`, both values go into `$x`, while jq binds only `.b`. Use parentheses to get the same result in both.
-- `tonumber` ignores spaces, tabs and line breaks around the number, as jq did before 1.8.
-- Overflowing results become ±1.7976931348623157e+308 and `nan` becomes `null` right away, so later steps see those ordinary values. Comparisons use exact decimal digits.
-- Memory use depends on the largest incomplete document or line, and slurp mode can hold the whole input in memory. Count-only filters like `length` or `map(.id) | length` only need the current document and cap an incomplete one at 64 MiB. When a comma joins counts that could fail, as in `length, (map(.id) | length)`, slurp mode reads the whole input first so it can print earlier results.
-- Stops on the first filter error after printing any results that came before it.
+- **Language & precedence:**
+  - Supports comments and nonrecursive `def` functions with filter and value parameters.
+  - Options may follow the filter or `-f FILE`; use `--` before dash-prefixed filenames or positional arguments.
+  - `*` merges objects recursively (the right side wins unless both are objects). Assignment binds tighter than `//`, so write `.a = (.b // 1)`.
+  - The left-hand side of an assignment supports fields, indexes, `.[]`, `select`, and a final slice (not commas, `//`, or `if`); the right-hand side yields at most one value. Inside `reduce`, object members, or operands, use `map` instead of `.[]` or `select` on the left-hand side.
+  - Single-valued object members allow pipes (`{n: .items | length}`). In `.items[]?.count += 1`, `?` skips non-iterables, while later errors still stop the filter.
+  - Operators allow multiple values on the left (`[.[] * 10]`) but only one on the right; `//` takes one value on each side.
+  - `isempty(filter)` stops at the first result (even `false` or `null`), so the second example prints `false`, `true`, `false`. Earlier errors still propagate.
+  - **Differences from jq:** `as` binds everything on its left (in `.a, .b as $x | $x + 1`, both values bind to `$x` — use parentheses to match jq). `tonumber` strips surrounding whitespace as in pre-1.8 jq. Overflowing numbers clamp to `±1.7976931348623157e+308`, and `nan` becomes `null` immediately (comparisons use exact decimal digits). Lone low surrogates become U+FFFD, while high surrogates still require a matching low surrogate.
+- **Regex (`test`):**
+  - `n` ignores empty matches, `p` lets `.` match newlines like `m`, and `l` has no effect on boolean `test`.
+  - With PCRE2, named classes match jq 1.8.2 (Oniguruma 6.9.10, Unicode 16): `i` and `(?-i:...)` apply inside brackets (`test("^[[:upper:]]$"; "i")` matches `"ss"` and `"ß"`), while `\p{Lu}`, `\p{Ll}`, and `\p{Lt}` outside brackets keep their original case. Literal text, other properties, and library versions can still differ. Expanded patterns cap at 1 MiB (plus PCRE2 limits). Catastrophic backtracking like `^[[:alpha:]]{200}$` with `i` on 220 `s` characters exits 2 (jq 1.8.2 exits 5).
+  - Without PCRE2, `test` exits 5 (with the reason on line 1) for patterns the system engine would mishandle: the `x` flag, lookaround, possessive repeats (`a++`), repeated groups with `^`/`$`/`\b`, and (for non-ASCII) `\w`, `\b`, backreferences, and some uses of `i`.
+- **Streaming, memory & limits:**
+  - Processes ordinary JSON and `-R` raw input in batches (`--unbuffered` flushes each result) and stops on the first filter error after printing earlier output.
+  - Very long or deeply nested filters (~108 `.[]` stages or ~54 nested `map` calls) exit 3 before reading input.
+  - Each `reduce` accumulator caps at 64 MiB (counted separately for the initial value and each step). Incremental key or array `reduce` copies on each step, so prefer `group_by` or `from_entries` for many keys. With 3 or more large variables from different documents, the smallest one copies for each row that binds another variable.
+  - Memory tracks the largest incomplete document or line (slurp can hold all input). Count-only filters like `length` or `map(.id) | length` cap an incomplete document at 64 MiB; commas joining potentially failing counts (`length, (map(.id) | length)`) slurp the whole input first.
 
 ## awk
 
-[Process structured text](sawk.slop) with rules, keyed counts, regular expressions, substitution, branches and loops. Numeric fields use binary64.
+[`sawk`](sawk.slop) processes structured text with rules, keyed arrays, regexes, substitution, branches, loops, and binary64 numbers.
 
 ```sh
 printf 'east,3\nwest,7\n' | ./slop awk -F, '{total += $2} END {print total}'
 printf 'east,3\nwest,7\n' | ./slop awk -F, 'function report(x) { if (x > 5) print x } { total += $2 } END { report(total) }'
 ```
 
-With a one-byte separator like `-F,`, short programs [find columns](awk/columns.slop) by comparing 64 bytes at once. That covers single rules that sum a column, count matching lines, or print one or two columns. Other programs can search one separator at a time. When fields are separated by spaces or tabs, `sawk` can also find field boundaries in 64-byte blocks. For one-byte separators, `make verified-data` proves that the column search finds the same fields as a search from one separator to the next, for every input. Tests cover the rest of `sawk`.
+Both print `10`. For one-byte separators like `-F,`, short programs [scan columns](awk/columns.slop) 64 bytes at a time (covering single rules that sum a column, count matching lines, or print 1–2 columns); space and tab splitting also scans in 64-byte blocks. `make verified-data` proves that the one-byte column search matches separator-by-separator scanning on every input; tests cover the rest.
 
-- Both commands print `10`. Functions support statements, loops, returns, and updates to global variables. They also handle scalar and array parameters, forward calls, and recursion up to 4,096 nested calls.
-- Keep a pattern and its opening `{` on the same line, or end the line with a backslash to continue it. A pattern on its own prints each matching record. In `report(total)`, put `(` right after the function name. For scalar variables, `x (y)` concatenates their values.
-- When reading from stdin, `sawk` flushes completed output before reading the next chunk. If a later statement or input file fails, earlier output is preserved.
-- `OFMT` sets how `print` formats fractional numbers, and `CONVFMT` sets how numbers turn into strings, including array keys and `%s`. Both default to `%.6g` and accept one bounded floating-point conversion, like `%.2f`.
-- `a[i,j]` joins its parts with `SUBSEP` (ASCII 28 by default). Use `(i,j) in a` to check membership. A `for (k in a)` loop reads each key as a string.
-- `NR`, `FNR`, `NF`, and `FILENAME` are read-only in this subset, including through `-v` and assignments between input files.
-- A function can use `exit` even when called inside an expression. `sawk` rejects `next` inside a function and supports read-only `getline` on the current input.
-- Limits reads to specified input files and stdin. Shell commands, output redirection, `ARGV`, `ARGC`, `ENVIRON`, `RS` and GNU awk extensions such as `IGNORECASE`, `FPAT`, `FIELDWIDTHS` and `BEGINFILE` aren't supported.
+- **Syntax & functions:** Supports statements, loops, returns, global updates, scalar and array parameters, forward calls, and recursion up to 4,096 nested calls. `exit` works inside functions even when called in expressions, while `next` inside a function is rejected. Keep a pattern and `{` on the same line (or use a trailing `\`); a bare pattern prints matching records. Put `(` immediately after a function name (`report(total)` — `x (y)` concatenates scalars instead).
+- **Formatting, arrays & builtins:** `OFMT` and `CONVFMT` default to `%.6g` and accept one bounded floating-point conversion like `%.2f`. `a[i,j]` joins keys with `SUBSEP` (ASCII 28), and `(i,j) in a` tests membership. `for (k in a)` reads keys as strings. Read-only `getline` is supported on the current input. `NR`, `FNR`, `NF`, and `FILENAME` are read-only (including via `-v` and between files).
+- **Streaming:** Flushes completed output before reading the next stdin chunk and preserves earlier output if a later statement or file fails.
+- **Not supported:** Shell commands, output redirection, `ARGV`, `ARGC`, `ENVIRON`, `RS`, and gawk extensions (`IGNORECASE`, `FPAT`, `FIELDWIDTHS`, `BEGINFILE`) are not supported.

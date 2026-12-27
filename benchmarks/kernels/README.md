@@ -960,7 +960,7 @@ Instruction counts hardly change on a busy computer, which is why we use them. T
 
 ## Reproduce
 
-You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environment](../../GUIDE.md#development-setup). Run these from the repository root after `make check`.
+You need 64-bit Linux on x86, GCC, Clang, Rust, Go and [the development environment](../../docs/development.md#development-setup). Run these from the repository root after `make check`.
 
 ```sh
 .venv/bin/python -m benchmarks.kernels.suite

@@ -38,7 +38,7 @@ The proof covers the equivalent scalar predicate over `u32`. It leaves the nativ
 <details>
 <summary>Reproduce the proof and machine code comparison</summary>
 
-After [installing the lab dependencies](../GUIDE.md#development-setup), save this function in `build/selected.slop`. The function returns a number because the lab works on scalar integers, and the input can be any `u32`.
+After [installing the lab dependencies](../docs/development.md#development-setup), save this function in `build/selected.slop`. The function returns a number because the lab works on scalar integers, and the input can be any `u32`.
 
 ```slop
 fn selected(status:u32)->u32

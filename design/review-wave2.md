@@ -56,7 +56,7 @@ We checked the reported cases against jq 1.8.2, ripgrep 16.0.0, GNU Awk 5.4.2 an
 
 ## Recheck the changes
 
-With the [development dependencies](../GUIDE.md#development-setup) installed, run these commands from the repository root.
+With the [development dependencies](../docs/development.md#development-setup) installed, run these commands from the repository root.
 
 ```sh
 make verify-seed check check-apps test

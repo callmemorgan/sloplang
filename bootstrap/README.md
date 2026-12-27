@@ -472,7 +472,7 @@ On Linux x86-64 the launcher can link a pure command without the C runtime and [
 
 ## Native libraries
 
-`./slop lib examples/contracts/validated.slop --export selected -o build/filter.so` builds a [verified Linux x86-64 shared library](../GUIDE.md#build-a-verified-native-library) with no `main` function or runtime dependencies. See [the C interface](../design/verification.md#calling-from-c) for integer widths and the symbol prefix. If the compiler emits unsupported instructions, the build stops before replacing the old library.
+`./slop lib examples/contracts/validated.slop --export selected -o build/filter.so` builds a [verified Linux x86-64 shared library](../docs/libraries.md#build-a-verified-native-library) with no `main` function or runtime dependencies. See [the C interface](../design/verification.md#calling-from-c) for integer widths and the symbol prefix. If the compiler emits unsupported instructions, the build stops before replacing the old library.
 
 ## WebAssembly
 
@@ -480,9 +480,9 @@ Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` 
 
 Node 22 can crash if it collects garbage during a WASI call. Use Node 24 or later, or pass `--no-turbo-fast-api-calls` to `node`.
 
-For a pure, loop-free command, [check the linked code](../GUIDE.md#prove-the-linked-webassembly) with `./slop wasm examples/contracts/service.slop --export selected -o build/service.wasm`. The launcher can also [recheck the module](../design/verification.md#webassembly-code-proofs) with `--recheck build/service.wasm` in place of `-o build/service.wasm`.
+For a pure, loop-free command, [check the linked code](../docs/libraries.md#prove-the-linked-webassembly) with `./slop wasm examples/contracts/service.slop --export selected -o build/service.wasm`. The launcher can also [recheck the module](../design/verification.md#webassembly-code-proofs) with `--recheck build/service.wasm` in place of `-o build/service.wasm`.
 
-Use `./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm` to build a [verified WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library). The library has no `_start` and imports nothing.
+Use `./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm` to build a [verified WebAssembly library](../docs/libraries.md#build-a-verified-webassembly-library). The library has no `_start` and imports nothing.
 
 ## Callback effects
 
@@ -534,7 +534,7 @@ For a [case preview](../compiler/host_focus_case.slop), Focus first checks the o
 
 The [ownership checker](../compiler/ownership.slop) distinguishes a moved owner, a temporary argument loan and a named view. For a [live view](../tools/focus.md#find-the-view-blocking-a-write), the primary location marks the conflicting operation. The two related locations cover the binding and the last read of the view. The checker protects every statement up to that read, including reads through another view of it. In the last statement, it looks inside a block and into each arm of an `if` or `match`, even if a binding, an assignment or a `return` takes the value. A loop that reads the view in its body is protected as a whole, because a later iteration can read it again. A [test](test_view_lifetimes.py) compares this rule and the [independent check for proofs](../lab/loan_check.py) against every path through random programs.
 
-For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), the [native exporter](../compiler/host_focus_proof.slop) sends the checked trees and fixed contracts to a separate Python and Z3 verifier. The internal `--proof-input` flag only exports verifier inputs. It never certifies a result or emits C. The [program launcher](../GUIDE.md#verify-a-program-before-you-run-it) requires proof by default. Bootstrap and the raw C translator remain independent of the verifier.
+For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), the [native exporter](../compiler/host_focus_proof.slop) sends the checked trees and fixed contracts to a separate Python and Z3 verifier. The internal `--proof-input` flag only exports verifier inputs. It never certifies a result or emits C. The [program launcher](../docs/verification.md#verify-a-program-before-you-run-it) requires proof by default. Bootstrap and the raw C translator remain independent of the verifier.
 
 [Native revision keys](../compiler/host_focus_revision.slop) include the running executable. The compiler looks up its executable through `/proc/self/exe` on Linux or `_NSGetExecutablePath` on macOS. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. Each compiler process hashes the entire executable again with [BLAKE2s-256 written in Slop](../compiler/host_digest.slop). That way, changing the compiler changes the revision even when the file name stays the same. A compact view shares the same key as the full view.
 
@@ -608,7 +608,7 @@ Run `make check-cache` with the Python development dependencies to [compare edit
 
 ## Inspect individual passes
 
-These optional tools use the Python seed to isolate each pass. The native rebuild works without them. Install the [development dependencies](../GUIDE.md#development-setup) and run the examples below from the repository root, using `.venv/bin/python` in place of `python3` if needed.
+These optional tools use the Python seed to isolate each pass. The native rebuild works without them. Install the [development dependencies](../docs/development.md#development-setup) and run the examples below from the repository root, using `.venv/bin/python` in place of `python3` if needed.
 
 The [tokenizer](../compiler/tokenizer.slop) decides where each token ends and what kind it is. The [Python bootstrap compiler](seed.py) translates a small [subset of Slop](seed.lark) to C11. The [runtime](runtime.h) checks byte access and arithmetic as the program runs. Each `while` loop's `decreases` expression must get smaller between successive true tests.
 

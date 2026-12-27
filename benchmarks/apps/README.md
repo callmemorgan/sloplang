@@ -350,6 +350,6 @@ make apps
 python3 -m benchmarks.apps.measure --work ~/slop-apps sawk sdiff
 ```
 
-It prints each new count next to the saved one. Leave out the tool names to measure every tool except `sts`. For `sts`, run `make build/sts` and add `--typescript path/to/TypeScript/tsc` with [this checkout](../../apps/ts/README.md) and Go 1.27. Use `--study start` or `--study build` for the other two tables. `--study build` needs the Python from the [development setup](../../GUIDE.md#development-setup), because the proofs use Z3.
+It prints each new count next to the saved one. Leave out the tool names to measure every tool except `sts`. For `sts`, run `make build/sts` and add `--typescript path/to/TypeScript/tsc` with [this checkout](../../apps/ts/README.md) and Go 1.27. Use `--study start` or `--study build` for the other two tables. `--study build` needs the Python from the [development setup](../../docs/development.md#development-setup), because the proofs use Z3.
 
 Use `--parts D` to run only the fourth set. Add `--save` to write the new counts to [results.json](results.json), then run `python3 -m benchmarks.apps.report` to update this page. Update the commit at the top of both files as well. The commands are in [cases.py](cases.py). Once you change a tool based on these results, its commands are no longer new to it. Add a new set written by someone who hasn't seen the tool's code, and name it under `NEW`.
