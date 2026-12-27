@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,59 @@ fn pick(n:u8)->u8 ensures out<=n = n
         self.assertEqual(len(failures), 2)
         self.assertRegex(failures[0], r"main\.slop:1 next: the result can violate the postcondition for n=\d+$")
         self.assertRegex(failures[1], r"main\.slop:1 next: this ensures clause is false for n=\d+$")
+
+    def test_a_generated_counterexample_overrides_a_false_proof(self):
+        # Simulate a verifier fault. Let the real input search find and
+        # shrink a counterexample for the actual program.
+        source = self.NEXT.replace("= n+1", "= n+2") + "fn main()->usize !{} ensures out==0 = 0\n"
+        path = str(self.work / "main.slop")
+        proof = {"revision": "fault", "target": "native", "usize_bits": 64, "functions": [
+            {"file": path, "name": name, "effects": [], "guarantee": "contract"} for name in ("next", "main")],
+            "outcomes": [{"file": path, "name": "next", "status": "unique"}]}
+        with mock.patch.object(receipt.Receipt, "run_proof", return_value=(proof, None)):
+            result = self.receipt(source)
+        self.assertTrue(result["failed"])
+        check = next(row for row in result["checks"] if row["check"] == "proof")
+        self.assertEqual((check["status"], check["whole_program"], check["contradictions"]), ("failed", False, ["next"]))
+        self.assertNotIn("The whole program is proved", json.dumps(result))
+        row, main = result["functions"]
+        self.assertEqual((row["proof"]["status"], main["proof"]["status"]), ("contradiction", "proved"))
+        self.assertLess(row["inputs"]["input"]["n"], 100)
+        self.assertIn("--input", row["inputs"]["replay"])
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            receipt.report(result)
+        text = output.getvalue()
+        self.assertNotIn("The whole program is proved", text)
+        self.assertIn("A generated input contradicts the proof of next.", text)
+        self.assertIn("The verifier or one of its assumptions may be wrong. Do not rely on this proof.", text)
+        self.assertRegex(text, r"next\s+contradiction\s+failed")
+        self.assertRegex(text, r"next: this ensures clause is false for n=\d+")
+        self.assertIn("next allows at most one result", text)
+
+    def test_an_instance_outside_the_program_does_not_contradict_its_proof(self):
+        source = """fn narrow[T:Copy](x:T)->T !{}
+  ensures out==x
+= if x>255 then 0 else x
+fn main()->usize !{} ensures out==0 = usize(narrow(u8(0)))
+"""
+        result = self.receipt(source)
+        self.assertTrue(result["failed"])
+        self.assertEqual(result["functions"][0]["inputs"]["function"], "narrow[usize]")
+        self.assertEqual(self.checks(result)["proof"], ("passed", "The proof only covers the types used in this program. "
+                                                        "It does not cover narrow[usize], where a generated input failed."))
+        self.assertNotIn("The whole program is proved", json.dumps(result))
+
+    def test_a_partial_proof_can_also_be_contradicted(self):
+        source = ("fn same[T:Copy](x:T)->T !{} ensures out==x = x\n"
+                  "fn main()->Unit = print_num(same(3))\n")
+        for name, status in (("same[usize]", "failed"), ("same[Bool]", "passed")):
+            failure = {"function": name, "status": "failed", "message": "this ensures clause is false",
+                       "input": {"x": 1 if name == "same[usize]" else True}}
+            with self.subTest(name=name), mock.patch.object(receipt.Receipt, "run_inputs", return_value=[failure]):
+                result = self.receipt(source)
+                self.assertTrue(result["failed"])
+                self.assertEqual(self.checks(result)["proof"][0], status)
+                self.assertEqual("contradicts" in self.checks(result)["proof"][1], status == "failed")
 
     def test_what_a_proof_leaves_out(self):
         source = self.NEXT + "fn twice(n:usize)->usize = n*2\nfn main()->Unit = {\n  for i in 0..argc() { print_num(next(i)) }\n  print_num(twice(4))\n}\n"
@@ -192,6 +246,8 @@ fn pick(n:u8)->u8 ensures out<=n = n
         result = self.receipt("fn tens(n:usize)->usize !{}\n  requires n<=1000\n  decreases n\n= if n==0 then 0 else tens(n-1)+10\n\n"
                               "fn main()->usize !{}\n  ensures out==tens(2)\n= 20\n")
         self.assertEqual([(row["function"], row["proof"]["status"]) for row in result["functions"]], [("tens", "safe"), ("main", "proved")])
+        self.assertEqual(self.checks(result)["proof"], ("passed", "The proof does not cover the recursion limit when a generated input calls tens directly."))
+        self.assertEqual(self.checks(result)["inputs"][0], "failed")
         self.assertEqual([row["code"] for row in result["assumed"]], ["trusted"])
 
     def test_a_library_that_someone_changed(self):

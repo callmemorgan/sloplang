@@ -93,6 +93,20 @@ class VerifiedBuild(unittest.TestCase):
         self.assertEqual((run.stdout, run.stderr), (b"", b""))
         self.assertIn(b"verified source", self.invoke(as_json=False).stdout)
 
+    def test_local_search_limit_shows_the_clause_from_the_checked_source(self):
+        command = verified.command_for(COMPILER, ROOT, self.source)
+        for work, line, clause in ((1, 2, "requires n < 255"), (100, 3, "ensures out == n+1")):
+            with self.subTest(clause=clause), patch("lab.certificates.MAX_WORK", work):
+                with self.assertRaises(verified.Failure) as caught:
+                    verified.build_unit(command, no_z3=True)
+                info = caught.exception.fields
+                self.assertEqual((info["code"], info["file"], info["function"]),
+                                 ("certificate_open", str(self.source), "add_one"))
+                self.assertEqual((info["line"], info["column"], info["goal"]), (line, 3, clause))
+                self.assertEqual(self.source.read_bytes()[info["start"]:info["end"]], clause.encode())
+                self.assertIn(f"{self.source}:{line}:3 add_one", verified.explain(info))
+                self.assertIn("\n" + clause, verified.explain(info))
+
     def test_conditions_joined_with_a_bitwise_operator_are_refused(self):
         # n>=1 & n<=100 compares 1&n with both ends. That is true for every n, so pct(255) and day(0) once had a proof.
         source = """type Pct = private {n:u8} where n>=1 & n<=100

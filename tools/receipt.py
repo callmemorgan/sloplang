@@ -67,6 +67,9 @@ class Receipt:
         # Functions whose proof only covers a limited number of nested calls.
         self.recursive = set()
         self.proved = set()
+        # Fuzz tries one concrete instance in the entry file. A proof of
+        # the same generic function at another type doesn't cover it.
+        self.proved_instances = {}
         self.commands = None
 
     def slop(self, *command):
@@ -186,6 +189,8 @@ class Receipt:
             if "@" in name and not anonymous:
                 continue
             key = file, name
+            if file == self.file and verdict["status"] in ("proved", "safe"):
+                self.proved_instances[row["name"]] = row
             (proved if row.get("verification", "source") == "source" else unproved).add(key)
             # Nobody asked about the standard library, but a contract there that can fail matters to every program.
             if file.startswith(self.hidden) and verdict["status"] != "refuted" or anonymous and "message" not in verdict:
@@ -213,6 +218,8 @@ class Receipt:
             found = self.functions.get((problem.get("file"), problem.get("function", "").partition("[")[0]))
             if found and found["proof"]["status"] != "no contract" and problem.get("witness") == "input":
                 found["proof"] = self.failure("refuted", problem)
+                if problem["file"] == self.file:
+                    self.proved_instances.pop(problem["function"], None)
             self.returns(proved - unproved)
         # Contracts can also rely on what the standard library promises.
         self.proved = proved - unproved
@@ -329,6 +336,40 @@ class Receipt:
     def run_inputs(self):
         return self.slop("fuzz", "--json")[1].get("functions", [])
 
+    def check_counterexamples(self, failed):
+        """Compare concrete failures with the proofs of the same instances."""
+        proof = next(check for check in self.checks if check["check"] == "proof")
+        contradictions, outside, limits = [], [], []
+        for row in failed:
+            name = row["function"]
+            instance = self.proved_instances.get(name)
+            if instance is None:
+                outside.append(name)
+            elif instance.get("decreases") and row.get("code") == "stopped" and "recursion limit exceeded" in row["message"]:
+                # A definition used only in contracts has no runtime calls
+                # in the program. Fuzz can still call it directly.
+                limits.append(name)
+            else:
+                contradictions.append(name)
+        if contradictions:
+            proof.update(status="failed", whole_program=False, contradictions=contradictions,
+                         message=f"A generated input contradicts the proof of {listed(contradictions)}. "
+                                 "The verifier or one of its assumptions may be wrong. Do not rely on this proof.")
+            for name in contradictions:
+                found = self.function(self.file, name)
+                found["proof"] = {"status": "contradiction"}
+                self.proved.discard((self.file, found["function"]))
+                for choice in found.get("outcomes", ()):
+                    choice["proved"] = False
+        elif proof.get("whole_program") and proof["status"] == "passed":
+            scope = []
+            if outside:
+                scope.append("The proof only covers the types used in this program. "
+                             f"It does not cover {listed(outside)}, where a generated input failed.")
+            if limits:
+                scope.append(f"The proof does not cover the recursion limit when a generated input calls {listed(limits)} directly.")
+            proof["message"] = " ".join(scope)
+
     def inputs(self, rows):
         # A row without a function says why nothing in the file was tried.
         problem = next((row["message"] for row in rows if "function" not in row), "")
@@ -344,6 +385,7 @@ class Receipt:
             self.function(self.file, row["function"])["inputs"] = {
                 key: row[key] for key in ("function", "status", "inputs", "every_input", "undecided", "message", "input", "replay") if key in row}
         if failed:
+            self.check_counterexamples(failed)
             message = f"{number(len(failed), 'function')} failed."
         elif tried:
             message = f"No failure with {number(sum(row['inputs'] for row in tried), 'generated input')} for {number(len(tried), 'function')}."
@@ -424,7 +466,8 @@ def table(rows):
 
 
 TITLES = {"types": "Types", "proof": "Proof", "tests": "Tests", "inputs": "Inputs"}
-VERDICTS = {"proved": "proved", "safe": "safety proved", "no contract": "no contract", "unproved": "not proved", "refuted": "can fail"}
+VERDICTS = {"proved": "proved", "safe": "safety proved", "no contract": "no contract", "unproved": "not proved",
+            "refuted": "can fail", "contradiction": "contradiction"}
 
 
 def cells(row, main):

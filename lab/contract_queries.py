@@ -25,7 +25,12 @@ class ProofQueries:
             return step(self.fn, site, *rest, **options)
         except Failure as exc:
             if exc.fields["code"] == "certificate_open":
-                exc.fields = {**exc.fields, **self.program.place(self.fn, site or self.fn.node)}
+                # Feasibility is asked at the declaration. Point to its
+                # precondition without quoting the entire function body.
+                site = site or self.fn.node.args[0]
+                if site.kind == "function":
+                    site = self.fn.pre[0] if self.fn.pre else site.args[0]
+                exc.fields.update(self.program.place(self.fn, site), goal=self.program.source(self.fn, site))
             raise
 
     def check(self, solver, *terms):

@@ -198,12 +198,20 @@ class BitContracts(unittest.TestCase):
 
     def test_swapping_words_needs_no_search_for_counterexamples(self):
         for no_z3 in (False, True):
-            for op in "&|^":
-                source = f"fn f(a b:u64)->u64 !{{}} ensures out==a {op} ~b = ~b {op} a"
-                with self.subTest(no_z3=no_z3, op=op):
+            for op, right in product("&|^", ("b", "~b")):
+                source = f"fn f(a b:u64)->u64 !{{}} ensures out==a {op} {right} = {right} {op} a"
+                with self.subTest(no_z3=no_z3, op=op, right=right):
                     self.assertIsNone(self.verdict(source, "native", no_z3))
-            bad = "fn f(a b:u8)->u8 !{} ensures out==a & ~b = ~a & b"
-            self.assertEqual(self.verdict(bad, "native", no_z3), "postcondition")
+
+    def test_swapping_which_word_is_complemented_has_a_concrete_counterexample(self):
+        for no_z3, kind in product((False, True), ("u8", "u64")):
+            with self.subTest(no_z3=no_z3, kind=kind):
+                self.entry.write_text(f"fn f(a b:{kind})->{kind} !{{}} ensures out==a & ~b = ~a & b")
+                issue = self.query("f", *(["--no-z3"] if no_z3 else []), expect=1)
+                self.assertEqual((issue["code"], issue["witness"]), ("postcondition", "input"))
+                a, b = issue["inputs"]["a"], issue["inputs"]["b"]
+                self.assertEqual(issue["outcome"]["out"], ~a & b)
+                self.assertNotEqual(a & ~b, ~a & b)
 
     def test_a_word_keeps_its_type_through_every_binding_and_read(self):
         # $n$ stands for ~n and then for n<<4. A contract that reads a u8 as a usize gives 272 for
