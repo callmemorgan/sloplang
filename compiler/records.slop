@@ -31,6 +31,7 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
   need(!restricted || (!owner(t) && !resource(t)),f,"a private constructor requires plain fields")
   if wasm_mode() && host_type(t) { unavailable(child(f,1)) }
   let dep=type_id(t)
+  need(!staged_type(t),child(f,1),"a staged file cannot be stored in a record")
   need(scalar(t) || resource(t) || (state && vector(t)) || (!compiler_mode() && owner(t)) ||
     (dep!=0 && !state_type(t) && (!is_kind(dep,KCallback) || static_callback(dep)) && !owner_result(t)),child(f,1),"unsupported field type")
   if !state && owner(t) && template_of(d)!=0 { set_fact(ownership_mark(d),OwningRecord) }
@@ -180,7 +181,7 @@ fn blocked_by(in self:Compiler,d:usize)->usize = {
   if !compiler_mode() {
    let mut t=member_type(d,i)
    while vector(t) decreases type_key(t).len { t=element(t) }
-   if record_owner(t) { dependency=type_id(t) }
+   if aggregate_owner(t) { dependency=type_id(t) }
   }
   if dependency!=0 && number_of(dependency)==0 {
    blocked=dependency
@@ -225,7 +226,7 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  let usage=number_of(child(d,0))
  if private_constructor(d) && !hidden_fields(d) { need(!handles,d,"a private constructor requires plain fields") }
  if usage!=0 { need(!handles,usage,"a vector element cannot contain a resource handle") }
- let plain_owner=record && owns_fields(d) && !handles
+ let plain_owner=aggregate(d) && owns_fields(d) && !handles
  note_number(child(d,0),if plain_owner then 0 else if !shared then 1 else if handles then 2 else 0)
 }
 

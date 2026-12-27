@@ -236,7 +236,7 @@ fn main()->Unit = match read_all() {
             "type Loop = {nodes:Vec[Loop]}",
             "type A = {bs:Vec[B]}\ntype B = {a:A}",
             "type Holder = {v:Buffer}\nfn bad()->Vec[Vec[Holder]] = Vec[Vec[Holder]]()",
-            "type U[T] = Item(T)\nfn bad()->U[Vec[usize]] = Item(row(1))",
+            "type U[T] = Item(T)\nfn bad(x:U[Vec[usize]])->Unit = ()",
             "type Task[T] = fn(T)->Unit !{}\nfn bad(x:Task[ByteVec])->Unit = ()",
             "fn bad(in x:Vec[Vec[usize]])->Unit = x[0].clear()",
             "fn bad(in x:Vec[Vec[usize]])->Vec[usize] = x[0]",

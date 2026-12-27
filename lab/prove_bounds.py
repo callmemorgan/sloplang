@@ -425,7 +425,10 @@ def check_bindings(functions):
     # The sole additional binding is an immutable reference to the baseline.
     prior = ("both", ("both", ("both", type_is(ty, "TCompilerIn"), kind_is(kind, "bind")), ("call", "hosted")),
              ("call", "named_call", value, ("string", '"baseline"')))
-    allowed = ("either", ("either", ("call", "value_type", ty), ("call", "scoped_type", ty)), scan.var("prior"))
+    basic = ("either", ("call", "value_type", ty), ("call", "scoped_type", ty))
+    file = ("call", "staged_type", ty)
+    immutable_file = ("either", ("negate", scan.var("changing")), ("negate", file))
+    allowed = ("either", ("either", basic, file), scan.var("prior"))
     assignment = kind_is(kind, "assign")
     dispatch = ("either", assignment, ("call", "is_binding", kind))
     match_value = ("both", node_is(value, "match"), ("negate", ("call", "compiler_mode")))
@@ -441,14 +444,15 @@ def check_bindings(functions):
                 ("block", ("bind", "name", read), ("bind", "ty", local), _, ("call", "need", writable, _, _), write),
                 ("block", ("bind", "changing", mutable), ("mutable", "want", ("variable", "TUnknown")),
                  ("branch", annotated, ("block", ("bind", "ref", ref), _, ("assign", "want", want), _, _)),
-                 init, ("bind", "ty", actual), ("bind", "prior", special), ("call", "need", valid, _, _),
+                 init, ("bind", "ty", actual), ("bind", "prior", special),
+                 ("call", "need", immutable, _, _), ("call", "need", valid, _, _),
                  bind, note)))]:
             if (dest == NAME and initializer == ("call", "initializer", ID) and test == assignment
                     and read == ("call", "text", target) and local == ("call", "binding_type", name)
                     and writable == ("call", "writable", name) and mutable == changing
                     and annotated == ("call", "typed_binding", kind) and ref == OFFSET
                     and want == ("call", "type_at", scan.var("ref"))
-                    and write == assign and init == initialize
+                    and write == assign and init == initialize and immutable == immutable_file
                     and actual == ("call", "inferred_type", value) and special == prior and valid == allowed
                     and bind == ("call", "bind", target, ty, scan.var("changing"), ("no",))
                     and note == ("call", "annotate", ID, ty)):
@@ -651,11 +655,13 @@ def check_loans(functions):
     slice_mode = ("both", kind_is(mode, "borrowed"), ("negate", ("call", "compiler_mode")))
     slice_input = ("both", ("call", "value_type", t), ("negate", ("call", "resource", t)))
     view = ("call", "TVectorView", ("call", "join_bytes", string("0V"), ("call", "type_key", t)))
+    file = ("both", ("either", kind_is(mode, "values"), kind_is(mode, "shared")), ("call", "staged_file", t))
     match functions["param_type"][-1]:
         case ("block", ("bind", "mode", kind), ("bind", "t", ty),
-              ("branch", value, result, ("branch", borrowed, byte_slice, ("branch", typed, form,
-               ("branch", lent, loan, _))))) if (
-                kind == ("call", "node_kind", g) and ty == reference
+              ("branch", staged, handle, ("branch", value, result, ("branch", borrowed, byte_slice, ("branch", typed, form,
+               ("branch", lent, loan, _)))))) if (
+                staged == file and handle == t
+                and kind == ("call", "node_kind", g) and ty == reference
                 and value == ("both", kind_is(mode, "values"), plain) and result == t
                 and borrowed == legacy and byte_slice == scan.var("TBytes")
                 and typed == slice_mode and form == ("call", "slice_type", t)
@@ -675,11 +681,11 @@ def check_loans(functions):
     parameter = ("call", "child", scan.var("g"), scan.var("j"))
     bindings = [n for n in inspect if n[:3] == ("call", "bind", parameter)]
     key = ("call", "type_key", t)
-    loan = ("branch", ("call", "record_owner", t), ("call", "TRecordLoan", key), t)
+    loan = ("branch", ("call", "aggregate_owner", t), ("call", "TRecordLoan", key), t)
     loan = ("branch", type_is(t, "TByteVec"), scan.var("TByteLoan"), loan)
     loan = ("branch", ("call", "vector", t), ("call", "TVectorLoan", key), loan)
-    if (("bind", "slot", slot) not in inspect or ("bind", "loan", loan) not in inspect
-            or len(bindings) != 1 or bindings[0][3:5] != (scan.var("loan"), scan.var("slot"))):
+    if (("bind", "slot", slot) not in inspect or functions["loan_type"][-1] != loan
+            or len(bindings) != 1 or bindings[0][3:5] != (("call", "loan_type", t), scan.var("slot"))):
         raise ValueError("review writable parameter bindings")
     index = scan.var("i")
     loan = ("call", "mutable_arg", scan.var("decl"), ("add", index, scan.var("skip")))

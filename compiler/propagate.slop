@@ -91,7 +91,8 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
      // Until the constructor runs, a later ? can still exit. Earlier
      // owner fields then belong to the temporaries that hold them.
      let n=child(id,i)
-     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) {
+     // A bare empty variant has no temporary and nothing to release.
+     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) && (needs_steps(n) || needs_temp(id,i)) {
       bind_local(record_temp_name(relative_id(n)),inferred_type(n),false)
      }
     }

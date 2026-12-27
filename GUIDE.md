@@ -220,7 +220,7 @@ ln -s ../missing "$d/link"
 ./slop run --no-verify examples/inspect_file.slop -- link "$d/link"
 ```
 
-The last command prints `../missing` without a trailing newline. On Linux, running `file` on that same path reports the wrong entry kind; the `link` command also works on macOS 13 and later. Neither operation follows a symlink in a parent directory, which is why the example creates its temporary directory under `build/`.
+The last command prints `../missing` without a trailing newline. On Linux and macOS 13 or later, running `file` on that same path reports the wrong entry kind. Neither operation follows a symlink in a parent directory, which is why the example creates its temporary directory under `build/`.
 
 For a small file, you can read up to a byte limit so that you check and use the exact same bytes. This program checks that the input fits and contains valid UTF-8, then prints `one two`:
 
@@ -240,7 +240,7 @@ fn main()->usize = match read_regular("examples/line.txt",4096) {
 }
 ```
 
-The [regular file reader](bootstrap/README.md#inspect-files-and-links) requires Linux procfs. Renaming the path cannot redirect an open cursor, though another process can still change the file's contents.
+The [regular file reader](bootstrap/README.md#inspect-files-and-links) uses `procfs` on Linux and checks the pinned file’s identity on macOS 13 and later. Renaming the path cannot redirect an open cursor, though another process can still change the file's contents.
 
 ### Validate UTF-8 once
 

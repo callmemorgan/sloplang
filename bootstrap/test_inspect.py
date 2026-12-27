@@ -113,6 +113,23 @@ def compile_program(code, *args, error=False):
 
 
 class InspectTypes(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "pinned regular files")
+    def test_read_regular_pins_every_component(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        demo = root / "demo"
+        build_c(demo, compile_program(CLI))
+        (root / "dir").mkdir()
+        (root / "dir/file").write_bytes(b"pinned\0bytes")
+        (root / "dir/link").symlink_to("file")
+        (root / "alias").symlink_to("dir")
+        os.mkfifo(root / "dir/pipe")
+        self.assertEqual(subprocess.check_output([demo, "file", root / "dir/file"], timeout=10), b"pinned\0bytes")
+        for path in ("dir/link", "alias/file", "dir/pipe", "dir"):
+            with self.subTest(path=path):
+                run = subprocess.run([demo, "file", root / path], capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout), (1, b""))
+                self.assertTrue(run.stderr.startswith(b"wrong kind "), run.stderr)
+
     @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "pinned links")
     def test_read_link_pins_each_component(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

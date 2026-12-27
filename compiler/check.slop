@@ -85,13 +85,14 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
     concrete_type(ref)
     want=type_at(ref)
     if wasm_mode() && host_type(want) { unavailable(ref) }
-    if !(value_type(want) || owner(want) || view_type(want)) { error_at(ref,type_hint(ref,"unknown or unsupported binding type")) }
+    if !(value_type(want) || owner(want) || view_type(want) || staged_type(want)) { error_at(ref,type_hint(ref,"unknown or unsupported binding type")) }
    }
    if is_kind(value,KMatch) && !compiler_mode() then check_match(value,want,true)
    else check_init(value,changing,want)
    let ty=inferred_type(value)
    let prior=ty==TCompilerIn && k==KBind && hosted() && named_call(value,"baseline")
-   need(value_type(ty) || scoped_type(ty) || prior,value,"cannot bind Unit or a loan")
+   need(!changing || !staged_type(ty),target,"a staged file needs an immutable binding")
+   need(value_type(ty) || scoped_type(ty) || staged_type(ty) || prior,value,"cannot bind Unit or a loan")
    bind(target,ty,changing,false)
    annotate(id,ty)
   }
@@ -187,7 +188,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   BadArity => wrong_arity(id,name)
  }
  // Point at the argument as written, even if self was inserted.
- let constructor=same_type(parse_type(name),result) && record_owner(result)
+ let constructor=owner_case(name,result)
  for i in 0..given {
   let arg=child_at(site.node,ChildIndex(i+1))
   let t=argument_type(name,i+skip)

@@ -3,7 +3,11 @@
 fn storage_type(t:Type)->Bool =
  t==TByteVec || vector(t) || view_type(t) || t==TByteLoan || vector_loan(t) || record_loan(t) || slice_loan(t)
 
-fn scoped_type(in self:Compiler,t:Type)->Bool = storage_type(t) || record_owner(t)
+fn scoped_type(in self:Compiler,t:Type)->Bool = storage_type(t) || aggregate_owner(t)
+
+fn loan_type(in self:Compiler,t:Type)->Type =
+ if vector(t) then TVectorLoan(type_key(t)) else if t==TByteVec then TByteLoan
+ else if aggregate_owner(t) then TRecordLoan(type_key(t)) else t
 
 fn named_call(in self:Compiler,id:usize,name:Bytes)->Bool =
  is_kind(id,KCall) && spelling(id,0)==name
@@ -24,6 +28,10 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   need(owner(t),arg,"move requires an owner")
   check(arg,t)
   annotate(value,t)
+ } else if is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown then {
+  resolve_bare(value)
+  if callable_template(spelling(value,0))!=0 then check_generic(value,want)
+  else check_local(value,KVariable)
  } else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
  else if vector_new(value) then check_vector_new(value)
  else if generic_call(value) then check_generic(value,want)
@@ -44,8 +52,12 @@ fn generic_call(in self:Compiler,id:usize)->Bool =
  is_kind(id,KCall) && (is_kind(child(id,0),KTypeApply) || callable_template(spelling(id,0))!=0)
 
 fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
+ if !compiler_mode() && is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown && callback_id(want)==0 {
+  resolve_bare(value)
+ }
  if owner(want) || vector_new(value) || named_call(value,"move") ||
-    (is_kind(value,KCall) && owner(return_type(spelling(value,0)))) then take_owner(value,want)
+    ((is_kind(value,KCall) || (is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown)) &&
+      owner(return_type(spelling(value,0)))) then take_owner(value,want)
  else if generic_call(value) then check_generic(value,want)
  else if is_kind(value,KTry) then check_try(value,want)
  else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
@@ -141,7 +153,7 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
     let prior=child(scope,i)
     if is_binding(node_kind(prior)) && owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) { same=true }
    }
-   if !same {
+   if !same && !arm_owner(scope,spelling(source,0)) {
     report(source_span(NodeId(expr)),"compile","move requires an owner from this block","",spelling(source,0),"",0)
    }
   }
@@ -275,7 +287,13 @@ fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
 
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if k==KCall then {
+ if !compiler_mode() && k==KMatch && owner(inferred_type(child(id,0))) then {
+  let value=child(id,0)
+  if borrowed_subject(value) {
+   for i in 1..arity(id) { forbid_access(child(id,i),value,DuringCall) }
+  }
+  check_match_transfers(id)
+ } else if k==KCall then {
   // C may read a stored function after running its arguments.
   if static_callback(number_of(child(id,0))) {
    for i in 1..arity(id) {

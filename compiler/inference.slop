@@ -272,14 +272,14 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize,mode:NodeKind)->
   } else {
    let d=template_of(site)
    let storage=owner_pattern(d,pattern)
-   if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
+   if storage && aggregate(d) then take_owner(arg,TUnknown)
    else if is_kind(arg,KBorrowMut) || lent_slot(arg) then check_place(arg,TUnknown,"",0)
    else if (storage || mode==KShared || (!compiler_mode() && copy_argument(d,pattern,arg))) &&
            (path_parts(arg)>0 || indexed_path(arg)) then check_named_path(arg)
    else {
     share_arguments(site,pattern,arg)
     guide_constructor(site,pattern,arg)
-    if is_kind(d,KRecord) then check_init(arg,false,TUnknown) else check(arg,TUnknown)
+    if aggregate(d) then check_init(arg,false,TUnknown) else check(arg,TUnknown)
    }
    infer_pattern(site,pattern,inferred_type(arg),arg)
   }
@@ -367,7 +367,12 @@ fn check_generic(mut self:Compiler,site:usize,want:Type)->Unit = {
  } else {
   let item=child(copy,variant)
   need(arity(site)==arity(item),site,"wrong number of constructor arguments")
-  if arity(item)==2 { concrete_argument(child(site,1),child_type(item,1),name,1) }
+  if arity(item)==2 {
+   let arg=child(site,1)
+   let t=child_type(item,1)
+   if owner(t) && inferred_type(arg)==TUnknown then take_owner(arg,t)
+   else concrete_argument(arg,t,name,1)
+  }
   rename_node(callee,name)
   set_fact(callee,GenericCase)
   if is_kind(site,KCall) { set_receiver(site,false) }

@@ -1,0 +1,212 @@
+"""Checked moves, loans and tag-dispatched cleanup for ordinary union payloads."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+from bootstrap.sources import compiler_path
+from bootstrap.test_compiler import ROOT
+from bootstrap.test_ownership import ALLOC, FREE
+
+
+TYPES = """type Packet = Missing | Raw(ByteVec) | Rows(Vec[usize]) | More(Table) | Count(usize)
+type Table = {items:Vec[usize],title:ByteVec}
+type Box[T] = Empty | Full(T)
+fn row(n:usize)->Vec[usize] = {
+ let mut xs=Vec[usize]()
+ xs.push(n)
+ move(xs)
+}
+fn bytes()->ByteVec = {
+ let mut bs=byte_vec()
+ vec_extend(mut bs,"test")
+ move(bs)
+}
+fn make(n:usize)->Packet = {
+ if n%5==0 { return Missing }
+ if n%5==1 { return Raw(bytes()) }
+ if n%5==2 { return Rows(row(n)) }
+ if n%5==3 { return More(Table(row(n),bytes())) }
+ Count(n)
+}
+fn read(in p:Packet)->usize = match p {
+ Missing=>0, Raw(b)=>vec_len(b), Rows(xs)=>xs[0],
+ More(t)=>t.items[0]+vec_len(t.title), Count(n)=>n
+}
+"""
+
+STRESS = TYPES + """
+type Bag = {front:Packet,rest:Vec[Box[Packet]]}
+fn take(n:usize)->Packet = {
+ let x=Full(make(n))
+ match move(x) { Full(p)=>move(p), Empty=>Missing }
+}
+fn stress(n:usize)->usize = {
+ let mut sum=0
+ for i in 0..n {
+  let mut items=Vec[Box[Packet]]()
+  items.push(Full(take(i)))
+  items.push(Full(make(i+1)))
+  items.set(1,Full(make(i+2)))
+  let mut bag=Bag(make(i+3),move(items))
+  match bag.rest[0] { Empty=>(), Full(p)=>{ sum=sum+read(p) } }
+  let count=match bag.rest.pop() { Empty=>0, Full(p)=>read(p) }
+  sum=sum+count+read(bag.front)
+  if i%3==1 { bag.rest.clear() }
+  if i%7==0 { continue }
+  let b=move(bag)
+  scratch {
+   let unused=Full(make(i))
+   if i%11==0 { continue }
+  }
+ }
+ sum
+}
+fn main()->Unit = print_num(stress(parse_num(arg(0))))
+"""
+
+
+def expected(n):
+    def score(i):
+        return (0, 4, i, i+4, i)[i % 5]
+    return f"{sum(score(i)+score(i+2)+score(i+3) for i in range(n))}\n".encode()
+
+
+class UnionOwners(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def translate(self, source, *flags, error=False):
+        run = subprocess.run([compiler_path(), "--json", *flags], input=source.encode(), cwd=self.work,
+                             capture_output=True, timeout=10)
+        self.assertEqual(run.returncode, int(error), (source[-380:], run.stderr[:500]))
+        if error:
+            self.assertFalse(run.stdout)
+            return json.loads(run.stderr)
+        self.assertFalse(run.stderr)
+        return run.stdout
+
+    def run_program(self, source, output, *args, allocations=None, flags=()):
+        code = self.translate(source, *flags)
+        exe = self.work / "run"
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-pedantic", "-O2", "-DSLOP_VEC_TRACE", "-pthread", "-I", ROOT / "bootstrap",
+                        "-x", "c", "-", "-lm", "-o", exe], input=code, check=True, timeout=45)
+        ran = subprocess.run([exe, *args], capture_output=True, timeout=15)
+        self.assertEqual((ran.returncode, ran.stdout), (0, output), ran.stderr[-500:])
+        allocs = ran.stderr.count(ALLOC)
+        self.assertEqual(allocs, ran.stderr.count(FREE))
+        if allocations is not None:
+            self.assertEqual(allocs, allocations)
+        self.assertEqual(ran.stderr.replace(ALLOC, b"").replace(FREE, b""), b"")
+        return code
+
+    def test_nested_owners_clear_replace_pop_move_and_loop_exits(self):
+        code = self.run_program(STRESS, expected(321), "321")
+        self.assertIn(b"switch (v->tag)", code)
+        self.assertIn(b"drop_Table(&v->data.p_More)", code)
+        self.assertIn(b"slop_vec_drop(&v->data.p_Rows)", code)
+        self.assertIn(b"slop_drop_vec(&v->data.p_Raw)", code)
+
+    def test_repeated_borrows_then_transfer_selected_payload(self):
+        self.run_program(TYPES + """
+fn main()->Unit = {
+ let p=make(12)
+ print_num(read(p))
+ print_num(read(p))
+ let row=match move(p) {
+   Missing=>Vec[usize](), Count(n)=>Vec[usize](), Raw(b)=>Vec[usize](),
+   More(t)=>Vec[usize](), Rows(xs)=>move(xs)
+ }
+ print_num(row[0])
+ match make(3) {
+  More(t)=>{ let v=move(t)
+    print_num(v.items[0]) },
+  Count(n)=>(), Missing=>(), Rows(xs)=>(), Raw(bs)=>()
+ }
+}
+""", b"12\n12\n12\n3\n", allocations=3)
+
+    def test_question_mark_break_and_return_clean_up_exactly_once(self):
+        self.run_program(TYPES + """
+type Pair = {first:Packet,second:Packet}
+fn load(ok:Bool)->Result[Packet,usize] = {
+ if ok { return Ok(make(3)) }
+ Err(7)
+}
+fn read_pair(ok:Bool)->Result[usize,usize] = {
+ let p=Pair(make(2),load(ok)?)
+ Ok(read(p.first)+read(p.second))
+}
+fn empty_first()->Result[Pair,usize] = Ok(Pair(Missing,load(false)?))
+fn run()->usize = {
+ for i in 0..4 {
+  match make(3) { Missing=>(), Raw(b)=>(), Rows(xs)=>(), Count(n)=>(), More(t)=>{ break } }
+ }
+ match make(2) { Rows(xs)=>{ return xs[0] }, Missing=>0, Raw(b)=>1, More(t)=>2, Count(n)=>n }
+}
+fn main()->Unit = {
+ match read_pair(false) { Ok(x)=>(), Err(e)=>print_num(e) }
+ match read_pair(true) { Ok(x)=>print_num(x), Err(e)=>() }
+ match empty_first() { Ok(p)=>(), Err(e)=>print_num(e) }
+ print_num(run())
+}
+""", b"7\n9\n7\n2\n", allocations=7)
+
+    def test_forward_generic_layouts_and_modules(self):
+        module = self.work / "packet.slop"
+        module.write_text("""pub type Outer = {p:Box[Payload]}
+pub type Box[T] = Full(T) | Empty
+pub type Payload = Data(Vec[usize]) | Blank
+pub fn make()->Outer = Outer(Full(Data(Vec[usize]())))
+""")
+        entry = self.work / "main.slop"
+        entry.write_text("""use packet.{Box,Payload,Outer,make}
+fn count(in o:Outer)->usize = match o.p {
+ Empty=>0, Full(x)=>match x { Blank=>0, Data(xs)=>xs.len }
+}
+fn main()->Unit = {
+ let x=make()
+ let y=Full(3)
+ let z=y
+ print_num(count(x))
+ match z { Full(n)=>print_num(n), Empty=>() }
+}
+""")
+        self.run_program("", b"0\n3\n", flags=("--file", entry))
+
+    def test_consumed_sources_live_loans_and_scratch_escapes(self):
+        arms = "{ Rows(xs)=>(), Raw(b)=>(), More(t)=>(), Count(n)=>(), Missing=>() }"
+        for body, code in [
+                ("let x=p", None), ("let x=Full(p)", None),
+                ("let x=Full(move(p))\nprint_num(read(p))", "use_after_move"),
+                ("match move(p) " + arms + "\nprint_num(read(p))", "use_after_move"),
+                ("match move(p) " + arms.replace("Rows(xs)=>()", "Rows(xs)=>print_num(read(p))"), "use_after_move"),
+                ("match p " + arms.replace("Rows(xs)=>()", "Rows(xs)=>{ let x=move(xs) }"), None),
+                ("match p " + arms.replace("Rows(xs)=>()", "Rows(xs)=>{ let x=move(p) }"), "loan_conflict"),
+                ("for i in 0..1 { match move(p) " + arms + " }", None),
+                ("match p { Missing=>() }", "missing_case"),
+                ("let mut v=Vec[Packet]()\nv.push(move(p))\nmatch v[0] " +
+                 arms.replace("Rows(xs)=>()", "Rows(xs)=>v.clear()"), "loan_conflict"),
+                ("let mut v=Vec[Packet]()\nscratch { v.push(make(2)) }", None),
+                ("let mut v=Vec[usize]()\nv.push(1)\nlet view=v.view()\nlet x=Rows(move(v))\nprint_num(view.len)", "live_view"),
+                ("let yes=p==p", None)]:
+            with self.subTest(body=body):
+                source = TYPES + "fn main()->Unit = {\n let mut p=make(2)\n " + body + "\n}"
+                issue = self.translate(source, error=True)
+                self.assertGreaterEqual(issue["start"], source.index(body))
+                if code:
+                    self.assertEqual(issue["code"], code, issue)
+
+    def test_layout_and_copy_constraints(self):
+        for decl in ("type Tree = Leaf | Children(Vec[Tree])", "type Bad = BadView(ByteView)",
+                     "type WithHandle = Sink(WordMap) | Owned(ByteVec)\nfn f(in xs:Vec[WithHandle])->Unit = ()",
+                     "fn bad(x:Packet)->Unit = ()", "type Handler = fn(Packet)->usize !{}",
+                     "fn copy[T:Copy](x:T)->T = x\nfn bad(in x:Packet)->Unit = { let y=copy(x) }",
+                     "fn bad()->Packet = { scratch { return make(1) } Missing }"):
+            with self.subTest(decl=decl):
+                self.translate(TYPES + decl + "\nfn main()->Unit = ()", error=True)

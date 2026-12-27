@@ -10,6 +10,7 @@ fn contracts_allowed(in self:Compiler)->Bool = self.config.query.proof || self.c
 fn inspect_body(mut self:Compiler,d:usize)->Unit = {
  if self.config.query.proof && template_of(d)!=0 { self.proof_instance=NodeId(d) }
  inspect(d,false)
+ if !compiler_mode() && self.std_dir!="" { check_files(d) }
  self.proof_instance=NodeId(0)
 }
 

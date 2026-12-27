@@ -449,7 +449,7 @@ fn main()->Unit !{state,io} = {
                 self.reject(prefix + f"fn f(x:Option[{payload}])->Unit = ()")
         for bad in (
             "fn f()->Unit = { let x = identity(byte_vec()) }",
-            "fn f()->Unit = { let v = byte_vec()\nlet x = Some(move(v)) }",
+            "fn f()->Unit = { let v = byte_vec()\nlet x = Some(move(v))\nlet y=move(v) }",
             "fn f()->Unit = { let v = byte_vec()\nlet x = identity(vec_view(v)) }",
             "fn f(in v:ByteVec)->Unit = { let x = identity(v) }",
             "fn f(mut v:ByteVec)->Unit = { let x = identity[ByteVec](v) }",

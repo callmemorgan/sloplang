@@ -214,12 +214,13 @@ fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
 fn value_type(in self:Compiler,t:Type)->Bool = scalar(t) || resource(t) ||
  (compiler_mode() && (t==TMark || t==TToken)) ||
- (!state_type(t) && type_id(t)!=0 && (callback_id(t)==0 || function_value(t)) && !owner_result(t) && !record_owner(t))
+ (!state_type(t) && type_id(t)!=0 && (callback_id(t)==0 || function_value(t)) && !owner_result(t) && !aggregate_owner(t) && !staged_type(t))
 
 fn param_type(in self:Compiler,g:usize)->Type = {
  let mode=node_kind(g)
  let t=child_type(g,arity(g)-1)
- if mode==KValues && (value_type(t) || callback_id(t)!=0) then t
+ if (mode==KValues || mode==KShared) && staged_file(t) then t
+ else if mode==KValues && (value_type(t) || callback_id(t)!=0) then t
  // Literal [u8] keeps the immutable byte API, including stdin.
  else if mode==KBorrowed && t==TU8 && original(child(g,arity(g)-1))=="u8" then TBytes
  else if mode==KBorrowed && !compiler_mode() then slice_type(t)
@@ -254,7 +255,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=child_type(id,2)
  if wasm_mode() && host_type(result) { unavailable(child(id,2)) }
- if !(result==TUnit || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result)))) {
+ if !(result==TUnit || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result) || staged_type(result)))) {
   error_at(child(id,2),type_hint(child(id,2),"unsupported result type"))
  }
  // Only an explicit byte slice opts an entry point into reading stdin.
@@ -285,9 +286,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
    if !header && callback_id(t)!=0 { callback_binding(child(g,j)) }
    if header then add_parameter(t)
    else {
-    let loan=if vector(t) then TVectorLoan(type_key(t)) else if t==TByteVec then TByteLoan
-     else if record_owner(t) then TRecordLoan(type_key(t)) else t
-    bind(child(g,j),loan,slot,i==0 && j==0)
+    bind(child(g,j),loan_type(t),slot,i==0 && j==0)
    }
   }
  }

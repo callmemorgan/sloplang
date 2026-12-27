@@ -43,19 +43,19 @@ fn main()->Unit = {
  for i in 0..parse_num(arg(0)) { report("src","dst") }
 }
 '''
-SESSION = r'''use std.fs.{NewFile,CreateError,create_new,write_chunk,finish_new,cancel_new}
+SESSION = r'''use std.fs.{RawSink,CreateError,create_new,write_chunk,finish_new,cancel_new}
 
-fn print_status(file:NewFile)->Unit = match finish_new(file) {
+fn print_status(file:RawSink)->Unit = match finish_new(file) {
   Ok=>print_line("new"),
   Err(problem)=>match problem {
     NotCreated(e)=>print_num(e.code),
     CreationUnknown(e)=>print_line("unknown")
   }
 }
-fn write(file:NewFile,chunk:Bytes)->Unit = match write_chunk(file,chunk) {
+fn write(file:RawSink,chunk:Bytes)->Unit = match write_chunk(file,chunk) {
   Ok=>print_line("wrote"), Err(e)=>print_num(e.code)
 }
-fn cancel(file:NewFile)->Unit = match cancel_new(file) {
+fn cancel(file:RawSink)->Unit = match cancel_new(file) {
   Ok=>print_line("cancel"), Err(e)=>print_num(e.code)
 }
 fn main()->Unit = {
@@ -87,12 +87,13 @@ fn main()->Unit = {
 }
 '''
 # Prints to the chosen stream after each chunk. The exit status is the first error.
-PROGRESS = r'''use std.fs.{create_new,write_chunk,finish_new}
+PROGRESS = r'''use std.fs.{create_new,write_chunk,finish_new,cancel_new}
 fn main()->usize = match create_new("dst") {
   Err(e)=>e.code,
   Ok(file)=>{
     for i in 0..2 {
-      match write_chunk(file,"data\n") { Err(e)=>{ return e.code }, Ok=>() }
+      match write_chunk(file,"data\n") { Err(e)=>{ let cancelled=cancel_new(file)
+        return e.code }, Ok=>() }
       if arg(0)=="out" then {
         print_line("progress")
         flush_stdout()
@@ -175,6 +176,20 @@ static long publish(long op, int dir, const char *tmp, int dest, const char *lea
 '''
 
 
+def raw_sink_library(root):
+    """Expose the raw runtime ABI in a private test library to exercise its
+    defensive handling of operations now rejected on std.fs.NewFile.
+    The native operations remain private to the standard library.
+    """
+    std = root / "std"
+    std.mkdir()
+    for name in ("io", "process", "option"):
+        shutil.copy(ROOT / f"std/{name}.slop", std)
+    api = (ROOT / "std/fs.slop").read_text()
+    (std / "fs.slop").write_text(api.replace("NewFile", "RawSink").replace("in file:RawSink", "file:RawSink"))
+    return std
+
+
 def translate(source, *flags):
     return subprocess.run([compiler_path(), "--json", "--file", ENTRY, "--overlay-stdin", *flags],
                           input=source.encode(), capture_output=True, timeout=15)
@@ -188,6 +203,104 @@ def generate(source, *flags):
 
 
 class SinkTypes(unittest.TestCase):
+    API = """use std.fs.{NewFile,create_new,finish_new,cancel_new,write_chunk}
+use std.io.{FileError}
+"""
+    MAIN = "\nfn main()->Unit = ()\n"
+
+    def file_check(self, text, code=None):
+        result = translate(self.API + text + self.MAIN)
+        self.assertEqual(result.returncode, int(code is not None), (text, result.stderr))
+        if code is not None:
+            self.assertFalse(result.stdout)
+            detail = json.loads(result.stderr)
+            self.assertEqual(detail["code"], code, (text, detail))
+            self.assertIn("file", detail["message"], detail)
+        else:
+            self.assertTrue(result.stdout)
+
+    def test_each_continuation_owns_exactly_one_file(self):
+        header = "fn use_it(file:NewFile,flag:Bool)->Unit = {\n"
+        cancel = "let c=cancel_new(file)"
+        finish = "let f=finish_new(file)"
+        write = 'let w=write_chunk(file,"data")'
+        for body in (cancel, finish, write+"\n"+finish, finish+"\nfor i in 0..2 { break }",
+                     "if flag { "+cancel+" } else { "+finish+" }",
+                     "if flag { "+cancel+"\nreturn () }\n"+finish,
+                     "for i in 0..4 { "+write+" }\n"+cancel,
+                     "for i in 0..4 { if flag { "+cancel+"\nreturn () } }\n"+finish,
+                     "let other=file\nlet c=cancel_new(other)"):
+            with self.subTest(body=body):
+                self.file_check(header + body + "\n}")
+        for body, code in [
+                ("()", "unclosed_file"), (write, "unclosed_file"),
+                ("if flag { "+cancel+" }", "unclosed_file"),
+                ("if flag { return () }\n"+finish, "unclosed_file"),
+                (finish+"\n"+write, "closed_file"), (finish+"\n"+cancel, "closed_file"),
+                ("let other=file\n"+write+"\nlet c=cancel_new(other)", "closed_file"),
+                ("for i in 0..4 { "+cancel+" }", "closed_file"),
+                ("for i in 0..4 { "+cancel+"\nbreak }\n"+finish, "closed_file"),
+                ("if flag { "+cancel+" } else { "+finish+" }\n"+write, "closed_file")]:
+            with self.subTest(body=body):
+                self.file_check(header + body + "\n}", code)
+
+    def test_success_and_error_paths_including_early_exits(self):
+        start = 'fn save()->Result[Unit,FileError] = {\n let file=create_new("out")?\n'
+        self.file_check('fn save()->Unit = { let opened=create_new("out") }', "unclosed_file")
+        self.file_check(start + 'write_chunk(file,"x")\n}', "unclosed_file")
+        self.file_check(start + 'write_chunk(file,"x")?\n cancel_new(file)\n}', "unclosed_file")
+        self.file_check(start + """match write_chunk(file,"x") {
+ Ok=>(), Err(e)=>{ let c=cancel_new(file)
+ return Err(e) }
+}
+cancel_new(file)
+}""")
+        self.file_check("""fn save()->Unit = {
+ let opened=create_new("out")
+ match opened { Err(e)=>(), Ok(file)=>{ let c=cancel_new(file) } }
+}""")
+        self.file_check("""fn save()->Unit = {
+ match create_new("out") { Err(e)=>(), Ok(file)=>() }
+}""", "unclosed_file")
+        self.file_check("""fn f()->Unit = {
+ for i in 0..2 {
+  match create_new("out") { Err(e)=>(), Ok(file)=>{ continue } }
+ }
+}""", "unclosed_file")
+
+    def test_helpers_borrow_or_consume_and_cannot_alias(self):
+        helpers = """fn put(in file:NewFile)->Unit = { let w=write_chunk(file,"x") }
+fn close(file:NewFile)->Unit = { let c=cancel_new(file) }
+"""
+        self.file_check(helpers+"fn test(file:NewFile)->Unit = { put(file)\n put(file)\n close(file) }")
+        self.file_check(helpers+"fn test(file:NewFile)->Unit = { close(file)\n put(file) }", "closed_file")
+        self.file_check(helpers+"fn test(in file:NewFile)->Unit = close(file)", "borrowed_file")
+        self.file_check(helpers+"fn bad(in file:NewFile)->NewFile = file", "borrowed_file")
+        self.file_check("""fn pair(in first:NewFile,last:NewFile)->Unit = { let c=cancel_new(last) }
+fn bad(file:NewFile)->Unit = pair(file,file)
+""", "borrowed_file")
+        self.file_check("""fn take(first:NewFile,last:NewFile)->Unit = {
+ let a=cancel_new(first)
+ let b=cancel_new(last)
+}
+fn bad(file:NewFile)->Unit = take(file,file)
+""", "closed_file")
+        for declaration in ("type Box={file:NewFile}", "type U=Some(NewFile)",
+                            "type F=fn(NewFile)->Unit !{}", "fn f()->Vec[NewFile]=Vec[NewFile]()",
+                            "type Pair={x:Result[NewFile,FileError]}",
+                            "fn bad(in file:NewFile)->Unit = { let mut copy=file }"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(translate(self.API + declaration + self.MAIN).returncode, 1)
+
+    def test_user_defined_file_names_keep_their_ordinary_meaning(self):
+        self.assertEqual(translate("""type NewFile = {n:usize}
+fn finish_new(file:NewFile)->usize = file.n
+fn main()->Unit = {
+ let file=NewFile(8)
+ print_num(finish_new(file)+finish_new(file))
+}
+""").returncode, 0)
+
     def test_protected_state_effects_and_native_target(self):
         for effect in ("io", "fs", "alloc", "state"):
             others = ",".join(e for e in ("io", "fs", "alloc", "state") if e != effect)
@@ -210,19 +323,14 @@ fn main()->Unit = ()
 fn duplicate[T:Copy](x:T)->T = x
 fn test(file:NewFile,path:Bytes)->Unit = { let x=""" + body + " }\nfn main()->Unit = ()\n"
                 self.assertEqual(translate(source).returncode, 1)
-        for body in ("file=other", "return other"):
-            code = """use std.fs.{NewFile}
-fn test(x:NewFile)->NewFile = {
- let mut file=x
- scratch {
-  let other=x
-  """ + body + """
- }
+        code = """use std.fs.{NewFile}
+fn test(file:NewFile)->NewFile = {
+ scratch { return file }
  file
 }
 fn main()->Unit = ()
 """
-            self.assertIn(b"scratch value cannot escape", translate(code).stderr)
+        self.assertIn(b"scratch value cannot escape", translate(code).stderr)
 
     def test_file_sink_does_not_expose_raw_native_operations(self):
         for name, args in [("file_stage", '"foo"'), ("file_stage_error", "x"),
@@ -240,7 +348,8 @@ class FileSinkTests(unittest.TestCase):
         cls.cli, cls.session, cls.inject = folder / "copy", folder / "session", folder / "faults"
         cls.trace, cls.repeat, cls.progress = folder / "scratch", folder / "repeat", folder / "progress"
         build_c(cls.cli, generate(CLI))
-        build_c(cls.session, generate(SESSION))
+        cls.raw = raw_sink_library(folder)
+        build_c(cls.session, generate(SESSION, "--std-root", cls.raw))
         generated = generate(PROGRAM)
         build_c(cls.repeat, generated)
         build_c(cls.progress, generate(PROGRESS))
@@ -363,7 +472,7 @@ fn main(in data:[u8])->Unit = match create_new("result") {
 }
 """
         exe = self.work / "chunks"
-        build_c(exe, generate(program).replace(b'#include "system.h"', FAULTS))
+        build_c(exe, generate(program, "--std-root", self.raw).replace(b'#include "system.h"', FAULTS))
         data = b"x"*131072 + b"\0"
         failed = self.run_in(exe, data=data, fault="space")
         self.assertEqual((failed.stdout, failed.stderr), (f"{errno.ENOSPC}\n".encode()*4, b"WWFD"))

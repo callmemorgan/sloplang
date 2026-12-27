@@ -11,6 +11,7 @@ import time
 import unittest
 
 from bootstrap.test_compiler import ROOT
+from bootstrap.test_file_sink import raw_sink_library
 
 COMPILER = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
 TYPES = "type State={memo:Words,names:WordMap,dst:Buffer,ends:Words}\n"
@@ -39,10 +40,10 @@ class CopyTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def build(self, source, name="copies", flags=(), runtime=ROOT / "bootstrap"):
+    def build(self, source, name="copies", flags=(), runtime=ROOT / "bootstrap", compiler_flags=()):
         path = self.root / f"{name}.slop"
         path.write_text(source)
-        made = subprocess.run([COMPILER, "--no-verify", "--file", path], cwd=ROOT, capture_output=True)
+        made = subprocess.run([COMPILER, "--no-verify", "--file", path, *compiler_flags], cwd=ROOT, capture_output=True)
         self.assertEqual(made.returncode, 0, made.stderr.decode())
         tool = self.root / name
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
@@ -212,11 +213,11 @@ fn main()->Unit = {
     @NESTED
     def test_nothing_leaves_a_copy_of_a_copy(self):
         """No copy touches a file that the program is writing, however deep it is."""
-        source = """use std.fs.{NewFile,create_new,write_chunk,finish_new,cancel_new,replace_durable}
+        source = """use std.fs.{RawSink,create_new,write_chunk,finish_new,cancel_new,replace_durable}
 use std.process.{capture}
-type State={file:NewFile,depth:usize}
+type State={file:RawSink,depth:usize}
 fn visit(c:usize,part:Bytes,at:usize)->usize = part.len
-fn act(file:NewFile)->Unit = {
+fn act(file:RawSink)->Unit = {
   let which=parse_num(arg(0))
   if which==1 { let r=finish_new(file) }
   if which==2 { let r=cancel_new(file) }
@@ -253,7 +254,10 @@ fn main()->Unit = match create_new("result") {
   }
 }
 """
-        tool = self.build(source)
+        # NewFile itself cannot enter the context of a worker anymore.
+        # Keep testing the runtime isolation of the underlying sink.
+        raw = raw_sink_library(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        tool = self.build(source, compiler_flags=("--std-root", raw))
         for which in range(9):
             for depth, where in ((1, "inside"), (2, "inside"), (1, "after")):
                 with self.subTest(which=which, depth=depth, where=where):

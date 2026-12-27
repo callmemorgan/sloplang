@@ -58,7 +58,10 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
    let payload=child_type(v,1)
    if wasm_mode() && host_type(payload) { unavailable(child(v,1)) }
    let dep=type_id(payload)
-   need(value_type(payload) && (!compiler_mode() || (payload!=TToken && payload!=TMark)),v,"unsupported union payload")
+   if !compiler_mode() && owner(payload) then {
+    if template_of(d)!=0 { set_fact(ownership_mark(d),OwningRecord) }
+    need(owns_fields(d),v,"unsupported owned payload")
+   } else need(value_type(payload) && (!compiler_mode() || (payload!=TToken && payload!=TMark)),v,"unsupported union payload")
    note_number(v,dep)
    if template_of(d)==0 { add_parameter(payload) }
   }
@@ -94,7 +97,7 @@ fn leading_arm(in self:Compiler,id:usize)->ArmOrder = {
  best
 }
 
-fn check_local_arm(mut self:Compiler,arm:usize,want:Type)->Unit = {
+fn check_local_arm(mut self:Compiler,arm:usize,want:Type,transfer:Bool)->Unit = {
  let body=arm_body(arm)
  if is_kind(body,KBlock) {
   need(arity(body)>0,body,"missing match value")
@@ -104,19 +107,34 @@ fn check_local_arm(mut self:Compiler,arm:usize,want:Type)->Unit = {
  if arm_exit(node_kind(tail)) then check_stmt(tail)
  else {
   if is_kind(tail,KMatch) then check_match(tail,want,true)
+  else if transfer then check_init(tail,false,want)
   else check(tail,want)
   let ty=inferred_type(tail)
-  need(value_type(ty),tail,"match arm must yield a plain value")
+  need(value_type(ty) || (transfer && owner(ty)),tail,"match arm must yield a plain value")
   annotate(arm,ty)
  }
 }
 
+// A named place keeps ownership. Only a fresh value or an explicit
+// move gives the selected arm responsibility for its payload.
+fn borrowed_subject(in self:Compiler,value:usize)->Bool =
+ owner(inferred_type(value)) && (path_parts(value)>0 || indexed_path(value)) &&
+ !is_fact(child(value,0),EmptyConstructor) && !is_fact(child(value,0),GenericCase)
+
 fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
- if local && result!=TUnknown { need(value_type(result),id,"match expression requires a plain value") }
  let value=child(id,0)
- check(value,TUnknown)
- let d=sum_id(inferred_type(value))
+ let path=path_parts(value)>0 || indexed_path(value)
+ if !compiler_mode() && path && !is_kind(value,KBorrowMut) && binding_type(place_root(value))!=TUnknown then check_named_path(value)
+ else if !compiler_mode() then check_init(value,false,TUnknown)
+ else check(value,TUnknown)
+ let subject=inferred_type(value)
+ let d=sum_id(subject)
  need(d!=0,value,"match requires a tagged union")
+ let transfer=owner(subject)
+ let lent=borrowed_subject(value)
+ if local && result!=TUnknown {
+  need(value_type(result) || (transfer && owner(result)),id,"match expression requires a plain value")
+ }
  let cases=match_cases(id,d)
  // Count the subject too, just as the declaration includes its type name.
  let mut covered=1
@@ -146,12 +164,12 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
     }
     if payload!=TUnit {
      check_payload(arm,payload)
-     bind(child(arm,1),payload,false,false)
+     bind(child(arm,1),if lent then loan_type(payload) else payload,false,false)
     }
    }
   }
   if local then {
-   check_local_arm(arm,output)
+   check_local_arm(arm,output,transfer)
    if inferred_type(arm)!=TUnknown {
     output=inferred_type(arm)
     yields=true
@@ -190,7 +208,7 @@ fn emit_sum(mut self:Compiler,d:usize,named:Bool)->Unit = {
  }
  write("} data; }")
  close_layout(t,named)
- if applied { emit_arithmetic_result(d) }
+ if applied then emit_arithmetic_result(d) else if owns_fields(d) { emit_sum_owner(d) }
  for i in 1..(if applied || template_of(d)!=0 then 1 else arity(d)) {
   let v=child(d,i)
   let payload=arity(v)==2
@@ -249,7 +267,7 @@ fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
    let name=arm_name(d,pattern)
    let payload=member_type(d,number_of(pattern))
    write_type(payload)
-   if owner(payload) { bind_local(spelling(arm,1),payload,false) }
+   if owner(payload) && !borrowed_subject(value) { bind_local(spelling(arm,1),payload,false) }
    render(arm," v_$1 = ")
    if local { write("subject_") }
    temp(id)

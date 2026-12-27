@@ -258,7 +258,7 @@ fn bad()->Result[Vec[NodeId],Bytes] = """
             "fn bad(xs:Vec[NodeId])->Unit = ()",
             "fn bad(mut xs:Vec[NodeId])->Vec[NodeId] = move(xs)",
             "fn bad(in xs:Vec)->Unit = ()",
-            "type Owner = {xs:Vec[NodeId],view:ByteView}", "type Item = Held(Vec[NodeId])",
+            "type Owner = {xs:Vec[NodeId],view:ByteView}", "type Item = Held(Vec[NodeId])\nfn bad(x:Item)->Unit = ()",
             "type Owner[T] = {xs:Vec[T],view:ByteView}", "fn bad[T](xs:Vec[T])->Unit = ()",
             "type Action = fn(Vec[NodeId])->Unit !{}",
             "type Wrapper = {result:Result[Vec[NodeId],Bytes]}",

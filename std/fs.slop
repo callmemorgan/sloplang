@@ -21,8 +21,9 @@ pub fn replace_durable(path data:Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc
   if status%2==0 then Err(NotReplaced(error)) else Err(DurabilityUnknown(error))
 }
 
-// Keep the destination absent while writing. Copies of NewFile share
-// the same pending output. Leaving its arena cancels unfinished output.
+// The destination stays absent until finish_new publishes it.
+// write_chunk borrows the file. Its owner must call finish_new or
+// cancel_new on every path, or pass it to another owner.
 pub type NewFile = opaque {path:Bytes,sink:FileSink}
 pub type CreateError = NotCreated(FileError) | CreationUnknown(FileError)
 pub type CopyError = SourceError(FileError) | DestinationError(CreateError) | CopyLimit
@@ -33,7 +34,7 @@ pub fn create_new(path:Bytes)->Result[NewFile,FileError] !{io,fs,alloc,state} = 
   if code==0 then Ok(NewFile(path,sink)) else Err(FileError(path,code))
 }
 
-pub fn write_chunk(file:NewFile,data:Bytes)->Result[Unit,FileError] !{io,state} = {
+pub fn write_chunk(in file:NewFile,data:Bytes)->Result[Unit,FileError] !{io,state} = {
   let code=file_stage_write(file.sink,data)
   if code==0 then Ok() else Err(FileError(file.path,code))
 }

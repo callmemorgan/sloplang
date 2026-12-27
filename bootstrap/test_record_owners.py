@@ -708,8 +708,8 @@ type WithBox = {v:Box[Table],h:Buffer}
             "fn bad(t:Table)->Unit = ()", "fn bad(mut t:Table)->Table = move(t)",
             "fn bad(in ts:Vec[Table])->Unit = ts[0].ids.clear()", "fn bad()->Result[usize,Table] = Ok(1)",
             "fn bad(x:Result[Table,Bytes])->Unit = ()", "type Action = fn(Table)->Unit !{}",
-            "type Held = Hold(Table)", "type Held = {v:ByteView}",
-            "type Held = {v:Result[Table,Bytes]}", "type Outer = {t:Table}\ntype Held = Hold(Outer)",
+            "type Held = Hold(Table)\nfn bad(x:Held)->Unit = ()", "type Held = {v:ByteView}",
+            "type Held = {v:Result[Table,Bytes]}", "type Outer = {t:Table}\ntype Held = Hold(Outer)\nfn bad(x:Held)->Unit = ()",
         ):
             with self.subTest(declaration=declaration):
                 self.reject(MAIN + TABLE + "type Box[T] = {value:T}\n", declaration)

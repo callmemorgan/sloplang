@@ -50,9 +50,9 @@ Write the result type (`->Unit` for none) and `=`, even before `{`. Separate nam
 
 | Parameter | Use for | Call |
 | --- | --- | --- |
-| `x:T` | Plain values: numbers, `Bool`, `Bytes`, unions, records without a `Vec`. Copied, read-only | `f(x)` |
+| `x:T` | Plain values include numbers, `Bool`, `Bytes`, and records or unions without owned storage. Copied, read-only | `f(x)` |
 | `in xs:[T]` | Reading all or part of a `Vec` of plain elements | `f(xs)`, `f(xs[lo..hi])` |
-| `in g:Vec[Vec[T]]`, `in r:R`, `in b:Vec[u8]` | Reading a nested vector, an owning record or a byte vector | `f(g)` |
+| `in g:Vec[Vec[T]]`, `in r:R`, `in b:Vec[u8]` | Reading a nested vector, an owning record or union, or a byte vector | `f(g)` |
 | `mut n:T`, `mut xs:Vec[T]` | Changing the caller's `let mut` variable, `mut` parameter or a field of one | `f(mut n)`, `f(mut p.x)` |
 | `mut xs:[T]` | Replacing entries in all or part of a `Vec` of plain elements with `xs.set(i,v)`. The length stays | `f(mut xs)`, `f(mut xs[lo..hi])` |
 
@@ -107,7 +107,7 @@ fn weight(s:Shape)->u64 = match s {
 - Cover each variant once. Only variants without a payload can share an arm. A payload is read-only.
 - Commas separate arms, even after `}`. An arm that assigns, returns or breaks needs braces: `Dot => { n=n+1 },`. An empty arm is `Line => ()`. All arms have the same type.
 - `let n=match f(x) { Some(v) => v, None => { return 0 } }` works. Next to an operator, put the match in parentheses.
-- `==` and `!=` compare unions, `Bytes` and records without a `Vec`: `s==Dot`, `f(x)!=None`.
+- Compare `Bytes` and copyable records or unions with `==` and `!=`, as in `s==Dot` and `f(x)!=None`.
 
 ## Integers
 
@@ -168,9 +168,9 @@ fn sort(mut xs:Vec[u32])->Unit !{state}
 ```
 
 - Give both bounds, as in `xs[1..xs.len]`. A slice cannot be stored or returned. `let part=xs[0..2]` blocks writes to `xs` until the last use of `part`, including any loop that reads it.
-- Transfer an owner (a vector or record holding one) with `move(xs)`, `Ok(move(xs))`, `rows.push(move(row))` or `Bag(move(xs),0)`. Move in the declaring block unless returning. Write `if c { return move(xs) }`. Fresh owners need no `move`, as in `rows.push(Vec[u32]())`.
+- Transfer an owner (a vector, record, or union holding one) with `move(xs)`, `Ok(move(xs))`, `rows.push(move(row))` or `Bag(move(xs),0)`. Move in the declaring block unless returning. Write `if c { return move(xs) }`. Fresh owners need no `move`, as in `rows.push(Vec[u32]())`.
 - Owners cannot be reassigned. Use `xs.clear()` or declare inside the loop. On a mutable record, write `p.x=v` to update a copyable field. On a `Vec` of plain records, use `xs[i].x=v`.
-- Unpack a `Result` with `let mut xs=read(s)?` or `match read(s) { Ok(xs) => ..., Err(e) => ... }` (read-only). A match cannot produce an owner.
+- Unpack a `Result` with `let mut xs=read(s)?` or `match read(s) { Ok(xs) => ..., Err(e) => ... }` (read-only). Matching an owning union borrows its payload. Move the union into the match to take the payload.
 - Use `g[r][c]`, `g[r].push(v)`, `g[r].set(c,v)`, `g[r].len` and `bag.items.push(v)`. Lend a row with `f(mut g[r])`. The whole vector stays borrowed until the call returns. No `let row=g[r]`.
 
 ## Bytes and output

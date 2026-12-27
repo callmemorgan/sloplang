@@ -70,7 +70,11 @@ The [verifier](verification.md#private-record-invariants) can also check a `wher
 
 Use `pub type Store[T] = opaque {rows:Vec[T]}` when the implementation needs to own or update storage. Only the defining module can construct the record or access fields, including through a nested path or a generic helper. It may use a private type in the hidden layout. The ordinary move, loan, equality and cleanup rules still apply to the whole record. Like `private`, `opaque` has this meaning only between `=` and `{`. Focus contract proofs currently reject opaque records.
 
-Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged union or another record. A record with a `ByteVec`, a `Vec[T]` or another owning record becomes an owner itself. Only copyable records can be ordinary union payloads. Built-in `Result` allows an owner on success. Forward declarations work. Recursive layouts and structural subtyping remain open.
+Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged union or another record. A record becomes an owner if any field owns storage. Forward declarations work. Recursive layouts and structural subtyping remain open.
+
+A tagged union owns its storage if any case holds a `Vec`, `ByteVec` or another owner, even when the current case is empty. In `type Packet = Empty | Rows(Vec[usize])`, `match p` borrows the payload so you can keep using `p`, while `match move(p)` takes ownership of the rows. Matching a fresh result also transfers its payload. Cover every case. The compiler frees the active payload on exit unless you move it out.
+
+For an owning union, `let xs=match move(p) { Rows(v)=>move(v), Empty=>Vec[usize]() }` transfers the vector to `xs`. A local match on a plain value still cannot yield an owner. Views and scoped callbacks cannot escape a match.
 
 ## Native guards, shared arms and equality
 
@@ -100,7 +104,7 @@ The [native compiler](../bootstrap/README.md#runtime-checks) checks integer rang
 
 ## Native generics
 
-The [native subset](../bootstrap/README.md#generics) supports type parameters on records, unions, functions and named callback types. Type identity includes both the resolved declaration and the ordered list of concrete arguments. `Option[FileId]` and `Option[ByteOffset]` remain distinct even if they have the same layout. Generic parameters are local to their declaration and cannot themselves take type arguments. Records and functions can specialize on owned values, including [nested vectors](../examples/transpose.slop). Ordinary union payloads still require copyable values.
+The [native subset](../bootstrap/README.md#generics) supports type parameters on records, unions, functions and named callback types. Type identity includes both the resolved declaration and the ordered list of concrete arguments. `Option[FileId]` and `Option[ByteOffset]` remain distinct even if they have the same layout. Generic parameters are local to their declaration and cannot themselves take type arguments. Records, tagged unions and functions can specialize on owned values, including [nested vectors](../examples/transpose.slop). A `Box[usize]` stays copyable, while a `Box[Vec[usize]]` owns its vector when `Box[T]` holds a `T`. Callbacks still require copyable payloads. The built-in `Result` accepts an owner in `Ok`.
 
 An explicit application like `identity[u8](65)` supplies every argument. Otherwise the expected result, arguments and provider signatures guide inference. A typed argument can constrain an earlier literal. Inference does not change left-to-right evaluation or insert a conversion. An unresolved parameter requires an explicit type or a stronger context. The compiler checks a separate concrete body for each specialization it needs. Trait bounds and the full design's rules for dropping arbitrary owned values are still proposals.
 

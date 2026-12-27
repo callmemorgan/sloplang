@@ -163,6 +163,10 @@ fn real_expr(in self:Compiler,id:usize,k:NodeKind)->Bytes =
 
 fn emit_call(mut self:Compiler,id:usize)->Unit =
  if spelling(id,0)=="move" then emit_move(id)
+ // The cache host checks the same digest and falls back to sl_focus_digest.
+ // Ordinary programs, including standalone digest tests, keep their own call.
+ else if spelling(id,0)=="focus_digest" && hosted() && return_type("disk_start")==TUnit then
+  render(id,"slop_cache_digest($1)")
  else if is_fact(child(id,0),VectorCall) then emit_vector_new(id)
  else if is_fact(child(id,0),ResultCall) then emit_constructor(id)
  else if is_fact(child(id,0),GenericCase) then emit_generic_case(id)

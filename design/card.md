@@ -38,7 +38,7 @@ Slop looks like Rust but has far fewer forms. Use only those on this card or in 
 
 | Parameter | Use for | Call |
 | --- | --- | --- |
-| `x:T` | A plain value, such as a number, `Bool`, `Bytes`, a union or a record without a `Vec` | `f(x)` |
+| `x:T` | A plain value, such as a number, `Bool`, `Bytes`, a record or union without owned storage | `f(x)` |
 | `in xs:[T]` | Reading all or part of a `Vec` of plain elements | `f(xs)`, `f(xs[lo..hi])` |
 | `in v:Vec[T]`, `in r:R` | Reading a `Vec[u8]`, a nested `Vec` or a record that owns a `Vec` | `f(v)` |
 | `mut n:T`, `mut xs:Vec[T]` | Changing the caller's `let mut` variable, `mut` parameter or a field of one | `f(mut n)`, `f(mut p.x)` |
@@ -148,7 +148,7 @@ fn score(r:Reply)->usize = match r {
 
 Use `match` as a statement, as the final result of a function or arm, to set a local or [inside an expression](../GUIDE.md#use-a-match-in-an-expression). Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. A payload name is immutable and stays in scope until the end of its arm. Start it with a lowercase letter or an underscore. A pattern cannot test the payload itself, so `Just(Red)` is an error. To test the value inside, match on it again within the arm, as in `Just(c) => match c { Red => 1, Blue => 0 }`.
 
-In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The arms must agree on a type. Write it out, as in `let value:i16 = …`, when inference needs help. Such a match cannot produce an owner, view or callback. Put it in parentheses to use it as an operand.
+In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The arms must agree on a type. Write it out, as in `let value:i16 = …`, when inference needs help. A local match on a plain value cannot produce an owner. On an owning union, `match p` borrows the payload, while `match move(p)` lets an arm move it out. Views and scoped callbacks cannot escape. Put it in parentheses to use it as an operand.
 
 Declare a record with `type Size = {w:u32,h:u32}`, giving every field its own type. Build it with every field in order, as in `Size(2,3)`, and read `s.w`. Each declaration creates a distinct type. On a mutable record, write `p.x=v` to update a copyable field. On a `Vec` of plain records, use `xs[i].x=v`. A record or union cannot contain itself.
 
@@ -226,13 +226,13 @@ In [std.utf8](../std/utf8.slop), start with `let mut s=utf8_check()`, call `feed
 
 ### Inspect a path on Linux
 
-Import `open_regular`, `read_link` and `InspectError` from [std.inspect](../std/inspect.slop). A file cursor and a link's raw target are separate requests. Neither follows symlinks. Use `read_regular(path,limit)` with `ReadError` to check and keep a file's bytes within a limit. Regular reads need Linux procfs. See [the guide](../GUIDE.md#inspect-a-file-or-link-on-linux) and [error cases](../bootstrap/README.md#inspect-files-and-links).
+Import `open_regular`, `read_link` and `InspectError` from [std.inspect](../std/inspect.slop). A file cursor and a link's raw target are separate requests. Neither follows symlinks. Use `read_regular(path,limit)` with `ReadError` to check and keep a file's bytes within a limit. Regular reads work on Linux with procfs and on macOS 13 or later. See [the guide](../GUIDE.md#inspect-a-file-or-link-on-linux) and [error cases](../bootstrap/README.md#inspect-files-and-links).
 
 ### Write a new file on Linux
 
 Import `copy_new`, `CopyError` and `CreateError` from [std.fs](../std/fs.slop). `copy_new(source,destination)` returns `Result[Unit,CopyError]` and uses `!{io,fs,alloc,state}`. Use `"-"` as the source for stdin. The destination must be a new path in a trusted local directory.
 
-Use `create_new(path)` for custom output. Write to the returned `NewFile` with `write_chunk(file,data)`, then call `finish_new(file)` or `cancel_new(file)`. Copies of the handle share one file. On `CreationUnknown`, inspect the destination before deciding whether to retry. See [the failure rules](../bootstrap/README.md#create-a-file-without-replacing-one) and [the copy example](../examples/copy_file.slop).
+Use `create_new(path)` for custom output. Write to the returned `NewFile` with `write_chunk(file,data)`, then call `finish_new(file)` or `cancel_new(file)`. A parameter written `in file:NewFile` borrows the file. A parameter written `file:NewFile` takes responsibility for closing it. After a transfer or close, the old name is no longer usable. On `CreationUnknown`, inspect the destination before deciding whether to retry. See [the failure rules](../bootstrap/README.md#create-a-file-without-replacing-one) and [the copy example](../examples/copy_file.slop).
 
 ### Generics
 
@@ -249,7 +249,7 @@ Slop infers most type arguments. If a type is unclear, write it out with `None[u
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, scoped callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Recursive layouts are unsupported.
+Records, tagged unions and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Callbacks still require copyable payloads. Views, scoped callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records or unions as its success type. Recursive layouts are unsupported.
 
 Use `T:Copy` to require a plain value. Numbers, `Bool`, immutable `Bytes` and aggregates built from them qualify. The compiler checks every field and variant, including private ones. An owning vector, borrowed view, callback or resource handle fails the check. [`first`](../examples/pipeline.slop) borrows the slice and returns a copy of one element. `Copy` is the only supported bound.
 
@@ -305,7 +305,7 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. The table has all its
 | `ids.clear()` | Empty the vector and keep its capacity | `state` |
 | `let w = ids.view()` | Borrow the contents for `w.len` and `w[i]` | None |
 
-A vector, or a record that holds one, has one owner. Hand it over with `move` in the block that declared it, as in `let saved = move(ids)` or `rows.push(move(row))`. Return it with `move(ids)` or `Ok(move(ids))`. A freshly created value needs no `move`. You cannot reassign an owner, so reuse it with `ids.clear()` or declare it inside the loop. Take a returned owner with `let mut ids=read(s)?` or in a `match` arm.
+A vector, or a record or union that holds one, has one owner. Hand it over with `move` in the block that declared it, as in `let saved = move(ids)` or `rows.push(move(row))`. Return it with `move(ids)` or `Ok(move(ids))`. A freshly created value needs no `move`. You cannot reassign an owner, so reuse it with `ids.clear()` or declare it inside the loop. Take a returned owner with `let mut ids=read(s)?` or in a `match` arm.
 
 A view blocks writes and moves until its last use. Using a view derived from it counts, as does mentioning it in a contract or `prove`. A loop that uses a view created outside the loop cannot write to the owner. For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), move the write below the last use or read the value you need into a local first.
 

@@ -241,6 +241,10 @@ def local_match_loop(functions, loop):
     return (*loop[:4], ("bind", "arm", ("call", "child", node, pos)), loop[-1])
 
 
+def match_value(t):
+    return ("either", ("call", "value_type", t), ("both", var("transfer"), ("call", "owner", t)))
+
+
 def check_local_arm(functions):
     """Check and emit the same statements and the same last expression."""
     arm, body, tail, target, want = map(var, ("arm", "body", "tail", "target", "want"))
@@ -258,7 +262,7 @@ def check_local_arm(functions):
     final = ("bind", "tail", ("call", "arm_tail", body))
     exit_test = ("call", "arm_exit", ("call", "node_kind", tail))
     check = ("branch", node_is(tail, "match"), ("call", "check_match", tail, want, ("yes",)),
-             ("call", "check", tail, want))
+             ("branch", var("transfer"), ("call", "check_init", tail, ("no",), want), ("call", "check", tail, want)))
     match functions["check_local_arm"][-1]:
         case ("block", source, ("branch", test, ("block", ("call", "need", valid, _, _), prefix)), end,
               ("branch", exits, jump, ("block", value, ty, ("call", "need", plain, _, _), note))) if (
@@ -266,7 +270,7 @@ def check_local_arm(functions):
                 and prefix == ("call", "statements_of", body, zero, last)
                 and exits == exit_test and jump == ("call", "check_stmt", tail) and value == check
                 and ty == ("bind", "ty", ("call", "inferred_type", tail))
-                and plain == ("call", "value_type", var("ty")) and note == ("call", "annotate", arm, var("ty"))):
+                and plain == match_value(var("ty")) and note == ("call", "annotate", arm, var("ty"))):
             pass
         case _:
             raise ValueError("review local match checking")
@@ -312,16 +316,39 @@ def check_match_labels(functions):
     select = ("branch", ("both", local, type_is(result, "TUnknown")),
               ("project", ("call", "leading_arm", node), "first"), one)
     ty = ("call", "inferred_type", arm)
-    checked = ("block", ("call", "check_local_arm", arm, output),
+    checked = ("block", ("call", "check_local_arm", arm, output, var("transfer")),
                ("branch", ("compare", ty, "!=", var("TUnknown")),
                 ("block", ("assign", "output", ty), ("assign", "yields", ("yes",)))))
+    # A named place lends its payload. A bare constructor also has a
+    # variable-shaped expression but produces a fresh value.
+    v, subject_type, payload_type = map(var, ("value", "subject", "payload"))
+    inferred = ("call", "inferred_type", v)
+    place = ("either", ("compare", ("call", "path_parts", v), ">", zero), ("call", "indexed_path", v))
+    borrowed = ("both", ("call", "owner", inferred), place)
+    for role in ("EmptyConstructor", "GenericCase"):
+        borrowed = ("both", borrowed, ("negate", ("call", "is_fact", ("call", "child", v, zero), var(role))))
+    if functions["borrowed_subject"][-1] != borrowed:
+        raise ValueError("review borrowed match subject")
+    native = ("negate", ("call", "compiler_mode"))
+    path = ("both", ("both", native, var("path")), ("negate", node_is(v, "borrow_mut")))
+    named = ("compare", ("call", "binding_type", ("call", "place_root", v)), "!=", var("TUnknown"))
+    inspect = ("branch", ("both", path, named), ("call", "check_named_path", v),
+               ("branch", native, ("call", "check_init", v, ("no",), var("TUnknown")),
+                ("call", "check", v, var("TUnknown"))))
     match functions["check_match"][-1]:
-        case ("block", _, value, _, ("bind", "d", decl), _, source, _, ("bind", "first", order),
+        case ("block", value, ("bind", "path", paths), visit, ("bind", "subject", observed), ("bind", "d", decl), _,
+              ("bind", "transfer", transfer), ("bind", "lent", lent),
+              ("branch", constrained, ("block", ("call", "need", allowed, _, _))),
+              source, _, ("bind", "first", order),
               ("mutable", "output", initial), ("mutable", "yields", ("no",)),
               (*head, ("bind", "count", size), _, _, labels, check, _), _,
               ("branch", flag, ("block", ("call", "need", some, _, _), finish))) if (
                 value == ("bind", "value", ("call", "child", node, zero))
-                and decl == ("call", "sum_id", ("call", "inferred_type", var("value")))
+                and paths == place and visit == inspect and observed == inferred
+                and decl == ("call", "sum_id", subject_type)
+                and transfer == ("call", "owner", subject_type) and lent == ("call", "borrowed_subject", v)
+                and constrained == ("both", local, ("compare", result, "!=", var("TUnknown")))
+                and allowed == match_value(result)
                 and source == ("bind", "cases", ("call", "match_cases", node, d))
                 and order == select and initial == result and tuple(head) == checked_loop and size == count
                 and check == ("branch", local, checked, ("call", "check_body", body, result))
@@ -332,14 +359,20 @@ def check_match_labels(functions):
     match labels:
         case ("range_loop", "j", ("number", "0"), ("variable", "count"), target, spelling, claim,
               ("branch", invalid, ("block", ("call", "error_at", _, _))), note, payload,
-              ("branch", many, ("call", "need", empty, where, _), _)) if (
+              ("branch", many, ("call", "need", empty, where, _),
+               ("block", _, ("branch", present, ("block", validate, bind))))) if (
                 target == ("bind", "label", leaf)
                 and spelling == ("bind", "name", ("call", "arm_name", d, label))
                 and claim == ("bind", "index", ("call", "claim_case", table, name))
                 and invalid == ("compare", index, "==", zero) and note == ("call", "note_number", label, index)
                 and payload == ("bind", "payload", ("call", "member_type", d, index))
                 and many == ("compare", var("count"), ">", one)
-                and empty == type_is(var("payload"), "TUnit") and where == label):
+                and empty == type_is(payload_type, "TUnit") and where == label
+                and present == ("compare", payload_type, "!=", var("TUnit"))
+                and validate == ("call", "check_payload", arm, payload_type)
+                and bind == ("call", "bind", ("call", "child", arm, one),
+                             ("branch", var("lent"), ("call", "loan_type", payload_type), payload_type),
+                             ("no",), ("no",))):
             pass
         case _:
             raise ValueError("review match label annotation")
@@ -348,12 +381,16 @@ def check_match_labels(functions):
     subject = ("branch", local, string(r" subject_$i = $0;\nswitch (subject_$i.tag) {\n"),
                string(r" $i = $0;\nswitch ($i.tag) {\n"))
     prefix = ("branch", local, ("block", ("call", "write", string("subject_"))))
+    cleanup = ("branch", ("both", ("call", "owner", payload_type), ("negate", ("call", "borrowed_subject", v))),
+               ("block", ("call", "bind_local", ("call", "spelling", arm, one), payload_type, ("no",))))
     match functions["emit_match"][-1]:
-        case ("block", _, _, _, _, _, ("bind", "local", kind), switch,
-              (*head, emitted, _, _, ("branch", binds, ("block", _, _, _, _, _, marker, temp, *_)),
+        case ("block", read, ("bind", "t", actual), _, _, _, ("bind", "local", kind), switch,
+              (*head, emitted, _, _, ("branch", binds, ("block", _, member, _, drop, _, marker, temp, *_)),
                emit, _, _, _), _) if (
                 kind == ("compare", ("call", "inferred_type", node), "!=", var("TUnknown"))
-                and switch == ("call", "render", node, subject)
+                and read == value and actual == inferred
+                and member == ("bind", "payload", ("call", "member_type", d, ("call", "number_of", pattern)))
+                and drop == cleanup and switch == ("call", "render", node, subject)
                 and tuple(head) == loop and emitted == cases
                 and binds == ("compare", ("call", "arity", arm), "==", ("number", "3"))
                 and marker == prefix and temp == ("call", "temp", node)

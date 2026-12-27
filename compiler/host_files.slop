@@ -1,0 +1,204 @@
+// The boundary is the opaque standard library type. A user declaration
+// called NewFile, or a function called finish_new, has no special meaning.
+fn staged_file(in self:Compiler,t:Type)->Bool = {
+ let d=if compiler_mode() || module_count()==0 then 0 else type_id(t)
+ d!=0 && is_kind(d,KRecord) && hidden_fields(d) && original(child(d,0))=="NewFile" &&
+ self.modules[module_of(d)].standard && self.modules[module_of(d)].path==root_child(self.std_dir,"fs.slop")
+}
+
+fn staged_type(in self:Compiler,t:Type)->Bool =
+ if result_key(t) then type_id(t)!=0 && staged_file(child_type(type_id(t),1)) else staged_file(t)
+
+// Check one binding at a time. Active names cannot be shadowed. Each
+// normal exit from its scope must transfer the file exactly once. An
+// early exit only participates in joins that it actually reaches.
+type FileState = FileOpen | FileLoan | FileDone | NoFilePath
+
+fn file_issue(mut self:Compiler,n:usize,code name reason:Bytes)->Unit =
+ report(source_span(NodeId(n)),code,join_bytes(name,reason),"","","",0)
+
+fn finish_scope(mut self:Compiler,n:usize,c:FileCursor)->Unit = {
+ if file_state(c)==FileOpen {
+  let name=c.name
+  if c.wrapped {
+   file_issue(n,"unclosed_file",name," still holds a staged file. Use match or ? to handle the result")
+  }
+  let action=sentence(" is still open. Call finish_new(",name,") to publish it or cancel_new(")
+  file_issue(n,"unclosed_file",name,sentence(action,name,") to discard it"))
+ }
+}
+
+// Each cursor lives only for this analysis. A branch saves the incoming
+// state and checks each possible continuation with the same cursor.
+type FileCursor = {name:Bytes,cell:Words,wrapped:Bool}
+
+fn set_file_state(c:FileCursor,s:FileState)->Unit = match s {
+ FileOpen=>word_set(c.cell,0,0), FileLoan=>word_set(c.cell,0,1),
+ FileDone=>word_set(c.cell,0,2), NoFilePath=>word_set(c.cell,0,3)
+}
+
+fn file_state(c:FileCursor)->FileState = {
+ let value=word_get(c.cell,0)
+ if value==0 then FileOpen else if value==1 then FileLoan else if value==2 then FileDone else NoFilePath
+}
+
+fn use_file(mut self:Compiler,n:usize,c:FileCursor,lend:Bool)->Unit = {
+ let state=file_state(c)
+ if state==FileDone {
+  file_issue(n,"closed_file",c.name," was already closed or passed to another owner")
+ }
+ if !lend && state==FileLoan {
+  file_issue(n,"borrowed_file",c.name," is borrowed. Only its owner can finish, cancel, or pass it on")
+ }
+ if !lend { set_file_state(c,FileDone) }
+}
+
+fn lends_file(in self:Compiler,call position:usize)->Bool = {
+ let d=declaration_id(spelling(call,0),false)
+ let mut lent=false
+ if d!=0 {
+  let params=child(d,1)
+  let mut first=0
+  for i in 0..arity(params) {
+   let group=child(params,i)
+   let end=first+arity(group)-1
+   if first<=position && position<end { lent=is_kind(group,KShared) }
+   first=end
+  }
+ }
+ lent
+}
+
+fn may_exit(in self:Compiler,n:usize)->Bool = {
+ let k=node_kind(n)
+ let mut exits=arm_exit(k) || k==KTry
+ if !proof_only(k) && k!=KLambda {
+  for i in 0..arity(n) { exits=exits || may_exit(child(n,i)) }
+ }
+ exits
+}
+
+// Passing a file by value transfers it when the call starts. An earlier
+// loan must survive all remaining arguments, and a later ? or return can
+// still prevent the call from starting.
+fn file_call(mut self:Compiler,n:usize,c:FileCursor,loop:FileState)->Unit = {
+ let implicit=self.nodes[n].receiver==2
+ let mut loan=false
+ let mut pending=false
+ if implicit && c.name=="self" {
+  loan=lends_file(n,0)
+  use_file(n,c,loan)
+  pending=!loan
+ }
+ for i in 1..arity(n) {
+  let arg=child(n,i)
+  if pending && may_exit(arg) { error_at(arg,"finish the staged file after evaluating arguments that can exit early") }
+  let special=spelling(n,0)=="0N_file_stage_finish"
+  let direct=(is_kind(arg,KVariable) || (special && is_kind(arg,KField))) && spelling(arg,0)==c.name
+  if file_state(c)!=NoFilePath {
+   if direct then {
+    let lend=!special && lends_file(n,if implicit then i else i-1)
+    use_file(arg,c,lend)
+    pending=pending || !lend
+    loan=loan || lend
+   } else file_path(arg,c,loop)
+   if loan && file_state(c)==FileDone {
+    file_issue(arg,"borrowed_file",c.name," is borrowed. Only its owner can finish, cancel, or pass it on")
+   }
+  }
+ }
+}
+
+fn file_path(mut self:Compiler,n:usize,c:FileCursor,loop:FileState)->Unit = {
+ let k=node_kind(n)
+ let state=file_state(c)
+ if state==NoFilePath || proof_only(k) || k==KLambda then ()
+ else if k==KVariable && spelling(n,0)==c.name then use_file(n,c,false)
+ else if k==KField && spelling(n,0)==c.name && inferred_type(n)==TFileSink then use_file(n,c,true)
+ else if k==KCall then file_call(n,c,loop)
+ else if k==KBranch || k==KMatch || k==KBoth || k==KEither then {
+  file_path(child(n,0),c,loop)
+  let before=file_state(c)
+  let mut joined=if k!=KMatch && arity(n)==2 then before else NoFilePath
+  for i in 1..arity(n) {
+   let part=child(n,i)
+   set_file_state(c,before)
+   file_path(if k==KMatch then arm_body(part) else part,c,loop)
+   let path=file_state(c)
+   if joined!=path && joined!=NoFilePath && path!=NoFilePath {
+    file_issue(n,"unclosed_file",c.name," is still open on one path. Finish or cancel it on both paths")
+   }
+   if joined==NoFilePath { joined=path }
+  }
+  set_file_state(c,joined)
+ } else if k==KLoop || k==KRangeLoop then {
+  // A loop can run zero or many times. A file from an enclosing scope
+  // may only be consumed on a path that leaves the function.
+  for i in 0..arity(n) { file_path(child(n,i),c,state) }
+  if file_state(c)!=state && file_state(c)!=NoFilePath {
+   file_issue(n,"closed_file",c.name," cannot be consumed inside a loop that may use it again")
+  }
+  set_file_state(c,state)
+ } else {
+  for i in 0..arity(n) { file_path(child(n,i),c,loop) }
+  if k==KReturn || k==KTry then {
+   finish_scope(n,c)
+   if k==KReturn { set_file_state(c,NoFilePath) }
+  } else if k==KBreak || k==KContinue {
+   if loop==NoFilePath then finish_scope(n,c)
+   else if state!=loop {
+    file_issue(n,"closed_file",c.name," cannot be consumed inside a loop that may use it again")
+   }
+   set_file_state(c,NoFilePath)
+  }
+ }
+}
+
+fn file_binding(mut self:Compiler,leaf body:usize,loan:Bool)->Unit = {
+ let c=FileCursor(text(leaf),words(1),false)
+ if loan { set_file_state(c,FileLoan) }
+ file_path(body,c,NoFilePath)
+ finish_scope(leaf,c)
+}
+
+fn file_locals(mut self:Compiler,n:usize)->Unit = {
+ let k=node_kind(n)
+ if k==KCall && !is_fact(child(n,0),ResultCall) {
+  for i in 1..arity(n) {
+   let arg=child(n,i)
+   if staged_file(inferred_type(arg)) && !is_kind(arg,KVariable) {
+    error_at(arg,"bind the staged file to a name before passing it to a function")
+   }
+  }
+ }
+ if k==KMatch && staged_type(inferred_type(child(n,0))) {
+  for i in 1..arity(n) {
+   let arm=child(n,i)
+   if number_of(child(arm,0))==1 { file_binding(child(arm,1),arm_body(arm),false) }
+  }
+ }
+ if !proof_only(k) && k!=KLambda {
+  for i in 0..arity(n) {
+   let part=child(n,i)
+   if is_binding(node_kind(part)) && staged_type(inferred_type(part)) {
+    let leaf=child(part,0)
+    let c=FileCursor(text(leaf),words(1),result_key(inferred_type(part)))
+    for j in i+1..arity(n) { file_path(child(n,j),c,NoFilePath) }
+    finish_scope(leaf,c)
+   }
+   file_locals(part)
+  }
+ }
+}
+
+fn check_files(mut self:Compiler,d:usize)->Unit = {
+ let params=child(d,1)
+ let body=child(d,arity(d)-1)
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  if staged_file(child_type(g,arity(g)-1)) {
+   for j in 0..arity(g)-1 { file_binding(child(g,j),body,is_kind(g,KShared)) }
+  }
+ }
+ file_locals(body)
+}

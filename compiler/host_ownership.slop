@@ -1,0 +1,53 @@
+// A consuming match binds its payload in the same scope as the arm body.
+// The binding is not a let statement, so the usual scan for a local in
+// the block cannot see it.
+fn arm_owner(in self:Compiler,scope:usize,name:Bytes)->Bool = {
+ let arm=parent_of(scope)
+ arm!=0 && is_kind(arm,KArm) && arity(arm)==3 && spelling(arm,1)==name &&
+ owner(inferred_type(child(parent_of(arm),0)))
+}
+
+// A match can be nested in another expression. A move in its subject
+// precedes every arm and every later operand of the surrounding expression.
+// A move in one arm never executes in a different arm.
+fn check_match_move(mut self:Compiler,site:usize)->Unit = {
+ let source=child(site,1)
+ let name=spelling(source,0)
+ let root_id=home(site)
+ let mut part=site
+ let mut done=false
+ let mut fuel=self.nodes.len
+ while !done && part!=root_id decreases fuel {
+  fuel=fuel-1
+  let p=parent_in(root_id,part)
+  need(p!=0,site,"missing enclosing expression")
+  let k=node_kind(p)
+  let mut later=false
+  for i in 0..arity(p) {
+   let n=child(p,i)
+   if later then forbid_access(n,source,AfterMove)
+   else if n==part then { later=i==0 || (k!=KBranch && k!=KMatch) }
+   else if is_binding(node_kind(n)) && spelling(n,0)==name { done=true }
+  }
+  if k==KArm && arity(p)==3 && spelling(p,1)==name { done=true }
+  if k==KReturn { done=true }
+  if !done && (k==KLoop || k==KRangeLoop) {
+   report(source_span(NodeId(site)),"compile","move requires an owner from this block","",name,"",0)
+  }
+  part=p
+ }
+}
+
+fn match_move(mut self:Compiler,n:usize)->Unit = {
+ if named_call(n,"move") then check_match_move(n)
+ else if owner_constructor(n) {
+  for i in 1..arity(n) { match_move(child(n,i)) }
+ }
+}
+
+fn check_match_transfers(mut self:Compiler,id:usize)->Unit = {
+ match_move(child(id,0))
+ if owner(inferred_type(id)) {
+  for i in 1..arity(id) { match_move(arm_tail(arm_body(child(id,i)))) }
+ }
+}

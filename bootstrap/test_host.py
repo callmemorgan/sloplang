@@ -1,5 +1,6 @@
 """Acceptance and rejection tests for the Slop implementation of the compiler host."""
 
+import hashlib
 import json
 import os
 import shlex
@@ -34,6 +35,30 @@ class HostTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = compiler_source().encode() + b"\n"
+
+    def test_focus_and_cache_use_identical_digests(self):
+        code = translate(self.source)
+        for source in (b"v_graph", b"v_dst"):
+            self.assertIn(b"slop_cache_digest(sl_buf_take_bytes(" + source + b"))", code)
+        probe = b"#define main compiler_main\n" + code + b"""
+#undef main
+int main(int argc, char **argv) {
+    slop_process_init(argc, argv);
+    Bytes data = read_stdin(SIZE_MAX);
+    sl_print_line(slop_cache_digest(data));
+    sl_print_line(sl_focus_digest(data));
+    return 0;
+}
+"""
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "digest"
+        for flags in ([], ["-DSLOP_PORTABLE_CACHE"]):
+            subprocess.run([*CC, *flags, "-x", "c", "-", "-lm", "-o", exe], input=probe,
+                           cwd=ROOT, check=True, timeout=60)
+            for size in (0, 1, 63, 64, 65, 127, 128, 129, 65537, len(code)):
+                with self.subTest(flags=flags, size=size):
+                    data = code[:size]
+                    expected = hashlib.blake2s(data).hexdigest().encode() + b"\n"
+                    self.assertEqual(subprocess.check_output([exe], input=data, timeout=15), expected * 2)
 
     def reject(self, declaration, message):
         issue = translate(self.source + declaration.encode(), ok=False)

@@ -641,7 +641,7 @@ fn main()->Unit = ()
             for decl in (
                 f"type {typ} = Empty",
                 f"type {typ} = {{n:usize}}",
-                f"type Item = Wrap({typ})",
+                f"type Item = Wrap({typ})\nfn bad(x:Item)->Unit = ()",
                 f"type Item = Wrap(Result[usize,{typ}])",
                 f"fn f(x:{typ})->Unit = ()",
             ):

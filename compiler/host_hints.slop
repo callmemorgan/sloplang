@@ -177,7 +177,7 @@ fn replace_hint(in self:Compiler,target value:usize,ty:Type)->Bytes = {
  let name=original(target)
  let t=read_type(ty)
  let owns=join_bytes(name," owns its storage and cannot be replaced. ")
- let field=if record_owner(t) then owned_field(type_id(t)) else ""
+ let field=if aggregate_owner(t) && is_kind(type_id(t),KRecord) then owned_field(type_id(t)) else ""
  if slice_loan(ty) then join_bytes(name," always covers the same elements. Keep the first index in its own variable and change that")
  else if vector(t) then refill_text(target,value,t,owns)
  else if t==TByteVec then join_bytes(owns,sentence("Write vec_clear(mut ",name,") to empty it"))
@@ -904,7 +904,7 @@ fn index_hint(in self:Compiler,place value:usize)->Bytes = {
  else if direct && t==TBytes then join_bytes(name," is Bytes, which never changes. Build the new bytes with byte_vec() and vec_push")
  else if direct && t==TByteVec then join_bytes(name," is a ByteVec, which only grows at its end. Use a Vec[u8] to replace an element")
  else if direct && !vector(t) && !vector_view(t) then sentence(name," is ",join_bytes(short_type(t),", which has no elements"))
- else if !writable(name) && (vector(t) || vector_view(t) || record_owner(t)) then sentence(name," is read-only here. ",
+ else if !writable(name) && (vector(t) || vector_view(t) || aggregate_owner(t)) then sentence(name," is read-only here. ",
   if group!=0 then sentence("Take it as ",changed_text(group,name),join_bytes(" and ",write))
   else if vector_view(ty) then "Write to the vector that it came from"
   else sentence("Declare it with let mut ",name,join_bytes(" and ",write)))
@@ -924,7 +924,7 @@ fn record_from(in self:Compiler,place:usize,from value:Bytes)->Bytes = {
  let field=original(child(place,1))
  let t=place_type(child(place,0))
  let d=type_id(t)
- let valid=d!=0 && is_kind(d,KRecord) && !record_owner(t) && field_type(d,field)!=TUnknown && record_end(d)<=8 &&
+ let valid=d!=0 && is_kind(d,KRecord) && !aggregate_owner(t) && field_type(d,field)!=TUnknown && record_end(d)<=8 &&
   one_line(from) && (!private_constructor(d) || module_of(d)==module_of(place))
  let mut s=""
  if valid {

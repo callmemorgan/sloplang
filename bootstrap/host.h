@@ -7,6 +7,10 @@ typedef ty_CompilerState Compiler;
 typedef ty_CompilerState Parser;
 typedef struct { size_t start, count; } Mark;
 
+#ifdef SLOP_DISK_CACHE
+static Bytes slop_cache_digest(Bytes);
+#endif
+
 static Compiler current_unit, checked_base;
 static jmp_buf failed_request;
 static inline const Compiler *sl_baseline(void) { return &checked_base; }

@@ -4,7 +4,7 @@ fn vector(t:Type)->Bool = same_form(t,TVector(""))
 fn vector_view(t:Type)->Bool = same_form(t,TVectorView(""))
 fn vector_loan(t:Type)->Bool = same_form(t,TVectorLoan(""))
 fn slice_loan(t:Type)->Bool = same_form(t,TSliceLoan(""))
-fn owner(in self:Compiler,t:Type)->Bool = t==TByteVec || vector(t) || record_owner(t)
+fn owner(in self:Compiler,t:Type)->Bool = t==TByteVec || vector(t) || aggregate_owner(t)
 fn view_type(t:Type)->Bool = t==TByteView || vector_view(t)
 fn element(t:Type)->Type = vector_element(type_key(t))
 
