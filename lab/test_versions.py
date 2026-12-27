@@ -525,7 +525,8 @@ fn main()->Unit = {
             status, out, error = self.run_program(self.compile(code, edit))
             self.assertEqual((status, out), (2, b"0\n203\n"))
             self.assertIn(b"addition overflow", error)
-        # A call may not skip the limit on recursion either.
+        # Both versions must check the native stack. A fixed 100,000
+        # calls can fit on a large stack, so request the maximum depth.
         text = """fn nested(in v:[u8],depth:usize)->u8 decreases depth = {
   let mut h:u8=0
   if depth>0 { for i in 0..v.len { h=h^nested(v,depth-%1) } }
@@ -533,7 +534,7 @@ fn main()->Unit = {
 }
 fn main()->Unit = {
   print_num(nested("a",9))
-  print_num(nested("a",100000))
+  print_num(nested("a",usize_max()))
 }
 """
         code = self.prepare(text)

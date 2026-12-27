@@ -288,8 +288,9 @@ fn main()->Unit = {
   print_num(y)
 }
 
-## a smaller limit for recursion
-> ! down adds an assumption: the proof of down only covers 256 nested calls
+## adding a recursive helper leaves the native stack assumption unchanged
+only
+> two is new
 --- app.slop
 fn down(n:usize)->usize !{}
   requires n<9
