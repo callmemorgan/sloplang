@@ -7,11 +7,11 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
 from bootstrap.test_compiler import build_native
 
 
-ROOT = Path(__file__).resolve().parent.parent
 SLOPC = compiler_path()
 D = "fn digits(n:usize)->usize = n+1\n"
 R = 'fn digits(n:usize)->Result[usize,Bytes] = if n>3 then Err("big") else Ok(n)\n'

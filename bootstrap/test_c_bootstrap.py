@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
+
 SNAPSHOT = "bootstrap/snapshot/slopc.c"
 CORE = "bootstrap/core.h"
 MANIFEST = "bootstrap/snapshot/manifest.sha256"

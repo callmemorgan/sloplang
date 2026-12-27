@@ -2,26 +2,16 @@
 
 import json
 import os
-from pathlib import Path
-import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
+from bootstrap.test_compiler import SCANNER
 
 
-class EffectChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.exe = self.work / "program"
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class EffectChecks(Programs):
     def reject(self, source, *flags, reason=None):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -35,10 +25,7 @@ class EffectChecks:
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", self.exe], cwd=self.work,
-                       input=result.stdout, check=True, timeout=60)
+        build_c(self.exe, result.stdout)
 
     def run_program(self, *args, data=b"", error=None):
         result = subprocess.run([self.exe, *args], cwd=self.work,
@@ -459,8 +446,6 @@ fn main()->Unit = {
 
 
 class NativeEffectTests(EffectChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_missing_effect_json_pinpoints_the_call_in_the_dependency(self):
         lib = self.work / "lib.slop"
         data = '// 🦕\r\npub fn deep()->Unit !{} = print_num(1)'.encode()
@@ -539,7 +524,7 @@ fn read_setting()->Bytes = env_value("SLOP_TEST")
 
 
 class PythonEffectTests(EffectChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

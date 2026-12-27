@@ -5,44 +5,23 @@ import json
 import os
 from pathlib import Path
 import resource
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT
+from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
 
 
 MAIN = "fn main()->Unit = ()\n"
 
 
-def build_c(exe, source):
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                    "-Wstrict-prototypes", "-pthread", "-I", ROOT / "bootstrap",
-                    "-x", "c", "-", "-lm", "-o", exe], cwd=exe.parent, input=source,
-                   check=True, timeout=60)
+def build_strict(exe, source):
+    build_c(exe, source, *STRICT, "-Wstrict-prototypes")
 
 
-class StreamChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.exe = self.work / "program"
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
-    def generate(self, source, *flags):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        self.assertTrue(result.stdout)
-        return result.stdout
-
+class StreamChecks(Programs):
     def build(self, source, *flags):
-        build_c(self.exe, self.generate(source, *flags))
+        build_strict(self.exe, self.generated(source, *flags))
 
     def invoke(self, *args, data=b"", stdin=None, error=None):
         run = subprocess.run([self.exe, *args], cwd=self.work, stdin=stdin,
@@ -328,7 +307,7 @@ fn main()->Unit = {
             ("(h:Input)->Unit", "io,state", "input_close(h)"),
         ):
             source = f"fn check{signature} !{{{labels}}} = {body}\n" + MAIN
-            self.generate(source)
+            self.generated(source)
             for missing in labels.split(","):
                 with self.subTest(call=body, missing=missing):
                     kept = ",".join(k for k in labels.split(",") if k != missing)
@@ -362,28 +341,26 @@ fn main()->usize = sum_files(".",0,1,1,visit)
 
 
 class NativeStreamTests(StreamChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_wasi_rejects_types_and_operations_before_c_generation(self):
         for declaration in ("type Box = {h:Input}", "fn bad(f:Input)->Unit = ()",
                             'fn bad()->Unit = { let f = open_input("-") }'):
             with self.subTest(declaration=declaration):
                 source = MAIN + declaration
-                self.generate(source)
+                self.generated(source)
                 bad = self.compile(source, "--target", "wasm32-wasi", "--json")
                 self.assertEqual((bad.returncode, bad.stdout), (1, b""))
                 self.assertEqual(json.loads(bad.stderr)["code"], "unsupported_target")
 
 
 class PythonStreamTests(StreamChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 class StreamRuntimeTests(unittest.TestCase):
     def test_stdin_chunk_fills_short_reads_without_read_ahead(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         exe = work / "probe"
-        build_c(exe, br"""
+        build_strict(exe, br"""
 #define _GNU_SOURCE
 #undef NDEBUG
 #include <assert.h>
@@ -422,7 +399,7 @@ int main(void) {
         (work / "file").write_bytes(b"abc")
         # Count actual opens and closes, including the final arena teardown.
         # Inject errors at the system call boundary without exposing an fd to Slop.
-        build_c(exe, br"""
+        build_strict(exe, br"""
 #define _GNU_SOURCE
 #undef NDEBUG
 #include <assert.h>

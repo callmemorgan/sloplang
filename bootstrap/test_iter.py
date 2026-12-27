@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 
 
 REPORT = ROOT / "examples/report.slop"

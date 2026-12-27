@@ -6,7 +6,6 @@ from hashlib import sha256
 
 import z3
 
-from bootstrap.sources import compiler_path, compiler_source
 from lab import prove_scan as scan
 from lab.proof_cli import run_compiler
 from lab.proof_kinds import (
@@ -77,7 +76,7 @@ def check_node_table_use(node):
                 raise ValueError("review nested syntax node write")
 
 
-def check_lambda_nodes(functions):
+def check_lambda_nodes(functions, calls):
     """Only a lambda can turn into a provider. Restore only its saved arity."""
     slot = ("slot_index", ("field", "self", "nodes"), ID)
     link, kind, count = (("project", slot, f) for f in ("link", "kind", "count"))
@@ -92,9 +91,7 @@ def check_lambda_nodes(functions):
                ("arm", "LambdaPart", "node", ("unit",)), ("arm", "ImportedFile", "file", ("unit",)),
                ("arm", "InstanceParent", "parent", ("unit",)), ("arm", "NoLink", ("unit",)))
     if (functions["bind_lambda"][-1] != bind or functions["restore_lambda"][-1] != restore
-            or sum(scan.call_count(fn, "InlineArgs") for fn in functions.values()) != 1
-            or sum(scan.call_count(fn, "bind_lambda") for fn in functions.values()) != 1
-            or sum(scan.call_count(fn, "restore_lambda") for fn in functions.values()) != 1
+            or any(calls[name] != 1 for name in ("InlineArgs", "bind_lambda", "restore_lambda"))
             or ("call", "bind_lambda", ID) not in nodes(functions["lift_lambda"])
             or ("call", "restore_lambda", scan.var("before")) not in nodes(functions["isolate_case"])):
         raise ValueError("review lambda provider or preview transformation")
@@ -123,7 +120,7 @@ def check_lambda_nodes(functions):
         raise ValueError("review lambda body copy")
 
 
-def check_filter_nodes(functions):
+def check_filter_nodes(functions, calls):
     """Only the consumer's child interval can change. Keep all operands once, in order."""
     def call(name, *args):
         return ("call", name, *args)
@@ -161,9 +158,9 @@ def check_filter_nodes(functions):
                ("store", start, ("field", "run", "first")), ("store", size, ("sub", count, ONE)))
     if (functions["fuse_filter"][-1] != fuse or functions["restore_filters"][-1] != (
             "block", restore, ("method", saved, "clear"))
-            or sum(scan.call_count(fn, "fuse_filter") for fn in functions.values()) != 1
+            or calls["fuse_filter"] != 1
             or call("fuse_filter", ID) not in nodes(functions["resolve_filter"])
-            or sum(scan.call_count(fn, "restore_filters") for fn in functions.values()) != 1
+            or calls["restore_filters"] != 1
             or functions["reparse_case"][-1][1] != call("restore_filters")):
         raise ValueError("review scoped filter operand order or restoration")
     for name, fn in functions.items():
@@ -179,9 +176,10 @@ def host_functions(compiler, data):
     records = {r[1]: r for r in program if r[0] == "record"}
     check_kinds(program, functions, records)
     check_types(program, functions, records)
+    calls = scan.call_counts(*functions.values())
     check_facts(program, functions)
-    check_lambda_nodes(functions)
-    check_filter_nodes(functions)
+    check_lambda_nodes(functions, calls)
+    check_filter_nodes(functions, calls)
     signatures = scan.prelude_signatures(functions)
     scan.check_registration(signatures, "baseline", "host", "in Compiler", "")
     if any(scope != "legacy" and functions.keys() & set(names.split(" ")) for scope, _, _, names in signatures):
@@ -252,7 +250,7 @@ def host_functions(compiler, data):
     if (any(call[kind] != sources[name] for name, call in constructors)
             or ("bind", "node", ("slot_index", ("field", "self", "nodes"), ID)) not in nodes(functions["clone_tree"])
             or functions["collect_declarations"][-1][-2:] != (("bind", "entry", ("call", "module_root", ZERO)), root)
-            or sum(scan.call_count(fn, "append_node") for fn in functions.values()) != 2):
+            or calls["append_node"] != 2):
         raise ValueError("review syntax node kind storage")
     # Assigning one union value replaces the previous variant. The
     # arguments of note_number must retain their order as both are usize.
@@ -305,7 +303,7 @@ def host_functions(compiler, data):
                 case ("call", "set_fact", _, value) if name not in ("annotate", "note_number") and value not in roles:
                     raise ValueError("review direct numeric marker write")
     if (stores != [("set_fact", ("store", fact, scan.var("fact")))]
-            or sum(scan.call_count(fn, "NumberFact") for fn in functions.values()) != 1):
+            or calls["NumberFact"] != 1):
         raise ValueError("review direct numeric marker or syntax kind writes")
     return functions
 
@@ -566,7 +564,7 @@ def range_guard(functions):
     # Keep the C loop skeleton fixed, but actually prove its guard. The
     # lower bound and snapshot precede the test. ++ also runs on continue.
     writer = functions["write_stmt"][-1]
-    if (writer[:2] != ("block", binding) or scan.call_count(writer, "emit_loop") != 1
+    if (writer[:2] != ("block", binding) or scan.call_counts(writer)["emit_loop"] != 1
             or not any(n[:3] == ("branch", ("either", is_range, loop), ("call", "emit_loop", ID, is_range))
                        for n in nodes(writer))):
         raise ValueError("unsupported range dispatch")
@@ -593,7 +591,7 @@ def check_hooks(functions, emitted):
     if sum(n for (kind, text), n in events.items() if kind == "string" and "SL_AT_PROVEN" in text) != 1:
         raise ValueError("unexpected use of the byte access macro")
     for name in ("check_local", "check_stmt", "check_as", "check_op"):
-        if scan.call_count(functions[name], "note_number"):
+        if scan.call_counts(functions[name])["note_number"]:
             raise ValueError(f"review extra numeric annotations in {name}")
 
     base_type = ("call", "inferred_type", NAME)
@@ -1149,12 +1147,7 @@ class Proof(scan.Proof):
 
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
-    data = compiler_source().encode() if data is None else data
-    compiler = compiler_path(compiler)
-    binary = sha256(compiler.read_bytes()).hexdigest()
-    rule = checked_rule(compiler, data)
-    if sha256(compiler.read_bytes()).hexdigest() != binary:
-        raise ValueError("compiler changed during check")
+    data, binary, rule = scan.against(checked_rule, compiler, data)
     checks = {}
     for bits in scan.WIDTHS:
         proof = Proof(bits)

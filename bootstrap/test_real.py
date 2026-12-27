@@ -1,17 +1,14 @@
 """Check selected binary64 examples through both ordinary Slop compilers."""
 
 import math
-import os
-from pathlib import Path
 import random
-import shlex
 import struct
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 MAIN = "fn main()->Unit = ()\n"
@@ -38,23 +35,12 @@ def significant(text):
     return len(mantissa.strip("0"))
 
 
-class RealChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.exe = self.work / "program"
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class RealChecks(Programs):
     def build(self, source, *flags):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pedantic", "-Wall", "-Wextra", "-Werror",
-                        "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", self.exe],
-                       input=result.stdout, cwd=self.work, check=True, timeout=60)
+        build_c(self.exe, result.stdout, *STRICT)
 
     def invoke(self, *args, data=b"", error=None):
         result = subprocess.run([self.exe, *map(str, args)], cwd=self.work, input=data,
@@ -66,15 +52,6 @@ class RealChecks:
         else:
             self.assertEqual(result.stderr, b"")
         return result.stdout
-
-    def reject(self, source, *flags, reason=None):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"(syntax|compile|module) \d+ \d+ .+")
-        self.assertNotIn(b"Traceback", result.stderr)
-        if reason:
-            self.assertIn(reason, result.stderr)
 
     def test_matching_arithmetic_precedence_and_left_to_right_evaluation(self):
         self.build(SHOW + """
@@ -410,11 +387,11 @@ fn main()->usize !{} = if compute(2) then 0 else 1
 
 
 class NativeRealTests(RealChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    pass
 
 
 class PythonRealTests(RealChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

@@ -228,20 +228,7 @@ fn p_le(mut st:ProblemState,mut bp:BigPool,a b:FSpan)->Result[i64,Fail] = {
 }
 
 fn p_imply(mut st:ProblemState,in guards:Vec[i64],in claims:Vec[i64])->Result[Unit,Fail] = {
-  for i in 0..guards.len {
-    if guards[i]==-1 { return Ok() }
-  }
-  for ci in 0..claims.len {
-    let claim=claims[ci]
-    if claim==1 { continue }
-    if st.clauses.len>=max_rows() { return Err(Fail) }
-    let start=st.clause_lits.len
-    for gi in 0..guards.len {
-      if guards[gi]!=1 { push_unique_lit(mut st.clause_lits,start,-guards[gi]) }
-    }
-    push_unique_lit(mut st.clause_lits,start,claim)
-    st.clauses.push(CSpan(start,st.clause_lits.len-start))
-  }
+  for i in 0..claims.len { p_imply1(mut st,guards,claims[i])? }
   Ok()
 }
 

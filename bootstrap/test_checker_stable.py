@@ -1,14 +1,12 @@
 """Check checker diagnostics and parser spans that the stable review clarified."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_compiler import ROOT
 
 
 SLOPC = compiler_path()
@@ -31,10 +29,7 @@ class CheckerStableTests(unittest.TestCase):
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O0", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-lm", "-o", exe],
-                       cwd=self.work, input=result.stdout, check=True, timeout=60)
+        build_c(exe, result.stdout, "-O0")
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout

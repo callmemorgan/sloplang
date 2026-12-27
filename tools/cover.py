@@ -18,7 +18,7 @@ import threading
 from types import SimpleNamespace
 
 from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Program
-from rename import ROOT, complain, say, shown
+from rename import ROOT, compiler, complain, deliver, shown
 
 BUILDERS = 4
 # Start another tool without code from the project. See find_python in the launcher. No tool here needs a package.
@@ -471,13 +471,6 @@ def handle_signals():
             signal.signal(number, leave)
 
 
-def compiler():
-    chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
-    if not shutil.which(chosen):
-        raise Problem("usage", f"cannot find {chosen}. Run make check or set SLOPC")
-    return os.path.realpath(shutil.which(chosen))
-
-
 def library(chosen=None):
     """The standard library. Without a choice, the compiler uses the one in its own checkout."""
     return os.path.realpath(chosen or Path(compiler()).parents[1] / "std")
@@ -778,19 +771,8 @@ def main():
         reason = error.strerror or str(error)
         complain(args, Problem("usage", f"{shown(error.filename)}: {reason}" if error.filename else reason), "cover")
         return 2
-    try:
-        if args.json:
-            print(json.dumps(result, separators=(",", ":")), flush=True)
-        else:
-            report(args, result)
-            sys.stdout.flush()
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        return 141
-    except OSError as error:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        say(f"slop cover: the report could not be written: {error.strerror}")
-        return 2
+    if (status := deliver("cover", args, result, lambda result: report(args, result))) is not None:
+        return status
     missed = args.check and any(row["covered"] is not True for row in result["branches"])
     return int(missed or any(test["status"] != "passed" for test in result["tests"]))
 

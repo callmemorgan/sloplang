@@ -12,11 +12,13 @@ import argparse
 import json
 import os
 import pathlib
-import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from tools.ts.translate import deep_stack  # noqa: E402
 
 OPTIONS = {"strict": True, "skipLibCheck": True, "module": "esnext", "moduleResolution": "bundler", "target": "es2020",
            "types": [], "lib": ["es2020"], "rootDir": "src", "outDir": "out"}
@@ -82,11 +84,6 @@ def projects():
     for i in range(12):
         flow[f"b{i}.ts"] = f'export {{}};\nlet s: string | number = Math.random() > 1 ? "a" : 1;\nif (typeof s === "string") {{ const n{i}: number = s; }}\n'
     yield "a flow that is too long", {}, flow
-
-
-def deep_stack():
-    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
-    resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
 
 
 def run(tool, where, libs, options=(), processors=None):

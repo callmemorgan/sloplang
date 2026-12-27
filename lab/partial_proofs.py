@@ -18,7 +18,7 @@ proved.
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, partial
 from hashlib import sha256
 import re
 
@@ -28,9 +28,11 @@ from lab import (bit_logic, byte_logic, certificates, data_types, definitions, m
                  promises, proof_calls, prove_vector, proven_arithmetic, static_calls, storage, versions)
 from lab.contracts import (ARITHMETIC, COMPARE, EXPLICIT, SLICE_ELEMENTS, WRITABLE,
                            Call, Check, Marker, Option, Outcome, Program, Rejected, Slice, Union,
-                           literal, loop_parts, merge, settings, solver_problem, update)
+                           checked_arithmetic, literal, merge, settings, solver_problem, update)
 from lab.focus_proof import Failure, count, explain
-from lab.induction import PROOF_ONLY, preorder, proof_order
+from lab.induction import PROOF_ONLY, loop_parts, preorder, proof_order
+from lab.proven_arithmetic import (ALL_SITE_KINDS, PROVEN_SITES, SITE_ARITH, SITE_DIVREM, SITE_INDEX,
+                                   SITE_LOOP_AFTER, SITE_LOOP_BEFORE, SITE_POP, SITE_SET, SITE_SLICE)
 from lab.versions import walk
 
 
@@ -170,6 +172,9 @@ class Tree:
         return (symbol not in self.exclusive_slices
                 and not (set(self.items[symbol]["effects"]) - {"state", "alloc"}))
 
+    def too_long(self, symbol):
+        return sum(1 for _ in walk(self.functions[symbol])) > LONGEST
+
     def screen(self, symbol, cycles, checked):
         """Skip a function that has nothing to gain or that no proof of a single function covers."""
         if (symbol not in checked and symbol not in self.whiles
@@ -182,7 +187,7 @@ class Tree:
                            "That needs a proof of the whole program")
         if not self.supports_effects(symbol):
             raise Unproved("unsupported_effect", "a function with effects needs a proof of the whole program")
-        if sum(1 for _ in walk(self.functions[symbol])) > LONGEST:
+        if self.too_long(symbol):
             raise Unproved("proof_limit", "this function is too long for a proof of its own")
 
     def unit(self, symbol, proved):
@@ -251,9 +256,8 @@ class Proof:
 class SafetyProof:
     """Per-check safety proof and optional runtime-only callee summary."""
 
-    proved_arith: set
-    proved_loops: set
-    proved_after_loops: set
+    # The source spans of the checks that can go, by the kind of their site in the C.
+    proved: dict
     kept_obligations: set
     obligations: int
     contracts: set
@@ -262,103 +266,62 @@ class SafetyProof:
     checks: str
     vectors: bool
     summary: tuple = ()
-    proved_index: set = field(default_factory=set)
-    proved_slice: set = field(default_factory=set)
-    proved_set: set = field(default_factory=set)
-    proved_pop: set = field(default_factory=set)
-    proved_divrem: set = field(default_factory=set)
     entry_callers: set = field(default_factory=set)
     call_site_facts: dict = field(default_factory=dict)
 
-    def has_elisions(self):
-        return bool(self.proved_arith or self.proved_loops or self.proved_after_loops
-                    or self.proved_index or self.proved_slice or self.proved_set
-                    or self.proved_pop or self.proved_divrem)
-
     def elision_count(self):
-        return (len(self.proved_arith) + len(self.proved_loops) + len(self.proved_after_loops)
-                + len(self.proved_index) + len(self.proved_slice) + len(self.proved_set)
-                + len(self.proved_pop) + len(self.proved_divrem))
+        return sum(map(len, self.proved.values()))
 
 
 def entry_candidates(ops, target, env):
     """Deterministic candidate entry facts over a callee's scalar and slice parameters."""
     if len(target.params) > 8:
         return []
-    int_params, slice_params = [], []
-    for pname, _, _ in target.params:
-        val = env.get(pname)
+    ints, lengths = [], []
+    for name, _, _ in target.params:
+        val = env.get(name)
         if val is None:
             continue
         if ops.is_int(val):
-            int_params.append(pname)
+            ints.append(("param", name))
         elif isinstance(val, Slice):
-            slice_params.append(pname)
-    cands = []
-    for p in int_params:
-        cands.append(("pos", p))
-    for s in slice_params:
-        cands.append(("len_pos", s))
-    for p in int_params:
-        for s in slice_params:
-            cands.append(("lt_len", p, s))
-            cands.append(("le_len", p, s))
-    for i, s1 in enumerate(slice_params):
-        for s2 in slice_params[i + 1:]:
-            cands.append(("len_eq", s1, s2))
-            cands.append(("len_le", s1, s2))
-            cands.append(("len_le", s2, s1))
-    for i, p1 in enumerate(int_params):
-        for p2 in int_params[i + 1:]:
-            cands.append(("lt", p1, p2))
-            cands.append(("le", p1, p2))
-            cands.append(("lt", p2, p1))
-            cands.append(("le", p2, p1))
-    for p in int_params:
-        for s1 in slice_params:
-            for s2 in slice_params:
-                if s1 != s2:
-                    cands.append(("add_le_len", p, s1, s2))
-    return cands[:MAX_ENTRY_CANDIDATES]
-
-
-def instantiate_entry_clause(ops, clause, env):
-    kind = clause[0]
-    if kind == "pos":
-        v = env.get(clause[1])
-        return v > 0 if v is not None and ops.is_int(v) else None
-    if kind == "len_pos":
-        s = env.get(clause[1])
-        return s.length > 0 if isinstance(s, Slice) else None
-    if kind == "lt_len":
-        v, s = env.get(clause[1]), env.get(clause[2])
-        return v < s.length if v is not None and ops.is_int(v) and isinstance(s, Slice) else None
-    if kind == "le_len":
-        v, s = env.get(clause[1]), env.get(clause[2])
-        return v <= s.length if v is not None and ops.is_int(v) and isinstance(s, Slice) else None
-    if kind == "add_le_len":
-        v, s1, s2 = env.get(clause[1]), env.get(clause[2]), env.get(clause[3])
-        return (v + s1.length <= s2.length if v is not None and ops.is_int(v)
-                and isinstance(s1, Slice) and isinstance(s2, Slice) else None)
-    if kind == "len_eq":
-        s1, s2 = env.get(clause[1]), env.get(clause[2])
-        return s1.length == s2.length if isinstance(s1, Slice) and isinstance(s2, Slice) else None
-    if kind == "len_le":
-        s1, s2 = env.get(clause[1]), env.get(clause[2])
-        return s1.length <= s2.length if isinstance(s1, Slice) and isinstance(s2, Slice) else None
-    if kind == "lt":
-        v1, v2 = env.get(clause[1]), env.get(clause[2])
-        return v1 < v2 if v1 is not None and v2 is not None and ops.is_int(v1) and ops.is_int(v2) else None
-    if kind == "le":
-        v1, v2 = env.get(clause[1]), env.get(clause[2])
-        return v1 <= v2 if v1 is not None and v2 is not None and ops.is_int(v1) and ops.is_int(v2) else None
-    return None
+            lengths.append(("param_len", name))
+    zero = ("const", 0)
+    cands = [(">", value, zero) for value in (*ints, *lengths)]
+    for p in ints:
+        for s in lengths:
+            cands += [("<", p, s), ("<=", p, s)]
+    for i, s1 in enumerate(lengths):
+        for s2 in lengths[i + 1:]:
+            cands += [("==", s1, s2), ("<=", s1, s2), ("<=", s2, s1)]
+    for i, p1 in enumerate(ints):
+        for p2 in ints[i + 1:]:
+            cands += [("<", p1, p2), ("<=", p1, p2), ("<", p2, p1), ("<=", p2, p1)]
+    cands += [("<=", ("param_plus_len", p[1], s1[1]), s2)
+              for p in ints for s1 in lengths for s2 in lengths if s1 != s2]
+    return [(("always",), *cand) for cand in cands[:MAX_ENTRY_CANDIDATES]]
 
 
 def is_checked_arith_node(node):
     if node.kind in ("add", "sub"):
         return True
     return node.kind == "binary" and node.args[1].text in ARITH_OPS
+
+
+def site_kind(node, code):
+    """The kind of site in the C that makes this check, if a proof can drop it."""
+    if code == "out_of_range" and is_checked_arith_node(node):
+        return SITE_ARITH
+    if code == "out_of_bounds":
+        if node.kind in ("index", "slot_index"):
+            return SITE_INDEX
+        if node.kind == "slice":
+            return SITE_SLICE
+        if storage.operation(node) == "set":
+            return SITE_SET
+    if code == "empty_pop" and storage.operation(node) == "pop":
+        return SITE_POP
+    return None
 
 
 def resolve_summary_guard(ops, spec, after):
@@ -400,13 +363,17 @@ def resolve_summary_val(ops, spec, initial, after):
     if kind == "const":
         return ops.IntVal(spec[1])
     if kind == "param":
-        return initial.get(spec[1])
+        v = initial.get(spec[1])
+        return v if v is not None and ops.is_int(v) else None
     if kind == "param_len":
         v = initial.get(spec[1])
         return v.length if isinstance(v, Slice) else None
     if kind == "param_plus1":
         v = initial.get(spec[1])
         return v + 1 if v is not None and ops.is_int(v) else None
+    if kind == "param_plus_len":
+        v, s = initial.get(spec[1]), initial.get(spec[2])
+        return v + s.length if v is not None and ops.is_int(v) and isinstance(s, Slice) else None
     if kind == "param_len_plus1":
         v = initial.get(spec[1])
         return v.length + 1 if isinstance(v, Slice) else None
@@ -475,6 +442,26 @@ def loop_constants(node, bounds):
     return sorted(found)[:10]
 
 
+def copied(value, depth):
+    """Copy a container, and the containers in it down to this depth."""
+    if not depth or not isinstance(value, (dict, list, set)):
+        return value
+    copy = value.copy()
+    if depth > 1:
+        for key in copy if isinstance(copy, dict) else range(len(copy)):
+            copy[key] = copied(copy[key], depth - 1)
+    return copy
+
+
+# What a pass over a loop body changes, and how deep to copy it. Only a pass
+# that isn't a probe records its progress. The facts and tables have marks of
+# their own. The solver budget is spent either way.
+STATE = {"pending": 1, "_unsequenced_depth": 0, "live": 0, "returns": 1, "jumps": 3, "heads": 1, "calls": 1,
+         "locals": 1, "ghosts": 1, "ranged": 1, "_local_kept": 0}
+PROGRESS = {"obligations": 0, "sites_proved": 2, "sites_kept": 2, "call_site_facts": 2, "visited_call_nodes": 1,
+            "kept_obligations": 1, "used_contracts": 1, "used_summaries": 1}
+
+
 class SafetyCheck(Check):
     """Per-check safety verifier with C sequence-point check assumptions, Houdini, and callee summaries.
 
@@ -494,22 +481,9 @@ class SafetyCheck(Check):
         self._probing = False
         self._houdini_depth = 0
         self._local_kept = 0
-        self.proved_arith = set()
-        self.kept_arith = set()
-        self.proved_loops = set()
-        self.proved_after_loops = set()
-        self.kept_loops = set()
-        self.kept_after_loops = set()
-        self.proved_index = set()
-        self.kept_index = set()
-        self.proved_slice = set()
-        self.kept_slice = set()
-        self.proved_set = set()
-        self.kept_set = set()
-        self.proved_pop = set()
-        self.kept_pop = set()
-        self.proved_divrem = set()
-        self.kept_divrem = set()
+        # Every visit to a check lands in one of these, as kind of site -> source spans.
+        self.sites_proved = defaultdict(set)
+        self.sites_kept = defaultdict(set)
         self.used_bytes_limit = False
         self.call_site_facts = {}
         self.visited_call_nodes = set()
@@ -541,16 +515,13 @@ class SafetyCheck(Check):
         if self.solver is None:
             return
         try:
-            st = self.solver.statistics()
-            if "rlimit count" in st.keys():
-                now = int(st.get_key_value("rlimit count"))
-                delta = max(0, now - self.last_rlimit)
-                self.last_rlimit = now
-                self.budget_left = max(0, self.budget_left - delta)
-                return
-        except Exception:
-            pass
-        self.budget_left = max(0, self.budget_left - 1000)
+            now = int(self.solver.statistics().get_key_value("rlimit count"))
+        except Exception:  # Z3 leaves out a count that it doesn't have.
+            spent = 1000
+        else:
+            spent = max(0, now - self.last_rlimit)
+            self.last_rlimit = now
+        self.budget_left = max(0, self.budget_left - spent)
 
     def _query_unsat(self, condition, limit):
         """Return True iff `condition` is provably valid (Not(condition) is unsat) within budget."""
@@ -578,35 +549,15 @@ class SafetyCheck(Check):
     def prove(self, condition, node, code, message, *, args=None, outcome=None, **extra):
         if not self._probing:
             self.obligations += 1
-        limit = HOUDINI_RLIMIT if self._probing else STEP_RLIMIT
-        if self._query_unsat(condition, limit):
-            if not self._probing:
-                span = (node.start, node.end)
-                if code == "out_of_range" and is_checked_arith_node(node):
-                    self.proved_arith.add(span)
-                elif code == "out_of_bounds" and node.kind in ("index", "slot_index"):
-                    self.proved_index.add(span)
-                elif code == "out_of_bounds" and node.kind == "slice":
-                    self.proved_slice.add(span)
-                elif code == "out_of_bounds" and storage.operation(node) == "set":
-                    self.proved_set.add(span)
-                elif code == "empty_pop" and storage.operation(node) == "pop":
-                    self.proved_pop.add(span)
+        proved = self._query_unsat(condition, HOUDINI_RLIMIT if self._probing else STEP_RLIMIT)
+        if not self._probing:
+            if not proved:
+                self.kept_obligations.add((node.start, node.end, code))
+            if kind := site_kind(node, code):
+                (self.sites_proved if proved else self.sites_kept)[kind].add((node.start, node.end))
+        if proved:
             return True
         self._local_kept += 1
-        if not self._probing:
-            span = (node.start, node.end)
-            self.kept_obligations.add((node.start, node.end, code))
-            if code == "out_of_range" and is_checked_arith_node(node):
-                self.kept_arith.add(span)
-            elif code == "out_of_bounds" and node.kind in ("index", "slot_index"):
-                self.kept_index.add(span)
-            elif code == "out_of_bounds" and node.kind == "slice":
-                self.kept_slice.add(span)
-            elif code == "out_of_bounds" and storage.operation(node) == "set":
-                self.kept_set.add(span)
-            elif code == "empty_pop" and storage.operation(node) == "pop":
-                self.kept_pop.add(span)
         # Only assume checks that ACTUALLY remain and trap in C!
         if code in RUNTIME_CHECKS or (code == "assertion" and node.kind == "call"):
             self.pending.append(condition)
@@ -741,57 +692,12 @@ class SafetyCheck(Check):
     def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
         if path is None:
             return super().match(node, env, path, old, returns, logic, expected)
-        subject, *arms = node.args
-        value = self.expr(subject, env, path, old, logic)
+        value = self.expr(node.args[0], env, path, old, logic)
         self.flush_pending()
         after_subject = list(self.pending)
-        prefix = ""
-        if isinstance(value, Union):
-            if value.ty not in self.program.visible_unions[self.scope.file]:
-                self.reject(subject, "union_scope", "import the tagged union to match its variants")
-            prefix = f"{self.program.union_decls[value.ty].file}_"
-            cases = {label: (value.tag == i, data) for i, (label, data) in enumerate(value.slots.items())}
-            issue = "union_pattern"
-        elif isinstance(value, Option):
-            self.option_owner(value.ty, subject)
-            cases = {"Some": (value.present, value.payload), "None": (self.ops.Not(value.present), None)}
-            issue = "option_pattern"
-        elif isinstance(value, Outcome):
-            cases = {"Ok": (value.ok, value.success), "Err": (self.ops.Not(value.ok), value.error)}
-            issue = "result_pattern"
-        else:
-            self.reject(subject, "contract_type", "expected a tagged union, Result or Option")
-        pending_cases = cases.copy()
-        choices = []
-        for arm in arms:
-            pattern = arm.args[0]
-            labels = pattern.args if pattern.kind == "alternatives" else (pattern,)
-            tests = []
-            payload = None
-            for label in labels:
-                name = label.text.removeprefix(prefix) if isinstance(value, Union) else arm.text
-                if label.kind != "NAME" or not label.text.startswith(prefix) or name not in pending_cases:
-                    self.reject(label, issue, f"duplicate or unknown case {name}")
-                test, payload = pending_cases.pop(name)
-                if len(labels) > 1 and payload is not None:
-                    self.reject(label, issue, "shared cases cannot bind a payload")
-                tests.append(test)
-            if not tests or len(arm.args) != (3 if payload is not None else 2):
-                self.reject(arm, issue, "wrong number of pattern bindings")
-            local = env.copy()
-            if payload is not None:
-                binding = arm.args[1]
-                if binding.text in env or binding.text in self.ghosts:
-                    self.reject(binding, issue, "payload binding hides an existing name")
-                if self.looks_known(binding.text, payload, False):
-                    self.reject(binding, "payload_name", f"{binding.text} would accept any payload here.")
-                local[binding.text] = payload
-            choices.append((tests[0] if len(tests) == 1 else self.ops.Or(*tests), arm.args[-1], local))
-        if pending_cases:
-            self.reject(node, issue, f"missing case {next(iter(pending_cases))}")
         branches = []
         arm_facts = []
-        for taken, body, local in choices:
+        for taken, body, local in self.arms(node, value, env, path):
             self.pending = list(after_subject)
             result = self.body(body, local, self.ops.And(path, taken), returns)
             if returns and result is None:
@@ -853,11 +759,8 @@ class SafetyCheck(Check):
                 kept_before = self._local_kept
                 value = self.divide(node, op, left_val, right_val, path, logic)
                 if track_divrem:
-                    span = (node.start, node.end)
-                    if self._local_kept == kept_before:
-                        self.proved_divrem.add(span)
-                    else:
-                        self.kept_divrem.add(span)
+                    sites = self.sites_proved if self._local_kept == kept_before else self.sites_kept
+                    sites[SITE_DIVREM].add((node.start, node.end))
                 if op == "%" and node.ty.startswith("u"):
                     valid_rem = self.ops.And(left_val >= 0, right_val > 0)
                     self.add(self.ops.Implies(valid_rem, self.ops.And(
@@ -1085,7 +988,7 @@ class SafetyCheck(Check):
             for clause in cands:
                 if self.budget_left <= 0:
                     break
-                fact = instantiate_entry_clause(self.ops, clause, actual)
+                fact = instantiate_clause(self.ops, clause, actual, {})
                 if fact is not None and self._query_unsat(self.ops.Implies(path, fact), HOUDINI_RLIMIT):
                     surviving.append(clause)
             self.call_site_facts[sym] = surviving
@@ -1133,57 +1036,33 @@ class SafetyCheck(Check):
         self.calls.append(Call(path, target, actual, results))
         return after.get("out")
 
-    def loop_head(self, body, env, first):
-        """Like Check.loop_head, and also preserves Slice.length for set-only mutations."""
-        modified = set()
-        contents, whole = set(), set()
-        lent = set(self.lent_slices(body))
+    def lent_slices(self, body):
+        """Replacing elements keeps the length of a vector too."""
+        yield from super().lent_slices(body)
         for item in body:
             for part in preorder(item):
-                modified.update((key,) for key in self.changed_streams(part))
-                if part.kind == "method" and storage.operation(part) != "view":
-                    place = self.path(part.args[0])
-                    is_set_only = storage.operation(part) == "set"
-                elif self.writes_self(part):
-                    place = ["self"]
-                    is_set_only = False
-                elif part.kind == "assign":
-                    place = [part.args[0].text]
-                    is_set_only = False
-                elif part.kind == "store":
-                    place, slot, _ = self.store_path(part.args[0])
-                    is_set_only = slot is not None
-                elif part.kind == "borrow_mut":
-                    place = self.path(part)
-                    is_set_only = id(part) in lent
-                else:
-                    continue
-                if place[0] in env:
-                    modified.add(tuple(place))
-                    (contents if is_set_only else whole).add(tuple(place))
-        head = env.copy()
-        for place in sorted(modified):
-            if any(place[:i] in modified for i in range(1, len(place))):
-                continue
-            ty = self.locals.get(place[0])
-            value = env[place[0]]
-            for field_name in place[1:]:
-                ty = self.program.records[ty][field_name]
-                value = value[field_name]
-            if not ty:
-                self.unsupported(body[0], "mutation without a local type")
-            if isinstance(value, Slice) and (value.fixed or place in contents - whole):
-                if self._is_abstract_element(value.element):
-                    fresh = replace(value, reads=[], literal=None, encoding=None, parts=())
-                else:
-                    fresh = self.rewritten(value, body[0])
-                update(head, place, fresh if first is None else merge(self.ops, first, value, fresh))
-                continue
-            fresh = self.fresh(ty, body[0])
-            update(head, place, fresh if first is None else merge(self.ops, first, value, fresh))
-        return head, {p[0]: head[p[0]] for p in sorted(modified)}
+                if part.kind == "method" and storage.operation(part) == "set":
+                    yield id(part)
 
-    def _houdini_candidates(self, node, rules, measure, ranged, index, start, stop, initial, changed):
+    def rewritten(self, view, site):
+        if self._is_abstract_element(view.element):
+            return replace(view, reads=[], literal=None, encoding=None, parts=())
+        return super().rewritten(view, site)
+
+    def _mark(self, *groups):
+        """Remember what a pass over a loop body changes, for _rewind."""
+        tables = self.tables
+        return (len(self.facts), tables.mark(), copied(tables.heads, 1),
+                {name: copied(getattr(self, name), depth) for group in groups for name, depth in group.items()})
+
+    def _rewind(self, mark):
+        facts, tables, heads, state = mark
+        del self.facts[facts:]
+        self.tables.release(tables)
+        self.tables.heads = heads
+        vars(self).update(state)
+
+    def _houdini_candidates(self, node, rules, measure, ranged, index, start, initial, changed):
         """Build deterministic candidate loop invariants: list of (label, eval_fn(state) -> BoolRef)."""
         ops = self.ops
         candidates = []
@@ -1266,6 +1145,21 @@ class SafetyCheck(Check):
             return pred
         return fn(state)
 
+    def _holds(self, candidate, state, guard, limit):
+        """Whether an invariant is defined and true here. This leaves no assumptions behind."""
+        pending, probing = list(self.pending), self._probing
+        self._probing = True
+        try:
+            pred = self._eval_candidate(*candidate, state, guard)
+            if pred is None:
+                return False
+            claim = self.ops.Implies(guard, pred)
+        except Exception:
+            return False
+        finally:
+            self.pending, self._probing = pending, probing
+        return self._query_unsat(claim, limit)
+
     def _run_loop_iteration(self, node, ranged, index, start, stop, measure, test_writes,
                             repeated, body, env, entry, invariants, *, record_progress):
         """Execute one symbolic loop iteration under `invariants` and return (head, step, back, breaks)."""
@@ -1333,18 +1227,15 @@ class SafetyCheck(Check):
         if record_progress and not ranged and not self._probing:
             span = (measure.start, measure.end)
             if before_kept == 0 and after_kept == 0 and decrease_ok:
-                self.proved_loops.add(span)
-            elif not test_writes and after_kept == 0 and decrease_ok:
-                self.kept_loops.add(span)
-                self.proved_after_loops.add(span)
+                self.sites_proved[SITE_LOOP_BEFORE].add(span)
             else:
-                self.kept_loops.add(span)
-                self.kept_after_loops.add(span)
+                self.sites_kept[SITE_LOOP_BEFORE].add(span)
+                sites = self.sites_proved if not test_writes and after_kept == 0 and decrease_ok else self.sites_kept
+                sites[SITE_LOOP_AFTER].add(span)
 
         return head, step, back, jumps["break"]
 
-    def _houdini(self, node, rules, measure, ranged, index, start, stop, test_writes,
-                 repeated, body, env, initial, entry):
+    def _houdini(self, node, rules, measure, ranged, index, start, repeated, env, initial, entry, iterate):
         """Infer an inductive subset of candidate invariants via bounded entry-first Houdini."""
         if self._houdini_depth >= MAX_HOUDINI_DEPTH or self.budget_left <= 0:
             return []
@@ -1359,32 +1250,15 @@ class SafetyCheck(Check):
             self.solver.pop()
             del self.facts[saved_facts:]
 
-        candidates = self._houdini_candidates(node, rules, measure, ranged, index, start, stop, initial, changed)
-        if not candidates:
-            return []
+        candidates = self._houdini_candidates(node, rules, measure, ranged, index, start, initial, changed)
 
         # Entry-first pruning: drop candidates that fail definedness or fail on entry before evaluating the body.
         surviving = []
-        was_probing = self._probing
-        self._probing = True
-        try:
-            for tag, fn in candidates:
-                if self.budget_left <= 0:
-                    break
-                saved_pending = list(self.pending)
-                try:
-                    pred = self._eval_candidate(tag, fn, initial, entry)
-                    if pred is None:
-                        continue
-                    claim = self.ops.Implies(entry, pred)
-                except Exception:
-                    continue
-                finally:
-                    self.pending = saved_pending
-                if self._query_unsat(claim, HOUDINI_RLIMIT):
-                    surviving.append((tag, fn))
-        finally:
-            self._probing = was_probing
+        for candidate in candidates:
+            if self.budget_left <= 0:
+                break
+            if self._holds(candidate, initial, entry, HOUDINI_RLIMIT):
+                surviving.append(candidate)
         if not surviving:
             return []
 
@@ -1397,48 +1271,18 @@ class SafetyCheck(Check):
                 if not surviving or self.budget_left <= 0:
                     return []
                 self.solver.push()
-                saved = (
-                    len(self.facts), list(self.pending), self._unsequenced_depth, self.live,
-                    list(self.returns), [{k: list(v) for k, v in j.items()} for j in self.jumps],
-                    list(self.heads), list(self.calls), dict(self.locals), dict(self.ghosts),
-                    set(self.ranged), self._local_kept, self.tables.mark(),
-                    None if self.tables.heads is None else list(self.tables.heads),
-                )
+                mark = self._mark(STATE)
                 try:
-                    _, step, back, _ = self._run_loop_iteration(
-                        node, ranged, index, start, stop, measure, test_writes,
-                        repeated, body, env.copy(), entry, surviving, record_progress=False,
-                    )
+                    _, step, back, _ = iterate(env.copy(), entry, surviving, record_progress=False)
                     next_surviving = []
-                    for tag, fn in surviving:
+                    for candidate in surviving:
                         if self.budget_left <= 0:
                             break
-                        saved_pending = list(self.pending)
-                        try:
-                            pred = self._eval_candidate(tag, fn, step, back)
-                        except Exception:
-                            pred = None
-                        finally:
-                            self.pending = saved_pending
-                        if pred is not None and self._query_unsat(self.ops.Implies(back, pred), HOUDINI_RLIMIT):
-                            next_surviving.append((tag, fn))
+                        if self._holds(candidate, step, back, HOUDINI_RLIMIT):
+                            next_surviving.append(candidate)
                 finally:
                     self.solver.pop()
-                    (nf, pend, ud, live, rets, jmps, hds, clls, locs, ghsts, rngd, lk, tmark, theads) = saved
-                    del self.facts[nf:]
-                    self.pending = pend
-                    self._unsequenced_depth = ud
-                    self.live = live
-                    self.returns = rets
-                    self.jumps = jmps
-                    self.heads = hds
-                    self.calls = clls
-                    self.locals = locs
-                    self.ghosts = ghsts
-                    self.ranged = rngd
-                    self._local_kept = lk
-                    self.tables.release(tmark)
-                    self.tables.heads = theads
+                    self._rewind(mark)
                 if len(next_surviving) == len(surviving):
                     return surviving
                 surviving = next_surviving
@@ -1486,125 +1330,27 @@ class SafetyCheck(Check):
             initial[index] = start
         repeated = (node.args[0], *body) if test_writes else body
 
-        invariants = self._houdini(
-            node, rules, measure, ranged, index, start, stop, test_writes,
-            repeated, body, env, initial, entry,
-        )
+        iterate = partial(self._run_loop_iteration, node, ranged, index, start, stop, measure, test_writes,
+                          repeated, body)
+        invariants = self._houdini(node, rules, measure, ranged, index, start, repeated, env, initial, entry, iterate)
 
         # Final verified pass: re-confirm every inferred invariant on both entry and step!
         if invariants and not self._probing:
-            confirmed_entry = []
-            was_probing = self._probing
-            self._probing = True
-            try:
-                for tag, fn in invariants:
-                    saved_pending = list(self.pending)
-                    try:
-                        pred = self._eval_candidate(tag, fn, initial, entry)
-                    except Exception:
-                        pred = None
-                    finally:
-                        self.pending = saved_pending
-                    if pred is not None and self._query_unsat(self.ops.Implies(entry, pred), STEP_RLIMIT):
-                        confirmed_entry.append((tag, fn))
-                    else:
-                        confirmed_entry = []
-                        break
-            finally:
-                self._probing = was_probing
-            invariants = confirmed_entry
+            if not all(self._holds(candidate, initial, entry, STEP_RLIMIT) for candidate in invariants):
+                invariants = []
 
-        if invariants and not self._probing:
-            # Verify step preservation inside the actual final pass; if anything fails (e.g. budget), fall back to [].
+        confirm = bool(invariants) and not self._probing
+        if confirm:
             depth_before = self.solver.num_scopes()
             self.solver.push()
-            saved = (
-                len(self.facts), list(self.pending), self._unsequenced_depth, self.live,
-                list(self.returns), [{k: list(v) for k, v in j.items()} for j in self.jumps],
-                list(self.heads), list(self.calls), dict(self.locals), dict(self.ghosts),
-                set(self.ranged), self._local_kept, self.obligations, set(self.proved_arith),
-                set(self.kept_arith), set(self.proved_loops), set(self.proved_after_loops),
-                set(self.kept_loops), set(self.kept_after_loops), set(self.proved_index),
-                set(self.kept_index), set(self.proved_slice), set(self.kept_slice),
-                set(self.proved_set), set(self.kept_set), set(self.proved_pop),
-                set(self.kept_pop), set(self.proved_divrem), set(self.kept_divrem),
-                {k: list(v) for k, v in self.call_site_facts.items()}, set(self.visited_call_nodes),
-                set(self.kept_obligations),
-                set(self.used_contracts), set(self.used_summaries), self.tables.mark(),
-                None if self.tables.heads is None else list(self.tables.heads),
-            )
-            head, step, back, breaks = self._run_loop_iteration(
-                node, ranged, index, start, stop, measure, test_writes,
-                repeated, body, env, entry, invariants, record_progress=True,
-            )
-            step_ok = True
-            was_probing = self._probing
-            self._probing = True
-            try:
-                for tag, fn in invariants:
-                    saved_pending = list(self.pending)
-                    try:
-                        pred = self._eval_candidate(tag, fn, step, back)
-                    except Exception:
-                        pred = None
-                    finally:
-                        self.pending = saved_pending
-                    if pred is None or not self._query_unsat(self.ops.Implies(back, pred), STEP_RLIMIT):
-                        step_ok = False
-                        break
-            finally:
-                self._probing = was_probing
-            if not step_ok:
-                self.solver.pop(self.solver.num_scopes() - depth_before)
-                (nf, pend, ud, live, rets, jmps, hds, clls, locs, ghsts, rngd, lk,
-                 obls, pa, ka, pl, pal, kl, kal, pi, ki, psl, ksl, pset, kset, ppop, kpop,
-                 pdr, kdr, csf, vcn, ko, uc, us, tmark, theads) = saved
-                del self.facts[nf:]
-                self.pending = pend
-                self._unsequenced_depth = ud
-                self.live = live
-                self.returns = rets
-                self.jumps = jmps
-                self.heads = hds
-                self.calls = clls
-                self.locals = locs
-                self.ghosts = ghsts
-                self.ranged = rngd
-                self._local_kept = lk
-                self.obligations = obls
-                self.proved_arith = pa
-                self.kept_arith = ka
-                self.proved_loops = pl
-                self.proved_after_loops = pal
-                self.kept_loops = kl
-                self.kept_after_loops = kal
-                self.proved_index = pi
-                self.kept_index = ki
-                self.proved_slice = psl
-                self.kept_slice = ksl
-                self.proved_set = pset
-                self.kept_set = kset
-                self.proved_pop = ppop
-                self.kept_pop = kpop
-                self.proved_divrem = pdr
-                self.kept_divrem = kdr
-                self.call_site_facts = csf
-                self.visited_call_nodes = vcn
-                self.kept_obligations = ko
-                self.used_contracts = uc
-                self.used_summaries = us
-                self.tables.release(tmark)
-                self.tables.heads = theads
-                invariants = ()
-                head, step, back, breaks = self._run_loop_iteration(
-                    node, ranged, index, start, stop, measure, test_writes,
-                    repeated, body, env, entry, (), record_progress=True,
-                )
-        else:
-            head, step, back, breaks = self._run_loop_iteration(
-                node, ranged, index, start, stop, measure, test_writes,
-                repeated, body, env, entry, invariants, record_progress=True,
-            )
+            mark = self._mark(STATE, PROGRESS)
+        head, step, back, breaks = iterate(env, entry, invariants, record_progress=True)
+        # Verify step preservation inside the actual final pass; if anything fails (e.g. budget), fall back to none.
+        if confirm and not all(self._holds(candidate, step, back, STEP_RLIMIT) for candidate in invariants):
+            self.solver.pop(self.solver.num_scopes() - depth_before)
+            self._rewind(mark)
+            invariants = ()
+            head, step, back, breaks = iterate(env, entry, invariants, record_progress=True)
 
         # Any handwritten invariant that was not proved defined and inductive blocks safety_only promotion.
         if rules and not self._probing:
@@ -1779,7 +1525,7 @@ class SafetyCheck(Check):
         self.enter()
         # NEVER assume f.pre! Only assume verified caller-proved entry facts (Pass 2, closed callees).
         for clause in self.entry_facts:
-            fact = instantiate_entry_clause(self.ops, clause, self.initial)
+            fact = instantiate_clause(self.ops, clause, self.initial, {})
             if fact is not None:
                 self.add(fact)
         possible = self.outcome()
@@ -1794,18 +1540,12 @@ class SafetyCheck(Check):
             exits = self.ops.Or(exits, taken)
         after = {**self.initial, **changes}
         # Only elide sites where EVERY symbolic visit succeeded.
-        proved_arith = self.proved_arith - self.kept_arith
-        proved_loops = self.proved_loops - self.kept_loops
-        proved_after_loops = (self.proved_after_loops - self.kept_after_loops) - proved_loops
-        proved_index = self.proved_index - self.kept_index
-        proved_slice = self.proved_slice - self.kept_slice
-        proved_set = self.proved_set - self.kept_set
-        proved_pop = self.proved_pop - self.kept_pop
-        proved_divrem = self.proved_divrem - self.kept_divrem
+        proved = {kind: self.sites_proved[kind] - self.sites_kept[kind] for kind in ALL_SITE_KINDS}
+        proved[SITE_LOOP_AFTER] -= proved[SITE_LOOP_BEFORE]
         # Never elide arithmetic if we failed to visit every checked arithmetic AST node.
-        for site in checked_arithmetic_nodes(f.body):
+        for site in checked_arithmetic(f.body):
             if id(site) not in self.ranged:
-                proved_arith.discard((site.start, site.end))
+                proved[SITE_ARITH].discard((site.start, site.end))
                 self.kept_obligations.add((site.start, site.end, "unvisited_arith"))
         # Fail closed if any AST call to a tracked callee was not visited during symbolic execution.
         if self.track_callees:
@@ -1820,9 +1560,7 @@ class SafetyCheck(Check):
             checks += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
                        '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
         return SafetyProof(
-            proved_arith=proved_arith,
-            proved_loops=proved_loops,
-            proved_after_loops=proved_after_loops,
+            proved={kind: spans for kind, spans in proved.items() if spans},
             kept_obligations=self.kept_obligations,
             obligations=self.obligations,
             contracts=self.used_contracts,
@@ -1831,18 +1569,8 @@ class SafetyCheck(Check):
             checks=checks,
             vectors=bool(self.program.typed_slices or self.program.storage),
             summary=summary,
-            proved_index=proved_index,
-            proved_slice=proved_slice,
-            proved_set=proved_set,
-            proved_pop=proved_pop,
-            proved_divrem=proved_divrem,
             call_site_facts={sym: tuple(fs) for sym, fs in self.call_site_facts.items()},
         )
-
-
-def checked_arithmetic_nodes(root):
-    from lab.contracts import checked_arithmetic
-    return checked_arithmetic(root)
 
 
 def attempt(unit, symbol, no_z3, model):
@@ -1899,6 +1627,23 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
     summaries = {}
     caller_safety = {}
     order, cycles, _ = proof_order(tree.mentions)
+
+    def safe(symbol, **options):
+        """A per-check safety proof. Without one the checks simply stay."""
+        try:
+            return attempt_safety(tree.unit(symbol, proofs), symbol, model, summaries, **options)
+        except Exception:
+            return None
+
+    def remember(symbol, sp, *, proved=False):
+        """Share what this proof says. A function that is proved as a whole needs no single checks."""
+        if symbol not in tree.strict:
+            caller_safety[symbol] = sp
+        if sp.summary:
+            summaries[symbol] = sp.summary
+        if sp.summary or sp.proved and not proved:
+            safety_map[symbol] = sp
+
     eligible_callees = set()
     if not no_z3:
         eligible_callees = {
@@ -1906,7 +1651,7 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
             if (sym != "main" and sym not in tree.passed and sym not in cycles
                 and sym not in tree.strict and not tree.claims(sym)
                 and tree.supports_effects(sym)
-                and sum(1 for _ in walk(tree.functions[sym])) <= LONGEST
+                and not tree.too_long(sym)
                 and bool(tree.callers[sym] - {sym}))
         }
     # Bounds, pop, set and division checks are useful proof targets in
@@ -1925,19 +1670,10 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
             if (exc.reason["code"] == "nothing_to_prove" and not no_z3
                     and (has_callers or symbol in elidable or tracks)
                     and symbol not in cycles and tree.supports_effects(symbol)
-                    and sum(1 for _ in walk(tree.functions[symbol])) <= LONGEST):
-                try:
-                    sp = attempt_safety(tree.unit(symbol, proofs), symbol, model, summaries,
-                                        harvest=has_callers, track_callees=tracks)
-                except Exception:
-                    sp = None
+                    and not tree.too_long(symbol)):
+                sp = safe(symbol, harvest=has_callers, track_callees=tracks)
                 if sp is not None:
-                    if symbol not in tree.strict:
-                        caller_safety[symbol] = sp
-                    if sp.summary or sp.has_elisions():
-                        safety_map[symbol] = sp
-                    if sp.summary:
-                        summaries[symbol] = sp.summary
+                    remember(symbol, sp)
             continue
         except Rejected as exc:
             reasons[symbol] = exc.diagnostic
@@ -1952,16 +1688,9 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
             if not no_z3 and symbol not in tree.strict and (has_callers or tracks):
                 want_summary = has_callers and not tree.contract(symbol, ("requires", "ensures"))
                 if want_summary or tracks:
-                    try:
-                        sp = attempt_safety(tree.unit(symbol, proofs), symbol, model, summaries,
-                                            harvest=want_summary, track_callees=tracks)
-                    except Exception:
-                        sp = None
+                    sp = safe(symbol, harvest=want_summary, track_callees=tracks)
                     if sp is not None:
-                        caller_safety[symbol] = sp
-                        if sp.summary:
-                            safety_map[symbol] = sp
-                            summaries[symbol] = sp.summary
+                        remember(symbol, sp, proved=True)
             continue
 
         # Standard pass failed: try bounded per-check safety proof when there are no broken handwritten claims.
@@ -1969,15 +1698,11 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
         if (not no_z3 and not tree.claims(symbol)
                 and code not in ("storage_model", "empty_invariant", "unsupported_type", "proof_limit")
                 and (symbol in checked or symbol in tree.whiles or symbol in elidable or has_callers or tracks)):
-            try:
-                sp = attempt_safety(tree.unit(symbol, proofs), symbol, model, summaries,
-                                    harvest=has_callers, track_callees=tracks)
-            except Exception:
-                sp = None
+            sp = safe(symbol, harvest=has_callers, track_callees=tracks)
             if sp is not None:
-                if symbol not in tree.strict:
-                    caller_safety[symbol] = sp
-                if not sp.kept_obligations and symbol not in tree.strict:
+                complete = not sp.kept_obligations and symbol not in tree.strict
+                remember(symbol, sp, proved=complete)
+                if complete:
                     # Every obligation in this contract-free function was proved unconditionally!
                     report = {"guarantee": "safety_only", "obligations": sp.obligations}
                     proofs[symbol] = Proof(
@@ -1985,14 +1710,7 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                         checks=sp.checks, vectors=sp.vectors, test=None, summaries=set(sp.summaries),
                     )
                     del reasons[symbol]
-                    if sp.summary:
-                        safety_map[symbol] = sp
-                        summaries[symbol] = sp.summary
                     continue
-                if sp.has_elisions() or sp.summary:
-                    safety_map[symbol] = sp
-                    if sp.summary:
-                        summaries[symbol] = sp.summary
 
         if callees := list(gaps(tree, symbol, proofs, reasons[symbol])):
             reasons[symbol]["callees"] = callees
@@ -2015,10 +1733,8 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                       if all(clause in caller_safety[c].call_site_facts[callee] for c in ordered_callers[1:])]
             if not common:
                 continue
-            try:
-                sp2 = attempt_safety(tree.unit(callee, proofs), callee, model, summaries,
-                                     harvest=False, entry_facts=common)
-            except Exception:
+            sp2 = safe(callee, entry_facts=common)
+            if sp2 is None:
                 continue
             prev_map = safety_map.get(callee)
             prev_any = prev_map or caller_safety.get(callee)
@@ -2148,19 +1864,19 @@ def second_versions(tree, proofs, holding, released, useful, tests):
     return second, tested
 
 
-def check_counts(grouped, proven, loops, after, second, arithmetic, keep):
+def check_counts(grouped, allowed, second, arithmetic, keep):
     """Count each original C site once, excluding conditional and AVX2 copies."""
-    kinds = {proven_arithmetic.SITE_LOOP_AFTER: "progress", proven_arithmetic.SITE_INDEX: "index",
-             proven_arithmetic.SITE_SLICE: "slice", proven_arithmetic.SITE_SET: "set",
-             proven_arithmetic.SITE_POP: "pop", proven_arithmetic.SITE_DIVREM: "divrem"}
+    kinds = {SITE_LOOP_AFTER: "progress", SITE_INDEX: "index", SITE_SLICE: "slice", SITE_SET: "set",
+             SITE_POP: "pop", SITE_DIVREM: "divrem"}
     counts = {"overflow": {"total": arithmetic["total"], "removed": 0 if keep else arithmetic["sites"]}}
     counts.update({k: {"total": 0, "removed": 0} for k in kinds.values()})
     for key, sites in grouped.items():
+        droppable = allowed.get(key, {})
         paired = defaultdict(int)
         for kind, start, end, *_ in sites:
-            if kind == proven_arithmetic.SITE_LOOP_BEFORE:
+            if kind == SITE_LOOP_BEFORE:
                 paired[start, end] += 1
-            elif kind == proven_arithmetic.SITE_LOOP_AFTER:
+            elif kind == SITE_LOOP_AFTER:
                 paired[start, end] -= 1
         for kind, start, end, *_ in sites:
             if kind not in kinds:
@@ -2169,13 +1885,10 @@ def check_counts(grouped, proven, loops, after, second, arithmetic, keep):
             row["total"] += 1
             if keep or key in second:
                 continue
-            span = start, end
-            if kind == proven_arithmetic.SITE_LOOP_AFTER:
-                allowed = loops.get(key, ())
-                drop = paired[span] == 0 and (allowed is True or span in allowed or span in after.get(key, ()))
-            else:
-                allowed = proven.get(key, {}).get(kind, ())
-                drop = allowed is True or span in allowed
+            # The check after an iteration also goes when the whole progress check does.
+            either = (SITE_LOOP_BEFORE, SITE_LOOP_AFTER) if kind == SITE_LOOP_AFTER else (kind,)
+            drop = ((kind != SITE_LOOP_AFTER or paired[start, end] == 0)
+                    and any(proven_arithmetic.drops(droppable, k, (start, end)) for k in either))
             row["removed"] += int(drop)
     return counts
 
@@ -2200,7 +1913,7 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
         raise Failure("module_map", "the C and the checked tree hold different functions")
     grouped_sites = proven_arithmetic.group_sites(code, found_bodies, site_map)
     elidable = {slots[key] for key, ksites in grouped_sites.items()
-                if any(kind in proven_arithmetic.PROVEN_SITES for kind, *_ in ksites)}
+                if any(kind in PROVEN_SITES for kind, *_ in ksites)}
     safety = {}
     proofs, reasons = prove(tree, {symbol for symbol in sites if sites[symbol]},
                             no_z3=no_z3, safety=safety, elidable=elidable)
@@ -2212,69 +1925,27 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     second, tested = second_versions(tree, proofs, holding, released, useful, tests)
 
     names_by_symbol = {symbol: name for name, symbol in slots.items()}
-    partial_sites = {}
-    progress_loops = {}
-    progress_after_loops = {}
-    proven_sites = {}
+    # The checks that can go from each function, as release_functions takes them.
+    allowed = {}
     for symbol in released | set(second):
-        progress_loops[names_by_symbol[symbol]] = True
-    for symbol in released:
-        if symbol not in tree.strict:
-            proven_sites[names_by_symbol[symbol]] = {k: True for k in proven_arithmetic.PROVEN_SITES}
-    for symbol in valid_safety:
-        if symbol in released or symbol in second or symbol in tree.strict:
-            continue
-        sp = safety[symbol]
-        if sp.proved_arith:
-            partial_sites[names_by_symbol[symbol]] = sp.proved_arith
-        if sp.proved_loops:
-            progress_loops[names_by_symbol[symbol]] = sp.proved_loops
-        if sp.proved_after_loops:
-            progress_after_loops[names_by_symbol[symbol]] = sp.proved_after_loops
-        ps = {}
-        if sp.proved_index:
-            ps[proven_arithmetic.SITE_INDEX] = sp.proved_index
-        if sp.proved_slice:
-            ps[proven_arithmetic.SITE_SLICE] = sp.proved_slice
-        if sp.proved_set:
-            ps[proven_arithmetic.SITE_SET] = sp.proved_set
-        if sp.proved_pop:
-            ps[proven_arithmetic.SITE_POP] = sp.proved_pop
-        if sp.proved_divrem:
-            ps[proven_arithmetic.SITE_DIVREM] = sp.proved_divrem
-        if ps:
-            proven_sites[names_by_symbol[symbol]] = ps
+        allowed[names_by_symbol[symbol]] = {SITE_LOOP_BEFORE: True}
+    for symbol in released - tree.strict:
+        allowed[names_by_symbol[symbol]].update(dict.fromkeys(PROVEN_SITES, True))
+    for symbol in valid_safety - released - set(second) - tree.strict:
+        allowed[names_by_symbol[symbol]] = safety[symbol].proved
 
-    # Compute exact per-function removed arithmetic counts for partial functions.
+    # How many arithmetic checks each function lost to a proof of single checks.
     partial_removed = {}
     if not keep:
-        for key, first, last in found_bodies:
-            sym = slots[key]
-            if sym in released or sym in second:
-                continue
-            allowed_a = partial_sites.get(key, ())
-            allowed_l = progress_loops.get(key, ())
-            allowed_al = progress_after_loops.get(key, ())
-            if allowed_a or allowed_l or allowed_al:
-                _, _, removed_here, _ = proven_arithmetic.edit_body(
-                    code[first:last], grouped_sites[key], is_full=False,
-                    allowed_arith=allowed_a, allowed_loops=allowed_l, allowed_after_loops=allowed_al,
-                )
-                if removed_here:
-                    partial_removed[sym] = removed_here
-        code, _ = proven_arithmetic.release_functions(
+        code, removed = proven_arithmetic.release_functions(
             code, parts, {names_by_symbol[symbol] for symbol in released},
             {names_by_symbol[symbol] for symbol in second},
             {names_by_symbol[symbol]: test for symbol, test in tests.items()},
-            versions.loops(app["definitions"]),
-            site_map=site_map, partial_sites=partial_sites, progress_loops=progress_loops,
-            progress_after_loops=progress_after_loops, proven_sites=proven_sites,
-        )
+            versions.loops(app["definitions"]), site_map=site_map, allowed=allowed)
+        partial_removed = {slots[key]: n for key, n in removed.items() if n and slots[key] not in released}
 
-    active_safety = {sym for sym in valid_safety if sym not in holding and (
-        sym in partial_removed or names_by_symbol[sym] in progress_loops
-        or names_by_symbol[sym] in progress_after_loops
-        or names_by_symbol[sym] in proven_sites)}
+    active_safety = {sym for sym in valid_safety - holding if sym in partial_removed
+                     or any(kind != SITE_ARITH for kind in allowed.get(names_by_symbol[sym], ()))}
     # Transitively include every callee summary and caller entry-fact witness relied on by
     # holding proofs or active safety elisions so target _Static_assert checks and storage
     # helper metadata cover transitive dependencies.
@@ -2348,8 +2019,8 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
                            for m in app["modules"]],
                   arithmetic={**arithmetic, "total": total},
                   application_sha256=module_proofs.fingerprint(app), c_sha256=sha256(code).hexdigest())
-    report["checks"] = check_counts(grouped_sites, proven_sites, progress_loops, progress_after_loops,
-                                    {names_by_symbol[s] for s in second}, report["arithmetic"], keep)
+    report["checks"] = check_counts(grouped_sites, allowed, {names_by_symbol[s] for s in second},
+                                    report["arithmetic"], keep)
     if not no_z3:
         import z3
         report["solver"] = settings(z3)
@@ -2368,7 +2039,7 @@ def confirm(compiler, file, root, std_root, report):
         raise Failure("stale_context", "could not confirm the program") from exc
     if module_proofs.fingerprint(current) != report["application_sha256"]:
         raise Failure("stale_context", "the application or its translation changed")
-    verified.confirm_helpers(storage=report.get("storage"))
+    verified.confirm_helpers(report)
 
 
 # What a failed proof did not know about a function that it mentions.

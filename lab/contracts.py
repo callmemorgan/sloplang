@@ -19,26 +19,10 @@ if TYPE_CHECKING:
     import z3
     from .replay_terms import Term
 
-if __package__:
-    from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, definitions, loan_check, output_logic, proof_calls
-    from . import static_calls, storage, tally
-    from .focus_proof import Failure
-    from .induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder, proof_order
-else:
-    import bit_logic
-    import bit_sets
-    import byte_logic
-    import chunk_logic
-    import tally
-    import data_types
-    import definitions
-    import loan_check
-    import output_logic
-    import proof_calls
-    import static_calls
-    import storage
-    from focus_proof import Failure
-    from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder, proof_order
+from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, definitions, loan_check, output_logic, proof_calls
+from . import static_calls, storage, tally
+from .focus_proof import Failure
+from .induction import PROOF_ONLY, frame_allowance, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 MEMORY = 2048  # megabytes for Z3
@@ -1303,20 +1287,12 @@ def decide(ask, *subjects):
 
 # The feature classes share this check's state and dispatch through self.
 # Reading, Equation and the partial verifier override individual operations.
-if __package__:
-    from .contract_values import SymbolicValues
-    from .contract_queries import ProofQueries
-    from .contract_witnesses import Diagnostics
-    from .contract_expressions import Expressions
-    from .contract_calls import Calls
-    from .contract_flow import ControlFlow
-else:
-    from contract_values import SymbolicValues
-    from contract_queries import ProofQueries
-    from contract_witnesses import Diagnostics
-    from contract_expressions import Expressions
-    from contract_calls import Calls
-    from contract_flow import ControlFlow
+from .contract_values import SymbolicValues
+from .contract_queries import ProofQueries
+from .contract_witnesses import Diagnostics
+from .contract_expressions import Expressions
+from .contract_calls import Calls
+from .contract_flow import ControlFlow
 
 
 class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, ControlFlow):

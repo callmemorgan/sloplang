@@ -1,14 +1,13 @@
 """Compile and run Vec[T] programs with the native Slop compiler."""
 
-import os
 from pathlib import Path
 import random
-import shlex
 import subprocess
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT
+from bootstrap.program_test import STRICT, build_c
+from bootstrap.sources import compiler_path
 from bootstrap.test_ownership import ALLOC, FREE
 
 
@@ -20,7 +19,7 @@ fn first[T](in xs:Vec[T])->T !{} = xs[0]
 
 
 class NativeVectorPrograms(unittest.TestCase):
-    compiler = os.environ.get("SLOPC", ROOT / "build/slopc")
+    compiler = compiler_path()
 
     def build(self, source, trace=False):
         result = subprocess.run([self.compiler], input=source.encode(), capture_output=True,
@@ -28,11 +27,8 @@ class NativeVectorPrograms(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
         flags = ["-DSLOP_VEC_TRACE"] if trace else []
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", *flags, "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm",
-                        "-o", exe], input=result.stdout, check=True, timeout=60)
+        build_c(exe, result.stdout, *STRICT, *flags)
         return exe
 
     def check(self, source, output, trace=None):

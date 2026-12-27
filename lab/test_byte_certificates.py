@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import z3
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import (byte_logic, certificates, integer_kernel as k, integer_search, integer_terms,
                  range_kernel as rk, range_search, replay_terms as rt, test_byte_contracts as binary,
                  test_policy as policy, test_verified as builds, verified)

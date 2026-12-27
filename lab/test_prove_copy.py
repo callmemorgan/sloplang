@@ -14,7 +14,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from bootstrap.test_stream import build_c
+from bootstrap.test_stream import build_strict
 from lab import copy_flow as flow, prove_copy as proof
 
 
@@ -262,7 +262,7 @@ class CopyExecution(unittest.TestCase):
         self.assertEqual(unit.count(b"\nint main("), 1)
         program = unit.split(b"\nint main(")[0].replace(b'#include "system.h"', HOOKS) + DRIVER
         exe = work / "copy"
-        build_c(exe, program)
+        build_strict(exe, program)
         output = subprocess.check_output([exe], cwd=work, timeout=30).decode().splitlines()
         cases = list(product(range(256), range(7)))
         self.assertEqual(len(output), len(cases))

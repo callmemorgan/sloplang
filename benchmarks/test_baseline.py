@@ -6,7 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ProgramChecks, ROOT, build_native
+from bootstrap.program_test import ROOT
+from bootstrap.test_compiler import ProgramChecks, build_native
 from bootstrap.sources import lower_previous, previous_source
 
 

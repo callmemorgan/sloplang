@@ -3,7 +3,6 @@
 import io
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -11,9 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parents[1]
 SLOPC = compiler_path()
 ZIG = os.environ.get("ZIG", "zig")
 DOWN = b"""fn down(n:usize)->usize = if n==0 then 0 else 1+down(n-1)
@@ -49,13 +48,9 @@ class RecursionTests(unittest.TestCase):
         code = self.generated(source)
         if harness:
             code = b"#define main generated_main\n" + code + b"\n#undef main\n" + harness
-        cc = shlex.split(os.environ.get("CC", "cc"))
         if limit is not None:
-            cc.append(f"-DSLOP_RECURSION_LIMIT={limit}")
-        cc += flags
-        subprocess.run([*cc, "-std=c11", optimization, "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       cwd=self.work, input=code, check=True, timeout=60)
+            flags = f"-DSLOP_RECURSION_LIMIT={limit}", *flags
+        build_c(exe, code, optimization, *STRICT, *flags)
         return [exe]
 
     def check(self, command, output=b"", *, error=None, data=b"", stack=None):

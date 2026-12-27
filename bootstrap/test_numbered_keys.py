@@ -1,17 +1,14 @@
 """Maps that keep the number of each entry beside its key find the same entries."""
 
-import os
 from pathlib import Path
 import random
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parents[1]
 # Each input line is a key. The program looks up the line itself, the stored
 # key and every part of the stored key, in two maps with the entries in
 # opposite order.
@@ -75,9 +72,7 @@ class NumberedKeyTests(unittest.TestCase):
         for flags in ([], ["-DSLOP_NUMBERED_KEYS"]):
             with self.subTest(flags=flags):
                 exe = work / "program"
-                subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                                "-pthread", *flags, "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                               input=made.stdout, check=True, timeout=60)
+                build_c(exe, made.stdout, *STRICT, *flags)
                 done = subprocess.run([exe], input=b"".join(line + b"\n" for line in lines), capture_output=True, timeout=60)
                 self.assertEqual((done.returncode, done.stderr, done.stdout), (0, b"", want))
 

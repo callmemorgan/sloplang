@@ -1,16 +1,9 @@
 use std.tree.{EntryKind,entry_kind,is_kind}
 use apps.usage.options.{Options,enabled}
-use apps.usage.names.{quoted}
+use apps.usage.names.{field,quoted}
 use apps.usage.listing.{Listing,is_directory}
 use apps.usage.scan.{block_bytes,file_bytes,ancestor_link,excluded,identity}
 use apps.usage.format.{children}
-
-fn field(buf:Buffer,key:Bytes,n:usize)->Unit = {
-  buf_append(buf,",\"")
-  buf_append(buf,key)
-  buf_append(buf,"\":")
-  buf_append(buf,number_text(n))
-}
 
 fn begin(buf:Buffer)->Unit = {
   buf_append(buf,"[1,0,{\"progname\":\"sdu\",\"progver\":\"0.1\"")

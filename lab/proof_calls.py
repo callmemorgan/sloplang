@@ -2,13 +2,8 @@
 
 from dataclasses import replace
 
-if __package__:
-    from . import definitions, static_calls
-    from .induction import PROOF_ONLY, preorder, proof_order
-else:
-    import definitions
-    import static_calls
-    from induction import PROOF_ONLY, preorder, proof_order
+from . import definitions, static_calls
+from .induction import PROOF_ONLY, preorder, proof_order
 
 
 MAX_EXPANSIONS = 4096

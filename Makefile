@@ -38,9 +38,9 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(PROBES) $(CFLAGS) $(STACK_FLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - $(MATH_LIB) -o
 
-.PHONY: all bootstrap selfhost check check-focus check-unused check-arena check-cache check-proofs check-verified check-certificate check-native-kernel check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-unused check-arena check-cache check-proofs check-verified check-certificate check-native-kernel check-kernel-proof fetch-lean check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-ts-maps prove-bounds prove-successor prove-progress prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
+.PHONY: $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
 # when their aggregate is the sole requested goal.
 ifneq ($(words $(MAKECMDGOALS))$(filter-out check-verified check-tests,$(MAKECMDGOALS)),1)
@@ -203,12 +203,19 @@ EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_off
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
-build/slop-test: tools/test.slop tools/saved_passes.slop compiler/tokenizer.slop std/process.slop std/option.slop std/supervisor.slop std/files.slop std/inspect.slop std/io.slop std/fs.slop std/utf8.slop | ready
-	@set -eu; tmp=build/test.$$$$; \
+# Honor the selected compiler and flags on each explicit build. Concurrent
+# builds must never expose a partial source, translation or executable. NATIVE
+# has an argument of its own, so don't let it take the one here.
+define BUILD
+	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
-	"$(SLOPC)" --root . --file tools/test.slop > "$$tmp.c"; \
-	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
+	"$(SLOPC)" --root . --file $(1) > "$$tmp.c"$(if $(2), || { echo '$(2)' >&2; exit 1; }); \
+	$(call NATIVE,) "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" $@
+endef
+
+build/slop-test: | ready
+	$(call BUILD,tools/test.slop)
 
 build/examples: | build
 	@mkdir -p build/examples
@@ -270,11 +277,7 @@ check-certificate: ready
 NATIVE_KERNEL_SOURCES := $(sort $(wildcard tools/native_kernel/*.slop))
 build/slop-verify: CPPFLAGS += -DSLOP_RECURSION_LIMIT=16384
 build/slop-verify: $(NATIVE_KERNEL_SOURCES) | ready
-	@set -eu; tmp=$@.$$$$; \
-	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
-	"$(SLOPC)" --root . --file tools/native_kernel/main.slop > "$$tmp.c"; \
-	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
-	mv "$$tmp.bin" "$@"
+	$(call BUILD,tools/native_kernel/main.slop)
 
 check-native-kernel: build/slop-verify
 	SLOPC="$(SLOPC)" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --native-kernel
@@ -406,83 +409,24 @@ check-map: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest bootstrap.test_map
 	SLOPC="$(SLOPC)" $(PYTHON) -m benchmarks.maps
 
-# Honor the selected compiler and flags on each explicit build. Concurrent
-# builds must never expose a partial source, translation or executable.
-build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
-	@set -eu; tmp=build/outline.$$$$; \
-	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
-	"$(SLOPC)" --root . --file tools/outline.slop > "$$tmp.c" || { \
-	    echo 'Cannot build outline. Run make check to upgrade an older compiler.' >&2; exit 1; \
-	}; \
-	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
-	mv "$$tmp.bin" $@
+build/slop-outline: | ready
+	$(call BUILD,tools/outline.slop,Cannot build outline. Run make check to upgrade an older compiler.)
 
-build/slop-fmt: compiler/tokenizer.slop tools/fmt.slop | ready
-	@set -eu; tmp=build/fmt.$$$$; \
-	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
-	"$(SLOPC)" --root . --file tools/fmt.slop > "$$tmp.c"; \
-	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
-	mv "$$tmp.bin" $@
+build/slop-fmt: | ready
+	$(call BUILD,tools/fmt.slop)
 
 outline: build/slop-outline
 	@build/slop-outline
 
-prove-ts-maps: ready
-	@$(PYTHON) -m lab.prove_ts_maps --compiler "$(SLOPC)"
+# These proofs ask the compiler. The others check models of the C runtime and std.
+SOURCE_PROOFS := $(addprefix prove-,ts-maps scan decimal tokenizer bounds successor report stream copy text)
+MODEL_PROOFS := $(addprefix prove-,progress range vector history workers chunks receipts integers format)
+.PHONY: $(SOURCE_PROOFS) $(MODEL_PROOFS)
+$(SOURCE_PROOFS): prove-%: ready
+	@$(PYTHON) -m lab.prove_$(subst -,_,$*) --compiler "$(SLOPC)"
 
-prove-scan: ready
-	@$(PYTHON) -m lab.prove_scan --compiler "$(SLOPC)"
-
-prove-decimal: ready
-	@$(PYTHON) -m lab.prove_decimal --compiler "$(SLOPC)"
-
-prove-tokenizer: ready
-	@$(PYTHON) -m lab.prove_tokenizer --compiler "$(SLOPC)"
-
-prove-bounds: ready
-	@$(PYTHON) -m lab.prove_bounds --compiler "$(SLOPC)"
-
-prove-successor: ready
-	@$(PYTHON) -m lab.prove_successor --compiler "$(SLOPC)"
-
-prove-progress:
-	@$(PYTHON) -m lab.prove_progress
-
-prove-range:
-	@$(PYTHON) -m lab.prove_range
-
-prove-vector:
-	@$(PYTHON) -m lab.prove_vector
-
-prove-report: ready
-	@$(PYTHON) -m lab.prove_report --compiler "$(SLOPC)"
-
-prove-stream: ready
-	@$(PYTHON) -m lab.prove_stream --compiler "$(SLOPC)"
-
-prove-copy: ready
-	@$(PYTHON) -m lab.prove_copy --compiler "$(SLOPC)"
-
-prove-text: ready
-	@$(PYTHON) -m lab.prove_text --compiler "$(SLOPC)"
-
-prove-history:
-	@$(PYTHON) -m lab.prove_history
-
-prove-workers:
-	@$(PYTHON) -m lab.prove_workers
-
-prove-chunks:
-	@$(PYTHON) -m lab.prove_chunks
-
-prove-receipts:
-	@$(PYTHON) -m lab.prove_receipts
-
-prove-integers:
-	@$(PYTHON) -m lab.prove_integers
-
-prove-format:
-	@$(PYTHON) -m lab.prove_format
+$(MODEL_PROOFS): prove-%:
+	@$(PYTHON) -m lab.prove_$*
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap

@@ -4,7 +4,7 @@ import random
 import unittest
 
 from bootstrap import test_iter
-from bootstrap.test_file_input import ROOT
+from bootstrap.program_test import ROOT
 
 
 STREAM = (ROOT / "examples/stream.slop").read_text()

@@ -1,15 +1,13 @@
 """Checked moves, loans and tag-dispatched cleanup for ordinary union payloads."""
 
 import json
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_compiler import ROOT
 from bootstrap.test_ownership import ALLOC, FREE
 
 
@@ -93,9 +91,7 @@ class UnionOwners(unittest.TestCase):
     def run_program(self, source, output, *args, allocations=None, flags=()):
         code = self.translate(source, *flags)
         exe = self.work / "run"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        "-pedantic", "-O2", "-DSLOP_VEC_TRACE", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-lm", "-o", exe], input=code, check=True, timeout=45)
+        build_c(exe, code, *STRICT, "-DSLOP_VEC_TRACE", timeout=45)
         ran = subprocess.run([exe, *args], capture_output=True, timeout=15)
         self.assertEqual((ran.returncode, ran.stdout), (0, output), ran.stderr[-500:])
         allocs = ran.stderr.count(ALLOC)

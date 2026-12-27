@@ -589,20 +589,7 @@ class Expressions:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import (bit_logic, byte_logic, data_types, definitions, output_logic, proof_calls, static_calls, storage)
-    from .contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
-                            SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
-    from .induction import PROOF_ONLY
-else:
-    import bit_logic
-    import byte_logic
-    import data_types
-    import definitions
-    import output_logic
-    import proof_calls
-    import static_calls
-    import storage
-    from contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
-                           SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
-    from induction import PROOF_ONLY
+from . import (bit_logic, byte_logic, data_types, definitions, output_logic, proof_calls, static_calls, storage)
+from .contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
+                        SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
+from .induction import PROOF_ONLY

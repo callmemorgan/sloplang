@@ -93,7 +93,7 @@ def describe(report):
 
 if __name__ == "__main__":
     try:
-        compiler = os.environ.get("SLOPC", ROOT/"build/slopc")
+        compiler = os.environ.get("SLOPC") or ROOT/"build/slopc"
         if sys.argv[1:] == ["--reader"]:
             code, _, _ = READER.verify(compiler)
             sys.stdout.buffer.write(code)

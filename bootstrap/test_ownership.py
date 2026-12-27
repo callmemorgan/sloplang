@@ -4,15 +4,11 @@ The frozen Python compiler still protects the owner of a view until its block en
 """
 
 import json
-import os
-from pathlib import Path
-import shlex
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 ALLOC = b"vec alloc\n"
@@ -73,24 +69,13 @@ fn main()->Unit !{alloc,state,io} = {
 """
 
 
-class OwnershipChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.exe = self.work / "program"
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class OwnershipChecks(Programs):
     def check(self, source, output, trace=None, *flags, data=b"", status=0, error=b""):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        cc = shlex.split(os.environ.get("CC", "cc"))
         defines = [] if trace is None else ["-DSLOP_VEC_TRACE"]
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", *defines,
-                        "-x", "c", "-", "-o", self.exe], cwd=self.work,
-                       input=result.stdout, check=True, timeout=60)
+        build_c(self.exe, result.stdout, *defines)
         run = subprocess.run([self.exe], cwd=self.work, input=data, capture_output=True, timeout=10)
         self.assertEqual(run.returncode, status, run.stderr)
         self.assertEqual(run.stdout, output)
@@ -776,8 +761,6 @@ fn main()->Unit = ()
 
 
 class NativeOwnershipTests(OwnershipChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_the_borrow_ends_at_the_last_read(self):
         for source in (*("fn main()->Unit = {\n" + VIEW + "print_view(w)\n" + write + "\n}" for write in WRITES),
                        *(FACTORIES + "fn main()->Unit = ()\n" + function for function in VIEWED_RETURNS)):
@@ -809,7 +792,7 @@ class NativeOwnershipTests(OwnershipChecks, unittest.TestCase):
 
 
 class PythonOwnershipTests(OwnershipChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_the_borrow_ends_with_its_block(self):
         self.reject_statements(VIEW + "print_view(w)\n", WRITES)

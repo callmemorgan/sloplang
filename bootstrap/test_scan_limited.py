@@ -8,7 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.test_file_input import ROOT, build_c
+from bootstrap.program_test import PYTHON_COMPILER, build_c
+from bootstrap.sources import compiler_path
 
 
 DUMP = """
@@ -228,11 +229,11 @@ class LimitedChecks:
 
 
 class PythonLimitedTests(LimitedChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 class NativeLimitedTests(LimitedChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
     def test_wasi_rejects_limited_operations(self):
         # Test each primitive alone so an earlier capability failure cannot mask it.

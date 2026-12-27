@@ -7,7 +7,7 @@ import sys
 
 import z3
 
-from bootstrap.sources import BUILTINS, HOST_RECEIVERS, compiler_path, compiler_source
+from bootstrap.sources import BUILTINS, HOST_RECEIVERS
 from lab import prove_scan as scan
 from lab.proof_cli import run_compiler
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
@@ -309,12 +309,7 @@ class Progress(scan.Proof):
 
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
-    data = compiler_source().encode() if data is None else data
-    compiler = compiler_path(compiler)
-    binary = sha256(compiler.read_bytes()).hexdigest()
-    kinds, bodies = checked_bodies(compiler, data)
-    if sha256(compiler.read_bytes()).hexdigest() != binary:
-        raise ValueError("compiler changed during check")
+    data, binary, (kinds, bodies) = scan.against(checked_bodies, compiler, data)
     checks = {}
     for bits in scan.WIDTHS:
         proof = Progress(bits)

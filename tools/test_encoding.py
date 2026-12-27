@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 from benchmarks.test_baseline import PYTHON
-from bootstrap.test_compiler import ROOT, build_native
+from bootstrap.program_test import ROOT
+from bootstrap.test_compiler import build_native
 from tools.focus import DEFAULT_COMPILER
 
 

@@ -1,3 +1,4 @@
+use apps.common.mark.{first_chunk,unmark}
 use apps.csv.window.{split}
 
 // Field ends refer to the original record. Quoted fields are decoded only
@@ -92,17 +93,11 @@ fn note(ends:Words,cells:u64,from:usize)->Unit = {
   }
 }
 
-// Avoid waiting for a full block on a pipe. Only read ahead if a UTF-8
-// mark might straddle the very first two reads.
 fn initial(cursor:Input)->Bytes = {
-  let s=input_chunk(cursor,65536)
-  let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
-  let data=if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1)) else prefix
-  if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 {
-    if data.len==3 { return input_chunk(cursor,65536) }
-    return data[3..data.len]
-  }
-  data
+  let block=first_chunk(cursor)
+  let data=unmark(block)
+  // An empty block would end the input, but this one was only a mark.
+  if data.len==0 && block.len==3 then input_chunk(cursor,65536) else data
 }
 
 pub fn scan[T](path:Bytes,delim:u8,first_only:Bool,ctx:T,visit:Visitor[T])->Bool = {

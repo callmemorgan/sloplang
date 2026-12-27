@@ -14,8 +14,9 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
-from bootstrap.test_stream import ROOT, build_c
+from bootstrap.test_stream import build_strict
 
 
 ENTRY = ROOT / "examples/copy_file.slop"
@@ -347,14 +348,14 @@ class FileSinkTests(unittest.TestCase):
         folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.cli, cls.session, cls.inject = folder / "copy", folder / "session", folder / "faults"
         cls.trace, cls.repeat, cls.progress = folder / "scratch", folder / "repeat", folder / "progress"
-        build_c(cls.cli, generate(CLI))
+        build_strict(cls.cli, generate(CLI))
         cls.raw = raw_sink_library(folder)
-        build_c(cls.session, generate(SESSION, "--std-root", cls.raw))
+        build_strict(cls.session, generate(SESSION, "--std-root", cls.raw))
         generated = generate(PROGRAM)
-        build_c(cls.repeat, generated)
-        build_c(cls.progress, generate(PROGRESS))
-        build_c(cls.inject, generated.replace(b'#include "system.h"', FAULTS))
-        build_c(cls.trace, b"#define SLOP_SCRATCH_TRACE\n" + generated)
+        build_strict(cls.repeat, generated)
+        build_strict(cls.progress, generate(PROGRESS))
+        build_strict(cls.inject, generated.replace(b'#include "system.h"', FAULTS))
+        build_strict(cls.trace, b"#define SLOP_SCRATCH_TRACE\n" + generated)
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Slop sink "))).resolve()
@@ -472,7 +473,7 @@ fn main(in data:[u8])->Unit = match create_new("result") {
 }
 """
         exe = self.work / "chunks"
-        build_c(exe, generate(program, "--std-root", self.raw).replace(b'#include "system.h"', FAULTS))
+        build_strict(exe, generate(program, "--std-root", self.raw).replace(b'#include "system.h"', FAULTS))
         data = b"x"*131072 + b"\0"
         failed = self.run_in(exe, data=data, fault="space")
         self.assertEqual((failed.stdout, failed.stderr), (f"{errno.ENOSPC}\n".encode()*4, b"WWFD"))
@@ -492,7 +493,7 @@ fn main(in data:[u8])->Unit = {
  report(data,"out")
 }
 """
-        build_c(exe, generate(source))
+        build_strict(exe, generate(source))
         for prefix in (b"src", b"dst"):
             p = self.run_in(exe, data=prefix+b"\0suffix")
             self.assertEqual(p.stdout, f"O{errno.EINVAL}\nI{errno.EINVAL}\n".encode())
@@ -572,7 +573,7 @@ fn main(in data:[u8])->Unit = {
         self.assertEqual(fs.count("0..usize_max()"), 1)
         (std / "fs.slop").write_text(fs.replace("0..usize_max()", "0..2"))
         exe = self.work / "short"
-        build_c(exe, generate(PROGRAM, "--std-root", std))
+        build_strict(exe, generate(PROGRAM, "--std-root", std))
         self.src.write_bytes(b"x"*131072)
         self.assertEqual(self.run_in(exe).stdout, b"limit\n")
         self.assertFalse(self.dst.exists())

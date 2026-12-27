@@ -1,15 +1,13 @@
 """Check ownership, field loans and cleanup in ordinary native Slop records."""
 
 import json
-import os
-import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_compiler import ROOT
 from bootstrap.test_ownership import ALLOC, FREE
 from bootstrap.test_scratch import ENTER, LEAVE
 
@@ -66,11 +64,7 @@ class NativeRecordOwnerTests(unittest.TestCase):
     def build(self, source, *flags):
         code = self.generate(source, *flags)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-DSLOP_VEC_TRACE", "-DSLOP_SCRATCH_TRACE",
-                        "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       input=code, check=True, timeout=60)
+        build_c(exe, code, *STRICT, "-DSLOP_VEC_TRACE", "-DSLOP_SCRATCH_TRACE")
         return exe
 
     def check(self, source, output, trace, *flags):

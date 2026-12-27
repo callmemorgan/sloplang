@@ -19,7 +19,7 @@ from lab.proof_cache import cache_directory
 from lab.solver import bundled, ignored
 
 
-def confirm(command, revision, *, storage=None, output=None, parallel=None):
+def confirm(command, revision, report=None):
     """A post-check can reject a stale snapshot, never supply replacement code."""
     try:
         view = native(command)
@@ -29,19 +29,20 @@ def confirm(command, revision, *, storage=None, output=None, parallel=None):
         raise Failure("stale_context", "could not confirm the source revision") from exc
     if not revision or view["revision"] != revision:
         raise Failure("stale_context", "source, dependencies or compiler changed during the build")
-    confirm_helpers(storage=storage, output=output, parallel=parallel)
+    confirm_helpers(report or {})
 
 
-def confirm_helpers(*, storage=None, output=None, parallel=None):
-    if storage:
+def confirm_helpers(report):
+    """The runtime helpers must still be the ones that this report relies on."""
+    if storage := report.get("storage"):
         from lab import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
             raise Failure("stale_context", "the vector helpers differ from the ones the proof relies on")
-    if output:
+    if output := report.get("output"):
         from lab import output_logic
         if output_logic.source_digest() != output["runtime_helpers_sha256"]:
             raise Failure("stale_context", "output helpers changed during the build")
-    if parallel:
+    if parallel := report.get("parallel"):
         from lab import prove_chunks
         if prove_chunks.source_digest() != parallel["runtime_helpers_sha256"]:
             raise Failure("stale_context", "chunk helpers changed during the build")
@@ -179,8 +180,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
     except (deferred.errors if deferred else unknown) as exc:
         raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
 
-    confirm(command, revision, storage=report.get("storage"), output=report.get("output"),
-            parallel=report.get("parallel"))
+    confirm(command, revision, report)
     if target == "wasm32-wasi" and report["usize_bits"] != 32:
         raise ValueError("expected a 32-bit proof for WebAssembly")
     code = f"{candidate}\n{target_checks(program, report)}".encode()
@@ -300,8 +300,7 @@ def read_executable(executable, size_limit=None):
 
 
 def check_linked(command, report, executable, entry):
-    confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"),
-            parallel=report.get("parallel"))
+    confirm(command, report["revision"], report)
     if entry is not None:
         from lab import native_proof
         status, method = entry

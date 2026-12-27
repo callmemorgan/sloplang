@@ -310,9 +310,9 @@ def check_stdin_error(case):
     case.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
 
 
-def edited(folder, edits=()):
+def edited(folder, edits=(), files=(NODE, TEST)):
     """Copy the example and its test and change them."""
-    for file in (NODE, TEST):
+    for file in files:
         (folder / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / file, folder / file)
     for file, old, new in edits:
@@ -547,8 +547,8 @@ class Live:
         first, *others = [log[:last] for log in self.logs()]
         return len(first) == last and all(other == first for other in others)
 
-    def finish(self):
-        """End the servers in good order. Then compare all answers with the logs."""
+    def end(self):
+        """End the servers in good order."""
         for server in self.servers:
             server.stdin.close()
         for i, server in enumerate(self.servers):
@@ -558,6 +558,10 @@ class Live:
             self.close(server)
             assert server.returncode == 0, (server.returncode, (self.folder / f"{i}.errors").read_text())
         assert self.agree(), self.logs()
+
+    def finish(self):
+        """Compare all answers with the logs at the end."""
+        self.end()
         for log in self.logs():
             names = Counter(name for _, name, _ in log if name)
             assert not names or max(names.values()) == 1, names.most_common(1)
@@ -656,31 +660,30 @@ class Quiet:
         self.stop(*self.servers)
 
 
-class ReplicatedLogTests(unittest.TestCase):
+class RealServers:
+    """Compile an example, its simulation and a copy that stops in a save, all in the background. Mix this into a TestCase."""
     maxDiff = 4000
 
     @classmethod
     def setUpClass(cls):
-        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="slop log "))).resolve()
-        cls.states = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="slop log ", dir=MEMORY))).resolve()
+        prefix = f"slop {cls.example.rpartition('_')[2]} "
+        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix=prefix))).resolve()
+        cls.states = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix=prefix, dir=MEMORY))).resolve()
         cls.pool = cls.enterClassContext(ThreadPoolExecutor(max(4, min(8, os.cpu_count() or 4))))
-        (cls.work / "parity.slop").write_text(PARITY)
-        edited(cls.work)
+        (cls.work / "parity.slop").write_text(cls.parity)
+        cls.edited(cls.work)
         # Each server that stops in a save gets the same signal as one that is stopped from outside.
         hook = b"#include <signal.h>\n" + COUNT.replace(b"_exit(80)", b"raise(SIGKILL)")
-        real = ROOT / "examples/replicated_log.slop"
+        real, test = ROOT / f"examples/{cls.example}.slop", ROOT / f"examples/{cls.example}_test.slop"
         cls.builds = {
             "real": cls.pool.submit(compile_program, real, ROOT, cls.work / "real"),
             "mortal": cls.pool.submit(compile_program, real, ROOT, cls.work / "mortal", hook),
-            "test": cls.pool.submit(compile_program, ROOT / TEST, ROOT, cls.work / "simulation"),
+            "test": cls.pool.submit(compile_program, test, ROOT, cls.work / "simulation"),
             "parity": cls.pool.submit(compile_program, cls.work / "parity.slop", cls.work, cls.work / "parity"),
         }
 
     def program(self, name):
         return self.builds[name].result()
-
-    def run_real(self, state, lines=b"", node="0", nodes="1"):
-        return subprocess.run([self.program("real"), state, node, nodes], input=lines, capture_output=True)
 
     def check_failure(self, run, state, problem, code=0):
         """Nobody has heard anything from this server."""
@@ -690,6 +693,13 @@ class ReplicatedLogTests(unittest.TestCase):
 
     def folder(self):
         return Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.states)))
+
+
+class ReplicatedLogTests(RealServers, unittest.TestCase):
+    example, parity, edited = "replicated_log", PARITY, staticmethod(edited)
+
+    def run_real(self, state, lines=b"", node="0", nodes="1"):
+        return subprocess.run([self.program("real"), state, node, nodes], input=lines, capture_output=True)
 
     def quiet(self, *arguments):
         servers = Quiet(self.program("real"), self.folder(), *arguments)

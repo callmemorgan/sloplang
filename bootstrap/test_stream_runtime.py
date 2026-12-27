@@ -3,21 +3,12 @@
 import os
 from pathlib import Path
 import resource
-import shlex
 import subprocess
 import tempfile
 import sys
 import unittest
 
-
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def build_c(exe, source, *flags):
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                    "-pthread", "-I", ROOT / "bootstrap", *flags,
-                    "-x", "c", "-", "-o", exe], input=source, check=True, timeout=60)
+from bootstrap.program_test import ROOT, STRICT, build_c
 
 
 class StreamBoundaryTests(unittest.TestCase):
@@ -30,7 +21,7 @@ class StreamBoundaryTests(unittest.TestCase):
                                 capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        build_c(self.exe, result.stdout)
+        build_c(self.exe, result.stdout, *STRICT)
 
     def test_input_chunk_has_a_small_frame_and_retains_short_reads(self):
         data = bytes(range(256)) * 256 + b"!"
@@ -55,7 +46,7 @@ int main(void) {
     assert(!next_chunk(input).len && !sl_input_error(input));
     return 0;
 }
-""", "-Wframe-larger-than=4096")
+""", *STRICT, "-Wframe-larger-than=4096")
         run = subprocess.run([self.exe], cwd=self.work, capture_output=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
 
@@ -102,7 +93,7 @@ int main(void) {
     assert(reads == 7 && polls == 2 && slop_stdin_finished());
     return 0;
 }
-""")
+""", *STRICT)
         run = subprocess.run([self.exe], cwd=self.work, capture_output=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
 
@@ -172,7 +163,7 @@ int main(void) {
 
         for size in (200000, 590000):
             with self.subTest(size=size):
-                build_c(self.exe, source, f"-DFRAME={size}", "-O0", "-fno-optimize-sibling-calls")
+                build_c(self.exe, source, *STRICT, f"-DFRAME={size}", "-O0", "-fno-optimize-sibling-calls")
                 run = subprocess.run([self.exe], cwd=self.work, capture_output=True, timeout=10,
                                      preexec_fn=limit_stack)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", b"large frame\n"))

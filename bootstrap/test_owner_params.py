@@ -1,14 +1,10 @@
 """Exercise ordinary ByteVec parameter loans in both Slop compilers."""
 
-import os
-from pathlib import Path
-import shlex
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
+from bootstrap.test_compiler import SCANNER
 from bootstrap.test_ownership import ALLOC, FREE
 
 
@@ -27,29 +23,11 @@ WRITERS = [(head, call) for head in ("fn main()->Unit = {\n let mut x = byte_vec
            for call in ("push(mut x,1)", "if false then push(mut x,1) else ()", "scratch { push(mut x,1) }")]
 
 
-class OwnerParamChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
-    def generate(self, source, *flags):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        self.assertTrue(result.stdout)
-        return result.stdout
-
+class OwnerParamChecks(Programs):
     def check(self, source, output, trace, *flags):
-        code = self.generate(source, *flags)
+        code = self.generated(source, *flags)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-DSLOP_VEC_TRACE", "-DSLOP_SCRATCH_TRACE",
-                        "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       cwd=self.work, input=code, check=True, timeout=60)
+        build_c(exe, code, *STRICT, "-DSLOP_VEC_TRACE", "-DSLOP_SCRATCH_TRACE")
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, output)
@@ -266,7 +244,7 @@ fn main()->Unit = match fresh() { Ok(v) => push(mut v,1), Err(n) => () }
                 with self.subTest(result=result, body=body):
                     source = MAIN + f"fn bad(in x:ByteVec)->{result} = {body}"
                     # A fresh owner in exactly this position is a valid control.
-                    self.generate(source.replace("move(x)", "byte_vec()"))
+                    self.generated(source.replace("move(x)", "byte_vec()"))
                     self.reject(source)
         for result, body in (("ByteVec", "x"), ("Result[ByteVec,usize]", "Ok(x)"),
                              ("ByteView", "vec_view(x)"), ("Bytes", "vec_view(x)"),
@@ -365,16 +343,14 @@ fn main()->usize = { let v = byte_vec()
 
 
 class NativeOwnerParamTests(OwnerParamChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_user_writers_can_run_after_the_last_read_of_a_view(self):
         for head, call in WRITERS:
             with self.subTest(head=head, call=call):
-                self.generate(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\n}")
+                self.generated(PUSH + head + "let w = vec_view(x)\nprint_view(w)\n" + call + "\n}")
 
 
 class PythonOwnerParamTests(OwnerParamChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_the_reference_compiler_only_returns_unit_with_a_writable_parameter(self):
         self.reject(MAIN + "fn bad(mut x:ByteVec)->usize = vec_len(x)")

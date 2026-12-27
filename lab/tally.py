@@ -20,10 +20,7 @@ class Counts:
         if view.literal is not None and len(view.literal) <= 128:
             return sum((ops.If(byte == b, 1, 0) for b in view.literal), ops.IntVal(0))
         if view.parts:
-            if __package__:
-                from .byte_logic import pieces
-            else:
-                from byte_logic import pieces
+            from .byte_logic import pieces
             parts = pieces(view)
             if len(parts) > 1:
                 return sum((self(check, part, byte) for part in parts), ops.IntVal(0))

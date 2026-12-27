@@ -22,14 +22,9 @@ u64(n), keeps the rules of bit_logic.py.
 
 import operator
 
-if __package__:
-    from .bit_logic import SHIFTS, WIDTH, Words
-    from .focus_proof import Failure
-    from .induction import preorder
-else:
-    from bit_logic import SHIFTS, WIDTH, Words
-    from focus_proof import Failure
-    from induction import preorder
+from .bit_logic import SHIFTS, WIDTH, Words
+from .focus_proof import Failure
+from .induction import preorder
 
 FULL = 2**WIDTH-1
 LONGER = 2_000_000  # The work that Z3 may do on a question with 64 parts.

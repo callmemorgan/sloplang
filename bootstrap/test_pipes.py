@@ -4,17 +4,12 @@ import json
 import re
 import unittest
 
-from bootstrap.sources import compiler_path
+from bootstrap.program_test import Programs
 from bootstrap.test_callbacks import CallbackChecks
 
 
-class PipeTests(unittest.TestCase):
-    compiler = [compiler_path()]
-    setUp = CallbackChecks.setUp
-    compile = CallbackChecks.compile
-    generated = CallbackChecks.generated
+class PipeTests(Programs, unittest.TestCase):
     check = CallbackChecks.check
-    reject = CallbackChecks.reject
 
     def test_once_left_to_right_and_explicit_type_arguments(self):
         body = """read(65) |> join(read(66))

@@ -31,10 +31,10 @@ def source_paths(root, pattern):
                   if not any(p.startswith(".") for p in path.relative_to(root).parts))
 
 
-def compiler_files():
+def compiler_files(root=HERE.parent):
     # Match the order and dotfile exclusion of compiler/*.slop in Make.
-    first = [SOURCE, SOURCE.with_name("parser.slop")]
-    return first + [path for path in source_paths(SOURCE.parent, "*.slop") if path not in first]
+    front = {"tokenizer.slop": 0, "parser.slop": 1}
+    return sorted(source_paths(root / "compiler", "*.slop"), key=lambda path: front.get(path.name, 2))
 
 
 def compiler_source():

@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -12,16 +11,16 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+from bootstrap.program_test import CC
 from lab import prove_bounds as bounds
+from lab.compiler_test import CompilerEdits
 from lab.proof_kinds import cases
-
-CC = os.environ.get("CC", "cc")
 
 
 def build(code, directory, keep):
     exe = Path(directory) / ("checked" if keep else "optimized")
     flags = ["-DSLOP_KEEP_CHECKS"] if keep else []
-    subprocess.run([CC, "-std=c11", "-Ibootstrap", *flags, "-x", "c", "-", "-o", exe],
+    subprocess.run([*CC, "-std=c11", "-Ibootstrap", *flags, "-x", "c", "-", "-o", exe],
                    cwd=bounds.ROOT, input=code, check=True, timeout=60)
     return exe
 
@@ -55,20 +54,7 @@ class MatchCases(unittest.TestCase):
 
 
 @unittest.skipUnless(bounds.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
-class RangeProof(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.source = bounds.compiler_source().encode()
-        cls.functions = {fn.children[0].text(cls.source): fn
-                         for fn in bounds.declarations(bounds.DEFAULT_COMPILER, cls.source)
-                         if fn.kind == "function"}
-
-    def mutate(self, name, old, new):
-        fn = self.functions[name]
-        text = fn.text(self.source).replace("\r\n", "\n")
-        self.assertEqual(text.count(old), 1)
-        return self.source[:fn.start] + text.replace(old, new).encode() + self.source[fn.end:]
-
+class RangeProof(CompilerEdits, unittest.TestCase):
     def test_proof_report(self):
         proc = subprocess.run([sys.executable, "-m", "lab.prove_bounds", "--compiler", "build/slopc"],
                               cwd=bounds.ROOT, capture_output=True, check=True)
@@ -593,7 +579,7 @@ fn main(in src:[u8])->Unit = {
         for read in (b"at(v_m, v_k)", b"at(v_s, v_j)", b"at(v_m, v_i)", b"SL_VEC_AT(uint8_t, v_nums,"):
             self.assertIn(read, code)
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_guard_with_and_without_else(self):
         code = bounds.native(bounds.DEFAULT_COMPILER, b"""
 fn main(in s:[u8])->Unit = {
@@ -635,7 +621,7 @@ fn main(in s:[u8])->Unit = {
             self.assertNotIn(b"SL_AT_PROVEN(", code)
             self.assertIn(read, code)
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_native_empty_reversed_and_varying_ranges(self):
         code = bounds.native(bounds.DEFAULT_COMPILER, b"""
 fn fold(s:Bytes,lo:usize)->usize = {
@@ -664,7 +650,7 @@ fn main(in s:[u8])->Unit = {
                 for exe in variants:
                     self.assertEqual(subprocess.check_output([exe], input=data, timeout=5), expected)
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_native_failures_still_fire(self):
         code = bounds.native(bounds.DEFAULT_COMPILER, b"""
 fn main(in src:[u8])->Unit = {
@@ -694,7 +680,7 @@ fn main(in src:[u8])->Unit = {
                     self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
                                      (2, b"", b"Slop runtime error: index out of range\n"))
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_self_host_with_and_without_checks(self):
         code = bounds.native(bounds.DEFAULT_COMPILER, self.source, "--compiler")
         # Require actual range reads in the compiler, excluding its template.

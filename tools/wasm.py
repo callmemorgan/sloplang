@@ -129,7 +129,7 @@ def confirm(command, report, path, spec, *, saved=False):
             raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     elif not raw.startswith(b"\0asm\x01\0\0\0"):
         raise ValueError("the linker did not write a WebAssembly module")
-    verified.confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"))
+    verified.confirm(command, report["revision"], report)
     verified.confirm_proof(report)
 
 
@@ -312,7 +312,7 @@ def main():
     parser.add_argument("file", type=Path, help="entry .slop file")
     parser.add_argument("--root", type=Path, help="module root (default: entry file's directory)")
     parser.add_argument("--std-root", type=Path, help="trusted std directory")
-    parser.add_argument("--compiler", default=os.environ.get("SLOPC", ROOT / "build/slopc"),
+    parser.add_argument("--compiler", default=os.environ.get("SLOPC") or ROOT / "build/slopc",
                         help="path to slopc (default: SLOPC or build/slopc)")
     parser.add_argument("--zig", default=os.environ.get("ZIG") or None,
                         help="path to Zig with WASI support (default: ZIG, zig on PATH, or the one in .venv)")

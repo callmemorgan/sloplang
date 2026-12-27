@@ -273,8 +273,7 @@ def small_inputs(nodes, budget):
 
 
 def refine(ground, hints=(), *, eager=False, focused=False):
-    values = ground.fixed
-    budget, nodes = ground.budget, ground.source
+    values, nodes = ground.fixed, ground.source
     # Ground terms are append-only. Retain just the pairs needed to
     # exclude inconsistent assignments as new instances introduce reads.
     required = set()

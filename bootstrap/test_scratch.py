@@ -1,15 +1,11 @@
 """Check lexical scratch boundaries, temporary allocations and cleanup order."""
 
 import json
-import os
-from pathlib import Path
-import shlex
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 ENTER = b"scratch enter\n"
@@ -26,29 +22,12 @@ fn owned(s:Bytes)->ByteVec = {
 """
 
 
-class ScratchChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
-    def generated(self, source, *flags):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        self.assertTrue(result.stdout)
-        return result.stdout
-
+class ScratchChecks(Programs):
     def check(self, source, expected, trace=None, *, error=None):
         code = self.generated(source)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
         trace_flags = [] if trace is None else ["-DSLOP_SCRATCH_TRACE", "-DSLOP_VEC_TRACE"]
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", *trace_flags, "-I", ROOT / "bootstrap", "-x", "c", "-",
-                        "-lm", "-o", exe], cwd=self.work, input=code, check=True, timeout=60)
+        build_c(exe, code, *STRICT, *trace_flags)
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=15)
         self.assertEqual(run.returncode, 2 if error else 0, run.stderr)
         self.assertEqual(run.stdout, expected)
@@ -57,15 +36,6 @@ class ScratchChecks:
             self.assertIn(error, run.stderr)
         else:
             self.assertEqual(run.stderr, trace or b"")
-
-    def reject(self, source, *flags, reason=None):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"(syntax|compile|module) \d+ \d+ .+")
-        self.assertNotIn(b"Traceback", result.stderr)
-        if reason:
-            self.assertIn(reason, result.stderr)
 
     def reject_escape(self, source):
         # Ensure the change from an ordinary block to scratch is what fails.
@@ -530,8 +500,6 @@ fn main()->usize = sum_files(".",0,1,0,visit)
 
 
 class NativeScratchTests(ScratchChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_an_owner_can_leave_after_the_last_read_of_its_view(self):
         self.check(OWNER + """
 fn good()->ByteVec = {
@@ -617,7 +585,7 @@ fn bad(mut dst:{box})->Unit = {{ scratch {{ replace(mut dst) }} }}
 
 
 class PythonScratchTests(ScratchChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_frozen_baseline_rejects_flat_records_across_scratch(self):
         prefix = "type Count = {n:usize}\n" + MAIN

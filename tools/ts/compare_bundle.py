@@ -12,7 +12,6 @@ see every message.
 import argparse
 import collections
 import concurrent.futures
-import os
 import pathlib
 import re
 import subprocess

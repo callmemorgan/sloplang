@@ -2,16 +2,15 @@
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
 SLOPC = compiler_path()
 ZIG = os.environ.get("ZIG", "zig")
 WASI = ("--target", "wasm32-wasi")
@@ -30,10 +29,7 @@ def limits(word_bits):
 
 
 def native(code, exe):
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    subprocess.run([*cc, "-std=c11", "-O2", "-pedantic", "-Wall", "-Wextra", "-Werror",
-                    "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                   cwd=exe.parent, input=code, check=True, timeout=60)
+    build_c(exe, code, *STRICT)
 
 
 class IntegerPrograms:

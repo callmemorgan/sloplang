@@ -2,11 +2,11 @@
 
 import json
 import os
-import sys
 import unittest
 
 from bootstrap import test_file_recheck
-from bootstrap.test_modules import FILE, MAIN, ROOT, ModuleChecks
+from bootstrap.program_test import PYTHON_COMPILER
+from bootstrap.test_modules import FILE, MAIN, ModuleChecks
 
 
 LIB = """pub type Pair[A,B] = {left:A,right:B}
@@ -131,7 +131,7 @@ fn main()->Unit = match identity[Option[usize]](get()) {
 
 
 class PythonGenericModuleTests(GenericModuleChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
     native = False
 
 

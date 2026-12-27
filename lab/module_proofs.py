@@ -208,7 +208,9 @@ def release(code, app, programs):
         proved.update(here(f.file, f"slop_body_{f.symbol}".encode()) for f in program.functions.values())
         tests.update((here(*name), test) for name, test in promises.conditions(program).items())
         loops.update((here(*name), simd) for name, simd in versions.loops(program.data["definitions"]).items())
-    return proven_arithmetic.release_functions(code, app["module_map"]["parts"], proved, tests=tests, loops=loops)
+    code, removed = proven_arithmetic.release_functions(
+        code, app["module_map"]["parts"], proved, tests=tests, loops=loops)
+    return code, sum(removed.values())
 
 
 def fingerprint(app):
@@ -274,8 +276,7 @@ def confirm(compiler, project, file, root, std_root, path, report):
         for lib, proof in zip(libraries, report["libraries"], strict=True):
             if str(lib.source) != proof["file"] or str(lib.proof) != proof["certificate"]["path"]:
                 raise Failure("stale_context", "a module path changed during verification")
-            verified.confirm(command_for(compiler, project, file, root, std_root, lib), proof["revision"],
-                             storage=report.get("storage"))
+            verified.confirm(command_for(compiler, project, file, root, std_root, lib), proof["revision"], report)
         current = application(compiler, file, root, std_root)
         if fingerprint(current) != report["application_sha256"]:
             raise Failure("stale_context", "the application or its translation changed")

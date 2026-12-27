@@ -3,14 +3,14 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, ROOT, build_c
+from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
+
 FILE = ("--file", "src/main.slop")
 MAIN = "fn main()->Unit = ()\n"
 
@@ -41,9 +41,7 @@ class ModuleChecks:
     def build_program(self, *args):
         source = self.invoke(*args)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", exe],
-                       cwd=self.work, input=source, check=True, timeout=60)
+        build_c(exe, source, "-O0")
         return exe
 
     def check_program(self, expected, *args):
@@ -245,7 +243,7 @@ fn main()->Unit = print_num(take(make()))""")
 
 
 class NativeModuleTests(ModuleChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
     native = True
 
     def test_modules_can_import_each_other(self):
@@ -297,7 +295,7 @@ pub fn sum(in all:Vec[Node],k:usize)->usize = value(all[k-1])+total(all,k-1)"""
 
 
 class PythonModuleTests(ModuleChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
     native = False
 
 

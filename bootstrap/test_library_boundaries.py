@@ -8,8 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import NATIVE_ONLY, compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 from bootstrap.test_recheck import frame
 from tools.focus import Program
 from tools.recheck import Session

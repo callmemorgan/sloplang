@@ -4,10 +4,7 @@ import os
 import struct
 import sys
 
-if __package__:
-    from .codeproof import closed_command, fail, profile
-else:
-    from codeproof import closed_command, fail, profile
+from .codeproof import closed_command, fail, profile
 
 
 HEADER = struct.Struct("<16sHHIQQQIHHHHHH")

@@ -7,15 +7,9 @@ by a power of two, including for negative inputs.
 
 from itertools import zip_longest
 
-if __package__:
-    from . import output_logic, storage
-    from .data_types import cases
-    from .induction import PROOF_ONLY
-else:
-    import output_logic
-    import storage
-    from data_types import cases
-    from induction import PROOF_ONLY
+from . import output_logic, storage
+from .data_types import cases
+from .induction import PROOF_ONLY
 
 BINARY = {"&", "|", "^", "<<", ">>"}
 SHIFTS = {"<<", ">>"}

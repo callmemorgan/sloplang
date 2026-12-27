@@ -13,7 +13,6 @@ type Point = {x:usize,y:usize}
 type Cut = Split(Point) | Apart
 
 fn smaller(x y:usize)->usize !{} = if x<y then x else y
-fn floor_sub(x y:usize)->usize !{} = if x<y then 0 else x-y
 
 fn advance_fwd(g:Grid,r:Range,d:usize)->Cut = {
   let n=r.end_a-r.a
@@ -24,11 +23,11 @@ fn advance_fwd(g:Grid,r:Range,d:usize)->Cut = {
   let gb=g.b
   let meet=d!=0 && (n+m)%2==1
   let prior=if d==0 then 0 else d-1
-  let low=m+1+2*floor_sub(prior,m)-prior
+  let low=m+1+2*(prior -| m)-prior
   let high=m+1+2*smaller(prior,n)-prior
   // j deletions and d-j insertions must both fit the rectangle. Slots
   // outside the previous sweep may still belong to an earlier subproblem.
-  for j in floor_sub(d,m)..smaller(d,n)+1 {
+  for j in (d -| m)..smaller(d,n)+1 {
     let k=m+1+j-(d-j)
     let mut slot=if d==0 then 1 else 0
     if j<d {
@@ -68,9 +67,9 @@ fn advance_bwd(g:Grid,r:Range,d:usize)->Cut = {
   let ga=g.a
   let gb=g.b
   let meet=(n+m)%2==0
-  let low=m+1+2*floor_sub(d,m)-d
+  let low=m+1+2*(d -| m)-d
   let high=m+1+2*smaller(d,n)-d
-  for j in floor_sub(d,m)..smaller(d,n)+1 {
+  for j in (d -| m)..smaller(d,n)+1 {
     let k=m+1+j-(d-j)
     let mut slot=if d==0 then 1 else 0
     if j<d {
@@ -217,7 +216,7 @@ fn furthest(g:Grid,r:Range,d:usize)->Cut = {
   let mut pick=Apart
   for side in 0..2 {
     let grid=if side==0 then g.front else g.back
-    for j in floor_sub(d,m)..smaller(d,n)+1 {
+    for j in (d -| m)..smaller(d,n)+1 {
       let k=m+1+j-(d-j)
       let slot=word_get(grid,k)
       if slot==0 { continue }

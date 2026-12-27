@@ -1,3 +1,4 @@
+use apps.common.mark.{first_chunk,unmark}
 use apps.json.query.{Query,after,intern}
 use apps.json.data.{Json,json,kind,next_at,next_json,children_end}
 use apps.json.output.{Output}
@@ -299,14 +300,6 @@ fn count_chunk(s:Bytes,q:Query,f:Output,p:Plan,pending:Buffer,eof:Bool)->Bool = 
 pub fn count_file(s:Bytes,q:Query,f:Output,p:Plan)->Bool =
  count_chunk(s,q,f,p,buffer(),true)
 
-// Read ahead only for a possible UTF-8 mark split across writes.
-pub fn first_chunk(cursor:Input)->Bytes = {
- let s=input_chunk(cursor,65536)
- let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
- if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
- else prefix
-}
-
 // Return 0, a read error code, or usize_max() for input that cannot be counted.
 pub fn count_stdin(q:Query,f:Output,p:Plan)->usize = {
  let cursor=open_input("-")
@@ -329,7 +322,7 @@ pub fn count_stdin(q:Query,f:Output,p:Plan)->usize = {
     s=buf_bytes(pending)
     buf_clear(pending)
    }
-   if first && s.len>=3 && s[0]==239 && s[1]==187 && s[2]==191 { s=s[3..s.len] }
+   if first { s=unmark(s) }
    first=false
    if !count_chunk(s,q,f,p,pending,eof) { return usize_max() }
    if eof { return 0 }

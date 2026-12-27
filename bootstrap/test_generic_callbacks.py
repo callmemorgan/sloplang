@@ -1,11 +1,11 @@
 """Check scoped generic callbacks through both ordinary Slop compilers."""
 
 import os
-import sys
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, Programs
 from bootstrap.test_callbacks import CallbackChecks, MAIN, STEP
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.test_compiler import SCANNER
 from bootstrap.test_generics import IDENTITY, IDS, OPTION
 
 
@@ -14,13 +14,9 @@ APPLY = TRANSFORM + "pub fn apply[A,B](x:A,f:Transform[A,B])->B = f(x)\n"
 INC = "fn inc(x:usize)->usize = x+1\n"
 
 
-class GenericCallbackChecks:
+class GenericCallbackChecks(Programs):
     # Reuse the strict C build and execution checks without rerunning the callback corpus.
-    setUp = CallbackChecks.setUp
-    compile = CallbackChecks.compile
-    generated = CallbackChecks.generated
     check = CallbackChecks.check
-    reject = CallbackChecks.reject
 
     def test_provider_guides_literal_width_and_result_without_context(self):
         source = APPLY + """
@@ -193,12 +189,11 @@ fn main()->Unit = print_num(apply(inc))
 
 class NativeGenericCallbackTests(GenericCallbackChecks, unittest.TestCase):
     precise_callbacks = True
-    compiler = [ROOT / "build/slopc"]
 
 
 class PythonGenericCallbackTests(GenericCallbackChecks, unittest.TestCase):
     precise_callbacks = False  # The frozen Python bootstrap charges the whole bound.
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

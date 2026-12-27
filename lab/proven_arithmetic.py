@@ -117,9 +117,18 @@ def apply_edits(raw, edits):
     return bytes(out)
 
 
-def edit_body(raw, sites, *, is_full, allowed_arith=(), allowed_loops=(), allowed_after_loops=(),
-              allowed_proven=None):
-    """Drop proved loop progress, bounds, slice, set, pop, div/rem, and partial arithmetic checks."""
+def drops(allowed, kind, span):
+    """Whether `{kind of site: True | source spans}` covers the check at this span."""
+    spans = allowed.get(kind, ())
+    return spans is True or span in spans
+
+
+def edit_body(raw, sites, allowed, *, is_full):
+    """Drop proved loop progress, bounds, slice, set, pop, div/rem, and partial arithmetic checks.
+
+    Return the edited body, the same body with its loop checks still there, and the
+    number of arithmetic checks that went. See release_functions for `allowed`.
+    """
     befores, afters = defaultdict(list), defaultdict(list)
     for kind, s0, s1, r0, r1 in sites:
         if kind == SITE_LOOP_BEFORE:
@@ -127,102 +136,78 @@ def edit_body(raw, sites, *, is_full, allowed_arith=(), allowed_loops=(), allowe
         elif kind == SITE_LOOP_AFTER:
             afters[s0, s1].append((r0, r1))
     loop_edits = []
-    loop_deletes = []
-    removed_loops = 0
-    for span in sorted(befores):
-        b_list, a_list = befores[span], afters.get(span, ())
-        if not b_list or len(b_list) != len(a_list):
+    for span, b_list in befores.items():
+        a_list = afters.get(span, ())
+        if len(b_list) != len(a_list):
             continue
-        if allowed_loops is True or span in allowed_loops:
-            for r0, r1 in (*b_list, *a_list):
-                loop_edits.append((r0, r1, b""))
-                loop_deletes.append((r0, r1))
-            removed_loops += len(b_list)
-        elif span in allowed_after_loops:
-            for r0, r1 in a_list:
-                loop_edits.append((r0, r1, b"(void)before;\n"))
-                loop_deletes.append((r0, r1))
-            removed_loops += len(a_list)
+        if drops(allowed, SITE_LOOP_BEFORE, span):
+            loop_edits += [(r0, r1, b"") for r0, r1 in (*b_list, *a_list)]
+        elif drops(allowed, SITE_LOOP_AFTER, span):
+            loop_edits += [(r0, r1, b"(void)before;\n") for r0, r1 in a_list]
+
+    def deleted(r0, r1):
+        return any(d0 <= r0 and r1 <= d1 for d0, d1, _ in loop_edits)
+
     arith_edits = []
     removed_arith = 0
     if is_full:
         removed_arith = len(checks(raw))
-    elif allowed_arith or loop_deletes:
+    elif loop_edits or allowed.get(SITE_ARITH):
         for kind, s0, s1, r0, r1 in sites:
             if kind != SITE_ARITH:
                 continue
-            if any(d0 <= r0 and r1 <= d1 for d0, d1 in loop_deletes):
+            if deleted(r0, r1):
                 removed_arith += 1
-            elif (s0, s1) in allowed_arith:
+            elif drops(allowed, SITE_ARITH, (s0, s1)):
                 arith_edits.append((r0, r1, NAMES[raw[r0:r1].decode()].encode()))
                 removed_arith += 1
-    proven_edits_all = []
-    proven_edits_kept = []
-    if allowed_proven:
-        for kind, s0, s1, r0, r1 in sites:
-            if kind not in PROVEN_SITES:
-                continue
-            allowed_kind = allowed_proven.get(kind)
-            if not allowed_kind:
-                continue
-            if allowed_kind is True or (s0, s1) in allowed_kind:
-                edit = (r0, r1, PROVEN_SITES[kind][raw[r0:r1]])
-                proven_edits_all.append(edit)
-                if not any(d0 <= r0 and r1 <= d1 for d0, d1 in loop_deletes):
-                    proven_edits_kept.append(edit)
-    with_arith = apply_edits(raw, [*arith_edits, *proven_edits_all])
-    edited = apply_edits(raw, [*arith_edits, *proven_edits_kept, *loop_edits])
-    return edited, with_arith, removed_arith, removed_loops
+    proven_edits = [(r0, r1, PROVEN_SITES[kind][raw[r0:r1]]) for kind, s0, s1, r0, r1 in sites
+                    if kind in PROVEN_SITES and drops(allowed, kind, (s0, s1))]
+    with_arith = apply_edits(raw, [*arith_edits, *proven_edits])
+    edited = apply_edits(raw, [*arith_edits, *(edit for edit in proven_edits if not deleted(*edit[:2])), *loop_edits])
+    return edited, with_arith, removed_arith
 
 
-def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
-                      site_map=(), partial_sites={}, progress_loops={}, progress_after_loops={},
-                      proven_sites={}):
+def release_functions(code, parts, proved, second=(), tests={}, loops={}, *, site_map=(), allowed={}):
     """Drop proved overflow, loop progress, and bounds/division checks from these functions.
 
     Each function is a module number and the C name of its body. A function in
     `second` keeps its checks and gets a second version without them. Only
     code without checks calls that one directly. `tests` has a C condition for
     the requires clauses of some functions. Any other call to such a function
-    goes to the second version if the condition holds. `partial_sites` maps a
-    function not in `proved | second` to source spans `(start, end)` of proved
-    arithmetic operations to replace individually. `progress_loops` maps a
-    function to `True` or source spans `(measure_start, measure_end)` of proved
-    while loops whose runtime progress checks can be dropped. `proven_sites`
-    maps a function to `{site_kind: True | set_of_spans}` for proved index,
-    slice, set, pop, and division/remainder checks. `loops` says for each loop
-    of a function if it could use SIMD. The function also gets a version for
-    AVX2 if one of these has no overflow checks left. See versions.loops.
+    goes to the second version if the condition holds. `allowed` maps a function
+    to the checks that can go from it, as `{SITE_kind: True | source spans}`.
+    SITE_LOOP_BEFORE stands for the whole progress check of a while loop and
+    SITE_LOOP_AFTER for only the part after an iteration, both at the span of
+    the measure. A function in `proved` or `second` needs no SITE_ARITH. `loops`
+    says for each loop of a function if it could use SIMD. The function also gets
+    a version for AVX2 if one of these has no overflow checks left. See versions.loops.
+
+    Return the C and how many overflow checks each function lost. That leaves out
+    the functions in `second`, which keep theirs.
     """
     known = proved.union(second)
     found = list(bodies(code, parts))
     grouped_sites = group_sites(code, found, site_map)
-    edited_map, arith_map, partial_removed = {}, {}, {}
+    edited_map, arith_map, removed = {}, {}, {}
     full_partial = set()
     for key, first, last in found:
         raw = code[first:last]
         is_full = key in known
-        allowed_arith = partial_sites.get(key, ())
-        allowed_loops = progress_loops.get(key, ())
-        allowed_after = progress_after_loops.get(key, ())
-        allowed_proven = proven_sites.get(key)
-        if not is_full and not allowed_arith and not allowed_loops and not allowed_after and not allowed_proven:
+        here = allowed.get(key, {})
+        if not is_full and not here:
             continue
-        edited, with_arith, removed_arith, _ = edit_body(
-            raw, grouped_sites[key], is_full=is_full, allowed_arith=allowed_arith,
-            allowed_loops=allowed_loops, allowed_after_loops=allowed_after,
-            allowed_proven=allowed_proven)
+        edited, with_arith, removed_arith = edit_body(raw, grouped_sites[key], here, is_full=is_full)
         # If per-check elision proved every arithmetic check in the body, wrap the whole body consistently.
         total_here = len(checks(raw))
         if not is_full and total_here > 0 and removed_arith == total_here:
-            edited, with_arith, _, _ = edit_body(
-                raw, grouped_sites[key], is_full=True, allowed_loops=allowed_loops,
-                allowed_after_loops=allowed_after, allowed_proven=allowed_proven)
+            edited, with_arith, _ = edit_body(raw, grouped_sites[key], here, is_full=True)
             full_partial.add(key)
         edited_map[key] = edited
         arith_map[key] = with_arith
-        if not is_full:
-            partial_removed[key] = removed_arith
+        # A version can repeat the measure of a loop. This counts the checks in the original.
+        if key in proved or not is_full:
+            removed[key] = removed_arith
     wrapped = known | full_partial
     functions = [(key, edited_map.get(key, code[first:last])) for key, first, last in found]
     unguarded = set(UNGUARDED.findall(code))
@@ -243,7 +228,7 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
     routes_avx2 = {**routes, **direct(b"slop_avx2_", wide)}
     # Without a proof, a call has to test the requires clauses.
     open_avx2 = direct(b"slop_avx2_", wide.difference(second))
-    pieces, declared, pos, sites = [], [], 0, 0
+    pieces, declared, pos = [], [], 0
     for key, first, last in found:
         if key not in wrapped and key not in wide and key not in edited_map:
             continue
@@ -268,16 +253,11 @@ def release_functions(code, parts, proved, second=(), tests={}, loops={}, *,
             part = release_part(part, routes if key in known else ())
         pieces += code[pos:first], part, avx2, checked
         pos = last
-        # A version can repeat the measure of a loop, so count the checks in the original.
-        if key in proved:
-            sites += len(checks(raw))
-        elif key in partial_removed:
-            sites += partial_removed[key]
     if wide:
         declared.insert(0, b'#include "versions.h"\n')
     # The C declares every type and function before the first body.
     pieces[1:1] = declared
-    return b"".join([*pieces, code[pos:]]), sites
+    return b"".join([*pieces, code[pos:]]), removed
 
 
 def release(code, program, *, keep=False):
@@ -302,7 +282,7 @@ def release(code, program, *, keep=False):
             raise ValueError("the C and the checked tree hold different functions")
         code, _ = release_functions(
             code, parts, found, tests=promises.conditions(program), loops=versions.loops(definitions),
-            site_map=mapping.get("sites", ()), progress_loops=dict.fromkeys(found, True))
+            site_map=mapping.get("sites", ()), allowed=dict.fromkeys(found, {SITE_LOOP_BEFORE: True}))
     return code, row(sites, keep)
 
 

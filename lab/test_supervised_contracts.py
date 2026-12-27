@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import z3
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import (prove_receipts, test_byte_contracts as binary, test_focus_proof as focus,
                  test_induction as induction, verified)
 
@@ -205,7 +205,7 @@ fn main()->usize ensures out==0 =
             with patch.object(prove_receipts, "sources", return_value=(runtime, fold)):
                 self.verify(DEMO, "chunk_model", cache=cache)
                 with self.assertRaises(verified.Failure) as failure:
-                    verified.confirm(command, report["revision"], parallel=report["parallel"])
+                    verified.confirm(command, report["revision"], report)
                 self.assertEqual(failure.exception.fields["code"], "stale_context")
         self.assertEqual(self.verify(DEMO, cache=cache)[1]["reuse"]["reused"], 3)
 

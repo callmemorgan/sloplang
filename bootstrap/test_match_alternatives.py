@@ -6,8 +6,9 @@ import resource
 import subprocess
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import previous_source
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.test_compiler import SCANNER
 from bootstrap.test_host import CC, SLOPC
 from bootstrap.test_ownership import ALLOC, FREE, OwnershipChecks
 from bootstrap.test_recheck import frame

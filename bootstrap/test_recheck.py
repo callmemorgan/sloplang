@@ -8,7 +8,7 @@ import subprocess
 import unittest
 
 from bootstrap.sources import compiler_path, compiler_source
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.test_compiler import SCANNER
 
 
 SLOPC = compiler_path()

@@ -1,14 +1,14 @@
 """Check the core byte and decimal routines through the ordinary Slop prelude."""
 
-import os
-import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SLOPC = os.environ.get("SLOPC", ROOT / "build/slopc")
+from bootstrap.program_test import ROOT, STRICT, build_c
+from bootstrap.sources import compiler_path
+
+SLOPC = compiler_path()
 
 
 class CoreLibraryTests(unittest.TestCase):
@@ -20,10 +20,7 @@ class CoreLibraryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         self.exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", *flags, "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm",
-                        "-o", self.exe], input=result.stdout, check=True, timeout=60)
+        build_c(self.exe, result.stdout, *STRICT, *flags)
 
     def invoke(self, data=b"", *args, error=None):
         result = subprocess.run([self.exe, *args], input=data, capture_output=True, timeout=10, check=False)

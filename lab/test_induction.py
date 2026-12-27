@@ -1,7 +1,6 @@
 """Induction, loop exits, recursive calls and their native and WASI limits."""
 
 from itertools import product
-import json
 import os
 import subprocess
 import sys

@@ -1,15 +1,16 @@
 """Names of a program's own that also mean something to the compiler."""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
+from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
-SLOPC = os.environ.get("SLOPC", ROOT / "build/slopc")
+
+SLOPC = compiler_path()
 MAIN = "\nfn main()->Unit = ()\n"
 
 
@@ -36,8 +37,7 @@ class ProgramTests(unittest.TestCase):
     def run_program(self, source, **files):
         code = self.compile(source, **files)
         binary = self.root / "program"
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-",
-                        "-lm", "-o", binary], input=code, check=True, timeout=60)
+        build_c(binary, code, "-O0")
         return subprocess.run([binary], capture_output=True, check=True, timeout=10).stdout.decode()
 
 

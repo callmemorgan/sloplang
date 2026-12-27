@@ -11,8 +11,9 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
-from bootstrap.test_stream import build_c, ROOT
+from bootstrap.test_stream import build_strict
 
 
 ENTRY = ROOT / "examples/inspect_file.slop"
@@ -117,7 +118,7 @@ class InspectTypes(unittest.TestCase):
     def test_read_regular_pins_every_component(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         demo = root / "demo"
-        build_c(demo, compile_program(CLI))
+        build_strict(demo, compile_program(CLI))
         (root / "dir").mkdir()
         (root / "dir/file").write_bytes(b"pinned\0bytes")
         (root / "dir/link").symlink_to("file")
@@ -134,7 +135,7 @@ class InspectTypes(unittest.TestCase):
     def test_read_link_pins_each_component(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         demo = root / "demo"
-        build_c(demo, compile_program(CLI))
+        build_strict(demo, compile_program(CLI))
         (root / "dir").mkdir()
         (root / "alias").symlink_to("dir")
         link = root / "dir/link"
@@ -173,9 +174,9 @@ class InspectFiles(unittest.TestCase):
         cls.folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.demo, cls.probe, cls.hooks = (cls.folder / n for n in ("demo", "probe", "hooks"))
         cli = compile_program(CLI)
-        build_c(cls.demo, cli)
-        build_c(cls.probe, compile_program(PROBE))
-        build_c(cls.hooks, cli.replace(b'#include "system.h"', HOOKS))
+        build_strict(cls.demo, cli)
+        build_strict(cls.probe, compile_program(PROBE))
+        build_strict(cls.hooks, cli.replace(b'#include "system.h"', HOOKS))
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Slop inspect "))).resolve()
@@ -303,7 +304,7 @@ fn main()->Unit = match read_regular(arg(0),parse_num(arg(1))) {
 """
         code = compile_program(src)
         exe = self.work / "keep"
-        build_c(exe, code)
+        build_strict(exe, code)
         for n in (0, 1, 255, 65535, 65536, 65537, 131072):
             data = (bytes(range(256))*(n//256+1))[:n]
             self.entry.write_bytes(data)
@@ -314,7 +315,7 @@ fn main()->Unit = match read_regular(arg(0),parse_num(arg(1))) {
         self.assertEqual(self.invoke(".", "1", exe=exe), b"wrong\n")
         self.new.write_bytes(b"new")
         injected = self.work / "keep-fault"
-        build_c(injected, code.replace(b'#include "system.h"', HOOKS))
+        build_strict(injected, code.replace(b'#include "system.h"', HOOKS))
         self.assertTrue(self.invoke("entry", "200000", exe=injected, mode="swap") == data)
         self.assertEqual(self.entry.read_bytes(), b"new")
         self.assertEqual(self.invoke("entry", "3", exe=injected, mode="no-proc"), b"failed\n")
@@ -356,13 +357,13 @@ static int broken_close(int fd) {
 """
         self.entry.write_bytes(b"some bytes")
         exe = self.work / "read-fault"
-        build_c(exe, compile_program(src).replace(b'#include "system.h"', injected))
+        build_strict(exe, compile_program(src).replace(b'#include "system.h"', injected))
         for mode, code in [("read", errno.EIO), ("close", errno.EBADF)]:
             self.assertEqual(self.invoke(exe=exe, mode=mode), f"{code}\n".encode())
 
     def test_an_open_file_never_stands_in_for_closed_stdin(self):
         exe = self.work / "closed"
-        build_c(exe, compile_program(b"""use std.inspect.{open_regular}
+        build_strict(exe, compile_program(b"""use std.inspect.{open_regular}
 fn main()->Unit = match open_regular(arg(0)) {
  Ok(input)=>{
   let from=open_input("-")
@@ -411,7 +412,7 @@ fn main()->usize = {
 }
 """
         exe = self.work / "repeat"
-        build_c(exe, compile_program(source))
+        build_strict(exe, compile_program(source))
         (self.work / "dir").mkdir()
         (self.work / "dir/data").write_bytes(b"test")
         (self.work / "dir/link").symlink_to("data")

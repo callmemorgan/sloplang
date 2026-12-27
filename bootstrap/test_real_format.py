@@ -3,17 +3,16 @@
 from decimal import Decimal, localcontext
 from fractions import Fraction
 import math
-import os
 from pathlib import Path
 import random
-import shlex
 import struct
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import CC, STRICT, build_c
 
-ROOT = Path(__file__).resolve().parents[1]
+
 EXPONENTS = range(-1074, 972)
 HARNESS = rb"""
 #include "runtime.h"
@@ -74,10 +73,7 @@ class RealFormatTests(unittest.TestCase):
         cls.outputs = {}
         for label, flags in (("default", []), ("portable", ["-DSLOP_SOFT_PRODUCT"])):
             exe = tmp / label
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2",
-                            "-Wall", "-Wextra", "-Werror", "-pedantic", *flags, "-Ibootstrap",
-                            "-x", "c", "-", "-lm", "-o", exe], cwd=ROOT, input=HARNESS,
-                           check=True, timeout=60)
+            build_c(exe, HARNESS, *STRICT, *flags)
             result = subprocess.check_output([exe], input=inputs, timeout=30)
             cls.outputs[label] = result.decode("ascii").splitlines()
 
@@ -138,18 +134,15 @@ class RoundingTests(unittest.TestCase):
         inputs = "".join(f"{x.hex()} {y.hex()}\n" for x, y in pairs).encode()
         want = [" ".join(struct.pack(">d", v).hex() for v in (x * y, x / y, x + y)) + " 1"
                 for x, y in pairs]
-        cc = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as tmp:
             for flags in ([], ["-m32"], ["-m32", "-march=i686"]):
                 with self.subTest(flags=flags):
-                    probe = subprocess.run([*cc, *flags, "-x", "c", "-", "-lm", "-o", f"{tmp}/probe"],
+                    probe = subprocess.run([*CC, *flags, "-x", "c", "-", "-lm", "-o", f"{tmp}/probe"],
                                            input=b"#include <stdio.h>\nint main(void) { return 0; }\n",
                                            capture_output=True, timeout=60)
                     if flags and probe.returncode:
                         self.skipTest("this C compiler cannot build 32-bit programs")
-                    subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                                    *flags, "-Ibootstrap", "-x", "c", "-", "-lm", "-o", f"{tmp}/arithmetic"],
-                                   cwd=ROOT, input=ARITHMETIC, check=True, timeout=60)
+                    build_c(f"{tmp}/arithmetic", ARITHMETIC, *STRICT, *flags)
                     got = subprocess.check_output([f"{tmp}/arithmetic"], input=inputs, timeout=30)
                     wrong = [row for row in zip(pairs, got.decode("ascii").splitlines(), want, strict=True)
                              if row[1] != row[2]]

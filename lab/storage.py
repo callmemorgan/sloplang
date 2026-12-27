@@ -2,14 +2,9 @@
 
 from dataclasses import dataclass, replace
 
-if __package__:
-    from .data_types import Product
-    from .focus_proof import Failure
-    from .induction import preorder
-else:
-    from data_types import Product
-    from focus_proof import Failure
-    from induction import preorder
+from .data_types import Product
+from .focus_proof import Failure
+from .induction import preorder
 
 
 # Only the native compiler can introduce these reserved keys. A 0V key
@@ -246,10 +241,7 @@ def profile(functions, bounds, records, results, static_types=()):
 
 
 def verify_model(bits, evidence=None, *, lent=False):
-    if __package__:
-        from . import prove_vector
-    else:
-        import prove_vector
+    from . import prove_vector
     # This also runs on a proof cache hit. The model covers arithmetic on
     # slots and byte offsets. C operations and the allocator remain trusted.
     if prove_vector.source_digest() != prove_vector.HELPERS:
@@ -264,10 +256,7 @@ def verify_transfers(report, bits, evidence):
     """Extend the runtime proof where the source needs the new storage rules."""
     if not report.get("cleanup_fields") and not {"store_field", "extend", "snapshot", "arena"} & set(report["operations"]):
         return
-    if __package__:
-        from . import prove_vector
-    else:
-        import prove_vector
+    from . import prove_vector
     goals = prove_vector.transfers(bits, evidence)
     report["transfer_checks"] = len(goals)
     report["arithmetic_checks"] += len(goals)

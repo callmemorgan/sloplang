@@ -1,14 +1,12 @@
 """Ordered parallel folds over immutable delimiter-aligned byte slices."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
+from bootstrap.test_compiler import SCANNER
 from bootstrap.test_ownership import ALLOC, FREE
 
 
@@ -110,16 +108,15 @@ fn main()->usize !{alloc,parallel,io} = sum_chunks("abc",10,2,1,visit)
 
 
 class ChunkChecks:
+    compiler = Programs.compiler
+    compile = Programs.compile
+
     @classmethod
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.exe = cls.work / "fold"
         (cls.work / "worker.slop").write_text(VISITOR)
         (cls.work / "main.slop").write_text(MAIN)
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
 
     def reject(self, source, *flags, reason=None):
         result = self.compile(source, *flags)
@@ -133,10 +130,7 @@ class ChunkChecks:
         if not self.exe.exists():
             result = self.compile("", "--file", "main.slop")
             self.assertEqual(result.returncode, 0, result.stderr)
-            cc = shlex.split(os.environ.get("CC", "cc"))
-            subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-DSLOP_VEC_TRACE",
-                            "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", self.exe],
-                           cwd=self.work, input=result.stdout, timeout=60, check=True)
+            build_c(self.exe, result.stdout, "-DSLOP_VEC_TRACE")
         return subprocess.run([self.exe, str(jobs), str(delim[0]), mode], cwd=self.work,
                               input=raw, capture_output=True, timeout=10)
 
@@ -193,8 +187,7 @@ class ChunkChecks:
         stops = self.work / "stops"
         code = self.compile(STOPS)
         self.assertEqual(code.returncode, 0, code.stderr)
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", stops], input=code.stdout, timeout=60, check=True)
+        build_c(stops, code.stdout)
         for shape in ("....", "...f", "f...", "s.f.", "..sf", ".f.s", ".a.s", "..hh", "s.a.f.h."):
             data = b"".join(letter.encode() + b"x" * (BLOCK - 2) + b"\n" for letter in shape)
             want, *found = [subprocess.run([stops, jobs], input=data, capture_output=True, timeout=30)
@@ -216,8 +209,7 @@ fn main(in src:[u8])->usize = sum_chunks(src,10,2,arg(0)=="fail",visit)
 """)
         self.assertEqual(code.returncode, 0, code.stderr)
         exe = self.work / "slow"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", exe], input=code.stdout, timeout=60, check=True)
+        build_c(exe, code.stdout)
         raw = (b"x" * (BLOCK-1) + b"\n") * 8
         source = self.work / "large"
         source.write_bytes(raw)
@@ -243,9 +235,7 @@ fn main(in src:[u8])->usize = sum_chunks(src,10,2,arg(0)=="fail",visit)
                           '#define malloc(n) scarce(n)\n')
         code = self.compile(STOPS)
         self.assertEqual(code.returncode, 0, code.stderr)
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-pthread", "-D_GNU_SOURCE",
-                        "-include", scarce, "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", self.work / "stops-scarce"],
-                       input=code.stdout, timeout=60, check=True)
+        build_c(self.work / "stops-scarce", code.stdout, "-D_GNU_SOURCE", "-include", scarce)
         data = b"".join(letter + b"x" * (BLOCK - 2) + b"\n" for letter in (b".", b".", b"a", b"."))
         want, *found = [subprocess.run([self.work / "stops-scarce", jobs], input=data, capture_output=True, timeout=10)
                         for jobs in ("loop", "1", "8")]
@@ -330,11 +320,9 @@ fn main()->usize = sum_files(".",0,1,0,file)
 
 
 class NativeChunkTests(ChunkChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_wasi_rejects_sum_chunks(self):
         self.reject(VALID, "--target", "wasm32-wasi", reason=b"unavailable on wasm32-wasi")
 
 
 class PythonChunkTests(ChunkChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER

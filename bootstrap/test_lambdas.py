@@ -4,9 +4,8 @@ import json
 import subprocess
 import unittest
 
-from bootstrap.sources import compiler_path
+from bootstrap.program_test import Programs, build_c
 from bootstrap.test_callbacks import CallbackChecks
-from bootstrap.test_file_input import ROOT, build_c
 
 
 STEP = """type Step = fn(usize)->usize !{}
@@ -50,11 +49,7 @@ fn main()->Unit = {
 """
 
 
-class LambdaTests(unittest.TestCase):
-    compiler = [compiler_path()]
-    setUp = CallbackChecks.setUp
-    compile = CallbackChecks.compile
-    generated = CallbackChecks.generated
+class LambdaTests(Programs, unittest.TestCase):
     check = CallbackChecks.check
 
     def reject(self, source, *, code=None, message=None, token=None, flags=()):

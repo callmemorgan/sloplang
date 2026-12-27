@@ -3,15 +3,14 @@
 import os
 from pathlib import Path
 import resource
-import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parents[1]
 WORDS = 1 << 22
 PAGE = 1 << 18  # words in 2 MiB, where a shared part can start
 KNOWN = (f"-DSLOP_HEAP_WORDS={WORDS}", "-D_GNU_SOURCE", "-fPIE", "-pie")
@@ -72,9 +71,7 @@ class SharingTests(unittest.TestCase):
         made = subprocess.run([compiler_path()], cwd=self.work, input=(HEAD+body).encode(), capture_output=True, timeout=30)
         self.assertEqual((made.returncode, made.stderr), (0, b""))
         exe = self.work / "program"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", *flags, "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       input=made.stdout, check=True, timeout=60)
+        build_c(exe, made.stdout, *STRICT, *flags)
         return exe
 
     def printed(self, exe, *args, code=0, error="", **more):

@@ -4,14 +4,7 @@ use apps.usage.options.{Options,enabled}
 use apps.usage.scan.{Usage,amounts}
 use apps.usage.rank.{Groups,ranked,by_extension}
 use apps.usage.format.{scaled,fixed}
-use apps.usage.names.{quoted}
-
-fn field(buf:Buffer,key:Bytes,value:usize)->Unit = {
-  buf_append(buf,",\"")
-  buf_append(buf,key)
-  buf_append(buf,"\":")
-  buf_append(buf,number_text(value))
-}
+use apps.usage.names.{field,quoted}
 
 fn kind_name(kind:EntryKind)->Bytes !{} = match kind {
   Directory => "dir", Symlink => "symlink", File => "file",

@@ -1,15 +1,11 @@
 """Check scoped writable arguments through both ordinary Slop compilers."""
 
 import json
-import os
-from pathlib import Path
-import shlex
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 PAIR = """
@@ -29,23 +25,13 @@ SET = "fn set(mut target:usize,n:usize)->Unit = { target = n }\n"
 MAIN = "fn main()->Unit = ()\n"
 
 
-class MutChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class MutChecks(Programs):
     def check(self, source, expected, *flags, error=None):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", exe],
-                       cwd=self.work, input=result.stdout, check=True, timeout=60)
+        build_c(exe, result.stdout, *STRICT)
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 2 if error else 0, run.stderr)
         self.assertEqual(run.stdout, expected)
@@ -53,15 +39,6 @@ class MutChecks:
             self.assertIn(error, run.stderr)
         else:
             self.assertEqual(run.stderr, b"")
-
-    def reject(self, source, *flags, reason=None):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"(syntax|compile|module) \d+ \d+ .+")
-        self.assertNotIn(b"Traceback", result.stderr)
-        if reason:
-            self.assertIn(reason, result.stderr)
 
     def test_disjoint_reborrows_and_early_writeback(self):
         self.check(PAIR + TRANSFER + """
@@ -366,8 +343,6 @@ fn main()->Unit = print_num(sum_files("item",0,1,7,visit))
 
 
 class NativeMutTests(MutChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_nested_field_updates_and_copying_before_a_later_write(self):
         self.check(PAIR + """
 type Table = {rows:Vec[Pair],top:usize}
@@ -482,7 +457,7 @@ fn probe(mut self:Pair)->Unit = {
 
 
 class PythonMutTests(MutChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_the_reference_compiler_only_returns_unit(self):
         self.reject("fn bad(mut n:usize)->usize = n\n" + MAIN)

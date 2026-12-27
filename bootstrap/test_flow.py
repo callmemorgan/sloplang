@@ -8,7 +8,9 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER, build_native
+from bootstrap.program_test import PYTHON_COMPILER, ROOT
+from bootstrap.sources import compiler_path
+from bootstrap.test_compiler import SCANNER, build_native
 
 
 class FlowChecks:
@@ -291,7 +293,7 @@ fn main()->Unit = {
 
 
 class NativeFlowTests(FlowChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
     def test_final_pass_can_wrap_a_remainder_or_leave_the_measure_undefined(self):
         result = self.execute("""
@@ -468,7 +470,7 @@ int main(int argc, char **argv) {
 
 
 class PythonFlowTests(FlowChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+use apps.common.mark.{unmark}
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.query.{Query,Hit,next_hit,following,next_row,selected,find_literal,find_set,for_text,sequence_hit,find_folded,part}
 use apps.grep.render.{Format,Extent,expansion,plain,render,rendered_size,render_hits,render_limited,measure,replaced,show_copy,Rewrite,measure_replacement,show_replacement}
@@ -785,9 +786,6 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   }
   hits
 }
-
-pub fn unmark(data:Bytes)->Bytes =
-  if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 then data[3..data.len] else data
 
 // A bounded read can satisfy a finite match limit. Commit to the
 // prefix only if it includes the last required match, all trailing

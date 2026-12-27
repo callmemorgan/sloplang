@@ -4,23 +4,18 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import CC, ROOT, build_c
 from bootstrap.sources import compiler_source, previous_source
 
 
-ROOT = Path(__file__).resolve().parent.parent
-
-
 def build_native(source, exe):
-    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Ibootstrap",
-                    "-x", "c", "-", "-o", exe], cwd=ROOT, input=source, check=True,
-                   timeout=60)
+    build_c(exe, source)
 
 
 SCANNER = """
@@ -647,7 +642,7 @@ int main(int argc, char **argv) {
                               f'default: 0), "{name}");')
         # Use an ordinary compile. Some C drivers expect a physical output
         # even with -fsyntax-only on a translation unit read from stdin.
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", *saving, "-x", "c",
+        subprocess.run([*CC, "-std=c11", "-Ibootstrap", *saving, "-x", "c",
                         "-c", "-", "-o", self.work / "signatures.o"], cwd=ROOT, check=True, timeout=30,
                        input=self.live_c + ("\n" + "\n".join(assertions) + "\n").encode())
 

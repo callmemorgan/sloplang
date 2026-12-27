@@ -3,12 +3,12 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, build_c
+from bootstrap.sources import compiler_path
 from bootstrap.test_compiler import SCANNER
-from bootstrap.test_file_input import ROOT, build_c
 
 
 LIMIT = 65536
@@ -211,11 +211,11 @@ fn compile(mut self:Compiler)->Unit = { let n = probe_files(".",0,1,0,enough,vis
 
 
 class NativeProbeTests(ProbeChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
     def test_wasi_rejection(self):
         self.reject(SIMPLE, "--target", "wasm32-wasi", reason=b"unavailable on wasm32-wasi")
 
 
 class PythonProbeTests(ProbeChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER

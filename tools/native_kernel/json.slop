@@ -3,7 +3,7 @@
 // numbers, NaN/Infinity constants, trailing data, and excessive nesting depth.
 
 use std.option.{Option}
-use tools.native_kernel.bigint.{BigPool,Num,num_parse_decimal}
+use tools.native_kernel.bigint.{BigPool,Num,num_eq,num_parse_decimal}
 
 pub type JSpan = {start:usize,len:usize}
 pub type JVal = JNull | JBool(Bool) | JNum(Num) | JStr(Bytes) | JArr(JSpan) | JObj(JSpan)
@@ -335,29 +335,8 @@ pub fn obj_get(in doc:JsonDoc,obj_id:usize,key:Bytes)->Option[usize] = match doc
   JArr(va) => None
 }
 
-fn num_eq_cross(in pa:BigPool,na:Num,in pb:BigPool,nb:Num)->Bool = match na {
-  Small(va) => match nb {
-    Small(vb) => va==vb,
-    Big(ib) => false,
-    Oversized => false
-  },
-  Big(ia) => match nb {
-    Small(vb) => false,
-    Big(ib) => {
-      let ra=pa.refs[ia]
-      let rb=pb.refs[ib]
-      if ra.neg!=rb.neg || ra.len!=rb.len { return false }
-      for i in 0..ra.len {
-        if pa.limbs[ra.start+i]!=pb.limbs[rb.start+i] { return false }
-      }
-      true
-    },
-    Oversized => false
-  },
-  Oversized => false
-}
-
-pub fn json_eq(in da:JsonDoc,in pa:BigPool,a:usize,in db:JsonDoc,in pb:BigPool,b:usize)->Bool =
+// Both documents share one pool of numbers.
+pub fn json_eq(in da:JsonDoc,a:usize,in db:JsonDoc,b:usize,in pool:BigPool)->Bool =
   match da.vals[a] {
     JNull => match db.vals[b] {
       JNull => true,
@@ -376,7 +355,7 @@ pub fn json_eq(in da:JsonDoc,in pa:BigPool,a:usize,in db:JsonDoc,in pb:BigPool,b
       JObj(vo) => false
     },
     JNum(na) => match db.vals[b] {
-      JNum(nb) => num_eq_cross(pa,na,pb,nb),
+      JNum(nb) => num_eq(pool,na,nb),
       JNull => false,
       JBool(vb) => false,
       JStr(vs) => false,
@@ -395,7 +374,7 @@ pub fn json_eq(in da:JsonDoc,in pa:BigPool,a:usize,in db:JsonDoc,in pb:BigPool,b
       JArr(sb) => {
         if sa.len!=sb.len { return false }
         for i in 0..sa.len {
-          if !json_eq(da,pa,da.items[sa.start+i],db,pb,db.items[sb.start+i]) { return false }
+          if !json_eq(da,da.items[sa.start+i],db,db.items[sb.start+i],pool) { return false }
         }
         true
       },
@@ -412,7 +391,7 @@ pub fn json_eq(in da:JsonDoc,in pa:BigPool,a:usize,in db:JsonDoc,in pb:BigPool,b
           let f=da.fields[sa.start+i]
           match obj_get(db,b,f.key) {
             Some(vb) => {
-              if !json_eq(da,pa,f.val,db,pb,vb) { return false }
+              if !json_eq(da,f.val,db,vb,pool) { return false }
             },
             None => { return false }
           }

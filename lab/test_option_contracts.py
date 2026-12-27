@@ -3,7 +3,7 @@
 import subprocess
 import unittest
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import contracts, focus_proof, test_focus_proof as focus
 from lab.test_invariants import executable
 from lab.test_slice_contracts import unpack

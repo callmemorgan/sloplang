@@ -1,6 +1,5 @@
 """Immutable proof snapshots, scope and erasure at the normal build gate."""
 
-import json
 import os
 import subprocess
 import sys

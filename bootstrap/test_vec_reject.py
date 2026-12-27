@@ -1,14 +1,13 @@
 """Check native Vec type, ownership, loan and scratch diagnostics."""
 
 import json
-import os
-from pathlib import Path
 import subprocess
 import unittest
 
+from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
-SLOPC = os.environ.get("SLOPC", ROOT / "build/slopc")
+
+SLOPC = compiler_path()
 MAIN = "fn main()->Unit = ()\n"
 TYPES = "type NodeId = {raw:usize}\ntype Offset = {raw:usize}\n"
 NEW = "let mut ids = Vec[NodeId]()\n"

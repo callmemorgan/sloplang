@@ -2,6 +2,7 @@
 
 import operator
 import sys
+from collections import Counter
 from hashlib import sha256
 
 import z3
@@ -65,11 +66,16 @@ def tree(node, data):
     return (node.kind, *(tree(child, data) for child in node.children))
 
 
-def call_count(node, name):
-    if isinstance(node, str):
-        return 0
-    here = node[:2] == ("call", name)
-    return here + sum(call_count(child, name) for child in node[1:])
+def call_counts(*trees):
+    """How often each function is called anywhere in these trees."""
+    found, waiting = Counter(), list(trees)
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, tuple):
+            if node[0] == "call":
+                found[node[1]] += 1
+            waiting.extend(node[1:])
+    return found
 
 
 def literal(arg):
@@ -264,7 +270,8 @@ def check_registration(signatures, name, scope, result, args):
 
 
 def caller_lengths(program, functions):
-    if call_count(program, "end_of") != 2:
+    calls = call_counts(program)
+    if calls["end_of"] != 2:
         raise ValueError("unexpected end_of callers")
     match functions.get("provide"):
         case ("function", "provide", ("params", ("exclusive", "self", "Compiler"),
@@ -286,12 +293,11 @@ def caller_lengths(program, functions):
 
     signatures = prelude_signatures(functions)
     for name in ("core_services", "prelude", "host_services", "library_services"):
-        if call_count(program, name) != 1:
+        if calls[name] != 1:
             raise ValueError(f"unexpected {name} callers")
     # Exclude the four forwarding calls checked in prelude_signatures.
-    calls = sum(call_count(program, name) for name in
-                ("provide", "service", "native", "library_native", "library_service"))
-    if len(signatures) != calls - 4:
+    if len(signatures) != sum(calls[name] for name in (
+            "provide", "service", "native", "library_native", "library_service")) - 4:
         raise ValueError("unexpected provide callers")
     helpers = [site for site in signatures if "contains" in site[3].split(" ")]
     if helpers != [("common", "Bool", "self Bytes,u8", "contains")]:
@@ -440,14 +446,20 @@ class Proof:
                    z3.And(z3.Not(self.fits(n + 1)), z3.Not(self.fits(end + 1))))
 
 
-def verify(data=None, compiler=DEFAULT_COMPILER):
-    check_runtime()
+def against(check, compiler, data):
+    """Check the compiler source, or `data` instead, with a compiler that stays the same meanwhile."""
     data = compiler_source().encode() if data is None else data
     compiler = compiler_path(compiler)
     binary = sha256(compiler.read_bytes()).hexdigest()
-    body, lengths = checked_body(compiler, data)
+    result = check(compiler, data)
     if sha256(compiler.read_bytes()).hexdigest() != binary:
         raise ValueError("compiler changed during check")
+    return data, binary, result
+
+
+def verify(data=None, compiler=DEFAULT_COMPILER):
+    check_runtime()
+    data, binary, (body, lengths) = against(checked_body, compiler, data)
     checks = {}
     for bits in WIDTHS:
         proof = Proof(bits)

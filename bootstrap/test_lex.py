@@ -1,6 +1,5 @@
 import json
 from itertools import product
-from pathlib import Path
 import re
 import subprocess
 import sys
@@ -8,10 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from bootstrap.lex import ERRORS, TRIVIA, Token, build, rebuild, scan, self_check
+from bootstrap.program_test import ROOT
 from bootstrap.seed import PARSER, SOURCE, emit_c
-
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 class TokenizerTests(unittest.TestCase):

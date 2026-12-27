@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import contracts, focus_proof, test_byte_contracts as binary, test_focus_proof as focus, verified
 
 

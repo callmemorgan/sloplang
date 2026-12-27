@@ -3,9 +3,8 @@
 import json
 import unittest
 
-from bootstrap.sources import compiler_path
+from bootstrap.program_test import Programs, ROOT
 from bootstrap.test_callbacks import CallbackChecks
-from bootstrap.test_compiler import ROOT
 
 
 LIB = """pub type Status = private {code:usize}
@@ -22,11 +21,7 @@ pub fn read[T](in s:Store[T])->T = s.items[0]
 CLIENT = "use api.{Store,open,insert,read}\n"
 
 
-class PrivateRecords(unittest.TestCase):
-    compiler = [compiler_path()]
-    setUp = CallbackChecks.setUp
-    compile = CallbackChecks.compile
-    generated = CallbackChecks.generated
+class PrivateRecords(Programs, unittest.TestCase):
     check = CallbackChecks.check
 
     def files(self, api, source):

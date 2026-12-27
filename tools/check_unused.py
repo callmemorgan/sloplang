@@ -10,6 +10,7 @@ import argparse
 import bisect
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import gc
 import json
 import os
 from pathlib import Path
@@ -21,10 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from tools.names import Binding, Module, Node, Problem, Program, bodies, declare, import_names, signatures
-from tools.tree_reader import TreeError, read_tree
+from bootstrap.sources import compiler_files
+from tools.names import Binding, Module, Problem, Program, annotated, bodies, declare, import_names, signatures
+from tools.tree_reader import TreeError
 
-COMPILER_FRONT = ("compiler/tokenizer.slop", "compiler/parser.slop")
 DEFAULT_DIRS = ("apps", "std", "tools", "examples")
 FALLIBLE_OPS = (b"+?", b"-?", b"*?")
 CONTRACT_CLAUSES = {"requires", "ensures"}
@@ -76,24 +77,10 @@ def _parse_tree(compiler, source, label):
     if result.returncode or not result.stdout:
         detail = result.stderr.decode(errors="replace").strip() or f"exit {result.returncode}"
         raise RuntimeError(f"cannot parse {label}: {detail}")
-    names, shape = [], []
-
-    def make_node(kind, start, end, kids):
-        shape.append((kind, len(kids)))
-        node = Node(kind, start, end, kids)
-        if not kids and kind == "NAME":
-            node.text = source[start:end].decode()
-            names.append(node)
-        return node
-
     try:
-        root = read_tree(result.stdout, len(source), make_node)
+        return annotated(result.stdout, source)
     except TreeError as exc:
         raise RuntimeError(f"cannot parse {label}: {exc}") from None
-    names.sort(key=lambda leaf: leaf.start)
-    for index, leaf in enumerate(names):
-        leaf.index = index
-    return root, names, shape
 
 
 def _ast_exact_strings(root, source):
@@ -344,14 +331,6 @@ def check_unit(paths, *, compiler=None, root=ROOT, std=None, entries=(), allowli
     return _filter_allowlist(issues, allowlist)
 
 
-def compiler_sources(root=ROOT):
-    root = Path(root).resolve()
-    front = [root / rel for rel in COMPILER_FRONT if (root / rel).is_file()]
-    front_set = set(front)
-    rest = sorted(p for p in (root / "compiler").glob("*.slop") if p not in front_set)
-    return front + rest
-
-
 def check_repo(*, compiler=None, root=ROOT, std=None, include_allowlisted=False, jobs=None):
     """Check all repository Slop modules (`apps/`, `std/`, `tools/`, `examples/`) and `compiler/`."""
     root = Path(root).resolve()
@@ -366,7 +345,7 @@ def check_repo(*, compiler=None, root=ROOT, std=None, include_allowlisted=False,
         for path in sorted((root / folder).rglob("*.slop"))
     ]
     issues = check_modules(module_files, compiler=compiler, root=root, std=std, allowlist=allowlist, jobs=jobs)
-    comp = compiler_sources(root)
+    comp = compiler_files(root)
     if comp:
         issues.extend(check_unit(comp, compiler=compiler, root=root, std=std, allowlist=allowlist))
     return sorted(issues)
@@ -431,4 +410,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Trees and bindings point at each other until the end, so looking for garbage finds none.
+    gc.disable()
     sys.exit(main())

@@ -1,15 +1,14 @@
 """Compare 64 bytes at once with a plain loop over single bytes."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import build_c
+from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
-CC = shlex.split(os.environ.get("CC", "cc"))
+
 # The portable lanes run on every processor. Undefine the macros that select the others.
 PORTABLE = ["-U__AVX2__", "-U__SSE2__", "-U__ARM_NEON"]
 
@@ -92,9 +91,8 @@ class MarkTests(unittest.TestCase):
         for name, flags in builds.items():
             with self.subTest(build=name), tempfile.TemporaryDirectory() as tmp:
                 exe = Path(tmp) / "marks"
-                subprocess.run([*CC, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
-                                "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *flags, "-Ibootstrap",
-                                "-x", "c", "-", "-o", exe], cwd=ROOT, input=HARNESS, check=True, timeout=120)
+                build_c(exe, HARNESS, "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *flags, timeout=120)
                 self.assertEqual(subprocess.run([exe], stdout=subprocess.PIPE, timeout=120).stdout, b"same\n")
                 for late in ["mark_byte"], ["mark_any", "past the end"]:
                     stopped = subprocess.run([exe, *late], capture_output=True, timeout=60)
@@ -119,10 +117,9 @@ class MarkTests(unittest.TestCase):
         text = (b"a,b;" * 20 + b"x" * 50 + b"!") * 3
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "program"
-            code = subprocess.run([os.environ.get("SLOPC", ROOT / "build/slopc")], input=source, capture_output=True, timeout=60)
+            code = subprocess.run([compiler_path()], input=source, capture_output=True, timeout=60)
             self.assertEqual((code.returncode, code.stderr), (0, b""))
-            subprocess.run([*CC, "-std=c11", "-O2", "-Ibootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", exe], cwd=ROOT,
-                           input=code.stdout, check=True, timeout=120)
+            build_c(exe, code.stdout, timeout=120)
             found = subprocess.run([exe], input=text, stdout=subprocess.PIPE, check=True, timeout=30).stdout.split(b"\n")
             numbers = [int(line) for line in found if line.isdigit()]
             self.assertEqual(numbers, [i for i, c in enumerate(text) if c in b",;"])

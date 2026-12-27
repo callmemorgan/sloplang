@@ -2,13 +2,12 @@
 
 import os
 from pathlib import Path
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT
+from bootstrap.program_test import PYTHON_COMPILER, build_c
+from bootstrap.sources import compiler_path
 from bootstrap.test_ownership import ALLOC, FREE
 
 
@@ -102,10 +101,7 @@ class WorkerOwnerChecks:
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-DSLOP_VEC_TRACE",
-                        "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", self.exe],
-                       cwd=self.work, input=result.stdout, check=True, timeout=60)
+        build_c(self.exe, result.stdout, "-DSLOP_VEC_TRACE")
 
     def run_fold(self, files, flags, jobs, mode, limit):
         run = subprocess.run([self.exe, str(flags), str(jobs), mode, str(limit)], cwd=self.work,
@@ -247,12 +243,12 @@ fn main()->usize = sum_files(".",0,2,Config(Missing),visit)
 
 
 class NativeWorkerOwnerTests(WorkerOwnerChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
     predicate_error = b"walk_files requires a pure predicate"
 
 
 class PythonWorkerOwnerTests(WorkerOwnerChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
     # The frozen Python comparison predates the separate walk_files diagnostic.
     predicate_error = b"scan_tree_if requires a pure visitor"
 

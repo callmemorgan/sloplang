@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from tools.check_unused import compiler_sources, default_compiler
+from bootstrap.sources import compiler_files
+from tools.check_unused import default_compiler
 from tools.names import Binding, CLAUSES, File, Module, Problem, Program
 
 # Calls that may add storage to the current arena. The alloc effect also
@@ -205,7 +206,7 @@ def audit(paths, *, root=ROOT, compiler=None, std=None, all_calls=False):
         if not path.exists():
             raise FileNotFoundError(f"no such file or directory: {path}")
         inputs.update(path.rglob("*.slop") if path.is_dir() else [path])
-    parts = compiler_sources(root)
+    parts = compiler_files(root)
     selected = {path.relative_to(root).as_posix() for path in inputs}
     for path in sorted(inputs.difference(parts)):
         program.load(str(path), str(root))

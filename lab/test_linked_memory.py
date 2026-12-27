@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from lab import codeproof, linked_memory, loop_samples, replay_terms, test_byte_contracts as binary
-from lab import test_verified as builds, verified, wasm_binary, wasm_loops, wasm_proof
-from lab.test_wasm_memory import OPS, EngineChecks, assemble, mutants, specs
+from lab import verified, wasm_binary, wasm_loops, wasm_proof
+from lab.test_wasm_memory import OPS, EngineChecks, assemble, mutants
 from lab.test_wasm_proof import TYPES, prefixed, section
 
 

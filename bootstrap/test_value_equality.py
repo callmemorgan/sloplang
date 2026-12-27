@@ -1,16 +1,14 @@
 """Compare plain Slop values through the native compiler and generated C."""
 
 import json
-import os
-import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parent.parent
 SLOPC = compiler_path()
 EXPECT = """
 fn expect[T](a b:T,same:Bool,label:Bytes)->Unit !{io} = {
@@ -42,10 +40,7 @@ class ValueEqualityTests(unittest.TestCase):
         if harness:
             code = b"#define main slop_user_main\n" + code + b"\n#undef main\n" + harness
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       input=code, cwd=self.work, check=True, timeout=60)
+        build_c(exe, code, *STRICT)
         run = subprocess.run([exe], input=data, cwd=self.work, capture_output=True, timeout=10, check=False)
         self.assertEqual((run.returncode, run.stderr), (0, b""))
         self.assertEqual(run.stdout, expected)

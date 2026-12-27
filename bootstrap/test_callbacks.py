@@ -2,15 +2,12 @@
 
 import json
 import os
-from pathlib import Path
-import shlex
 import shutil
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, ROOT, STRICT, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 MAIN = "fn main()->Unit = ()\n"
@@ -27,43 +24,15 @@ fn put(c:u8)->Unit = write_byte(c)
 HELLO = EACH + 'fn main()->Unit !{io} = each("hi",put)\n'
 
 
-class CallbackChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
-    def generated(self, source, *flags):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        self.assertTrue(result.stdout)
-        return result.stdout
-
+class CallbackChecks(Programs):
     def check(self, source, expected, *flags):
         code = self.generated(source, *flags)
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-Wstrict-prototypes", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", exe], cwd=self.work, input=code,
-                       check=True, timeout=60)
+        build_c(exe, code, *STRICT, "-Wstrict-prototypes")
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stderr, b"")
         self.assertEqual(run.stdout, expected)
-
-    def reject(self, source, *flags, reason=None):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"(syntax|compile|module) \d+ \d+ .+")
-        self.assertNotIn(b"Traceback", result.stderr)
-        if reason:
-            self.assertIn(reason, result.stderr)
-        return result.stderr
 
     def test_recursive_forwarding_and_indirect_io(self):
         source = SINK + """
@@ -344,13 +313,11 @@ fn main()->usize = sum_files("empty",0,1,compute(0),visit)
 
 class PythonCallbackTests(CallbackChecks, unittest.TestCase):
     precise_callbacks = False  # The frozen Python bootstrap charges the whole bound.
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 class NativeCallbackTests(CallbackChecks, unittest.TestCase):
     precise_callbacks = True
-    compiler = [ROOT / "build/slopc"]
-
     def diagnostic(self, source, code, span, *flags):
         source = "// 🦕\r\n" + source
         result = self.compile(source, "--json", *flags)

@@ -5,12 +5,8 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
-if __package__:
-    from . import byte_logic
-    from .induction import PROOF_ONLY, preorder
-else:
-    import byte_logic
-    from induction import PROOF_ONLY, preorder
+from . import byte_logic
+from .induction import PROOF_ONLY, preorder
 
 
 STREAMS = ("stdout", "stderr")

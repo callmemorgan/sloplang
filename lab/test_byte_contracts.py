@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import z3
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import byte_logic, test_focus_proof as focus, verified
 
 

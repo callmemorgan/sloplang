@@ -17,7 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from names import Binding, Problem, Program  # noqa: E402
+from names import Problem, Program  # noqa: E402
 import rename  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()

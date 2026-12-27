@@ -16,14 +16,9 @@ if __name__ == "__main__":
     sys.exit(prove_edit(*sys.argv[1:]))
 
 
-if __package__:
-    from .proof_cache import ProofCache, cache_directory, unchanged
-    from .solver import ignored
-    from .diagnostic_details import details
-else:
-    from proof_cache import ProofCache, cache_directory, unchanged
-    from solver import ignored
-    from diagnostic_details import details
+from .proof_cache import ProofCache, cache_directory, unchanged
+from .solver import ignored
+from .diagnostic_details import details
 
 
 class Failure(Exception):
@@ -127,10 +122,7 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
                           "for supported edits" + ignored(), 2) from exc
         z3.set_param("ctrl_c", False)
         solver_errors = (z3.Z3Exception,)
-    if __package__:
-        from .contracts import Program, Rejected, solver_problem
-    else:
-        from contracts import Program, Rejected, solver_problem
+    from .contracts import Program, Rejected, solver_problem
 
     def snapshot(data):
         return Program(data, evidence=Evidence(no_z3=True)) if no_z3 else Program(data)

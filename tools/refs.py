@@ -2,16 +2,17 @@
 
 import argparse
 import gc
-import json
 import os
 import re
 import sys
 
 from names import Binding, Problem
-from rename import choose, complain, load, refuse, say, shown, spread, symbol
+from rename import choose, complain, deliver, load, refuse, say, shown, spread, symbol
 
 CLAIMS = {"requires", "ensures", "decreases", "invariant", "where", "prove", "ghost"}
 TYPES = {"record", "union", "callback type", "type parameter"}
+# How a message about a name that no file declares goes on.
+ADVICE = {"file": "", "built_in": ", so no file declares it"}
 VERBS = {"call": "calls it", "contract": "names it in a contract", "match": "matches it", "write": "writes it", "type": "names the type", "value": "uses it"}
 
 
@@ -53,7 +54,7 @@ def pick(program, module, name, line, column):
             if name and name.rpartition(".")[2] != here[0].text:
                 refuse("unknown_name", f"this is {here[0].text}, not {name}", module, here[0])
             name = name or here[0].text
-        return choose(program, module, name, None if line is None else f"{line}:{column}")
+        return choose(program, module, name, None if line is None else f"{line}:{column}", ADVICE)
     owner, _, last = name.rpartition(".")
     here = [leaf for leaf in module.names if module.position(leaf.start)[0] == line and leaf.text == last]
     meanings = {leaf.index: module.table[leaf.index] for leaf in here}
@@ -68,7 +69,7 @@ def pick(program, module, name, line, column):
     if len(items) > 1:
         columns = " or ".join(str(module.position(leaf.start)[1]) for leaf in items.values())
         raise Problem("ambiguous_symbol", f"{name} has {len(items)} meanings on this line. Add column {columns}", module, here[0].start, here[0].end)
-    return choose(program, module, name, "%d:%d" % module.position(here[0].start))
+    return choose(program, module, name, "%d:%d" % module.position(here[0].start), ADVICE)
 
 
 def refs(args):
@@ -82,14 +83,7 @@ def refs(args):
         return next((leaf.text.encode() for leaf in module.names if module.position(leaf.start)[0] == line
                      and 0 <= column - module.position(leaf.start)[1] < leaf.end - leaf.start), None)
     program, module = load(args, reference)
-    try:
-        target = pick(program, module, args.symbol, line, column)
-    except Problem as problem:
-        if problem.code == "unknown_name" and str(problem).endswith(", so it cannot be renamed"):
-            raise Problem(problem.code, str(problem).partition(",")[0] + ", so no file declares it", problem.module, problem.start, problem.end) from None
-        if problem.code == "unknown_name" and ". Rename the file" in str(problem):
-            raise Problem(problem.code, str(problem).partition(". Rename")[0], problem.module, problem.start, problem.end) from None
-        raise
+    target = pick(program, module, args.symbol, line, column)
     target, hubs, skipped, _ = spread(program, module, target, False)
     rows = []
     for path, item in program.modules.items():
@@ -195,19 +189,8 @@ def main():
     except OSError as error:
         complain(args, Problem("not_readable", f"{error.filename}: {error.strerror}" if error.filename else str(error)), "refs")
         return 1
-    try:
-        if args.json:
-            print(json.dumps(result, separators=(",", ":")))
-        else:
-            report(args, result)
-        sys.stdout.flush()
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        return 141
-    except OSError as error:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        say(f"slop refs: the report could not be written: {error.strerror}")
-        return 2
+    if (status := deliver("refs", args, result, lambda result: report(args, result))) is not None:
+        return status
     return 0
 
 

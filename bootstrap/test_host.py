@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_files, compiler_path, compiler_source
-from bootstrap.test_compiler import ROOT
 from bootstrap.test_recheck import BASE
 
 SLOPC = compiler_path()

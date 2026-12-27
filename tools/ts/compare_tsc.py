@@ -12,16 +12,13 @@ import concurrent.futures
 from itertools import zip_longest
 import os
 import pathlib
-import resource
 import subprocess
 import sys
 import tempfile
 import time
 
-
-def deep_stack():
-    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
-    resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from tools.ts.translate import deep_stack  # noqa: E402
 
 
 def files_in(root):

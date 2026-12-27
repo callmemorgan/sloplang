@@ -11,8 +11,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path, compiler_source
-from bootstrap.test_compiler import ROOT
 
 SLOP = ROOT / "slop"
 SLOPC = compiler_path()

@@ -1,14 +1,12 @@
 """Read-only typed slices across calls, generic helpers and lexical scopes."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
 from bootstrap import test_iter
-from bootstrap.test_file_input import ROOT
+from bootstrap.program_test import ROOT, STRICT, build_c
 
 
 PIPELINE = (ROOT / "examples/pipeline.slop").read_text()
@@ -266,10 +264,7 @@ fn main()->Unit = {
 """
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         exe = work / "bounds"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", exe],
-                       input=self.compile(source), check=True, timeout=60)
+        build_c(exe, self.compile(source), *STRICT)
         for case in range(7):
             with self.subTest(case=case):
                 p = subprocess.run([exe, str(case)], capture_output=True, timeout=10)

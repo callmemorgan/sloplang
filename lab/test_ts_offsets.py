@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import build_c
 from lab import module_proofs, verified
 from tools import certify
 from tools.ts import capacity

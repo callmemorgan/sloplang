@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import z3
 
+from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import build_c
 from lab import prove_stream as proof, stream_flow as flow
 
 

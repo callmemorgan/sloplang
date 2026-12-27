@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shlex
 from statistics import median
-import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 

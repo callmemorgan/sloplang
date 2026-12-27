@@ -7,7 +7,6 @@ from hashlib import sha256
 
 import z3
 
-from bootstrap.sources import compiler_path, compiler_source
 from lab import prove_scan as scan
 from lab.proof_cli import run_compiler
 from lab.proof_kinds import kind_is, node_is, type_is
@@ -122,7 +121,7 @@ def check_context(functions):
         case _:
             raise ValueError("unsupported loop traversal")
     for name in ("check_as", "check_literal", "check_op", "check_local", "check_stmt"):
-        if scan.call_count(functions[name], "note_number"):
+        if scan.call_counts(functions[name])["note_number"]:
             raise ValueError(f"review extra numeric annotations in {name}")
     want, t = scan.var("want"), scan.var("t")
     integer = ("both", ("negate", ("call", "compiler_mode")), ("call", "integer_type", want))
@@ -317,12 +316,7 @@ class Proof(scan.Proof):
 
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
-    data = compiler_source().encode() if data is None else data
-    compiler = compiler_path(compiler)
-    binary = sha256(compiler.read_bytes()).hexdigest()
-    rule = checked_rule(compiler, data)
-    if sha256(compiler.read_bytes()).hexdigest() != binary:
-        raise ValueError("compiler changed during check")
+    data, binary, rule = scan.against(checked_rule, compiler, data)
     checks = {}
     for bits in scan.WIDTHS:
         proof = Proof(bits)

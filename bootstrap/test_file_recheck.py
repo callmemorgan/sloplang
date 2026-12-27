@@ -3,13 +3,13 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import threading
 import unittest
 
-from bootstrap.test_recheck import ROOT, SLOPC, frame
+from bootstrap.program_test import ROOT, STRICT, build_c
+from bootstrap.test_recheck import SLOPC, frame
 
 
 class FileRecheckTests(unittest.TestCase):
@@ -87,10 +87,7 @@ class FileRecheckTests(unittest.TestCase):
 
     def run_c(self, generated, expected):
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", exe],
-                       input=generated, cwd=self.work, check=True, timeout=30)
+        build_c(exe, generated, "-O0", *STRICT, timeout=30)
         self.assertEqual(subprocess.check_output([exe], cwd=self.work, input=b"", timeout=5),
                          expected)
 

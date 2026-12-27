@@ -1,6 +1,5 @@
 """What happens to a question that Z3's quick first try leaves open."""
 
-from pathlib import Path
 import random
 import subprocess
 import sys

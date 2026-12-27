@@ -384,6 +384,13 @@ fn skip_brace(pat:Bytes,start:usize)->usize !{} = {
  if end==pat.len then usize_max() else end+1
 }
 
+// Skip an operator that repeats the item before i. Return usize_max() if a brace never closes.
+fn after_repeat(pat:Bytes,i:usize)->usize !{} = {
+ if i==pat.len { return i }
+ if pat[i]==123 { return skip_brace(pat,i+1) }
+ if pat[i]==63 || pat[i]==42 || pat[i]==43 then i+1 else i
+}
+
 fn flush_run(mut run:ByteVec,is_prefix:Bool,out:Strings)->Unit = {
  if vec_len(run)!=0 {
   let cand=vec_bytes(run)
@@ -391,6 +398,15 @@ fn flush_run(mut run:ByteVec,is_prefix:Bool,out:Strings)->Unit = {
   if is_prefix && cand.len>=2 { text_set(out,0,cand) }
   if cand.len>text_length(out,1) { text_set(out,1,cand) }
  }
+}
+
+// Add a literal byte to the run, unless the operator after it makes the byte
+// optional. Any operator ends the run. Return where the next item starts.
+fn literal_byte(mut run:ByteVec,x:u8,pat:Bytes,i:usize,is_prefix:Bool,out:Strings)->usize = {
+ let next=after_repeat(pat,i)
+ if next==i || pat[i]==43 { vec_push(mut run,x) }
+ if next!=i { flush_run(mut run,is_prefix,out) }
+ next
 }
 
 // Extract a sound mandatory literal prefilter from an ERE.
@@ -415,22 +431,10 @@ pub fn extract_prefilter(pat:Bytes)->Prefilter = {
    i=i+1
    if !special(x) { return Prefilter(0,"") }
    if depth==0 {
-    if i<len && (pat[i]==63 || pat[i]==42 || pat[i]==123) {
-     flush_run(mut run,run_is_prefix,out)
-     run_is_prefix=false
-     if pat[i]==123 {
-      let next=skip_brace(pat,i+1)
-      if next==usize_max() { return Prefilter(0,"") }
-      i=next
-     } else { i=i+1 }
-    } else {
-     vec_push(mut run,x)
-     if i<len && pat[i]==43 {
-      flush_run(mut run,run_is_prefix,out)
-      run_is_prefix=false
-      i=i+1
-     }
-    }
+    let next=literal_byte(mut run,x,pat,i,run_is_prefix,out)
+    if next==usize_max() { return Prefilter(0,"") }
+    if next!=i { run_is_prefix=false }
+    i=next
    }
    continue
   }
@@ -465,12 +469,10 @@ pub fn extract_prefilter(pat:Bytes)->Prefilter = {
     } else { i=i+1 }
    }
    if !closed { return Prefilter(0,"") }
-   if depth==0 && i<len {
-    if pat[i]==123 {
-     let next=skip_brace(pat,i+1)
-     if next==usize_max() { return Prefilter(0,"") }
-     i=next
-    } else if pat[i]==63 || pat[i]==42 || pat[i]==43 { i=i+1 }
+   if depth==0 {
+    let next=after_repeat(pat,i)
+    if next==usize_max() { return Prefilter(0,"") }
+    i=next
    }
    continue
   }
@@ -486,12 +488,10 @@ pub fn extract_prefilter(pat:Bytes)->Prefilter = {
   if c==41 {
    if depth==0 { return Prefilter(0,"") }
    depth=depth-1
-   if depth==0 && i<len {
-    if pat[i]==123 {
-     let next=skip_brace(pat,i+1)
-     if next==usize_max() { return Prefilter(0,"") }
-     i=next
-    } else if pat[i]==63 || pat[i]==42 || pat[i]==43 { i=i+1 }
+   if depth==0 {
+    let next=after_repeat(pat,i)
+    if next==usize_max() { return Prefilter(0,"") }
+    i=next
    }
    continue
   }
@@ -514,22 +514,10 @@ pub fn extract_prefilter(pat:Bytes)->Prefilter = {
    continue
   }
   if c==10 { return Prefilter(0,"") }
-  if i<len && (pat[i]==63 || pat[i]==42 || pat[i]==123) {
-   flush_run(mut run,run_is_prefix,out)
-   run_is_prefix=false
-   if pat[i]==123 {
-    let next=skip_brace(pat,i+1)
-    if next==usize_max() { return Prefilter(0,"") }
-    i=next
-   } else { i=i+1 }
-   continue
-  }
-  vec_push(mut run,c)
-  if i<len && pat[i]==43 {
-   flush_run(mut run,run_is_prefix,out)
-   run_is_prefix=false
-   i=i+1
-  }
+  let next=literal_byte(mut run,c,pat,i,run_is_prefix,out)
+  if next==usize_max() { return Prefilter(0,"") }
+  if next!=i { run_is_prefix=false }
+  i=next
  }
  if depth!=0 { return Prefilter(0,"") }
  flush_run(mut run,run_is_prefix,out)

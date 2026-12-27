@@ -1,14 +1,13 @@
 """Observe pattern interning and error storage directly at the C boundary."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import build_c
 
-ROOT = Path(__file__).resolve().parent.parent
+
 PROBE = br"""
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -185,9 +184,7 @@ class PatternErrorTests(unittest.TestCase):
     def check_runtime(self, *flags):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         exe = work / "patterns"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", *flags,
-                        "-x", "c", "-", "-lm", "-o", exe], input=PROBE, check=True, timeout=60)
+        build_c(exe, PROBE, *flags)
         checked = subprocess.run([exe], capture_output=True, timeout=10)
         self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, b"", b""))
         for engine in ("posix", "pcre", "bytes"):

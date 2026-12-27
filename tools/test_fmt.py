@@ -12,8 +12,10 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-COMPILER = os.environ.get("SLOPC", str(ROOT / "build/slopc"))
+from bootstrap.program_test import CC, ROOT
+from bootstrap.sources import compiler_path
+
+COMPILER = str(compiler_path())
 TOKEN = re.compile(rb'[ \t]+|\r\n|[\r\n]|//[^\r\n]*|[A-Za-z_0-9]+(?:\.[0-9]+)?|"(?:\\.|[^"\\\r\n])*"'
                    rb'|==>|[=!<>]=|[=\-|]>|[+\-*][?%|]|&&|\|\||\.\.|<<|>>|.', re.S)
 
@@ -44,7 +46,7 @@ class FormatTests(unittest.TestCase):
         cls.exe.parent.mkdir()
         generated = subprocess.run([COMPILER, "--root", ROOT, "--file", ROOT / "tools/fmt.slop"],
                                    capture_output=True, check=True, timeout=30).stdout
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-DSLOP_RECURSION_LIMIT=100000",
+        subprocess.run([*CC, "-std=c11", "-O1", "-DSLOP_RECURSION_LIMIT=100000",
                         "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", cls.exe],
                        input=generated, check=True, timeout=120)
         (cls.work / "tools").mkdir()

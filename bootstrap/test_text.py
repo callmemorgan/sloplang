@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
-from bootstrap.test_stream import ROOT, build_c
+from bootstrap.test_stream import build_strict
 
 
 ENTRY = ROOT / "examples/text.slop"
@@ -93,7 +94,7 @@ class TextTests(unittest.TestCase):
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.exe = cls.work / "text"
-        build_c(cls.exe, translate())
+        build_strict(cls.exe, translate())
 
     def run_text(self, data, *args, out=b"", error=b"", status=0):
         result = subprocess.run([self.exe, *map(str, args)], input=data, capture_output=True, timeout=10)
@@ -149,7 +150,7 @@ class TextTests(unittest.TestCase):
         driver = unit.split(b"\nint main(")[0].replace(b'#include "system.h"', b'#include "system.h"\n'+TRACK) + DRIVER
         if target == "native":
             exe = self.work / "boundaries"
-            build_c(exe, driver)
+            build_strict(exe, driver)
             command = [exe]
         else:
             wasm = self.work / "boundaries.wasm"

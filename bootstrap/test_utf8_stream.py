@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
-from bootstrap.test_stream import ROOT, build_c
+from bootstrap.test_stream import build_strict
 
 
 ENTRY = ROOT / "examples/check_utf8.slop"
@@ -88,7 +89,7 @@ class StreamingUtf8(unittest.TestCase):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.exe = cls.work / "count"
         cls.command = [compiler_path(), "--file", ENTRY]
-        build_c(cls.exe, subprocess.check_output(cls.command, timeout=15))
+        build_strict(cls.exe, subprocess.check_output(cls.command, timeout=15))
 
     def test_every_split_at_a_real_block_boundary(self):
         for tail in ("é".encode(), "中".encode(), "🎯".encode(), b"\xe0\x80\x80", b"\xc0\xbf",
@@ -107,7 +108,7 @@ class StreamingUtf8(unittest.TestCase):
 
     def test_temporary_buffer_is_released_after_every_chunk(self):
         exe = self.work / "scratch"
-        build_c(exe, b"#define SLOP_SCRATCH_TRACE\n" + subprocess.check_output(self.command))
+        build_strict(exe, b"#define SLOP_SCRATCH_TRACE\n" + subprocess.check_output(self.command))
         data = b"A"*65535 + "🎯".encode() + b"z"*65536
         result = subprocess.run([exe], input=data, capture_output=True, check=True, timeout=10)
         self.assertEqual(result.stdout, f"bytes {len(data)}\nscalars {len(data)-3}\n".encode())
@@ -119,7 +120,7 @@ class StreamingUtf8(unittest.TestCase):
         driver = code.split(b"\nint main(")[0] + DRIVER
         if target == "native":
             exe = self.work / "scalars"
-            build_c(exe, driver)
+            build_strict(exe, driver)
             command = [exe]
         else:
             wasm = self.work / "stream.wasm"

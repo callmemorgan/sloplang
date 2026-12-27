@@ -19,7 +19,8 @@ FIXTURES = ROOT / "tools" / "ts" / "fixtures"
 
 
 def copy_sources(root):
-    shutil.copytree(ROOT/"apps/ts", root/"apps/ts")
+    for name in ("ts", "common"):
+        shutil.copytree(ROOT/"apps"/name, root/"apps"/name)
     shutil.copyfile(ROOT/"apps/sts.slop", root/"apps/sts.slop")
     (root/"build").mkdir()
     return root/"apps/ts"

@@ -1,7 +1,8 @@
+use apps.common.mark.{first_chunk,unmark}
 use apps.json.query.{Query,unbound,compile_query}
 use apps.json.data.{json,next_json,slurp}
 use apps.json.output.{Output,publish}
-use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count,first_chunk}
+use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count}
 use std.io.{FileError,read,mapped}
 use apps.json.eval.{run_filter,fits}
 use apps.json.scan.{Batch,batch,plan,compact_value,scan_paths}
@@ -92,9 +93,6 @@ fn source(path:Bytes)->Result[Bytes,FileError] !{fs,io,alloc,state} = {
   Err(error) => read(path)
  }
 }
-
-fn unmark(src:Bytes)->Bytes =
- if src.len>=3 && src[0]==239 && src[1]==187 && src[2]==191 then src[3..src.len] else src
 
 fn input_data(i:usize)->Result[Bytes,FileError] !{fs,io,alloc,state,args} = {
  let src=source(if i==argc() then "-" else arg(i))?

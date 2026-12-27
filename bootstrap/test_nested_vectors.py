@@ -1,15 +1,13 @@
 """Run owned vector and record combinations, and reject unsafe aliases."""
 
 import json
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_compiler import ROOT
 
 SLOPC = compiler_path()
 
@@ -55,10 +53,7 @@ class NestedVectors(unittest.TestCase):
     def run_slop(self, source, expected, *, allocations=None):
         c = self.compile(source)
         exe = self.work / "test"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O1", "-I", ROOT / "bootstrap", "-pthread", "-pedantic",
-                        "-Wall", "-Wextra", "-Werror", "-DSLOP_VEC_TRACE", "-x", "c", "-", "-lm",
-                        "-o", exe], input=c, check=True, timeout=60)
+        build_c(exe, c, "-O1", *STRICT, "-DSLOP_VEC_TRACE")
         p = subprocess.run([exe], capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (0, expected), p.stderr[-512:])
         balance = total = 0
@@ -293,8 +288,7 @@ fn main()->Unit = {
         import random
         code = self.compile((ROOT / "examples/transpose.slop").read_text())
         exe = self.work / "transpose"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-I", ROOT / "bootstrap",
-                        "-pthread", "-x", "c", "-", "-lm", "-o", exe], input=code, check=True, timeout=60)
+        build_c(exe, code, "-O0")
         rng = random.Random(1701)
         inputs = [b"", b"\n", b"a", b"dog\ncat\n", b"\n\n\n", b"\0z\n\n\xff\n\n"]
         inputs.extend(b"\n".join(rng.randbytes(rng.randrange(50)) for _ in range(rng.randrange(80)))

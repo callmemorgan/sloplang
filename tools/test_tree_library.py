@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from benchmarks.test_baseline import PYTHON
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 
 OPTIONS = (
     ("SkipHidden", "HIDE"), ("UseIgnore", "IGNORE"), ("Metadata", "STAT"),

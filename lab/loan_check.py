@@ -10,12 +10,8 @@ before it. This file starts from each write instead and forbids every later read
 
 from dataclasses import dataclass, field
 
-if __package__:
-    from .induction import PROOF_ONLY
-    from .storage import BINDINGS, element, indexed_field, operation
-else:
-    from induction import PROOF_ONLY
-    from storage import BINDINGS, element, indexed_field, operation
+from .induction import PROOF_ONLY
+from .storage import BINDINGS, element, indexed_field, operation
 
 
 WRITES = ("exclusive", "exclusive_slice")

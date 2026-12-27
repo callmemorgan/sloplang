@@ -7,7 +7,7 @@ from pathlib import Path
 
 from benchmarks.lambdas import row_spellings
 from bootstrap import test_iter
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 
 
 TRACE = """use std.stream.{try_fold_at,RowError,at_row}

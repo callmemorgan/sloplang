@@ -10,10 +10,11 @@ import tempfile
 import time
 import unittest
 
-from bootstrap.test_compiler import ROOT
+from bootstrap.program_test import CC, ROOT
+from bootstrap.sources import compiler_path
 from bootstrap.test_file_sink import raw_sink_library
 
-COMPILER = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
+COMPILER = compiler_path()
 TYPES = "type State={memo:Words,names:WordMap,dst:Buffer,ends:Words}\n"
 CALL = """
 fn main()->Unit = {
@@ -46,7 +47,7 @@ class CopyTests(unittest.TestCase):
         made = subprocess.run([COMPILER, "--no-verify", "--file", path, *compiler_flags], cwd=ROOT, capture_output=True)
         self.assertEqual(made.returncode, 0, made.stderr.decode())
         tool = self.root / name
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        subprocess.run([*CC, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         *flags, f"-I{runtime}", "-pthread", "-x", "c", "-", "-lm", "-o", tool],
                        input=made.stdout, check=True)
         return tool

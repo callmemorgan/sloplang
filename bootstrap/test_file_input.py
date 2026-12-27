@@ -2,34 +2,18 @@
 
 import errno
 import os
-from pathlib import Path
 import resource
-import shlex
 import subprocess
 import sys
-import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, Programs, ROOT, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
+
 EXAMPLE = ("--root", ROOT, "--file", ROOT / "examples/read_sizes.slop")
 
 
-def build_c(exe, source):
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                    "-x", "c", "-", "-o", exe], input=source, check=True, timeout=60)
-
-
-class FileInputChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.exe = self.work / "program"
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], input=source.encode(), cwd=self.work,
-                              capture_output=True, timeout=10)
-
+class FileInputChecks(Programs):
     def build(self, source, *flags):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -174,8 +158,6 @@ fn main(in path:[u8])->Unit = match read(path) {
 
 
 class NativeFileInputTests(FileInputChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_wasi_rejects_read_into(self):
         src = 'fn main()->usize = read_into(buffer(),"-")'
         result = self.compile(src, "--target", "wasm32-wasi")
@@ -210,7 +192,7 @@ int main(void) {
 
 
 class PythonFileInputTests(FileInputChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

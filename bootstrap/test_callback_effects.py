@@ -5,9 +5,8 @@ import json
 import random
 import unittest
 
-from bootstrap.sources import compiler_path
+from bootstrap.program_test import Programs, ROOT
 from bootstrap.test_callbacks import CallbackChecks
-from bootstrap.test_compiler import ROOT
 
 
 READERS = """type Get = fn()->usize !{io,clock}
@@ -18,11 +17,7 @@ fn say()->usize = { print_num(7)
 """
 
 
-class CallbackEffects(unittest.TestCase):
-    compiler = [compiler_path()]
-    setUp = CallbackChecks.setUp
-    compile = CallbackChecks.compile
-    generated = CallbackChecks.generated
+class CallbackEffects(Programs, unittest.TestCase):
     check = CallbackChecks.check
 
     def effects(self, source):

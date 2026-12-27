@@ -16,23 +16,11 @@ from unittest.mock import patch
 from bootstrap.sources import SOURCE
 from bootstrap.test_compiler import build_native
 from lab import prove_tokenizer as tok
+from lab.compiler_test import CompilerEdits
 
 
 @unittest.skipUnless(tok.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
-class TokenizerProof(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.source = tok.compiler_source().encode()
-        cls.functions = {node.children[0].text(cls.source): node
-                         for node in tok.declarations(tok.DEFAULT_COMPILER, cls.source)
-                         if node.kind == "function"}
-
-    def mutate(self, name, old, new):
-        fn = self.functions[name]
-        text = fn.text(self.source).replace("\r\n", "\n")
-        self.assertEqual(text.count(old), 1)
-        return self.source[:fn.start] + text.replace(old, new).encode() + self.source[fn.end:]
-
+class TokenizerProof(CompilerEdits, unittest.TestCase):
     def test_both_widths_on_live_source(self):
         result = subprocess.run([sys.executable, "-m", "lab.prove_tokenizer", "--compiler", "build/slopc"],
                                 cwd=tok.ROOT, check=True, capture_output=True)
@@ -122,7 +110,7 @@ class TokenizerProof(unittest.TestCase):
         data = self.mutate("scan", "Newline(i+1)", "if i<4294967295 then Newline(i+1) else Eof(i)")
         out, err = StringIO(), StringIO()
         with (patch.object(sys, "argv", ["prove_tokenizer"]),
-              patch.object(tok, "compiler_source", return_value=data.decode()),
+              patch.object(tok.scan, "compiler_source", return_value=data.decode()),
               redirect_stdout(out), redirect_stderr(err)):
             self.assertEqual(tok.main(), 1)
         self.assertEqual(out.getvalue(), "")

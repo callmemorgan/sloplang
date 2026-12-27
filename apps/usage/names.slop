@@ -44,3 +44,10 @@ pub fn label(s:Bytes)->Bytes = {
   append_name(buf,s,false)
   buf_bytes(buf)
 }
+
+pub fn field(buf:Buffer,key:Bytes,value:usize)->Unit = {
+  buf_append(buf,",\"")
+  buf_append(buf,key)
+  buf_append(buf,"\":")
+  buf_append(buf,number_text(value))
+}

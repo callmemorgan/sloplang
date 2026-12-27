@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.test_file_input import ROOT, build_c
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
 
 
 DUMP = """
@@ -54,7 +54,7 @@ fn main()->Unit = {
 """
 
 
-class ScanIfChecks:
+class ScanIfChecks(Programs):
     @classmethod
     def setUpClass(cls):
         cls.exe = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "scan"
@@ -65,10 +65,6 @@ class ScanIfChecks:
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.tree = self.work / "tree"
         self.tree.mkdir()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], input=source.encode(), cwd=self.work,
-                              capture_output=True, timeout=10)
 
     def reject(self, source, reason):
         result = self.compile(source)
@@ -214,8 +210,6 @@ fn main()->Unit = {{ let t = scan_tree_if(".",4,2,Outer(Some({value})),accept) }
 
 
 class NativeScanIfTests(ScanIfChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_json_argument_and_effect_locations(self):
         for source, token, expected in (
             (BASIC.replace("1,accept", "true,accept"), b"true",
@@ -246,7 +240,7 @@ class NativeScanIfTests(ScanIfChecks, unittest.TestCase):
 
 
 class PythonScanIfTests(ScanIfChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 class ScanIfRuntimeTests(unittest.TestCase):

@@ -1,34 +1,19 @@
 """Exercise stdin through both Slop-to-C compilers and the shared runtime."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
 
-
-class StdinChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.exe = self.work / "program"
-
-    def compile(self, source):
-        return subprocess.run(self.compiler, cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class StdinChecks(Programs):
     def build(self, source, limit=None):
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr)
-        cc = shlex.split(os.environ.get("CC", "cc"))
         flags = [] if limit is None else [f"-DSLOP_STDIN_LIMIT={limit}"]
-        subprocess.run([*cc, "-std=c11", "-I", ROOT / "bootstrap", *flags,
-                        "-x", "c", "-", "-o", self.exe], cwd=self.work,
-                       input=result.stdout, check=True, timeout=60)
+        build_c(self.exe, result.stdout, "-O0", *flags)
 
     def execute(self, data=None, *, stdin=None):
         return subprocess.run([self.exe], cwd=self.work, input=data, stdin=stdin,
@@ -158,11 +143,11 @@ fn main(in self:[u8])->Unit = show(if self.len == 0 then Eof else Word(self))
 
 
 class NativeStdinTests(StdinChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    pass
 
 
 class PythonStdinTests(StdinChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

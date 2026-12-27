@@ -4,12 +4,13 @@ import errno
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 
-from bootstrap.test_file_input import EXAMPLE, ROOT, build_c
+from bootstrap.program_test import PYTHON_COMPILER, build_c
+from bootstrap.sources import compiler_path
+from bootstrap.test_file_input import EXAMPLE
 
 
 PROGRAM = """
@@ -173,7 +174,7 @@ class FileInfoChecks:
 
 
 class NativeFileInfoTests(FileInfoChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
     def test_mapping_failures_and_scratch_release(self):
         exe = self.work / "probe"
@@ -241,7 +242,7 @@ int main(void) {
 
 
 class PythonFileInfoTests(FileInfoChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

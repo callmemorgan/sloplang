@@ -13,8 +13,8 @@ import tempfile
 import time
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 
 # helper() starts a process that adds a line to "late" once "go" exists. It
 # keeps the pipes of its job open and ends when its folder is removed. With

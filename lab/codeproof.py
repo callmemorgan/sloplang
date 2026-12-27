@@ -5,15 +5,10 @@ from itertools import combinations, product
 from functools import cached_property
 import re
 
-if __package__:
-    from . import instances, replay_terms
-    from .contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
-    from .focus_proof import Failure
-    from .induction import loops
-else:
-    from contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
-    from focus_proof import Failure
-    from induction import loops
+from . import instances, replay_terms
+from .contracts import Check, Function, Products, Program, Rejected, Slice, shown, values
+from .focus_proof import Failure
+from .induction import loops
 
 
 OPTIONS = {"random_seed": 0, "rlimit": 1_000_000}
@@ -878,7 +873,7 @@ class Obligation:
     def unknowns(self, test):
         """The names in a test. Two tests about different ones rarely say the same, so nobody tries to prove it."""
         from . import loop_samples
-        from .address_ranges import operands, visit
+        from .address_ranges import visit
         return {loop_samples.name(self.ops, part) for part in visit(self.ops, test)
                 if (part.op in ("Int", "Bool") if self.spec.program.replaying else
                     self.ops.is_const(part) and part.decl().kind() == self.ops.Z3_OP_UNINTERPRETED)}

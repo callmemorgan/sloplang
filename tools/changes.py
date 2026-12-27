@@ -5,6 +5,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import difflib
+from functools import cached_property
+import gc
 import hashlib
 from heapq import nlargest
 import json
@@ -19,7 +21,7 @@ from types import SimpleNamespace
 import cover
 from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Problem, Program
 from receipt import UNUSED, Receipt, allows_choice, explained, listed, number, outcome_lines
-from rename import complain, say
+from rename import complain, deliver
 
 # The receipt has found the verifier.
 from lab.focus_proof import show_outcomes  # noqa: E402
@@ -78,10 +80,10 @@ class Item:
     """One declaration, in a form that doesn't depend on layout, comments or the names of parameters."""
 
     def __init__(self, path, file, node, public):
-        self.path, self.node, self.public, source = path, node, public, file.source
+        self.path, self.node, self.public = path, node, public
+        self.source = source = file.source
         self.name, self.line, self.kind = node.kids[0].text, file.position(node.start)[0], "function" if node.kind == "function" else "type"
         self.key = path, self.name
-        self.words, self.shape = tokens(source, node.kids[0].end, node.end), shape(node)
         self.intended = self.kind == "function" and allows_choice(source, node.start)
         self.clauses, self.effects, self.parts, self.fields, self.law, self.has_ensures, self.may_be_law = [], None, {}, set(), False, False, False
 
@@ -129,9 +131,32 @@ class Item:
         self.has_ensures = bool(promises)
         self.law = self.head[2] == (b"Bool",) and bool(promises) and all(b"out" in clause and set(clause) <= LAW_TOKENS for clause in promises)
         self.may_be_law = not self.law and bool(promises) and bool(self.head[2]) and self.head[2][0] not in NON_PROP_TYPES
-        self.code = tokens(source, node.kids[-1].start, node.kids[-1].end, names)
-        self.body = tokens(source, node.kids[-1].start, node.kids[-1].end, names, places(node.kids[-1]))
-        self.signature = text(source, node.kids[0].start, result.end)
+
+    # Most declarations are the same in both versions, and then nobody asks for these.
+
+    @cached_property
+    def words(self):
+        return tokens(self.source, self.node.kids[0].end, self.node.end)
+
+    @cached_property
+    def shape(self):
+        return shape(self.node)
+
+    @cached_property
+    def code(self):
+        body = self.node.kids[-1]
+        return tokens(self.source, body.start, body.end, self.names)
+
+    @cached_property
+    def body(self):
+        body = self.node.kids[-1]
+        return tokens(self.source, body.start, body.end, self.names, places(body))
+
+    @cached_property
+    def signature(self):
+        """A function up to its result."""
+        generics = self.node.kids[1].kind == "generics"
+        return text(self.source, self.node.kids[0].start, self.node.kids[2 + generics].end)
 
     def place(self, clause):
         """Which one of the clauses with its keyword this is."""
@@ -257,14 +282,18 @@ class Side:
         """How a file is spelled in a use line, or None if it can't be."""
         if not path.endswith(".slop"):
             return None
-        spelled = ".".join(path[:-5].split(os.sep))
+        # Many paths share few names. The compiler remembers each of those.
+        parts = path[:-5].split(os.sep)
+        return ".".join(parts) if all(map(self.importable, parts)) else None
+
+    def importable(self, part):
         try:
-            self.program.tree(f"use {spelled}.{{x}}\n".encode(errors="surrogateescape"), path)
+            self.program.tree(f"use {part}.{{x}}\n".encode(errors="surrogateescape"), part)
         except Died:
             raise
         except Problem:
-            return None
-        return spelled
+            return False
+        return True
 
     def accepted(self, path):
         """The first folder that the compiler accepts for the imports of a file, and whether that's the only one."""
@@ -798,8 +827,14 @@ class Changes:
             self.rows.append(row)
         return self.rows[self.rows.index(row)]
 
+    def altered(self, old, new):
+        if old is new and old.path not in self.renames:
+            # Both versions have the same file.
+            return False
+        return not self.same(old, old.words, new.words) or old.shape != new.shape
+
     def compare(self, before, after):
-        altered = {b for a, b in self.pairs.items() if not self.same(self.old.items[a], self.old.items[a].words, self.new.items[b].words) or self.old.items[a].shape != self.new.items[b].shape}
+        altered = {b for a, b in self.pairs.items() if self.altered(self.old.items[a], self.new.items[b])}
         for a, b in sorted(self.pairs.items(), key=lambda pair: pair[1]):
             old, new = self.old.items[a], self.new.items[b]
             if a != b:
@@ -1385,6 +1420,8 @@ def main():
     form.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     form.add_argument("--markdown", action="store_true", help="print a comment for a pull request")
     args = parser.parse_args()
+    # Trees and bindings point at each other until the end, so looking for garbage finds none.
+    gc.disable()
     cover.handle_signals()
     # Trees can be deep, and the checks run in threads.
     threading.stack_size(256 * 1024 * 1024)
@@ -1401,19 +1438,8 @@ def main():
     except OSError as error:
         complain(args, Problem("usage", f"{error.filename}: {error.strerror}" if error.filename else str(error)), "changes")
         return 2
-    try:
-        if args.json:
-            print(json.dumps(result, separators=(",", ":")), flush=True)
-        else:
-            (markdown if args.markdown else report)(result)
-            sys.stdout.flush()
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        return 141
-    except OSError as error:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        say(f"slop changes: the report could not be written: {error.strerror}")
-        return 2
+    if (status := deliver("changes", args, result, markdown if args.markdown else report)) is not None:
+        return status
     return int(args.strict and not result["passed"])
 
 

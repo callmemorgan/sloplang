@@ -1,8 +1,9 @@
 // Print ordinary matching lines from a pipe as complete records arrive, and
 // stop after the last one wanted. Other searches read the whole subject.
+use apps.common.mark.{first_chunk,unmark}
 use apps.grep.query.{Hit,selected,for_text,next_hit}
 use apps.grep.render.{plain,render_hits}
-use apps.grep.search.{Search,Style,final_crlf,line_text,row_prefix,unmark,notice,heading,search_decoded,simple_mode,folded_lines}
+use apps.grep.search.{Search,Style,final_crlf,line_text,row_prefix,notice,heading,search_decoded,simple_mode,folded_lines}
 use std.encoding.{decode,utf16_marked}
 
 // Does the search only ask if any line matches?
@@ -50,13 +51,8 @@ fn rows(job:Search,path data:Bytes,lines base limit:usize,flush:Bool)->usize = {
 // Take what the pipe already has. Read ahead only for an incomplete
 // UTF-8 or UTF-16 mark, never for ordinary short records.
 fn first_block(cursor:Input)->Bytes = {
-  let data = input_chunk(cursor,65536)
-  if data.len==1 && (data[0]==255 || data[0]==254) {
-    return join_bytes(data,input_chunk(cursor,1))
-  }
-  let prefix = if data.len==1 && data[0]==239 then join_bytes(data,input_chunk(cursor,1)) else data
-  if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
-  else prefix
+  let data = first_chunk(cursor)
+  if data.len==1 && (data[0]==255 || data[0]==254) then join_bytes(data,input_chunk(cursor,1)) else data
 }
 
 // UTF-16 is converted all at once.

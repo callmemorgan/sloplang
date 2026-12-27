@@ -1,0 +1,13 @@
+// The byte order mark that some programs write in front of UTF-8.
+
+pub fn unmark(data:Bytes)->Bytes !{} =
+  if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 then data[3..data.len] else data
+
+// Take what a pipe already has. Read ahead only while the bytes so far could be
+// the start of a mark, so a short first record never waits for the next one.
+pub fn first_chunk(cursor:Input)->Bytes = {
+  let data=input_chunk(cursor,65536)
+  let prefix=if data.len==1 && data[0]==239 then join_bytes(data,input_chunk(cursor,1)) else data
+  if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
+  else prefix
+}

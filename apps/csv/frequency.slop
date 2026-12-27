@@ -4,7 +4,7 @@ use apps.csv.options.{Options,path}
 
 // The map owns one copy of each distinct (column, value) pair. Labels,
 // column positions and counts live past the block that produced them.
-type Counts = {p:Projection,skip_empty:Bool,labels:Strings,keys:WordMap,fields:Words,totals:Words}
+type Counts = {p:Projection,skip_empty:Bool,labels:Strings,keys:WordMap,fields:Words,totals:Words,key:Buffer}
 
 fn observe(t:Counts,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
   let cols=t.p.columns
@@ -19,7 +19,14 @@ fn observe(t:Counts,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
   for j in 0..word_len(cols) {
     let value=cell(row,word_get(cols,j))
     if value.len==0 && t.skip_empty { continue }
-    let key=if word_len(cols)==1 then value else join_bytes(number_text(j),join_bytes(":",value))
+    let mut key=value
+    if word_len(cols)>1 {
+      buf_clear(t.key)
+      buf_append(t.key,number_text(j))
+      buf_push(t.key,58)
+      buf_append(t.key,value)
+      key=buf_bytes(t.key)
+    }
     let slot=map_get(t.keys,key)
     if slot==0 then {
       map_put(t.keys,key,map_len(t.keys)+1)
@@ -71,7 +78,7 @@ fn line(b:Buffer,d:u8,name value count:Bytes)->Unit = {
 }
 
 pub fn frequency(o:Options)->Bool = {
-  let t=Counts(projection(o.select,o.header),o.skip_empty,strings(),word_map(),words(0),words(0))
+  let t=Counts(projection(o.select,o.header),o.skip_empty,strings(),word_map(),words(0),words(0),buffer())
   if !scan(path(o),o.delimiter,false,t,observe) { return false }
   let n=map_len(t.keys)
   let ids=words(n)

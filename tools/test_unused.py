@@ -232,7 +232,7 @@ fn dead_in_b()->usize = 3
         self.assertEqual(check_unused.check_repo(compiler=COMPILER), [])
         # Compiler sources must stay completely clean with no allowlist entries.
         self.assertEqual(
-            check_unused.check_unit(check_unused.compiler_sources(ROOT), compiler=COMPILER, root=ROOT, std=ROOT / "std"),
+            check_unused.check_unit(check_unused.compiler_files(ROOT), compiler=COMPILER, root=ROOT, std=ROOT / "std"),
             [],
         )
 

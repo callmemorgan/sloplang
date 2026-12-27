@@ -2,13 +2,8 @@
 
 from dataclasses import dataclass
 
-if __package__:
-    from . import data_types, storage
-    from .induction import preorder
-else:
-    import data_types
-    import storage
-    from induction import preorder
+from . import data_types, storage
+from .induction import preorder
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,8 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import build_c
 from lab import module_proofs, verified
 from tools.test_sts import check_attachment, copy_sources
 from tools.ts import compile as sts

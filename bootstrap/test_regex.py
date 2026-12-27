@@ -3,17 +3,15 @@
 import os
 from pathlib import Path
 import resource
-import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.test_file_input import EXAMPLE
 
 
-ROOT = Path(__file__).resolve().parent.parent
-CC = shlex.split(os.environ.get("CC", "cc"))
 COMPILERS = (
     ("native", [ROOT / "build/slopc"]),
     ("python", [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]),
@@ -55,9 +53,7 @@ fn main(in src:[u8])->Unit = {
 
 
 def build(c, exe, *flags):
-    subprocess.run([*CC, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                    *flags, "-x", "c", "-", "-o", exe], cwd=exe.parent,
-                   input=c, check=True, timeout=60)
+    build_c(exe, c, *flags)
 
 
 class RegexTests(unittest.TestCase):

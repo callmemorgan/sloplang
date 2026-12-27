@@ -1,16 +1,15 @@
 """Visitor-local byte snapshots and gzip/Zstandard decoding."""
 
 import gzip
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
+
 COMPILERS = ([ROOT / "build/slopc"], [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"])
 
 
@@ -21,10 +20,7 @@ def zstd(data):
 
 
 def build(exe, code):
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                    "-DSLOP_UNPACK_LIMIT=131072", "-x", "c", "-", "-lm", "-o", exe],
-                   cwd=exe.parent, input=code, check=True, timeout=60)
+    build_c(exe, code, "-DSLOP_UNPACK_LIMIT=131072")
 
 
 FOLD = b"""

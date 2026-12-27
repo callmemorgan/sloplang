@@ -2,17 +2,15 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import random
-import shlex
 import subprocess
 import tempfile
 import time
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT
 from lab import contracts, loan_check
 
 
@@ -396,8 +394,7 @@ class ViewLifetimes(unittest.TestCase):
                            f"fn main()->Unit = {{\nlet coin=Coin(words(1))\nfor i in 0..20 {{\n{calls}\n}}\n}}\n")
         self.assertEqual(run.returncode, 0, run.stderr)
         exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "views"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1", *SANITIZERS, "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", exe, "-lm"], input=run.stdout, check=True, timeout=120)
+        build_c(exe, run.stdout, "-O1", *SANITIZERS, timeout=120)
         run = subprocess.run([exe], capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stderr), (0, b""))
 

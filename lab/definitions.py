@@ -14,15 +14,8 @@ an unknown array can hold any value. Examples work every call out in full.
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
-if __package__:
-    from . import contracts, proof_calls, replay_terms, storage
-    from .induction import components, preorder
-else:
-    import contracts
-    import proof_calls
-    import replay_terms
-    import storage
-    from induction import components, preorder
+from . import contracts, proof_calls, replay_terms, storage
+from .induction import components, preorder
 
 
 # A body made of these is one value. Anything else gets a reason from REASONS.

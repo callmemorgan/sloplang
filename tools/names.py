@@ -142,6 +142,36 @@ class Module(File):
         return self.table[self.declared[index][0].kids[0].index] if index >= 0 else None
 
 
+def annotated(output, source):
+    """The tree that the compiler printed for a source, its names in order, and its shape."""
+    names, shape = [], []
+
+    def make_node(kind, start, end, kids):
+        shape.append((kind, len(kids)))
+        node = Node(kind, start, end, kids)
+        if not kids and kind == "NAME":
+            node.text = source[start:end].decode()
+            names.append(node)
+        return node
+
+    root = read_tree(output, len(source), make_node)
+    names.sort(key=lambda name: name.start)
+    for index, name in enumerate(names):
+        name.index = index
+    return root, names, shape
+
+
+def below(path, folder):
+    """The part of a path that comes after a folder, or None if it's somewhere else."""
+    folder = folder.rstrip(os.sep) + os.sep
+    return path[len(folder):] if path.startswith(folder) else None
+
+
+def hidden(rest):
+    """Whether a part of a path starts with a dot."""
+    return any(part.startswith(".") for part in rest.split(os.sep))
+
+
 class Program:
     """Modules reached from one or more files below the folder `root`. If someone chose that folder, imports start there."""
 
@@ -165,21 +195,7 @@ class Program:
                 raise Died("does_not_compile", text or f"the compiler exited with {result.returncode}") from None
             raise Problem("does_not_compile", MESSAGES.get(message, message), File(path, source), start, end)
 
-        names, shape = [], []
-
-        def make_node(kind, start, end, kids):
-            shape.append((kind, len(kids)))
-            node = Node(kind, start, end, kids)
-            if not kids and kind == "NAME":
-                node.text = source[start:end].decode()
-                names.append(node)
-            return node
-
-        root = read_tree(result.stdout, len(source), make_node)
-        names.sort(key=lambda name: name.start)
-        for index, name in enumerate(names):
-            name.index = index
-        self.trees[source] = root, names, shape
+        self.trees[source] = annotated(result.stdout, source)
         return self.trees[source]
 
     def label(self, path):
@@ -187,12 +203,12 @@ class Program:
         return prefix + os.path.relpath(path, folder)
 
     def standard(self, path):
-        return path.startswith(str(self.std) + os.sep)
+        return below(path, str(self.std)) is not None
 
     def bases(self, path):
         """Where a file's imports can start: its own folder, then each one above it, up to the root."""
         folder, found = os.path.dirname(path), []
-        while folder != self.root and folder.startswith(self.root.rstrip(os.sep) + os.sep):
+        while below(folder, self.root):
             found.append(folder)
             folder = os.path.dirname(folder)
         return [self.root, *found] if self.chosen else [*found, self.root]
@@ -213,7 +229,7 @@ class Program:
                 if not os.path.isfile(target) and target not in self.overlay:
                     option = "--std-root" if parts[0] == "std" else "--root"
                     self.miss("module_not_found", f"cannot find {'.'.join(parts)}. Check {option}", module, node.kids[0])
-                if base and not self.standard(target) and not target.startswith(base.rstrip(os.sep) + os.sep):
+                if base and not self.standard(target) and below(target, base) is None:
                     self.miss("module_outside_root", f"{'.'.join(parts)} is a link to a file outside {base}", module, node.kids[0])
                 uses.append((node, spelled, target))
         return uses
@@ -434,30 +450,43 @@ def listed(uses):
 def sources(root, inside=(), links=None):
     """Read each Slop file under a folder once. Skip hidden names, except the folders on the way to the files `inside`. In
     place of a file that cannot be read, give the error. Add every visible link and where it leads to `links`."""
-    seen, closed, waiting = set(), [], [root]
-    for top in waiting:
-        for folder, inner, names in os.walk(top, onerror=lambda error: closed.append((os.path.realpath(error.filename), error))):
-            # Following every path would take most of the time, and few are links.
-            real, linked = os.path.realpath(folder), {name for name in (*inner, *names) if os.path.islink(os.path.join(folder, name))}
-            for name in sorted(linked.intersection(inner)):
-                path = os.path.realpath(os.path.join(folder, name))
-                if path.startswith(root.rstrip(os.sep) + os.sep) and os.sep + "." in path[len(root.rstrip(os.sep)):] and path not in waiting:
-                    # A visible link can lead into a hidden folder.
-                    waiting.append(path)
-            if links is not None:
-                for name in sorted(linked):
-                    if not name.startswith("."):
-                        # It can go away in the meantime.
-                        with contextlib.suppress(OSError):
-                            links.append((os.path.join(folder, name), os.readlink(os.path.join(folder, name))))
-            inner[:] = sorted(name for name in inner if not name.startswith(".")
-                              or any(path.startswith(os.path.join(folder, name) + os.sep) for path in inside))
-            for name in sorted(names):
-                path = os.path.realpath(os.path.join(folder, name)) if name in linked else os.path.join(real, name)
-                if CONFINED and not path.startswith(root.rstrip(os.sep) + os.sep):
+    seen, closed, tops = set(), [], [root]
+    for top in tops:
+        waiting = [(top, os.path.realpath(top))]
+        while waiting:
+            folder, real = waiting.pop()
+            if CONFINED:
+                # The folder can have become a link in the meantime.
+                real = os.path.realpath(folder)
+            try:
+                with os.scandir(folder) as found:
+                    entries = sorted(found, key=lambda entry: entry.name)
+            except OSError as error:
+                closed.append((os.path.realpath(error.filename), error))
+                continue
+            inner, files = [], []
+            for entry in entries:
+                # What a folder holds is known without asking about each path. Only links need more.
+                linked, holds = entry.is_symlink(), is_folder(entry)
+                if linked and holds:
+                    path = os.path.realpath(entry.path)
+                    rest = below(path, root)
+                    if rest is not None and hidden(rest) and path not in tops:
+                        # A visible link can lead into a hidden folder.
+                        tops.append(path)
+                if linked and links is not None and not entry.name.startswith("."):
+                    # It can go away in the meantime.
+                    with contextlib.suppress(OSError):
+                        links.append((entry.path, os.readlink(entry.path)))
+                if holds:
+                    if not linked and (not entry.name.startswith(".") or any(below(path, entry.path) is not None for path in inside)):
+                        inner.append((entry.path, os.path.join(real, entry.name)))
+                elif entry.name.endswith(".slop") and not entry.name.startswith("."):
+                    files.append(os.path.realpath(entry.path) if linked else os.path.join(real, entry.name))
+            for path in files:
+                if CONFINED and below(path, root) is None:
                     continue
-                if name.endswith(".slop") and not name.startswith(".") and path not in seen \
-                        and (os.path.isfile(path) or not os.path.exists(path)):
+                if path not in seen and (os.path.isfile(path) or not os.path.exists(path)):
                     seen.add(path)
                     try:
                         if CONFINED and os.path.getsize(path) > LARGEST:
@@ -465,7 +494,15 @@ def sources(root, inside=(), links=None):
                         yield path, Path(path).read_bytes()
                     except OSError as error:
                         yield path, error
+            waiting += reversed(inner)
     yield from closed
+
+
+def is_folder(entry):
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
 
 
 # Declarations and imports

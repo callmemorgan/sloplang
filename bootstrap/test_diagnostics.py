@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_source
 
 
-ROOT = Path(__file__).resolve().parent.parent
 SLOPC = ROOT / "build/slopc"
 PREFIX = "// 🐉\r\n".encode()
 

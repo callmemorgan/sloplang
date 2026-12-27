@@ -2,20 +2,18 @@
 
 from itertools import permutations
 import json
-import os
 from pathlib import Path
 import random
 import re
-import shlex
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
 from bootstrap.test_ownership import ALLOC, FREE
 
 
-ROOT = Path(__file__).resolve().parents[1]
 COMPILER = compiler_path()
 INVENTORY = ROOT / "examples/inventory.slop"
 IMPORTS = """use std.map.{Map,Order,Entry,empty,put,lookup,size,clear,entry_at,put_by,lookup_by,by_usize}
@@ -34,11 +32,8 @@ def build(exe, source=None, *, trace=False):
     result = compile_map(source)
     if result.returncode or result.stderr:
         raise AssertionError(result.stderr)
-    cc = shlex.split(os.environ.get("CC", "cc"))
     flags = ["-DSLOP_VEC_TRACE"] if trace else []
-    subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                    "-pthread", "-I", ROOT / "bootstrap", *flags, "-x", "c", "-", "-lm", "-o", exe],
-                   input=result.stdout, check=True, timeout=90)
+    build_c(exe, result.stdout, *STRICT, *flags, timeout=90)
 
 
 class MapTests(unittest.TestCase):

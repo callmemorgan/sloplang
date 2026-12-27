@@ -13,25 +13,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lab import prove_successor as successor
+from lab.compiler_test import CompilerEdits
 from lab.test_prove_bounds import CC, build
-from tools.focus import declarations
 
 
 @unittest.skipUnless(successor.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
-class SuccessorProof(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.source = successor.compiler_source().encode()
-        cls.functions = {fn.children[0].text(cls.source): fn
-                         for fn in declarations(successor.DEFAULT_COMPILER, cls.source)
-                         if fn.kind == "function"}
-
-    def mutate(self, name, old, new):
-        fn = self.functions[name]
-        text = fn.text(self.source).replace("\r\n", "\n")
-        self.assertEqual(text.count(old), 1)
-        return self.source[:fn.start] + text.replace(old, new).encode() + self.source[fn.end:]
-
+class SuccessorProof(CompilerEdits, unittest.TestCase):
     def test_both_orders_and_widths(self):
         result = subprocess.check_output([sys.executable, "-m", "lab.prove_successor",
                                           "--compiler", "build/slopc"], cwd=successor.ROOT)
@@ -267,7 +254,7 @@ fn main()->Unit = f(arg(0),argc())
         # The first of these loops is in a block of its own.
         self.assertEqual(self.additions(f" let mut n=0\n if k>1 {{{loop} }}{loop}"), ("", 2))
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_counters_in_random_loops_never_pass_the_number_of_passes(self):
         rng = random.Random(32)
 
@@ -321,7 +308,7 @@ fn main()->Unit = f(arg(0),argc())
             ran = subprocess.run([build(code, tmp, False)], capture_output=True, timeout=20)
         self.assertEqual((ran.returncode, ran.stderr), (0, b""))
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_maximum_successor_and_checked_compiler(self):
         program = b"""
 fn each(lo hi:usize)->Unit = {
@@ -363,7 +350,7 @@ fn main()->Unit = {
                 self.assertIn(top, (2**32 - 1, 2**64 - 1))
                 self.assertEqual(values, [n for n in (1, 2, 3, top - 1, top) for _ in range(6)])
 
-    @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
+    @unittest.skipUnless(shutil.which(CC[0]), "no C11 compiler")
     def test_other_additions_still_signal_overflow(self):
         code = successor.native(successor.DEFAULT_COMPILER, b"""
 fn main(in src:[u8])->Unit = {

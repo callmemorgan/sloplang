@@ -64,8 +64,6 @@ pub fn num_from_i64(mut p:BigPool,v:i64)->Num = {
   Small(v)
 }
 
-pub fn num_from_usize(mut p:BigPool,v:usize)->Num = num_from_u64(mut p,u64(v),false)
-
 pub fn num_sign(in p:BigPool,n:Num)->i32 = match n {
   Small(v) => if v<0 then -1 else if v>0 then 1 else 0,
   Big(id) => if p.refs[id].neg then -1 else 1,
@@ -582,34 +580,9 @@ pub fn num_floor_mod(mut p:BigPool,a b:Num)->Num = {
 
 // Requires g > 0. Computes ceil(a / g) == -((-a) // g).
 pub fn num_ceil_div_pos(mut p:BigPool,a g:Num)->Num = {
-  match a {
-    Small(va) => match g {
-      Small(vg) => {
-        if va<=0 { return Small(va/vg) }
-        let q=va/vg
-        let rem=va%vg
-        return if rem==0 then Small(q) else num_add(mut p,Small(q),Small(1))
-      },
-      Big(ig) => {
-        if va<=0 { return Small(0) }
-        return Small(1)
-      },
-      Oversized => { return Oversized }
-    },
-    Big(ia) => (),
-    Oversized => { return Oversized }
-  }
-  let mut la=Vec[u32]()
-  let mut lg=Vec[u32]()
-  let na=extract_limbs(p,a,mut la)
-  let ng=extract_limbs(p,g,mut lg)
-  let mut q=Vec[u32]()
-  let mut r=Vec[u32]()
-  mag_divmod(la,lg,mut q,mut r)
-  if na || r.len==0 { return store_limbs(mut p,na,q) }
-  let mut q1=Vec[u32]()
-  mag_add_one(q,mut q1)
-  store_limbs(mut p,false,q1)
+  let opposite=num_neg(mut p,a)
+  let floor=num_floor_div(mut p,opposite,g)
+  num_neg(mut p,floor)
 }
 
 fn u64_gcd(a b:u64)->u64 = {
@@ -711,14 +684,6 @@ pub fn buf_push_usize(dst:Buffer,v:usize)->Unit = {
   let u=u64(v)
   buf_push_u32(dst,u32(u & 4294967295))
   buf_push_u32(dst,u32(u >> 32))
-}
-
-pub fn buf_push_i64(dst:Buffer,v:i64)->Unit = {
-  let neg=v<0
-  buf_push(dst,if neg then 1 else 0)
-  let mag=if v==(-9223372036854775807-1) then u64(small_max())+1 else u64(if neg then -v else v)
-  buf_push_u32(dst,u32(mag & 4294967295))
-  buf_push_u32(dst,u32(mag >> 32))
 }
 
 // Appends a canonical, self-delimiting binary representation of `n` to `dst`.

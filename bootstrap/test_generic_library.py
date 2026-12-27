@@ -2,11 +2,11 @@
 
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-from bootstrap.test_file_input import ROOT, build_c
+from bootstrap.program_test import PYTHON_COMPILER, ROOT, build_c
+from bootstrap.sources import compiler_path
 
 
 class GenericLibraryChecks:
@@ -136,11 +136,11 @@ fn main()->Unit = {
 
 
 class NativeGenericLibraryTests(GenericLibraryChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
 
 class PythonGenericLibraryTests(GenericLibraryChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

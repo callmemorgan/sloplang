@@ -1,6 +1,5 @@
 """Compile the examples on the language card and check the habits it warns about."""
 
-import os
 from pathlib import Path
 import re
 import shutil
@@ -8,8 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
-SLOPC = os.environ.get("SLOPC", ROOT / "build/slopc")
+from bootstrap.program_test import CC, ROOT
+from bootstrap.sources import compiler_path
+
+SLOPC = compiler_path()
 CARD = (ROOT / "design/card.md").read_text()
 MAIN = "\nfn main()->Unit = ()\n"
 USES = "use std.option.{Option}\n"
@@ -31,7 +32,7 @@ class CardTests(unittest.TestCase):
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         binary = self.root / "card"
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", binary],
+        subprocess.run([*CC, "-std=c11", "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", binary],
                        input=result.stdout, check=True, timeout=60)
         return subprocess.run([binary], capture_output=True, timeout=10)
 

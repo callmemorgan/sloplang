@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import cover
 from names import Binding, File, Problem, Program
-from rename import ROOT, complain, say, shown
+from rename import ROOT, complain, deliver, shown
 
 sys.path.append(str(ROOT))
 from lab.focus_proof import assumptions, permitted, show_argument  # noqa: E402
@@ -586,19 +586,8 @@ def main():
     except OSError as error:
         complain(args, Problem("usage", f"{shown(error.filename)}: {error.strerror}" if error.filename else str(error)), "receipt")
         return 2
-    try:
-        if args.json:
-            print(json.dumps(result, separators=(",", ":")), flush=True)
-        else:
-            report(result)
-            sys.stdout.flush()
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        return 141
-    except OSError as error:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        say(f"slop receipt: the report could not be written: {error.strerror}")
-        return 2
+    if (status := deliver("receipt", args, result, report)) is not None:
+        return status
     return int(result["failed"])
 
 

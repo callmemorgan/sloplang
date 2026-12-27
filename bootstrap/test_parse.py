@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -8,10 +7,8 @@ from unittest.mock import patch
 from lark import Token
 
 from bootstrap.parse import PARSER_SOURCE, ParseError, as_json, front_end_source, parse, self_check
+from bootstrap.program_test import ROOT
 from bootstrap.seed import PARSER, SOURCE, emit_c
-
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def shape(node):

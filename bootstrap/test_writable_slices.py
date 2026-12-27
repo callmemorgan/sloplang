@@ -6,14 +6,13 @@ import os
 from pathlib import Path
 import random
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT
 
 
 ZIG = os.environ.get("ZIG", "zig")
@@ -291,10 +290,7 @@ class WritableSlices(unittest.TestCase):
 
     def build(self, source, *flags):
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic", *flags,
-                        "-I", ROOT / "bootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", exe],
-                       input=self.compile(source), check=True, timeout=120)
+        build_c(exe, self.compile(source), "-O1", *STRICT, *flags, timeout=120)
         return exe
 
     def outputs(self, source, *args):

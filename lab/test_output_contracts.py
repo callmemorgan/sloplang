@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import (output_logic, test_byte_contracts as binary, test_focus_proof as focus,
                  test_induction as induction, verified)
 
@@ -341,7 +341,7 @@ fn main()->Unit ensures stdout=="xxy" = { f(true)
             self.verify(ECHO, "output_model", cache=cache)
             with self.assertRaises(verified.Failure) as error:
                 command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry)
-                verified.confirm(command, report["revision"], output=report["output"])
+                verified.confirm(command, report["revision"], report)
             self.assertEqual(error.exception.fields["code"], "stale_context")
         wrong = ECHO.replace("write_byte(c)", "write_byte(c +% 1)")
         self.assertEqual(self.verify(wrong, "postcondition", cache=cache), self.verify(wrong, "postcondition"))

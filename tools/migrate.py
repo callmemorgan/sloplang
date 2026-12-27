@@ -1,6 +1,7 @@
 """Preview source changes and review notes between Slop releases."""
 
 import argparse
+import gc
 import json
 import os
 from pathlib import Path
@@ -262,11 +263,12 @@ def propose(module, rule, sites):
             if module.source[start:end] != text]
 
 
-def migrate(compiler, path, source, steps):
+def migrate(compiler, path, source, steps, trees=None):
     """Each rule sees the result of earlier rules. Edits in the report are
-    replayable in order, with byte ranges relative to that point in the file."""
+    replayable in order, with byte ranges relative to that point in the file.
+    Files that share their imports can share `trees` too."""
     root = rename.repository(path)
-    program = names.Program(compiler, root, str(ROOT / "std"))
+    program = names.Program(compiler, root, str(ROOT / "std"), trees=trees)
     edits, notes = [], []
     module = original = parse(program, path, source)
     resolved = False
@@ -348,10 +350,10 @@ def run(args):
         source = Path(path).read_bytes()
         if not names.QUOTED.sub(lambda m: b"" if m[0].startswith(b"//") else m[0], source).strip():
             continue
-        original, after, changes, found = migrate(compiler, path, source, steps)
+        original, after, changes, found = migrate(compiler, path, source, steps, before.trees)
         notes.extend(found)
         if after != source:
-            if migrate(compiler, path, after, steps)[1] != after:
+            if migrate(compiler, path, after, steps, before.trees)[1] != after:
                 raise ValueError(f"rules would change {file} again on a second run")
             before.modules[path] = original
             changed[path] = after
@@ -392,6 +394,8 @@ def main():
     parser.add_argument("--json", action="store_true", help="print edits and notes as JSON")
     parser.add_argument("paths", nargs="*", metavar="PATH",
                         help="file or directory to search for .slop files (defaults to the current directory)")
+    # Trees point at their names until the end, so looking for garbage finds none.
+    gc.disable()
     try:
         return run(parser.parse_args())
     except (OSError, ValueError, fmt.Failed, names.Problem) as error:

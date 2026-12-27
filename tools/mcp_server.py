@@ -16,7 +16,6 @@ import re
 import secrets
 import select
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -29,7 +28,7 @@ from edits import Code, above, applied, covered, edited, empty, ending
 from fmt import Failed, discard, stage
 import holes
 import names
-from names import QUOTED, USE, Binding, File, Problem, Program, sources
+from names import QUOTED, USE, Binding, File, Problem, Program, below, sources
 import receipt
 import refs
 from rename import explain, swap
@@ -201,7 +200,7 @@ class Project:
     def inside(self, path, kind="file"):
         """The real path of something below the root. Neither `..` nor a link can lead out."""
         real = os.path.realpath(os.path.join(self.root, path))
-        if real != self.root and not real.startswith(self.root.rstrip(os.sep) + os.sep):
+        if real != self.root and below(real, self.root) is None:
             raise Problem("outside_root", f"{path} is outside the root")
         if kind == "file" and not os.path.isfile(real) or kind == "any" and not os.path.exists(real):
             raise Problem("not_found", f"there is no {'file' if kind == 'file' or path.endswith('.slop') else 'folder'} {path}")
@@ -245,8 +244,8 @@ class Project:
     def label(self, path):
         """The short name of a file, which every tool accepts too."""
         for folder, prefix in ((self.root, ""), (self.std, self.library)):
-            if path.startswith(folder.rstrip(os.sep) + os.sep):
-                return prefix + os.path.relpath(path, folder)
+            if (rest := below(path, folder)) is not None:
+                return prefix + rest
         return "." if path == self.root else path
 
     def short(self, data):
@@ -338,7 +337,8 @@ class Project:
         chosen, unread, owners, found = self.slop(file, True) if file else None, [], [], {}
         meanings = list(self.meanings(name, chosen))
         for files, owner, part in meanings:
-            mention, member = (re.compile(rb"(?<!\w)%s(?!\w)" % re.escape((word or owner).encode(errors="replace"))) for word in (owner, part))
+            # The regex starts with the name itself, so Python can jump to it.
+            mention, member = (re.compile(rb"%s(?<!\w%s)(?!\w)" % (word, word)) for word in (re.escape((word or owner).encode(errors="replace")) for word in (owner, part)))
             for library in (False, True):
                 here = [(path, source) for path, source in self.now[library].items() if (files is None or path in files) and mention.search(source)]
                 self.parse(here)
@@ -528,7 +528,7 @@ class Tools:
         chosen = None if chosen == project.root else chosen
 
         def inside(file):
-            return chosen is None or file == chosen or file.startswith(chosen.rstrip(os.sep) + os.sep)
+            return chosen is None or file == chosen or below(file, chosen) is not None
         # std/core.slop has the code of some functions of the language. Nobody can import it.
         core, comments, known = os.path.join(project.std, "core.slop"), {}, built_in.signatures()
         found, unread = [], [(0, project.label(file), message) for file, message in project.closed.items() if inside(file)]
@@ -1005,7 +1005,7 @@ class Tools:
             symbol = self.project.spelled(symbol, path)
         else:
             path, _, symbol = self.only(symbol)
-            if not path.startswith(self.project.root.rstrip(os.sep) + os.sep):
+            if below(path, self.project.root) is None:
                 raise Problem("outside_root", f"{symbol} is part of the standard library, which isn't in this project")
         before = self.files()
         try:
@@ -1046,7 +1046,7 @@ class Tools:
         """The Slop files and links below the root, like slop changes reads them from Git."""
         root = self.project.root
         # A library in the project has its own old and new version too, wherever it is.
-        known = {**self.project.now[False], **{path: source for path, source in self.project.now[True].items() if path.startswith(root.rstrip(os.sep) + os.sep)}}
+        known = {**self.project.now[False], **{path: source for path, source in self.project.now[True].items() if below(path, root)}}
         found = {os.path.relpath(path, root): ("file", source) for path, source in known.items()}
         for path, _ in self.project.links:
             real = os.path.realpath(path)
@@ -1175,20 +1175,20 @@ class Tools:
 
     def declaring(self, name):
         """The files of the project that declare a name, with the declaration. If there are none, also why."""
-        root, last = self.project.root.rstrip(os.sep) + os.sep, spell(name)[-1]
+        last = spell(name)[-1]
         try:
             rows = self.project.find(name)[0]
         except Problem as problem:
             if problem.code != "unknown_name":
                 raise
             return {}, str(problem)
-        found = {path[len(root):]: row for path, _, row, _ in rows if path.startswith(root) and row.name == last}
+        found = {rest: row for path, _, row, _ in rows if (rest := below(path, self.project.root)) and row.name == last}
         path, _, row, _ = rows[0]
         return found, None if found else f"{last} is only a part of {row.name}. Pass symbol {row.name}" if row.name != last else f"{last} is in the standard library ({self.project.label(path)}), which slop_edit doesn't change"
 
     def place(self, edit, names, before, made):
         """The file that an edit is about, as a path from the root. Its code can declare some names."""
-        project, symbol, root = self.project, edit.get("symbol"), self.project.root.rstrip(os.sep) + os.sep
+        project, symbol = self.project, edit.get("symbol")
         old = edit.get("old_text", "").replace("\r\n", "\n").encode()
 
         def text(path, row=None):
@@ -1229,13 +1229,13 @@ class Tools:
 
     def new(self, edit, name, path, names, before, made):
         """Where a path leads that isn't a file yet: to a file whose path ends like that, or to a new one."""
-        project, root = self.project, self.project.root.rstrip(os.sep) + os.sep
+        project = self.project
         if why := project.closed.get(os.path.join(project.root, path)):
             raise Problem("not_readable", f"{name}: {why}")
         if path.split(os.sep)[0] == "std" and project.library == "std/":
             raise Problem("outside_root", "std/ is the standard library, which slop_edit doesn't change")
         # The end of a path is enough, unless this could be a new file. Every program has a main, so that says nothing.
-        like = [] if name.startswith("./") else [one[len(root):] for one in project.ending(project.parts(name)) if one.startswith(root)]
+        like = [] if name.startswith("./") else [rest for one in project.ending(project.parts(name)) if (rest := below(one, project.root))]
         about = edit.get("symbol") or "old_text" in edit
         if len(like) == 1:
             rows = project.declarations(like[0], made[like[0]].new if like[0] in made else before[like[0]][1])
@@ -1621,7 +1621,7 @@ class Tools:
                     unchecked.append({"file": path, "message": found[0]["message"] + self.above(work.new.missing[path]), "blind": True})
                 elif not (compare and row["blocks"] and path in changed and path in work.new.files and path not in work.new.missing and anywhere(path)):
                     unchecked.append({"file": path, "message": row["message"], **({"blind": True} if compare and row["blocks"] and path in changed else {})})
-            unchecked += [{"file": self.project.label(path), "message": message} for path, message in self.project.closed.items() if path.startswith(self.project.root.rstrip(os.sep) + os.sep)]
+            unchecked += [{"file": self.project.label(path), "message": message} for path, message in self.project.closed.items() if below(path, self.project.root)]
             waiting = []
             for key, (base, file) in plans[work.new].items():
                 if isinstance(file, dict):
@@ -1953,7 +1953,7 @@ class Server:
             if isinstance(id, bool) or not isinstance(id, (str, int, float)) or id not in self.open:
                 return
             self.cancelled.add(id)
-            if self.current == id:
+            if self.current == id and self.tools:
                 self.tools.stop()
 
     def call(self, name, arguments):

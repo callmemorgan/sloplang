@@ -337,15 +337,5 @@ class Calls:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import byte_logic, chunk_logic, data_types, definitions, output_logic, static_calls, storage
-    from .contracts import Call, Marker, Slice, WRITABLE, update
-else:
-    import byte_logic
-    import chunk_logic
-    import data_types
-    import definitions
-    import output_logic
-    import static_calls
-    import storage
-    from contracts import Call, Marker, Slice, WRITABLE, update
+from . import byte_logic, chunk_logic, data_types, definitions, output_logic, static_calls, storage
+from .contracts import Call, Marker, Slice, WRITABLE, update

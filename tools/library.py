@@ -52,8 +52,7 @@ def validate(command, report, spec, path, *, destination=None):
     else:
         from lab import x86_proof
         report["executable_proof"] = x86_proof.validate(raw, spec)
-    verified.confirm(command, report["revision"], storage=report.get("storage"),
-                     output=report.get("output"), parallel=report.get("parallel"))
+    verified.confirm(command, report["revision"], report)
     if path.is_symlink() or path.read_bytes() != raw:
         raise verified.Failure("stale_context", "library changed during validation")
     verified.confirm_proof(report)
@@ -124,7 +123,7 @@ def main():
     args = verified.parse_build_args(parser)
     try:
         report = build(args.file, args.export, root=args.root, std_root=args.std_root,
-                       compiler=os.environ.get("SLOPC", ROOT / "build/slopc"),
+                       compiler=os.environ.get("SLOPC") or ROOT / "build/slopc",
                        output=args.output, recheck=args.recheck, proof=args.proof, no_z3=args.no_z3)
         verified.human(verified.describe(report, args.json), sys.stdout)
     except verified.Failure as exc:

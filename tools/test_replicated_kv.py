@@ -3,16 +3,15 @@
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 import errno
+from functools import partial
 import itertools
 import os
-from pathlib import Path
 import random
 import re
 import selectors
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 from typing import NamedTuple
@@ -20,8 +19,7 @@ import unittest
 
 from tools import test_replicated_log
 from tools.test_linearize import PLAYER, Call, commands, register
-from tools.test_replicated_log import MEMORY, ROOT, compile_program
-from tools.test_sim import COUNT
+from tools.test_replicated_log import ROOT, compile_program
 
 
 RAFT, STORE, NODE = (f"examples/replicated_kv/{name}.slop" for name in ("raft", "store", "node"))
@@ -326,16 +324,7 @@ pub fn is_confirmed(raft:Raft,round:usize)->Bool !{state} = has_lease(raft) || m
 ]
 
 
-def edited(folder, edits=()):
-    """Copy the example and its test and change them."""
-    for file in (RAFT, STORE, NODE, TEST):
-        (folder / file).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / file, folder / file)
-    for file, old, new in edits:
-        text = (folder / file).read_text()
-        assert text.count(old) == 1, (file, old, text.count(old))
-        (folder / file).write_text(text.replace(old, new))
-    return folder
+edited = partial(test_replicated_log.edited, files=(RAFT, STORE, NODE, TEST))
 
 
 def tabs(text):
@@ -562,15 +551,7 @@ class Live(test_replicated_log.Live):
 
     def finish(self):
         """End the servers in good order and compare what they know with the answers."""
-        for server in self.servers:
-            server.stdin.close()
-        for i, server in enumerate(self.servers):
-            while os.read(server.stdout.fileno(), 65536):
-                pass
-            self.servers[i] = None
-            self.close(server)
-            assert server.returncode == 0, (server.returncode, (self.folder / f"{i}.errors").read_text())
-        assert self.agree(), self.logs()
+        self.end()
         known = self.logs()[0]
         for caller in self.callers:
             # A request without an answer can also be the last one that counts.
@@ -666,33 +647,14 @@ class Quiet(test_replicated_log.Quiet):
         return [read_files(self.state(i)) for i in range(self.nodes)]
 
 
-class ReplicatedKvTests(unittest.TestCase):
-    maxDiff = 4000
+class ReplicatedKvTests(test_replicated_log.RealServers, unittest.TestCase):
+    example, parity, edited = "replicated_kv", PARITY, staticmethod(edited)
 
     @classmethod
     def setUpClass(cls):
-        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="slop kv "))).resolve()
-        cls.states = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="slop kv ", dir=MEMORY))).resolve()
-        cls.pool = cls.enterClassContext(ThreadPoolExecutor(max(4, min(8, os.cpu_count() or 4))))
-        (cls.work / "parity.slop").write_text(PARITY)
+        super().setUpClass()
         (cls.work / "player.slop").write_text(PLAYER)
-        edited(cls.work)
-        # Each server that stops in a save gets the same signal as one that is stopped from outside.
-        hook = b"#include <signal.h>\n" + COUNT.replace(b"_exit(80)", b"raise(SIGKILL)")
-        real = ROOT / "examples/replicated_kv.slop"
-        cls.builds = {
-            "real": cls.pool.submit(compile_program, real, ROOT, cls.work / "real"),
-            "mortal": cls.pool.submit(compile_program, real, ROOT, cls.work / "mortal", hook),
-            "test": cls.pool.submit(compile_program, ROOT / TEST, ROOT, cls.work / "simulation"),
-            "parity": cls.pool.submit(compile_program, cls.work / "parity.slop", cls.work, cls.work / "parity"),
-            "player": cls.pool.submit(compile_program, cls.work / "player.slop", cls.work, cls.work / "player"),
-        }
-
-    def program(self, name):
-        return self.builds[name].result()
-
-    def folder(self):
-        return Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.states)))
+        cls.builds["player"] = cls.pool.submit(compile_program, cls.work / "player.slop", cls.work, cls.work / "player")
 
     def run_real(self, state, lines=b"", node=0, nodes=1, limit=1000, program="real", spare=False, **settings):
         command = [self.program(program), state, str(node), str(nodes), str(limit)]
@@ -1546,12 +1508,6 @@ class ReplicatedKvTests(unittest.TestCase):
             self.assertEqual(files_of(state), files_of(want), f"after a stop before step {stop}")
         self.assertGreater(recovered_pairs, 0)
         self.assertGreater(min(newer[True], newer[False]), 15, newer)
-
-    def check_failure(self, run, state, problem, code=0):
-        """Nobody has heard anything from this server."""
-        if code:
-            problem += b": " + os.strerror(code).encode()
-        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", os.fsencode(state) + b": %s\n" % problem))
 
     def refuses(self, state, log, snapshot):
         """Does the program stop and leave both files as they are?"""

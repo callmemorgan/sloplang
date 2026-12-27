@@ -1,7 +1,6 @@
 """Slice proofs for whole words, rejected edits and a native trace that checks every word of the heap."""
 
 from collections import Counter
-import random
 import unittest
 from unittest import mock
 
@@ -112,7 +111,8 @@ def answers(data, seen):
     for o in range(0, len(data), 8):
         op, a, x, y, z = data[o], data[o+1] % 8, *data[o+3:o+6]
         w, b = WIDTHS[a//2], a//2*2+data[o+2] % 2
-        (at, size, cap), (at2, size2, cap2) = to, source = slots[a], slots[b]
+        to = at, size, cap = slots[a]
+        at2, size2, cap2 = slots[b]
         op, extra = 0 if size > 900 else op % 10, 0
         content = [heap[at2+i*w:at2+i*w+w] for i in range(size2)]
         if op in (0, 9):

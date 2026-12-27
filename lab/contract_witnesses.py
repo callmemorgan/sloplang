@@ -204,11 +204,5 @@ class Diagnostics:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import contracts, definitions, storage
-    from .contracts import Function, Rejected, Replay, Slice, values
-else:
-    import contracts
-    import definitions
-    import storage
-    from contracts import Function, Rejected, Replay, Slice, values
+from . import contracts, definitions, storage
+from .contracts import Function, Rejected, Replay, Slice, values

@@ -42,8 +42,7 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-cert-") as work:
             candidate = Path(work)/"proof"
             candidate.write_bytes(data)
-            verified.confirm(command, report["revision"], storage=report.get("storage"),
-                             output=report.get("output"), parallel=report.get("parallel"))
+            verified.confirm(command, report["revision"], report)
             protect(report, output)
             if certificates.read(candidate) != data:
                 raise verified.Failure("stale_context", "certificate changed before installation")
@@ -67,7 +66,7 @@ def main():
     dest.add_argument("--recheck", type=Path, help="regenerate every question and check the proof without solver queries")
     args = parser.parse_args()
     try:
-        report = certify(args.file, compiler=os.environ.get("SLOPC", ROOT / "build/slopc"),
+        report = certify(args.file, compiler=os.environ.get("SLOPC") or ROOT / "build/slopc",
                          output=args.output, recheck=args.recheck, root=args.root, std_root=args.std_root,
                          target=args.target, library=args.library, no_z3=args.no_z3)
         if args.json:

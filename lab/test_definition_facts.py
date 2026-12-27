@@ -10,7 +10,7 @@ from collections import Counter
 from unittest.mock import patch
 import unittest
 
-from lab import certificates, definitions, evaluate, test_definitions as programs, verified
+from lab import definitions, evaluate, test_definitions as programs
 from lab.focus_proof import Failure
 
 

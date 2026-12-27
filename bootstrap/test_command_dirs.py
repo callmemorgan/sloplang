@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 
 
 SLOPC = compiler_path()

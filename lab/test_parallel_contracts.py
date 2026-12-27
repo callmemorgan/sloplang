@@ -8,7 +8,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import (contracts, focus_proof, prove_chunks, test_byte_contracts as binary,
                  test_focus_proof as focus, test_induction as induction, verified)
 
@@ -229,7 +229,7 @@ fn main()->usize ensures out==0 = {
             self.verify(ECHO, "chunk_model", cache=cache)
             with self.assertRaises(verified.Failure):
                 verified.confirm(verified.command_for(focus.SLOPC, focus.ROOT, self.entry),
-                                 proof["revision"], parallel=proof["parallel"])
+                                 proof["revision"], proof)
         bad = ECHO.replace("out==part.len", "out<=part.len")
         issue = self.verify(bad, "postcondition", cache=cache)
         self.assertEqual(issue, self.verify(bad, "postcondition"))

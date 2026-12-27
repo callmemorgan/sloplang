@@ -1,14 +1,12 @@
 """Exercise guarded byte reads in the native compiler without a solver."""
 
-import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT
+from bootstrap.program_test import ROOT, build_c
 
 
 class GuardedReads(unittest.TestCase):
@@ -26,14 +24,11 @@ class GuardedReads(unittest.TestCase):
         return result.stdout
 
     def compare(self, code, cases, failure=False):
-        cc = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as tmp:
             for keep in (False, True):
                 exe = Path(tmp) / ("checked" if keep else "optimized")
                 flags = ["-DSLOP_KEEP_CHECKS"] if keep else []
-                subprocess.run([*cc, "-std=c11", "-O2", "-Ibootstrap", "-pthread", *flags,
-                                "-x", "c", "-", "-lm", "-o", exe], cwd=ROOT, input=code,
-                               check=True, timeout=60)
+                build_c(exe, code, *flags)
                 for data, expected in cases:
                     with self.subTest(keep=keep, data=data[:20], length=len(data)):
                         run = subprocess.run([exe], input=data, capture_output=True, timeout=5)

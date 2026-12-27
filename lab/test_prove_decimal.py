@@ -15,24 +15,12 @@ from unittest.mock import patch
 
 from bootstrap.test_compiler import build_native
 from lab import prove_decimal as decimal
+from lab.compiler_test import CompilerEdits
 from tools.diagnostics import Diagnostic
 
 
 @unittest.skipUnless(decimal.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
-class DecimalProof(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.source = decimal.compiler_source().encode()
-        cls.functions = {fn.children[0].text(cls.source): fn
-                         for fn in decimal.declarations(decimal.DEFAULT_COMPILER, cls.source)
-                         if fn.kind == "function"}
-
-    def mutate(self, name, old, new):
-        fn = self.functions[name]
-        text = fn.text(self.source).replace("\r\n", "\n")
-        self.assertEqual(text.count(old), 1)
-        return self.source[:fn.start] + text.replace(old, new).encode() + self.source[fn.end:]
-
+class DecimalProof(CompilerEdits, unittest.TestCase):
     def test_both_functions_at_both_widths(self):
         proc = subprocess.run([sys.executable, "-m", "lab.prove_decimal", "--compiler", "build/slopc"],
                               cwd=decimal.ROOT, capture_output=True, check=True)
@@ -115,7 +103,7 @@ class DecimalProof(unittest.TestCase):
             data = self.mutate(name, old, new)
             out, error = StringIO(), StringIO()
             with (self.subTest(name=name), patch.object(sys, "argv", ["prove_decimal"]),
-                  patch.object(decimal, "compiler_source", return_value=data.decode()),
+                  patch.object(decimal.scan, "compiler_source", return_value=data.decode()),
                   redirect_stdout(out), redirect_stderr(error)):
                 self.assertEqual(decimal.main(), 1)
                 self.assertEqual(out.getvalue(), "")

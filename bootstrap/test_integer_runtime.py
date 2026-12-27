@@ -1,9 +1,7 @@
 """Compare checked integer arithmetic with Python's unbounded integers."""
 
-import os
 import platform
 import re
-import shlex
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +9,8 @@ from itertools import product
 from math import isqrt
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from bootstrap.program_test import CC, ROOT, STRICT, build_c
+
 HARNESS = rb"""
 #include "runtime.h"
 #include <setjmp.h>
@@ -81,9 +80,7 @@ def operands(low, high):
 
 
 def compile_harness(exe, source):
-    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-pedantic", "-Ibootstrap",
-                    "-x", "c", "-", "-o", exe], cwd=ROOT, input=source, check=True, timeout=60)
+    build_c(exe, source, *STRICT)
 
 
 # Exercise the freestanding guards even on builders without Zig.
@@ -134,8 +131,7 @@ class IntegerRuntimeTests(unittest.TestCase):
                         self.assertEqual(line, reference(a, b, low, high), (name, a, b))
 
     def test_fallible_builtins_stay_out_of_checked_machine_code_and_wasm(self):
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        macros = subprocess.check_output([*cc, "-dM", "-E", "-x", "c", "-"], input=b"", timeout=60)
+        macros = subprocess.check_output([*CC, "-dM", "-E", "-x", "c", "-"], input=b"", timeout=60)
         # Inspect just the two macro expansions, before the optimizer can
         # turn a comparison into a flag check or vice versa.
         source = b"""
@@ -146,7 +142,7 @@ SLOP_FALLIBLE_INTS(Unsigned, uint64_t, u64)
         for name in ("", "__wasm__", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_LIBRARY", "SLOP_VERIFIED_COMMAND"):
             with self.subTest(define=name):
                 define = f"#define {name} 1\n".encode() if name else b""
-                code = subprocess.check_output([*cc, "-std=c11", "-Ibootstrap", "-E", "-P", "-x", "c", "-"],
+                code = subprocess.check_output([*CC, "-std=c11", "-Ibootstrap", "-E", "-P", "-x", "c", "-"],
                                                cwd=ROOT, input=define + source, timeout=60)
                 body = code[code.index(b"slop_try_Signed_add"):]
                 for op in (b"add", b"sub", b"mul"):
@@ -158,8 +154,7 @@ SLOP_FALLIBLE_INTS(Unsigned, uint64_t, u64)
 
     @unittest.skipUnless(platform.machine() in ("x86_64", "aarch64"), "knows only two instruction sets")
     def test_signed_products_need_no_division(self):
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        macros = subprocess.run([*cc, "-dM", "-E", "-x", "c", "-"], input=b"", stdout=subprocess.PIPE, check=True, timeout=60)
+        macros = subprocess.run([*CC, "-dM", "-E", "-x", "c", "-"], input=b"", stdout=subprocess.PIPE, check=True, timeout=60)
         if b"__SIZEOF_INT128__" not in macros.stdout:
             self.skipTest("32-bit programs compare signed operands with the limits")
         code = b"""
@@ -170,7 +165,7 @@ int64_t product(int64_t a, int64_t b) { return slop_int_i64_mul(a, b); }
         for name in ("", "SLOP_WASM_STANDALONE", "SLOP_VERIFIED_LIBRARY", "SLOP_VERIFIED_COMMAND"):
             with self.subTest(define=name):
                 define = f"#define {name} 1\n".encode() if name else b""
-                assembly = subprocess.run([*cc, "-std=c11", "-O2", "-Ibootstrap", "-S",
+                assembly = subprocess.run([*CC, "-std=c11", "-O2", "-Ibootstrap", "-S",
                                            "-x", "c", "-", "-o", "-"], cwd=ROOT, input=b'#include "runtime.h"\n' + define + code,
                                           stdout=subprocess.PIPE, check=True, timeout=60).stdout.decode()
                 body = assembly[assembly.index("product:"):]

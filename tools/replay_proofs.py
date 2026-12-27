@@ -129,43 +129,12 @@ class NativeRecorder(certificates.Evidence):
         self.budget.use(len(nodes))
         return key, nodes, variables
 
-    def optional(self, fn, site, facts, kind, ask):
-        before = self.mark_split()
-        matched = False
-        try:
-            key, nodes, _ = self.question(fn, site, facts)
-            row = self.questions[self.count-1] if self.count <= len(self.questions) else {}
-            if type(row) is dict and row.get("question") == key and kind in row:
-                matched = True
-                self._row_kind(row)
-                self.asked.append({"question": key, "checker": self._checker(), "nodes": [list(n) for n in nodes]})
-                self.witnesses += int(kind == "witness")
-                return True
-        except kernel.Invalid as exc:
-            if matched:
-                certificates.reject(f"invalid evidence for question {self.count} in {fn.name}. {exc}")
-        except verified.Failure:
-            if matched:
-                raise
-        self.rewind_split(before)
-        return False
-
-    def replay(self, fn, site, facts):
-        try:
-            key, nodes, _ = self.question(fn, site, facts)
-            if self.count > len(self.questions):
-                certificates.reject(f"missing question {self.count} for {fn.name}")
-            row = self.questions[self.count-1]
-            if type(row) is not dict or row.get("question") != key:
-                certificates.reject(f"question {self.count} does not match {fn.name}")
-            kind = self._row_kind(row)
-            self.asked.append({"question": key, "checker": self._checker(), "nodes": [list(n) for n in nodes]})
-            if kind == "witness":
-                self.witnesses += 1
-                return True
-            return None
-        except kernel.Invalid as exc:
-            certificates.reject(f"invalid evidence for question {self.count} in {fn.name}. {exc}")
+    def check(self, nodes, row):
+        """Leave the decision to the native kernel. Replay itself only needs to know what the row claims."""
+        witness = self._row_kind(row) == "witness"
+        self.asked.append({"question": row["question"], "checker": self._checker(), "nodes": [list(n) for n in nodes]})
+        self.witnesses += int(witness)
+        return witness
 
 
 def replay_native(proof, sources, bits, compiler, verifier):
@@ -212,7 +181,7 @@ def replay_native(proof, sources, bits, compiler, verifier):
 def replay(proof, sources, bits, *, compiler=None, verifier=None):
     """Return why a proof was left out and why it failed. Both are empty when it replays."""
     if verifier is not None:
-        return replay_native(proof, sources, bits, compiler or Path(os.environ.get("SLOPC", ROOT/"build/slopc")), verifier)
+        return replay_native(proof, sources, bits, compiler or Path(os.environ.get("SLOPC") or ROOT/"build/slopc"), verifier)
     try:
         source, target, width, library = locate(proof, sources)
     except ValueError as exc:
@@ -242,7 +211,7 @@ def main():
     proofs, sources = find(args.folder)
     if not proofs:
         parser.error(f"found no proofs in {args.folder}")
-    compiler = Path(os.environ.get("SLOPC", ROOT/"build/slopc"))
+    compiler = Path(os.environ.get("SLOPC") or ROOT/"build/slopc")
     try:
         bits = word_size(compiler)
     except (verified.Failure, OSError) as exc:

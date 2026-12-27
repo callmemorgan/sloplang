@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import unittest
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import focus_proof, test_focus_proof as focus, test_induction as loops, test_storage as storage
 from lab.test_slice_contracts import unpack
 from tools import certify

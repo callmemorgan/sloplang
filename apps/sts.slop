@@ -1,5 +1,6 @@
 // Parse each file named in a list and describe the trees, or bind them too
 // and describe the symbols.
+use apps.common.mark.{unmark}
 use apps.ts.binder.{B,bind_file,declared,sym,spelling}
 use apps.ts.graph.{graph}
 use apps.ts.parser.{Parsed,parse}
@@ -11,12 +12,6 @@ use std.io.{read}
 
 fn ends(path tail:Bytes)->Bool !{} = path.len>=tail.len && path[path.len-tail.len..path.len]==tail
 fn ambient(path:Bytes)->Bool = ends(path,".d.ts") || ends(path,".d.mts") || ends(path,".d.cts")
-
-// TypeScript drops a byte order mark before it counts positions.
-fn unmarked(src:Bytes)->Bytes = {
-  if src.len>=3 && src[0]==239 && src[1]==187 && src[2]==191 { return src[3..src.len] }
-  src
-}
 
 fn mix(h:u32,x:usize)->u32 !{} = h*%16777619+%u32(x)
 fn mix_text(seed:u32,text:Bytes)->u32 = {
@@ -186,7 +181,8 @@ fn main()->usize = {
     }
   }
   if mode=="tree" || mode=="bind" || mode=="graph" {
-    let t=parse(unmarked(list),starts,parts,names,near,ends(arg(1),".tsx"),ambient(arg(1)))
+    // TypeScript drops a byte order mark before it counts positions.
+    let t=parse(unmark(list),starts,parts,names,near,ends(arg(1),".tsx"),ambient(arg(1)))
     if mode=="graph" { print_bytes(buf_bytes(graph(bind_file(t.p,t.root,t.module,ambient(arg(1))),t.root))) }
     else { describe(t,arg(1),mode=="bind",true) }
     return 0
@@ -205,7 +201,7 @@ fn main()->usize = {
         Err(e) => { err_line(path) },
         Ok(src) => {
           let t0=monotonic_ms()
-          let t=parse(unmarked(src),starts,parts,names,near,ends(path,".tsx"),ambient(path))
+          let t=parse(unmark(src),starts,parts,names,near,ends(path,".tsx"),ambient(path))
           let t1=monotonic_ms()
           bytes=bytes+src.len
           nodes=nodes+word_len(t.p.n)/8

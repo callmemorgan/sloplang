@@ -9,7 +9,8 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.test_file_input import ROOT, build_c
+from bootstrap.program_test import PYTHON_COMPILER, ROOT, build_c
+from bootstrap.sources import compiler_path
 
 
 HIDE_SORT = 1 | 32
@@ -376,7 +377,7 @@ class RuleChecks:
 
 
 class NativeRuleTests(RuleChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [compiler_path()]
 
     def test_wasi_rejects_rule_scan(self):
         source = b'fn main()->Unit = { let t = scan_tree_rules(".",8,1,4,0,"") }'
@@ -463,7 +464,7 @@ class UnreadRuleTests(unittest.TestCase):
 
 
 class PythonRuleTests(RuleChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 class RuleRuntimeTests(unittest.TestCase):

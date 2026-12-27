@@ -34,13 +34,13 @@ class SeedToolTests(unittest.TestCase):
 
     def test_compiler_files_exclude_hidden_editor_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            folder = Path(tmp, "compiler")
+            folder.mkdir()
             for name in ("tokenizer.slop", "parser.slop", "visible.slop", ".hidden.slop", "._parser.slop"):
-                (root / name).touch()
-            (root / ".#parser.slop").symlink_to(root / "missing.slop")
-            with mock.patch.object(sources, "SOURCE", root / "tokenizer.slop"):
-                self.assertEqual([p.name for p in sources.compiler_files()],
-                                 ["tokenizer.slop", "parser.slop", "visible.slop"])
+                (folder / name).touch()
+            (folder / ".#parser.slop").symlink_to(folder / "missing.slop")
+            self.assertEqual([p.name for p in sources.compiler_files(Path(tmp))],
+                             ["tokenizer.slop", "parser.slop", "visible.slop"])
 
     def test_previous_source_resolves_only_bare_names_on_path(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sources, "lower_previous") as lower:

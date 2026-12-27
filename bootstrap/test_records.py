@@ -1,15 +1,11 @@
 """Check nominal records through both Slop-to-C compilers."""
 
-import os
-from pathlib import Path
-import shlex
 import subprocess
-import sys
-import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
+
 IDS = """
 type Edge = {node:NodeId,child:ChildIndex}
 type NodeId = {value:usize}
@@ -23,22 +19,13 @@ fn parse(mut self:Parser)->Unit = finish(mark(),"file")
 """
 
 
-class RecordChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class RecordChecks(Programs):
     def check_program(self, source, expected, *flags):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", exe],
-                       cwd=self.work, input=result.stdout, check=True, timeout=60)
+        build_c(exe, result.stdout)
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stderr, b"")
@@ -193,11 +180,11 @@ fn main()->Unit = match Wrap(R(7)) { Wrap(r) => print_num(r.x) }
 
 
 class NativeRecordTests(RecordChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    pass
 
 
 class PythonRecordTests(RecordChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_frozen_compiler_predates_record_equality(self):
         self.reject(IDS + "fn main()->Unit = ()\n",

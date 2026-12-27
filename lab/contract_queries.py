@@ -335,11 +335,5 @@ class ProofQueries:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import bit_logic, contracts, tally
-    from .contracts import Rejected, Slice
-else:
-    import bit_logic
-    import contracts
-    import tally
-    from contracts import Rejected, Slice
+from . import bit_logic, contracts, tally
+from .contracts import Rejected, Slice

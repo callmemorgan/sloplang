@@ -1,15 +1,12 @@
 """Check Result construction, matching and early error returns in both compilers."""
 
 import errno
-import os
-from pathlib import Path
-import shlex
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.program_test import PYTHON_COMPILER, Programs, ROOT, build_c
+from bootstrap.test_compiler import SCANNER
 
 
 MAIN = "fn main()->Unit = ()\n"
@@ -74,23 +71,13 @@ fn step(n stop:usize)->Result[usize,usize] =
 """
 
 
-class ResultChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class ResultChecks(Programs):
     def check(self, source, expected, *flags, error=None):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         exe = self.work / "program"
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                        "-x", "c", "-", "-o", exe], cwd=self.work,
-                       input=result.stdout, check=True, timeout=60)
+        build_c(exe, result.stdout)
         run = subprocess.run([exe], cwd=self.work, input=b"", capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 2 if error else 0, run.stderr)
         if error:
@@ -98,15 +85,6 @@ class ResultChecks:
         else:
             self.assertEqual(run.stderr, b"")
         self.assertEqual(run.stdout, expected)
-
-    def reject(self, source, *flags, reason=None):
-        result = self.compile(source, *flags)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertRegex(result.stderr, rb"(syntax|compile|module) \d+ \d+ .+")
-        self.assertNotIn(b"Traceback", result.stderr)
-        if reason:
-            self.assertIn(reason, result.stderr)
 
     def test_contextual_constructors_and_byte_inference(self):
         self.check("""
@@ -617,11 +595,11 @@ fn main()->usize = sum_files(".",0,2,Context(Empty),visit)
 
 
 class NativeResultTests(ResultChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    pass
 
 
 class PythonResultTests(ResultChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_frozen_compiler_predates_result_equality(self):
         self.reject(MAIN + "type A = {n:usize}\nfn f(x:Result[usize,A])->Bool = x==x")

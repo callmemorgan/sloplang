@@ -14,7 +14,7 @@ import sys
 
 from names import (BINDS, BYTES, INTEGER, MESSAGES, NUMBER, NUMBERS, QUOTED, USIZE, Binding, Problem, could, declared_effects, element,
                    fill, is_callback, is_formal, learn)
-from rename import complain, say, shown, start, walk
+from rename import complain, deliver, shown, start, walk
 
 SHOWN = 20
 CALLS = 60
@@ -1030,18 +1030,8 @@ def main():
         reason = error.strerror or str(error)
         complain(args, Problem("usage", f"{shown(error.filename)}: {reason}" if error.filename else reason), "holes")
         return 2
-    try:
-        if args.json:
-            print(json.dumps(result, separators=(",", ":")), flush=True)
-        else:
-            report(result)
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        return 141
-    except OSError as error:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        say(f"slop holes: the report could not be written: {error.strerror}")
-        return 2
+    if (status := deliver("holes", args, result, report)) is not None:
+        return status
     return 0
 
 

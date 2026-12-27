@@ -5,7 +5,7 @@ import subprocess
 import sys
 import unittest
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import certificates, test_focus_proof as focus, test_induction as loops, verified
 from lab.test_slice_contracts import unpack
 from tools import certify

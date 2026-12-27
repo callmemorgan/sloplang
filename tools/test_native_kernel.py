@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
+from bootstrap.program_test import CC
 from lab import (
     certificates,
     division_kernel,
@@ -34,7 +35,6 @@ from tools import check_kernel_proof, replay_proofs
 
 
 SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc"))
-CC = os.environ.get("CC", "cc")
 NATIVE_ENTRY = ROOT / "tools/native_kernel/main.slop"
 CASES_JSON = ROOT / "proofs/kernel/cases.json"
 
@@ -53,7 +53,7 @@ def build_native_verifier(dest_dir: Path, *, sanitize: bool = False) -> Path:
         raise RuntimeError(f"slopc failed:\n{gen.stderr.decode(errors='replace')}")
     c_path.write_bytes(gen.stdout)
     flags = [
-        CC, "-std=c11",
+        *CC, "-std=c11",
         "-DSLOP_RECURSION_LIMIT=16384",
         f"-I{ROOT / 'bootstrap'}",
         "-pthread",
@@ -184,7 +184,7 @@ def shared_slopc32() -> Path | None:
     dest = Path(_SHARED_BUILD_DIR.name) / "slopc32"
     # Probe cc -m32 first (fast when gcc-multilib is installed, e.g. CI).
     probe = subprocess.run(
-        [CC, "-m32", "-x", "c", "-", "-o", str(dest)],
+        [*CC, "-m32", "-x", "c", "-", "-o", str(dest)],
         input=b"int main(void){return 0;}\n",
         capture_output=True,
         check=False,
@@ -211,7 +211,7 @@ def shared_slopc32() -> Path | None:
     if gen.returncode != 0:
         return None
     if use_m32:
-        cmd = [CC, "-std=c11", "-m32", "-O1", f"-I{ROOT / 'bootstrap'}", "-pthread", "-x", "c", "-", "-Wl,--as-needed", "-lm", "-o", str(dest)]
+        cmd = [*CC, "-std=c11", "-m32", "-O1", f"-I{ROOT / 'bootstrap'}", "-pthread", "-x", "c", "-", "-Wl,--as-needed", "-lm", "-o", str(dest)]
     else:
         cmd = [zig, "cc", "-target", "x86-linux-musl", "-std=c11", "-O1", f"-I{ROOT / 'bootstrap'}", "-pthread", "-x", "c", "-", "-lm", "-o", str(dest)]
     comp = subprocess.run(cmd, input=gen.stdout, capture_output=True, check=False, timeout=300)

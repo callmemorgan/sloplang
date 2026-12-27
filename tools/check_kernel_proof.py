@@ -163,7 +163,7 @@ def main(argv=None):
         parser.error("--jobs must be positive")
     try:
         compilers = [(path, replay_proofs.word_size(path)) for path in
-                     args.compiler or [Path(os.environ.get("SLOPC", ROOT/"build/slopc"))]]
+                     args.compiler or [Path(os.environ.get("SLOPC") or ROOT/"build/slopc")]]
         print(check_proof())
         cases = check_cases()
         good = sum(case["expected"] == "accept" for case in cases)

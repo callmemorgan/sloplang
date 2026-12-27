@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import z3
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import (contracts, focus_proof, instances, prove_vector, second_tries, storage,
                  test_focus_proof as focus, test_induction as induction, verified)
 from lab.test_slice_contracts import unpack
@@ -75,7 +75,6 @@ fn read(ok:Bool)->usize ensures out==(if ok then 9 else 3)
 = match load(ok) { Ok(xs)=>usize(xs[1]), Err(e)=>widen(e) }
 fn main()->usize ensures out==0 = if read(true)==9 && read(false)==3 then 0 else 1
 """
-
 
 
 def tree_nodes(node):
@@ -453,7 +452,7 @@ fn main()->Unit = ()
             self.verify(COUNTDOWN, "storage_model", cache=cache)
             command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry)
             with self.assertRaises(verified.Failure) as raised:
-                verified.confirm(command, report["revision"], storage=report["storage"])
+                verified.confirm(command, report["revision"], report)
             self.assertEqual(raised.exception.fields["code"], "stale_context")
         with patch.object(prove_vector, "growth", side_effect=lambda ops, cap, need, slots: cap):
             self.verify(COUNTDOWN, "storage_model", cache=cache)

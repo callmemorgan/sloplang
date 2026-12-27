@@ -11,7 +11,7 @@ import math
 import operator
 import sys
 
-from .syntax import INTEGERS, Function, TooLong, Type, Unsupported, walk
+from .syntax import INTEGERS, Function, TooLong, Type, Unsupported
 from .values import Case, Record, UNIT, equal, fits
 from .words import MIXED, SHIFTS, Words, of_function
 

@@ -30,7 +30,7 @@ from focus_names import large
 import mcp_server
 from mcp_server import LONGEST, SURROGATE, TOP, Project, Refused, Tools, arriving
 import names
-from names import Binding, Problem
+from names import Binding, Problem, below, hidden
 import receipt
 import refs
 from rename import choose, joined, load, permit, repository, spelling
@@ -437,7 +437,7 @@ class View(Project):
                 items.append(changes.Item(name, file, node, row.public))
             else:
                 item = copy(previous)
-                item.node, item.line = node, file.position(node.start)[0]
+                item.source, item.node, item.line = source, node, file.position(node.start)[0]
                 items.append(item)
         self.items[name, source] = items
 
@@ -637,17 +637,6 @@ def asked(value, *path):
     for key in path:
         value = value.get(key) if isinstance(value, dict) else None
     return value
-
-
-def below(path, folder):
-    """The part of a path that comes after a folder, or None if it's somewhere else."""
-    folder = folder.rstrip(os.sep) + os.sep
-    return path[len(folder):] if path.startswith(folder) else None
-
-
-def hidden(rest):
-    """Whether a part of a path starts with a dot."""
-    return any(part.startswith(".") for part in rest.split(os.sep))
 
 
 class Proof(SimpleNamespace):
@@ -1100,14 +1089,6 @@ class Server(mcp_server.Server):
                 message = f"{view.label(problem.module.path)}:{place['line'] + 1}:{place['character'] + 1}: {message}"
         return message
 
-    def cancel(self, id):
-        with self.lock:
-            if isinstance(id, bool) or not isinstance(id, (str, int, float)) or id not in self.open:
-                return
-            self.cancelled.add(id)
-            if self.current == id and self.tools:
-                self.tools.stop()
-
     def finish(self):
         with self.lock:
             self.due = None
@@ -1204,12 +1185,16 @@ class Server(mcp_server.Server):
 
     # What the editor asks
 
-    def hover(self, params, documents):
+    def understood(self, params, documents):
+        """What `named` finds, or None if a file has a problem. The log says which."""
         try:
-            found = self.named(params, documents)
+            return self.named(params, documents)
         except Problem as problem:
             say(self.why(problem))
             return None
+
+    def hover(self, params, documents):
+        found = self.understood(params, documents)
         if not found or not found[3]:
             return None
         view, program, module, leaf, item, _ = found
@@ -1261,11 +1246,7 @@ class Server(mcp_server.Server):
         return " or ".join(sorted(re.sub(r"[\w./-]+\.(\w+)", r"\1", one) for one in found)) if found and None not in found else None
 
     def definition(self, params, documents):
-        try:
-            found = self.named(params, documents)
-        except Problem as problem:
-            say(self.why(problem))
-            return None
+        found = self.understood(params, documents)
         if not found:
             return None
         view, _, module, leaf, item, at = found
@@ -1277,11 +1258,7 @@ class Server(mcp_server.Server):
         return None
 
     def references(self, params, documents):
-        try:
-            found = self.named(params, documents)
-        except Problem as problem:
-            say(self.why(problem))
-            return None
+        found = self.understood(params, documents)
         if not found or not isinstance(found[4], Binding):
             return None
         view, _, module, leaf, item, _ = found

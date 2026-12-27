@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.program_test import ROOT
 from bootstrap.sources import compiler_path
 
 
-ROOT = Path(__file__).resolve().parents[1]
 FLAGS = ("--no-verify", "--json", "--module-map")
 
 

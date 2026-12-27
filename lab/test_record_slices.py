@@ -2,7 +2,7 @@
 
 import subprocess
 
-from bootstrap.test_file_input import build_c
+from bootstrap.program_test import build_c
 from lab import certificates, evaluate, outcomes, test_definitions, verified
 from lab.test_slice_contracts import unpack
 

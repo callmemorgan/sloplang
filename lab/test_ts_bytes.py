@@ -122,7 +122,8 @@ def answers(data):
 
     for o in range(0, len(data), 8):
         op, a, b, x, y, z = data[o], data[o+1] % 8, data[o+2] % 8, *data[o+3:o+6]
-        (at, size, cap), (at2, size2, cap2) = to, source = slots[a], slots[b]
+        to = at, size, cap = slots[a]
+        at2, size2, cap2 = slots[b]
         op, text, extra = 0 if size > 300 else op % 14, data[max(0, o-x % 40):o], 0
         content = bytes(heap[at2:at2+size2])
         if op == 0:

@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import z3
 
+from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import build_c
 from lab import prove_ts_maps as proof, ts_growth as growth, ts_heap, verified
 from lab.ts_heap import Checks, Runtime
 

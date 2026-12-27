@@ -222,7 +222,7 @@ pub fn verify_cert_against_questions(in cert_doc:JsonDoc,in q_doc:JsonDoc,in sha
   let info=validate_certificate_doc(cert_doc)?
   match obj_get(q_doc,q_doc.root,"unit") {
     Some(exp_unit) => {
-      if !json_eq(cert_doc,shared_bp,info.unit_id,q_doc,shared_bp,exp_unit) {
+      if !json_eq(cert_doc,info.unit_id,q_doc,exp_unit,shared_bp) {
         return Err("the certificate does not match these sources, entry point or target")
       }
     },
@@ -252,7 +252,7 @@ pub fn verify_cert_against_questions(in cert_doc:JsonDoc,in q_doc:JsonDoc,in sha
           Some(id) => id,
           None => { return Err("missing question hash") }
         }
-        if !json_eq(cert_doc,shared_bp,got_hash_id,q_doc,shared_bp,exp_hash_id) {
+        if !json_eq(cert_doc,got_hash_id,q_doc,exp_hash_id,shared_bp) {
           return Err("question digest mismatch")
         }
       },

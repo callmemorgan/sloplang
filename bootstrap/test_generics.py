@@ -1,14 +1,12 @@
 """Check user-defined generics through both Slop-to-C compilers."""
 
-from pathlib import Path
 import json
 import re
 import subprocess
-import sys
-import tempfile
 import unittest
 
-from bootstrap.test_compiler import ROOT, SCANNER, build_native
+from bootstrap.program_test import PYTHON_COMPILER, Programs
+from bootstrap.test_compiler import SCANNER, build_native
 
 
 MAIN = "fn main()->Unit = ()\n"
@@ -18,14 +16,7 @@ OPTION = "type Option[T] = None | Some(T)\n"
 IDS = "type NodeId = {raw:usize}\ntype Offset = {raw:usize}\n"
 
 
-class GenericChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-    def compile(self, source, *flags):
-        return subprocess.run([*self.compiler, *flags], cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class GenericChecks(Programs):
     def check(self, source, expected, *flags):
         result = self.compile(source, *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -473,8 +464,6 @@ fn main()->Unit !{state,io} = {
 
 
 class NativeGenericTests(GenericChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
-
     def test_inferred_and_explicit_nested_types_share_the_depth_budget(self):
         # Inferring Pair's first field copies Tag[A] from pick's signature.
         # Tag and Box take the last two slots in a chain of 64 instances.
@@ -521,9 +510,8 @@ fn main()->usize !{} = relay(10)
                 self.reject(MAIN + f"fn bad[T]({mode})->Unit = ()")
 
 
-
 class PythonGenericTests(GenericChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
     def test_the_reference_compiler_only_returns_unit_with_a_writable_parameter(self):
         self.reject(MAIN + "fn bad[T](mut a:T)->T = a")

@@ -72,6 +72,16 @@ fn takes_value(key:Bytes)->Bool =
   key=="type-add" || key=="type-clear" || key=="max-filesize" || key=="context-separator" ||
   key=="sort" || key=="sortr" || key=="iglob" || key=="color" || key=="hyperlink-format"
 
+// Turn on one option of a group and turn off the others.
+fn only(opts:WordMap,group k:Bytes)->Unit = {
+  let mut i = 0
+  while i<group.len decreases group.len-i {
+    let end = find_byte(group,i,32)
+    map_put(opts,group[i..end],if group[i..end]==k then 1 else 0)
+    i = if end<group.len then end+1 else end
+  }
+}
+
 fn option(opts:WordMap,k:Bytes)->Bool = {
   if k=="u" then {
     let level = map_get(opts,"u")+1
@@ -82,28 +92,14 @@ fn option(opts:WordMap,k:Bytes)->Bool = {
       map_put(opts,"binary",1)
       map_put(opts,"a",0)
     }
-  } else if k=="i" || k=="S" || k=="s" then {
-    map_put(opts,"i",if k=="i" then 1 else 0)
-    map_put(opts,"S",if k=="S" then 1 else 0)
-  } else if k=="I" || k=="H" then {
-    map_put(opts,"I",if k=="I" then 1 else 0)
-    map_put(opts,"H",if k=="H" then 1 else 0)
-  } else if k=="w" || k=="x" then {
-    map_put(opts,"w",if k=="w" then 1 else 0)
-    map_put(opts,"x",if k=="x" then 1 else 0)
-  } else if k=="a" || k=="binary" then {
-    map_put(opts,"a",if k=="a" then 1 else 0)
-    map_put(opts,"binary",if k=="binary" then 1 else 0)
-  } else if k=="null-data" || k=="crlf" then {
-    map_put(opts,"null-data",if k=="null-data" then 1 else 0)
-    map_put(opts,"crlf",if k=="crlf" then 1 else 0)
-  } else if k=="l" || k=="c" || k=="count-matches" || k=="files-without-match" || k=="json" then {
-    map_put(opts,"json",if k=="json" then 1 else 0)
-    map_put(opts,"l",if k=="l" then 1 else 0)
-    map_put(opts,"c",if k=="c" then 1 else 0)
-    map_put(opts,"count-matches",if k=="count-matches" then 1 else 0)
-    map_put(opts,"files-without-match",if k=="files-without-match" then 1 else 0)
-  } else if k=="mmap" || k=="no-mmap" then map_put(opts,"mmap",if k=="mmap" then 1 else 2)
+  } else if k=="i" || k=="S" || k=="s" then only(opts,"i S",k)
+  else if k=="I" || k=="H" then only(opts,"I H",k)
+  else if k=="w" || k=="x" then only(opts,"w x",k)
+  else if k=="a" || k=="binary" then only(opts,"a binary",k)
+  else if k=="null-data" || k=="crlf" then only(opts,"null-data crlf",k)
+  else if k=="l" || k=="c" || k=="count-matches" || k=="files-without-match" || k=="json" then
+    only(opts,"json l c count-matches files-without-match",k)
+  else if k=="mmap" || k=="no-mmap" then map_put(opts,"mmap",if k=="mmap" then 1 else 2)
   else if k=="line-buffered" || k=="block-buffered" then map_put(opts,"line-buffered",if k=="line-buffered" then 1 else 0)
   else if k=="no-encoding" then map_put(opts,"encoding",0)
   else if k=="no-require-git" || k=="require-git" then map_put(opts,"no-require-git",if k=="require-git" then 0 else 1)

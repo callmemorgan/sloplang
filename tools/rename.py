@@ -18,7 +18,7 @@ import tempfile
 
 from fmt import Failed, discard, patch, stage
 import names
-from names import CONTRACT_CALLS, MAIN, MESSAGES, QUOTED, Binding, Problem, Program, is_callback, listed, sources
+from names import CONTRACT_CALLS, MAIN, MESSAGES, QUOTED, Binding, Problem, Program, below, is_callback, listed, sources
 
 ROOT = Path(__file__).resolve().parents[1]
 TOP = {"function", "record", "union", "callback type", "variant"}
@@ -56,24 +56,33 @@ def refuse(code, message, module, leaf):
 
 # Which declaration
 
-def undeclared(program, module, leaf, explain=True):
-    """Explain a name that no declaration in the program accounts for. Or only tell whether it should have one."""
+def origin(program, module, leaf):
+    """What a name without a declaration refers to: a file, something built in, or None."""
     name = leaf.text
-    if not explain:
-        try:
-            undeclared(program, module, leaf)
-        except Problem as problem:
-            return str(problem).startswith("nothing in this program declares")
     if any(leaf in use.kids[0].kids for use, _, _ in module.uses):
-        refuse("unknown_name", f"{name} is part of a file's name. Rename the file and change its use lines", module, leaf)
+        return "file"
     known = {"Ok", "Err", "Result", "Copy", "filter", "len", "out", "stdout", "stderr", *CONTRACT_CALLS}
     if name in known or program.builtin(name) or any(leaf in node.kids[node.kind == "method":] and (
             node.kind in ("method", "effects") or node.kind == "field" and name in ("min", "max")) for node in walk(module.root)):
-        refuse("unknown_name", f"{name} is built in, so it cannot be renamed", module, leaf)
-    refuse("unknown_name", f"nothing in this program declares {name}", module, leaf)
+        return "built_in"
+    return None
 
 
-def choose(program, module, name, at):
+# How the message about such a name goes on.
+ADVICE = {"file": ". Rename the file and change its use lines", "built_in": ", so it cannot be renamed"}
+
+
+def undeclared(program, module, leaf, advice):
+    """Explain a name that no declaration in the program accounts for."""
+    match origin(program, module, leaf):
+        case "file":
+            refuse("unknown_name", f"{leaf.text} is part of a file's name{advice['file']}", module, leaf)
+        case "built_in":
+            refuse("unknown_name", f"{leaf.text} is built in{advice['built_in']}", module, leaf)
+    refuse("unknown_name", f"nothing in this program declares {leaf.text}", module, leaf)
+
+
+def choose(program, module, name, at, advice=ADVICE):
     owner, _, last = name.rpartition(".")
     if "." in owner or not last:
         raise Problem("usage", "write NAME, or OWNER.NAME for a field, variant, parameter or local")
@@ -107,7 +116,7 @@ def choose(program, module, name, at):
                 refuse("unsupported", f"cannot tell which record {last} belongs to here. Write RECORD.{last}, with a --file "
                        "that declares or imports the record", module, leaf)
         for leaf in leaves:
-            undeclared(program, module, leaf)
+            undeclared(program, module, leaf, advice)
     if not items:
         raise Problem("unknown_name", f"cannot find {name} in {shown(module.path)}")
     if len(items) > 1:
@@ -293,7 +302,7 @@ def search(program, module, target, strict=True):
         elif problem.code == "unsupported":
             if wanted[path] or contested:
                 raise problem
-        elif wanted[path] and path.startswith(program.root.rstrip(os.sep) + os.sep):
+        elif wanted[path] and below(path, program.root):
             raise Problem(problem.code, f"fix this first: {problem}", problem.module, problem.start, problem.end)
         if files[path]:
             skipped.append({"file": path, "message": explain(problem)})
@@ -302,7 +311,7 @@ def search(program, module, target, strict=True):
         program.resolve()
         for path, item in program.modules.items():
             leaf = next((leaf for leaf in item.names if files.get(path) and leaf.text == name and item.table[leaf.index] == name), None)
-            if leaf and not item.standard and leaf.index not in item.unknown and undeclared(program, item, leaf, False):
+            if leaf and not item.standard and leaf.index not in item.unknown and origin(program, item, leaf) is None:
                 skipped.append({"file": path, "message": f"line {item.position(leaf.start)[0]} uses {name}, but nothing there declares or imports it"})
     keep = program.reach(module)
     for item in program.modules.values():
@@ -688,12 +697,16 @@ def leftovers(program, target, changed):
     return rows
 
 
-def start(args):
-    """Check the options that every tool here shares."""
+def compiler():
     chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
-    compiler = os.path.realpath(shutil.which(chosen) or "")
     if not shutil.which(chosen):
         raise Problem("usage", f"cannot find {chosen}. Run make check or set SLOPC")
+    return os.path.realpath(shutil.which(chosen))
+
+
+def start(args):
+    """Check the options that every tool here shares."""
+    chosen = compiler()
     if not os.path.isfile(args.file):
         raise Problem("usage", f"{args.file} is not a file" if os.path.exists(args.file) else f"cannot find {args.file}")
     for option, path in (("--root", args.root), ("--std-root", args.std_root)):
@@ -701,8 +714,8 @@ def start(args):
             raise Problem("usage", f"{option} needs a folder, and {path or 'an empty path'} is not one")
     file = os.path.realpath(args.file)
     root = os.path.realpath(args.root) if args.root is not None else names.CONFINED or repository(file)
-    std = os.path.realpath(args.std_root or Path(compiler).parents[1] / "std")
-    return Program(compiler, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None), file
+    std = os.path.realpath(args.std_root or Path(chosen).parents[1] / "std")
+    return Program(chosen, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None), file
 
 
 def load(args, reference=None):
@@ -792,6 +805,24 @@ def say(text):
     except OSError:
         # Nobody can read it, but the exit status still tells.
         sys.stderr = open(os.devnull, "w")
+
+
+def deliver(tool, args, result, show):
+    """Print a result as JSON, or let `show` do it. If nobody can read it, return the exit status."""
+    try:
+        if args.json:
+            print(json.dumps(result, separators=(",", ":")))
+        else:
+            show(result)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 141
+    except OSError as error:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        say(f"slop {tool}: the report could not be written: {error.strerror}")
+        return 2
+    return None
 
 
 def complain(args, problem, tool="rename"):

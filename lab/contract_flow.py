@@ -16,9 +16,9 @@ class ControlFlow:
                 or logical and name == "usize_max"
                 or (logical or isinstance(payload, static_calls.Reference)) and self.program.declares(file, name))
 
-    def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
+    def arms(self, node, value, env, path):
+        """The condition, the body and the bindings of each arm, once they cover every case exactly once."""
         subject, *arms = node.args
-        value = self.expr(subject, env, path, old, logic)
         prefix = ""
         if isinstance(value, Union):
             if value.ty not in self.program.visible_unions[self.scope.file]:
@@ -68,9 +68,12 @@ class ControlFlow:
             choices.append((tests[0] if len(tests) == 1 else self.ops.Or(*tests), arm.args[-1], local))
         if pending:
             self.reject(node, issue, f"missing case {next(iter(pending))}")
+        return choices
 
+    def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
+        value = self.expr(node.args[0], env, path, old, logic)
         branches = []
-        for taken, body, local in choices:
+        for taken, body, local in self.arms(node, value, env, path):
             if path is None:
                 result = self.expr(body, local, None, old, self.ops.And(logic, taken) if logic is not None else None,
                                    expected)
@@ -444,18 +447,7 @@ class ControlFlow:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import chunk_logic, data_types, definitions, proof_calls, static_calls, storage
-    from .contracts import (Option, Outcome, Rejected, RetryProgress, Slice, Union, WRITABLE, merge, update)
-    from .focus_proof import Failure
-    from .induction import loop_parts, preorder
-else:
-    import chunk_logic
-    import data_types
-    import definitions
-    import proof_calls
-    import static_calls
-    import storage
-    from contracts import (Option, Outcome, Rejected, RetryProgress, Slice, Union, WRITABLE, merge, update)
-    from focus_proof import Failure
-    from induction import loop_parts, preorder
+from . import chunk_logic, data_types, definitions, proof_calls, static_calls, storage
+from .contracts import (Option, Outcome, Rejected, RetryProgress, Slice, Union, WRITABLE, merge, update)
+from .focus_proof import Failure
+from .induction import loop_parts, preorder

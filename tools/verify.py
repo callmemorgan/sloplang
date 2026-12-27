@@ -432,7 +432,7 @@ def job(args, folder):
     try:
         raw = read(args.file)
         pin = read(args.component) if args.component is not None else None
-        _, _, report = check(raw, os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder, pin=pin)
+        _, _, report = check(raw, os.environ.get("SLOPC") or ROOT/"build/slopc", args.expect, folder, pin=pin)
         # The report names a file. Another process may have replaced it since.
         if pin is not None and read(args.component) != pin:
             raise verified.Failure("stale_context", f"{args.component} changed during the check")

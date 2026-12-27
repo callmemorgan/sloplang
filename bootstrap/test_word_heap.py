@@ -1,16 +1,14 @@
 """word_heap: one array of words for a program, at a known address when the build allows it."""
 
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import STRICT, build_c
 from bootstrap.sources import compiler_path
 
-ROOT = Path(__file__).resolve().parents[1]
 WORDS = 1 << 20
 FIXED = (f"-DSLOP_HEAP_WORDS={WORDS}", "-fPIE") + (() if sys.platform == "darwin" else ("-pie",))
 WALK = """
@@ -60,9 +58,7 @@ class WordHeapTests(unittest.TestCase):
         made = self.compile(source)
         self.assertEqual((made.returncode, made.stderr), (0, b""))
         exe = self.work / "program"
-        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        "-pthread", *flags, "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
-                       input=made.stdout, check=True, timeout=60)
+        build_c(exe, made.stdout, *STRICT, *flags)
         return exe
 
     def run_tool(self, exe, *args):

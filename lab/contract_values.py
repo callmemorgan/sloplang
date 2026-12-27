@@ -379,12 +379,5 @@ class SymbolicValues:
 
 
 # Load the shared types after the class so either module can be imported first.
-if __package__:
-    from . import byte_logic, data_types, static_calls, storage
-    from .contracts import Function, Marker, Option, Outcome, SLICE_ELEMENTS, Slice, Union
-else:
-    import byte_logic
-    import data_types
-    import static_calls
-    import storage
-    from contracts import Function, Marker, Option, Outcome, SLICE_ELEMENTS, Slice, Union
+from . import byte_logic, data_types, static_calls, storage
+from .contracts import Function, Marker, Option, Outcome, SLICE_ELEMENTS, Slice, Union

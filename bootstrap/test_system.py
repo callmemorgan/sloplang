@@ -4,35 +4,20 @@ import errno
 import gzip
 from io import BytesIO
 import os
-from pathlib import Path
-import shlex
 import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 
+from bootstrap.program_test import PYTHON_COMPILER, Programs, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
 
-
-class SystemChecks:
-    def setUp(self):
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.exe = self.work / "program"
-
-    def compile(self, source):
-        return subprocess.run(self.compiler, cwd=self.work, input=source.encode(),
-                              capture_output=True, timeout=10)
-
+class SystemChecks(Programs):
     def build(self, source, *flags):
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", *flags,
-                        "-x", "c", "-", "-o", self.exe], cwd=self.work, input=result.stdout,
-                       check=True, timeout=60)
+        build_c(self.exe, result.stdout, *flags)
 
     def invoke(self, *args, data=b"", stdin=None, status=0, stderr=b""):
         result = subprocess.run([self.exe, *args], cwd=self.work, stdin=stdin,
@@ -519,11 +504,11 @@ fn main()->Unit = {
 
 
 class NativeSystemTests(SystemChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    pass
 
 
 class PythonSystemTests(SystemChecks, unittest.TestCase):
-    compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    compiler = PYTHON_COMPILER
 
 
 if __name__ == "__main__":

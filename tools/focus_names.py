@@ -11,7 +11,7 @@ import sys
 
 import cover
 from mcp_server import Project, Tools
-from names import Problem
+from names import Problem, below
 from rename import repository
 
 # What a file for --seen starts with. Nothing else is ever overwritten.
@@ -109,7 +109,7 @@ def main():
         if root is None:
             here = os.path.realpath(".")
             path, root, far = args.file and os.path.realpath(args.file), here, large(here)
-            if path and os.path.isfile(path) and (far or not path.startswith(here.rstrip(os.sep) + os.sep)):
+            if path and os.path.isfile(path) and (far or below(path, here) is None):
                 root, far = repository(path), False
             elif far and not alone:
                 raise Problem("usage", "this folder is too large to be one project. Choose one with --root")

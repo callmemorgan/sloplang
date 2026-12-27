@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.program_test import ROOT, build_c
 from bootstrap.sources import compiler_path
-from bootstrap.test_file_input import ROOT, build_c
 
 IMPORT = """use std.queue.{Queue,Transfer,bounded,queued,try_send,try_receive,close,stop}
 """

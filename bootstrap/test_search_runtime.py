@@ -4,16 +4,14 @@ import os
 from pathlib import Path
 import random
 import resource
-import shlex
 import struct
 import subprocess
 import tempfile
 import sys
 import unittest
 
+from bootstrap.program_test import STRICT, build_c
 
-ROOT = Path(__file__).resolve().parent.parent
-CC = shlex.split(os.environ.get("CC", "cc"))
 
 # One harness serves every configuration. Subjects live in exact-size heap
 # blocks with no terminator, so a sanitizer sees any read past the slice.
@@ -358,9 +356,7 @@ class SearchRuntimeTests(unittest.TestCase):
     def build(self, name, *flags):
         if name not in self.builds:
             exe = self.work / name
-            subprocess.run([*CC, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                            "-pthread", "-I", ROOT / "bootstrap", *flags, "-x", "c", "-",
-                            "-o", exe], input=HARNESS, check=True, timeout=120)
+            build_c(exe, HARNESS, *STRICT, *flags, timeout=120)
             self.builds[name] = exe
         return self.builds[name]
 
