@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "from": "0.2.0",
+  "to": "0.3.0",
+  "rules": [
+    {
+      "kind": "note",
+      "symbol": "@decreases",
+      "message": "On Linux and macOS, recursive calls now check available stack space. WASI still limits active calls to 128.",
+      "hint": "Keep the termination measure. Native proofs assume enough stack space."
+    },
+    {
+      "kind": "note",
+      "symbol": "@contract",
+      "message": "If a generated input contradicts a proof, slop receipt now marks the proof as failed.",
+      "hint": "Check for the contradiction verdict before relying on a function's proof."
+    }
+  ]
+}

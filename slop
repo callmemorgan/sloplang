@@ -28,6 +28,7 @@ print_help() {
         '       slop focus NAME --file FILE --prove [--no-z3] [--outcomes] --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop fmt [--check | --diff] [PATH ...]' \
+        '       slop migrate --from X --to Y [--apply | --check] [--allow-dirty] [--rules PATH] [--json] [PATH ...]' \
         '       slop rename NAME NEW --file FILE [--at LINE:COLUMN] [--root DIR] [--std-root DIR] [--preview] [--json] [--against REVISION]' \
         '       slop holes FILE [--root DIR] [--std-root DIR] [--all] [--json]' \
         '       slop cover [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--file FILE] [--function NAME] [--variant NAME] [--since REVISION] [--std] [--all] [--check] [--json] [NAME ...]' \
@@ -65,6 +66,7 @@ print_help() {
         'Use check --baseline OLD to make sure that a new version keeps the promises in the contracts of an old one.' \
         'Check, build, run, test and wasm require source verification by default.' \
         'Use fmt to lay out files in place. Add --check or --diff to leave them alone, or omit PATH to use stdin and stdout.' \
+        'Use migrate to preview changes between releases. Add --apply to write them.' \
         'Use rename to change a name and everything that refers to it, in every file under the root. Add --preview to see the changes first.' \
         'Write _ in place of an unfinished expression and use holes to see which type it needs and what fits there.' \
         'Use cover to see which branches the tests in a suite run. Add --check to fail if one never ran.' \
@@ -451,7 +453,7 @@ case $asked in
             "$SLOP_TEST_PYTHON" -I -S "$SLOP_TEST_HELPER" publish </dev/null 2>/dev/null || :
         fi
         exit "$status" ;;
-    wasm|lib|certify|verify|fmt|fuzz|rename|holes|cover|receipt|changes|refs|mcp|lsp)
+    wasm|lib|certify|verify|fmt|fuzz|rename|migrate|holes|cover|receipt|changes|refs|mcp|lsp)
         mode=$1
         shift
         # Only the options and paths of fmt need Python.

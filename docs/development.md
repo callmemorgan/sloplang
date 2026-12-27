@@ -66,6 +66,28 @@ Pick the check that matches what you changed:
 
 To build a WebAssembly command, you need both Zig and Python. Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm`. Note that the [WASI subset](../bootstrap/README.md#webassembly) supports fewer services than a native program.
 
+## Upgrade a Slop project
+
+Run `make ready` first, then preview an upgrade with `./slop migrate --from 0.2.0 --to 0.3.0 src` (omit the path to search the current directory). The command shows a diff and flags changes you should review yourself. For this release, the rules flag functions with termination measures and contracts. Neither needs an automatic rewrite.
+
+Add `--apply` to write the edits. Commit or stash changes to tracked files first, or pass `--allow-dirty` to keep working with uncommitted edits in place. Re-run your checks after upgrading. Review notes can still appear after edits are applied.
+
+In CI, `--check` exits with status 1 if there are any edits or notes. Use `--json` to get file names and byte ranges. Apply the edits in the order shown. Byte offsets start at zero. Each range excludes its end offset and refers to the file after the preceding edits have been applied.
+
+### Write a migration rule
+
+Pass `--rules` a single file or a directory of `to-VERSION.json` files such as [the 0.3.0 rules](../releases/migrations/to-0.3.0.json). The tool follows the chain from the starting version to the target version. Each file has `schema_version` 1, `from`, `to`, and a list of `rules`.
+
+- `{"kind":"rename","from":"math.plus","to":"math.add"}` updates imports and references to the same declaration while leaving local names, comments, and strings untouched.
+- `{"kind":"replace","from":"math.less","to":"math.greater","args":[1,0]}` swaps two simple arguments, with the numbers giving the new zero-based order. If a call could change evaluation order or a function is passed as a value, the tool leaves the change for you to review.
+- A `note` has a `symbol`, a `message`, and an optional `hint`. Use a name like `math.plus`, or match a construct with `@match`, `@decreases`, or `@contract`.
+
+### Compare two releases
+
+Run `python3 -I -S tools/api_diff.py git-diff --from v0.2.0 --to HEAD -o api-diff.txt`. This reads both revisions with the current compiler and leaves your checkout untouched. The report lists additions, removals, and changes to public standard library signatures, contracts, and command-line options, though it can't tell whether a function's behavior changed.
+
+To save a snapshot, run `python3 -I -S tools/api_diff.py snapshot --json -o api.json` (omit `--json` for text), then compare two snapshots with `python3 -I -S tools/api_diff.py diff old.json new.json`.
+
 ## Check maps in a translated program
 
 On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](../design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator bundles into its output. It covers [heap and stack limits](../design/verification.md#heap-and-stack-limits), [packed bytes](../design/verification.md#packed-bytes-in-translated-programs), [whole-word slices](../design/verification.md#whole-word-slices-in-translated-programs), [lookup and deletion](../design/verification.md#map-lookup-and-deletion), table writes, [growth and memory reuse](../design/verification.md#map-growth-and-memory-reuse), and [iteration after cleanup](../design/verification.md#map-iteration-after-cleanup). The report lists each checked function, the properties that were proved, and the assumptions about the heap. You don't need Go or a TypeScript checkout to run this check.
