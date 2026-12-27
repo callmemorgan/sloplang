@@ -4,6 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
+| [Since v0.2.0](#since-v020) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
 | [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what comes next. |
 | [V33 onward · Correctness you can distribute](#make-correctness-something-you-can-distribute) | Find a gap in a contract, then follow the work toward a library that proves itself. |
 | [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter. Check its callers, measure allocations and handle a lost worker reply. |
@@ -11,11 +12,31 @@
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link and validate UTF-8 across read boundaries. |
 
+## Since v0.2.0
+
+The B numbers come from [Lessons from Bend](bend-lessons.md#what-we-propose). Each row describes the part that shipped. The [changelog](../CHANGELOG.md) lists changes by release.
+
+| Step | What you can try |
+| --- | --- |
+| [Install and package Slop](../docs/development.md#install-slop-outside-a-checkout) · Delivered | Move an installation to a new prefix, or run [`make check-dist`](../docs/development.md#build-release-archives) to test the source and prebuilt archives outside the checkout. |
+| [Upgrade a project](../UPGRADE.md) · Delivered | Preview versioned rules with `slop migrate` and [compare public APIs](../docs/development.md#compare-two-releases) across two revisions. |
+| [Owning tagged unions](card.md#tagged-unions-and-records) · Delivered | Borrow a payload with `match p` or transfer it with `match move(p)`, including in a generic union. |
+| [Linear staged files](../UPGRADE.md#give-each-staged-file-one-owner) · Delivered | Borrow a `NewFile` for each write. The compiler rejects any path that leaves the file open without passing it to another owner. |
+| [Pinned regular files](../bootstrap/README.md#inspect-files-and-links) · Delivered | On macOS 13 and later, reject symlinks in the path and verify the file’s identity before reading. |
+| [ARM64 Mach-O proofs](../docs/libraries.md#check-a-native-executable) · Delivered | On Apple Silicon, recheck the entry point of a closed command or the exports of a [scalar library](../docs/libraries.md#build-a-verified-native-library) without loading the binary. |
+| B5 · [Explain an unfinished proof](../docs/verification.md#when-the-solver-gives-up) · Delivered | When `--no-z3` hits its search limit, see the [exact clause and source location](../lab/test_verified.py) that remain open. |
+| B7 · [Speed up source checks](shared-cache.md) · Delivered | Reuse repeated expressions within a function and [cached proofs](../lab/shared_cache.py) across runs. [Focus revisions](../bootstrap/README.md#native-focus) use the same fast digest as the disk cache. |
+| B8 · [Guard native recursion](../bootstrap/README.md#runtime-checks) · Delivered | Check how much stack space the thread has left on Linux and macOS. [Proofs still check descent](verification.md#induction-and-termination) and assume enough stack space. |
+| B13 · [Swap bitwise operands](../lab/test_bit_contracts.py) · Delivered | With or without Z3, prove that `a & b` equals `b & a` for 64-bit words and find an input where `a & ~b` differs from `~a & b`. |
+| [Compiler diagnostics](../bootstrap/test_diagnostics.py) · Delivered | See the expected signature at a bad call and every missing case in an incomplete match. |
+| [Proof receipts](../tools/receipt.md) · Delivered | If a generated input contradicts a proof for the same function instance, `slop receipt` [withdraws the proof](../UPGRADE.md#review-recursion-and-proof-results). |
+| [Multi-vendor cold-start trials](../benchmarks/trials/multivendor/README.md) · Delivered | Inspect the `gpt-6.3-astra` runs against v0.2.0 separately from whole-source counts, language-only comparisons, and editing costs. |
+
 ## Put the proofs to work
 
 Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) in December 2026. Slop can prove more about a program, but Blood gets more daily use from what it knows. It drops checks, skips tests that can't have changed and shrinks failing inputs. This campaign brings those ideas to Slop.
 
-V32a speeds up a native program only if Slop can prove all of it. That covers the small programs in `examples/contracts/`. When we planned these steps, it covered none of the 48 others in `apps/`, `examples/` and `tools/`. V32c to V32l let proofs speed up the parts of a program they cover (`--partial`) and widen what gets dropped, from overflow and loop-progress checks to bounds, slice, vector, and division checks. M45 to M48 don't depend on them and can be done at any time.
+V32a only speeds up a native program when Slop can prove all of it. That covers the small programs in `examples/contracts/`, but when we planned these steps it covered none of the 48 others in `apps/`, `examples/`, and `tools/`. V32c through V32m let proofs speed up the parts of a program they can cover (`--partial`) and widen what gets dropped—from overflow and loop-progress checks to bounds, slice, vector, and division checks.
 
 | Step | Acceptance test |
 | --- | --- |
@@ -31,6 +52,7 @@ V32a speeds up a native program only if Slop can prove all of it. That covers th
 | V32j · [Drop loop progress and per-check overflow checks](verification.md#proving-one-function-at-a-time) · Delivered | `--partial` now handles `state` and `alloc` effects (excluding writable slices), drops proved `while`-loop progress checks and individual overflow checks, infers simple loop invariants, and rose from 3/186 to 161/186 overflow checks dropped across the 20 kernels (plus 38/41 `while` checks). See [v0.2.0](../CHANGELOG.md#v020). |
 | V32k · [Drop proved bounds, slice, vector, and division checks](verification.md#proving-one-function-at-a-time) · Delivered | `--partial` records exact C check sites for bounds, slices, `Vec.set`, `Vec.pop`, and variable `div`/`rem`, enforces `Bytes.len <= PTRDIFF_MAX`, speeds up plain `Vec` ops, and drops 168/186 overflow, 80/104 index, 17/23 slice, 7/7 `Vec.set`, 2/2 `Vec.pop`, and 2/2 `div`/`rem` checks across the 20 kernels. See [v0.2.0](../CHANGELOG.md#v020). |
 | V32l · [Refresh kernel benchmarks and separate `--partial` suite](../benchmarks/kernels/README.md#native-code) · Delivered | Re-measured all 20 kernels on `168cec5f` and added a separate `benchmarks.kernels.partial_native` runner and graphic (`assets/kernels-partial.{svg,png}`), keeping `--partial` strictly separate from `--no-verify`. See [v0.2.0](../CHANGELOG.md#v020). |
+| V32m · [Prove more safety checks](verification.md#proving-one-function-at-a-time) · Delivered | Run [`python3 -m lab.contract_coverage`](../lab/contract_coverage.py) with Z3 on the original 48 programs. It counts proved functions and removed check sites separately, counting imports once per program. Even functions with only bounds or division checks can benefit. |
 | M45 · [Skip unchanged tests](../tools/testing.md#skip-unchanged-tests) · Delivered | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
 | M46 · [Test contracts with generated inputs](../docs/simulation.md#test-a-contract-on-generated-inputs) · Delivered | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
 | M47 · [End a view at its last use](../tools/focus.md#find-the-view-blocking-a-write) · Delivered | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or proof can read that view. Compare the rule with every path through random programs. |
@@ -56,13 +78,15 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | V36 · [Loops in linked code](verification.md#loops-in-linked-code) · Delivered | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
 | V36b · [More kinds of loops](verification.md#loops-in-linked-code) · Delivered | Prove loops that keep a flag, step through records or compare two slices at an offset. Keep proving every loop that V36 could. |
 | V36c · [Sets of characters](verification.md#what-the-checker-reads) · Delivered | Prove a check against several characters after the compiler turns it into a shift and a mask. Reject the code if any bit of the mask is wrong. |
-| V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |
-| V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
+| V37 · [Dynamic storage](../examples/contracts/README.md#update-a-field-in-an-owned-vector) · Delivered | Prove which fields change in a vector of records, and check growth, copying, moves, and cleanup under the runtime assumptions (including successful allocation). |
+| V38 · [Certified Wasm components](../examples/contracts/README.md#combine-two-certified-libraries) · Delivered | Prove a caller against one standalone library’s exported contracts, check the linked instructions, and replay both proofs offline from the combined module. |
 | V39 · [Programs that carry their evidence](verification.md#libraries-with-their-own-evidence) · First library delivered | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
 | V40 · Effects | Establish what a program does with files, output, failures and workers. |
 | V41 · [The trusted core](verification.md#a-proof-of-the-kernels-rules) · Rules of the proof kernel delivered | Justify the checker's basic rules without relying on the checker. The rules of the proof kernel have a proof in Lean, and a checker with that proof accepts every saved proof in the repository. Still trusted: the Python kernel itself, `slopc`, the source rules and the encoder that writes the questions. |
+| V42 · [Native Slop proof kernel](../docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel) · Delivered | Check a certificate against trusted questions with `build/slop-verify` alone, or run `make check-native-kernel` to rebuild questions from source with Python and replay saved proofs in Slop. |
 | V43 · [Recursive functions in contracts](verification.md#recursive-functions-in-contracts) · Delivered | Let a contract use a sum, a count or another function that calls itself. Prove that it ends before anyone uses it, with Z3 and without it. Refuse a definition that no function can meet, and any claim that only holds outside its domain. |
-| V42 onward · Check Slop with Slop | Verify more of the compiler and runtime in the language itself. |
+
+The broader goal of checking more of Slop’s compiler and runtime in Slop remains open. The [trust boundary](proof-kernel.md) explains what the native kernel checks.
 
 ## A faster TypeScript compiler
 
@@ -95,7 +119,7 @@ A program should say what it promises and carry enough information for the compi
 | --- | --- |
 | V1 · [Verified builds](verification.md#verified-builds) · Delivered | Check the same tree that supplies the executable. Reject a bad caller or a changed import and preserve the last good binary. |
 | V2 · [Default verification](verification.md#verified-builds) · Delivered | Require proof in native, WebAssembly and test builds. Only `--no-verify` opts out. |
-| V3 · [Induction and termination](verification.md#induction-and-termination) · Delivered | Prove loop invariants, progress and early exits. Check recursive descent and the target's guarded call depth. |
+| V3 · [Induction and termination](verification.md#induction-and-termination) · Delivered | Prove loop invariants, progress, and early exits. Check recursive descent and the WASI call limit. Native proofs assume enough stack space. |
 | V4a · [Byte input](verification.md#byte-strings-and-bounded-quantifiers) · Delivered | Prove every access in a byte search and show that no earlier position matches. |
 | V4b · [Generic data](verification.md#generic-records-and-variants) · Delivered as M34 | Check the same generic union at different payload types and widths. |
 | V5 · [Owned vectors](verification.md#owned-vectors) · Delivered | Prove an append preserves earlier elements, check the allocation size, move the result and reject writes under a live view. |
@@ -243,7 +267,7 @@ flowchart TD
 
 ### Files and text
 
-The [file helpers](../bootstrap/README.md#inspect-files-and-links) use Linux facilities. The [text examples](../GUIDE.md#validate-utf-8-once) also run on WebAssembly. File inspection and text validation are separate choices. A program can always work directly with bytes.
+The [file inspection helpers](../bootstrap/README.md#inspect-files-and-links) work on Linux and on macOS 13 and later, and the [text examples](../GUIDE.md#validate-utf-8-once) also run on WebAssembly. File inspection and text validation are separate choices—a program can always work directly with bytes.
 
 ```mermaid
 flowchart TD
@@ -647,7 +671,7 @@ The [same function](../examples/contracts/readings.slop) advances a sample in `R
 
 ### M31. Inspect files and links
 
-[Read a regular file or a link target](../GUIDE.md#inspect-a-file-or-link-on-linux) without following symlinks. The [Linux implementation](../bootstrap/README.md#inspect-files-and-links) checks the kind of the entry it opened. It can return a cursor, a complete file within a byte limit or a link's raw target.
+[Read a regular file or a link target](../bootstrap/README.md#inspect-files-and-links) without following symlinks on Linux or macOS 13 and later. The reader checks the kind of entry it opened and can return a cursor, a complete file within a byte limit, or a link’s raw target.
 
 [The tests](../bootstrap/test_inspect.py) replace a file, its parent directory and a link during separate reads. Each read returns the original bytes.
 

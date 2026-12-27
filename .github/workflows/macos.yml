@@ -40,5 +40,17 @@ jobs:
             bootstrap.test_inspect.InspectTypes.test_read_link_pins_each_component \
             bootstrap.test_search_runtime.SearchRuntimeTests.test_bounded_regex_matches_whole_subject_search \
             2>&1 | tee tests.log
+      - name: Parse a saved certificate with the native Slop kernel
+        run: |
+          make -s build/slop-verify CFLAGS=-O1
+          build/slop-verify --parse-cert examples/contracts/increment.proof
+      - name: Check pinned regular files and ARM64 Mach-O proofs
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r lab/verification-requirements.txt
+          .venv/bin/python -m unittest \
+            bootstrap.test_inspect.InspectTypes.test_read_regular_pins_every_component \
+            lab.test_arm64_proof \
+            2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"

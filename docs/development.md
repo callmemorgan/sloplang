@@ -53,6 +53,7 @@ Pick the check that matches what you changed:
 | `make check-unused` | Audit for unused imports and functions (`tools/check_unused.py`), using only Python's standard library. |
 | `make check-arena` | Advisory audit for possible arena growth inside loops (`tools/check_arena.py`), using only Python's standard library. |
 | `make check-certificate` | Builds fresh proofs for `service.slop`, `lower_bound.slop`, and the TypeScript reader without Z3, then replays every saved `.proof` file. |
+| `make check-native-kernel` | Builds [`build/slop-verify`](verification.md#replay-saved-proofs-with-the-native-slop-kernel) and replays saved proofs for the current word size. It also checks the 32-bit TypeScript reader proof if `build/slopc32` is available. |
 | `make check-kernel-proof` | Checks the [Lean proof of the proof kernel's rules](../proofs/kernel/README.md) and replays every saved proof through it (needs Lean via `make fetch-lean`). |
 | `make check-ts-positions` | [Checks the machine code](../design/verification.md#checking-division-by-five) for the parser's position helpers in a separate Linux x86-64 library. No Z3 required. |
 | `make check-ts-utf8` | Compares the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check requires Go and cgo. |
@@ -68,9 +69,9 @@ To build a WebAssembly command, you need both Zig and Python. Run `./slop wasm -
 
 ## Upgrade a Slop project
 
-Run `make ready` first, then preview an upgrade with `./slop migrate --from 0.2.0 --to 0.3.0 src` (omit the path to search the current directory). The command shows a diff and flags changes you should review yourself. For this release, the rules flag functions with termination measures and contracts. Neither needs an automatic rewrite.
+Run `make ready` first, then preview an upgrade with `./slop migrate --from 0.2.0 --to 0.3.0 src` (omit the path to search the current directory). The [0.3.0 rules](../releases/migrations/to-0.3.0.json) flag functions with termination measures or contracts, along with uses of `std.fs.create_new` and `std.fs.write_chunk`. These rules only report review notes—even with `--apply`. See [UPGRADE.md](../UPGRADE.md) for how to borrow a `NewFile` for writes and close it or transfer ownership on every path.
 
-Add `--apply` to write the edits. Commit or stash changes to tracked files first, or pass `--allow-dirty` to keep working with uncommitted edits in place. Re-run your checks after upgrading. Review notes can still appear after edits are applied.
+When a migration proposes edits, review the diff and add `--apply` to write them. Commit or stash changes to tracked files first, or pass `--allow-dirty` to keep working with uncommitted edits in place. Re-run your checks after upgrading. Review notes can still appear after edits are applied.
 
 In CI, `--check` exits with status 1 if there are any edits or notes. Use `--json` to get file names and byte ranges. Apply the edits in the order shown. Byte offsets start at zero. Each range excludes its end offset and refers to the file after the preceding edits have been applied.
 

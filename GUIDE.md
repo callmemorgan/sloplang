@@ -34,7 +34,7 @@ make build/sts
 
 Here, `make build/sts` uses Python to replay the saved proofs for UTF-8 decoding and source positions, while the rest of the TypeScript front end builds with `--no-verify`.
 
-See the [macOS test notes](bootstrap/README.md#testing-on-apple-silicon) for optional dependencies and Linux-only checks. Source verification and WebAssembly proofs both work on Apple Silicon, though checking the instructions in a native executable or shared library still requires Linux x86-64.
+See the [macOS test notes](bootstrap/README.md#testing-on-apple-silicon) for optional dependencies and Linux-only checks. On Apple Silicon, Slop checks source and WebAssembly proofs, along with the linked ARM64 instructions in [closed commands](docs/libraries.md#check-a-native-executable) and [scalar libraries](docs/libraries.md#build-a-verified-native-library).
 
 ## Read a Slop function
 
