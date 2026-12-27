@@ -4,7 +4,7 @@ These walkthroughs show how to prove specific patterns in Slop — arithmetic, b
 
 See the [verification guide](../../docs/verification.md) for the core workflow, `--no-z3`, `--partial`, and certificate commands, [docs/libraries.md](../../docs/libraries.md) for standalone native and WebAssembly libraries, and [examples/README.md](../README.md) for the full list of runnable examples.
 
-[Arithmetic & offsets](#arithmetic-ranges-and-offsets) · [Flags, cursors & state](#bit-flags-cursors-state-and-helpers) · [Slices, lemmas & search](#slices-lemmas-and-binary-search) · [Stored functions](#stored-functions) · [Loops & recursion](#loops-recursion-and-recursive-contracts) · [Generics, vectors, output & parallelism](#generics-vectors-output-and-parallelism) · [Saved proofs & TypeScript reader](#saved-proofs-and-the-typescript-reader)
+[Arithmetic & offsets](#arithmetic-ranges-and-offsets) · [Flags, cursors & state](#bit-flags-cursors-state-and-helpers) · [Slices, lemmas & search](#slices-lemmas-and-binary-search) · [Stored functions](#stored-functions) · [Loops & recursion](#loops-recursion-and-recursive-contracts) · [Generics, vectors, output & parallelism](#generics-vectors-output-and-parallelism) · [Saved proofs & TypeScript reader](#saved-proofs-and-the-typescript-reader) · [Certified libraries](#combine-two-certified-libraries)
 
 ---
 
@@ -1009,3 +1009,20 @@ make ready
 The first `./slop certify` builds a fresh proof straight from source without using either saved reader proof, and the second checks that new proof back against the source. Both should report `40 witnesses`, `336 refutations`, and `0 solver queries`, covering all 20 functions in the module—including the rule that malformed input consumes exactly one byte.
 
 This is a source proof. See [what the TypeScript build checks](../../apps/ts/README.md#what-the-build-checks) for the other modules and the parts of the toolchain you still trust.
+
+## Combine two certified libraries
+
+[`digit_value`](digit.slop) turns an ASCII digit into a number, and its caller has to prove that the byte lies between 48 and 57. [`parse_pair`](decimal_pair.slop) checks both bytes before calling it twice, returning 42 for the bytes in `"42"` and 255 if either byte isn’t a digit.
+
+```sh
+make ready
+./slop wasm examples/contracts/digit.slop --library digit_value --no-z3 --certified -o build/digit.wasm
+./slop wasm examples/contracts/decimal_pair.slop --library parse_pair --no-z3 --certified --component build/digit.wasm -o build/pair.wasm
+./slop verify build/pair.wasm
+```
+
+The second build needs the same Slop sources that went into the first library. It replays the first proof and checks its instructions, then proves the caller using only the certified exports’ contracts before checking the final instructions as well. Both libraries are linked into one module, exposing only `parse_pair` and memory.
+
+You can copy just `pair.wasm` to another computer with Slop. The last command checks both libraries offline—without Zig, Z3, or the original sources—and prints each library’s SHA-256 digest and verified exports. To require your exact copy of the first library, add `--component build/digit.wasm` to `./slop verify build/pair.wasm`. A digest identifies the file. It doesn’t tell you who made it.
+
+For now, you can supply one standalone certified library without recursive or generic functions, and neither library can use callbacks.

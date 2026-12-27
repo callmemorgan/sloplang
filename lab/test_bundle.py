@@ -1,5 +1,6 @@
 """A library that carries its own evidence, and the changes that have to spoil it."""
 
+from base64 import b64encode
 from functools import cache
 from hashlib import sha256
 import json
@@ -1123,6 +1124,213 @@ pub fn selected(code:u32)->Bool ensures out==(!low(code) && fine(code)) = code>=
         with patch.object(wasm_proof, "validate", full):
             self.assertEqual(self.refused(honest(), "bundle_input")["message"],
                              "cannot check this library. [Errno 28] No space left on device: 'status'")
+
+
+class Components(BundleCase):
+    """Both the independent artifact and each use of its contract need a proof."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.work / "producer"
+        self.pair = sources(self.src, {"decimal_pair.slop": example("decimal_pair"), "digit.slop": example("digit")})
+        self.digit = self.src / "digit.slop"
+        self.dep = self.src / "digit.wasm"
+        self.args = ("--component", self.dep)
+        self.output.write_bytes(b"last good library")
+
+    def compose(self):
+        self.certified(self.digit, "digit_value", output=self.dep, env=self.bare)
+        return self.certified(self.pair, "parse_pair", flags=("--no-z3", *self.args), env=self.bare)
+
+    def denied(self, code, *, output=None, status=1):
+        path = output or self.output
+        before = path.read_bytes()
+        run = self.slop("wasm", self.pair, "--library", "parse_pair", "--no-z3", "--certified", *self.args,
+                        "--json", "-o", path, status=status, env=self.bare)
+        self.assertEqual(json.loads(run.stderr)["code"], code, run.stderr)
+        self.assertEqual((run.stdout, path.read_bytes()), (b"", before))
+
+    def test_only_the_caller_needs_new_proof_questions(self):
+        from lab.contracts import Program
+
+        seen, prove = [], Program.prove
+
+        def watch(program, fn):
+            seen.append((len(program.paths), fn.name, program.evidence.replaying))
+            return prove(program, fn)
+
+        first = self.compose()
+        with patch.object(Program, "prove", watch):
+            report = wasm.build(self.pair, self.output, root=None, compiler=builds.COMPILER, zig=binary.ZIG,
+                                library="parse_pair", certified=True, component=self.dep, no_z3=True)
+            self.assertEqual([name for _, name, replaying in seen if not replaying], ["parse_pair"])
+            self.assertNotIn((2, "digit_value", True), seen)
+            seen.clear()
+            checked = self.check(self.output.read_bytes())
+        self.assertEqual(seen, [(1, "digit_value", True), (2, "parse_pair", True)])
+        self.assertEqual([row["name"] for row in report["functions"]], ["parse_pair"])
+        self.assertEqual(report["bundle"]["components"], checked["components"])
+        self.assertEqual(report["certificate"]["questions"], checked["certificate"]["questions"])
+        self.assertEqual(first["executable_sha256"], report["executable_sha256"])
+
+    def test_one_file_checks_offline_and_only_exposes_the_callers_exports(self):
+        built = self.compose()
+        raw, dependency = self.output.read_bytes(), self.dep.read_bytes()
+        pinned = json.loads(self.verify(self.output, *self.args, "--json").stdout)
+        self.assertTrue(pinned["components"][0]["pinned"])
+        self.dep.write_bytes(honest())
+        self.assertEqual(json.loads(self.verify(self.output, *self.args, "--json", status=1).stderr)["code"],
+                         "component_digest")
+        shutil.rmtree(self.src)
+        report = self.report()
+        self.assertEqual(report["format"], bundle.COMPOSITION)
+        self.assertEqual(report["components"], built["bundle"]["components"])
+        self.assertEqual([e["name"] for e in report["exports"]], ["parse_pair"])
+        self.assertEqual(report["dependency"]["exports"][0]["requires"], ["48<=c<=57"])
+        self.assertEqual(report["components"][0]["used"], ["digit_value"])
+        text = self.verify(self.output).stdout.decode()
+        self.assertIn("Still assumed", text)
+        self.assertIn("requires 48<=c<=57", text)
+        for row, data, entry, name in zip(report["components"], (dependency, raw), ("digit", "decimal_pair"),
+                                          ("digit_value", "parse_pair"), strict=True):
+            digest = sha256(data).hexdigest()
+            self.assertEqual((row["entry"], row["sha256"], row["exports"]), (entry, digest, [name]))
+            self.assertTrue(row["certificate"]["replayed"])
+            self.assertEqual(row["certificate"]["solver_queries"], 0)
+            self.assertIn(digest, text)
+            self.assertIn(name, text)
+        wanted = self.work / "wanted.slop"
+        wanted.write_text("pub fn parse_pair(x y:u8)->u8 ensures out<100 || out==255 = 0\n")
+        self.verify(self.output, "--expect", wanted)
+        wanted.write_text("pub fn parse_pair(x y:u8)->u8 ensures out<100 = 0\n")
+        self.assertEqual(json.loads(self.verify(self.output, "--expect", wanted, "--json", status=1).stderr)["code"],
+                         "weaker_postcondition")
+        engine([(str(self.output), ["typeof digit_value==='undefined'", """(() => {
+            for (let a=0; a<256; ++a) for (let b=0; b<256; ++b) {
+                const digits = 48<=a && a<=57 && 48<=b && b<=57
+                if (parse_pair(a,b) !== (digits ? 10*(a-48)+b-48 : 255)) return false
+            }
+            return true
+        })()"""])])
+
+    def test_only_certified_exports_can_cross_the_boundary_even_in_a_contract(self):
+        self.digit.write_text(example("digit") + "\npub fn echo(x:u8)->u8 ensures out==x = x\n")
+        self.certified(self.digit, "digit_value", output=self.dep)
+        for contract, body in (("out==a", "echo(a)"), ("out==echo(a)", "a")):
+            self.pair.write_text(f"use digit.{{echo}}\npub fn parse_pair(a b:u8)->u8 ensures {contract} = {body}\n")
+            self.denied("component_export")
+        self.certified(self.digit, "digit_value", "echo", output=self.dep)
+        self.certified(self.pair, "parse_pair", flags=self.args)
+        component = self.report()["components"][0]
+        self.assertEqual(component["exports"], ["digit_value", "echo"])
+        self.assertEqual(component["used"], ["echo"])
+        self.pair.write_text("pub fn parse_pair(a b:u8)->u8 ensures out==a = a\n")
+        self.denied("component_import")
+
+    def test_a_caller_must_meet_every_precondition_and_cannot_use_the_implementation(self):
+        self.certified(self.digit, "digit_value", output=self.dep)
+        self.pair.write_text("use digit.{digit_value}\npub fn parse_pair(a b:u8)->u8 ensures out<=9 = digit_value(a)\n")
+        self.denied("precondition")
+        self.pair.write_text(example("decimal_pair"))
+        self.digit.write_text(example("digit").replace("out==c-48", "out<=9"))
+        self.denied("component_source")
+        # Even when the weaker contract has a valid independent proof, it
+        # can no longer establish the caller's promised result.
+        self.certified(self.digit, "digit_value", output=self.dep)
+        self.denied("postcondition")
+
+    def test_writable_slices_keep_their_frame_conditions(self):
+        put = sources(self.src, {"write.slop": """pub fn put(mut dst:[u8],v:u8)->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==(if i==0 then v else old(dst[i])))
+= { if dst.len>0 { dst.set(0,v) } }
+"""})
+        erase = sources(self.src, {"erase.slop": """use write.{put}
+pub fn erase(mut data:[u8])->Unit !{state}
+  ensures all(0,data.len,|i| data[i]==(if i==0 then 0 else old(data[i])))
+= put(mut data,0)
+"""})
+        self.certified(put, "put", output=self.dep, env=self.bare)
+        self.certified(erase, "erase", flags=("--no-z3", *self.args), env=self.bare)
+        report = self.report()
+        self.assertEqual(report["dependency"]["exports"][0]["writable"], ["dst"])
+        self.assertEqual(report["exports"][0]["writable"], ["data"])
+        self.assertIn(verify.HALFWAY, report["assumed"])
+        engine([(str(self.output), [STORE.format("[1,2,3,4]"), "erase(65533,2)===undefined",
+                                   TRAPS.format("erase(65535,2)"),
+                                   "new Uint8Array(memory.buffer).slice(-4).join()==='1,0,3,4'"])])
+
+    def test_the_entire_import_graph_must_match_the_separate_proof(self):
+        self.dep.write_bytes(honest())
+        sources(self.src, FILES)
+        self.pair.write_text("use validated.{selected}\npub fn parse_pair(code:u32)->Bool "
+                             "ensures out==(500<=code<600) = selected(code)\n")
+        self.certified(self.pair, "parse_pair", flags=("--no-z3", *self.args))
+        raw = self.output.read_bytes()
+        self.assertEqual([row["path"] for row in self.report()["dependency"]["modules"]], ["validated", "status"])
+        self.refused(edit(raw, lambda d: d["modules"][2].update(source=STATUS + "// changed\n"), rehash=True),
+                     "component_source")
+        (self.src / "status.slop").write_text(STATUS + "// changed\n")
+        self.denied("component_source")
+        (self.src / "status.slop").write_text(STATUS)
+        (self.src / "other.slop").write_text(FILTER)
+        self.pair.write_text(self.pair.read_text().replace("validated", "other"))
+        self.denied("component_import")
+
+    def test_component_code_proof_signature_and_digest_are_checked_independently(self):
+        self.compose()
+        raw, dep = self.output.read_bytes(), self.dep.read_bytes()
+        code, document = bundle.split(dep)
+
+        def replace(data, *, pin=True):
+            def change(doc):
+                doc["component"] = b64encode(data).decode()
+                if pin:
+                    doc["certificate"]["unit"]["component_sha256"] = sha256(data).hexdigest()
+            return edit(raw, change)
+
+        self.refused(replace(code), "bundle_missing")
+        self.refused(replace(raw), "component_boundary")
+        self.refused(replace(edit(dep, lambda d: d["certificate"]["questions"].pop())), "certificate_invalid")
+        self.refused(replace(bundle.attach(code.replace(b"digit_value", b"other_value"), document)), "code_format")
+        # Keep the names, types and source proofs, and refresh the digest.
+        # Neither artifact may substitute instructions with the wrong result.
+        zero = memory.reader("i32.const 0", name="digit_value", inputs=(32,))
+        self.refused(replace(bundle.attach(zero, document)), "code_mismatch")
+        zero = memory.reader("i32.const 0", name="parse_pair", inputs=(32, 32))
+        self.refused(bundle.attach(zero, bundle.split(raw)[1]), "code_mismatch")
+        self.refused(edit(raw, lambda d: d["certificate"]["unit"].update(component_sha256="f"*64)), "component_digest")
+        self.refused(edit(raw, lambda d: d["certificate"]["questions"].pop()), "certificate_invalid")
+        self.refused(edit(raw, lambda d: d.update(component="!")), "bundle_format")
+        self.refused(edit(raw, lambda d: d.pop("component")), "bundle_format")
+        # A different Slop parameter type can have the very same Wasm ABI.
+        self.digit.write_text(example("digit").replace("c:u8", "c:u16").replace("= c-48", "= u8(c-48)"))
+        self.certified(self.digit, "digit_value", output=self.dep)
+        self.refused(replace(self.dep.read_bytes(), pin=False), "component_digest")
+        self.refused(replace(self.dep.read_bytes()), "component_signature")
+        self.digit.write_text(example("digit").replace("out==c-48", "out<=9"))
+        self.certified(self.digit, "digit_value", output=self.dep)
+        self.refused(replace(self.dep.read_bytes()), "component_source")
+
+    def test_a_replaced_dependency_stops_publication_and_cannot_be_the_destination(self):
+        self.certified(self.digit, "digit_value", output=self.dep)
+        self.denied("component_output", output=self.dep, status=2)
+        seal = wasm.seal
+
+        def replace(*args):
+            seal(*args)
+            self.dep.write_bytes(honest())
+
+        with patch.object(wasm, "seal", replace), self.assertRaises(verified.Failure) as caught:
+            wasm.build(self.pair, self.output, root=None, compiler=builds.COMPILER, zig=binary.ZIG,
+                       library="parse_pair", certified=True, component=self.dep, no_z3=True)
+        self.assertEqual(caught.exception.fields["code"], "stale_context")
+        self.assertEqual(self.output.read_bytes(), b"last good library")
+
+    def test_flags_cannot_silently_drop_a_component_or_its_proof(self):
+        for flags in ((), ("--no-verify",), ("--certified", "--proof", "saved"), ("--certified", *self.args)):
+            run = self.slop("wasm", self.pair, "--library", "parse_pair", *self.args, *flags, status=2)
+            self.assertIn(b"usage: slop wasm", run.stderr)
+        self.verify(self.output, *self.args, *self.args, status=2)
 
 
 class Producers(BundleCase):

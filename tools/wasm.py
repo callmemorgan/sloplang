@@ -176,18 +176,34 @@ def seal(report, candidate, document, compiler):
     report["executable_sha256"] = checked["executable_sha256"]
     report["bundle"] = {"format": checked["format"], "bytes": len(document), "modules": checked["modules"],
                         "warnings": [*checked["warnings"], *meter.warnings()]}
+    if "components" in checked:
+        report["bundle"]["components"] = checked["components"]
+
+
+def read_component(path, output):
+    from tools.verify import read
+
+    if path.is_symlink() or not path.is_file():
+        raise verified.Failure("component_input", "expected a regular certified component file", 2)
+    if output.exists() and path.samefile(output):
+        raise verified.Failure("component_output", "refusing to replace the certified component", 2)
+    return read(path)
 
 
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
-          exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None, certified=False):
+          exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None, certified=False,
+          component=None):
     if not verify and (exports and library is None or require_code or recheck is not None or proof is not None or no_z3):
         raise ValueError("code proofs and exports from a command require source verification")
     if certified and (not verify or library is None or recheck is not None):
         raise ValueError("a certified build needs a new library and source verification")
+    if component is not None and (not certified or proof is not None):
+        raise ValueError("--component needs a fresh --certified build without --proof")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
-    spec = None
+    spec = component_bytes = None
+
     if verify:
         from lab import codeproof
 
@@ -198,7 +214,15 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             std_root = ROOT / "std"
         command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET,
                                        subject=library or "main")
-        if certified and proof is None and not no_z3:
+        if component is not None:
+            from lab import contract_components
+            from tools.verify import check_component
+
+            component_bytes = read_component(component, output)
+            checked = check_component(component_bytes, compiler)
+            code, report, program, certificate = contract_components.prove(
+                command, checked, root or source.absolute().parent, std_root, no_z3=no_z3)
+        elif certified and proof is None and not no_z3:
             code, report, program, certificate = recorded(command)
         else:
             code, report, program = verified.build_unit(command, library=library is not None, proof=proof,
@@ -222,7 +246,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         if certified:
             from lab import bundle
             modules = bundle.collect(program, root or source.absolute().parent, std_root)
-            document = bundle.encode((library, *exports), modules, certificate)
+            document = bundle.encode((library, *exports), modules, certificate, component=component_bytes)
         verified.check_destination(report, output)
     elif library is not None:
         from lab import codeproof
@@ -253,6 +277,8 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             if certified:
                 seal(report, candidate, document, compiler)
                 verified.confirm(command, report["revision"])
+                if component is not None and read_component(component, output) != component_bytes:
+                    raise verified.Failure("stale_context", "the certified component changed during the build")
             verified.check_destination(report, output)
         else:
             raw = candidate.read_bytes()
@@ -300,6 +326,8 @@ def main():
                         help="prove a library with NAME as its first export, no main needed")
     parser.add_argument("--certified", action="store_true",
                         help="carry the sources and their proof in the library for ./slop verify")
+    parser.add_argument("--component", action="append", type=Path, metavar="LIBRARY.wasm",
+                        help="reuse a certified import's proof in a new --certified library")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
                         help="export a public function of scalars and byte slices and prove its instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
@@ -314,8 +342,12 @@ def main():
     verify = args.policy != [False]
     if args.library and len(args.library) != 1:
         parser.error("use --library once")
+    if args.component and len(args.component) != 1:
+        parser.error("use --component once")
     if args.certified and (not args.library or args.recheck or not verify):
         parser.error("use --certified to build a --library. Check the finished file with ./slop verify")
+    if args.component is not None and (not args.certified or args.proof is not None):
+        parser.error("--component needs a fresh --certified build without --proof")
     if (args.proof or args.no_z3) and not verify:
         parser.error("a source proof cannot be combined with --no-verify")
     if not verify and (args.recheck or args.require_code_proof or args.export and not args.library):
@@ -326,7 +358,7 @@ def main():
                        std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
                        require_code=args.require_code_proof, recheck=args.recheck,
                        proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None,
-                       certified=args.certified)
+                       certified=args.certified, component=args.component[0] if args.component else None)
         if verify:
             verified.human(verified.describe(report, args.json), sys.stdout)
             if not args.json:

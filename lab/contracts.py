@@ -396,6 +396,7 @@ class Program:
         self.functions = {}
         function_types = {}
         self.bodies = {}
+        self.imported = frozenset()
         self.cached = set()
         self.recursive = {}
         self.unused = set()
@@ -679,6 +680,9 @@ class Program:
 
     def equation(self, fn):
         """What a proved function computes from its inputs."""
+        if fn.symbol in self.imported:
+            # Even a diagnostic must respect the component boundary.
+            raise ValueError("the caller has only this function's contract")
         # A failed proof can ask for this, and every later question can use the answer. So it gets no special rules.
         now = self.quantified, self.logic, self.rules
         self.quantified, self.logic, self.rules = self.usual
@@ -705,10 +709,13 @@ class Program:
                     if n.kind == "call" and n.args[0].text == "run_copies":
                         self.reject(fn, n, "unsupported_operation", "run_copies has no proof rule yet")
         self.static.check(self)
+        self.imported = frozenset()
         if self.evidence is not None:
             if cache is not None or not deployed and not self.evidence.uses_kernel:
                 raise ValueError("a certificate needs a fresh proof of the entire unit")
-            self.evidence.begin(self, target, library, focus=not deployed)
+            # Only a separately replayed component can supply proofs. Its
+            # checker derives these symbols from this compiler's import graph.
+            self.imported = self.evidence.begin(self, target, library, focus=not deployed) or frozenset()
         if executable:
             if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
                 raise ValueError("expected an executable entry point")
@@ -775,6 +782,9 @@ class Program:
         if cache is not None:
             cache.prepare(self, solver)
         for name in order:
+            if name in self.imported:
+                self.equations.checked.add(name)
+                continue
             # A cache hit is conditional on the whole program passing.
             # The cache includes induction groups and the stack allowance.
             fn = self.functions[name]

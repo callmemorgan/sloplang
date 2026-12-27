@@ -6,6 +6,7 @@ module only recovers names and bytes that are safe to write to an empty
 directory. It never says whether the library is correct.
 """
 
+from base64 import b64decode, b64encode
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ from .focus_proof import Failure
 
 
 FORMAT = "slop-bundle-1"
+COMPOSITION = "slop-composition-1"
 TARGET = "wasm32-wasi"
 # Room for a certificate at its own limit and a few megabytes of source.
 MAX_SIZE = 12 * 1024 * 1024
@@ -59,6 +61,11 @@ class Bundle:
     exports: tuple
     modules: tuple
     certificate: bytes
+    component: bytes | None = None
+
+    @property
+    def format(self):
+        return FORMAT if self.component is None else COMPOSITION
 
 
 def check_names(modules):
@@ -96,9 +103,22 @@ def decode(data):
         raise Failure("bundle_format", "cannot read the evidence") from exc
     if not canonical:
         refuse("the evidence is not in its canonical form")
-    if type(doc) is not dict or doc.get("format") != FORMAT:
-        refuse(f"expected evidence in the {FORMAT} format", "bundle_version")
-    if set(doc) != {"certificate", "entry", "exports", "format", "modules", "target"}:
+    if type(doc) is not dict or doc.get("format") not in (FORMAT, COMPOSITION):
+        refuse(f"expected evidence in the {FORMAT} or {COMPOSITION} format", "bundle_version")
+    fields = {"certificate", "entry", "exports", "format", "modules", "target"}
+    component = None
+    if doc["format"] == COMPOSITION:
+        fields.add("component")
+        encoded = doc.get("component")
+        if type(encoded) is not str or not encoded:
+            refuse("expected a certified component")
+        try:
+            component = b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise Failure("bundle_format", "cannot read the carried component") from exc
+        if b64encode(component).decode() != encoded:
+            refuse("the component is not in its canonical form")
+    if set(doc) != fields:
         refuse("unknown or missing field in the evidence")
     if doc["target"] != TARGET or type(doc["certificate"]) is not dict:
         refuse(f"expected a source certificate for {TARGET}")
@@ -122,13 +142,15 @@ def decode(data):
     check_names(modules)
     if modules[0].role != "project" or doc["entry"] != modules[0].path:
         refuse("the entry has to be the first project module")
-    return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n")
+    return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n", component)
 
 
-def encode(exports, modules, certificate):
+def encode(exports, modules, certificate, *, component=None):
     """The same library gives the same bytes. No date, version or local path is recorded."""
     data = certificates.packed({
-        "format": FORMAT, "target": TARGET, "entry": modules[0].path, "exports": list(exports),
+        "format": FORMAT if component is None else COMPOSITION,
+        **({} if component is None else {"component": b64encode(component).decode()}),
+        "target": TARGET, "entry": modules[0].path, "exports": list(exports),
         "modules": [{"path": m.path, "role": m.role, "source": m.source.decode()} for m in modules],
         "certificate": certificates.parse(certificate)})
     decode(data)

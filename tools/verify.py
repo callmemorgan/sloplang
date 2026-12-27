@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import baseline, bundle, certificates, codeproof, verified, wasm_proof
+from lab import baseline, bundle, certificates, codeproof, contract_components, verified, wasm_proof
 from lab.contracts import Rejected
 from lab.focus_proof import assumptions, count, human, printable, question_count, quoted
 from lab.induction import preorder
@@ -249,7 +249,13 @@ def expect(program, exports, path, compiler):
             "not_mentioned": [name for name in exports if name not in names], "obligations": row["obligations"]}
 
 
-def check(raw, compiler, expected=None, folder=None):
+def check_component(raw, compiler, folder=None):
+    """The dependency must pass the ordinary source and linked-code checks on its own."""
+    _, spec, report = check(raw, compiler, folder=folder, nested=True)
+    return contract_components.Component(spec, report)
+
+
+def check(raw, compiler, expected=None, folder=None, *, nested=False, pin=None):
     """Return the engine's module, its proved interface and a report, or raise Failure.
 
     The report is only text and numbers for a person or a script. Nothing
@@ -260,6 +266,10 @@ def check(raw, compiler, expected=None, folder=None):
         raise verified.Failure("bundle_missing", "this module carries no Slop evidence. Build it with ./slop wasm "
                                "--certified, or use --recheck with its sources")
     carried = bundle.decode(document)
+    if nested and carried.component is not None:
+        raise verified.Failure("component_boundary", "expected a standalone certified component")
+    if pin is not None and carried.component != pin:
+        raise verified.Failure("component_digest", "the library does not carry the component you supplied")
     entry = carried.modules[0]
     with nullcontext(folder) if folder else tempfile.TemporaryDirectory(prefix=".slop-verify-") as tmp:
         work = Path(tmp).resolve()
@@ -271,7 +281,14 @@ def check(raw, compiler, expected=None, folder=None):
             bundle.unpack(carried.modules, work)
             command = verified.command_for(compiler, ROOT, work/entry.file, work/"project", work/"std",
                                            bundle.TARGET, subject=carried.exports[0])
-            evidence = certificates.Evidence(carried.certificate)
+            if carried.component is None:
+                evidence = certificates.Evidence(carried.certificate)
+            else:
+                # The supervisor cleans both trees, even after a time or memory limit.
+                dependency = work/"component"
+                dependency.mkdir()
+                component = check_component(carried.component, compiler, dependency)
+                evidence = contract_components.Evidence(component, work/"project", work/"std", carried.certificate)
             _, source, program = verified.prove_unit(command, library=True, evidence=evidence)
             # The certificate fixes the contents of every module the program
             # reads. This also refuses extra modules and files from elsewhere.
@@ -307,15 +324,16 @@ def check(raw, compiler, expected=None, folder=None):
     returns = any(row["results"] for row in exports if row["requires"])
     certificate = dict(source["certificate"], sha256=sha256(carried.certificate).hexdigest(),
                        bytes=len(carried.certificate))
+    subject = "carried" if carried.component is None else "caller's"
     report = {
         "version": 2, "verification": "bundle", "warnings": warnings, "artifact": "wasm_library",
-        "format": bundle.FORMAT, "target": bundle.TARGET, "usize_bits": source["usize_bits"],
+        "format": carried.format, "target": bundle.TARGET, "usize_bits": source["usize_bits"],
         "executable_sha256": sha256(raw).hexdigest(), "bytes": len(raw), "entry": entry.path,
         "exports": exports, "definitions": definitions, "notes": notes(program, symbols),
         "modules": modules, "certificate": certificate,
         "executable_proof": proof, **({} if wanted is None else {"expected": wanted}),
         "checked": [
-            "The carried sources meet their contracts. The carried proof answers "
+            f"The {subject} sources meet their contracts. The carried proof answers "
             f"{question_count(certificate)}, replayed without Z3.",
             ("Each exported function finishes, returns what its Slop source returns and leaves in its mut slices what "
              "its contract says, for every input" if writes else
@@ -353,6 +371,8 @@ def check(raw, compiler, expected=None, folder=None):
                     *(f"The proof of other carried functions {line[0].lower()}{line[1:]}."
                       for line in assumptions(source) if line.startswith("Assumes"))],
     }
+    if carried.component is not None:
+        contract_components.describe(report, component.report, evidence.used, pinned=pin is not None)
     return code, spec, tidy(report, labels)
 
 
@@ -373,6 +393,18 @@ def describe(report):
 
     names = {m["path"]: m["path"] + (f", {LOCAL[m['local_copy']]}" if "local_copy" in m else "")
              for m in report["modules"]}
+    if "components" in report:
+        lines += ["", "Verified components (static linking)"]
+        for item in report["components"]:
+            lines.append(f"  {item['role']} {item['entry']}  sha256 {item['sha256']}")
+            lines.append(f"    Verified exports  {', '.join(item['exports'])}")
+        lines.append("    Uses " + ", ".join(report["components"][0]["used"]))
+        lines += ["", "Contracts of the dependency"]
+        for row in report["dependency"]["exports"]:
+            show(row, f"WebAssembly {row['wasm_signature']}")
+        for row in report["dependency"]["definitions"]:
+            show(row, f"From {names[row['module']]}.")
+        lines += ["", "Exports of the linked library"]
     for row in report["exports"]:
         calls = [f"Pass {name} as its address and its length in bytes." +
                  (" The call can change those bytes." if name in row["writable"] else "") for name in row["slices"]]
@@ -399,8 +431,11 @@ def job(args, folder):
     """Check the file named on the command line, print what came of it and return the exit status."""
     try:
         raw = read(args.file)
-        _, _, report = check(raw, os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder)
+        pin = read(args.component) if args.component is not None else None
+        _, _, report = check(raw, os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect, folder, pin=pin)
         # The report names a file. Another process may have replaced it since.
+        if pin is not None and read(args.component) != pin:
+            raise verified.Failure("stale_context", f"{args.component} changed during the check")
         if read(args.file) != raw:
             raise verified.Failure("stale_context", f"{args.file} changed during the check")
     except (verified.Failure, OSError) as exc:
@@ -450,6 +485,8 @@ def main():
     parser.add_argument("file", type=Path, help="library built with slop wasm --library NAME --certified")
     parser.add_argument("--expect", type=Path, metavar="CONTRACTS.slop",
                         help="also check the library against contracts that you wrote")
+    parser.add_argument("--component", action="append", type=Path, metavar="LIBRARY.wasm",
+                        help="require this exact certified dependency in the library")
     parser.add_argument("--max-seconds", type=whole, metavar="N", default=limits.SECONDS,
                         help="give up after N seconds of processor time in one process or "
                              f"{limits.CLOCK} times as long on the clock (default: %(default)s)")
@@ -457,6 +494,10 @@ def main():
                         help="give up when one process needs more than MIB of memory (default: %(default)s)")
     parser.add_argument("--json", action="store_true", help="print one object instead of text")
     args = parser.parse_args()
+    if args.component:
+        if len(args.component) != 1:
+            parser.error("use --component once")
+        args.component = args.component[0]
     # Leave through the usual cleanup, so an interrupted check keeps no files.
     for number in limits.INTERRUPTS:
         if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):

@@ -1,0 +1,4 @@
+pub fn digit_value(c:u8)->u8 !{}
+  requires 48<=c<=57
+  ensures out==c-48
+= c-48
