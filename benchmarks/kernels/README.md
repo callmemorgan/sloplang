@@ -693,7 +693,7 @@ The first three builds check for overflow and bad indices. The next two are the 
 | **Geometric mean** |  |  |  |  |  |  |  | **1.01** | **1.00** |
 <!-- end native -->
 
-On [`168cec5f`](https://github.com/callmemorgan/sloplang/commit/168cec5ff0b4578569d7e579de01c2fa05e37ab4), `--no-verify` Slop ran fewer instructions than checked Rust in 9 of the 20 kernels and fewer than checked C++ in 9, with three C++ comparisons within 0.1%. In `even_sum`, Slop and checked C++ were only four instructions apart out of about 1.4 million. Against the usual release builds, `--no-verify` Slop ran 5.0% more instructions than Rust and 9.7% more than C++.
+On [`57902d6b`](https://github.com/callmemorgan/sloplang/commit/57902d6b6b475dc2df84915584c08196d70e9db2), Slop with `--no-verify` ran fewer instructions than checked Rust in 9 of the 20 kernels. Against checked C++, Slop ran at least 0.1% fewer instructions in 9 kernels and finished within 0.1% in 3 others. In `even_sum`, the two builds differed by just three instructions out of about 1.4 million. Against the usual release builds, Slop ran 5.0% more instructions than Rust and 9.7% more than C++ on average.
 
 The 20 programs and their inputs have stayed the same since [the run after the recursion checks changed](https://github.com/callmemorgan/sloplang/blob/9fa9f0c3be0ca22f37c77e6919fd0c0727eb6b2a/benchmarks/kernels/results.json). With Clang, `--no-verify` Slop dropped from 1.128 to 1.012 times the instruction count of checked Rust and from 1.111 to 0.997 times that of checked C++ (by geometric mean). With GCC, Slop ran 1.071 times as many instructions as C++ with just its index checks. Five sets of compiler changes account for most of that shift:
 
@@ -738,18 +738,20 @@ With `--partial`, Slop tries to prove individual arithmetic, `while`-loop progre
 | [money_format](money_format/kernel.slop) | 61.0 | 49.4 | 17/25 | 1.05 | 1.01 | 1.09 | 1.18 | 1.16 |
 | [order_total](order_total/kernel.slop) | 1.4 | 1.8 | 17/19 | 0.75 | 1.00 | 0.75 | 1.00 | 1.36 |
 | [range_merge](range_merge/kernel.slop) | 1.4 | 1.3 | 23/26 | 0.82 | 0.96 | 0.82 | 0.96 | 1.00 |
-| [stack_machine](stack_machine/kernel.slop) | 3.7 | 3.3 | 26/30 | 1.11 | 0.84 | 1.11 | 0.90 | 0.74 |
+| [stack_machine](stack_machine/kernel.slop) | 3.7 | 3.3 | 28/30 | 1.11 | 0.84 | 1.11 | 0.90 | 0.74 |
 | [tree_lookup](tree_lookup/kernel.slop) | 12.1 | 9.9 | 20/29 | 1.05 | 1.00 | 1.05 | 1.00 | 1.00 |
 | [utf8_scan](utf8_scan/kernel.slop) | 11.2 | 8.6 | 1/1 | 0.75 | 0.80 | 0.92 | 1.10 | 1.00 |
 | [varint_sum](varint_sum/kernel.slop) | 10.0 | 10.4 | 7/7 | 0.98 | 0.90 | 0.59 | 0.59 | 0.70 |
-| **Geometric mean** |  |  | **312/364** | **0.92** | **0.91** | **0.95** | **1.00** | **0.99** |
+| **Geometric mean** |  |  | **314/364** | **0.92** | **0.91** | **0.95** | **1.00** | **0.99** |
 <!-- end native partial -->
 
-On [`168cec5f`](https://github.com/callmemorgan/sloplang/commit/168cec5ff0b4578569d7e579de01c2fa05e37ab4), `--partial` proves 21 of 162 functions outright and drops 312 of 364 checked sites across the 20 kernels: 166 of 185 overflow checks (89.7%), 38 of 41 `while`-loop progress checks (92.7%), 80 of 104 index checks (76.9%), 17 of 23 slice checks (73.9%), 7 of 7 `Vec.set` checks, 2 of 2 `Vec.pop` checks and 2 of 2 variable-divisor division or remainder checks. Every `--partial` build produces the exact same output, exit status and allocator counts as `--no-verify` on both valid and failing workloads, with zero leaked bytes.
+On [`57902d6b`](https://github.com/callmemorgan/sloplang/commit/57902d6b6b475dc2df84915584c08196d70e9db2), `--partial` proved 31 of 162 functions in full and removed 314 of 364 checks across the 20 kernels—up from 21 functions and 312 checks [in the previous run](https://github.com/callmemorgan/sloplang/blob/e74f00872c0545bff4e025e2b3f6c7cce5ef1d8c/benchmarks/kernels/partial_native.json). Both extra checks came from `stack_machine`, one for overflow and one for a slice. The average instruction ratios stayed the same to three decimal places.
+
+In all, Slop removed 167 of 185 overflow checks, 38 of 41 `while`-loop progress checks, 80 of 104 index checks, and 18 of 23 slice checks. It also removed all 7 `Vec.set` checks, both `Vec.pop` checks, and both division or remainder checks with a variable divisor. Across valid and failing inputs, every `--partial` build matched `--no-verify` on output, exit status, and allocator calls, with no memory leaks.
 
 By geometric mean across all 20 kernels, Clang `--partial` runs 0.909 times as many instructions as `--no-verify` Clang: 0.920 times checked Rust (fewer in 12 of 20), 0.906 times checked C++ (fewer in 14 of 20, within 0.1% in 2), 0.955 times usual release Rust and 0.997 times usual release C++. GCC `--partial` runs 0.922 times `--no-verify` GCC and 0.988 times checked G++, even though G++ skips overflow checks.
 
-The biggest drops come where proofs clear out inner-loop progress, index and overflow checks. With Clang, `byte_search` falls from 42.2 to 13.8 instructions per input byte (0.57× checked Rust, 0.63× checked C++, 0.86× release Rust, and 0.92× checked G++ with GCC) and shrinks from 590 to 215 bytes of code. `lower_bound` drops from 10.8 to 8.3 (0.82× checked Rust, 0.83× release Rust), `hash_count` from 5.9 to 5.1 (0.91× checked Rust, 1.00× release Rust), `decimal_parse` from 21.6 to 18.6 (0.94× checked Rust, 0.95× release Rust), `grid_path` from 64.8 to 55.7 (0.85× checked C++, 0.91× checked G++) and `tree_lookup` from 13.1 to 12.1 (1.00× checked and release C++). One code-layout regression remains: in `brackets`, `--partial` drops 12 of 13 checks and shrinks the code from 706 to 375 bytes, yet Clang runs 12% more instructions than `--no-verify` (11.5 vs 10.2) and GCC runs 9% more (12.8 vs 11.7). Keep in mind that `--partial` adds Z3 proof work at build time, which isn't part of these runtime counts, and user-space instruction counts leave out kernel work and don't measure elapsed time.
+The biggest drops happen where proofs clear out inner-loop progress, index, and overflow checks. With Clang, `byte_search` falls from 42.2 to 13.8 instructions per input byte (0.57× checked Rust, 0.63× checked C++, 0.86× release Rust, and 0.92× checked G++ with GCC) while shrinking from 596 to 215 bytes of code. `lower_bound` drops from 10.8 to 8.3 (0.82× checked Rust, 0.83× release Rust), `hash_count` from 5.9 to 5.1 (0.91× checked Rust, 1.00× release Rust), `decimal_parse` from 21.6 to 18.6 (0.94× checked Rust, 0.95× release Rust), `grid_path` from 64.8 to 55.7 (0.85× checked C++, 0.91× checked G++), and `tree_lookup` from 13.1 to 12.1 (1.00× checked and release C++). `brackets` still runs more instructions. `--partial` drops 12 of 13 checks and shrinks the code from 712 to 381 bytes, yet Clang runs 12% more instructions than `--no-verify` (11.5 vs 10.2) and GCC runs 9% more (12.8 vs 11.7). Keep in mind that `--partial` adds Z3 proof work at build time, which isn't included in these runtime counts, and user-space instruction counts leave out kernel work and don't measure elapsed time.
 
 ### Code size
 
@@ -758,24 +760,24 @@ For the three matched builds, this measures all the code each kernel can reach i
 <!-- code -->
 | Bytes of code | Slop | Rust | C++ |
 | --- | ---: | ---: | ---: |
-| bit_select | 400 | 411 | 443 |
-| brackets | 706 | 366 | 330 |
-| byte_search | 590 | 271 | 278 |
+| bit_select | 406 | 411 | 443 |
+| brackets | 712 | 366 | 330 |
+| byte_search | 596 | 271 | 278 |
 | csv_total | 508 | 506 | 605 |
-| decimal_parse | 580 | 336 | 452 |
-| escape_text | 1,397 | 905 | 1,132 |
+| decimal_parse | 586 | 336 | 452 |
+| escape_text | 1,403 | 905 | 1,132 |
 | even_sum | 81 | 91 | 81 |
-| grid_path | 1,852 | 1,520 | 2,510 |
-| hash_count | 598 | 576 | 303 |
-| lexer | 699 | 602 | 632 |
-| log_report | 1,016 | 828 | 878 |
-| lower_bound | 243 | 220 | 221 |
-| minute_stats | 971 | 889 | 1,153 |
-| money_format | 3,162 | 1,552 | 2,297 |
+| grid_path | 1,858 | 1,520 | 2,510 |
+| hash_count | 604 | 576 | 303 |
+| lexer | 705 | 602 | 632 |
+| log_report | 1,022 | 828 | 878 |
+| lower_bound | 249 | 220 | 221 |
+| minute_stats | 977 | 889 | 1,153 |
+| money_format | 3,168 | 1,552 | 2,297 |
 | order_total | 152 | 185 | 184 |
-| range_merge | 902 | 840 | 756 |
-| stack_machine | 908 | 756 | 1,070 |
-| tree_lookup | 348 | 200 | 198 |
+| range_merge | 908 | 840 | 756 |
+| stack_machine | 914 | 756 | 1,070 |
+| tree_lookup | 354 | 200 | 198 |
 | utf8_scan | 370 | 474 | 410 |
 | varint_sum | 542 | 455 | 528 |
 <!-- end code -->

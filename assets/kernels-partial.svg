@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1060" width="1600" height="1060" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Instruction counts for 20 kernels built with --partial">
 <rect width="1600" height="1060" fill="#ffffff"/>
 <text x="60.0" y="72.0" font-size="36" fill="#191919" text-anchor="start" font-weight="700">Native code with proof-guided check elision (--partial)</text>
-<text x="60.0" y="106.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">20 kernels on 168cec5f: 312 of 364 checked sites dropped by proofs (0.909x --no-verify Clang; 0.988x checked G++ with GCC).</text>
+<text x="60.0" y="106.0" font-size="20" fill="#666666" text-anchor="start" font-weight="400">20 kernels on 57902d6b: 314 of 364 checked sites dropped by proofs (0.909x --no-verify Clang; 0.988x checked G++ with GCC).</text>
 <text x="60.0" y="160.0" font-size="25" fill="#191919" text-anchor="start" font-weight="600">Compared with checked Rust and C++</text>
 <text x="60.0" y="188.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Clang --partial vs Rust and C++ builds that check overflow and indices</text>
 <circle cx="67" cy="218" r="7" fill="#f47230"/>
