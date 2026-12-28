@@ -350,9 +350,14 @@ class Libraries(BundleCase):
                 self.skipTest("this computer cannot grow a memory to 4 GiB")
             self.assertEqual(bool(run.returncode), found, run.stderr)
 
-    def test_a_native_library_still_takes_numbers_only(self):
+    def test_native_library_rejects_unsupported_slice_types(self):
+        source = BUFFERS
+        if native_proof.apple_arm64():
+            # Apple Silicon accepts byte slices, but no wider elements.
+            source = self.source
+            source.write_text(BUFFERS.read_text().replace("fill(mut dst:[u8],byte:u8)", "fill(mut dst:[u16],byte:u16)"))
         for route in ((), ("--no-z3",)):
-            error = self.slop("lib", BUFFERS, "--export", "fill", *route, "-o", self.work / "fill.so", status=1).stderr
+            error = self.slop("lib", source, "--export", "fill", *route, "-o", self.work / "fill.so", status=1).stderr
             self.assertIn(b"fill needs scalar values" if native_proof.supported(64) else b"native libraries require", error)
 
     def test_each_contract_allows_one_outcome(self):

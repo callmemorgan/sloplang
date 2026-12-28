@@ -255,9 +255,14 @@ def describe(report, as_json):
             summary += ((" and" if "exit_status" in proof else "") + " exact results for all " +
                         ("allowed " if promised else "") + "inputs to " + ", ".join(exports))
         if readers:
-            summary += f'\nReads stay inside the slices passed to {", ".join(readers)}. A slice that leaves memory stops the call'
-            if (pages := proof["memory_limit_pages"]) < 1 << 16:
-                summary += f"\nThe memory of this module never holds more than {pages*64} KiB"
+            summary += f'\nReads stay inside the slices passed to {", ".join(readers)}.'
+            if "memory_limit_pages" in proof:
+                summary += " A slice that leaves memory stops the call"
+                if (pages := proof["memory_limit_pages"]) < 1 << 16:
+                    summary += f"\nThe memory of this module never holds more than {pages*64} KiB"
+            elif writers := [f["name"] for f in proof["functions"] if "writes" in f]:
+                summary += (f'\nWrites stay inside the writable slices passed to {", ".join(writers)}. '
+                            "A writable slice that overlaps another slice stops the call.")
         if promised:
             spoiled = any("writes" in f for f in proof["functions"] if "precondition" in f)
             returns = any(f["results"] for f in proof["functions"] if "precondition" in f)

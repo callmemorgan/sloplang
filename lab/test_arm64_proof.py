@@ -1,6 +1,7 @@
 """Mach-O and AArch64 proofs on every host, without an Apple SDK or emulator."""
 
 from hashlib import sha256
+from io import StringIO
 import os
 import struct
 import subprocess
@@ -210,6 +211,28 @@ class AppleImages(unittest.TestCase):
             self.assertTrue(rows["lower_bound"]["precondition"])
             self.assertEqual(rows["first_line"]["writes"], 1)
             self.assertEqual(len(rows["row_start"]["parameters"]), 7)
+
+    def test_plain_library_output_for_native_slices(self):
+        path = self.work/"test.dylib"
+        for source, functions in ((builds.EXAMPLES/"peek.slop", {"peek": PEEK}),
+                                  (SEARCH, {"locate": LOCATE, "first_line": LINE})):
+            path.write_bytes(image(**functions))
+            args = ["slop lib", str(source), "--no-z3", "--recheck", str(path)]
+            for name in functions:
+                args.extend(("--export", name))
+            with (self.subTest(exports=list(functions)), patch.object(native_proof, "apple_arm64", return_value=True),
+                  patch.dict(os.environ, SLOPC=str(builds.COMPILER)), patch("sys.argv", args),
+                  patch("sys.stdout", new_callable=StringIO) as out, patch("sys.stderr", new_callable=StringIO) as err):
+                self.assertEqual(library.main(), 0, err.getvalue())
+                lines = out.getvalue().splitlines()
+                self.assertIn(f'Reads stay inside the slices passed to {", ".join(functions)}.', lines)
+                self.assertNotIn("leaves memory", out.getvalue())
+                self.assertNotIn("KiB", out.getvalue())
+                if "first_line" in functions:
+                    self.assertIn("Writes stay inside the writable slices passed to first_line. "
+                                  "A writable slice that overlaps another slice stops the call.", lines)
+                else:
+                    self.assertNotIn("Writes stay", out.getvalue())
 
     def test_compiled_bytes_and_signed_rows(self):
         for file, names in (("peek", ("peek",)), ("row_byte", ("first_byte", "first_byte_or"))):
