@@ -211,24 +211,133 @@ def profile(compiler, program, solver, store, target):
     if not unchanged():
         raise OSError("the verifier changed after it was loaded")
     verifier_digest = fingerprint("verifier", implementation, sys.version, sys.flags.optimize)
-    # Resolution, including missing files, happens before every lookup. The
-    # native import_graph digest embeds absolute paths. Use the current
-    # module ordinals and resolved symbols instead.
+    # Bind both levels of reuse to the same tools and program-wide proof rules.
+    data = program.data
+    shared = fingerprint("proof-environment", compiler_digest, verifier_digest, "z3", solver_build(store, z3),
+                         solver, sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
+                         target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
+                         program.frame_budget, program.storage, program.typed_slices, program.writable_slices,
+                         program.byte_terms, program.specialized, "count_byte" in program.called_names,
+                         program.output.expand, bool(program.definitions), data["target"] is None)
+    # Individual function records also describe the surrounding declarations
+    # by their current module numbers. A module record renumbers its imports.
     layouts = [(name, record.file, record.private, term(record.node, program.sources[record.file]))
                for name, record in program.layouts.items()]
-    data = program.data
-    return fingerprint("proof-context-sha256", compiler_digest, verifier_digest, "z3", solver_build(store, z3), solver,
-                       sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
-                       target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
-                       len(program.sources), layouts, sorted(set(program.recursive.values())),
-                       sorted(program.unused), program.frame_budget,
-                       program.types.cache_key(), program.output.cache_key(), program.static.cache_key(),
-                       program.storage, program.typed_slices, program.writable_slices, program.byte_terms,
-                       program.specialized, "count_byte" in program.called_names,
-                       sorted(program.dispatchers), sorted(program.supervisors),
+    unit = fingerprint("proof-context", shared, len(program.sources), layouts, sorted(set(program.recursive.values())),
+                       sorted(program.unused), program.types.cache_key(), program.output.cache_key(),
+                       program.static.cache_key(), sorted(program.dispatchers), sorted(program.supervisors),
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node, b"")) for name, node in program.markers.items()])
+    return shared, unit
+
+
+QUALIFIED = re.compile(r"((?:0V)*)([0-9]+)_([a-zA-Z_]\w*)")
+INSTANCE = re.compile(r"(?:0V)*(0G[0-9]+)")
+
+
+def module_keys(program, shared):
+    """Key a library by its resolved declarations and the modules they depend on.
+
+    Each file numbers its own imports in order of first reference. Retain the
+    edges as well as the file digests, so two paths to the same type cannot
+    turn into two distinct types with identical declarations. The compiler's
+    whole import_graph contains absolute paths and the unrelated entry file.
+    """
+    # A callback can dispatch back into the importer. Keep the full unit
+    # keys for closed provider sets and parallel worker plans.
+    if program.static.types or program.parallel:
+        return
+    members = {}
+    for name, fn in program.functions.items():
+        if name not in program.definitions and name not in program.static.expressions:
+            members.setdefault(fn.file, []).append(name)
+    # A checked public library can seed the store before its first importer.
+    library = ("main" not in program.functions and not program.data.get("edits")
+               and any(program.functions[n].public for n in members.get(0, ())))
+    if not library and len(program.sources) == 1:
+        return
+
+    sources = [hashlib.sha256(source).hexdigest() for source in program.sources]
+    items = [[] for _ in sources]
+    instances = {name: item.file for group in (program.functions, program.types.instances)
+                 for name, item in group.items() if item.template}
+    for item in program.data["definitions"]:
+        items[item["file"]].append(item)
+
+    def describe(file):
+        numbers = {file: 0}
+
+        def relative(token):
+            # Concrete function and data instances keep their generated
+            # names. Include the file that defines each referenced instance.
+            if instances and (instance := INSTANCE.fullmatch(token)) and instance[1] in instances:
+                numbers.setdefault(instances[instance[1]], len(numbers))
+            match = QUALIFIED.fullmatch(token)
+            if not match:
+                return token
+            prefix, index, base = match.groups()
+            number = int(index)
+            if number >= len(sources):
+                raise ValueError("unknown module in proof input")
+            return prefix, numbers.setdefault(number, len(numbers)), base
+
+        def node(raw):
+            kind, start, end, ty, text, *args = raw
+            return [kind, start, end, relative(ty), relative(text), *(node(child) for child in args)]
+
+        def declaration(item):
+            details = {k: v for k, v in item.items() if k not in ("node", "file")}
+            if "template" in item:
+                details["template"] = relative(item["template"])
+                details["substitution"] = [(p, relative(ty), label) for p, ty, label in item["substitution"]]
+            return details, node(item["node"])
+
+        scope = [(label, relative(ty)) for label, ty in program.types.visible[file].items()]
+        declarations = [declaration(item) for item in items[file]]
+        rules = [(relative(n), n in program.check_slots, n in program.unused,
+                  program.output.used[n], program.output.writes[n],
+                  [relative(other) for other in program.recursive.get(n, ())])
+                 for n in members.get(file, ())]
+        # An unused function import can leave no qualified name in the
+        # exported tree. Bind all other imports if an edge may be missing.
+        # Extra matches in comments or strings only make reuse stricter.
+        if len(re.findall(rb"\buse\b", program.sources[file])) > len(numbers) - 1:
+            for index in range(1, len(sources)):
+                numbers.setdefault(index, len(numbers))
+        # Result and Option have no concrete declaration in the proof tree.
+        payloads = [[(k, [relative(t) for t in fields]) for k, fields in table.items()]
+                    for table in (program.results, program.options)]
+        digest = fingerprint("module-input", sources[file], scope, declarations, payloads, rules)
+        return digest, tuple(numbers)[1:]
+
+    descriptions = {}
+    for file, names in members.items():
+        if file == 0 and not library:
+            continue
+        order = [file]
+        numbers = {file: 0}
+        graph = []
+        for current in order:
+            if current not in descriptions:
+                descriptions[current] = describe(current)
+            digest, imports = descriptions[current]
+            for other in imports:
+                if other not in numbers:
+                    numbers[other] = len(order)
+                    order.append(other)
+            graph.append((digest, [numbers[other] for other in imports]))
+        # An edit within this file can still reuse unchanged function
+        # records. Never let that fallback omit a transitive dependency.
+        dependencies = fingerprint("module-imports", graph[0][1], graph[1:])
+        yield file, fingerprint("module-proof", shared, graph[0][0], dependencies), names, dependencies
+
+
+def verdict(fn, payload):
+    obligations, vacuous = VERDICT.unpack(payload)
+    if obligations < len(fn.post) or vacuous > 1 or (vacuous and not fn.post):
+        raise ValueError("invalid verdict")
+    return obligations, bool(vacuous)
 
 
 class ProofCache:
@@ -252,19 +361,40 @@ class ProofCache:
     def prepare(self, program, solver):
         self.close()
         self.entries = []
+        self.names = []
+        self.modules = []
+        self.saved = {}
+        self.dependencies = {}
         self.reason = "unavailable"
         self.enabled = self.stored = False
         if not solver or "import_graph" not in program.data:
             return
         try:
             self.store = BlobStore(Path(self.directory).absolute())
-            self.context = profile(self.compiler, program, solver, self.store, self.target)
+            shared, self.context = profile(self.compiler, program, solver, self.store, self.target)
+            self.reason = "empty"
+            for file, key, names, dependencies in module_keys(program, shared):
+                if file:
+                    self.dependencies[file] = dependencies
+                try:
+                    # The live tree determines the exact size and order. Check
+                    # every verdict before accepting any part of a module.
+                    size = VERDICT.size
+                    payload = self.store.read("module", key, len(names) * size)
+                    if payload is not None:
+                        rows = {n: verdict(program.functions[n], payload[i*size:(i+1)*size])
+                                for i, n in enumerate(names)}
+                        self.saved.update(rows)
+                        continue
+                except ValueError:
+                    self.reason = "corrupt"
+                self.modules.append((key, names))
             self.keys(program)
         except (OSError, ValueError, OverflowError, RecursionError):
             self.close()
+            self.reason = "unavailable"
             return
         self.enabled = True
-        self.reason = "empty"
 
     def keys(self, program):
         self.interfaces = {}
@@ -286,6 +416,11 @@ class ProofCache:
             if deps:
                 self.interfaces[name] = fingerprint("equation", self.interfaces[name],
                                                     [self.interfaces[d] for d in deps])
+        # Preserve fine-grained reuse while editing the same program. An
+        # importer with different code must use the complete library record.
+        if self.dependencies:
+            self.importer = fingerprint("importer", [(self.interfaces[n], self.bodies[n])
+                                                     for n, fn in program.functions.items() if not fn.file])
         # A recursive proof can use another member's induction hypothesis.
         # Bind the entire group to one simultaneous proof, including every
         # member's outgoing assumptions. Never mix two versions of a cycle.
@@ -295,31 +430,34 @@ class ProofCache:
             self.groups.update(dict.fromkeys(group, fingerprint("induction", members)))
 
     def key(self, program, name, calls):
+        file = program.functions[name].file
         return fingerprint("proof", self.context, self.interfaces[name], self.bodies[name],
                            [self.interfaces[d] for d in calls],
                            [self.interfaces[site.text] for site in program.equations.sites[name]],
-                           name in program.check_slots, self.groups.get(name))
+                           name in program.check_slots, self.groups.get(name),
+                           self.importer if file in self.dependencies else None, self.dependencies.get(file))
 
     def lookup(self, program, fn, calls):
         key = None
         saved = None
         # Rebuild checked expressions and the facts learned from recursive definitions.
         if self.enabled and fn.symbol not in program.static.expressions and fn.symbol not in program.definitions:
-            key = self.key(program, fn.symbol, calls)
-            try:
-                payload = self.store.read("proof", key, VERDICT.size)
-                if payload is not None:
-                    obligations, vacuous = VERDICT.unpack(payload)
-                    if obligations < len(fn.post) or vacuous > 1 or (vacuous and not fn.post):
-                        raise ValueError("invalid verdict")
-                    saved = fn.report(program, obligations, bool(vacuous))
-                    if self.reason == "empty":
-                        self.reason = "functions"
-            except ValueError:
-                self.reason = "corrupt"
-            except OSError:
-                self.enabled = False
-                self.reason = "unavailable"
+            if fn.symbol in self.saved:
+                saved = fn.report(program, *self.saved[fn.symbol])
+            else:
+                key = self.key(program, fn.symbol, calls)
+                try:
+                    payload = self.store.read("proof", key, VERDICT.size)
+                    if payload is not None:
+                        saved = fn.report(program, *verdict(fn, payload))
+                except ValueError:
+                    self.reason = "corrupt"
+                except OSError:
+                    self.enabled = False
+                    self.reason = "unavailable"
+            if saved is not None and self.reason == "empty":
+                self.reason = "functions"
+        self.names.append(fn.symbol)
         self.entries.append((key, saved is not None))
         return saved
 
@@ -330,6 +468,12 @@ class ProofCache:
             return
         pending = [("proof", key, VERDICT.pack(report["obligations"], "warning" in report))
                    for (key, hit), report in zip(self.entries, reports, strict=True) if key and not hit]
+        if self.modules:
+            # Proof order can change with the importer. Store in declaration
+            # order, using only the counts and warning bits from this run.
+            rows = {n: VERDICT.pack(r["obligations"], "warning" in r)
+                    for n, r in zip(self.names, reports, strict=True)}
+            pending.extend(("module", key, b"".join(rows[n] for n in names)) for key, names in self.modules)
         if pending and unchanged():
             try:
                 self.store.publish(pending)

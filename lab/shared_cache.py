@@ -19,11 +19,12 @@ SUPPORTED = sys.platform.startswith("linux") or sys.platform == "darwin"
 if SUPPORTED:
     import fcntl
 
+CACHE_VERSION = "v1"
 CACHE_FORMAT = b"SlopB01\n"
-HASH_DOMAIN = "sloplang.shared.v1"
+HASH_DOMAIN = f"sloplang.shared.{CACHE_VERSION}"
 HEADER = struct.Struct(">8s32s32s")
 LOCK = ".slop-store.lock"
-NAME = r"slop-(?:proof|solver|test)-[0-9a-f]{64}\.cache"
+NAME = r"slop-(?:proof|module|solver|test)-[0-9a-f]{64}\.cache"
 BLOB_NAME = re.compile(NAME)
 TEMP_NAME = re.compile(rf"\.{NAME}\.[0-9a-f]{{20}}")
 USAGE = "user.sloplang.usage"
@@ -52,7 +53,7 @@ def cache_directory(directory=None):
     base = Path(os.environ.get("XDG_CACHE_HOME", ""))
     if not base.is_absolute():
         base = Path(os.environ.get("HOME", "")) / ".cache"
-    return base / "sloplang/v1" if base.is_absolute() else None
+    return base / "sloplang" / CACHE_VERSION if base.is_absolute() else None
 
 
 def private(meta):
@@ -100,7 +101,7 @@ def open_directory(path):
 
 
 class BlobStore:
-    """The only files read here have small, fixed-size payloads."""
+    """The caller determines the exact payload size before opening a record."""
 
     def __init__(self, path):
         self.fd = self.guard = None

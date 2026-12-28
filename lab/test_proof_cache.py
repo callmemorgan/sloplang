@@ -97,6 +97,167 @@ class ProofCacheTests(unittest.TestCase):
             cache.publish(result["functions"])
             return cache.stats(result["functions"])
 
+    def test_new_importer_reuses_one_module_despite_new_numbers_and_local_types(self):
+        # Every function is checked, even if the client names only one.
+        self.helper.write_text("".join(f"pub fn value{i}()->usize ensures out=={i} = {i}\n" for i in range(150)))
+        self.entry.write_text("use accounts.{value1}\nfn main()->usize ensures out==1 = value1()\n")
+
+        def check(cache):
+            command = verified.command_for(self.compiler, ROOT, self.entry)
+            return verified.prove_unit(command, cache, lazy=bool(cache))
+
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            self.assertFalse(check(cache)[2].cached)
+            record, = self.directory.glob("slop-module-*.cache")
+            self.assertEqual(record.stat().st_size, proof_cache.HEADER.size + 150*proof_cache.VERDICT.size)
+            (self.root/"local.slop").write_text("pub type Box = {value:usize}\n")
+            self.entry = self.root/"another.slop"
+            self.entry.write_text("use local.{Box}\nuse accounts.{value42}\n"
+                                  "fn main()->usize ensures out==42 = Box(value42()).value\n")
+            cold = check(None)
+            prove = contracts.Program.prove
+
+            def only_entry(program, fn):
+                self.assertEqual(fn.symbol, "main")
+                return prove(program, fn)
+
+            with patch.object(contracts.Program, "prove", only_entry):
+                warm = check(cache)
+            self.assertEqual(cold[:2], warm[:2])
+            self.assertEqual(len(warm[2].cached), 150)
+            self.assertEqual(cache.stats(warm[1]["functions"])["checked"], 1)
+            self.assertEqual(len(check(cache)[2].cached), 151)
+
+    def test_standalone_library_and_resolved_transitive_dependencies(self):
+        leaf = self.root/"leaf.slop"
+        original = "pub fn step(x:u8)->u8 ensures out==x = x\n"
+        leaf.write_text(original)
+        self.helper.write_text("use leaf.{step}\npub fn relay(x:u8)->u8 ensures out==x = step(x)\n")
+        self.entry, self.name = self.helper, "relay"
+        self.assertEqual(self.solve(self.export())["checked"], 2)
+        self.entry, self.name = self.root/"client.slop", "client"
+        self.entry.write_text("use accounts.{relay}\nfn client()->u8 ensures out==4 = relay(4)\n")
+
+        def reused():
+            return {row["name"] for row in self.solve(self.export())["functions"] if row["reused"]}
+
+        self.assertEqual(reused(), {"step", "relay"})
+        # The relay contract is unchanged, so the entry's own proof stays valid.
+        for change in ("x+0", "0+x"):
+            leaf.write_text(original.replace(" = x\n", f" = {change}\n"))
+            self.assertEqual(reused(), {"client"})
+            self.assertEqual(reused(), {"step", "relay", "client"})
+        saved = {p.name: p.read_bytes() for p in self.directory.glob("slop-module-*.cache")}
+        leaf.write_text(original.replace("out==x", "out<=x"))
+        self.assertEqual(self.paired(code="postcondition")["function"], "relay")
+        leaf.write_text(original.replace(" = x\n", " = 0\n"))
+        self.assertEqual(self.paired(code="postcondition")["function"], "step")
+        self.assertEqual(saved, {p.name: p.read_bytes() for p in self.directory.glob("slop-module-*.cache")})
+        leaf.write_text(original)
+        self.assertEqual(reused(), {"step", "relay", "client"})
+
+    def test_module_record_binds_compiler_target_width_and_solver_policy(self):
+        self.entry.write_text("use accounts.{value}\nfn example()->usize ensures out==7 = value()\n")
+        self.helper.write_text("pub fn value()->usize ensures out==7 = 7\n")
+        data = self.export()
+        self.assertEqual(self.solve(data)["checked"], 2)
+        self.assertEqual(self.solve(data)["reused"], 2)
+        self.assertEqual(self.solve(dict(data, usize_bits=32 if data["usize_bits"] == 64 else 64))["reused"], 0)
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            cache.target = "different-target"
+            program = contracts.Program(data)
+            program.verify(cache)
+            self.assertFalse(program.cached)
+        with patch.dict(contracts.OPTIONS, random_seed=17):
+            self.assertEqual(self.solve(data)["reused"], 0)
+        other = self.root/"different-compiler"
+        shutil.copyfile(self.compiler, other)
+        other.chmod(0o700)
+        with other.open("ab") as output:
+            output.write(b"revision")
+        self.compiler = other
+        self.assertEqual(self.solve(data)["reused"], 0)
+
+    def test_logical_and_unused_imports_invalidate_the_module(self):
+        leaf = self.root/"leaf.slop"
+        source = "pub fn step(x:u8)->u8 ensures out==x = x\n"
+        leaf.write_text(source)
+        self.entry.write_text("use accounts.{relay}\nfn example(x:u8)->u8 ensures out==x = relay(x)\n")
+        self.helper.write_text("use leaf.{step}\npub fn relay(x:u8)->u8 ensures out==step(x) = x\n")
+        self.assertEqual(self.solve(self.export())["checked"], 3)
+        leaf.write_text(source.replace("out==x = x", "out==0 = 0"))
+        self.assertEqual(self.paired(code="postcondition")["function"], "relay")
+        self.helper.write_text("use leaf.{step}\npub fn relay(x:u8)->u8 ensures out==x = x\n")
+        self.solve(self.export())
+        leaf.write_text(source.replace(" = x\n", " = x+0\n"))
+        rows = self.solve(self.export())["functions"]
+        self.assertEqual({row["name"] for row in rows if not row["reused"]}, {"step", "relay"})
+
+    def test_renumbered_generic_instances_and_payloads_keep_their_types(self):
+        (self.root/"local.slop").write_text("pub type Box = {value:u8}\n")
+        prefix = "use local.{Box}\n"
+        self.helper.write_text("pub fn keep[T:Copy](x:T)->T ensures out==x = x\n")
+        caller = "use accounts.{keep}\nfn example(x:u8)->u8 ensures out==x = keep(x)\n"
+        self.entry.write_text(caller)
+        self.assertEqual(self.solve(self.export())["checked"], 2)
+        self.entry.write_text(prefix + caller)
+        rows = self.solve(self.export())["functions"]
+        self.assertEqual([r["name"] for r in rows if r["reused"]], ["keep[u8]"])
+        self.entry.write_text(prefix + caller.replace("u8", "u32"))
+        self.assertEqual(self.solve(self.export())["reused"], 0)
+        for name, file, helper, callee in (("first_or", "first_or", "optional", "first"),
+                                          ("pair_cost", "charge", "checked", "plus")):
+            with self.subTest(file=file):
+                self.name = name
+                shutil.copy(EXAMPLES/f"{helper}.slop", self.root)
+                source = (EXAMPLES/f"{file}.slop").read_text()
+                self.entry.write_text(source)
+                self.assertEqual(self.solve(self.export())["checked"], 2)
+                self.entry.write_text(prefix + source)
+                rows = self.solve(self.export())["functions"]
+                self.assertEqual([r["name"] for r in rows if r["reused"]], [callee])
+
+    def test_module_key_follows_retargeted_import_with_the_same_source_set(self):
+        for tag, value in (("a", 1), ("b", 2)):
+            (self.root/f"{tag}.slop").write_text(
+                f"pub fn {tag}()->u8 ensures out==0 = 0\npub fn pick()->u8 ensures out=={value} = {value}\n")
+        link = self.root/"alias.slop"
+        link.symlink_to("a.slop")
+        self.helper.write_text("use alias.{pick}\npub fn relay()->u8 ensures out==1 = pick()\n")
+        self.entry.write_text("use a.{a}\nuse b.{b}\nuse accounts.{relay}\nfn example()->u8 ensures out==1 = relay()\n")
+        data = self.export()
+        self.solve(data)
+        link.unlink()
+        link.symlink_to("b.slop")
+        self.assertEqual(data["modules"], self.export()["modules"])
+        self.assertEqual(self.paired(code="postcondition")["function"], "relay")
+
+    def test_module_poisoning_rejects_all_rows_and_repairs_after_success(self):
+        self.helper.write_text("pub fn first()->u8 ensures out==1 = second()\n"
+                               "fn second()->u8 ensures out==1 = 1\n")
+        template = "use accounts.{{first}}\nfn example()->u8 ensures out=={} = first()+{}\n"
+        self.entry.write_text(template.format(1, 0))
+        self.assertEqual(self.solve(self.export())["checked"], 3)
+        path, = self.directory.glob("slop-module-*.cache")
+        good = path.read_bytes()
+        magic, key, _ = proof_cache.HEADER.unpack_from(good)
+        payload = good[proof_cache.HEADER.size:-proof_cache.VERDICT.size] + proof_cache.VERDICT.pack(0, 2)
+        checksum = shared_cache.BlobStore.checksum("module", key.hex(), payload)
+        invalid = proof_cache.HEADER.pack(magic, key, checksum) + payload
+        wrong_key = proof_cache.HEADER.pack(magic, bytes(32), checksum) + good[proof_cache.HEADER.size:]
+        for i, damaged in enumerate((good[:-1], good + b"x", good[:-1] + bytes([good[-1] ^ 1]), invalid, wrong_key), 1):
+            path.write_bytes(damaged)
+            self.entry.write_text(template.format(i+1, i))
+            meta = self.solve(self.export())
+            self.assertEqual((meta["checked"], meta["reason"]), (3, "corrupt"))
+            self.assertEqual(path.read_bytes(), good)
+        # A valid record for another module cannot supply these verdicts.
+        self.helper.write_text(self.helper.read_text().replace(" = 1\n", " = 2\n"))
+        with self.assertRaises(contracts.Rejected) as error:
+            self.solve(self.export())
+        self.assertEqual(error.exception.diagnostic["function"], "second")
+        self.assertEqual(path.read_bytes(), good)
+
     @unittest.skipUnless(PROCFS, "Linux mapping identity")
     def test_file_mapping_identity_requires_both_device_and_inode(self):
         # A mapping can report a different device than stat on Btrfs.
